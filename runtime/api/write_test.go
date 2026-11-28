@@ -223,6 +223,97 @@ func TestCancelUnknown404(t *testing.T) {
 	}
 }
 
+// TestCancelThenPause: {"then":"pause"} on a running job parks no one —
+// the job comes out paused, resumable without a re-queue.
+func TestCancelThenPause(t *testing.T) {
+	s, store := newTestServer(t)
+	if _, err := store.Ingest(agentjob.Spec{ID: "j1", Title: "j", Instructions: "i"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetStatus("j1", agentjob.State{Status: agentjob.Running}); err != nil {
+		t.Fatal(err)
+	}
+	rec := postWithToken(t, s.Handler(), "/v1/tasks/j1/cancel", `{"then":"pause"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	job, err := store.Get("j1")
+	if err != nil {
+		t.Fatalf("get job: %v", err)
+	}
+	if job.Status != agentjob.Paused {
+		t.Fatalf("job status = %q, want %q", job.Status, agentjob.Paused)
+	}
+}
+
+// TestCancelThenRestart: {"then":"restart"} on a running job re-queues
+// it ready — the loop claims it again.
+func TestCancelThenRestart(t *testing.T) {
+	s, store := newTestServer(t)
+	if _, err := store.Ingest(agentjob.Spec{ID: "j1", Title: "j", Instructions: "i"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetStatus("j1", agentjob.State{Status: agentjob.Running}); err != nil {
+		t.Fatal(err)
+	}
+	rec := postWithToken(t, s.Handler(), "/v1/tasks/j1/cancel", `{"then":"restart"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	job, err := store.Get("j1")
+	if err != nil {
+		t.Fatalf("get job: %v", err)
+	}
+	if job.Status != agentjob.Ready {
+		t.Fatalf("job status = %q, want %q", job.Status, agentjob.Ready)
+	}
+}
+
+// TestCancelThenRestartNotRunning: the store's Restart silently no-ops
+// on a job that is not running, so a restart of a claimed job must fall
+// through to the direct status write — the response must say what the
+// job really is.
+func TestCancelThenRestartNotRunning(t *testing.T) {
+	s, store := newTestServer(t)
+	if _, err := store.Ingest(agentjob.Spec{ID: "j1", Title: "j", Instructions: "i"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetStatus("j1", agentjob.State{Status: agentjob.Claimed}); err != nil {
+		t.Fatal(err)
+	}
+	rec := postWithToken(t, s.Handler(), "/v1/tasks/j1/cancel", `{"then":"restart"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	job, err := store.Get("j1")
+	if err != nil {
+		t.Fatalf("get job: %v", err)
+	}
+	if job.Status != agentjob.Ready {
+		t.Fatalf("job status = %q, want %q — Restart no-ops off running, the fallback must land it ready", job.Status, agentjob.Ready)
+	}
+}
+
+// TestCancelThenUnknown400: an unknown then is a 400 and changes
+// nothing.
+func TestCancelThenUnknown400(t *testing.T) {
+	s, store := newTestServer(t)
+	if _, err := store.Ingest(agentjob.Spec{ID: "j1", Title: "j", Instructions: "i"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := postWithToken(t, s.Handler(), "/v1/tasks/j1/cancel", `{"then":"bogus"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400 (body %s)", rec.Code, rec.Body.String())
+	}
+	job, err := store.Get("j1")
+	if err != nil {
+		t.Fatalf("get job: %v", err)
+	}
+	if job.Status != agentjob.Ready {
+		t.Fatalf("job status = %q, want %q (a 400 changes nothing)", job.Status, agentjob.Ready)
+	}
+}
+
 func TestMessageAppended(t *testing.T) {
 	s, store := newTestServer(t)
 	if _, err := store.Ingest(agentjob.Spec{ID: "j1", Title: "j", Instructions: "i"}); err != nil {

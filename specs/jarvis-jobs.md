@@ -32,6 +32,12 @@ into memory.
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message`
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
+- `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
+  (driver `loop`, status claimed or running) is signalled through
+  loopd's `POST /v1/tasks/<id>/cancel` with `{"then": stop|pause|restart}`
+  (card ELR-114): a loopd that cannot be reached is an error (exit 1),
+  not a silent store write. Any other job takes the old store path (the
+  stop-signal file + poll, `Store.Pause`, the agent-run-restart helper).
 - Statuses: ready, claimed, running, waiting, parked, done, failed, skipped.
 - `jarvis-migrate` — one-time TASKS.md → queue migration.
 
@@ -39,6 +45,10 @@ into memory.
 
 - `JARVIS_DATA_DIR` (default `~/.local/share/jarvis`), `JARVIS_CONF`,
   `JARVIS_REDIS`, `RABBITMQ_URL`.
+- `LOOPD_URL` (default `http://127.0.0.1:9110`), `LOOPD_TOKEN_FILE` —
+  the stop/pause/restart signal for a claimed or running loop job goes
+  to loopd's cancel endpoint, with the bearer token read from that file
+  when set (card ELR-114).
 - Round env it sets: `JARVIS_JOB_ID`, `JARVIS_REPLY_QUEUE`, `JARVIS_MODEL`,
   plus the driver's own env (must not be dropped — PR #191). For the `igpu`
   driver specifically: `ENGINE_URL` (the iGPU, :11435),
@@ -104,3 +114,6 @@ nor requeued by a `next` poll.
   skipped it and nothing showed why — the queue looked full of work while
   the loop idled. The dependency sweep (2026-11-20) makes it visible:
   parked + named blocker.
+- `stop`/`pause`/`restart` on a claimed or running loop job with loopd
+  down exits 1 (loopd unreachable) — it does not fall back to a store
+  write the loop would overwrite (card ELR-114).
