@@ -274,3 +274,34 @@ func TestNegativeApprovalExpiryRejected(t *testing.T) {
 		t.Fatalf("Validate() with negative approval_remind_minutes = %v, want an error naming it", err)
 	}
 }
+
+// TestApproverDisabledByDefault (card ELR-115): the Discord approver is
+// off unless the config turns it on — approvals stay on the API until
+// the owner opts in.
+func TestApproverDisabledByDefault(t *testing.T) {
+	if Default().Discord.Approver {
+		t.Error("Default() discord.approver = true, want false")
+	}
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("slots:\n  - 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if c.Discord.Approver {
+		t.Error("config without a discord section: approver = true, want false")
+	}
+	path2 := filepath.Join(t.TempDir(), "loopd2.yaml")
+	if err := os.WriteFile(path2, []byte("discord:\n  approver: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Load(path2)
+	if err != nil {
+		t.Fatalf("Load(discord.approver: true) = %v", err)
+	}
+	if !c2.Discord.Approver {
+		t.Error("discord.approver: true did not turn the approver on")
+	}
+}

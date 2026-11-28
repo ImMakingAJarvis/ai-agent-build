@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -25,6 +27,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/approver"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
@@ -181,6 +185,10 @@ func newDeps(cfg config.Config) (deps, error) {
 			ops.Normal: time.Duration(cfg.Timeouts.NormalSeconds) * time.Second,
 		},
 	}
+	// The broker carries the event stream (card ELR-96) and the loop's
+	// approval events (card ELR-115): the loop publishes through
+	// Deps.Publish, and the API redacts the data on the way out.
+	broker := api.NewBroker(64)
 	l := loop.New(loop.Deps{
 		Engine:   eng,
 		Slots:    mgr,
@@ -191,12 +199,19 @@ func newDeps(cfg config.Config) (deps, error) {
 		Now:      time.Now,
 		Metrics:  m,
 		Redact:   red.Apply,
+		Publish: func(jobID, typ string, data map[string]string) {
+			var raw []byte
+			if data != nil {
+				raw, _ = json.Marshal(data)
+			}
+			broker.Publish(api.Event{Type: typ, JobID: jobID, Data: raw})
+		},
 	})
 
 	return deps{
 		store:    store,
 		runner:   runner,
-		broker:   api.NewBroker(64),
+		broker:   broker,
 		drainer:  api.NewDrainer(),
 		redactor: red,
 		loop:     l,
@@ -249,6 +264,44 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 		}
 	}()
 	log.Printf("loopd listening on %s", listen)
+
+	// The Discord approver (card ELR-115): when discord.approver is on,
+	// the daemon follows its own event stream and asks the owner to
+	// decide parked approvals with Approve and Deny buttons. The bot
+	// credentials come from the same config the jarvis-discord CLI
+	// reads; a misconfiguration keeps the approver off without taking
+	// the daemon down.
+	if cfg.Discord.Approver {
+		loadDiscordEnvFile()
+		ownerID := os.Getenv("DISCORD_OWNER_ID")
+		if ownerID == "" {
+			ownerID = cfg.OwnerDiscordID
+		}
+		disc, err := chat.NewDiscord(chat.Config{
+			Token: os.Getenv("DISCORD_BOT_TOKEN"), OwnerID: ownerID,
+		})
+		if err != nil {
+			log.Printf("loopd: discord approver: %v (stays off)", err)
+		} else {
+			go func() {
+				defer disc.Close()
+				port := listenPort(listen)
+				a := &approver.Approver{
+					LoopdURL: "http://127.0.0.1:" + port,
+					Token:    token,
+					OwnerID:  ownerID,
+					Send:     discordSender{discord: disc, owner: ownerID},
+					// The link lands on the owner's phone, not on the
+					// box: the box's LAN address, never localhost.
+					LinkBase: "http://111.1.2.27:" + port,
+				}
+				if err := a.Run(ctx); err != nil && ctx.Err() == nil {
+					log.Printf("loopd: approver: %v", err)
+				}
+			}()
+			log.Printf("loopd: discord approver on (port %s)", listenPort(listen))
+		}
+	}
 
 	// The scheduler: one tick at a time. When Step reports no work it
 	// sleeps the idle the loop has measured (floored so a fresh daemon
@@ -339,6 +392,57 @@ func workspaceManager() *workspace.Manager {
 	return &workspace.Manager{
 		Repo: os.Getenv("LOOPD_REPO"),
 		Root: filepath.Join(agentjob.DataDir(), "workspaces"),
+	}
+}
+
+// discordSender is the approver.Sender over the Discord button path the
+// jarvis-discord CLI uses (card ELR-115): chat.Discord.Ask sends the
+// question with the buttons and blocks until the owner presses one —
+// the chat handler ignores presses by anyone else — so the press it
+// reports is always the owner's.
+type discordSender struct {
+	discord *chat.Discord
+	owner   string
+}
+
+// Ask implements approver.Sender.
+func (s discordSender) Ask(ctx context.Context, text string, buttons []string) (string, string, error) {
+	choice, err := s.discord.Ask(ctx, text, buttons)
+	return choice, s.owner, err
+}
+
+// listenPort is the port the listen address serves on: the approver
+// dials the API there, and the links it posts point at it.
+func listenPort(listen string) string {
+	if _, port, err := net.SplitHostPort(listen); err == nil && port != "" {
+		return port
+	}
+	return "9110"
+}
+
+// loadDiscordEnvFile is the jarvis-discord CLI's config fallback
+// (card ELR-115): the KEY=value lines of $JARVIS_DISCORD_ENV (default
+// ~/.config/jarvis/discord.env) fill the env vars that are not set yet.
+func loadDiscordEnvFile() {
+	path := os.Getenv("JARVIS_DISCORD_ENV")
+	if path == "" {
+		home, _ := os.UserHomeDir()
+		path = filepath.Join(home, ".config", "jarvis", "discord.env")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		k, v, ok := strings.Cut(line, "=")
+		k = strings.TrimSpace(k)
+		if !ok || strings.HasPrefix(line, "#") || os.Getenv(k) != "" {
+			continue
+		}
+		os.Setenv(k, strings.Trim(strings.TrimSpace(v), `"'`))
 	}
 }
 
