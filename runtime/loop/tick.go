@@ -445,6 +445,9 @@ func (l *Loop) parkForApproval(jobID string, op agentjob.LoopOp) error {
 	if err := l.deps.Store.PutApproval(jobID, a); err != nil {
 		return err
 	}
+	// The parked approval goes on the event stream (card ELR-115): the
+	// Discord approver follows it and asks the owner.
+	l.publishRequested(jobID, a)
 	job, err := l.deps.Store.Get(jobID)
 	if err != nil {
 		return err

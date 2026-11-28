@@ -69,6 +69,14 @@ type Config struct {
 		Root string `yaml:"root"`
 		Repo string `yaml:"repo"`
 	} `yaml:"workspace"`
+	// Discord is the Discord-facing behaviour (card ELR-115, M4.4e):
+	// Approver starts the approver goroutine in loopd, which follows the
+	// event stream and asks the owner to decide parked approvals with
+	// Approve and Deny buttons. Default false: approvals stay on the API
+	// until the owner opts in.
+	Discord struct {
+		Approver bool `yaml:"approver"`
+	} `yaml:"discord"`
 }
 
 // PermRule is one allow or deny rule from the permissions config. Tool is

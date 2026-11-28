@@ -59,11 +59,12 @@ type Deps struct {
 	// redaction.
 	Redact func(string) string
 
-	// Publish emits a loop event for a job (card ELR-110): the approval
-	// sweep publishes "approval.reminder" for a pending approval whose
-	// remind time is due, so a watcher can surface it. nil = no events
-	// are emitted.
-	Publish func(jobID, typ string)
+	// Publish emits a loop event for a job (card ELR-110, data added in
+	// ELR-115): the approval sweep publishes "approval.reminder" and the
+	// park step publishes "approval.requested", each carrying the
+	// approval id, its hash and a one-line request summary in data, so a
+	// watcher can surface them. nil = no events are emitted.
+	Publish func(jobID, typ string, data map[string]string)
 }
 
 // Loop interleaves the ticks of the ready jobs.

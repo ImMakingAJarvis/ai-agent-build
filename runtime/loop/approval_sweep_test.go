@@ -39,7 +39,9 @@ func newSweepEnv(t *testing.T, eng engine.Engine, tools ...ops.Tool) (*Loop, *ag
 func captureEvents(t *testing.T, l *Loop) *[]string {
 	t.Helper()
 	var events []string
-	l.deps.Publish = func(jobID, typ string) { events = append(events, jobID+"/"+typ) }
+	l.deps.Publish = func(jobID, typ string, data map[string]string) {
+		events = append(events, jobID+"/"+typ)
+	}
 	return &events
 }
 
@@ -76,8 +78,8 @@ func TestReminderFiresOnceAfterOneHour(t *testing.T) {
 	if err := l.SweepApprovals(); err != nil {
 		t.Fatal(err)
 	}
-	if len(*events) != 0 {
-		t.Fatalf("events before the remind time = %v, want none", *events)
+	if len(*events) != 1 || (*events)[0] != tickJobID+"/approval.requested" {
+		t.Fatalf("events before the remind time = %v, want the park's approval.requested only", *events)
 	}
 	aps, err := store.Approvals(tickJobID)
 	if err != nil || len(aps) != 1 || aps[0].RemindAt == nil {
@@ -89,8 +91,8 @@ func TestReminderFiresOnceAfterOneHour(t *testing.T) {
 	if err := l.SweepApprovals(); err != nil {
 		t.Fatal(err)
 	}
-	if len(*events) != 1 || (*events)[0] != tickJobID+"/approval.reminder" {
-		t.Fatalf("events = %v, want one approval.reminder", *events)
+	if len(*events) != 2 || (*events)[1] != tickJobID+"/approval.reminder" {
+		t.Fatalf("events = %v, want the requested event and one approval.reminder", *events)
 	}
 	aps, err = store.Approvals(tickJobID)
 	if err != nil || len(aps) != 1 {
@@ -126,8 +128,8 @@ func TestReminderFiresOnceAfterOneHour(t *testing.T) {
 	if err := l.SweepApprovals(); err != nil {
 		t.Fatal(err)
 	}
-	if len(*events) != 1 {
-		t.Fatalf("events = %d, want still 1 (the reminder fired once)", len(*events))
+	if len(*events) != 2 {
+		t.Fatalf("events = %d, want still 2 (the reminder fired once)", len(*events))
 	}
 	msgs, _ = store.Messages(tickJobID)
 	if len(msgs) != base+1 {
@@ -149,8 +151,8 @@ func TestExpiryDeniesWithExpiredNote(t *testing.T) {
 	if err := l.SweepApprovals(); err != nil {
 		t.Fatal(err)
 	}
-	if len(*events) != 0 {
-		t.Fatalf("events = %v, want none (the expiry publishes no reminder)", *events)
+	if len(*events) != 1 || (*events)[0] != tickJobID+"/approval.requested" {
+		t.Fatalf("events = %v, want the park's approval.requested only (the expiry publishes no reminder)", *events)
 	}
 	aps, err := store.Approvals(tickJobID)
 	if err != nil || len(aps) != 1 {
@@ -400,8 +402,8 @@ func TestSweepIsIdempotent(t *testing.T) {
 			t.Fatalf("sweep pass %d: %v", pass, err)
 		}
 	}
-	if len(*events) != 0 {
-		t.Fatalf("events = %v, want none (nothing was due)", *events)
+	if len(*events) != 1 || (*events)[0] != tickJobID+"/approval.requested" {
+		t.Fatalf("events = %v, want the park's approval.requested only (nothing was due)", *events)
 	}
 	aps, _ = store.Approvals(tickJobID)
 	if len(aps) != 1 || aps[0].Status != first.Status ||

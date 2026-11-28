@@ -9,13 +9,19 @@
 package loop
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 )
+
+// summaryMax cuts a request summary to one short line (card ELR-115):
+// the text lands in a Discord message, not a log.
+const summaryMax = 200
 
 // HandleApprovalDecided acts on the decision recorded for the approval
 // named approvalID (card ELR-108): approved starts the op it covers —
@@ -179,7 +185,7 @@ func (l *Loop) SweepApprovals() error {
 // the cleared RemindAt that keeps it from firing again.
 func (l *Loop) remindApproval(jobID string, a agentjob.LoopApproval) error {
 	if l.deps.Publish != nil {
-		l.deps.Publish(jobID, "approval.reminder")
+		l.deps.Publish(jobID, "approval.reminder", requestedData(jobID, a))
 	}
 	op, err := l.deps.Store.GetOp(jobID, a.OpID)
 	if err != nil {
@@ -195,6 +201,80 @@ func (l *Loop) remindApproval(jobID string, a agentjob.LoopApproval) error {
 	}
 	a.RemindAt = nil
 	return l.deps.Store.PutApproval(jobID, a)
+}
+
+// publishRequested puts a just-parked approval on the event stream
+// (card ELR-115, M4.4e): the approval.requested event carries the
+// approval id, its hash and a one-line request summary in the data, so
+// the Discord approver (internal/approver) can follow GET /v1/events
+// and ask the owner. The API redacts the data before it reaches the
+// stream (card ELR-96), so the summary is the only text a watcher sees.
+// No-op when no watcher is wired.
+func (l *Loop) publishRequested(jobID string, a agentjob.LoopApproval) {
+	if l.deps.Publish != nil {
+		l.deps.Publish(jobID, "approval.requested", requestedData(jobID, a))
+	}
+}
+
+// requestedData is the event data for an approval on the stream (card
+// ELR-115): the job it belongs to, the approval id, the hash that binds
+// the decision to the exact call it covers, and the one-line request
+// summary.
+func requestedData(jobID string, a agentjob.LoopApproval) map[string]string {
+	return map[string]string{
+		"job":         jobID,
+		"approval_id": a.ID,
+		"hash":        a.Hash,
+		"summary":     requestedSummary(a.Request),
+	}
+}
+
+// requestedSummary renders the stored request (the {tool, args} JSON the
+// park step stored) as one line: the tool name and its args, whitespace
+// collapsed and cut to summaryMax. A string arg is unwrapped; an object
+// with a "cmd" field (the shell tool) uses the command line; anything
+// else is the compacted JSON.
+func requestedSummary(req []byte) string {
+	var r struct {
+		Tool string          `json:"tool"`
+		Args json.RawMessage `json:"args"`
+	}
+	if err := json.Unmarshal(req, &r); err != nil {
+		return cutOneLine(string(req))
+	}
+	s := r.Tool
+	if a := oneLineArgs(r.Args); a != "" {
+		s += ": " + a
+	}
+	return cutOneLine(s)
+}
+
+// oneLineArgs renders an args JSON value as a single line: a string
+// unwrapped, an object's "cmd" field when it is a string (the shell
+// tool), else the compacted JSON.
+func oneLineArgs(args json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(args))
+	var s string
+	if err := json.Unmarshal(args, &s); err == nil {
+		return strings.Join(strings.Fields(s), " ")
+	}
+	var o map[string]any
+	if err := json.Unmarshal(args, &o); err == nil {
+		if cmd, ok := o["cmd"].(string); ok {
+			return strings.Join(strings.Fields(cmd), " ")
+		}
+	}
+	return trimmed
+}
+
+// cutOneLine collapses whitespace runs to single spaces and cuts the
+// line to summaryMax runes.
+func cutOneLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > summaryMax {
+		s = string(r[:summaryMax-1]) + "…"
+	}
+	return s
 }
 
 // expireApproval denies a pending approval past its ExpiresAt: the

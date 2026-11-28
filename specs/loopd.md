@@ -43,6 +43,16 @@ one reminder — an `approval.reminder` event on the loop's `Deps.Publish`
 finishing as `denied: expired`, the job back to ready); the approvals
 of jobs parked across a restart survive it — Recover puts the jobs back
 on the rails holding no slot, the sweep tends their approvals.
+When `discord.approver` is on (card ELR-115, M4.4e) the daemon also
+runs the Discord approver (`internal/approver`): one goroutine follows
+its own event stream, and on `approval.requested` (the park step) or
+`approval.reminder` (the sweep) it asks the owner on Discord with
+Approve and Deny buttons — the request text is the stream's (already
+redacted) data, and the message links the task by the box's LAN
+address, never localhost. A press by the owner is POSTed to
+`/v1/tasks/{job}/approvals` with the approval's stored hash and
+`decided_by` `discord:<id>`; a press by anyone else is ignored.
+Default off: approvals stay on the API until the owner opts in.
 The scheduler takes jobs off the store itself (card ELR-113, M4.4c):
 when Step reports no job with work, `ClaimNext` picks the next ready
 loop job (`Store.NextLoop`), claims it (`Store.ClaimLoop`, under the
@@ -165,7 +175,14 @@ duration.
   (M4.1f): `op.progress` from `Runner.OnProgress`, `op.done` from
   `Runner.OnDone` (data: the result's status), one `tick` event at the
   end of every tick that ran, and `approval.decided` from the approval
-  endpoint (data: the decision's status; card ELR-109).
+  endpoint (data: the decision's status; card ELR-109). The loop's own
+  approval events (card ELR-115, M4.4e) are published through
+  `Deps.Publish` and wired into the same broker by `cmd/loopd`:
+  `approval.requested` when a tool call parks the job for the owner's
+  approval, and `approval.reminder` from the sweep — each carrying
+  `job`, `approval_id`, the approval's `hash` and a one-line
+  `summary` of the call in the data (the only text a watcher sees; the
+  Redactor passes it through like every other event).
 
 ## Configuration
 
@@ -199,6 +216,13 @@ duration.
     `POST /v1/tasks/{id}/approvals` `decided_by` of the form
     `discord:<id>` must name or the decision is 403 (card ELR-109);
     default empty.
+  - `discord.approver` — start the Discord approver goroutine (card
+    ELR-115, M4.4e); bool, default false. The approver's bot
+    credentials come from the same config the jarvis-discord CLI reads:
+    the `DISCORD_BOT_TOKEN` and `DISCORD_OWNER_ID` env vars, or the
+    `KEY=value` file at `$JARVIS_DISCORD_ENV` (default
+    `~/.config/jarvis/discord.env`) for the vars not set; when they are
+    unusable the approver logs and stays off — the daemon still runs.
 - No compose profile since ELR-100 (M4.1h): it starts with plain
   `docker compose up -d`.
 - `read_only: true` and `tmpfs: /tmp` (card ELR-105, M4.2e): the
@@ -309,6 +333,9 @@ root-owned, which the container's uid 1001 cannot write.
       'touch /var/lib/jarvis/workspaces/x && rm /var/lib/jarvis/workspaces/x'
                                               # must work: writable worktree mount
     docker logs --tail 20 jarvis-loopd          # loopd listening on :9110
+    docker logs jarvis-loopd | grep "discord approver"
+                                              # only when discord.approver is
+                                              # on: "discord approver on (port 9110)"
 
 The API is loopback-only (published on 127.0.0.1:9110): the verify
 commands run on the box itself; from other machines the port is not
