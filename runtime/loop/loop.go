@@ -590,6 +590,13 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	l.mu.Lock()
 	if len(l.ready) == 0 {
 		l.mu.Unlock()
+		// No job has work (card ELR-113): the scheduler takes the next
+		// ready loop job itself, straight from the store. The claim is
+		// not a tick, so Step reports false; the job is now ready, so
+		// the scheduler's next entry ticks it.
+		if _, err := l.ClaimNext(); err != nil {
+			return false, err
+		}
 		l.deps.Metrics.setReadyJobs(0)
 		return false, nil
 	}

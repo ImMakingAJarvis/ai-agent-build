@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +68,27 @@ type assistantContent struct {
 type toolContent struct {
 	ToolCallID string `json:"tool_call_id"`
 	Content    string `json:"content"`
+}
+
+// prRe matches a GitHub pull-request link (card ELR-113); the same
+// pattern the Runner's finish in internal/agentjob uses.
+var prRe = regexp.MustCompile(`https://github\.com/[\w.-]+/[\w.-]+/pull/\d+`)
+
+// firstPRURL returns the first pull-request link in the job's messages,
+// then in reply (card ELR-113): the tick's own assistant message is
+// checkpointed after the finish fields are set, so it is scanned
+// separately, last. "" when no message carries a link.
+func (l *Loop) firstPRURL(jobID, reply string) string {
+	msgs, err := l.deps.Store.Messages(jobID)
+	if err != nil {
+		return ""
+	}
+	for _, m := range msgs {
+		if u := prRe.FindString(string(m.Content)); u != "" {
+			return u
+		}
+	}
+	return prRe.FindString(reply)
 }
 
 // acceptIDPrefix is the id of an acceptance-check op (card ELR-89):
@@ -202,9 +224,20 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 		cs.WaitReason = agentjob.WaitOperation
 		outcome = tickOutcomeToolCalls
 	case strings.TrimSpace(reply.Content) != "":
+		// The job is done (card ELR-113): the finish is written through
+		// the Checkpoint's SetStatus — the same call jarvis-jobs finish
+		// uses — with the summary clipped, the first PR link in the
+		// task's messages, and the loop's own bookkeeping.
 		cs.Status = agentjob.Done
 		cs.WaitReason = ""
-		cs.Summary = reply.Content
+		cs.Summary = clip500(reply.Content)
+		cs.PRURL = l.firstPRURL(jobID, reply.Content)
+		cs.RanWith = agentjob.DriverLoop
+		now := l.deps.Now().UTC()
+		cs.FinishedAt = now.Format(time.RFC3339)
+		if st0, perr := time.Parse(time.RFC3339, cs.StartedAt); perr == nil {
+			cs.Duration = now.Sub(st0).Round(time.Second).String()
+		}
 		outcome = tickOutcomeFinal
 	default:
 		// An empty reply is not a finished job (card ELR-88): the tick is

@@ -43,6 +43,18 @@ one reminder — an `approval.reminder` event on the loop's `Deps.Publish`
 finishing as `denied: expired`, the job back to ready); the approvals
 of jobs parked across a restart survive it — Recover puts the jobs back
 on the rails holding no slot, the sweep tends their approvals.
+The scheduler takes jobs off the store itself (card ELR-113, M4.4c):
+when Step reports no job with work, `ClaimNext` picks the next ready
+loop job (`Store.NextLoop`), claims it (`Store.ClaimLoop`, under the
+store lock) and submits it — nothing ready, it claims nothing. The
+first claim of a start runs Recover over the loop jobs before it claims
+anything, so a restart never offers a job whose last tick left an op in
+flight. When a job finishes (its tick answers with a summary and no
+tool call), the runtime writes the finish through the same
+`Store.SetStatus` call `jarvis-jobs finish` uses: the summary clipped
+to 500 chars, the first GitHub PR link found in the task's messages
+(else empty), the loop as its driver, and `finished_at` plus the
+duration.
 
 ## Interfaces
 
@@ -219,6 +231,13 @@ on the rails holding no slot, the sweep tends their approvals.
   `loop`. `NextExcluding` (what `jarvis-jobs next` / agent-run poll)
   skips exactly those jobs, so one job can never be offered to both
   runtimes; a skipped loop job stays `ready` for the daemon.
+- Finish write (card ELR-113, M4.4c): a finished loop job's state
+  carries `summary` (the last reply, clipped to 500 chars), `pr_url`
+  (the first `https://github.com/<owner>/<repo>/pull/<n>` in the task's
+  messages, else empty), `ran_with: loop`, `finished_at` and
+  `duration` — written through `Store.SetStatus`, the same call
+  `jarvis-jobs finish` uses, so a finished task leaves its summary and
+  PR link in the store.
 - Workspace root `/var/lib/jarvis/workspaces` (`workspace.root`,
   default): one of the three writable mounts (card ELR-105, M4.2e) —
   the bind mount that holds the task worktrees.
