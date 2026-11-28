@@ -255,6 +255,15 @@ duration.
   the host), and in `Claim` and `Recover` such a claim is dead exactly
   when nobody holds `loop.lock` — a non-blocking flock probe, never a
   PID — while every other claim keeps the `alive(PID)` rule unchanged.
+- Runtime hold marker (card ELR-116, M4.5a): while the daemon has
+  unfinished work it leaves `<store>/runtime.hold` (or the file at
+  `$JARVIS_RUNTIME_HOLD_FILE`, when set) — `Loop.syncHold` writes it
+  after every pass, on while any loop job is ready, claimed, running or
+  waiting (not paused, not terminal), off otherwise. The marker holds
+  only together with `loop.lock`: `agentjob.RuntimeHold` is true exactly
+  when the marker exists AND the non-blocking probe finds `loop.lock`
+  held, so a marker a crashed daemon left behind is no hold (the kernel
+  released its flock).
 - Picker split (card ELR-112, M4.4b): the daemon picks its own jobs with
   `Store.NextLoop` — the same Recover + SweepDeps + ready/dependencies-done
   walk as `NextExcluding`, restricted to jobs whose spec driver is

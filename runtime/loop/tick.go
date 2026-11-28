@@ -119,6 +119,10 @@ func (l *Loop) nextAcceptID(jobID string) (string, error) {
 // unchanged: the job stays where it is and the next ready job may take
 // the slot.
 func (l *Loop) tick(ctx context.Context, jobID string) error {
+	// Keep the runtime hold marker in step with this pass (card ELR-116):
+	// the deferred call runs on every return path, after the pass's state
+	// has been written.
+	defer l.syncHold()
 	start := l.deps.Now()
 	lease, err := l.deps.Slots.Acquire(ctx, jobID)
 	if err != nil {
