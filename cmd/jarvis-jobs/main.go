@@ -184,7 +184,7 @@ func main() {
 		if len(args) != 1 {
 			die("pause <id>")
 		}
-		if err := store.Pause(args[0]); err != nil {
+		if err := pauseJob(store, args[0]); err != nil {
 			die("%v", err)
 		}
 	case "stop":
@@ -337,7 +337,7 @@ func main() {
 			die("%v", err)
 		}
 	case "restart":
-		if err := cmdRestart(args); err != nil {
+		if err := cmdRestart(store, args); err != nil {
 			die("%v", err)
 		}
 	default:
@@ -745,7 +745,20 @@ func cmdAudit(args []string) error {
 // install_agent_run.sh). The helper defers the restart until the current
 // round ends unless --now is passed, and starts the service when it is
 // down, so this works from any shell even while no round process is alive.
-func cmdRestart(args []string) error {
+// cmdRestart restarts the agent-run service (card ELR-114: with a job
+// id, a claimed or running loop job first goes to loopd's cancel
+// endpoint with {"then":"restart"} — the loop re-queues it ready — and
+// the old service-level restart remains for the flags and every other
+// job).
+func cmdRestart(store *agentjob.Store, args []string) error {
+	if len(args) == 1 && !strings.HasPrefix(args[0], "-") {
+		if done, err := loopSignal(store, args[0], "restart"); done {
+			fmt.Printf("restarted: %s — re-queued ready\n", args[0])
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
 	const helper = "/usr/local/bin/agent-run-restart"
 	if _, err := os.Stat(helper); err != nil {
 		return fmt.Errorf("helper not installed at %s — run scripts/install_agent_run.sh", helper)
@@ -1040,7 +1053,82 @@ func cmdRequeue(store *agentjob.Store, args []string) error {
 // signal watcher polls, then waits for the job to be parked. If the watcher
 // never acts (an old runner binary, or the round already ending), it parks
 // the job directly so the loop skips it either way.
+// loopdURL is loopd's API address (card ELR-114): $LOOPD_URL, or the
+// default http://127.0.0.1:9110 (the docker-compose publish).
+func loopdURL() string {
+	if u := os.Getenv("LOOPD_URL"); u != "" {
+		return u
+	}
+	return "http://127.0.0.1:9110"
+}
+
+// loopSignal sends a stop, pause or restart to a job that the runtime
+// loop claims (card ELR-114): it POSTs loopd's cancel endpoint with
+// {"then": <then>}, so the loop cancels the job's running round and the
+// runtime takes the job to the then-state. The bearer token comes from
+// $LOOPD_TOKEN_FILE, when set. It reports (true, nil) when loopd
+// answered 2xx, (false, nil) when the job is not a claimed or running
+// loop job — the old store path applies — and (false, err) when loopd
+// cannot be reached or refuses: a signal that cannot reach the runtime
+// is an error (exit 1), not a silent store write the loop would
+// overwrite.
+func loopSignal(store *agentjob.Store, id, then string) (bool, error) {
+	j, err := store.Get(id)
+	if err != nil {
+		return false, nil // the old path reports the unknown id
+	}
+	if j.Driver != agentjob.DriverLoop || (j.Status != agentjob.Claimed && j.Status != agentjob.Running) {
+		return false, nil
+	}
+	body, err := json.Marshal(map[string]string{"then": then})
+	if err != nil {
+		return false, err
+	}
+	req, err := http.NewRequest(http.MethodPost, loopdURL()+"/v1/tasks/"+id+"/cancel", strings.NewReader(string(body)))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if f := os.Getenv("LOOPD_TOKEN_FILE"); f != "" {
+		tok, err := os.ReadFile(f)
+		if err != nil {
+			return false, fmt.Errorf("loopd token: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("loopd unreachable at %s: %w", loopdURL(), err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return false, fmt.Errorf("loopd cancel: %s: %s", resp.Status, b)
+	}
+	return true, nil
+}
+
+// pauseJob pauses a job (card ELR-114): a claimed or running loop job
+// is paused through loopd's cancel endpoint ({"then":"pause"}); every
+// other job takes the store's Pause.
+func pauseJob(store *agentjob.Store, id string) error {
+	if done, err := loopSignal(store, id, "pause"); done {
+		fmt.Printf("paused: %s (resume with: jarvis-jobs requeue %s)\n", id, id)
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return store.Pause(id)
+}
+
 func stopJob(store *agentjob.Store, id string) error {
+	if done, err := loopSignal(store, id, "stop"); done {
+		fmt.Printf("stopped: %s — parked (re-queue with: jarvis-jobs requeue %s)\n", id, id)
+		return nil
+	} else if err != nil {
+		return err
+	}
 	j, err := store.Get(id)
 	if err != nil {
 		return err

@@ -107,11 +107,17 @@ duration.
     on a branch conflict. A server without a `Deps.Submit` keeps the
     default: `Ingest` + `Deps.Submitter`, no worktree.
   - `POST /v1/tasks/{id}/cancel` cancels the job's running ops through
-    `Runner.Cancel` and sets the job status to stopped — the store's
-    `parked` status (the plan's "stopped/parked"): out of the active
-    queue, its ready dependents dep-blocked by the sweep. 200
-    `{"id":..,"status":..}`; 404 for an unknown id; a second cancel, or a
-    cancel of a finished job (done/failed/skipped), is a 200 no-op.
+    `Runner.Cancel`, then takes the job to the then-state (card ELR-114).
+    The optional body is `{"then": "stop"|"pause"|"restart"}`; an empty
+    body is a plain cancel (`stop`). The then-state is set through the
+    store's signal methods (`Store.Stop`/`Pause`/`Restart`) — `stop`
+    parks the job (out of the active queue, its ready dependents
+    dep-blocked by the sweep), `pause` leaves it paused, `restart`
+    re-queues it ready — and a job those methods do not reach (not
+    running) takes the target status directly via `SetStatus`. 200
+    `{"id":..,"status":..}`; 400 on an unknown `then`; 404 for an unknown
+    id; a second cancel, or a cancel of a finished job (done/failed/
+    skipped), is a 200 no-op.
   - `POST /v1/tasks/{id}/messages` appends `{"text":..}` to the job's
     conversation log (messages.jsonl) as a user message; 200 with the
     message's seq, 400 on bad JSON or empty text, 404 for an unknown job.

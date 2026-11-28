@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -113,18 +114,50 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleCancel serves POST /v1/tasks/{id}/cancel: it cancels every
-// running op of the job through the Runner and sets the job status to
-// stopped — the store's parked status (the plan's "stopped/parked"): the
-// job is out of the active queue, and SetStatus's dependency sweep
-// dep-blocks its ready dependents. Unknown id is 404; a second cancel is
-// a 200 no-op, as is a cancel of a finished job — a cancel that lands
-// after a clean finish must not park a done, failed or skipped job
-// (Store.Stop's rule).
+// running op of the job through the Runner, then takes the job to the
+// then-state (card ELR-114). The optional body is
+// {"then": "stop" | "pause" | "restart"}; an empty body is a plain
+// cancel (stop). stop parks the job — the store's parked status (the
+// plan's "stopped/parked"): out of the active queue, its ready
+// dependents dep-blocked by the sweep — pause leaves it paused, restart
+// re-queues it ready. The then-states go through the store's signal
+// methods (Store.Stop/Pause/Restart); a job those methods do not reach
+// — one that has not started yet (ready, claimed or waiting) — takes
+// the target status directly, so a signal never misses. Unknown id is
+// 404; a job that is already stopped or finished is a 200 no-op — a
+// cancel that lands after a clean finish must not touch a done, failed
+// or skipped job (Store.Stop's rule); an unknown then is 400.
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	job, err := s.deps.Store.Get(id)
 	if err != nil {
 		notFound(w)
+		return
+	}
+	then := "stop"
+	if r.Body != nil && r.Body != http.NoBody {
+		var body struct {
+			Then string `json:"then"`
+		}
+		if derr := json.NewDecoder(r.Body).Decode(&body); derr != nil {
+			if !errors.Is(derr, io.EOF) {
+				httpError(w, http.StatusBadRequest, "bad request body: %v", derr)
+				return
+			}
+		} else if body.Then != "" {
+			then = body.Then
+		}
+	}
+	var target string
+	switch then {
+	case "stop":
+		target = agentjob.Parked
+	case "pause":
+		target = agentjob.Paused
+	case "restart":
+		target = agentjob.Ready
+	default:
+		httpError(w, http.StatusBadRequest, "unknown then %q (want stop, pause or restart)", then)
 		return
 	}
 	if s.deps.Runner != nil {
@@ -144,13 +177,41 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	case agentjob.Parked, agentjob.Done, agentjob.Failed, agentjob.Skipped:
 		// Already stopped or finished: the cancel changes nothing.
 	default:
-		st := job.State
-		st.Status = agentjob.Parked
-		if err := s.deps.Store.SetStatus(id, st); err != nil {
+		// apply lands the job in the target status: the store's signal
+		// method first, then the real status is checked and a direct
+		// SetStatus finishes the job at the target when the method did
+		// not reach it — Stop/Pause refuse a job that is not running,
+		// and Restart silently no-ops on one.
+		apply := func() (string, error) {
+			switch then {
+			case "stop":
+				_ = s.deps.Store.Stop(id)
+			case "pause":
+				_ = s.deps.Store.Pause(id)
+			case "restart":
+				_ = s.deps.Store.Restart(id)
+			}
+			cur, err := s.deps.Store.Get(id)
+			if err != nil {
+				return "", err
+			}
+			switch cur.Status {
+			case target, agentjob.Parked, agentjob.Done, agentjob.Failed, agentjob.Skipped:
+				// Already at the target — or finished while the signal
+				// was in flight: leave it where it is.
+				return cur.Status, nil
+			}
+			st := cur.State
+			st.Status = target
+			if err := s.deps.Store.SetStatus(id, st); err != nil {
+				return "", err
+			}
+			return target, nil
+		}
+		if status, err = apply(); err != nil {
 			httpError(w, http.StatusInternalServerError, "set status: %v", err)
 			return
 		}
-		status = agentjob.Parked
 	}
 	s.writeJSON(w, map[string]any{"id": id, "status": status})
 }
