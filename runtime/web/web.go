@@ -12,10 +12,13 @@
 // (title, the Overview | Waiting nav, the as-of stamp) wraps a "content"
 // block it defines with a placeholder, and a page template redefines
 // "content" (a template parsed later wins, so the page's content
-// replaces the placeholder). pageTemplates parses the layout with every
-// page template in the embed: executing the root renders the whole
-// document, executing the "content" template renders a page's fragment —
-// the <main> block a ?fragment=1 refresh swaps in, with no layout.
+// replaces the placeholder). Each page that redefines "content" keeps
+// its own template set — pageTemplates here is the layout with the
+// Overview page, waitingTemplates in waiting.go the layout with the
+// Waiting page — because one shared set would end with the last page
+// parsed. Executing the root renders the whole document, executing the
+// "content" template renders a page's fragment — the <main> block a
+// ?fragment=1 refresh swaps in, with no layout.
 package web
 
 import (
@@ -31,9 +34,11 @@ import (
 //go:embed templates/*.html static/*
 var assets embed.FS
 
-// pageTemplates is the layout together with every page template in the
-// embed (see the package comment for the content-block rule).
-var pageTemplates = template.Must(template.ParseFS(assets, "templates/*.html"))
+// pageTemplates is the layout together with the Overview page template
+// (see the package comment for the content-block rule and why each page
+// that redefines "content" keeps its own set).
+var pageTemplates = template.Must(template.ParseFS(assets,
+	"templates/layout.html", "templates/overview.html"))
 
 // staticFiles is the embedded static directory (ui.css, moment.min.js).
 var staticFiles = mustSub(assets, "static")
@@ -64,11 +69,14 @@ type PageData struct {
 }
 
 // New builds the web shell's root handler (card ELR-126): a mux for the
-// Overview page (/ui/, card ELR-127), the embedded static files
-// (/ui/static/) and the event proxy (/ui/events), wrapped in LoopbackOnly.
+// Overview page (/ui/, card ELR-127), the Waiting page (/ui/waiting,
+// card ELR-128), the embedded static files (/ui/static/) and the event
+// proxy (/ui/events), wrapped in LoopbackOnly. The more specific
+// /ui/waiting pattern wins over the /ui/ subtree.
 func New(c Client) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /ui/", overviewPage{client: c})
+	mux.Handle("GET /ui/waiting", waitingPage{client: c})
 	mux.Handle("GET /ui/static/", http.StripPrefix("/ui/static/", http.FileServerFS(staticFiles)))
 	mux.HandleFunc("GET /ui/events", eventsProxy{client: c}.ServeHTTP)
 	return LoopbackOnly(mux)
