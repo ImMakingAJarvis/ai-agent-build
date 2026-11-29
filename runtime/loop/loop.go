@@ -588,6 +588,15 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	if err := l.SweepApprovals(); err != nil {
 		return false, err
 	}
+	// Slot 0 is shared with agent-run until M5 (card ELR-118): while a
+	// live local job runs, Step claims nothing and starts no tick —
+	// ran stays false, so the scheduler sleeps the growing idle
+	// (IdleWhileReady backs off). Ops already running keep going; their
+	// results come back through HandleOpDone, which this gate does not
+	// touch.
+	if l.deps.Store.LocalRunning() {
+		return false, nil
+	}
 	l.mu.Lock()
 	if len(l.ready) == 0 {
 		l.mu.Unlock()
