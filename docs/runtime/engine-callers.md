@@ -3,7 +3,8 @@
 The brain is the llama.cpp server in the `jarvis-engine` container,
 port 11434 (spec: `specs/engine.md`). It runs two parallel slots: slot
 0 is the work slot (build rounds), and the reserved chat slot is
-`CHAT_SLOT_ID` (default 1 — see `cmd/jarvis-reply/main.go`). A caller
+`CHAT_SLOT_ID` (default 1 — read through `models.ChatSlotFromEnv` in
+`internal/models/slot.go`). A caller
 is **pinned** when its file reaches the engine through
 `models.Client.ChatSlot` / hermes `ChatSlot` or sends `id_slot` in the
 request; it is **unpinned** otherwise, and its requests take any idle
@@ -18,12 +19,12 @@ differs from the script's output, so the doc cannot drift.
 
 <!-- audit-table:begin -->
 ```
-cmd/worker|cmd/worker/main.go:476|unpinned|planworker.NewClientEngine -> models.Client.Chat (no id_slot)
-internal/planworker|internal/planworker/engine.go:59|unpinned|models.Client.Chat via ClientEngine (no id_slot)
+cmd/worker|cmd/worker/main.go:542|pinned|planworker.NewClientEngine -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)
+internal/planworker|internal/planworker/engine.go:63|pinned|models.Client.ChatSlot via ClientEngine (id_slot = CHAT_SLOT_ID)
 cmd/jarvis-ha|cmd/jarvis-ha/main.go:15|unpinned|GET /v1/models model poll only (no chat)
 scripts/voice_service.py|scripts/voice_service.py:740|unpinned|POST /v1/chat/completions with voice tools (no id_slot)
 cmd/jarvis-chat|cmd/jarvis-chat/main.go:151|pinned|hermes ChatSlot: chatSlotID() (CHAT_SLOT_ID, default 1)
-cmd/jarvis-reply|cmd/jarvis-reply/main.go:67|pinned|id_slot in the /v1/chat/completions body (CHAT_SLOT_ID or --slot, default 1)
+cmd/jarvis-reply|cmd/jarvis-reply/main.go:68|pinned|id_slot in the /v1/chat/completions body (CHAT_SLOT_ID or --slot, default 1)
 cmd/superagent|cmd/superagent/main.go:33|unpinned|superagent.OllamaModel -> models.Client.Chat (no id_slot)
 ```
 <!-- audit-table:end -->
@@ -31,23 +32,23 @@ cmd/superagent|cmd/superagent/main.go:33|unpinned|superagent.OllamaModel -> mode
 ## cmd/worker
 
 The worker's B2 planning pipeline reaches the brain through
-`planworker.NewClientEngine` (cmd/worker/main.go:541): the registry's
+`planworker.NewClientEngine` (cmd/worker/main.go:544): the registry's
 :11434 endpoint is mapped to `ENGINE_URL`/`OLLAMA_URL` for the compose
-network, and every planning turn goes out as an unpinned
-`/v1/chat/completions` request. The worker's own `models.NewClient()`
-(main.go:77) is only the Ollama idle-unloader probe and sends no chat.
-
-Decision: pin the chat slot.
+network, and every planning turn goes out through
+`planworker.ClientEngine.Chat` pinned to the reserved chat slot
+(`CHAT_SLOT_ID`, default 1) via `models.Client.ChatSlot`. The worker's
+own `models.NewClient()` (main.go:77) is only the Ollama idle-unloader
+probe and sends no chat.
 
 ## internal/planworker
 
-`ClientEngine.Chat` (internal/planworker/engine.go:59) is the adapter
-every local-engine planning call goes through. It wraps
-`models.Client.Chat`, which posts `/v1/chat/completions` without an
-`id_slot`, so planning turns take any idle slot. The cloud path
-(`API.Chat` in cloud.go) does not touch the brain.
-
-Decision: pin the chat slot.
+`ClientEngine.Chat` (internal/planworker/engine.go:63) is the adapter
+every local-engine planning call goes through. It posts
+`/v1/chat/completions` through `models.Client.ChatSlot` with
+`id_slot` set to `models.ChatSlotFromEnv()` — the reserved chat slot
+(`CHAT_SLOT_ID`, default 1) — so planning turns run on the chat slot
+and never the work slot. The cloud path (`API.Chat` in cloud.go) does
+not touch the brain.
 
 ## cmd/jarvis-ha
 
@@ -82,9 +83,9 @@ calls through `models.Client.ChatSlot`, sending `id_slot` for the slot
 
 Sends a single-line reply to the owner's prompt. It posts
 `/v1/chat/completions` with `id_slot` set from `--slot`, then
-`CHAT_SLOT_ID`, then the default 1 (cmd/jarvis-reply/main.go:67, 136)
-— the reserved chat slot, so a reply never queues behind the work
-slot's long round.
+`CHAT_SLOT_ID` (read by `models.ChatSlotFromEnv`), then the default 1
+(cmd/jarvis-reply/main.go:68, 133) — the reserved chat slot, so a
+reply never queues behind the work slot's long round.
 
 ## cmd/superagent
 

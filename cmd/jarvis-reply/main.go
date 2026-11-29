@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 )
 
 const (
@@ -121,19 +122,15 @@ func envOr(key, def string, env map[string]string) string {
 	return def
 }
 
-// slotFlag returns the chat slot: --slot, then CHAT_SLOT_ID, then default.
+// slotFlag returns the chat slot: --slot, then CHAT_SLOT_ID (read by
+// models.ChatSlotFromEnv, ELR-120), then the default.
 func slotFlag(v string) int {
 	if v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			return n
 		}
 	}
-	if v := os.Getenv("CHAT_SLOT_ID"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return defaultSlot
+	return models.ChatSlotFromEnv()
 }
 
 // currentJobID reads the running job's ID from $CONF/current-job.

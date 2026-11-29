@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"strconv"
 )
 
 // slotChatRequest is the /v1/chat/completions body for a request pinned to
@@ -65,4 +67,21 @@ func (c *Client) ChatSlot(model string, messages []ChatMessage, idSlot int) (str
 		return "", errors.New("chat response had no choices")
 	}
 	return cr.Choices[0].Message.Content, nil
+}
+
+// defaultChatSlot is the reserved chat slot when CHAT_SLOT_ID is unset.
+// Slot 0 is the work slot; slot 1 is the reserved chat slot.
+const defaultChatSlot = 1
+
+// ChatSlotFromEnv returns the reserved chat slot: CHAT_SLOT_ID when it
+// names a positive slot, otherwise the default (1). Every pinned caller
+// (jarvis-reply, worker/planworker planning, the Discord bot) reads the
+// slot through this, so the reserved slot has one home (ELR-120).
+func ChatSlotFromEnv() int {
+	if v := os.Getenv("CHAT_SLOT_ID"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return defaultChatSlot
 }

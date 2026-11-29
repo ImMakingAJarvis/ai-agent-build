@@ -538,6 +538,9 @@ func newPlanHandler() (*planworker.Handler, error) {
 			if e, ok := engines[base]; ok {
 				return e
 			}
+			// Planning chat on a local engine reaches the brain pinned
+			// to the reserved chat slot (CHAT_SLOT_ID, default 1) via
+			// planworker.ClientEngine — see docs/runtime/engine-callers.md.
 			e := planworker.NewClientEngine(base)
 			engines[base] = e
 			return e
