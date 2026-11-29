@@ -701,6 +701,19 @@ async def resolve_llm(model: str | None) -> tuple[str, str]:
     return OLLAMA_URL, LOCAL_MODEL
 
 
+def chat_payload(messages):
+    """The /v1/chat/completions body for one brain turn: the messages,
+    pinned to a slot. id_slot = CHAT_SLOT_ID read at call time (default
+    0 — the container sets no CHAT_SLOT_ID), so a deploy can point the
+    voice turns at another slot without a code change. Every brain call
+    in this file builds its body from here, so the slot pin has one
+    place (docs/runtime/engine-callers.md, ELR-122)."""
+    return {
+        "messages": messages,
+        "id_slot": int(os.environ.get("CHAT_SLOT_ID", "0")),
+    }
+
+
 async def run_tool_loop(client, messages, on_action=None, model=None,
                         max_tokens=300, actions=None, base_url=None):
     """One brain turn: LLM call, tool execution, repeat until a plain
@@ -722,8 +735,8 @@ async def run_tool_loop(client, messages, on_action=None, model=None,
         base_url, model_id = await resolve_llm(model)
     for rnd in range(MAX_TOOL_ROUNDS + 1):
         payload = {
+            **chat_payload(messages),
             "model": model_id,
-            "messages": messages,
             "stream": False,
             "temperature": 0.7,
             # Cap the output; voice passes a short cap, text chat a longer one.

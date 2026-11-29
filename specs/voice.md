@@ -44,6 +44,9 @@ the voice-call session state machine (docs/voice-call.md).
 
 - Compose env: `OLLAMA_URL`, `FALLBACK_OLLAMA_URL`, `FALLBACK_MODEL`,
   `MEMORY_URL`, `WHISPER_MODEL`, `JARVIS_VOICE`, `LISTEN_PORT`.
+- `CHAT_SLOT_ID` (optional, unset in the container): the llama.cpp slot
+  every brain chat body is pinned to — `chat_payload` sends it as
+  `id_slot`, default 0 (ELR-122).
 - `env_file`: `~/.config/jarvis/local.env`, then
   `/opt/jarvis-voice/auth-off.env` (auth is off because the HA integration
   sends no credentials).
