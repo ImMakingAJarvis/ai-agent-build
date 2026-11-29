@@ -138,6 +138,39 @@ func TestSlotFlag(t *testing.T) {
 	})
 }
 
+// TestJarvisReplyStillPinned (ELR-120): after the CHAT_SLOT_ID reader
+// moved to models.ChatSlotFromEnv, the reply must still be pinned to the
+// slot CHAT_SLOT_ID names.
+func TestJarvisReplyStillPinned(t *testing.T) {
+	var gotIDSlot any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		gotIDSlot = body["id_slot"]
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"still pinned"}}]}`)
+	}))
+	defer srv.Close()
+
+	t.Setenv("CHAT_SLOT_ID", "4")
+	slotID := slotFlag("") // --slot unset: the env reader
+	if slotID != 4 {
+		t.Fatalf("slotFlag = %d, want 4 (CHAT_SLOT_ID)", slotID)
+	}
+	out, err := replyToEngine(srv.URL, "jarvis-brain", slotID,
+		[]chatMessage{{Role: "user", Content: "hello"}}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("replyToEngine: %v", err)
+	}
+	if out != "still pinned" {
+		t.Errorf("reply = %q, want %q", out, "still pinned")
+	}
+	if gotIDSlot != float64(4) {
+		t.Errorf("id_slot = %v, want 4 (CHAT_SLOT_ID)", gotIDSlot)
+	}
+}
+
 func TestReadLocalEnv(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "local.env"),

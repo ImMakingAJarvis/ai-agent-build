@@ -53,8 +53,8 @@ while IFS='|' read -r caller file pin_pat reach_pat how; do
         printf '%s|%s|unpinned|%s\n' "$caller" "$(first_hit "$reach_pat" "$file")" "$how"
     fi
 done <<'EOF'
-cmd/worker|cmd/worker/main.go||11434|planworker.NewClientEngine -> models.Client.Chat (no id_slot)
-internal/planworker|internal/planworker/engine.go||C.Chat(|models.Client.Chat via ClientEngine (no id_slot)
+cmd/worker|cmd/worker/main.go|CHAT_SLOT_ID|11434|planworker.NewClientEngine -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)
+internal/planworker|internal/planworker/engine.go|ChatSlot(|C.Chat(|models.Client.ChatSlot via ClientEngine (id_slot = CHAT_SLOT_ID)
 cmd/jarvis-ha|cmd/jarvis-ha/main.go||11434|GET /v1/models model poll only (no chat)
 scripts/voice_service.py|scripts/voice_service.py||/v1/chat/completions|POST /v1/chat/completions with voice tools (no id_slot)
 cmd/jarvis-chat|cmd/jarvis-chat/main.go|ChatSlot:|SetOllamaClient|hermes ChatSlot: chatSlotID() (CHAT_SLOT_ID, default 1)

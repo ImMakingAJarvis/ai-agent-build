@@ -96,3 +96,29 @@ func TestChatSlotNoChoices(t *testing.T) {
 		t.Fatal("expected error on empty choices")
 	}
 }
+
+// TestChatSlotFromEnvDefault (ELR-120): without CHAT_SLOT_ID the
+// reserved chat slot is the default 1.
+func TestChatSlotFromEnvDefault(t *testing.T) {
+	t.Setenv("CHAT_SLOT_ID", "")
+	if got := ChatSlotFromEnv(); got != 1 {
+		t.Errorf("ChatSlotFromEnv() = %d, want 1 (default)", got)
+	}
+}
+
+// TestChatSlotFromEnvValue (ELR-120): CHAT_SLOT_ID names the slot;
+// non-positive or non-numeric values fall back to the default.
+func TestChatSlotFromEnvValue(t *testing.T) {
+	for env, want := range map[string]int{"2": 2, "42": 42} {
+		t.Setenv("CHAT_SLOT_ID", env)
+		if got := ChatSlotFromEnv(); got != want {
+			t.Errorf("CHAT_SLOT_ID=%s: ChatSlotFromEnv() = %d, want %d", env, got, want)
+		}
+	}
+	for _, env := range []string{"0", "-3", "abc"} {
+		t.Setenv("CHAT_SLOT_ID", env)
+		if got := ChatSlotFromEnv(); got != 1 {
+			t.Errorf("CHAT_SLOT_ID=%s: ChatSlotFromEnv() = %d, want 1 (default)", env, got)
+		}
+	}
+}
