@@ -1,0 +1,157 @@
+// Package web is the web shell for the runtime pages (card ELR-126,
+// M4.8c): the skeleton every page uses. It reads only the loopd API —
+// through a Client, with the bearer token added server side, so the
+// browser never holds it — and is loopback only: LoopbackOnly answers
+// 403 for a RemoteAddr that is not 127.0.0.1 or ::1, and for any
+// request carrying an X-Forwarded-For header. Templates and static
+// files are embedded with go:embed (no Node build step, no CDN); every
+// <time datetime> is rewritten client side with moment into the viewer's
+// local timezone.
+//
+// Page templates build on templates/layout.html: the layout's header
+// (title, the Overview | Waiting nav, the as-of stamp) wraps a "content"
+// block it defines with a placeholder, and a page template redefines
+// "content" (a template parsed later wins, so the page's content
+// replaces the placeholder). pageTemplates parses the layout with every
+// page template in the embed: executing the root renders the whole
+// document, executing the "content" template renders a page's fragment —
+// the <main> block a ?fragment=1 refresh swaps in, with no layout.
+package web
+
+import (
+	"context"
+	"embed"
+	"html/template"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"time"
+)
+
+//go:embed templates/*.html static/*
+var assets embed.FS
+
+// pageTemplates is the layout together with every page template in the
+// embed (see the package comment for the content-block rule).
+var pageTemplates = template.Must(template.ParseFS(assets, "templates/*.html"))
+
+// staticFiles is the embedded static directory (ui.css, moment.min.js).
+var staticFiles = mustSub(assets, "static")
+
+func mustSub(fsys fs.FS, dir string) fs.FS {
+	sub, err := fs.Sub(fsys, dir)
+	if err != nil {
+		// The embed pattern is static in this package; this cannot fail.
+		panic(err)
+	}
+	return sub
+}
+
+// Client is what the pages read from the loopd API (card ELR-126): the
+// two one-shot read endpoints of card ELR-125 (M4.8b) and the event
+// stream (M4.1d).
+type Client interface {
+	Overview(ctx context.Context) (Overview, error)
+	Waiting(ctx context.Context) (Waiting, error)
+	Events(ctx context.Context) (io.ReadCloser, error)
+}
+
+// PageData is what the shell templates receive: AsOf is the render time
+// (RFC3339) the layout's stamp shows, rewritten client side into the
+// viewer's local timezone.
+type PageData struct {
+	AsOf string
+}
+
+// uiPage serves GET /ui/: the shell page — the layout with its default
+// content block (card ELR-126). Card ELR-127 (M4.8d) replaces its
+// content with the Overview page.
+type uiPage struct {
+	client Client
+}
+
+func (p uiPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := pageTemplates.Execute(w, PageData{AsOf: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		http.Error(w, "render: "+err.Error(), http.StatusInternalServerError)
+	}
+}
+
+// New builds the web shell's root handler (card ELR-126): a mux for the
+// shell pages (/ui/), the embedded static files (/ui/static/) and the
+// event proxy (/ui/events), wrapped in LoopbackOnly.
+func New(c Client) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /ui/", uiPage{client: c})
+	mux.Handle("GET /ui/static/", http.StripPrefix("/ui/static/", http.FileServerFS(staticFiles)))
+	mux.HandleFunc("GET /ui/events", eventsProxy{client: c}.ServeHTTP)
+	return LoopbackOnly(mux)
+}
+
+// eventsProxy streams the loopd event stream to the browser unchanged
+// (card ELR-126): GET /ui/events forwards the Client's /v1/events body —
+// Content-Type text/event-stream, flushed per chunk — and ends when the
+// browser leaves. A loopd that is down gives 502 with a one-line page,
+// not a hang.
+type eventsProxy struct {
+	client Client
+}
+
+func (p eventsProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := p.client.Events(r.Context())
+	if err != nil {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusBadGateway)
+		io.WriteString(w, "<!doctype html><title>event stream down</title><p>The event stream is not available: loopd is down.</p>")
+		return
+	}
+	defer body.Close()
+	flusher, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	buf := make([]byte, 32<<10)
+	for {
+		n, rerr := body.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return // the browser left
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if rerr != nil {
+			return // the stream ended: loopd closed it, or the context went away
+		}
+	}
+}
+
+// LoopbackOnly answers 403 when the request does not come from the box
+// itself (card ELR-126): a RemoteAddr that is not 127.0.0.1 or ::1, or
+// any X-Forwarded-For header — the shell is not behind a proxy, and one
+// that claims to be gets no page.
+func LoopbackOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header["X-Forwarded-For"] != nil {
+			forbidden(w)
+			return
+		}
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil || !isLoopback(host) {
+			forbidden(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func forbidden(w http.ResponseWriter) {
+	http.Error(w, "loopback only", http.StatusForbidden)
+}

@@ -233,6 +233,27 @@ so a crashed agent-run round releases the slot on its own.
   `job`, `approval_id`, the approval's `hash` and a one-line
   `summary` of the call in the data (the only text a watcher sees; the
   Redactor passes it through like every other event).
+- Web shell (ELR-126, M4.8c): `runtime/web` — the skeleton every
+  runtime page uses. `web.Client` (`web.NewHTTPClient(baseURL, token,
+  hc)`, a nil `hc` uses `http.DefaultClient`) reads only the loopd API —
+  `Overview`/`Waiting` (the M4.8b JSON, decoded into the client's
+  mirror types) and `Events` (the M4.1d stream body) — with the bearer
+  token added server side, so the browser never holds it.
+  `web.New(c)` builds a loopback-only mux: `GET /ui/` (the shell page,
+  the embedded `templates/layout.html` — the header with the
+  Overview | Waiting nav and the as-of stamp, wrapping a "content" block
+  the page templates redefine; the root template renders the whole
+  document, the `content` template a page's `<main>` fragment for the
+  `?fragment=1` swap), `GET /ui/static/` (the embedded `ui.css` — the
+  approved mock-up style — and `moment.min.js`, vendored, no CDN) and
+  `GET /ui/events` (streams the M4.1d `/v1/events` body unchanged —
+  `text/event-stream`, flushed per chunk — ending when the browser
+  leaves; loopd down answers 502 with a one-line page, not a hang).
+  `web.LoopbackOnly(next)` answers 403 when the RemoteAddr is not
+  127.0.0.1 or ::1, or when an `X-Forwarded-For` header is present.
+  Every `<time datetime>` is rewritten client side with moment into the
+  viewer's local timezone. Not yet mounted in `cmd/loopd` — card
+  ELR-129 (M4.8g) mounts it at `/ui/` on the same listener.
 
 ## Configuration
 
