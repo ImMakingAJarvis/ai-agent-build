@@ -46,7 +46,7 @@ func newHermesRunner(botCfg config.BotConfig) *hermesRunner {
 		Model:       modelName,
 		MaxHistory:  20,
 		AccessLevel: botCfg.AccessLevel,
-		ChatSlot:    chatSlotID(),
+		ChatSlot:    models.ChatSlotFromEnv(),
 	})
 
 	// Inject the Ollama client.
