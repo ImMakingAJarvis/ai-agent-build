@@ -491,3 +491,7 @@ card ELR-100), hence the docker cp.
   ELR-100); Recover plus resume (card M8.5) adopts or reports them
   lost at the next start, and the deploy guard (ELR-99) refuses a
   graceful restart while ops run.
+- The `/ui/` pages show 502 when loopd's API is down: the shell's HTTP
+  client reads the API through the daemon's own loopback address, and a
+  failed fetch renders the one-line 502 page instead of the overview.
+  The pages are loopback only until login exists (card ELR-129).
