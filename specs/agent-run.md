@@ -36,6 +36,16 @@ uses the job spec's driver), and runs one Claude Code round through
 `jarvis-jobs run`. Each round prompt = the stage-3 brief for the driver +
 MACHINE SNAPSHOT + CAPABILITIES + MAILBOX + the job (plus CONTINUATION or
 RESUME blocks when the job was parked or preempted).
+Slot 0 is shared with the loop runtime until M5 (card ELR-118, M4.5c):
+while a local job this loop started is claimed or running with a live
+PID, loopd's scheduler idles over it — it claims nothing and starts no
+tick (`Store.LocalRunning` gates `Step`) — and the runtime hold marker
+(`specs/loopd.md`) is what marks the runtime's own unfinished work on
+the other side of the same slot. A dead-PID local job does not hold the
+slot, so a crashed round releases it. Failure mode from this side: a
+local job stuck running with a live PID starves the loop runtime —
+loopd idles forever rather than taking the engine away, so the stuck
+job must be finished or killed for runtime work to resume.
 
 ## Interfaces
 

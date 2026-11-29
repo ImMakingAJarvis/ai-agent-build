@@ -65,6 +65,18 @@ tool call), the runtime writes the finish through the same
 to 500 chars, the first GitHub PR link found in the task's messages
 (else empty), the loop as its driver, and `finished_at` plus the
 duration.
+Slot 0 is shared with agent-run until M5 (card ELR-118, M4.5c): while a
+live local job runs — `Store.LocalRunning`, a claimed or running job
+whose RanWith is `local` with an alive PID, the same alive rule `Claim`
+uses to recover dead claims — Step claims nothing and starts no tick,
+so the scheduler sleeps the growing idle and the runtime hold marker
+(above) is the only thing agent-run's side sees. Ops already running
+keep going and their results still land through `HandleOpDone`, which
+the gate does not touch; once the local job finishes, the next step
+claims or ticks as usual. Failure mode: a local job stuck claimed or
+running with a live PID starves the runtime indefinitely — the daemon
+idles forever, never fails over; a dead-PID local job does not count,
+so a crashed agent-run round releases the slot on its own.
 
 ## Interfaces
 
