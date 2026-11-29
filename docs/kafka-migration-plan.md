@@ -320,7 +320,13 @@ and compares dead-queue arrivals (mgmt counters minus the first-sweep
 baseline) against them. `jarvis-kq parity` exits 1 when any family has
 an unmatched would-do or an inversion; the dashboard tile shows the
 gate line. Dedupe by message id (§7.2) makes restarts and replays
-idempotent.
+idempotent. Two traffic classes never produce a matching `job.*` event,
+so the first re-baseline (2026-11-29) showed 90 false-positive stales
+(63 cap + 27 jobs): live `go test` capability traffic and plane
+background runs (envelope id ≠ the item-id key of their event). Both are
+now excluded per-family (`ExcludeTopic`/`ExcludeID`, counted in `Excluded`,
+not gated — phase-1 parity still covers their fidelity) and the gate was
+re-baselined green.
 
 **Phase 3 — per-family cut-over.** Each family flips with an env
 switch (`KQUEUE_<FAMILY>=on|off`, default off) read by
