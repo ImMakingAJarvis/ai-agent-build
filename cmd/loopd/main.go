@@ -33,14 +33,15 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lock"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/loop"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
-	"github.com/ImMakingAJarvis/ai-agent-build/runtime/web"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/tools"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/web"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/workspace"
 )
 
@@ -197,6 +198,33 @@ func newDeps(cfg config.Config) (deps, error) {
 	}
 	red := redact.New(redactValues)
 
+	// The hooks (card ELR-132, M4.9c): the .claude/settings.json of the
+	// task workdir — the daemon's own working directory, the checkout
+	// the daemon runs from — is loaded once at start. A missing file
+	// leaves the hooks off; a file that does not parse fails the start,
+	// like any other config error. Hook commands run with the daemon's
+	// environment, the known secret values redacted like any other tool
+	// output, and a default 60s timeout so a hung hook cannot hold its
+	// tick forever.
+	workdir, werr := os.Getwd()
+	if werr != nil {
+		return deps{}, fmt.Errorf("loopd: workdir: %w", werr)
+	}
+	hookSettings, herr := hooks.LoadSettings(filepath.Join(workdir, ".claude", "settings.json"))
+	if herr != nil {
+		return deps{}, herr
+	}
+	hookEnv := make([]string, 0, len(os.Environ()))
+	for _, kv := range os.Environ() {
+		hookEnv = append(hookEnv, red.Apply(kv))
+	}
+	hooksRunner := &hooks.Runner{
+		Settings:       hookSettings,
+		Dir:            workdir,
+		Env:            hookEnv,
+		DefaultTimeout: 60 * time.Second,
+	}
+
 	// The loop records into its private registry, served at /metrics —
 	// the same registry the skeleton already served (card ELR-33).
 	m, metrics := loop.NewMetrics()
@@ -221,6 +249,7 @@ func newDeps(cfg config.Config) (deps, error) {
 		Now:      time.Now,
 		Metrics:  m,
 		Redact:   red.Apply,
+		Hooks:    hooksRunner,
 		Publish: func(jobID, typ string, data map[string]string) {
 			var raw []byte
 			if data != nil {

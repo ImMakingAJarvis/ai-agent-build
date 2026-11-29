@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"path"
 	"regexp"
@@ -199,6 +200,11 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 	}
 	cs := job.State
 	cs.Tokens = tokens
+	// stopNote carries the Stop hook's block note into the post-checkpoint
+	// step (card ELR-132): set when the finish step is blocked, the note
+	// replaces emptyReplyNote as the user message appended after the
+	// checkpoint.
+	stopNote := ""
 	switch {
 	case len(tickOps) > 0:
 		cs.Status = agentjob.Waiting
@@ -228,12 +234,51 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 		cs.WaitReason = agentjob.WaitOperation
 		outcome = tickOutcomeToolCalls
 	case strings.TrimSpace(reply.Content) != "":
-		// The job is done (card ELR-113): the finish is written through
-		// the Checkpoint's SetStatus — the same call jarvis-jobs finish
-		// uses — with the summary clipped, the first PR link in the
-		// task's messages, and the loop's own bookkeeping.
 		cs.Status = agentjob.Done
 		cs.WaitReason = ""
+		// The model claims the job is done (card ELR-113). A Stop hook,
+		// when one is configured, gets the last word (card ELR-132): it
+		// runs with the job id as its session and stop_hook_active set
+		// from the second consecutive block on — the same field Claude
+		// Code sends, the one the notes hook reads. A block keeps the
+		// task going with the hook's reason as a user note; after
+		// MaxStopBlocks consecutive blocks the task is finished as
+		// failed with the hook's last reason, so a hook that never lets
+		// go cannot loop it forever.
+		if l.deps.Hooks != nil {
+			blocks, herr := l.stopBlocks(jobID)
+			if herr != nil {
+				giveBack()
+				return herr
+			}
+			res, herr := l.deps.Hooks.Run(ctx, "Stop", map[string]any{
+				"session_id":       jobID,
+				"stop_hook_active": blocks > 0,
+			})
+			if herr != nil {
+				giveBack()
+				return herr
+			}
+			if res.Blocked {
+				if blocks+1 >= l.deps.Config.MaxStopBlocks {
+					cs.Status = agentjob.Failed
+					cs.Error = fmt.Sprintf("stop hook blocked the finish %d times in a row: %s",
+						blocks+1, clip500(strings.TrimSpace(res.Reason)))
+					outcome = tickOutcomeError
+				} else {
+					cs.Status = agentjob.Ready
+					stopNote = stopBlockNote(res.Reason)
+					outcome = tickOutcomeError
+				}
+			}
+		}
+		if cs.Status != agentjob.Done {
+			break
+		}
+		// The job is done: the finish is written through the
+		// Checkpoint's SetStatus — the same call jarvis-jobs finish
+		// uses — with the summary clipped, the first PR link in the
+		// task's messages, and the loop's own bookkeeping.
 		cs.Summary = clip500(reply.Content)
 		cs.PRURL = l.firstPRURL(jobID, reply.Content)
 		cs.RanWith = agentjob.DriverLoop
@@ -261,7 +306,14 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 		return err
 	}
 	if cs.Status == agentjob.Ready {
-		if err := l.appendUserNote(jobID, emptyReplyNote); err != nil {
+		// The job goes back to ready; a note tells the model why. The
+		// Stop hook's block note replaces the empty-reply note when the
+		// finish step was what got blocked (card ELR-132).
+		note := emptyReplyNote
+		if stopNote != "" {
+			note = stopNote
+		}
+		if err := l.appendUserNote(jobID, note); err != nil {
 			l.deps.Slots.Release(lease, tokens)
 			return err
 		}
@@ -273,7 +325,7 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 
 	// Start the tools, one Runner call per op.
 	for _, op := range tickOps {
-		if err := l.startOp(jobID, op); err != nil {
+		if err := l.startOp(ctx, jobID, op); err != nil {
 			return err
 		}
 	}
@@ -286,7 +338,7 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 // started_at and handed to the Runner, which reports the result through
 // HandleOpDone. The tool's OnPID callback records the command's PID on
 // the op, so a restart can adopt the process (card m3-1b).
-func (l *Loop) startOp(jobID string, op agentjob.LoopOp) error {
+func (l *Loop) startOp(ctx context.Context, jobID string, op agentjob.LoopOp) error {
 	var argsObj map[string]any
 	if err := json.Unmarshal(op.Args, &argsObj); err != nil {
 		// A call whose arguments are not a JSON object is not started
@@ -322,6 +374,32 @@ func (l *Loop) startOp(jobID string, op agentjob.LoopOp) error {
 			})
 		}
 		return l.parkForApproval(jobID, op)
+	}
+	// The PreToolUse hook (card ELR-132): with a runner configured, the
+	// matching hooks run before the op starts. A block is an immediate
+	// failure with the hook's reason as the op's result — the same shape
+	// as the unknown-tool failure above, so the model reads it on the
+	// next tick — and the op never starts. It fires for the model's tool
+	// calls only: the runtime's internal ops (the after_edit check)
+	// answer no call and no hook gates them.
+	if l.deps.Hooks != nil && op.ToolCallID != "" {
+		res, herr := l.deps.Hooks.Run(ctx, "PreToolUse", map[string]any{
+			"tool_name":  op.Tool,
+			"tool_input": argsObj,
+		})
+		if herr != nil {
+			return herr
+		}
+		if res.Blocked {
+			reason := strings.TrimSpace(res.Reason)
+			if reason == "" {
+				reason = "blocked by a PreToolUse hook"
+			}
+			return l.HandleOpDone(jobID, op.ID, ops.Result{
+				Status: agentjob.OpFailed,
+				Error:  reason,
+			})
+		}
 	}
 	now := l.deps.Now()
 	op.Status = agentjob.OpRunning
