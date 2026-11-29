@@ -8,6 +8,7 @@
 package loop
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
@@ -63,7 +64,7 @@ func (l *Loop) recoverJob(jobID string) error {
 				return err
 			}
 		case agentjob.OpPending:
-			if err := l.startOp(jobID, op); err != nil {
+			if err := l.startOp(context.Background(), jobID, op); err != nil {
 				return err
 			}
 		}

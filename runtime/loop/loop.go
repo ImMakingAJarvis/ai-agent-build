@@ -29,6 +29,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
@@ -74,6 +75,13 @@ type Deps struct {
 	// of the files cannot change a running task's prefix. nil = the
 	// prompt starts with the fixed system message, as before.
 	Instructions func(workdir string) (string, error)
+
+	// Hooks runs the .claude/settings.json hook commands a tick
+	// triggers (card ELR-132, M4.9c): a PreToolUse hook may stop a tool
+	// call before it starts, and a Stop hook may hold a task back from
+	// the finish step (its blocks are capped by Config.MaxStopBlocks).
+	// nil = no hooks; the loop runs as before.
+	Hooks *hooks.Runner
 }
 
 // Loop interleaves the ticks of the ready jobs.
@@ -299,7 +307,7 @@ func (l *Loop) HandleOpDone(jobID, opID string, res ops.Result) error {
 		return nil // the other finishing op's check op is running; it wakes the job
 	}
 	if chk.ID != "" {
-		return l.startOp(jobID, chk)
+		return l.startOp(context.Background(), jobID, chk)
 	}
 	j, err := l.deps.Store.Get(jobID)
 	if err != nil {

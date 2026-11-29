@@ -22,16 +22,21 @@ type Config struct {
 		URL     string `yaml:"url"`
 		SlotDir string `yaml:"slot_dir"`
 	} `yaml:"engine"`
-	Slots                   []int    `yaml:"slots"`
-	SnapshotMinTokens       int      `yaml:"snapshot_min_tokens"`
-	InlineWaitMS            int      `yaml:"inline_wait_ms"`
-	SpillBytes              int      `yaml:"spill_bytes"`
-	MaxTicks                int      `yaml:"max_ticks"`
-	MaxTaskTokens           int      `yaml:"max_task_tokens"`
-	MaxBadReplies           int      `yaml:"max_bad_replies"`
-	RepeatWarn              int      `yaml:"repeat_warn"`
-	RepeatFail              int      `yaml:"repeat_fail"`
-	MaxAcceptanceFails      int      `yaml:"max_acceptance_fails"`
+	Slots              []int `yaml:"slots"`
+	SnapshotMinTokens  int   `yaml:"snapshot_min_tokens"`
+	InlineWaitMS       int   `yaml:"inline_wait_ms"`
+	SpillBytes         int   `yaml:"spill_bytes"`
+	MaxTicks           int   `yaml:"max_ticks"`
+	MaxTaskTokens      int   `yaml:"max_task_tokens"`
+	MaxBadReplies      int   `yaml:"max_bad_replies"`
+	RepeatWarn         int   `yaml:"repeat_warn"`
+	RepeatFail         int   `yaml:"repeat_fail"`
+	MaxAcceptanceFails int   `yaml:"max_acceptance_fails"`
+	// MaxStopBlocks is how many consecutive Stop hook blocks a task may
+	// survive before the loop finishes it as failed with the hook's
+	// last reason (card ELR-132, M4.9c) — a hook that never lets go
+	// cannot loop the task forever.
+	MaxStopBlocks           int      `yaml:"max_stop_blocks"`
 	AfterEdit               []string `yaml:"after_edit"`
 	AfterEditTimeoutSeconds int      `yaml:"after_edit_timeout_seconds"`
 	// Approval is the parking the loop does for a tool call Decide wants a
@@ -105,6 +110,7 @@ func Default() Config {
 	c.RepeatWarn = 3
 	c.RepeatFail = 5
 	c.MaxAcceptanceFails = 5
+	c.MaxStopBlocks = 5
 	c.AfterEditTimeoutSeconds = 300
 	c.ApprovalExpiryHours = 24
 	c.ApprovalRemindMinutes = 60
@@ -189,6 +195,9 @@ func (c Config) Validate() error {
 	}
 	if c.MaxAcceptanceFails < 0 {
 		return fmt.Errorf("max_acceptance_fails: %d is negative", c.MaxAcceptanceFails)
+	}
+	if c.MaxStopBlocks < 1 {
+		return fmt.Errorf("max_stop_blocks: %d must be at least 1", c.MaxStopBlocks)
 	}
 	if c.AfterEditTimeoutSeconds < 0 {
 		return fmt.Errorf("after_edit_timeout_seconds: %d is negative", c.AfterEditTimeoutSeconds)

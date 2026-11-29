@@ -85,6 +85,21 @@ claims or ticks as usual. Failure mode: a local job stuck claimed or
 running with a live PID starves the runtime indefinitely — the daemon
 idles forever, never fails over; a dead-PID local job does not count,
 so a crashed agent-run round releases the slot on its own.
+The loop runs the hook layer (cards ELR-131, ELR-132; M4.9b/c):
+`Deps.Hooks` is the `runtime/hooks` runner built from the daemon's
+`.claude/settings.json` (ELR-131: exit 2 blocks with the stderr
+reason, `{"decision":"block"}` on stdout also blocks, an empty matcher
+matches everything; a nil runner runs the loop as before). Before every
+model tool call the tick runs the `PreToolUse` hook (the runtime's
+internal ops answer no call and no hook gates them): a block records
+the op failed with the hook's reason as its result and the model sees
+it as a tool message on the next tick — the op never starts. Before a
+tick that finishes the job the loop runs the `Stop` hook with
+`{session_id, stop_hook_active}` (`stop_hook_active` true from the
+second consecutive block on): a block appends the reason as a user
+message and the task keeps going, and after `max_stop_blocks`
+consecutive blocks the task is finished as failed with the last
+reason.
 
 ## Interfaces
 
@@ -336,6 +351,9 @@ so a crashed agent-run round releases the slot on its own.
     `KEY=value` file at `$JARVIS_DISCORD_ENV` (default
     `~/.config/jarvis/discord.env`) for the vars not set; when they are
     unusable the approver logs and stays off — the daemon still runs.
+  - `max_stop_blocks` — how many consecutive `Stop` hook blocks (card
+    ELR-132, M4.9c) a task may survive before the loop finishes it as
+    failed; default 5, must be at least 1.
 - No compose profile since ELR-100 (M4.1h): it starts with plain
   `docker compose up -d`.
 - `read_only: true` and `tmpfs: /tmp` (card ELR-105, M4.2e): the
@@ -511,3 +529,7 @@ card ELR-100), hence the docker cp.
   built (card ELR-130): `runtime/instructions.Load` errors naming the
   file and the tick fails — a missing workdir CLAUDE.md or AGENTS.md is
   not an error.
+- A `Stop` hook that never lets go (card ELR-132): after
+  `max_stop_blocks` consecutive blocks the task is finished as failed
+  with the hook's last reason in its error — a hook that always blocks
+  cannot loop a task forever.
