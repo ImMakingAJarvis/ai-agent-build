@@ -39,6 +39,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/web"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/tools"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/workspace"
 )
@@ -277,7 +278,7 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 		}
 	}
 
-	srv := &http.Server{Addr: listen, Handler: d.handler(token)}
+	srv := &http.Server{Addr: listen, Handler: d.handler(token, listen)}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", listen, err)
@@ -387,14 +388,19 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 	return nil
 }
 
-// handler is the daemon's root handler: the API's guarded mux, plus the
-// loop's private /metrics registry (the skeleton's route, kept). The
-// overview's hooks (card ELR-125) are nil when the deps carry no slot
-// manager or engine — a test-built deps does — so the endpoints answer
-// empty lists instead of panicking.
-func (d deps) handler(token string) http.Handler {
+// handler is the daemon's root handler: the API's guarded mux, the
+// loop's private /metrics registry (the skeleton's route, kept), and the
+// web shell at /ui/ (card ELR-129, M4.8f) — the loopback-only pages,
+// reading the API through the daemon's own loopback listener, so the
+// browser never holds the bearer token. The API's Guard still protects
+// /v1; /ui has its own loopback guard. The overview's hooks (card
+// ELR-125) are nil when the deps carry no slot manager or engine — a
+// test-built deps does — so the endpoints answer empty lists instead of
+// panicking.
+func (d deps) handler(token, listen string) http.Handler {
 	root := http.NewServeMux()
 	root.Handle("GET /metrics", promhttp.HandlerFor(d.metrics, promhttp.HandlerOpts{}))
+	root.Handle("/ui/", web.LoopbackOnly(web.New(web.NewHTTPClient("http://127.0.0.1:"+listenPort(listen), token, nil))))
 	var slotsFn func() map[int]string
 	if d.slots != nil {
 		slotsFn = d.slots.Warm
