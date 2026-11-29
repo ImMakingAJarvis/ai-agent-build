@@ -1,0 +1,24 @@
+{{define "content"}}
+<main>
+<section id="shell"><h2>Runtime</h2>
+<p class="note">The runtime pages are being built. The Overview and Waiting pages follow.</p>
+</section>
+</main>
+{{end}}
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Runtime</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/ui/static/ui.css"></head><body>
+<header><h1>Runtime</h1>
+<nav><a href="/ui/">Overview</a><a href="/ui/waiting">Waiting</a></nav>
+<span class="stamp">as of <time datetime="{{.AsOf}}">{{.AsOf}}</time></span></header>
+{{template "content" .}}
+<script src="/ui/static/moment.min.js"></script>
+<script>
+document.querySelectorAll('time[datetime]').forEach(function (el) {
+  var m = window.moment(el.getAttribute('datetime'));
+  if (m.isValid()) {
+    el.textContent = m.format('MMM D, h:mm a');
+  }
+});
+</script></body></html>
