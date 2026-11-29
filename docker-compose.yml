@@ -826,11 +826,20 @@ services:
       # so in-container builds and tests keep working.
       GOCACHE: /tmp/gocache
       GOMODCACHE: /tmp/gomodcache
+      # The jarvis CLIs (card ELR-133, M4.9d): the repo root is the image
+      # workdir (the notes mount under it), the notes dir is the mount,
+      # and the memory graph is the compose service, not 127.0.0.1.
+      JARVIS_REPO_DIR: /opt/jarvis
+      JARVIS_AGENT_NOTES_DIR: /opt/jarvis/notes/agent
+      MEMORY_URL: "http://memory:8101"
     ports:
       - "127.0.0.1:9110:9110"
-    # The three writable mounts (card ELR-105, M4.2e): the job store, the
+    # Writable mounts (card ELR-105, M4.2e): the job store, the
     # task-worktree root (workspace.root, default /var/lib/jarvis/workspaces)
-    # and the engine slot dir (engine.slot_dir, default /var/lib/jarvis/slots).
+    # and the engine slot dir (engine.slot_dir, default /var/lib/jarvis/slots);
+    # since card ELR-133 (M4.9d) also the repo's notes dir (jarvis-notes
+    # and the hook scripts work inside the container) and the kanban data
+    # dir — already covered by the job-store mount (~/.local/share/jarvis).
     read_only: true
     tmpfs:
       - /tmp
@@ -839,6 +848,14 @@ services:
       - /var/lib/jarvis/workspaces:/var/lib/jarvis/workspaces
       - /var/lib/jarvis/slots:/var/lib/jarvis/slots
       - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/loopd/token:ro
+      # The repo's notes dir (card ELR-133): jarvis-notes writes
+      # notes/agent/*.md and the hooks read notes/conversations, all
+      # under the image workdir /opt/jarvis.
+      - /home/agent/ai-agent-build/notes:/opt/jarvis/notes
+      # The Discord creds for jarvis-discord (card ELR-133): the CLI's
+      # default $JARVIS_DISCORD_ENV path. Names only — no values in the
+      # compose file or the image (the Plane keys come from env_file).
+      - /home/agent/.config/jarvis/discord.env:/home/agent/.config/jarvis/discord.env:ro
     # loopd.shutdown_grace_seconds (default 60) + 10s headroom for the
     # HTTP shutdown and the lock release. Raise it with the config if
     # the grace is raised.
