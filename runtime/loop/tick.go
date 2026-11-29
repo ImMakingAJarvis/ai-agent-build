@@ -517,11 +517,13 @@ func (l *Loop) ask(ctx context.Context, jobID string, slotNum int) (engine.Messa
 	return reply, promptTok, outputTok, err
 }
 
-// prompt builds the messages of one tick: the fixed system message, the
-// job's instructions, then one engine.Message per saved LoopMessage.
-// The first two messages are byte-identical on every tick of the same
-// job (the engine's prompt cache depends on it): nothing that changes —
-// no time, no status — goes in them.
+// prompt builds the messages of one tick: the instruction text (card
+// ELR-130, when Deps.Instructions is set), the fixed system message,
+// the job's instructions, then one engine.Message per saved
+// LoopMessage. The fixed prefix is byte-identical on every tick of the
+// same job (the engine's prompt cache depends on it): the instruction
+// text is computed once per job and kept, and nothing that changes —
+// no time, no status — goes in it.
 func (l *Loop) prompt(jobID string) ([]engine.Message, error) {
 	j, err := l.deps.Store.Get(jobID)
 	if err != nil {
@@ -530,6 +532,15 @@ func (l *Loop) prompt(jobID string) ([]engine.Message, error) {
 	msgs := []engine.Message{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: j.Spec.Instructions},
+	}
+	if l.deps.Instructions != nil {
+		text, err := l.instructionsFor(jobID, j.Spec.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		if text != "" {
+			msgs = append([]engine.Message{{Role: "system", Content: text}}, msgs...)
+		}
 	}
 	saved, err := l.deps.Store.Messages(jobID)
 	if err != nil {
@@ -573,4 +584,26 @@ func (l *Loop) prompt(jobID string) ([]engine.Message, error) {
 		msgs = append(msgs, out)
 	}
 	return msgs, nil
+}
+
+// instructionsFor returns the instruction text (card ELR-130) for the
+// job, calling Deps.Instructions once and storing the result with the
+// job: a later edit of one of the instruction files does not change a
+// running task's prefix, so its prompt stays byte-identical tick to
+// tick and the engine's prompt cache holds.
+func (l *Loop) instructionsFor(jobID, workdir string) (string, error) {
+	l.instrMu.Lock()
+	defer l.instrMu.Unlock()
+	if l.instrText == nil {
+		l.instrText = map[string]string{}
+	}
+	if text, ok := l.instrText[jobID]; ok {
+		return text, nil
+	}
+	text, err := l.deps.Instructions(workdir)
+	if err != nil {
+		return "", err
+	}
+	l.instrText[jobID] = text
+	return text, nil
 }

@@ -22,7 +22,15 @@ the drain, waits up to `loopd.shutdown_grace_seconds` for the running
 tick and its ops, shuts the HTTP server down, and exits 0 (card ELR-98,
 M4.1f). Card ELR-6 (M1.1a) created the homes (`runtime/`, `cmd/loopd`,
 `cmd/loopctl`); since ELR-100 (M4.1h) it is a normal compose service —
-it starts with the stack, published on 127.0.0.1:9110 only. Before every
+it starts with the stack, published on 127.0.0.1:9110 only. The loop
+carries the instruction-text mechanism (card ELR-130, M4.9a): when
+`Deps.Instructions` is set, every tick's prompt opens with its text —
+`runtime/instructions` reads the `instruction_files` in order, then the
+CLAUDE.md and AGENTS.md of the task's working directory (symlinked
+duplicates once, files over 64 KiB cut and marked) and redacts the
+result — and the loop keeps the text once computed per task, so a later
+edit of a CLAUDE.md does not change a running task's prefix and the
+prompt stays byte-identical for the engine's prompt cache. Before every
 op the loop consults the permission layer (card ELR-107, M4.3b):
 `perm.Decide` allows the op, refuses it (the op fails at once, its tool
 result `denied: <the matching rule>`), or sends it to the owner (the op
@@ -306,6 +314,10 @@ so a crashed agent-run round releases the slot on its own.
     default `/home/agent/ai-agent-build`, must not be empty (card
     ELR-105); the daemon still reads the `LOOPD_REPO` env for the repo
     path (card ELR-104).
+  - `instruction_files` — the files the instruction text is assembled
+    from, in order, before the task workdir's CLAUDE.md and AGENTS.md
+    (card ELR-130, M4.9a); default empty, an empty-string entry is
+    rejected by `Validate`.
   - `approval_expiry_hours` — how long a parked approval waits before
     the sweep (card ELR-110) denies it `expired`; default 24, must not
     be negative (card ELR-107, M4.3b).
@@ -495,3 +507,7 @@ card ELR-100), hence the docker cp.
   client reads the API through the daemon's own loopback address, and a
   failed fetch renders the one-line 502 page instead of the overview.
   The pages are loopback only until login exists (card ELR-129).
+- A listed instruction file missing when a task's prompt is first
+  built (card ELR-130): `runtime/instructions.Load` errors naming the
+  file and the tick fails — a missing workdir CLAUDE.md or AGENTS.md is
+  not an error.

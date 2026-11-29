@@ -158,6 +158,11 @@ func (c Config) Validate() error {
 	if c.Engine.URL == "" {
 		return fmt.Errorf("engine.url: empty")
 	}
+	for i, f := range c.InstructionFiles {
+		if f == "" {
+			return fmt.Errorf("instruction_files[%d]: empty", i)
+		}
+	}
 	if c.SnapshotMinTokens < 0 {
 		return fmt.Errorf("snapshot_min_tokens: %d is negative", c.SnapshotMinTokens)
 	}
