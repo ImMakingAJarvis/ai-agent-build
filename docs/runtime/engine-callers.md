@@ -1,0 +1,97 @@
+# Engine callers — who talks to the brain
+
+The brain is the llama.cpp server in the `jarvis-engine` container,
+port 11434 (spec: `specs/engine.md`). It runs two parallel slots: slot
+0 is the work slot (build rounds), and the reserved chat slot is
+`CHAT_SLOT_ID` (default 1 — see `cmd/jarvis-reply/main.go`). A caller
+is **pinned** when its file reaches the engine through
+`models.Client.ChatSlot` / hermes `ChatSlot` or sends `id_slot` in the
+request; it is **unpinned** otherwise, and its requests take any idle
+slot.
+
+This page lists every caller of the brain. A test keeps the table true:
+`scripts/audit-engine-callers.sh` prints the table from the code, and
+`scripts/audit-engine-callers_test.sh` fails when the table below
+differs from the script's output, so the doc cannot drift.
+
+## Table
+
+<!-- audit-table:begin -->
+```
+cmd/worker|cmd/worker/main.go:476|unpinned|planworker.NewClientEngine -> models.Client.Chat (no id_slot)
+internal/planworker|internal/planworker/engine.go:59|unpinned|models.Client.Chat via ClientEngine (no id_slot)
+cmd/jarvis-ha|cmd/jarvis-ha/main.go:15|unpinned|GET /v1/models model poll only (no chat)
+scripts/voice_service.py|scripts/voice_service.py:740|unpinned|POST /v1/chat/completions with voice tools (no id_slot)
+cmd/jarvis-chat|cmd/jarvis-chat/main.go:151|pinned|hermes ChatSlot: chatSlotID() (CHAT_SLOT_ID, default 1)
+cmd/jarvis-reply|cmd/jarvis-reply/main.go:67|pinned|id_slot in the /v1/chat/completions body (CHAT_SLOT_ID or --slot, default 1)
+cmd/superagent|cmd/superagent/main.go:33|unpinned|superagent.OllamaModel -> models.Client.Chat (no id_slot)
+```
+<!-- audit-table:end -->
+
+## cmd/worker
+
+The worker's B2 planning pipeline reaches the brain through
+`planworker.NewClientEngine` (cmd/worker/main.go:541): the registry's
+:11434 endpoint is mapped to `ENGINE_URL`/`OLLAMA_URL` for the compose
+network, and every planning turn goes out as an unpinned
+`/v1/chat/completions` request. The worker's own `models.NewClient()`
+(main.go:77) is only the Ollama idle-unloader probe and sends no chat.
+
+Decision: pin the chat slot.
+
+## internal/planworker
+
+`ClientEngine.Chat` (internal/planworker/engine.go:59) is the adapter
+every local-engine planning call goes through. It wraps
+`models.Client.Chat`, which posts `/v1/chat/completions` without an
+`id_slot`, so planning turns take any idle slot. The cloud path
+(`API.Chat` in cloud.go) does not touch the brain.
+
+Decision: pin the chat slot.
+
+## cmd/jarvis-ha
+
+Publishes the Jarvis headline sensors to Home Assistant on an interval
+(`HA_ENGINE_URL`, default `http://localhost:11434`). It reaches the
+engine only to read which model is loaded — `ha.LoadedModel` GETs
+`/v1/models` and falls back to `/api/ps` — and sends no chat
+completions and no slot pin.
+
+Decision: pin the chat slot (it sends no chat today; the line keeps the
+poller on record if a chat path ever grows).
+
+## scripts/voice_service.py
+
+The voice/text chat service (port 8100). It resolves the brain through
+`OLLAMA_URL` (default `http://localhost:11434`) and sends each turn to
+`/v1/chat/completions` with the voice tool schema,
+`enable_thinking` off and a short `max_tokens` — but no `id_slot`, so
+voice turns take any idle slot.
+
+Decision: pin the chat slot.
+
+## cmd/jarvis-chat
+
+The Discord bot. It builds the hermes agent with
+`ChatSlot: chatSlotID()` (cmd/jarvis-chat/main.go:151; the second
+construction site is hermes_runner.go:49), and hermes routes its chat
+calls through `models.Client.ChatSlot`, sending `id_slot` for the slot
+`CHAT_SLOT_ID` names (default 1).
+
+## cmd/jarvis-reply
+
+Sends a single-line reply to the owner's prompt. It posts
+`/v1/chat/completions` with `id_slot` set from `--slot`, then
+`CHAT_SLOT_ID`, then the default 1 (cmd/jarvis-reply/main.go:67, 136)
+— the reserved chat slot, so a reply never queues behind the work
+slot's long round.
+
+## cmd/superagent
+
+The super agent loop (docs/superagent.md). It runs each step through
+`superagent.OllamaModel.Chat`, which adapts `models.Client.Chat` to
+the engine URL from `--engine`/`ENGINE_URL`/`OLLAMA_URL` (default
+`http://localhost:11434`) — an unpinned `/v1/chat/completions`
+request.
+
+Decision: pin the chat slot.
