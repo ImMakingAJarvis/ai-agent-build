@@ -248,7 +248,21 @@ so a crashed agent-run round releases the slot on its own.
   only the `content` template — the `<main>` block the page's script
   fetches and swaps in after every `/ui/events` event, so the page
   works without the script; read only — no forms, no approve button;
-  the root template renders the whole document), `GET /ui/static/`
+  the root template renders the whole document), `GET /ui/waiting` (the
+  Waiting page, ELR-128, M4.8e — `templates/waiting.html` redefines the
+  layout's "content" in its own template set, `waitingTemplates`,
+  because the last "content" parsed wins and the two pages must not
+  share one set: the five wait-reason groups in the API's fixed order,
+  empty ones shown as "none", and per task its id, title, how long it
+  has waited — a `<time datetime>` element carrying the ISO-8601
+  duration, the human rendering of the API's whole seconds as the
+  visible fallback — and its snapshot location: file, comma-formatted
+  tokens and bytes, tier as a coloured tag (warm ok / cold warn /
+  archived bad), live from `GET /v1/waiting`; a Client error renders a
+  banner in the page, not a 500; `?fragment=1` executes only the
+  `content` template — the `<main>` block the page's script fetches and
+  swaps in after every `/ui/events` event, so the page works without
+  the script; read only — no forms), `GET /ui/static/`
   (the embedded `ui.css` — the
   approved mock-up style — and `moment.min.js`, vendored, no CDN) and
   `GET /ui/events` (streams the M4.1d `/v1/events` body unchanged —
