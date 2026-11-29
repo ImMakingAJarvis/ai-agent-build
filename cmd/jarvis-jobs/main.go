@@ -811,7 +811,10 @@ func confDir() string {
 // (cmd/resourced/stream.go) exists, driver-local jobs are skipped too:
 // a game wants the 4090 (brain-out pending, brain out, or brain coming
 // back) and a new local round would race the swap — the engine-down
-// skip covers the game itself, the marker covers the gap around it.
+// skip covers the game itself, the marker covers the gap around it. The
+// same skip applies while the loop runtime holds — loopd's marker plus
+// its loop.lock mean it has unfinished tasks, and a new local round
+// would start on slot 0 under the event loop (cards ELR-116/ELR-117).
 func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
 	exclude := map[string]bool{}
 	for {
@@ -831,6 +834,16 @@ func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
 		d := effectiveDriver(j)
 		if d == "local" && gameHoldActive() {
 			fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — a game holds the 4090 (it stays ready)\n", j.ID)
+			exclude[j.ID] = true
+			continue
+		}
+		// While the loop runtime has unfinished tasks — its marker present
+		// and its loop.lock still held (card ELR-116) — a new local round
+		// would start on slot 0 under the event loop. Skip driver-local
+		// jobs the way the game hold does; the other drivers never touch
+		// slot 0, so they are unaffected.
+		if d == "local" && agentjob.RuntimeHold(store.Dir()) {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — the loop runtime has unfinished tasks (it stays ready)\n", j.ID)
 			exclude[j.ID] = true
 			continue
 		}

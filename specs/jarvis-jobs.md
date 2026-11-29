@@ -101,6 +101,18 @@ event-loop runtime, which picks its own jobs through `Store.NextLoop`
 (specs/loopd.md). A loop job claimed by a live loopd is neither returned
 nor requeued by a `next` poll.
 
+## Runtime hold (local driver)
+
+While loopd has unfinished tasks it leaves the marker
+`<storeDir>/runtime.hold` (or `$JARVIS_RUNTIME_HOLD_FILE`) and holds
+`<storeDir>/loop.lock` (card ELR-116, M4.5a). `next` skips
+driver-local jobs while that hold is active — marker present AND the
+lock still held — printing `skipping <id> — the loop runtime has
+unfinished tasks (it stays ready)` to stderr; the job stays `ready`.
+A marker left by a crashed loopd holds nothing (the kernel dropped its
+flock). Only the local driver is held: sonnet, opus, igpu and
+superagent jobs are unaffected (card ELR-117, M4.5b).
+
 ## Failure modes
 
 - Installed from a feature branch that predated `requeue -driver`; the
