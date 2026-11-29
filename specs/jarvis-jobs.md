@@ -24,7 +24,10 @@ depends_on:
 the round runner: it builds the round prompt and runs the driver. Run
 order is class (fix → build → background, re-orderable) then priority
 then age; photo-tagged jobs run as code (`jarvis-photo`), not as a model
-round. `jarvis-notes` keeps the done/system/asked notes and pushes them
+round. `next` holds think-tagged jobs while any job is stalled in
+`waiting` past its wake deadline (`Store.StalledWaiting`) — the loop
+idles and the stall is surfaced instead of burning hours on idle filler
+while real work sits parked (chat-1795918219-4739). `jarvis-notes` keeps the done/system/asked notes and pushes them
 into memory.
 
 ## Interfaces

@@ -448,3 +448,50 @@ func TestStoreMigrationOldFormat(t *testing.T) {
 		t.Errorf("list = %d jobs err=%v", len(jobs), err)
 	}
 }
+
+// TestStalledWaiting: only waiting jobs past their wake deadline count as
+// stalled — the picker holds think jobs while one sits (chat-1795918219-4739).
+// Waiting jobs with no deadline wait by design and are not stalled.
+func TestStalledWaiting(t *testing.T) {
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "st1", Title: "stalled"})
+	ingest(t, s, Spec{ID: "st2", Title: "future"})
+	ingest(t, s, Spec{ID: "st3", Title: "done"})
+	ingest(t, s, Spec{ID: "st4", Title: "nodl"})
+
+	setRunning(t, s, "st1")
+	if err := s.Yield("st1", []string{"c1"}, time.Now().UTC().Add(time.Hour), "n"); err != nil {
+		t.Fatal(err)
+	}
+	setRunning(t, s, "st2")
+	if err := s.Yield("st2", []string{"c2"}, time.Now().UTC().Add(time.Hour), "n"); err != nil {
+		t.Fatal(err)
+	}
+	setRunning(t, s, "st3")
+	if err := s.SetStatus("st3", State{Status: Done}); err != nil {
+		t.Fatal(err)
+	}
+	setRunning(t, s, "st4")
+	if err := s.Yield("st4", []string{"c4"}, time.Now().UTC().Add(time.Hour), "n"); err != nil {
+		t.Fatal(err)
+	}
+	pastDeadline(t, s, "st1")
+	// st4 waits with no deadline at all: not stalled.
+	j4, err := s.Get("st4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j4.WaitUntil = nil
+	if err := writeJSON(filepath.Join(s.JobDir("st4"), "job.json"), j4.Spec); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.StalledWaiting(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := jobIDs(got)
+	if len(ids) != 1 || ids[0] != "st1" {
+		t.Fatalf("StalledWaiting = %v, want [st1]", ids)
+	}
+}

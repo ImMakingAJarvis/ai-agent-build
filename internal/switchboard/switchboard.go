@@ -434,38 +434,51 @@ func (sb *Switchboard) notify(ctx context.Context, text string) error {
 
 // checkTimeouts wakes any waiting job whose deadline has passed. The deadline
 // is the job's WaitUntil (set by Yield, invariant 2); the listener's Timeout is
-// only a fallback when the job carries no deadline.
+// only a fallback when the job carries no deadline. The scan is over every
+// waiting job, not just the ones with a registered listener: a yield parks the
+// job on a corr that may never arrive on a listener queue (a detached bench,
+// a gate, an owner reply), and its deadline must still fire or the job parks
+// forever and its dependents stall behind it (think jobs then take the idle
+// machine).
 func (sb *Switchboard) checkTimeouts(ctx context.Context) {
+	jobs, err := sb.cfg.Jobs.List()
+	if err != nil {
+		sb.log.Printf("switchboard: list jobs: %v", err)
+		return
+	}
 	listeners, err := sb.cfg.Listen.List()
 	if err != nil {
 		sb.log.Printf("switchboard: read listeners: %v", err)
 		return
 	}
-	now := time.Now().UTC()
+	byJob := map[string]Listener{}
 	for _, l := range listeners {
 		if l.Action != ActionWake || l.JobID == "" {
 			continue
 		}
-		j, err := sb.cfg.Jobs.Get(l.JobID)
-		if err != nil {
-			continue // job gone (finished or failed): nothing to time out
+		if cur, ok := byJob[l.JobID]; !ok || l.CreatedAt.After(cur.CreatedAt) {
+			byJob[l.JobID] = l
 		}
+	}
+	now := time.Now().UTC()
+	for _, j := range jobs {
 		if j.Status != agentjob.Waiting {
 			continue
 		}
+		l, hasListener := byJob[j.ID]
 		dl := j.WaitDeadline()
-		if dl.IsZero() && l.Timeout > 0 {
+		if dl.IsZero() && hasListener && l.Timeout > 0 {
 			dl = l.CreatedAt.Add(l.Timeout)
 		}
 		if dl.IsZero() || now.Before(dl) {
 			continue
 		}
-		rec, err := sb.cfg.Jobs.Wake(l.JobID, "")
+		rec, err := sb.cfg.Jobs.Wake(j.ID, "")
 		if err != nil {
 			if errors.Is(err, agentjob.ErrWaitOnUnmet) {
 				continue
 			}
-			sb.log.Printf("switchboard: timeout wake %s: %v", l.JobID, err)
+			sb.log.Printf("switchboard: timeout wake %s: %v", j.ID, err)
 			continue
 		}
 		if rec.Reason != agentjob.WakeTimeout {
@@ -476,15 +489,15 @@ func (sb *Switchboard) checkTimeouts(ctx context.Context) {
 			continue
 		}
 		sb.cfg.M.TimeoutsTotal.Inc()
-		sb.log.Printf("switchboard: job %s timed out waiting (deadline %s)", l.JobID, dl.Format(time.RFC3339))
+		sb.log.Printf("switchboard: job %s timed out waiting (deadline %s)", j.ID, dl.Format(time.RFC3339))
 		sb.fireOnWake(j, rec)
-		if l.TimeoutAction == TimeoutNotify {
+		if hasListener && l.TimeoutAction == TimeoutNotify {
 			text := l.Text
 			if text == "" {
-				text = fmt.Sprintf("switchboard: job %s timed out waiting on %s", l.JobID, l.Queue)
+				text = fmt.Sprintf("switchboard: job %s timed out waiting on %s", j.ID, l.Queue)
 			}
 			if err := sb.notify(ctx, text); err != nil {
-				sb.log.Printf("switchboard: timeout notify for %s failed: %v", l.JobID, err)
+				sb.log.Printf("switchboard: timeout notify for %s failed: %v", j.ID, err)
 			}
 		}
 	}
