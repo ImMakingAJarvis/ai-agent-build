@@ -271,8 +271,19 @@ so a crashed agent-run round releases the slot on its own.
   `web.LoopbackOnly(next)` answers 403 when the RemoteAddr is not
   127.0.0.1 or ::1, or when an `X-Forwarded-For` header is present.
   Every `<time datetime>` is rewritten client side with moment into the
-  viewer's local timezone. Not yet mounted in `cmd/loopd` — card
-  ELR-129 (M4.8g) mounts it at `/ui/` on the same listener.
+  viewer's local timezone. `cmd/loopd` mounts the shell at `/ui/` on the
+  same listener as the API (card ELR-129, M4.8f): the root handler adds
+  `web.LoopbackOnly(web.New(web.NewHTTPClient("http://127.0.0.1:<listen
+  port>", token, nil)))` under `/ui/` — the pages read the API through
+  the daemon's own loopback address with the bearer token added server
+  side, so the browser never holds it. The API's Guard still protects
+  `/v1`; `/ui` has its own loopback guard (403 off-box or
+  `X-Forwarded-For`). Compose publishes 127.0.0.1:9110 only — there is
+  no LAN access. Through the published port, docker's proxy presents
+  the host as the bridge IP (172.17.0.1), so the guard answers 403 to
+  the box's own curl too: the pages answer from the container's own
+  netns only (`docker exec jarvis-loopd curl …`), until the guard gains
+  a trusted-proxy rule.
 
 ## Configuration
 
@@ -423,6 +434,26 @@ root-owned, which the container's uid 1001 cannot write.
     curl http://127.0.0.1:9110/v1/state         # → 401 {"error":"unauthorized"}
     curl -H "Authorization: Bearer $(cat /run/loopd/token)" \
          http://127.0.0.1:9110/v1/state         # → 200 {"draining":false,...}
+    docker exec jarvis-loopd curl -s -o /dev/null -w '%{http_code}' \
+         http://127.0.0.1:9110/ui/              # → 200, the Overview page
+    docker exec jarvis-loopd curl -s http://127.0.0.1:9110/ui/ \
+         | grep -o 'id="[a-z]*"' | sort -u      # → the five Overview
+                                                #   sections: alerts models
+                                                #   next slots waiting
+    docker exec jarvis-loopd curl -s -o /dev/null -w '%{http_code}' \
+         -H "X-Forwarded-For: 111.1.2.27" \
+         http://127.0.0.1:9110/ui/              # → 403, loopback only
+    curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9110/ui/
+                                                # → 403 on the host: the
+                                                #   published-port mapping
+                                                #   presents the host as the
+                                                #   bridge IP, not 127.0.0.1
+                                                #   (the pages are
+                                                #   reachable from the box's
+                                                #   own netns only — the
+                                                #   container's — until the
+                                                #   guard gains a
+                                                #   trusted-proxy rule)
     docker cp scripts/loopd-image-check.sh jarvis-loopd:/tmp/
     docker exec jarvis-loopd bash /tmp/loopd-image-check.sh
                                               # one line per capability: ok/MISSING
