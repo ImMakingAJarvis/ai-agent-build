@@ -65,6 +65,15 @@ type Deps struct {
 	// approval id, its hash and a one-line request summary in data, so a
 	// watcher can surface them. nil = no events are emitted.
 	Publish func(jobID, typ string, data map[string]string)
+
+	// Instructions builds the instruction text (card ELR-130, M4.9a)
+	// that opens every root task's prompt as its first system message:
+	// the configured instruction files plus the CLAUDE.md / AGENTS.md
+	// of the job's working directory. The loop calls it once per job
+	// and keeps the result (see Loop.instrText), so a later edit of one
+	// of the files cannot change a running task's prefix. nil = the
+	// prompt starts with the fixed system message, as before.
+	Instructions func(workdir string) (string, error)
 }
 
 // Loop interleaves the ticks of the ready jobs.
@@ -96,6 +105,14 @@ type Loop struct {
 	// must therefore run the after_edit check (card ELR-37). Guarded by
 	// mu; consumed by afterEditCheck.
 	afterEdits map[string]bool
+
+	// instrMu guards instrText: the instruction text (card ELR-130)
+	// computed once per job and stored with it, so a later edit of an
+	// instruction file cannot change a running task's prefix — the
+	// prefix stays byte-identical and the engine's prompt cache holds.
+	// A job that has not been prompted yet is simply absent.
+	instrMu   sync.Mutex
+	instrText map[string]string
 }
 
 // New returns a Loop with its collaborators. Now defaults to time.Now.

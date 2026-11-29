@@ -305,3 +305,24 @@ func TestApproverDisabledByDefault(t *testing.T) {
 		t.Error("discord.approver: true did not turn the approver on")
 	}
 }
+
+func TestInstructionFilesDefaultEmpty(t *testing.T) {
+	if got := Default().InstructionFiles; len(got) != 0 {
+		t.Errorf("Default().InstructionFiles = %v, want empty", got)
+	}
+}
+
+func TestInstructionFilesEmptyEntryRejected(t *testing.T) {
+	c := Default()
+	c.InstructionFiles = []string{"/briefs/driver.md", ""}
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "instruction_files") {
+		t.Fatalf("Validate() with an empty instruction_files entry = %v, want an error naming instruction_files", err)
+	}
+	// A well-formed list still validates.
+	c2 := Default()
+	c2.InstructionFiles = []string{"/briefs/driver.md"}
+	if err := c2.Validate(); err != nil {
+		t.Errorf("Validate() with a non-empty entry = %v, want nil", err)
+	}
+}
