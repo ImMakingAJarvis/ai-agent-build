@@ -7,6 +7,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -55,6 +56,19 @@ type Deps struct {
 	// loop's HandleApprovalDecided, wired by cmd/loopd. nil records the
 	// decision without acting on it.
 	OnApprovalDecided func(jobID, approvalID string) error
+	// Slots maps each engine slot to the job it is warm for (card ELR-125,
+	// M4.8b): slot.Manager.Warm, wired by cmd/loopd. GET /v1/overview
+	// serves it sorted by slot id; nil answers the empty list.
+	Slots func() map[int]string
+	// Models lists the models the engine serves (card ELR-125): cmd/loopd
+	// wires it to GET <engine url>/v1/models. GET /v1/overview serves it;
+	// nil answers the empty list.
+	Models func(ctx context.Context) []ModelInfo
+	// Alerts adds daemon-level alerts to GET /v1/overview (card ELR-125) —
+	// e.g. the "engine unreachable" alert cmd/loopd raises when its
+	// /v1/models fetch fails. nil adds none; the built-in alerts (draining,
+	// a lost op, an approval past its remind time) are computed regardless.
+	Alerts func() []Alert
 }
 
 // Server is loopd's HTTP server: the read and write sides of the API
@@ -102,6 +116,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/tasks/{id}/messages", s.handleAddMessage)
 	mux.HandleFunc("POST /v1/tasks/{id}/approvals", s.handleApprovals)
 	mux.HandleFunc("GET /v1/tasks/{id}/approvals", s.handleListApprovals)
+	mux.HandleFunc("GET /v1/overview", s.handleOverview)
+	mux.HandleFunc("GET /v1/waiting", s.handleWaiting)
 	return Guard(s.deps.Token, mux)
 }
 

@@ -113,6 +113,44 @@ so a crashed agent-run round releases the slot on its own.
   ops). Every string in a served message or log passes the Redactor
   before it is written (edge case 2026-11-24): no endpoint returns raw
   text. All the read routes are mounted in `cmd/loopd` (M4.1f).
+- Overview and waiting pages (ELR-125, M4.8b), behind the same Guard,
+  served from `runtime/api.overview.go` and the store's
+  `internal/agentjob.waiting.go` (`Store.ListReadyLoop(limit)`: the
+  ready DriverLoop jobs in NextLoop order — Recover + SweepDeps + the
+  List band/priority walk, dependencies done — at most `limit`;
+  `Store.WaitingJobs()`: the jobs with status waiting):
+  - `GET /v1/overview` answers the overview page in one object:
+    `{"slots":[{"slot":n,"job":id}],"waiting":
+    {"operation":n,"approval":n,"model":n,"child":n,"user":n},"next":
+    [{"id":..,"title":..,"priority":n}],"models":[{"name":..,"slot":n}],
+    "alerts":[{"level":..,"text":..,"since":..}]}`. `slots` comes from
+    `Deps.Slots` — `slot.Manager.Warm`, wired by `cmd/loopd` — sorted by
+    slot id (an unwarmed slot is absent); `waiting` counts the waiting
+    jobs by their `WaitReason` (one key per reason, zero when none);
+    `next` is `ListReadyLoop(5)` — what the loop will run next, at most
+    five; `models` comes from `Deps.Models` (nil hook: the empty list);
+    `alerts` joins the built-ins — a started drain (warning), every op
+    with status `lost` (error, `since` the op's start), every pending
+    approval past its remind time (warning, `since` the remind time) —
+    with the `Deps.Alerts` hook (nil adds none).
+  - `GET /v1/waiting` answers the waiting page:
+    `{"groups":[{"reason":r,"tasks":[{"id":..,"title":..,
+    "waiting_since":ts,"seconds":n,"snapshot":
+    {"file":..,"tokens":n,"bytes":n,"tier":..}}]}]}` — one group per
+    wait reason in the fixed order `operation`, `approval`, `model`,
+    `child`, `user`, empty groups present; a waiting job whose
+    `WaitReason` is not one of the five appears in no group;
+    `seconds` is the whole seconds since `waiting_since` (0 when it is
+    missing or unparseable); `snapshot` is `null` when the job saved
+    none.
+  - `cmd/loopd` wires the hooks: `Slots` is the slot manager's `Warm`;
+    `Models` reads `GET <engine url>/v1/models` (the OpenAI-compatible
+    list llama.cpp serves; each model is slot 0 — the list carries no
+    slot of its own); an unreachable engine, or an unparseable reply,
+    answers the empty list and records the error, and `Alerts` then
+    reports one `{"level":"error","text":"engine unreachable"}` alert
+    until the next successful fetch clears it. Every string on both
+    routes passes the Redactor (like every other served string).
 - Write API (ELR-95, M4.1c), behind the same Guard:
   - `POST /v1/tasks` creates a task through `Deps.Submit`.
     `cmd/loopd` wires `api.NewSubmit` (ELR-104, M4.2d): it generates the

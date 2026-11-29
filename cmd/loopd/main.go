@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -79,6 +80,26 @@ type deps struct {
 	// owner_discord_id): a POST /v1/tasks/{id}/approvals decided_by of the
 	// form discord:<id> must name it, or it is 403 (card ELR-109).
 	ownerDiscord string
+	// slots is the slot manager (card ELR-125): its Warm map feeds the
+	// overview's slots.
+	slots *slot.Manager
+	// engineURL is the engine's base URL (card ELR-125): the overview's
+	// models come from its /v1/models.
+	engineURL string
+	// engineState remembers the last failed /v1/models fetch (card
+	// ELR-125): the overview's models hook records it and the alerts hook
+	// reports it as "engine unreachable".
+	engineState *engineState
+}
+
+// engineState is the shared memory behind the overview's engine hooks
+// (card ELR-125): the models hook records a failed /v1/models fetch and
+// clears it on the next success; the alerts hook turns the recorded error
+// into the "engine unreachable" alert.
+type engineState struct {
+	mu   sync.Mutex
+	err  error
+	http *http.Client
 }
 
 func main() {
@@ -209,14 +230,17 @@ func newDeps(cfg config.Config) (deps, error) {
 	})
 
 	return deps{
-		store:    store,
-		runner:   runner,
-		broker:   broker,
-		drainer:  api.NewDrainer(),
-		redactor: red,
-		loop:     l,
-		metrics:  metrics,
+		store:        store,
+		runner:       runner,
+		broker:       broker,
+		drainer:      api.NewDrainer(),
+		redactor:     red,
+		loop:         l,
+		metrics:      metrics,
 		ownerDiscord: cfg.OwnerDiscordID,
+		slots:        mgr,
+		engineURL:    cfg.Engine.URL,
+		engineState:  &engineState{http: &http.Client{Timeout: 10 * time.Second}},
 	}, nil
 }
 
@@ -364,24 +388,100 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 }
 
 // handler is the daemon's root handler: the API's guarded mux, plus the
-// loop's private /metrics registry (the skeleton's route, kept).
+// loop's private /metrics registry (the skeleton's route, kept). The
+// overview's hooks (card ELR-125) are nil when the deps carry no slot
+// manager or engine — a test-built deps does — so the endpoints answer
+// empty lists instead of panicking.
 func (d deps) handler(token string) http.Handler {
 	root := http.NewServeMux()
 	root.Handle("GET /metrics", promhttp.HandlerFor(d.metrics, promhttp.HandlerOpts{}))
+	var slotsFn func() map[int]string
+	if d.slots != nil {
+		slotsFn = d.slots.Warm
+	}
+	var modelsFn func(ctx context.Context) []api.ModelInfo
+	var alertsFn func() []api.Alert
+	if d.engineState != nil {
+		modelsFn = d.engineModels
+		alertsFn = d.engineAlerts
+	}
 	root.Handle("/", api.New(api.Deps{
-		Store:     d.store,
-		Runner:    d.runner,
-		Redactor:  d.redactor,
-		Token:     token,
-		Version:   version,
-		Submit:    api.NewSubmit(d.store, workspaceManager(), d.loop.Submit),
-		Submitter: d.loop.Submit,
-		Broker:    d.broker,
-		Drainer:   d.drainer,
+		Store:             d.store,
+		Runner:            d.runner,
+		Redactor:          d.redactor,
+		Token:             token,
+		Version:           version,
+		Submit:            api.NewSubmit(d.store, workspaceManager(), d.loop.Submit),
+		Submitter:         d.loop.Submit,
+		Broker:            d.broker,
+		Drainer:           d.drainer,
 		OwnerDiscordID:    d.ownerDiscord,
 		OnApprovalDecided: d.loop.HandleApprovalDecided,
+		Slots:             slotsFn,
+		Models:            modelsFn,
+		Alerts:            alertsFn,
 	}).Handler())
 	return root
+}
+
+// engineModels is the overview's models hook (card ELR-125, M4.8b): it
+// reads GET <engine url>/v1/models — the OpenAI-compatible list llama.cpp
+// serves — and names each model with the slot it is loaded in (0: the
+// list carries no slot of its own). An unreachable engine, or an
+// unparseable reply, answers the empty list and records the error, which
+// engineAlerts then reports.
+func (d deps) engineModels(ctx context.Context) []api.ModelInfo {
+	var raw struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.engineURL+"/v1/models", nil)
+	if err != nil {
+		d.engineState.setErr(err)
+		return []api.ModelInfo{}
+	}
+	resp, err := d.engineState.http.Do(req)
+	if err != nil {
+		d.engineState.setErr(err)
+		return []api.ModelInfo{}
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		d.engineState.setErr(err)
+		return []api.ModelInfo{}
+	}
+	d.engineState.setErr(nil)
+	out := make([]api.ModelInfo, 0, len(raw.Data))
+	for _, m := range raw.Data {
+		out = append(out, api.ModelInfo{Name: m.ID, Slot: 0})
+	}
+	return out
+}
+
+// engineAlerts is the overview's alerts hook (card ELR-125, M4.8b): it
+// reports the last failed /v1/models fetch as "engine unreachable" — the
+// only alert the daemon adds; the built-ins are computed by the API
+// itself.
+func (d deps) engineAlerts() []api.Alert {
+	if err := d.engineState.getErr(); err != nil {
+		return []api.Alert{{Level: "error", Text: "engine unreachable"}}
+	}
+	return nil
+}
+
+// setErr records the last engine error (nil clears it).
+func (e *engineState) setErr(err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.err = err
+}
+
+// getErr returns the last engine error (nil when the engine answered).
+func (e *engineState) getErr() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.err
 }
 
 // workspaceManager builds the task worktree manager (card ELR-104,
