@@ -239,12 +239,17 @@ so a crashed agent-run round releases the slot on its own.
   `Overview`/`Waiting` (the M4.8b JSON, decoded into the client's
   mirror types) and `Events` (the M4.1d stream body) — with the bearer
   token added server side, so the browser never holds it.
-  `web.New(c)` builds a loopback-only mux: `GET /ui/` (the shell page,
-  the embedded `templates/layout.html` — the header with the
-  Overview | Waiting nav and the as-of stamp, wrapping a "content" block
-  the page templates redefine; the root template renders the whole
-  document, the `content` template a page's `<main>` fragment for the
-  `?fragment=1` swap), `GET /ui/static/` (the embedded `ui.css` — the
+  `web.New(c)` builds a loopback-only mux: `GET /ui/` (the Overview
+  page, ELR-127, M4.8d — `templates/overview.html` redefines the
+  layout's "content" block: a card per slot, the waiting counts by
+  reason in the API's fixed order, the next five ready tasks, the
+  loaded models and the alerts, live from `GET /v1/overview`; a Client
+  error renders a banner in the page, not a 500; `?fragment=1` executes
+  only the `content` template — the `<main>` block the page's script
+  fetches and swaps in after every `/ui/events` event, so the page
+  works without the script; read only — no forms, no approve button;
+  the root template renders the whole document), `GET /ui/static/`
+  (the embedded `ui.css` — the
   approved mock-up style — and `moment.min.js`, vendored, no CDN) and
   `GET /ui/events` (streams the M4.1d `/v1/events` body unchanged —
   `text/event-stream`, flushed per chunk — ending when the browser

@@ -26,7 +26,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"time"
 )
 
 //go:embed templates/*.html static/*
@@ -64,26 +63,12 @@ type PageData struct {
 	AsOf string
 }
 
-// uiPage serves GET /ui/: the shell page — the layout with its default
-// content block (card ELR-126). Card ELR-127 (M4.8d) replaces its
-// content with the Overview page.
-type uiPage struct {
-	client Client
-}
-
-func (p uiPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := pageTemplates.Execute(w, PageData{AsOf: time.Now().UTC().Format(time.RFC3339)}); err != nil {
-		http.Error(w, "render: "+err.Error(), http.StatusInternalServerError)
-	}
-}
-
 // New builds the web shell's root handler (card ELR-126): a mux for the
-// shell pages (/ui/), the embedded static files (/ui/static/) and the
-// event proxy (/ui/events), wrapped in LoopbackOnly.
+// Overview page (/ui/, card ELR-127), the embedded static files
+// (/ui/static/) and the event proxy (/ui/events), wrapped in LoopbackOnly.
 func New(c Client) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /ui/", uiPage{client: c})
+	mux.Handle("GET /ui/", overviewPage{client: c})
 	mux.Handle("GET /ui/static/", http.StripPrefix("/ui/static/", http.FileServerFS(staticFiles)))
 	mux.HandleFunc("GET /ui/events", eventsProxy{client: c}.ServeHTTP)
 	return LoopbackOnly(mux)
