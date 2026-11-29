@@ -1,0 +1,33 @@
+/* Shared style for the runtime page mock-ups. Static, no external assets. */
+:root { --bg:#0f1318; --card:#181e26; --line:#2a323d; --fg:#e4e8ee; --dim:#8b95a3; --ok:#4cc38a; --warn:#e5b34a; --bad:#e5645a; --acc:#5aa9e6; }
+* { box-sizing: border-box; }
+body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+header { padding:12px 20px; border-bottom:1px solid var(--line); display:flex; gap:20px; align-items:baseline; }
+header h1 { font-size:18px; margin:0; }
+header nav a { color:var(--acc); margin-right:14px; text-decoration:none; }
+header .stamp { margin-left:auto; color:var(--dim); }
+main { padding:16px 20px; display:grid; gap:16px; }
+section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+section h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 10px; }
+.slots { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; }
+.slot { border:1px solid var(--line); border-radius:6px; padding:10px; }
+.slot .n { color:var(--dim); font-size:12px; }
+.slot .job { font-family:monospace; font-size:15px; }
+.slot.idle .job { color:var(--dim); }
+.bar { height:6px; background:var(--line); border-radius:3px; margin-top:6px; }
+.bar i { display:block; height:100%; background:var(--acc); border-radius:3px; }
+.counts { display:flex; gap:10px; flex-wrap:wrap; }
+.counts div { border:1px solid var(--line); border-radius:6px; padding:8px 14px; text-align:center; }
+.counts b { display:block; font-size:22px; }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); }
+th { color:var(--dim); font-weight:500; }
+td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+code, .mono { font-family:monospace; }
+.tag { padding:1px 7px; border-radius:9px; font-size:12px; border:1px solid var(--line); }
+.tag.ok { color:var(--ok); } .tag.warn { color:var(--warn); } .tag.bad { color:var(--bad); }
+.alert { padding:6px 10px; border-left:3px solid var(--warn); margin-bottom:6px; background:#1f1c14; }
+.alert.bad { border-color:var(--bad); background:#241615; }
+.cols { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+@media (max-width:800px) { .cols { grid-template-columns:1fr; } }
+.note { color:var(--dim); font-size:12px; }
