@@ -372,6 +372,23 @@ reason.
   $HOME) would resolve the job store to `/.local/share/jarvis` (card
   ELR-100: the container crash-looped on the lock's mkdir until HOME
   was pinned at the mount point).
+- The jarvis CLIs a loop task calls inside the container (card ELR-133,
+  M4.9d) read their config from env and files, names only:
+  - `JARVIS_REPO_DIR` — the repo root the CLIs resolve paths against;
+    pinned to the image workdir `/opt/jarvis` (the notes mount under
+    it).
+  - `JARVIS_AGENT_NOTES_DIR` — the notes dir `jarvis-notes` writes
+    (`notes/agent`); pinned to the mount at `/opt/jarvis/notes/agent`.
+  - `MEMORY_URL` — the vector graph `jarvis-notes` pushes to; the
+    compose service (port 8101), not 127.0.0.1 (which is the
+    container's own loopback). The name resolves only while loopd
+    shares a network with the `memory` service — see Failure modes for
+    the `epic-elr-1` project, which does not.
+  - The Plane keys come from `env_file` (the agent env file, named only
+    — no value in the compose file or the image); the Discord keys
+    come from the discord env file mounted read-only at the CLI's
+    default `$JARVIS_DISCORD_ENV` path under `~/.config/jarvis/`
+    (the file does not live in the agent env file on this box).
 
 ## Data
 
@@ -414,6 +431,13 @@ reason.
 - Engine slot dir `/var/lib/jarvis/slots` (`engine.slot_dir`,
   default): the writable mount for slot save and restore (card
   ELR-105).
+- The repo's notes dir (card ELR-133, M4.9d), mounted read-write at
+  `/opt/jarvis/notes` (under the image workdir, so `JARVIS_REPO_DIR`
+  and the hooks' relative `notes/` paths resolve to it): `jarvis-notes`
+  writes `notes/agent/*.md` from inside the container and the hook
+  scripts read `notes/conversations`. The kanban data dir
+  (`<store>/kanban`, what `jarvis-kanban` reads and writes) needs no
+  mount of its own — it rides on the job-store mount above.
 - Task worktrees (ELR-104, M4.2d) under `workspaces/<jobID>` in the
   store directory — one per submitted task, cut from `HEAD` of
   `LOOPD_REPO`, created by `POST /v1/tasks` and removed again when the
@@ -496,6 +520,22 @@ root-owned, which the container's uid 1001 cannot write.
     docker logs jarvis-loopd | grep "discord approver"
                                               # only when discord.approver is
                                               # on: "discord approver on (port 9110)"
+    # The jarvis CLIs from inside the container (card ELR-133, M4.9d) —
+    # the workdir is /opt/jarvis, so the hooks run by relative path:
+    docker exec jarvis-loopd jarvis-notes add system "m4-9d probe"
+                                              # appends the line to
+                                              # notes/agent/system.md on the
+                                              # host (remove the probe line
+                                              # by hand afterwards)
+    docker exec jarvis-loopd jarvis-kanban --help
+    docker exec jarvis-loopd jarvis-board item ELR-1
+                                              # prints the item's one-line
+                                              # summary with state
+    docker exec jarvis-loopd bash scripts/notes-stop-hook.sh </dev/null
+                                              # runs (empty stdin → exit 0)
+    docker exec jarvis-loopd jarvis-discord --help
+                                              # no send is made; --help is
+                                              # enough
 
 The API is loopback-only (published on 127.0.0.1:9110): the verify
 commands run on the box itself; from other machines the port is not
@@ -533,3 +573,9 @@ card ELR-100), hence the docker cp.
   `max_stop_blocks` consecutive blocks the task is finished as failed
   with the hook's last reason in its error — a hook that always blocks
   cannot loop a task forever.
+- `jarvis-notes` run inside the container cannot reach the vector
+  graph while loopd runs in a different compose project than
+  `memory` (card ELR-133, live check 2026-11-29): `epic-elr-1` has its
+  own network, so `http://memory:8101` fails name resolution. The push
+  is non-fatal — the note still lands on the host notes mount and the
+  host's 15-minute reindex picks it up.
