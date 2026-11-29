@@ -382,3 +382,169 @@ func TestLoopJobClaimedByLiveLoopdNotReclaimedByNext(t *testing.T) {
 		t.Fatalf("loopjob must stay claimed while loopd lives, got %s", lj.Status)
 	}
 }
+
+// holdRuntime sets the M4.5a runtime hold on s's store dir: the marker
+// (agentjob.SetRuntimeHold) plus the runtime lock held for the test's
+// lifetime, the way a live loopd with unfinished tasks does.
+func holdRuntime(t *testing.T, s *agentjob.Store) {
+	t.Helper()
+	if err := agentjob.SetRuntimeHold(s.Dir(), true); err != nil {
+		t.Fatal(err)
+	}
+	lk, err := lock.Acquire(filepath.Join(s.Dir(), "loop.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lk.Release() })
+}
+
+// TestNextSkipsLocalWhileRuntimeHold: while loopd has unfinished tasks —
+// its marker present and its loop.lock held — driver-local jobs are
+// skipped (left ready) even with the brain answering /health, and a
+// non-local job runs instead (card ELR-117, M4.5b).
+func TestNextSkipsLocalWhileRuntimeHold(t *testing.T) {
+	s, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedWithDriver(t, s, "localjob", "local", 10)
+	seedWithDriver(t, s, "igpujob", "igpu", 1)
+	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
+	t.Setenv("JARVIS_IGPU_URL", upServer(t))
+
+	// No hold: the higher-priority local job wins.
+	j, err := nextRunnable(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j == nil || j.ID != "localjob" {
+		t.Fatalf("no hold: nextRunnable got %v, want localjob", j)
+	}
+
+	// The runtime holds: localjob is skipped even with the brain up,
+	// igpujob runs.
+	holdRuntime(t, s)
+	j, err = nextRunnable(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j == nil || j.ID != "igpujob" {
+		t.Fatalf("runtime hold: nextRunnable got %v, want igpujob (local stays ready)", j)
+	}
+}
+
+// TestNextDoesNotSkipSonnetWhileRuntimeHold: only the local driver is
+// held by the runtime hold — a sonnet job runs while the local one stays
+// ready (card ELR-117).
+func TestNextDoesNotSkipSonnetWhileRuntimeHold(t *testing.T) {
+	s, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedWithDriver(t, s, "localjob", "local", 10)
+	seedWithDriver(t, s, "sonnetjob", "sonnet", 1)
+	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
+
+	holdRuntime(t, s)
+
+	j, err := nextRunnable(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j == nil || j.ID != "sonnetjob" {
+		t.Fatalf("runtime hold: nextRunnable got %v, want sonnetjob (only local is held)", j)
+	}
+}
+
+// TestNextReturnsLocalAfterHoldClears: when loopd finishes — marker
+// removed and lock released — the local job is runnable again
+// (card ELR-117).
+func TestNextReturnsLocalAfterHoldClears(t *testing.T) {
+	s, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedWithDriver(t, s, "localjob", "local", 10)
+	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
+
+	lk, err := lock.Acquire(filepath.Join(s.Dir(), "loop.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agentjob.SetRuntimeHold(s.Dir(), true); err != nil {
+		t.Fatal(err)
+	}
+	j, err := nextRunnable(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j != nil {
+		t.Fatalf("hold active: nextRunnable got %v, want nil (the only job is held)", j)
+	}
+
+	// loopd drains: it removes the marker and drops the lock.
+	if err := agentjob.SetRuntimeHold(s.Dir(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := lk.Release(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = nextRunnable(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j == nil || j.ID != "localjob" {
+		t.Fatalf("hold cleared: nextRunnable got %v, want localjob", j)
+	}
+}
+
+// TestNextStaleMarkerDoesNotHold: a marker left by a crashed loopd — its
+// flock released by the kernel — holds nothing, so the local job runs
+// (card ELR-117).
+func TestNextStaleMarkerDoesNotHold(t *testing.T) {
+	s, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedWithDriver(t, s, "localjob", "local", 10)
+	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
+
+	if err := agentjob.SetRuntimeHold(s.Dir(), true); err != nil {
+		t.Fatal(err)
+	}
+
+	j, err := nextRunnable(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j == nil || j.ID != "localjob" {
+		t.Fatalf("stale marker (no lock held): nextRunnable got %v, want localjob", j)
+	}
+}
+
+// TestGameHoldStillWorks: the game-hold skip is unchanged by the runtime
+// hold — with the game-hold marker on and no runtime hold, driver-local
+// jobs are still skipped (card ELR-117).
+func TestGameHoldStillWorks(t *testing.T) {
+	s, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedWithDriver(t, s, "localjob", "local", 10)
+	seedWithDriver(t, s, "igpujob", "igpu", 1)
+	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
+	t.Setenv("JARVIS_IGPU_URL", upServer(t))
+	holdFile := filepath.Join(t.TempDir(), "game-hold")
+	t.Setenv("JARVIS_GAME_HOLD_FILE", holdFile)
+	if err := os.WriteFile(holdFile, []byte("hold"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	j, err := nextRunnable(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j == nil || j.ID != "igpujob" {
+		t.Fatalf("game hold, no runtime hold: nextRunnable got %v, want igpujob", j)
+	}
+}
