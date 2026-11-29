@@ -9,6 +9,9 @@ compose: [loopd]
 binaries: [cmd/loopd, cmd/loopctl]
 ports: ["9110 API (loopd.listen, default :9110; the LOOPD_ADDR env still overrides it; published on 127.0.0.1 only)"]
 health: http://loopd:9110/healthz
+depends_on:
+  - to: memory
+    why: "the memory_search tool POSTs /search (MEMORY_URL, default http://jarvis-memory:8101)"
 ---
 
 ## Purpose
@@ -307,6 +310,20 @@ reason.
   the box's own curl too: the pages answer from the container's own
   netns only (`docker exec jarvis-loopd curl …`), until the guard gains
   a trusted-proxy rule.
+- `memory_search` tool (card ELR-134, M4.9e): `runtime/tools.
+  MemorySearch`, registered in `cmd/loopd`'s `ops.NewRegistry` — a
+  loop task searches the vector graph the way a Claude Code round
+  does. It POSTs `{"query","k","source"}` to the memory service's
+  `/search` (the `MEMORY_URL` env, default
+  `http://jarvis-memory:8101` — the compose container name, since
+  loopd runs in a container), and answers each hit as
+  `<source> <path> (score)` plus the first 400 characters of its
+  text, the whole result through the Redactor before it is stored.
+  `query` is required; `k` defaults to 5 and is clamped to 10;
+  `source` is optional, one of `job`, `jobs`, `repo-doc`, `queue`.
+  A service that is down, past its 10 s request bound, or erroring
+  (non-2xx, bad JSON) is a failed op result with a one-line error —
+  the op never panics or hangs.
 
 ## Configuration
 
@@ -379,7 +396,8 @@ reason.
     it).
   - `JARVIS_AGENT_NOTES_DIR` — the notes dir `jarvis-notes` writes
     (`notes/agent`); pinned to the mount at `/opt/jarvis/notes/agent`.
-  - `MEMORY_URL` — the vector graph `jarvis-notes` pushes to; the
+  - `MEMORY_URL` — the vector graph `jarvis-notes` pushes to and the
+    `memory_search` tool queries; the
     compose service (port 8101), not 127.0.0.1 (which is the
     container's own loopback). The name resolves only while loopd
     shares a network with the `memory` service — see Failure modes for

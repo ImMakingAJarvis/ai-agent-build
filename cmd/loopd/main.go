@@ -173,6 +173,16 @@ func newDeps(cfg config.Config) (deps, error) {
 	// and the guard roots the file tools in the job store, the one
 	// directory the daemon owns.
 	guard := &perm.Guard{WorkDir: agentjob.DataDir()}
+
+	// Tool output is scrubbed before it is stored or shown: the known
+	// values come from the environment and the secrets store (card
+	// ELR-91).
+	redactValues := redact.FromEnv(os.Environ())
+	if home, err := os.UserHomeDir(); err == nil {
+		redactValues = append(redactValues, redact.FromDir(filepath.Join(home, ".config", "jarvis", "secrets"))...)
+	}
+	red := redact.New(redactValues)
+
 	toolList := make([]ops.Tool, 0, 8)
 	toolList = append(toolList, tools.FileTools(guard)...)
 	toolList = append(toolList, tools.ShellTool(guard))
@@ -187,16 +197,11 @@ func newDeps(cfg config.Config) (deps, error) {
 		}
 		return string(b), nil
 	}})
+	// memory_search (card ELR-134, M4.9e): the vector graph, the way a
+	// Claude Code round searches it. URL and Client stay at the tool's
+	// defaults (the MEMORY_URL env, else the compose name; 10 s bound).
+	toolList = append(toolList, tools.MemorySearch{Redactor: red})
 	reg := ops.NewRegistry(toolList...)
-
-	// Tool output is scrubbed before it is stored or shown: the known
-	// values come from the environment and the secrets store (card
-	// ELR-91).
-	redactValues := redact.FromEnv(os.Environ())
-	if home, err := os.UserHomeDir(); err == nil {
-		redactValues = append(redactValues, redact.FromDir(filepath.Join(home, ".config", "jarvis", "secrets"))...)
-	}
-	red := redact.New(redactValues)
 
 	// The hooks (card ELR-132, M4.9c): the .claude/settings.json of the
 	// task workdir — the daemon's own working directory, the checkout
