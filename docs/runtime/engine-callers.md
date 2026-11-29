@@ -22,7 +22,7 @@ differs from the script's output, so the doc cannot drift.
 cmd/worker|cmd/worker/main.go:542|pinned|planworker.NewClientEngine -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)
 internal/planworker|internal/planworker/engine.go:63|pinned|models.Client.ChatSlot via ClientEngine (id_slot = CHAT_SLOT_ID)
 cmd/jarvis-ha|cmd/jarvis-ha/main.go:15|unpinned|GET /v1/models model poll only (no chat)
-scripts/voice_service.py|scripts/voice_service.py:740|unpinned|POST /v1/chat/completions with voice tools (no id_slot)
+scripts/voice_service.py|scripts/voice_service.py:706|pinned|chat_payload pins the /v1/chat/completions body (id_slot = CHAT_SLOT_ID, default 0)
 cmd/jarvis-chat|cmd/jarvis-chat/main.go:150|pinned|hermes ChatSlot: models.ChatSlotFromEnv() (CHAT_SLOT_ID, default 1)
 cmd/jarvis-reply|cmd/jarvis-reply/main.go:68|pinned|id_slot in the /v1/chat/completions body (CHAT_SLOT_ID or --slot, default 1)
 cmd/superagent|internal/superagent/model.go:47|pinned|superagent.OllamaModel -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)
@@ -68,10 +68,11 @@ It sends no chat, so there is no pin to add; a guard test
 The voice/text chat service (port 8100). It resolves the brain through
 `OLLAMA_URL` (default `http://localhost:11434`) and sends each turn to
 `/v1/chat/completions` with the voice tool schema,
-`enable_thinking` off and a short `max_tokens` — but no `id_slot`, so
-voice turns take any idle slot.
-
-Decision: pin the chat slot.
+`enable_thinking` off and a short `max_tokens`. Every turn's body is
+built by `chat_payload(messages)`, which adds `id_slot` = `CHAT_SLOT_ID`
+read at call time (default 0 — the container sets no `CHAT_SLOT_ID`,
+unlike the Go readers' default 1), so voice turns run on the named
+slot instead of taking any idle one (m4-6d).
 
 ## cmd/jarvis-chat
 

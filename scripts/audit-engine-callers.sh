@@ -56,7 +56,7 @@ done <<'EOF'
 cmd/worker|cmd/worker/main.go|CHAT_SLOT_ID|11434|planworker.NewClientEngine -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)
 internal/planworker|internal/planworker/engine.go|ChatSlot(|C.Chat(|models.Client.ChatSlot via ClientEngine (id_slot = CHAT_SLOT_ID)
 cmd/jarvis-ha|cmd/jarvis-ha/main.go||11434|GET /v1/models model poll only (no chat)
-scripts/voice_service.py|scripts/voice_service.py||/v1/chat/completions|POST /v1/chat/completions with voice tools (no id_slot)
+scripts/voice_service.py|scripts/voice_service.py|id_slot|/v1/chat/completions|chat_payload pins the /v1/chat/completions body (id_slot = CHAT_SLOT_ID, default 0)
 cmd/jarvis-chat|cmd/jarvis-chat/main.go|ChatSlot:|SetOllamaClient|hermes ChatSlot: models.ChatSlotFromEnv() (CHAT_SLOT_ID, default 1)
 cmd/jarvis-reply|cmd/jarvis-reply/main.go|json:"id_slot"|/v1/chat/completions|id_slot in the /v1/chat/completions body (CHAT_SLOT_ID or --slot, default 1)
 cmd/superagent|internal/superagent/model.go|ChatSlotFromEnv|C.Chat|superagent.OllamaModel -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)

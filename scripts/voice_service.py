@@ -771,6 +771,17 @@ async def _stream_chat_round(client, base_url, payload, on_sentence):
         for i, slot in sorted(tool_calls.items())
     ]
     return {"content": "".join(content_parts) or None, "tool_calls": tcs}
+def chat_payload(messages):
+    """The /v1/chat/completions body for one brain turn: the messages,
+    pinned to a slot. id_slot = CHAT_SLOT_ID read at call time (default
+    0 — the container sets no CHAT_SLOT_ID), so a deploy can point the
+    voice turns at another slot without a code change. Every brain call
+    in this file builds its body from here, so the slot pin has one
+    place (docs/runtime/engine-callers.md, ELR-122)."""
+    return {
+        "messages": messages,
+        "id_slot": int(os.environ.get("CHAT_SLOT_ID", "0")),
+    }
 
 
 async def run_tool_loop(client, messages, on_action=None, model=None,
@@ -798,8 +809,8 @@ async def run_tool_loop(client, messages, on_action=None, model=None,
         base_url, model_id = await resolve_llm(model)
     for rnd in range(MAX_TOOL_ROUNDS + 1):
         payload = {
+            **chat_payload(messages),
             "model": model_id,
-            "messages": messages,
             # Stream only when a caller wants the sentences early (voice);
             # a plain reply is cheaper to fetch in one shot.
             "stream": on_sentence is not None,
