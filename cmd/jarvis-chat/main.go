@@ -35,7 +35,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"sync"
@@ -148,7 +147,7 @@ func main() {
 		Model:       modelName,
 		MaxHistory:  20,
 		AccessLevel: config.AccessFull,
-		ChatSlot:    chatSlotID(),
+		ChatSlot:    models.ChatSlotFromEnv(),
 	})
 	hermesAgent.SetOllamaClient(ollamaClient)
 
@@ -422,18 +421,6 @@ func main() {
 // pickOwnerID returns the owner ID for a bot. For the primary bot, it uses
 // DISCORD_OWNER_ID. For additional bots, it uses the first allowed user.
 // Falls back to reading from the signal file config.
-// chatSlotID returns the llama.cpp slot reserved for chat traffic. Slot 0
-// is the work slot (build rounds); chat replies run on slot 1 so both
-// happen at once. Override with CHAT_SLOT_ID.
-func chatSlotID() int {
-	if v := os.Getenv("CHAT_SLOT_ID"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 1
-}
-
 func pickOwnerID(bCfg config.BotConfig, confDir string) string {
 	// Try the first allowed user.
 	if len(bCfg.AllowedUsers) > 0 {

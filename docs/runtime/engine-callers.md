@@ -23,9 +23,9 @@ cmd/worker|cmd/worker/main.go:542|pinned|planworker.NewClientEngine -> models.Cl
 internal/planworker|internal/planworker/engine.go:63|pinned|models.Client.ChatSlot via ClientEngine (id_slot = CHAT_SLOT_ID)
 cmd/jarvis-ha|cmd/jarvis-ha/main.go:15|unpinned|GET /v1/models model poll only (no chat)
 scripts/voice_service.py|scripts/voice_service.py:740|unpinned|POST /v1/chat/completions with voice tools (no id_slot)
-cmd/jarvis-chat|cmd/jarvis-chat/main.go:151|pinned|hermes ChatSlot: chatSlotID() (CHAT_SLOT_ID, default 1)
+cmd/jarvis-chat|cmd/jarvis-chat/main.go:150|pinned|hermes ChatSlot: models.ChatSlotFromEnv() (CHAT_SLOT_ID, default 1)
 cmd/jarvis-reply|cmd/jarvis-reply/main.go:68|pinned|id_slot in the /v1/chat/completions body (CHAT_SLOT_ID or --slot, default 1)
-cmd/superagent|cmd/superagent/main.go:33|unpinned|superagent.OllamaModel -> models.Client.Chat (no id_slot)
+cmd/superagent|internal/superagent/model.go:47|pinned|superagent.OllamaModel -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)
 ```
 <!-- audit-table:end -->
 
@@ -58,8 +58,10 @@ engine only to read which model is loaded — `ha.LoadedModel` GETs
 `/v1/models` and falls back to `/api/ps` — and sends no chat
 completions and no slot pin.
 
-Decision: pin the chat slot (it sends no chat today; the line keeps the
-poller on record if a chat path ever grows).
+It sends no chat, so there is no pin to add; a guard test
+(cmd/jarvis-ha/slot_test.go) records that the model poll makes no
+`/v1/chat/completions` request. A chat path added later must pin with
+`id_slot = models.ChatSlotFromEnv()` as in m4-6b.
 
 ## scripts/voice_service.py
 
@@ -74,10 +76,10 @@ Decision: pin the chat slot.
 ## cmd/jarvis-chat
 
 The Discord bot. It builds the hermes agent with
-`ChatSlot: chatSlotID()` (cmd/jarvis-chat/main.go:151; the second
-construction site is hermes_runner.go:49), and hermes routes its chat
-calls through `models.Client.ChatSlot`, sending `id_slot` for the slot
-`CHAT_SLOT_ID` names (default 1).
+`ChatSlot: models.ChatSlotFromEnv()` (cmd/jarvis-chat/main.go:150; the
+second construction site is hermes_runner.go:49), and hermes routes its
+chat calls through `models.Client.ChatSlot`, sending `id_slot` for the
+slot `CHAT_SLOT_ID` names (default 1).
 
 ## cmd/jarvis-reply
 
@@ -90,9 +92,9 @@ reply never queues behind the work slot's long round.
 ## cmd/superagent
 
 The super agent loop (docs/superagent.md). It runs each step through
-`superagent.OllamaModel.Chat`, which adapts `models.Client.Chat` to
-the engine URL from `--engine`/`ENGINE_URL`/`OLLAMA_URL` (default
-`http://localhost:11434`) — an unpinned `/v1/chat/completions`
-request.
-
-Decision: pin the chat slot.
+`superagent.OllamaModel.Chat` (internal/superagent/model.go), which
+posts `/v1/chat/completions` through `models.Client.ChatSlot` with
+`id_slot` set to `models.ChatSlotFromEnv()` — the reserved chat slot
+(`CHAT_SLOT_ID`, default 1) — so the agent's turns never queue behind
+the work slot's long round. The engine URL comes from
+`--engine`/`ENGINE_URL`/`OLLAMA_URL` (default `http://localhost:11434`).
