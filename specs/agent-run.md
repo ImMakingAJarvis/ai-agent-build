@@ -61,9 +61,12 @@ RESUME blocks when the job was parked or preempted).
   `systemd/agent-run.service.d/` (effort, output tokens).
 - `ANTHROPIC_API_KEY` in `agent.env` authenticates the paid drivers
   (sonnet/opus run the `claude` binary with it; the unit reads the file
-  once at start). The current value is the `claude-api-key` secret
-  (`jarvis-secrets get claude-api-key`): after a rotation, update the env
-  file and run `agent-run-restart` (it defers to after the running round).
+  once at start). The value is the Claude API key secret in the store —
+  `Claude-API-Key-<id>` in `jarvis-secrets list` (the id changes when the
+  secret is re-added), read with `jarvis-secrets get <name>`. After a
+  rotation: put the new value in the `ANTHROPIC_API_KEY=` line of
+  `agent.env`, then `agent-run-restart` (it defers to after the running
+  round) so the unit re-reads the file.
 - Briefs: `~/.config/jarvis/stage3-<driver>.txt`, written by
   `bootstrap.sh` (the source of truth for their text).
 - Standing instructions: repo `CLAUDE.md` + `~/.claude/CLAUDE.md`
@@ -129,5 +132,8 @@ confirm the new text is in the prompt.
 - A rotated key left in the secret store but not in `agent.env`: paid
   driver rounds died on their first API call with 401 "Invalid API key"
   (2026-11-14, review job for PR #253; fixed 2026-11-24, job
-  chat-1795515224-5027 — env file updated from the `claude-api-key`
-  secret, unit restarted via `agent-run-restart`).
+  chat-1795515224-5027 — env file updated from the Claude API key secret,
+  unit restarted via `agent-run-restart`). 2026-11-30 rotation (job
+  chat-1796080761-4d17): key re-rotated into `Claude-API-Key-9152027`;
+  agent.env, agent-run and the worker were already on the new value (old
+  key 401, new key 200), so no restart was needed — verified live.
