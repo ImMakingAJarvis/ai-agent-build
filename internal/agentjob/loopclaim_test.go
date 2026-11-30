@@ -184,3 +184,64 @@ func TestNonLoopClaimStillUsesPID(t *testing.T) {
 		t.Fatalf("dead PID must reclaim a non-loop claim: %s", j.Status)
 	}
 }
+
+// A host round (agent-run's `jarvis-jobs run`) records a host PID that
+// does not exist inside the loopd container. loopd's picker must leave
+// that claim alone: a full Recover there reset the running round to
+// ready, its finish read the ready as a !restart, and agent-run ran the
+// finished job again and again (2026-11-29/30).
+func TestNextLoopLeavesHostClaimsAlone(t *testing.T) {
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "host", Driver: "sonnet"})
+	// A running host round whose PID is invisible here — exactly what
+	// loopd sees for every agent-run round.
+	if err := s.SetStatus("host", State{Status: Running, RanWith: "sonnet", PID: pidNobody}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.NextLoop(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ListReadyLoop(5); len(got) != 0 {
+		t.Fatalf("no loop job is ready, got %d", len(got))
+	}
+	j, err := s.Get("host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != Running {
+		t.Fatalf("loopd reset a host round: status %s, want running", j.Status)
+	}
+}
+
+// The scoped recover still frees a dead loop claim: with no loopd
+// holding loop.lock, NextLoop puts the claimed loop job back to ready
+// and offers it again.
+func TestNextLoopStillRecoversDeadLoopClaim(t *testing.T) {
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "l", Driver: DriverLoop})
+	if _, err := s.ClaimLoop("l", "r"); err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.NextLoop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j == nil || j.ID != "l" {
+		t.Fatalf("dead loop claim not offered again: %+v", j)
+	}
+}
+
+// Recover on the host keeps judging host claims by PID.
+func TestRecoverStillResetsDeadHostClaim(t *testing.T) {
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "host", Driver: "local"})
+	if err := s.SetStatus("host", State{Status: Running, RanWith: "local", PID: pidNobody}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	if j, _ := s.Get("host"); j.Status != Ready {
+		t.Fatalf("dead host claim: status %s, want ready", j.Status)
+	}
+}

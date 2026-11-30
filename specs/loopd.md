@@ -562,6 +562,14 @@ card ELR-100), hence the docker cp.
 
 ## Failure modes
 
+- Reset agent-run's host rounds to ready mid-round (2026-11-29 to
+  11-30, fixed by RecoverLoopClaims). `NextLoop` and `ListReadyLoop` ran
+  a full `Store.Recover`; inside the container the PID of every host
+  round is invisible, so each running agent-run job looked dead and went
+  back to ready. The round's finish read that as a `!restart`, so
+  agent-run ran the finished job again: ELR-135 ran about 65 times on
+  sonnet, ELR-136 and ELR-137 several times. loopd now recovers only its
+  own claims (`RanWith == loop`); host claims are recovered on the host.
 - The deploy guard (ELR-99): `scripts/install_loopd.sh` exits 1 with
   the running ops while `running_ops` is not empty; that is the guard
   working — drain first (`loopctl drain --wait 10m`) or pass `--force`.

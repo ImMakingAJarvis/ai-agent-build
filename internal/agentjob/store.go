@@ -580,12 +580,32 @@ func (s *Store) Edit(id, title, instructions string) error {
 // Recover puts claimed/running jobs whose owner process is gone (crash or
 // reboot) back to ready. A job whose owner is alive is left alone, so it is
 // never run twice at once.
-func (s *Store) Recover() error {
+func (s *Store) Recover() error { return s.recover(nil) }
+
+// RecoverLoopClaims is Recover limited to the loop runtime's own claims
+// (RanWith == DriverLoop) — the only Recover loopd may run. loopd lives in
+// a container with its own PID namespace: the PID agent-run's
+// `jarvis-jobs run` records for a host round does not exist in there, so
+// a full Recover judged every host round dead and put it back to ready
+// mid-round. The round's finish then read that ready as a !restart and
+// left the job queued, and agent-run ran it again — about 70 repeat
+// sonnet rounds of finished cards on 2026-11-29/30. Host claims are
+// recovered on the host (jarvis-jobs next), never from the container.
+func (s *Store) RecoverLoopClaims() error {
+	return s.recover(func(j Job) bool { return j.RanWith == DriverLoop })
+}
+
+// recover is Recover over the jobs for which only reports true (all jobs
+// when only is nil).
+func (s *Store) recover(only func(Job) bool) error {
 	jobs, err := s.List()
 	if err != nil {
 		return err
 	}
 	for _, j := range jobs {
+		if only != nil && !only(j) {
+			continue
+		}
 		if (j.Status == Claimed || j.Status == Running) && s.claimDead(j) {
 			if err := s.setState(j.ID, State{Status: Ready}); err != nil {
 				return err
@@ -773,10 +793,12 @@ func (s *Store) NextExcluding(exclude map[string]bool) (*Job, error) {
 // those jobs, so a job can never be offered to agent-run and loopd at the
 // same time. A loop job already claimed (by loopd, with or without the
 // runtime lock) is not ready, so the walk skips it like any claimed job;
-// a dead loop claim is put back to ready by the Recover up front and
-// offered again.
+// a dead loop claim is put back to ready by the RecoverLoopClaims up
+// front and offered again. It never recovers a host claim.
 func (s *Store) NextLoop() (*Job, error) {
-	if err := s.Recover(); err != nil {
+	// Loop claims only: a full Recover from inside the loopd container
+	// resets host rounds (RecoverLoopClaims).
+	if err := s.RecoverLoopClaims(); err != nil {
 		return nil, err
 	}
 	if _, err := s.SweepDeps(); err != nil {

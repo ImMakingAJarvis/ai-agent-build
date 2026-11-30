@@ -17,7 +17,9 @@ func (s *Store) ListReadyLoop(limit int) []Job {
 	if limit <= 0 {
 		return nil
 	}
-	if err := s.Recover(); err != nil {
+	// Loop claims only, as NextLoop: this runs inside loopd, where host
+	// PIDs are invisible (RecoverLoopClaims).
+	if err := s.RecoverLoopClaims(); err != nil {
 		return nil
 	}
 	if _, err := s.SweepDeps(); err != nil {
