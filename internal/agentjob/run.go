@@ -28,6 +28,10 @@ var prRe = regexp.MustCompile(`https://github\.com/[\w.-]+/[\w.-]+/pull/\d+`)
 
 // Runner runs claimed jobs and records the result.
 type Runner struct {
+	// Lane is the dispatch lane this runner serves ("" = the default
+	// agent-run lane, "cloud" = scripts/agent-cloud). It is recorded on
+	// the job's state so a stop signal finds the lane running the job.
+	Lane    string
 	Store   *Store
 	History *queue.History
 	// Command builds the agent command for a driver, full prompt, and reasoning
@@ -768,6 +772,7 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	j.Model = ModelFor(driver)
 	j.State.Model = j.Model
 	j.Status = Running
+	j.Lane = r.Lane
 	j.StartedAt = time.Now().UTC().Format(time.RFC3339)
 	r.Store.SetStatus(id, j.State)
 

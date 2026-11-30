@@ -34,6 +34,14 @@ sudo cp "$REPO_ROOT/scripts/agent-run-restart" "$BIN_DIR/agent-run-restart.tmp"
 sudo mv -f "$BIN_DIR/agent-run-restart.tmp" "$BIN_DIR/agent-run-restart"
 sudo chmod 755 "$BIN_DIR/agent-run-restart"
 
+echo "==> Installing agent-cloud atomically (the cloud lane; idles unless AGENT_LANES=split)"
+sudo cp "$REPO_ROOT/scripts/agent-cloud" "$BIN_DIR/agent-cloud.tmp"
+sudo mv -f "$BIN_DIR/agent-cloud.tmp" "$BIN_DIR/agent-cloud"
+sudo chmod 755 "$BIN_DIR/agent-cloud"
+sudo cp systemd/agent-cloud.service "$SYSTEMD_DIR/agent-cloud.service"
+# Not enabled here: turning the cloud lane on is a deliberate step
+# (docs/agent-lanes.md — set AGENT_LANES=split, then enable --now).
+
 echo "==> Installing agent-run drop-ins (no restart)"
 sudo mkdir -p "$SYSTEMD_DIR/agent-run.service.d"
 sudo cp systemd/agent-run.service.d/output-tokens.conf \

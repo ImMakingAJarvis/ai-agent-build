@@ -39,6 +39,9 @@ RESUME blocks when the job was parked or preempted).
 
 ## Interfaces
 
+- With `AGENT_LANES=split` it takes only local-lane jobs
+  (`jarvis-jobs next -lane local`); `agent-cloud` runs sonnet/opus jobs
+  beside it (docs/agent-lanes.md). Unset: it takes every job, as before.
 - Drivers: `local` (brain), `igpu`, `sonnet`, `opus`, `superagent`.
   While `~/.config/jarvis/no-cloud` exists, the paid drivers are off:
   a sonnet/opus dispatch is remapped to `local` with a Discord note,
@@ -103,6 +106,10 @@ confirm the new text is in the prompt.
 
 ## Failure modes
 
+- Re-ran finished jobs in a loop (2026-11-29/30): jarvis-loopd's full
+  `Store.Recover` reset host rounds to ready mid-round (container PID
+  namespace), and finish read the ready as a `!restart`. ELR-135 ran ~65
+  sonnet rounds. Fixed in loopd (RecoverLoopClaims, PR #309).
 - Dispatched a sonnet-specced job on the local brain, which stopped its own
   engine (2026-11-04).
 - Re-dispatched into a dead engine 11 times (2026-11-04) — no circuit

@@ -1,7 +1,8 @@
 // jarvis-jobs is how the agent-run loop works with queued agent jobs.
 //
 //	jarvis-jobs list [status]              all jobs, or only one status (e.g. failed)
-//	jarvis-jobs next                       print "<id>\t<title>" of the next
+//	jarvis-jobs tag <id> <tag>             add a tag to a job (e.g. needs-brain)
+//	jarvis-jobs next [-lane local|cloud]   print "<id>\t<title>" of the next
 //	                                       ready job whose engine is up; a
 //	                                       job whose driver's engine is down
 //	                                       is skipped (left ready), so the
@@ -129,7 +130,13 @@ func main() {
 			die("%v", err)
 		}
 	case "next":
-		j, err := nextRunnable(store)
+		fs := flag.NewFlagSet("next", flag.ExitOnError)
+		lane := fs.String("lane", "", "only jobs for this lane: local (local, igpu, superagent, photo) or cloud (sonnet, opus); empty = all")
+		fs.Parse(args)
+		if !validLane(*lane) {
+			die("bad -lane %q (local or cloud)", *lane)
+		}
+		j, err := nextRunnableLane(store, *lane)
 		if err != nil {
 			die("%v", err)
 		}
@@ -223,6 +230,7 @@ func main() {
 			"reasoning effort for this round: off, low, medium, high, xhigh, max (default: job spec, else medium)")
 		auto := fs.Bool("auto", false,
 			"NoBrakes: run under the auto-execution guard (take the running marker; exit 3 while another auto job holds it)")
+		lane := fs.String("lane", "", "dispatch lane running this round: \"\" (agent-run) or cloud (agent-cloud); a lane has its own running marker and signal files")
 		if len(args) < 1 {
 			die("run <id> [flags]")
 		}
@@ -235,8 +243,11 @@ func main() {
 				store.Ingest(j.Spec)
 			}
 		}
+		if *lane != "" && *lane != laneCloud {
+			die("bad -lane %q (only cloud, or empty for agent-run)", *lane)
+		}
 		if *auto {
-			if err := runAuto(store, args[0], *driver, *round, *note); err != nil {
+			if err := runAuto(store, args[0], *driver, *round, *note, *lane); err != nil {
 				if errors.Is(err, errAutoHeld) {
 					fmt.Fprintf(os.Stderr, "jarvis-jobs: run -auto %s: %v\n", args[0], err)
 					os.Exit(3)
@@ -245,13 +256,30 @@ func main() {
 			}
 			return
 		}
-		r := runner(store)
+		r := runnerFor(store, *lane)
 		r.Tee = os.Stdout
+		release, held, herr := takeBrainHold(store, args[0], *lane)
+		if herr != nil {
+			die("%v", herr)
+		}
+		if held != "" {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: run %s: needs the brain, but a local round is running (%s); it stays ready\n", args[0], held)
+			os.Exit(3)
+		}
 		j, err := r.Run(context.Background(), args[0], *round, *driver, *note)
+		release()
 		fmt.Printf("\n==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
 		if err != nil {
 			os.Exit(1)
 		}
+	case "tag":
+		if len(args) != 2 {
+			die("tag <id> <tag>")
+		}
+		if err := store.AddTag(args[0], args[1]); err != nil {
+			die("%v", err)
+		}
+		fmt.Printf("tagged %s: %s\n", args[0], args[1])
 	case "finish":
 		if len(args) != 2 {
 			die("finish <id> <exit-code>")
@@ -509,7 +537,7 @@ var errAutoHeld = errors.New("another auto job is running")
 // Without a reachable Redis there is no marker to take, so -auto
 // refuses to run: an unguarded auto run is exactly what the guard
 // exists to prevent.
-func runAuto(store *agentjob.Store, id, driver, round, note string) error {
+func runAuto(store *agentjob.Store, id, driver, round, note, lane string) error {
 	addr := agentjob.StreamAddr()
 	if addr == "off" || addr == "none" {
 		return fmt.Errorf("NoBrakes is disabled here (JARVIS_REDIS is off), so there is no auto-run marker — run the job manually")
@@ -526,19 +554,28 @@ func runAuto(store *agentjob.Store, id, driver, round, note string) error {
 		j, err := store.Get(holder)
 		return err == nil && j.Status == agentjob.Running
 	}
-	holder, ok, err := flags.AcquireRunning(ctx, id, alive)
+	key := nobrakes.LaneRunningKey(lane)
+	holder, ok, err := flags.AcquireRunningKey(ctx, key, id, alive)
 	if err != nil {
-		return fmt.Errorf("acquire %s: %w", nobrakes.RunningKey, err)
+		return fmt.Errorf("acquire %s: %w", key, err)
 	}
 	if !ok {
 		return fmt.Errorf("%w: %s", errAutoHeld, holder)
 	}
 	defer func() {
-		if err := flags.ReleaseRunning(ctx, id); err != nil {
-			fmt.Fprintf(os.Stderr, "jarvis-jobs: release %s: %v (a stale marker is taken over by the next auto round)\n", nobrakes.RunningKey, err)
+		if err := flags.ReleaseRunningKey(ctx, key, id); err != nil {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: release %s: %v (a stale marker is taken over by the next auto round)\n", key, err)
 		}
 	}()
-	r := runner(store)
+	release, held, err := takeBrainHold(store, id, lane)
+	if err != nil {
+		return err
+	}
+	if held != "" {
+		return fmt.Errorf("%w: needs the brain, local round %s is running", errAutoHeld, held)
+	}
+	defer release()
+	r := runnerFor(store, lane)
 	r.Tee = os.Stdout
 	j, err := r.Run(ctx, id, round, driver, note)
 	fmt.Printf("\n==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
@@ -747,13 +784,20 @@ func cmdOrder(store *agentjob.Store, args []string) error {
 	}
 }
 
-func runner(store *agentjob.Store) *agentjob.Runner {
+func runner(store *agentjob.Store) *agentjob.Runner { return runnerFor(store, "") }
+
+// runnerFor is runner for one dispatch lane: the cloud lane polls its own
+// signal files under $JARVIS_CONF/lanes/<lane>/, so a !restart, a pause
+// or a Stop meant for the agent-run round never kills a cloud round
+// running next to it (laneSignalDir).
+func runnerFor(store *agentjob.Store, lane string) *agentjob.Runner {
 	h, err := queue.NewHistory()
 	if err != nil {
 		die("history: %v", err)
 	}
-	r := &agentjob.Runner{Store: store, History: h}
-	if conf := confDir(); conf != "" {
+	r := &agentjob.Runner{Store: store, History: h, Lane: lane}
+	if conf := laneSignalDir(lane); conf != "" {
+		_ = os.MkdirAll(conf, 0o755)
 		r.SignalFile = conf + "/pause-signal"
 		// !restart DM (jarvis-chat) writes this; the signal watcher kills
 		// the round and re-queues the job for a fresh run.
@@ -800,6 +844,17 @@ func confDir() string {
 // back) and a new local round would race the swap — the engine-down
 // skip covers the game itself, the marker covers the gap around it.
 func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
+	return nextRunnableLane(store, "")
+}
+
+// nextRunnableLane is nextRunnable for one dispatch lane (docs/agent-lanes.md).
+// lane "" takes every job, as one agent-run always did. "local" takes
+// only jobs whose effective driver is not a cloud driver, and holds
+// driver-local jobs while the brain-hold marker names a running cloud
+// job (a needs-brain bench or gate has the 4090 to itself). "cloud"
+// takes only sonnet/opus jobs, and holds a needs-brain one while a local
+// round is running — it stays ready and runs once the brain is free.
+func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error) {
 	exclude := map[string]bool{}
 	for {
 		j, err := store.NextExcluding(exclude)
@@ -813,6 +868,10 @@ func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
 		// would only block them (it used to gate on the iGPU helper, which
 		// photo work no longer touches).
 		if j.HasTag(agentjob.TagPhoto) {
+			if lane == laneCloud {
+				exclude[j.ID] = true
+				continue
+			}
 			return j, nil
 		}
 		// Think jobs are idle filler (docs/idle-work.md). While any job is
@@ -835,6 +894,24 @@ func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
 			}
 		}
 		d := effectiveDriver(j)
+		if lane != "" && laneOf(d) != lane {
+			exclude[j.ID] = true
+			continue
+		}
+		if lane == laneLocal && d == "local" {
+			if holder := brainHolder(store); holder != "" {
+				fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — %s needs the brain to itself (it stays ready)\n", j.ID, holder)
+				exclude[j.ID] = true
+				continue
+			}
+		}
+		if lane == laneCloud && j.HasTag(agentjob.TagNeedsBrain) {
+			if busy := localRoundRunning(store); busy != "" {
+				fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — needs the brain, local round %s is running (it stays ready)\n", j.ID, busy)
+				exclude[j.ID] = true
+				continue
+			}
+		}
 		if d == "local" && gameHoldActive() {
 			fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — a game holds the 4090 (it stays ready)\n", j.ID)
 			exclude[j.ID] = true
@@ -977,7 +1054,7 @@ func stopJob(store *agentjob.Store, id string) error {
 	default:
 		return fmt.Errorf("job %s is %s, not running", j.ID, j.Status)
 	}
-	conf := confDir()
+	conf := laneSignalDir(j.Lane)
 	if conf == "" {
 		return errors.New("cannot determine the JARVIS_CONF directory")
 	}
