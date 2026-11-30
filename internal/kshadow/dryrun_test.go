@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/segmentio/kafka-go"
 )
 
 func newTestDryRun(t *testing.T) (*DryRun, *DryRunState) {
@@ -175,4 +177,66 @@ func TestFlowJobIDAndPrioBase(t *testing.T) {
 	if p, b := prioBase("fix"); p != 0 || b != "fix" {
 		t.Errorf("prioBase(fix) = %d, %q", p, b)
 	}
+}
+
+// TestExcludedTraffic checks the phase-2 gate does not false-positive on
+// traffic whose would-do is known not to produce a matching real event:
+// test/echo capabilities (by topic) and plane background runs (by
+// envelope id). Such traffic is counted but not gated; real traffic in the
+// same family is still gated.
+func TestExcludedTraffic(t *testing.T) {
+	d, st := newTestDryRun(t)
+	capFam, jobsFam := famByName(t, "cap"), famByName(t, "jobs")
+	rec := func(topic, id string) kafka.Message {
+		return kafka.Message{
+			Topic:   topic,
+			Value:   []byte(`{"id":"` + id + `"}`),
+			Headers: []kafka.Header{{Key: "amqp-message-id", Value: []byte(id)}},
+			Time:    time.Now().UTC(),
+		}
+	}
+
+	// Test/echo cap: counted as excluded, no would-do created.
+	d.process(capFam, rec("cap.echo.default", "sa-1"))
+	if got := st.Counter("cap").Excluded; got != 1 {
+		t.Errorf("cap.Excluded = %d, want 1", got)
+	}
+	if len(st.Pending) != 0 {
+		t.Errorf("excluded echo created %d pending would-dos, want 0", len(st.Pending))
+	}
+
+	// A real capability in the same family stays gated.
+	d.process(capFam, rec("cap.vlm.default", "cap-1"))
+	if got := st.Counter("cap").Excluded; got != 1 {
+		t.Errorf("cap.Excluded = %d after a real cap, want 1 (unchanged)", got)
+	}
+	if _, ok := st.Pending["cap-1"]; !ok {
+		t.Error("real cap.vlm did not create a pending would-do")
+	}
+
+	// A plane background run is excluded by envelope id.
+	d.process(jobsFam, rec("jobs.cpu", "plane-run_task-abc"))
+	if got := st.Counter("jobs").Excluded; got != 1 {
+		t.Errorf("jobs.Excluded = %d, want 1", got)
+	}
+	if _, ok := st.Pending["plane-run_task-abc"]; ok {
+		t.Error("excluded plane run created a pending would-do")
+	}
+
+	// An agent-round job (envelope id == job id) stays gated.
+	d.process(jobsFam, rec("jobs.cpu", "kafka-cutover"))
+	if _, ok := st.Pending["kafka-cutover"]; !ok {
+		t.Error("agent-round job did not create a pending would-do")
+	}
+}
+
+func famByName(t *testing.T, name string) Family {
+	t.Helper()
+	for _, f := range Families() {
+		if f.Name == name {
+			return f
+		}
+	}
+	t.Fatalf("family %q not in Families()", name)
+	return Family{}
 }

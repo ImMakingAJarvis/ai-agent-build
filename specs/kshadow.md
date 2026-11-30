@@ -56,7 +56,15 @@ priority/FIFO inversions within a 5-minute concurrency window. A janitor
 sweep (30s) counts would-expire (TTL) entries (§3.3) and compares dead
 queue arrivals (mgmt Ready+Unacked+Delivered minus the first-sweep
 baseline) against them. The 7-day gate: exit 0 only when no family has an
-unmatched would-do or an inversion.
+unmatched would-do or an inversion. Two traffic classes produce no
+matching `job.*` event by design — live `go test` capability traffic
+(`cap.echo`, `cap.echotest`, the ephemeral `cap.capwp-`/`cap.capws-`/
+`cap.capwl-` test queues) and plane background runs (envelope id
+`plane-run_task-…`, whose job event is keyed by the Plane item id, not
+the run id) — so gating on them would false-positive the gate.
+`Families()` carries per-family `ExcludeTopic`/`ExcludeID` prefix lists;
+a matching record is counted in `Excluded` and not gated (phase-1 parity
+still covers its fidelity).
 
 ## Interfaces
 
