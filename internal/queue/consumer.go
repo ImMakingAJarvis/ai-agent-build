@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 )
@@ -35,6 +37,9 @@ type Consumer struct {
 	running atomic.Bool
 	// deliveries holds the channels from Queue.Consume per queue.
 	deliveries map[string]<-chan amqp.Delivery
+	// mu serializes resubscribe: all queues share the one channel Start
+	// opened, and amqp091 channels are not safe for concurrent use.
+	mu sync.Mutex
 }
 
 // NewConsumer creates a consumer that will read from all managed queues.
@@ -127,13 +132,70 @@ func (c *Consumer) consumeLoop(queueName string, dels <-chan amqp.Delivery) {
 		}
 		del, ok := <-dels
 		if !ok {
+			// A closed deliveries channel means the broker connection died
+			// (restart, network drop) — or Stop ran. Without re-subscribing
+			// the consumer goes silent and the queue is never consumed again
+			// (2026-11-22: RabbitMQ restarted, the five goroutines exited,
+			// and a background job sat undelivered for a week).
+			if !c.running.Load() {
+				log.Printf("consumer: goroutine stopping for %s", queueName)
+				return
+			}
 			log.Printf("consumer: deliveries channel closed for %s", queueName)
-			return
+			if nd := c.resubscribe(queueName); nd != nil {
+				dels = nd
+				continue
+			}
+			time.Sleep(reconnectBackoff)
+			continue
 		}
 		if err := c.handleOne(queueName, del); err != nil {
 			log.Printf("consumer: %s: %v", queueName, err)
 		}
 	}
+}
+
+// resubscribe re-establishes this queue's subscription after the broker
+// connection died. It returns the new deliveries channel, or nil while the
+// broker is still down (the caller backs off and retries). Serialized on
+// c.mu: all queues share the one channel Start opened (the broker-wide
+// prefetch=1 is the point), so five goroutines re-declaring on it at once
+// would interleave frames and trip the AMQP protocol.
+func (c *Consumer) resubscribe(queueName string) <-chan amqp.Delivery {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.running.Load() {
+		return nil
+	}
+	if err := c.conn.Reconnect(); err != nil {
+		log.Printf("consumer: %s: reconnect failed: %v", queueName, err)
+		return nil
+	}
+	ch := c.conn.Channel()
+	if ch == nil || ch.IsClosed() {
+		log.Printf("consumer: %s: no channel after reconnect", queueName)
+		return nil
+	}
+	if _, err := ch.QueueDeclare(queueName, true, false, false, false, queueDeclareArgs(queueName)); err != nil {
+		log.Printf("consumer: %s: declare after reconnect: %v", queueName, err)
+		return nil
+	}
+	if err := ch.QueueBind(queueName, queueName+".#", c.conn.Exchange(), false, nil); err != nil {
+		log.Printf("consumer: %s: bind after reconnect: %v", queueName, err)
+		return nil
+	}
+	if err := ch.Qos(1, 0, false); err != nil {
+		log.Printf("consumer: %s: qos after reconnect: %v", queueName, err)
+		return nil
+	}
+	dels, err := ch.Consume(queueName, "", false, false, false, false, nil)
+	if err != nil {
+		log.Printf("consumer: %s: consume after reconnect: %v", queueName, err)
+		return nil
+	}
+	c.deliveries[queueName] = dels
+	log.Printf("consumer: %s: re-subscribed after reconnect", queueName)
+	return dels
 }
 
 func (c *Consumer) handleOne(queueName string, del amqp.Delivery) error {
