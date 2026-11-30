@@ -815,6 +815,25 @@ func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
 		if j.HasTag(agentjob.TagPhoto) {
 			return j, nil
 		}
+		// Think jobs are idle filler (docs/idle-work.md). While any job is
+		// stalled in waiting past its wake deadline — real work the machine
+		// should be doing — hold them: idle and surface the stall instead of
+		// thinking through it (chat-1795918219-4739: "you had ELR work, but
+		// you chose to think instead"). The switchboard's timeout pass
+		// unstalls the job (Store.Wake → ready, and its class outranks
+		// think); this gate covers the gap before it fires, and the case
+		// where the switchboard is down.
+		if j.HasTag(agentjob.TagThink) {
+			if stalled, err := store.StalledWaiting(time.Now().UTC()); err == nil && len(stalled) > 0 {
+				ids := make([]string, 0, len(stalled))
+				for _, w := range stalled {
+					ids = append(ids, w.ID)
+				}
+				fmt.Fprintf(os.Stderr, "jarvis-jobs: holding think job %s — work stalled in waiting past wake deadline: %s\n", j.ID, strings.Join(ids, ", "))
+				exclude[j.ID] = true
+				continue
+			}
+		}
 		d := effectiveDriver(j)
 		if d == "local" && gameHoldActive() {
 			fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — a game holds the 4090 (it stays ready)\n", j.ID)

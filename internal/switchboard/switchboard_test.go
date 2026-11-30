@@ -378,6 +378,44 @@ func TestCheckTimeouts(t *testing.T) {
 	}
 }
 
+// TestCheckTimeoutsNoListener is the stall regression behind
+// chat-1795918219-4739: a yield parks the job on a corr that no listener
+// queue carries (a detached bench, a gate, an owner reply), so there is no
+// listener file for it. The deadline must still fire — the timeout pass
+// scans every waiting job, not just the listener-registered ones — or the
+// job parks forever and think jobs take the idle machine.
+func TestCheckTimeoutsNoListener(t *testing.T) {
+	m, _ := NewMetrics()
+	jobs := newJobs(t)
+	ls, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("open listeners: %v", err)
+	}
+	sb := New(Config{Jobs: jobs, Listen: ls, M: m, Log: discard()})
+
+	addRunning(t, jobs, "tD")
+	yield(t, jobs, "tD", []string{"cD"}, time.Hour)
+	pastWaitUntil(t, jobs, "tD")
+
+	sb.checkTimeouts(context.Background())
+
+	if j, _ := jobs.Get("tD"); j.Status != agentjob.Ready {
+		t.Fatalf("tD = %s, want ready (timed out with no listener)", j.Status)
+	}
+	if rec, _ := jobs.ReadWake("tD"); rec.Reason != agentjob.WakeTimeout {
+		t.Fatalf("tD wake reason = %s, want timeout", rec.Reason)
+	}
+	if got := testutil.ToFloat64(m.TimeoutsTotal); got != 1 {
+		t.Fatalf("timeouts = %v, want 1", got)
+	}
+
+	// A second pass must not double-wake: the job is ready now, not waiting.
+	sb.checkTimeouts(context.Background())
+	if j, _ := jobs.Get("tD"); j.Status != agentjob.Ready {
+		t.Fatalf("tD after second pass = %s, want ready (no double wake)", j.Status)
+	}
+}
+
 func TestNotify(t *testing.T) {
 	m, _ := NewMetrics()
 	// A nil notifier is treated as success (notify disabled, no retry loop).
