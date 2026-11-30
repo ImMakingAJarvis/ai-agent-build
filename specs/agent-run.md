@@ -40,6 +40,9 @@ RESUME blocks when the job was parked or preempted).
 ## Interfaces
 
 - Drivers: `local` (brain), `igpu`, `sonnet`, `opus`, `superagent`.
+  While `~/.config/jarvis/no-cloud` exists, the paid drivers are off:
+  a sonnet/opus dispatch is remapped to `local` with a Discord note,
+  and the supervised "Who runs it?" question hides the Sonnet button.
 - Hooks in `.claude/settings.json`: notes Stop hook, owner-message hook
   (PreToolUse + Stop), brain-guard hook (PreToolUse, Bash),
   context-window guard hook (PreToolUse, all tools — measures the prompt
@@ -62,6 +65,14 @@ RESUME blocks when the job was parked or preempted).
   `bootstrap.sh` (the source of truth for their text).
 - Standing instructions: repo `CLAUDE.md` + `~/.claude/CLAUDE.md`
   (installed from `docs/agent-claude.md` by `scripts/install_claude_md.sh`).
+- `~/.config/jarvis/no-cloud` — while this file exists, cloud (paid-API)
+  drivers are off (owner 2026-11-30: "stop running jobs on Sonnet. Only
+  local for the time being"). The loop remaps a sonnet/opus dispatch to
+  `local` (full auto: spec or last-round driver; supervised: a typed
+  "sonnet" answer) and drops the Sonnet button from the "Who runs it?"
+  question. Read on every loop iteration, so removing the file re-enables
+  the paid drivers on the next iteration — no rebuild, and an
+  `agent-run-restart` only matters for a question already on Discord.
 
 ## Data
 
