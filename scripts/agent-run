@@ -333,7 +333,12 @@ while :; do
   jarvis-jobs nightly || true
 
   job_id=""; job_title=""
-  if next=$(jarvis-jobs next 2>/dev/null); then
+  # Split lanes (AGENT_LANES=split, docs/agent-lanes.md): this loop takes
+  # only local-lane jobs and scripts/agent-cloud runs the sonnet/opus ones
+  # beside it. Unset, this loop takes every job as before.
+  lane_args=()
+  [[ "${AGENT_LANES:-}" == split ]] && lane_args=(-lane local)
+  if next=$(jarvis-jobs next "${lane_args[@]}" 2>/dev/null); then
     job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
   fi
   # NoBrakes full auto mode: when the full_auto flag is on, run

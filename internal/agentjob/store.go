@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -193,6 +194,15 @@ const TagIGPUDirect = "igpu-direct"
 // think instead").
 const TagThink = "think"
 
+// TagNeedsBrain marks a job that needs the brain (the 4090 engine) to
+// itself even though it runs on a cloud driver: benchmarks, gates and
+// pilots that drive or measure the local model (the ELR bench and gate
+// cards). With split lanes (docs/agent-lanes.md) the cloud lane runs such
+// a job only while no local round is running, and holds the local lane
+// off (the brain-hold marker) until it ends. A cloud job without the tag
+// runs in parallel with local work.
+const TagNeedsBrain = "needs-brain"
+
 // HasTag reports whether the spec carries tag.
 func (sp Spec) HasTag(tag string) bool {
 	for _, t := range sp.Tags {
@@ -236,6 +246,10 @@ type State struct {
 	// active queue; the sweep clears it and returns the job to ready as
 	// soon as no dependency is broken (the blocker was requeued or done).
 	DepBlock string `json:"dep_block,omitempty"`
+	// Lane is the dispatch lane that ran the current/last round ("" for
+	// the default agent-run lane, "cloud" for scripts/agent-cloud). Stop
+	// signals for a running job go to its lane's signal directory.
+	Lane string `json:"lane,omitempty"`
 }
 
 // Job is a spec plus its state.
@@ -421,6 +435,27 @@ func (s *Store) SetOrder(id, class string, priority int) error {
 	}
 	j.Class = class
 	j.Priority = priority
+	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+}
+
+// AddTag adds tag to a job's spec (job.json "tags") without touching its
+// state. Adding a tag the job already has is a no-op.
+func (s *Store) AddTag(id, tag string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	tag = strings.TrimSpace(tag)
+	if tag == "" || strings.ContainsAny(tag, ", \t\n") {
+		return fmt.Errorf("agentjob: bad tag %q", tag)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if j.HasTag(tag) {
+		return nil
+	}
+	j.Tags = append(j.Tags, tag)
 	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
 }
 

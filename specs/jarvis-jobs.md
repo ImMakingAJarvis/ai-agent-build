@@ -32,7 +32,11 @@ into memory.
 
 ## Interfaces
 
-- `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message`
+- `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
+- `next -lane local|cloud`, `run -lane cloud`: split dispatch lanes
+  (docs/agent-lanes.md); a lane has its own NoBrakes marker
+  (`nobrakes:running:<lane>`) and signal dir; tag `needs-brain` keeps a
+  cloud bench/gate exclusive with local rounds (`brain-hold` marker).
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - Statuses: ready, claimed, running, waiting, parked, done, failed, skipped.

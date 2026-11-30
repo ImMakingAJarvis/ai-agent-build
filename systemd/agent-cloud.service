@@ -1,0 +1,22 @@
+[Unit]
+Description=Jarvis cloud lane (agent-cloud: sonnet/opus rounds next to agent-run)
+After=network-online.target agent-run.service
+Wants=network-online.target
+# Same inhibit file as agent-run: parking the agent parks both lanes.
+ConditionPathExists=!/var/lib/jarvis/agent-run.disabled
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+WorkingDirectory=/home/agent
+EnvironmentFile=/home/agent/.config/jarvis/agent.env
+ExecStart=/usr/local/bin/agent-cloud
+Restart=always
+RestartSec=10
+StandardOutput=append:/home/agent/.local/state/jarvis/agent-cloud.log
+StandardError=append:/home/agent/.local/state/jarvis/agent-cloud.log
+SyslogIdentifier=agent-cloud
+
+[Install]
+WantedBy=multi-user.target
