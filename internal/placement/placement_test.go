@@ -144,6 +144,9 @@ type fakeLabels struct {
 	labels  map[string][]map[string]string // projectID → labels
 	created int
 	deleted int
+	// hidden: names that exist (POST answers 409) but the list does not
+	// return — what Plane did for model:qwen3.8-27b on 2026-11-30.
+	hidden map[string]bool
 }
 
 func newFakeLabels() *fakeLabels {
@@ -179,6 +182,11 @@ func (f *fakeLabels) handler() http.Handler {
 				Color string `json:"color"`
 			}
 			json.NewDecoder(r.Body).Decode(&body)
+			if f.hidden[pid+"/"+body.Name] {
+				w.WriteHeader(http.StatusConflict)
+				json.NewEncoder(w).Encode(map[string]string{"error": "label with the same name already exists"})
+				return
+			}
 			l := map[string]string{"id": fmt.Sprintf("lbl-%d", len(f.labels[pid])+1), "name": body.Name, "color": body.Color}
 			f.labels[pid] = append(f.labels[pid], l)
 			f.created++
@@ -346,5 +354,20 @@ func TestSyncNeverCreatesRunCloud(t *testing.T) {
 	}
 	if len(got) != 4 { // model:m-one + run:gpu + run:cpu + run:igpu
 		t.Fatalf("labels = %v, want model:m-one and run:gpu/cpu/igpu", got)
+	}
+}
+
+// A label Plane has but does not list answers 409 on create; the sync
+// must count it as present and finish, not fail (and be retried across
+// every project on every tick).
+func TestSyncTreatsConflictAsPresent(t *testing.T) {
+	fake := newFakeLabels()
+	fake.hidden = map[string]bool{"p1/model:m-one": true}
+	c := testClient(t, fake)
+	if err := Sync(context.Background(), c, []string{"p1", "p2"}, parseDoc(t, registryDoc(true, false)), boxPresent, quietLog); err != nil {
+		t.Fatalf("Sync with a hidden existing label: %v", err)
+	}
+	if got := strings.Join(fake.names(t, "p2"), ","); got != "model:m-one,run:gpu,run:cpu" {
+		t.Fatalf("the next project must still be synced, got %q", got)
 	}
 }

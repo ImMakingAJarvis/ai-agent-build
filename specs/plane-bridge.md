@@ -57,6 +57,13 @@ and posts fit-check comments.
 
 ## Failure modes
 
+- Kept the bot key over Plane's rate limit (2026-11-30): Plane answered
+  409 to creating `model:qwen3.8-27b` in one project whose label list did
+  not return it; executor-label sync treated the 409 as fatal, so the
+  watcher re-ran the full label sync across every project each tick
+  (~50/h, plus ~700 plan-label create attempts/h). Every other Plane
+  caller (agent rounds' `jarvis-board`) then hung on 429. A 409 now
+  counts as present. Open: why the label list misses existing labels.
 - A stale binary rejected the whole `models.yaml` ("unknown engine
   whisper") and froze label sync for hours (2026-11-10).
 - Silent 400 on every webhook: payload shape assumed wrong (2026-10-31).
