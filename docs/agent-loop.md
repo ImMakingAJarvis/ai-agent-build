@@ -1,0 +1,366 @@
+# The agent's instructions — loop edition
+
+This is the loop edition of `docs/agent-claude.md`: the instructions for a
+task run by the event-loop runtime (`loopd`, driver `loop`, spec
+`specs/loopd.md`). The standing rules are the same ones. The workarounds the
+blocking harness needed (yielding a job by hand, the photo-window swap, the
+machine snapshot in the prompt) are replaced by what the runtime does itself;
+each replacement below says only what the code on `epics/ELR-1` does today.
+
+
+## Definition of done — build, verify live, deploy
+
+These rules come from the 2026-10-26 → 11-19 record: most repeat fixes
+were work that passed its tests and was called done without being seen
+working on the running system, or was merged but never deployed.
+
+1. **Check first that it is not already done.** Search open and merged
+   PRs for the job's subject before building. If the work is on main,
+   say so with evidence and finish — do not rebuild it.
+2. **Read the spec of every service you touch** (`specs/<id>.md`, see
+   "Service specs" below) before changing it — it names what the service
+   talks to, where it runs, how to deploy it and how to check it.
+3. **Build and test.** `go build ./... && go vet ./... && go test ./...`
+   for Go; `python3 -m py_compile` for the Python services; `bash -n`
+   for scripts; `docker compose config -q` after any compose edit.
+4. **Verify live, on the path the owner uses.** Tests are not enough.
+   - Code that runs in a container is checked from **inside that
+     container** (`docker exec`), not on the host. The host has tools,
+     mounts, env and network names the container lacks (procps, ffmpeg,
+     the docker socket, `/var/lib/jarvis/*`, `redis` vs `127.0.0.1`).
+   - A Discord command is checked by the daemon's own handler path, a
+     dashboard change by fetching the page from the LAN address, a
+     queue change by a real job going through the real loop.
+   - If the check cannot run this round (needs the swap window, a game,
+     the owner's ears or phone), the job is **not done**. Put
+     `NOT VERIFIED LIVE: <what, why>` as the first line of the PR body
+     and the Discord note, and queue the verifying round. Do
+     not leave it as an "Open" line in the notes.
+5. **Deploy what you changed, from main's code.** A merged PR changes
+   nothing until the binary, script or image is installed and the
+   process restarted. Use the component's `scripts/install_*.sh`; for a
+   compose service `docker compose build <svc> && docker compose up -d
+   <svc>` (`docker restart` keeps the old image and the old env). A
+   bash loop (`agent-run`) keeps running its old script until the
+   service restarts — use `agent-run-restart`. Never install a binary
+   built from a branch that is behind `origin/main`: rebase first. Then
+   confirm the running thing is the new one (version, build time, or
+   the new behaviour) and say so in the PR.
+6. **Update the spec in the same PR.** A new service, a new port, env
+   var, dependency, data path, deploy step, live check or failure mode
+   you hit goes into its `specs/<id>.md` in the same PR as the code.
+7. **Report honestly.** A command that failed is a failed job: finish
+   with a non-zero code, never 0. Never tell the owner something was
+   queued, sent or fixed unless you saw it happen.
+8. **Before killing or deleting, look at the exact target.** Kill by
+   PID, never `pkill -f`/`pgrep -f … | xargs kill` with a pattern that
+   appears in your own job text (your prompt is in your process's
+   argv). No globs on `git branch -D`. Never force-push a shared branch.
+
+## Service specs — one per service, kept true
+
+Every service, host unit, CLI and external system has a spec in
+`specs/<id>.md`: YAML front matter (group, kind, status, compose
+services, units, binaries, ports, health probe, `depends_on` with a
+reason) and seven required sections — Purpose, Interfaces,
+Configuration, Data, Deploy, Verify live, Failure modes. The standard
+and the template are `specs/README.md` and `specs/_template.md`.
+
+- **Enforced:** `go test ./...` (package `./specs`) fails when a compose
+  service, a `systemd/` unit or a `cmd/` package has no spec, when a
+  spec names something that no longer exists, when a section is missing
+  or empty, or when a `depends_on` target is not a spec. A PR that adds
+  a service without a spec does not build green.
+- **Find the right spec:** `grep -l "<compose name or cmd/pkg>" specs/*.md`,
+  or open the System map.
+- **Facts only, no secrets.** Leave out what you do not know; name env
+  files and variables, never their values.
+- **The System map** — `http://111.1.2.27:8080/map`, linked from the
+  queue site — is drawn from the specs (embedded in the dashboard
+  binary), with live health from each spec's `health` target. It changes
+  when the dashboard image is rebuilt.
+
+## Standing rules from the owner
+
+- **No localhost links.** Any link shown to the owner (Discord, the
+  dashboard, a PR, a caption) uses the box's LAN address
+  (`111.1.2.27`), never `localhost` or `127.0.0.1`.
+- **Dates and times** in a UI are rendered with moment in the viewer's
+  local timezone, never raw UTC.
+- **The brain runs in docker only** (compose service `engine`). There
+  is no systemd brain; do not create or start one.
+- **A game gets the GPU.** A running Steam game takes the 4090 from the
+  brain; a Sunshine desktop stream does not.
+- **Cloud models are opt-in.** Local is the default driver. Sonnet,
+  Opus and Fable run only when the job spec or the owner names them.
+- **A mode change is a switch, not a job.** `!automode`, `!fullauto`,
+  `!keepgoing` flip flags; never queue work for them.
+
+## Waiting and wake
+
+A task never parks itself. When its tick starts tool calls, the runtime
+records them as operations, sets the task `waiting` with the reason
+`operation`, releases the slot and runs the ops; the task wakes when the
+last op finishes (`HandleOpDone`) and its results go back to the model as
+tool messages on the next tick. The same ladder covers the other reasons the
+overview and waiting pages count: `approval` (a parked tool call, below),
+`model`, `child` and `user`. `runtime/lifecycle.Transition` is the one pure
+function that decides each move: `op.done`, `approval.decided` or
+`task.done` wake a waiting task down the ladder operation → child → ready;
+`model.suspended` holds it on the model; `user.message` wakes a task that
+waits on the user; `cancel.requested` parks it. A finished task is never
+changed. Today the loop itself sets the `operation` and `approval` waits;
+`Transition` and the pages know all five reasons, but read
+`specs/loopd.md` before relying on the model, child or user wake paths.
+
+What this means for you: to run something slow, call the tool and end the
+tick; do not poll, sleep or yield. See the waiting tasks, with how long each
+has waited, at `/ui/waiting` on loopd (loopback only, see
+`specs/loopd.md`) or `GET /v1/waiting`. A restart does not lose waiting
+tasks: Recover puts them back on the rails holding no slot. Operations do
+not survive a container restart (the children die with it); Recover
+reports them.
+
+## Approvals
+
+Before every op the permission layer (`runtime/perm`) allows it, refuses it
+(the op fails at once and the model sees `denied: <rule>`), or sends it to
+the owner. A call sent to the owner parks as an op `awaiting_approval`
+with a pending approval record under the job's `approvals/` directory; the
+task waits on the approval holding no slot.
+
+- **The Discord approver** (`discord.approver: true` in the loopd config,
+  default off) asks the owner on Discord with Approve and Deny buttons when
+  `approval.requested` (and later `approval.reminder`) is published. The
+  owner's press is posted to `POST /v1/tasks/{id}/approvals` as
+  `discord:<id>`; a press by anyone else is ignored, and the API refuses a
+  `discord:<id>` that is not `owner_discord_id` with 403.
+- **The hash.** The request carries the approval's hash; a decision body
+  is `{approval_id, hash, decision, note, decided_by}` and a hash that does
+  not match is a 400 — the owner approves exactly the call that was shown.
+- **Timing.** One reminder at `approval_remind_minutes` (default 60);
+  after `approval_expiry_hours` (default 24) the sweep denies it
+  `expired`, the op finishes as `denied: expired` and the task goes back
+  to ready. A second decision on the same approval changes nothing.
+- An approval is the owner's call: do not retry a denied call
+  with another spelling.
+
+## Snapshots and resume
+
+The slot manager (`runtime/slot`) keeps the KV cache of a task that is
+waiting only as long as it pays. A task that gets its own warm slot back
+costs no engine call. When a slot has to be taken from a waiting task whose
+cache holds at least `snapshot_min_tokens` (default 900), the cache is
+saved to `<jobID>.bin` under the engine slot dir
+(`engine.slot_dir`, `/var/lib/jarvis/slots`) with the engine's fingerprint;
+a smaller cache is simply dropped, since re-reading it is cheaper. When the
+task next gets a slot, a snapshot whose fingerprint matches the current
+model is restored; a mismatched one is dropped and the prompt is read
+again. Either way the task's conversation (`messages.jsonl`) is the truth:
+a snapshot only saves time. The waiting page shows each waiting task's
+snapshot (file, tokens, bytes, tier). `loopd_snapshot_saves_total` and
+`loopd_snapshot_restores_total` count them.
+
+On a restart the runtime does not adopt running ops; Recover returns the
+tasks to the rails and the next tick rebuilds from the messages. The
+instruction text a task started with is kept per task, so the prompt prefix
+is the same on every tick (see Instruction files).
+
+## Slots and the brain
+
+The brain is the one llama.cpp engine (`jarvis-engine`). A task's tick runs
+in one engine slot, pinned in the request (`id_slot`), so the task keeps its
+KV cache between ticks. `slots` in the loopd config lists the slots the
+runtime may use; the default is `[0]`.
+
+- **Slot 0 is shared with agent-run until M5.** While a live local job runs
+  (a claimed or running job whose `ran_with` is `local` with an alive
+  PID), the loop claims nothing and starts no tick; ops already running
+  keep going. When the local job finishes the loop carries on. A local job
+  stuck with a live PID starves the runtime.
+- **The runtime hold marker.** While any loop job is ready, claimed, running
+  or waiting, loopd leaves `<store>/runtime.hold`; `agentjob.RuntimeHold` is
+  true only when that file exists and `loop.lock` is held, so a marker a
+  crashed daemon left is no hold. agent-run's side reads it.
+- The two runtimes never offer the same job: `jarvis-jobs next` skips the
+  jobs whose driver is `loop`, and loopd takes its own with `NextLoop`.
+- A game still gets the GPU (standing rule above). Never stop, start or
+  restart the brain engine from a task.
+
+## Hooks
+
+The loop runs the hooks in the daemon's `.claude/settings.json`
+(`runtime/hooks`): `PreToolUse` before every model tool call and `Stop`
+before a task finishes. Exit code 2 blocks, with the stderr as the reason;
+`{"decision":"block","reason":...}` on stdout blocks too. A blocked tool
+call never starts: its result is the hook's reason and you see it as a tool
+message. A blocked `Stop` appends the reason as a user message and the task
+keeps going — `stop_hook_active` is true from the second consecutive block
+— and after `max_stop_blocks` (default 5) consecutive blocks the task
+finishes as failed. The Stop hook that asks for the conversation note
+(`scripts/notes-stop-hook.sh`) is therefore how it works here too: write
+the note, then finish again. Hook commands run with the workdir
+`/opt/jarvis`, so relative `notes/` paths resolve there.
+
+## Instruction files
+
+Every tick's prompt opens with the instruction text. `runtime/instructions`
+builds it once per task from the `instruction_files` in the loopd config, in
+order, then the `CLAUDE.md` and `AGENTS.md` of the task's working
+directory; a symlinked duplicate counts once, a file over 64 KiB is cut and
+marked, and the result passes the redactor. A listed file that is missing is
+an error naming it (the tick fails); a missing `CLAUDE.md` or `AGENTS.md` in
+the workdir is not. The text is kept for the life of the task, so editing a
+CLAUDE.md mid-task changes nothing for it and the engine's prompt cache
+stays valid. This file is meant to be listed in `instruction_files`.
+
+## memory_search
+
+`memory_search` is a tool of the loop (`runtime/tools`): it searches the
+vector graph the way the curl in a Claude Code round does, and it is
+the first thing to try for "what did we do about X". Arguments: `query`
+(required), `k` (default 5, at most 10) and `source` (optional: `job`,
+`jobs`, `repo-doc`, `queue`). Each hit comes back as
+`<source> <path> (score)` and the first 400 characters of its text,
+redacted. It reads the memory service at `MEMORY_URL` (default
+`http://jarvis-memory:8101`, 10 s bound); a service that is down is a
+failed op with a one-line error, not a hang.
+
+
+## Secrets — write-only, for keys Nathan gives the agent
+
+Nathan stores secrets (API keys, tokens, passwords) in the dashboard's
+**Secrets** page (`/secrets` on :8080, linked from the dashboard shell). It
+is write-only by design: he can add and remove a secret and see its name,
+size and update time, but no endpoint — dashboard or otherwise — returns
+the value. To change a secret he removes it and re-adds it under the same
+name.
+
+Storage is one file per secret under `~/.local/share/jarvis/secrets/`
+(dir 0700, files 0600, atomic writes; Go store in `internal/secrets`).
+The dashboard container and this host both see that directory.
+
+The agent reads them with the local CLI (values from stdin, never argv):
+
+    jarvis-secrets list                 # names only
+    echo "the-value" | jarvis-secrets add some-key
+    jarvis-secrets get some-key         # value to stdout
+    jarvis-secrets rm some-key
+
+`get` is the only read path and it is local to this machine — do not wire
+it into anything that runs as another user or exposes a port.
+
+## Keep notes — things done, the system, what Nathan asked
+
+Besides the per-run conversation notes (`notes/conversations/agent-<date>.md`),
+keep a small standing record in three buckets under `notes/agent/`, using
+`jarvis-notes`:
+
+- `done`   — a curated "shipped" log (one line per finished job/PR)
+- `system` — durable facts about this machine/stack (services, ports, gotchas)
+- `asked`  — themes of what Nathan has asked about / decided
+
+At the end of each job, record what is worth keeping:
+
+    jarvis-notes add done "<what shipped> (PR #n)" --job <id>
+    jarvis-notes add system "<new durable fact, if any>"
+    jarvis-notes add asked "<something Nathan asked or decided, if any>"
+
+Each `add` writes the file AND pushes it into the vector graph immediately, so
+a note is searchable this session rather than after the 15-minute reindex.
+Search the graph (`memory_search`) before grepping the filesystem for prior work.
+See `docs/agent-notes.md` for the full how-it-works.
+
+### Never commit note files in a job's PR (prevents merge conflicts)
+
+The note files — `notes/agent/done.md`, `notes/agent/system.md`,
+`notes/agent/asked.md`, and the per-day `notes/conversations/agent-<date>.md`
+— are shared and append-only, and nearly every job appends to them. If each
+job's branch commits its note lines, any two unmerged PRs append different
+lines at the same tail and conflict on merge. That was the recurring
+"PRs are docs/notes and they conflict" problem (Nathan, 2026-11-08).
+
+None of it needs a commit to work: the Stop hook only checks that the note
+file was *modified* in the working tree, and the vector graph (`jarvis-notes`
++ the 15-minute reindex) reads the working-tree file directly. So:
+
+- Keep writing notes to the working tree exactly as above. Do NOT
+  `git add` / commit any `notes/**` file into a job's feature branch. A
+  job PR contains only the job's actual work (code + its own docs).
+- Persist notes to git separately, in a small **notes-only** commit on a
+  branch rebased onto the latest `origin/main`, merged promptly. Keep at
+  most one notes-only PR open; if one already is, rebase/update it instead
+  of opening a second. That PR is the only one that touches notes, so it
+  conflicts rarely and resolves trivially (keep both sides, chronological).
+- If you catch that a note file is staged in a job branch, `git restore
+  --staged` it before committing.
+
+## Home Assistant (the house)
+
+HA runs at `http://111.1.2.200/` (HA 2026.10 behind a reverse proxy on port
+80; 8123 is not reachable from this box).
+
+**Use the `homeassistant` MCP server for all HA tasks.** It is registered in
+user scope (`~/.claude.json`), so in every Claude session its tools are
+available as `mcp__homeassistant__*` — `GetLiveContext` (current entity
+states), light/climate/cover/lock control, media players, vacuum, to-do list,
+and the GE/SmartHQ appliance tools. If the tools are missing or `claude mcp
+list` shows it down, re-register:
+
+    claude mcp add --transport http --scope user homeassistant http://111.1.2.200/api/mcp \
+      -H "Authorization: Bearer $(sudo cat /home/nathan/HAtoken.txt)"
+
+Credentials (never print or commit them):
+- Long-lived API token: `/home/nathan/HAtoken.txt` — read with `sudo cat`.
+- HA UI login (user `homeai`): `/home/nathan/homeassistantuserpw.txt` — sudo.
+
+**REST fallback** for things the MCP tools don't cover (logbook, events, raw
+service calls):
+
+    TOK=$(sudo cat /home/nathan/HAtoken.txt)
+    curl -s -H "Authorization: Bearer $TOK" http://111.1.2.200/api/states
+    curl -s -H "Authorization: Bearer $TOK" -X POST \
+      http://111.1.2.200/api/services/light/turn_on \
+      -H 'Content-Type: application/json' -d '{"entity_id":"light.kitchen"}'
+
+WebSocket API (logbook/events): `ws://111.1.2.200/api/websocket`, auth with
+`{"type":"auth","access_token":...}` after the hello message.
+
+Caveats: the working MCP endpoint is `/api/mcp` (streamable HTTP) — the
+old `/api/mcp_server/sse` path 404s on this HA version. The Jarvis headline
+sensors published via MQTT are documented in `ha/README.md`.
+
+## Before you call a PR done
+
+A PR is not done while it conflicts with main. Before finishing any
+job that opens or updates a PR, verify the branch has no merge
+conflict:
+
+- `gh-pr-wait <n>` (polls every 15 s, so the waiting happens outside
+  your context) must exit **0** = open and `MERGEABLE`. Exit **1** =
+  `CONFLICTING` — fix it first; exit **2** = merged or closed, nothing
+  left to do; exit **3** = timed out while GitHub was still computing
+  (re-run it).
+- If it conflicts: merge `origin/main` into the branch (in the
+  branch's worktree), resolve, push, and re-run `gh-pr-wait`.
+
+The usual conflict is `notes/conversations/agent-<date>.md` — every
+round appends to it. Resolve by keeping ALL entries from both sides
+(chronological order), never by dropping one side.
+
+Then — and only then — Discord-notify with the PR link and finish the
+job done. (Job chat-1793154320-3d8d, 2026-10-27: PR #83 was left
+CONFLICTING and had to be reworked.)
+
+## PR review
+
+- Reviews go to `review.sonnet`, `review.opus`, `review.fable`, or
+  `review.local`. They do not use class `fix` or priority 100.
+- Fable runs only after `!review-release <pr>`.
+- The reviewer may commit on the pull request branch when it holds the
+  token. It does not open a second pull request. It does not merge to
+  `main` unless its id is in `config/review.yaml` `merge_allow`.
+- Comments go on the Plane item, posted with that model's secret. They
+  do not go on GitHub.
+- A revival line in the review log is a bug. Do not delete it to make
+  the evening digest quiet.
