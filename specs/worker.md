@@ -66,6 +66,11 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
     docker logs --tail 20 jarvis-worker
     enqueue --type=fix --id=check-$(date +%s) --prompt="Say ok"   # then watch the log
+    # consumer survival across a broker restart:
+    rabbitmqctl -q list_queues name consumers  # (or management API) shows 1
+    # consumer on voice/fix/image/coding/background; after
+    # `docker restart jarvis-rabbitmq` the worker logs "re-subscribed
+    # after reconnect" per queue and the consumer counts return.
 
 ## Failure modes
 
@@ -73,3 +78,8 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 - Spoke the Ollama API to a llama.cpp engine (fixed 2026-10-29, PR #113).
 - A local planner only runs when the engine's GGUF basename matches the
   registry id (open since 2026-11-02, "D1 naming gap").
+- Went silent after a broker restart: the consume loops exited on the
+  closed deliveries channels and never re-subscribed (2026-11-22, one
+  background job sat undelivered for a week). Fixed: a closed channel now
+  triggers `Consumer.resubscribe` — Reconnect + declare/bind/qos/consume —
+  backing off 5 s while the broker is down.
