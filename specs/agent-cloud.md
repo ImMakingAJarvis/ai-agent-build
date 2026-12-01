@@ -36,8 +36,11 @@ round at a time, in full auto only.
 - Picks with `jarvis-jobs next -lane cloud`, runs with
   `jarvis-jobs run <id> -lane cloud -auto` (exit 3 = lane marker held or
   the job needs the brain while a local round runs; it stays ready).
-- Tag `needs-brain` on a cloud job: it runs only while no local round
-  runs, and holds the local lane off (`~/.local/state/jarvis/brain-hold`).
+- Tag `needs-brain` on a cloud job: it takes `~/.local/state/jarvis/brain-hold`.
+  While other brain work runs (agent-run local rounds, loopd jobs,
+  task-runner cards), the marker is a reservation, refreshed every retry
+  and valid for 2 min. The local lane and the task-runner's GPU queue start
+  nothing new, and the job runs once the running work drains.
 - Signal files: `~/.config/jarvis/lanes/cloud/{stop,restart,pause}-signal`.
   The dashboard Stop and `jarvis-jobs stop` find them from the job's
   `lane` state field.

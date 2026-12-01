@@ -9,9 +9,8 @@ package main
 // keeps benches and gates exclusive.
 
 import (
-	"os"
 	"path/filepath"
-	"strings"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 )
@@ -46,64 +45,23 @@ func laneSignalDir(lane string) string {
 	return filepath.Join(conf, "lanes", lane)
 }
 
-// brainHoldFile is the marker a cloud round of a needs-brain job holds
-// while it runs; its content is the job id.
-func brainHoldFile() string {
-	if p := os.Getenv("JARVIS_BRAIN_HOLD_FILE"); p != "" {
-		return p
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".local", "state", "jarvis", "brain-hold")
-}
+// brainHoldFile is the brain-hold marker path (agentjob.BrainHoldFile).
+func brainHoldFile() string { return agentjob.BrainHoldFile() }
 
-// brainHolder returns the id of the running job that holds the brain, or
-// "". A marker whose job is no longer claimed or running is stale (a
-// crash between start and release) and is ignored, so it can never hold
-// the local lane forever.
-func brainHolder(store *agentjob.Store) string {
-	p := brainHoldFile()
-	if p == "" {
-		return ""
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return ""
-	}
-	id := strings.TrimSpace(string(b))
-	if id == "" {
-		return ""
-	}
-	j, err := store.Get(id)
-	if err != nil || (j.Status != agentjob.Running && j.Status != agentjob.Claimed) {
-		return ""
-	}
-	return id
-}
+// brainHolder returns the id of the job that holds or has reserved the
+// brain, or "" (agentjob.Store.BrainHolder).
+func brainHolder(store *agentjob.Store) string { return store.BrainHolder(time.Now()) }
 
-// localRoundRunning returns the id of a claimed or running round on the
-// local brain, or "".
-func localRoundRunning(store *agentjob.Store) string {
-	jobs, err := store.List()
-	if err != nil {
-		return ""
-	}
-	for _, j := range jobs {
-		if (j.Status == agentjob.Running || j.Status == agentjob.Claimed) && j.RanWith == "local" {
-			return j.ID
-		}
-	}
-	return ""
-}
+// brainJobRunning returns a claimed or running job that uses the brain —
+// agent-run's local rounds, loopd's loop jobs and the task-runner's cards
+// (which record no driver) — or "".
+func brainJobRunning(store *agentjob.Store) string { return store.BrainJobRunning("") }
 
 // takeBrainHold takes the brain-hold marker for a needs-brain job on the
-// cloud lane. It writes the marker first and then checks for a local
-// round, so a local round that started in between is seen and the hold is
-// given back (held names it; the caller leaves the job ready). Any other
-// job, lane or a missing marker path is a no-op. release removes the
-// marker only while it still names id.
+// cloud lane (agentjob.Store.TakeBrainHold). With brain work still
+// running, held names it and the marker stays as a reservation: no new
+// local round or task-runner card starts, so the job gets the brain as
+// soon as the running work drains. Any other job or lane is a no-op.
 func takeBrainHold(store *agentjob.Store, id, lane string) (release func(), held string, err error) {
 	noop := func() {}
 	if lane != laneCloud {
@@ -113,24 +71,16 @@ func takeBrainHold(store *agentjob.Store, id, lane string) (release func(), held
 	if err != nil || !j.HasTag(agentjob.TagNeedsBrain) {
 		return noop, "", nil
 	}
-	p := brainHoldFile()
-	if p == "" {
-		return noop, "", nil
+	return store.TakeBrainHold(id)
+}
+
+// otherBrainUse is what keeps a needs-brain cloud job from being offered:
+// another job holding or reserving the brain. Running brain work does not
+// block the offer — the run takes the hold as a reservation and waits for
+// it to drain (exit 3), so a stream of short local jobs cannot starve it.
+func otherBrainUse(store *agentjob.Store, id string) string {
+	if h := brainHolder(store); h != "" && h != id {
+		return h
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return noop, "", err
-	}
-	if err := os.WriteFile(p, []byte(id+"\n"), 0o644); err != nil {
-		return noop, "", err
-	}
-	release = func() {
-		if b, err := os.ReadFile(p); err == nil && strings.TrimSpace(string(b)) == id {
-			_ = os.Remove(p)
-		}
-	}
-	if busy := localRoundRunning(store); busy != "" {
-		release()
-		return noop, busy, nil
-	}
-	return release, "", nil
+	return ""
 }

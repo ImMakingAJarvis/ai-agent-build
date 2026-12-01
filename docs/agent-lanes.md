@@ -57,8 +57,13 @@ Opt-in with `AGENT_LANES=split` in `agent.env`:
   - On "credit balance too low" it turns paid drivers off once and re-queues the
     job, instead of failing the whole queue.
 - **Tag `needs-brain`** marks a cloud job that needs the 4090 to itself (bench, gate,
-  pilot). The cloud lane runs it only while no local round runs, and holds the local
-  lane off (`~/.local/state/jarvis/brain-hold`) until it ends.
+  pilot). It takes `~/.local/state/jarvis/brain-hold`.
+  - "Brain work" here means agent-run local rounds, loopd jobs and task-runner cards
+    (those record no driver; anything not sonnet/opus/igpu/photo counts).
+  - While any brain work runs, the marker is a 2-minute **reservation**, refreshed
+    on every retry. The local lane and the task-runner's GPU queue start nothing new,
+    the running work drains, and then the job runs. A steady stream of short local
+    jobs cannot starve it.
 - The dashboard Stop button finds the job's lane from the new `lane` state field.
 
 Turning it on (owner, on the box):

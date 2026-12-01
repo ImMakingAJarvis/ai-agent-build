@@ -66,33 +66,60 @@ func TestNextLaneFiltersByDriver(t *testing.T) {
 	}
 }
 
-// A needs-brain cloud job waits while a local round runs; a plain cloud
-// job does not.
-func TestCloudLaneHoldsNeedsBrainWhileLocalRuns(t *testing.T) {
+// A needs-brain cloud job is still offered while brain work runs, but its
+// run only reserves the brain: it exits held, the reservation keeps the
+// local lane from starting new local work, and it runs once the running
+// work is done — a stream of short local jobs cannot starve it.
+func TestNeedsBrainReservesThenRuns(t *testing.T) {
 	s := laneStore(t)
 	seedWithDriver(t, s, "bench", "sonnet", 30)
-	seedWithDriver(t, s, "code", "sonnet", 20)
-	seedWithDriver(t, s, "loc", "local", 10)
+	seedWithDriver(t, s, "loc", "local", 20)
+	seedWithDriver(t, s, "loc2", "local", 10)
 	if err := s.AddTag("bench", agentjob.TagNeedsBrain); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetStatus("loc", agentjob.State{Status: agentjob.Running, RanWith: "local", PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
-	if got := nextID(t, s, laneCloud); got != "code" {
-		t.Fatalf("local round running: got %q, want code (bench stays ready)", got)
+	if got := nextID(t, s, laneCloud); got != "bench" {
+		t.Fatalf("cloud lane: got %q, want bench (offered; the run reserves)", got)
 	}
 	if _, held, _ := takeBrainHold(s, "bench", laneCloud); held != "loc" {
 		t.Fatalf("takeBrainHold with a local round running: held %q, want loc", held)
 	}
-	if b, err := os.ReadFile(brainHoldFile()); err == nil {
-		t.Fatalf("a refused hold must leave no marker, found %q", b)
+	// The reservation holds the local lane: loc2 must not start.
+	if got := nextID(t, s, laneLocal); got != "" {
+		t.Fatalf("brain reserved: local lane got %q, want nothing", got)
 	}
+	// The running round ends; the bench now takes the brain.
 	if err := s.SetStatus("loc", agentjob.State{Status: agentjob.Done}); err != nil {
 		t.Fatal(err)
 	}
-	if got := nextID(t, s, laneCloud); got != "bench" {
-		t.Fatalf("brain free: got %q, want bench", got)
+	release, held, err := takeBrainHold(s, "bench", laneCloud)
+	if err != nil || held != "" {
+		t.Fatalf("brain free: held %q err %v", held, err)
+	}
+	release()
+	if got := nextID(t, s, laneLocal); got != "loc2" {
+		t.Fatalf("released: local lane got %q, want loc2", got)
+	}
+}
+
+// A task-runner card records no driver: it must still count as brain work.
+func TestTaskRunnerCardCountsAsBrainWork(t *testing.T) {
+	s := laneStore(t)
+	seedWithDriver(t, s, "bench", "sonnet", 30)
+	if err := s.AddTag("bench", agentjob.TagNeedsBrain); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Ingest(agentjob.Spec{ID: "plane-run_task-x", Source: "plane-bridge"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStatus("plane-run_task-x", agentjob.State{Status: agentjob.Running, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, held, _ := takeBrainHold(s, "bench", laneCloud); held != "plane-run_task-x" {
+		t.Fatalf("held %q, want the running task-runner card", held)
 	}
 }
 
@@ -110,9 +137,10 @@ func TestLocalLaneYieldsToBrainHold(t *testing.T) {
 	if err != nil || held != "" {
 		t.Fatalf("takeBrainHold: held %q err %v", held, err)
 	}
-	// The marker counts only while its job runs.
-	if got := nextID(t, s, laneLocal); got != "loc" {
-		t.Fatalf("hold of a job that is not running: got %q, want loc", got)
+	// A fresh marker of a job that has not started yet is a reservation:
+	// it already holds driver-local work (igpu still runs).
+	if got := nextID(t, s, laneLocal); got != "ig" {
+		t.Fatalf("fresh reservation: got %q, want ig (loc stays ready)", got)
 	}
 	if err := s.SetStatus("bench", agentjob.State{Status: agentjob.Running, RanWith: "sonnet", PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
