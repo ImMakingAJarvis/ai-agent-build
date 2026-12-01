@@ -268,6 +268,24 @@ func run(log *slog.Logger) error {
 	// wedge the lane. The watcher always runs — Steam games are
 	// detected via a /proc-cmdline scan, Sunshine over /proc or its API,
 	// NVENC utilization the fallback; the endpoints are optional extras.
+	// The GPU lane is paused while a game holds the 4090 OR a needs-brain
+	// cloud job holds (or has reserved) the brain (agentjob brain-hold,
+	// docs/agent-lanes.md); it resumes only when neither is true, so one
+	// condition ending never reopens the lane under the other. A card
+	// already running is not interrupted.
+	gate := &gpuGate{lw: lw, log: log}
+	go func() {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				gate.setBrain(store.BrainHolder(time.Now()))
+			}
+		}
+	}()
 	streamCh := make(chan streamwatcher.StateChange, 1)
 	streamWatcher := streamwatcher.New(streamwatcher.Config{
 		SunshineEndpoint: os.Getenv("SUNSHINE_ENDPOINT"),
@@ -279,12 +297,12 @@ func run(log *slog.Logger) error {
 			switch {
 			case change.Stream.IsGame():
 				log.Info("game stream started — pausing the GPU location queue", "stream", change.Stream)
-				lw.Pause(queue.JobsGPUQueue)
+				gate.setGame(true)
 			case change.Stream != streamwatcher.NoStream:
 				log.Info("desktop stream started — the GPU location queue stays open (NVENC only)", "stream", change.Stream)
 			default:
-				log.Info("stream ended — resuming the GPU location queue")
-				lw.Resume(queue.JobsGPUQueue)
+				log.Info("stream ended — the GPU location queue may resume")
+				gate.setGame(false)
 			}
 		}
 	}()
