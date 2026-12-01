@@ -1,4 +1,4 @@
-// Package boardnote posts model-prefixed Plane comments for board-mapped
+// Package boardnote queues model-prefixed Plane comments for board-mapped
 // jobs — the visibility half of the event-driven brain's wait/wake loop
 // (plan §3.5, EVB-16): a yield and a wake are both cross-model hops, and a
 // job that lives on a work board (a Plane display id in its title) says so
@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/boardoutbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
 )
 
@@ -172,10 +173,39 @@ func refOr(ref, fallback string) string {
 // contract: no Plane config = no comment (nil).
 func Post(ref, model, msg string) error { return post(ref, model, msg) }
 
-// post resolves the board ref against the workspace and adds the comment.
-// A missing Plane config is not an error: board comments are a
-// best-effort overlay on the board-mapped subset of jobs.
+// post queues the comment in the board outbox (ELR-69): Plane is a view,
+// so a yield or wake never waits on it; plane-bridge's syncer delivers
+// the comment. JARVIS_BOARD_SYNC=1 posts directly instead (the live
+// test, or a host without the outbox).
 func post(ref, model, msg string) error {
+	if v := os.Getenv("JARVIS_BOARD_SYNC"); v != "1" && !strings.EqualFold(v, "true") {
+		return queue(ref, model, msg)
+	}
+	return postDirect(ref, model, msg)
+}
+
+// queue appends the comment to the board outbox.
+func queue(ref, model, msg string) error {
+	ob, err := boardoutbox.Open(boardoutbox.Dir())
+	if err != nil {
+		log.Printf("boardnote: outbox: %v", err)
+		return err
+	}
+	w, err := ob.Enqueue(boardoutbox.Write{
+		Op: boardoutbox.OpComment, Item: ref, HTML: commentHTML(model, msg), Source: "boardnote",
+	})
+	if err != nil {
+		log.Printf("boardnote: queue %s: %v", ref, err)
+		return err
+	}
+	log.Printf("boardnote: %s: queued \"%s: %s\" (%s)", ref, model, msg, w.ID)
+	return nil
+}
+
+// postDirect resolves the board ref against the workspace and adds the
+// comment now. A missing Plane config is not an error: board comments are
+// a best-effort overlay on the board-mapped subset of jobs.
+func postDirect(ref, model, msg string) error {
 	ctx, cancel := postCtx()
 	defer cancel()
 	c, err := plane.FromEnv()
