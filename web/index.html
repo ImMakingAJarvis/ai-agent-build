@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ODO — Vehicle Logbook</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="app-shell" data-vehicle="rivian">
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">ODO</span>
+        <span class="brand-name">Vehicle Logbook</span>
+      </div>
+
+      <div class="header-tools">
+        <label class="vehicle-switcher" for="vehicle-select">
+          <span class="vehicle-switcher__label">Vehicle</span>
+          <select id="vehicle-select" class="vehicle-switcher__select" name="vehicle">
+            <option value="rivian" selected>Rivian</option>
+            <option value="tesla">Tesla</option>
+          </select>
+        </label>
+
+        <button class="icon-button" type="button" aria-label="Toggle theme">
+          <span aria-hidden="true">A</span>
+        </button>
+        <button class="icon-button" type="button" aria-label="Settings">
+          <span aria-hidden="true">S</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <nav class="nav-rail" aria-label="Primary">
+        <ul class="nav-rail__list">
+          <li>
+            <a class="nav-item is-active" href="#overview" aria-current="page">
+              <span class="nav-item__icon" aria-hidden="true">O</span>
+              <span class="nav-item__label">Overview</span>
+            </a>
+          </li>
+          <li>
+            <a class="nav-item" href="#drives">
+              <span class="nav-item__icon" aria-hidden="true">D</span>
+              <span class="nav-item__label">Drives</span>
+            </a>
+          </li>
+          <li>
+            <a class="nav-item" href="#charging">
+              <span class="nav-item__icon" aria-hidden="true">C</span>
+              <span class="nav-item__label">Charging</span>
+            </a>
+          </li>
+          <li>
+            <a class="nav-item" href="#battery">
+              <span class="nav-item__icon" aria-hidden="true">B</span>
+              <span class="nav-item__label">Battery</span>
+            </a>
+          </li>
+          <li>
+            <a class="nav-item" href="#places">
+              <span class="nav-item__icon" aria-hidden="true">P</span>
+              <span class="nav-item__label">Places</span>
+            </a>
+          </li>
+          <li>
+            <a class="nav-item" href="#settings">
+              <span class="nav-item__icon" aria-hidden="true">S</span>
+              <span class="nav-item__label">Settings</span>
+            </a>
+          </li>
+        </ul>
+      </nav>
+
+      <main id="main" class="main-content" tabindex="-1">
+        <section class="page" aria-labelledby="page-title">
+          <div class="page__header">
+            <div class="page__heading">
+              <h1 id="page-title" class="page__title">Overview</h1>
+              <p class="page__subtitle">Rivian · Last updated <span class="num">—</span></p>
+            </div>
+
+            <div class="page__actions">
+              <span class="chip chip--stale">Stale</span>
+              <button class="button" type="button">Refresh</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <article class="card kpi-card">
+              <h2 class="card__title">Range</h2>
+              <p class="kpi-card__value">
+                <span class="num">—</span>
+                <span class="unit">mi</span>
+              </p>
+              <p class="card__hint">Estimated</p>
+            </article>
+
+            <article class="card kpi-card">
+              <h2 class="card__title">Energy</h2>
+              <p class="kpi-card__value">
+                <span class="num">—</span>
+                <span class="unit">kWh</span>
+              </p>
+              <p class="card__hint">Last drive</p>
+            </article>
+
+            <article class="card kpi-card">
+              <h2 class="card__title">Cost</h2>
+              <p class="kpi-card__value">
+                <span class="unit">$</span>
+                <span class="num">—</span>
+              </p>
+              <p class="card__hint">Home charge</p>
+            </article>
+
+            <article class="card kpi-card">
+              <h2 class="card__title">Health</h2>
+              <p class="kpi-card__value">
+                <span class="num">—</span>
+                <span class="unit">%</span>
+              </p>
+              <p class="card__hint">Battery</p>
+            </article>
+          </div>
+
+          <div class="content-grid">
+            <section class="card chart-card" aria-labelledby="chart-title">
+              <div class="card__header">
+                <h2 id="chart-title" class="card__title">Energy</h2>
+                <div class="card__tools" role="group" aria-label="Chart range">
+                  <button class="button button--ghost" type="button">Day</button>
+                  <button class="button button--ghost is-active" type="button">Week</button>
+                  <button class="button button--ghost" type="button">Month</button>
+                </div>
+              </div>
+              <div class="chart-placeholder" role="img" aria-label="Energy chart placeholder"></div>
+            </section>
+
+            <section class="card map-card" aria-labelledby="map-title">
+              <div class="card__header">
+                <h2 id="map-title" class="card__title">Map</h2>
+                <div class="card__tools">
+                  <button class="button button--ghost" type="button">Home</button>
+                </div>
+              </div>
+              <div class="map-placeholder" role="img" aria-label="Map placeholder"></div>
+            </section>
+          </div>
+
+          <section class="card list-card" aria-labelledby="activity-title">
+            <div class="card__header">
+              <h2 id="activity-title" class="card__title">Recent activity</h2>
+              <div class="card__tools">
+                <button class="button button--ghost" type="button">Filter</button>
+              </div>
+            </div>
+
+            <div class="empty-state">
+              <p class="empty-state__title">No activity yet</p>
+              <p class="empty-state__hint">Drives, charges, and updates will appear here.</p>
+            </div>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <nav class="tab-bar" aria-label="Primary mobile">
+      <a class="tab-bar__item is-active" href="#overview" aria-current="page">
+        <span class="tab-bar__icon" aria-hidden="true">O</span>
+        <span class="tab-bar__label">Overview</span>
+      </a>
+      <a class="tab-bar__item" href="#drives">
+        <span class="tab-bar__icon" aria-hidden="true">D</span>
+        <span class="tab-bar__label">Drives</span>
+      </a>
+      <a class="tab-bar__item" href="#charging">
+        <span class="tab-bar__icon" aria-hidden="true">C</span>
+        <span class="tab-bar__label">Charging</span>
+      </a>
+      <a class="tab-bar__item" href="#battery">
+        <span class="tab-bar__icon" aria-hidden="true">B</span>
+        <span class="tab-bar__label">Battery</span>
+      </a>
+      <a class="tab-bar__item" href="#places">
+        <span class="tab-bar__icon" aria-hidden="true">P</span>
+        <span class="tab-bar__label">Places</span>
+      </a>
+    </nav>
+  </div>
+</body>
+</html>
