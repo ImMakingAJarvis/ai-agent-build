@@ -758,3 +758,7 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
   catch-up; 03:03 — the new task-runner picked it up, the TST-3 card
   moved to In Progress, and the run started (the C1 loop end-to-end, the
   first Plane task executed by the loop).
+- ODO-36: Vendor frontend libraries — done 2026-12-01 (commit 8e8c5eb)
+- ODO-37: Implement web app shell and CSS — done 2026-12-01 (commit f327069)
+- ODO-39: Create PWA manifest — done 2026-12-01 (commit 51d4304)
+- ODO-38: Implement web UI JavaScript modules — done 2026-12-01 (commit bb3ba40)
