@@ -759,3 +759,4 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
   moved to In Progress, and the run started (the C1 loop end-to-end, the
   first Plane task executed by the loop).
 - ODO-36: Vendor frontend libraries — done 2026-12-01 (commit 8e8c5eb)
+- ODO-37: Implement web app shell and CSS — done 2026-12-01 (commit f327069)
