@@ -758,3 +758,24 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
   catch-up; 03:03 — the new task-runner picked it up, the TST-3 card
   moved to In Progress, and the run started (the C1 loop end-to-end, the
   first Plane task executed by the loop).
+
+## Plane key read: last non-empty line of the handoff file (2026-12-01)
+
+- **Trigger (job chat-1796065811-61bb):** after cloud jobs 401'd with
+  "Invalid API key" (those were stale-Anthropic-key failures from
+  2026-11-14/21, not Plane), the chat round suspected the Plane handoff
+  file was being read raw. Audit: no code in the repo or in the installed
+  scripts reads `/home/agent/planekey.txt`; every Plane consumer
+  (plane-bridge, task-runner, jarvis-board, `internal/plane`) takes
+  `PLANE_API_KEY` from the process env / `agent.env`, and that value is
+  the clean 42-char bot key (no leading blanks).
+- **Fix:** `scripts/plane-key` now owns the correct read — the LAST
+  NON-EMPTY line of the handoff file, trimmed — plus `--check`, which
+  verifies it live (`GET $PLANE_URL/api/v1/users/me/` with `X-Api-Key`,
+  exit 0 only on 200). Hermetic table test
+  (`scripts/plane-key_test.sh`) includes a fake Plane that 401s any
+  header that is not exactly the trimmed key, so a raw-contents
+  regression (blanks + key) fails the test.
+- **Live-verified 2026-12-01:** `scripts/plane-key --check` →
+  `OK 200 (as nathan219@gmail.com)` against 111.1.2.222:8088; the
+  `agent.env` bot key also returns 200 on the same endpoint.

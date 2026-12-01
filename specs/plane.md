@@ -25,6 +25,11 @@ project per epic, created only with `plane-epic create`.
 ## Configuration
 
 - `PLANE_URL`, `PLANE_API_KEY`, bot credentials in `agent.env`.
+- The handoff file `/home/agent/planekey.txt` (Nathan's admin key) is 5
+  blank lines + the key on the last line — read it with
+  `scripts/plane-key` (last non-empty line, trimmed); never `cat` the raw
+  contents. `scripts/plane-key --check` verifies a key live via
+  `GET $PLANE_URL/api/v1/users/me/`.
 
 ## Data
 
