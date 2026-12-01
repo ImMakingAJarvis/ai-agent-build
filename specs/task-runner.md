@@ -30,7 +30,10 @@ the first pushed task it opens a draft PR `epics/<code>` → `main` (linked
 on the epic); every later task is one more pushed commit on it, and when
 the last task is Done the PR is marked ready for review. A failed push is
 commented on the card. A card with `capability:` is
-submitted to `cap.<capability>` instead of an LLM round. While a game
+submitted to `cap.<capability>` instead of an LLM round. Cloud cards
+(models with `location: cloud`) run as one-shot Claude Code sessions —
+one `claude -p` per card in the task worktree (C3); without the cloud
+lane the card stays in Ready. While a game
 runs it pauses `jobs.gpu`.
 
 ## Interfaces
@@ -43,7 +46,13 @@ runs it pauses `jobs.gpu`.
 - `EnvironmentFile: ~/.config/jarvis/agent.env` — `RABBITMQ_URL`, Plane
   bot credentials, `TASK_RUNNER_REPO`, `TASK_RUNNER_MODELS_FILE`,
   `JARVIS_DATA_DIR`, `STEAM_GAME_EXCLUDES`, `TASK_RUNNER_PRS` (`off`
-  disables the epic PR; default on).
+  disables the epic PR; default on), `TASK_RUNNER_CLOUD` (`off` disables
+  the cloud lane; default on), `TASK_RUNNER_CLAUDE_BIN` (default
+  `claude`).
+- The cloud lane (one-shot Claude Code sessions for `location: cloud`
+  cards) needs the claude binary on the `agent` user's PATH and
+  `ANTHROPIC_API_KEY` set in agent.env; either missing disables the lane
+  and cloud cards wait in Ready.
 - Needs `gh` and `ghapp-token` on the PATH of the `agent` user.
 - Runs on the host on purpose: it needs git, the Aider venv and the Go
   toolchain.
@@ -71,3 +80,6 @@ runs it pauses `jobs.gpu`.
   failed push was only logged, so finished epics sat on the box.
 - The game detector matched the round's own prompt text and paused the GPU
   lane in a loop (2026-11-19, PR #268).
+- A cloud card with the lane disabled (no claude binary or
+  `ANTHROPIC_API_KEY`) waits in Ready indefinitely; the bridge's
+  catch-up re-triggers it every pass, so it is visible, never lost.

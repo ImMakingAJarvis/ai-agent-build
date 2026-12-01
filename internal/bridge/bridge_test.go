@@ -1659,3 +1659,39 @@ func TestPlanningFailedJobExplains(t *testing.T) {
 		t.Error("no comment explaining the failed plan job")
 	}
 }
+
+// TestRunTaskUnlabeledUsesDefaultSplitExecutor: a Ready sub-item with no
+// model: label runs on the registry's default_split_executor (the owner
+// knob) instead of Blocking.
+func TestRunTaskUnlabeledUsesDefaultSplitExecutor(t *testing.T) {
+	b, f, store, lq := newRunBridge(t)
+	// add the owner knob to the test registry (id "opus")
+	data, err := os.ReadFile(b.cfg.ModelsFile)
+	if err != nil {
+		t.Fatalf("read models file: %v", err)
+	}
+	if err := os.WriteFile(b.cfg.ModelsFile, append(data, []byte("default_split_executor: opus\n")...), 0o644); err != nil {
+		t.Fatalf("write models file: %v", err)
+	}
+
+	f.setItem("proj-1", "sub-1", "Sub task", "st-ready", "epic-1", 2)
+	body := eventBody("sub-1", "proj-1", "nathan@x", "state")
+	if code := postWebhook(t, b, body, sign("s3cret", body)); code != http.StatusOK {
+		t.Fatalf("webhook: status %d, want 200", code)
+	}
+	b.Wait()
+
+	if got := f.itemState("proj-1", "sub-1"); got != "st-ready" {
+		t.Fatalf("card state %q, want st-ready (queued, not blocked)", got)
+	}
+	if lq.count() != 1 {
+		t.Fatalf("location queue published %d messages, want 1", lq.count())
+	}
+	j, err := store.Get("plane-run_task-sub-1")
+	if err != nil {
+		t.Fatalf("run job not stored: %v", err)
+	}
+	if !strings.Contains(j.Instructions, "model:opus") {
+		t.Errorf("instructions missing the default split executor label:\n%s", j.Instructions)
+	}
+}

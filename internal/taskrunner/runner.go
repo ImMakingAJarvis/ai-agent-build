@@ -79,6 +79,11 @@ type Runner struct {
 	NotesFile string
 	// Harness edits files (Aider in production, a fake in tests).
 	Harness Harness
+	// CloudHarness, when set, returns the harness for a cloud card
+	// (location cloud): a one-shot Claude Code session per card (C3).
+	// Nil disables the cloud lane — a cloud card is left in Ready, as
+	// before C3.
+	CloudHarness func(modelID string) Harness
 	// Checks runs the acceptance check plus build/lint.
 	Checks Checker
 	// Live returns the current placement state (free memory, present
@@ -210,13 +215,21 @@ func (r *Runner) Run(ctx context.Context, job *Job) (Result, error) {
 		r.blockCard(ctx, projectID, card.ID, dec.Reason)
 		return Result{Blocked: true, Summary: dec.Reason}, nil
 	}
+	harness := r.Harness
 	if dec.Location == placement.Cloud {
-		// Cloud execution is not wired yet (C3): leave the card in
-		// Ready; the bridge re-triggers the job on the next catch-up.
-		if !r.hasComment(ctx, projectID, card.ID, "cloud execution is not wired yet") {
-			r.comment(ctx, projectID, card.ID, "taskrunner: cloud execution is not wired yet (C3) — the card stays in Ready")
+		if r.CloudHarness == nil {
+			// Cloud execution is not wired on this runner (C3): leave
+			// the card in Ready; the bridge re-triggers the job on the
+			// next catch-up.
+			if !r.hasComment(ctx, projectID, card.ID, "cloud execution is not wired yet") {
+				r.comment(ctx, projectID, card.ID, "taskrunner: cloud execution is not wired yet (C3) — the card stays in Ready")
+			}
+			return Result{Waiting: true, Summary: "cloud execution not wired yet (C3)"}, nil
 		}
-		return Result{Waiting: true, Summary: "cloud execution not wired yet (C3)"}, nil
+		// Cloud models run as one-shot Claude Code sessions (C3): the
+		// agent-cloud lane's proven path, one `claude -p` in the task
+		// worktree with the card's model.
+		harness = r.CloudHarness(modelID)
 	}
 
 	// Move the card to In progress before any work happens (the PLAN.md
@@ -264,7 +277,7 @@ func (r *Runner) Run(ctx context.Context, job *Job) (Result, error) {
 			return Result{}, err
 		}
 		prompt := r.prompt(epic, card, task, plan, notes, attempt, prev)
-		herr := r.Harness.Run(ctx, taskWt, prompt, task.Files)
+		herr := harness.Run(ctx, taskWt, prompt, task.Files)
 		passed, output := r.Checks.Check(ctx, taskWt, task.AcceptanceCheck)
 		if herr == nil && passed {
 			return r.finish(ctx, job, card, epic, epicCode, epicBranch, epicWt, taskWt, taskBranch, modelID, doneID, attempt)

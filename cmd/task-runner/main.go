@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -159,6 +160,23 @@ func run(log *slog.Logger) error {
 	// TASK_RUNNER_PRS=off turns it off.
 	if !strings.EqualFold(envOr("TASK_RUNNER_PRS", "on"), "off") {
 		runner.PRs = taskrunner.GHPRClient{Repo: repo}
+	}
+
+	// Cloud lane (C3): cloud models run as one-shot Claude Code
+	// sessions — the agent-cloud lane's proven path (docs/work-board/
+	// NOTES.md). Enabled when the claude binary is on PATH and the
+	// Anthropic key is set; TASK_RUNNER_CLOUD=off forces it off, and a
+	// missing binary/key only disables the lane, never the runner.
+	if !strings.EqualFold(envOr("TASK_RUNNER_CLOUD", "on"), "off") {
+		cloudBin := envOr("TASK_RUNNER_CLAUDE_BIN", "claude")
+		if _, err := exec.LookPath(cloudBin); err != nil || os.Getenv("ANTHROPIC_API_KEY") == "" {
+			log.Warn("cloud lane disabled (no claude binary or ANTHROPIC_API_KEY)", "bin", cloudBin)
+		} else {
+			runner.CloudHarness = func(model string) taskrunner.Harness {
+				return taskrunner.ClaudeCLI{Model: model, Bin: cloudBin, Log: log}
+			}
+			log.Info("cloud lane enabled (one-shot Claude Code sessions)", "bin", cloudBin)
+		}
 	}
 
 	// Settle the job's store entry from the run result. A missing entry

@@ -24,7 +24,10 @@ depends_on:
 The board → queue path. Receives HMAC-verified Plane webhooks for every
 project in `PLANE_PROJECTS`, runs a catch-up sync on start, and turns
 board changes into work: a `plan:<model>` label queues planning, Plan
-approved moves sub-items to Ready, a Ready card queues a `run_task`.
+approved moves sub-items to Ready, a Ready card queues a `run_task` —
+a run card with no `model:` label falls back to the registry's
+`default_split_executor` (owner knob, `config/models.yaml`) instead of
+Blocking.
 Keeps `plan:`/`model:`/`run:` labels in step with `config/models.yaml`
 and posts fit-check comments.
 
@@ -57,6 +60,13 @@ and posts fit-check comments.
 
 ## Failure modes
 
+- Kept the bot key over Plane's rate limit (2026-11-30): Plane answered
+  409 to creating `model:qwen3.8-27b` in one project whose label list did
+  not return it; executor-label sync treated the 409 as fatal, so the
+  watcher re-ran the full label sync across every project each tick
+  (~50/h, plus ~700 plan-label create attempts/h). Every other Plane
+  caller (agent rounds' `jarvis-board`) then hung on 429. A 409 now
+  counts as present. Open: why the label list misses existing labels.
 - A stale binary rejected the whole `models.yaml` ("unknown engine
   whisper") and froze label sync for hours (2026-11-10).
 - Silent 400 on every webhook: payload shape assumed wrong (2026-10-31).

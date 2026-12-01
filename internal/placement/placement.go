@@ -12,8 +12,10 @@ package placement
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os/exec"
 	"strings"
 
@@ -259,6 +261,10 @@ func Sync(ctx context.Context, c *plane.Client, projectIDs []string, f *registry
 				continue
 			}
 			if _, err := c.CreateLabel(ctx, projectID, name, ModelColor); err != nil {
+				if labelExists(err) {
+					log.Info("executor label already exists", "project", projectID, "label", name)
+					continue
+				}
 				return fmt.Errorf("placement: creating label %q: %w", name, err)
 			}
 			log.Info("model label added (model enabled as executor)", "project", projectID, "label", name)
@@ -272,12 +278,29 @@ func Sync(ctx context.Context, c *plane.Client, projectIDs []string, f *registry
 				continue
 			}
 			if _, err := c.CreateLabel(ctx, projectID, name, RunColor); err != nil {
+				if labelExists(err) {
+					log.Info("executor label already exists", "project", projectID, "label", name)
+					continue
+				}
 				return fmt.Errorf("placement: creating label %q: %w", name, err)
 			}
 			log.Info("run label added (box has the location)", "project", projectID, "label", name)
 		}
 	}
 	return nil
+}
+
+// labelExists reports a 409 from CreateLabel: Plane already has a label of
+// that name in the project, though the list did not return it. The goal
+// holds, so the sync goes on. Before this, the 409 failed the whole sync;
+// the watcher marked it failing and re-ran the full multi-project label
+// sync every tick (about 50 times an hour on 2026-11-30, for
+// model:qwen3.8-27b in one project), which kept the bot key over Plane's
+// rate limit and made every jarvis-board call in agent rounds time out
+// on 429. planlabels treats the same 409 the same way.
+func labelExists(err error) bool {
+	var apiErr *plane.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict
 }
 
 func inList[T comparable](vals []T, v T) bool {
