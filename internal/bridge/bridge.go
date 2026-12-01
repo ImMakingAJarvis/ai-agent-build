@@ -717,6 +717,16 @@ func (b *Bridge) enqueueRun(ctx context.Context, projectID string, item *plane.W
 	if modelID := b.assigneeModel(ctx, item); modelID != "" {
 		labelNames = withModelLabel(labelNames, modelID)
 	}
+	// A card with no model: label (the plan chose no executor, or an
+	// old card) takes the registry's default split executor — the owner
+	// knob default_split_executor in config/models.yaml — so remaining
+	// and future split work lands on it instead of Blocking.
+	if labelValue(labelNames, placement.ModelPrefix) == "" {
+		if def := b.defaultSplitExecutor(); def != "" {
+			labelNames = withModelLabel(labelNames, def)
+			b.cfg.Log.Info("run card uses the default split executor", "item", item.ID, "model", def)
+		}
+	}
 	spec := agentjob.Spec{
 		ID:           id,
 		Title:        b.title(projectID, TriggerRun, item, ""),
@@ -802,7 +812,7 @@ func (b *Bridge) enqueueRun(ctx context.Context, projectID string, item *plane.W
 func (b *Bridge) runPlacement(ctx context.Context, item *plane.WorkItem, labelNames []string) (placement.Location, string) {
 	modelID := labelValue(labelNames, placement.ModelPrefix)
 	if modelID == "" {
-		return "", "no model: label on the card"
+		return "", "no model: label on the card and no default_split_executor in the registry"
 	}
 	regFile, err := registry.Load(b.cfg.ModelsFile)
 	if err != nil {
@@ -837,6 +847,18 @@ func (b *Bridge) runPlacement(ctx context.Context, item *plane.WorkItem, labelNa
 		return "", res.Reason
 	}
 	return res.Location, ""
+}
+
+// defaultSplitExecutor returns the registry's default_split_executor id
+// ("" if unset or the registry cannot be read — the card then Blocks as
+// before, and the catch-up re-triggers it once the file is fixed).
+func (b *Bridge) defaultSplitExecutor() string {
+	f, err := registry.Load(b.cfg.ModelsFile)
+	if err != nil {
+		b.cfg.Log.Warn("reading default_split_executor failed", "err", err)
+		return ""
+	}
+	return f.DefaultSplitExecutor
 }
 
 // publishRunJob delivers the run job to the location queue the placement

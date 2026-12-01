@@ -47,6 +47,12 @@ type Model struct {
 // File is the root of config/models.yaml.
 type File struct {
 	Models []Model `yaml:"models"`
+	// DefaultSplitExecutor is the model id that Plane split work
+	// (run_task cards) without a model: label runs on. Owner-settable:
+	// flip it to a local model id when one is deep enough for split
+	// work. Must name a registry model (Validate); empty leaves
+	// unlabeled cards blocked.
+	DefaultSplitExecutor string `yaml:"default_split_executor"`
 }
 
 // Load reads and validates the registry file at path.
@@ -163,6 +169,11 @@ func (f *File) Validate() error {
 			return fmt.Errorf("duplicate model id %q (entries %d and %d)", m.ID, prev+1, i+1)
 		}
 		seen[m.ID] = i
+	}
+	if f.DefaultSplitExecutor != "" {
+		if _, ok := seen[f.DefaultSplitExecutor]; !ok {
+			return fmt.Errorf("default_split_executor %q is not in the registry", f.DefaultSplitExecutor)
+		}
 	}
 	return nil
 }

@@ -19,6 +19,14 @@
 #   enabled            false hides the entry without deleting it
 #   home_location      gpu | cpu | igpu | cloud | none — where it always runs
 #   fallback_location  same values — where it goes if home is unavailable
+#
+# default_split_executor  top-level key: the model id a Plane task card
+#                         with no model: label (run_task) runs on; must
+#                         name a registry model. Owner knob: switch it to
+#                         a local id when one is deep enough for split
+#                         work. Empty = unlabeled cards are Blocked.
+
+default_split_executor: claude-fable-5-1
 
 models:
   # Dense 27B, Q4_K_M, the always-loaded brain model (docs/local-brain.md):
@@ -209,11 +217,14 @@ models:
     fallback_location: none
 
   # Claude Fable 5.1 (cloud) — the most capable widely released model;
-  # the top cloud planner for big epics. Planner-only by design
+  # the top cloud planner for big epics. Planner by design
   # (job chat-1794348211-f033): it appears in the plan: selector and runs
   # an epic only when that epic is explicitly labelled plan:claude-fable-5-1
-  # — never as a default or fallback for the local planner, and not as an
-  # executor or reviewer.
+  # — never as a default or fallback for the local planner. It is also an
+  # executor, as the registry's default split executor
+  # (default_split_executor above): unlabeled Plane task cards run on it
+  # until a local model is deep enough — the owner flips that knob to
+  # change the split-work executor.
   # thinking: "" — the Fable family always thinks and REJECTS the
   # budget_tokens form (400), so the worker must omit the thinking param
   # entirely; adaptive thinking is the API default.
@@ -223,7 +234,7 @@ models:
     location: cloud
     engine: anthropic
     endpoint: https://api.anthropic.com/v1
-    roles: [planner]
+    roles: [planner, executor]
     context_tokens: 1000000
     vram_gb: 0
     ram_gb: 0

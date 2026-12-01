@@ -24,7 +24,10 @@ depends_on:
 The board → queue path. Receives HMAC-verified Plane webhooks for every
 project in `PLANE_PROJECTS`, runs a catch-up sync on start, and turns
 board changes into work: a `plan:<model>` label queues planning, Plan
-approved moves sub-items to Ready, a Ready card queues a `run_task`.
+approved moves sub-items to Ready, a Ready card queues a `run_task` —
+a run card with no `model:` label falls back to the registry's
+`default_split_executor` (owner knob, `config/models.yaml`) instead of
+Blocking.
 Keeps `plan:`/`model:`/`run:` labels in step with `config/models.yaml`
 and posts fit-check comments.
 

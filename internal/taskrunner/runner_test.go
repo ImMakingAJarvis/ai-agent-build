@@ -568,6 +568,42 @@ func TestRunCloudWaits(t *testing.T) {
 	}
 }
 
+// TestRunCloudUsesHarness: with a cloud harness wired (C3), a cloud card
+// runs on it with the card's model and reaches Done through the normal
+// finish path.
+func TestRunCloudUsesHarness(t *testing.T) {
+	board := newFakeBoard()
+	board.add(plane.WorkItem{ID: "epic1", Name: "Add a /health endpoint", State: "s-ready", SequenceID: 2})
+	board.add(plane.WorkItem{
+		ID: "card1", Name: "health endpoint", State: "s-ready", Parent: "epic1", SequenceID: 3,
+		DescriptionHTML: cardHTML("health", "add a /health endpoint", "health.py", "", "test -f health.py", "S", "cloud-model"),
+	})
+	cloud := &fakeHarness{passAfter: 1, good: "ok", bad: "x", file: "health.py"}
+	r := testRunner(t, board, cloud, contentChecker{file: "health.py", want: "ok"})
+	used := ""
+	r.CloudHarness = func(model string) Harness {
+		used = model
+		return cloud
+	}
+
+	res, err := runJob(t, r, "card1", "epic1", "model:cloud-model")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.Passed {
+		t.Fatalf("Result = %+v, want Passed", res)
+	}
+	if used != "cloud-model" {
+		t.Errorf("cloud harness got model %q, want cloud-model", used)
+	}
+	if cloud.writes != 1 {
+		t.Errorf("cloud harness ran %d times, want 1", cloud.writes)
+	}
+	if got := board.items["card1"].State; got != "s-done" {
+		t.Errorf("card state = %s, want s-done", got)
+	}
+}
+
 // TestRunRejectsNonCard: a card without the plan-task marker is blocked,
 // not guessed at.
 func TestRunRejectsNonCard(t *testing.T) {
