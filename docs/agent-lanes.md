@@ -120,8 +120,8 @@ whose resource need fits:
      and a single syncer drains it to Plane with backoff on 429.
    - Plane edits flow back through the bridge's webhooks as before.
 
-   ELR M9.2 ("Plane as an event-synced UI") is this item. Until then, any job that
-   calls `jarvis-board` can stall on a 429.
+   ELR M9.2 ("Plane as an event-synced UI") is this item. It shipped as ELR-69
+   (2026-11-30): `internal/boardoutbox`, drained by plane-bridge.
 
 ## Rules for card writers
 

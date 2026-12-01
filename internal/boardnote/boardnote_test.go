@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/boardoutbox"
 )
 
 func TestRefFromTitle(t *testing.T) {
@@ -91,5 +92,29 @@ func TestPostNoBoardRefIsNoop(t *testing.T) {
 	}
 	if err := PostWake(j, agentjob.WakeRecord{Reason: agentjob.WakeAll}, 0); err != nil {
 		t.Errorf("PostWake (unmapped) = %v, want nil", err)
+	}
+}
+
+// A board-mapped yield queues its comment in the outbox instead of
+// calling Plane (ELR-69).
+func TestPostQueuesInOutbox(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JARVIS_BOARD_OUTBOX", dir)
+	t.Setenv("JARVIS_BOARD_SYNC", "")
+	t.Setenv("JARVIS_MODEL", "m")
+	j := agentjob.Job{Spec: agentjob.Spec{Title: "Plane: run task ELR-69 (x)"}}
+	if err := PostYield(j, "c1", "finish"); err != nil {
+		t.Fatalf("PostYield: %v", err)
+	}
+	ob, err := boardoutbox.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := ob.Pending()
+	if err != nil || len(ws) != 1 {
+		t.Fatalf("pending = %d, %v; want 1", len(ws), err)
+	}
+	if ws[0].Item != "ELR-69" || ws[0].Op != boardoutbox.OpComment || ws[0].HTML != "<p>m: waiting on c1, will resume to finish</p>" {
+		t.Fatalf("queued write = %+v", ws[0])
 	}
 }
