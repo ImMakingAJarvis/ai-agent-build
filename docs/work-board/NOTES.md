@@ -760,3 +760,4 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
   first Plane task executed by the loop).
 - ODO-36: Vendor frontend libraries — done 2026-12-01 (commit 8e8c5eb)
 - ODO-37: Implement web app shell and CSS — done 2026-12-01 (commit f327069)
+- ODO-39: Create PWA manifest — done 2026-12-01 (commit 51d4304)
