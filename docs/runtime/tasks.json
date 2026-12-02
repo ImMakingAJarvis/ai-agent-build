@@ -1037,12 +1037,267 @@
       "executor_model": "qwen3.8-27b"
     },
     {
-      "id": "m5-5-own-all-slots",
-      "title": "M5.5 The runtime owns every slot; chat and voice go through it",
-      "description": "POST /v1/chat: a one-tick task with no tools, streamed, at chat priority. jarvis-reply, the Hermes chat client and the voice service call it instead of the engine and keep their iGPU fallback. On the box, a Discord message during a loop build gets its reply and the build resumes from its warm slot or snapshot.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
-      "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "id": "m5-5a-chat-config",
+      "title": "M5.5a Chat keys in the runtime config",
+      "description": "Goal: the numbers of the chat path live in the config file, not in code. Design (all of M5.5): POST /v1/chat is a one-tick task with no tools run by the runtime, streamed, at chat priority (voice 100, chat 90, from m5-1a). It needs no store job: each request borrows a slot through the slot manager under the fixed owner name \"chat\" (cards m5-5b..c), the loop runs it beside the build ticks (m5-5d), and when every slot is busy it preempts the lowest build tick (m5-5e). Callers keep their own fallback to the iGPU when the runtime answers 503 or is down.\n\nDo: in runtime/config/config.go add to the top-level Config struct (next to Slots):\n  ChatSlot int `yaml:\"chat_slot\"`            // the slot a chat request takes first (the reserved slot, M5.2)\n  ChatWaitMs int `yaml:\"chat_wait_ms\"`       // how long a chat request waits for a slot, preempting a build tick, before the API answers 503\n  ChatMaxTokens int `yaml:\"chat_max_tokens\"` // cap on max_tokens of one chat reply\n  ChatMaxPromptBytes int `yaml:\"chat_max_prompt_bytes\"` // cap on the request body\nDefault(): ChatSlot 1, ChatWaitMs 15000, ChatMaxTokens 1024, ChatMaxPromptBytes 262144. Validate() rejects: ChatSlot < 0 or not in Slots (error text 'chat_slot: <n> is not in slots'); ChatWaitMs < 0; ChatMaxTokens < 1; ChatMaxPromptBytes < 1024; each error names its key. The ChatSlot-in-Slots rule is checked only when Slots has more than one entry (a one-slot box has chat share slot 0: Default() Slots is [0] today and Default() must stay valid, so Default() ChatSlot is clamped by Validate: with a single slot, chat_slot is ignored, not rejected).\nTests in runtime/config/config_test.go: TestChatDefaults (1, 15000, 1024, 262144), TestChatValidateRejects (table: chat_slot -1, chat_slot 5 with slots [0,1], chat_wait_ms -1, chat_max_tokens 0, chat_max_prompt_bytes 10), TestChatSingleSlotIgnoresChatSlot (slots [0], chat_slot 1 is legal), TestChatOverlayKeepsOthers (a file that sets only chat_wait_ms: 5000 keeps the other chat keys and the m5-1..m5-4 keys).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
+      "dependencies": [
+        "m5-4a-context-config"
+      ],
+      "acceptance_check": "go vet ./runtime/config/ && go test ./runtime/config/ -run 'TestChat|TestContext|TestPreempt|TestReservations|TestSched|TestDefaultValid' -race",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5b-slot-chat-tests",
+      "title": "M5.5b slot: AcquireChat API stub and tests (tests first)",
+      "description": "Goal: write the tests for letting a chat request borrow a slot BEFORE the code. A chat request is not a store job: it has no snapshot and no state, and its KV cache may stay warm in its slot so the next turn of the same conversation reuses the prefix, but evicting it must never save a snapshot.\n\nDo: in runtime/slot/slot.go add only:\nconst ChatOwner = \"chat\"   // the owner name every chat lease carries; the slot manager never calls Jobs for it\nfunc (m *Manager) AcquireChat(ctx context.Context, prefer int) (Lease, error) { return Lease{}, ErrNoSlot }\nRules (card m5-5c implements them; the tests pin them):\n- Pick order, among slots with no holder: (1) a slot warm for ChatOwner, the prefer slot first; (2) the prefer slot when cold; (3) any cold slot, lowest number first; (4) the free slot with the smallest lastReleased: its warm job is evicted exactly as Acquire step 3 does (snapshot saved when tokens >= SnapshotMinTokens, SetSnapshot, SetWarmSlot(w, nil)), but when the evicted warm owner is ChatOwner nothing is saved and Jobs is not called. A prefer slot that is not in Config.Slots is ignored (order starts at (1)/(3)).\n- No free slot: ErrNoSlot, nothing changed.\n- The lease is {JobID: ChatOwner, Slot, Warm: true when picked by (1), Restored false}. A cold lease whose slot held another job's cache that was too small to save erases the slot (EraseSlot) as Acquire does.\n- The manager records holder = ChatOwner and warm = ChatOwner; it never calls Jobs.Get, SetSnapshot or SetWarmSlot for ChatOwner itself.\n- Release(l, tokens) works unchanged for a chat lease.\n- Two chat leases at once are legal (two slots, both warm ChatOwner).\nTests in runtime/slot/slot_test.go (use the existing fake engine and fake Jobs of that file; the fake Jobs must record every call so a test can assert 'no call for ChatOwner'). Start EVERY new test with t.Skip(\"enabled by card m5-5c\"). Exactly these 8 tests:\n- TestAcquireChatPrefersSlot: slots [0,1] free, prefer 1: lease slot 1, not warm.\n- TestAcquireChatReusesWarm: chat released on slot 1 with 300 tokens, a second AcquireChat(prefer 1): same slot, Warm true, no engine call at all.\n- TestAcquireChatWarmBeatsPrefer: chat warm on slot 0, slot 1 cold, prefer 1: slot 0, Warm true.\n- TestAcquireChatTakesAnyFree: slot 1 held by a job, slot 0 free: slot 0.\n- TestAcquireChatNoSlot: both held: ErrNoSlot and no engine call.\n- TestAcquireChatEvictsJobWithSnapshot: both slots free and warm for jobs A (5000 tokens, released first) and B, SnapshotMinTokens 1000: chat takes A's slot, A's snapshot saved and SetWarmSlot(A, nil) called.\n- TestAcquireChatEvictedChatNotSaved: slot 0 warm for ChatOwner with 5000 tokens, slot 1 warm for job B released later; chat needed twice at once: the second lease takes the older slot... (assert instead): a job's Acquire that evicts the chat-warm slot makes no SaveSlot call and no Jobs call naming \"chat\".\n- TestAcquireChatNeverCallsJobs: after any successful AcquireChat the fake Jobs saw no Get/SetSnapshot/SetWarmSlot with id \"chat\".\nIf a test description contradicts a rule, the rule wins.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/slot/slot.go",
+        "runtime/slot/slot_test.go"
+      ],
+      "dependencies": [
+        "m5-4f-slot-resident-impl",
+        "m5-5a-chat-config"
+      ],
+      "acceptance_check": "go vet ./runtime/slot/ && go test ./runtime/slot/ -race -count=1 && go test ./runtime/slot/ -v -run 'AcquireChat' | grep -c SKIP | grep -q 8",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5c-slot-chat-impl",
+      "title": "M5.5c Implement slot AcquireChat",
+      "description": "Goal: make the m5-5b tests pass.\n\nDo: in runtime/slot/slot.go replace the AcquireChat stub with the rules written on card m5-5b. Factor Acquire's step 3 (eviction, already a helper after card m5-4f) so AcquireChat reuses it, with one change inside the helper: when the evicted warm owner is ChatOwner, skip SaveSlot, SetSnapshot and SetWarmSlot, and only clear the record (the cache is erased through EraseSlot when the next owner is not ChatOwner and the cache holds tokens, as Acquire already does for a too-small cache). Acquire itself must treat a slot warm for ChatOwner as a normal evictable slot (it never matches step 1 for a job id). Acquire's behaviour and its existing tests must not change. Remove every t.Skip(\"enabled by card m5-5c\") line from runtime/slot/slot_test.go. Do not change any signature. If a test contradicts a written rule, the rule wins: fix the test and say so in a comment on the card.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/slot/slot.go",
+        "runtime/slot/slot_test.go"
+      ],
+      "dependencies": [
+        "m5-5b-slot-chat-tests"
+      ],
+      "acceptance_check": "go vet ./runtime/slot/ && go test ./runtime/slot/ -race -count=1 && ! go test ./runtime/slot/ -v | grep -q SKIP",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5d-loop-chat",
+      "title": "M5.5d Loop.Chat: one streamed tick with no tools run",
+      "description": "Goal: the loop can answer one chat request on a slot of its own, beside the build ticks, without a store job.\n\nDo: create runtime/loop/chat.go, package loop:\nvar ErrChatBusy = errors.New(\"loop: no slot for chat\")   // no slot came free within chat_wait_ms\ntype ChatResult struct { Slot int; Warm bool; PromptTokens, OutputTokens int; Waited time.Duration; Preempted string }   // Preempted: the job id whose tick was preempted for this chat ('' when none; card m5-5e fills it)\nfunc (l *Loop) Chat(ctx context.Context, class string, req engine.ChatRequest, emit func(engine.Chunk) error) (ChatResult, error)\nBehaviour:\n1. class must be \"chat\" or \"voice\"; anything else returns an error naming it (the API rejects it earlier, this is the guard). The class is for the metrics and for card m5-5e; it changes nothing else here.\n2. req.MaxTokens is clamped to Config.ChatMaxTokens (0 or above the cap becomes the cap). req.CachePrompt is forced true. req.Slot is ignored and overwritten.\n3. Wait for a slot: loop { lease, err := l.deps.Slots.AcquireChat(ctx, l.deps.Config.ChatSlot); on success break; on slot.ErrNoSlot call l.chatPreempt(class) (a no-op returning \"\" in this card; card m5-5e makes it preempt) then sleep 50ms (use a l.chatPoll time.Duration field, default 50ms, so tests can set 1ms) and retry; when ChatWaitMs has passed return ErrChatBusy; when ctx is done return ctx.Err() }. Time comes from l.deps.Now.\n4. Stream: stream := l.deps.Engine.Chat(ctx, req with Slot: lease.Slot). Read until the Done chunk, calling emit(chunk) for every chunk including the Done chunk; if emit returns an error, stop, close the stream and return that error. Tool calls in the reply are passed to the caller in the Done chunk's Message and NEVER run, queued or stored: the runtime executes no tool for a chat.\n5. Release the lease on every path: l.deps.Slots.Release(lease, PromptTokens+OutputTokens) on success; on any error release with the lease's old token count (0 when unknown) so the next chat does not trust a half-written cache. Nothing is written to the job store: no job, no message, no snapshot.\n6. Chat does not take the loop's mu for the stream (builds keep ticking). It must not be blocked by l.deps.Store.LocalRunning() (that gate is for build ticks only).\nTests in runtime/loop/chat_test.go (package loop, runtime/engine/fake, a real slot.Manager over a fake Jobs, Slots [0,1]): TestChatStreamsChunks (emit saw every chunk in order, last is Done; result tokens match), TestChatUsesChatSlot (config ChatSlot 1: the engine saw Slot 1), TestChatBesideBuildTick (a build tick blocked in the fake engine on slot 0: Chat completes on slot 1 while it is still blocked), TestChatNoToolsRun (reply with a tool call: Runner.Start never called, no op in the store, emit got the tool call), TestChatBusyAfterWait (both slots held by blocked ticks, ChatWaitMs 20, chatPoll 1ms: ErrChatBusy after >= 20ms and slots unchanged), TestChatClampsMaxTokens (request 9999: engine saw 1024), TestChatEmitErrorStops (emit returns an error: Chat returns it, the lease is released, the next Chat gets the slot), TestChatBadClass ('fix' is refused, engine never called), TestChatNoStoreWrites (job store has no new job after a chat).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/chat.go",
+        "runtime/loop/chat_test.go",
+        "runtime/loop/loop.go"
+      ],
+      "dependencies": [
+        "m5-5c-slot-chat-impl",
+        "m3-4b-tick",
+        "m5-5a-chat-config"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1 -run 'TestChat' && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5e-chat-preempt",
+      "title": "M5.5e A waiting chat preempts the lowest build tick",
+      "description": "Goal: when every slot is busy, a chat request takes one back from a build tick, and the build resumes on its own.\n\nDo: in runtime/loop/chat.go replace the no-op chatPreempt with\nfunc (l *Loop) chatPreempt(class string) string\nIt is called by Chat every poll while no slot is free and returns the preempted job id, or \"\" when it preempted nothing. Rules:\n1. The loop must know which jobs are in their model round. Card m5-3e keeps a map of cancel functions (Loop.preempt); add to the same struct in loop.go a parallel map 'ticking map[string]tickInfo' (type tickInfo struct { Class string; Slot int; StartedAt time.Time }) filled where m5-3e registers the cancel function and cleared where it unregisters (same mutex preemptMu). Class is the job Spec's class ('build' when the spec has none).\n2. chatPreempt builds sched.Candidate{Task: sched.Task{ID: 'chat', Class: class, ReadySince: now}} and the sched.Running list from 'ticking', and asks sched.Preempt(l.deps.Params, now, cands, running, slots, l.swaps) (cards m5-3c, m5-3d; l.deps.Params is the sched.Params built by sched.FromConfig, m5-1d..m5-4d; add the field to Deps with nil/zero meaning 'never preempt' so existing tests do not change; slots and the Swaps map l.swaps as those cards define them). It takes the first Preemption whose Candidate is 'chat'; none: return ''. min_run_ms, priority_gap and the swap budget are therefore the same rules as for every other preemption: a chat that cannot preempt yet simply keeps waiting inside chat_wait_ms.\n3. With a victim: call l.Preempt(victim) (card m5-3e); if it returns true, record the swap with sched.RecordSwap unless Preemption.Reserved, publish the event 'chat.preempt' through Deps.Publish with data {job, slot, class}, bump the metric of card m5-5f, and return the victim id. The preempted job is already back to ready with its partial reply discarded (m5-3e); the slot manager keeps its warm record, so when the chat lease ends the job's next tick finds either its warm slot (the chat replaced it: evicted and snapshotted by AcquireChat, restored on the next Acquire) or a free one.\n4. Chat.Waited and ChatResult.Preempted are filled from this.\nTests in runtime/loop/chat_preempt_test.go: TestChatPreemptsBuild (slots [0,1] both held by blocked build ticks, Params with the default map: Chat gets a slot, the build job is Ready, its partial reply is not stored, result.Preempted is that job), TestChatPreemptRespectsMinRun (victim younger than min_run_ms: not preempted until it is old enough, then it is; use the injected clock), TestChatDoesNotPreemptVoiceOrChat (a victim of class chat is never chosen for class chat), TestChatPreemptedBuildResumes (after the chat ends the next Step ticks the build job to its normal outcome), TestChatPreemptZeroParamsNever (Deps.Params zero: ErrChatBusy after the wait, nothing preempted), TestChatPreemptEvent (Publish got 'chat.preempt').\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/chat.go",
+        "runtime/loop/chat_preempt_test.go",
+        "runtime/loop/loop.go",
+        "runtime/loop/tick.go"
+      ],
+      "dependencies": [
+        "m5-5d-loop-chat",
+        "m5-3e-loop-preempt",
+        "m5-3d-preempt-params",
+        "m5-4d-budget-params"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1 -run 'TestChat' && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5f-chat-metrics",
+      "title": "M5.5f Chat metrics",
+      "description": "Goal: the chat path shows up in /metrics, so a slow or refused chat can be seen.\n\nDo: in runtime/loop/metrics.go (the Metrics type, nil-safe like the others) add:\n  jarvis_loop_chat_total{class,outcome}   counter; outcome in ok, busy, error, canceled\n  jarvis_loop_chat_wait_seconds{class}    histogram, buckets .05 .25 1 3 10 30: time from the request to the slot lease\n  jarvis_loop_chat_preempt_total          counter: a chat preempted a build tick\nwith the methods (m *Metrics) chatDone(class, outcome string, wait time.Duration) and (m *Metrics) chatPreempted(). Call chatDone once from Loop.Chat on every return path (ok: nil error; busy: ErrChatBusy; canceled: ctx.Err(); error: anything else; the wait is the time to the lease, or the whole wait for busy) and chatPreempted from chatPreempt (card m5-5e) when it preempted. Register the new metrics wherever metrics.go registers the others. Tests in runtime/loop/metrics_test.go: TestChatMetricsOutcomes (one chat per outcome: each counter is 1 under the right labels), TestChatMetricsNilSafe (a nil *Metrics records nothing and does not panic), TestChatWaitBuckets (a 2s wait lands in the 3s bucket).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/metrics.go",
+        "runtime/loop/metrics_test.go",
+        "runtime/loop/chat.go"
+      ],
+      "dependencies": [
+        "m5-5e-chat-preempt"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1 -run 'TestChatMetrics|TestChatWait' && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5g-api-chat",
+      "title": "M5.5g POST /v1/chat: request, errors and the non-streamed reply",
+      "description": "Goal: the HTTP endpoint callers use, in the OpenAI chat-completions shape so the callers change one URL, not their parsing.\n\nDo: create runtime/api/chat.go, package api. In server.go: add to Deps\n  Chat func(ctx context.Context, class string, req engine.ChatRequest, emit func(engine.Chunk) error) error   // cmd/loopd wires it to Loop.Chat (card m5-5i); nil answers 503 {\"error\":\"chat is not served\"}\n  ChatMaxBytes int64   // body cap; 0 means 262144\nand register mux.HandleFunc(\"POST /v1/chat\", s.handleChat) behind the same Guard (bearer token) as the other routes.\nRequest body (JSON; unknown fields are ignored so a client can send what it sends to llama.cpp today: model, id_slot, cache_prompt):\n  {\"messages\":[{\"role\",\"content\",\"tool_calls\":[{\"id\",\"type\":\"function\",\"function\":{\"name\",\"arguments\"}}],\"tool_call_id\"}], \"tools\":[{\"type\":\"function\",\"function\":{\"name\",\"description\",\"parameters\"}}], \"max_tokens\":int, \"stream\":bool, \"class\":\"chat\"|\"voice\", \"chat_template_kwargs\":{\"enable_thinking\":bool}}\nMapping to engine.ChatRequest: messages 1:1 (tool_calls arguments is a JSON string in the OpenAI shape: decode it to RawMessage; an arguments value that is already an object is kept); tools to ToolSpec{Name, Description, Schema: parameters}; MaxTokens; Thinking from chat_template_kwargs.enable_thinking (default false). class defaults to \"chat\"; anything but chat or voice is 400.\nErrors (JSON {\"error\": \"...\"}): invalid JSON, empty messages, a message with an unknown role (allowed: system, user, assistant, tool): 400; body over ChatMaxBytes: 413; Chat returned loop.ErrChatBusy (match by errors.Is against a sentinel api.ErrChatBusy that cmd/loopd maps it to; do not import runtime/loop): 503 with header Retry-After: 2; any other error before the first byte: 502 {\"error\":\"engine: <msg>\"}.\nNon-streamed reply (stream false or absent): collect the chunks, answer 200 {\"id\":\"chat-<8 hex>\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":text,\"tool_calls\":[{\"id\",\"type\":\"function\",\"function\":{\"name\",\"arguments\":<JSON string>}}]},\"finish_reason\":\"stop\"|\"tool_calls\"}],\"usage\":{\"prompt_tokens\":n,\"completion_tokens\":n,\"total_tokens\":n}}. The 'tool_calls' key is absent when there are none. Every string in the reply goes through the Server's redactor like the other routes. The request context is the client's: a client that disconnects cancels the chat.\nTests in runtime/api/chat_test.go (httptest, a fake Deps.Chat): TestChatRequiresToken (401 without the bearer), TestChatNotServed (nil Chat: 503), TestChatPlainReply (shape and usage), TestChatToolCallPassthrough (tools arrive as ToolSpec, tool_calls come back, finish_reason tool_calls), TestChatArgumentsObjectOrString (both forms decode), TestChatBadRequests (invalid JSON, empty messages, bad role, bad class: 400), TestChatTooBig (413), TestChatBusy503RetryAfter, TestChatEngineError502, TestChatRedacts (a secret-looking string in the reply is redacted), TestChatClientCancel (the fake sees ctx canceled when the client closes), TestChatClassVoicePassed (class reaches Deps.Chat), TestChatDefaultsThinkingOff.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/api/chat.go",
+        "runtime/api/chat_test.go",
+        "runtime/api/server.go"
+      ],
+      "dependencies": [
+        "m5-5d-loop-chat",
+        "m4-1-loopd-api"
+      ],
+      "acceptance_check": "go vet ./runtime/api/ && go test ./runtime/api/ -race -count=1 -run 'TestChat' && go test ./runtime/api/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5h-api-chat-stream",
+      "title": "M5.5h POST /v1/chat streams with stream:true",
+      "description": "Goal: the same endpoint streams server-sent events when the request says stream:true, in the OpenAI chunk shape.\n\nDo: in runtime/api/chat.go (card m5-5g) add the streamed path to handleChat. Headers: Content-Type text/event-stream, Cache-Control no-cache, X-Accel-Buffering no; flush after every event (reuse the flusher helper of sse.go if it has one). Events, each 'data: <json>\\n\\n':\n- the first: {\"id\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n- one per non-empty chunk.Text: delta {\"content\": text}\n- when the Done chunk carries tool calls: one event with delta {\"tool_calls\":[{\"index\":i,\"id\",\"type\":\"function\",\"function\":{\"name\",\"arguments\":<JSON string>}}]}\n- last: a chunk with an empty delta and finish_reason 'stop' or 'tool_calls', plus \"usage\" with the token counts, then 'data: [DONE]\\n\\n'.\nEvery text is redacted like the non-streamed path; a secret split across two chunks is handled by redacting the accumulated text and sending only the safe new part (keep it simple: redact the whole text so far and send the suffix beyond what was already sent; if redaction shortens the text, send nothing new).\nErrors before the first event keep the codes of card m5-5g (503 busy, 502 engine, 400, 413). Wait for the lease BEFORE sending headers: write the 200 and the first event only when the first chunk arrives or the Done chunk does (so a 503 is still possible). An error after the first event is sent as one event {\"error\":{\"message\":\"...\"}} then [DONE]. A client that disconnects cancels the context; the handler returns without writing.\nTests in runtime/api/chat_stream_test.go: TestChatStreamShape (event order: role, content deltas, final with usage, [DONE]), TestChatStreamToolCalls (tool call event and finish_reason tool_calls), TestChatStreamBusyIs503 (busy before any chunk: a plain 503, not a stream), TestChatStreamErrorMidway (error after two chunks: error event then [DONE]), TestChatStreamRedactsAcrossChunks, TestChatStreamClientDisconnect (cancel after the first event: the fake Chat sees ctx canceled and the handler returns), TestChatStreamEmitErrorStops (the writer fails: emit returns an error so Loop.Chat stops).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/api/chat.go",
+        "runtime/api/chat_stream_test.go"
+      ],
+      "dependencies": [
+        "m5-5g-api-chat"
+      ],
+      "acceptance_check": "go vet ./runtime/api/ && go test ./runtime/api/ -race -count=1 -run 'TestChat' && go test ./runtime/api/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5i-loopd-wire-chat",
+      "title": "M5.5i cmd/loopd serves /v1/chat",
+      "description": "Goal: the running daemon answers /v1/chat through the loop.\n\nDo: in cmd/loopd/main.go wire api.Deps.Chat to a function that calls loop.Chat(ctx, class, req, emit) and maps loop.ErrChatBusy to api.ErrChatBusy (wrap with %w so errors.Is matches); set api.Deps.ChatMaxBytes from Config.ChatMaxPromptBytes. Build the sched.Params (sched.FromConfig, card m5-4d) once and pass it as loop.Deps.Params (card m5-5e). Nothing else in main.go changes. Do not change the default Slots here: a deploy that wants chat on its own slot sets slots: [0,1] in the runtime config (card m5-5n).\nTests in cmd/loopd/main_test.go: TestChatWired (a daemon built over the fake engine answers POST /v1/chat with the fake's text through the real loop and API), TestChatBusyMapsTo503 (both slots held: 503 and Retry-After), TestChatParamsPassed (the loop Deps got non-zero Params: a chat with a preemptable build tick running preempts it).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/loopd/main.go",
+        "cmd/loopd/main_test.go"
+      ],
+      "dependencies": [
+        "m5-5f-chat-metrics",
+        "m5-5h-api-chat-stream"
+      ],
+      "acceptance_check": "go build ./... && go vet ./cmd/loopd/ && go test ./cmd/loopd/ -race -count=1 -run 'TestChat' && go test ./cmd/loopd/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5j-models-runtime-client",
+      "title": "M5.5j models.Client: chat through the runtime, fall back to the engine",
+      "description": "Goal: one place that sends a chat to the runtime and falls back to today's direct path, so jarvis-reply and the Hermes chat client change by configuration only.\n\nDo: in internal/models/slot.go add to Client two optional fields set by the caller after NewClient (zero = today's behaviour, unchanged):\n  RuntimeURL string    // e.g. http://jarvis-loopd:9110; '' disables\n  RuntimeToken string  // bearer token for the runtime API\n  RuntimeClass string  // 'chat' (default) or 'voice'\nand one method func (c *Client) chatRuntime(model string, messages []ChatMessage) (string, error): POST RuntimeURL+\"/v1/chat\" with {\"messages\", \"max_tokens\": chatSlotMaxTokens, \"stream\": false, \"class\": RuntimeClass, \"chat_template_kwargs\":{\"enable_thinking\":false}} and header Authorization: Bearer <token>, 15 s http timeout (a field, so tests shorten it), parse choices[0].message.content like ChatSlot does. ChatSlot becomes: if RuntimeURL != \"\" { try chatRuntime; on success return it; on ANY failure (connection refused, timeout, status other than 200, an empty reply) log one line 'models: runtime chat failed (<err>), using the engine' to stderr and fall through to the existing id_slot request }. The fallback is the existing code path, unchanged, so a caller that already falls back to the iGPU keeps doing exactly that when the engine path fails too. Add helper func RuntimeFromEnv() (url, token string): url from LOOPD_URL (empty if unset), token from the file named by LOOPD_TOKEN_FILE (trimmed; empty if unset or unreadable). Never log the token.\nTests in internal/models/slot_test.go (httptest servers): TestChatSlotUsesRuntime (runtime answers: engine server never called, body carries class and thinking off, bearer header present), TestChatSlotFallsBackOn503, TestChatSlotFallsBackWhenRuntimeDown, TestChatSlotFallsBackOnEmptyReply, TestChatSlotNoRuntimeUnchanged (RuntimeURL empty: only the engine is called, body identical to today's), TestRuntimeFromEnv (url and token from a temp 0600 file; missing file gives empty token), TestRuntimeTokenNotLogged.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "internal/models/slot.go",
+        "internal/models/slot_test.go"
+      ],
+      "dependencies": [
+        "m5-5h-api-chat-stream"
+      ],
+      "acceptance_check": "go vet ./internal/models/ && go test ./internal/models/ -race -count=1 -run 'TestChatSlot|TestRuntime' && go test ./internal/models/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5k-reply-through-runtime",
+      "title": "M5.5k jarvis-reply asks the runtime first",
+      "description": "Goal: Nathan's reply from a build round goes through the runtime at chat priority, with today's engine path as the fallback.\n\nDo: in cmd/jarvis-reply/main.go, where the reply request is built and sent (the /v1/chat/completions POST around line 68/133), when models.RuntimeFromEnv() gives a URL: POST the same messages and max_tokens to <url>/v1/chat (body as card m5-5j, class 'chat', stream false) with the bearer token; on any failure (connect error, timeout 15 s, non-200, empty reply) print one line to stderr 'jarvis-reply: runtime unavailable (<err>), using the engine' and go on with the existing id_slot request to the engine, unchanged. Keep the --slot flag (it only matters to the fallback). Put the runtime POST in a function `func askRuntime(url, token string, msgs []chatMessage, maxTokens int) (string, error)` so tests call it. If main.go already has a tested seam for the HTTP client, use it; do not restructure the file.\nTests in cmd/jarvis-reply/main_test.go: TestReplyUsesRuntime (runtime server answers; engine server records no request), TestReplyFallsBackToEngine (runtime 503: engine answers; stderr has the fallback line), TestReplyNoRuntimeConfigured (LOOPD_URL unset: only the engine; no new stderr line), TestAskRuntimeBearer (Authorization header), TestReplyRuntimeEmptyFallsBack.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/jarvis-reply/main.go",
+        "cmd/jarvis-reply/main_test.go"
+      ],
+      "dependencies": [
+        "m5-5j-models-runtime-client"
+      ],
+      "acceptance_check": "go build ./cmd/jarvis-reply/ && go vet ./cmd/jarvis-reply/ && go test ./cmd/jarvis-reply/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5l-chat-bot-through-runtime",
+      "title": "M5.5l The Discord bot (Hermes) chats through the runtime",
+      "description": "Goal: the Discord bot's replies go through the runtime; its fallbacks stay as they are.\n\nDo: in cmd/jarvis-chat/main.go (where the Hermes agent is built, ~line 150) and cmd/jarvis-chat/hermes_runner.go (the second construction site, ~line 49): after models.NewClient(...) set client.RuntimeURL, client.RuntimeToken = models.RuntimeFromEnv() and RuntimeClass 'chat' (card m5-5j). Put the two lines in one helper `func withRuntime(c *models.Client) *models.Client` in cmd/jarvis-chat/main.go and call it at both sites, so a third site cannot forget it. internal/hermes needs no change: Agent.chatModel already calls ChatSlot on a SlotChatClient, and ChatSlot now tries the runtime first and falls back to the engine, then the bot's existing handling (classify/reply error paths, the iGPU fallback if any) applies unchanged.\nCompose: docker-compose.yml, the chat service: add environment LOOPD_URL=http://jarvis-loopd:9110 and LOOPD_TOKEN_FILE=/run/secrets/loopd-token and mount the loopd token file read-only the same way the other loopd clients mount it (copy the mechanism from the existing mount; if no other service mounts it, mount ~/.local/share/jarvis/loopd/token read-only to /run/secrets/loopd-token). Run `docker compose config -q`.\nTests in cmd/jarvis-chat/main_test.go: TestWithRuntimeSetsFields (env set: client fields set), TestWithRuntimeEnvUnset (fields empty, client unchanged), TestBothSitesUseWithRuntime (a source check: both construction sites in the package call withRuntime; read the two files with os.ReadFile and strings.Count).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/jarvis-chat/main.go",
+        "cmd/jarvis-chat/hermes_runner.go",
+        "cmd/jarvis-chat/main_test.go",
+        "docker-compose.yml"
+      ],
+      "dependencies": [
+        "m5-5j-models-runtime-client",
+        "m5-5i-loopd-wire-chat"
+      ],
+      "acceptance_check": "go build ./cmd/jarvis-chat/ && go vet ./cmd/jarvis-chat/ && go test ./cmd/jarvis-chat/ -race -count=1 && docker compose config -q",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5m-voice-through-runtime",
+      "title": "M5.5m The voice service chats through the runtime at voice priority",
+      "description": "Goal: a voice turn goes through the runtime (class voice, priority 100) and keeps its iGPU fallback.\n\nDo: in scripts/voice_service.py add env RUNTIME_URL (default empty = off) and RUNTIME_TOKEN_FILE; add `async def runtime_chat(client, payload) -> dict | None`: POST RUNTIME_URL + '/v1/chat' with the turn's messages, tools, max_tokens, enable_thinking (chat_template_kwargs), 'class': 'voice', stream False, bearer header from the token file (read at call time, never logged), timeout 15 s; return the decoded chat.completion dict, or None on any failure (connection error, timeout, non-200, no choices) after one logger.warning line without the token. In run_tool_loop (and any other site that POSTs the brain body built by chat_payload): when RUNTIME_URL is set AND resolve_llm chose the brain route (not the iGPU fallback route, not a pinned base_url), try runtime_chat first; on None send the existing /v1/chat/completions request to the brain as today; the iGPU fallback of resolve_llm is untouched. Tool calls come back in the OpenAI shape, so the existing parsing needs no change; the voice service still runs its own tools (the runtime runs none).\nTests in scripts/test_voice_service_slot.py (or a new scripts/test_voice_runtime.py if that file is not a pytest file; use the same style): runtime answers -> brain URL not called; runtime 503 -> brain called with the old body (id_slot still present); RUNTIME_URL unset -> unchanged; the iGPU route is never sent to the runtime; the token never appears in captured log output; a tool_call reply from the runtime is executed by the voice tool loop. Run with python3 -m pytest if pytest is installed, else with the file's own runner (see how test_voice_service_slot.py runs).\nCompose: voice service gets RUNTIME_URL=http://jarvis-loopd:9110 and RUNTIME_TOKEN_FILE=/run/secrets/loopd-token with the token mounted read-only (same mechanism as card m5-5l); `docker compose config -q`.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "scripts/voice_service.py",
+        "scripts/test_voice_service_slot.py",
+        "docker-compose.yml"
+      ],
+      "dependencies": [
+        "m5-5i-loopd-wire-chat"
+      ],
+      "acceptance_check": "python3 -m py_compile scripts/voice_service.py && python3 scripts/test_voice_service_slot.py && docker compose config -q",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5n-docs-callers-spec",
+      "title": "M5.5n Document the chat path; update the caller audit and the specs",
+      "description": "Goal: the docs and specs say what the code now does, and the caller audit stays true.\n\nDo: (1) create docs/runtime/chat.md: the endpoint (request and reply shapes of cards m5-5g/h with one curl example each for stream false and true, using the LAN address 111.1.2.27 never localhost), the slot rules (owner 'chat', no snapshots, warm prefix reuse), the preemption rule (chat_wait_ms, sched.Preempt rules, that the build resumes from its warm slot or snapshot), the caller list with each caller's fallback (jarvis-reply, jarvis-chat/Hermes, voice -> engine id_slot path; voice -> iGPU by resolve_llm), the config keys, the metrics and the 'chat.preempt' event. (2) scripts/audit-engine-callers.sh: where it prints the route for jarvis-reply, jarvis-chat and voice_service.py, make it detect the runtime path (reply: the string '/v1/chat' + RuntimeFromEnv in cmd/jarvis-reply/main.go; chat: withRuntime in cmd/jarvis-chat; voice: RUNTIME_URL in scripts/voice_service.py) and print 'pinned|runtime-first, engine id_slot fallback (...)' style notes; then regenerate the table block in docs/runtime/engine-callers.md from its output and add one paragraph per changed caller. (3) specs/loopd.md: Interfaces (POST /v1/chat), Configuration (the four chat keys, LOOPD token mount, slots), Verify live (the curl), Failure modes (503 busy, 502 engine down, preempted build resumes). specs/voice.md and the chat bot's spec (find it with grep -l jarvis-chat specs/*.md): env RUNTIME_URL / LOOPD_URL, the token mount, the fallback. Facts only, no secret values.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/chat.md",
+        "docs/runtime/engine-callers.md",
+        "scripts/audit-engine-callers.sh",
+        "scripts/audit-engine-callers_test.sh",
+        "specs/loopd.md",
+        "specs/voice.md",
+        "specs/chat.md"
+      ],
+      "dependencies": [
+        "m5-5k-reply-through-runtime",
+        "m5-5l-chat-bot-through-runtime",
+        "m5-5m-voice-through-runtime"
+      ],
+      "acceptance_check": "bash -n scripts/audit-engine-callers.sh && bash scripts/audit-engine-callers_test.sh && go test ./specs/ -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5o-chat-gate-script",
+      "title": "M5.5o Gate script: a chat during a build, with numbers",
+      "description": "Goal: the live check of M5.5 is one command that prints numbers, so the gate card only runs it.\n\nDo: create scripts/gate-chat-check.sh (bash, set -euo pipefail, LAN addresses only). Inputs: LOOPD_URL (default http://111.1.2.27:9110... use the published address the box documents in specs/loopd.md), token from LOOPD_TOKEN_FILE. Steps: (1) POST /v1/tasks with a build task that keeps the model busy for about a minute (instructions: 'write the numbers 1 to 300, one per line, to /tmp/gate-chat-count.txt using the shell tool, then read it back'; workspace a scratch dir the script creates); wait until GET /v1/overview shows a slot busy. (2) POST /v1/chat stream true 'Reply with the single word pong.', record time to first byte and total time with curl -w. (3) Check the reply contains 'pong' (case-insensitive). (4) Wait until the build task is done (poll GET /v1/tasks/<id> every 5 s, 5 min cap) and check it finished with status done and that its messages contain no '[runtime] your last reply could not be used' note (a preempted reply is discarded, not noted). (5) Read GET /metrics and print jarvis_loop_chat_total and jarvis_loop_chat_preempt_total. Print a final table: chat_ttfb_s, chat_total_s, build_final_status, build_ticks, preempted(0/1), PASS/FAIL per criterion; exit 0 only when: reply has pong, ttfb under chat_wait_ms/1000 + 5, build done. Add scripts/gate-chat-check_test.sh with a stub server (python3 -m http.server is not enough: use a tiny python3 -I script in the test) that answers the endpoints; tests: all pass -> exit 0; no pong -> exit 1; build failed -> exit 1.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "scripts/gate-chat-check.sh",
+        "scripts/gate-chat-check_test.sh"
+      ],
+      "dependencies": [
+        "m5-5i-loopd-wire-chat"
+      ],
+      "acceptance_check": "bash -n scripts/gate-chat-check.sh && bash scripts/gate-chat-check_test.sh",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-5p-gate-live",
+      "title": "M5.5p Gate: a Discord message during a loop build, on the box",
+      "description": "Goal: show M5.5 working on the running system, on the path the owner uses. This card is run by sonnet, not the local model.\n\nDo, in order: (1) rebase epics/ELR-1 on origin/main. Build and install from that code: loopd image (docker compose build loopd && docker compose up -d loopd), the chat bot (docker compose build chat && docker compose up -d chat), the voice image (docker compose build voice && docker compose up -d voice), jarvis-reply (the component's scripts/install_*.sh). Never install from a branch behind origin/main. (2) Set the loopd runtime config to slots [0,1], chat_slot 1 (config/runtime.yaml or the file specs/loopd.md names) and restart loopd; confirm with jarvis-stack-status that the engine has two slots and loopd is healthy. Slot 0 is shared with agent-run rounds until M5 lands (M4.5): run this gate when the snapshot shows no local-driver job running (this round is a sonnet round, so it is none). (3) Run scripts/gate-chat-check.sh (card m5-5o) and keep the full output. (4) Run it a second time while ALSO sending one real Discord message to the bot during the build (DM the bot as the owner account only if a test harness exists; otherwise drive the bot's handler path with `docker exec jarvis-chat` as the repo's chat tests do — say which you did) and confirm the bot's reply arrives and the build finishes. (5) Voice: `curl` the voice service's text chat endpoint (from docs / specs/voice.md) during a build and confirm a reply; stop loopd for a moment ONLY IF it is safe (no job running) and confirm the voice and jarvis-reply fall back to the engine path (a reply still comes). (6) Write docs/runtime/gate-chat.md with the commands, the full output, and the numbers (chat ttfb, preempted or not, build status and ticks, the build resumed from warm slot or snapshot: read it from the metrics or the loopd log). (7) Move the loopd runtime config to the slots the box should keep, and say which in the doc.\nPass = every check of m5-5o passes live, the Discord (or handler-path) reply arrived during the build, fallbacks answered with loopd stopped, and the doc has the numbers. If a check cannot run this round, the job is NOT done: put 'NOT VERIFIED LIVE: <what, why>' first in the PR text and the Discord note and queue the verifying round.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/gate-chat.md",
+        "config/runtime.yaml"
+      ],
+      "dependencies": [
+        "m5-5n-docs-callers-spec",
+        "m5-5o-chat-gate-script"
+      ],
+      "acceptance_check": "scripts/gate-chat-check.sh",
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
     },
