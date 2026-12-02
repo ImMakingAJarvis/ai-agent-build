@@ -926,14 +926,115 @@
       "executor_model": "qwen3.8-27b"
     },
     {
-      "id": "m5-4-context-budget",
-      "title": "M5.4 Context budget across slots",
-      "description": "If slots share one context (M0 decision), Decide refuses an assignment that would overflow it and first erases the least recently used idle warm slot.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
-      "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
-      "size": "M",
-      "executor_model": "claude-sonnet-5-5"
+      "id": "m5-4a-context-config",
+      "title": "M5.4a Context budget keys in the runtime config",
+      "description": "Goal: the shared-context numbers live in the config file, not in code. Decision from M0 (docs/runtime/measurements.md): the brain runs --kv-unified, so all slots share ONE pool of 131072 tokens; a request that pushes the total over the pool drops the OTHER slot's cache silently.\n\nDo: in runtime/config/config.go add to the Sched struct (cards m5-1a, m5-2a, m5-3a):\n  SharedContext bool `yaml:\"shared_context\"`\n  ContextTokens int `yaml:\"context_tokens\"`\n  ContextHeadroom int `yaml:\"context_headroom\"`\n  ReplyReserve int `yaml:\"reply_reserve\"`\nDefault(): SharedContext true; ContextTokens 131072 (the engine's --ctx-size); ContextHeadroom 4096 (tokens never handed out, a safety margin); ReplyReserve 8192 (tokens a tick may add: the model's reply and the tool results that follow). Validate() rejects: ContextTokens < 1; ContextHeadroom < 0; ContextHeadroom >= ContextTokens; ReplyReserve < 0; ReplyReserve > ContextTokens - ContextHeadroom (one task could never fit); error text names the offending key. The checks apply even when SharedContext is false. A file that sets shared_context: false turns the budget off.\nTests in runtime/config/config_test.go: TestContextDefaults (true, 131072, 4096, 8192), TestContextValidateRejects (table: context_tokens 0, headroom -1, headroom equal to tokens, reply_reserve -1, reply_reserve too big), TestContextUnsharedLegal, TestContextOverlayKeepsOthers (a file that sets only reply_reserve: 4000 keeps the other three and the m5-1..m5-3 keys).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
+      "dependencies": [
+        "m5-3a-preempt-config"
+      ],
+      "acceptance_check": "go vet ./runtime/config/ && go test ./runtime/config/ -run 'TestContext|TestPreempt|TestReservations|TestSched|TestDefaultValid' -race",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-4b-budget-api-tests",
+      "title": "M5.4b sched: context budget API stub and tests (tests first)",
+      "description": "Goal: write the tests for the context budget BEFORE the code. runtime/sched stays pure: no I/O, no clock reads, no goroutines.\n\nDo: create runtime/sched/budget.go (package sched, no imports beyond sort) with only:\ntype KV struct { Slot int; Tokens int; Running bool; LastUsed int64 }   // what one slot's KV cache holds now. Running: a task is mid-tick in it (never erased). LastUsed: a counter, larger = more recently used (the slot manager's lastReleased, card m5-4e)\ntype Fit struct { OK bool; Refuse bool; Erase []int }   // OK: the assignment may start after erasing the Erase slots, in that order. Refuse: it can never fit; do not retry. OK false and Refuse false: wait, running tasks hold the room\ntype Plan struct { Run []Assignment; Erase []int; Deferred []string; Refused []string }   // Assignment from card m5-2b\n// Params (cards m5-1b, m5-2b, m5-3b) gets four new fields in runtime/sched/sched.go: SharedContext bool, ContextTokens, ContextHeadroom, ReplyReserve int. Add them there and list sched.go in this card's files.\nfunc Capacity(p Params) int { return 0 }\nfunc Need(p Params, promptTokens int) int { return 0 }\nfunc Admit(p Params, kv []KV, slot int, promptTokens int) Fit { return Fit{} }\nfunc Budget(p Params, kv []KV, as []Assignment, prompt map[string]int) Plan { return Plan{} }\nRules (card m5-4c implements them; the tests here pin them):\n- Capacity: ContextTokens - ContextHeadroom; -1 (no limit) when SharedContext is false.\n- Need: promptTokens + ReplyReserve (promptTokens below 0 counts as 0).\n- Admit: if Capacity is -1: Fit{OK:true}. The target slot's own cache is not counted (the job either owns it or it is erased when the slot is taken). used = sum of Tokens of all OTHER slots. If Need > Capacity: Fit{Refuse:true} (nothing erased). Else while used + Need > Capacity: erase the idle (Running false) other slot with Tokens > 0 and the smallest LastUsed (ties: lowest Slot), subtract its Tokens from used, append its Slot to Erase. If the room is still short when no idle slot is left: Fit{} (wait; Erase empty). Else Fit{OK:true, Erase: erased}. Erase only as many as needed.\n- Budget: walk 'as' in order. For each assignment: n := prompt[Task] (0 if absent); f := Admit(p, kv', a.Slot, n) on a working copy kv'. Refuse: add Task to Refused. Not OK: add Task to Deferred. OK: append the assignment to Run, append f.Erase to Plan.Erase, then update kv': every erased slot gets Tokens 0; slot a.Slot gets Tokens n, Running true, LastUsed one more than the largest in kv'. Later assignments see these updates. Result slices keep assignment order; Plan.Erase has no duplicates. Budget never modifies its inputs.\nIf a test description below contradicts a rule, the rule wins.\nCreate runtime/sched/budget_test.go (package sched). Params: ContextTokens 1000, ContextHeadroom 100, ReplyReserve 50, SharedContext true (capacity 900) plus what sched_test.go uses. Start EVERY test with t.Skip(\"enabled by card m5-4c\"). Exactly these 12 tests:\n- TestCapacity: 900; SharedContext false gives -1.\n- TestNeed: Need(400) is 450; Need(-5) is 50.\n- TestAdmitFitsNoErase: slot 0 idle 300, target slot 1, prompt 400: need 450, used 300, 750 <= 900: OK, no Erase.\n- TestAdmitErasesLRUIdle: slot 0 idle 500 LastUsed 1, slot 1 idle 300 LastUsed 2, target slot 2, prompt 400: used 800, 800+450 > 900: Erase [0] only (750 fits).\n- TestAdmitErasesOnlyAsNeeded: as above with prompt 100 (need 150): 800+150 > 900: Erase [0] (300+150 fits); with slots 0 idle 100, 1 idle 100, 2 idle 600 (LastUsed 1,2,3), target 3, prompt 300 (need 350, used 800): Erase [0,1] (600+350 = 950 > 900, so then also slot 2: Erase [0,1,2]).\n- TestAdmitNeverErasesRunning: slot 0 Running 700, slot 1 idle 100, target slot 2, prompt 300 (need 350): erases slot 1 and still does not fit (700+350 > 900): OK false, Refuse false, Erase nil.\n- TestAdmitRefusesTooBig: prompt 900 (need 950 > 900): Refuse true, OK false, Erase nil, even with idle slots present.\n- TestAdmitOwnSlotNotCounted: slot 0 holds 800 idle, target slot 0, prompt 800 (the job's own warm cache): used 0, need 850: OK, no Erase.\n- TestAdmitUnsharedAlwaysOK: SharedContext false, kv full, huge prompt: OK true, no Erase.\n- TestBudgetSequentialAccounting: slots 0,1 free (Tokens 0); assignments A->0 (prompt 500) and B->1 (prompt 500): A runs (550), B needs 550 with used 500: 1050 > 900, nothing idle: B Deferred; Run [A].\n- TestBudgetErasesOnceAcrossAssignments: slots 0 idle 600 LastUsed 1, 1 free, 2 free; A->1 (prompt 100), B->2 (prompt 100): Erase [] for both (600+150 fits, then 600+100+150 = 850 fits); then with A prompt 200 and B prompt 200: A erases nothing (600+250 = 850), B needs 250 with used 800: Erase [0]; Plan.Erase is [0] once.\n- TestBudgetRefusedAndNoMutate: one assignment too big goes to Refused and not Deferred; run it 100 times: same result; kv, as and prompt unchanged (compare deep copies).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/budget.go",
+        "runtime/sched/budget_test.go",
+        "runtime/sched/sched.go"
+      ],
+      "dependencies": [
+        "m5-3c-preempt-impl",
+        "m5-4a-context-config"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ && go test ./runtime/sched/ -race -count=1 && go test ./runtime/sched/ -v -run 'Capacity|Need|Admit|Budget' | grep -c SKIP | grep -q 12",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-4c-budget-impl",
+      "title": "M5.4c Implement Capacity, Need, Admit and Budget",
+      "description": "Goal: make the m5-4b tests pass.\n\nDo: in runtime/sched/budget.go replace the four stub bodies with the rules written on card m5-4b. Use sort.SliceStable on copies; never modify inputs (copy kv before the loop; copy the Erase slice you return). Remove every t.Skip(\"enabled by card m5-4c\") line from runtime/sched/budget_test.go. Do not add imports beyond sort. Do not change any signature. If a test contradicts a written rule, the rule wins: fix the test and say so in a comment on the card.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/budget.go",
+        "runtime/sched/budget_test.go"
+      ],
+      "dependencies": [
+        "m5-4b-budget-api-tests"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ && go test ./runtime/sched/ -race -count=1 && ! go test ./runtime/sched/ -v | grep -q SKIP",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-4d-budget-params",
+      "title": "M5.4d Build the context keys into sched.Params and show them in loopctl",
+      "description": "Goal: the config's context keys reach sched.Params in one place.\n\nDo: in runtime/sched/fromconfig.go (cards m5-1d, m5-2d, m5-3d) make FromConfig copy Sched.SharedContext, ContextTokens, ContextHeadroom and ReplyReserve into the matching Params fields. Add one more line to Params.Table, after the 'preempt ...' line: 'context shared=<true|false> tokens=<n> headroom=<n> reply_reserve=<n> capacity=<n>' (default: 'context shared=true tokens=131072 headroom=4096 reply_reserve=8192 capacity=126976'; capacity is Capacity(p), so -1 when not shared). Update the m5-1d/m5-2d/m5-3d table test to the extra line. 'loopctl sched show' in cmd/loopctl/main.go already prints Table; change it only if it does not. Tests in runtime/sched/fromconfig_test.go: TestFromConfigContext (defaults arrive), TestTableContextLine, TestTableContextUnshared (capacity=-1).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/fromconfig.go",
+        "runtime/sched/fromconfig_test.go",
+        "cmd/loopctl/main.go"
+      ],
+      "dependencies": [
+        "m5-4c-budget-impl",
+        "m5-3d-preempt-params"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ ./cmd/loopctl/ && go test ./runtime/sched/ -race -count=1 && go run ./cmd/loopctl sched show | grep -q 'context shared=true tokens=131072 headroom=4096 reply_reserve=8192 capacity=126976'",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-4e-slot-resident-tests",
+      "title": "M5.4e slot: Resident and EraseWarm API stub and tests (tests first)",
+      "description": "Goal: the slot manager can report what each slot's KV cache holds and erase an idle warm slot on request, so the caller of sched.Budget (M5.5) has the inputs and the means. Tests BEFORE code.\n\nDo: in runtime/slot/slot.go (card m2-3a/m2-3b) add, without changing any existing signature or body:\ntype Resident struct { Slot int; Job string; Tokens int; Running bool; LastUsed int64 }   // Job \"\" = the slot is cold. Running: holder != \"\". LastUsed: the slot's lastReleased counter (0 if never released)\nvar ErrSlotBusy = errors.New(\"slot: busy\")\nfunc (m *Manager) Resident() []Resident { return nil }   // one entry per configured slot, ordered by Slot\nfunc (m *Manager) EraseWarm(ctx context.Context, slot int) error { return errors.New(\"not implemented\") }\nRules (card m5-4f implements them; the tests pin them):\n- Resident: a copy taken under the mutex; Tokens is the count from the last Release (0 for a cold slot).\n- EraseWarm: slot not configured: error. Slot running (holder != \"\"): ErrSlotBusy, nothing changes. Slot cold: nil, no engine calls. Slot warm and idle: the SAME eviction as Acquire step 3: when its tokens >= SnapshotMinTokens, Info + SaveSlot(<job>.bin) + jobs.SetSnapshot; in both cases jobs.SetWarmSlot(job, nil); then eng.EraseSlot(slot); the slot becomes cold with Tokens 0 (LastUsed is kept). An engine or jobs error is returned and the slot keeps its warm job.\nAdd to runtime/slot/slot_test.go (every new test starts with t.Skip(\"enabled by card m5-4f\")), using the same fake engine and in-memory Jobs as the existing tests. Exactly these 6 tests:\n- TestResidentColdAndWarm: two slots, A released with 5000 tokens in slot 0: [{0,A,5000,false,1},{1,\"\",0,false,0}].\n- TestResidentRunning: A acquired and not released: Running true.\n- TestEraseWarmSavesAndErases: A released with 5000 tokens, EraseWarm(0): engine saved \"A.bin\", erased slot 0, Jobs has A's snapshot and a nil warm slot, Resident shows slot 0 cold with Tokens 0.\n- TestEraseWarmSmallNoSave: A released with 500: erased, no save, no snapshot.\n- TestEraseWarmBusy: A acquired, EraseWarm(0) is ErrSlotBusy and the engine saw nothing.\n- TestEraseWarmThenAcquireRestores: after TestEraseWarmSavesAndErases, A acquires again: Restored true.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/slot/slot.go",
+        "runtime/slot/slot_test.go"
+      ],
+      "dependencies": [
+        "m2-3b-slot-manager-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/slot/ && go test ./runtime/slot/ -race -count=1 && go test ./runtime/slot/ -v -run 'Resident|EraseWarm' | grep -c SKIP | grep -q 6",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-4f-slot-resident-impl",
+      "title": "M5.4f Implement slot Resident and EraseWarm",
+      "description": "Goal: make the m5-4e tests pass.\n\nDo: in runtime/slot/slot.go replace the two stub bodies with the rules written on card m5-4e. Factor the eviction of Acquire step 3 into one unexported helper used by both Acquire and EraseWarm (same save rule, same error behaviour); Acquire's behaviour and its existing tests must not change. Remove every t.Skip(\"enabled by card m5-4f\") line from runtime/slot/slot_test.go. Do not change any signature. If a test contradicts a written rule, the rule wins: fix the test and say so in a comment on the card.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/slot/slot.go",
+        "runtime/slot/slot_test.go"
+      ],
+      "dependencies": [
+        "m5-4e-slot-resident-tests"
+      ],
+      "acceptance_check": "go vet ./runtime/slot/ && go test ./runtime/slot/ -race -count=1 && ! go test ./runtime/slot/ -v | grep -q SKIP",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-4g-budget-docs-spec",
+      "title": "M5.4g Document the context budget in the runtime docs and spec",
+      "description": "Goal: the budget rules are written down where M5.5 (which wires them into loopd) will look.\n\nDo: in docs/runtime/scheduler.md add a section '## Context budget (M5.4)' that states: why (the brain runs --kv-unified, one pool of 131072 tokens for every slot; past the pool the engine silently drops the other slot's cache, measured in docs/runtime/measurements.md behaviour (a)); the four config keys sched.shared_context, sched.context_tokens, sched.context_headroom, sched.reply_reserve with defaults (true, 131072, 4096, 8192) and that shared_context: false turns the budget off; Capacity (tokens minus headroom) and Need (prompt plus reply reserve); the Admit rule (the slot's own cache is not counted; erase the least recently used IDLE slot first, only as many as needed; never a running one; too big alone means refuse, running tasks holding the room means wait); Budget (assignments in order, each one sees the earlier ones); and the two slot calls Resident and EraseWarm (an erased warm job is saved to a snapshot first when it holds at least snapshot_min_tokens, so it resumes by restore). Say plainly that nothing in loopd calls Budget, Resident or EraseWarm until M5.5, and that the loop must pass the job's real prompt token count. Add the four keys to the Configuration line of specs/loopd.md that names the sched.* keys.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/scheduler.md",
+        "specs/loopd.md"
+      ],
+      "dependencies": [
+        "m5-4d-budget-params",
+        "m5-4f-slot-resident-impl",
+        "m5-3f-preempt-docs-spec"
+      ],
+      "acceptance_check": "grep -q 'Context budget (M5.4)' docs/runtime/scheduler.md && grep -q 'sched.context_tokens' specs/loopd.md && go test ./specs/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
     },
     {
       "id": "m5-5-own-all-slots",
