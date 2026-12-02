@@ -1715,12 +1715,238 @@
       "executor_model": "qwen3.8-27b"
     },
     {
-      "id": "m6-2-brain-suspension",
-      "title": "M6.2 Brain suspension: park tasks with snapshots across a swap",
-      "description": "Suspend(model): stop assigning ticks, let running ticks finish for up to suspend_grace then preempt, snapshot every warm slot, move tasks to waiting reason model, publish model.suspended. Resume makes them ready; restore is lazy. POST /v1/models/{id}/suspend and /resume.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "m6-2a-suspend-config",
+      "title": "M6.2a Suspend grace in the runtime config",
+      "description": "Goal: how long a running tick may finish before a suspend preempts it lives in the config file.\n\nRead first: runtime/config/config.go (Config, Default, Validate) and card m5-3a (same pattern for the preempt keys).\n\nDo, in runtime/config/config.go add to Config: SuspendGraceMs int `yaml:\"suspend_grace_ms\"` (top level, next to InlineWaitMS). Default(): 30000. Validate(): SuspendGraceMs < 0 is an error naming the key 'suspend_grace_ms' (0 is legal: preempt at once).\nTests in runtime/config/config_test.go: TestSuspendGraceDefault (30000), TestSuspendGraceRejectsNegative, TestSuspendGraceZeroLegal, TestSuspendGraceFromYAML (a document with suspend_grace_ms: 5000 loads as 5000).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "acceptance_check": "go vet ./runtime/config/ && go test ./runtime/config/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2b-store-suspended-flag",
+      "title": "M6.2b Job store: the suspended-model marker (survives a loopd restart)",
+      "description": "Goal: whether a model is suspended is a fact on disk, so a loopd restart in the middle of a brain swap does not forget it.\n\nRead first: internal/agentjob/brainhold.go (a small marker file next to the jobs, atomic writes) and Store.Dir in internal/agentjob/store.go.\n\nDo, in new file internal/agentjob/modelsuspend.go add:\nfunc (s *Store) SetModelSuspended(model string, on bool) error   // on: create <Dir>/suspended-models/<model> (MkdirAll, file content is the RFC3339 UTC time, written atomically via temp file + rename); off: remove it, no error when absent\nfunc (s *Store) ModelSuspended(model string) bool   // marker file exists\nfunc (s *Store) SuspendedModels() []string   // sorted names, never nil\nA model id is valid when it is non-empty and every rune is a letter, digit, '.', '-', '_' or ':'-free ASCII (reject '/', '..', spaces): invalid -> SetModelSuspended returns fmt.Errorf(\"agentjob: bad model id %q\", model), ModelSuspended returns false.\nTests in internal/agentjob/modelsuspend_test.go (use a t.TempDir() store as the other tests do): TestSetModelSuspendedRoundTrip, TestModelSuspendedOffTwice, TestSuspendedModelsSorted, TestModelSuspendedBadID (\"../x\", \"\", \"a b\"), TestModelSuspendedSurvivesNewStore (open a second Store on the same dir: still true).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "internal/agentjob/modelsuspend.go",
+        "internal/agentjob/modelsuspend_test.go"
+      ],
+      "dependencies": [],
+      "acceptance_check": "go vet ./internal/agentjob/ && go test ./internal/agentjob/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2c-loop-park-gate",
+      "title": "M6.2c Loop: while the model is suspended Step starts no tick and parks ready jobs on the model",
+      "description": "Goal: the gate. When the loop's model is suspended, nothing is assigned a tick, and every job that is ready goes to waiting with reason model.\n\nRead first: runtime/loop/loop.go (Deps, Step, Submit, dropFirstLocked), runtime/lifecycle/lifecycle.go (Transition: rule 3 is the park), the Store.LocalRunning gate at the top of Step (the pattern), card m6-2b.\n\nDo: in runtime/loop/loop.go add to Deps `Model string` (the registry id of the model this loop drives; \"\" means the loop is never suspended). In new file runtime/loop/suspend.go add\nfunc (l *Loop) Suspended() bool   // Deps.Model != \"\" && Store.ModelSuspended(Deps.Model)\nfunc (l *Loop) parkReadyForModel() (int, error)   // for each id in l.ready (copy under mu): Store.Get, lifecycle.Transition(In{Status, WaitReason, Event: queue.EvModelSuspended}); when Changed, SetStatus with the new Status and WaitReason (set State.WaitingSince to Now() if that field exists on State, as the other wait paths do), and remove the id from l.ready; returns how many jobs it parked. Add to Step, right after the SweepApprovals call and before the LocalRunning gate: `if l.Suspended() { if _, err := l.parkReadyForModel(); err != nil { return false, err }; l.deps.Metrics.setReadyJobs(0); return false, nil }`. ClaimNext is not called while suspended, so no new job is claimed.\nTests in runtime/loop/suspend_test.go (package loop; copy newTickEnv from tick_test.go, set Deps.Model = \"brain\"): TestSuspendedStepRunsNoTick (two ready jobs, SetModelSuspended on: Step returns false; the fake engine saw no chat; both jobs are Waiting with WaitReason model; l.ready is empty), TestNotSuspendedUnchanged (flag off: a tick runs as before), TestSuspendedClaimsNothing (a ready job in the store that is not yet in l.ready stays ready in the store), TestEmptyModelNeverSuspended (Deps.Model \"\" with a marker present: Suspended() false).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/loop.go",
+        "runtime/loop/suspend.go",
+        "runtime/loop/suspend_test.go"
+      ],
+      "dependencies": [
+        "m6-2b-store-suspended-flag",
+        "m1-4-lifecycle",
+        "m3-4c-loop-events"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2d-loop-tick-job",
+      "title": "M6.2d Loop: which job is in a tick, and wait for the tick to end",
+      "description": "Goal: Suspend needs to know whether a tick is running, for which job, and to wait for it to end.\n\nRead first: runtime/loop/loop.go (Loop struct, Step: inTick is set under mu around l.tick).\n\nDo: in runtime/loop/loop.go add Loop field `tickJob string` (guarded by mu), set to the job id together with inTick = true in Step and cleared to \"\" together with inTick = false (all three exits). In runtime/loop/suspend.go add\nfunc (l *Loop) TickJob() string   // the job in a tick now, or \"\"\nfunc (l *Loop) WaitTickEnd(ctx context.Context, max time.Duration) bool   // polls every 20 ms; true as soon as no tick is running; false when max passes or ctx is done; max <= 0 checks once\nTests in runtime/loop/suspend_test.go (append): TestTickJobDuringTick (fake engine stream that blocks on a channel; while blocked TickJob() is the job id; after release it is \"\"), TestWaitTickEndTrue (returns true shortly after the stream is released, within 1 s), TestWaitTickEndTimesOut (blocked stream, max 50 ms: false), TestWaitTickEndIdle (no tick: true at once, even with max 0).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/loop.go",
+        "runtime/loop/suspend.go",
+        "runtime/loop/suspend_test.go"
+      ],
+      "dependencies": [
+        "m6-2c-loop-park-gate"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2e-loop-suspend-grace",
+      "title": "M6.2e Loop.Suspend: set the marker, wait out the grace, then preempt the running tick",
+      "description": "Goal: the first half of Suspend: the model is marked suspended, a running tick gets up to the grace to finish, and is then preempted; all ready jobs end up waiting on the model.\n\nRead first: runtime/loop/suspend.go (cards m6-2c, m6-2d) and runtime/loop/tick.go (Preempt, ErrPreempted: card m5-3e).\n\nDo, in runtime/loop/suspend.go add\nvar ErrSuspendBusy = errors.New(\"loop: tick did not stop\")\ntype SuspendResult struct { Parked []string; Preempted string }   // Parked: ids moved to waiting/model; Preempted: the job whose tick was cut, \"\" if none\nfunc (l *Loop) Suspend(ctx context.Context, grace time.Duration) (SuspendResult, error)\nSteps: (1) Deps.Model == \"\" -> error \"loop: no model to suspend\". (2) Store.SetModelSuspended(Deps.Model, true) (idempotent: a second call just continues). (3) if !WaitTickEnd(ctx, grace): job := TickJob(); if job != \"\" and Preempt(job) -> Result.Preempted = job; then WaitTickEnd(ctx, 5s); if still false return the result so far and ErrSuspendBusy (the marker stays set: the next Step parks everything and a retry of Suspend continues). (4) parkReadyForModel (it also catches the preempted job, which went back to ready) and put the ids it parked in Result.Parked (change parkReadyForModel in suspend.go to return the ids as []string instead of a count; update its card-m6-2c callers and tests in the same change). Warm slots are NOT touched here (card m6-2f).\nTests in runtime/loop/suspend_test.go (append): TestSuspendIdleParksReady, TestSuspendWaitsForTickWithinGrace (blocked stream released after 100 ms, grace 2 s: not preempted, job ends waiting on op or done as its reply dictates, Parked excludes it), TestSuspendPreemptsAfterGrace (stream never released, grace 50 ms: Result.Preempted is the job, the job is Waiting/model, no assistant message written), TestSuspendTwiceIdempotent, TestSuspendNoModel (Deps.Model \"\").\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/suspend.go",
+        "runtime/loop/suspend_test.go"
+      ],
+      "dependencies": [
+        "m6-2d-loop-tick-job",
+        "m5-3e-loop-preempt"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2f-loop-suspend-snapshot",
+      "title": "M6.2f Loop.Suspend: snapshot every warm slot and publish model.suspended",
+      "description": "Goal: the second half of Suspend: every warm slot is saved to a snapshot and erased (the engine is about to die), and each parked job gets a model.suspended event.\n\nRead first: runtime/loop/suspend.go, runtime/slot/slot.go (Resident, EraseWarm: cards m5-4e/m5-4f; EraseWarm saves only a cache of at least SnapshotMinTokens and then erases the slot), Deps.Publish in runtime/loop/loop.go.\n\nDo, in runtime/loop/suspend.go: extend SuspendResult with `Snapshots []string` (job ids whose cache was saved) and `Erased int` (slots erased). After step (4) of Suspend, for each slot.Resident entry with Job != \"\" and !Running, in slot order: before the call read Store.Get(Job).State.Snapshot (nil or its file), call Deps.Slots.EraseWarm(ctx, r.Slot), and when the job's Snapshot ref is now set or changed add the job id to Snapshots; count Erased. A slot that is Running (ErrSlotBusy) is skipped and Suspend returns ErrSuspendBusy at the end. An EraseWarm error aborts with that error wrapped (fmt.Errorf(\"loop: snapshot slot %d: %w\", ...)). Then, when Deps.Publish != nil, call it once per parked job: Publish(jobID, queue.EvModelSuspended, map[string]string{\"model\": Deps.Model}). Deps.Slots nil: skip the slot step.\nTests in runtime/loop/suspend_test.go (append): TestSuspendSnapshotsWarmSlots (job warm with 5000 tokens: engine saw SaveSlot \"<job>.bin\" then EraseSlot; job's Snapshot ref set; Result.Snapshots has it), TestSuspendSmallCacheNoSnapshot (500 tokens: erased, no save), TestSuspendPublishesEvents (one model.suspended per parked job, data model=Deps.Model), TestSuspendSlotsColdAfter (slot.Resident all cold after), TestSuspendBusySlot (a slot still running: ErrSuspendBusy).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/suspend.go",
+        "runtime/loop/suspend_test.go"
+      ],
+      "dependencies": [
+        "m6-2e-loop-suspend-grace",
+        "m5-4f-slot-resident-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2g-loop-resume",
+      "title": "M6.2g Loop.Resume: clear the marker, make the waiting jobs ready (restore stays lazy)",
+      "description": "Goal: Resume undoes Suspend. Jobs waiting on the model become ready (or keep waiting on their operations or children); no snapshot is restored here: slot.Acquire restores it when the job's first tick takes a slot.\n\nRead first: runtime/loop/suspend.go, runtime/lifecycle/lifecycle.go (rule 4: model.resumed and settle), Store.Ops / Store.WaitingJobs, card m6-2f.\n\nDo, in runtime/loop/suspend.go add\ntype ResumeResult struct { Released []string; StillWaiting []string }   // Released: now ready and submitted; StillWaiting: on operation or child\nfunc (l *Loop) Resume(ctx context.Context) (ResumeResult, error)\nSteps: Deps.Model == \"\" -> error. Store.SetModelSuspended(Deps.Model, false) FIRST (a crash after this leaves jobs waiting on model, which step 3 of the next Resume or startup sweep releases). For each job from Store.WaitingJobs() whose WaitReason is agentjob.WaitModel: count its open ops (Store.Ops, not finished) as OpenOps (children: 0 until M8), lifecycle.Transition(In{Status, WaitReason, Event: queue.EvModelResumed, OpenOps}); SetStatus with the result; Ready -> l.Submit(id) and Released; otherwise StillWaiting. Publish queue.EvModelResumed per job as card m6-2f does for suspended. Resume with the marker already off is not an error: it still sweeps jobs left waiting on model. Also add `func (l *Loop) ReleaseOrphans(ctx) (ResumeResult, error)` ONLY if you need it for the tests; otherwise Resume's sweep is enough.\nTests in runtime/loop/suspend_test.go (append): TestResumeReleasesWaiting, TestResumeKeepsOpWaiting (a job with an unfinished op goes to waiting/operation), TestResumeClearsMarker, TestResumeWithoutSuspendIsNoop, TestResumeSweepsOrphan (marker already off, job still waiting on model: released), TestResumePublishesEvents.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/suspend.go",
+        "runtime/loop/suspend_test.go"
+      ],
+      "dependencies": [
+        "m6-2f-loop-suspend-snapshot"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2h-suspend-roundtrip-test",
+      "title": "M6.2h Test: suspend, restart the engine (fake), resume, and the task restores its snapshot",
+      "description": "Goal: one test that shows the whole promise: a task with a 5000-token context survives a swap and continues from its snapshot, not from scratch.\n\nRead first: runtime/loop/suspend.go (cards m6-2c..g), runtime/engine/fake/fake.go (slot timeline: how to see saves, restores and erases; how to simulate an engine restart that empties every slot while keeping the snapshot files and the same fingerprint), runtime/loop/tick_test.go.\n\nDo: in new file runtime/loop/suspend_roundtrip_test.go (package loop) add TestSuspendRestartResumeRestores: job J (fake replies: tick 1 a tool call, tick 2 the final reply), Deps.Model \"brain\", slots [0,1]. Run tick 1; l.Suspend(ctx, 0): J is Waiting/model (it was waiting on its op or ready; make the op long-lived so J is waiting/operation first and the op finishes AFTER Suspend: HandleOpDone must leave J waiting on the model, not ready: if it does not, fix it in runtime/loop/loop.go HandleOpDone by checking l.Suspended() before the settle step, and add that file to this card). The fake shows SaveSlot + EraseSlot for J. Simulate the engine restart (fake: clear slots, keep files). l.Resume: J ready. Step: the tick takes a slot with Lease.Restored true (the fake saw RestoreSlot with J's snapshot) and the final reply finishes J. Second test TestSuspendRestartOtherModelDropsSnapshot: the fake's fingerprint changes during the restart: Resume + Step: no RestoreSlot, the job's Snapshot ref is cleared, the tick still runs (re-prefill) and J finishes.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/suspend_roundtrip_test.go",
+        "runtime/loop/loop.go"
+      ],
+      "dependencies": [
+        "m6-2g-loop-resume"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2i-api-suspend",
+      "title": "M6.2i POST /v1/models/{id}/suspend",
+      "description": "Goal: the HTTP write that suspends a model.\n\nRead first: runtime/api/server.go (Deps, Handler, httpError), runtime/api/write.go (a write behind the Guard: the pattern, including Broker publishing), card m6-2e/f.\n\nDo: in runtime/api/server.go add to Deps `Suspender Suspender` and in new file runtime/api/models.go:\ntype Suspender interface { ModelID() string; Suspend(ctx context.Context, grace time.Duration) (SuspendOut, error); Resume(ctx context.Context) (ResumeOut, error); Suspended() bool }\ntype SuspendOut struct { Parked []string `json:\"parked\"`; Preempted string `json:\"preempted\"`; Snapshots []string `json:\"snapshots\"` }\ntype ResumeOut struct { Released []string `json:\"released\"`; StillWaiting []string `json:\"still_waiting\"` }\n(the api package must not import runtime/loop: cmd/loopd adapts loop.Loop to this interface, card m6-2k). Register `POST /v1/models/{id}/suspend` behind the Guard. Body optional: {\"grace_ms\": n}; absent = use the Suspender's default (pass grace -1 and let the adapter substitute config.SuspendGraceMs). Errors: Suspender nil 503; {id} is not Suspender.ModelID() 404; bad JSON or grace_ms < 0 400; Suspend returns an error whose text starts \"loop: tick did not stop\" 504 with the message (the marker stays set, the caller may retry); any other error 500. Success 200 with SuspendOut as JSON. Publishes Event{Type:\"model\", Data: id} when Deps.Broker is set (check the Event struct for the right field).\nTests in runtime/api/models_test.go with a fake Suspender: TestSuspendOK, TestSuspendDefaultGrace (grace -1 reaches the fake), TestSuspendGraceBody, TestSuspendUnknownModel404, TestSuspendNoSuspender503, TestSuspendBusy504, TestSuspendBadBody400, TestSuspendNeedsToken (the Guard rejects a request with no bearer token: 401, as in the other write tests).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/api/server.go",
+        "runtime/api/models.go",
+        "runtime/api/models_test.go"
+      ],
+      "dependencies": [
+        "m6-2f-loop-suspend-snapshot",
+        "m5-6g-api-queue-get"
+      ],
+      "acceptance_check": "go vet ./runtime/api/ && go test ./runtime/api/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2j-api-resume",
+      "title": "M6.2j POST /v1/models/{id}/resume and GET /v1/models/{id}/state",
+      "description": "Goal: the HTTP write that resumes a model, and a read that says whether it is suspended (resourced polls it).\n\nRead first: runtime/api/models.go (card m6-2i).\n\nDo, in runtime/api/models.go add and register in server.go (add server.go to the files): `POST /v1/models/{id}/resume` behind the Guard: no body; unknown {id} 404; no Suspender 503; error from Resume 500; success 200 with ResumeOut. `GET /v1/models/{id}/state` behind the Guard: 200 {\"id\":\"brain\",\"suspended\":true|false}; unknown id 404; no Suspender 503. Resume on a model that is not suspended is 200 with empty lists (idempotent).\nTests in runtime/api/models_test.go (append): TestResumeOK, TestResumeNotSuspendedOK, TestResumeUnknown404, TestResumeNoSuspender503, TestModelStateReflectsSuspend (suspend then state true, resume then false, with the fake keeping a bool), TestModelStateUnknown404.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/api/models.go",
+        "runtime/api/models_test.go",
+        "runtime/api/server.go"
+      ],
+      "dependencies": [
+        "m6-2i-api-suspend"
+      ],
+      "acceptance_check": "go vet ./runtime/api/ && go test ./runtime/api/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2k-loopd-wire",
+      "title": "M6.2k cmd/loopd serves suspend and resume",
+      "description": "Goal: the running daemon answers the two endpoints and its loop knows its model.\n\nRead first: cmd/loopd/main.go (how Deps for the api server and the loop are built; the Slots and Models funcs are the pattern), card m5-6k (it wires Deps the same way), runtime/api/models.go.\n\nDo, in cmd/loopd/main.go: set loop Deps.Model to the registry id of the brain from the loopd config (add `Model string `yaml:\"model\"`` to Config.Engine in runtime/config/config.go if there is no such key; default \"brain\"; add config.go and config_test.go TestEngineModelDefault to this card's files). Add the adapter `type loopSuspender struct{ l *loop.Loop; id string; grace time.Duration }` implementing api.Suspender: ModelID returns id; Suspend(ctx, g) uses g when g >= 0, else the configured grace (Config.SuspendGraceMs), and converts loop.SuspendResult to api.SuspendOut; Resume converts loop.ResumeResult; Suspended calls l.Suspended(). Pass it as api Deps.Suspender. At startup, when l.Suspended() is already true (the marker survived a restart), log 'model <id> is suspended; ticks are held' and leave it so.\nTests in cmd/loopd/main_test.go: TestLoopSuspenderConvertsResult (a loop with a fake engine: Suspend returns the parked ids), TestLoopSuspenderDefaultGrace (g -1 uses the config value: check by a blocked tick that is preempted after the configured grace of 50 ms), TestLoopdStartsSuspendedWhenMarkerPresent.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/loopd/main.go",
+        "cmd/loopd/main_test.go",
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
+      "dependencies": [
+        "m6-2j-api-resume",
+        "m6-2a-suspend-config"
+      ],
+      "acceptance_check": "go vet ./cmd/loopd/ ./runtime/config/ && go test ./cmd/loopd/ ./runtime/config/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2l-suspend-metrics",
+      "title": "M6.2l Prometheus metrics and an overview alert for suspension",
+      "description": "Goal: you can see a suspended model and how long suspend took.\n\nRead first: runtime/loop/metrics.go (Metrics, the registry, setReadyJobs), runtime/api/overview.go (Alerts; the built-in alerts).\n\nDo, in runtime/loop/metrics.go add: gauge loopd_model_suspended (0/1), histogram loopd_suspend_seconds (buckets 0.1,0.5,1,5,10,30,60,120), counter loopd_suspend_preemptions_total, counter loopd_suspend_snapshots_total, plus nil-safe methods setModelSuspended(bool), observeSuspend(time.Duration, preempted bool, snapshots int). Register all in the same registry as the others. In runtime/loop/suspend.go call them from Suspend (gauge 1 at the marker, observe at the end) and Resume (gauge 0). In runtime/api/overview.go add a built-in alert 'model <id> is suspended' when Deps.Suspender != nil and Suspended(): same Alert shape as 'draining' (read how it is built).\nTests: runtime/loop/metrics_test.go TestSuspendMetrics (gauge and counters after a suspend with one preempted tick and one snapshot; gauge 0 after resume); runtime/api/overview_test.go TestOverviewSuspendedAlert.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/metrics.go",
+        "runtime/loop/suspend.go",
+        "runtime/loop/metrics_test.go",
+        "runtime/api/overview.go",
+        "runtime/api/overview_test.go"
+      ],
+      "dependencies": [
+        "m6-2j-api-resume"
+      ],
+      "acceptance_check": "go vet ./runtime/... && go test ./runtime/loop/ ./runtime/api/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2m-docs-spec",
+      "title": "M6.2m Document suspend and resume: runtime doc and the loopd spec",
+      "description": "Goal: the next reader (and M6.3, which calls this from resourced) finds the contract in one place.\n\nRead first: specs/loopd.md and specs/README.md, docs/runtime/scheduler.md (style), cards m6-2a..m6-2l.\n\nDo: write docs/runtime/suspend.md: what Suspend does in order (marker, grace, preempt, park ready jobs on waiting/model, snapshot and erase every warm slot, model.suspended per job), what Resume does (marker off, waiting/model jobs to ready or still waiting on ops, restore is lazy at the job's next Acquire, a snapshot whose fingerprint no longer matches is dropped and the job re-reads its prompt), the two endpoints with request and response examples, the suspend_grace_ms and engine.model keys, the metrics, the restart behaviour (marker on disk), what an operation does while suspended (it keeps running; its result leaves the job waiting on the model), and how M6.3 uses it: suspend, then docker stop; start, health 200, then resume. Update specs/loopd.md in the same change: Interfaces (the three routes), Configuration (the two keys), Data (<store>/suspended-models/<model>), Verify live (curl POST suspend then GET state), Failure modes (504 tick did not stop; loopd restart while suspended; a job left waiting on model without a marker is released by the next resume).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/suspend.md",
+        "specs/loopd.md"
+      ],
+      "dependencies": [
+        "m6-2k-loopd-wire",
+        "m6-2l-suspend-metrics"
+      ],
+      "acceptance_check": "test -s docs/runtime/suspend.md && grep -q 'suspend_grace_ms' specs/loopd.md && go test ./specs/ -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2n-gate-script",
+      "title": "M6.2n Gate script: suspend and resume on a running loopd",
+      "description": "Goal: one command that proves the behaviour on the real daemon, without stopping the brain.\n\nRead first: scripts/queue-gate.sh (card m5-6q: how a gate script finds the loopd URL and token, prints PASS/FAIL lines, cleans up) and docs/runtime/suspend.md.\n\nDo: write scripts/suspend-gate.sh (bash, set -u, token and URL from the same place queue-gate.sh reads them): (1) submit a loop job that runs a 30-second shell sleep then answers (jarvis-jobs or POST /v1/tasks); (2) wait until it is running a tick or an op; (3) POST /v1/models/brain/suspend with {\"grace_ms\":1000}: expect 200; (4) GET /v1/models/brain/state suspended true; GET /v1/tasks/<id>: status waiting; (5) POST /v1/models/brain/resume: 200; the job leaves waiting/model within 10 s; (6) the job reaches done; the script prints one line per step 'PASS <step>' or 'FAIL <step>: <why>', exits 1 on any FAIL, and always calls resume in a trap so a failed run never leaves the model suspended. A --check flag only prints the plan and exits 0 (for the acceptance check and for bash tests). Never stops or starts any container.\nAdd scripts/suspend-gate_test.sh in the style of scripts/queue-gate_test.sh if that exists (it exercises --check and an unreachable loopd: exit 1 with a FAIL line); otherwise skip the test file and say so on the card.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "scripts/suspend-gate.sh"
+      ],
+      "dependencies": [
+        "m6-2k-loopd-wire"
+      ],
+      "acceptance_check": "bash -n scripts/suspend-gate.sh && bash scripts/suspend-gate.sh --check",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-2o-gate-live",
+      "title": "M6.2o Gate: suspend and resume on the box, deployed from the epic branch (sonnet)",
+      "description": "Goal: the owner's path, live. A loop task survives a suspend/resume with its snapshot, on the real brain.\n\nRead first: specs/loopd.md (Deploy, Verify live), docs/runtime/suspend.md, scripts/suspend-gate.sh, the NOT VERIFIED LIVE rule in the agent CLAUDE.md.\n\nDo: from the epic branch, rebased on origin/main, build and deploy loopd (docker compose build loopd && docker compose up -d loopd; profile loop; confirm the running image is the new one by the new route answering 401 without a token, not 404). Run scripts/suspend-gate.sh with no agent job running on the brain (jarvis-jobs show: nothing on driver local). Then the snapshot check: with a task that has a long context (at least 2000 tokens: give it a big file to read), POST suspend, confirm a <job>.bin exists in /var/lib/jarvis/slots and GET /v1/tasks/<id> shows the snapshot ref, POST resume, and confirm from the loopd metrics (loopd_snapshot_restores_total rose by 1) that the next tick restored it. Write the numbers (suspend seconds, snapshot MB, restore seconds, job finished yes/no) under a heading '## Suspend and resume (M6.2)' in docs/runtime/measurements.md. Never stop the brain engine: the engine restart half is M6.3. If the check cannot run now (a game holds the GPU, an agent job is running), the card is NOT done: put NOT VERIFIED LIVE as the first line of the comment and requeue.\n\nRules: this card runs on the sonnet driver. Change only docs/runtime/measurements.md (the deploy is not a file change). Run the acceptance check before you finish.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/measurements.md"
+      ],
+      "dependencies": [
+        "m6-2n-gate-script",
+        "m6-2m-docs-spec"
+      ],
+      "acceptance_check": "grep -q '^## Suspend and resume (M6.2)' docs/runtime/measurements.md",
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
     },
