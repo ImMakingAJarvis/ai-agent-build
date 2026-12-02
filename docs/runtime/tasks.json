@@ -1302,14 +1302,298 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "m5-6-scheduler-explains",
-      "title": "M5.6 The scheduler explains itself; Queue page",
-      "description": "Decide returns, for every ready task, its position and the reason in words. GET /v1/queue serves it. The Queue page shows the full order with reasons, drag to reorder, change priority, hold or release, and the backlog as a separate list.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
-      "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
-      "size": "M",
-      "executor_model": "claude-sonnet-5-5"
+      "id": "m5-6a-explain-api-tests",
+      "title": "M5.6a sched: Pin field, Explain API stub and tests (tests first)",
+      "description": "Goal: write the tests for 'the scheduler says why' BEFORE the code. Design (all of M5.6): the owner can pin the order of the ready queue by hand (drag on the Queue page); a pinned task goes before every unpinned one. The scheduler explains each ready task's place in words; GET /v1/queue (m5-6g) serves it; the Queue page (m5-6l..n) shows it. Backlog = jobs that are parked (held by the owner, waiting on the nightly gate, or blocked by a broken dependency): they are not in the order, they are a separate list (m5-6h). Hold/release = ready<->parked with a Held flag (m5-6d).\n\nDo: in runtime/sched/sched.go add a field 'Pin int' to Task (0 = not pinned; n>0 = the owner put it at position n; lower first). Create runtime/sched/explain.go (package sched, no imports beyond fmt, sort and time) with only:\ntype Entry struct { ID string `json:\"id\"`; Position int `json:\"position\"`; Class string `json:\"class\"`; Base int `json:\"base\"`; Effective float64 `json:\"effective\"`; Pin int `json:\"pin\"`; Starts bool `json:\"starts\"`; Reason string `json:\"reason\"` }   // Position starts at 1; Starts: Position <= freeSlots\nfunc Explain(p Params, now time.Time, ready []Task, freeSlots int) []Entry { return nil }   // one Entry per ready task, in the order Decide would start them (card m5-6b makes Decide honour Pin); does not modify ready\nReason rules (card m5-6b implements them; the tests pin them). Reason = part1 + \"; \" + part2 + \"; \" + part3:\n- part1: a pinned task: \"pinned at position <Pin>\". Otherwise \"<class> priority <base>\", then if Effective-base >= 0.05: \" + <a> aging (<m> min waiting)\" with a = Effective-base to one decimal and m = whole minutes since ReadySince, then if base < Cap(p) and the unclamped value base+aging was >= Cap(p): \" (aging capped at <cap>)\". An unknown class prints the class as given followed by \" (unknown class, counts as background)\" before ' priority <base>' with base = Base(p, class). Example: \"build priority 50 + 3.5 aging (7 min waiting)\".\n- part2: position 1: \"first in line\". Otherwise \"behind <previous ID>: <cause>\", cause: the previous task is pinned and this one is not: \"pinned ahead\"; both pinned: \"pinned earlier\"; previous Effective > this Effective: \"higher priority\"; Effective equal and previous ReadySince earlier: \"waiting longer\"; anything else: \"tie broken by id\".\n- part3: Starts: \"starts now\"; otherwise \"waits for a free slot\".\nTests in runtime/sched/explain_test.go with a fixed t0 and the default Params of m5-1b (voice 100, chat 90, fix 70, build 50, background 20; AgingPerMinute 1; floor 90, so Cap 89). Start EVERY test with t.Skip(\"enabled by card m5-6b\"). Exactly these tests:\n- TestExplainEmpty: no ready tasks: empty non-nil slice.\n- TestExplainOrderMatchesDecide: five mixed tasks: IDs in Explain order equal Decide(p, now, ready, len(ready)); positions 1..5.\n- TestExplainReasonFirst: one fresh build task, 1 free slot: \"build priority 50; first in line; starts now\".\n- TestExplainReasonAged: build waiting 7 min 30 s, second in line behind a fix task, 1 free slot: \"build priority 50 + 7.5 aging (7 min waiting); behind <fix id>: higher priority; waits for a free slot\".\n- TestExplainReasonCapped: background waiting 1000 min: \"background priority 20 + 69.0 aging (1000 min waiting) (aging capped at 89); ...\".\n- TestExplainReasonTieWaitingLonger and TestExplainReasonTieByID: two equal tasks: the earlier ReadySince says 'waiting longer'; identical ReadySince says 'tie broken by id'.\n- TestExplainReasonPinned: a pinned task at Pin 2 placed before a fix task: part1 \"pinned at position 2\"; the fix task's part2 is \"behind <pinned id>: pinned ahead\".\n- TestExplainUnknownClass: class 'weird': \"weird (unknown class, counts as background) priority 20; ...\".\n- TestExplainStartsCount: 3 ready, 2 free slots: Starts true, true, false.\n- TestExplainDoesNotModifyInput.\n- TestDecidePinFirst: (Decide, not Explain) a pinned background task beats a fresh voice task; two pinned: lower Pin first; pins tie: ID order.\nIf a test description contradicts a rule, the rule wins.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/sched.go",
+        "runtime/sched/explain.go",
+        "runtime/sched/explain_test.go"
+      ],
+      "dependencies": [
+        "m5-4c-budget-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ && go test ./runtime/sched/ -race -count=1 && go test ./runtime/sched/ -v -run 'Explain|DecidePin' | grep -c SKIP | grep -q 13",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6b-explain-impl",
+      "title": "M5.6b Implement Explain and make Decide honour Pin",
+      "description": "Goal: make the m5-6a tests pass.\n\nDo: in runtime/sched/sched.go change Decide's sort so that tasks with Pin > 0 come first (Pin ascending, then ID ascending among equal pins), then every unpinned task in the existing order (Effective descending, ReadySince ascending, ID ascending). Effective is unchanged and ignores Pin. In runtime/sched/explain.go replace the Explain stub with the rules written on card m5-6a: get the order by calling Decide with freeSlots = len(ready) and map the IDs back to the tasks; format floats with fmt.Sprintf(\"%.1f\"). Remove every t.Skip(\"enabled by card m5-6b\") line from runtime/sched/explain_test.go. Do not change any signature. Every earlier sched test must still pass unchanged (Pin is 0 in all of them).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/sched.go",
+        "runtime/sched/explain.go",
+        "runtime/sched/explain_test.go"
+      ],
+      "dependencies": [
+        "m5-6a-explain-api-tests"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ && go test ./runtime/sched/ -race -count=1 && go test ./runtime/sched/ -v -run 'Explain|DecidePin' | grep -c SKIP | grep -q '^0$'",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6c-store-pin",
+      "title": "M5.6c Job store: Pin field, SetPins, and pins first in NextLoop",
+      "description": "Goal: the owner's hand-made order is kept in the job store and the claim order honours it.\n\nRead first: internal/agentjob/store.go (Spec, SetOrder, ApplyOrder, List, NextLoop, NextExcluding).\n\nDo, in internal/agentjob/store.go: add to Spec `Pin int `json:\"pin,omitempty\"`` (0 = not pinned; n>0 = position n in the owner's order, lower first). Add\nfunc (s *Store) SetPins(ids []string) error   // pins ids[0] at 1, ids[1] at 2, ...; every other job that had a Pin loses it\nValidate BEFORE writing anything: every id must pass ValidID, exist, and have Status Ready, with no duplicates; otherwise return an error naming the first bad id and write nothing (fmt.Errorf(\"agentjob: pin: job %s is %s, only a ready job can be pinned\", ...) for a wrong status). An empty ids slice clears every pin. Writes rewrite job.json only (same writeJSON call as SetOrder). Order rule: in the comparison that sorts List (and so Next, NextExcluding and NextLoop), a job with Pin > 0 sorts before every job with Pin 0, pinned jobs by Pin ascending; all other jobs keep today's order. A job that leaves ready (finished, failed, parked) keeps its Pin field but SetPins clears it on the next call; Pin is ignored for any job that is not ready.\nTests in new file internal/agentjob/pin_test.go (copy the store set-up of an existing test in store_test.go): TestSetPinsOrdersNext (three ready jobs, pin c,a: NextLoop returns c, then after c is claimed a, then b), TestSetPinsClearsOthers (pin a,b then pin b: a.Pin == 0, b.Pin == 1), TestSetPinsEmptyClears, TestSetPinsRejectsNonReady (a parked id: error, no job changed), TestSetPinsRejectsDuplicateAndUnknown (no job changed), TestPinOldJobLoads (a hand-written job.json without pin loads with Pin 0), TestPinIgnoredWhenNotReady (a pinned job that is done does not jump a ready job in List order).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "internal/agentjob/store.go",
+        "internal/agentjob/pin_test.go"
+      ],
+      "dependencies": [
+        "m5-6b-explain-impl"
+      ],
+      "acceptance_check": "go vet ./internal/agentjob/ && go test ./internal/agentjob/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6d-store-hold-release",
+      "title": "M5.6d Job store: Hold and Release (ready <-> parked, with a reason)",
+      "description": "Goal: the owner can hold a ready task out of the queue and release it later; a held task shows in the backlog list, not in the order.\n\nRead first: internal/agentjob/store.go (State, SetStatus, Parked, DepBlock, SweepDeps and Recover: both must leave a held job alone).\n\nDo, in internal/agentjob/store.go: add to State `Held bool `json:\"held,omitempty\"`` and `HeldReason string `json:\"held_reason,omitempty\"``. Add\nfunc (s *Store) Hold(id, reason string) error   // ready -> parked, Held true, HeldReason reason (trimmed, may be empty); any other status: fmt.Errorf(\"agentjob: job %s is %s, only a ready job can be held\", id, status)\nfunc (s *Store) Release(id string) error   // parked with Held true -> ready, Held false, HeldReason \"\"; any other job: fmt.Errorf(\"agentjob: job %s is not held\", id)\nBoth use SetStatus-style state writes and validate the id with ValidID. Hold also clears the job's Pin (Spec.Pin, card m5-6c) so a released job does not reappear at a stale position. SweepDeps and Recover must not move a parked job whose Held is true (they only touch DepBlock-parked jobs and PID-less running jobs; add the Held check if either could): a held job stays parked until Release. A Held job that also has an unmet dependency stays parked after Release by the next SweepDeps as for any ready job.\nTests in new file internal/agentjob/hold_test.go: TestHoldReleaseRoundTrip, TestHoldOnlyReady (running, done and parked-nightly jobs: error, unchanged), TestReleaseOnlyHeld (a nightly-parked job: error), TestHeldSurvivesSweepAndRecover (call SweepDeps and Recover: still parked and Held), TestHoldClearsPin, TestNextSkipsHeld, TestHeldOldStateLoads (a state.json without the fields loads with Held false).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "internal/agentjob/store.go",
+        "internal/agentjob/hold_test.go"
+      ],
+      "dependencies": [
+        "m5-6c-store-pin"
+      ],
+      "acceptance_check": "go vet ./internal/agentjob/ && go test ./internal/agentjob/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6e-loop-queue",
+      "title": "M5.6e Loop.Queue: the ready list with positions and reasons",
+      "description": "Goal: the loop can answer 'what is in the queue and why in this order', from the same inputs it orders by.\n\nRead first: runtime/loop/loop.go (Loop, Deps, Submit, the ready slice), runtime/loop/claim.go (ClaimNext).\n\nDo: in runtime/loop/loop.go add to Deps 'Sched sched.Params' (zero value = no priorities: every class counts base 0) and to Loop a field 'readyAt map[string]time.Time' (guarded by mu, created lazily) that Submit sets to Deps.Now() the first time an id is added to ready and that Step deletes when it removes the id. Create runtime/loop/queue.go with\nfunc (l *Loop) QueueTasks() ([]sched.Task, error)   // one sched.Task per ready job: the ids in l.ready PLUS every store job with Status Ready and driver loop that is not in l.ready (they are claimed next by ClaimNext); Class = the job's Class (empty means \"build\"), Pin = Spec.Pin, ReadySince = readyAt[id] when known, else the job's CreatedAt; Waiting false\nfunc (l *Loop) Queue(freeSlots int) ([]sched.Entry, error)   // sched.Explain(l.deps.Sched, l.deps.Now(), tasks, freeSlots)\nIt reads the store and the ready list under mu briefly, then computes without the lock. Add the imports of runtime/sched (sched must not import loop).\nTests in runtime/loop/queue_test.go (use the loop test helpers of loop_test.go: fake engine, temp store, fake clock): TestQueueEmpty, TestQueueIncludesStoreReady (a ready loop job not yet submitted shows), TestQueueOrderByClassThenAge (a build job submitted first, a fix job later: fix is position 1 with reason containing 'fix priority'), TestQueueAgesWithClock (advance the fake clock 10 minutes: effective grows), TestQueueHonoursPin (SetPins puts a background job first; reason starts 'pinned at position 1'), TestQueueSkipsHeld (a held job is absent), TestQueueStartsFlag (freeSlots 1: only position 1 has Starts true).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/loop.go",
+        "runtime/loop/queue.go",
+        "runtime/loop/queue_test.go"
+      ],
+      "dependencies": [
+        "m5-6d-store-hold-release",
+        "m5-3e-loop-preempt"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1 -run 'TestQueue' && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6f-step-uses-sched",
+      "title": "M5.6f Step takes the next job in the scheduler's order, not FIFO",
+      "description": "Goal: the order the Queue page shows is the order the loop runs. Today Step takes l.ready[0] (FIFO); a page that explains an order the loop does not follow would lie.\n\nDo: in runtime/loop/loop.go, in Step, replace 'jobID := l.ready[0]' with the first id of the order of QueueTasks restricted to the ids in l.ready: build the sched.Tasks from l.ready only (a helper 'func (l *Loop) readyTasks() []sched.Task' in queue.go, shared with QueueTasks so both build Task the same way), call sched.Decide(l.deps.Sched, now, tasks, 1) and take its single id; when Decide returns nothing fall back to l.ready[0]. Everything after that line is unchanged. A pinned job therefore runs before an unpinned one, a fix job before a build job, and an aged job overtakes a fresh one of its own class only up to Cap.\nTests in runtime/loop/step_order_test.go: TestStepRunsFixBeforeBuild (build submitted first, fix second: the fix job ticks first), TestStepRunsPinnedFirst, TestStepFIFOWithinEqualScore (two build jobs submitted at the same fake time: ID order, which equals today's FIFO for ids made in sequence), TestStepZeroParamsKeepsFIFO (Deps.Sched zero value: submission order). Every existing loop test must pass unchanged.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/loop.go",
+        "runtime/loop/queue.go",
+        "runtime/loop/step_order_test.go"
+      ],
+      "dependencies": [
+        "m5-6e-loop-queue"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6g-api-queue-get",
+      "title": "M5.6g GET /v1/queue: the order with a reason for each task",
+      "description": "Goal: one read endpoint for the Queue page: the full order with reasons.\n\nRead first: runtime/api/overview.go and server.go (Deps, the mux, writeJSON, the Redactor).\n\nDo: create runtime/api/queue.go (package api). In server.go add to Deps\n  Queue func() ([]sched.Entry, error)   // cmd/loopd wires it to Loop.Queue (card m5-6j); nil answers an empty queue\nand register mux.HandleFunc(\"GET /v1/queue\", s.handleQueue) behind the same Guard as the other routes.\ntype QueueItem struct { sched.Entry; Title string `json:\"title\"`; Held bool `json:\"-\"` }   // embed so the JSON is flat: id, position, class, base, effective, pin, starts, reason, title\nAnswer 200 {\"queue\":[QueueItem...]} in Entry order ('queue' is [] not null when empty). Title comes from Store.Get(id).Title (empty when the job is gone). Queue returns an error: 500 {\"error\":\"queue: <msg>\"}. Every string passes the Redactor (writeJSON). Add a 'backlog' key later (card m5-6h): leave the response a struct with the one field now.\nTests in runtime/api/queue_test.go (httptest, a fake Deps.Queue): TestQueueRequiresToken, TestQueueNilIsEmpty, TestQueueOrderAndFlatJSON (keys exactly id, position, class, base, effective, pin, starts, reason, title), TestQueueTitleFromStore, TestQueueError500, TestQueueRedactsReason.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/api/queue.go",
+        "runtime/api/queue_test.go",
+        "runtime/api/server.go"
+      ],
+      "dependencies": [
+        "m5-6e-loop-queue",
+        "m4-8-first-ui-pages"
+      ],
+      "acceptance_check": "go vet ./runtime/api/ && go test ./runtime/api/ -race -count=1 -run 'TestQueue' && go test ./runtime/api/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6h-api-backlog",
+      "title": "M5.6h GET /v1/queue also lists the backlog (parked jobs) with why",
+      "description": "Goal: the backlog is a separate list on the same endpoint: every parked loop job and the reason it is not in the order.\n\nDo: in runtime/api/queue.go add type BacklogItem struct { ID string `json:\"id\"`; Title string `json:\"title\"`; Class string `json:\"class\"`; Kind string `json:\"kind\"`; Reason string `json:\"reason\"`; Since string `json:\"since\"` } and a 'Backlog []BacklogItem `json:\"backlog\"`' field on the response (always an array). Source: Store.List() jobs with Status Parked and driver loop (a job with an empty or other driver is not a loop task: skip it). Kind and Reason, first match wins: Held true: kind \"held\", reason \"held by you\" plus \": <HeldReason>\" when set; DepBlock set: kind \"blocked\", reason \"waiting on <dep-id>: <why>\" (split DepBlock at the first ':'); tag nightly (agentjob.TagNightly): kind \"nightly\", reason \"waits for the nightly gate\"; otherwise kind \"parked\", reason \"parked\". Since: Held and blocked use the state's UpdatedAt-style time if the store has one, else empty; (if State has no parked-at time, leave Since empty and say so in the doc comment). Order: held first, then blocked, nightly, parked; inside a kind by CreatedAt ascending then ID. The backlog never contains a ready job.\nTests in runtime/api/queue_test.go: TestBacklogHeld (reason with and without a reason text), TestBacklogBlocked (DepBlock \"abc:failed\" gives 'waiting on abc: failed'), TestBacklogNightly, TestBacklogOrder, TestBacklogSkipsNonLoopAndReady, TestBacklogEmptyIsArray, TestBacklogRedacts.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/api/queue.go",
+        "runtime/api/queue_test.go"
+      ],
+      "dependencies": [
+        "m5-6g-api-queue-get",
+        "m5-6d-store-hold-release"
+      ],
+      "acceptance_check": "go vet ./runtime/api/ && go test ./runtime/api/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6i-api-queue-order",
+      "title": "M5.6i POST /v1/queue/order: pin the order the owner dragged",
+      "description": "Goal: the write behind drag to reorder.\n\nDo: create runtime/api/queue_write.go (package api). Register mux.HandleFunc(\"POST /v1/queue/order\", s.handleQueueOrder) and mux.HandleFunc(\"DELETE /v1/queue/order\", s.handleQueueClear) in server.go's route list (add server.go to the files), behind the Guard. Body {\"ids\":[\"a\",\"b\",\"c\"]}: the full top-to-bottom order of the ready tasks as the page showed it. Calls Store.SetPins(ids) (card m5-6c). Answers 204 and publishes a Broker event Event{Type:\"queue\"} when Deps.Broker is set (nil Broker is fine). Errors (JSON {\"error\":...}): invalid JSON or an empty ids list: 400 (use DELETE to clear); SetPins rejected an id (not ready, unknown, duplicate): 409 with the store's message. DELETE clears every pin (SetPins(nil)), 204, same event. Body cap 64 KiB (413).\nTests in runtime/api/queue_write_test.go: TestOrderRequiresToken, TestOrderPins (then a store NextLoop shows the pinned order), TestOrderBadJSON400, TestOrderEmpty400, TestOrderNonReady409 (nothing pinned), TestOrderPublishesEvent, TestOrderNilBrokerOK, TestOrderClear, TestOrderTooBig413.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/api/queue_write.go",
+        "runtime/api/queue_write_test.go",
+        "runtime/api/server.go"
+      ],
+      "dependencies": [
+        "m5-6c-store-pin",
+        "m5-6g-api-queue-get"
+      ],
+      "acceptance_check": "go vet ./runtime/api/ && go test ./runtime/api/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6j-api-hold-priority",
+      "title": "M5.6j POST /v1/tasks/{id}/hold, /release and /priority",
+      "description": "Goal: the writes behind the hold, release and change-priority buttons.\n\nDo: in runtime/api/queue_write.go add three handlers and register them in server.go (add server.go to the files), behind the Guard:\n- POST /v1/tasks/{id}/hold, body {\"reason\":\"...\"} (body optional): Store.Hold(id, reason) (card m5-6d). 204.\n- POST /v1/tasks/{id}/release: Store.Release(id). 204.\n- POST /v1/tasks/{id}/priority, body {\"class\":\"fix\"|\"build\"|\"background\"}: Store.SetOrder(id, class, job.Priority) keeping the job's current within-class Priority; only a ready or parked job may change (else 409); any other class (voice and chat are not store classes) is 400.\nEach publishes Event{Type:\"queue\", JobID:id} when Deps.Broker is set. Errors: unknown id 404 (match the store's not-found error as the other task routes do), wrong status or not held 409 with the store's message, bad JSON or bad class 400.\nTests in runtime/api/queue_write_test.go: TestHoldReleaseHTTP (hold: GET /v1/queue no longer lists it and the backlog does; release: back in the queue), TestHoldRunning409, TestReleaseNotHeld409, TestHoldUnknown404, TestPriorityChangesClass (build -> fix moves it ahead in GET /v1/queue), TestPriorityBadClass400, TestPriorityRunning409, TestQueueEventsPublished.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/api/queue_write.go",
+        "runtime/api/queue_write_test.go",
+        "runtime/api/server.go"
+      ],
+      "dependencies": [
+        "m5-6i-api-queue-order",
+        "m5-6h-api-backlog"
+      ],
+      "acceptance_check": "go vet ./runtime/api/ && go test ./runtime/api/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6k-loopd-wire-queue",
+      "title": "M5.6k cmd/loopd serves the queue: Sched params and Deps.Queue",
+      "description": "Goal: the running daemon answers GET /v1/queue with the real order.\n\nRead first: cmd/loopd/main.go (how Deps and loop.Deps are built; sched.FromConfig from card m5-1d).\n\nDo: in cmd/loopd/main.go set loop.Deps.Sched = sched.FromConfig(cfg) (the card m5-1d..m5-4d builder; use the one that exists) and api.Deps.Queue = func() ([]sched.Entry, error) { return lp.Queue(freeSlots()) } where freeSlots() is the number of slots in cfg.Slots minus the number the slot manager reports held (use the slot manager's existing method for its holders; if there is none, count slots absent from slot.Manager.Warm() plus zero: say what you used in a comment). Nothing else in main.go changes.\nTest in cmd/loopd/main_test.go (follow the existing wiring tests): TestLoopdServesQueue: start the handler with a fake engine, submit two jobs of class fix and build through POST /v1/tasks, GET /v1/queue with the token: both in the 'queue' array, fix first, every reason non-empty.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/loopd/main.go",
+        "cmd/loopd/main_test.go"
+      ],
+      "dependencies": [
+        "m5-6j-api-hold-priority",
+        "m5-6f-step-uses-sched"
+      ],
+      "acceptance_check": "go vet ./cmd/loopd/ && go test ./cmd/loopd/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6l-web-client-queue",
+      "title": "M5.6l web.Client: Queue read and the four queue writes",
+      "description": "Goal: the UI's client can read the queue and send the owner's changes to loopd.\n\nDo: in runtime/web/client.go add the types\ntype QueueItem struct { ID, Title, Class, Reason string; Position, Base, Pin int; Effective float64; Starts bool }   // JSON tags exactly as the API's: id, title, class, reason, position, base, pin, effective, starts\ntype BacklogItem struct { ID, Title, Class, Kind, Reason, Since string }   // id, title, class, kind, reason, since\ntype Queue struct { Queue []QueueItem `json:\"queue\"`; Backlog []BacklogItem `json:\"backlog\"` }\nand add to the Client interface:\n  Queue(ctx context.Context) (Queue, error)\n  Order(ctx context.Context, ids []string) error          // POST /v1/queue/order; nil ids = DELETE /v1/queue/order\n  Hold(ctx context.Context, id, reason string) error      // POST /v1/tasks/{id}/hold\n  Release(ctx context.Context, id string) error           // POST /v1/tasks/{id}/release\n  SetClass(ctx context.Context, id, class string) error   // POST /v1/tasks/{id}/priority\nImplement them on httpClient with the existing bearer token; a non-2xx answer returns an error whose text is the API's {\"error\"} message (add a small 'post' helper beside 'get'). Update every fake Client in runtime/web/*_test.go so the package still compiles (the fakes return zero values).\nTests in runtime/web/client_test.go: TestClientQueueDecodes, TestClientOrderBody (the exact JSON sent), TestClientOrderNilIsDelete, TestClientHoldReleaseSetClassPaths (method, path, body), TestClientWriteErrorText (409 {\"error\":\"x\"} gives an error containing x).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/web/client.go",
+        "runtime/web/client_test.go",
+        "runtime/web/overview_test.go",
+        "runtime/web/waiting_test.go",
+        "runtime/web/web_test.go"
+      ],
+      "dependencies": [
+        "m5-6j-api-hold-priority"
+      ],
+      "acceptance_check": "go vet ./runtime/web/ && go test ./runtime/web/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6m-web-queue-page",
+      "title": "M5.6m Queue page (read only): the order with reasons, and the backlog list",
+      "description": "Goal: /ui/queue shows the full order and why, and the backlog as a separate list. Server-rendered, no build step; follow runtime/web/waiting.go and templates/waiting.html exactly (own template set, 'content' block, ?fragment=1, live refresh on /ui/events including the 'queue' event, APIError banner, LoopbackOnly via web.New).\n\nDo: create runtime/web/queue.go and runtime/web/templates/queue.html; in web.go add mux.Handle(\"GET /ui/queue\", queuePage{client: c}); in templates/layout.html add '<a href=\"/ui/queue\">Queue</a>' to the nav after Waiting. The page has two sections: 'Queue (<n>)': a table, one row per task in order: position, id and title, class, effective priority (one decimal), a 'pinned' tag when Pin > 0, a 'starts now' tag when Starts, and the Reason text; empty: 'none'. 'Backlog (<n>)': a table: id and title, a tag with Kind, Reason, and Since as a <time datetime> element (RFC3339; empty: —; the page script already turns <time> into the viewer's local time with moment: reuse that, show no raw UTC); empty: 'none'. html/template escapes everything. Rows carry data-id=\"<id>\" and each queue row has class 'qrow' (the hooks for cards m5-6n and m5-6o).\nTests in runtime/web/queue_test.go (fake Client): TestQueuePageRows (order, reasons present), TestQueuePageBacklogSeparate (backlog items are not in the queue table), TestQueuePageEmpty (two 'none'), TestQueuePageAPIError (banner, status 200), TestQueuePageFragment (?fragment=1 has <main> and no <html>), TestQueuePageEscapes (a title with <script> is escaped), TestQueuePageNavLink (the layout nav has /ui/queue on every page), TestQueuePageLoopbackOnly (a non-loopback RemoteAddr: 403).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/web/queue.go",
+        "runtime/web/queue_test.go",
+        "runtime/web/templates/queue.html",
+        "runtime/web/templates/layout.html",
+        "runtime/web/web.go"
+      ],
+      "dependencies": [
+        "m5-6l-web-client-queue",
+        "m5-6h-api-backlog"
+      ],
+      "acceptance_check": "go vet ./runtime/web/ && go test ./runtime/web/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6n-web-queue-actions",
+      "title": "M5.6n Queue page actions that work without JavaScript: hold, release, class, move up and down",
+      "description": "Goal: the owner can hold, release, change the class and move a task by buttons; plain HTML forms, so the page works with scripts off.\n\nDo: in runtime/web/queue.go add POST handlers registered in web.go (add web.go to the files) under LoopbackOnly: POST /ui/queue/hold (form: id, reason), /ui/queue/release (form: id), /ui/queue/class (form: id, class one of fix, build, background), /ui/queue/move (form: id, dir up or down). Each calls the Client (card m5-6l) and answers 303 See Other to /ui/queue; an API error redirects to /ui/queue?error=<url-escaped message> and the page shows it in a banner (escaped). 'move' reads the current order from Client.Queue, swaps the id with its neighbour (no-op at the ends) and calls Client.Order with the new full list of ids. CSRF: a POST whose Origin header is present and not the request's own host is 403 (no Origin is allowed: a form post from the page itself sends it, curl does not). In queue.html: every queue row gets a Hold form (with a small reason text input), up and down buttons, and a class <select> with a Set button; every backlog row of kind 'held' gets a Release button. Buttons are <button type=submit> in <form method=post>.\nTests in runtime/web/queue_actions_test.go (fake Client records calls): TestHoldPost, TestReleasePost, TestClassPostRejectsBadClass (400, no call), TestMoveUpSwaps, TestMoveAtEdgeNoOp, TestActionAPIErrorBanner, TestCrossOriginPost403, TestPostNeedsLoopback.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/web/queue.go",
+        "runtime/web/queue_actions_test.go",
+        "runtime/web/templates/queue.html",
+        "runtime/web/web.go"
+      ],
+      "dependencies": [
+        "m5-6m-web-queue-page"
+      ],
+      "acceptance_check": "go vet ./runtime/web/ && go test ./runtime/web/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6o-web-queue-drag",
+      "title": "M5.6o Queue page: drag a row to reorder",
+      "description": "Goal: drag to reorder, as an enhancement on top of the buttons of m5-6n.\n\nDo: in runtime/web/queue.go add POST /ui/queue/order (registered in web.go; add web.go to the files): a JSON body {\"ids\":[...]} (Content-Type application/json; same Origin rule as m5-6n) calls Client.Order and answers 204, or 409/502 with the error text. In templates/queue.html add one <script> that, when 'draggable' is supported, sets draggable=true on each tr.qrow and implements HTML5 drag and drop (dragstart, dragover with preventDefault, drop inserts the dragged row before or after the target by the pointer's half of the row); on drop it POSTs the new full list of data-id values (in table order) to /ui/queue/order, then re-fetches ?fragment=1 and swaps <main> as the existing refresh does; on a non-2xx answer it shows the text in an element with id 'drag-error' and restores the old order by re-fetching. The script must not run twice after a fragment swap (guard with a window flag like window.__waitingLive). A row of a held or backlog task is not draggable. Also add an 'Unpin all' form button (POST /ui/queue/unpin, calls Client.Order(nil)).\nTests in runtime/web/queue_drag_test.go: TestOrderPostCallsClient (exact ids), TestOrderPostBadJSON400, TestOrderPostCrossOrigin403, TestOrderPostAPIError (409 passes through), TestUnpinCallsOrderNil, TestPageHasDragScriptOnce (the script appears once and rows have the qrow class).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/web/queue.go",
+        "runtime/web/queue_drag_test.go",
+        "runtime/web/templates/queue.html",
+        "runtime/web/web.go"
+      ],
+      "dependencies": [
+        "m5-6n-web-queue-actions"
+      ],
+      "acceptance_check": "go vet ./runtime/web/ && go test ./runtime/web/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6p-docs-spec",
+      "title": "M5.6p Document the queue explanation, pins, hold and the Queue page; update the specs",
+      "description": "Goal: the docs and specs say what the scheduler now does and how to see it.\n\nDo: in docs/runtime/scheduler.md (create it if card m5-3f or m5-4g has not; otherwise append a section '## The queue explains itself') document: the Pin rule (pinned first, by Pin), the Reason format of card m5-6a with two worked examples, GET /v1/queue (queue and backlog JSON with a sample), POST /v1/queue/order, DELETE /v1/queue/order, POST /v1/tasks/{id}/hold|release|priority, the backlog kinds (held, blocked, nightly, parked), the Queue page at /ui/queue and how drag and the buttons map to the API, and that Step runs in the same order (card m5-6f). In specs/loopd.md add the new routes and the page to Interfaces, the new Store fields (Pin, Held, HeldReason) to Data, and the live check of card m5-6q to Verify live. Facts only, no secrets.\nCheck: go test ./specs/ passes and the doc names every route above.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/scheduler.md",
+        "specs/loopd.md"
+      ],
+      "dependencies": [
+        "m5-6o-web-queue-drag",
+        "m5-6k-loopd-wire-queue"
+      ],
+      "acceptance_check": "go test ./specs/ -count=1 && for r in '/v1/queue' '/v1/queue/order' '/hold' '/release' '/priority' '/ui/queue'; do grep -q -- \"$r\" docs/runtime/scheduler.md || exit 1; done",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6q-gate-script",
+      "title": "M5.6q Gate script: queue order, hold, reorder and priority on a running loopd",
+      "description": "Goal: one script proves the whole path against a real loopd, from inside the container, with numbers.\n\nDo: create scripts/queue-gate.sh (bash -n clean, set -euo pipefail), run INSIDE the loopd container: 'docker exec jarvis-loopd /bin/sh -c ...' or, when run in the container, directly; read the token from the mounted token file (never print it). Steps, each printing 'ok <step>' or 'FAIL <step>: <why>' and exiting 1 on the first failure: (1) POST /v1/tasks three tasks titled gate-a, gate-b, gate-c (class build) with the loop paused or the engine unreachable so they stay ready: if loopd has no pause, hold-then-release each is not enough; instead set instructions that wait (the script says in its header what it needs and exits 2 'cannot run: <why>' when the queue is not idle at start); (2) GET /v1/queue: all three present with non-empty reason; (3) POST /v1/queue/order [c,a,b]: GET shows c,a,b and c's reason starts 'pinned at position 1'; (4) hold b: it leaves queue, appears in backlog kind held; release: back; (5) priority gate-a -> fix, DELETE order: gate-a is position 1 with a reason containing 'fix priority'; (6) GET http://<LAN address>:<published ui port>/ui/queue is checked by 'docker exec' from inside the UI's container if the UI runs in a separate one: the HTML contains gate-a and 'Backlog'; (7) cancel the three tasks. Print a final line 'queue-gate: PASS'. Never use localhost in any link it prints.\nCheck: bash -n scripts/queue-gate.sh and a dry-run mode 'scripts/queue-gate.sh --selftest' that runs the JSON assertions against canned responses without a daemon and prints 'selftest: PASS'.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "scripts/queue-gate.sh"
+      ],
+      "dependencies": [
+        "m5-6k-loopd-wire-queue"
+      ],
+      "acceptance_check": "bash -n scripts/queue-gate.sh && scripts/queue-gate.sh --selftest | grep -q 'selftest: PASS'",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-6r-gate-live",
+      "title": "M5.6r Gate: the Queue page on the box, deployed from the epic branch",
+      "description": "Goal: ELR-53 is done only when the owner can open the page and see it work, on the running system.\n\nDo: after every M5.6 card is on epics/ELR-1 and the branch is rebased on origin/main: rebuild and restart the daemon and UI image the way specs/loopd.md says ('docker compose build <svc> && docker compose up -d <svc>'; docker restart keeps the old image), confirm the running thing is the new one (build time or GET /v1/queue answers), run scripts/queue-gate.sh inside the container and keep its output, fetch http://111.1.2.27:<ui port>/ui/queue from the LAN address and check it shows the order, reasons and the backlog list. Drag cannot be tested without a browser: put the line 'NOT VERIFIED LIVE: drag and drop needs the owner's browser' in the card comment and in the Discord note, with the page link, and ask the owner to drag one row once. Record the numbers in docs/runtime/measurements.md under '## Queue page' (one line: the gate's PASS and the page's response time in ms).\nCheck: scripts/queue-gate.sh prints 'queue-gate: PASS' and docs/runtime/measurements.md contains '## Queue page'.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/measurements.md"
+      ],
+      "dependencies": [
+        "m5-6q-gate-script",
+        "m5-6p-docs-spec"
+      ],
+      "acceptance_check": "scripts/queue-gate.sh | tail -1 | grep -q 'queue-gate: PASS' && grep -q '^## Queue page' docs/runtime/measurements.md",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
     },
     {
       "id": "m6-1-registry-fields",
