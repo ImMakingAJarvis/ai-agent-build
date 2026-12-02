@@ -1596,14 +1596,123 @@
       "executor_model": "qwen3.8-27b"
     },
     {
-      "id": "m6-1-registry-fields",
-      "title": "M6.1 Registry and catalog fields",
-      "description": "Add registry fields load_seconds, capabilities, arch (dense | moe | looped), kv_type, tool_protocol, start, stop. Correct the brain's entry, which still says engine: ollama.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "m6-1a-registry-struct",
+      "title": "M6.1a Registry: seven new optional Model fields",
+      "description": "Goal: the registry parses the new fields; nothing requires them yet, so every existing entry and test registry still loads.\n\nRead first: internal/registry/registry.go (Model, Required, Parse), the test registry strings in internal/registry/registry_test.go.\n\nDo, in internal/registry/registry.go: add to Model, after FallbackLocation, with these exact fields and tags:\nLoadSeconds float64 `yaml:\"load_seconds\"`   // seconds from start until the engine is healthy, weights in page cache; 0 = unknown\nCapabilities []string `yaml:\"capabilities\"`   // capability names (config/capabilities.yaml) the model serves, plus \"chat\"\nArch string `yaml:\"arch\"`   // dense | moe | looped\nKVType string `yaml:\"kv_type\"`   // KV cache quantisation: f16 | q8_0 | q4_0\nToolProtocol string `yaml:\"tool_protocol\"`   // openai | anthropic | none\nStart string `yaml:\"start\"`   // command that brings the engine up (\"\" = always on or not ours to start)\nStop string `yaml:\"stop\"`   // command that stops it\nAdd exported vars next to Engines: Archs = []string{\"dense\",\"moe\",\"looped\"}, KVTypes = []string{\"f16\",\"q8_0\",\"q4_0\"}, ToolProtocols = []string{\"openai\",\"anthropic\",\"none\"}. Do NOT add any of the seven to Required and do not validate them here (card m6-1b).\nTests in new file internal/registry/fields_test.go: TestParseNewFields (a one-entry document, built from the valid document string already in registry_test.go with the seven keys added, parses and every field has the written value), TestNewFieldsOptional (the same document without the keys parses; LoadSeconds 0, Capabilities nil, the strings empty).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "internal/registry/registry.go",
+        "internal/registry/fields_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
-      "size": "M",
-      "executor_model": "claude-sonnet-5-5"
+      "acceptance_check": "go vet ./internal/registry/ && go test ./internal/registry/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-1b-registry-validate",
+      "title": "M6.1b Registry: validate the new fields",
+      "description": "Goal: a typo in a new field is a load error naming the entry; unset fields stay valid.\n\nRead first: internal/registry/registry.go (Validate: how problems are collected and joined) and card m6-1a.\n\nDo, in internal/registry/registry.go, in Validate's per-model problem list add: Arch non-empty and not in Archs -> fmt.Sprintf(\"unknown arch %q\", m.Arch); KVType non-empty and not in KVTypes -> \"unknown kv_type %q\"; ToolProtocol non-empty and not in ToolProtocols -> \"unknown tool_protocol %q\"; LoadSeconds < 0 -> \"load_seconds must be >= 0\"; any Capabilities entry that is empty or has a space -> \"bad capability %q\"; exactly one of Start and Stop set -> \"start and stop must be set together\"; Location \"cloud\" with Start or Stop set -> \"cloud model cannot have start/stop\". (Capability names are not checked against config/capabilities.yaml here: internal/catalog already imports this package's ids, and the reverse import would be a cycle. Card m6-1g checks the pairing.)\nTests in internal/registry/fields_test.go (append): TestValidateNewFields, a table with one row per message above (mutate the valid document string; assert the error contains the message and the model id) plus a row with every field valid that passes.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "internal/registry/registry.go",
+        "internal/registry/fields_test.go"
+      ],
+      "dependencies": [
+        "m6-1a-registry-struct"
+      ],
+      "acceptance_check": "go vet ./internal/registry/ && go test ./internal/registry/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-1c-registry-lookups",
+      "title": "M6.1c Registry: Get and ByCapability",
+      "description": "Goal: callers can ask the registry for a model by id, and for the enabled models that serve a capability, without looping themselves.\n\nRead first: internal/registry/registry.go (ByRole is the pattern to copy: enabled only, file order, empty slice not nil).\n\nDo, in internal/registry/registry.go add:\nfunc (f *File) Get(id string) (Model, bool)   // any entry, enabled or not\nfunc (m Model) Serves(capability string) bool   // true when capability is in m.Capabilities\nfunc (f *File) ByCapability(capability string) []Model   // enabled entries that Serve it, file order, never nil\nNo error return: an unknown capability is just an empty result (the catalog owns the list of capability names).\nTests in new file internal/registry/lookup_test.go: TestGet (found, disabled entry found, missing -> false), TestServes, TestByCapabilityEnabledOnly, TestByCapabilityUnknownIsEmpty (result is non-nil, length 0).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "internal/registry/registry.go",
+        "internal/registry/lookup_test.go"
+      ],
+      "dependencies": [
+        "m6-1a-registry-struct"
+      ],
+      "acceptance_check": "go vet ./internal/registry/ && go test ./internal/registry/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-1d-brain-engine-fix",
+      "title": "M6.1d Correct the brain's entry: engine llama.cpp, not ollama",
+      "description": "Goal: the registry says what the brain actually runs: llama.cpp in the jarvis-engine container (docker-compose.yml, service engine). Nothing in the repo still claims the brain is Ollama.\n\nRead first: config/models.yaml entry qwen3.8-27b and its comment above it; internal/registry/registry_test.go lines ~65-80 (TestLoadRealRegistry's brain assertions, `m.Engine != \"ollama\"`).\n\nDo: in config/models.yaml change qwen3.8-27b `engine: ollama` to `engine: llama.cpp`; replace the entry comment's `served by Ollama on 11434` with `served by llama.cpp (container jarvis-engine, pinned build) on 11434`. In internal/registry/registry_test.go change the brain assertion to want local/llama.cpp (message included). Keep \"ollama\" in the Engines list and in the models.yaml header comment (it stays a valid value for a future model; the tests at lines ~179, ~218 and ~296 use it as a fixture and stay unchanged). Then run `grep -rn 'engine: ollama' config/` : it must print nothing.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "config/models.yaml",
+        "internal/registry/registry_test.go"
+      ],
+      "dependencies": [],
+      "acceptance_check": "go vet ./internal/registry/ && go test ./internal/registry/ -race -count=1 && ! grep -rn 'engine: ollama' config/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-1e-brain-values",
+      "title": "M6.1e Fill the new fields for the brain entry",
+      "description": "Goal: the brain's entry (qwen3.8-27b) carries true values for all seven fields, taken from what runs, not guessed.\n\nRead first: config/models.yaml entry qwen3.8-27b; the engine service in docker-compose.yml (command: --cache-type-k q4_0, --jinja); docs/runtime/measurements.md '## Reload time' (mean 3.83 s, weights in page cache).\n\nDo, in config/models.yaml add to qwen3.8-27b, after fallback_location:\n    load_seconds: 3.83   # measured, docs/runtime/measurements.md '## Reload time' (page-cache warm; a cold read from disk is slower)\n    capabilities: [chat]\n    arch: dense\n    kv_type: q4_0\n    tool_protocol: openai\n    start: \"docker compose up -d engine\"\n    stop: \"docker compose stop engine\"\nIn internal/registry/registry_test.go (TestLoadRealRegistry, brain block) assert those seven values. Also add to the header field reference at the top of config/models.yaml one line per new field (name, allowed values, meaning, 'optional') in the same style as the existing lines.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "config/models.yaml",
+        "internal/registry/registry_test.go"
+      ],
+      "dependencies": [
+        "m6-1a-registry-struct",
+        "m6-1d-brain-engine-fix"
+      ],
+      "acceptance_check": "go vet ./internal/registry/ && go test ./internal/registry/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-1f-local-values",
+      "title": "M6.1f Fill the new fields for the other local entries",
+      "description": "Goal: every local entry (qwen3.8-flash-next, glm5.3-flash, qwen3-vl-2b, qwen3-vl-8b, whisper-small, llama-bench, qwen2.5-7b-instruct) declares capabilities, arch, kv_type, tool_protocol, load_seconds, start and stop where they are known; unknown stays out of the file rather than guessed.\n\nRead first: config/models.yaml; config/capabilities.yaml (the `model:` of each worker and its start/stop: copy start and stop from there so the two files agree); docker-compose.yml for each engine's flags.\n\nDo, in config/models.yaml: qwen3.8-flash-next and glm5.3-flash: capabilities [chat], arch moe, tool_protocol openai, kv_type from the entry's own comment/engine flags if stated else leave out, start/stop \"\" (engine runs on demand by `ft serve`, not by a compose command: say so in a comment). qwen3-vl-2b, qwen3-vl-8b: capabilities [image.describe], arch dense, tool_protocol none, start/stop from capabilities.yaml. whisper-small: capabilities [audio.transcribe], arch dense, kv_type and tool_protocol none/omitted accordingly (tool_protocol: none; no kv_type). llama-bench: capabilities [bench.run], tool_protocol none, no arch. qwen2.5-7b-instruct: capabilities [llm.small], arch dense, tool_protocol openai, start/stop from capabilities.yaml. Leave load_seconds out for all of these (unmeasured); the live check card measures it.\nIn internal/registry/registry_test.go add TestLocalEntriesDeclareCapabilities: every entry with location local has a non-empty Capabilities; the ids above map to the capability lists written here.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "config/models.yaml",
+        "internal/registry/registry_test.go"
+      ],
+      "dependencies": [
+        "m6-1a-registry-struct",
+        "m6-1e-brain-values"
+      ],
+      "acceptance_check": "go vet ./internal/registry/ && go test ./internal/registry/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-1g-cloud-values-pairing",
+      "title": "M6.1g Cloud entries, and the registry/catalog pairing check",
+      "description": "Goal: cloud entries declare capabilities and tool protocol; and a test proves every capability named in config/models.yaml exists in config/capabilities.yaml (or is \"chat\"), and every worker model in capabilities.yaml is a registry id.\n\nRead first: internal/catalog/catalog.go (Load, the Capability/Worker types, how Model is stored per worker); config/models.yaml cloud entries (claude-*).\n\nDo, in config/models.yaml: each claude-* entry gets capabilities [chat], tool_protocol anthropic, arch omitted, no start/stop, no kv_type. In new file internal/catalog/registry_pairing_test.go (package catalog; importing internal/registry is allowed from this direction, check `go list -deps ./internal/registry | grep catalog` prints nothing first): TestRegistryCapabilitiesExist (load both real files from ../../config; every registry capability other than \"chat\" is a key in the catalog), TestCatalogModelsAreRegistryIDs (every worker.Model in the catalog is a registry id via File.Get).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "config/models.yaml",
+        "internal/catalog/registry_pairing_test.go"
+      ],
+      "dependencies": [
+        "m6-1c-registry-lookups",
+        "m6-1f-local-values"
+      ],
+      "acceptance_check": "go vet ./internal/registry/ ./internal/catalog/ && go test ./internal/registry/ ./internal/catalog/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-1h-docs-spec",
+      "title": "M6.1h Document the new fields: PLAN.md table and the spec",
+      "description": "Goal: the field table and the specs say what the registry now holds.\n\nRead first: docs/work-board/PLAN.md '## Model registry' table; specs/README.md; the spec that names models.yaml (grep -l 'models.yaml' specs/*.md: worker.md and plane-bridge.md).\n\nDo: in docs/work-board/PLAN.md add one table row each for load_seconds, capabilities, arch, kv_type, tool_protocol, start / stop (example values from the brain's entry) and change the engine row's example list so it says the brain is llama.cpp; in specs/worker.md (Configuration section, where it lists the registry) add one sentence naming the new optional fields and that start/stop are what the runtime's suspend/resume (M6.2) will run. Do not change spec front matter.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/work-board/PLAN.md",
+        "specs/worker.md"
+      ],
+      "dependencies": [
+        "m6-1g-cloud-values-pairing"
+      ],
+      "acceptance_check": "go test ./specs/ -count=1 && grep -q 'tool_protocol' docs/work-board/PLAN.md && grep -q 'tool_protocol' specs/worker.md",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
     },
     {
       "id": "m6-2-brain-suspension",
