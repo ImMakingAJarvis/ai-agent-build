@@ -203,7 +203,7 @@
     {
       "id": "m1-3c-events-docs",
       "title": "M1.3c Document loop.events in the RabbitMQ spec and the event-driven doc",
-      "description": "Goal: the docs say the new queue exists. The repo rule is: a spec is updated in the same change as the service.\n\nDo:\n1. docs/event-driven.md, table under '## Queues': add one row after the `dead` row. Queue: `loop.events`. Purpose: 'runtime events for jobs with driver loop (tool finished, user message, approval decided, cancel); a consumer acks only after the effect is on disk'. Owner: 'loopd (internal/queue.ConsumeLoopEvents); published by loopd and its operation runner'. Priority: '\u2014'. DLX: `jarvis.dlx`.\n2. docs/event-driven.md, section '## Code': add a bullet for internal/queue/loopevents.go listing LoopEvent, EnsureLoopEventsQueue, PublishLoopEvent, ConsumeLoopEvents.\n3. specs/rabbitmq.md: in the section that lists queues or interfaces, add `loop.events` with the same one-line purpose, and add loopd to the list of services that use the broker if such a list exists.\nChange nothing else in these files.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "description": "Goal: the docs say the new queue exists. The repo rule is: a spec is updated in the same change as the service.\n\nDo:\n1. docs/event-driven.md, table under '## Queues': add one row after the `dead` row. Queue: `loop.events`. Purpose: 'runtime events for jobs with driver loop (tool finished, user message, approval decided, cancel); a consumer acks only after the effect is on disk'. Owner: 'loopd (internal/queue.ConsumeLoopEvents); published by loopd and its operation runner'. Priority: '—'. DLX: `jarvis.dlx`.\n2. docs/event-driven.md, section '## Code': add a bullet for internal/queue/loopevents.go listing LoopEvent, EnsureLoopEventsQueue, PublishLoopEvent, ConsumeLoopEvents.\n3. specs/rabbitmq.md: in the section that lists queues or interfaces, add `loop.events` with the same one-line purpose, and add loopd to the list of services that use the broker if such a list exists.\nChange nothing else in these files.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
       "files": [
         "docs/event-driven.md",
         "specs/rabbitmq.md"
@@ -408,7 +408,7 @@
     {
       "id": "m3-3-output-spill",
       "title": "M3.3 Output spill: big tool output goes to a file, the model gets a summary",
-      "description": "Goal: a tool result bigger than a limit never enters the model's context whole. The model gets the head, the tail, the error lines and a handle it can search.\n\nDo: create runtime/tools/spill.go, package tools:\ntype Spilled struct { Text string; Handle string; Spilled bool }\nfunc Spill(output string, limitBytes int, save func(content string) (handle string, err error)) (Spilled, error)\nIf len(output) <= limitBytes: Text = output, Spilled false, save is not called. Otherwise: handle := save(output); Text is built as: a first line \"[output was <N> bytes, <L> lines; full text saved as <handle>; use search_output to read more]\", then the first 40 lines, then \"...\", then up to 30 lines that match the case-insensitive regexp (error|fail|panic|fatal|exception|traceback) and are not already in the head or tail, each prefixed with its line number, then \"...\", then the last 40 lines. A single line longer than 500 characters is cut to 500 with \"\u2026\".\nAlso a tool search_output {\"handle\", \"pattern\" (optional regexp), \"from\" (optional line), \"to\" (optional line)}: struct with a field Open func(handle string) (string, error). With pattern: matching lines with numbers, at most 100. With from/to: that line range, at most 200 lines. With neither: failed, Error \"give a pattern or a line range\". Class Quick, ExpectFast true. A handle containing '/' or '..' is refused.\n\nTests runtime/tools/spill_test.go: TestSpillSmallUntouched, TestSpillBig (10 000 lines with 'ERROR boom' at line 5000: the text has the head, the tail, line 5000, the handle, and is under 12 KB), TestSpillLongLine, TestSearchOutputPattern, TestSearchOutputRange, TestSearchOutputBadHandle.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "description": "Goal: a tool result bigger than a limit never enters the model's context whole. The model gets the head, the tail, the error lines and a handle it can search.\n\nDo: create runtime/tools/spill.go, package tools:\ntype Spilled struct { Text string; Handle string; Spilled bool }\nfunc Spill(output string, limitBytes int, save func(content string) (handle string, err error)) (Spilled, error)\nIf len(output) <= limitBytes: Text = output, Spilled false, save is not called. Otherwise: handle := save(output); Text is built as: a first line \"[output was <N> bytes, <L> lines; full text saved as <handle>; use search_output to read more]\", then the first 40 lines, then \"...\", then up to 30 lines that match the case-insensitive regexp (error|fail|panic|fatal|exception|traceback) and are not already in the head or tail, each prefixed with its line number, then \"...\", then the last 40 lines. A single line longer than 500 characters is cut to 500 with \"…\".\nAlso a tool search_output {\"handle\", \"pattern\" (optional regexp), \"from\" (optional line), \"to\" (optional line)}: struct with a field Open func(handle string) (string, error). With pattern: matching lines with numbers, at most 100. With from/to: that line range, at most 200 lines. With neither: failed, Error \"give a pattern or a line range\". Class Quick, ExpectFast true. A handle containing '/' or '..' is refused.\n\nTests runtime/tools/spill_test.go: TestSpillSmallUntouched, TestSpillBig (10 000 lines with 'ERROR boom' at line 5000: the text has the head, the tail, line 5000, the handle, and is under 12 KB), TestSpillLongLine, TestSearchOutputPattern, TestSearchOutputRange, TestSearchOutputBadHandle.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
       "files": [
         "runtime/tools/spill.go",
         "runtime/tools/spill_test.go"
@@ -676,14 +676,78 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "m5-1-priority-aging",
-      "title": "M5.1 Numeric priority and aging",
-      "description": "Effective priority = base + aging_rate x minutes waited, capped one below the lowest reservation threshold. Default map (config): voice 100, chat 90, fix 70, build 50, background 20. Pure function sched.Decide, simulated-clock tests.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "m5-1a-sched-config",
+      "title": "M5.1a Priority, aging and reservation-floor keys in the runtime config",
+      "description": "Goal: the numbers for M5.1 live in the config file, not in code.\n\nDo: in runtime/config/config.go add to Config:\n  Sched struct {\n    Priorities map[string]int `yaml:\"priorities\"`\n    AgingPerMinute float64 `yaml:\"aging_per_minute\"`\n    ReservationFloor int `yaml:\"reservation_floor\"`\n  } `yaml:\"sched\"`\nDefault(): Priorities {voice:100, chat:90, fix:70, build:50, background:20}; AgingPerMinute 0.5; ReservationFloor 90 (the lowest reservation threshold; card M5.2 will derive it from the reservations list and replace this key). Because Load overlays the file on Default(), a file that sets priorities replaces the whole map only if the YAML decoder does so; add a test that shows what actually happens and document it in a comment (a file that sets only {voice: 95} must keep the other four classes: after Decode, merge any default class the file did not set).\nValidate(): every priority >= 0; AgingPerMinute >= 0; ReservationFloor >= 1; the default class 'background' must exist in Priorities; ReservationFloor-1 must be >= the largest priority of any class BELOW the floor (so the aging cap never sits under a base priority) - error text names the offending key.\nTests in runtime/config/config_test.go: TestSchedDefaults (the five numbers, 0.5, 90), TestSchedOverlayKeepsOtherClasses, TestSchedValidateRejects (table: negative priority, negative aging, floor 0, missing background).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
-      "size": "M",
-      "executor_model": "claude-sonnet-5-5"
+      "acceptance_check": "go vet ./runtime/config/ && go test ./runtime/config/ -run 'TestSched|TestDefaultValid' -race",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-1b-sched-api-tests",
+      "title": "M5.1b sched package: API stub and simulated-clock tests (tests first)",
+      "description": "Goal: write the tests for numeric priority and aging BEFORE the code. Package runtime/sched is pure: no I/O, no clock reads, no goroutines; time is always passed in.\n\nDo: create runtime/sched/sched.go, package sched, with only (no imports of other runtime packages, so it stays testable alone):\ntype Params struct { Priorities map[string]int; AgingPerMinute float64; ReservationFloor int }   // same meaning as config.Sched\ntype Task struct { ID string; Class string; Waiting bool; ReadySince time.Time }   // Class is a key of Priorities; an unknown class counts as 'background'; ReadySince is when the task last became ready\nfunc Base(p Params, class string) int { return 0 }\nfunc Cap(p Params) int { return 0 }   // ReservationFloor - 1\nfunc Effective(p Params, t Task, now time.Time) float64 { return 0 }\nfunc Decide(p Params, now time.Time, ready []Task, freeSlots int) []string { return nil }   // IDs to start now, best first, at most freeSlots; does not modify ready\nRule for Effective: base + AgingPerMinute x whole-or-fractional minutes since ReadySince, but never above Cap(p) for aging; a class whose base is already above Cap keeps its base unchanged (aging never lowers a priority). now before ReadySince counts as zero minutes.\nRule for Decide: sort by Effective descending; ties: earlier ReadySince first, then ID ascending; return the first freeSlots IDs (freeSlots <= 0 returns nil).\n\nCreate runtime/sched/sched_test.go using a fixed base time t0 and plain Params (Priorities voice 100, chat 90, fix 70, build 50, background 20; AgingPerMinute 1; ReservationFloor 90). Start EVERY test with t.Skip(\"enabled by card m5-1c\"). Tests:\n- TestBaseDefaultMap: the five classes; unknown class 'weird' gives 20.\n- TestCap: 89.\n- TestEffectiveNoWait: build waiting 0 minutes is 50.\n- TestEffectiveAges: build waiting 10 minutes is 60; 90 seconds is 51.5.\n- TestEffectiveCapped: background waiting 1000 minutes is 89, never 90 or more.\n- TestEffectiveBaseAboveCapUnchanged: voice (100) and chat (90) waiting 500 minutes stay 100 and 90.\n- TestEffectiveClockSkew: now before ReadySince gives the base.\n- TestAgingNeverReachesChat: background aged 1000 minutes (89) still loses to a fresh chat task (90) in Decide.\n- TestDecideOrder: fix, build, voice, background all fresh, 4 free slots: voice, fix, build, background.\n- TestDecideAgedBeatsFresh: build waiting 30 min (80) beats a fresh fix (70).\n- TestDecideTieBreak: equal effective priority: earlier ReadySince first, then ID.\n- TestDecideSlotsLimit: 3 ready, freeSlots 2 returns 2 IDs; freeSlots 0 and -1 return nil.\n- TestDecideDoesNotMutate: ready slice order unchanged after Decide.\n- TestDecideSimulatedClock: one task, step now by 1 minute 200 times; Effective is non-decreasing and ends at the cap.\n- TestDecideDeterministic: the same input 100 times gives the same output.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/sched.go",
+        "runtime/sched/sched_test.go"
+      ],
+      "dependencies": [
+        "m5-1a-sched-config"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ && go test ./runtime/sched/ -v | grep -c SKIP | grep -q 14",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-1c-sched-impl",
+      "title": "M5.1c Implement sched.Base, Cap, Effective and Decide",
+      "description": "Goal: make the m5-1b tests pass.\n\nDo: in runtime/sched/sched.go replace the four stub bodies with the rules written on card m5-1b (Base: map lookup, unknown class falls back to Priorities[\"background\"], 0 if that is missing too; Cap: ReservationFloor-1; Effective: base, plus AgingPerMinute x now.Sub(ReadySince).Minutes() if base < Cap, clamped to Cap, and never below base; Decide: copy ready, sort.SliceStable by Effective desc, then ReadySince asc, then ID asc, return the first freeSlots IDs). Remove every t.Skip(\"enabled by card m5-1c\") line from runtime/sched/sched_test.go. Do not add imports beyond sort and time. Do not change the signatures.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/sched.go",
+        "runtime/sched/sched_test.go"
+      ],
+      "dependencies": [
+        "m5-1b-sched-api-tests"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ && go test ./runtime/sched/ -race -count=1 && ! go test ./runtime/sched/ -v | grep -q SKIP",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-1d-sched-params-from-config",
+      "title": "M5.1d Build sched.Params from the config, and show the resulting map",
+      "description": "Goal: one place turns the config into sched.Params, so the loop and later cards never read the keys directly.\n\nDo: create runtime/sched/fromconfig.go in package sched with:\nfunc FromConfig(c config.Config) Params   // copies Sched.Priorities (a new map, not the config's), AgingPerMinute, ReservationFloor\nfunc (p Params) Table(now time.Time, ready []Task) string   // one line per task, best first: '<id> <class> base=<n> effective=<x.x>' with one decimal, then a final line 'cap=<n> aging_per_minute=<x>'; uses Decide's ordering with freeSlots = len(ready)\nImport github.com/ImMakingAJarvis/ai-agent-build/runtime/config (config must not import sched).\nIn cmd/loopctl/main.go add 'loopctl sched show': loads the config (same path rules as 'config show'), builds Params and prints Table for an empty ready list, i.e. just the 'cap=89 aging_per_minute=0.5' line plus the five class lines 'class <name> base=<n>' sorted by base descending. Keep every existing subcommand.\nTests runtime/sched/fromconfig_test.go: TestFromConfigDefaults (Base of each class equals the config default; Cap 89), TestFromConfigCopiesMap (changing the returned map does not change the config), TestTableOrderAndFormat (3 tasks, fixed now: lines in Decide order, exact strings).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/fromconfig.go",
+        "runtime/sched/fromconfig_test.go",
+        "cmd/loopctl/main.go"
+      ],
+      "dependencies": [
+        "m5-1c-sched-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ ./cmd/loopctl/ && go test ./runtime/sched/ -race -count=1 && go run ./cmd/loopctl sched show | grep -q 'cap=89'",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-1e-sched-docs-spec",
+      "title": "M5.1e Document the priority map and aging in the runtime docs and spec",
+      "description": "Goal: the numbers and the rule are written down where the next card (M5.2 reservations) will look.\n\nDo: create docs/runtime/scheduler.md with a section '## Priority and aging (M5.1)' that states: the default map (voice 100, chat 90, fix 70, build 50, background 20), the formula 'effective = base + aging_per_minute x minutes waited', the cap (reservation_floor - 1 = 89, so background and build can never outrank chat or voice by waiting), that a class above the cap keeps its base, the tie-break order, the three config keys under 'sched:', and 'loopctl sched show'. Say plainly that M5.1 is not wired into loopd yet: sched.Decide is pure and nothing calls it until M5.5 (the runtime owns every slot); M5.2 will replace reservation_floor with a value derived from the reservations list. In specs/loopd.md, under its Configuration section, add one line naming the three sched.* keys of loopd.yaml and pointing at docs/runtime/scheduler.md; keep the other sections as they are.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/scheduler.md",
+        "specs/loopd.md"
+      ],
+      "dependencies": [
+        "m5-1d-sched-params-from-config"
+      ],
+      "acceptance_check": "test -s docs/runtime/scheduler.md && grep -q 'aging_per_minute' docs/runtime/scheduler.md && go test ./specs/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
     },
     {
       "id": "m5-2-reservations-lending",
