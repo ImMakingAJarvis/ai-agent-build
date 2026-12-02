@@ -750,14 +750,82 @@
       "executor_model": "qwen3.8-27b"
     },
     {
-      "id": "m5-2-reservations-lending",
-      "title": "M5.2 Reserved capacity and lending",
-      "description": "Config reservations: [{slots: 1, min_priority: 90}]. An idle reserved slot may run lower-priority work, marked preemptible, and is taken back when qualifying work is ready.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
-      "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
-      "size": "M",
-      "executor_model": "claude-sonnet-5-5"
+      "id": "m5-2a-reservations-config",
+      "title": "M5.2a Reservations and slot count in the runtime config",
+      "description": "Goal: the reservation list lives in the config file; the aging cap is derived from it.\n\nDo: in runtime/config/config.go add to the Sched struct (added by card m5-1a):\n  Slots int `yaml:\"slots\"`\n  Reservations []Reservation `yaml:\"reservations\"`\nand a new type\n  type Reservation struct { Slots int `yaml:\"slots\"`; MinPriority int `yaml:\"min_priority\"` }\nDefault(): Slots 2 (slot 0 work, slot 1 the reserved chat slot, as in docs/runtime/engine-callers.md); Reservations [{Slots:1, MinPriority:90}]. Add\n  func (s Sched) Floor() int\nreturning the smallest MinPriority in Reservations, or ReservationFloor when Reservations is empty (the m5-1a key stays as the fallback, so no m5-1 test changes). Change Validate() so the cap check from card m5-1a uses Floor() instead of ReservationFloor. Validate also rejects: Slots < 1; a reservation with Slots < 1 or MinPriority < 1; total reserved slots >= Slots (at least one slot must stay unreserved); error text names the offending key. A file that sets 'reservations:' replaces the whole list (a list is not merged); a file that sets 'reservations: []' means no reservations.\nTests in runtime/config/config_test.go: TestReservationsDefaults (Slots 2, one reservation {1,90}, Floor 90), TestFloorFallback (empty list gives ReservationFloor), TestFloorIsSmallestThreshold ({1,100},{1,90} gives 90), TestReservationsValidateRejects (table: Slots 0, reservation Slots 0, MinPriority 0, reserved total equal to Slots), TestReservationsOverlayReplacesList.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
+      "dependencies": [
+        "m5-1a-sched-config"
+      ],
+      "acceptance_check": "go vet ./runtime/config/ && go test ./runtime/config/ -run 'TestReservations|TestFloor|TestSched|TestDefaultValid' -race",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-2b-lending-api-tests",
+      "title": "M5.2b sched: slots, lending and reclaim API stub and tests (tests first)",
+      "description": "Goal: write the tests for reserved capacity and lending BEFORE the code. runtime/sched stays pure: no I/O, no clock reads, no goroutines.\n\nDo: in runtime/sched/sched.go (created by card m5-1b) add, without changing any existing signature or body:\ntype Reservation struct { Slots, MinPriority int }\ntype Slot struct { ID int; Running bool; Preemptible bool }   // Running: a task occupies it; Preemptible: that task was lent in (see Assign)\ntype Assignment struct { Task string; Slot int; Preemptible bool }\nAdd a field 'Reservations []Reservation' to Params. Add\nfunc (p Params) Floor() int { return 0 }   // stub; rule below\nfunc ReservedSlots(p Params, slots []Slot) map[int]int { return nil }   // slot ID -> threshold\nfunc Qualifies(p Params, t Task, now time.Time, threshold int) bool { return false }\nfunc Assign(p Params, now time.Time, ready []Task, slots []Slot) []Assignment { return nil }\nfunc Reclaim(p Params, now time.Time, ready []Task, slots []Slot) []int { return nil }   // IDs of reserved slots whose lent (Preemptible) task must be taken back now\nRules (card m5-2c implements them; the tests here pin them):\n- Floor: the smallest MinPriority in Reservations; if the list is empty, ReservationFloor. Cap (from m5-1b) becomes Floor()-1.\n- ReservedSlots: expand Reservations into one threshold per slot, highest MinPriority first; give them to the slots with the highest IDs, highest threshold to the highest ID. Unreserved slots are absent from the map. More reserved than slots: the extra are ignored.\n- Qualifies: Effective(p,t,now) >= threshold. Because aging is capped under Floor(), aged low work never qualifies for the lowest reservation.\n- Assign: only idle slots (Running false) are used; ready tasks are taken in Decide order. A task that qualifies for some idle reserved slot takes the idle reserved slot with the highest threshold it qualifies for, else any idle unreserved slot (lowest ID); Preemptible false. A task that qualifies for none takes the idle unreserved slot with the lowest ID; Preemptible false. If no unreserved slot is idle, it may take an idle reserved slot (lowest ID first) with Preemptible true, but ONLY when no task in ready qualifies for that slot's threshold (lend; never lend to one task while a qualifying one waits). Tasks that get no slot are not in the result. Result is ordered by assignment.\n- Reclaim: for each reserved slot that is Running and Preemptible, if some ready task qualifies for its threshold and no idle slot would take that task (idle slots per Assign), return the slot ID once; ascending. Never returns a slot whose task is not Preemptible.\nCreate runtime/sched/lend_test.go (package sched) with t0 and Params as in sched_test.go plus Reservations [{1,90}]. Start EVERY test with t.Skip(\"enabled by card m5-2c\"). Tests (slot IDs in brackets):\n- TestFloorFromReservations: [{1,100},{1,90}] gives 90; empty list with ReservationFloor 80 gives 80; Cap then 79.\n- TestReservedSlotsHighestIDs: slots 0,1,2 with [{1,90}] gives {2:90}; with [{1,100},{1,90}] gives {2:100,1:90}.\n- TestQualifies: fresh chat qualifies at 90; fix does not; background aged 1000 minutes (89) does not.\n- TestAssignQualifyingPrefersReserved: chat and fix ready, slots 0,1 idle ([{1,90}], 1 reserved): chat to 1, fix to 0, neither Preemptible.\n- TestAssignLendIdleReserved: only build ready, slot 0 Running, slot 1 idle reserved: build to 1, Preemptible true.\n- TestAssignNoLendWhileQualifyingReady: chat and build ready, slot 0 Running, slot 1 idle reserved: only chat, to 1.\n- TestAssignUnreservedFirst: fix ready, slots 0 and 1 idle: fix to 0, Preemptible false.\n- TestAssignSkipsRunningSlots: all slots Running gives nil.\n- TestAssignNoReservations: empty Reservations, two slots: the two best tasks, none Preemptible.\n- TestAssignTwoTiers: [{1,100},{1,90}], slots 0,1,2 idle, voice chat fix ready: voice to 2, chat to 1, fix to 0.\n- TestReclaimLentSlot: slot 0 Running, slot 1 Running Preemptible, chat ready: [1].\n- TestReclaimNeverTakesOwnSlot: slot 1 Running not Preemptible, chat ready: nil.\n- TestReclaimNotNeededWithIdleSlot: slot 0 idle, slot 1 Running Preemptible, chat ready: nil (chat goes to 0).\n- TestAssignDeterministicNoMutate: the same input 100 times gives the same output, and the ready slice order is unchanged.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/sched.go",
+        "runtime/sched/lend_test.go"
+      ],
+      "dependencies": [
+        "m5-1c-sched-impl",
+        "m5-2a-reservations-config"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ && go test ./runtime/sched/ -race -count=1 && go test ./runtime/sched/ -v -run 'Floor|Reserved|Qualifies|Assign|Reclaim' | grep -c SKIP | grep -q 14",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-2c-lending-impl",
+      "title": "M5.2c Implement Floor, ReservedSlots, Qualifies, Assign and Reclaim",
+      "description": "Goal: make the m5-2b tests pass.\n\nDo: in runtime/sched/sched.go replace the five stub bodies with the rules written on card m5-2b. Change Cap to return Floor()-1 (Floor uses Reservations when non-empty, else ReservationFloor, so every m5-1 test still passes unchanged). Assign works on a sorted copy of slots and never modifies its inputs; use Decide's ordering (call Decide with freeSlots = len(ready)). Remove every t.Skip(\"enabled by card m5-2c\") line from runtime/sched/lend_test.go. Do not add imports beyond sort and time. Do not change any signature.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/sched.go",
+        "runtime/sched/lend_test.go"
+      ],
+      "dependencies": [
+        "m5-2b-lending-api-tests"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ && go test ./runtime/sched/ -race -count=1 && ! go test ./runtime/sched/ -v | grep -q SKIP",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-2d-params-from-config",
+      "title": "M5.2d Build Reservations into sched.Params and show them in loopctl",
+      "description": "Goal: the config's reservation list reaches sched.Params in one place.\n\nDo: in runtime/sched/fromconfig.go (card m5-1d) make FromConfig copy Sched.Reservations into Params.Reservations (a new slice, not the config's) and set ReservationFloor to Sched.Floor(). Extend Params.Table's last line to 'cap=<n> aging_per_minute=<x> reservations=<slots>@<min_priority>,...' (for the default: 'cap=89 aging_per_minute=0.5 reservations=1@90'; with none: 'reservations=none'). Update the m5-1d test TestTableOrderAndFormat to the new last line. In cmd/loopctl/main.go make 'loopctl sched show' print the new line (it already prints Table). Keep every existing subcommand. Tests in runtime/sched/fromconfig_test.go: TestFromConfigReservations (default gives [{1,90}], Floor 90), TestFromConfigCopiesReservations (changing the returned slice does not change the config), TestTableReservationsNone.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/fromconfig.go",
+        "runtime/sched/fromconfig_test.go",
+        "cmd/loopctl/main.go"
+      ],
+      "dependencies": [
+        "m5-2c-lending-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ ./cmd/loopctl/ && go test ./runtime/sched/ -race -count=1 && go run ./cmd/loopctl sched show | grep -q 'reservations=1@90'",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-2e-lending-docs-spec",
+      "title": "M5.2e Document reservations and lending in the runtime docs and spec",
+      "description": "Goal: the reservation rules are written down where M5.3 (preemption) will look.\n\nDo: in docs/runtime/scheduler.md (card m5-1e) add a section '## Reserved capacity and lending (M5.2)' that states: the config keys sched.slots and sched.reservations (default one slot at min_priority 90); that reserved slots are the highest slot IDs (slot 1 is the chat slot, as in docs/runtime/engine-callers.md); that the aging cap is now smallest min_priority minus one and that sched.reservation_floor is only the fallback when the list is empty; the Assign rules (qualifying work prefers reserved slots; others use unreserved slots; an idle reserved slot is lent only when nothing qualifying is ready, and the lent task is marked preemptible); and the Reclaim rule (a lent slot is taken back when qualifying work is ready and no other slot is idle). Say plainly that Reclaim only names the slots: cancelling the stream and discarding the partial reply is card M5.3, and nothing in loopd calls Assign until M5.5. Update the M5.1 note that said M5.2 will replace reservation_floor. In specs/loopd.md add the two keys sched.slots and sched.reservations to the Configuration line that names the sched.* keys.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/scheduler.md",
+        "specs/loopd.md"
+      ],
+      "dependencies": [
+        "m5-2d-params-from-config",
+        "m5-1e-sched-docs-spec"
+      ],
+      "acceptance_check": "grep -q 'Reserved capacity and lending' docs/runtime/scheduler.md && grep -q 'sched.reservations' specs/loopd.md && go test ./specs/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
     },
     {
       "id": "m5-3-preemption",
