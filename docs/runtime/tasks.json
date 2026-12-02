@@ -828,14 +828,102 @@
       "executor_model": "qwen3.8-27b"
     },
     {
-      "id": "m5-3-preemption",
-      "title": "M5.3 Preemption and anti-thrash rules",
-      "description": "Preempt when the candidate's effective priority exceeds the running task's by priority_gap and the running task has had min_run_ms. Preempting cancels the stream and discards the partial reply. A per-slot swap_budget suspends non-reserved preemption. Ties: warm KV first, then resuming over new, then age.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
-      "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
-      "size": "M",
-      "executor_model": "claude-sonnet-5-5"
+      "id": "m5-3a-preempt-config",
+      "title": "M5.3a Preemption keys in the runtime config",
+      "description": "Goal: the anti-thrash numbers live in the config file, not in code.\n\nDo: in runtime/config/config.go add to the Sched struct (cards m5-1a, m5-2a):\n  PriorityGap int `yaml:\"priority_gap\"`\n  MinRunMs int `yaml:\"min_run_ms\"`\n  SwapBudget int `yaml:\"swap_budget\"`\n  SwapWindowMs int `yaml:\"swap_window_ms\"`\nDefault(): PriorityGap 20 (a chat at 90 may preempt a build at 50 or a fix at 70, never a chat); MinRunMs 30000; SwapBudget 3; SwapWindowMs 600000 (at most 3 non-reserved preemptions per slot in any 10 minutes; 0 means no non-reserved preemption at all). Validate() rejects: PriorityGap < 1; MinRunMs < 0; SwapBudget < 0; SwapWindowMs < 1; error text names the offending key. Zero is legal for MinRunMs and SwapBudget.\nTests in runtime/config/config_test.go: TestPreemptDefaults (20, 30000, 3, 600000), TestPreemptValidateRejects (table: gap 0, min_run -1, budget -1, window 0), TestPreemptZeroBudgetAllowed, TestPreemptOverlayKeepsOthers (a file that sets only priority_gap: 10 keeps the other three).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
+      "dependencies": [
+        "m5-2a-reservations-config"
+      ],
+      "acceptance_check": "go vet ./runtime/config/ && go test ./runtime/config/ -run 'TestPreempt|TestSched|TestReservations|TestDefaultValid' -race",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-3b-preempt-api-tests",
+      "title": "M5.3b sched: Preempt API stub and tests (tests first)",
+      "description": "Goal: write the tests for preemption and the swap budget BEFORE the code. runtime/sched stays pure: no I/O, no clock reads, no goroutines.\n\nDo: create runtime/sched/preempt.go (package sched, no new imports beyond sort and time) with only:\ntype Candidate struct { Task; WarmKV bool; Resuming bool }   // Task is the sched.Task from card m5-1b. WarmKV: the task's KV cache is still in a free-or-lendable slot or restorable cheaply; Resuming: it has run before (new tasks are false)\ntype Running struct { Task string; Slot int; Class string; StartedAt time.Time; Preemptible bool }   // Preemptible: lent into a reserved slot (card m5-2b)\ntype Preemption struct { Candidate string; Slot int; Victim string; Reserved bool }   // Reserved: the slot is reserved and the candidate qualifies for it; it ignores the swap budget\ntype Swaps map[int][]time.Time   // slot ID -> times of recent non-reserved preemptions\n// Params (card m5-1b, m5-2b) gets four new int fields: PriorityGap, MinRunMs, SwapBudget, SwapWindowMs\nfunc SwapsLeft(p Params, now time.Time, s Swaps, slot int) int { return 0 }\nfunc RecordSwap(p Params, now time.Time, s Swaps, slot int) Swaps { return nil }\nfunc Order(p Params, now time.Time, c []Candidate) []Candidate { return nil }\nfunc Preempt(p Params, now time.Time, ready []Candidate, running []Running, slots []Slot, s Swaps) []Preemption { return nil }\nRules (card m5-3c implements them; the tests here pin them):\n- SwapsLeft: SwapBudget minus the number of times in s[slot] with now-t < SwapWindowMs; never below 0.\n- RecordSwap: returns a NEW map (the input is never modified) with now appended to s[slot] and every entry older than the window dropped from all slots.\n- Order: candidates best first: Effective descending (Effective of the embedded Task); ties: WarmKV before cold, then Resuming before new, then earlier ReadySince, then ID ascending. Does not modify its input.\n- Preempt: Candidates are the ready tasks that Assign (card m5-2b) did NOT place; the caller passes only those. Walk Order(ready). For each candidate pick a victim among running tasks not yet chosen: eligible when now-StartedAt >= MinRunMs AND Effective(candidate) >= Base(victim.Class) + PriorityGap. Among eligible victims take the lowest Base(Class); ties: the most recently started (least work to throw away), then lowest Slot. A victim's priority is its BASE (running tasks do not age). One victim per candidate; a victim is chosen once; a candidate with no eligible victim is skipped.\n- Reserved: the victim's slot is in ReservedSlots (card m5-2b) with threshold th and Qualifies(candidate, th) is true, and the victim is Preemptible (lent). That preemption sets Reserved true, is NOT limited by SwapsLeft and does not need the gap (lent work always yields to qualifying work; it still waits MinRunMs unless Preemptible, in which case MinRunMs is ignored).\n- Non-reserved (everything else): allowed only while SwapsLeft(slot) > 0 counting the preemptions already chosen in this call for that slot; otherwise the victim is not eligible.\n- The result is ordered by the candidate order. Preempt never modifies its inputs.\nCreate runtime/sched/preempt_test.go (package sched), Params from sched_test.go plus Reservations [{1,90}], PriorityGap 20, MinRunMs 30000, SwapBudget 2, SwapWindowMs 600000. Start EVERY test with t.Skip(\"enabled by card m5-3c\"). Tests:\n- TestSwapsLeft: budget 2, none recorded gives 2; one 1 minute ago gives 1; two gives 0; two recorded 11 minutes ago give 2; other slots do not count.\n- TestRecordSwapImmutable: input map unchanged; entries older than the window dropped from every slot.\n- TestOrderWarmBeforeCold: equal Effective, one WarmKV: warm first.\n- TestOrderResumingBeforeNew: equal Effective, neither warm, one Resuming: resuming first.\n- TestOrderThenAgeThenID: all else equal: earlier ReadySince, then ID.\n- TestOrderEffectiveBeatsWarm: a higher Effective cold task beats a lower warm one.\n- TestPreemptGapMet: chat (90) ready, build (50) running 60 s, slot 0 not reserved: [{chat,0,build,false}].\n- TestPreemptGapNotMet: fix (70) ready, fix (70) running 60 s: nil (70 < 90); and fix ready vs build (50) running 60 s: preempts (70 >= 50+20, boundary inclusive).\n- TestPreemptMinRun: chat ready, build running 10 s: nil; at 30 s: preempts (boundary inclusive).\n- TestPreemptNeverEqualOrHigher: chat ready, chat running 60 s: nil.\n- TestPreemptAgedCandidateUsesEffective: a build aged to 70 effective (20 min at 1/min) ready vs a running build (base 50) for 60 s: preempts, because the candidate's Effective, not its base, is compared.\n- TestPreemptLowestVictimFirst: two running (fix, build), one chat ready: victim is build.\n- TestPreemptVictimTieMostRecentStart: two builds, started 60 s and 120 s ago: the 60 s one.\n- TestPreemptOneVictimOnce: two chats ready, one build running: one preemption only.\n- TestPreemptBudgetSuspends: budget 2 with 2 recorded on slot 0: nil; slot 1 with none recorded: allowed.\n- TestPreemptBudgetPerSlotChoice: SwapBudget 1, one swap already recorded on slot 0, builds running on slots 0 and 2 (slots 0,2 unreserved), one chat ready: the victim is on slot 2.\n- TestPreemptReservedIgnoresBudget: slot 1 reserved, build lent (Preemptible) running 5 s, chat ready, budget exhausted on slot 1: [{chat,1,build,true}].\n- TestPreemptReservedNotLentUsesBudget: slot 1 reserved, running build NOT Preemptible: normal rules, Reserved false.\n- TestPreemptDeterministicNoMutate: the same input 100 times gives the same output; ready, running and the Swaps map unchanged.\nIf a test description above contradicts a rule, the rule wins.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/preempt.go",
+        "runtime/sched/preempt_test.go"
+      ],
+      "dependencies": [
+        "m5-2c-lending-impl",
+        "m5-3a-preempt-config"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ && go test ./runtime/sched/ -race -count=1 && go test ./runtime/sched/ -v -run 'Swaps|RecordSwap|Order|Preempt' | grep -c SKIP | grep -q 19",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-3c-preempt-impl",
+      "title": "M5.3c Implement SwapsLeft, RecordSwap, Order and Preempt",
+      "description": "Goal: make the m5-3b tests pass.\n\nDo: in runtime/sched/preempt.go replace the four stub bodies with the rules written on card m5-3b. Use sort.SliceStable on copies; never modify inputs. Use Effective, Base, ReservedSlots and Qualifies from sched.go. Remove every t.Skip(\"enabled by card m5-3c\") line from runtime/sched/preempt_test.go. Do not add imports beyond sort and time. Do not change any signature. If a test contradicts a written rule, the rule wins: fix the test and say so in a comment on the card.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/preempt.go",
+        "runtime/sched/preempt_test.go"
+      ],
+      "dependencies": [
+        "m5-3b-preempt-api-tests"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ && go test ./runtime/sched/ -race -count=1 && ! go test ./runtime/sched/ -v | grep -q SKIP",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-3d-preempt-params",
+      "title": "M5.3d Build the preemption keys into sched.Params and show them in loopctl",
+      "description": "Goal: the config's preemption keys reach sched.Params in one place.\n\nDo: in runtime/sched/fromconfig.go (cards m5-1d, m5-2d) make FromConfig copy Sched.PriorityGap, MinRunMs, SwapBudget and SwapWindowMs into the matching Params fields. Add one more line to Params.Table: 'preempt gap=<n> min_run_ms=<n> swap_budget=<n>/<swap_window_ms>ms' (default: 'preempt gap=20 min_run_ms=30000 swap_budget=3/600000ms'). Update the m5-1d/m5-2d table test to the extra line. 'loopctl sched show' in cmd/loopctl/main.go already prints Table; change it only if it does not. Tests in runtime/sched/fromconfig_test.go: TestFromConfigPreempt (defaults arrive), TestTablePreemptLine.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/sched/fromconfig.go",
+        "runtime/sched/fromconfig_test.go",
+        "cmd/loopctl/main.go"
+      ],
+      "dependencies": [
+        "m5-3c-preempt-impl",
+        "m5-2d-params-from-config"
+      ],
+      "acceptance_check": "go vet ./runtime/sched/ ./cmd/loopctl/ && go test ./runtime/sched/ -race -count=1 && go run ./cmd/loopctl sched show | grep -q 'preempt gap=20 min_run_ms=30000 swap_budget=3/600000ms'",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-3e-loop-preempt",
+      "title": "M5.3e Loop.Preempt: cancel the stream and discard the partial reply",
+      "description": "Goal: the loop can stop a tick that is mid-stream and put the job back to ready with nothing recorded from the aborted reply.\n\nDo: in runtime/loop/tick.go: add `var ErrPreempted = errors.New(\"loop: tick preempted\")` and a Loop field 'preempt map[string]context.CancelCauseFunc' guarded by a new mutex 'preemptMu' (add both to the Loop struct in loop.go; initialise the map lazily). In tick(), right after Acquire succeeds, derive 'ctx, cancel := context.WithCancelCause(ctx)', register cancel under jobID, and on return unregister and call cancel(nil). Add\nfunc (l *Loop) Preempt(jobID string) bool\nwhich cancels that job's tick with cause ErrPreempted and returns true; false when the job has no tick in its model round (unknown job, or the tick already past ask). Unregister the job right after l.ask returns (a tick past the model round cannot be preempted: its reply is already checkpointed or being checkpointed).\nWhen l.ask returns an error and context.Cause(ctx) is ErrPreempted: skip the '[runtime] your last reply could not be used' note, call giveBack() (the slot goes back with oldTokens, the job goes to ready), set outcome to a new const tickOutcomePreempted = \"preempted\" in metrics.go, and return ErrPreempted. Nothing from the partial reply is written: no message, no op, no token count. In Step (loop.go) treat errors.Is(err, ErrPreempted) like slot.ErrNoSlot's sibling: not an error, the job stays in the ready list, return false, nil. Add 'preempted' to the outcome label list wherever metrics.go lists outcomes.\nTests in runtime/loop/preempt_test.go (package loop, use runtime/engine/fake with a stream that blocks after two chunks): TestPreemptMidStream (Preempt returns true; job status Ready; Store has no new assistant message; no '[runtime]' note appended; slot released with the old token count; Step returned false,nil), TestPreemptNoTickReturnsFalse, TestPreemptAfterAskReturnsFalse (tool_calls tick already checkpointed), TestPreemptedTickCounted (metric outcome 'preempted' is 1), TestPreemptThenResubmit (the next Step runs the job to its normal outcome).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/tick.go",
+        "runtime/loop/loop.go",
+        "runtime/loop/metrics.go",
+        "runtime/loop/preempt_test.go"
+      ],
+      "dependencies": [
+        "m3-4c-loop-events",
+        "m2-3b-slot-manager-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1 -run 'TestPreempt' && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m5-3f-preempt-docs-spec",
+      "title": "M5.3f Document preemption and anti-thrash in the runtime docs and spec",
+      "description": "Goal: the preemption rules are written down where M5.5 (which wires them into loopd) will look.\n\nDo: in docs/runtime/scheduler.md add a section '## Preemption and anti-thrash (M5.3)' that states: the four config keys sched.priority_gap, sched.min_run_ms, sched.swap_budget, sched.swap_window_ms with defaults (20, 30000, 3, 600000); the Preempt rule (candidate effective priority at least the victim's BASE plus the gap, victim has run min_run_ms; running tasks do not age); victim choice (lowest base, then most recently started); the candidate order (effective, warm KV, resuming over new, age, id); the swap budget (per slot, non-reserved preemption only; a reserved slot reclaiming a lent task ignores it and the gap); that preemption cancels the stream and discards the partial reply (Loop.Preempt, ErrPreempted, tick outcome 'preempted'; the job goes back to ready and its warm slot or snapshot is kept so it resumes). Say plainly that nothing in loopd calls Preempt, Assign or Reclaim until M5.5. Add the four keys to the Configuration line of specs/loopd.md that names the sched.* keys, and the 'preempted' tick outcome to the metrics line of the same spec if it lists outcomes.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/scheduler.md",
+        "specs/loopd.md"
+      ],
+      "dependencies": [
+        "m5-3d-preempt-params",
+        "m5-3e-loop-preempt",
+        "m5-2e-lending-docs-spec"
+      ],
+      "acceptance_check": "grep -q 'Preemption and anti-thrash' docs/runtime/scheduler.md && grep -q 'sched.swap_budget' specs/loopd.md && go test ./specs/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
     },
     {
       "id": "m5-4-context-budget",
