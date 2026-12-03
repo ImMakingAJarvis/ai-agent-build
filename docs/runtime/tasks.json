@@ -4373,13 +4373,144 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "m9-7-built-in-chat",
-      "title": "M9.7 Built-in chat that turns a plan into tasks",
-      "description": "Scope with Nathan after M9.6.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "m9-7a-mockup",
+      "title": "M9.7a Mock-up of the chat page",
+      "description": "Goal: static mock-up of the /ui/chat page for Nathan to review before the build cards run (the M4.8 pattern; the page card follows this mock-up).\n\nM9.7 gives loopd a built-in chat: a /ui/chat page where the owner talks to the runtime's own model (its engine, a dedicated slot, streamed server-side; no external LLM, the token never leaves the server). When the owner hands the model a plan (pasted text or a path in the repo), the model splits it into small cards and calls the submit_task tool once per card; each call creates a real runtime task through the same path as POST /v1/tasks (worktree + branch-conflict check + loop hand-off). The reply and each created task stream back to the page as events.\nRead first: docs/runtime/mockups/overview.html, waiting.html, mock.css, scripts/check-mockups.sh, and the M9.6 mock-up set (m9-6a) for the current nav.\nDo: add docs/runtime/mockups/chat.html following the mock.css conventions of the existing mock-ups (<section id> per block, no external URLs, no <script>, every time as <time datetime>). The page shows: a header row (session id or 'new session', the slot in use, an as-of stamp); the message list - one <section> per message, owner and model messages visually distinct, each with a <time datetime>; a 'tasks created' strip - one chip per task the model submitted this session (task id + title, linked to the task page); an input row (textarea + Send) with a one-line note that the model may create tasks while it replies and that each one lands in the strip. Extend scripts/check-mockups.sh: add chat.html to the file-existence loop and give it a required-sections check (message list, task strip, input) like overview.html and waiting.html get.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/mockups/chat.html",
+        "scripts/check-mockups.sh"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "acceptance_check": "bash scripts/check-mockups.sh",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m9-7b-chat-core",
+      "title": "M9.7b Chat session core (runtime/chat)",
+      "description": "Goal: the server-side chat session the web page will drive - one session, one engine slot, bounded history, the model reply read to the done chunk.\n\nM9.7 gives loopd a built-in chat: a /ui/chat page where the owner talks to the runtime's own model (its engine, a dedicated slot, streamed server-side; no external LLM, the token never leaves the server). When the owner hands the model a plan (pasted text or a path in the repo), the model splits it into small cards and calls the submit_task tool once per card; each call creates a real runtime task through the same path as POST /v1/tasks (worktree + branch-conflict check + loop hand-off). The reply and each created task stream back to the page as events.\nRead first: runtime/loop/tick.go ask() (prompt build, tool specs, the Chat call, reading the stream to the done chunk), runtime/slot/slot.go (Acquire/Release with a job id), runtime/engine/engine.go (Engine, ChatRequest{Slot, Messages, Tools, CachePrompt}, Message, ToolSpec), runtime/engine/fake (the test engine), runtime/redact.\nDesign: new package runtime/chat.\n- type Deps struct { Engine engine.Engine; Slots *slot.Manager; Redactor *redact.Redactor; MaxMessages int; System string } (MaxMessages 0 = 40; System = the instruction text, m9-7e makes it file-loaded).\n- type Chat struct - a mutex-guarded map of sessions; New(d Deps) *Chat.\n- func (c *Chat) Start(ctx context.Context) (string, error): new id chat-<8 hex>; a slot lease from d.Slots.Acquire(ctx, \"chat:\"+id); the slot stays warm for the session's life.\n- func (c *Chat) Send(ctx context.Context, id, text string) (engine.Message, error): per-session mutex (serial); redact text; append the owner engine.Message{Role: \"user\"}; build [system, history...]; d.Engine.Chat(ctx, engine.ChatRequest{Slot: s.slot, Messages: msgs, Tools: c.tools(id), CachePrompt: true}); read the stream to the done chunk exactly like loop.ask; append the model message; trim history to MaxMessages (the system message is never trimmed). m9-7c adds the tool-call loop and the TaskRef return inside Send.\n- func (c *Chat) Close(id string): Release the lease, drop the session.\n- func (c *Chat) List() []Info: id, slot, message count, created time.\n- func (c *Chat) SetTools(id string, specs []engine.ToolSpec): per-session tool specs (set by m9-7c); a session without tools sends none.\nTest cases in chat_test.go (fake engine, real *slot.Manager with a stub jobs list): TestStartAcquiresSlot (the lease appears in the manager; a second Start takes a different slot), TestSendRoundTripAppendsHistory (owner + model messages land; the request carried the right slot and the system message first), TestSendTrimsHistory (MaxMessages=3: older messages dropped, system kept), TestSendRedactsOwnerText (a secret-shaped string is redacted before the request), TestSendUnknownSession (error, no request to the engine), TestConcurrentSendSerialized (two Sends on one session never interleave), TestCloseReleasesSlot (the lease is gone; a Send after Close errors).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/chat/chat.go",
+        "runtime/chat/chat_test.go"
+      ],
+      "dependencies": [],
+      "acceptance_check": "go test ./runtime/chat/",
       "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m9-7c-submit-tool",
+      "title": "M9.7c The submit_task tool (plan -> tasks)",
+      "description": "Goal: the tool that turns a plan into tasks - the model calls submit_task once per card and each call creates a real runtime task through the same path as POST /v1/tasks.\n\nM9.7 gives loopd a built-in chat: a /ui/chat page where the owner talks to the runtime's own model (its engine, a dedicated slot, streamed server-side; no external LLM, the token never leaves the server). When the owner hands the model a plan (pasted text or a path in the repo), the model splits it into small cards and calls the submit_task tool once per card; each call creates a real runtime task through the same path as POST /v1/tasks (worktree + branch-conflict check + loop hand-off). The reply and each created task stream back to the page as events.\nRead first: runtime/api/submit.go (NewSubmit: worktree create, branch-conflict 409, rollback), runtime/api/write.go (TaskRequest{Title, Instructions, Branch, Workspace, Acceptance, DependsOn}), runtime/chat/chat.go (Send, SetTools), runtime/engine/engine.go (Message.ToolCalls, ToolCall{ID, Name, Arguments}, ToolSpec).\nDesign: in runtime/chat -\n- type SubmitFunc func(req api.TaskRequest) (string, error); cmd/loopd (m9-7g) passes api.NewSubmit(store, ws, loop.Submit), so chat-created tasks get the worktree, the branch-conflict check and the loop hand-off of an API task.\n- type SubmitTask struct { submit SubmitFunc }; func NewSubmitTask(f SubmitFunc) *SubmitTask. Spec() returns engine.ToolSpec{Name: \"submit_task\", Description: \"Create one runtime task from a plan card. Returns the new task id.\", Schema: a JSON schema object {title: string (required), instructions: string (required), acceptance: [string], depends_on: [string]}}.\n- func (t *SubmitTask) Call(ctx context.Context, args json.RawMessage) (string, error): unmarshal; reject an empty title or instructions; call submit; return the task id; an api.ErrConflict (branch conflict) becomes an error the model can read (\"branch X is used by a live job - reword or drop the branch\").\n- Wire into chat.go: a NewChat option WithSubmit(*SubmitTask). Send's turn loop: when a done message has ToolCalls, execute each call (only submit_task is registered; an unknown name gets an error tool message), append engine.Message{Role: \"tool\", ToolCallID: ..., Content: result-or-error} to the history, and call Engine.Chat again - until a message with no ToolCalls or an 8-iteration guard (the guard ends the turn with a note appended to the reply). A successful submit_task is recorded in a per-turn list; Send's signature becomes (engine.Message, []TaskRef, error) with TaskRef{ID, Title string}, and the existing chat_test.go cases are updated for the new signature.\nTest cases in submit_test.go (a fake SubmitFunc records requests; a scripted fake engine per turn): TestCallPassesFieldsThrough (title/instructions/acceptance/depends_on land in TaskRequest, the id is returned), TestCallRejectsEmptyTitle, TestCallConflictSurfaces (ErrConflict -> an error containing \"conflict\"), TestTurnExecutesToolAndContinues (turn 1 replies with a submit_task call, turn 2 plain text: Send executes the tool once, returns the final text + the TaskRef), TestTurnBoundedIterations (an engine that always tool-calls: Send stops at the guard, no infinite loop, the reply carries the note).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/chat/submit.go",
+        "runtime/chat/submit_test.go",
+        "runtime/chat/chat.go"
+      ],
+      "dependencies": [
+        "m9-7b-chat-core"
+      ],
+      "acceptance_check": "go test ./runtime/chat/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m9-7d-chat-api",
+      "title": "M9.7d Chat API: /v1/chat + per-session event stream",
+      "description": "Goal: the HTTP surface the chat page talks to - start a session, send a message, and follow the turn's output (the reply text and each task the model creates) as server-sent events.\n\nM9.7 gives loopd a built-in chat: a /ui/chat page where the owner talks to the runtime's own model (its engine, a dedicated slot, streamed server-side; no external LLM, the token never leaves the server). When the owner hands the model a plan (pasted text or a path in the repo), the model splits it into small cards and calls the submit_task tool once per card; each call creates a real runtime task through the same path as POST /v1/tasks (worktree + branch-conflict check + loop hand-off). The reply and each created task stream back to the page as events.\nRead first: runtime/api/server.go (Deps, Guard, route registration, the redaction rule), runtime/api/sse.go + broker.go (Broker publish/subscribe, the SSE write), runtime/web/web.go eventsProxy (the pattern the page will mirror), runtime/chat/chat.go.\nDesign: runtime/api/chat.go -\n- Deps gains Chat *chat.Chat (nil -> the chat endpoints answer 503).\n- chat.Chat gains an Event func(SessionEvent) field (nil = no events; set by api; SessionEvent{Kind, Session string; Data json.RawMessage}) - chat.go emits one {\"task_created\"} event per successful submit_task during a turn.\n- POST /v1/chat - body {session, message}: an empty session -> Chat.Start; an unknown session -> 404; an empty message -> 400. Both set: run Chat.Send in a goroutine and answer 202 {session, slot} at once. The turn publishes to the Broker: event \"chat\" per model message (done=true on the final one) and event \"chat_done\" {session, reply, tasks} at the end; chat's \"task_created\" events are republished as-is.\n- GET /v1/chat - the session list: [{id, slot, created, messages: count, last: the last 10 messages}] so the page can restore a session.\n- GET /v1/chat/{session}/events - SSE: subscribe to the Broker and forward only this session's events to the client (same pattern as eventsProxy) until the client disconnects.\n- Every served string passes the Redactor (package rule).\nTest cases in chat_test.go (httptest; a real *chat.Chat on the engine/fake + a Broker + a recording SubmitFunc): TestPostCreatesSession (no session -> 202 + a session id), TestPostUnknownSession404, TestPostEmptyMessage400, TestGetListsSessions (start, send, list: id/slot/message count + last messages), TestEventsStreamChatDone (the SSE carries task_created + the final chat + chat_done in order, redacted), TestNilChat503.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/api/chat.go",
+        "runtime/api/chat_test.go",
+        "runtime/api/server.go",
+        "runtime/chat/chat.go"
+      ],
+      "dependencies": [
+        "m9-7b-chat-core",
+        "m9-7c-submit-tool"
+      ],
+      "acceptance_check": "go test ./runtime/api/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m9-7e-plan-instructions",
+      "title": "M9.7e The plan-to-tasks instructions",
+      "description": "Goal: the chat's system text - how the model turns a plan into tasks.\n\nM9.7 gives loopd a built-in chat: a /ui/chat page where the owner talks to the runtime's own model (its engine, a dedicated slot, streamed server-side; no external LLM, the token never leaves the server). When the owner hands the model a plan (pasted text or a path in the repo), the model splits it into small cards and calls the submit_task tool once per card; each call creates a real runtime task through the same path as POST /v1/tasks (worktree + branch-conflict check + loop hand-off). The reply and each created task stream back to the page as events.\nRead first: runtime/instructions/load.go (file load, the redactor), runtime/loop/tick.go prompt() (how the loop assembles its system text), runtime/chat/chat.go (Deps.System).\nDo: add runtime/instructions/chat.md - the chat system text. It says: you are the runtime's built-in chat, talking to the owner about the queue; when the owner hands you a plan (pasted text or a path in the repo), read it and split it into small cards the way the runtime splits its own plans (one small change per card, exact files, signatures in the card, one runnable check; a code card names its test file and test cases), then call submit_task once per card in dependency order; report each created task id as you go; never invent a plan the owner did not give you; if an existing task already covers a card, say so and skip it; keep replies short. Wire it: Deps gains Instructions func() (string, error) (cmd/loopd, m9-7g, wires instructions.Load([]string{\"runtime/instructions/chat.md\"}, \"\", redactor)); a nil Instructions falls back to Deps.System; both empty -> the built-in one-paragraph text in chat.go. Test case in chat_test.go: the instruction text lands as the first system message of the engine request (the fake engine records the request).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/instructions/chat.md",
+        "runtime/chat/chat.go",
+        "runtime/chat/chat_test.go"
+      ],
+      "dependencies": [
+        "m9-7b-chat-core"
+      ],
+      "acceptance_check": "go test ./runtime/chat/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m9-7f-chat-page",
+      "title": "M9.7f The /ui/chat page",
+      "description": "Goal: the chat page in the web shell - follows the mock-up (m9-7a) and the overview/waiting page pattern.\n\nM9.7 gives loopd a built-in chat: a /ui/chat page where the owner talks to the runtime's own model (its engine, a dedicated slot, streamed server-side; no external LLM, the token never leaves the server). When the owner hands the model a plan (pasted text or a path in the repo), the model splits it into small cards and calls the submit_task tool once per card; each call creates a real runtime task through the same path as POST /v1/tasks (worktree + branch-conflict check + loop hand-off). The reply and each created task stream back to the page as events.\nRead first: docs/runtime/mockups/chat.html (m9-7a), runtime/web/web.go (the page-set rule, the New mux, eventsProxy), runtime/web/overview.go + templates/overview.html (the page pattern), runtime/web/client.go (Client interface, NewHTTPClient).\nDo: runtime/web/chat.go - the chatPage handler (a template set: layout.html + the chat content template, the rule used by overview/waiting), GET /ui/chat. The page reads its state through the Client: the Client interface gains ChatSessions(ctx) ([]ChatSession, error) (GET /v1/chat), ChatSend(ctx, session, message) (string, error) (POST /v1/chat, returns the session id), and ChatEvents(ctx, session) (io.ReadCloser, error) (GET /v1/chat/{session}/events); NewHTTPClient implements them with the server-side bearer token (the token never reaches the browser). New routes in web.New: GET /ui/chat, POST /ui/chat/send (a thin handler -> Client.ChatSend), GET /ui/chat/events (a proxy like eventsProxy). templates/chat.html follows the mock-up: the message list (owner/model distinct, <time datetime> rendered local via the existing moment snippet), the task strip (a chip per task_created, linked to the task page), the input row. A small inline <script> in chat.html (about 40 lines, no external URLs): on Send, fetch POST /ui/chat/send, then open an EventSource on /ui/chat/events?session= and append model messages + task chips; on load, GET the sessions and restore the last one. A 'Chat' link in the layout.html nav. The loopback-only guard applies as with the rest of /ui/.\nTest cases in runtime/web/chat_test.go (a fake Client): TestChatPageRendersEmpty (no sessions: the new-session state), TestChatPageRendersSession (messages + task chips present, times as <time datetime>), TestChatEventsProxyStreams (a fake SSE body is forwarded to the loopback client), TestNonLoopback403 (the chat routes reject a non-loopback peer like the rest of /ui/).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/web/chat.go",
+        "runtime/web/chat_test.go",
+        "runtime/web/templates/chat.html",
+        "runtime/web/templates/layout.html",
+        "runtime/web/client.go",
+        "runtime/web/web.go"
+      ],
+      "dependencies": [
+        "m9-7a-mockup",
+        "m9-7d-chat-api"
+      ],
+      "acceptance_check": "go test ./runtime/web/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m9-7g-loopd-wiring",
+      "title": "M9.7g Wire the chat into loopd",
+      "description": "Goal: loopd builds the chat and the API serves it.\n\nM9.7 gives loopd a built-in chat: a /ui/chat page where the owner talks to the runtime's own model (its engine, a dedicated slot, streamed server-side; no external LLM, the token never leaves the server). When the owner hands the model a plan (pasted text or a path in the repo), the model splits it into small cards and calls the submit_task tool once per card; each call creates a real runtime task through the same path as POST /v1/tasks (worktree + branch-conflict check + loop hand-off). The reply and each created task stream back to the page as events.\nRead first: cmd/loopd/main.go (the deps struct, handler(), where api.Deps and the web client are built), runtime/api/submit.go (NewSubmit's signature), runtime/instructions/load.go.\nDo: in main.go - ch := chat.New(chat.Deps{Engine: eng, Slots: mgr, Redactor: redactor, Instructions: func() (string, error) { return instructions.Load([]string{\"runtime/instructions/chat.md\"}, \"\", redactor) }}) with the WithSubmit(chat.NewSubmitTask(api.NewSubmit(store, ws, loop.Submit))) option; pass ch to api.Deps.Chat. No new config keys: the chat reuses the engine and the slot pool - a session holds one slot while it is open; if the pool is exhausted, Chat.Start errors with 'no free slot' and the page shows it. The web client is HTTP-only (no wiring beyond the existing NewHTTPClient).\nTest case in main_test.go: TestHandlerServesChat (the root handler with a fake engine: POST /v1/chat with the token answers 202 with a session id; GET /ui/chat renders the page; without the token the API route 401s).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/loopd/main.go",
+        "cmd/loopd/main_test.go"
+      ],
+      "dependencies": [
+        "m9-7b-chat-core",
+        "m9-7c-submit-tool",
+        "m9-7d-chat-api",
+        "m9-7e-plan-instructions",
+        "m9-7f-chat-page"
+      ],
+      "acceptance_check": "go build ./... && go test ./cmd/loopd/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m9-7h-spec-docs",
+      "title": "M9.7h Specs and docs for the chat",
+      "description": "Goal: specs/loopd.md stays true.\n\nM9.7 gives loopd a built-in chat: a /ui/chat page where the owner talks to the runtime's own model (its engine, a dedicated slot, streamed server-side; no external LLM, the token never leaves the server). When the owner hands the model a plan (pasted text or a path in the repo), the model splits it into small cards and calls the submit_task tool once per card; each call creates a real runtime task through the same path as POST /v1/tasks (worktree + branch-conflict check + loop hand-off). The reply and each created task stream back to the page as events.\nDo: add to specs/loopd.md - Interfaces: POST /v1/chat (create-or-send; 202 {session, slot}), GET /v1/chat (the session list with the last 10 messages), GET /v1/chat/{session}/events (SSE: chat / task_created / chat_done), the /ui/chat page + POST /ui/chat/send + GET /ui/chat/events; the submit_task tool (schema: title, instructions, acceptance, depends_on; the same path as POST /v1/tasks - worktree, branch-conflict 409, loop hand-off). Data: session state is in memory only (a restart drops sessions; the tasks survive - they are store rows). Failure modes: no free slot (Start fails, the page says so), a branch conflict (the model sees the error text and can reword), the 8-iteration tool guard (the turn ends with a note), a closed session (404 on send).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "specs/loopd.md"
+      ],
+      "dependencies": [
+        "m9-7g-loopd-wiring"
+      ],
+      "acceptance_check": "go test ./specs/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m9-7i-live-gate",
+      "title": "M9.7i Live gate: a plan into tasks on the running loopd",
+      "description": "Goal: prove the feature end-to-end on the live runtime; Sonnet runs and judges this.\n\nM9.7 gives loopd a built-in chat: a /ui/chat page where the owner talks to the runtime's own model (its engine, a dedicated slot, streamed server-side; no external LLM, the token never leaves the server). When the owner hands the model a plan (pasted text or a path in the repo), the model splits it into small cards and calls the submit_task tool once per card; each call creates a real runtime task through the same path as POST /v1/tasks (worktree + branch-conflict check + loop hand-off). The reply and each created task stream back to the page as events.\nDo: on the running loopd (reachable from the LAN after m9-6n's TLS + login; until then, loopback on the box): drain the runtime first (POST /v1/drain) so the created tasks stay ready and the loop does not start building them. Open /ui/chat, start a session, paste a 4-card mini plan (small docs-only changes to this repo, e.g. four one-line spec edits). Verify: the model calls submit_task per card; all four tasks land in the store (the task list / task pages) with worktrees; the chat strip shows all four ids; closing the session frees the slot (the slot readout no longer shows the chat:<id> lease); the loop's own job was never disturbed. Then clean up: stop the four tasks (the API write path) and remove their worktrees, and undo the drain so the loop can claim work again. Post the evidence (a session transcript excerpt + the four task ids + the slot readouts before/after) as a comment on the card and on ELR-74. If the model does not split into 4 clean cards or a task fails to land, post the transcript and mark the gate failed with the reason - do not fix code in this card.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [],
+      "dependencies": [
+        "m9-7h-spec-docs"
+      ],
+      "acceptance_check": "the gate's evidence comment is on the card / ELR-74 (no automated command - Sonnet runs and judges this)",
+      "size": "S",
       "executor_model": "claude-sonnet-5-5"
     },
     {
