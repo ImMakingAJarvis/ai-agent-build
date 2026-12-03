@@ -2665,12 +2665,146 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "m7-3-unified-budget",
-      "title": "M7.3 One memory budget for weights and snapshots",
-      "description": "Extend the ledger with holders for snapshots and for swapped-out weights. Snapshots go to disk first, weights are evicted last. Lock resident weights in memory if the engine supports it (M0.3).\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "m7-3a-memory-config",
+      "title": "M7.3a memory cap and lock_weights in the runtime config",
+      "description": "Goal: the two keys that switch the unified memory budget on and declare the engine's weight locking. Read first: runtime/config/config.go (the Config struct, Default, Validate, YAML) and runtime/config/config_test.go.\n\nDesign in one paragraph (all M7.3 cards follow it): one budget for everything the runtime keeps in RAM - the snapshot tier (M7.2) and model weights. The ledger (runtime/ledger, new in M7.3) holds two kinds of holders: snapshot holders (RAM files the snaptier store tracks; the fallback is the disk copy) and weight holders (model files in the page cache; the fallback is the file itself on disk). The resident weight - the model the engine has loaded - is pinned: it is never a victim, and when the engine locks its weights in memory (Caps.MLock, declared by config because llama.cpp exposes no API for its startup flags) the OS cannot page it out either. While usage exceeds memory.cap_mb, the ledger evicts in a fixed order: snapshots first (remove the RAM file, keep the disk copy), weights last (fadvise DONTNEED drops the model file's page-cache pages; the next load re-reads from disk at the M0.3 reload cost). A holder without a fallback is never evicted, so a pass may stop with usage still over the cap.\n\nDo: in runtime/config/config.go add a Memory struct to Config: field CapMB int with the yaml tag cap_mb (one budget for snapshots and swapped weights, MiB; 0 means no cap) and LockWeights bool with the yaml tag lock_weights (the engine locks the resident weights in memory - mlock - see Caps.MLock, card m7-3f). Default(): CapMB 32768 - 32 GiB, over this box's brain weights (~18.5 GB VRAM resident, docs/runtime/measurements.md) plus the 2.2 GB largest snapshot measured there, and under the ~61 GiB /dev/shm; LockWeights true. Validate(): CapMB must not be negative; the error names the key, e.g. `memory.cap_mb: -1 is negative`.\nTests (append to config_test.go): TestMemoryCapDefault (CapMB 32768, LockWeights true, Validate nil), TestMemoryCapOverlay (a file with memory: {cap_mb: 100, lock_weights: false} loads both; the other sections keep their defaults), TestMemoryCapZero (0 loads, Validate nil), TestMemoryCapNegative (Validate refuses -1 and names memory.cap_mb).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
+      "dependencies": [
+        "m7-1a-config-keys"
+      ],
+      "acceptance_check": "go vet ./runtime/config/ && go test ./runtime/config/ -count=1 && go run ./cmd/loopctl config show | grep -q cap_mb",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-3b-ledger-api-tests",
+      "title": "M7.3b ledger: Kind, Holder, New, Put, SetCap and the tests (tests first)",
+      "description": "Goal: the ledger package and its full test suite, written before the implementation (the tests are skipped until card m7-3c). Read first: the cap pass card m7-2c adds to runtime/snaptier/store.go (the order and the waiting rule this ledger generalizes) and runtime/engine/engine.go (the Caps struct card m7-3f extends).\n\nDo: create runtime/ledger/ledger.go, package ledger, with exactly this API (card m7-3c implements the pass; do not change these signatures):\n\n    type Kind int\n    const (\n        KindSnapshot Kind = iota // RAM snapshot file; evicted to the disk tier first\n        KindWeight               // model file in the page cache; evicted last\n    )\n\n    type Holder struct {\n        Name     string    // snapshot name for snapshots; model file path for weights\n        Kind     Kind\n        Bytes    int64\n        Touch    time.Time // last use; the pass evicts the least recently touched\n        Resident bool      // weight: locked in the engine; never a victim\n        Fallback bool      // a cheaper copy exists (snapshot on disk / weight file on disk)\n    }\n\n    type Evictors struct {\n        Snapshot func(name string) (int64, error) // remove the RAM file, keep the disk copy; bytes freed\n        Weight   func(path string) (int64, error) // drop the file's page-cache pages; bytes freed\n    }\n\n    type Stats struct{ EvictedSnapshots, EvictedWeights, EvictErrors int64; FreedBytes int64 }\n\n    func New(capBytes int64, ev Evictors) *Ledger // capBytes 0 = no cap\n    func (l *Ledger) SetCap(bytes int64)  // a lower cap runs the pass at once\n    func (l *Ledger) Put(h Holder)        // upsert by Name (an empty Name is ignored); runs the pass\n    func (l *Ledger) Touch(name string)   // refresh LRU position; unknown names ignored\n    func (l *Ledger) Drop(name string)    // holder left on its own; unknown names ignored\n    func (l *Ledger) Usage() int64\n    func (l *Ledger) Cap() int64\n    func (l *Ledger) Holders() []Holder   // a copy, sorted by name\n    func (l *Ledger) Stats() Stats\n\nThe pass (implemented by m7-3c): while Usage() > Cap() and Cap() > 0, pick the least recently touched holder that is not Resident and has a Fallback, KindSnapshot before KindWeight, and call its class's evictor with h.Name; on success remove the holder, add the freed bytes to Stats.FreedBytes and count the eviction in the matching counter; on error count Stats.EvictErrors and skip that holder for the rest of the pass; with no candidate left, stop.\nTests (runtime/ledger/ledger_test.go, each starting with t.Skip(\"enabled by card m7-3c\")): TestEvictSnapshotsBeforeWeights (one snapshot and one weight over the cap: the snapshot's evictor is called, the weight's is not), TestWeightsEvictedAfterSnapshots (with no snapshot left, the weight's evictor is called), TestResidentNeverEvicted (a Resident weight with a fallback is never chosen), TestNoFallbackNeverEvicted (a fallback-less holder is never chosen and stops the pass), TestEvictErrorSkipsHolder (a failing evictor is counted in EvictErrors and its holder is skipped; a second, healthy holder of the same kind is still evicted), TestSetCapTriggersPass (lowering the cap below usage evicts at once), TestPutUpsertUsage (Put twice under the same name: Usage counts it once), TestTouchRefreshesLRU (a touched holder is evicted before a less recently touched one), TestDropAndHoldersSorted (Drop removes; Holders returns a name-sorted copy that mutations do not affect), TestCapZeroNeverEvicts (no cap, no evictor call), TestPutIgnoresEmptyName.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/ledger/ledger.go",
+        "runtime/ledger/ledger_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "acceptance_check": "go vet ./runtime/ledger/ && go test ./runtime/ledger/ -count=1 && go test ./runtime/ledger/ -v | grep -c SKIP | grep -q 11",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-3c-ledger-impl",
+      "title": "M7.3c Implement the ledger: the pass, the order, the stats",
+      "description": "Goal: make every m7-3b test pass without changing its signatures. Read first: runtime/ledger/ledger.go (the API and the pass rule from card m7-3b) and runtime/ledger/ledger_test.go (the expected behaviour).\n\nDo: in runtime/ledger/ledger.go implement the Ledger - a mutex-guarded map from name to Holder, the usage total, the cap and the stats. Put upserts and runs the pass; SetCap lowers the cap and runs the pass; Touch refreshes the Touch time; Drop deletes. The pass follows card m7-3b's rule exactly: least recently touched, not Resident, Fallback, KindSnapshot before KindWeight; a failed evictor is counted in Stats.EvictErrors and its holder is skipped for the rest of the pass. Remove the t.Skip lines from runtime/ledger/ledger_test.go. If a test contradicts the pass rule, the rule wins: fix the test and say so in the card's comments.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/ledger/ledger.go",
+        "runtime/ledger/ledger_test.go"
+      ],
+      "dependencies": [
+        "m7-3b-ledger-api-tests"
+      ],
+      "acceptance_check": "go vet ./runtime/ledger/ && go test ./runtime/ledger/ -race -count=3 && ! go test ./runtime/ledger/ -v | grep -q SKIP",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-3d-weight-evictor",
+      "title": "M7.3d weights: Forget drops page-cache pages (fadvise DONTNEED)",
+      "description": "Goal: the weight-side evictor the ledger calls: drop a model file's page-cache pages without touching the file. Read first: the M0.3 numbers in docs/runtime/measurements.md (what a re-read from disk costs - the eviction is only worthwhile because the re-read is the price) and the Evictors.Weight contract in runtime/ledger/ledger.go.\n\nDo: create runtime/ledger/weights.go with:\n\n    // Forget drops the page-cache pages of path with fadvise\n    // POSIX_FADV_DONTNEED so the OS can reclaim them; it never touches the\n    // file itself. It returns the file size (the bytes the kernel may free)\n    // and an error if the file cannot be opened.\n    func Forget(path string) (int64, error)\n\nOpen the file read-only, fadvise the whole range (offset 0, len -1, syscall.POSIX_FADV_DONTNEED), close, and return the size from the stat. Linux-only is fine: the runtime runs on this box.\nTests (runtime/ledger/weights_test.go): TestForgetKeepsFile (write a 4 MiB file, read it fully so its pages are cached, Forget returns (size, nil), the file is intact - same size and same sha256), TestForgetMissing (a path that does not exist returns an error and 0).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/ledger/weights.go",
+        "runtime/ledger/weights_test.go"
+      ],
+      "dependencies": [],
+      "acceptance_check": "go vet ./runtime/ledger/ && go test ./runtime/ledger/ -run 'Forget' -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-3e-store-holders-evictram",
+      "title": "M7.3e snaptier: Holders and EvictRAM for the ledger",
+      "description": "Goal: the store side of the unified budget: the ledger reads the store's names and evicts one RAM file through the store. Read first: runtime/snaptier/store.go (the per-name state card m7-1d keeps and the cap pass card m7-2c adds) and runtime/snaptier/store_test.go.\n\nDo: in runtime/snaptier/store.go add:\n\n    type Holder struct {\n        Name     string\n        Bytes    int64\n        Touch    time.Time\n        Waiting  bool\n        Fallback bool // a disk copy exists right now\n    }\n    func (s *Store) Holders() []Holder // one per tracked name, sorted by name\n\n    // EvictRAM removes name's RAM file, keeping the disk copy, and returns\n    // the bytes freed. A name without a disk copy is refused (0, nil), like\n    // the cap pass of card m7-2c; bad names return an error.\n    func (s *Store) EvictRAM(name string) (int64, error)\n\nHolders reads the per-name state: bytes, last-touch, the waiting flag, and whether the disk copy is present. EvictRAM is the cap pass's eviction of one named victim: it refuses names that are mid-copy or have no finished disk copy, and updates the per-name state and the store's RAM byte count the way the pass does.\nTests (append to store_test.go): TestHoldersListsTracked (every written name appears with its bytes), TestHoldersWaitingFlag (a Waiting name reports Waiting true), TestHoldersNoDiskCopy (a name whose disk copy is not finished reports Fallback false), TestEvictRAMKeepsDisk (the RAM file goes, the disk copy stays with an unchanged sha256, the bytes are returned), TestEvictRAMRefusesWithoutDiskCopy (chmod the disk dir 0555, defer restoring it; EvictRAM returns (0, nil) and the RAM file stays - the card m7-2c pattern), TestEvictRAMBadName (a name with a path separator returns an error), TestEvictRAMUnknown (an unknown name returns (0, nil)).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/snaptier/store.go",
+        "runtime/snaptier/store_test.go"
+      ],
+      "dependencies": [
+        "m7-2c-budget-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/snaptier/ && go test ./runtime/snaptier/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-3f-engine-mlock-cap",
+      "title": "M7.3f engine: the MLock cap, declared by config",
+      "description": "Goal: the engine says whether the resident weights are locked in memory, so the ledger can trust Resident. Read first: runtime/engine/engine.go (Caps), runtime/engine/llamacpp/client.go (New and Caps) and runtime/engine/fake/fake.go.\n\nWhy a declaration: /props exposes model_path, build_info and is_sleeping, but no startup flags - a llama.cpp server cannot report that it was started with --mlock. The caller declares it, the way it already declares the engine's URL.\n\nDo: (1) in runtime/engine/engine.go add to Caps the field MLock bool with the comment: the backend locks the loaded model's weights in memory (the OS does not page them out); the ledger (M7.3) treats resident weights as pinned when true; llama.cpp exposes no API for startup flags, so the caller declares it (cards m7-3a, m7-3h). (2) in runtime/config/config.go add MLock bool with the yaml tag mlock to the Engine struct - false by default; it declares the engine was started with --mlock. (3) in runtime/engine/llamacpp/client.go: New stays as is; add func (c *Client) WithMLock(mlock bool) *Client, a fluent setter that stores the flag (loopd calls it with cfg.Engine.MLock, card m7-3h); Caps() returns engine.Caps{SlotSave: true, MLock: c.mlock}. (4) in runtime/engine/fake/fake.go add an exported MLock field to the fake engine (zero value false; tests set it).\nTests: in client_test.go - the default is false; WithMLock(true) makes Caps().MLock true. In fake_test.go - the fake reports its MLock field. In config_test.go - the Engine.MLock default is false and an overlay with engine: {mlock: true} loads true.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/engine/engine.go",
+        "runtime/engine/llamacpp/client.go",
+        "runtime/engine/llamacpp/client_test.go",
+        "runtime/engine/fake/fake.go",
+        "runtime/engine/fake/fake_test.go",
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
+      "dependencies": [
+        "m7-3a-memory-config"
+      ],
+      "acceptance_check": "go vet ./runtime/engine/... && go test ./runtime/engine/... ./runtime/config/ -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-3g-ledger-metrics",
+      "title": "M7.3g Prometheus metrics for the ledger",
+      "description": "Goal: the unified budget is visible on the monitoring, the way the snapshot cap is (card m7-2d). Read first: runtime/snaptier/metrics.go (the card m7-1h pattern: Register reads at scrape time, no copied state) and runtime/ledger/ledger.go.\n\nDo: create runtime/ledger/metrics.go with:\n\n    // Register adds the ledger series to reg, reading l at scrape time.\n    func Register(l *Ledger, reg prometheus.Registerer)\n\nSeries: loopd_memory_usage_bytes (gauge, Usage), loopd_memory_cap_bytes (gauge, Cap), loopd_memory_evicted_snapshots_total, loopd_memory_evicted_weights_total, loopd_memory_evict_errors_total, loopd_memory_freed_bytes_total (counters, from Stats).\nTests (runtime/ledger/metrics_test.go): TestRegisterLedgerSeries (all six series exist on reg and read 0 for an empty ledger), TestRegisterLedgerCounts (a ledger with fake evictors and three holders over the cap evicts two; at scrape time the evicted counters and loopd_memory_freed_bytes_total read the right values).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/ledger/metrics.go",
+        "runtime/ledger/metrics_test.go"
+      ],
+      "dependencies": [
+        "m7-3c-ledger-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/ledger/ && go test ./runtime/ledger/ -run 'TestRegister' -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-3h-loopd-wire",
+      "title": "M7.3h loopd: build the ledger and feed it snapshots and weights",
+      "description": "Goal: the unified budget runs in loopd: snapshots and weights land in the ledger, the ledger evicts. Read first: cmd/loopd/tiers.go (buildTiers, card m7-2f), cmd/loopd/main.go (newDeps), runtime/snaptier/store.go (Holders, EvictRAM, card m7-3e), runtime/ledger/ledger.go (card m7-3c), runtime/ledger/weights.go (Forget, card m7-3d) and the memory keys (cards m7-3a, m7-3f).\n\nDo: create cmd/loopd/ledger.go with:\n\n    // buildLedger wires the unified memory budget. A zero cap (the key is\n    // off) returns nil and leaves the store's own cap (M7.2) in charge.\n    func buildLedger(cfg config.Config, eng engine.Engine, store *snaptier.Store,\n                     reg prometheus.Registerer, tick time.Duration) *ledger.Ledger\n\nWhen cfg.Memory.CapMB > 0: build ledger.New(int64(cfg.Memory.CapMB)<<20, ledger.Evictors{Snapshot: store.EvictRAM, Weight: ledger.Forget}), call store.SetCap(0) so the store's own pass (card m7-2c) steps aside, ledger.Register it, and start a goroutine (stopped through a done channel; main passes a 1s tick) that each tick: (1) for every h in store.Holders(), Puts ledger.Holder{Name: h.Name, Kind: ledger.KindSnapshot, Bytes: h.Bytes, Touch: h.Touch, Fallback: h.Fallback} - with Touch set to the zero time when h.Waiting, so a waiting snapshot is evicted before a non-waiting one (the card m7-2e rule, carried into the ledger's order) - and Drops names that disappeared; (2) tracks the engine's model in a lastModel: when eng.Info() succeeds and its ModelFile differs from lastModel, Put the old path {Kind: ledger.KindWeight, Resident: false, Fallback: true, Bytes: its stat size} (swapped out - its pages are reclaimable) and remember the new path; then, if the ledger holds no Resident holder for the current ModelFile (first sight, or the engine came back from a swap window), Put {Kind: ledger.KindWeight, Resident: true, Touch: now} - a holder that is already Resident is left alone, so the resident weight does not churn the LRU; when eng.Info() fails (engine down, e.g. the swap window) and a resident lastModel is tracked, Put it with Resident: false - its pages are reclaimable now. In cmd/loopd/main.go: build the llamacpp client with WithMLock(cfg.Engine.MLock) (card m7-3f), call buildLedger after buildTiers, log a start line 'unified memory budget cap=<N>MB mlock=<bool>', and when cfg.Memory.LockWeights is set but eng.Caps().MLock is not, log a warning that the resident weights are not locked and may page out.\nTests (cmd/loopd/ledger_test.go): TestBuildLedgerOff (CapMB 0: nil ledger, the store keeps its own cap), TestBuildLedgerOn (a short tick; a snapshot holder over the cap is evicted - the RAM file goes, the disk copy's sha256 is intact), TestLedgerSwapsResident (a scripted fake engine that switches its ModelFile: the old model's evictor - ledger.Forget on its path - is called, and the new model ends up Resident).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/loopd/ledger.go",
+        "cmd/loopd/ledger_test.go",
+        "cmd/loopd/main.go"
+      ],
+      "dependencies": [
+        "m7-3a-memory-config",
+        "m7-3c-ledger-impl",
+        "m7-3d-weight-evictor",
+        "m7-3e-store-holders-evictram",
+        "m7-3f-engine-mlock-cap",
+        "m7-3g-ledger-metrics",
+        "m7-2f-loopd-wire"
+      ],
+      "acceptance_check": "go build ./cmd/loopd/ && go vet ./cmd/loopd/ && go test ./cmd/loopd/ -run 'TestBuildLedger|TestLedger' -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-3i-gate-live",
+      "title": "M7.3i Gate: the unified budget evicts snapshots first, weights last, on the box",
+      "description": "Goal: show M7.3 working on the running system, on the path the owner uses. This card is run by sonnet, not the local model. M7.2 (card m7-2h) must be live first: the tiers must be running on the box. If any step cannot run this round, the card is NOT done: put NOT VERIFIED LIVE: <what, why> as the first line of the section and queue the verifying round.\n\nDo, in order: (1) rebase epics/ELR-1 on origin/main and deploy as m7-1m did (install_loopd.sh; the engine recreation is already behind you - rebuild and up loopd only). In config/runtime.yaml set memory.cap_mb just over the resident brain weights (the Q4_K_M weights are 15.3 GiB on disk, ~18.5 GB VRAM resident: use 18000), and engine.mlock to match what the brain container is actually started with - check the real startup args with docker inspect jarvis-engine (the --mlock flag), not a guess. Restart loopd and confirm the start line 'unified memory budget cap=18000MB mlock=...' and, when lock_weights is on but the engine is not mlocked, the warning. (2) Verify the wiring: /metrics shows loopd_memory_usage_bytes at roughly the brain's ModelBytes plus any snapshot usage, and loopd_memory_cap_bytes at the cap. (3) Snapshot first, weights last: run two short loop tasks whose contexts pass the snapshot threshold so two snapshots sit in the tier; with the cap just over the weights, the older snapshot's RAM file leaves /dev/shm/jarvis-slots while its /var/lib/jarvis/slots copy stays - record the name and the sha256 match, and loopd_memory_evicted_snapshots_total goes up by one. (4) The weight path is unit-tested (TestLedgerSwapsResident, card m7-3h): a live weight eviction needs a real model swap, which is out of scope for this gate - say so in the section.\n\nWrite the results under '## Unified memory budget (M7.3)' in docs/runtime/measurements.md: the cap, the usage bytes before and after, the evicted snapshot name, the sha256 match, the mlock line from the loopd start log, and the loopd image build time.",
+      "files": [
+        "docs/runtime/measurements.md",
+        "config/runtime.yaml"
+      ],
+      "dependencies": [
+        "m7-3h-loopd-wire",
+        "m7-2h-gate-live"
+      ],
+      "acceptance_check": "grep -q '## Unified memory budget (M7.3)' docs/runtime/measurements.md && the section names the cap, the usage bytes, the evicted snapshot name, the sha256 match and the mlock line",
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
     },
