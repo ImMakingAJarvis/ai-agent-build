@@ -3315,12 +3315,126 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "m8-6-repo-map",
-      "title": "M8.6 Repo map",
-      "description": "repo_map(paths?, budget_tokens): a compact ranked summary of a workspace (files, top-level symbols, signatures), cached per commit. Go first with the standard library parser; other languages fall back to file names and a regex. Each child brief gets about 2000 tokens of it.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "m8-6a-inventory",
+      "title": "M8.6a repomap: the inventory - the walk, the Go parser, the regex fallback",
+      "description": "Goal: a package that turns a workspace directory into a per-file list of top-level symbols with signatures - Go parsed with the standard library, every other language by a line regex.\n\nRead first: runtime/tools/spill.go (the conventions of a small runtime package), runtime/ops/ops.go (Call.Workspace: the directory a job works in), card ELR-67 (the design summary).\n\n[Design: M8.6 cards m8-6a..h, one design - repo_map(paths?, budget_tokens) is a compact ranked summary of a workspace (files, top-level symbols, signatures), cached per commit. The inventory walks the worktree, skipping .git, node_modules, vendor and the like, binary files and files over 1 MiB; Go files are parsed with the standard library go/parser for top-level funcs, types, consts and vars, and every other language falls back to a line regex for top-level definitions. The ranked text (files by symbol count, then the symbols of each file) is cut to a token budget estimated at 4 chars per token. Mapper.Map caches the inventory as JSON keyed by root plus the git HEAD commit: a second call at the same commit costs nothing, a new commit re-walks once. A child brief (spawn_task, card m8-1b) carries the map of the parent's workspace at about brief_tokens (default 2000), best-effort: a failed map never blocks a spawn.]\n\nDo:\n- New package repomap in runtime/repomap (file repomap.go). `type Symbol struct { Name string; Kind string; Sig string }` - Kind is the keyword that declared the symbol (\"func\", \"type\", \"const\", \"var\", \"def\", \"class\", ...). `type File struct { Path string; Bytes int; Symbols []Symbol }` - Path relative to the root, slash-separated.\n- `func Inventory(root string) ([]File, error)`: filepath.WalkDir over root (a missing root is an error). Prune the directories named .git, .hg, node_modules, vendor, __pycache__, .venv, venv, dist, build, target, .next, coverage. Skip files over 1<<20 bytes and files whose first 8 KiB contain a NUL byte (binary).\n- Go files (extension .go): go/parser.ParseFile with a fresh token.FileSet, the file source, mode 0. A parse error leaves the file listed with no symbols (Bytes still set). Walk the decls: a *ast.FuncDecl gives one Symbol - Name the func name (a method: the name, not the receiver), Kind \"func\", Sig the source line at the decl's start, trimmed and capped at 200 chars; a *ast.TypeDecl gives one Symbol per spec - Kind \"type\", Sig the spec's line the same way; a *ast.GenDecl with Tok const or var gives one Symbol per value-spec name - Kind \"const\" or \"var\", Sig the name's line the same way.\n- Every other text file: for each line with no leading whitespace that matches ^(func|function|fn|def|class|type|interface|trait|impl|struct|enum)\\s+([A-Za-z_][A-Za-z0-9_]*) - one Symbol with Name the capture, Kind the keyword, Sig the whole line trimmed and capped at 200 chars.\n- The result is sorted by Path ascending.\n\nTests (runtime/repomap/repomap_test.go, t.TempDir): a Go file with a free func, a method, a type and a top-level var lists all of them with the right Names, Kinds and a Sig that carries the signature text; a Python file lists its def and class; a JS file lists a function and a class; a .git directory, a NUL-byte file and a 2 MiB file are absent; a file with no symbols is still present with Bytes set; Inventory on a missing root returns an error.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/repomap/repomap.go",
+        "runtime/repomap/repomap_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "acceptance_check": "go build ./... && go test ./runtime/repomap/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-6b-render",
+      "title": "M8.6b repomap: the ranked render with a token budget",
+      "description": "Goal: the inventory becomes one compact ranked text, cut to a token budget.\n\nRead first: runtime/repomap/repomap.go (card m8-6a: File, Symbol, Inventory).\n\n[Design: M8.6 cards m8-6a..h, one design - repo_map(paths?, budget_tokens) is a compact ranked summary of a workspace (files, top-level symbols, signatures), cached per commit. The inventory walks the worktree, skipping .git, node_modules, vendor and the like, binary files and files over 1 MiB; Go files are parsed with the standard library go/parser for top-level funcs, types, consts and vars, and every other language falls back to a line regex for top-level definitions. The ranked text (files by symbol count, then the symbols of each file) is cut to a token budget estimated at 4 chars per token. Mapper.Map caches the inventory as JSON keyed by root plus the git HEAD commit: a second call at the same commit costs nothing, a new commit re-walks once. A child brief (spawn_task, card m8-1b) carries the map of the parent's workspace at about brief_tokens (default 2000), best-effort: a failed map never blocks a spawn.]\n\nDo:\n- In runtime/repomap/render.go: `const DefaultBudget = 2000` - the default budget in tokens, estimated for the rendered text as len(text)/4 rounded up.\n- `func Render(files []File, paths []string, budget int) string`:\n  - paths empty means every file; otherwise a file is kept when its Path equals a prefix or starts with prefix + \"/\" (prefixes are slash-separated and relative, and may name a file).\n  - Rank: files with symbols first, by symbol count descending, then Bytes descending, then Path ascending; files without symbols after, by Path ascending.\n  - The text: a first line \"repo map: N files, M KiB\" (N the kept files, M their total Bytes in whole KiB); a \"files:\" line, then one line per ranked file \"  <Path>  <Bytes> B\" plus \"  <count> syms\" when it has symbols; a \"symbols:\" line, then for each ranked file that has symbols one line per symbol \"  <Path>: <Sig>\".\n  - The budget is checked line by line: when adding the next line would push the estimate past budget, stop and append one last line \"  [cut: F more files, S more symbols]\" counting what was dropped (no cut line when nothing was dropped).\n\nTests (runtime/repomap/render_test.go): files with 0, 2 and 5 symbols render in the order 5, 2, 0; a paths prefix keeps only its subtree; a tiny budget stops early and the cut line names the exact dropped counts; an empty inventory renders just the header line.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/repomap/render.go",
+        "runtime/repomap/render_test.go"
+      ],
+      "dependencies": [
+        "m8-6a-inventory"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/repomap/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-6c-cache",
+      "title": "M8.6c repomap: Mapper.Map, the per-commit cache",
+      "description": "Goal: one call, Map, that walks the workspace once per commit and serves later calls from the cache.\n\nRead first: runtime/repomap/repomap.go and runtime/repomap/render.go (cards m8-6a, m8-6b).\n\n[Design: M8.6 cards m8-6a..h, one design - repo_map(paths?, budget_tokens) is a compact ranked summary of a workspace (files, top-level symbols, signatures), cached per commit. The inventory walks the worktree, skipping .git, node_modules, vendor and the like, binary files and files over 1 MiB; Go files are parsed with the standard library go/parser for top-level funcs, types, consts and vars, and every other language falls back to a line regex for top-level definitions. The ranked text (files by symbol count, then the symbols of each file) is cut to a token budget estimated at 4 chars per token. Mapper.Map caches the inventory as JSON keyed by root plus the git HEAD commit: a second call at the same commit costs nothing, a new commit re-walks once. A child brief (spawn_task, card m8-1b) carries the map of the parent's workspace at about brief_tokens (default 2000), best-effort: a failed map never blocks a spawn.]\n\nDo:\n- In runtime/repomap/mapper.go: `type Mapper struct { CacheDir string; DefaultBudget int; Git func(ctx context.Context, dir string, args ...string) (string, error) }` - a nil Git is exec of the git binary, context-aware, 10 s bound.\n- `func (m *Mapper) Map(ctx context.Context, root string, paths []string, budget int) (string, error)`: budget 0 takes m.DefaultBudget when positive, else DefaultBudget.\n- commit is Git(ctx, root, \"rev-parse\", \"HEAD\") trimmed; when it errors (a non-git root) commit is \"\" and the map is built but never cached.\n- With CacheDir and commit set, the cache file is filepath.Join(CacheDir, the sha256 hex of root + \"\\x00\" + commit + \".json\"): when it exists and unmarshals into []File, the walk is skipped; otherwise Inventory(root) (an error is returned) and the inventory is written back as JSON through a temp file and rename (the directory made as needed) - a cache write that fails is ignored, the map still goes out.\n- The result is Render(files, paths, budget).\n\nTests (runtime/repomap/mapper_test.go, a fake Git): a temp root mapped twice at the same commit returns the same text, and deleting a file from the root in between does not change the second result (the cache served it); a different commit from the fake Git re-walks (the deletion shows up); a failing Git (non-git) still returns the map and leaves no cache file; budget 0 applies the DefaultBudget.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/repomap/mapper.go",
+        "runtime/repomap/mapper_test.go"
+      ],
+      "dependencies": [
+        "m8-6a-inventory",
+        "m8-6b-render"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/repomap/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-6d-tool",
+      "title": "M8.6d the repo_map tool",
+      "description": "Goal: the model can call repo_map(paths?, budget_tokens?) and get the compact map of its workspace back.\n\nRead first: runtime/tools/memory_search.go (a struct tool with injected deps: Spec, Run, the constants), runtime/tools/files.go (the schema, fail, done helpers), runtime/repomap/mapper.go (card m8-6c), runtime/ops/ops.go (Call.Workspace).\n\n[Design: M8.6 cards m8-6a..h, one design - repo_map(paths?, budget_tokens) is a compact ranked summary of a workspace (files, top-level symbols, signatures), cached per commit. The inventory walks the worktree, skipping .git, node_modules, vendor and the like, binary files and files over 1 MiB; Go files are parsed with the standard library go/parser for top-level funcs, types, consts and vars, and every other language falls back to a line regex for top-level definitions. The ranked text (files by symbol count, then the symbols of each file) is cut to a token budget estimated at 4 chars per token. Mapper.Map caches the inventory as JSON keyed by root plus the git HEAD commit: a second call at the same commit costs nothing, a new commit re-walks once. A child brief (spawn_task, card m8-1b) carries the map of the parent's workspace at about brief_tokens (default 2000), best-effort: a failed map never blocks a spawn.]\n\nDo:\n- In a new file runtime/tools/repomap.go: `type RepoMap struct { Mapper *repomap.Mapper }`, `func (t RepoMap) Spec() ops.Spec`: Name \"repo_map\", Class ops.Normal, ExpectFast true, Description \"Compact ranked map of the workspace: files, top-level symbols and signatures; cached per commit\", Schema with optional paths (array of strings) and budget_tokens (integer), nothing required.\n- Run: unmarshal the args (bad JSON is a failed result); root is c.Workspace - empty is a failed result \"no workspace\"; text, err := t.Mapper.Map(ctx, root, a.Paths, a.BudgetTokens); an error is a failed result; otherwise done(text).\n\nTests (runtime/tools/repomap_test.go, a temp workspace with two Go files, a temp Mapper.CacheDir, a fake or real git): the output names both files and carries a func signature; budget_tokens 20 truncates to the cut line; a paths prefix keeps only its file; an empty Workspace fails; bad JSON fails.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/tools/repomap.go",
+        "runtime/tools/repomap_test.go"
+      ],
+      "dependencies": [
+        "m8-6c-cache"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/tools/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-6e-brief",
+      "title": "M8.6e spawn: the child brief carries the repo map",
+      "description": "Goal: a child job's brief ends with the repo map of the parent's workspace, so the child starts oriented.\n\nRead first: runtime/tools/spawn.go (card m8-1b: SpawnTask, NewSpawnTask, packBrief, the child's Spec), runtime/repomap/mapper.go (card m8-6c).\n\n[Design: M8.6 cards m8-6a..h, one design - repo_map(paths?, budget_tokens) is a compact ranked summary of a workspace (files, top-level symbols, signatures), cached per commit. The inventory walks the worktree, skipping .git, node_modules, vendor and the like, binary files and files over 1 MiB; Go files are parsed with the standard library go/parser for top-level funcs, types, consts and vars, and every other language falls back to a line regex for top-level definitions. The ranked text (files by symbol count, then the symbols of each file) is cut to a token budget estimated at 4 chars per token. Mapper.Map caches the inventory as JSON keyed by root plus the git HEAD commit: a second call at the same commit costs nothing, a new commit re-walks once. A child brief (spawn_task, card m8-1b) carries the map of the parent's workspace at about brief_tokens (default 2000), best-effort: a failed map never blocks a spawn.]\n\nDo:\n- On SpawnTask add `Map func(root string) (string, error)` - nil is off: today's behavior, the brief stays the packed brief.\n- In Run, after the packed brief is built and before the child is ingested: when Map is non-nil and the parent's Spec.Workspace is non-empty, call it with the parent's workspace; a returned error or empty text is skipped (the map is best-effort - a failed map never blocks a spawn); otherwise the child's Instructions are the packed brief, a blank line, then the map text.\n\nTests (runtime/tools/spawn_test.go, extending card m8-1b's setup): with Map set to a func that returns a fixed text, the child's instructions are the packed brief plus a blank line plus the text; with Map nil the instructions are exactly the packed brief; with a Map that errors the spawn still succeeds and the child's instructions are the packed brief alone.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/tools/spawn.go",
+        "runtime/tools/spawn_test.go"
+      ],
+      "dependencies": [
+        "m8-1b-spawn-tool",
+        "m8-6c-cache"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/tools/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-6f-wire",
+      "title": "M8.6f config and loopd wiring: the repo_map section, the tool, the brief injection",
+      "description": "Goal: the config names the repo map, and loopd registers the tool and feeds the child briefs.\n\nRead first: runtime/config/config.go (the sections and the defaults set in Load), cmd/loopd/main.go (newDeps: the toolList, the SpawnTask of card m8-1f, agentjob.DataDir), card m8-6d (the tool), card m8-6e (the Map field).\n\n[Design: M8.6 cards m8-6a..h, one design - repo_map(paths?, budget_tokens) is a compact ranked summary of a workspace (files, top-level symbols, signatures), cached per commit. The inventory walks the worktree, skipping .git, node_modules, vendor and the like, binary files and files over 1 MiB; Go files are parsed with the standard library go/parser for top-level funcs, types, consts and vars, and every other language falls back to a line regex for top-level definitions. The ranked text (files by symbol count, then the symbols of each file) is cut to a token budget estimated at 4 chars per token. Mapper.Map caches the inventory as JSON keyed by root plus the git HEAD commit: a second call at the same commit costs nothing, a new commit re-walks once. A child brief (spawn_task, card m8-1b) carries the map of the parent's workspace at about brief_tokens (default 2000), best-effort: a failed map never blocks a spawn.]\n\nDo:\n- config: a section `RepoMap struct { Enabled bool; BriefTokens int; CacheDir string }` with yaml keys repo_map, enabled, brief_tokens, cache_dir; defaults set in Load: Enabled true, BriefTokens 2000, CacheDir empty.\n- In newDeps: the mapper is &repomap.Mapper{CacheDir: cfg.RepoMap.CacheDir, DefaultBudget: cfg.RepoMap.BriefTokens}, and when CacheDir is empty its directory is filepath.Join(agentjob.DataDir(), \"repo-map\"); the toolList gets tools.RepoMap{Mapper: mapper}; the SpawnTask (card m8-1f) gets Map set to a func that calls mapper.Map with the parent's workspace, nil paths and cfg.RepoMap.BriefTokens, when cfg.RepoMap.Enabled, and left nil otherwise.\n\nTests (runtime/config/config_test.go, cmd/loopd/main_test.go): a YAML with repo_map {enabled: false, brief_tokens: 1000, cache_dir: /x} lands on the fields; an absent repo_map gives the defaults (enabled, 2000, empty); the built registry contains repo_map as Normal and ExpectFast; the SpawnTask's Map is non-nil when enabled and nil when repo_map.enabled is false.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go",
+        "cmd/loopd/main.go",
+        "cmd/loopd/main_test.go"
+      ],
+      "dependencies": [
+        "m8-6d-tool",
+        "m8-6e-brief",
+        "m8-1f-wire-loopd"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/config/ ./cmd/loopd/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-6g-docs",
+      "title": "M8.6g Docs: the repo map in the spec and the loop doc",
+      "description": "Goal: the spec and the loop doc state the repo map, its config and what a child brief carries.\n\nRead first: specs/loopd.md (the tool list, Configuration, Data), docs/agent-loop.md (the subtask section, card m8-1), cards m8-6a..f.\n\n[Design: M8.6 cards m8-6a..h, one design - repo_map(paths?, budget_tokens) is a compact ranked summary of a workspace (files, top-level symbols, signatures), cached per commit. The inventory walks the worktree, skipping .git, node_modules, vendor and the like, binary files and files over 1 MiB; Go files are parsed with the standard library go/parser for top-level funcs, types, consts and vars, and every other language falls back to a line regex for top-level definitions. The ranked text (files by symbol count, then the symbols of each file) is cut to a token budget estimated at 4 chars per token. Mapper.Map caches the inventory as JSON keyed by root plus the git HEAD commit: a second call at the same commit costs nothing, a new commit re-walks once. A child brief (spawn_task, card m8-1b) carries the map of the parent's workspace at about brief_tokens (default 2000), best-effort: a failed map never blocks a spawn.]\n\nDo:\n- specs/loopd.md - the tool list: repo_map (paths?, budget_tokens?) - a compact ranked workspace map (files, top-level symbols, signatures), cached per commit. Configuration: the repo_map section - enabled (default true, gates the child-brief injection), brief_tokens (default 2000), cache_dir (default <store>/repo-map). Data: the per-commit cache is a JSON inventory keyed by root and HEAD under cache_dir. Failure modes: a map that cannot be built is skipped - a spawn never fails on the map.\n- docs/agent-loop.md - the subtask section: a child brief is the packed brief plus the repo map of the parent's workspace at about brief_tokens; the repo_map tool is available to the model in any job.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "specs/loopd.md",
+        "docs/agent-loop.md"
+      ],
+      "dependencies": [
+        "m8-6f-wire"
+      ],
+      "acceptance_check": "grep -q repo_map specs/loopd.md && grep -qi 'repo map' docs/agent-loop.md",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-6h-gate-live",
+      "title": "M8.6h Gate: the map on a real repo, the cache, the child brief",
+      "description": "Goal: prove the repo map on the box and record the numbers.\n\nRead first: cards m8-6a..g, docs/runtime/measurements.md (the shape of the M8.x sections), card m8-5f-gate-live (the gate style), specs/loopd.md (the deploy guard).\n\n[Design: M8.6 cards m8-6a..h, one design - repo_map(paths?, budget_tokens) is a compact ranked summary of a workspace (files, top-level symbols, signatures), cached per commit. The inventory walks the worktree, skipping .git, node_modules, vendor and the like, binary files and files over 1 MiB; Go files are parsed with the standard library go/parser for top-level funcs, types, consts and vars, and every other language falls back to a line regex for top-level definitions. The ranked text (files by symbol count, then the symbols of each file) is cut to a token budget estimated at 4 chars per token. Mapper.Map caches the inventory as JSON keyed by root plus the git HEAD commit: a second call at the same commit costs nothing, a new commit re-walks once. A child brief (spawn_task, card m8-1b) carries the map of the parent's workspace at about brief_tokens (default 2000), best-effort: a failed map never blocks a spawn.]\n\nDo:\n- The map: with the dev loopd's code (a small go run against repomap is fine - never the running loopd), Map the real repo checkout at the 2000 budget - record the header line (file count, total KiB), the five ranked files, the rendered character count, and the first-call time versus a second call at the same commit (the cache: the second is a fraction of the first); name the cache file under the store dir.\n- The languages: confirm at least one Python and one JS/TS file appears with symbols from the regex path (not go/parser).\n- The child brief: a spawn through the dev loopd (or SpawnTask with the real Mapper on the real repo) - record that the child's instructions end with the repo map and that it is within about brief_tokens, and that a spawn with the map failing (a workspace that does not exist) still succeeds.\n- Record the timings and the observed outputs in a \"## Repo map (M8.6)\" section of docs/runtime/measurements.md.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/measurements.md"
+      ],
+      "dependencies": [
+        "m8-6g-docs",
+        "m8-5f-gate-live"
+      ],
+      "acceptance_check": "grep -q 'M8.6' docs/runtime/measurements.md",
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
     },
