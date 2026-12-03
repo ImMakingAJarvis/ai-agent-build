@@ -2538,12 +2538,129 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "m7-2-ram-budget",
-      "title": "M7.2 Snapshot RAM budget with least-recently-used eviction",
-      "description": "snapshot_ram_cap_mb. Over the cap, the least recently used snapshots leave RAM once their disk copy exists; snapshots of tasks waiting on an approval go first.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "m7-2a-config-key",
+      "title": "M7.2a snapshot.ram_cap_mb in the runtime config",
+      "description": "Goal: the key that switches the RAM budget on. Read first: runtime/config/config.go (the Snapshot struct card m7-1a adds, and Default, Validate, YAML) and runtime/config/config_test.go.\n\nDesign in one paragraph (all M7.2 cards follow it): the RAM tier is bounded by snapshot.ram_cap_mb. The store already knows every name it holds (card m7-1d's state map); it gains, per name, the RAM file's size and the last time a Written or an Ensure touched it in RAM, plus a waiting flag the loop sets when the task parks on the owner's approval. While the total exceeds the cap, the store evicts - removes the RAM file, keeps the disk copy - the least recently used name that has a finished disk copy and is not mid-copy, and a waiting name goes before any name that is not. Nothing without a disk copy is ever evicted, so the pass stops early and RAM may sit over the cap until the write-behind catches up.\n\nDo: in runtime/config/config.go add the field RamCapMB int with the yaml tag ram_cap_mb to the Snapshot struct card m7-1a defines. Default(): RamCapMB 8192 - 8 GiB, four times the largest snapshot measured (2.2 GB at 100K prompt tokens, docs/runtime/measurements.md) and far under this box's ~61 GiB /dev/shm; 0 means no cap. Do not change the other snapshot defaults. Validate(): RamCapMB must not be negative; the error names the key, e.g. `snapshot.ram_cap_mb: -1 is negative`.\nTests (append to config_test.go): TestSnapshotRamCapDefault (8192, Validate nil), TestSnapshotRamCapOverlay (a file with snapshot: {ram_cap_mb: 100} loads 100; disk_dir and write_behind_queue keep their defaults), TestSnapshotRamCapZero (0 loads, Validate nil), TestSnapshotRamCapNegative (Validate refuses -1 and names snapshot.ram_cap_mb).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
+      "dependencies": [
+        "m7-1a-config-keys"
+      ],
+      "acceptance_check": "go vet ./runtime/config/ && go test ./runtime/config/ -count=1 && go run ./cmd/loopctl config show | grep -q ram_cap_mb",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-2b-budget-api-tests",
+      "title": "M7.2b snaptier RAM budget: SetCap, Waiting and the Stats fields (tests first)",
+      "description": "Goal: fix the budget API and write the tests the next card makes pass. Same pattern as cards m7-1c/m7-1d: stubs that return zero values, tests skipped with t.Skip(\"enabled by card m7-2c\").\n\nRead first: runtime/snaptier/store.go (the Store of card m7-1c and the write-behind state map of card m7-1d) and runtime/snaptier/store_test.go.\n\nDo in runtime/snaptier/store.go:\n// SetCap bounds the RAM tier in bytes: 0 (the zero value) means no cap. A lower cap evicts at once.\nfunc (s *Store) SetCap(bytes int64)\n// Waiting flags name as a task that waits on the owner's approval: the longest waits, so its snapshot is the coldest and is evicted before any less recently used one. Bad names are ignored, like Written.\nfunc (s *Store) Waiting(name string, waiting bool)\nExtend Stats with `RAMBytes, CapBytes, Evictions, EvictionsWaiting int64`: RAMBytes is the sum of the sizes of the files the RAM tier holds, CapBytes the bound (0 = none), Evictions the snapshots evicted from RAM, EvictionsWaiting the share of those that were flagged waiting.\nEviction rule (card m7-2c implements it): while RAMBytes exceeds CapBytes, the victim is the least recently used name that has a file in diskDir and is not mid-copy in the write-behind; names flagged waiting are victims before any name that is not. LRU = the last Written or Ensure that touched the name in RAM. A snapshot with no disk copy is never evicted: the pass stops when no candidate remains, so RAM may sit over the cap until the write-behind catches up.\nTests in runtime/snaptier/store_test.go (t.TempDir; small files - 24 KiB, caps in KiB - the rule is byte-exact, the sizes are test-friendly):\n- TestSetCapEvictsLRU (3 files of 24 KiB, cap 48 KiB, all Flushed so every disk copy exists: the oldest Written is evicted, its disk file survives, RAMBytes 48 KiB, Evictions 1)\n- TestEvictNeedsDiskCopy (chmod diskDir 0555 - and defer it back - before the second Written, so the second copy fails: CopyErrors 1; cap 32 KiB with two 24 KiB files: only the first is a candidate, it is evicted, Evictions 1, the second stays in RAM and RAMBytes is under the cap)\n- TestWaitingEvictedFirst (3 files, all Flushed; Waiting on the NEWEST name: the pass evicts the waiting newest, not the LRU; EvictionsWaiting 1)\n- TestNoCandidateStopsOverCap (2 files, no disk copy - chmod diskDir 0555 before both Written - cap 16 KiB: the pass finds no candidate, RAMBytes stays at 48 KiB, Evictions 0; chmod back, Flush so the copies land, and the next pass evicts)\n- TestCapZeroNeverEvicts (cap 0, any size: nothing is evicted)\n- TestEnsureRAMHitRefreshesLRU (2 files with disk copies; Ensure the older one - a RAM hit - then a cap that fits one: the other is evicted)\n- TestDropFreesRAMBytes (drop a tracked name: RAMBytes drops by its size and it is no longer a candidate)\n- TestWaitingBadNameIgnored (\"../x.bin\": no panic, no state change)\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/snaptier/store.go",
+        "runtime/snaptier/store_test.go"
+      ],
+      "dependencies": [
+        "m7-1e-ensure-drop-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/snaptier/ && go test ./runtime/snaptier/ -count=1 && go test ./runtime/snaptier/ -v | grep -c SKIP | grep -q 8",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-2c-budget-impl",
+      "title": "M7.2c Implement the RAM budget: size and LRU tracking, waiting-first eviction",
+      "description": "Goal: make the m7-2b tests pass.\n\nDo: in runtime/snaptier/store.go implement SetCap and Waiting and the tracking behind them. Extend the per-name state of card m7-1d with the bytes of the RAM file, the time of the last Written or Ensure that touched it in RAM, and the waiting flag. Update the state on Written (size by stat, now), on a RAM hit of Ensure (now) and on a disk-to-RAM copy of Ensure (size, now); remove it on Drop; a stat that finds the file gone untracks the name. Keep the running RAMBytes and CapBytes under the store mutex. evict(): under the mutex, while cap > 0 and RAMBytes > cap, pick the victim as card m7-2b describes (waiting first, then least recently used, only names with a file in diskDir and no copy in flight), remove its RAM file and count it; log each eviction through the standard log package with the name. Call evict() after Written, after a disk-to-RAM Ensure, after each successful write-behind copy (the copy just made its name evictable), in SetCap when the cap goes down, and in Waiting when a name becomes waiting. Remove every t.Skip(\"enabled by card m7-2c\") line from store_test.go. Do not change any m7-1c signature. If a test contradicts a rule written on this card or on m7-2b, the rule wins: fix the test and say so in a comment on the card.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/snaptier/store.go",
+        "runtime/snaptier/store_test.go"
+      ],
+      "dependencies": [
+        "m7-2b-budget-api-tests"
+      ],
+      "acceptance_check": "go vet ./runtime/snaptier/ && go test ./runtime/snaptier/ -race -count=3 && ! go test ./runtime/snaptier/ -v | grep -q SKIP",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-2d-budget-metrics",
+      "title": "M7.2d Prometheus metrics for the RAM budget",
+      "description": "Goal: the owner can see how close the RAM tier is to the cap and how often it evicts.\n\nRead first: runtime/snaptier/metrics.go (card m7-1h: Register reads Stats at scrape time).\n\nDo: in runtime/snaptier/metrics.go extend Register with four more series reading the extended Stats at scrape time: loopd_snapshot_ram_usage_bytes (gauge, RAMBytes), loopd_snapshot_ram_cap_bytes (gauge, CapBytes), loopd_snapshot_ram_evictions_total (counter, Evictions), loopd_snapshot_ram_evictions_waiting_total (counter, EvictionsWaiting). The m7-1h series stay exactly as they are.\nTests in runtime/snaptier/metrics_test.go: TestRegisterBudgetSeries (fresh registry, Register, gather: the four series exist, usage and cap 0), TestRegisterTracksBudget (SetCap 1024, a 600-byte file Written and Flushed, a second 600-byte file Written so the cap is exceeded and the first is evicted, gather: usage 600, cap 1024, evictions 1).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/snaptier/metrics.go",
+        "runtime/snaptier/metrics_test.go"
+      ],
+      "dependencies": [
+        "m7-2c-budget-impl",
+        "m7-1h-snaptier-metrics"
+      ],
+      "acceptance_check": "go vet ./runtime/snaptier/ && go test ./runtime/snaptier/ -run 'TestRegister' -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-2e-loop-waiting-hook",
+      "title": "M7.2e loop: SnapshotWaiting hook on the approval park and decision",
+      "description": "Goal: the loop tells the snapshot budget when a task waits on the owner's approval, so that snapshot can be evicted first. The loop does not import snaptier: one function field.\n\nRead first: runtime/loop/loop.go (Deps), runtime/loop/tick.go (parkForApproval), runtime/loop/approval.go (HandleApprovalDecided), and the fakes in runtime/loop/loop_test.go.\n\nDo: in runtime/loop/loop.go add to Deps:\n// SnapshotWaiting, when set, is told when a job parks on the owner's approval (true) and when the approval is decided (false): the budget evicts a waiting task's snapshot before less recently used ones (M7.2). nil = no budget.\nSnapshotWaiting func(jobID string, waiting bool)\nIn tick.go parkForApproval, after the job is set Waiting/WaitApproval: call it with (jobID, true) when non-nil. In approval.go HandleApprovalDecided, once the guards pass - the approval exists, a decision is recorded, the op still waits on it, the job is not done, failed or parked - call it with (jobID, false) before the approved/denied switch, on both decision paths; the no-op exits return before it.\nTests in runtime/loop/waiting_test.go (a recording func in Deps): TestParkCallsSnapshotWaiting (a park: the hook is called once with true, after the status write), TestApprovalDecidedClearsWaiting (a decided approval: the hook is called with false, once), TestApprovalNoOpNoCall (a pending approval, and a decided one whose job is done: the hook is not called), TestNilHookNoPanic (both paths with the field unset).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/loop.go",
+        "runtime/loop/tick.go",
+        "runtime/loop/approval.go",
+        "runtime/loop/waiting_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -count=1 && go test ./runtime/loop/ -run 'Waiting' -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-2f-loopd-wire",
+      "title": "M7.2f loopd: pass the cap to the store and the waiting hook to the loop",
+      "description": "Goal: loopd turns snapshot.ram_cap_mb into the store's bound and the approval park into the store's waiting flag.\n\nRead first: cmd/loopd/tiers.go (card m7-1i: buildTiers), cmd/loopd/main.go (newDeps builds the slot manager and the loop), runtime/loop/loop.go (Deps.SnapshotWaiting, card m7-2e).\n\nDo: in cmd/loopd/tiers.go change buildTiers to\nfunc buildTiers(cfg config.Config, reg prometheus.Registerer) (slot.Tiers, func(jobID string, waiting bool), func(), error)\n- this supersedes the signature card m7-1i wrote; the one call site is main.go, updated here. When cfg.Snapshot.DiskDir == \"\" return (nil, nil, func(){}, nil). Otherwise: snaptier.New as before, then store.SetCap(int64(cfg.Snapshot.RamCapMB) << 20); snaptier.Register as before; the start log line gains \"cap=<RamCapMB>MB\"; the waiting hook is func(jobID string, waiting bool) { store.Waiting(jobID + \".bin\", waiting) } (the snapshot is named \"<jobID>.bin\", the convention of card m7-1f); the close func is store.Close. In cmd/loopd/main.go newDeps: take the hook from buildTiers and set it on loop.Deps.SnapshotWaiting, with the Tiers on the slot.Config as before.\nTests in cmd/loopd/tiers_test.go: TestBuildTiersOff (empty DiskDir: nil tiers, nil hook), TestBuildTiersCapEvicts (two temp dirs, DiskDir set, RamCapMB 1: a 2 MiB RAM file through the returned Tiers' Written, then the close func: the disk copy exists and the RAM file is gone), TestBuildTiersHookFlagsWaiting (cap 1 MiB, two 1 MiB RAM files Written and Flushed, the hook on the NEWER name, then a third 1 MiB Written: the newer, flagged one is evicted first - assert which RAM file is gone).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/loopd/tiers.go",
+        "cmd/loopd/tiers_test.go",
+        "cmd/loopd/main.go"
+      ],
+      "dependencies": [
+        "m7-2c-budget-impl",
+        "m7-2d-budget-metrics",
+        "m7-2e-loop-waiting-hook",
+        "m7-1i-loopd-wire"
+      ],
+      "acceptance_check": "go build ./cmd/loopd/ && go vet ./cmd/loopd/ && go test ./cmd/loopd/ -run 'TestBuildTiers' -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-2g-docs-spec",
+      "title": "M7.2g Document the RAM budget: loopd spec and runtime docs",
+      "description": "Goal: the docs say what the cap does and what it never touches.\n\nDo: (1) specs/loopd.md: Configuration: snapshot.ram_cap_mb (default 8192 MiB, 0 = no cap) and the eviction rule - over the cap, the least recently used snapshots leave the RAM tier once their disk copy exists, and a snapshot of a task waiting on an approval is evicted before any less recently used one. Data: one line - eviction never removes a disk copy and never touches a snapshot the write-behind has not finished copying. Verify live: the loopd_snapshot_ram_* series. Failure modes: RAM over the cap with nothing evictable (every snapshot still being copied) - the pass stops and RAM sits over the cap until the copies land; a waiting task's snapshot is gone from RAM by design (it restores from disk when the approval is decided). (2) docs/agent-loop.md where card m7-1l added the restore-order paragraph: one sentence on the budget and the waiting-first rule. Keep every claim to what cards m7-2a..f do.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "specs/loopd.md",
+        "docs/agent-loop.md"
+      ],
+      "dependencies": [
+        "m7-2f-loopd-wire",
+        "m7-1l-docs-spec"
+      ],
+      "acceptance_check": "go test ./specs/ -count=1 && grep -q 'ram_cap_mb' specs/loopd.md && grep -q 'loopd_snapshot_ram_' specs/loopd.md",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-2h-gate-live",
+      "title": "M7.2h Gate: the budget evicts LRU and waiting-first, on the box",
+      "description": "Goal: show M7.2 working on the running system, on the path the owner uses. This card is run by sonnet, not the local model. M7.1 (card m7-1m) must be live first: the tiers must be running on the box. If any step cannot run this round, the card is NOT done: put NOT VERIFIED LIVE: <what, why> as the first line of the section and queue the verifying round.\n\nDo, in order: (1) rebase epics/ELR-1 on origin/main and deploy as m7-1m did (install_loopd.sh; the engine recreation is already behind you - rebuild and up loopd only). Set snapshot.ram_cap_mb: 800 in config/runtime.yaml - just over one 8K-token snapshot (589 MB measured), under two. (2) Run two loop tasks whose context passes snapshot_min_tokens and get both into the RAM tier (a second task evicts the first; check the files in /dev/shm/jarvis-slots and loopd_snapshot_ram_usage_bytes). (3) LRU: with two snapshots resident and the cap 800, the older one leaves the RAM tier within seconds of its write-behind copy: its file leaves /dev/shm/jarvis-slots and keeps its copy in /var/lib/jarvis/slots (sha256 equal before the eviction), loopd_snapshot_ram_evictions_total +1, usage back under the cap. (4) Waiting-first: start a task whose next tool call needs an approval (a deny rule that routes to approval, the park of card ELR-107); it parks with a snapshot; run a second task until the cap is exceeded: the waiting task's snapshot - even if it is the newest - is the one evicted (loopd_snapshot_ram_evictions_waiting_total +1). (5) Restore after decision: approve or deny the approval (either way) and let the waiting task resume: its snapshot is back in RAM from disk (loopd_snapshot_tier_restores_total{tier=\"disk\"} +1) and the task continues. (6) Delete the test tasks and test snapshots; leave the cap in place and the brain healthy.\nWrite the results to docs/runtime/measurements.md under '## Snapshot RAM budget (M7.2)': the task ids, the cap, the usage bytes before and after each eviction, the metric values seen, the sha256 match, and the loopd image build time.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/measurements.md",
+        "config/runtime.yaml"
+      ],
+      "dependencies": [
+        "m7-2g-docs-spec",
+        "m7-1m-gate-live"
+      ],
+      "acceptance_check": "grep -q '## Snapshot RAM budget (M7.2)' docs/runtime/measurements.md && the section names the task ids, the cap, the usage bytes before and after, the three metric names and the sha256 match",
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
     },
