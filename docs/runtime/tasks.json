@@ -2057,15 +2057,129 @@
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
     },
-    {
-      "id": "m6-4-capability-ops",
-      "title": "M6.4 Capabilities as operations",
-      "description": "A capability tool whose operation publishes the existing v2 envelope to cap.<name> with the operation id as correlation id and a per-task reply queue; the Result becomes op.done with artifact paths. Capabilities marked needs_brain_out now work from inside a task.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+        {
+      "id": "m6-4a-task-reply-queue",
+      "title": "M6.4a Per-task reply queue: name, declare, consume",
+      "description": "Goal: a capability op of a loop task replies on a per-task queue, so the Result lands on the task's own loopd consumer instead of a switchboard flow queue. This card adds the queue helpers; nothing consumes them yet.\n\nRead first: internal/queue/flow.go (EnsureFlowQueue, PopFlow), internal/queue/loopevents.go (ConsumeLoopEvents \u2014 the delivery contract), internal/queue/dlx.go (declareWithDLX, retryOrDeadLetter, MaxAttempts), internal/queue/encoding.go (DecodeResult), internal/queue/cap.go (CapQueueName, EnsureCapQueue).\n\nDo, in a new file internal/queue/taskreply.go:\n- `// TaskReplyQueue is the per-task reply queue: \"taskreplies.<job-id>\". Capability workers publish the Result to it directly (the reply_to property); the queue is never bound to the tasks exchange \u2014 only the task's own consumer sees it.` `func TaskReplyQueue(jobID string) string { return \"taskreplies.\" + jobID }`\n- `func (c *Conn) EnsureTaskReplyQueue(ctx context.Context, jobID string) error` \u2014 an empty jobID is an error (the name \"taskreplies.\" would never match a real task, so refuse it before touching the broker). Otherwise declare TaskReplyQueue(jobID) durable with the dead-letter args the way EnsureFlowQueue declares its queue (declareWithDLX), but WITHOUT a QueueBind: a capability worker publishes the Result to the queue by name, so an exchange binding would only expose it to other consumers. Re-declaring with identical args is a no-op, safe to call on every publish.\n- `func (c *Conn) ConsumeTaskReplies(ctx context.Context, jobID string, handle func(Result) error) error` \u2014 consume TaskReplyQueue(jobID) with manual ack and prefetch 1, the exact contract of ConsumeLoopEvents in loopevents.go: decode each delivery with DecodeResult (an undecodable body is rejected without requeue \u2014 it dead-letters with a reason; requeuing would loop forever on the same body), then call handle; nil acks the delivery, an error burns the shared delivery budget via retryOrDeadLetter. Returns nil when ctx is done, an error when the delivery channel closes (the queue is durable, the caller reconnects).\n\nTests in a new file internal/queue/taskreply_test.go: TestTaskReplyQueueName (TaskReplyQueue(\"abc\") == \"taskreplies.abc\"; two ids give two distinct names), TestEnsureTaskReplyQueueRejectsEmptyID (error, no broker needed). If the package already has a broker-backed test helper (flow_test.go / *_live_test.go), add TestConsumeTaskRepliesUndecodableDeadLetters (a body DecodeResult rejects is rejected without requeue); if it does not, skip it \u2014 do not add a new test framework.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "internal/queue/taskreply.go",
+        "internal/queue/taskreply_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "acceptance_check": "go vet ./internal/queue/ && go test ./internal/queue/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-4b-loop-cap-results",
+      "title": "M6.4b Loop: per-task result router with per-op deadline",
+      "description": "Goal: the loop receives capability Results for its tasks \u2014 a waiter per op, a consumer per task on taskreplies.<job-id>, and a per-op deadline \u2014 so a Result (or the deadline passing) completes the waiting capability op.\n\nRead first: runtime/loop/loop.go (the Deps struct at ~line 44, deps at ~96, New, HandleOpDone), runtime/ops/ops.go (Result, the agentjob op status constants), internal/queue/taskreply.go (card m6-4a), internal/queue/encoding.go (DecodeResult, the Result status values).\n\nDo, in a new file runtime/loop/capresult.go:\n- `func (l *Loop) AttachCapResult(jobID, opID string, deadline time.Time) (<-chan queue.Result, func())` \u2014 register a waiter for the op under its op id: an unbuffered channel that receives exactly one queue.Result. The returned func removes the waiter and stops the deadline timer. A non-zero deadline starts a timer for time.Until(deadline): when it fires first it delivers queue.Result{CorrelationID: opID, Status: queue.ResultTimeout, Error: \"capability deadline passed\"} to the waiter. A waiter receives at most one Result: the first delivery (a real Result or the timer) deletes the registration, so a late copy or redelivery cannot complete the op twice. The jobID is part of the key namespace so two tasks never share a waiter.\n- `func (l *Loop) EnsureCapConsumer(ctx context.Context, jobID string) error` \u2014 idempotent per jobID: start one goroutine that calls l.deps.Conn.ConsumeTaskReplies(ctx, jobID, l.deliverCapResults) when none is running, or the previous one died. ctx is process-lifetime \u2014 the caller passes main's long-lived context, never an op's context. A nil Conn returns an error, not a panic.\n- `func (l *Loop) deliverCapResults(res queue.Result) error` \u2014 look up the waiter by (jobID, res.CorrelationID); the correlation id is the op id. If present, send res on its channel (it blocks until the waiting op receives it). If absent, drop it \u2014 a stale Result for an op that already finished, timed out or was cancelled \u2014 and return nil so the delivery is acked.\n- If Deps (loop.go) does not already hold a broker connection, add the field `Conn *queue.Conn // the broker connection; nil where no capability is used (tests)` to Deps and set it in cmd/loopd/main.go (card m6-4d).\n\nTests in a new file runtime/loop/capresult_test.go (pure, no broker): TestCapResultGoesToItsWaiter (attach ops \"op-1\" and \"op-2\" for one job; deliver a Result with CorrelationID \"op-2\" \u2192 only op-2's channel receives it), TestCapResultNoWaiterDrops (deliver an unknown correlation id \u2192 returns nil, no panic, nothing received), TestCapResultDeadline (deadline 100 ms, no delivery \u2192 the channel receives a Result with Status \"timeout\"), TestCapResultDeliveredOnce (after the first receive, deliver a second Result for the same op \u2192 it is dropped: a select on the channel with a 100 ms timeout receives nothing), TestAttachCapResultCancel (the returned cancel removes the waiter: a later delivery for that op is dropped).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/capresult.go",
+        "runtime/loop/capresult_test.go",
+        "runtime/loop/loop.go"
+      ],
+      "dependencies": [
+        "m6-4a-task-reply-queue"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-4c-capability-tool",
+      "title": "M6.4c The capability tool: publish the v2 envelope, wait for the Result",
+      "description": "Goal: a tool the model can call: it publishes the existing v2 capability envelope to cap.<name> with the op id as correlation id and the task's reply queue as ReplyTo, and the op completes when the Result (or the deadline) arrives \u2014 with the artifact paths in the tool message, so the task can read them next.\n\nRead first: runtime/ops/ops.go (Tool, Call, Result, Class Long), internal/queue/message.go (the Message v2 fields, Result, ResultOK/ResultError/ResultTimeout/ResultCancelled), internal/queue/taskreply.go (card m6-4a), one existing tool in runtime/tools/ for the shape (Spec + Run), runtime/loop/capresult.go (card m6-4b \u2014 the Wait dependency).\n\nDo, in a new file runtime/tools/capability.go:\n- `type CapabilityTool struct { Publish func(ctx context.Context, capability string, m queue.Message) error // one publish to cap.<capability>; loopd sets the closure; Wait func(jobID, opID string, deadline time.Time) (<-chan queue.Result, func()) // the loop's AttachCapResult (card m6-4b); ArtifactsRoot string // default out_dir root, e.g. ~/.local/share/jarvis/artifacts }`\n- `func (t *CapabilityTool) Spec() ops.Spec` \u2014 Name \"capability\", Class ops.Long (the op must outlive a swap window: Long means no runner deadline; the envelope's deadline and the M8.5 stall rule govern it instead), Description \"Run a capability (e.g. image.generate, audio.transcribe) and wait for its Result. May take minutes: a GPU capability runs in the brain's swap window.\", Schema an object with properties `capability` (string), `input` (object), `input_refs` (array of strings), `out_dir` (string), `location` (string) and required [\"capability\"].\n- `const CapDeadline = 2 * time.Hour` with the comment: covers the swap-window bracket and a long generation; a Long op has no runner deadline, so this is the only one.\n- `func (t *CapabilityTool) Run(ctx context.Context, c ops.Call, progress func()) ops.Result`: unmarshal c.Args into a struct matching the Schema; an empty `capability` or undecodable args \u2192 ops.Result{Status: agentjob.OpFailed, Error: ...} without publishing. out_dir is the arg, else filepath.Join(t.ArtifactsRoot, c.JobID); if that is empty \u2192 OpFailed \"no out_dir for the capability artifacts\". deadline := time.Now().Add(CapDeadline). Build queue.Message{ID: c.OpID, SchemaVersion: 2, Capability: <cap>, CorrelationID: c.OpID, ReplyTo: queue.TaskReplyQueue(c.JobID), WakeJob: c.JobID, Input: <input arg>, InputRefs: <input_refs arg>, OutDir: out_dir, Location: <location arg>, Deadline: &deadline} and call t.Publish(ctx, cap, m); a publish error \u2192 OpFailed with the error text. Then ch, cancel := t.Wait(c.JobID, c.OpID, deadline); defer cancel(); select: case r := <-ch: return CapabilityResultToOps(r); case <-ctx.Done(): return ops.Result{Status: agentjob.OpCancelled}.\n- `func CapabilityResultToOps(r queue.Result) ops.Result` \u2014 exported (card m6-4e reuses it). ResultOK: Status agentjob.OpDone, Output = r.Summary + \"\\nworker: \" + r.Worker + (\"  model: \" + r.Model when the model is non-empty) + \"\\nartifacts:\" + one \"\\n  \" + path line per artifact, or \" (none)\" when there are no artifacts \u2014 the artifact paths are what the task reads next. ResultError: OpFailed with Error r.Error. ResultTimeout: OpTimeout with Error r.Error (or \"capability deadline passed\" when r.Error is empty). ResultCancelled: OpCancelled.\n\nTests in a new file runtime/tools/capability_test.go (pure; fake Publish and Wait): TestCapabilityToolOK (the fake delivers Status \"ok\", Summary \"rendered\", artifacts [\"/a.png\", \"/b.png\"] \u2192 OpDone; Output contains \"rendered\", \"/a.png\" and \"/b.png\"), TestCapabilityToolError (Status \"error\" \u2192 OpFailed, the error text is kept), TestCapabilityToolTimeout (Status \"timeout\" \u2192 OpTimeout), TestCapabilityToolMissingCapability (args without a capability \u2192 OpFailed and Publish was not called), TestCapabilityToolNoOutDir (ArtifactsRoot \"\" and no out_dir arg \u2192 OpFailed), TestCapabilityToolCancel (ctx cancelled before any result \u2192 Run returns within the test's 2 s guard, Status OpCancelled).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/tools/capability.go",
+        "runtime/tools/capability_test.go"
+      ],
+      "dependencies": [
+        "m6-4a-task-reply-queue",
+        "m6-4b-loop-cap-results"
+      ],
+      "acceptance_check": "go vet ./runtime/tools/ && go test ./runtime/tools/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-4d-loopd-wire",
+      "title": "M6.4d loopd: register the capability tool and its consumer",
+      "description": "Goal: loopd wires the capability tool end to end: Publish puts the v2 envelope on cap.<name> exactly the way jarvis-mq submit does, and Wait is the loop's result router, so a capability op of a loop task works (a local capability that runs alongside the brain first; the swap-window case is card m6-4f).\n\nRead first: cmd/loopd/main.go (where the tools are built and passed to ops.NewRegistry, ~lines 187-204: FileTools, ShellTool, FetchTool, MemorySearch; and where main's long-lived context lives), cmd/jarvis-mq/main.go (the submit path: queue.CapQueueName, conn.EnsureCapQueue, conn.Publish to qname+\".default\"), internal/queue/connection.go (Conn.Publish's exact signature), runtime/loop/capresult.go (card m6-4b), runtime/tools/capability.go (card m6-4c).\n\nDo, in cmd/loopd/main.go:\n- Build the tool: capTool := &tools.CapabilityTool{ ArtifactsRoot: <the artifacts root loopd already uses \u2014 the same root the op log paths are built from>, Publish: func(ctx context.Context, cap string, m queue.Message) error { if err := loop.EnsureCapConsumer(processCtx, m.WakeJob); err != nil { return err }; q := queue.CapQueueName(cap); if err := conn.EnsureCapQueue(q); err != nil { return err }; return conn.Publish(m, q+\".default\") }, Wait: loop.AttachCapResult } \u2014 match Conn.Publish's real signature in connection.go (if it takes a context, pass ctx). processCtx is main's long-lived context (the one the other consumers run under), captured by the closure \u2014 NOT the op's ctx, so one op finishing never stops the consumer other ops of the same task still need.\n- Add capTool to the tools list passed to ops.NewRegistry.\n- Set the Deps.Conn field (card m6-4b) to loopd's broker connection, if that field was added there.\n\nTests: none (wiring card).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/loopd/main.go"
+      ],
+      "dependencies": [
+        "m6-4c-capability-tool"
+      ],
+      "acceptance_check": "go build ./... && go vet ./cmd/loopd/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-4e-recover-cap-ops",
+      "title": "M6.4e Restart: re-attach the waiter of a running capability op",
+      "description": "Goal: a loopd restart does not orphan a running capability op. The op is recorded in the store and the Result sits on the durable taskreplies queue, so after the restart the loop re-registers the waiter and the op completes when the Result is delivered \u2014 the same shape as shell-op recovery (card m3-1b), but on a result channel instead of a PID.\n\nRead first: runtime/loop/recover.go (the recovery walk, watchRecoveredOp, finishGoneOp), internal/agentjob/loopops.go (LoopOp, Store.Ops, OpLogPath \u2014 what an op record already holds), runtime/loop/capresult.go (card m6-4b), runtime/tools/capability.go (CapabilityResultToOps, card m6-4c).\n\nDo, in runtime/loop/recover.go:\n- In the recovery walk over a job's running ops: when the op's tool is \"capability\", do not try to adopt a PID. Start a goroutine: ch, cancel := l.AttachCapResult(jobID, opID, <the op's deadline when the record has one, else zero>); defer cancel(); on r := <-ch call l.HandleOpDone(jobID, opID, tools.CapabilityResultToOps(r)); when the loop's context ends, do nothing (the op stays recorded; the next restart re-attaches again). Guard against double-attach: only one waiter per op at a time (the AttachCapResult registration is keyed by op id, so a second attach while one is live must not happen \u2014 recover runs once per restart).\n- If LoopOp does not yet record the tool name, add `Tool string` to it (internal/agentjob/loopops.go) and set it where the op is recorded at start \u2014 the same place a shell op's PID is recorded. If it already does, skip this step.\n- The consumer for taskreplies.<jobID> is re-established for every task that has a running capability op: call l.EnsureCapConsumer(processCtx, jobID) from the same place the recovery goroutine is started (the broker re-delivers nothing; the Result is already on the durable queue and the new consumer picks it up).\n\nTests in runtime/loop/recover_test.go (extend the existing file; pure, no broker \u2014 deliver through the router directly the way the m6-4b tests do): TestRecoverCapabilityOp (a running capability op is recorded; recover runs; a Result with Status \"ok\" and one artifact is delivered for that op \u2192 HandleOpDone runs exactly once with OpDone and the artifact path, and the waiter is then unregistered), TestRecoverCapabilityOpNoResult (no delivery before the loop context ends \u2192 no HandleOpDone call, no panic).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/recover.go",
+        "runtime/loop/recover_test.go",
+        "internal/agentjob/loopops.go"
+      ],
+      "dependencies": [
+        "m6-4d-loopd-wire"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/loop/ ./runtime/tools/ ./internal/agentjob/ -race -count=1",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-4f-op-survives-suspend",
+      "title": "M6.4f A capability op survives the swap window (suspend/resume)",
+      "description": "Goal: prove at loop level, with a fake engine and a fake capability, that a task requesting a needs_brain_out capability works: the op is Long and lives through the window the controller opens (the brain stops, the task's model call is suspended per M6.2), the Result arrives after the brain is back, and the task continues with the artifact paths in its tool message.\n\nRead first: runtime/loop/loop.go (HandleOpDone; the suspend/resume path M6.2 added \u2014 Suspend/Resume and how EvModelSuspended/EvModelResumed are handled), runtime/loop/capresult.go (card m6-4b), internal/queue/loopevents.go (EvModelSuspended, EvModelResumed), the loop's test helpers that drive a task with a fake engine (loop_test.go and the m6-2 suspend/resume tests for how they call Suspend/Resume).\n\nDo, in a new file runtime/loop/capwindow_test.go (change production code only if the test proves a gap \u2014 name the change and the file in a comment on the card):\n- TestCapabilityOpSurvivesSwapWindow: a task (fake engine) calls the capability tool with a fake Wait that does not deliver yet; assert the op is running in the ops Runner and a waiter is registered for it. Drive the suspend path the same way M6.2's jarvis-swap out does (call the loop's Suspend, or publish EvModelSuspended through the loop's event path \u2014 whichever the m6-2 tests use). Assert the capability waiter is still registered and the op's context was not cancelled (the op lives outside the model call; suspending the model must not cancel ops). Drive resume. Deliver the Result (Status \"ok\", Summary \"rendered\", artifacts [\"/a.png\"]) through the router. Assert: HandleOpDone ran, the op finished done, the task's next model call received the tool message containing \"/a.png\", and the task reached Ready/Submit with its model context intact (the snapshot was restored \u2014 the m6-2 resume behaviour, not re-proven here).\n- The known gap to look for: a suspend implementation that cancels the ops Runner's contexts (it must only suspend the model call). If the test finds one, fix the suspend path in the file the test names and say so in the card comment.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/capwindow_test.go"
+      ],
+      "dependencies": [
+        "m6-4d-loopd-wire",
+        "m6-2j-api-resume",
+        "m6-2k-loopd-wire"
+      ],
+      "acceptance_check": "go vet ./runtime/loop/ && go test ./runtime/loop/ -race -count=1",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-4g-gate-live",
+      "title": "M6.4g Gate: a live task gets an image through the real swap window",
+      "description": "Goal: prove it on the running box: a loop task (a real model round) calls the capability tool for image.generate; the window controller opens the swap window, the photo runs, the brain comes back, the task's op completes with the generated file path \u2014 and the task uses it in its answer.\n\nDo:\n- Deploy loopd from the epic branch's build with its install script; confirm the running binary is the new one (version or build time) before starting the task.\n- Queue one task whose instructions say: call the capability tool with {\"capability\": \"image.generate\", \"input\": {\"prompt\": \"a lighthouse at dusk\"}} and report the artifact path from the tool message in the final answer.\n- Watch it through: the window opens (jarvis-swap status flips), the brain stops, the image runs as code, the brain comes back, the op completes. Check the task's conversation: the op's tool message carries the .png path, and the task's final answer reports that path.\n- Record in docs/runtime/measurements.md under a new \"## Capabilities as operations (M6.4)\" heading: the timestamps (window open \u2192 image done \u2192 brain back \u2192 op done), the artifact path, and the task id.\n\nRules: never stop, start or restart the brain engine by hand \u2014 the window controller opens and closes the window; if it does not open within 5 minutes of the publish, stop and comment on the card with jarvis-swap status and the window controller's log. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise.",
+      "files": [
+        "docs/runtime/measurements.md"
+      ],
+      "dependencies": [
+        "m6-4e-recover-cap-ops",
+        "m6-4f-op-survives-suspend",
+        "m6-2o-gate-live",
+        "m6-3g-gate-live"
+      ],
+      "acceptance_check": "grep -q '## Capabilities as operations (M6.4)' docs/runtime/measurements.md && the section names a task id and an artifact path",
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
+    },
+    {
+      "id": "m6-4h-docs-spec",
+      "title": "M6.4h Document capabilities as operations",
+      "description": "Goal: the specs and docs name the new path: a loop task requests a capability as an op; the per-task reply queue; how a needs_brain_out capability works from inside a task.\n\nRead first: specs/loopd.md, specs/rabbitmq.md, docs/event-driven.md (the capabilities section \u2014 the v1 switchboard path), internal/queue/taskreply.go (card m6-4a), runtime/tools/capability.go (card m6-4c), runtime/loop/capresult.go (card m6-4b).\n\nDo:\n- specs/loopd.md: Interfaces \u2014 the capability tool (its arguments, Class Long, the 2-hour envelope deadline, the Result-to-tool-message shape with artifact paths). Data \u2014 taskreplies.<job-id>: durable, dead-lettered, created on demand per task, never bound to the tasks exchange. Failure modes \u2014 a Result that never comes (the op fails at the 2-hour deadline; the task sees the error and can retry or report it), a stale Result (dropped \u2014 the waiter is registered once per op), a loopd restart (the waiter is re-attached, card m6-4e), and a capability that needs the brain out (the window controller opens the bracket on the cap queue depth; the op waits through it because it is Long).\n- docs/event-driven.md: a short \"Capabilities from a loop task\" section: the op publishes the same v2 envelope to cap.<name> (correlation id = op id, reply_to = taskreplies.<job-id>); the Result becomes the op's done result with artifact paths in the tool message; a needs_brain_out capability runs in the swap window the controller opens, and the op survives because it is Long while the task's model call is suspended (M6.2/M6.3); the v1 path (jarvis-mq submit + switchboard wake) stays for agent jobs and the CLI \u2014 this section names the two paths and when each is used.\n- specs/rabbitmq.md: the taskreplies.* naming \u2014 created on demand by EnsureTaskReplyQueue, durable with the standard dead-letter args, intentionally absent from definitions.json (one per task, in the hundreds; definitions.json carries the shared queues).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "specs/loopd.md",
+        "specs/rabbitmq.md",
+        "docs/event-driven.md"
+      ],
+      "dependencies": [
+        "m6-4d-loopd-wire"
+      ],
+      "acceptance_check": "go test ./specs/ -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
     },
     {
       "id": "m6-5-devices-poststeps",
