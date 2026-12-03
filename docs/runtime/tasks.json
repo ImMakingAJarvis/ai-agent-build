@@ -4682,14 +4682,140 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "l2-fix-memory",
-      "title": "L2 Fix memory",
-      "description": "Records of symptom, fix that worked, attempts that did not, with confidence. Matches are hints for the fix child, never truth.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "l2-1-config",
+      "title": "L2.1 Config: the fix-memory key",
+      "description": "Goal: the config key the loop reads before it uses fix memory.\n\nL2 adds fix memory to the review loop: a small file store of records, each one a symptom (what the reviewer said was wrong), the fix that worked, the attempts that did not, and a confidence between 0 and 1. When the loop queues a fix child, it matches the reviewer's reason against the records and appends the best matches to the fix child's instructions as hints - matches are hints for the fix child, never truth, and the fix child must verify each before relying on it. When a later review approves the fix, the record gains a success and its confidence rises; when the fix is sent back or escalates, the attempt is recorded as not worked and the confidence falls.\nRead first: runtime/config/config.go (the flat-key style, Default, Load's unknown-key rule, Validate; the review keys L1.1 added), runtime/config/config_test.go.\nDo: in config.go add the flat key FixMemoryEnabled bool `yaml:\"fix_memory_enabled\"` next to the review keys, default true; Default() sets it true. No new Validate rules. Test cases: TestFixMemoryDefault (Default() has it true; a YAML file with fix_memory_enabled: false loads false; an absent key stays true).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
+      "dependencies": [
+        "l1-1-config"
+      ],
+      "acceptance_check": "go test ./runtime/config/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l2-2-store",
+      "title": "L2.2 The fix memory store",
+      "description": "Goal: the record type and the file store behind it, with an atomic save.\n\nL2 adds fix memory to the review loop: a small file store of records, each one a symptom (what the reviewer said was wrong), the fix that worked, the attempts that did not, and a confidence between 0 and 1. When the loop queues a fix child, it matches the reviewer's reason against the records and appends the best matches to the fix child's instructions as hints - matches are hints for the fix child, never truth, and the fix child must verify each before relying on it. When a later review approves the fix, the record gains a success and its confidence rises; when the fix is sent back or escalates, the attempt is recorded as not worked and the confidence falls.\nRead first: internal/agentjob/store.go (writeJSON's temp-file-plus-rename pattern), runtime/loop/metrics.go (a small self-contained runtime package for the style).\nDo: new package runtime/fixmem.\n- type Attempt struct { Fix string `json:\"fix\"`; At time.Time `json:\"at\"` }\n- type Record struct { Symptom string `json:\"symptom\"`; Fix string `json:\"fix,omitempty\"`; Attempts []Attempt `json:\"attempts,omitempty\"`; Successes int `json:\"successes\"`; Fails int `json:\"fails\"`; Confidence float64 `json:\"confidence\"`; UpdatedAt time.Time `json:\"updated_at\"` }\n- type Store struct{ path string }; func Open(path string) (*Store, error): MkdirAll the parent directory 0755, a missing file is not an error.\n- func (s *Store) Load() ([]Record, error): a missing or empty file returns (nil, nil); malformed JSON is an error.\n- func (s *Store) Save(records []Record) error: a JSON array, written atomically (temp file in the same directory plus os.Rename), file mode 0600.\n- func (r *Record) NoteOutcome(worked bool, fix string, now time.Time): worked - r.Fix = fix, r.Successes++, r.Confidence = min(1, r.Confidence+0.1); not worked - r.Fails++, append Attempt{fix, now} keeping at most the last 5 (the oldest is dropped), r.Confidence = max(0, r.Confidence-0.1), the existing Fix is left untouched. Either way r.UpdatedAt = now.\n- func (s *Store) NoteOutcome(symptom, fix string, worked bool, now time.Time) error: Load; find the record whose Symptom equals symptom, else start Record{Symptom: symptom, Confidence: 0.5}; NoteOutcome on it; Save. Test cases: TestOpenAndLoadMissing (fresh path: Load returns nil, nil), TestSaveLoadRoundtrip, TestNoteOutcomeUp (fresh record: 0.5 to 0.6, Fix set, Successes 1), TestNoteOutcomeDown (fresh: 0.5 to 0.4, the attempt kept, Fix still empty), TestNoteOutcomeCaps (1.0 stays 1.0, 0.0 stays 0.0), TestAttemptCap (six failures: five attempts kept, the oldest dropped, Fails 6).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/fixmem/fixmem.go",
+        "runtime/fixmem/fixmem_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "acceptance_check": "go test ./runtime/fixmem/",
       "size": "M",
-      "executor_model": "claude-sonnet-5-5"
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l2-3-match",
+      "title": "L2.3 Matching a symptom to records",
+      "description": "Goal: which records a new symptom matches, and by how much.\n\nL2 adds fix memory to the review loop: a small file store of records, each one a symptom (what the reviewer said was wrong), the fix that worked, the attempts that did not, and a confidence between 0 and 1. When the loop queues a fix child, it matches the reviewer's reason against the records and appends the best matches to the fix child's instructions as hints - matches are hints for the fix child, never truth, and the fix child must verify each before relying on it. When a later review approves the fix, the record gains a success and its confidence rises; when the fix is sent back or escalates, the attempt is recorded as not worked and the confidence falls.\nRead first: runtime/fixmem/fixmem.go (L2.2: Record, Store).\nDo: in a new file match.go of the fixmem package:\n- func Normalize(symptom string) string: lowercase, collapse every whitespace run to a single space, clip to 200 runes.\n- func tokens(s string) []string: lowercase, split on every non-letter, drop tokens shorter than 2 and a fixed stopword set (the, a, an, is, are, was, were, in, on, at, to, of, for, and, or, not, no, do, does, did, it, its, this, that, with, by, from, as, be, has, have, had, will, would, should, could, can, may, might, must, than, then, so, such, per, via, about, into, over, under).\n- const minOverlap = 0.2\n- func Match(records []Record, symptom string, n int) []Record: the token sets of Normalize(record.Symptom) versus the query; score = the shared tokens divided by the union of both token sets (the Jaccard overlap);  keep the records with score at least minOverlap; sort by score descending, then Confidence descending, then UpdatedAt descending; return the first n (n at or below 0 returns nil); a query with no tokens returns nil. Test cases: TestNormalize (case, whitespace runs, a string over 200 runes is clipped), TestTokensStopwords, TestMatchRanksByOverlapAndConfidence (three records: rA high overlap confidence 0.5, rB high overlap confidence 0.9, rC disjoint - the order is rB then rA and rC is absent), TestMatchThreshold (a Jaccard of 0.1 is excluded, 0.25 included), TestMatchEmptyQuery, TestMatchNCap (n=2 of four matching records).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/fixmem/match.go",
+        "runtime/fixmem/match_test.go"
+      ],
+      "dependencies": [
+        "l2-2-store"
+      ],
+      "acceptance_check": "go test ./runtime/fixmem/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l2-4-hint",
+      "title": "L2.4 The hint section for the fix child",
+      "description": "Goal: the exact text appended to a fix child's instructions, and the parser that reads the symptom back out of them.\n\nL2 adds fix memory to the review loop: a small file store of records, each one a symptom (what the reviewer said was wrong), the fix that worked, the attempts that did not, and a confidence between 0 and 1. When the loop queues a fix child, it matches the reviewer's reason against the records and appends the best matches to the fix child's instructions as hints - matches are hints for the fix child, never truth, and the fix child must verify each before relying on it. When a later review approves the fix, the record gains a success and its confidence rises; when the fix is sent back or escalates, the attempt is recorded as not worked and the confidence falls.\nRead first: runtime/fixmem/fixmem.go and match.go (L2.2, L2.3).\nDo: in a new file hint.go:\n- func Hints(matches []Record) string: nil or empty returns the empty string. Otherwise a section that starts with the line 'Hints from past fixes (they are hints, not truth - verify each before relying on it):' and one block per record, in the given order: a line '- <Symptom clipped to 200 chars>', then '  worked: <Fix clipped to 500 chars>' or '  worked: (none yet)' when Fix is empty, then - only when there are attempts - '  did not work:' followed by the last 3 attempts, one per line as '  - <Fix clipped to 200 chars>', then '  confidence: <the confidence with two decimals>'.\n- func SymptomOf(instructions string) string: find the line 'The reviewer requested changes:' and return the lines between it and the line starting with 'Make these changes', joined with newlines and trimmed; no such section returns the empty string. Test cases: TestHintsEmpty, TestHintsOneRecord (the header, the symptom line, the worked line and the confidence line are all present), TestHintsNoFixYet (empty Fix gives '(none yet)' and the attempts are listed, capped at three), TestSymptomOf (a multi-line reason is extracted verbatim; no section gives the empty string).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/fixmem/hint.go",
+        "runtime/fixmem/hint_test.go"
+      ],
+      "dependencies": [
+        "l2-3-match"
+      ],
+      "acceptance_check": "go test ./runtime/fixmem/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l2-5-deps",
+      "title": "L2.5 The loop takes the memory store",
+      "description": "Goal: Deps carries the store; loopd opens it when the key is on.\n\nL2 adds fix memory to the review loop: a small file store of records, each one a symptom (what the reviewer said was wrong), the fix that worked, the attempts that did not, and a confidence between 0 and 1. When the loop queues a fix child, it matches the reviewer's reason against the records and appends the best matches to the fix child's instructions as hints - matches are hints for the fix child, never truth, and the fix child must verify each before relying on it. When a later review approves the fix, the record gains a success and its confidence rises; when the fix is sent back or escalates, the attempt is recorded as not worked and the confidence falls.\nRead first: runtime/loop/loop.go (Deps), cmd/loopd/main.go (the deps struct and the loop.New(loop.Deps{...}) block), cmd/loopd/main_test.go (testDaemon).\nDo: - in loop.go add to Deps the field Memory *fixmem.Store with a doc comment: the fix-memory record store (card L2.2); nil = the loop keeps no memory and injects no hints.\n- in main.go, after the agentjob store opens, open the store with fixmem.Open(filepath.Join(agentjob.DataDir(), \"fix-memory.json\")) and pass Memory: mem in the loop.Deps block when cfg.FixMemoryEnabled is true, nil otherwise. If the wiring is inline in a function a test cannot reach, extract the loop.Deps construction into a small function the test can call (the pattern L1.8 used for the review deps).\nTest cases in main_test.go: TestMemoryWiring (enabled: the loop's Deps Memory is non-nil and its file is fix-memory.json under the test data dir; disabled: nil).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/loop.go",
+        "cmd/loopd/main.go",
+        "cmd/loopd/main_test.go"
+      ],
+      "dependencies": [
+        "l2-2-store",
+        "l1-8-loopd-wiring"
+      ],
+      "acceptance_check": "go test ./runtime/loop/ ./cmd/loopd/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l2-6-hints",
+      "title": "L2.6 The fix child gets the memory hints",
+      "description": "Goal: when a fix child is queued, the matching records ride along in its instructions.\n\nL2 adds fix memory to the review loop: a small file store of records, each one a symptom (what the reviewer said was wrong), the fix that worked, the attempts that did not, and a confidence between 0 and 1. When the loop queues a fix child, it matches the reviewer's reason against the records and appends the best matches to the fix child's instructions as hints - matches are hints for the fix child, never truth, and the fix child must verify each before relying on it. When a later review approves the fix, the record gains a success and its confidence rises; when the fix is sent back or escalates, the attempt is recorded as not worked and the confidence falls.\nRead first: runtime/loop/review.go (L1.5: settleReview's request_changes path builds the fix child's Instructions from the reviewed task's instructions plus the reviewer section), runtime/fixmem (Match, Hints).\nDo: in settleReview's request_changes path, right before the fix child is Ingested: when l.deps.Memory is not nil compute hints := fixmem.Hints(l.deps.Memory.Match(reason, 3)) where reason is the verdict reason that the reviewer section already carries (redacted), and when hints is not empty append a newline plus hints to the fix child's Instructions, after the reviewer section. Test cases in review_test.go (the loop_test.go pattern: a temp-dir agentjob store and a temp-file fixmem.Store, seeded with records): TestFixChildGetsMatchingHints (a record whose symptom overlaps the reason: the fix child's Instructions contain the hint header and the record's fix), TestFixChildNoHintsWhenNothingMatches, TestFixChildNoHintsWhenMemoryNil, TestFixChildHintsCappedAtThree (five matching records: at most three '- ' symptom lines in the section).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/review.go",
+        "runtime/loop/review_test.go"
+      ],
+      "dependencies": [
+        "l2-4-hint",
+        "l2-5-deps",
+        "l1-5-verdict"
+      ],
+      "acceptance_check": "go test ./runtime/loop/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l2-7-outcome",
+      "title": "L2.7 Approving or sending back a fix updates the memory",
+      "description": "Goal: the record learns from the outcome of the fix round.\n\nL2 adds fix memory to the review loop: a small file store of records, each one a symptom (what the reviewer said was wrong), the fix that worked, the attempts that did not, and a confidence between 0 and 1. When the loop queues a fix child, it matches the reviewer's reason against the records and appends the best matches to the fix child's instructions as hints - matches are hints for the fix child, never truth, and the fix child must verify each before relying on it. When a later review approves the fix, the record gains a success and its confidence rises; when the fix is sent back or escalates, the attempt is recorded as not worked and the confidence falls.\nRead first: runtime/loop/review.go (L1.5: settleReview's approve branch, request_changes branch and escalation path), internal/agentjob/store.go (Spec.IsReviewFix from L1.2, State.Summary), runtime/fixmem (Store.NoteOutcome, SymptomOf, Normalize).\nDo: in review.go:\n- func (l *Loop) noteFixOutcome(reviewed agentjob.Job, worked bool, now time.Time): return unless reviewed.Spec.IsReviewFix() and l.deps.Memory is not nil; symptom := fixmem.SymptomOf(reviewed.Spec.Instructions), return when it is empty; fix is reviewed.State.Summary run through l.deps.Redact (no redaction when nil) and clipped to 500 runes; call l.deps.Memory.NoteOutcome(fixmem.Normalize(symptom), fix, worked, now). An error from NoteOutcome is swallowed - the memory is a hint source, not a gate, and the review settles either way.\n- callers: the approve branch calls it with worked=true; the request_changes branch (a fix round sent back again) with worked=false; the escalation path, when the reviewed job is a fix child, with worked=false.\nTest cases in review_test.go: TestApproveFixUpdatesMemory (approve a review whose reviewed job is a fix child: the record exists with Fix set to the redacted summary, Successes 1, Confidence 0.6), TestResentFixRecordsFailure (a fix child sent back: the attempt is recorded, Fails 1, Confidence 0.4, an earlier Fix stays), TestEscalatedFixRecordsFailure, TestOutcomeIgnoredForOrdinaryTasks (an approve of a non-fix job leaves the store empty), TestOutcomeRedactsAndClips (a summary containing a fake secret and 800 runes: the stored Fix carries no secret and is at most 500 runes).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/review.go",
+        "runtime/loop/review_test.go"
+      ],
+      "dependencies": [
+        "l2-6-hints"
+      ],
+      "acceptance_check": "go test ./runtime/loop/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l2-8-specs",
+      "title": "L2.8 Specs and docs for the fix memory",
+      "description": "Goal: the spec and the owner-facing docs state what the fix memory does, where it lives and how to turn it off.\n\nL2 adds fix memory to the review loop: a small file store of records, each one a symptom (what the reviewer said was wrong), the fix that worked, the attempts that did not, and a confidence between 0 and 1. When the loop queues a fix child, it matches the reviewer's reason against the records and appends the best matches to the fix child's instructions as hints - matches are hints for the fix child, never truth, and the fix child must verify each before relying on it. When a later review approves the fix, the record gains a success and its confidence rises; when the fix is sent back or escalates, the attempt is recorded as not worked and the confidence falls.\nRead first: specs/loopd.md (the review-loop section L1.10 added), docs/agent-loop.md, specs/README.md (the standard).\nDo: in specs/loopd.md: the fix memory - the record file fix-memory.json in the data directory (sibling of the jobs directory), the record shape (the symptom, the fix that worked, the attempts that did not, the confidence), the config key fix_memory_enabled (default true), that the matches are injected into the fix child's instructions as hints and are never truth, and the failure modes (a corrupt or unreadable file: the loop keeps running without memory and a later save overwrites the file). In docs/agent-loop.md: a short section for the owner - what the records are, where the file is, and that fix_memory_enabled: false turns it off. Test cases: none new; the specs test must stay green.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "specs/loopd.md",
+        "docs/agent-loop.md"
+      ],
+      "dependencies": [
+        "l2-7-outcome"
+      ],
+      "acceptance_check": "go test ./specs/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l2-9-gate",
+      "title": "L2.9 Gate: a real round with memory hints",
+      "description": "Goal: prove the loop live: a sent-back task's fix child carries the hints, and approving the fix updates the record.\n\nL2 adds fix memory to the review loop: a small file store of records, each one a symptom (what the reviewer said was wrong), the fix that worked, the attempts that did not, and a confidence between 0 and 1. When the loop queues a fix child, it matches the reviewer's reason against the records and appends the best matches to the fix child's instructions as hints - matches are hints for the fix child, never truth, and the fix child must verify each before relying on it. When a later review approves the fix, the record gains a success and its confidence rises; when the fix is sent back or escalates, the attempt is recorded as not worked and the confidence falls.\nRead first: docs/runtime/measurements.md (the format of the gate sections; L1.11's gate), docs/agent-loop.md.\nDo: on the live runtime: seed one record in fix-memory.json whose symptom overlaps a real review's reason; run a real task whose reviewer sends it back; verify the fix child's brief contains the hint section (the record's symptom and fix, the 'never truth' line); finish the fix, get the approval, and verify the record gained a success and its confidence rose. Record in docs/runtime/measurements.md under '## L2 fix memory gate': the seed record, the hint block the fix child saw, the confidence before and after, and the round timings. Do not stop, start or restart the brain engine.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/measurements.md"
+      ],
+      "dependencies": [
+        "l2-8-specs"
+      ],
+      "acceptance_check": "grep -q '## L2 fix memory gate' docs/runtime/measurements.md",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
     },
     {
       "id": "l3-architectures",
