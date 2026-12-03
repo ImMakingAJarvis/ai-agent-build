@@ -57,10 +57,13 @@ idle ──trigger phrase──▶ opening ──window open + engine-voice heal
 - **While `opening`**: normal turns still work, on the normal path
   (brain if it still answers — `out` may not have completed yet — else
   the existing iGPU fallback). No second window request.
-- **While `active`**: turns go to engine-voice (`http://engine-voice:
-  11436`, model `jarvis-brain`) with a call-specific system prompt
-  (short, conversational, 1–3 sentences) and a SEPARATE session history
-  (the call does not pollute the normal voice history and vice versa).
+- **While `active`**: turns go to the call engine — with
+  `VOICE_CALL_ENGINE=moshi` (default) the audio is a live stream
+  (MoshiBridge, see "Moshi mode" below); with `brain`, to engine-voice
+  (`http://engine-voice: 11436`, model `jarvis-brain`) with a
+  call-specific system prompt (short, conversational, 1–3 sentences) — and
+  either way the call keeps a SEPARATE session history (the call does not
+  pollute the normal voice history and vice versa).
   If engine-voice is down mid-call, the turn degrades to the normal
   `resolve_llm` path (brain/fallback) — the call keeps working, just
   slower, and `/voice/session` shows `engine: down`.
@@ -95,6 +98,41 @@ loud enough:
   turn is always addressed.
 - Trigger and goodbye phrases bypass the level check (they define the
   session's edges; a quiet "bye" should still end the call).
+
+## Moshi mode (VOICE_CALL_ENGINE=moshi, the default)
+
+The default call engine is Moshi (Kyutai's full-duplex speech-to-speech
+model, the `moshi` container — specs/moshi.md, docs/moshi-voice-plan.md),
+not the legacy 27B (engine-voice): while the window is open, audio is a
+live stream, not a turn.
+
+- **Live both ways.** `MoshiBridge` in `voice_service.py` opens moshi's
+  `/api/chat` WebSocket when the window opens (moshi holds one
+  conversation at a time — a server-side lock — so the bridge keeps at
+  most one connection; a second would sit behind the lock). Every
+  `/voice/ws` binary frame is linearly resampled 16→24 kHz and
+  opus-encoded (sphn — the same codec path as Moshi's own clients)
+  straight into moshi; moshi's reply opus is decoded and streamed back to
+  the same client as the usual small 24 kHz WAV chunks. No STT/LLM/TTS
+  per turn: the reply starts at the model's ~200 ms latency, not after a
+  pipeline. moshi's inner-monologue tokens (`b"\x02"` frames) are logged.
+- **whisper stays the supervisor.** On "end" the buffered segment is
+  still transcribed — that is what detects trigger/goodbye and applies the
+  addressed level gate. An addressed non-goodbye utterance while live
+  returns kind `"live"`: no LLM/TTS turn (Moshi already answered), the
+  client goes back to listening and the bridge keeps streaming both ways.
+  Trigger and goodbye still get their canned edge-tts replies.
+- **The text satellite paths keep the LLM.** `POST /voice` (file audio)
+  and `/voice/json` (HA text) are never "live" — their audio/text is not
+  in the stream — so they take the turn path. In a moshi window
+  engine-voice is down and the brain is out, so that path degrades to the
+  iGPU model: the satellite keeps working, on the small brain.
+- **Mid-call degradation.** If moshi dies mid-call the bridge's reader
+  closes, the session pushes a status line to the clients and `live` goes
+  false: whisper still supervises and the next turn takes the normal route
+  (iGPU in a moshi window). If the bridge fails to connect when the window
+  opens (moshi not ready), the call degrades the same way from the start —
+  `/voice/session` shows `live: false`.
 
 ## The VRAM window
 
@@ -148,8 +186,9 @@ loud enough:
 
 ## Endpoints
 
-- `GET /voice/session` — `{state, window, turns, running_s?, idle_s?,
-  window_error?, engine_up}`. Used by the test and the dashboard.
+- `GET /voice/session` — `{state, window, turns, live, running_s?, idle_s?,
+  window_error?}` (`live`: the MoshiBridge is connected and the call is
+  active). Used by the test and the dashboard.
 - `POST /voice/session/force-end` — kill switch: end the session and
   release the window, no goodbye phrase needed.
 
@@ -167,8 +206,11 @@ finish 0/1.
 Steps: clean slate (force-end a call left open by a dead previous run)
 → synthesize "Okay, talk to me." → `POST /voice` (expect the canned
 opening, `state=opening`) → poll `/voice/session` until
-`state=active` + `window=open` (≤6 min: window + engine load) → a
-normal turn (expect WAV + `X-Reply`) → a quiet background turn at
+`state=active` + `window=open` (≤6 min: window + engine load) →
+(engine=moshi) a live round-trip over `/voice/ws` (the turn is streamed
+as 16 kHz frames and moshi's reply comes back as 24 kHz WAV chunks) → a
+normal turn (expect WAV + `X-Reply`; with engine=moshi it is answered via
+the iGPU fallback) → a quiet background turn at
 ~−45 dBFS, below the −40 gate (expect `{"status": "ignored"}`) →
 "Okay, thanks, bye." (expect the canned goodbye, `state=idle`) → poll
 until `window=closed` + brain healthy on `engine:11434` (≤6 min) →

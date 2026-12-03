@@ -22,7 +22,9 @@ depends_on:
   - to: home-assistant
     why: "the jarvis_voice HA integration posts here"
   - to: engine-voice
-    why: "conversational model during a voice call window"
+    why: "conversational model during a voice call window (VOICE_CALL_ENGINE=brain)"
+  - to: moshi
+    why: "live audio bridge (MoshiBridge) during a voice call window (VOICE_CALL_ENGINE=moshi)"
   - to: resourced
     why: "voice-call window open/close (POST/DELETE /window/voice)"
 ---
@@ -54,6 +56,9 @@ the voice-call session state machine (docs/voice-call.md).
 
 - Compose env: `OLLAMA_URL`, `FALLBACK_OLLAMA_URL`, `FALLBACK_MODEL`,
   `MEMORY_URL`, `WHISPER_MODEL`, `JARVIS_VOICE`, `LISTEN_PORT`.
+- `VOICE_CALL_ENGINE` (moshi|brain, default moshi) and `MOSHI_URL`
+  (default `http://moshi:8998`) — the voice-call engine and the MoshiBridge
+  target; both from `local.env` (shared with `scripts/jarvis-swap`).
 - `CHAT_SLOT_ID` (optional, unset in the container): the llama.cpp slot
   every brain chat body is pinned to — `chat_payload` sends it as
   `id_slot`, default 0 (ELR-122).
@@ -74,7 +79,8 @@ Copy the service code to `/opt/jarvis-voice`, update `DEPLOYED_FROM`, then
 
     docker compose build voice && docker compose up -d voice
 
-The image needs ffmpeg (webm/opus decode and resampling).
+The image needs ffmpeg (webm/opus decode and resampling), sphn (the Moshi
+bridge's opus codec) and websockets (the /api/chat client).
 
 ## Verify live
 
@@ -126,6 +132,15 @@ closed on resourced's tick policy only — never from a round, never by hand.
   normal routing (iGPU fallback while the brain is out). A failed window
   acquire (409 / resourced unreachable) degrades the call to that same
   normal routing; the session keeps working without the window.
+- **MoshiBridge** (engine=moshi, docs/voice-call.md "Moshi mode"): one
+  WebSocket to `MOSHI_URL/api/chat`, opened when the window opens.
+  `/voice/ws` binary frames stream to moshi (16→24 kHz linear resample,
+  sphn opus) and its reply streams back as the usual small 24 kHz WAV
+  chunks; whisper stays the supervisor (trigger/goodbye/gating) and an
+  in-call addressed turn gets kind `"live"` (no LLM/TTS). `POST /voice`
+  and `/voice/json` are never live — in a moshi window they answer via the
+  iGPU fallback. A connect failure or a mid-call moshi death degrades the
+  call to that same normal routing; `/voice/session` shows `live`.
 - End-to-end test: `scripts/voice_session_test.py`, run as an **igpu**-
   driver job (it stops the brain — a local round may never open the
   window): trigger, window open, moshi ready (when engine=moshi), one
