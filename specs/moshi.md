@@ -50,6 +50,9 @@ back to `engine-voice` (the 27B GGUF) until the Moshi path is proven.
   `http://127.0.0.1:8124` from the host).
 - `VOICE_CALL_ENGINE` (moshi|brain) in `~/.config/jarvis/local.env` —
   read by both `scripts/jarvis-swap` and the voice service.
+- `MOSHI_LOAD_WAIT_S` (default 1200) in `scripts/jarvis-swap` — how long
+  `out --voice` waits for the 2xx readiness before giving up; the first
+  window also pays the ~15 GB HF download if it was not prefetched.
 - `shm_size: 8gb`, `runtime: nvidia`, `NVIDIA_VISIBLE_DEVICES: all`.
 
 ## Data

@@ -90,6 +90,30 @@ job must be finished or killed for runtime work to resume.
   the paid drivers on the next iteration — no rebuild, and an
   `agent-run-restart` only matters for a question already on Discord.
 
+## Voice window
+
+The voice-call swap window (`for:["voice"]`) is owned by resourced's tick
+policy, like the photo window: the voice service's call session opens it
+(`POST /window/voice`) and closes it (goodbye / 5-min idle / 60-min max,
+`DELETE /window/voice`) — never from a round, never by hand
+(`specs/voice.md`, "Voice call window"). Consequences for the loop:
+
+- A local (brain) round may never open the window: `jarvis-swap` aborts a
+  swap while a local job is running (round guard), so the end-to-end
+  voice test (`scripts/voice_session_test.py`) runs as an **igpu**-driver
+  job — igpu rounds run on the iGPU helper and do not use the brain, so
+  the window may open while one is in flight.
+- While the window is open, the brain is down: `jarvis-jobs next` skips
+  local jobs through it (photo jobs are exempt, local jobs wait), and
+  resourced's tick holds the voice window (the queue/drain policy never
+  closes it) and keeps its ~17.5 GB GPU lease until the session
+  releases it.
+- `jarvis-stack-status` reports a `Voice:` line — the moshi container's
+  state and readiness (host :8124, any 2xx on /) plus the selected
+  engine (`VOICE_CALL_ENGINE` in `~/.config/jarvis/local.env`, the same
+  file jarvis-swap and the voice service read: moshi = the full-duplex
+  model, brain = the legacy engine-voice 27B).
+
 ## Data
 
 - Log: `~/.local/state/jarvis/agent.log`.

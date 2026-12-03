@@ -23,6 +23,8 @@ depends_on:
     why: "the jarvis_voice HA integration posts here"
   - to: engine-voice
     why: "conversational model during a voice call window"
+  - to: resourced
+    why: "voice-call window open/close (POST/DELETE /window/voice)"
 ---
 
 ## Purpose
@@ -102,6 +104,32 @@ streaming of run_tool_loop against a local fake SSE server.
   this service's edge-tts — tuning TTS here does not change the satellite
   voice (2026-11-16). It used to pay for that dead edge-tts pass on every
   turn; it now sends `X-Audio: 0` (2026-11-26).
+
+## Voice call window
+
+The call session (`CallSession` in `scripts/voice_service.py`,
+docs/voice-call.md) is the source of truth for the window: trigger →
+`POST {RESOURCED_URL}/window/voice` → resourced opens the swap window
+(`jarvis-swap out --voice`: brain out, call engine up) → active; goodbye,
+5-min idle (`VOICE_SESSION_IDLE_S`) or 60-min max (`VOICE_SESSION_MAX_S`)
+→ `end()` → `DELETE /window/voice` → brain back. The window is opened and
+closed on resourced's tick policy only — never from a round, never by hand.
+
+- `VOICE_CALL_ENGINE` (moshi|brain, default moshi) — the conversational
+  engine during the window. Read from `local.env` by BOTH this service
+  and `scripts/jarvis-swap`, so one file switches both sides. `moshi` =
+  the full-duplex model in the `moshi` container (`MOSHI_URL`, compose
+  name `moshi:8998` from inside the network); `brain` = the legacy
+  `engine-voice` on :11436 with the STT → LLM → TTS turn path.
+- Turns route to the call engine only while `state == active` and
+  `window == "open"` and `call_engine_up()` probes the engine — otherwise
+  normal routing (iGPU fallback while the brain is out). A failed window
+  acquire (409 / resourced unreachable) degrades the call to that same
+  normal routing; the session keeps working without the window.
+- End-to-end test: `scripts/voice_session_test.py`, run as an **igpu**-
+  driver job (it stops the brain — a local round may never open the
+  window): trigger, window open, moshi ready (when engine=moshi), one
+  turn, quiet-turn gate, goodbye, window closed, brain back.
 - `/voice/chat` never played the audio: the WS client checked
   `instanceof Blob` while binary frames arrive as ArrayBuffer
   (binaryType default). Fixed with `ws.binaryType = 'arraybuffer'` +
