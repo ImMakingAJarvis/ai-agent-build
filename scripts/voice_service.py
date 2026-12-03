@@ -142,6 +142,17 @@ VOICE_SESSION_MAX_S = int(os.getenv("VOICE_SESSION_MAX_S", "3600"))
 # The HA text path is already wake-gated, so it always counts as addressed.
 VOICE_LEVEL_MIN_DB = float(os.getenv("VOICE_LEVEL_MIN_DB", "-40"))
 
+# The call's conversational engine (docs/voice-call.md, "Moshi mode"):
+# "moshi" (default) — Kyutai's full-duplex speech-to-speech model in its
+# own container (compose service `moshi`); the brain is out and Moshi has
+# the 4090. Audio turns stream straight into it (MoshiBridge) and its 24
+# kHz output streams straight back — no STT/LLM/TTS per turn. "brain" —
+# the legacy engine-voice 27B on :11436 (the usual STT -> LLM -> TTS
+# turn path). jarvis-swap reads the same value from local.env, so one
+# file switches both sides of the window.
+VOICE_CALL_ENGINE = os.getenv("VOICE_CALL_ENGINE", "moshi").strip().lower()
+MOSHI_URL = os.getenv("MOSHI_URL", "http://moshi:8998")
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [voice] %(message)s")
 logger = logging.getLogger("voice")
 

@@ -240,6 +240,36 @@ services:
         "--cache-type-v", "q4_0",
         "--log-disable" ]
 
+  # ---------------- Moshi (the speech-to-speech call engine, :8124) -------
+  # Kyutai's full-duplex conversational model (7B bf16 + Mimi codec), the
+  # DEFAULT voice-call engine (VOICE_CALL_ENGINE=moshi, docs/voice-call.md).
+  # Profile-gated like engine-voice: it NEVER starts on its own — only
+  # `jarvis-swap out --voice` runs it (the brain is stopped first; bf16
+  # wants the ~16-18 GB that frees up). :8124 is the LAN browser UI (mic +
+  # in-browser echo cancellation) and the /api/chat WebSocket the voice
+  # service bridges real-time audio through during a call. The model
+  # (~15 GB) and the web UI persist in the hf volume — the first window
+  # pays for the download, later ones only for the load.
+  moshi:
+    build:
+      context: .
+      dockerfile: docker/moshi/Dockerfile
+    image: jarvis/moshi:local
+    container_name: jarvis-moshi
+    profiles: ["voice"]
+    restart: "no"
+    runtime: nvidia
+    environment:
+      NVIDIA_VISIBLE_DEVICES: "all"
+      # Moshiko (male) matches the Jarvis persona; Moshika (female) is
+      # kyutai/moshika-pytorch-bf16.
+      HF_REPO: kyutai/moshiko-pytorch-bf16
+    shm_size: "8gb"
+    ports:
+      - "8124:8998"
+    volumes:
+      - /opt/jarvis-moshi/hf:/root/.cache/huggingface
+
   # ---------------- the iGPU helper (port 11435) ---------------------------
   # The small always-on model (Qwen2.5-3B Q4_K_M) on the Ryzen iGPU,
   # Vulkan. Its own container and its own port: containers reach it by
