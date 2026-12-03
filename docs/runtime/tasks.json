@@ -3222,12 +3222,95 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "m8-5-long-operations",
-      "title": "M8.5 Long operations: kill on stall, not on duration; download tool",
-      "description": "A long operation is hung only when it makes no progress for stall_timeout (default 10 min). download(url, path, sha256?) resumes with range requests, reports progress, checks free disk space, verifies size or checksum, retries a stall by resuming. Long operations survive a daemon restart.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
-      "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "id": "m8-5a-stall",
+      "title": "M8.5a Runner: a Long op is killed on stall, not on duration",
+      "description": "Goal: a Class Long op has no duration deadline and is killed only when it makes no progress for the Runner's stall window; a Long op that keeps ticking runs as long as it takes.\n\nRead first: runtime/ops/ops.go (Runner, Start, contextFor, runTool, progress, finish, Cancel, the class Long comments), runtime/ops/ops_test.go, card m8-4b-heartbeat (the same file, built first: its hung cause-flag and watchdog cover quick/normal - Class Long is exempt there, this card covers Long).\n\n[Design: M8.5 cards m8-5a..f, one design - A Class Long op has no duration deadline: it is killed only when it makes no progress for timeouts.stall_minutes (default 10 min, 0 = off) - the Runner watches each Long op with a per-op timer armed at start and re-armed on every progress tick. The download tool (url, path, sha256?) is Class Long and Resumable: it checks free disk, streams to <path>.part, reports progress, verifies sha256 or size, and retries a stream stall by resuming with a Range header. After a daemon restart, Recover restarts a running resumable op instead of reporting it lost - the download picks up at its partial file.]\n\nDo:\n- Add `Resumable bool` to ops.Spec - the tool's work can be re-run after a daemon restart and continue from its on-disk state (the download resumes from its partial file; card m8-5c restarts such ops instead of reporting them lost).\n- Add `Stall time.Duration` to Runner (zero = off: today's behavior, a Long op runs until it is cancelled).\n- In Start, when Stall > 0 and spec.Class == Long: run the op under a cancel context plus one watchdog goroutine - a timer armed for Stall, re-armed on every progress tick (wire it into the progress func returned by r.progress, the same way the m8-4b heartbeat does); when the timer fires, cancel the op's context and record the cause as stalled (a `stalled bool` on the run entry, next to the hung flag m8-4b adds).\n- In the op goroutine, when the op ends with ctx.Err() == context.Canceled and the stalled cause is set: res.Status = agentjob.OpTimeout and res.Error = \"stalled: no progress for \" + r.Stall.String(). A user Cancel that lands first still reports OpCancelled. The watchdog goroutine must not leak: stop it when the op ends.\n\nTests (runtime/ops/ops_test.go): with a short Stall (e.g. 100ms), a fake Class Long tool that ticks a few times and then goes silent ends as a timeout with the stalled error text; a Long tool that keeps ticking (every 20ms) is still running after two full Stall windows have passed (stall, not duration, kills it); a user Cancel of a Long op reports cancelled; a silent quick/normal op is untouched by the stall rule (its own deadline and the m8-4b heartbeat govern it); with Stall = 0 a silent Long op runs until it is cancelled.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/ops/ops.go",
+        "runtime/ops/ops_test.go"
+      ],
+      "dependencies": [
+        "m8-4b-heartbeat"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/ops/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-5b-download",
+      "title": "M8.5b The download tool: resume, progress, free disk, verify, retry by resuming",
+      "description": "Goal: a tool the model can call: download(url, path, sha256?) writes an http(s) URL's body to a file in the work dir, resuming where a previous attempt left off, reporting progress, and verifying the result.\n\nRead first: runtime/tools/fetch.go (a tool's shape: Spec + Run, the schema helper, fail/done), runtime/tools/files.go (the perm.Guard.CheckPath path idiom, blockedResult), runtime/tools/fetch_test.go (the httptest setup), runtime/ops/ops.go (Tool, Call, Class Long, the progress func).\n\n[Design: M8.5 cards m8-5a..f, one design - A Class Long op has no duration deadline: it is killed only when it makes no progress for timeouts.stall_minutes (default 10 min, 0 = off) - the Runner watches each Long op with a per-op timer armed at start and re-armed on every progress tick. The download tool (url, path, sha256?) is Class Long and Resumable: it checks free disk, streams to <path>.part, reports progress, verifies sha256 or size, and retries a stream stall by resuming with a Range header. After a daemon restart, Recover restarts a running resumable op instead of reporting it lost - the download picks up at its partial file.]\n\nDo:\n- In a new file runtime/tools/download.go: `type Download struct { Guard *perm.Guard; Client *http.Client; FreeDisk func(dir string) (uint64, error); StreamStall time.Duration }` and `func DownloadTool(guard *perm.Guard) ops.Tool`. A nil Client is a plain `&http.Client{}` with NO client-level Timeout: the op is Class Long and must not die on duration - the context and the stream stall bound it. A nil FreeDisk is syscall.Statfs on the path's directory (Bavail * Bsize). A zero StreamStall is 60 * time.Second.\n- Spec(): Name \"download\", Class ops.Long, Resumable true, Description \"Download an http(s) URL to a file: resumes with range requests, reports progress, verifies sha256 or size\", Schema {url: string, path: string, sha256: string (hex, optional)}; required url and path.\n- Run: parse the args (fail on bad JSON or a non-http(s) url); resolve path with Guard.CheckPath (blocked -> blockedResult). The partial file is abs + \".part\"; when it exists, start from its size.\n- Attempt loop, up to 3 attempts: a GET under a per-attempt context (derived from the op's context) with header \"Range: bytes=<start>-\" when start > 0. A 206 appends to the partial; a 200 means the server ignored the range - truncate the partial and start over; any other status is a failed result naming the status line.\n- Free-disk check: before any byte is written, when the response carries a Content-Length (for a 206 that is the remaining bytes), required = that length; when FreeDisk's free is below required, fail at once with a short error (\"not enough free disk: need X, have Y\") and create no .part file.\n- Stream to the partial in 256 KiB chunks (OpenFile with O_CREATE|O_WRONLY|O_APPEND), calling progress() at most once per second (throttle it: remember the last tick). When no byte arrives for StreamStall, cancel the attempt's context, close the file, and retry - each retry resumes from the partial's new size (retries a stall by resuming). When the op's context is cancelled, stop at once.\n- Verify after the download completes: when a sha256 was given, hash the finished file and compare case-insensitively - a mismatch is a failed result naming both digests and the .part is kept; otherwise, when the server gave a Content-Length, the final size must equal the body's size - a mismatch is a failed result. On success rename the partial over abs and return a short result: \"downloaded <path>: <N> bytes, sha256 verified\" (or \"size verified\"), with the attempt count when it is more than 1.\n\nTests (runtime/tools/download_test.go, httptest): a plain download lands the exact bytes and reports size verified; a matching sha256 passes and a wrong one fails naming both digests; resume: the server answers 206 to a Range and 200 without one - pre-seed the .part with the first half of the body and the final file is the whole body, and a server that always answers 200 truncates the pre-seeded partial and re-downloads; a low FreeDisk (injected) fails before any byte is written and leaves no .part; a stream stall (the handler sends half the body, then blocks past StreamStall - set StreamStall to e.g. 50ms in the test) is retried by resuming and completes; a cancelled context stops the op and leaves no final file.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/tools/download.go",
+        "runtime/tools/download_test.go"
+      ],
+      "dependencies": [
+        "m8-5a-stall"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/tools/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-5c-restart-resume",
+      "title": "M8.5c Restart: a resumable running op is restarted, not lost",
+      "description": "Goal: after a daemon restart, a running op whose tool is Resumable comes back and continues from its on-disk state instead of being reported lost.\n\nRead first: runtime/loop/recover.go (Recover, recoverJob, recoverRunningOp, finishGoneOp, lostOpText), runtime/loop/tick.go (startOp: the permission gate, the PreToolUse hooks, the status flip, Runner.Start), runtime/ops/ops.go (Spec.Resumable, card m8-5a), runtime/loop/recover_test.go.\n\n[Design: M8.5 cards m8-5a..f, one design - A Class Long op has no duration deadline: it is killed only when it makes no progress for timeouts.stall_minutes (default 10 min, 0 = off) - the Runner watches each Long op with a per-op timer armed at start and re-armed on every progress tick. The download tool (url, path, sha256?) is Class Long and Resumable: it checks free disk, streams to <path>.part, reports progress, verifies sha256 or size, and retries a stream stall by resuming with a Range header. After a daemon restart, Recover restarts a running resumable op instead of reporting it lost - the download picks up at its partial file.]\n\nDo:\n- In recoverRunningOp, when the PID is missing or the process is gone, before the op is finished as gone: look up the op's tool in l.deps.Registry; when it is registered and its Spec().Resumable is true, restart it with l.startOp(context.Background(), jobID, op) - startOp re-runs the permission gate and the PreToolUse hooks (a rule change can still deny or park it), flips the op back to running with a fresh StartedAt, and starts it in the Runner. An unknown tool or a non-resumable one keeps today's path (the .exit file, else lost).\n- The download tool already sets Resumable true (card m8-5b): after a restart its partial .part file is where the re-run picks up.\n\nTests (runtime/loop/recover_test.go): with a fake Resumable tool - after a \"restart\" (a fresh Loop over the same store), a running op with a dead PID and no .exit file is running again (status running, the tool started); the same op for a non-resumable tool still ends lost with the lostOpText.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/recover.go",
+        "runtime/loop/recover_test.go"
+      ],
+      "dependencies": [
+        "m8-5a-stall",
+        "m8-5b-download"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/ops/ ./runtime/loop/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-5d-loopd-wire",
+      "title": "M8.5d loopd: wire the stall rule and the download tool",
+      "description": "Goal: the daemon applies the stall rule from the config and offers the download tool to the model.\n\nRead first: cmd/loopd/main.go (the toolList build around the registry, run() where the runner's callbacks are set), runtime/config/config.go (Timeouts.StallMinutes), cards m8-5a and m8-5b.\n\n[Design: M8.5 cards m8-5a..f, one design - A Class Long op has no duration deadline: it is killed only when it makes no progress for timeouts.stall_minutes (default 10 min, 0 = off) - the Runner watches each Long op with a per-op timer armed at start and re-armed on every progress tick. The download tool (url, path, sha256?) is Class Long and Resumable: it checks free disk, streams to <path>.part, reports progress, verifies sha256 or size, and retries a stream stall by resuming with a Range header. After a daemon restart, Recover restarts a running resumable op instead of reporting it lost - the download picks up at its partial file.]\n\nDo:\n- In the tool list (next to tools.FetchTool()): add tools.DownloadTool(guard).\n- In run(), where d.runner's callbacks are set: d.runner.Stall = time.Duration(cfg.Timeouts.StallMinutes) * time.Minute (0 when the config is 0: the stall rule is off).\n\nTests (cmd/loopd/main_test.go): the built registry contains \"download\" with Class Long and Resumable true, and the runner's Stall comes from the config (stall_minutes 7 -> 7 * time.Minute; 0 -> 0).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/loopd/main.go",
+        "cmd/loopd/main_test.go"
+      ],
+      "dependencies": [
+        "m8-5a-stall",
+        "m8-5b-download"
+      ],
+      "acceptance_check": "go build ./... && go test ./cmd/loopd/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-5e-docs-spec",
+      "title": "M8.5e Docs: the stall rule, the download tool, restart survival",
+      "description": "Goal: the spec and the loop doc state the stall rule, the download tool, and what survives a restart.\n\nRead first: specs/loopd.md (Configuration, Failure modes, the Restart survival paragraph in Data), docs/agent-loop.md (the op timeout and cancel sections), cards m8-5a..d.\n\n[Design: M8.5 cards m8-5a..f, one design - A Class Long op has no duration deadline: it is killed only when it makes no progress for timeouts.stall_minutes (default 10 min, 0 = off) - the Runner watches each Long op with a per-op timer armed at start and re-armed on every progress tick. The download tool (url, path, sha256?) is Class Long and Resumable: it checks free disk, streams to <path>.part, reports progress, verifies sha256 or size, and retries a stream stall by resuming with a Range header. After a daemon restart, Recover restarts a running resumable op instead of reporting it lost - the download picks up at its partial file.]\n\nDo:\n- specs/loopd.md - Configuration: timeouts.stall_minutes (default 10; 0 = off; it applies to Class Long ops only - quick/normal are governed by heartbeat_silence, M8.4). Failure modes: a Long op with no progress for stall_minutes is killed and ends as a timeout with the stalled error text; a Long op that keeps making progress runs as long as it takes. The tool list (wherever the spec names the tools): download (url, path, sha256?) - Class Long, Resumable. Restart survival: replace the \"Recover plus resume (card M8.5)\" sentence with the realized behavior - a running resumable op (download) is restarted after a restart and continues from its on-disk state (the partial .part file); every other op keeps the adopt-or-lost path.\n- docs/agent-loop.md: the same three behaviors in the loop's op section (the stall rule, the download tool, restart survival).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "specs/loopd.md",
+        "docs/agent-loop.md"
+      ],
+      "dependencies": [
+        "m8-5c-restart-resume",
+        "m8-5d-loopd-wire"
+      ],
+      "acceptance_check": "grep -q stall_minutes specs/loopd.md && grep -qi download specs/loopd.md",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-5f-gate-live",
+      "title": "M8.5f Gate: a stalled Long op is killed; a download survives a stall and a restart",
+      "description": "Goal: prove the stall rule and the download tool live on the box and record the timings.\n\nRead first: cards m8-5a..e, docs/runtime/measurements.md (the shape of the M8.x sections), card m8-4i-gate-live (the gate style), specs/loopd.md (the deploy guard).\n\n[Design: M8.5 cards m8-5a..f, one design - A Class Long op has no duration deadline: it is killed only when it makes no progress for timeouts.stall_minutes (default 10 min, 0 = off) - the Runner watches each Long op with a per-op timer armed at start and re-armed on every progress tick. The download tool (url, path, sha256?) is Class Long and Resumable: it checks free disk, streams to <path>.part, reports progress, verifies sha256 or size, and retries a stream stall by resuming with a Range header. After a daemon restart, Recover restarts a running resumable op instead of reporting it lost - the download picks up at its partial file.]\n\nDo:\n- The stall rule, on a dev loopd with stall_minutes 1: one task whose download points at a local http server that trickles a few bytes and then goes silent - record that the op ends as a timeout with the stalled error text at about the stall window. A second task whose download trickles 1 byte per second forever - record that it is still running well past the stall window (stall, not duration, kills it). Never a real model download, never the brain engine.\n- The download: download a real multi-MB file (a public test file or a local server) with its sha256; record that the file verifies, and that a download whose first attempt was killed resumed (the attempt count in the result).\n- Restart survival: start a download from a slow local server (minutes of runtime), restart loopd with scripts/install_loopd.sh --force (the deploy guard names the running op - that is the point); record that the op is running again after the restart, that the .part file grew from where it stopped, and that the file completes and verifies.\n- Record the timings and the observed outputs in a new \"## ... (M8.5)\" section of docs/runtime/measurements.md.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/measurements.md"
+      ],
+      "dependencies": [
+        "m8-5e-docs-spec",
+        "m8-4i-gate-live"
+      ],
+      "acceptance_check": "grep -q 'M8.5' docs/runtime/measurements.md",
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
     },
