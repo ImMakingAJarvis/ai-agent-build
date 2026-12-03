@@ -1185,6 +1185,9 @@ class MoshiBridge:
         self._on_death = on_death
         self._lock = asyncio.Lock()
         self.connected = False
+        # Throttle for the surfaced inner-monologue tokens (see _read_loop).
+        self._last_token_push = 0.0
+        self._last_token_text = ""
 
     def add_sink(self, cb):
         self._sinks.add(cb)
@@ -1274,8 +1277,20 @@ class MoshiBridge:
                             except Exception:
                                 pass
                 elif msg[0] == 2:
-                    logger.info("Moshi: %s",
-                                bytes(msg[1:]).decode("utf-8", "replace"))
+                    text = bytes(msg[1:]).decode("utf-8", "replace")
+                    logger.info("Moshi: %s", text)
+                    # Surface the inner monologue to the clients, throttled:
+                    # tokens arrive every ~120 ms and a per-token status
+                    # would flood the browser (card: "log + surface as
+                    # 'Moshi is saying'").
+                    now = time.monotonic()
+                    if (text and text != self._last_token_text
+                            and now - self._last_token_push >= 2.0):
+                        self._last_token_push = now
+                        self._last_token_text = text
+                        await self.push_status(
+                            {"type": "status", "state": "listening",
+                             "text": f"Moshi is saying: {text}"})
         except asyncio.CancelledError:
             raise
         except Exception as e:

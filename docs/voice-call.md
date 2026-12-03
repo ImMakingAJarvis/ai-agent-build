@@ -115,7 +115,8 @@ live stream, not a turn.
   straight into moshi; moshi's reply opus is decoded and streamed back to
   the same client as the usual small 24 kHz WAV chunks. No STT/LLM/TTS
   per turn: the reply starts at the model's ~200 ms latency, not after a
-  pipeline. moshi's inner-monologue tokens (`b"\x02"` frames) are logged.
+  pipeline. moshi's inner-monologue tokens (`b"\x02"` frames) are logged and surfaced
+to the clients, throttled (~2 s, as "Moshi is saying: …").
 - **whisper stays the supervisor.** On "end" the buffered segment is
   still transcribed — that is what detects trigger/goodbye and applies the
   addressed level gate. An addressed non-goodbye utterance while live
