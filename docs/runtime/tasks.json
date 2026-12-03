@@ -1951,12 +1951,109 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "m6-3-resourced-uses-it",
-      "title": "M6.3 resourced and jarvis-swap call suspend and resume",
-      "description": "jarvis-swap out calls suspend before docker stop jarvis-engine; in calls resume after /health is 200. For loop tasks this replaces 'refuse while a round runs' and 'cut the round for a game'. Add min_residency. Update specs/resourced.md and docs/brain-swap.md. Sonnet only: it stops the brain.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "m6-3a-min-residency-decide",
+      "title": "M6.3a min_residency in the window decision (pure)",
+      "description": "Goal: after the brain comes back from a window it stays up for a minimum time before resourced opens the next capability window, so a stream of photo jobs cannot thrash the 4090 (each swap costs about 2 minutes of load).\n\nRead first: internal/resources/window.go (WindowConfig, DefaultWindowConfig, WindowInput, DecideWindow) and internal/resources/window_test.go.\n\nDo, in internal/resources/window.go: add to WindowConfig `MinResidency time.Duration // the brain stays loaded this long after a window closes before the next capability window opens`; DefaultWindowConfig sets 3 * time.Minute. Add to WindowInput `BrainBackAt time.Time // when the last window closed and the brain came back; zero = unknown, no hold`. In DecideWindow, in the `!in.WindowOpen` branch, when caps is non-empty and in.RunningLocal == 0 and in.BrainBackAt is non-zero and in.Now.Sub(in.BrainBackAt) < cfg.MinResidency: return WindowDecision{Action: WindowHold, Reason: fmt.Sprintf(\"queued GPU work: %s (depth %d), but the brain came back %s ago (< min_residency %s)\", joined, total, <age rounded to seconds>, cfg.MinResidency)}. Nothing else changes: an open window, rule 3 and rule 4 behave as before; min_residency never blocks the game or voice windows (they do not go through DecideWindow).\nTests in internal/resources/window_test.go: TestMinResidencyHoldsFreshBrain (brain back 30 s ago, queued work, nothing running: Hold, reason contains 'min_residency'), TestMinResidencyOpensAfter (back 4 min ago: Open), TestMinResidencyZeroBrainBackAtNoHold (zero time: Open), TestMinResidencyZeroConfigDisables (MinResidency 0: Open even 1 s after), TestMinResidencyDoesNotAffectClose (window open and drained: same decision as before).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "internal/resources/window.go",
+        "internal/resources/window_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "acceptance_check": "go vet ./internal/resources/ && go test ./internal/resources/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-3b-resourced-min-residency",
+      "title": "M6.3b resourced reads MIN_RESIDENCY and records when the brain came back",
+      "description": "Goal: wire card m6-3a into the running controller.\n\nRead first: cmd/resourced/main.go (where resources.WindowConfig is built from MAX_WINDOW / MAX_BRAIN_WAIT / MIN_WINDOW with durEnv), cmd/resourced/window.go (windowController, tick, closeWindow).\n\nDo: in cmd/resourced/main.go build `MinResidency: durEnv(\"MIN_RESIDENCY\", def.MinResidency, log)` next to MinWindow and add it to the 'swap window controller wired' log line as min_residency. In cmd/resourced/window.go add a field `brainBackAt time.Time` to windowController (guarded by the same mutex the struct already uses, if it has one); closeWindow sets it to wc.now() (use the controller's clock hook if it has one, else time.Now) after the runner's Close returns nil, and does NOT set it on error; tick puts it in the WindowInput.BrainBackAt. It is in memory only: after a resourced restart it is zero and there is no hold (the safe direction). Expose it in State()/windowInfo as `BrainBackAt time.Time json:\"brain_back_at,omitempty\"` so GET /state shows it.\nTests in cmd/resourced/window_test.go (use the fake runner the file already has): TestCloseRecordsBrainBack, TestCloseFailureDoesNotRecord, TestTickHoldsInsideMinResidency (a window just closed, queued cap work, nothing running: the runner's Open is not called), TestTickOpensAfterMinResidency (advance the fake clock past it: Open called), TestStateShowsBrainBackAt.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/resourced/main.go",
+        "cmd/resourced/window.go",
+        "cmd/resourced/window_test.go"
+      ],
+      "dependencies": [
+        "m6-3a-min-residency-decide"
+      ],
+      "acceptance_check": "go vet ./cmd/resourced/ && go test ./cmd/resourced/ ./internal/resources/ -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-3c-swap-loopd-helper",
+      "title": "M6.3c jarvis-swap: a helper that calls loopd suspend and resume",
+      "description": "Goal: the shell half of the bracket. One function, no behaviour change to out/in yet.\n\nRead first: scripts/jarvis-swap (the variable block near line 85-100, http_probe, wait_health, log, DRY_RUN), scripts/install_loopd.sh (how it reads LOOPD_API_URL and the token file), specs/loopd.md ('Bearer-token guard'), cards m6-2i and m6-2j (the routes).\n\nDo, in scripts/jarvis-swap add variables next to BRAIN_URL: LOOPD_URL=\"${SWAP_LOOPD_URL:-http://127.0.0.1:9110}\", LOOPD_TOKEN_FILE=\"${SWAP_LOOPD_TOKEN_FILE:-/run/loopd/token}\", BRAIN_MODEL_ID=\"${SWAP_BRAIN_MODEL_ID:-brain}\", SUSPEND_GRACE_MS=\"${SWAP_SUSPEND_GRACE_MS:-}\" (empty = loopd's default). Add function `loopd_call <suspend|resume> [grace_ms]`: POST $LOOPD_URL/v1/models/$BRAIN_MODEL_ID/<verb> with header Authorization: Bearer <token file contents> (read the file into a variable; never put the token in the log; for suspend with a grace_ms argument send body {\"grace_ms\":N}), curl -s -m 150 (the suspend waits out the grace), print the HTTP code via -w. Return values: 2xx -> 0; connection failure (000) or token file missing -> log 'loopd not reachable — no loop tasks to park' and return 0 (loopd is optional; the old agent-job path stays); 404 for the model -> same as unreachable, return 0; any other code (401, 503, 504, 5xx) -> log the code and the response body's first 200 chars and return 1. DRY_RUN=1: log '[DRY-RUN] would POST ...' and return 0. Also add, just before the final `case \"${1:-}\" in` dispatch, `[[ \"${JARVIS_SWAP_SOURCE_ONLY:-0}\" == 1 ]] && return 0 2>/dev/null || true` so a test can source the file and call functions.\nTest: new scripts/jarvis-swap-loopd_test.sh: starts a python3 http.server stub on a free port that answers by a path-and-header table (200 on a good token, 401 on a bad one, 504 for the model 'busy', 404 for 'nomodel'), sources jarvis-swap with JARVIS_SWAP_SOURCE_ONLY=1, and asserts the return value and that the body {\"grace_ms\":0} arrived for `loopd_call suspend 0`, the log never contains the token, a dead port returns 0, a missing token file returns 0. Prints PASS/FAIL per case, exit 1 on any FAIL, kills the stub by its PID.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "scripts/jarvis-swap",
+        "scripts/jarvis-swap-loopd_test.sh"
+      ],
+      "dependencies": [
+        "m6-2j-api-resume",
+        "m6-2k-loopd-wire"
+      ],
+      "acceptance_check": "bash -n scripts/jarvis-swap && bash scripts/jarvis-swap-loopd_test.sh",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-3d-swap-out-suspends",
+      "title": "M6.3d jarvis-swap out suspends loop tasks before the brain stops",
+      "description": "Goal: `jarvis-swap out` parks loop tasks (with snapshots) before `docker stop jarvis-engine`.\n\nRead first: scripts/jarvis-swap cmd_out (the round guard, the 'already out' block, window_state_write, step 1 watchdog maintain, step 2 '$BRAIN_STOP_CMD $BRAIN_UNIT'), card m6-3c.\n\nDo, in cmd_out: (1) the round guard stays as it is: it counts agent-job rounds (driver local) only. Loop tasks are not agent-job rounds, so they never trip it; this is the whole of 'a loop task does not make the swap refuse'. Add a comment saying so. (2) Immediately before the 'Record the window EARLY' comment (so a failure leaves no marker and no watchdog window to clean up) call `loopd_call suspend \"$grace\"` where grace is 0 when --game was given (the game needs the VRAM now: preempt the running tick at once, 'cut the round for a game' for loop tasks) and \"$SUSPEND_GRACE_MS\" otherwise. If it returns 1: log 'ABORT: loopd could not suspend (a tick would not stop) — brain left running', best-effort `loopd_call resume`, notify unless game/voice (the same rule as the other ABORT lines), return 1. (3) At the failure path of step 2 (the docker stop failed, the brain is still up) call `loopd_call resume || true` before returning 1. The 'already out' paths (window already open) do not suspend again. Nothing changes when loopd is unreachable (loopd_call returns 0).\nTests: extend scripts/jarvis-swap-loopd_test.sh (append) with cases using the stub and SWAP_BRAIN_STOP_CMD / SWAP_BRAIN_START_CMD set to scripts that append their name to an order file, SWAP_DRY_RUN not set, JARVIS_SWAP_SOURCE_ONLY=1 and cmd_out called with a stubbed `jarvis-watchdog` on PATH, `brain_up` and the job listing stubbed by redefining those functions after sourcing: out order is suspend then stop; suspend 504 means stop never ran and exit 1; --game sends grace_ms 0; unreachable loopd still stops the brain; stop failure triggers a resume call. (If cmd_out needs other helpers stubbed, stub them in the test, not in jarvis-swap.)\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "scripts/jarvis-swap",
+        "scripts/jarvis-swap-loopd_test.sh"
+      ],
+      "dependencies": [
+        "m6-3c-swap-loopd-helper"
+      ],
+      "acceptance_check": "bash -n scripts/jarvis-swap && bash scripts/jarvis-swap-loopd_test.sh",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-3e-swap-in-resumes",
+      "title": "M6.3e jarvis-swap in resumes loop tasks once the brain answers",
+      "description": "Goal: `jarvis-swap in` calls resume after /health is 200 and the API check passes, so parked loop tasks restore their snapshots against a live engine.\n\nRead first: scripts/jarvis-swap cmd_in (steps 3-5: start, wait_health, api_check, then window_state_clear), card m6-3c.\n\nDo, in cmd_in, after api_check succeeds and before window_state_clear: call `loopd_call resume` with up to 3 attempts, 5 s apart. If all fail: log 'ERROR: loopd resume failed — loop tasks stay parked'; notify 'swap IN: brain is back but loop tasks did not resume (see $LOG)'; return 1 WITHOUT clearing the window marker, so resourced's next tick (and a manual `jarvis-swap in`) retries the whole close, which is safe because every step of `in` is idempotent and resume on a model that is not suspended is 200. If loopd is unreachable the helper returns 0 and nothing changes. Do not call resume when wait_health or api_check failed (the brain is not usable: tasks stay parked, the watchdog is retrying the brain).\nTests: append to scripts/jarvis-swap-loopd_test.sh (same stubs as card m6-3d): in order is start, health, resume (the order file); a brain that never answers means no resume call; resume failing 3 times returns 1 and the marker file (SWAP_STATE_FILE pointing at a temp file) is still there; resume succeeding on attempt 2 returns 0 and clears the marker.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "scripts/jarvis-swap",
+        "scripts/jarvis-swap-loopd_test.sh"
+      ],
+      "dependencies": [
+        "m6-3d-swap-out-suspends"
+      ],
+      "acceptance_check": "bash -n scripts/jarvis-swap && bash scripts/jarvis-swap-loopd_test.sh",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-3f-docs-spec",
+      "title": "M6.3f Document the suspend bracket and min_residency",
+      "description": "Goal: the specs and the runbook say what the code now does.\n\nRead first: specs/resourced.md, docs/brain-swap.md ('The protocol', 'Failure modes', 'Invariants'), docs/runtime/suspend.md (card m6-2m), the agent CLAUDE.md 'Service specs' rules.\n\nDo: specs/resourced.md: under Configuration add MIN_RESIDENCY (default 3m: the brain stays up this long after a window closes before the next capability window opens; the game and voice windows ignore it) and the jarvis-swap env SWAP_LOOPD_URL, SWAP_LOOPD_TOKEN_FILE, SWAP_BRAIN_MODEL_ID, SWAP_SUSPEND_GRACE_MS (names only, no token value); under Interfaces say `jarvis-swap out` calls loopd POST /v1/models/brain/suspend before `docker stop` and `in` calls resume after /health 200 plus the API check; add `loopd` to depends_on in the front matter only if it is not already there, with the reason 'suspend and resume around a window' (the specs test checks the target is a spec); under Verify live add a `curl` against GET /v1/models/brain/state from the host with the token file; under Failure modes add: suspend 504 aborts the swap with the brain still up; resume failing leaves the marker so the close is retried; loopd down means no parking (agent-job rounds still use the round guard). docs/brain-swap.md: a short section 'Loop tasks: suspend and resume' with the order (suspend, stop, ..., start, health, API check, resume), the game path (grace 0), the min_residency rule, and one line that the round guard still covers agent-job rounds until the agent-job queue moves onto loopd. Add an invariant line: the brain is never stopped before suspend has returned 200 or loopd is confirmed unreachable.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "specs/resourced.md",
+        "docs/brain-swap.md"
+      ],
+      "dependencies": [
+        "m6-3e-swap-in-resumes",
+        "m6-3b-resourced-min-residency",
+        "m6-2m-docs-spec"
+      ],
+      "acceptance_check": "grep -q 'MIN_RESIDENCY' specs/resourced.md && grep -q 'SWAP_LOOPD_URL' specs/resourced.md && grep -q 'Loop tasks: suspend and resume' docs/brain-swap.md && go test ./specs/ -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m6-3g-gate-live",
+      "title": "M6.3g Gate: a loop task survives a real brain swap, deployed from the epic branch (sonnet)",
+      "description": "Goal: the owner's path, live. A loop task parked by `jarvis-swap out` comes back after `in` with its snapshot, on the real engine.\n\nRead first: specs/resourced.md, specs/loopd.md (Verify live), docs/brain-swap.md, docs/runtime/suspend.md, the 'NOT VERIFIED LIVE' rule in the agent CLAUDE.md, the M6.2 section of docs/runtime/measurements.md.\n\nDo: from the epic branch rebased on origin/main, `scripts/install_resourced.sh` and `scripts/install_agent_run.sh` (jarvis-swap), confirm the running ones are the new ones (`jarvis-swap` contains loopd_call; the resourced log line 'swap window controller wired' shows min_residency). Pre-check: no agent job running on driver local (jarvis-jobs), no Steam game, no call. Start a loop task with at least 2000 tokens of context and a long enough job to be mid-tick. Run `jarvis-swap out --force --for image.generate --reason \"M6.3 gate\"` (this stops the brain: sonnet only), and record: the task is parked with a snapshot (GET /v1/tasks/<id>), the engine container is down. Then `jarvis-swap in`; record that the task became ready, the next tick restored the snapshot (loopd_snapshot_restores_total rose by 1) and the job finished. Second check, min_residency: with photo work queued, confirm resourced logs a hold for 'min_residency' in the first 3 minutes after the close and opens after. Write the numbers (suspend seconds, out-to-in seconds, restore seconds, task finished yes/no, hold seen yes/no) under a heading '## Resource swap with suspend (M6.3)' in docs/runtime/measurements.md. If any pre-check fails (a game, a running round), the card is NOT done: put NOT VERIFIED LIVE as the first line of the comment and requeue. If the brain does not come back, follow docs/brain-swap.md failure modes and tell the owner on Discord at once.\n\nRules: this card runs on the sonnet driver and is the only M6.3 card allowed to stop the brain. Change only docs/runtime/measurements.md (the deploys are not file changes). Run the acceptance check before you finish.",
+      "files": [
+        "docs/runtime/measurements.md"
+      ],
+      "dependencies": [
+        "m6-3f-docs-spec",
+        "m6-2o-gate-live"
+      ],
+      "acceptance_check": "grep -q '^## Resource swap with suspend (M6.3)' docs/runtime/measurements.md",
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
     },
