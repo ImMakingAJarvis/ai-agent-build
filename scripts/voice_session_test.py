@@ -14,7 +14,10 @@ Steps:
   1. Say "Okay, talk to me." (synthesized) via POST /voice. Expect the
      canned opening reply and state=opening.
   2. Poll GET /voice/session until state=active + window=open (the swap
-     window: brain out, call engine up) — up to 6 minutes.
+     window: brain out, call engine up) — up to 6 minutes. When
+     VOICE_CALL_ENGINE=moshi (the default), also confirm moshi itself is
+     ready — any 2xx on GET moshi:8998/ (it has no /health endpoint) —
+     before the first turn; the "brain" engine adds no extra check.
   3. One normal turn via POST /voice -> expect a WAV reply (the call
      engine answered, not the brain).
   4. One quiet turn (attenuated to ~-45 dBFS, below the -40 gate) ->
@@ -44,6 +47,15 @@ BRAIN_URL = os.getenv("VOICE_TEST_BRAIN", "http://engine:11434")
 USER = os.getenv("VOICE_USER", "")
 PASS = os.getenv("VOICE_PASS", "")
 TTS_VOICE = os.getenv("TTS_VOICE", "en-US-GuyNeural")
+
+# The call's conversational engine — the same value the voice service and
+# jarvis-swap read (VOICE_CALL_ENGINE in the container's env, from
+# ~/.config/jarvis/local.env). "moshi": the full-duplex model in its own
+# container (compose name moshi:8998 from here); "brain": the legacy
+# engine-voice on :11436 (the turn path is unchanged, no extra check).
+CALL_ENGINE = os.getenv("VOICE_CALL_ENGINE", "moshi").strip().lower()
+MOSHI_URL = os.getenv("MOSHI_URL", "http://moshi:8998")
+MOSHI_READY_TIMEOUT_S = int(os.getenv("VOICE_TEST_MOSHI_READY_TIMEOUT_S", "60"))
 
 OPEN_TIMEOUT_S = int(os.getenv("VOICE_TEST_OPEN_TIMEOUT_S", "360"))
 CLOSE_TIMEOUT_S = int(os.getenv("VOICE_TEST_CLOSE_TIMEOUT_S", "360"))
@@ -157,6 +169,33 @@ async def main() -> int:
                 )
             else:
                 log(f"Window open, call active: {json.dumps(s)}")
+                if CALL_ENGINE == "moshi":
+                    # moshi readiness: any 2xx on / (it has no /health
+                    # endpoint — same signal jarvis-swap's wait_http uses).
+                    # jarvis-swap already waited for this before the window
+                    # reported open, so this is a fast confirmation: if moshi
+                    # is not up here, the turns would silently route around
+                    # it, which is exactly what this check exists to catch.
+                    log(f"Checking moshi ready at {MOSHI_URL}/ ...")
+                    mcode, merr = 0, ""
+                    deadline = time.monotonic() + MOSHI_READY_TIMEOUT_S
+                    while time.monotonic() < deadline:
+                        try:
+                            mr = await client.get(MOSHI_URL + "/", timeout=10.0)
+                            if mr.status_code < 400:
+                                mcode = mr.status_code
+                                break
+                            merr = f"HTTP {mr.status_code}"
+                        except Exception as e:
+                            merr = str(e)
+                        await asyncio.sleep(2)
+                    if mcode:
+                        log(f"moshi ready (HTTP {mcode} on {MOSHI_URL}/)")
+                    else:
+                        failures.append(
+                            f"moshi: not ready within {MOSHI_READY_TIMEOUT_S}s "
+                            f"({merr})"
+                        )
 
             if not failures:
                 # -- 3. one normal turn --------------------------------------
