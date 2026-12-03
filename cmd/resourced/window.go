@@ -380,8 +380,12 @@ type windowController struct {
 	unacked func(ctx context.Context) (map[string]int, error)            // mgmt, queue name → count
 	jobs    func(ctx context.Context) (int, []resources.ReadyJob, error) // running, ready local
 	revoke  func(caps []string) []resources.Lease                        // GPU-lease revocation (nil = none)
-	pub     Publisher
-	log     *slog.Logger
+	// The voice window's GPU lease (ELR-138): set when the window
+	// opens, cleared when it closes. Nil = none (tests without a ledger).
+	setVoiceLease   func(vramMB int64) (resources.Lease, bool)
+	clearVoiceLease func() (resources.Lease, bool)
+	pub             Publisher
+	log             *slog.Logger
 
 	openGauge   prometheus.Gauge       // resourced_window_open
 	ageGauge    prometheus.Gauge       // resourced_window_age_seconds
@@ -404,6 +408,8 @@ func newWindowController(
 	unacked func(ctx context.Context) (map[string]int, error),
 	jobs func(ctx context.Context) (int, []resources.ReadyJob, error),
 	revoke func(caps []string) []resources.Lease,
+	setVoiceLease func(vramMB int64) (resources.Lease, bool),
+	clearVoiceLease func() (resources.Lease, bool),
 	pub Publisher,
 	reg *prometheus.Registry,
 	log *slog.Logger,
@@ -411,6 +417,7 @@ func newWindowController(
 	wc := &windowController{
 		cfg: cfg, swap: swap, caps: caps, depthCaps: depthCaps,
 		depth: depth, unacked: unacked, jobs: jobs, revoke: revoke,
+		setVoiceLease: setVoiceLease, clearVoiceLease: clearVoiceLease,
 		pub: pub, log: log,
 		openGauge: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "resourced_window_open",
@@ -603,6 +610,12 @@ func (wc *windowController) closeWindow(ctx context.Context, reason, cls string)
 			}))
 		}
 	}
+	// A voice window closed through this generic path (the tick
+	// policy's drained/idle/max close, ELR-139) drops its GPU lease
+	// with the window — the 4090 declaration goes when the tenant does.
+	if forContainsVoice(forCaps) {
+		wc.dropVoiceLease(ctx, "swap window closing: "+reason)
+	}
 	if err := wc.swap.Close(ctx, reason); err != nil {
 		return err
 	}
@@ -678,6 +691,51 @@ func (wc *windowController) ReleaseFromGame(ctx context.Context, reason string) 
 	return nil
 }
 
+// voiceLeaseVRAMMB is what the voice window declares on the 4090
+// (ELR-138): moshi's bf16 load, ~17.6 GB on the plan's box. Declared a
+// shade under the top of the range — a slightly heavier load leaves a
+// sliver of moshi's VRAM in the brain-lease subtraction (conservative
+// for grants); a lighter one floors the subtraction at 0 (the
+// standing-lease refresh clamps), so free VRAM is never overstated.
+const voiceLeaseVRAMMB = 17500
+
+// ensureVoiceLease puts the voice window's GPU lease in the ledger
+// (ELR-138): while the window is open, moshi's footprint is declared,
+// so the standing-lease refresh subtracts it from the measured usage
+// (the brain is out — its lease floors to driver overhead) and the
+// game watchdog's revocation (RevokeGPULeases) finds and drops it when
+// a game starts. The steady-state branch calls it too: after a
+// resourced restart the in-memory ledger is empty while the window —
+// and moshi's VRAM — survive.
+func (wc *windowController) ensureVoiceLease(ctx context.Context) {
+	if wc.setVoiceLease == nil {
+		return
+	}
+	lease, created := wc.setVoiceLease(voiceLeaseVRAMMB)
+	if created {
+		wc.publish(ctx, queue.LeaseEvent("granted", map[string]any{
+			"lease":  lease,
+			"reason": "voice window open",
+		}))
+	}
+}
+
+// dropVoiceLease clears the voice window's GPU lease when the window
+// closes (the mirror of ensureVoiceLease); (zero, false) from the
+// clear means the window never registered one and no event goes out.
+func (wc *windowController) dropVoiceLease(ctx context.Context, reason string) {
+	if wc.clearVoiceLease == nil {
+		return
+	}
+	lease, removed := wc.clearVoiceLease()
+	if removed {
+		wc.publish(ctx, queue.LeaseEvent("released", map[string]any{
+			"lease":  lease,
+			"reason": reason,
+		}))
+	}
+}
+
 // AcquireForVoice is the voice call's window path (docs/voice-call.md):
 // the voice service heard a trigger phrase and the call engine wants the
 // 4090 — jarvis-swap out --voice stops the brain and loads the call
@@ -703,7 +761,8 @@ func (wc *windowController) AcquireForVoice(ctx context.Context, reason string) 
 		return fmt.Errorf("window is open for %v — voice will not take a window it does not own", forCaps)
 	}
 	if open && forContainsVoice(forCaps) && !wc.brainUp(ctx) {
-		return nil // steady state: the call already has its engine
+		wc.ensureVoiceLease(ctx) // re-assert after a resourced restart
+		return nil               // steady state: the call already has its engine
 	}
 	if err := wc.swap.OpenVoice(ctx, reason); err != nil {
 		return err
@@ -714,6 +773,7 @@ func (wc *windowController) AcquireForVoice(ctx context.Context, reason string) 
 		"reason":  reason,
 		"trigger": "voice",
 	}))
+	wc.ensureVoiceLease(ctx) // the window's GPU goes in the ledger with it
 	return nil
 }
 
@@ -741,6 +801,9 @@ func (wc *windowController) ReleaseFromVoice(ctx context.Context, reason string)
 	}
 	wc.closesTotal.WithLabelValues("voice").Inc()
 	wc.publish(ctx, queue.WindowEvent("closed", map[string]any{"for": forCaps, "reason": reason}))
+	// The window's GPU lease leaves the ledger with the window: the
+	// brain is coming home and its VRAM belongs to it again.
+	wc.dropVoiceLease(ctx, "voice window closed: "+reason)
 	wc.mu.Lock()
 	wc.last = windowInfo{Reason: "closed: " + reason, LastTick: time.Now().UTC()}
 	wc.mu.Unlock()

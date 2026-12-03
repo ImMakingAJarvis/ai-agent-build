@@ -54,6 +54,10 @@ const (
 // BrainHolder is the holder name of the brain's standing GPU lease.
 const BrainHolder = "brain"
 
+// VoiceHolder is the holder name of the voice window's GPU lease
+// (ELR-138): moshi's footprint on the 4090 while the brain is out.
+const VoiceHolder = "voice"
+
 // Lease is one entry in the ledger (plan §3.6): lease{id, holder,
 // device, vram_mb, ram_mb, preemptible, since}, plus the capability the
 // lease serves (what a window controller needs to know what is waiting)
@@ -412,6 +416,59 @@ func (l *Ledger) RefreshBrainLease(measuredVRAMMB int64) (Lease, bool) {
 	}
 	l.active[lease.ID] = lease
 	return lease, true
+}
+
+// SetVoiceLease registers the voice window's GPU lease (ELR-138,
+// docs/voice-call.md): moshi's bf16 footprint on the 4090 while the
+// brain is out. The standing-lease analog for a finite tenant — the
+// window controller sets it when the voice window opens
+// (AcquireForVoice) and clears it when the window closes
+// (ClearVoiceLease). The holder is not the brain, so the standing-lease
+// refresh subtracts it from the measured usage (moshi's VRAM is
+// declared, the brain's lease floors to driver overhead) and the game
+// watchdog's RevokeGPULeases drops it when a game starts (rule 2) —
+// the brain's standing lease stays exempt. A second call resizes in
+// place (no second entry), like RefreshBrainLease.
+func (l *Ledger) SetVoiceLease(vramMB int64) (Lease, bool) {
+	if vramMB < 0 {
+		vramMB = 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, lease := range l.active {
+		if lease.Holder == VoiceHolder && lease.Device == DeviceGPU {
+			lease.VRAMMB = vramMB
+			l.active[lease.ID] = lease
+			return lease, false
+		}
+	}
+	lease := Lease{
+		ID:          l.nextIDLocked(),
+		Holder:      VoiceHolder,
+		Capability:  VoiceHolder, // a close-by-name revocation (RevokeGPULeasesFor) matches it
+		Device:      DeviceGPU,
+		VRAMMB:      vramMB,
+		Preemptible: false, // a live call is not evicted by the scheduler; only the game's force path takes the 4090
+		Since:       time.Now().UTC(),
+	}
+	l.active[lease.ID] = lease
+	return lease, true
+}
+
+// ClearVoiceLease drops the voice window's GPU lease when the window
+// closes. (zero, false) when there is nothing to drop — a window that
+// opened without a lease, or a double close — so the caller can tell
+// whether to emit the lease.released event.
+func (l *Ledger) ClearVoiceLease() (Lease, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for id, lease := range l.active {
+		if lease.Holder == VoiceHolder && lease.Device == DeviceGPU {
+			delete(l.active, id)
+			return lease, true
+		}
+	}
+	return Lease{}, false
 }
 
 // SetStreamActive turns the game-stream hold on or off (plan §3.6

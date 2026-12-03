@@ -561,6 +561,8 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 			return localJobs(store, log)
 		},
 		func(caps []string) []resources.Lease { return ledger.RevokeGPULeasesFor(caps) },
+		func(mb int64) (resources.Lease, bool) { return ledger.SetVoiceLease(mb) },
+		func() (resources.Lease, bool) { return ledger.ClearVoiceLease() },
 		pub,
 		reg,
 		log,

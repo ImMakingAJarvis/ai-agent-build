@@ -27,22 +27,22 @@ import (
 
 // fakeSwap records the controller's swap actions and serves a state.
 type fakeSwap struct {
-	mu            sync.Mutex
-	open          bool
-	forCaps       []string
-	openedAt      time.Time
-	openCalls     int
-	closeCalls    int
-	openGameCalls int
+	mu             sync.Mutex
+	open           bool
+	forCaps        []string
+	openedAt       time.Time
+	openCalls      int
+	closeCalls     int
+	openGameCalls  int
 	openVoiceCalls int
-	lastOpen      string // "caps | reason"
-	lastClose     string
-	lastOpenGame  string
-	lastOpenVoice string
-	failOpen      error
-	failClose     error
-	failOpenGame  error
-	failOpenVoice error
+	lastOpen       string // "caps | reason"
+	lastClose      string
+	lastOpenGame   string
+	lastOpenVoice  string
+	failOpen       error
+	failClose      error
+	failOpenGame   error
+	failOpenVoice  error
 }
 
 func (f *fakeSwap) Open(ctx context.Context, forCaps []string, reason string) error {
@@ -158,7 +158,8 @@ type world struct {
 	jobsErr  error
 	running  int
 	ready    []resources.ReadyJob
-	revoked  [][]string // every revoke call's cap set, in order
+	revoked  [][]string        // every revoke call's cap set, in order
+	ledger   *resources.Ledger // the voice window's GPU lease lands here (ELR-138)
 }
 
 func (w *world) setDepth(m map[string]int) {
@@ -179,6 +180,11 @@ func (w *world) setUnacked(m map[string]int) {
 // catalog capability, EVB-30).
 func newTestWindowController(t *testing.T, swap SwapRunner, w *world, pub Publisher) *windowController {
 	t.Helper()
+	// The voice window's GPU lease is backed by a real (in-memory)
+	// ledger, as in production — the tests assert on its contents.
+	if w.ledger == nil {
+		w.ledger = resources.New(resources.Device{Name: resources.DeviceGPU, Present: true, VRAMTotalMB: 24576})
+	}
 	wc := newWindowController(
 		resources.DefaultWindowConfig(),
 		swap,
@@ -218,6 +224,8 @@ func newTestWindowController(t *testing.T, swap SwapRunner, w *world, pub Publis
 			w.revoked = append(w.revoked, append([]string{}, caps...))
 			return nil
 		},
+		func(mb int64) (resources.Lease, bool) { return w.ledger.SetVoiceLease(mb) },
+		func() (resources.Lease, bool) { return w.ledger.ClearVoiceLease() },
 		pub,
 		prometheus.NewRegistry(),
 		slog.New(slog.DiscardHandler),
@@ -680,7 +688,8 @@ func TestAcquireForVoice(t *testing.T) {
 
 	swap := &fakeSwap{}
 	pub := &fakePub{}
-	wc := newTestWindowController(t, swap, &world{}, pub)
+	w := &world{}
+	wc := newTestWindowController(t, swap, w, pub)
 	if err := wc.AcquireForVoice(ctx, "voice call session"); err != nil {
 		t.Fatalf("AcquireForVoice: %v", err)
 	}
@@ -691,16 +700,23 @@ func TestAcquireForVoice(t *testing.T) {
 	if swap.lastOpenVoice != "voice call session" {
 		t.Fatalf("open reason = %q", swap.lastOpenVoice)
 	}
-	if got := pub.keys(); !lastIs(got, "window.opened") {
-		t.Fatalf("events = %v, want last window.opened", got)
+	if got := pub.keys(); !lastIs(got, "lease.granted") {
+		t.Fatalf("events = %v, want last lease.granted (the window's GPU lease, ELR-138)", got)
+	}
+	// The window's GPU lease is in the ledger: moshi's footprint, held by voice.
+	if leases := w.ledger.ActiveLeases(); len(leases) != 1 ||
+		leases[0].Holder != resources.VoiceHolder || leases[0].Device != resources.DeviceGPU ||
+		leases[0].VRAMMB != 17500 {
+		t.Fatalf("voice lease = %+v, want one 17500 MB gpu lease held by voice", leases)
 	}
 
-	// Steady state: open for voice, brain down → no new call, no event.
+	// Steady state: open for voice, brain down → no new call, no new event
+	// (the lease is already in the ledger — the re-assert is a no-op).
 	wc.brainUp = func(context.Context) bool { return false }
 	if err := wc.AcquireForVoice(ctx, "voice call session (re-check)"); err != nil {
 		t.Fatalf("steady state: %v", err)
 	}
-	if swap.openVoiceCalls != 1 || len(pub.keys()) != 1 {
+	if swap.openVoiceCalls != 1 || len(pub.keys()) != 2 {
 		t.Fatalf("steady state: openVoice=%d events=%v, want no new call or event", swap.openVoiceCalls, pub.keys())
 	}
 
@@ -773,6 +789,53 @@ func TestReleaseFromVoice(t *testing.T) {
 	}
 	if got := pub3.keys(); !lastIs(got, "window.closed") {
 		t.Fatalf("events = %v, want last window.closed", got)
+	}
+
+	// Acquire, then release: the window's GPU lease (ELR-138) goes with
+	// the window — the ledger is empty when the brain comes home.
+	swap4 := &fakeSwap{}
+	pub4 := &fakePub{}
+	w4 := &world{}
+	wc4 := newTestWindowController(t, swap4, w4, pub4)
+	if err := wc4.AcquireForVoice(ctx, "voice call session"); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := wc4.ReleaseFromVoice(ctx, "voice call ended (lease)"); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if leases := w4.ledger.ActiveLeases(); len(leases) != 0 {
+		t.Fatalf("after release: active leases = %+v, want none", leases)
+	}
+	if got := pub4.keys(); !lastIs(got, "lease.released") {
+		t.Fatalf("events = %v, want last lease.released", got)
+	}
+}
+
+// TestCloseWindowDropsVoiceLease: the generic close path (the tick
+// policy's drained/idle/max close of a voice window, ELR-139) drops the
+// window's GPU lease with the window, before the brain comes home.
+func TestCloseWindowDropsVoiceLease(t *testing.T) {
+	ctx := context.Background()
+	swap := &fakeSwap{}
+	pub := &fakePub{}
+	w := &world{}
+	wc := newTestWindowController(t, swap, w, pub)
+	if err := wc.AcquireForVoice(ctx, "voice call session"); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := wc.closeWindow(ctx, "drained", "voice"); err != nil {
+		t.Fatalf("closeWindow: %v", err)
+	}
+	if swap.open {
+		t.Fatal("closeWindow must close the window")
+	}
+	if leases := w.ledger.ActiveLeases(); len(leases) != 0 {
+		t.Fatalf("after close: active leases = %+v, want none", leases)
+	}
+	// The lease is dropped BEFORE the brain comes home (EVB-30 ordering):
+	// lease.released first, window.closed last.
+	if got := pub.keys(); len(got) != 4 || got[2] != "lease.released" || !lastIs(got, "window.closed") {
+		t.Fatalf("events = %v, want lease.released before window.closed", got)
 	}
 }
 

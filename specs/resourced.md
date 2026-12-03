@@ -19,6 +19,8 @@ depends_on:
     why: "brought up for a photo window"
   - to: engine-voice
     why: "started for a voice call window"
+  - to: moshi
+    why: "started for a voice call window (VOICE_CALL_ENGINE=moshi)"
   - to: rabbitmq
     why: "cap.* depths (mgmt API) and lease/window/stream events"
   - to: jarvis-jobs
@@ -34,6 +36,9 @@ depends_on:
 - **Ledger**: the brain's standing GPU lease (measured live from
   nvidia-smi) plus worker leases. `POST /lease` grants when it fits,
   queues FIFO when it might, denies with a reason when it never will.
+  The voice window holds its own GPU lease (moshi's ~17.5 GB footprint,
+  ELR-138) — registered when the window opens, released when it closes;
+  the game's revocation path takes it as well.
 - **Window controller** (EVB-27, 30 s tick): opens a swap window when
   `needs_brain_out` work is queued and no local round runs, drains it,
   closes it (brain back) on drain / `MAX_WINDOW` / `MAX_BRAIN_WAIT`.
