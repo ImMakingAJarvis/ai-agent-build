@@ -3090,12 +3090,134 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "m8-4-heartbeat-cancel",
-      "title": "M8.4 Heartbeat, timeout and cancelling a task tree",
-      "description": "No output for heartbeat_silence means hung. On timeout kill the process group and return a short result. cancel.requested cascades to every descendant. Tools marked NeedsGPU take a ledger lease first.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "m8-4a-config",
+      "title": "M8.4a Config: heartbeat_silence and gpu_lease_capacity",
+      "description": "Goal: the two new knobs get a home: how long an op may stay silent before it is hung (heartbeat_silence) and how many NeedsGPU ops may run at once (gpu_lease_capacity).\n\nRead first: runtime/config/config.go (Config struct, Default, Validate), runtime/config/config_test.go.\n\n[Design: M8.4 cards m8-4a..i, one design - No output for heartbeat_silence means hung. On timeout kill the process group and return a short result. cancel.requested cascades to every descendant. Tools marked NeedsGPU take a ledger lease first.]\n\nDo:\n- Add to Config: `HeartbeatSilence time.Duration` (yaml key `heartbeat_silence`) and `GPULeaseCapacity int` (yaml key `gpu_lease_capacity`) - flat, snake_case keys like the rest of the struct.\n- Default(): HeartbeatSilence = 5 * time.Minute, GPULeaseCapacity = 1.\n- Validate(): HeartbeatSilence >= 0 (0 = the heartbeat watchdog is off); GPULeaseCapacity >= 0 (0 = NeedsGPU ops take no lease); negative values are errors.\n\nTests (runtime/config/config_test.go): defaults are 5m and 1; zero values are valid; a negative heartbeat_silence or a negative capacity is rejected.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "acceptance_check": "go build ./... && go test ./runtime/config/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-4b-heartbeat",
+      "title": "M8.4b Heartbeat: a silent quick/normal op is hung",
+      "description": "Goal: an op that produces no output for Runner.Heartbeat is hung: its context is cancelled and it ends as a timeout with the hung reason.\n\nRead first: runtime/ops/ops.go (Runner, Start, contextFor, runTool, progress, finish, Cancel), runtime/ops/ops_test.go.\n\n[Design: M8.4 cards m8-4a..i, one design - No output for heartbeat_silence means hung. On timeout kill the process group and return a short result. cancel.requested cascades to every descendant. Tools marked NeedsGPU take a ledger lease first.]\n\nDo:\n- Add `Heartbeat time.Duration` to Runner (zero = off, today's behavior).\n- In Start, when Heartbeat > 0 and spec.Class != Long: run the op under a cancel context plus one watchdog goroutine: a timer armed for Heartbeat, re-armed on every progress tick (wire it into the progress func returned by r.progress); when the timer fires, cancel the op's context and record the cause as hung (e.g. `hung bool` on the run entry). Class Long is exempt - M8.5's stall rule covers those.\n- In the op goroutine, when the op ends with ctx.Err() == context.Canceled and the hung cause is set: res.Status = agentjob.OpTimeout and res.Error = \"hung: no output for \" + r.Heartbeat.String(). A user Cancel that lands first still reports OpCancelled.\n- The watchdog goroutine must not leak: stop it when the op ends.\n\nTests (runtime/ops/ops_test.go): a fake tool that emits a few progress ticks then goes silent with Heartbeat = 50ms ends OpTimeout with the hung error text in well under a second; a tool that emits progress continuously for 3x Heartbeat ends OpDone; a Cancel before any silence ends OpCancelled; a Long-class op is exempt from the heartbeat.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/ops/ops.go",
+        "runtime/ops/ops_test.go"
+      ],
+      "dependencies": [],
+      "acceptance_check": "go build ./... && go test ./runtime/ops/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-4c-short-timeout",
+      "title": "M8.4c Timeout: kill the process group, return a short result",
+      "description": "Goal: when an op ends in timeout (deadline or hung), the command's process group is dead and the result carries only a short tail plus a pointer to the full log.\n\nRead first: runtime/ops/ops.go (the op goroutine in Start, where the status becomes OpTimeout), runtime/tools/shell.go (Setpgid and the ctx.Done SIGKILL to the whole group - already there), runtime/tools/shell_test.go.\n\n[Design: M8.4 cards m8-4a..i, one design - No output for heartbeat_silence means hung. On timeout kill the process group and return a short result. cancel.requested cascades to every descendant. Tools marked NeedsGPU take a ledger lease first.]\n\nDo:\n- In the ops.go op goroutine, when the final status is agentjob.OpTimeout: if res.Output is longer than 500 runes, replace it with its last 500 runes plus \"\\n[truncated; full output in \" + c.LogPath + \"]\" (append the pointer only when c.LogPath != \"\"). Do not touch the output of any other status.\n- The process-group kill already exists in shell.go; do not change it. Prove it end to end instead: a shell op with a 100ms timeout runs a command that spawns a background sleep in its own group (e.g. `sleep 30 & wait`); after the op ends the result is OpTimeout with a short Output and the sleep process is gone (no process with that command line remains).\n\nTests (runtime/ops/ops_test.go): a fake tool that returns a 5KB Output when its context times out -> the result's Output is at most 500 runes plus the pointer and keeps the tail; a timeout with an empty LogPath -> no pointer. (runtime/tools/shell_test.go: the end-to-end case above.)\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/ops/ops.go",
+        "runtime/ops/ops_test.go",
+        "runtime/tools/shell_test.go"
+      ],
+      "dependencies": [
+        "m8-4b-heartbeat"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/ops/ ./runtime/tools/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-4d-lease",
+      "title": "M8.4d Lease: a small capacity ledger (the GPU ledger)",
+      "description": "Goal: a standalone ledger of leases with a fixed capacity - one 4090 means a capacity of 1 - that a NeedsGPU op checks out before it runs (card m8-4e).\n\nRead first: runtime/slot/slot.go (the existing engine-slot lease - a different purpose, do not reuse it), runtime/ops/ops.go (how the Runner will call the ledger).\n\n[Design: M8.4 cards m8-4a..i, one design - No output for heartbeat_silence means hung. On timeout kill the process group and return a short result. cancel.requested cascades to every descendant. Tools marked NeedsGPU take a ledger lease first.]\n\nDo:\n- New package runtime/lease: `type Ledger struct`, built with `New(capacity int) *Ledger` (capacity <= 0 is an error).\n- `(l *Ledger) Acquire(ctx context.Context, name string) (release func(), error)`: take one unit of capacity in FIFO wait order; when the capacity is full, block until a unit frees or ctx is done (then an error wrapping ctx.Err()); release frees exactly one unit and wakes the next waiter; a second call to release is a no-op; the same name may hold two units.\n- `(l *Ledger) Holders() []string` (the names of the current holders, sorted) and `(l *Ledger) Waiters() int`.\n- The ledger is a book of leases, not a memory budget: no sizes, no eviction. When M7.3's unified memory ledger lands, the GPU ledger can be folded into it; that interplay is out of scope here.\n\nTests (runtime/lease/lease_test.go): acquire up to the capacity, the next Acquire blocks and is released by the first release in FIFO order; a ctx cancel while waiting returns an error and leaves the ledger unchanged; double release is a no-op; Holders/Waiters reflect the state.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/lease/lease.go",
+        "runtime/lease/lease_test.go"
+      ],
+      "dependencies": [],
+      "acceptance_check": "go build ./... && go test ./runtime/lease/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-4e-needs-gpu",
+      "title": "M8.4e Runner: a NeedsGPU op takes a ledger lease first",
+      "description": "Goal: an op whose Spec.NeedsGPU is true checks out a lease from the Runner's ledger before the tool starts and returns it when the op ends.\n\nRead first: runtime/ops/ops.go (Start, the run entry, finish), runtime/lease/lease.go (card m8-4d).\n\n[Design: M8.4 cards m8-4a..i, one design - No output for heartbeat_silence means hung. On timeout kill the process group and return a short result. cancel.requested cascades to every descendant. Tools marked NeedsGPU take a ledger lease first.]\n\nDo:\n- Add `Lease func(ctx context.Context, opID string, spec Spec) (release func(), error)` to Runner (nil = no lease, today's behavior).\n- In Start, after the spec lookup: when spec.NeedsGPU and r.Lease != nil, call `release, err := r.Lease(ctx, c.OpID, spec)`; on err return the error from Start (the op starts nothing, OnDone never fires). Store release in the run entry and call it exactly once when the op ends - after the result is computed, before OnDone - so the unit frees even if OnDone blocks. A non-NeedsGPU op never calls Lease.\n\nTests (runtime/ops/ops_test.go): a NeedsGPU fake tool with a counting leaser -> exactly one acquire before Run and one release after; a leaser that errors -> Start returns the error and OnDone never fires; a non-NeedsGPU op -> the leaser is never called.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/ops/ops.go",
+        "runtime/ops/ops_test.go"
+      ],
+      "dependencies": [
+        "m8-4d-lease"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/ops/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-4f-cancel-cascade",
+      "title": "M8.4f Cancel: cancel.requested cascades to every descendant",
+      "description": "Goal: cancelling a task cancels the whole task tree: every running op of the task and of every descendant is cancelled, and every descendant lands in the same then-state as the root.\n\nRead first: runtime/api/write.go (handleCancel), runtime/api/write_test.go, internal/agentjob (Store.Children from card m8-1a-store-children, Store.Stop/Pause/Restart, SetStatus).\n\n[Design: M8.4 cards m8-4a..i, one design - No output for heartbeat_silence means hung. On timeout kill the process group and return a short result. cancel.requested cascades to every descendant. Tools marked NeedsGPU take a ledger lease first.]\n\nDo:\n- Extract the per-job body of handleCancel (cancel the running ops through the Runner, then land the job in the target status through the Store's signal methods with the direct SetStatus fallback) into a helper `cancelJob(id string, target string) error`. Keep the existing rules: an unknown id is an error; a job that is already parked, done, failed or skipped is a no-op.\n- After the root, walk the descendants transitively (BFS over Store.Children) and call cancelJob for each. A descendant that is already stopped or finished is a no-op - a cancel that lands after a clean finish must not touch it.\n- The endpoint contract is unchanged: the same then-states, the same responses; only the cascade is added.\n\nTests (runtime/api/write_test.go): a three-level tree (root -> child -> grandchild) with a running op on the child: POST cancel of the root cancels the child's op and lands all three in Parked (stop); a finished descendant is untouched; then: pause parks the descendants as Paused.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/api/write.go",
+        "runtime/api/write_test.go"
+      ],
+      "dependencies": [
+        "m8-1a-store-children"
+      ],
+      "acceptance_check": "go build ./... && go test ./runtime/api/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-4g-loopd-wire",
+      "title": "M8.4g loopd: wire the heartbeat and the GPU lease",
+      "description": "Goal: loopd sets the two new knobs: Runner.Heartbeat from the config, and Runner.Lease from a GPU ledger of capacity gpu_lease_capacity.\n\nRead first: cmd/loopd/main.go (where ops.Runner is built, ~line 236), runtime/config/config.go (card m8-4a), runtime/lease/lease.go (card m8-4d).\n\n[Design: M8.4 cards m8-4a..i, one design - No output for heartbeat_silence means hung. On timeout kill the process group and return a short result. cancel.requested cascades to every descendant. Tools marked NeedsGPU take a ledger lease first.]\n\nDo:\n- When cfg.GPULeaseCapacity > 0 build `led := lease.New(cfg.GPULeaseCapacity)` (0 = no ledger, Runner.Lease stays nil).\n- Set `runner.Heartbeat = cfg.HeartbeatSilence` and `runner.Lease = func(ctx context.Context, opID string, spec ops.Spec) (func(), error) { return led.Acquire(ctx, \"op:\"+opID) }` (nil when there is no ledger).\n\nTests (cmd/loopd/main_test.go): with capacity 1 the built Runner's Lease acquires from the ledger - the holder \"op:<id>\" appears while a NeedsGPU op runs and is gone after; with capacity 0 Runner.Lease is nil.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/loopd/main.go",
+        "cmd/loopd/main_test.go"
+      ],
+      "dependencies": [
+        "m8-4a-config",
+        "m8-4b-heartbeat",
+        "m8-4e-needs-gpu"
+      ],
+      "acceptance_check": "go build ./... && go test ./cmd/loopd/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-4h-docs-spec",
+      "title": "M8.4h Docs: heartbeat, timeout, cancel cascade, GPU lease",
+      "description": "Goal: the spec and the loop doc state the four new behaviors and the two new config keys.\n\nRead first: specs/loopd.md (Configuration, Failure modes), docs/agent-loop.md (the op timeout and cancel sections), cards m8-4a..g.\n\n[Design: M8.4 cards m8-4a..i, one design - No output for heartbeat_silence means hung. On timeout kill the process group and return a short result. cancel.requested cascades to every descendant. Tools marked NeedsGPU take a ledger lease first.]\n\nDo:\n- specs/loopd.md - Configuration: heartbeat_silence (default 5m; 0 = off; class Long is exempt - M8.5's stall rule covers it) and gpu_lease_capacity (default 1; 0 = NeedsGPU ops take no lease). Failure modes: a silent quick/normal op is hung after heartbeat_silence - the process group is killed and the op ends as a timeout with the hung error text; a timeout (deadline or hung) kills the process group and returns a short result (last 500 runes plus a pointer to the op log); a cancel cascades to every descendant with the same then-state; a NeedsGPU op waits for a ledger lease (FIFO) and never runs without it.\n- docs/agent-loop.md: the same four behaviors in the loop's section on op timeout and cancel.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "specs/loopd.md",
+        "docs/agent-loop.md"
+      ],
+      "dependencies": [
+        "m8-4g-loopd-wire"
+      ],
+      "acceptance_check": "grep -q heartbeat_silence specs/loopd.md && grep -q gpu_lease_capacity specs/loopd.md",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m8-4i-gate-live",
+      "title": "M8.4i Gate: a hung op dies short, a cancel takes the tree, a GPU op waits",
+      "description": "Goal: prove the four behaviors live on the box and record the timings.\n\nRead first: cards m8-4a..h, docs/runtime/measurements.md (the shape of the M8.x sections), the spawn_task cards m8-1b/m8-1f.\n\n[Design: M8.4 cards m8-4a..i, one design - No output for heartbeat_silence means hung. On timeout kill the process group and return a short result. cancel.requested cascades to every descendant. Tools marked NeedsGPU take a ledger lease first.]\n\nDo:\n- With a short heartbeat_silence (e.g. 20s), run a real loopd task whose op runs a silent command (`sleep 300`); record that the op ends as a timeout with the hung error text and a short result, and that the sleep process group is gone.\n- Start a real two-task tree (spawn_task); cancel the parent; record that the child's running op is killed and that both jobs are parked.\n- With gpu_lease_capacity 1 and a first op holding the lease, start a second NeedsGPU op (a FAKE tool that sleeps while holding the lease - never a real model load, never the brain engine); record that it waits (Holders/Waiters visible) and starts after the release.\n- Record the timings and the observed outputs in a new \"## ... (M8.4)\" section of docs/runtime/measurements.md.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/measurements.md"
+      ],
+      "dependencies": [
+        "m8-4h-docs-spec",
+        "m8-1f-wire-loopd"
+      ],
+      "acceptance_check": "grep -q 'M8.4' docs/runtime/measurements.md",
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
     },
