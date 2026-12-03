@@ -2340,12 +2340,200 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "m7-1-snapshot-tiers",
-      "title": "M7.1 Snapshots in RAM first, copied to disk behind",
-      "description": "ram_dir (tmpfs) and disk_dir. The engine's --slot-save-path points at ram_dir (compose change for jarvis-engine, sonnet only). A write-behind goroutine copies each snapshot to disk and fsyncs. Restore from RAM, else disk to RAM first, else re-prefill.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "m7-1a-config-keys",
+      "title": "M7.1a Snapshot disk dir and write-behind queue keys in the runtime config",
+      "description": "Goal: the two keys that switch the snapshot tiers on. Read first: runtime/config/config.go (Config, Default, Validate, YAML) and runtime/config/config_test.go.\n\nDesign in one paragraph (all M7.1 cards follow it): the engine saves and restores only inside its --slot-save-path. That path becomes a RAM directory (host tmpfs /dev/shm/jarvis-slots). engine.slot_dir already names 'the directory the engine saves into', so it IS the RAM dir. A new directory, snapshot.disk_dir, is the durable copy; a write-behind goroutine copies each snapshot there and fsyncs. Restore order: RAM, else copy disk to RAM then restore, else re-prefill. snapshot.disk_dir empty (the default) means tiering is off and nothing changes.\n\nDo: in runtime/config/config.go add\ntype Snapshot struct { DiskDir string `yaml:\"disk_dir\"`; WriteBehindQueue int `yaml:\"write_behind_queue\"` }\nand the field `Snapshot Snapshot `yaml:\"snapshot\"`` on Config. Default(): DiskDir \"\", WriteBehindQueue 64. Do not change the engine.slot_dir default. Validate(): WriteBehindQueue must be >= 1; when DiskDir is not empty it must be an absolute path and must differ (after filepath.Clean) from Engine.SlotDir. Errors name the key, like the existing ones (for example `snapshot.disk_dir: must differ from engine.slot_dir`).\nTests (append to config_test.go): TestSnapshotDefaultsOff (DiskDir empty, queue 64, Validate nil), TestSnapshotOverlay (a file with snapshot: {disk_dir: /x/y} loads, queue stays 64), TestSnapshotValidateRejects (table: relative dir; dir equal to slot_dir including a trailing slash; queue 0), TestSnapshotYAMLShowsKeys (c.YAML() contains disk_dir and write_behind_queue).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
+      "dependencies": [
+        "m2-4-config"
+      ],
+      "acceptance_check": "go vet ./runtime/config/ && go test ./runtime/config/ -count=1 && go run ./cmd/loopctl config show | grep -q write_behind_queue",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-1b-copy-atomic",
+      "title": "M7.1b snaptier.CopyAtomic: copy a file durably (temp, fsync, rename)",
+      "description": "Goal: the one primitive the write-behind uses. A reader must never see a half-written snapshot in the disk dir, and a power cut must never leave a file that looks whole but is not.\n\nDo: create runtime/snaptier/copy.go, package snaptier (new package; add a one-line doc comment in copy.go):\n// CopyAtomic copies src to dst durably: dst's directory entry appears only after the bytes are on disk. Returns the bytes copied.\nfunc CopyAtomic(src, dst string) (int64, error)\nSteps: open src; create a temp file in filepath.Dir(dst) named \".\" + base(dst) + \".tmp\" (O_CREATE|O_TRUNC|O_WRONLY, 0o644); io.Copy with a 1 MiB buffer; f.Sync(); f.Close(); os.Rename(tmp, dst); open the directory and Sync it. On any error remove the temp file and return the error wrapped as fmt.Errorf(\"snaptier: copy %s: %w\", filepath.Base(src), err). A missing src returns an error for which errors.Is(err, fs.ErrNotExist) is true and creates no temp file. dst is overwritten when it exists.\nTests runtime/snaptier/copy_test.go (t.TempDir): TestCopyAtomicContent (3 MiB of pseudo-random bytes, equal after copy, return value is the size), TestCopyAtomicOverwrites, TestCopyAtomicMissingSource (ErrNotExist, directory empty afterwards), TestCopyAtomicNoTempLeft (after success the dst dir holds exactly the one file).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/snaptier/copy.go",
+        "runtime/snaptier/copy_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "acceptance_check": "go vet ./runtime/snaptier/ && go test ./runtime/snaptier/ -run 'TestCopyAtomic' -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-1c-store-api-tests",
+      "title": "M7.1c snaptier.Store: API stub and tests (tests first)",
+      "description": "Goal: fix the Store API and write the tests the next two cards make pass. Same pattern as cards m5-4e/m5-4f: stubs that return zero values, tests that are skipped with t.Skip(\"enabled by card m7-1d\") or t.Skip(\"enabled by card m7-1e\").\n\nDo: create runtime/snaptier/store.go, package snaptier:\ntype Stats struct { RAMHits, DiskHits, Misses, Copied, CopyErrors int64; Pending int }   // Pending = copies queued or running\nvar ErrMissing = fmt.Errorf(\"snaptier: snapshot in neither tier: %w\", fs.ErrNotExist)\nfunc New(ramDir, diskDir string, queue int) (*Store, error)   // creates diskDir (0o755) if missing; ramDir must already exist (it is the engine's mount) else error; starts the write-behind goroutine; queue is the channel capacity\nfunc (s *Store) Written(name string)          // the engine just wrote ramDir/name: queue a durable copy to diskDir/name; never blocks the caller (when the queue is full, drop the OLDEST queued name; the next Written or Scan re-queues)\nfunc (s *Store) Ensure(name string) error     // make ramDir/name exist: already there -> RAMHits++; else copy diskDir/name into ramDir with CopyAtomic -> DiskHits++; neither -> Misses++ and return ErrMissing\nfunc (s *Store) Drop(name string) error       // remove name from both tiers; a missing file is not an error; a copy of that name still queued is cancelled\nfunc (s *Store) Scan() []string               // names in diskDir that are not in ramDir (what a reboot lost from RAM), sorted\nfunc (s *Store) Flush(ctx context.Context) error   // blocks until Pending == 0 or ctx is done\nfunc (s *Store) Stats() Stats\nfunc (s *Store) Close() error                 // Flush with a 30 s limit, then stop the goroutine; safe to call twice\nA name that is empty, has a '/' or contains '..' is refused: Written ignores it, Ensure and Drop return an error.\nTests runtime/snaptier/store_test.go (t.TempDir for both dirs). Write-behind (skip: m7-1d): TestWrittenCopiesToDisk (write a file in RAM, Written, Flush, disk copy equal, Stats.Copied 1), TestWrittenNeverBlocks (queue 1, 50 Written calls of an 8 MiB file finish in under 200 ms), TestWrittenOverwriteRecopies (rewrite the RAM file, Written again, Flush, disk has the new bytes), TestMissingRAMFileCountsCopyError (Written for a name with no RAM file: Flush returns, CopyErrors 1), TestCloseFlushes, TestBadNamesIgnored. Ensure/Drop/Scan (skip: m7-1e): TestEnsureRAMHit, TestEnsureRestoresFromDisk (only on disk: Ensure copies it into RAM, DiskHits 1, bytes equal), TestEnsureMissing (errors.Is(err, ErrMissing) and errors.Is(err, fs.ErrNotExist)), TestDropBothTiers, TestDropCancelsQueuedCopy, TestScanListsDiskOnly.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/snaptier/store.go",
+        "runtime/snaptier/store_test.go"
+      ],
+      "dependencies": [
+        "m7-1b-copy-atomic"
+      ],
+      "acceptance_check": "go vet ./runtime/snaptier/ && go test ./runtime/snaptier/ -count=1 && go test ./runtime/snaptier/ -v | grep -c SKIP | grep -q 12",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-1d-writebehind-impl",
+      "title": "M7.1d Implement New, Written, Flush, Close and Stats (the write-behind)",
+      "description": "Goal: make the m7-1c write-behind tests pass.\n\nDo: in runtime/snaptier/store.go implement New, Written, Flush, Close and Stats. Use one goroutine that reads names from a channel of capacity `queue`, a mutex-guarded map name -> state (queued | copying | cancelled) so a name queued twice is copied once after its latest write, and a pending counter. Written must never block: when the channel is full, take the oldest name off with a non-blocking receive, drop it, then send. The goroutine calls CopyAtomic(ramDir/name, diskDir/name); success adds to Copied; any error adds to CopyErrors and is logged once through the standard log package with the name. Flush polls Pending every 10 ms until 0 or ctx.Done (return ctx.Err()). Close = Flush with a 30 s timeout, close the channel, wait for the goroutine; a second Close returns nil. Remove the t.Skip(\"enabled by card m7-1d\") lines from store_test.go; the m7-1e skips stay. Do not change any signature. If a test contradicts a rule written here or on card m7-1c, the rule wins: fix the test and say so in a comment on the card.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/snaptier/store.go",
+        "runtime/snaptier/store_test.go"
+      ],
+      "dependencies": [
+        "m7-1c-store-api-tests"
+      ],
+      "acceptance_check": "go vet ./runtime/snaptier/ && go test ./runtime/snaptier/ -race -count=1 && go test ./runtime/snaptier/ -v | grep -c SKIP | grep -q 6",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-1e-ensure-drop-impl",
+      "title": "M7.1e Implement Ensure, Drop and Scan",
+      "description": "Goal: make the m7-1c tiering tests pass; after this card the package is complete.\n\nDo: in runtime/snaptier/store.go implement Ensure, Drop and Scan exactly as the comments on card m7-1c say. Ensure when only the disk copy exists calls CopyAtomic(diskDir/name, ramDir/name); two goroutines calling Ensure for the same name must copy once (hold one store mutex around the stat and the copy; it is rare, simple is fine). Drop marks a queued copy of that name cancelled (the goroutine checks the mark before it starts and skips), removes both files, ignores fs.ErrNotExist. Scan reads diskDir, ignores names starting with '.' (temp files) and directories, returns the sorted names that have no file in ramDir. Remove every remaining t.Skip line from store_test.go. Do not change any signature.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/snaptier/store.go",
+        "runtime/snaptier/store_test.go"
+      ],
+      "dependencies": [
+        "m7-1d-writebehind-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/snaptier/ && go test ./runtime/snaptier/ -race -count=3 && ! go test ./runtime/snaptier/ -v | grep -q SKIP",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-1f-slot-tier-tests",
+      "title": "M7.1f slot: Tiers hook, API stub and tests (tests first)",
+      "description": "Goal: the slot manager asks a tier store before it restores and tells it after it saves. The slot package must not import snaptier; it declares the small interface it needs.\n\nRead first: runtime/slot/slot.go (Config, Acquire steps 3 and 4), runtime/slot/slot_test.go (the fake engine and fake Jobs helpers).\nDo in runtime/slot/slot.go: add\ntype Tiers interface {\n    // Written is called after each successful SaveSlot of name.\n    Written(name string)\n    // Ensure makes name available to the engine before RestoreSlot; an error satisfying errors.Is(err, fs.ErrNotExist) means no tier has it.\n    Ensure(name string) error\n}\nand the field `Tiers Tiers` on Config (nil = no tiers: behaviour exactly as today). Do not call it anywhere yet.\nTests in runtime/slot/tiers_test.go, each starting t.Skip(\"enabled by card m7-1g\") except the last, and using a fake Tiers that records calls in order: TestEvictionCallsWritten (evicting a warm job above SnapshotMinTokens: SaveSlot then Written(W+\".bin\"), in that order, and OnSave still fires), TestSmallCacheNoWritten (below SnapshotMinTokens: Written not called), TestRestoreCallsEnsureFirst (job with a snapshot and matching fingerprint: Ensure(name) then RestoreSlot; Lease.Restored true), TestEnsureMissingFallsBackToPrefill (Ensure returns an error wrapping fs.ErrNotExist: no RestoreSlot, Lease.Restored false, the job's Snapshot ref cleared with SetSnapshot(job,\"\",\"\",0), Acquire returns nil error, slot erased), TestEnsureOtherErrorFails (any other Ensure error: Acquire returns it, slot holder stays empty), TestStaleFingerprintSkipsEnsure (fingerprint differs: Ensure not called), TestNilTiersUnchanged (Config without Tiers: the existing behaviour; NOT skipped).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/slot/slot.go",
+        "runtime/slot/tiers_test.go"
+      ],
+      "dependencies": [
+        "m7-1a-config-keys",
+        "m5-4f-slot-resident-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/slot/ && go test ./runtime/slot/ -count=1 && go test ./runtime/slot/ -v -run 'TestEvictionCallsWritten|TestSmallCacheNoWritten|TestRestoreCallsEnsureFirst|TestEnsureMissingFallsBackToPrefill|TestEnsureOtherErrorFails|TestStaleFingerprintSkipsEnsure|TestNilTiersUnchanged' | grep -c SKIP | grep -q 6",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-1g-slot-tier-impl",
+      "title": "M7.1g Slot manager calls Tiers on save and restore",
+      "description": "Goal: make the m7-1f tests pass.\n\nDo: in runtime/slot/slot.go (a) wherever the manager calls eng.SaveSlot and it succeeds (Acquire step 3, and the helper that EraseWarm shares with it, cards m5-4e/f), call cfg.Tiers.Written(name) right after jobs.SetSnapshot succeeds, when cfg.Tiers != nil; (b) in Acquire step 4, when the fingerprint matches and cfg.Tiers != nil, call cfg.Tiers.Ensure(js.Snapshot) before eng.RestoreSlot. If Ensure's error satisfies errors.Is(err, fs.ErrNotExist): clear the ref with jobs.SetSnapshot(jobID, \"\", \"\", 0), erase the slot (eng.EraseSlot), continue without Restored. Any other Ensure error is returned like an engine error. Remove the t.Skip(\"enabled by card m7-1g\") lines. Existing tests and behaviour with Tiers nil must not change. Do not change any signature.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/slot/slot.go",
+        "runtime/slot/tiers_test.go"
+      ],
+      "dependencies": [
+        "m7-1f-slot-tier-tests"
+      ],
+      "acceptance_check": "go vet ./runtime/slot/ && go test ./runtime/slot/ -race -count=1 && ! go test ./runtime/slot/ -v | grep -q SKIP",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-1h-snaptier-metrics",
+      "title": "M7.1h Prometheus metrics for the snapshot tiers",
+      "description": "Goal: the owner can see whether restores come from RAM or disk and whether the write-behind keeps up.\n\nRead first: runtime/loop/metrics.go (how loopd_* metrics are named and registered; the prometheus client is already in go.mod).\nDo: create runtime/snaptier/metrics.go: func Register(reg prometheus.Registerer, s *Store) error that registers, as CounterFunc/GaugeFunc reading s.Stats() at scrape time: loopd_snapshot_tier_restores_total{tier=\"ram\"} (RAMHits) and {tier=\"disk\"} (DiskHits) (two CounterFuncs sharing a name, tier as ConstLabel), loopd_snapshot_tier_misses_total (Misses), loopd_snapshot_writebehind_copied_total, loopd_snapshot_writebehind_errors_total, loopd_snapshot_writebehind_pending (gauge). Registering twice on the same registry returns an error wrapping prometheus.AlreadyRegisteredError.\nTests runtime/snaptier/metrics_test.go: TestRegisterExposesSeries (new Registry, Register, gather: the six series exist, values 0), TestRegisterTracksStats (do a Written+Flush and an Ensure from disk, gather: copied 1, disk restores 1), TestRegisterTwice.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/snaptier/metrics.go",
+        "runtime/snaptier/metrics_test.go"
+      ],
+      "dependencies": [
+        "m7-1e-ensure-drop-impl"
+      ],
+      "acceptance_check": "go vet ./runtime/snaptier/ && go test ./runtime/snaptier/ -run 'TestRegister' -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-1i-loopd-wire",
+      "title": "M7.1i cmd/loopd builds the tier store from the config and hands it to the slot manager",
+      "description": "Goal: loopd uses the tiers when snapshot.disk_dir is set, and drains the write-behind on shutdown.\n\nRead first: cmd/loopd/main.go around slot.New (search 'slot.New') and how drain/SIGTERM is handled there; cmd/loopd/devices.go if it exists (cards m6-5d: slot managers may be built per device; set Tiers on every slot.Config built).\nDo: create cmd/loopd/tiers.go:\nfunc buildTiers(cfg config.Config, reg prometheus.Registerer) (slot.Tiers, func(), error)\nWhen cfg.Snapshot.DiskDir == \"\" return (nil, func(){}, nil). Otherwise snaptier.New(cfg.Engine.SlotDir, cfg.Snapshot.DiskDir, cfg.Snapshot.WriteBehindQueue), snaptier.Register(reg, store), log one line 'snapshot tiers: ram=<dir> disk=<dir> on disk but not in RAM: <len(store.Scan())>'; the returned func is store.Close (called by drain after the loop stops, before exit). In cmd/loopd/main.go call buildTiers once, set slot.Config.Tiers on each slot.Config, and chain the close func into the existing drain path. A buildTiers error is fatal at start (same style as the token-file error).\nTests cmd/loopd/tiers_test.go: TestBuildTiersOff (empty DiskDir: nil tiers), TestBuildTiersOn (two temp dirs: non-nil; Written then the close func copies the file to disk), TestBuildTiersBadRAMDir (RAM dir missing: error).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/loopd/tiers.go",
+        "cmd/loopd/tiers_test.go",
+        "cmd/loopd/main.go"
+      ],
+      "dependencies": [
+        "m7-1g-slot-tier-impl",
+        "m7-1h-snaptier-metrics"
+      ],
+      "acceptance_check": "go build ./cmd/loopd/ && go vet ./cmd/loopd/ && go test ./cmd/loopd/ -run 'TestBuildTiers' -race -count=1",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-1j-tmpfiles-install",
+      "title": "M7.1j Host RAM directory: tmpfiles.d entry and installer step",
+      "description": "Goal: /dev/shm/jarvis-slots exists, owned by the agent user, after every reboot, before Docker needs it. Docker creates a missing bind source root-owned, which the engine (uid 1001) and loopd cannot write (see specs/loopd.md, Deploy).\n\nRead first: scripts/install_loopd.sh and scripts/install_resourced.sh (how they install files with sudo and what they print).\nDo: create config/tmpfiles.d/jarvis-slots.conf with one line: `d /dev/shm/jarvis-slots 0755 agent agent -`. In scripts/install_loopd.sh add a step before the compose build: sudo install -m 0644 config/tmpfiles.d/jarvis-slots.conf /etc/tmpfiles.d/jarvis-slots.conf && sudo systemd-tmpfiles --create /etc/tmpfiles.d/jarvis-slots.conf; then check `stat -c %U /dev/shm/jarvis-slots` is agent and exit non-zero with a clear message if not. The step must be idempotent and honour the script's existing dry-run or skip flags if it has any. This card does not touch docker-compose.yml or any running container.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "config/tmpfiles.d/jarvis-slots.conf",
+        "scripts/install_loopd.sh"
+      ],
+      "dependencies": [],
+      "acceptance_check": "bash -n scripts/install_loopd.sh && grep -q '/dev/shm/jarvis-slots' config/tmpfiles.d/jarvis-slots.conf && grep -q 'jarvis-slots.conf' scripts/install_loopd.sh",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-1k-compose-ram-dir",
+      "title": "M7.1k Compose: the engine saves into the RAM dir; loopd mounts both dirs",
+      "description": "Goal: the compose change that points the brain's --slot-save-path at tmpfs. The file is edited here; nothing is restarted here (the gate card m7-1m does the deploy). This card is sonnet only because it edits the jarvis-engine service.\n\nRead first: docker-compose.yml services engine (search 'slot-save-path') and loopd (search 'engine.slot_dir'); config/runtime.yaml if it exists (the loopd config the box uses; create it with only the keys below if it does not).\nDo: (1) engine: replace the volume `/var/lib/jarvis/slots:/var/lib/jarvis/slots` with `/dev/shm/jarvis-slots:/var/lib/jarvis/slots-ram` and the `--slot-save-path` value with `/var/lib/jarvis/slots-ram`; update the comment above `user:` to say snapshots now live in tmpfs and the durable copy is written by loopd. (2) loopd: keep the existing `/var/lib/jarvis/slots:/var/lib/jarvis/slots` mount (it is now the DISK dir) and add `/dev/shm/jarvis-slots:/var/lib/jarvis/slots-ram`. (3) config/runtime.yaml: `engine: {slot_dir: /var/lib/jarvis/slots-ram}` and `snapshot: {disk_dir: /var/lib/jarvis/slots}` (merge into the file's existing keys, do not drop any). Other services that mount /var/lib/jarvis/slots (grep the file) stay unchanged. Do NOT touch engine-igpu or engine-voice. Note for the PR: the legacy agent-run path (internal/agentjob saveSlot/restoreSlot) passes bare file names to the engine, so it keeps working but its snapshots are now volatile.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docker-compose.yml",
+        "config/runtime.yaml"
+      ],
+      "dependencies": [
+        "m7-1a-config-keys",
+        "m7-1j-tmpfiles-install"
+      ],
+      "acceptance_check": "docker compose config -q && docker compose --profile loop config -q && grep -c 'slots-ram' docker-compose.yml | grep -q '^[3-9]' && go test ./specs/ ./runtime/config/ -count=1",
+      "size": "S",
+      "executor_model": "claude-sonnet-5-5"
+    },
+    {
+      "id": "m7-1l-docs-spec",
+      "title": "M7.1l Document the snapshot tiers: loopd and engine specs, runtime docs",
+      "description": "Goal: the docs say where snapshots live and how they survive. A spec is updated in the same change as the service (this card is the spec half of cards m7-1a..k).\n\nDo: (1) specs/loopd.md: Configuration: the keys snapshot.disk_dir (empty = tiers off) and snapshot.write_behind_queue (default 64), and that engine.slot_dir is now the RAM dir; Data: /var/lib/jarvis/slots-ram (tmpfs, volatile) and /var/lib/jarvis/slots (disk, durable copy, fsync'd by a write-behind goroutine); replace the 'Engine slot dir' bullet; Deploy: config/tmpfiles.d/jarvis-slots.conf must be installed first (scripts/install_loopd.sh does it); Verify live: the loopd_snapshot_* metrics; Failure modes: reboot empties RAM (restore then reads disk; loopd logs the count at start), write-behind lag or CopyErrors (snapshot only in RAM until copied, lost on reboot, the task re-prefills), a full queue drops the oldest name, a missing RAM dir makes loopd refuse to start. (2) specs/engine.md lines about slots: now `/var/lib/jarvis/slots-ram` (host /dev/shm/jarvis-slots, tmpfs). (3) docs/agent-loop.md near the line mentioning `engine.slot_dir`: one short paragraph on restore order RAM, disk, re-prefill. (4) docs/runtime/measurements.md under '## Save, restore, re-prefill': replace the 'tmpfs: skipped' line with one saying the engine reads only its --slot-save-path, so the RAM tier is made by pointing that path at tmpfs (M7.1), and the live numbers are in '## Snapshot tiers (M7.1)'. Keep every claim to what cards m7-1a..k do.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "specs/loopd.md",
+        "specs/engine.md",
+        "docs/agent-loop.md",
+        "docs/runtime/measurements.md"
+      ],
+      "dependencies": [
+        "m7-1i-loopd-wire",
+        "m7-1k-compose-ram-dir"
+      ],
+      "acceptance_check": "go test ./specs/ -count=1 && grep -q 'snapshot.disk_dir' specs/loopd.md && grep -q 'slots-ram' specs/engine.md && ! grep -q '^tmpfs: skipped' docs/runtime/measurements.md",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "m7-1m-gate-live",
+      "title": "M7.1m Gate: a snapshot lands in RAM, is copied to disk, and restores from either, on the box",
+      "description": "Goal: show M7.1 working on the running system, on the path the owner uses. This card is run by sonnet, not the local model. If any step cannot run this round, the card is NOT done: put NOT VERIFIED LIVE: <what, why> as the first line of the section and queue the verifying round.\n\nDo, in order: (1) rebase epics/ELR-1 on origin/main; build and install from that code: scripts/install_loopd.sh (installs the tmpfiles.d entry); then in a maintenance window (jarvis-watchdog maintain 2h; nothing running on driver local) `docker compose up -d engine` to recreate the brain with the new mount, wait for /health; then `docker compose --profile loop build loopd && docker compose --profile loop up -d loopd` with config/runtime.yaml in force. Confirm from inside both containers (docker exec) that /var/lib/jarvis/slots-ram is tmpfs: `df -T /var/lib/jarvis/slots-ram`. (2) Run a loop task whose context passes snapshot_min_tokens, then force a snapshot: POST /v1/models/<brain id>/suspend (card m6-2i) then /resume, or let a second task evict it. Check the file <name>.bin exists in /dev/shm/jarvis-slots AND, within 5 s, in /var/lib/jarvis/slots with the same sha256sum; loopd_snapshot_writebehind_copied_total >= 1 and loopd_snapshot_writebehind_pending back at 0. (3) RAM restore: resume; the task continues with Lease.Restored (loopd_snapshot_tier_restores_total{tier=\"ram\"} +1, and its next tick did not re-read the prompt: compare the engine's prompt-token counter). (4) Disk restore: suspend again, wait for the copy, `rm` the RAM file only, resume: loopd_snapshot_tier_restores_total{tier=\"disk\"} +1 and the task still continues. (5) Miss: suspend, delete both copies, resume: the task re-prefills and finishes, loopd_snapshot_tier_misses_total +1, no error in the task. (6) Time the resume from RAM and from disk for the same snapshot size and compare with the '## Save, restore, re-prefill' table. Leave the brain running and healthy; delete the test snapshots and test tasks.\nWrite the results to docs/runtime/measurements.md under the heading '## Snapshot tiers (M7.1)': the task id(s), steps 2-5 each with the numbers seen, the RAM and disk restore seconds, the loopd image build time and the engine container's mount line.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/measurements.md"
+      ],
+      "dependencies": [
+        "m7-1l-docs-spec",
+        "m6-2o-gate-live"
+      ],
+      "acceptance_check": "grep -q '## Snapshot tiers (M7.1)' docs/runtime/measurements.md && the section names a task id, the RAM and disk restore seconds, the three metric names and the sha256 match",
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
     },
