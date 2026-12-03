@@ -4514,12 +4514,170 @@
       "executor_model": "claude-sonnet-5-5"
     },
     {
-      "id": "l1-review-loop",
-      "title": "L1 Review loop",
-      "description": "On task.done a review child is queued automatically with a fresh context, on a different model when one is available. Outcomes: approve, request changes, escalate. review_max_rounds bounds the loop.\n\nNOT READY TO BUILD. This item is one design task from the plan. Before it moves to Ready, a planner (sonnet) splits it into small cards the way M0-M3 are split: one small change per card, exact files, signatures in the card, one runnable check. Full text: the 'Implementation plan' tab of the spec doc.",
-      "files": [],
+      "id": "l1-1-config",
+      "title": "L1.1 Config: the engines map and the review keys",
+      "description": "Goal: the config keys the review loop reads: a named secondary-engine map and the three review keys.\n\nL1 adds the review loop to the runtime: when a driver:loop task finishes, the loop automatically queues a review child - a fresh context (a new task conversation), on a different model when one is configured and healthy - whose final message carries a verdict: approve, request_changes or escalate. approve leaves the task done; request_changes queues a fix child on the same worktree and branch, and when the fix finishes a new review round follows; review_max_rounds bounds the rounds, and a cap or an escalate verdict stops the loop and DMs the owner.\nRead first: runtime/config/config.go (the flat-key style, Default, Load's unknown-key rule, Validate), runtime/config/config_test.go, cmd/loopctl (how config show renders the loaded config).\nDo: in config.go add the flat keys ReviewEnabled bool `yaml:\"review_enabled\"` (default false), ReviewModel string `yaml:\"review_model\"` (default \"\"), ReviewMaxRounds int `yaml:\"review_max_rounds\"` (default 2), and the nested Engines map[string]EngineDef `yaml:\"engines\"` with EngineDef struct { URL string `yaml:\"url\"`; Slots []int `yaml:\"slots\"` }. Validate: review_max_rounds must be at least 1; when review_model is set it must name an entry of engines; every engines entry needs a non-empty url and a non-empty slots list. The primary engine keeps its existing engine.url / slots keys untouched (backward compatible). Test cases: TestReviewDefaults (all three defaults, no engines), TestEnginesAndReviewOverlay (a YAML file with both engines and the review keys loads), TestReviewModelUnknownRejected, TestEngineDefValidation (missing url or empty slots rejects).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/config/config.go",
+        "runtime/config/config_test.go"
+      ],
       "dependencies": [],
-      "acceptance_check": "split into cards; this item itself is not executed",
+      "acceptance_check": "go test ./runtime/config/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l1-2-tags",
+      "title": "L1.2 Job store: the review tags",
+      "description": "Goal: the spec tags that mark review-loop jobs, so the loop can tell a review child, a fix child and ordinary work apart.\n\nL1 adds the review loop to the runtime: when a driver:loop task finishes, the loop automatically queues a review child - a fresh context (a new task conversation), on a different model when one is configured and healthy - whose final message carries a verdict: approve, request_changes or escalate. approve leaves the task done; request_changes queues a fix child on the same worktree and branch, and when the fix finishes a new review round follows; review_max_rounds bounds the rounds, and a cap or an escalate verdict stops the loop and DMs the owner.\nRead first: internal/agentjob/store.go (the TagNightly/TagPhoto/TagIGPUDirect constants and Spec.Tags), internal/agentjob/store_test.go.\nDo: next to the existing tag constants add TagReview = \"review\" and TagReviewFix = \"review-fix\", and two Spec methods: func (sp Spec) IsReview() bool and func (sp Spec) IsReviewFix() bool (tag membership over sp.Tags). Test cases: TestIsReview (a spec with the tag true, without it false, a fix-tagged spec is IsReview false), TestIsReviewFix.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "internal/agentjob/store.go",
+        "internal/agentjob/store_test.go"
+      ],
+      "dependencies": [],
+      "acceptance_check": "go test ./internal/agentjob/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l1-3-reviewer-instructions",
+      "title": "L1.3 The reviewer's instruction file",
+      "description": "Goal: the system text a review child's conversation opens with - how to review, and the verdict protocol.\n\nL1 adds the review loop to the runtime: when a driver:loop task finishes, the loop automatically queues a review child - a fresh context (a new task conversation), on a different model when one is configured and healthy - whose final message carries a verdict: approve, request_changes or escalate. approve leaves the task done; request_changes queues a fix child on the same worktree and branch, and when the fix finishes a new review round follows; review_max_rounds bounds the rounds, and a cap or an escalate verdict stops the loop and DMs the owner.\nRead first: runtime/instructions/load.go (how instruction files are loaded and redacted), the existing instruction files it loads (the CLAUDE.md-style house rules the reviewer must still obey).\nDo: add runtime/instructions/review.md. It says: you are an independent reviewer of one runtime task - you did not write it, and your job is to judge it, not to redo it. The first user message is the task brief (the reviewed task's id, title, branch, acceptance commands). Work only inside your worktree. Read the branch's diff (git log --stat and git diff against the branch's first commit or origin/main) and the files it touches; run the acceptance commands when given and read their output in full. Judge only against the task's own instructions and the acceptance output - do not redesign the task, do not add scope, and do not modify any file. Your final message must end with exactly one line of the form VERDICT: approve, VERDICT: request_changes or VERDICT: escalate, followed by at most ten lines of reasons: for request_changes name the concrete file-level changes; for escalate say why a human must decide.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/instructions/review.md"
+      ],
+      "dependencies": [],
+      "acceptance_check": "test -s runtime/instructions/review.md && go test ./runtime/instructions/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l1-4-queue-review",
+      "title": "L1.4 The loop queues the review child on task done",
+      "description": "Goal: when a driver:loop task becomes done, the loop idempotently queues its review child - the heart of the loop.\n\nL1 adds the review loop to the runtime: when a driver:loop task finishes, the loop automatically queues a review child - a fresh context (a new task conversation), on a different model when one is configured and healthy - whose final message carries a verdict: approve, request_changes or escalate. approve leaves the task done; request_changes queues a fix child on the same worktree and branch, and when the fix finishes a new review round follows; review_max_rounds bounds the rounds, and a cap or an escalate verdict stops the loop and DMs the owner.\nRead first: runtime/loop/loop.go (Deps, Submit, the done paths), runtime/loop/tick.go (the done branch that sets agentjob.Done after Checkpoint), runtime/loop/loop.go acceptancePass (the second done path), runtime/loop/recover.go (Recover), runtime/api/submit.go (NewSubmit: the Ingest + loopSubmit pattern to mirror), internal/agentjob/store.go (Spec fields: ParentID, RootID, Workspace, Branch, Acceptance, Tags, WantModel; Ingest, List).\nDesign: new file runtime/loop/review.go.\n- func (l *Loop) onJobDone(jobID string) error: the dispatch - a job whose spec is IsReview goes to l.settleReview(jobID) (a stub in this card, L1.5 fills it); every other job goes to l.EnsureReview(jobID). Callers: the tick's done branch, after the Checkpoint that wrote Done; acceptancePass, after its SetStatus; and Recover, for each recovered job whose status is Done (a restart between done and queue must not lose the review).\n- func (l *Loop) EnsureReview(parentID string) error, idempotent: skip unless Config.ReviewEnabled, the job is Done, its driver is loop, and it is not IsReview/IsReviewFix; skip when any job tagged TagReview already has ParentID == parentID (Store.List + filter); round cap: when the number of jobs tagged TagReview with RootID equal to the parent's root (empty RootID means the job's own id) is at least Config.ReviewMaxRounds, do not queue and Publish(\"review.escalated\", map with root and reason \"review_max_rounds reached\"). Otherwise Ingest the child - id \"review-\" plus 8 random hex chars; Title \"review: <parent title>\"; Instructions a brief naming the reviewed task's id, title, branch and acceptance commands and saying to read the diff, run the acceptance, and end with the VERDICT line (the protocol itself lives in the instruction file, L1.7); Tags [TagReview]; Driver \"loop\"; Class agentjob.ClassBuild; Source \"review\"; ParentID parentID; RootID the parent's root; Workspace, Branch and Acceptance copied from the parent (the review works in the parent's worktree - no new worktree); WantModel Config.ReviewModel - then l.Submit(childID) so it ticks like any ready job.\nTest cases in review_test.go (fake engine, temp store, the loop_test.go pattern): TestEnsureReviewQueuesChild (a done task gets one child with the right fields and it is in the ready list), TestEnsureReviewIdempotent (two calls, one child), TestEnsureReviewDisabled, TestEnsureReviewSkipsReviewAndFixJobs (a done review or fix job queues nothing), TestEnsureReviewRoundCapEscalates (cap 1, one review exists: no child, the escalated event is published), TestRecoverQueuesMissingReview (a done job with no child, Recover, the child appears).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/review.go",
+        "runtime/loop/review_test.go",
+        "runtime/loop/tick.go",
+        "runtime/loop/loop.go",
+        "runtime/loop/recover.go"
+      ],
+      "dependencies": [
+        "l1-1-config",
+        "l1-2-tags"
+      ],
+      "acceptance_check": "go test ./runtime/loop/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l1-5-verdict",
+      "title": "L1.5 The verdict: approve, request changes, escalate",
+      "description": "Goal: when a review child finishes, its verdict is parsed and acted on - approve closes the loop, request changes queues a fix child, escalate (or the round cap) stops the loop.\n\nL1 adds the review loop to the runtime: when a driver:loop task finishes, the loop automatically queues a review child - a fresh context (a new task conversation), on a different model when one is configured and healthy - whose final message carries a verdict: approve, request_changes or escalate. approve leaves the task done; request_changes queues a fix child on the same worktree and branch, and when the fix finishes a new review round follows; review_max_rounds bounds the rounds, and a cap or an escalate verdict stops the loop and DMs the owner.\nRead first: runtime/loop/review.go (L1.4: onJobDone, EnsureReview, the settleReview stub, the round counting), runtime/loop/tick.go (the last-assistant-message shape acceptancePass reads), runtime/redact.\nDesign: in review.go\n- type Verdict struct { Kind, Reason string }; func ParseVerdict(final string) (Verdict, bool): the LAST line starting with \"VERDICT:\" (case-insensitive), kind one of approve, request_changes, escalate (trimmed, lowercased), Reason the remaining lines trimmed and clipped to 500 chars; no such line or an unknown kind is (Verdict{}, false).\n- func (l *Loop) settleReview(reviewID string) error replaces the stub: load the review job and its last assistant message; rounds is the number of jobs tagged TagReview with the review's RootID (any status, including this one).\n- approve: Publish(\"review.result\", data with parent, review, verdict, round); nothing else - the reviewed task stays done.\n- request_changes: when rounds >= Config.ReviewMaxRounds take the escalation path; otherwise Ingest the fix child - id \"fix-\" plus 8 random hex chars; Tags [TagReviewFix]; Title \"fix: <reviewed title> (round N)\"; Instructions the REVIEWED task's original Instructions plus a section: \"The reviewer requested changes:\\n<reason>\\nMake these changes in this worktree and finish when the acceptance check passes.\" (the reason redacted); ParentID the review's ParentID; RootID, Workspace, Branch and Acceptance copied from the reviewed task; Driver \"loop\"; Class build; Source \"review\" - then l.Submit(fixID) and Publish(\"review.result\", verdict request_changes with the fix id). When the fix later finishes, L1.4's done hook queues the next review round automatically.\n- escalate, or a missing/invalid verdict (treated as escalate with reason \"no valid VERDICT line in the reviewer's final message\"): Publish(\"review.escalated\", data with root, review and reason). No task status changes on escalation - the owner is DM'd (L1.9) and the loop never re-queues for that root.\nTest cases: TestParseVerdictApprove, TestParseVerdictRequestChanges, TestParseVerdictEscalate, TestParseVerdictLastLineWins, TestParseVerdictMissing, TestSettleApprovePublishesOnly, TestSettleRequestChangesQueuesFix (round 1 of 2: the fix child's fields are right and it is in the ready list), TestSettleRequestChangesAtCapEscalates (no fix child, the escalated event), TestSettleMissingVerdictEscalates.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/review.go",
+        "runtime/loop/review_test.go"
+      ],
+      "dependencies": [
+        "l1-4-queue-review"
+      ],
+      "acceptance_check": "go test ./runtime/loop/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l1-6-review-engine",
+      "title": "L1.6 Review jobs run on the review engine when it is healthy",
+      "description": "Goal: \"a different model when one is available\" - review and fix children tick on the configured secondary engine, with health-gated fallback to the primary.\n\nL1 adds the review loop to the runtime: when a driver:loop task finishes, the loop automatically queues a review child - a fresh context (a new task conversation), on a different model when one is configured and healthy - whose final message carries a verdict: approve, request_changes or escalate. approve leaves the task done; request_changes queues a fix child on the same worktree and branch, and when the fix finishes a new review round follows; review_max_rounds bounds the rounds, and a cap or an escalate verdict stops the loop and DMs the owner.\nRead first: runtime/loop/loop.go (Deps), runtime/loop/tick.go (where l.deps.Engine and l.deps.Slots are used: ask, slot Acquire/Release, SaveSlot/RestoreSlot/EraseSlot, the fingerprint), runtime/slot/slot.go (the per-engine Manager), runtime/engine/engine.go (Health, Info), runtime/engine/fake.\nDesign: Deps gains ReviewEngine engine.Engine and ReviewSlots *slot.Manager (both nil = review work runs on the primary, as before). The tick resolves its backend once, before the first engine call: a job whose spec is IsReview or IsReviewFix uses (ReviewEngine, ReviewSlots) when ReviewEngine is non-nil and ReviewEngine.Health(ctx) returns nil; everything else, and a review job whose review engine is unhealthy, uses the primary (Engine, Slots). Thread the chosen backend through every engine and slot call in the tick - ask, slot Acquire/Release, snapshot save/restore/erase, and the ModelInfo fingerprint the snapshot logic compares (each engine's own Info, so a review snapshot never restores into the primary's slots). A dead review engine falls back per tick: the review still runs, in a fresh context, on the same model.\nTest cases: TestReviewJobUsesReviewEngine (a fake review engine records the Chat call; the primary fake records none), TestReviewEngineUnhealthyFallsBack (Health errors: the primary serves the tick), TestBuildJobNeverUsesReviewEngine, TestReviewLeaseFromReviewSlots (the lease comes from ReviewSlots, the primary manager sees no holder).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/loop.go",
+        "runtime/loop/tick.go",
+        "runtime/loop/review_test.go"
+      ],
+      "dependencies": [
+        "l1-2-tags"
+      ],
+      "acceptance_check": "go test ./runtime/loop/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l1-7-review-instructions",
+      "title": "L1.7 Review jobs open with the reviewer's instruction text",
+      "description": "Goal: the conversation of a review (or fix) child starts with the reviewer system text instead of the builder text.\n\nL1 adds the review loop to the runtime: when a driver:loop task finishes, the loop automatically queues a review child - a fresh context (a new task conversation), on a different model when one is configured and healthy - whose final message carries a verdict: approve, request_changes or escalate. approve leaves the task done; request_changes queues a fix child on the same worktree and branch, and when the fix finishes a new review round follows; review_max_rounds bounds the rounds, and a cap or an escalate verdict stops the loop and DMs the owner.\nRead first: runtime/loop/tick.go (prompt assembly and the instrText cache, card ELR-130), runtime/loop/loop.go (Deps.Instructions), runtime/instructions/review.md (L1.3).\nDesign: Deps gains ReviewInstructions func(workdir string) (string, error) (nil = review work runs with the normal instructions). The prompt assembly uses it as the first system message for jobs whose spec is IsReview or IsReviewFix, cached once per job exactly like instrText; every other job is untouched. Test cases: TestReviewPromptUsesReviewInstructions (the fake engine's first system message is the review text), TestBuildPromptUnchanged.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/loop.go",
+        "runtime/loop/tick.go",
+        "runtime/loop/review_test.go"
+      ],
+      "dependencies": [
+        "l1-2-tags",
+        "l1-3-reviewer-instructions"
+      ],
+      "acceptance_check": "go test ./runtime/loop/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l1-8-loopd-wiring",
+      "title": "L1.8 Wire the review loop into loopd",
+      "description": "Goal: loopd builds the secondary engine from config and hands the review deps to the loop.\n\nL1 adds the review loop to the runtime: when a driver:loop task finishes, the loop automatically queues a review child - a fresh context (a new task conversation), on a different model when one is configured and healthy - whose final message carries a verdict: approve, request_changes or escalate. approve leaves the task done; request_changes queues a fix child on the same worktree and branch, and when the fix finishes a new review round follows; review_max_rounds bounds the rounds, and a cap or an escalate verdict stops the loop and DMs the owner.\nRead first: cmd/loopd/main.go (newDeps/handler: where the engine, the slot manager and loop.Deps are built), runtime/config/config.go (L1.1 keys), runtime/instructions/load.go (the m9-7e load pattern), runtime/engine/llamacpp.\nDo: in main.go - for every entry of cfg.Engines build a llamacpp.New(url) engine plus a slot.New manager over that entry's slots (OnSave into the existing snapshot metric); when cfg.ReviewModel names one of the entries, set Deps.ReviewEngine/ReviewSlots to that pair (empty name leaves both nil - review runs on the primary); set Deps.ReviewInstructions to the instructions.Load pattern of m9-7e over runtime/instructions/review.md with the redactor. Test cases in main_test.go: TestDepsBuildReviewEngine (engines + review_model: the deps carry the named engine and its slot list), TestDepsNoReviewModelNil, TestDepsUnknownReviewModelFails (config validate rejects it at load).\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "cmd/loopd/main.go",
+        "cmd/loopd/main_test.go"
+      ],
+      "dependencies": [
+        "l1-1-config",
+        "l1-4-queue-review",
+        "l1-6-review-engine",
+        "l1-7-review-instructions"
+      ],
+      "acceptance_check": "go test ./cmd/loopd/",
+      "size": "M",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l1-9-discord",
+      "title": "L1.9 The approver DMs review results",
+      "description": "Goal: the owner hears about what the review loop decides - escalations and sent-back work are DM'd, approvals stay quiet.\n\nL1 adds the review loop to the runtime: when a driver:loop task finishes, the loop automatically queues a review child - a fresh context (a new task conversation), on a different model when one is configured and healthy - whose final message carries a verdict: approve, request_changes or escalate. approve leaves the task done; request_changes queues a fix child on the same worktree and branch, and when the fix finishes a new review round follows; review_max_rounds bounds the rounds, and a cap or an escalate verdict stops the loop and DMs the owner.\nRead first: runtime/loop/approval.go (the M4.4e approver goroutine that follows the event stream) and its tests in runtime/loop/approval_test.go / approval_request_test.go (the fake Discord pattern).\nDo: the approver's event handling gains two cases. On \"review.escalated\": DM the owner (Config.OwnerDiscordID) one line - \"Review of <root> escalated: <reason> - branch <branch>\" plus the root task's PR link when its state carries one. On \"review.result\" with verdict request_changes: DM \"Review of <parent> round <round> requested changes; fix <fix> queued.\" A review.result with verdict approve posts nothing. Test cases: TestApproverDMsEscalation, TestApproverDMsRequestChanges, TestApproverSilentOnApprove.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "runtime/loop/approval.go",
+        "runtime/loop/approval_test.go"
+      ],
+      "dependencies": [
+        "l1-5-verdict"
+      ],
+      "acceptance_check": "go test ./runtime/loop/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l1-10-spec-docs",
+      "title": "L1.10 Specs and docs for the review loop",
+      "description": "Goal: the spec and the owner-facing docs state what the review loop does and how it fails.\n\nL1 adds the review loop to the runtime: when a driver:loop task finishes, the loop automatically queues a review child - a fresh context (a new task conversation), on a different model when one is configured and healthy - whose final message carries a verdict: approve, request_changes or escalate. approve leaves the task done; request_changes queues a fix child on the same worktree and branch, and when the fix finishes a new review round follows; review_max_rounds bounds the rounds, and a cap or an escalate verdict stops the loop and DMs the owner.\nRead first: specs/loopd.md (the spec standard in specs/README.md), docs/agent-loop.md (the loop edition of the agent instructions, where the owner learns what the runtime does).\nDo: specs/loopd.md - Configuration gains review_enabled, review_model, review_max_rounds and the engines map; Interfaces/behaviour gains the review child's lifecycle (queued on done with a fresh context, the verdict protocol, the fix child on the same worktree, the round cap) and the new loop events review.result and review.escalated; Failure modes gains: the review engine down (the review falls back to the primary engine), a reviewer with no valid VERDICT line (escalation), and a loopd restart between done and queue (Recover re-queues the review idempotently); Verify live names the L1.11 gate. docs/agent-loop.md - a short \"Review loop\" section for the owner: what gets reviewed, the three verdicts, what an escalation DM looks like, and the config keys to turn it on.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "specs/loopd.md",
+        "docs/agent-loop.md"
+      ],
+      "dependencies": [
+        "l1-8-loopd-wiring",
+        "l1-9-discord"
+      ],
+      "acceptance_check": "go test ./specs/",
+      "size": "S",
+      "executor_model": "qwen3.8-27b"
+    },
+    {
+      "id": "l1-11-live-gate",
+      "title": "L1.11 Gate: a real task reviewed live",
+      "description": "Goal: prove the whole loop on the live runtime - done task, auto-queued review, verdict, and the fix round when the reviewer asks for changes.\n\nL1 adds the review loop to the runtime: when a driver:loop task finishes, the loop automatically queues a review child - a fresh context (a new task conversation), on a different model when one is configured and healthy - whose final message carries a verdict: approve, request_changes or escalate. approve leaves the task done; request_changes queues a fix child on the same worktree and branch, and when the fix finishes a new review round follows; review_max_rounds bounds the rounds, and a cap or an escalate verdict stops the loop and DMs the owner.\nRead first: docs/runtime/measurements.md (the format of the gate sections), cmd/loopd and the m8-1g card (how loopd is deployed: install_loopd.sh), the L1.10 spec (what this gate must show).\nDo: on the live loopd with its config set to review_enabled: true and an engines entry for the iGPU helper (url http://127.0.0.1:11435, slots [0]) with review_model naming it - when the iGPU engine is not healthy, omit review_model and let the review run on the primary, and say so in the record. POST /v1/tasks a small real build task with an acceptance command, and watch: the task goes done -> the review child appears in the store with the right parent and tags -> the review ticks on the review engine (check the engine's request log) -> the verdict lands. If the verdict is request_changes, follow the fix child through to its own review round. Record under docs/runtime/measurements.md, heading \"## L1 review loop gate\": the task id, each review id, the engine used per round, the verdict, and the seconds from task done to verdict.\nRules: this card runs on the sonnet driver. Never run it from a local round. Open a maintenance window first (jarvis-watchdog maintain 2h) if the card stops or loads the brain, and leave the brain running and healthy when you finish.\n\nRules: change only the files listed on this card. Run the acceptance check before you finish. If the repo does not match what this card says, stop and comment on the card; do not improvise. Do not stop, start or restart the brain engine.",
+      "files": [
+        "docs/runtime/measurements.md"
+      ],
+      "dependencies": [
+        "l1-10-spec-docs"
+      ],
+      "acceptance_check": "grep -q '## L1 review loop gate' docs/runtime/measurements.md",
       "size": "M",
       "executor_model": "claude-sonnet-5-5"
     },
