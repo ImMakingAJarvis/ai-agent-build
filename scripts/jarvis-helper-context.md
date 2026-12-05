@@ -87,7 +87,7 @@ path — prefer `docker compose` for the running stack.
 - `jarvis-mq` — capability + mailbox messaging: `caps|submit|listen|results|inbox|ask|tell|answer`
 - `jarvis-swap` — brain swap window: `out [--for caps] [--maintain 4h] [--jobs ids] | in | status | handoff`
 - `jarvis-stack-status` — one screen of stack state (`--json` for machine output)
-- `jarvis-board` — Plane work board: `item|link|comment|state|done`
+- `jarvis-board` — Plane work board: `item|link|comment|state|done|outbox` (comment/state/done are queued and return at once; plane-bridge delivers them)
 - `jarvis-kanban` — local kanban: `show|comment|comments`
 - `jarvis-secrets` — write-only secrets store: `list|add|get|rm` (values on stdin, never argv)
 - `jarvis-review` — request a PR review from another model: `request <PR>`

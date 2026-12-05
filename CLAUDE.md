@@ -147,6 +147,11 @@ there.
 
       jarvis-board done T2I-3 "done: <what shipped> (PR #n)"
 
+  `comment`, `state` and `done` queue the write in the local board outbox
+  and return at once; plane-bridge delivers it to Plane (ELR-69: Plane is
+  a view, not the source of truth). `jarvis-board outbox` shows what is
+  still queued or was rejected; `--sync` waits for Plane's answer.
+
   A failed or stuck job goes to `Blocked` with the reason
   (`jarvis-board state T2I-3 Blocked "..."`) instead of being left
   where it is.
