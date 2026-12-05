@@ -264,6 +264,14 @@ services:
       # Moshiko (male) matches the Jarvis persona; Moshika (female) is
       # kyutai/moshika-pytorch-bf16.
       HF_REPO: kyutai/moshiko-pytorch-bf16
+      # moshi wraps its hot modules in torch.compile (moshi.utils.compile).
+      # The image has no C compiler, so inductor's first CUDA JIT fails at
+      # warmup ("Failed to find C compiler") and the server exits 1. Setting
+      # NO_TORCH_COMPILE makes moshi run those modules in eager mode — no
+      # rebuild, no gcc, and no inductor JIT cost in the budget-sensitive
+      # first window. (Alternative if eager is too slow for real-time: add
+      # build-essential to the image so inductor can compile.)
+      NO_TORCH_COMPILE: "1"
     shm_size: "8gb"
     ports:
       - "8124:8998"

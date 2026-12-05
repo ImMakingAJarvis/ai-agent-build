@@ -53,6 +53,12 @@ back to `engine-voice` (the 27B GGUF) until the Moshi path is proven.
 - `MOSHI_LOAD_WAIT_S` (default 1200) in `scripts/jarvis-swap` — how long
   `out --voice` waits for the 2xx readiness before giving up; the first
   window also pays the ~15 GB HF download if it was not prefetched.
+- `NO_TORCH_COMPILE: "1"` — compose environment. moshi wraps its hot
+  modules in `torch.compile`; the image has no C compiler, so inductor's
+  first CUDA JIT fails at warmup and the server exits 1. The var makes
+  moshi run those modules in eager mode (no rebuild, no gcc, no inductor
+  JIT cost in the first window). If eager is ever too slow for real-time
+  24 kHz, the fix is `build-essential` in the image, not dropping the var.
 - `shm_size: 8gb`, `runtime: nvidia`, `NVIDIA_VISIBLE_DEVICES: all`.
 
 ## Data
@@ -81,7 +87,11 @@ window the container is absent and the map shows it down — expected.
 
 ## Failure modes
 
-- New 2026-12-03 (ELR-138); nothing recorded yet.
+- 2026-12-04 (ELR-141): first window attempt exited 1 during warmup —
+  `torch._inductor ... Failed to find C compiler`. moshi's
+  `torch_compile_lazy` hit inductor's CUDA JIT and the cuda-runtime base
+  image ships no gcc. Fixed on the branch with `NO_TORCH_COMPILE: "1"`
+  (eager mode); not yet live-verified (needs the 4090 free = a window).
 - Readiness has no dedicated endpoint: the dashboard's health probe on
   `/` reads DOWN until the model finishes loading (several minutes), so
   a fresh window shows red briefly.
