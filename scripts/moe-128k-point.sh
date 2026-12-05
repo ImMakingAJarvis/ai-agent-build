@@ -50,7 +50,14 @@ case "$SLUG" in
                       QUANT=UD-IQ4_XS ;;
   glm5.3-flash)       QDIR=/home/agent/models/glm5.3-flash/UD-IQ2_XXS
                       QUANT=UD-IQ2_XXS ;;
-  *) echo "unknown model slug: $SLUG (want qwen3.8-flash-next | glm5.3-flash)" >&2; exit 2 ;;
+  # Qwen4 35B-A3B quant ladder (plan: docs/benchmarks/qwen4-35b-a3b-plan.md).
+  # The GGUF arch is qwen4exp — the same family as Qwen3.8-Flash-Next, which
+  # ft 0.2.1 registers (Qwen4ExpGGUFForCausalLM).
+  qwen4-35b-q4km)     QDIR=/home/agent/models/qwen4-35b-a3b/UD-Q4_K_M
+                      QUANT=UD-Q4_K_M ;;
+  qwen4-35b-q8)       QDIR=/home/agent/models/qwen4-35b-a3b/Q8_0
+                      QUANT=Q8_0 ;;
+  *) echo "unknown model slug: $SLUG (want qwen3.8-flash-next | glm5.3-flash | qwen4-35b-q4km | qwen4-35b-q8)" >&2; exit 2 ;;
 esac
 SHARD="$(ls "$QDIR"/*.gguf 2>/dev/null | sort | head -1)"
 [[ -n "$SHARD" && -f "$SHARD" ]] || { echo "first shard missing in $QDIR" >&2; exit 2; }
