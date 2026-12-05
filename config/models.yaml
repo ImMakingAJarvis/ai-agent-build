@@ -87,6 +87,29 @@ models:
     home_location: gpu
     fallback_location: cpu
 
+  # Qwen 4 35B-A3B MoE (35B total / 3B active) — the quant-bench + brain
+  # decision rollout (docs/benchmarks/qwen4-35b-a3b-plan.md, Plane QW4).
+  # Served like the sibling MoEs (FreeToken ft serve, hybrid strategy,
+  # port 11436) once pulled and benched; the GGUF arch is qwen4exp, which
+  # the brain's pinned llama.cpp (b11815) does not know — a brain switch
+  # needs a fresh engine build or the ft path (plan, "The switch").
+  # Hidden until the bench (QW4-2/3) picks a quant and QW4-4 records the
+  # decision; vram/ram mirror the sibling MoE placeholders.
+  - id: qwen4-35b-a3b
+    display_name: Qwen 4 35B-A3B (MoE)
+    location: local
+    engine: llama.cpp
+    endpoint: http://localhost:11436/v1
+    roles: [planner, executor]
+    context_tokens: 131072
+    vram_gb: 20
+    ram_gb: 80
+    thinking: ""   # confirm at pull time (QW4-1)
+    cost_per_mtok: 0
+    enabled: false
+    home_location: gpu
+    fallback_location: cpu
+
   # Small local vision models behind the image.describe capability
   # (EVB-21). They are capability resources, not conversational models:
   # the image-describe worker runs each one as its own llama-server

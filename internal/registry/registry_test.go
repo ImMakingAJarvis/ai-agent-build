@@ -33,8 +33,8 @@ func TestLoadRealRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(f.Models) != 12 {
-		t.Fatalf("got %d models, want 12", len(f.Models))
+	if len(f.Models) != 13 {
+		t.Fatalf("got %d models, want 13", len(f.Models))
 	}
 	byID := make(map[string]Model, len(f.Models))
 	for _, m := range f.Models {
