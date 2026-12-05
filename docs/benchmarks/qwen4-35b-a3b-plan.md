@@ -5,7 +5,7 @@ just dropped — benchmark some quantizations (MoE, so maybe full scale?),
 pick the best, maybe switch. Make all the tasks, schedule the work.*
 
 Plane project: [QW4](http://111.1.2.222:8088/jarvis/browse/QW4-1) — one
-item per task below (QW4-1 … QW4-5), chained the same order.
+item per task below (QW4-2 … QW4-6 — QW4-1 is the project epic item), chained the same order.
 
 ## Model facts (verified 2026-12-04)
 
@@ -70,11 +70,11 @@ PR merging).
 
 | Job | Plane | Driver | Work |
 |---|---|---|---|
-| `qwen4-pull` | QW4-1 | igpu (effort off) | `huggingface_hub.snapshot_download` UD-Q4_K_M + Q8_0 → `/home/agent/models/qwen4-35b-a3b/`, verify shard sizes (35.2 / 60.0 GB). No model load — that needs the brain stopped. |
-| `qwen4-bench-q4km` | QW4-2 | igpu (effort off) | point script, slug `qwen4-35b-q4km`, 300 MB |
-| `qwen4-bench-q8` | QW4-3 | igpu (effort off) | point script, slug `qwen4-35b-q8`, 300 MB |
-| `qwen4-summary` | QW4-4 | local | summary doc + dashboard section + the decision (below) |
-| `qwen4-switch` | QW4-5 | igpu | the brain switch, **only if the decision says switch** (reads the summary doc first; otherwise comments and finishes) |
+| `qwen4-pull` | QW4-2 | igpu (effort off) | `huggingface_hub.snapshot_download` UD-Q4_K_M + Q8_0 → `/home/agent/models/qwen4-35b-a3b/`, verify shard sizes (35.2 / 60.0 GB). No model load — that needs the brain stopped. |
+| `qwen4-bench-q4km` | QW4-3 | igpu (effort off) | point script, slug `qwen4-35b-q4km`, 300 MB |
+| `qwen4-bench-q8` | QW4-4 | igpu (effort off) | point script, slug `qwen4-35b-q8`, 300 MB |
+| `qwen4-summary` | QW4-5 | local | summary doc + dashboard section + the decision (below) |
+| `qwen4-switch` | QW4-6 | sonnet (effort medium) | the brain switch — **only if the decision says switch** (reads the summary doc first; otherwise comments and finishes). Sonnet, not igpu: it is a judgment task (llama.cpp rebuild or the ft :11436 path), beyond the slim 3B round |
 
 GPU points run as igpu rounds on purpose (driver correction #2 of the
 128K suite): the 3B runs a handful of tool calls around one script, and

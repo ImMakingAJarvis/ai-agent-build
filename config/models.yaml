@@ -93,7 +93,7 @@ models:
   # port 11436) once pulled and benched; the GGUF arch is qwen4exp, which
   # the brain's pinned llama.cpp (b11815) does not know — a brain switch
   # needs a fresh engine build or the ft path (plan, "The switch").
-  # Hidden until the bench (QW4-2/3) picks a quant and QW4-4 records the
+  # Hidden until the bench (QW4-3/4) picks a quant and QW4-5 records the
   # decision; vram/ram mirror the sibling MoE placeholders.
   - id: qwen4-35b-a3b
     display_name: Qwen 4 35B-A3B (MoE)
@@ -104,7 +104,7 @@ models:
     context_tokens: 131072
     vram_gb: 20
     ram_gb: 80
-    thinking: ""   # confirm at pull time (QW4-1)
+    thinking: ""   # confirm at pull time (QW4-2)
     cost_per_mtok: 0
     enabled: false
     home_location: gpu
