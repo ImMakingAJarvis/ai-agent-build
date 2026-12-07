@@ -2,11 +2,14 @@
 #
 # The agent's GitHub App cannot set assignees itself (the "Assign issues" /
 # "Assign pull requests" fine-grained permissions are not granted to the
-# installation), so this workflow does it with the Actions token instead.
+# installation; assignee writes from the app token return 2xx and are
+# silently dropped), so this workflow does it with the Actions token.
 #
 # Triggers:
 #   - a non-draft PR is opened or reopened
 #   - a draft PR is marked ready for review
+#   - manual dispatch (workflow_dispatch): catch-up, assigns every open
+#     non-draft PR (used once, for the PRs that predate this workflow)
 # Assignments stick, so `synchronize` (new commits) is not handled.
 
 name: Assign PRs to owner
@@ -14,6 +17,7 @@ name: Assign PRs to owner
 on:
   pull_request:
     types: [opened, ready_for_review, reopened]
+  workflow_dispatch:
 
 permissions:
   pull-requests: write
@@ -21,7 +25,8 @@ permissions:
 jobs:
   assign:
     if: >-
-      github.event.action == 'ready_for_review'
+      github.event_name == 'workflow_dispatch'
+      || github.event.action == 'ready_for_review'
       || ((github.event.action == 'opened' || github.event.action == 'reopened')
           && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
@@ -31,4 +36,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # REST (gh api), not `gh pr edit` — the GraphQL edit path 500s in
         # this repo (Projects classic deprecation error).
-        run: gh api -X PATCH "repos/${{ github.repository }}/pulls/${{ github.event.number }}" -f assignees[]=Nathan219
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            gh api "repos/${{ github.repository }}/pulls?state=open" --paginate \
+              --jq '.[] | select(.draft | not) | .number' \
+              | while read -r n; do
+                  gh api -X PATCH "repos/${{ github.repository }}/pulls/$n" \
+                    -f assignees[]=Nathan219
+                  echo "assigned #$n"
+                done
+          else
+            gh api -X PATCH "repos/${{ github.repository }}/pulls/${{ github.event.number }}" \
+              -f assignees[]=Nathan219
+          fi
