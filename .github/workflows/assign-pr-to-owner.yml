@@ -1,9 +1,13 @@
 # Assign every ready-for-review PR in this repo to the owner (Nathan219).
 #
-# The agent's GitHub App cannot set assignees itself (the "Assign issues" /
-# "Assign pull requests" fine-grained permissions are not granted to the
-# installation; assignee writes from the app token return 2xx and are
-# silently dropped), so this workflow does it with the Actions token.
+# Two gotchas found live (2026-12-07, chat-1796672515-74de):
+# - assignee writes return 2xx but are SILENTLY DROPPED when the assignee
+#   is not a member of the org that owns the repo (true for both the
+#   agent app token and the Actions token). Nathan219 must be in the
+#   ImMakingAJarvis org or this workflow is a no-op.
+# - the agent's GitHub App installation also lacks the fine-grained
+#   "Assign issues" / "Assign pull requests" permissions, so the app
+#   cannot assign directly — the Actions token is the working path.
 #
 # Triggers:
 #   - a non-draft PR is opened or reopened
@@ -38,13 +42,14 @@ jobs:
         # this repo (Projects classic deprecation error).
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            gh api "repos/${{ github.repository }}/pulls?state=open" --paginate \
-              --jq '.[] | select(.draft | not) | .number' \
-              | while read -r n; do
-                  gh api -X PATCH "repos/${{ github.repository }}/pulls/$n" \
-                    -f assignees[]=Nathan219
-                  echo "assigned #$n"
-                done
+            # for-loop, not `| while read` — gh api inside the loop
+            # steals the pipe's stdin and drops the later PRs.
+            for n in $(gh api "repos/${{ github.repository }}/pulls?state=open" --paginate \
+                --jq '.[] | select(.draft | not) | .number'); do
+              gh api -X PATCH "repos/${{ github.repository }}/pulls/$n" \
+                -f assignees[]=Nathan219
+              echo "assigned #$n"
+            done
           else
             gh api -X PATCH "repos/${{ github.repository }}/pulls/${{ github.event.number }}" \
               -f assignees[]=Nathan219
