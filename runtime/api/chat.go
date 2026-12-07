@@ -1,13 +1,14 @@
-// Package api is loopd's HTTP layer (M4.1). This file (card m5-5g,
-// M5.5g) adds POST /v1/chat: the HTTP endpoint callers use, in the
+// Package api is loopd's HTTP layer (M4.1). This file (cards m5-5g,
+// m5-5h) adds POST /v1/chat: the HTTP endpoint callers use, in the
 // OpenAI chat-completions shape, so a caller that talks to llama.cpp's
 // /v1/chat/completions today changes one URL, not its parsing. The body
 // is mapped to engine.ChatRequest and the reply is streamed through
-// Deps.Chat (cmd/loopd wires it to Loop.Chat, card m5-5i). This card
-// serves the non-streamed reply (stream false or absent). Every string
-// in the reply passes the Server's redactor like the other routes; the
-// request's context is the client's, so a client that disconnects
-// cancels the chat.
+// Deps.Chat (cmd/loopd wires it to Loop.Chat, card m5-5i). Card m5-5g
+// serves the non-streamed reply (stream false or absent); card m5-5h
+// serves the streamed one (stream:true) as server-sent events in the
+// chat.completion.chunk shape. Every string in the reply passes the
+// Server's redactor like the other routes; the request's context is the
+// client's, so a client that disconnects cancels the chat.
 package api
 
 import (
@@ -246,6 +247,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "class must be \"chat\" or \"voice\"")
 		return
 	}
+	if in.Stream {
+		s.handleChatStream(w, r, class, in.toEngineRequest())
+		return
+	}
 	// Collect the reply: the streamed text, and the Done chunk's
 	// Message and token counts.
 	var (
@@ -310,4 +315,196 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			TotalTokens:      prompt + output,
 		},
 	})
+}
+
+// chatStreamChunk is one data event of a streamed reply, in the OpenAI
+// chat.completion.chunk shape. Usage is set on the final chunk only.
+type chatStreamChunk struct {
+	ID      string             `json:"id"`
+	Object  string             `json:"object"`
+	Choices []chatStreamChoice `json:"choices"`
+	Usage   *chatUsage         `json:"usage,omitempty"`
+}
+
+// chatStreamChoice is one choice of a chunk; the stream carries exactly
+// one, at index 0. FinishReason appears on the final chunk only.
+type chatStreamChoice struct {
+	Index        int             `json:"index"`
+	Delta        chatStreamDelta `json:"delta"`
+	FinishReason string          `json:"finish_reason,omitempty"`
+}
+
+// chatStreamDelta is the new part of the reply in one chunk: the role
+// on the first chunk, the new content text on a text chunk, or the tool
+// calls on the Done chunk. An empty delta (the final chunk) marshals as
+// {}.
+type chatStreamDelta struct {
+	Role      string               `json:"role,omitempty"`
+	Content   string               `json:"content,omitempty"`
+	ToolCalls []chatStreamToolCall `json:"tool_calls,omitempty"`
+}
+
+// chatStreamToolCall is one tool call in the Done chunk's delta;
+// arguments is a JSON string, the OpenAI shape.
+type chatStreamToolCall struct {
+	Index int    `json:"index"`
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+// chatStreamError is the event a stream that failed after its first
+// event ends with: {"error":{"message":"..."}}.
+type chatStreamError struct {
+	Error struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// chatChunk builds one chat.completion.chunk event: the stream's id,
+// the object name, one choice carrying the given delta, and, on the
+// final chunk, the finish reason and the token counts.
+func chatChunk(id string, delta chatStreamDelta, finish string, usage *chatUsage) chatStreamChunk {
+	return chatStreamChunk{
+		ID:     id,
+		Object: "chat.completion.chunk",
+		Choices: []chatStreamChoice{{
+			Index:        0,
+			Delta:        delta,
+			FinishReason: finish,
+		}},
+		Usage: usage,
+	}
+}
+
+// handleChatStream serves POST /v1/chat with stream:true (card m5-5h):
+// the same chat turn as the non-streamed path, answered as
+// server-sent events in the chat.completion.chunk shape, flushed after
+// every event.
+//
+// The reply waits for the lease before it sends headers: the 200 and
+// the first event are written only when the first chunk arrives or the
+// Done chunk does, so an error before the first event keeps the
+// non-streamed codes (503 with Retry-After: 2 for ErrChatBusy, 502 for
+// anything else). An error after the first event is sent as one
+// {"error":{"message":"..."}} event, then [DONE]. Every text is
+// redacted like the non-streamed path: the accumulated text is
+// redacted on each chunk and only the safe new part is sent, so a
+// secret split across two chunks is never sent whole. A client that
+// disconnects cancels the request's context, which cancels the chat,
+// and the handler returns without writing.
+func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request, class string, req engine.ChatRequest) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		httpError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	id, err := newChatID()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "chat id: %v", err)
+		return
+	}
+	// event redacts every string in v, writes it as one data line and
+	// flushes. A write failure returns its error, which ends the chat
+	// (Deps.Chat stops on an emit error).
+	event := func(v any) error {
+		b, err := s.redacted(v)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+	var (
+		started bool
+		done    bool
+		raw     strings.Builder // the raw reply text so far
+		sent    string          // the redacted text already sent
+	)
+	err = s.deps.Chat(r.Context(), class, req, func(chunk engine.Chunk) error {
+		if chunk.Err != nil {
+			return nil // Chat returns the error; it is handled below.
+		}
+		if !started {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("X-Accel-Buffering", "no")
+			w.WriteHeader(http.StatusOK)
+			flusher.Flush()
+			started = true
+			if err := event(chatChunk(id, chatStreamDelta{Role: "assistant"}, "", nil)); err != nil {
+				return err
+			}
+		}
+		if chunk.Text != "" {
+			raw.WriteString(chunk.Text)
+			// Redact the whole text so far and send the suffix beyond
+			// what was already sent. When the redaction stops extending
+			// the sent text — a secret completed in this chunk — send
+			// nothing new.
+			red := s.deps.Redactor.Apply(raw.String())
+			if strings.HasPrefix(red, sent) {
+				if suffix := red[len(sent):]; suffix != "" {
+					if err := event(chatChunk(id, chatStreamDelta{Content: suffix}, "", nil)); err != nil {
+						return err
+					}
+				}
+			}
+			sent = red
+		}
+		if chunk.Done {
+			done = true
+			finish := "stop"
+			if calls := chunk.Message.ToolCalls; len(calls) > 0 {
+				finish = "tool_calls"
+				delta := chatStreamDelta{ToolCalls: make([]chatStreamToolCall, 0, len(calls))}
+				for i, tc := range calls {
+					c := chatStreamToolCall{Index: i, ID: tc.ID, Type: "function"}
+					c.Function.Name = tc.Name
+					c.Function.Arguments = string(tc.Arguments)
+					delta.ToolCalls = append(delta.ToolCalls, c)
+				}
+				if err := event(chatChunk(id, delta, "", nil)); err != nil {
+					return err
+				}
+			}
+			usage := chatUsage{PromptTokens: chunk.PromptTokens, CompletionTokens: chunk.OutputTokens}
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+			if err := event(chatChunk(id, chatStreamDelta{}, finish, &usage)); err != nil {
+				return err
+			}
+			if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+				return err
+			}
+			flusher.Flush()
+		}
+		return nil
+	})
+	if err == nil || done {
+		return
+	}
+	if !started {
+		// No event went out: keep the non-streamed codes.
+		if errors.Is(err, ErrChatBusy) {
+			w.Header().Set("Retry-After", "2")
+			httpError(w, http.StatusServiceUnavailable, "chat is busy")
+			return
+		}
+		httpError(w, http.StatusBadGateway, "engine: %v", err)
+		return
+	}
+	// An error after the first event: one error event, then [DONE].
+	e := chatStreamError{}
+	e.Error.Message = err.Error()
+	if werr := event(e); werr == nil {
+		if _, werr := fmt.Fprint(w, "data: [DONE]\n\n"); werr == nil {
+			flusher.Flush()
+		}
+	}
 }
