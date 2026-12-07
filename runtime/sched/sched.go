@@ -15,12 +15,17 @@ import (
 // AgingPerMinute adds to a task's priority for every minute it has been
 // ready, and ReservationFloor is the lowest reservation threshold — the
 // aging cap is ReservationFloor - 1, so aged work never climbs into the
-// reserved band.
+// reserved band. PriorityGap, MinRunMs, SwapBudget and SwapWindowMs are
+// the anti-thrash preemption knobs (cards M5.3a/M5.3b).
 type Params struct {
 	Priorities       map[string]int
 	AgingPerMinute   float64
 	ReservationFloor int
 	Reservations     []Reservation
+	PriorityGap      int
+	MinRunMs         int
+	SwapBudget       int
+	SwapWindowMs     int
 }
 
 // Task is one schedulable unit. Class is a key of Params.Priorities; an
