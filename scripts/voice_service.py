@@ -44,6 +44,12 @@ Environment:
                   deep in a job (default http://host.docker.internal:11435,
                   the iGPU helper engine; point at a CPU engine to use one)
   FALLBACK_MODEL  model id on that engine (default jarvis-igpu)
+  RUNTIME_URL     loop runtime (loopd) for brain-route turns (default
+                  empty = off): when set, the turn goes first to its
+                  POST /v1/chat at class 'voice' and falls back to the
+                  engine on any failure (card m5-5m)
+  RUNTIME_TOKEN_FILE  bearer token file for the runtime (read at call
+                  time, never logged)
   JOBS_DIR        job store scanned for the "worker busy" signal
                   (default ~/.local/share/jarvis/jobs)
   VOICE_PROMPT    override: path to system prompt file
@@ -113,6 +119,13 @@ FALLBACK_OLLAMA_URL = os.getenv(
     "FALLBACK_OLLAMA_URL", "http://host.docker.internal:11435"
 )
 FALLBACK_MODEL = os.getenv("FALLBACK_MODEL", "jarvis-igpu")
+# Loop-runtime routing (card m5-5m): when RUNTIME_URL is set, brain-route
+# turns go first to the loop runtime's POST /v1/chat at voice priority
+# (class 'voice'); on any failure the same turn reaches the engine, and
+# the iGPU fallback route stays direct. The runtime's bearer token is
+# read from RUNTIME_TOKEN_FILE at call time and never logged.
+RUNTIME_URL = os.getenv("RUNTIME_URL", "")
+RUNTIME_TOKEN_FILE = os.getenv("RUNTIME_TOKEN_FILE", "")
 JOBS_DIR = os.getenv(
     "JOBS_DIR", os.path.expanduser("~/.local/share/jarvis/jobs")
 )
@@ -795,6 +808,65 @@ def chat_payload(messages):
     }
 
 
+async def runtime_chat(client, payload) -> dict | None:
+    """Try one turn on the loop runtime first (card m5-5m).
+
+    POSTs the turn — the messages, tools, max-token cap, thinking off —
+    to RUNTIME_URL + /v1/chat as class 'voice', stream off, with the
+    bearer token from RUNTIME_TOKEN_FILE (read at call time, never
+    logged) and a 15 s timeout. Returns the decoded chat.completion dict
+    on a 200 with choices, or None on any failure — connection error,
+    timeout, a non-200 status, or no choices — after one logger.warning
+    line that carries no token. The caller then sends the same turn to
+    the engine, unchanged.
+    """
+    body = {
+        "messages": payload.get("messages"),
+        "max_tokens": payload.get("max_tokens"),
+        "stream": False,
+        "class": "voice",
+        "chat_template_kwargs": {
+            "enable_thinking": (
+                payload.get("chat_template_kwargs") or {}
+            ).get("enable_thinking", False),
+        },
+    }
+    if payload.get("tools"):
+        body["tools"] = payload["tools"]
+    headers = {}
+    if RUNTIME_TOKEN_FILE:
+        try:
+            with open(RUNTIME_TOKEN_FILE) as f:
+                token = f.read().strip()
+        except OSError:
+            token = ""
+        if token:
+            headers["Authorization"] = "Bearer " + token
+    try:
+        resp = await client.post(
+            RUNTIME_URL + "/v1/chat", json=body,
+            headers=headers, timeout=15.0,
+        )
+        resp.raise_for_status()
+        result = resp.json()
+    except httpx.HTTPStatusError as e:
+        logger.warning(
+            "runtime chat returned %d: %s; using the engine",
+            e.response.status_code, e.response.text[:200],
+        )
+        return None
+    except Exception as e:
+        logger.warning(
+            "runtime chat failed (%s: %s); using the engine",
+            type(e).__name__, e,
+        )
+        return None
+    if not (result.get("choices") or []):
+        logger.warning("runtime chat returned no choices; using the engine")
+        return None
+    return result
+
+
 async def run_tool_loop(client, messages, on_action=None, model=None,
                         max_tokens=300, actions=None, base_url=None,
                         on_sentence=None):
@@ -809,15 +881,22 @@ async def run_tool_loop(client, messages, on_action=None, model=None,
     letting resolve_llm() route the turn. on_sentence, when given, makes the
     final answer stream (stream: true) and is awaited with each completed
     sentence as it forms — the voice WebSocket uses it to start TTS before
-    the reply is finished.
+    the reply is finished. When RUNTIME_URL is set and resolve_llm()
+    chose the brain route, the LLM call goes first to the loop runtime
+    at voice priority and falls back to the engine (card m5-5m).
     """
     reply = "(no reply)"
     scheduled = False
     tools_supported = True
     if base_url:
         base_url, model_id = base_url, (model or LOCAL_MODEL)
+        use_runtime = False
     else:
         base_url, model_id = await resolve_llm(model)
+        # Card m5-5m: brain-route turns go through the loop runtime
+        # first, at voice priority. The iGPU fallback route and a
+        # pinned engine (a voice call) stay direct on the engine.
+        use_runtime = bool(RUNTIME_URL) and base_url == OLLAMA_URL
     for rnd in range(MAX_TOOL_ROUNDS + 1):
         payload = {
             **chat_payload(messages),
@@ -836,7 +915,21 @@ async def run_tool_loop(client, messages, on_action=None, model=None,
         if tools_supported and rnd < MAX_TOOL_ROUNDS:
             payload["tools"] = VOICE_TOOLS
         try:
-            if on_sentence is not None:
+            result = (
+                await runtime_chat(client, payload) if use_runtime else None
+            )
+            if result is not None:
+                # The runtime answers in the OpenAI chat.completion shape
+                # (tool calls included), unstreamed — feed its finished
+                # sentences to the TTS pump like the streaming path does.
+                msg = (result.get("choices") or [{}])[0].get("message") or {}
+                if on_sentence is not None:
+                    for sent in _SENTENCE_BOUNDARY_RE.split(
+                        msg.get("content") or ""
+                    ):
+                        if sent.strip():
+                            await on_sentence(sent.strip())
+            elif on_sentence is not None:
                 msg = await _stream_chat_round(
                     client, base_url, payload, on_sentence
                 )

@@ -704,6 +704,11 @@ services:
       # its own container (jarvis-engine-igpu) on its own port.
       FALLBACK_OLLAMA_URL: http://jarvis-engine-igpu:11435
       FALLBACK_MODEL: jarvis-igpu
+      # Brain-route turns go through the loop runtime first, at voice
+      # priority (card m5-5m); on any failure the same turn goes to the
+      # engine, and the iGPU fallback route stays direct.
+      RUNTIME_URL: http://jarvis-loopd:9110
+      RUNTIME_TOKEN_FILE: /run/secrets/loopd-token
     volumes:
       - /opt/jarvis-voice:/opt/jarvis-voice
       - /home/agent/.cache/huggingface:/home/agent/.cache/huggingface:ro
@@ -714,6 +719,10 @@ services:
       # path ~/.config/jarvis/tls/voice.{crt,key}, HOME is /home/agent here);
       # regenerate with scripts/gen_voice_cert.sh after the IP changes
       - /home/agent/.config/jarvis/tls:/home/agent/.config/jarvis/tls:ro
+      # loopd bearer token for runtime chat (RUNTIME_TOKEN_FILE): same
+      # source file and :ro mechanism as the loopd service's own mount
+      # (card m5-5l).
+      - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/secrets/loopd-token:ro
 
   # ---------------- memory (vector search over work logs, port 8101) --------
   memory:
