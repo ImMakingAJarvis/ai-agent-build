@@ -63,7 +63,8 @@ func TestTableOrderAndFormat(t *testing.T) {
 	want := "f1 fix base=70 effective=89.0\n" +
 		"b1 build base=50 effective=80.0\n" +
 		"g1 background base=20 effective=50.0\n" +
-		"cap=89 aging_per_minute=1.0 reservations=none\n"
+		"cap=89 aging_per_minute=1.0 reservations=none\n" +
+		"preempt gap=0 min_run_ms=0 swap_budget=0/0ms\n"
 	if got := p0.Table(now, ready); got != want {
 		t.Errorf("Table() =\n%s\nwant\n%s", got, want)
 	}
@@ -99,9 +100,38 @@ func TestFromConfigCopiesReservations(t *testing.T) {
 }
 
 func TestTableReservationsNone(t *testing.T) {
-	// p0 has no Reservations: the final line says so.
-	want := "cap=89 aging_per_minute=1.0 reservations=none\n"
+	// p0 has no Reservations: the line says so.
+	want := "cap=89 aging_per_minute=1.0 reservations=none\n" +
+		"preempt gap=0 min_run_ms=0 swap_budget=0/0ms\n"
 	if got := p0.Table(t0, nil); got != want {
 		t.Errorf("Table() with no reservations =\n%swant\n%s", got, want)
+	}
+}
+
+func TestFromConfigPreempt(t *testing.T) {
+	c := config.Default()
+	p := FromConfig(c)
+	if got := p.PriorityGap; got != 20 {
+		t.Errorf("PriorityGap = %d, want 20 (config default)", got)
+	}
+	if got := p.MinRunMs; got != 30000 {
+		t.Errorf("MinRunMs = %d, want 30000 (config default)", got)
+	}
+	if got := p.SwapBudget; got != 3 {
+		t.Errorf("SwapBudget = %d, want 3 (config default)", got)
+	}
+	if got := p.SwapWindowMs; got != 600000 {
+		t.Errorf("SwapWindowMs = %d, want 600000 (config default)", got)
+	}
+}
+
+func TestTablePreemptLine(t *testing.T) {
+	// Defaults from the config: the final line names the anti-thrash
+	// keys (card M5.3d).
+	p := FromConfig(config.Default())
+	want := "cap=89 aging_per_minute=0.5 reservations=1@90\n" +
+		"preempt gap=20 min_run_ms=30000 swap_budget=3/600000ms\n"
+	if got := p.Table(t0, nil); got != want {
+		t.Errorf("Table() with no ready tasks =\n%swant\n%s", got, want)
 	}
 }

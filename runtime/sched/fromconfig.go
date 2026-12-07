@@ -15,7 +15,9 @@ import (
 // copied into a new map and Reservations into a new slice, so mutating
 // the returned Params never touches the config; AgingPerMinute is taken
 // over unchanged and ReservationFloor is set to Sched.Floor(), so the
-// Params' floor (M5.2c) is the same as the config's.
+// Params' floor (M5.2c) is the same as the config's. The anti-thrash
+// preemption keys (M5.3a) are copied straight over (card M5.3d), so this
+// is the one place the config's sched keys reach Params.
 func FromConfig(c config.Config) Params {
 	priorities := make(map[string]int, len(c.Sched.Priorities))
 	for class, base := range c.Sched.Priorities {
@@ -30,16 +32,21 @@ func FromConfig(c config.Config) Params {
 		AgingPerMinute:   c.Sched.AgingPerMinute,
 		ReservationFloor: c.Sched.Floor(),
 		Reservations:     reservations,
+		PriorityGap:      c.Sched.PriorityGap,
+		MinRunMs:         c.Sched.MinRunMs,
+		SwapBudget:       c.Sched.SwapBudget,
+		SwapWindowMs:     c.Sched.SwapWindowMs,
 	}
 }
 
 // Table renders the scheduling state at now for the ready list: one line
 // per task, best first in Decide's order (freeSlots = len(ready), so
 // every task gets a line) as '<id> <class> base=<n> effective=<x.x>'
-// with one decimal, then a final line 'cap=<n> aging_per_minute=<x>
+// with one decimal, then 'cap=<n> aging_per_minute=<x>
 // reservations=<slots>@<min_priority>,...' — the reservations in list
-// order, or 'none' when the list is empty. An empty ready list yields
-// just the final line.
+// order, or 'none' when the list is empty — and finally
+// 'preempt gap=<n> min_run_ms=<n> swap_budget=<n>/<swap_window_ms>ms'
+// (card M5.3d). An empty ready list yields just the last two lines.
 func (p Params) Table(now time.Time, ready []Task) string {
 	byID := make(map[string]Task, len(ready))
 	for _, t := range ready {
@@ -53,6 +60,8 @@ func (p Params) Table(now time.Time, ready []Task) string {
 	}
 	fmt.Fprintf(&b, "cap=%d aging_per_minute=%.1f reservations=%s\n",
 		Cap(p), p.AgingPerMinute, reservationsText(p))
+	fmt.Fprintf(&b, "preempt gap=%d min_run_ms=%d swap_budget=%d/%dms\n",
+		p.PriorityGap, p.MinRunMs, p.SwapBudget, p.SwapWindowMs)
 	return b.String()
 }
 
