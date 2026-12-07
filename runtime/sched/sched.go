@@ -38,12 +38,16 @@ type Params struct {
 
 // Task is one schedulable unit. Class is a key of Params.Priorities; an
 // unknown class counts as "background". ReadySince is when the task last
-// became ready.
+// became ready. Pin is the owner's manual place in the ready queue
+// (card m5-6a): 0 = not pinned, n>0 = the owner put it at position n
+// (lower first); a pinned task goes before every unpinned one (Decide
+// honours it from card m5-6b).
 type Task struct {
 	ID         string
 	Class      string
 	Waiting    bool
 	ReadySince time.Time
+	Pin        int
 }
 
 // Base returns the base priority of class; an unknown class counts as
