@@ -1,7 +1,6 @@
 // Tests for the slot manager (ELR-1, M2.3a, card ELR-21). The
-// Resident and EraseWarm tests (card m5-4e) are written before the
-// implementation and stay skipped until card m5-4f makes them pass:
-// every one of them starts with t.Skip("enabled by card m5-4f").
+// Resident and EraseWarm tests (card m5-4e) were written before the
+// implementation and enabled by card m5-4f.
 // SnapshotMinTokens is 1000 in every test unless said otherwise.
 //
 // The tests run on the fake engine (runtime/engine/fake) and a small
@@ -423,7 +422,6 @@ func TestForget(t *testing.T) {
 // tokens: Resident reports slot 0 warm for A with 5000 tokens and
 // LastUsed 1, and slot 1 cold.
 func TestResidentColdAndWarm(t *testing.T) {
-	t.Skip("enabled by card m5-4f")
 	eng := fake.New(2)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -451,7 +449,6 @@ func TestResidentColdAndWarm(t *testing.T) {
 // TestResidentRunning: A acquires and does not release: its slot is
 // reported Running.
 func TestResidentRunning(t *testing.T) {
-	t.Skip("enabled by card m5-4f")
 	eng := fake.New(1)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -475,7 +472,6 @@ func TestResidentRunning(t *testing.T) {
 // clears its warm slot in the jobs store, and erases slot 0, which
 // Resident then reports cold with Tokens 0 (LastUsed kept).
 func TestEraseWarmSavesAndErases(t *testing.T) {
-	t.Skip("enabled by card m5-4f")
 	eng := fake.New(1)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -527,7 +523,6 @@ func TestEraseWarmSavesAndErases(t *testing.T) {
 // TestEraseWarmSmallNoSave: A released with 500 tokens (< 1000);
 // EraseWarm erases the slot but saves nothing and A gets no snapshot.
 func TestEraseWarmSmallNoSave(t *testing.T) {
-	t.Skip("enabled by card m5-4f")
 	eng := fake.New(1)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -562,7 +557,6 @@ func TestEraseWarmSmallNoSave(t *testing.T) {
 // ErrSlotBusy and the engine sees nothing: no save, and the slot still
 // holds A's cache.
 func TestEraseWarmBusy(t *testing.T) {
-	t.Skip("enabled by card m5-4f")
 	eng := fake.New(1)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -592,7 +586,6 @@ func TestEraseWarmBusy(t *testing.T) {
 // TestEraseWarmThenAcquireRestores: as TestEraseWarmSavesAndErases;
 // when A acquires again it gets its snapshot "A.bin" restored.
 func TestEraseWarmThenAcquireRestores(t *testing.T) {
-	t.Skip("enabled by card m5-4f")
 	eng := fake.New(1)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)

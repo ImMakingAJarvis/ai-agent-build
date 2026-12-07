@@ -29,6 +29,7 @@ package slot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
@@ -157,26 +158,9 @@ func (m *Manager) Acquire(ctx context.Context, jobID string) (Lease, error) {
 			return Lease{}, ErrNoSlot
 		}
 		evicted = true
-		w := s.warm
-		if s.tokens >= m.cfg.SnapshotMinTokens {
-			info, err := m.eng.Info(ctx)
-			if err != nil {
-				return Lease{}, err
-			}
-			if _, err := m.eng.SaveSlot(ctx, s.num, w+".bin"); err != nil {
-				return Lease{}, err
-			}
-			if m.cfg.OnSave != nil {
-				m.cfg.OnSave()
-			}
-			if err := m.jobs.SetSnapshot(w, w+".bin", info.Fingerprint(), s.tokens); err != nil {
-				return Lease{}, err
-			}
-		}
-		if err := m.jobs.SetWarmSlot(w, nil); err != nil {
+		if err := m.evictSlot(ctx, s); err != nil {
 			return Lease{}, err
 		}
-		s.warm = ""
 	}
 
 	if !lease.Warm {
@@ -226,6 +210,38 @@ func (m *Manager) Acquire(ctx context.Context, jobID string) (Lease, error) {
 	s.holder = jobID
 	s.warm = jobID
 	return lease, nil
+}
+
+// evictSlot is the eviction Acquire's step 3 and EraseWarm share,
+// applied to a free slot that is warm for job s.warm (the caller holds
+// m.mu and s.warm is not ""): when the cache holds at least
+// SnapshotMinTokens it is saved to a snapshot named "<job>.bin" with
+// the engine's current fingerprint and recorded in the jobs store; the
+// job's warm slot is cleared in the store either way, and the slot's
+// record drops the warm job. An engine or jobs error is returned
+// before the record is dropped, so the slot keeps its warm job.
+func (m *Manager) evictSlot(ctx context.Context, s *slotRecord) error {
+	w := s.warm
+	if s.tokens >= m.cfg.SnapshotMinTokens {
+		info, err := m.eng.Info(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := m.eng.SaveSlot(ctx, s.num, w+".bin"); err != nil {
+			return err
+		}
+		if m.cfg.OnSave != nil {
+			m.cfg.OnSave()
+		}
+		if err := m.jobs.SetSnapshot(w, w+".bin", info.Fingerprint(), s.tokens); err != nil {
+			return err
+		}
+	}
+	if err := m.jobs.SetWarmSlot(w, nil); err != nil {
+		return err
+	}
+	s.warm = ""
+	return nil
 }
 
 // Release returns a slot to the pool, reporting the tokens the job's KV
@@ -289,15 +305,59 @@ type Resident struct {
 var ErrSlotBusy = errors.New("slot: busy")
 
 // Resident reports what each slot's KV cache holds: one entry per
-// configured slot, ordered by Slot (card m5-4e stub; card m5-4f takes
-// the copy under the mutex).
-func (m *Manager) Resident() []Resident { return nil }
+// configured slot, ordered by Slot, copied under the mutex (card
+// m5-4f).
+func (m *Manager) Resident() []Resident {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Resident, 0, len(m.slots))
+	for _, st := range m.slots {
+		out = append(out, Resident{
+			Slot:     st.num,
+			Job:      st.warm,
+			Tokens:   st.tokens,
+			Running:  st.holder != "",
+			LastUsed: int64(st.lastReleased),
+		})
+	}
+	return out
+}
 
 // EraseWarm drops the KV cache of an idle warm slot: when it holds at
 // least SnapshotMinTokens it is first saved to a snapshot named
 // "<jobID>.bin" and recorded in the jobs store, the job's warm slot is
 // cleared, and the engine's slot is erased (the same eviction as
-// Acquire's step 3) (card m5-4e stub; card m5-4f implements it).
+// Acquire's step 3). A slot running a tick returns ErrSlotBusy with
+// nothing changed; a cold slot needs no engine call and returns nil;
+// a slot the manager does not configure is an error (card m5-4f).
 func (m *Manager) EraseWarm(ctx context.Context, slot int) error {
-	return errors.New("not implemented")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var s *slotRecord
+	for _, st := range m.slots {
+		if st.num == slot {
+			s = st
+			break
+		}
+	}
+	if s == nil {
+		return fmt.Errorf("slot: %d is not configured", slot)
+	}
+	if s.holder != "" {
+		return ErrSlotBusy
+	}
+	if s.warm == "" {
+		return nil
+	}
+	if err := m.evictSlot(ctx, s); err != nil {
+		return err
+	}
+	if err := m.eng.EraseSlot(ctx, s.num); err != nil {
+		return err
+	}
+	// The slot is cold now: it holds no cache and no tokens, but its
+	// lastReleased counter is kept, so its eviction order is unchanged.
+	s.tokens = 0
+	return nil
 }
