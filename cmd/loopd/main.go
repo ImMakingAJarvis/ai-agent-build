@@ -32,6 +32,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lock"
@@ -39,6 +40,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/tools"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/web"
@@ -77,11 +79,22 @@ type deps struct {
 	drainer  *api.Drainer
 	redactor *redact.Redactor
 	loop     loopDriver
-	metrics  *prometheus.Registry
+	// chat is the API's Deps.Chat (card m5-5i): a function that calls the
+	// loop's Chat and maps loop.ErrChatBusy to api.ErrChatBusy (wrapped
+	// with %w so the API's errors.Is matches). It is a *loop.Loop method
+	// closure, so it is set only when the loop is a real loop; the
+	// fakeLoop-based tests leave it nil, and the API then answers /v1/chat
+	// with 503 "chat is not served".
+	chat         func(ctx context.Context, class string, req engine.ChatRequest, emit func(engine.Chunk) error) error
+	metrics      *prometheus.Registry
 	// ownerDiscord is the owner's Discord id (the config's
 	// owner_discord_id): a POST /v1/tasks/{id}/approvals decided_by of the
 	// form discord:<id> must name it, or it is 403 (card ELR-109).
 	ownerDiscord string
+	// chatMaxBytes is the cap on the POST /v1/chat body, taken from
+	// Config.ChatMaxPromptBytes (card m5-5i); the handler hands it to the
+	// API's Deps.ChatMaxBytes.
+	chatMaxBytes int64
 	// slots is the slot manager (card ELR-125): its Warm map feeds the
 	// overview's slots.
 	slots *slot.Manager
@@ -244,6 +257,13 @@ func newDeps(cfg config.Config) (deps, error) {
 	// approval events (card ELR-115): the loop publishes through
 	// Deps.Publish, and the API redacts the data on the way out.
 	broker := api.NewBroker(64)
+	// The loop's scheduling Params (card m5-4d) are built once, from the
+	// config's sched section, and handed to the loop as loop.Deps.Params
+	// (card m5-5e): chatPreempt reads them to decide whether a chat may
+	// take a slot back from a running tick. A zero Params (nil Priorities)
+	// would mean "never preempt", so this is what makes chat preemption
+	// possible at all.
+	params := sched.FromConfig(cfg)
 	l := loop.New(loop.Deps{
 		Engine:   eng,
 		Slots:    mgr,
@@ -251,6 +271,7 @@ func newDeps(cfg config.Config) (deps, error) {
 		Registry: reg,
 		Store:    store,
 		Config:   cfg,
+		Params:   params,
 		Now:      time.Now,
 		Metrics:  m,
 		Redact:   red.Apply,
@@ -263,6 +284,19 @@ func newDeps(cfg config.Config) (deps, error) {
 			broker.Publish(api.Event{Type: typ, JobID: jobID, Data: raw})
 		},
 	})
+	// chat is the API's Deps.Chat (card m5-5i): it calls the loop's Chat
+	// and maps loop.ErrChatBusy to api.ErrChatBusy, wrapped with %w so the
+	// API's errors.Is(err, api.ErrChatBusy) matches and answers 503 +
+	// Retry-After. Everything else passes through as a 502.
+	chat := func(ctx context.Context, class string, req engine.ChatRequest, emit func(engine.Chunk) error) error {
+		if _, err := l.Chat(ctx, class, req, emit); err != nil {
+			if errors.Is(err, loop.ErrChatBusy) {
+				return fmt.Errorf("loopd: chat busy: %w", api.ErrChatBusy)
+			}
+			return err
+		}
+		return nil
+	}
 
 	return deps{
 		store:        store,
@@ -271,6 +305,8 @@ func newDeps(cfg config.Config) (deps, error) {
 		drainer:      api.NewDrainer(),
 		redactor:     red,
 		loop:         l,
+		chat:         chat,
+		chatMaxBytes: int64(cfg.ChatMaxPromptBytes),
 		metrics:      metrics,
 		ownerDiscord: cfg.OwnerDiscordID,
 		slots:        mgr,
@@ -460,6 +496,8 @@ func (d deps) handler(token, listen string) http.Handler {
 		Slots:             slotsFn,
 		Models:            modelsFn,
 		Alerts:            alertsFn,
+		Chat:              d.chat,
+		ChatMaxBytes:      d.chatMaxBytes,
 	}).Handler())
 	return root
 }

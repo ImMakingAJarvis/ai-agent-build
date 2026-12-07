@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -18,9 +20,13 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/loop"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
 )
 
 // fakeLoop is a loop the tests drive: Step counts itself and, when
@@ -326,4 +332,313 @@ func logSetOutput(t *testing.T, buf *bytes.Buffer) {
 	t.Helper()
 	log.SetOutput(buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+}
+
+// chatKey is the user message the chat tests send; the fake engine keys a
+// conversation on the first user message's content.
+const chatKey = "chat me"
+
+// buildKey is the user message of the build tick's conversation (the job's
+// instructions): the fake engine keys it there, and blockingEngine holds
+// that conversation mid-round so the tick sits in its model round.
+const buildKey = "build the thing"
+
+// chatDaemon builds a deps run can drive over a REAL loop on the given
+// engine, with the loop's Deps.Params set to the given value. cfg.Slots
+// sizes the slot manager. It returns the deps, the listen address, and the
+// loop so a test can drive a build tick (Submit/Step), hold a slot
+// (d.slots.Acquire), or call Chat directly. The chat wiring is the same
+// closure newDeps installs: it calls the loop's Chat and maps
+// loop.ErrChatBusy to api.ErrChatBusy (wrapped with %w).
+func chatDaemon(t *testing.T, cfg config.Config, eng engine.Engine, params sched.Params) (deps, config.Config, string, *loop.Loop) {
+	t.Helper()
+	store, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("test-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	cfg.Loopd.TokenFile = token
+	cfg.Loopd.Listen = addr
+	cfg.Loopd.ShutdownGraceSeconds = 10
+
+	mgr := slot.New(
+		slot.Config{Slots: cfg.Slots, SnapshotMinTokens: cfg.SnapshotMinTokens},
+		eng,
+		storeJobs{store: store},
+	)
+	reg := ops.NewRegistry()
+	runner := &ops.Runner{Registry: reg, Timeouts: map[ops.Class]time.Duration{}}
+	red := redact.New(nil)
+	m, metrics := loop.NewMetrics()
+	l := loop.New(loop.Deps{
+		Engine:   eng,
+		Slots:    mgr,
+		Runner:   runner,
+		Registry: reg,
+		Store:    store,
+		Config:   cfg,
+		Params:   params,
+		Now:      time.Now,
+		Metrics:  m,
+		Redact:   red.Apply,
+	})
+	chat := func(ctx context.Context, class string, req engine.ChatRequest, emit func(engine.Chunk) error) error {
+		if _, err := l.Chat(ctx, class, req, emit); err != nil {
+			if errors.Is(err, loop.ErrChatBusy) {
+				return fmt.Errorf("loopd: chat busy: %w", api.ErrChatBusy)
+			}
+			return err
+		}
+		return nil
+	}
+	d := deps{
+		store:        store,
+		runner:       runner,
+		broker:       api.NewBroker(16),
+		drainer:      api.NewDrainer(),
+		redactor:     red,
+		loop:         l,
+		chat:         chat,
+		chatMaxBytes: int64(cfg.ChatMaxPromptBytes),
+		metrics:      metrics,
+		slots:        mgr,
+	}
+	return d, cfg, addr, l
+}
+
+// doPost performs a POST and returns the status code, the Retry-After
+// header, and the body.
+func doPost(t *testing.T, url, auth, body string) (int, string, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header.Get("Retry-After"), string(b)
+}
+
+// TestChatWired: the daemon built over the fake engine answers
+// POST /v1/chat with the fake's reply text, through the real loop and the
+// real API (the card's goal: the running daemon answers /v1/chat through
+// the loop).
+func TestChatWired(t *testing.T) {
+	cfg := config.Default()
+	cfg.Slots = []int{0, 1}
+	eng := fake.New(2)
+	eng.Script(chatKey, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "hi there"},
+		PromptTokens: 4, OutputTokens: 3,
+	})
+	d, cfg, addr, _ := chatDaemon(t, cfg, eng, sched.FromConfig(cfg))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	errs := make(chan error, 1)
+	go func() { errs <- run(ctx, cfg, d) }()
+	base := "http://" + addr
+	waitServing(t, base)
+
+	body := `{"messages":[{"role":"user","content":"` + chatKey + `"}` + `]}`
+	code, _, resp := doPost(t, base+"/v1/chat", "Bearer test-token", body)
+	if code != http.StatusOK {
+		t.Fatalf("POST /v1/chat: got %d, want 200: %s", code, resp)
+	}
+	if !strings.Contains(resp, `"content":"hi there"`) {
+		t.Fatalf("POST /v1/chat: the reply is not the fake's text: %s", resp)
+	}
+
+	cancel()
+	if err := <-errs; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+}
+
+// TestChatBusyMapsTo503: with both slots held and no running tick to
+// preempt, the chat waits out Config.ChatWaitMs and the API answers 503
+// with Retry-After — the loop's ErrChatBusy mapped to the API's.
+func TestChatBusyMapsTo503(t *testing.T) {
+	cfg := config.Default()
+	cfg.Slots = []int{0, 1}
+	cfg.ChatWaitMs = 20 // a short wait so the test is fast
+	eng := fake.New(2)
+	d, cfg, addr, _ := chatDaemon(t, cfg, eng, sched.FromConfig(cfg))
+	// Hold both slots with raw acquires over real jobs: no holder is a
+	// running tick, so there is nothing for the chat to preempt.
+	for _, id := range []string{"h0", "h1"} {
+		if _, err := d.store.Ingest(agentjob.Spec{ID: id, Title: id, Driver: "loop", Workspace: "/ws/" + id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.slots.Acquire(context.Background(), "h0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.slots.Acquire(context.Background(), "h1"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	errs := make(chan error, 1)
+	go func() { errs <- run(ctx, cfg, d) }()
+	base := "http://" + addr
+	waitServing(t, base)
+
+	body := `{"messages":[{"role":"user","content":"` + chatKey + `"}` + `]}`
+	code, retry, resp := doPost(t, base+"/v1/chat", "Bearer test-token", body)
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("POST /v1/chat: got %d, want 503 (chat busy): %s", code, resp)
+	}
+	if retry != "2" {
+		t.Errorf("Retry-After = %q, want \"2\" on a busy chat", retry)
+	}
+
+	cancel()
+	if err := <-errs; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+}
+
+// blockingEngine wraps a fake engine and holds every conversation EXCEPT
+// the chat's (keyed on chatKey) mid-round: the build tick's conversation
+// is scripted (popped through the fake, so the timeline is the fake's)
+// but its stream is replaced by a blockingStream, so the tick sits in its
+// model round while a chat that preempts it still streams its own reply
+// through to the fake.
+type blockingEngine struct {
+	*fake.Engine
+}
+
+func (b *blockingEngine) Chat(ctx context.Context, req engine.ChatRequest) (engine.Stream, error) {
+	s, err := b.Engine.Chat(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range req.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		if m.Content != chatKey {
+			return &blockingStream{ctx: ctx}, nil
+		}
+		break
+	}
+	return s, nil
+}
+
+// blockingStream yields two partial text chunks and then blocks until its
+// context is done, reporting the context's error: the tick's ask reads it,
+// and a preemption cancels the context (with cause ErrPreempted) to free
+// the slot.
+type blockingStream struct {
+	ctx context.Context
+	n   int
+}
+
+func (s *blockingStream) Recv() (engine.Chunk, error) {
+	if s.n < 2 {
+		s.n++
+		return engine.Chunk{Text: "partial"}, nil
+	}
+	<-s.ctx.Done()
+	return engine.Chunk{}, s.ctx.Err()
+}
+
+func (s *blockingStream) Close() error { return nil }
+
+// TestChatParamsPassed: the loop's Deps got non-zero Params (sched.FromConfig,
+// not a zero value), and the observable consequence is that a chat with a
+// preemptable build tick running takes its slot back — the tick is
+// preempted (ChatResult.Preempted names it) and the build rolls back to
+// ready. A zero Params would never preempt, so the chat would time out busy.
+func TestChatParamsPassed(t *testing.T) {
+	cfg := config.Default()
+	cfg.Slots = []int{0, 1}
+	cfg.Sched.MinRunMs = 0 // the tick is preemptable the moment it is in its model round
+	cfg.ChatWaitMs = 3000  // plenty of polls to pick up the slot the preemption frees
+	eng := fake.New(2)
+	eng.Script(buildKey, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "building"},
+		PromptTokens: 100, OutputTokens: 20,
+	})
+	eng.Script(chatKey, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "hi"},
+		PromptTokens: 5, OutputTokens: 3,
+	})
+	d, _, _, l := chatDaemon(t, cfg, &blockingEngine{Engine: eng}, sched.FromConfig(cfg))
+
+	// A build job, ready to tick.
+	if _, err := d.store.Ingest(agentjob.Spec{
+		ID: "build", Title: "build", Instructions: buildKey,
+		Driver: "loop", Workspace: "/ws/build",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Slot 1 is held by a raw acquire over a real job: every slot is busy,
+	// so the chat can only get a slot by preempting the build tick on slot 0.
+	if _, err := d.store.Ingest(agentjob.Spec{ID: "hold1", Title: "hold1", Driver: "loop", Workspace: "/ws/hold1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.slots.Acquire(context.Background(), "hold1"); err != nil {
+		t.Fatal(err)
+	}
+	// Start the build tick: it takes slot 0 and blocks in its model round.
+	if err := l.Submit("build"); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = l.Step(context.Background()) }()
+	// Wait until the tick has entered its model round (the fake recorded
+	// the build conversation's Use on slot 0).
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		in := false
+		for _, u := range eng.Timeline() {
+			if u.Key == buildKey {
+				in = true
+			}
+		}
+		if in {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the build tick never entered its model round")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// The chat must preempt the build tick to get a slot.
+	res, err := l.Chat(context.Background(), "chat",
+		engine.ChatRequest{Messages: []engine.Message{{Role: "user", Content: chatKey}}},
+		func(ch engine.Chunk) error { return nil })
+	if err != nil {
+		t.Fatalf("Chat = %v, want the reply (the chat preempts the build tick)", err)
+	}
+	if res.Preempted != "build" {
+		t.Errorf("Preempted = %q, want %q (non-zero Params let the chat take the slot back)", res.Preempted, "build")
+	}
+	// The preempted tick rolled back: the build job is ready again.
+	j, err := d.store.Get("build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Ready {
+		t.Errorf("the build job is %q, want ready (a preemption rolls the tick back)", j.Status)
+	}
 }
