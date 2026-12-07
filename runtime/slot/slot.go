@@ -271,3 +271,33 @@ func (m *Manager) Warm() map[int]string {
 	}
 	return out
 }
+
+// Resident describes one configured slot for the caller of sched.Budget
+// (ELR-1, M5.5): the job whose KV cache the slot holds (Job "" = the
+// slot is cold), the tokens that cache holds from the last Release
+// (0 for a cold slot), whether the slot is running a tick (holder !=
+// ""), and the slot's lastReleased counter (0 if it was never released).
+type Resident struct {
+	Slot     int
+	Job      string
+	Tokens   int
+	Running  bool
+	LastUsed int64
+}
+
+// ErrSlotBusy is returned by EraseWarm when the slot is running a tick.
+var ErrSlotBusy = errors.New("slot: busy")
+
+// Resident reports what each slot's KV cache holds: one entry per
+// configured slot, ordered by Slot (card m5-4e stub; card m5-4f takes
+// the copy under the mutex).
+func (m *Manager) Resident() []Resident { return nil }
+
+// EraseWarm drops the KV cache of an idle warm slot: when it holds at
+// least SnapshotMinTokens it is first saved to a snapshot named
+// "<jobID>.bin" and recorded in the jobs store, the job's warm slot is
+// cleared, and the engine's slot is erased (the same eviction as
+// Acquire's step 3) (card m5-4e stub; card m5-4f implements it).
+func (m *Manager) EraseWarm(ctx context.Context, slot int) error {
+	return errors.New("not implemented")
+}

@@ -1,8 +1,8 @@
-// Tests for the slot manager (ELR-1, M2.3a, card ELR-21). They are
-// written before the implementation and stay skipped until card M2.3b
-// makes them pass: every test starts with t.Skip("enabled by card
-// m2-3b"). SnapshotMinTokens is 1000 in every test unless said
-// otherwise.
+// Tests for the slot manager (ELR-1, M2.3a, card ELR-21). The
+// Resident and EraseWarm tests (card m5-4e) are written before the
+// implementation and stay skipped until card m5-4f makes them pass:
+// every one of them starts with t.Skip("enabled by card m5-4f").
+// SnapshotMinTokens is 1000 in every test unless said otherwise.
 //
 // The tests run on the fake engine (runtime/engine/fake) and a small
 // in-memory Jobs. A fake slot's KV cache only gains content through a
@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -415,5 +416,203 @@ func TestForget(t *testing.T) {
 		if id == "A" {
 			t.Errorf("Warm() still lists A in slot %d", s)
 		}
+	}
+}
+
+// TestResidentColdAndWarm: two slots, A released in slot 0 with 5000
+// tokens: Resident reports slot 0 warm for A with 5000 tokens and
+// LastUsed 1, and slot 1 cold.
+func TestResidentColdAndWarm(t *testing.T) {
+	t.Skip("enabled by card m5-4f")
+	eng := fake.New(2)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	l, err := m.Acquire(ctx, "A")
+	if err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+	if l.Slot != 0 {
+		t.Fatalf("Acquire(A): Slot = %d, want 0", l.Slot)
+	}
+	m.Release(l, 5000)
+
+	got := m.Resident()
+	want := []Resident{
+		{Slot: 0, Job: "A", Tokens: 5000, Running: false, LastUsed: 1},
+		{Slot: 1, Job: "", Tokens: 0, Running: false, LastUsed: 0},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Resident() = %+v, want %+v", got, want)
+	}
+}
+
+// TestResidentRunning: A acquires and does not release: its slot is
+// reported Running.
+func TestResidentRunning(t *testing.T) {
+	t.Skip("enabled by card m5-4f")
+	eng := fake.New(1)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	if _, err := m.Acquire(ctx, "A"); err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+
+	got := m.Resident()
+	if len(got) != 1 {
+		t.Fatalf("Resident() = %+v, want one entry", got)
+	}
+	if got[0].Job != "A" || !got[0].Running {
+		t.Errorf("Resident()[0] = %+v, want Job %q and Running true", got[0], "A")
+	}
+}
+
+// TestEraseWarmSavesAndErases: A released with 5000 tokens; EraseWarm
+// saves "A.bin" with the engine's fingerprint, records A's snapshot and
+// clears its warm slot in the jobs store, and erases slot 0, which
+// Resident then reports cold with Tokens 0 (LastUsed kept).
+func TestEraseWarmSavesAndErases(t *testing.T) {
+	t.Skip("enabled by card m5-4f")
+	eng := fake.New(1)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	l, err := m.Acquire(ctx, "A")
+	if err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+	chat(t, eng, ctx, l.Slot, "A", 4000, 1000) // A's 5000 tokens into the slot
+	m.Release(l, 5000)
+
+	if err := m.EraseWarm(ctx, 0); err != nil {
+		t.Fatalf("EraseWarm(0): %v", err)
+	}
+
+	saved := eng.Saved()
+	if len(saved) != 1 {
+		t.Fatalf("engine saved %v, want exactly one snapshot", saved)
+	}
+	if _, ok := saved["A.bin"]; !ok {
+		t.Errorf("saved snapshots %v, want one named %q", saved, "A.bin")
+	}
+
+	key, _ := eng.SlotKey(0)
+	tok, _ := eng.SlotTokens(0)
+	if key != "" || tok != 0 {
+		t.Errorf("engine slot 0 holds %q/%d after EraseWarm, want empty", key, tok)
+	}
+
+	file, fp, tokens := jobs.snapshotOf("A")
+	wantFP := fingerprintOf(t, eng)
+	if file != "A.bin" || fp != wantFP || tokens != 5000 {
+		t.Errorf("jobs snapshot for A = (%q, %q, %d), want (%q, %q, 5000)", file, fp, tokens, "A.bin", wantFP)
+	}
+	if sp := jobs.warmSlotOf("A"); sp != nil {
+		t.Errorf("A's warm slot = %d, want nil", *sp)
+	}
+
+	got := m.Resident()
+	if len(got) != 1 {
+		t.Fatalf("Resident() = %+v, want one entry", got)
+	}
+	if got[0].Job != "" || got[0].Tokens != 0 || got[0].Running || got[0].LastUsed != 1 {
+		t.Errorf("Resident()[0] = %+v, want slot 0 cold with Tokens 0 and LastUsed kept (1)", got[0])
+	}
+}
+
+// TestEraseWarmSmallNoSave: A released with 500 tokens (< 1000);
+// EraseWarm erases the slot but saves nothing and A gets no snapshot.
+func TestEraseWarmSmallNoSave(t *testing.T) {
+	t.Skip("enabled by card m5-4f")
+	eng := fake.New(1)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	l, err := m.Acquire(ctx, "A")
+	if err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+	chat(t, eng, ctx, l.Slot, "A", 400, 100) // A's 500 tokens into the slot
+	m.Release(l, 500)
+
+	if err := m.EraseWarm(ctx, 0); err != nil {
+		t.Fatalf("EraseWarm(0): %v", err)
+	}
+
+	if saved := eng.Saved(); len(saved) != 0 {
+		t.Errorf("engine saved %v, want no save", saved)
+	}
+	key, _ := eng.SlotKey(0)
+	tok, _ := eng.SlotTokens(0)
+	if key != "" || tok != 0 {
+		t.Errorf("engine slot 0 holds %q/%d after EraseWarm, want empty", key, tok)
+	}
+	file, fp, _ := jobs.snapshotOf("A")
+	if file != "" || fp != "" {
+		t.Errorf("jobs snapshot for A = (%q, %q), want none", file, fp)
+	}
+}
+
+// TestEraseWarmBusy: A holds slot 0 running; EraseWarm(0) returns
+// ErrSlotBusy and the engine sees nothing: no save, and the slot still
+// holds A's cache.
+func TestEraseWarmBusy(t *testing.T) {
+	t.Skip("enabled by card m5-4f")
+	eng := fake.New(1)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	l, err := m.Acquire(ctx, "A")
+	if err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+	chat(t, eng, ctx, l.Slot, "A", 4000, 1000) // A's 5000 tokens into the slot
+
+	err = m.EraseWarm(ctx, 0)
+	if !errors.Is(err, ErrSlotBusy) {
+		t.Fatalf("EraseWarm(0) err = %v, want ErrSlotBusy", err)
+	}
+
+	if saved := eng.Saved(); len(saved) != 0 {
+		t.Errorf("engine saved %v, want no save", saved)
+	}
+	key, _ := eng.SlotKey(0)
+	tok, _ := eng.SlotTokens(0)
+	if key != "A" || tok != 5000 {
+		t.Errorf("engine slot 0 holds %q/%d, want %q/5000 (unchanged)", key, tok, "A")
+	}
+}
+
+// TestEraseWarmThenAcquireRestores: as TestEraseWarmSavesAndErases;
+// when A acquires again it gets its snapshot "A.bin" restored.
+func TestEraseWarmThenAcquireRestores(t *testing.T) {
+	t.Skip("enabled by card m5-4f")
+	eng := fake.New(1)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	l, err := m.Acquire(ctx, "A")
+	if err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+	chat(t, eng, ctx, l.Slot, "A", 4000, 1000) // A's 5000 tokens into the slot
+	m.Release(l, 5000)
+	if err := m.EraseWarm(ctx, 0); err != nil {
+		t.Fatalf("EraseWarm(0): %v", err)
+	}
+
+	l2, err := m.Acquire(ctx, "A")
+	if err != nil {
+		t.Fatalf("Acquire(A) again: %v", err)
+	}
+	if !l2.Restored {
+		t.Errorf("second Acquire(A): Restored = false, want true")
 	}
 }
