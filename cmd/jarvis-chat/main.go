@@ -91,6 +91,18 @@ type photoSender interface {
 	SendImage(context.Context, string, string) error
 }
 
+// withRuntime points a model client at the loop runtime (card m5-5j):
+// ChatSlot tries the runtime first, then falls back to the engine.
+// LOOPD_URL / LOOPD_TOKEN_FILE come from docker-compose; with them unset
+// the client is returned untouched and behaviour is exactly as before.
+// Both construction sites (main, newHermesRunner) go through this so a
+// third site cannot forget the routing.
+func withRuntime(c *models.Client) *models.Client {
+	c.RuntimeURL, c.RuntimeToken = models.RuntimeFromEnv()
+	c.RuntimeClass = "chat"
+	return c
+}
+
 func main() {
 	loadEnvFile()
 
@@ -128,7 +140,7 @@ func main() {
 	// classify/chat calls route to the small fallback engine
 	// (FALLBACK_ENGINE_URL, the iGPU helper); NewFallbackClient is a
 	// pass-through when that is unset.
-	ollamaClient := NewFallbackClient(models.NewClient())
+	ollamaClient := NewFallbackClient(withRuntime(models.NewClient()))
 	modelName := os.Getenv("LOCAL_MODEL")
 	if modelName == "" {
 		modelName = defaultModel

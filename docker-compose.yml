@@ -464,6 +464,10 @@ services:
       # store, already mounted below.
       FALLBACK_ENGINE_URL: http://jarvis-engine-igpu:11435
       FALLBACK_MODEL: jarvis-igpu
+      # Chat goes through the loop runtime first (cards m5-5j/5-5l):
+      # ChatSlot tries the runtime, then falls back to the engine.
+      LOOPD_URL: http://jarvis-loopd:9110
+      LOOPD_TOKEN_FILE: /run/secrets/loopd-token
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
@@ -481,6 +485,9 @@ services:
       # !review mints a GitHub App installation token from the app key;
       # read-only, no token file is written (the cache is in-memory).
       - /home/agent/.config/ghapp:/home/agent/.config/ghapp:ro
+      # loopd bearer token for runtime chat (LOOPD_TOKEN_FILE): same
+      # source file and :ro mechanism as the loopd service's own mount.
+      - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/secrets/loopd-token:ro
 
   # ---------------- PR review queues (Job 12a, docs/pr-review-build-plan.md)
   # The reviewers run the claude CLI against the Anthropic API — they never

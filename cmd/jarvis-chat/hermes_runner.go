@@ -49,8 +49,8 @@ func newHermesRunner(botCfg config.BotConfig) *hermesRunner {
 		ChatSlot:    models.ChatSlotFromEnv(),
 	})
 
-	// Inject the Ollama client.
-	ollamaClient := models.NewClient()
+	// Inject the Ollama client (runtime routing via withRuntime, m5-5l).
+	ollamaClient := withRuntime(models.NewClient())
 	agent.SetOllamaClient(ollamaClient)
 
 	// Register default actions.
