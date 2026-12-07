@@ -87,7 +87,8 @@ type Config struct {
 }
 
 // Sched is the priority and ageing of queued work (card M5.1a; slot count
-// and reservations, card M5.2a). Priorities is the base priority per
+// and reservations, card M5.2a; the anti-thrash preemption numbers,
+// card M5.3a). Priorities is the base priority per
 // class, AgingPerMinute adds to a task's priority for every minute it has
 // been waiting, and the aging cap is Floor() - 1, so aged work never
 // climbs into the reserved band. Floor is the smallest MinPriority in
@@ -97,13 +98,23 @@ type Config struct {
 // docs/runtime/engine-callers.md) and Reservations is the list of
 // reserved slot blocks: a file that sets 'reservations:' replaces the
 // whole list (a list is not merged), and 'reservations: []' means no
-// reservations.
+// reservations. The anti-thrash keys (card M5.3a) bound how often the
+// scheduler may steal a running task's slot: PriorityGap is how far above
+// a running task's priority an incoming one must be to preempt it,
+// MinRunMs is the minimum time a task must have been running before it is
+// preemptible, and SwapBudget is the number of non-reserved preemptions
+// allowed per slot in any SwapWindowMs window — 0 means no non-reserved
+// preemption at all.
 type Sched struct {
-	Priorities       map[string]int  `yaml:"priorities"`
-	AgingPerMinute   float64         `yaml:"aging_per_minute"`
-	ReservationFloor int             `yaml:"reservation_floor"`
-	Slots            int             `yaml:"slots"`
-	Reservations     []Reservation   `yaml:"reservations"`
+	Priorities       map[string]int `yaml:"priorities"`
+	AgingPerMinute   float64        `yaml:"aging_per_minute"`
+	ReservationFloor int            `yaml:"reservation_floor"`
+	Slots            int            `yaml:"slots"`
+	Reservations     []Reservation  `yaml:"reservations"`
+	PriorityGap      int            `yaml:"priority_gap"`
+	MinRunMs         int            `yaml:"min_run_ms"`
+	SwapBudget       int            `yaml:"swap_budget"`
+	SwapWindowMs     int            `yaml:"swap_window_ms"`
 }
 
 // Reservation is one block of reserved slots (card M5.2a): Slots engine
@@ -180,6 +191,14 @@ func Default() Config {
 	c.Sched.ReservationFloor = 90
 	c.Sched.Slots = 2
 	c.Sched.Reservations = []Reservation{{Slots: 1, MinPriority: 90}}
+	// Anti-thrash defaults (card M5.3a): a chat at 90 may preempt a build
+	// at 50 or a fix at 70, never a chat; a task must have run 30s before
+	// it is preemptible; at most 3 non-reserved preemptions per slot in
+	// any 10 minutes.
+	c.Sched.PriorityGap = 20
+	c.Sched.MinRunMs = 30000
+	c.Sched.SwapBudget = 3
+	c.Sched.SwapWindowMs = 600000
 	return c
 }
 
@@ -339,6 +358,21 @@ func (c Config) Validate() error {
 	if reserved >= c.Sched.Slots {
 		return fmt.Errorf("sched.reservations: %d reserved slots must be less than sched.slots %d (at least one slot must stay unreserved)",
 			reserved, c.Sched.Slots)
+	}
+	// Anti-thrash keys (card M5.3a). Zero is legal for min_run_ms and
+	// swap_budget (preempt immediately / no non-reserved preemption);
+	// the gap and the window must be positive.
+	if c.Sched.PriorityGap < 1 {
+		return fmt.Errorf("sched.priority_gap: %d must be at least 1", c.Sched.PriorityGap)
+	}
+	if c.Sched.MinRunMs < 0 {
+		return fmt.Errorf("sched.min_run_ms: %d is negative", c.Sched.MinRunMs)
+	}
+	if c.Sched.SwapBudget < 0 {
+		return fmt.Errorf("sched.swap_budget: %d is negative", c.Sched.SwapBudget)
+	}
+	if c.Sched.SwapWindowMs < 1 {
+		return fmt.Errorf("sched.swap_window_ms: %d must be at least 1", c.Sched.SwapWindowMs)
 	}
 	if _, ok := c.Sched.Priorities["background"]; !ok {
 		return fmt.Errorf("sched.priorities: missing the default class %q", "background")

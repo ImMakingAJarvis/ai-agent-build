@@ -496,3 +496,92 @@ func TestReservationsOverlayReplacesList(t *testing.T) {
 		t.Errorf("Validate() = %v, want nil for 'reservations: []'", err)
 	}
 }
+
+// TestPreemptDefaults (card M5.3a): the anti-thrash numbers default to a
+// gap of 20 (a chat at 90 may preempt a build at 50 or a fix at 70, never
+// a chat), a 30s minimum run, and at most 3 non-reserved preemptions per
+// slot in any 10 minutes.
+func TestPreemptDefaults(t *testing.T) {
+	c := Default()
+	if got, want := c.Sched.PriorityGap, 20; got != want {
+		t.Errorf("Sched.PriorityGap = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.MinRunMs, 30000; got != want {
+		t.Errorf("Sched.MinRunMs = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.SwapBudget, 3; got != want {
+		t.Errorf("Sched.SwapBudget = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.SwapWindowMs, 600000; got != want {
+		t.Errorf("Sched.SwapWindowMs = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with preempt keys does not validate: %v", err)
+	}
+}
+
+func TestPreemptValidateRejects(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+		key    string
+	}{
+		{"priority_gap 0", func(c *Config) { c.Sched.PriorityGap = 0 }, "sched.priority_gap"},
+		{"min_run_ms -1", func(c *Config) { c.Sched.MinRunMs = -1 }, "sched.min_run_ms"},
+		{"swap_budget -1", func(c *Config) { c.Sched.SwapBudget = -1 }, "sched.swap_budget"},
+		{"swap_window_ms 0", func(c *Config) { c.Sched.SwapWindowMs = 0 }, "sched.swap_window_ms"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			tc.mutate(&c)
+			err := c.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("Validate() = %v, want an error naming %s", err, tc.key)
+			}
+		})
+	}
+}
+
+// TestPreemptZeroBudgetAllowed (card M5.3a): zero is legal for swap_budget
+// (no non-reserved preemption at all) and min_run_ms (preempt immediately).
+func TestPreemptZeroBudgetAllowed(t *testing.T) {
+	c := Default()
+	c.Sched.SwapBudget = 0
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() with swap_budget 0 = %v, want nil (0 disables non-reserved preemption)", err)
+	}
+	c2 := Default()
+	c2.Sched.MinRunMs = 0
+	if err := c2.Validate(); err != nil {
+		t.Errorf("Validate() with min_run_ms 0 = %v, want nil", err)
+	}
+}
+
+// TestPreemptOverlayKeepsOthers (card M5.3a): a file that sets only
+// priority_gap keeps the other three anti-thrash keys at their defaults.
+func TestPreemptOverlayKeepsOthers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("sched:\n  priority_gap: 10\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.Sched.PriorityGap, 10; got != want {
+		t.Errorf("PriorityGap = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.MinRunMs, 30000; got != want {
+		t.Errorf("MinRunMs = %d, want %d (a file that sets one key keeps the others)", got, want)
+	}
+	if got, want := c.Sched.SwapBudget, 3; got != want {
+		t.Errorf("SwapBudget = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.SwapWindowMs, 600000; got != want {
+		t.Errorf("SwapWindowMs = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for a partial preempt overlay", err)
+	}
+}
