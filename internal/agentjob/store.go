@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -132,6 +133,14 @@ type Spec struct {
 	WantModel  string   `json:"want_model,omitempty"`
 	Workspace  string   `json:"workspace,omitempty"`
 	Acceptance []string `json:"acceptance,omitempty"`
+
+	// ELR M5.6c — the owner's hand-made order: 0 = not pinned, n > 0 =
+	// position n in the owner's order (lower first), set by Store.SetPins.
+	// In List order a ready job with Pin > 0 sorts before every unpinned
+	// job, pinned jobs by Pin ascending; Pin is ignored for any job that is
+	// not ready. A job that leaves ready keeps the field; the next SetPins
+	// clears it.
+	Pin int `json:"pin,omitempty"`
 }
 
 // WaitDeadline returns the job's wait deadline, or the zero time when the
@@ -426,9 +435,23 @@ func (s *Store) setState(id string, st State) error {
 	return writeJSON(filepath.Join(s.JobDir(id), "state.json"), st)
 }
 
-// List returns all jobs in queue order: band first (in the current runtime
-// band order, default fix, then build, then background — Store.BandOrder),
-// then priority desc within the band, oldest first, then ID.
+// pinKey is the first key of List order (ELR M5.6c): a ready job with
+// Pin > 0 sorts before every unpinned job, and pinned ready jobs sort by
+// Pin ascending. Pin is ignored for any job that is not ready, so a
+// finished, failed or parked job that still carries a stale Pin keeps its
+// old place. All unpinned (or non-ready) jobs share one key and fall
+// through to today's order.
+func pinKey(j Job) int {
+	if j.Status == Ready && j.Pin > 0 {
+		return j.Pin
+	}
+	return math.MaxInt
+}
+
+// List returns all jobs in queue order: ready pinned jobs first (by Pin
+// ascending, ELR M5.6c), then band (in the current runtime band order,
+// default fix, then build, then background — Store.BandOrder), then
+// priority desc within the band, oldest first, then ID.
 func (s *Store) List() ([]Job, error) {
 	rank, err := s.bandRank()
 	if err != nil {
@@ -449,6 +472,9 @@ func (s *Store) List() ([]Job, error) {
 	}
 	sort.Slice(jobs, func(a, b int) bool {
 		x, y := jobs[a], jobs[b]
+		if kx, ky := pinKey(x), pinKey(y); kx != ky {
+			return kx < ky
+		}
 		if rx, ry := rank[EffectiveClass(x.Class, x.Source)], rank[EffectiveClass(y.Class, y.Source)]; rx != ry {
 			return rx < ry
 		}
@@ -536,6 +562,58 @@ func (s *Store) ApplyOrder(orders map[string][]string) error {
 			if err := s.SetOrder(id, class, len(ids)-i); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// SetPins records the owner's hand-made order (ELR M5.6c): ids[0] is
+// pinned at position 1, ids[1] at 2, and so on, and every other job that
+// carried a Pin loses it. An empty ids slice clears every pin. It
+// validates before writing anything — every id must pass ValidID, exist,
+// be ready, and appear at most once — and on the first bad id returns an
+// error naming it with nothing written. Only job.json is rewritten (the
+// same writeJSON as SetOrder); state is untouched.
+func (s *Store) SetPins(ids []string) error {
+	seen := map[string]bool{}
+	saved := make([]Spec, 0, len(ids))
+	for _, id := range ids {
+		if !ValidID(id) {
+			return fmt.Errorf("agentjob: pin: bad job id %q", id)
+		}
+		if seen[id] {
+			return fmt.Errorf("agentjob: pin: duplicate id %q", id)
+		}
+		seen[id] = true
+		j, err := s.Get(id)
+		if err != nil {
+			return fmt.Errorf("agentjob: pin: no such job %q", id)
+		}
+		if j.Status != Ready {
+			return fmt.Errorf("agentjob: pin: job %s is %s, only a ready job can be pinned", id, j.Status)
+		}
+		saved = append(saved, j.Spec)
+	}
+	jobs, err := s.List()
+	if err != nil {
+		return err
+	}
+	// Every pin outside the new order is cleared first (in any status),
+	// so a job that had a position but is not in ids loses it.
+	for i := range jobs {
+		j := &jobs[i]
+		if j.Pin == 0 || seen[j.ID] {
+			continue
+		}
+		j.Pin = 0
+		if err := writeJSON(filepath.Join(s.JobDir(j.ID), "job.json"), j.Spec); err != nil {
+			return err
+		}
+	}
+	for i := range saved {
+		saved[i].Pin = i + 1
+		if err := writeJSON(filepath.Join(s.JobDir(saved[i].ID), "job.json"), saved[i]); err != nil {
+			return err
 		}
 	}
 	return nil
