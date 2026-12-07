@@ -85,14 +85,33 @@ fail() { POINT_RC=1; POINT_FAIL="$1"; log "FAILED: $1"; }
 free_mib() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -d ' '; }
 
 # ---------------------------------------------------------------- brain --
+# The gate is delta-based (2026-12-06, QW4-3): the GNOME+Sunshine desktop
+# holds ~2 GB of the 4090 permanently, so absolute free tops out near
+# 22.5 GB and the old `> 23000 MiB` check could never pass. Require the
+# brain's own share (~18.5 GB) to come back instead: free after the stop
+# >= free with the brain running + 18000, within 120 s. Other consumers
+# (desktop, a spare-VRAM worker) cancel out in the delta.
+VRAM_DELTA_MIB=18000
+VRAM_BASE=""      # free MiB measured with the brain running (set by stop_brain)
 stop_brain() {
+  local B f i
+  B=$(free_mib)
+  [[ -n "$B" ]] || { log "cannot read VRAM baseline (nvidia-smi failed) — refusing to stop the brain"; return 1; }
+  VRAM_BASE="$B"
+  log "VRAM baseline with the brain running: ${B} MiB free"
   log "stopping the brain (compose engine)"
   $COMPOSE stop engine >/dev/null 2>&1 || true
-  local f i
+  local need=$(( B + VRAM_DELTA_MIB ))
   for i in $(seq 1 60); do
-    f=$(free_mib); (( ${f:-0} > 23000 )) && { log "VRAM freed: ${f} MiB free"; return 0; }
+    f=$(free_mib)
+    if (( ${f:-0} >= need )); then
+      log "VRAM freed: ${f} MiB free (baseline ${B} + ${VRAM_DELTA_MIB}, needed >= ${need})"
+      return 0
+    fi
     sleep 2
   done
+  log "VRAM gate failed: ${f:-?} MiB free < ${need} (baseline ${B} + ${VRAM_DELTA_MIB}) — GPU compute apps now:"
+  nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader 2>&1 | tee -a "$OUT/point.log"
   return 1
 }
 
@@ -186,7 +205,7 @@ jarvis-watchdog maintain 4h "moe-128k point $SLUG ${TARGET_MB}mb" >/dev/null 2>&
   || log "warning: could not open a watchdog maintenance window"
 
 # ------------------------------------------------------------------ run --
-stop_brain || { fail "VRAM not freed after stopping the brain (still $(free_mib) MiB free)"; exit 1; }
+stop_brain || { fail "VRAM gate: baseline ${VRAM_BASE:-?} + ${VRAM_DELTA_MIB} needed, still $(free_mib) MiB free"; exit 1; }
 
 R0=$(python3 -c "print(round(1 - $TARGET_MB/20000.0, 4))")
 
