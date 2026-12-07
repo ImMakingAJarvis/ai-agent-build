@@ -76,15 +76,20 @@ type PageData struct {
 
 // New builds the web shell's root handler (card ELR-126): a mux for the
 // Overview page (/ui/, card ELR-127), the Waiting page (/ui/waiting,
-// card ELR-128), the Queue page (/ui/queue, card m5-6m), the embedded
-// static files (/ui/static/) and the event proxy (/ui/events), wrapped
-// in LoopbackOnly. The more specific /ui/waiting and /ui/queue patterns
-// win over the /ui/ subtree.
+// card ELR-128), the Queue page (/ui/queue, card m5-6m) and its four
+// write forms (POST /ui/queue/hold, /release, /class and /move, card
+// m5-6n), the embedded static files (/ui/static/) and the event proxy
+// (/ui/events), wrapped in LoopbackOnly. The more specific /ui/waiting,
+// /ui/queue and /ui/queue/* patterns win over the /ui/ subtree.
 func New(c Client) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /ui/", overviewPage{client: c})
 	mux.Handle("GET /ui/waiting", waitingPage{client: c})
 	mux.Handle("GET /ui/queue", queuePage{client: c})
+	mux.Handle("POST /ui/queue/hold", holdAction{client: c})
+	mux.Handle("POST /ui/queue/release", releaseAction{client: c})
+	mux.Handle("POST /ui/queue/class", classAction{client: c})
+	mux.Handle("POST /ui/queue/move", moveAction{client: c})
 	mux.Handle("GET /ui/static/", http.StripPrefix("/ui/static/", http.FileServerFS(staticFiles)))
 	mux.HandleFunc("GET /ui/events", eventsProxy{client: c}.ServeHTTP)
 	return LoopbackOnly(mux)

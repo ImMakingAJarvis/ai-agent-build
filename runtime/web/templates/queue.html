@@ -1,16 +1,22 @@
 {{define "content"}}
 <main>
 {{if .APIError}}<div class="banner" id="api-error">Queue data unavailable: {{.APIError}}</div>{{end}}
+{{if .ActionError}}<div class="banner" id="action-error">Action failed: {{.ActionError}}</div>{{end}}
 <section id="queue"><h2>Queue ({{.QueueCount}})</h2>
 {{if .QueueRows}}<table>
-<tr><th>#</th><th>Task</th><th>Class</th><th class="num">Priority</th><th>Tags</th><th>Why</th></tr>
-{{range .QueueRows}}<tr class="qrow" data-id="{{.ID}}"><td class="num">{{.Position}}</td><td class="mono">{{.ID}}{{if .Title}} — {{.Title}}{{end}}</td><td>{{.Class}}</td><td class="num">{{.Priority}}</td><td>{{if .Pinned}}<span class="tag">pinned</span> {{end}}{{if .StartsNow}}<span class="tag">starts now</span>{{end}}</td><td>{{.Reason}}</td></tr>
+<tr><th>#</th><th>Task</th><th>Class</th><th class="num">Priority</th><th>Tags</th><th>Why</th><th>Actions</th></tr>
+{{range .QueueRows}}<tr class="qrow" data-id="{{.ID}}"><td class="num">{{.Position}}</td><td class="mono">{{.ID}}{{if .Title}} — {{.Title}}{{end}}</td><td>{{.Class}}</td><td class="num">{{.Priority}}</td><td>{{if .Pinned}}<span class="tag">pinned</span> {{end}}{{if .StartsNow}}<span class="tag">starts now</span>{{end}}</td><td>{{.Reason}}</td><td>
+<form method="post" action="/ui/queue/hold"><input type="hidden" name="id" value="{{.ID}}"><input type="text" name="reason" size="10" aria-label="reason"><button type="submit">hold</button></form>
+<form method="post" action="/ui/queue/move"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="dir" value="up"><button type="submit" aria-label="move up">up</button></form>
+<form method="post" action="/ui/queue/move"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="dir" value="down"><button type="submit" aria-label="move down">down</button></form>
+<form method="post" action="/ui/queue/class"><input type="hidden" name="id" value="{{.ID}}"><select name="class" aria-label="class"><option value="fix"{{if eq .Class "fix"}} selected{{end}}>fix</option><option value="build"{{if eq .Class "build"}} selected{{end}}>build</option><option value="background"{{if eq .Class "background"}} selected{{end}}>background</option></select><button type="submit">set</button></form>
+</td></tr>
 {{end}}</table>
 {{else}}<p class="note">none</p>{{end}}</section>
 <section id="backlog"><h2>Backlog ({{.BacklogCount}})</h2>
 {{if .BacklogRows}}<table>
-<tr><th>Task</th><th>Kind</th><th>Why</th><th>Since</th></tr>
-{{range .BacklogRows}}<tr data-id="{{.ID}}"><td class="mono">{{.ID}}{{if .Title}} — {{.Title}}{{end}}</td><td><span class="tag">{{.Kind}}</span></td><td>{{.Reason}}</td><td>{{if .Since}}<time datetime="{{.Since}}">{{.Since}}</time>{{else}}—{{end}}</td></tr>
+<tr><th>Task</th><th>Kind</th><th>Why</th><th>Since</th><th>Actions</th></tr>
+{{range .BacklogRows}}<tr data-id="{{.ID}}"><td class="mono">{{.ID}}{{if .Title}} — {{.Title}}{{end}}</td><td><span class="tag">{{.Kind}}</span></td><td>{{.Reason}}</td><td>{{if .Since}}<time datetime="{{.Since}}">{{.Since}}</time>{{else}}—{{end}}</td><td>{{if eq .Kind "held"}}<form method="post" action="/ui/queue/release"><input type="hidden" name="id" value="{{.ID}}"><button type="submit">release</button></form>{{end}}</td></tr>
 {{end}}</table>
 {{else}}<p class="note">none</p>{{end}}</section>
 <script>
