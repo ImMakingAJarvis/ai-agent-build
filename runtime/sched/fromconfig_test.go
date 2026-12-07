@@ -64,7 +64,8 @@ func TestTableOrderAndFormat(t *testing.T) {
 		"b1 build base=50 effective=80.0\n" +
 		"g1 background base=20 effective=50.0\n" +
 		"cap=89 aging_per_minute=1.0 reservations=none\n" +
-		"preempt gap=0 min_run_ms=0 swap_budget=0/0ms\n"
+		"preempt gap=0 min_run_ms=0 swap_budget=0/0ms\n" +
+		"context shared=false tokens=0 headroom=0 reply_reserve=0 capacity=-1\n"
 	if got := p0.Table(now, ready); got != want {
 		t.Errorf("Table() =\n%s\nwant\n%s", got, want)
 	}
@@ -102,7 +103,8 @@ func TestFromConfigCopiesReservations(t *testing.T) {
 func TestTableReservationsNone(t *testing.T) {
 	// p0 has no Reservations: the line says so.
 	want := "cap=89 aging_per_minute=1.0 reservations=none\n" +
-		"preempt gap=0 min_run_ms=0 swap_budget=0/0ms\n"
+		"preempt gap=0 min_run_ms=0 swap_budget=0/0ms\n" +
+		"context shared=false tokens=0 headroom=0 reply_reserve=0 capacity=-1\n"
 	if got := p0.Table(t0, nil); got != want {
 		t.Errorf("Table() with no reservations =\n%swant\n%s", got, want)
 	}
@@ -126,12 +128,55 @@ func TestFromConfigPreempt(t *testing.T) {
 }
 
 func TestTablePreemptLine(t *testing.T) {
-	// Defaults from the config: the final line names the anti-thrash
-	// keys (card M5.3d).
+	// Defaults from the config: the preempt line names the anti-thrash
+	// keys (card M5.3d) and the final line the context budget (M5.4d).
 	p := FromConfig(config.Default())
 	want := "cap=89 aging_per_minute=0.5 reservations=1@90\n" +
-		"preempt gap=20 min_run_ms=30000 swap_budget=3/600000ms\n"
+		"preempt gap=20 min_run_ms=30000 swap_budget=3/600000ms\n" +
+		"context shared=true tokens=131072 headroom=4096 reply_reserve=8192 capacity=126976\n"
 	if got := p.Table(t0, nil); got != want {
 		t.Errorf("Table() with no ready tasks =\n%swant\n%s", got, want)
+	}
+}
+
+func TestFromConfigContext(t *testing.T) {
+	c := config.Default()
+	p := FromConfig(c)
+	if !p.SharedContext {
+		t.Error("SharedContext = false, want true (config default)")
+	}
+	if got := p.ContextTokens; got != 131072 {
+		t.Errorf("ContextTokens = %d, want 131072 (config default)", got)
+	}
+	if got := p.ContextHeadroom; got != 4096 {
+		t.Errorf("ContextHeadroom = %d, want 4096 (config default)", got)
+	}
+	if got := p.ReplyReserve; got != 8192 {
+		t.Errorf("ReplyReserve = %d, want 8192 (config default)", got)
+	}
+}
+
+func TestTableContextLine(t *testing.T) {
+	// Defaults from the config: the final line names the context budget
+	// keys and the pool capacity (card M5.4d).
+	p := FromConfig(config.Default())
+	want := "cap=89 aging_per_minute=0.5 reservations=1@90\n" +
+		"preempt gap=20 min_run_ms=30000 swap_budget=3/600000ms\n" +
+		"context shared=true tokens=131072 headroom=4096 reply_reserve=8192 capacity=126976\n"
+	if got := p.Table(t0, nil); got != want {
+		t.Errorf("Table() with no ready tasks =\n%swant\n%s", got, want)
+	}
+}
+
+func TestTableContextUnshared(t *testing.T) {
+	// SharedContext off: the keys are shown unchanged, but the capacity
+	// is -1 — no limit on the pool.
+	p := FromConfig(config.Default())
+	p.SharedContext = false
+	want := "cap=89 aging_per_minute=0.5 reservations=1@90\n" +
+		"preempt gap=20 min_run_ms=30000 swap_budget=3/600000ms\n" +
+		"context shared=false tokens=131072 headroom=4096 reply_reserve=8192 capacity=-1\n"
+	if got := p.Table(t0, nil); got != want {
+		t.Errorf("Table() unshared =\n%swant\n%s", got, want)
 	}
 }

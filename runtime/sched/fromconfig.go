@@ -16,8 +16,9 @@ import (
 // the returned Params never touches the config; AgingPerMinute is taken
 // over unchanged and ReservationFloor is set to Sched.Floor(), so the
 // Params' floor (M5.2c) is the same as the config's. The anti-thrash
-// preemption keys (M5.3a) are copied straight over (card M5.3d), so this
-// is the one place the config's sched keys reach Params.
+// preemption keys (M5.3a) and the context budget keys (M5.4a) are copied
+// straight over (cards M5.3d, M5.4d), so this is the one place the
+// config's sched keys reach Params.
 func FromConfig(c config.Config) Params {
 	priorities := make(map[string]int, len(c.Sched.Priorities))
 	for class, base := range c.Sched.Priorities {
@@ -36,6 +37,10 @@ func FromConfig(c config.Config) Params {
 		MinRunMs:         c.Sched.MinRunMs,
 		SwapBudget:       c.Sched.SwapBudget,
 		SwapWindowMs:     c.Sched.SwapWindowMs,
+		SharedContext:    c.Sched.SharedContext,
+		ContextTokens:    c.Sched.ContextTokens,
+		ContextHeadroom:  c.Sched.ContextHeadroom,
+		ReplyReserve:     c.Sched.ReplyReserve,
 	}
 }
 
@@ -46,7 +51,10 @@ func FromConfig(c config.Config) Params {
 // reservations=<slots>@<min_priority>,...' — the reservations in list
 // order, or 'none' when the list is empty — and finally
 // 'preempt gap=<n> min_run_ms=<n> swap_budget=<n>/<swap_window_ms>ms'
-// (card M5.3d). An empty ready list yields just the last two lines.
+// (card M5.3d) and finally 'context shared=<true|false> tokens=<n>
+// headroom=<n> reply_reserve=<n> capacity=<n>' (card M5.4d) — capacity
+// is Capacity(p), so -1 when the shared context is off. An empty ready
+// list yields just the last three lines.
 func (p Params) Table(now time.Time, ready []Task) string {
 	byID := make(map[string]Task, len(ready))
 	for _, t := range ready {
@@ -62,6 +70,8 @@ func (p Params) Table(now time.Time, ready []Task) string {
 		Cap(p), p.AgingPerMinute, reservationsText(p))
 	fmt.Fprintf(&b, "preempt gap=%d min_run_ms=%d swap_budget=%d/%dms\n",
 		p.PriorityGap, p.MinRunMs, p.SwapBudget, p.SwapWindowMs)
+	fmt.Fprintf(&b, "context shared=%v tokens=%d headroom=%d reply_reserve=%d capacity=%d\n",
+		p.SharedContext, p.ContextTokens, p.ContextHeadroom, p.ReplyReserve, Capacity(p))
 	return b.String()
 }
 
