@@ -12,26 +12,34 @@ import (
 )
 
 // FromConfig builds Params from a config's sched section: Priorities is
-// copied into a new map, so mutating the returned Params never touches
-// the config, and AgingPerMinute and ReservationFloor are taken over
-// unchanged.
+// copied into a new map and Reservations into a new slice, so mutating
+// the returned Params never touches the config; AgingPerMinute is taken
+// over unchanged and ReservationFloor is set to Sched.Floor(), so the
+// Params' floor (M5.2c) is the same as the config's.
 func FromConfig(c config.Config) Params {
 	priorities := make(map[string]int, len(c.Sched.Priorities))
 	for class, base := range c.Sched.Priorities {
 		priorities[class] = base
 	}
+	reservations := make([]Reservation, 0, len(c.Sched.Reservations))
+	for _, r := range c.Sched.Reservations {
+		reservations = append(reservations, Reservation{Slots: r.Slots, MinPriority: r.MinPriority})
+	}
 	return Params{
 		Priorities:       priorities,
 		AgingPerMinute:   c.Sched.AgingPerMinute,
-		ReservationFloor: c.Sched.ReservationFloor,
+		ReservationFloor: c.Sched.Floor(),
+		Reservations:     reservations,
 	}
 }
 
 // Table renders the scheduling state at now for the ready list: one line
 // per task, best first in Decide's order (freeSlots = len(ready), so
 // every task gets a line) as '<id> <class> base=<n> effective=<x.x>'
-// with one decimal, then a final line 'cap=<n> aging_per_minute=<x>'.
-// An empty ready list yields just the final line.
+// with one decimal, then a final line 'cap=<n> aging_per_minute=<x>
+// reservations=<slots>@<min_priority>,...' — the reservations in list
+// order, or 'none' when the list is empty. An empty ready list yields
+// just the final line.
 func (p Params) Table(now time.Time, ready []Task) string {
 	byID := make(map[string]Task, len(ready))
 	for _, t := range ready {
@@ -43,6 +51,20 @@ func (p Params) Table(now time.Time, ready []Task) string {
 		fmt.Fprintf(&b, "%s %s base=%d effective=%.1f\n",
 			t.ID, t.Class, Base(p, t.Class), Effective(p, t, now))
 	}
-	fmt.Fprintf(&b, "cap=%d aging_per_minute=%.1f\n", Cap(p), p.AgingPerMinute)
+	fmt.Fprintf(&b, "cap=%d aging_per_minute=%.1f reservations=%s\n",
+		Cap(p), p.AgingPerMinute, reservationsText(p))
 	return b.String()
+}
+
+// reservationsText renders Reservations as '<slots>@<min_priority>'
+// entries joined by commas, or "none" when the list is empty.
+func reservationsText(p Params) string {
+	if len(p.Reservations) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(p.Reservations))
+	for _, r := range p.Reservations {
+		parts = append(parts, fmt.Sprintf("%d@%d", r.Slots, r.MinPriority))
+	}
+	return strings.Join(parts, ",")
 }

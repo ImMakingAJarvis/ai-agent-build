@@ -1,6 +1,7 @@
 package sched
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -62,8 +63,45 @@ func TestTableOrderAndFormat(t *testing.T) {
 	want := "f1 fix base=70 effective=89.0\n" +
 		"b1 build base=50 effective=80.0\n" +
 		"g1 background base=20 effective=50.0\n" +
-		"cap=89 aging_per_minute=1.0\n"
+		"cap=89 aging_per_minute=1.0 reservations=none\n"
 	if got := p0.Table(now, ready); got != want {
 		t.Errorf("Table() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestFromConfigReservations(t *testing.T) {
+	c := config.Default()
+	p := FromConfig(c)
+	want := []Reservation{{Slots: 1, MinPriority: 90}}
+	if !reflect.DeepEqual(p.Reservations, want) {
+		t.Errorf("Reservations = %v, want %v (config default)", p.Reservations, want)
+	}
+	if got := p.Floor(); got != 90 {
+		t.Errorf("Floor() = %d, want 90 (config default)", got)
+	}
+}
+
+func TestFromConfigCopiesReservations(t *testing.T) {
+	c := config.Default()
+	p := FromConfig(c)
+	p.Reservations[0].MinPriority = 10
+	p.Reservations[0].Slots = 7
+	if got := c.Sched.Reservations[0].MinPriority; got != 90 {
+		t.Errorf("config MinPriority = %d after mutating the Params slice, want 90", got)
+	}
+	if got := c.Sched.Reservations[0].Slots; got != 1 {
+		t.Errorf("config Slots = %d after mutating the Params slice, want 1", got)
+	}
+	p.Reservations = append(p.Reservations, Reservation{Slots: 1, MinPriority: 80})
+	if got := len(c.Sched.Reservations); got != 1 {
+		t.Errorf("config has %d reservations after appending to the Params slice, want 1", got)
+	}
+}
+
+func TestTableReservationsNone(t *testing.T) {
+	// p0 has no Reservations: the final line says so.
+	want := "cap=89 aging_per_minute=1.0 reservations=none\n"
+	if got := p0.Table(t0, nil); got != want {
+		t.Errorf("Table() with no reservations =\n%swant\n%s", got, want)
 	}
 }
