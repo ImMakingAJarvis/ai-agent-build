@@ -133,6 +133,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/overview", s.handleOverview)
 	mux.HandleFunc("GET /v1/waiting", s.handleWaiting)
 	mux.HandleFunc("GET /v1/queue", s.handleQueue)
+	mux.HandleFunc("POST /v1/queue/order", s.handleQueueOrder)
+	mux.HandleFunc("DELETE /v1/queue/order", s.handleQueueClear)
 	mux.HandleFunc("POST /v1/chat", s.handleChat)
 	return Guard(s.deps.Token, mux)
 }
