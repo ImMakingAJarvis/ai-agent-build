@@ -18,6 +18,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
 )
 
 // Deps is what the Server needs to serve the read side (M4.1b) and the
@@ -70,6 +71,10 @@ type Deps struct {
 	// /v1/models fetch fails. nil adds none; the built-in alerts (draining,
 	// a lost op, an approval past its remind time) are computed regardless.
 	Alerts func() []Alert
+	// Queue reads the ready order with a reason per task (card m5-6g):
+	// GET /v1/queue serves it. cmd/loopd wires it to Loop.Queue (card
+	// m5-6j); nil answers an empty queue.
+	Queue func() ([]sched.Entry, error)
 	// Chat answers POST /v1/chat (card m5-5g): one streamed chat turn,
 	// mapped from the OpenAI chat-completions body (chat.go). cmd/loopd
 	// wires it to Loop.Chat, mapping loop.ErrChatBusy onto ErrChatBusy
@@ -127,6 +132,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/tasks/{id}/approvals", s.handleListApprovals)
 	mux.HandleFunc("GET /v1/overview", s.handleOverview)
 	mux.HandleFunc("GET /v1/waiting", s.handleWaiting)
+	mux.HandleFunc("GET /v1/queue", s.handleQueue)
 	mux.HandleFunc("POST /v1/chat", s.handleChat)
 	return Guard(s.deps.Token, mux)
 }
