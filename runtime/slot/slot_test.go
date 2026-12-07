@@ -1,6 +1,8 @@
 // Tests for the slot manager (ELR-1, M2.3a, card ELR-21). The
 // Resident and EraseWarm tests (card m5-4e) were written before the
-// implementation and enabled by card m5-4f.
+// implementation and enabled by card m5-4f. The AcquireChat tests
+// (card m5-5b) were written before the implementation and enabled by
+// card m5-5c.
 // SnapshotMinTokens is 1000 in every test unless said otherwise.
 //
 // The tests run on the fake engine (runtime/engine/fake) and a small
@@ -23,12 +25,21 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
 )
 
+// jobCall is one call the manager made on the Jobs store (card
+// m5-5b), so a test can assert which ids it was asked about.
+type jobCall struct {
+	method string // "Get", "SetSnapshot" or "SetWarmSlot"
+	id     string
+}
+
 // memJobs is the small in-memory Jobs the tests use: it records each
-// job's snapshot and warm slot as the manager writes them.
+// job's snapshot and warm slot as the manager writes them, and every
+// call it is made (card m5-5b).
 type memJobs struct {
-	mu   sync.Mutex
-	st   map[string]JobState
-	warm map[string]*int
+	mu    sync.Mutex
+	st    map[string]JobState
+	warm  map[string]*int
+	calls []jobCall
 }
 
 func newMemJobs() *memJobs {
@@ -38,6 +49,7 @@ func newMemJobs() *memJobs {
 func (j *memJobs) Get(id string) (JobState, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.calls = append(j.calls, jobCall{method: "Get", id: id})
 	st, ok := j.st[id]
 	if !ok {
 		return JobState{}, fmt.Errorf("memJobs: no job %q", id)
@@ -48,6 +60,7 @@ func (j *memJobs) Get(id string) (JobState, error) {
 func (j *memJobs) SetSnapshot(id, file, fingerprint string, tokens int) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.calls = append(j.calls, jobCall{method: "SetSnapshot", id: id})
 	st := j.st[id]
 	st.ID = id
 	st.Snapshot = file
@@ -60,8 +73,23 @@ func (j *memJobs) SetSnapshot(id, file, fingerprint string, tokens int) error {
 func (j *memJobs) SetWarmSlot(id string, sp *int) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.calls = append(j.calls, jobCall{method: "SetWarmSlot", id: id})
 	j.warm[id] = sp
 	return nil
+}
+
+// callsFor returns the recorded calls that named id, in the order they
+// were made (card m5-5b).
+func (j *memJobs) callsFor(id string) []jobCall {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var out []jobCall
+	for _, c := range j.calls {
+		if c.id == id {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // snapshotOf returns the snapshot the manager recorded for the job: the
@@ -607,5 +635,295 @@ func TestEraseWarmThenAcquireRestores(t *testing.T) {
 	}
 	if !l2.Restored {
 		t.Errorf("second Acquire(A): Restored = false, want true")
+	}
+}
+
+// --- AcquireChat (card m5-5b, tests first; enabled by card m5-5c) ---
+//
+// A chat request is not a store job: its lease carries ChatOwner, its
+// KV cache may stay warm in its slot so the next turn reuses the
+// prefix, and evicting it never saves a snapshot or calls the Jobs
+// store. Every test below is skipped until card m5-5c implements
+// AcquireChat; together they pin its pick order.
+
+// TestAcquireChatPrefersSlot: slots [0,1] free, prefer 1: the lease is
+// the cold prefer slot, not warm, and the engine sees nothing.
+func TestAcquireChatPrefersSlot(t *testing.T) {
+	t.Skip("enabled by card m5-5c")
+	eng := fake.New(2)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	l, err := m.AcquireChat(ctx, 1)
+	if err != nil {
+		t.Fatalf("AcquireChat(1): %v", err)
+	}
+	want := Lease{JobID: ChatOwner, Slot: 1}
+	if l != want {
+		t.Errorf("AcquireChat(1) = %+v, want %+v (the cold prefer slot)", l, want)
+	}
+	if got := eng.Timeline(); len(got) != 0 {
+		t.Errorf("engine saw Chat calls %v, want none", got)
+	}
+	if saved := eng.Saved(); len(saved) != 0 {
+		t.Errorf("engine saved %v, want no save", saved)
+	}
+}
+
+// TestAcquireChatReusesWarm: a chat released on slot 1 with 300 tokens;
+// a second AcquireChat(prefer 1) takes the same slot warm, with no
+// engine call at all (no new Chat, no save, the cache untouched).
+func TestAcquireChatReusesWarm(t *testing.T) {
+	t.Skip("enabled by card m5-5c")
+	eng := fake.New(2)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	l, err := m.AcquireChat(ctx, 1)
+	if err != nil {
+		t.Fatalf("AcquireChat(1): %v", err)
+	}
+	if l.Slot != 1 {
+		t.Fatalf("AcquireChat(1): Slot = %d, want 1", l.Slot)
+	}
+	chat(t, eng, ctx, l.Slot, "c1", 200, 100) // the chat's 300 tokens
+	m.Release(l, 300)
+
+	l2, err := m.AcquireChat(ctx, 1)
+	if err != nil {
+		t.Fatalf("AcquireChat(1) again: %v", err)
+	}
+	want := Lease{JobID: ChatOwner, Slot: 1, Warm: true}
+	if l2 != want {
+		t.Errorf("second AcquireChat(1) = %+v, want %+v (warm in its own slot)", l2, want)
+	}
+	if got := len(eng.Timeline()); got != 1 {
+		t.Errorf("engine timeline has %d Chat calls, want the one scripted turn only", got)
+	}
+	if saved := eng.Saved(); len(saved) != 0 {
+		t.Errorf("engine saved %v, want no save", saved)
+	}
+	key, _ := eng.SlotKey(1)
+	tok, _ := eng.SlotTokens(1)
+	if key != "c1" || tok != 300 {
+		t.Errorf("engine slot 1 holds %q/%d, want %q/300 (untouched)", key, tok, "c1")
+	}
+}
+
+// TestAcquireChatWarmBeatsPrefer: the chat is warm on slot 0, slot 1 is
+// cold, prefer is 1: the chat-warm slot wins, warm.
+func TestAcquireChatWarmBeatsPrefer(t *testing.T) {
+	t.Skip("enabled by card m5-5c")
+	eng := fake.New(2)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	l, err := m.AcquireChat(ctx, 0)
+	if err != nil {
+		t.Fatalf("AcquireChat(0): %v", err)
+	}
+	if l.Slot != 0 {
+		t.Fatalf("AcquireChat(0): Slot = %d, want 0", l.Slot)
+	}
+	m.Release(l, 500)
+
+	l2, err := m.AcquireChat(ctx, 1)
+	if err != nil {
+		t.Fatalf("AcquireChat(1): %v", err)
+	}
+	want := Lease{JobID: ChatOwner, Slot: 0, Warm: true}
+	if l2 != want {
+		t.Errorf("AcquireChat(1) = %+v, want %+v (the chat-warm slot beats the cold prefer slot)", l2, want)
+	}
+}
+
+// TestAcquireChatTakesAnyFree: slot 1 is held by a job and slot 0 is
+// free and cold: the chat takes slot 0, the held prefer slot aside.
+func TestAcquireChatTakesAnyFree(t *testing.T) {
+	t.Skip("enabled by card m5-5c")
+	eng := fake.New(2)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	la, err := m.Acquire(ctx, "A")
+	if err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+	if la.Slot != 0 {
+		t.Fatalf("Acquire(A): Slot = %d, want 0", la.Slot)
+	}
+	lb, err := m.Acquire(ctx, "B")
+	if err != nil {
+		t.Fatalf("Acquire(B): %v", err)
+	}
+	if lb.Slot != 1 {
+		t.Fatalf("Acquire(B): Slot = %d, want 1", lb.Slot)
+	}
+	m.Release(la, 100) // slot 0 is free...
+	m.Forget("A")      // ...and cold
+
+	l, err := m.AcquireChat(ctx, 1)
+	if err != nil {
+		t.Fatalf("AcquireChat(1): %v", err)
+	}
+	want := Lease{JobID: ChatOwner, Slot: 0}
+	if l != want {
+		t.Errorf("AcquireChat(1) = %+v, want %+v (any cold free slot, lowest first)", l, want)
+	}
+}
+
+// TestAcquireChatNoSlot: both slots are held: ErrNoSlot and no engine
+// call.
+func TestAcquireChatNoSlot(t *testing.T) {
+	t.Skip("enabled by card m5-5c")
+	eng := fake.New(2)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	if _, err := m.Acquire(ctx, "A"); err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+	if _, err := m.Acquire(ctx, "B"); err != nil {
+		t.Fatalf("Acquire(B): %v", err)
+	}
+
+	if _, err := m.AcquireChat(ctx, 0); !errors.Is(err, ErrNoSlot) {
+		t.Errorf("AcquireChat(0) err = %v, want ErrNoSlot", err)
+	}
+	if got := eng.Timeline(); len(got) != 0 {
+		t.Errorf("engine saw Chat calls %v, want none", got)
+	}
+	if saved := eng.Saved(); len(saved) != 0 {
+		t.Errorf("engine saved %v, want no save", saved)
+	}
+}
+
+// TestAcquireChatEvictsJobWithSnapshot: both slots are free and warm
+// for jobs A (5000 tokens, released first) and B: the chat takes A's
+// slot, and A is evicted as Acquire's step 3 evicts it — its snapshot
+// saved and its warm slot cleared in the store.
+func TestAcquireChatEvictsJobWithSnapshot(t *testing.T) {
+	t.Skip("enabled by card m5-5c")
+	eng := fake.New(2)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	la, err := m.Acquire(ctx, "A")
+	if err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+	lb, err := m.Acquire(ctx, "B")
+	if err != nil {
+		t.Fatalf("Acquire(B): %v", err)
+	}
+	chat(t, eng, ctx, la.Slot, "A", 4000, 1000) // A's 5000 tokens
+	chat(t, eng, ctx, lb.Slot, "B", 400, 100)   // B's 500 tokens
+	m.Release(la, 5000)                         // A released first: the least recently released
+	m.Release(lb, 500)
+
+	l, err := m.AcquireChat(ctx, 0)
+	if err != nil {
+		t.Fatalf("AcquireChat(0): %v", err)
+	}
+	want := Lease{JobID: ChatOwner, Slot: 0}
+	if l != want {
+		t.Errorf("AcquireChat(0) = %+v, want %+v (A's evicted slot, cold for chat)", l, want)
+	}
+	saved := eng.Saved()
+	if len(saved) != 1 || saved["A.bin"] != 5000 {
+		t.Errorf("engine saved %v, want exactly A.bin with 5000 tokens", saved)
+	}
+	file, fp, tokens := jobs.snapshotOf("A")
+	wantFP := fingerprintOf(t, eng)
+	if file != "A.bin" || fp != wantFP || tokens != 5000 {
+		t.Errorf("jobs snapshot for A = (%q, %q, %d), want (%q, %q, 5000)", file, fp, tokens, "A.bin", wantFP)
+	}
+	if sp := jobs.warmSlotOf("A"); sp != nil {
+		t.Errorf("A's warm slot = %d, want nil (evicted)", *sp)
+	}
+}
+
+// TestAcquireChatEvictedChatNotSaved: slot 0 is warm for ChatOwner
+// with 5000 tokens (released first) and slot 1 warm for job B (released
+// later); a job's Acquire evicts the chat-warm slot: no SaveSlot call
+// and no Jobs call naming "chat".
+func TestAcquireChatEvictedChatNotSaved(t *testing.T) {
+	t.Skip("enabled by card m5-5c")
+	eng := fake.New(2)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	lc, err := m.AcquireChat(ctx, 0)
+	if err != nil {
+		t.Fatalf("AcquireChat(0): %v", err)
+	}
+	chat(t, eng, ctx, lc.Slot, "c1", 4000, 1000) // the chat's 5000 tokens
+	m.Release(lc, 5000)
+
+	lb, err := m.Acquire(ctx, "B")
+	if err != nil {
+		t.Fatalf("Acquire(B): %v", err)
+	}
+	if lb.Slot != 1 {
+		t.Fatalf("Acquire(B): Slot = %d, want the cold slot 1", lb.Slot)
+	}
+	chat(t, eng, ctx, lb.Slot, "B", 400, 100)
+	m.Release(lb, 500)
+
+	lc2, err := m.Acquire(ctx, "C")
+	if err != nil {
+		t.Fatalf("Acquire(C): %v", err)
+	}
+	if lc2.Slot != 0 {
+		t.Errorf("Acquire(C): Slot = %d, want the evicted chat slot 0", lc2.Slot)
+	}
+	if saved := eng.Saved(); len(saved) != 0 {
+		t.Errorf("engine saved %v, want no SaveSlot call for the evicted chat cache", saved)
+	}
+	if got := jobs.callsFor(ChatOwner); len(got) != 0 {
+		t.Errorf("jobs saw calls %v naming %q, want none", got, ChatOwner)
+	}
+}
+
+// TestAcquireChatNeverCallsJobs: after a cold lease, a warm reuse and
+// a lease that evicts a job's savable cache, the store saw no
+// Get/SetSnapshot/SetWarmSlot with id "chat".
+func TestAcquireChatNeverCallsJobs(t *testing.T) {
+	t.Skip("enabled by card m5-5c")
+	eng := fake.New(2)
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	l, err := m.AcquireChat(ctx, 1) // cold lease on the prefer slot
+	if err != nil {
+		t.Fatalf("AcquireChat(1): %v", err)
+	}
+	m.Release(l, 300)
+	if _, err := m.AcquireChat(ctx, 1); err != nil { // warm reuse
+		t.Fatalf("AcquireChat(1) again: %v", err)
+	}
+	la, err := m.Acquire(ctx, "A") // the job takes the other cold slot
+	if err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+	if la.Slot != 0 {
+		t.Fatalf("Acquire(A): Slot = %d, want 0", la.Slot)
+	}
+	chat(t, eng, ctx, la.Slot, "A", 4000, 1000) // A's 5000 tokens
+	m.Release(la, 5000)
+	if _, err := m.AcquireChat(ctx, 0); err != nil { // evicts A's savable cache
+		t.Fatalf("AcquireChat(0): %v", err)
+	}
+
+	if got := jobs.callsFor(ChatOwner); len(got) != 0 {
+		t.Errorf("jobs saw calls %v naming %q; the manager never calls Jobs for chat", got, ChatOwner)
 	}
 }

@@ -83,6 +83,11 @@ type Lease struct {
 // is held by a running job and none can be evicted.
 var ErrNoSlot = errors.New("slot: none free")
 
+// ChatOwner is the owner name every chat lease carries; the slot
+// manager never calls Jobs for it (a chat request is not a store job:
+// it has no snapshot and no state).
+const ChatOwner = "chat"
+
 // slotRecord is the manager's bookkeeping for one engine slot.
 type slotRecord struct {
 	num          int
@@ -210,6 +215,21 @@ func (m *Manager) Acquire(ctx context.Context, jobID string) (Lease, error) {
 	s.holder = jobID
 	s.warm = jobID
 	return lease, nil
+}
+
+// AcquireChat borrows a slot for a chat request, which is not a store
+// job: its lease carries ChatOwner, its KV cache may stay warm in the
+// slot so the next turn of the conversation reuses the prefix, and
+// evicting it never saves a snapshot or touches the Jobs store. Card
+// m5-5b stubs it (always ErrNoSlot); card m5-5c implements the pick
+// order its tests pin: among slots with no holder, a slot warm for
+// ChatOwner (the prefer slot first), the prefer slot when cold, any
+// cold slot (lowest number first), and only then the free slot with
+// the smallest lastReleased, whose warm owner is evicted as Acquire's
+// step 3 evicts it except that a ChatOwner cache is neither saved nor
+// recorded. A prefer slot that is not in Config.Slots is ignored.
+func (m *Manager) AcquireChat(ctx context.Context, prefer int) (Lease, error) {
+	return Lease{}, ErrNoSlot
 }
 
 // evictSlot is the eviction Acquire's step 3 and EraseWarm share,
