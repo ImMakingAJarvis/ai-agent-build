@@ -28,6 +28,15 @@
 //	BRIDGE_CATCHUP_INTERVAL  periodic catch-up period (default 5m; 0
 //	                 disables it — webhooks only)
 //	JARVIS_DATA_DIR      agent job store dir (default ~/.local/share/jarvis)
+//	JARVIS_BOARD_OUTBOX  board-write outbox the syncer drains (default
+//	                 $JARVIS_DATA_DIR/board-outbox)
+//	BRIDGE_OUTBOX_SYNC   "0" turns the outbox syncer off (default on)
+//
+// The bridge also runs the board outbox syncer (ELR-69): agent rounds,
+// boardnote and jarvis-mq queue Plane comments and state moves in the
+// outbox and never wait on Plane; this one goroutine delivers them, in
+// order per item, honouring 429 Retry-After. GET /healthz reports the
+// outbox depth, GET /metrics has it in Prometheus text format.
 package main
 
 import (
@@ -45,6 +54,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/boardoutbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/bridge"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/placement"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
@@ -315,11 +325,30 @@ func run(log *slog.Logger) error {
 		}
 	}()
 
+	// ELR-69: the board outbox syncer. Its own client stops at the first
+	// 429 (MaxRateAttempts 1) so the syncer, not the client, waits out
+	// Retry-After — and pauses every queued write, not just one call.
+	var syncer *boardoutbox.Syncer
+	if os.Getenv("BRIDGE_OUTBOX_SYNC") != "0" {
+		syncer, err = newOutboxSyncer(planeURL, apiKey, workspace, log)
+		if err != nil {
+			return fmt.Errorf("board outbox: %w", err)
+		}
+		go func() {
+			if err := syncer.Run(ctx); err != nil {
+				log.Error("board outbox syncer stopped", "err", err)
+			}
+		}()
+		log.Info("board outbox syncer running", "dir", syncer.Outbox.Path())
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /webhook/plane", br.HandleWebhook)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprintln(w, "ok")
+		writeHealth(w, syncer)
+	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		writeMetrics(w, syncer)
 	})
 	srv := &http.Server{
 		Addr:              listen,
@@ -342,6 +371,74 @@ func run(log *slog.Logger) error {
 		return nil
 	case err := <-errCh:
 		return fmt.Errorf("http server: %w", err)
+	}
+}
+
+// newOutboxSyncer opens the board outbox and builds its syncer with a
+// Plane client that returns 429s instead of sleeping on them.
+func newOutboxSyncer(planeURL, apiKey, workspace string, log *slog.Logger) (*boardoutbox.Syncer, error) {
+	ob, err := boardoutbox.Open(boardoutbox.Dir())
+	if err != nil {
+		return nil, err
+	}
+	c, err := plane.New(plane.Config{
+		BaseURL: planeURL, APIKey: apiKey, Workspace: workspace, MaxRateAttempts: 1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &boardoutbox.Syncer{Outbox: ob, Client: c, Log: log.With("component", "board-outbox")}, nil
+}
+
+// writeHealth answers /healthz: "ok" on the first line (what probes
+// check), then the board outbox depth as key=value lines.
+func writeHealth(w http.ResponseWriter, s *boardoutbox.Syncer) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintln(w, "ok")
+	if s == nil {
+		fmt.Fprintln(w, "outbox_sync=off")
+		return
+	}
+	st := s.Status()
+	fmt.Fprintf(w, "outbox_pending=%d\noutbox_dead=%d\noutbox_oldest_pending_seconds=%d\n",
+		st.Pending, st.Dead, int64(st.OldestPending.Seconds()))
+	fmt.Fprintf(w, "outbox_sent_total=%d\noutbox_coalesced_total=%d\n", st.Sent, st.Coalesced)
+	if !st.LastPass.IsZero() {
+		fmt.Fprintf(w, "outbox_last_pass=%s\n", st.LastPass.UTC().Format(time.RFC3339))
+	}
+	if time.Now().Before(st.PausedUntil) {
+		fmt.Fprintf(w, "outbox_rate_limited_until=%s\n", st.PausedUntil.UTC().Format(time.RFC3339))
+	}
+	if st.LastError != "" {
+		fmt.Fprintf(w, "outbox_last_error=%q\n", st.LastError)
+	}
+}
+
+// writeMetrics answers /metrics in Prometheus text format.
+func writeMetrics(w http.ResponseWriter, s *boardoutbox.Syncer) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	if s == nil {
+		return
+	}
+	st := s.Status()
+	paused := 0
+	if time.Now().Before(st.PausedUntil) {
+		paused = 1
+	}
+	for _, m := range []struct {
+		name, kind, help string
+		v                float64
+	}{
+		{"jarvis_board_outbox_pending", "gauge", "Board writes waiting for Plane.", float64(st.Pending)},
+		{"jarvis_board_outbox_dead", "gauge", "Board writes Plane rejected (dead-lettered).", float64(st.Dead)},
+		{"jarvis_board_outbox_oldest_pending_seconds", "gauge", "Age of the oldest pending board write.", st.OldestPending.Seconds()},
+		{"jarvis_board_outbox_rate_limited", "gauge", "1 while the syncer waits out a Plane 429.", float64(paused)},
+		{"jarvis_board_outbox_sent_total", "counter", "Board writes delivered to Plane.", float64(st.Sent)},
+		{"jarvis_board_outbox_coalesced_total", "counter", "State moves dropped for a later move on the same item.", float64(st.Coalesced)},
+		{"jarvis_board_outbox_dead_total", "counter", "Board writes dead-lettered since start.", float64(st.DeadTotal)},
+	} {
+		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n%s %g\n", m.name, m.help, m.name, m.kind, m.name, m.v)
 	}
 }
 

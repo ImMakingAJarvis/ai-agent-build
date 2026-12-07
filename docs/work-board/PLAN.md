@@ -30,7 +30,9 @@ A `run:gpu`, `run:cpu` or `run:igpu` label is an override only; you add it when 
 
 Each location has its own queue and worker, so CPU and iGPU jobs, such as audio transcription, run alongside the GPU job instead of waiting behind it.
 
-A small Go service, `plane-bridge`, receives Plane webhooks and turns board changes into queue jobs. Workers write results back through the API. It ignores events made by the Jarvis bot so the two never loop.
+A small Go service, `plane-bridge`, receives Plane webhooks and turns board changes into queue jobs. It ignores events made by the Jarvis bot so the two never loop.
+
+**Plane is a view, not the source of truth (ELR-69, 2026-11-30).** The local job store is the record. Plane shows the work and is where you assign it. Workers never wait on Plane: `jarvis-board comment|state|done` and the yield/wake comments queue each write in a local outbox (`~/.local/share/jarvis/board-outbox/`) and return at once. One syncer in `plane-bridge` delivers the writes in order per card, waits out 429s and dead-letters what Plane rejects. Plane edits (assign, move to Ready) still come in through the bridge's webhooks and catch-up.
 
 Plane runs on the Synology NAS (32 GB RAM) in Container Manager, so the board stays up when the AI box reboots, swaps models or pauses for gaming. `plane-bridge` and the workers stay on the AI box and talk to Plane over the LAN. Because webhooks sent while the AI box is down can be missed, the bridge runs a catch-up sync on every start. The old homemade board is migrated and retired.
 
