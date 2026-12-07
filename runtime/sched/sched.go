@@ -84,8 +84,10 @@ func Effective(p Params, t Task, now time.Time) float64 {
 }
 
 // Decide picks the tasks to start now, best first: at most freeSlots IDs
-// sorted by Effective descending, ties by earlier ReadySince then ID
-// ascending; freeSlots <= 0 returns nil. It does not modify ready.
+// with the pinned tasks (Pin > 0) first — Pin ascending, ties by ID
+// ascending — then every unpinned task sorted by Effective descending,
+// ties by earlier ReadySince then ID ascending; freeSlots <= 0 returns
+// nil. Effective ignores Pin. It does not modify ready.
 func Decide(p Params, now time.Time, ready []Task, freeSlots int) []string {
 	if freeSlots <= 0 {
 		return nil
@@ -93,6 +95,16 @@ func Decide(p Params, now time.Time, ready []Task, freeSlots int) []string {
 	tasks := make([]Task, len(ready))
 	copy(tasks, ready)
 	sort.SliceStable(tasks, func(i, j int) bool {
+		pinned := func(t Task) bool { return t.Pin > 0 }
+		if pinned(tasks[i]) != pinned(tasks[j]) {
+			return pinned(tasks[i])
+		}
+		if pinned(tasks[i]) { // both pinned: Pin ascending, then ID
+			if tasks[i].Pin != tasks[j].Pin {
+				return tasks[i].Pin < tasks[j].Pin
+			}
+			return tasks[i].ID < tasks[j].ID
+		}
 		ei := Effective(p, tasks[i], now)
 		ej := Effective(p, tasks[j], now)
 		if ei != ej {

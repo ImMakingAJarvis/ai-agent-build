@@ -26,7 +26,6 @@ func explainEntry(t *testing.T, got []Entry, id string) Entry {
 }
 
 func TestExplainEmpty(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	got := Explain(p0, t0, nil, 1)
 	if got == nil {
 		t.Fatal("Explain with no ready tasks: want an empty non-nil slice, got nil")
@@ -37,7 +36,6 @@ func TestExplainEmpty(t *testing.T) {
 }
 
 func TestExplainOrderMatchesDecide(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	ready := []Task{
 		{ID: "b1", Class: "build", ReadySince: t0.Add(-5 * time.Minute)},
 		{ID: "v1", Class: "voice", ReadySince: t0.Add(-1 * time.Minute)},
@@ -61,7 +59,6 @@ func TestExplainOrderMatchesDecide(t *testing.T) {
 }
 
 func TestExplainReasonFirst(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	ready := []Task{{ID: "b1", Class: "build", ReadySince: t0}}
 	got := Explain(p0, t0, ready, 1)
 	if len(got) != 1 {
@@ -74,7 +71,6 @@ func TestExplainReasonFirst(t *testing.T) {
 }
 
 func TestExplainReasonAged(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	ready := []Task{
 		{ID: "f1", Class: "fix", ReadySince: t0},
 		{ID: "b1", Class: "build", ReadySince: t0.Add(-7*time.Minute - 30*time.Second)},
@@ -91,7 +87,6 @@ func TestExplainReasonAged(t *testing.T) {
 }
 
 func TestExplainReasonCapped(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	ready := []Task{{ID: "bg1", Class: "background", ReadySince: t0.Add(-1000 * time.Minute)}}
 	got := Explain(p0, t0, ready, 1)
 	if len(got) != 1 {
@@ -104,7 +99,6 @@ func TestExplainReasonCapped(t *testing.T) {
 }
 
 func TestExplainReasonTieWaitingLonger(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	// Equal Effective (70) with different ReadySince: a build aged 20 min
 	// meets a fresh fix.
 	ready := []Task{
@@ -122,7 +116,6 @@ func TestExplainReasonTieWaitingLonger(t *testing.T) {
 }
 
 func TestExplainReasonTieByID(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	// Identical Effective and ReadySince: the ID decides.
 	ready := []Task{
 		{ID: "b2", Class: "build", ReadySince: t0.Add(-3 * time.Minute)},
@@ -139,7 +132,6 @@ func TestExplainReasonTieByID(t *testing.T) {
 }
 
 func TestExplainReasonPinned(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	ready := []Task{
 		{ID: "bg1", Class: "background", Pin: 2, ReadySince: t0},
 		{ID: "f1", Class: "fix", ReadySince: t0},
@@ -159,7 +151,6 @@ func TestExplainReasonPinned(t *testing.T) {
 }
 
 func TestExplainUnknownClass(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	ready := []Task{{ID: "w1", Class: "weird", ReadySince: t0}}
 	got := Explain(p0, t0, ready, 1)
 	if len(got) != 1 {
@@ -172,7 +163,6 @@ func TestExplainUnknownClass(t *testing.T) {
 }
 
 func TestExplainStartsCount(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	ready := []Task{
 		{ID: "v1", Class: "voice", ReadySince: t0},
 		{ID: "c1", Class: "chat", ReadySince: t0},
@@ -191,7 +181,6 @@ func TestExplainStartsCount(t *testing.T) {
 }
 
 func TestExplainDoesNotModifyInput(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	ready := []Task{
 		{ID: "bg1", Class: "background", Pin: 1, ReadySince: t0.Add(-900 * time.Minute)},
 		{ID: "v1", Class: "voice", ReadySince: t0},
@@ -206,7 +195,6 @@ func TestExplainDoesNotModifyInput(t *testing.T) {
 }
 
 func TestDecidePinFirst(t *testing.T) {
-	t.Skip("enabled by card m5-6b")
 	// A pinned task beats every unpinned one, even a fresh voice.
 	got := Decide(p0, t0, []Task{
 		{ID: "v1", Class: "voice", ReadySince: t0},
