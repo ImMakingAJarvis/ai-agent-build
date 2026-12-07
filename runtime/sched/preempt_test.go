@@ -43,7 +43,6 @@ func copySwaps(s Swaps) Swaps {
 }
 
 func TestSwapsLeft(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	if got := SwapsLeft(pq, t0, Swaps{}, 0); got != 2 {
 		t.Errorf("SwapsLeft(no swaps) = %d, want 2 (the full budget)", got)
 	}
@@ -66,7 +65,6 @@ func TestSwapsLeft(t *testing.T) {
 }
 
 func TestRecordSwapImmutable(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	s := Swaps{
 		0: {t0.Add(-11 * time.Minute), t0.Add(-1 * time.Minute)},
 		1: {t0.Add(-30 * time.Second)},
@@ -76,9 +74,12 @@ func TestRecordSwapImmutable(t *testing.T) {
 	if !reflect.DeepEqual(s, orig) {
 		t.Errorf("RecordSwap modified its input: now %v, was %v", s, orig)
 	}
+	// The rule (card M5.3b) appends now to s[slot] only — slot 2 in this
+	// call — and drops stale entries from every slot; the original want
+	// also listed now under slot 1, which the rule wins out (card M5.3c).
 	want := Swaps{
 		0: {t0.Add(-1 * time.Minute)},
-		1: {t0.Add(-30 * time.Second), t0},
+		1: {t0.Add(-30 * time.Second)},
 		2: {t0},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -87,7 +88,6 @@ func TestRecordSwapImmutable(t *testing.T) {
 }
 
 func TestOrderWarmBeforeCold(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	cold := Candidate{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}}
 	warm := Candidate{Task: Task{ID: "c2", Class: "chat", ReadySince: t0}, WarmKV: true}
 	got := Order(pq, t0, []Candidate{cold, warm})
@@ -97,7 +97,6 @@ func TestOrderWarmBeforeCold(t *testing.T) {
 }
 
 func TestOrderResumingBeforeNew(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	n := Candidate{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}}
 	r := Candidate{Task: Task{ID: "c2", Class: "chat", ReadySince: t0}, Resuming: true}
 	got := Order(pq, t0, []Candidate{n, r})
@@ -107,7 +106,6 @@ func TestOrderResumingBeforeNew(t *testing.T) {
 }
 
 func TestOrderThenAgeThenID(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	// Chat's base 90 is above the cap, so both have the same effective 90
 	// no matter how long they waited: the earlier ReadySince comes first.
 	old := Candidate{Task: Task{ID: "c1", Class: "chat", ReadySince: t0.Add(-30 * time.Minute)}}
@@ -126,7 +124,6 @@ func TestOrderThenAgeThenID(t *testing.T) {
 }
 
 func TestOrderEffectiveBeatsWarm(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	coldChat := Candidate{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}}              // effective 90
 	warmFix := Candidate{Task: Task{ID: "f1", Class: "fix", ReadySince: t0.Add(-10 * time.Minute)}, WarmKV: true} // effective 80
 	got := Order(pq, t0, []Candidate{warmFix, coldChat})
@@ -136,7 +133,6 @@ func TestOrderEffectiveBeatsWarm(t *testing.T) {
 }
 
 func TestPreemptGapMet(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	ready := []Candidate{{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}}}
 	running := []Running{{Task: "b1", Slot: 0, Class: "build", StartedAt: t0.Add(-60 * time.Second)}}
 	slots := []Slot{{ID: 0, Running: true}, {ID: 1}}
@@ -147,7 +143,6 @@ func TestPreemptGapMet(t *testing.T) {
 }
 
 func TestPreemptGapNotMet(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	ready := []Candidate{{Task: Task{ID: "f1", Class: "fix", ReadySince: t0}}}
 	slots := []Slot{{ID: 0, Running: true}, {ID: 1}}
 	// 70 < 70+20: a fix never preempts a fix.
@@ -164,7 +159,6 @@ func TestPreemptGapNotMet(t *testing.T) {
 }
 
 func TestPreemptMinRun(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	ready := []Candidate{{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}}}
 	slots := []Slot{{ID: 0, Running: true}, {ID: 1}}
 	// 10 s < 30 s minimum run: nothing to preempt.
@@ -181,7 +175,6 @@ func TestPreemptMinRun(t *testing.T) {
 }
 
 func TestPreemptNeverEqualOrHigher(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	ready := []Candidate{{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}}}
 	running := []Running{{Task: "c2", Slot: 0, Class: "chat", StartedAt: t0.Add(-60 * time.Second)}}
 	slots := []Slot{{ID: 0, Running: true}, {ID: 1}}
@@ -191,7 +184,6 @@ func TestPreemptNeverEqualOrHigher(t *testing.T) {
 }
 
 func TestPreemptAgedCandidateUsesEffective(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	// The candidate aged 20 min at 1/min: base 50, effective 70.
 	ready := []Candidate{{Task: Task{ID: "b1", Class: "build", ReadySince: t0.Add(-20 * time.Minute)}}}
 	running := []Running{{Task: "b2", Slot: 0, Class: "build", StartedAt: t0.Add(-60 * time.Second)}}
@@ -203,7 +195,6 @@ func TestPreemptAgedCandidateUsesEffective(t *testing.T) {
 }
 
 func TestPreemptLowestVictimFirst(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	ready := []Candidate{{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}}}
 	running := []Running{
 		{Task: "f1", Slot: 0, Class: "fix", StartedAt: t0.Add(-60 * time.Second)},
@@ -217,7 +208,6 @@ func TestPreemptLowestVictimFirst(t *testing.T) {
 }
 
 func TestPreemptVictimTieMostRecentStart(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	ready := []Candidate{{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}}}
 	running := []Running{
 		{Task: "b1", Slot: 0, Class: "build", StartedAt: t0.Add(-60 * time.Second)},
@@ -231,7 +221,6 @@ func TestPreemptVictimTieMostRecentStart(t *testing.T) {
 }
 
 func TestPreemptOneVictimOnce(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	ready := []Candidate{
 		{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}},
 		{Task: Task{ID: "c2", Class: "chat", ReadySince: t0}},
@@ -245,7 +234,6 @@ func TestPreemptOneVictimOnce(t *testing.T) {
 }
 
 func TestPreemptBudgetSuspends(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	ready := []Candidate{{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}}}
 	// Two recorded on slot 0 exhaust its budget: nothing preempts there.
 	s := Swaps{0: {t0.Add(-1 * time.Minute), t0.Add(-2 * time.Minute)}}
@@ -263,7 +251,6 @@ func TestPreemptBudgetSuspends(t *testing.T) {
 }
 
 func TestPreemptBudgetPerSlotChoice(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	p := pq
 	p.SwapBudget = 1
 	s := Swaps{0: {t0.Add(-1 * time.Minute)}}
@@ -281,7 +268,6 @@ func TestPreemptBudgetPerSlotChoice(t *testing.T) {
 }
 
 func TestPreemptReservedIgnoresBudget(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	ready := []Candidate{{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}}}
 	// Slot 1 is the reserved slot (threshold 90); the build there was lent
 	// in and has run only 5 s. Slot 1's budget is exhausted, but lent work
@@ -296,7 +282,6 @@ func TestPreemptReservedIgnoresBudget(t *testing.T) {
 }
 
 func TestPreemptReservedNotLentUsesBudget(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	ready := []Candidate{{Task: Task{ID: "c1", Class: "chat", ReadySince: t0}}}
 	// The build on the reserved slot 1 was not lent in: the normal rules
 	// apply, and the result is not Reserved.
@@ -314,7 +299,6 @@ func TestPreemptReservedNotLentUsesBudget(t *testing.T) {
 }
 
 func TestPreemptDeterministicNoMutate(t *testing.T) {
-	t.Skip("enabled by card m5-3c")
 	ready := []Candidate{
 		{Task: Task{ID: "c2", Class: "chat", ReadySince: t0}},
 		{Task: Task{ID: "c1", Class: "chat", ReadySince: t0.Add(-5 * time.Minute)}, WarmKV: true},
