@@ -6,11 +6,10 @@ import (
 	"time"
 )
 
-// These tests are written first (card M5.1b) and skipped until card M5.1c
-// implements the package: each starts with the skip, so they compile now
-// and run as-is once unskipped. The package is pure, so every test drives
-// a simulated clock from the fixed base time t0 — no test reads the real
-// wall clock.
+// These tests were written first (card M5.1b) and skipped until card
+// M5.1c implemented the package. The package is pure, so every test
+// drives a simulated clock from the fixed base time t0 — no test reads
+// the real wall clock.
 
 var (
 	t0 = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
@@ -29,7 +28,6 @@ var (
 )
 
 func TestBaseDefaultMap(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	want := map[string]int{
 		"voice":      100,
 		"chat":       90,
@@ -48,14 +46,12 @@ func TestBaseDefaultMap(t *testing.T) {
 }
 
 func TestCap(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	if got := Cap(p0); got != 89 {
 		t.Errorf("Cap() = %d, want 89 (ReservationFloor 90 - 1)", got)
 	}
 }
 
 func TestEffectiveNoWait(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	tk := Task{ID: "b1", Class: "build", ReadySince: t0}
 	if got := Effective(p0, tk, t0); got != 50 {
 		t.Errorf("Effective(build, waited 0m) = %v, want 50", got)
@@ -63,7 +59,6 @@ func TestEffectiveNoWait(t *testing.T) {
 }
 
 func TestEffectiveAges(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	tk := Task{ID: "b1", Class: "build", ReadySince: t0}
 	if got := Effective(p0, tk, t0.Add(10*time.Minute)); got != 60 {
 		t.Errorf("Effective(build, waited 10m) = %v, want 60", got)
@@ -74,7 +69,6 @@ func TestEffectiveAges(t *testing.T) {
 }
 
 func TestEffectiveCapped(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	tk := Task{ID: "g1", Class: "background", ReadySince: t0}
 	if got := Effective(p0, tk, t0.Add(1000*time.Minute)); got != 89 {
 		t.Errorf("Effective(background, waited 1000m) = %v, want 89 (the cap, never >= 90)", got)
@@ -82,7 +76,6 @@ func TestEffectiveCapped(t *testing.T) {
 }
 
 func TestEffectiveBaseAboveCapUnchanged(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	for _, tc := range []struct {
 		class string
 		want  float64
@@ -98,7 +91,6 @@ func TestEffectiveBaseAboveCapUnchanged(t *testing.T) {
 }
 
 func TestEffectiveClockSkew(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	tk := Task{ID: "b1", Class: "build", ReadySince: t0}
 	if got := Effective(p0, tk, t0.Add(-5*time.Minute)); got != 50 {
 		t.Errorf("Effective(build, now before ReadySince) = %v, want 50 (counts as zero minutes)", got)
@@ -106,7 +98,6 @@ func TestEffectiveClockSkew(t *testing.T) {
 }
 
 func TestAgingNeverReachesChat(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	now := t0.Add(1000 * time.Minute)
 	ready := []Task{
 		{ID: "g1", Class: "background", ReadySince: t0}, // aged 1000m: 20 + 1000 -> 89
@@ -120,7 +111,6 @@ func TestAgingNeverReachesChat(t *testing.T) {
 }
 
 func TestDecideOrder(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	ready := []Task{
 		{ID: "f1", Class: "fix", ReadySince: t0},
 		{ID: "b1", Class: "build", ReadySince: t0},
@@ -135,7 +125,6 @@ func TestDecideOrder(t *testing.T) {
 }
 
 func TestDecideAgedBeatsFresh(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	now := t0.Add(30 * time.Minute)
 	ready := []Task{
 		{ID: "b1", Class: "build", ReadySince: t0}, // 50 + 30 = 80
@@ -149,7 +138,6 @@ func TestDecideAgedBeatsFresh(t *testing.T) {
 }
 
 func TestDecideTieBreak(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	now := t0.Add(20 * time.Minute)
 	// Equal effective priority (70): earlier ReadySince goes first.
 	ready := []Task{
@@ -174,7 +162,6 @@ func TestDecideTieBreak(t *testing.T) {
 }
 
 func TestDecideSlotsLimit(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	ready := []Task{
 		{ID: "v1", Class: "voice", ReadySince: t0},
 		{ID: "c1", Class: "chat", ReadySince: t0},
@@ -194,7 +181,6 @@ func TestDecideSlotsLimit(t *testing.T) {
 }
 
 func TestDecideDoesNotMutate(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	ready := []Task{
 		{ID: "g1", Class: "background", ReadySince: t0},
 		{ID: "v1", Class: "voice", ReadySince: t0},
@@ -209,7 +195,6 @@ func TestDecideDoesNotMutate(t *testing.T) {
 }
 
 func TestDecideSimulatedClock(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	tk := Task{ID: "b1", Class: "build", ReadySince: t0}
 	prev := Effective(p0, tk, t0)
 	for i := 1; i <= 200; i++ {
@@ -226,7 +211,6 @@ func TestDecideSimulatedClock(t *testing.T) {
 }
 
 func TestDecideDeterministic(t *testing.T) {
-	t.Skip("enabled by card m5-1c")
 	now := t0.Add(10 * time.Minute)
 	ready := []Task{
 		{ID: "g1", Class: "background", ReadySince: t0.Add(5 * time.Minute)},

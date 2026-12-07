@@ -5,7 +5,10 @@
 // and the tests first.
 package sched
 
-import "time"
+import (
+	"sort"
+	"time"
+)
 
 // Params carries the scheduling knobs; it has the same meaning as
 // config.Sched (card M5.1a): Priorities is the base priority per class,
@@ -30,22 +33,64 @@ type Task struct {
 }
 
 // Base returns the base priority of class; an unknown class counts as
-// "background". (M5.1c implements it.)
-func Base(p Params, class string) int { return 0 }
+// "background", and 0 if there is no "background" entry either.
+func Base(p Params, class string) int {
+	if v, ok := p.Priorities[class]; ok {
+		return v
+	}
+	return p.Priorities["background"]
+}
 
 // Cap is the highest priority aging may reach: ReservationFloor - 1.
-// (M5.1c implements it.)
-func Cap(p Params) int { return 0 }
+func Cap(p Params) int { return p.ReservationFloor - 1 }
 
 // Effective is the task's priority at now: base plus AgingPerMinute per
 // whole-or-fractional minute since ReadySince, never above Cap for
 // aging; a class whose base is already above Cap keeps its base
 // unchanged (aging never lowers a priority). now before ReadySince
-// counts as zero minutes. (M5.1c implements it.)
-func Effective(p Params, t Task, now time.Time) float64 { return 0 }
+// counts as zero minutes.
+func Effective(p Params, t Task, now time.Time) float64 {
+	base := float64(Base(p, t.Class))
+	c := float64(Cap(p))
+	if base >= c {
+		return base
+	}
+	v := base + p.AgingPerMinute*now.Sub(t.ReadySince).Minutes()
+	if v < base {
+		v = base
+	}
+	if v > c {
+		v = c
+	}
+	return v
+}
 
 // Decide picks the tasks to start now, best first: at most freeSlots IDs
 // sorted by Effective descending, ties by earlier ReadySince then ID
 // ascending; freeSlots <= 0 returns nil. It does not modify ready.
-// (M5.1c implements it.)
-func Decide(p Params, now time.Time, ready []Task, freeSlots int) []string { return nil }
+func Decide(p Params, now time.Time, ready []Task, freeSlots int) []string {
+	if freeSlots <= 0 {
+		return nil
+	}
+	tasks := make([]Task, len(ready))
+	copy(tasks, ready)
+	sort.SliceStable(tasks, func(i, j int) bool {
+		ei := Effective(p, tasks[i], now)
+		ej := Effective(p, tasks[j], now)
+		if ei != ej {
+			return ei > ej
+		}
+		if !tasks[i].ReadySince.Equal(tasks[j].ReadySince) {
+			return tasks[i].ReadySince.Before(tasks[j].ReadySince)
+		}
+		return tasks[i].ID < tasks[j].ID
+	})
+	if freeSlots > len(tasks) {
+		freeSlots = len(tasks)
+	}
+	ids := make([]string, 0, freeSlots)
+	for _, t := range tasks[:freeSlots] {
+		ids = append(ids, t.ID)
+	}
+	return ids
+}
