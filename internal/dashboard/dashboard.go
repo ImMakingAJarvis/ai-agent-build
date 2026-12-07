@@ -516,6 +516,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/owner-message", s.handleOwnerMessage)
 	mux.HandleFunc("POST /api/jobs/{id}/stop", s.handleJobStop)
 	mux.HandleFunc("GET /api/queue", s.handleQueue)
+	mux.HandleFunc("GET /api/workers", s.handleWorkers)
+	mux.HandleFunc("GET /html/workers", s.handleWorkersHTML)
 	mux.HandleFunc("POST /api/queue/reorder", s.handleQueueReorder)
 	mux.HandleFunc("POST /api/queue/band-order", s.handleQueueBandOrder)
 	mux.HandleFunc("POST /api/queue/edit", s.handleQueueEdit)
