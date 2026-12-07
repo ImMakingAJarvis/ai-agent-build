@@ -19,7 +19,7 @@
 #   8. print one SUMMARY line for the round's agent.
 #
 # Usage:  scripts/moe-128k-point.sh <model-slug> <target-free-MB>
-#   model-slug  qwen3.8-flash-next | glm5.3-flash
+#   model-slug  qwen3.8-flash-next | glm5.3-flash | qwen4-35b-q4km | qwen4-35b-q8
 #   target      400 | 300 | 250 | 200 | 150 | 100
 #
 # Exit 0 = point complete. Component-level failures (a failed exercise, a
@@ -61,6 +61,16 @@ case "$SLUG" in
 esac
 SHARD="$(ls "$QDIR"/*.gguf 2>/dev/null | sort | head -1)"
 [[ -n "$SHARD" && -f "$SHARD" ]] || { echo "first shard missing in $QDIR" >&2; exit 2; }
+
+# Serve flags per slug. The Qwen4 35B-A3B points run the offload strategy
+# (Opus analysis 2026-12-06, mail corr q4-vram-4386): experts offload to
+# RAM, the PLE n-gram table pinned in host RAM, embed weights on host.
+# All other slugs keep the hybrid strategy proven in the 128K suite.
+case "$SLUG" in
+  qwen4-35b-*) SERVE_FLAGS=(--moe-strategy offload --moe-cache-auto
+                             --ple-backend pinned --embed-weights host) ;;
+  *)           SERVE_FLAGS=(--moe-strategy hybrid --moe-cache-auto) ;;
+esac
 
 FT=/home/agent/ftvenv/bin/ft
 OUT="$HOME/.local/share/jarvis/bench/moe-128k/${SLUG}-${TARGET_MB}"
@@ -213,7 +223,7 @@ start_ft() {  # $1 = memory-ratio; sets FT_PID; 0 = ready
   local r="$1" i
   log "starting ft serve (memory-ratio=$r)"
   PATH=/home/agent/ftvenv/bin:$PATH "$FT" serve \
-    --model "$SHARD" --port 11436 --moe-strategy hybrid --moe-cache-auto \
+    --model "$SHARD" --port 11436 "${SERVE_FLAGS[@]}" \
     --max-seq-len-override 131072 --kv-reserve-tokens 131072 \
     --memory-ratio "$r" >"$FTLOG" 2>&1 &
   FT_PID=$!
