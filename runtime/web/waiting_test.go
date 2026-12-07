@@ -25,6 +25,21 @@ func (c waitingClient) Waiting(context.Context) (Waiting, error) {
 func (c waitingClient) Events(context.Context) (io.ReadCloser, error) {
 	return nil, errors.New("not in this test")
 }
+func (c waitingClient) Queue(context.Context) (Queue, error) {
+	return Queue{}, nil
+}
+func (c waitingClient) Order(context.Context, []string) error {
+	return nil
+}
+func (c waitingClient) Hold(context.Context, string, string) error {
+	return nil
+}
+func (c waitingClient) Release(context.Context, string) error {
+	return nil
+}
+func (c waitingClient) SetClass(context.Context, string, string) error {
+	return nil
+}
 
 // sampleWaiting is the live data the Waiting page tests render: tasks in
 // four of the five fixed groups (child empty), and one task that saved

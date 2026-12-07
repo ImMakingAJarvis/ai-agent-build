@@ -53,12 +53,17 @@ func mustSub(fsys fs.FS, dir string) fs.FS {
 }
 
 // Client is what the pages read from the loopd API (card ELR-126): the
-// two one-shot read endpoints of card ELR-125 (M4.8b) and the event
-// stream (M4.1d).
+// two one-shot read endpoints of card ELR-125 (M4.8b), the event stream
+// (M4.1d), and the queue read and the four queue writes (card m5-6l).
 type Client interface {
 	Overview(ctx context.Context) (Overview, error)
 	Waiting(ctx context.Context) (Waiting, error)
 	Events(ctx context.Context) (io.ReadCloser, error)
+	Queue(ctx context.Context) (Queue, error)
+	Order(ctx context.Context, ids []string) error
+	Hold(ctx context.Context, id, reason string) error
+	Release(ctx context.Context, id string) error
+	SetClass(ctx context.Context, id, class string) error
 }
 
 // PageData is what the shell templates receive: AsOf is the render time

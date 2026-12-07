@@ -24,6 +24,21 @@ func (c overviewClient) Waiting(context.Context) (Waiting, error) {
 func (c overviewClient) Events(context.Context) (io.ReadCloser, error) {
 	return nil, errors.New("not in this test")
 }
+func (c overviewClient) Queue(context.Context) (Queue, error) {
+	return Queue{}, nil
+}
+func (c overviewClient) Order(context.Context, []string) error {
+	return nil
+}
+func (c overviewClient) Hold(context.Context, string, string) error {
+	return nil
+}
+func (c overviewClient) Release(context.Context, string) error {
+	return nil
+}
+func (c overviewClient) SetClass(context.Context, string, string) error {
+	return nil
+}
 
 // sampleOverview is the live data the Overview page tests render: two
 // slots (one idle), all five wait reasons, five next tasks, two models

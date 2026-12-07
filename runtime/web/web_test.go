@@ -24,6 +24,19 @@ func (fakeClient) Waiting(context.Context) (Waiting, error) {
 func (fakeClient) Events(context.Context) (io.ReadCloser, error) {
 	return nil, errors.New("not in this test")
 }
+func (fakeClient) Queue(context.Context) (Queue, error) { return Queue{}, nil }
+func (fakeClient) Order(context.Context, []string) error {
+	return nil
+}
+func (fakeClient) Hold(context.Context, string, string) error {
+	return nil
+}
+func (fakeClient) Release(context.Context, string) error {
+	return nil
+}
+func (fakeClient) SetClass(context.Context, string, string) error {
+	return nil
+}
 
 func TestLoopbackOnlyAllows127(t *testing.T) {
 	h := LoopbackOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

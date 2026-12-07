@@ -6,11 +6,13 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 )
 
 // Slot is one warm engine slot of /v1/overview: the slot id and the job
@@ -85,6 +87,41 @@ type Waiting struct {
 	Groups []WaitGroup `json:"groups"`
 }
 
+// QueueItem is one ready task of the GET /v1/queue answer (card m5-6g):
+// where it stands in the order and why, plus the job's title from the
+// store (empty when the job is gone).
+type QueueItem struct {
+	ID        string  `json:"id"`
+	Title     string  `json:"title"`
+	Class     string  `json:"class"`
+	Reason    string  `json:"reason"`
+	Position  int     `json:"position"`
+	Base      int     `json:"base"`
+	Pin       int     `json:"pin"`
+	Effective float64 `json:"effective"`
+	Starts    bool    `json:"starts"`
+}
+
+// BacklogItem is one parked job of the GET /v1/queue answer (card
+// m5-6h): the job that is out of the ready order, why it is (Kind:
+// "held", "blocked", "nightly" or "parked") and Since (always empty:
+// the store has no parked-at time).
+type BacklogItem struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Class  string `json:"class"`
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+	Since  string `json:"since"`
+}
+
+// Queue mirrors the JSON of GET /v1/queue (cards m5-6g/m5-6h): the ready
+// order and the backlog.
+type Queue struct {
+	Queue   []QueueItem   `json:"queue"`
+	Backlog []BacklogItem `json:"backlog"`
+}
+
 // httpClient is the Client backed by loopd's HTTP API.
 type httpClient struct {
 	base   string
@@ -111,6 +148,40 @@ func (c *httpClient) Waiting(ctx context.Context) (Waiting, error) {
 	var wt Waiting
 	err := c.get(ctx, "/v1/waiting", &wt)
 	return wt, err
+}
+
+func (c *httpClient) Queue(ctx context.Context) (Queue, error) {
+	var q Queue
+	err := c.get(ctx, "/v1/queue", &q)
+	return q, err
+}
+
+// Order pins the owner's drag: POST /v1/queue/order with the full
+// top-to-bottom ids (card m5-6i); nil ids is DELETE /v1/queue/order,
+// which clears every pin.
+func (c *httpClient) Order(ctx context.Context, ids []string) error {
+	if ids == nil {
+		return c.post(ctx, http.MethodDelete, "/v1/queue/order", nil)
+	}
+	return c.post(ctx, http.MethodPost, "/v1/queue/order", struct {
+		IDs []string `json:"ids"`
+	}{IDs: ids})
+}
+
+func (c *httpClient) Hold(ctx context.Context, id, reason string) error {
+	return c.post(ctx, http.MethodPost, "/v1/tasks/"+id+"/hold", struct {
+		Reason string `json:"reason"`
+	}{Reason: reason})
+}
+
+func (c *httpClient) Release(ctx context.Context, id string) error {
+	return c.post(ctx, http.MethodPost, "/v1/tasks/"+id+"/release", nil)
+}
+
+func (c *httpClient) SetClass(ctx context.Context, id, class string) error {
+	return c.post(ctx, http.MethodPost, "/v1/tasks/"+id+"/priority", struct {
+		Class string `json:"class"`
+	}{Class: class})
 }
 
 // Events opens the /v1/events stream (card ELR-126, M4.8c) and returns
@@ -152,4 +223,45 @@ func (c *httpClient) get(ctx context.Context, path string, out any) error {
 		return fmt.Errorf("GET %s: %s: %s", path, resp.Status, body)
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// post does one write to the loopd API with the bearer token (card
+// m5-6l): body is JSON-encoded and sent when non-nil (a nil body is a
+// bare request, as DELETE /v1/queue/order). A non-2xx answer returns
+// an error whose text is the API's {"error"} message (the raw body
+// when the answer has no error field).
+func (c *httpClient) post(ctx context.Context, method, path string, body any) error {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if rd != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		msg := strings.TrimSpace(string(raw))
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
+			msg = e.Error
+		}
+		return fmt.Errorf("%s %s: %s", method, path, msg)
+	}
+	return nil
 }
