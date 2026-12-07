@@ -703,8 +703,22 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 		l.deps.Metrics.setReadyJobs(0)
 		return false, nil
 	}
-	jobID := l.ready[0]
+	// The FIFO head: the fallback when the scheduler names nothing
+	// (card m5-6f).
+	firstFIFO := l.ready[0]
 	l.mu.Unlock()
+
+	// The next tick follows the scheduler's order over the ready list
+	// (card m5-6f) — the same order the Queue page shows: a pinned job
+	// before an unpinned one, a fix before a build, and an aged job
+	// overtaking a fresh one of its class only up to the cap. When
+	// Decide names nothing, the FIFO head runs, as before.
+	jobID := firstFIFO
+	if tasks, err := l.readyTasks(); err == nil {
+		if ids := sched.Decide(l.deps.Sched, l.deps.Now(), tasks, 1); len(ids) > 0 {
+			jobID = ids[0]
+		}
+	}
 
 	// The budgets: the tick cap on the conversation length, the token cap
 	// on the state.

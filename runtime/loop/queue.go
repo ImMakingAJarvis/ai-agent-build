@@ -12,14 +12,15 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
 )
 
-// QueueTasks builds one sched.Task per ready job: every id in the loop's
-// ready list, plus every store job with Status Ready and driver loop that
-// is not in the list yet — the jobs ClaimNext would claim next. Each task
-// carries the job's class (empty means "build"), its pin, and when it
-// became ready: readyAt when the loop knows it, else the job's CreatedAt.
-// Waiting is false — these are ready jobs. The store and the ready list
+// readyTasks builds one sched.Task per id in the loop's ready list, in the
+// list's order (card m5-6f): Step decides the next tick from this order, so
+// the loop runs the queue the way the Queue page shows it. It is the ready
+// half of QueueTasks — the two build each Task with the same queueTask, so
+// the order the loop follows and the order the page shows are the same
+// decision — and stops at the list: a store job that has not been submitted
+// yet is not here (ClaimNext claims it first). The store and the ready list
 // are read under the lock briefly; the computation runs without it.
-func (l *Loop) QueueTasks() ([]sched.Task, error) {
+func (l *Loop) readyTasks() ([]sched.Task, error) {
 	l.mu.Lock()
 	ready := append([]string(nil), l.ready...)
 	readyAt := make(map[string]time.Time, len(l.readyAt))
@@ -36,10 +37,6 @@ func (l *Loop) QueueTasks() ([]sched.Task, error) {
 	for _, j := range jobs {
 		byID[j.ID] = j
 	}
-	inReady := make(map[string]bool, len(ready))
-	for _, id := range ready {
-		inReady[id] = true
-	}
 	tasks := make([]sched.Task, 0, len(ready))
 	for _, id := range ready {
 		j, ok := byID[id]
@@ -48,11 +45,34 @@ func (l *Loop) QueueTasks() ([]sched.Task, error) {
 		}
 		tasks = append(tasks, queueTask(j, readyAt))
 	}
+	return tasks, nil
+}
+
+// QueueTasks builds one sched.Task per ready job: the ready list's tasks
+// (readyTasks) plus every store job with Status Ready and driver loop that
+// is not in the list yet — the jobs ClaimNext would claim next. Each task
+// carries the job's class (empty means "build"), its pin, and when it
+// became ready: readyAt when the loop knows it, else the job's CreatedAt.
+// Waiting is false — these are ready jobs. The store and the ready list
+// are read under the lock briefly; the computation runs without it.
+func (l *Loop) QueueTasks() ([]sched.Task, error) {
+	tasks, err := l.readyTasks()
+	if err != nil {
+		return nil, err
+	}
+	inReady := make(map[string]bool, len(tasks))
+	for _, t := range tasks {
+		inReady[t.ID] = true
+	}
+	jobs, err := l.deps.Store.List()
+	if err != nil {
+		return nil, err
+	}
 	for _, j := range jobs {
 		if j.Status != agentjob.Ready || j.Driver != agentjob.DriverLoop || inReady[j.ID] {
 			continue
 		}
-		tasks = append(tasks, queueTask(j, readyAt))
+		tasks = append(tasks, queueTask(j, nil))
 	}
 	return tasks, nil
 }
