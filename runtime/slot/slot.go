@@ -219,46 +219,117 @@ func (m *Manager) Acquire(ctx context.Context, jobID string) (Lease, error) {
 
 // AcquireChat borrows a slot for a chat request, which is not a store
 // job: its lease carries ChatOwner, its KV cache may stay warm in the
-// slot so the next turn of the conversation reuses the prefix, and
-// evicting it never saves a snapshot or touches the Jobs store. Card
-// m5-5b stubs it (always ErrNoSlot); card m5-5c implements the pick
-// order its tests pin: among slots with no holder, a slot warm for
-// ChatOwner (the prefer slot first), the prefer slot when cold, any
-// cold slot (lowest number first), and only then the free slot with
-// the smallest lastReleased, whose warm owner is evicted as Acquire's
-// step 3 evicts it except that a ChatOwner cache is neither saved nor
-// recorded. A prefer slot that is not in Config.Slots is ignored.
+// slot so the next turn of the conversation reuses the prefix, and the
+// manager never calls the Jobs store for it (no snapshot, no state).
+// The pick order the tests pin: among slots with no holder, a slot
+// warm for ChatOwner first (the conversation reuses its own cache,
+// warm, with no engine calls at all), then the prefer slot when it is
+// cold, then any cold slot (lowest number first), and only then the
+// free slot with the smallest lastReleased, whose warm owner is
+// evicted as Acquire's step 3 evicts it except that a ChatOwner cache
+// is neither saved nor recorded. A prefer slot that is not in
+// Config.Slots is ignored; with no free slot the result is ErrNoSlot.
 func (m *Manager) AcquireChat(ctx context.Context, prefer int) (Lease, error) {
-	return Lease{}, ErrNoSlot
-}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
-// evictSlot is the eviction Acquire's step 3 and EraseWarm share,
-// applied to a free slot that is warm for job s.warm (the caller holds
-// m.mu and s.warm is not ""): when the cache holds at least
-// SnapshotMinTokens it is saved to a snapshot named "<job>.bin" with
-// the engine's current fingerprint and recorded in the jobs store; the
-// job's warm slot is cleared in the store either way, and the slot's
-// record drops the warm job. An engine or jobs error is returned
-// before the record is dropped, so the slot keeps its warm job.
-func (m *Manager) evictSlot(ctx context.Context, s *slotRecord) error {
-	w := s.warm
-	if s.tokens >= m.cfg.SnapshotMinTokens {
-		info, err := m.eng.Info(ctx)
-		if err != nil {
-			return err
-		}
-		if _, err := m.eng.SaveSlot(ctx, s.num, w+".bin"); err != nil {
-			return err
-		}
-		if m.cfg.OnSave != nil {
-			m.cfg.OnSave()
-		}
-		if err := m.jobs.SetSnapshot(w, w+".bin", info.Fingerprint(), s.tokens); err != nil {
-			return err
+	var (
+		s    *slotRecord
+		warm bool
+	)
+
+	// 1. The chat's own warm slot, still free: it already holds the
+	// conversation's KV cache, so the lease is warm and costs no
+	// engine calls.
+	for _, st := range m.slots {
+		if st.holder == "" && st.warm == ChatOwner {
+			s = st
+			warm = true
+			break
 		}
 	}
-	if err := m.jobs.SetWarmSlot(w, nil); err != nil {
-		return err
+
+	// 2. Else the prefer slot, when it is cold.
+	if s == nil {
+		for _, st := range m.slots {
+			if st.num == prefer && st.holder == "" && st.warm == "" {
+				s = st
+				break
+			}
+		}
+	}
+
+	// 3. Else any cold slot, lowest number first.
+	if s == nil {
+		for _, st := range m.slots {
+			if st.holder == "" && st.warm == "" {
+				s = st
+				break
+			}
+		}
+	}
+
+	// 4. Else evict the least recently released free slot, as
+	// Acquire's step 3 does: a ChatOwner cache is neither saved to a
+	// snapshot nor recorded in the jobs store.
+	if s == nil {
+		for _, st := range m.slots {
+			if st.holder != "" {
+				continue
+			}
+			if s == nil || st.lastReleased < s.lastReleased {
+				s = st
+			}
+		}
+		if s == nil {
+			return Lease{}, ErrNoSlot
+		}
+		if err := m.evictSlot(ctx, s); err != nil {
+			return Lease{}, err
+		}
+	}
+
+	// The manager's record is the only record of the chat's warm slot:
+	// the lease is never saved, restored or recorded in the Jobs store.
+	s.holder = ChatOwner
+	s.warm = ChatOwner
+	return Lease{JobID: ChatOwner, Slot: s.num, Warm: warm}, nil
+}
+
+// evictSlot is the eviction Acquire's step 3, AcquireChat's step 4 and
+// EraseWarm share, applied to a free slot that is warm for s.warm (the
+// caller holds m.mu and s.warm is not ""): when a job's cache holds at
+// least SnapshotMinTokens it is saved to a snapshot named
+// "<job>.bin" with the engine's current fingerprint and recorded in
+// the jobs store; the job's warm slot is cleared in the store either
+// way, and the slot's record drops the warm job. A ChatOwner cache is
+// neither saved nor recorded — a chat request is not a store job — and
+// the record is only cleared: when the next owner is not ChatOwner the
+// engine's cache is dropped through EraseSlot, as Acquire already does
+// for a too-small cache (card m5-5c). An engine or jobs error is
+// returned before the record is dropped, so the slot keeps its warm
+// job.
+func (m *Manager) evictSlot(ctx context.Context, s *slotRecord) error {
+	w := s.warm
+	if w != ChatOwner {
+		if s.tokens >= m.cfg.SnapshotMinTokens {
+			info, err := m.eng.Info(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := m.eng.SaveSlot(ctx, s.num, w+".bin"); err != nil {
+				return err
+			}
+			if m.cfg.OnSave != nil {
+				m.cfg.OnSave()
+			}
+			if err := m.jobs.SetSnapshot(w, w+".bin", info.Fingerprint(), s.tokens); err != nil {
+				return err
+			}
+		}
+		if err := m.jobs.SetWarmSlot(w, nil); err != nil {
+			return err
+		}
 	}
 	s.warm = ""
 	return nil

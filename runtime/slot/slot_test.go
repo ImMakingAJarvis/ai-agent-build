@@ -643,13 +643,11 @@ func TestEraseWarmThenAcquireRestores(t *testing.T) {
 // A chat request is not a store job: its lease carries ChatOwner, its
 // KV cache may stay warm in its slot so the next turn reuses the
 // prefix, and evicting it never saves a snapshot or calls the Jobs
-// store. Every test below is skipped until card m5-5c implements
-// AcquireChat; together they pin its pick order.
+// store. Together the tests below pin AcquireChat's pick order.
 
 // TestAcquireChatPrefersSlot: slots [0,1] free, prefer 1: the lease is
 // the cold prefer slot, not warm, and the engine sees nothing.
 func TestAcquireChatPrefersSlot(t *testing.T) {
-	t.Skip("enabled by card m5-5c")
 	eng := fake.New(2)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -675,7 +673,6 @@ func TestAcquireChatPrefersSlot(t *testing.T) {
 // a second AcquireChat(prefer 1) takes the same slot warm, with no
 // engine call at all (no new Chat, no save, the cache untouched).
 func TestAcquireChatReusesWarm(t *testing.T) {
-	t.Skip("enabled by card m5-5c")
 	eng := fake.New(2)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -715,7 +712,6 @@ func TestAcquireChatReusesWarm(t *testing.T) {
 // TestAcquireChatWarmBeatsPrefer: the chat is warm on slot 0, slot 1 is
 // cold, prefer is 1: the chat-warm slot wins, warm.
 func TestAcquireChatWarmBeatsPrefer(t *testing.T) {
-	t.Skip("enabled by card m5-5c")
 	eng := fake.New(2)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -743,7 +739,6 @@ func TestAcquireChatWarmBeatsPrefer(t *testing.T) {
 // TestAcquireChatTakesAnyFree: slot 1 is held by a job and slot 0 is
 // free and cold: the chat takes slot 0, the held prefer slot aside.
 func TestAcquireChatTakesAnyFree(t *testing.T) {
-	t.Skip("enabled by card m5-5c")
 	eng := fake.New(2)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -779,7 +774,6 @@ func TestAcquireChatTakesAnyFree(t *testing.T) {
 // TestAcquireChatNoSlot: both slots are held: ErrNoSlot and no engine
 // call.
 func TestAcquireChatNoSlot(t *testing.T) {
-	t.Skip("enabled by card m5-5c")
 	eng := fake.New(2)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -808,7 +802,6 @@ func TestAcquireChatNoSlot(t *testing.T) {
 // slot, and A is evicted as Acquire's step 3 evicts it — its snapshot
 // saved and its warm slot cleared in the store.
 func TestAcquireChatEvictsJobWithSnapshot(t *testing.T) {
-	t.Skip("enabled by card m5-5c")
 	eng := fake.New(2)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -854,7 +847,6 @@ func TestAcquireChatEvictsJobWithSnapshot(t *testing.T) {
 // later); a job's Acquire evicts the chat-warm slot: no SaveSlot call
 // and no Jobs call naming "chat".
 func TestAcquireChatEvictedChatNotSaved(t *testing.T) {
-	t.Skip("enabled by card m5-5c")
 	eng := fake.New(2)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
@@ -896,7 +888,6 @@ func TestAcquireChatEvictedChatNotSaved(t *testing.T) {
 // a lease that evicts a job's savable cache, the store saw no
 // Get/SetSnapshot/SetWarmSlot with id "chat".
 func TestAcquireChatNeverCallsJobs(t *testing.T) {
-	t.Skip("enabled by card m5-5c")
 	eng := fake.New(2)
 	jobs := newMemJobs()
 	m := New(Config{Slots: []int{0, 1}, SnapshotMinTokens: 1000}, eng, jobs)
