@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// These tests were written first (card M5.4b) and are skipped until card
-// M5.4c implements the context budget. pctx is the budget under test: a
+// These tests were written first (card M5.4b); card M5.4c implemented
+// the budget they pin. pctx is the budget under test: a
 // shared pool of 1000 tokens with 100 of headroom (capacity 900) and a
 // 50-token reply reserve, on top of what sched_test.go uses (p0).
 
@@ -21,8 +21,6 @@ var pctx = func() Params {
 
 // TestCapacity: the pool minus the headroom; unshared is unlimited.
 func TestCapacity(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	if got := Capacity(pctx); got != 900 {
 		t.Errorf("Capacity = %d, want 900", got)
 	}
@@ -35,8 +33,6 @@ func TestCapacity(t *testing.T) {
 
 // TestNeed: the prompt plus the reply reserve; a negative prompt is 0.
 func TestNeed(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	if got := Need(pctx, 400); got != 450 {
 		t.Errorf("Need(400) = %d, want 450", got)
 	}
@@ -47,8 +43,6 @@ func TestNeed(t *testing.T) {
 
 // TestAdmitFitsNoErase: need 450, used 300, 750 <= 900: OK, no Erase.
 func TestAdmitFitsNoErase(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	kv := []KV{{Slot: 0, Tokens: 300, LastUsed: 1}}
 	f := Admit(pctx, kv, 1, 400)
 	if !f.OK || f.Refuse || len(f.Erase) != 0 {
@@ -59,8 +53,6 @@ func TestAdmitFitsNoErase(t *testing.T) {
 // TestAdmitErasesLRUIdle: used 800, 800+450 > 900: erase the idle slot
 // with the smallest LastUsed (slot 0, 500) — 750 fits, so only [0].
 func TestAdmitErasesLRUIdle(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	kv := []KV{
 		{Slot: 0, Tokens: 500, LastUsed: 1},
 		{Slot: 1, Tokens: 300, LastUsed: 2},
@@ -73,8 +65,6 @@ func TestAdmitErasesLRUIdle(t *testing.T) {
 
 // TestAdmitErasesOnlyAsNeeded: erasure stops as soon as the room fits.
 func TestAdmitErasesOnlyAsNeeded(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	// Prompt 100 (need 150): 800+150 > 900, erase slot 0 (500);
 	// 300+150 fits, so only [0].
 	kv := []KV{
@@ -102,8 +92,6 @@ func TestAdmitErasesOnlyAsNeeded(t *testing.T) {
 // TestAdmitNeverErasesRunning: slot 0 runs (700) and is never erased;
 // erasing idle slot 1 still leaves 700+350 > 900: wait, Erase nil.
 func TestAdmitNeverErasesRunning(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	kv := []KV{
 		{Slot: 0, Tokens: 700, Running: true, LastUsed: 1},
 		{Slot: 1, Tokens: 100, LastUsed: 2},
@@ -117,8 +105,6 @@ func TestAdmitNeverErasesRunning(t *testing.T) {
 // TestAdmitRefusesTooBig: prompt 900 (need 950 > 900) can never fit,
 // even with idle slots present: Refuse, no Erase.
 func TestAdmitRefusesTooBig(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	kv := []KV{
 		{Slot: 0, Tokens: 500, LastUsed: 1},
 		{Slot: 1, Tokens: 300, LastUsed: 2},
@@ -132,8 +118,6 @@ func TestAdmitRefusesTooBig(t *testing.T) {
 // TestAdmitOwnSlotNotCounted: the target slot's own warm cache (800) is
 // not counted; used 0, need 850: OK, no Erase.
 func TestAdmitOwnSlotNotCounted(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	kv := []KV{{Slot: 0, Tokens: 800, LastUsed: 1}}
 	f := Admit(pctx, kv, 0, 800)
 	if !f.OK || f.Refuse || len(f.Erase) != 0 {
@@ -144,8 +128,6 @@ func TestAdmitOwnSlotNotCounted(t *testing.T) {
 // TestAdmitUnsharedAlwaysOK: with no shared pool every admission fits,
 // no matter how full the slots are.
 func TestAdmitUnsharedAlwaysOK(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	p := pctx
 	p.SharedContext = false
 	kv := []KV{
@@ -161,8 +143,6 @@ func TestAdmitUnsharedAlwaysOK(t *testing.T) {
 // TestBudgetSequentialAccounting: A runs and takes slot 0 (500); B needs
 // 550 with used 500, 1050 > 900 and nothing idle: B Deferred, Run [A].
 func TestBudgetSequentialAccounting(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	kv := []KV{
 		{Slot: 0, Tokens: 0, LastUsed: 1},
 		{Slot: 1, Tokens: 0, LastUsed: 2},
@@ -188,8 +168,6 @@ func TestBudgetSequentialAccounting(t *testing.T) {
 // A erases nothing (600+250 = 850); B needs 250 with used 800, Erase [0]
 // — listed once in Plan.Erase.
 func TestBudgetErasesOnceAcrossAssignments(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	kv := []KV{
 		{Slot: 0, Tokens: 600, LastUsed: 1},
 		{Slot: 1, Tokens: 0, LastUsed: 2},
@@ -215,8 +193,6 @@ func TestBudgetErasesOnceAcrossAssignments(t *testing.T) {
 // Refused, not Deferred; 100 runs give the same result and kv, as and
 // prompt are left untouched.
 func TestBudgetRefusedAndNoMutate(t *testing.T) {
-	t.Skip("enabled by card m5-4c")
-
 	kv := []KV{{Slot: 0, Tokens: 500, LastUsed: 1}}
 	kv0 := append([]KV(nil), kv...)
 	as := []Assignment{{Task: "A", Slot: 1}}
