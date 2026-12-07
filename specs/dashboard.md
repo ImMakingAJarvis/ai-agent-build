@@ -35,11 +35,13 @@ depends_on:
 ## Purpose
 
 The queue site Nathan uses. Static shell + async sections: queue (bands,
-drag to reorder, edit, photo band), agent jobs with live/human-readable
-logs, Talk box and Stop, machine panel (loaded models, swap window,
-VRAM), the Kafka shadow parity tile, kanban board + comments, plan upload,
-dead letters, secrets (write-only), MoE benchmarks, and the **System map**
-(`/map`), drawn from `specs/`.
+drag to reorder, edit, photo band), **Workers** (per-driver: what each model
+worker is running now, has yielded, has queued, and holds parked — always
+shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane), agent
+jobs with live/human-readable logs, Talk box and Stop, machine panel (loaded
+models, swap window, VRAM), the Kafka shadow parity tile, kanban board +
+comments, plan upload, dead letters, secrets (write-only), MoE benchmarks,
+and the **System map** (`/map`), drawn from `specs/`.
 
 ## Interfaces
 
@@ -50,9 +52,12 @@ dead letters, secrets (write-only), MoE benchmarks, and the **System map**
   `source=amqp` records; cached 60s server-side), `/html/kafka-queues`
   (the Kafka side of the queues page — topics/depth/lag from the Admin
   API, snapshot cached 20 s server-side) and `/html/kafka-history`
-  (per-topic record table, click-through to the payload), the
+  (per-topic record table, click-through to the payload), `/html/workers`
+  (the Workers panel — one row per driver, refreshed every 15 s), the
   job/agent-job sections.
-- APIs: `/api/queue*`, `/api/jobs*`, `/api/owner-message`,
+- APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
+  grouped by effective driver), `/api/queue*`, `/api/jobs*`,
+  `/api/owner-message`,
   `/api/kanban/*`, `/api/plans`, `/api/dead-letters*`, `/api/secrets*`,
   `/api/photo/*`, `/api/map`, `/api/map/health`, `/api/map/spec/{id}`,
   `/api/kafka/topics`, `/api/kafka/history?topic=&n=`,
