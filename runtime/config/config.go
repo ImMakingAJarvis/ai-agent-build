@@ -22,16 +22,25 @@ type Config struct {
 		URL     string `yaml:"url"`
 		SlotDir string `yaml:"slot_dir"`
 	} `yaml:"engine"`
-	Slots              []int `yaml:"slots"`
-	SnapshotMinTokens  int   `yaml:"snapshot_min_tokens"`
-	InlineWaitMS       int   `yaml:"inline_wait_ms"`
-	SpillBytes         int   `yaml:"spill_bytes"`
-	MaxTicks           int   `yaml:"max_ticks"`
-	MaxTaskTokens      int   `yaml:"max_task_tokens"`
-	MaxBadReplies      int   `yaml:"max_bad_replies"`
-	RepeatWarn         int   `yaml:"repeat_warn"`
-	RepeatFail         int   `yaml:"repeat_fail"`
-	MaxAcceptanceFails int   `yaml:"max_acceptance_fails"`
+	Slots []int `yaml:"slots"`
+	// The chat path keys (card M5.5a): ChatSlot is the slot a chat request
+	// takes first (the reserved slot, M5.2), ChatWaitMs is how long a chat
+	// request waits for a slot, preempting a build tick, before the API
+	// answers 503, ChatMaxTokens caps max_tokens of one chat reply and
+	// ChatMaxPromptBytes caps the request body.
+	ChatSlot           int `yaml:"chat_slot"`
+	ChatWaitMs         int `yaml:"chat_wait_ms"`
+	ChatMaxTokens      int `yaml:"chat_max_tokens"`
+	ChatMaxPromptBytes int `yaml:"chat_max_prompt_bytes"`
+	SnapshotMinTokens  int `yaml:"snapshot_min_tokens"`
+	InlineWaitMS       int `yaml:"inline_wait_ms"`
+	SpillBytes         int `yaml:"spill_bytes"`
+	MaxTicks           int `yaml:"max_ticks"`
+	MaxTaskTokens      int `yaml:"max_task_tokens"`
+	MaxBadReplies      int `yaml:"max_bad_replies"`
+	RepeatWarn         int `yaml:"repeat_warn"`
+	RepeatFail         int `yaml:"repeat_fail"`
+	MaxAcceptanceFails int `yaml:"max_acceptance_fails"`
 	// MaxStopBlocks is how many consecutive Stop hook blocks a task may
 	// survive before the loop finishes it as failed with the hook's
 	// last reason (card ELR-132, M4.9c) — a hook that never lets go
@@ -169,6 +178,14 @@ func Default() Config {
 	c.Engine.URL = "http://127.0.0.1:11434"
 	c.Engine.SlotDir = "/var/lib/jarvis/slots"
 	c.Slots = []int{0}
+	// Chat path defaults (card M5.5a): chat takes the reserved slot 1
+	// first and waits 15s for a slot (preempting a build tick) before the
+	// API answers 503; one reply is capped at 1024 tokens and the request
+	// body at 256 KiB.
+	c.ChatSlot = 1
+	c.ChatWaitMs = 15000
+	c.ChatMaxTokens = 1024
+	c.ChatMaxPromptBytes = 262144
 	c.SnapshotMinTokens = 900
 	c.InlineWaitMS = 300
 	c.SpillBytes = 8192
@@ -270,6 +287,35 @@ func (c Config) Validate() error {
 		if s < 0 {
 			return fmt.Errorf("slots[%d]: %d is negative", i, s)
 		}
+	}
+	// Chat path keys (card M5.5a). ChatSlot must name a real slot, but
+	// only when the box has more than one: with a single slot there is no
+	// reserved slot, chat shares slot 0 and chat_slot is ignored, not
+	// rejected — Default() has Slots [0] with ChatSlot 1 and must stay
+	// valid.
+	if c.ChatSlot < 0 {
+		return fmt.Errorf("chat_slot: %d is negative", c.ChatSlot)
+	}
+	if len(c.Slots) > 1 {
+		seen := false
+		for _, s := range c.Slots {
+			if s == c.ChatSlot {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			return fmt.Errorf("chat_slot: %d is not in slots", c.ChatSlot)
+		}
+	}
+	if c.ChatWaitMs < 0 {
+		return fmt.Errorf("chat_wait_ms: %d is negative", c.ChatWaitMs)
+	}
+	if c.ChatMaxTokens < 1 {
+		return fmt.Errorf("chat_max_tokens: %d must be at least 1", c.ChatMaxTokens)
+	}
+	if c.ChatMaxPromptBytes < 1024 {
+		return fmt.Errorf("chat_max_prompt_bytes: %d must be at least 1024", c.ChatMaxPromptBytes)
 	}
 	if c.Engine.URL == "" {
 		return fmt.Errorf("engine.url: empty")

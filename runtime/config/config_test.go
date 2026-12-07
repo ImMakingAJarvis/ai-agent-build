@@ -707,3 +707,123 @@ func TestContextOverlayKeepsOthers(t *testing.T) {
 		t.Errorf("Validate() = %v, want nil for a partial context overlay", err)
 	}
 }
+
+// TestChatDefaults (card M5.5a): the chat path keys default to the
+// reserved slot 1, a 15s wait before the API answers 503, a 1024-token
+// reply cap and a 256 KiB request body cap.
+func TestChatDefaults(t *testing.T) {
+	c := Default()
+	if got, want := c.ChatSlot, 1; got != want {
+		t.Errorf("ChatSlot = %d, want %d", got, want)
+	}
+	if got, want := c.ChatWaitMs, 15000; got != want {
+		t.Errorf("ChatWaitMs = %d, want %d", got, want)
+	}
+	if got, want := c.ChatMaxTokens, 1024; got != want {
+		t.Errorf("ChatMaxTokens = %d, want %d", got, want)
+	}
+	if got, want := c.ChatMaxPromptBytes, 262144; got != want {
+		t.Errorf("ChatMaxPromptBytes = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with chat keys does not validate: %v", err)
+	}
+}
+
+// TestChatValidateRejects (card M5.5a): each chat key is checked and the
+// error names it. chat_slot must name a real slot, but only when there is
+// more than one — a one-slot box has chat share slot 0.
+func TestChatValidateRejects(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+		key    string
+	}{
+		{"chat_slot -1", func(c *Config) { c.ChatSlot = -1 }, "chat_slot"},
+		{"chat_slot not in slots", func(c *Config) {
+			c.Slots = []int{0, 1}
+			c.ChatSlot = 5
+		}, "chat_slot"},
+		{"chat_wait_ms -1", func(c *Config) { c.ChatWaitMs = -1 }, "chat_wait_ms"},
+		{"chat_max_tokens 0", func(c *Config) { c.ChatMaxTokens = 0 }, "chat_max_tokens"},
+		{"chat_max_prompt_bytes 10", func(c *Config) { c.ChatMaxPromptBytes = 10 }, "chat_max_prompt_bytes"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			tc.mutate(&c)
+			err := c.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("Validate() = %v, want an error naming %s", err, tc.key)
+			}
+		})
+	}
+}
+
+// TestChatSingleSlotIgnoresChatSlot (card M5.5a): with one slot there is
+// no reserved slot to point at — chat shares slot 0, so chat_slot is
+// ignored, not rejected. Default() itself is the case: Slots [0] with
+// ChatSlot 1 must validate.
+func TestChatSingleSlotIgnoresChatSlot(t *testing.T) {
+	c := Default()
+	if !reflect.DeepEqual(c.Slots, []int{0}) || c.ChatSlot != 1 {
+		t.Fatalf("Default() = Slots %v ChatSlot %d, want Slots [0] ChatSlot 1", c.Slots, c.ChatSlot)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() with one slot and chat_slot 1 = %v, want nil (chat shares slot 0)", err)
+	}
+}
+
+// TestChatOverlayKeepsOthers (card M5.5a): a file that sets only
+// chat_wait_ms keeps the other chat keys and the M5.1..M5.4 keys at
+// their defaults.
+func TestChatOverlayKeepsOthers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("chat_wait_ms: 5000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.ChatWaitMs, 5000; got != want {
+		t.Errorf("ChatWaitMs = %d, want %d", got, want)
+	}
+	if got, want := c.ChatSlot, 1; got != want {
+		t.Errorf("ChatSlot = %d, want %d (a file that sets one chat key keeps the others)", got, want)
+	}
+	if got, want := c.ChatMaxTokens, 1024; got != want {
+		t.Errorf("ChatMaxTokens = %d, want %d", got, want)
+	}
+	if got, want := c.ChatMaxPromptBytes, 262144; got != want {
+		t.Errorf("ChatMaxPromptBytes = %d, want %d", got, want)
+	}
+	// The M5.1..M5.4 keys stay.
+	if got, want := c.Sched.Slots, 2; got != want {
+		t.Errorf("Sched.Slots = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.PriorityGap, 20; got != want {
+		t.Errorf("Sched.PriorityGap = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.MinRunMs, 30000; got != want {
+		t.Errorf("Sched.MinRunMs = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.SwapBudget, 3; got != want {
+		t.Errorf("Sched.SwapBudget = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.SwapWindowMs, 600000; got != want {
+		t.Errorf("Sched.SwapWindowMs = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.ContextTokens, 131072; got != want {
+		t.Errorf("Sched.ContextTokens = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.ContextHeadroom, 4096; got != want {
+		t.Errorf("Sched.ContextHeadroom = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.ReplyReserve, 8192; got != want {
+		t.Errorf("Sched.ReplyReserve = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for a partial chat overlay", err)
+	}
+}
