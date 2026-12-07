@@ -88,7 +88,7 @@ type Config struct {
 
 // Sched is the priority and ageing of queued work (card M5.1a; slot count
 // and reservations, card M5.2a; the anti-thrash preemption numbers,
-// card M5.3a). Priorities is the base priority per
+// card M5.3a; the context budget keys, card M5.4a). Priorities is the base priority per
 // class, AgingPerMinute adds to a task's priority for every minute it has
 // been waiting, and the aging cap is Floor() - 1, so aged work never
 // climbs into the reserved band. Floor is the smallest MinPriority in
@@ -104,7 +104,14 @@ type Config struct {
 // MinRunMs is the minimum time a task must have been running before it is
 // preemptible, and SwapBudget is the number of non-reserved preemptions
 // allowed per slot in any SwapWindowMs window — 0 means no non-reserved
-// preemption at all.
+// preemption at all. The context budget keys (card M5.4a) size the shared
+// KV pool: the brain runs --kv-unified, so all slots share ONE pool of
+// ContextTokens tokens (the engine's --ctx-size), and a request that
+// pushes the total over the pool drops the other slot's cache silently
+// (docs/runtime/measurements.md). SharedContext turns the budget on or
+// off, ContextHeadroom is the margin of tokens never handed out, and
+// ReplyReserve is the room a tick may add (the model's reply and the
+// tool results that follow).
 type Sched struct {
 	Priorities       map[string]int `yaml:"priorities"`
 	AgingPerMinute   float64        `yaml:"aging_per_minute"`
@@ -115,6 +122,10 @@ type Sched struct {
 	MinRunMs         int            `yaml:"min_run_ms"`
 	SwapBudget       int            `yaml:"swap_budget"`
 	SwapWindowMs     int            `yaml:"swap_window_ms"`
+	SharedContext    bool           `yaml:"shared_context"`
+	ContextTokens    int            `yaml:"context_tokens"`
+	ContextHeadroom  int            `yaml:"context_headroom"`
+	ReplyReserve     int            `yaml:"reply_reserve"`
 }
 
 // Reservation is one block of reserved slots (card M5.2a): Slots engine
@@ -199,6 +210,14 @@ func Default() Config {
 	c.Sched.MinRunMs = 30000
 	c.Sched.SwapBudget = 3
 	c.Sched.SwapWindowMs = 600000
+	// Context budget defaults (card M5.4a): the budget is on, the pool is
+	// the engine's --ctx-size, 4096 tokens are never handed out (a safety
+	// margin) and a tick may add up to 8192 more (the model's reply and
+	// the tool results that follow).
+	c.Sched.SharedContext = true
+	c.Sched.ContextTokens = 131072
+	c.Sched.ContextHeadroom = 4096
+	c.Sched.ReplyReserve = 8192
 	return c
 }
 
@@ -373,6 +392,27 @@ func (c Config) Validate() error {
 	}
 	if c.Sched.SwapWindowMs < 1 {
 		return fmt.Errorf("sched.swap_window_ms: %d must be at least 1", c.Sched.SwapWindowMs)
+	}
+	// Context budget keys (card M5.4a). The checks apply even when
+	// shared_context is false: a file that sets shared_context: false
+	// turns the budget off, but the numbers must still be sane so the
+	// budget can be re-enabled by deleting one key.
+	if c.Sched.ContextTokens < 1 {
+		return fmt.Errorf("sched.context_tokens: %d must be at least 1", c.Sched.ContextTokens)
+	}
+	if c.Sched.ContextHeadroom < 0 {
+		return fmt.Errorf("sched.context_headroom: %d is negative", c.Sched.ContextHeadroom)
+	}
+	if c.Sched.ContextHeadroom >= c.Sched.ContextTokens {
+		return fmt.Errorf("sched.context_headroom: %d must be less than sched.context_tokens %d",
+			c.Sched.ContextHeadroom, c.Sched.ContextTokens)
+	}
+	if c.Sched.ReplyReserve < 0 {
+		return fmt.Errorf("sched.reply_reserve: %d is negative", c.Sched.ReplyReserve)
+	}
+	if c.Sched.ReplyReserve > c.Sched.ContextTokens-c.Sched.ContextHeadroom {
+		return fmt.Errorf("sched.reply_reserve: %d must be at most sched.context_tokens - sched.context_headroom (%d)",
+			c.Sched.ReplyReserve, c.Sched.ContextTokens-c.Sched.ContextHeadroom)
 	}
 	if _, ok := c.Sched.Priorities["background"]; !ok {
 		return fmt.Errorf("sched.priorities: missing the default class %q", "background")

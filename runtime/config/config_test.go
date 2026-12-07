@@ -585,3 +585,125 @@ func TestPreemptOverlayKeepsOthers(t *testing.T) {
 		t.Errorf("Validate() = %v, want nil for a partial preempt overlay", err)
 	}
 }
+
+// TestContextDefaults (card M5.4a): the context budget is on by default —
+// the brain runs --kv-unified, so all slots share one pool of 131072
+// tokens (the engine's --ctx-size), with a 4096-token safety margin that
+// is never handed out and an 8192-token reserve a tick may add.
+func TestContextDefaults(t *testing.T) {
+	c := Default()
+	if got, want := c.Sched.SharedContext, true; got != want {
+		t.Errorf("Sched.SharedContext = %v, want %v", got, want)
+	}
+	if got, want := c.Sched.ContextTokens, 131072; got != want {
+		t.Errorf("Sched.ContextTokens = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.ContextHeadroom, 4096; got != want {
+		t.Errorf("Sched.ContextHeadroom = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.ReplyReserve, 8192; got != want {
+		t.Errorf("Sched.ReplyReserve = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with context keys does not validate: %v", err)
+	}
+}
+
+// TestContextValidateRejects (card M5.4a): the budget numbers must be
+// sane whether or not the budget is on.
+func TestContextValidateRejects(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+		key    string
+	}{
+		{"context_tokens 0", func(c *Config) { c.Sched.ContextTokens = 0 }, "sched.context_tokens"},
+		{"context_headroom -1", func(c *Config) { c.Sched.ContextHeadroom = -1 }, "sched.context_headroom"},
+		{"context_headroom == context_tokens", func(c *Config) { c.Sched.ContextHeadroom = 131072 }, "sched.context_headroom"},
+		{"reply_reserve -1", func(c *Config) { c.Sched.ReplyReserve = -1 }, "sched.reply_reserve"},
+		{"reply_reserve too big", func(c *Config) { c.Sched.ReplyReserve = 131072 - 4096 + 1 }, "sched.reply_reserve"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			tc.mutate(&c)
+			err := c.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("Validate() = %v, want an error naming %s", err, tc.key)
+			}
+		})
+	}
+}
+
+// TestContextUnsharedLegal (card M5.4a): shared_context: false turns the
+// budget off and is legal; the numbers are still checked, so a file that
+// only flips the flag keeps the default numbers and validates.
+func TestContextUnsharedLegal(t *testing.T) {
+	c := Default()
+	c.Sched.SharedContext = false
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() with shared_context false = %v, want nil", err)
+	}
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("sched:\n  shared_context: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if c2.Sched.SharedContext {
+		t.Errorf("SharedContext = true after a file sets it false")
+	}
+	if got, want := c2.Sched.ContextTokens, 131072; got != want {
+		t.Errorf("ContextTokens = %d, want %d (a file that flips the flag keeps the other keys)", got, want)
+	}
+	if err := c2.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for an unshared config", err)
+	}
+}
+
+// TestContextOverlayKeepsOthers (card M5.4a): a file that sets only
+// reply_reserve keeps the other three budget keys and the M5.1..M5.3
+// keys at their defaults.
+func TestContextOverlayKeepsOthers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("sched:\n  reply_reserve: 4000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.Sched.ReplyReserve, 4000; got != want {
+		t.Errorf("ReplyReserve = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.SharedContext, true; got != want {
+		t.Errorf("SharedContext = %v, want %v", got, want)
+	}
+	if got, want := c.Sched.ContextTokens, 131072; got != want {
+		t.Errorf("ContextTokens = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.ContextHeadroom, 4096; got != want {
+		t.Errorf("ContextHeadroom = %d, want %d", got, want)
+	}
+	// The M5.1..M5.3 keys stay.
+	if got, want := c.Sched.Slots, 2; got != want {
+		t.Errorf("Slots = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.PriorityGap, 20; got != want {
+		t.Errorf("PriorityGap = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.MinRunMs, 30000; got != want {
+		t.Errorf("MinRunMs = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.SwapBudget, 3; got != want {
+		t.Errorf("SwapBudget = %d, want %d", got, want)
+	}
+	if got, want := c.Sched.SwapWindowMs, 600000; got != want {
+		t.Errorf("SwapWindowMs = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for a partial context overlay", err)
+	}
+}
