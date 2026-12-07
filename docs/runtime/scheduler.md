@@ -156,3 +156,61 @@ next tick resumes from the last checkpoint.
 wires it into the loop, like `sched.Decide`. The only preemption path
 that exists in the runtime today is `Loop.Preempt` itself (M5.3e),
 which cancels a tick by job id.
+
+## Context budget (M5.4)
+
+Why: the brain runs `--kv-unified`, so every slot draws from one pool of
+`sched.context_tokens` (default 131072) tokens — there is no per-slot
+split. When the slots together exceed the pool, the engine still serves
+the newer request but silently drops the other slot's cache: no error,
+just lost reuse (measured behaviour (a), docs/runtime/measurements.md).
+The budget makes that eviction a scheduling decision — the loop names the
+slots to free instead of finding out later that a warm cache vanished.
+
+Four more keys under `sched:` in `loopd.yaml` (card M5.4a):
+
+- `sched.shared_context` — whether the slots share the pool and the
+  budget is on (default true). `shared_context: false` turns the budget
+  off: `Capacity` reports no limit and every admission is OK.
+- `sched.context_tokens` — the pool size in tokens (default 131072, at
+  least 1).
+- `sched.context_headroom` — the margin of tokens never handed out
+  (default 4096, non-negative and below `sched.context_tokens`).
+- `sched.reply_reserve` — the room a tick may add on top of its prompt
+  (the model's reply and the tool results that follow); default 8192,
+  non-negative and at most `sched.context_tokens -
+  sched.context_headroom`.
+
+`sched.Capacity` is the pool's usable size: `sched.context_tokens` minus
+`sched.context_headroom`, or -1 (no limit) when `sched.shared_context`
+is false. `sched.Need` is the context a tick consumes: the prompt's token
+count plus `sched.reply_reserve` (a negative prompt counts as 0).
+
+`sched.Admit` decides whether an assignment may start in its slot given
+what the slots hold. The target slot's own cache is not counted against
+the room. If the assignment's Need is greater than Capacity it is
+refused — it can never fit, do not retry. Otherwise it may start, and the
+room is made by erasing slots: the least recently used idle slot goes
+first, and only as many are named as are needed. A running slot is never
+erased; if the room is still short and no idle slot is left, running
+tasks hold the room and the admission waits (the partial erasure list is
+discarded).
+
+`sched.Budget` admits a batch of assignments in order against a working
+copy of the slots: every admission accounts for the slots the earlier
+assignments took and the slots they erased, so each one sees the earlier
+ones. It returns what runs (with the slots to erase, in order), what
+waits for room, and what is refused, and never modifies its inputs.
+
+Two slot calls do the work (card M5.4f): `slot.Resident` reports what
+each slot's KV cache holds (job, tokens, running, last used), and
+`slot.EraseWarm` drops the KV cache of an idle warm slot — an erased warm
+job that holds at least `snapshot_min_tokens` is first saved to a
+snapshot (named `<jobID>.bin`, recorded in the jobs store), so it resumes
+by restore instead of re-prefilling.
+
+**Nothing in loopd calls `sched.Budget`, `slot.Resident` or
+`slot.EraseWarm` until M5.5.** `runtime/sched` stays pure until M5.5
+wires it into the loop, like `sched.Decide`. When it lands, the loop must
+pass each job's real prompt token count (the `prompt` map), not an
+estimate.

@@ -374,10 +374,12 @@ reason.
   - `sched.priorities`, `sched.aging_per_minute`,
     `sched.reservation_floor`, `sched.slots`, `sched.reservations`,
     `sched.priority_gap`, `sched.min_run_ms`, `sched.swap_budget`,
-    `sched.swap_window_ms` — the priority map, aging, reservation
-    floor, slot count, reservations and the anti-thrash preemption keys
-    of the scheduler (cards M5.1a, M5.2a, M5.3a); documented in
-    docs/runtime/scheduler.md.
+    `sched.swap_window_ms`, `sched.shared_context`,
+    `sched.context_tokens`, `sched.context_headroom`,
+    `sched.reply_reserve` — the priority map, aging, reservation
+    floor, slot count, reservations, the anti-thrash preemption keys and
+    the context budget keys of the scheduler (cards M5.1a, M5.2a, M5.3a,
+    M5.4a); documented in docs/runtime/scheduler.md.
 - No compose profile since ELR-100 (M4.1h): it starts with plain
   `docker compose up -d`.
 - `read_only: true` and `tmpfs: /tmp` (card ELR-105, M4.2e): the
