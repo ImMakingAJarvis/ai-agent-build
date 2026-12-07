@@ -1,0 +1,34 @@
+# Assign every ready-for-review PR in this repo to the owner (Nathan219).
+#
+# The agent's GitHub App cannot set assignees itself (the "Assign issues" /
+# "Assign pull requests" fine-grained permissions are not granted to the
+# installation), so this workflow does it with the Actions token instead.
+#
+# Triggers:
+#   - a non-draft PR is opened or reopened
+#   - a draft PR is marked ready for review
+# Assignments stick, so `synchronize` (new commits) is not handled.
+
+name: Assign PRs to owner
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  assign:
+    if: >-
+      github.event.action == 'ready_for_review'
+      || ((github.event.action == 'opened' || github.event.action == 'reopened')
+          && !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assign to owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # REST (gh api), not `gh pr edit` — the GraphQL edit path 500s in
+        # this repo (Projects classic deprecation error).
+        run: gh api -X PATCH "repos/${{ github.repository }}/pulls/${{ github.event.number }}" -f assignees[]=Nathan219
