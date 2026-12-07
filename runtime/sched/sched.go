@@ -16,7 +16,11 @@ import (
 // ready, and ReservationFloor is the lowest reservation threshold — the
 // aging cap is ReservationFloor - 1, so aged work never climbs into the
 // reserved band. PriorityGap, MinRunMs, SwapBudget and SwapWindowMs are
-// the anti-thrash preemption knobs (cards M5.3a/M5.3b).
+// the anti-thrash preemption knobs (cards M5.3a/M5.3b). SharedContext,
+// ContextTokens, ContextHeadroom and ReplyReserve are the context budget
+// knobs (card M5.4b): with SharedContext on, every slot's KV cache draws
+// on one pool of ContextTokens - ContextHeadroom tokens, and a tick needs
+// its prompt plus ReplyReserve for its reply.
 type Params struct {
 	Priorities       map[string]int
 	AgingPerMinute   float64
@@ -26,6 +30,10 @@ type Params struct {
 	MinRunMs         int
 	SwapBudget       int
 	SwapWindowMs     int
+	SharedContext    bool
+	ContextTokens    int
+	ContextHeadroom  int
+	ReplyReserve     int
 }
 
 // Task is one schedulable unit. Class is a key of Params.Priorities; an
