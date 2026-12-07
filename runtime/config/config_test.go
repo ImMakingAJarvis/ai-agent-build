@@ -395,3 +395,104 @@ func TestSchedValidateRejects(t *testing.T) {
 		})
 	}
 }
+
+func TestReservationsDefaults(t *testing.T) {
+	c := Default()
+	if got, want := c.Sched.Slots, 2; got != want {
+		t.Errorf("Sched.Slots = %d, want %d", got, want)
+	}
+	if !reflect.DeepEqual(c.Sched.Reservations, []Reservation{{Slots: 1, MinPriority: 90}}) {
+		t.Errorf("Sched.Reservations = %v, want [{1 90}]", c.Sched.Reservations)
+	}
+	if got, want := c.Sched.Floor(), 90; got != want {
+		t.Errorf("Floor() = %d, want %d", got, want)
+	}
+}
+
+func TestFloorFallback(t *testing.T) {
+	c := Default()
+	c.Sched.Reservations = nil
+	if got, want := c.Sched.Floor(), 90; got != want {
+		t.Errorf("Floor() with an empty list = %d, want ReservationFloor %d", got, c.Sched.ReservationFloor)
+	}
+	c.Sched.ReservationFloor = 80
+	if got, want := c.Sched.Floor(), 80; got != want {
+		t.Errorf("Floor() with an empty list = %d, want ReservationFloor %d", got, c.Sched.ReservationFloor)
+	}
+}
+
+func TestFloorIsSmallestThreshold(t *testing.T) {
+	c := Default()
+	c.Sched.Reservations = []Reservation{{Slots: 1, MinPriority: 100}, {Slots: 1, MinPriority: 90}}
+	if got, want := c.Sched.Floor(), 90; got != want {
+		t.Errorf("Floor() = %d, want 90 (the smallest MinPriority)", got)
+	}
+}
+
+func TestReservationsValidateRejects(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{"sched.slots 0", func(c *Config) { c.Sched.Slots = 0 }},
+		{"reservation slots 0", func(c *Config) { c.Sched.Reservations[0].Slots = 0 }},
+		{"reservation min_priority 0", func(c *Config) { c.Sched.Reservations[0].MinPriority = 0 }},
+		{"reserved total equals slots", func(c *Config) {
+			c.Sched.Reservations = []Reservation{{Slots: 1, MinPriority: 90}, {Slots: 1, MinPriority: 80}}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			tc.mutate(&c)
+			if err := c.Validate(); err == nil {
+				t.Errorf("Validate() = nil, want an error for %s", tc.name)
+			}
+		})
+	}
+}
+
+// TestReservationsOverlayReplacesList (card M5.2a): a file that sets
+// 'reservations:' replaces the whole list — a list is not merged — and
+// 'reservations: []' means no reservations, so Floor falls back to
+// reservation_floor.
+func TestReservationsOverlayReplacesList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("sched:\n  slots: 4\n  reservations:\n    - slots: 1\n      min_priority: 80\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.Sched.Slots, 4; got != want {
+		t.Errorf("Sched.Slots = %d, want %d", got, want)
+	}
+	if !reflect.DeepEqual(c.Sched.Reservations, []Reservation{{Slots: 1, MinPriority: 80}}) {
+		t.Errorf("Sched.Reservations = %v, want [{1 80}] (the file's list replaces the default, not merges into it)", c.Sched.Reservations)
+	}
+	if got, want := c.Sched.Floor(), 80; got != want {
+		t.Errorf("Floor() = %d, want 80", got)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for a custom reservations list", err)
+	}
+
+	path2 := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path2, []byte("sched:\n  reservations: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Load(path2)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if len(c2.Sched.Reservations) != 0 {
+		t.Errorf("Sched.Reservations = %v, want empty for 'reservations: []'", c2.Sched.Reservations)
+	}
+	if got, want := c2.Sched.Floor(), c2.Sched.ReservationFloor; got != want {
+		t.Errorf("Floor() = %d, want ReservationFloor %d with an empty list", got, c2.Sched.ReservationFloor)
+	}
+	if err := c2.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for 'reservations: []'", err)
+	}
+}

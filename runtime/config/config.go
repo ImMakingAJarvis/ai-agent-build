@@ -82,18 +82,52 @@ type Config struct {
 	Discord struct {
 		Approver bool `yaml:"approver"`
 	} `yaml:"discord"`
-	// Sched is the priority and ageing of queued work (card M5.1a):
-	// Priorities is the base priority per class, AgingPerMinute adds to a
-	// task's priority for every minute it has been waiting, and
-	// ReservationFloor is the lowest reservation threshold — the aging cap
-	// is ReservationFloor - 1, so aged work never climbs into the
-	// reserved band. Card M5.2 will derive the floor from a reservations
-	// list and replace this key.
-	Sched struct {
-		Priorities       map[string]int `yaml:"priorities"`
-		AgingPerMinute   float64        `yaml:"aging_per_minute"`
-		ReservationFloor int            `yaml:"reservation_floor"`
-	} `yaml:"sched"`
+	// Sched is the priority and ageing of queued work (cards M5.1a, M5.2a).
+	Sched Sched `yaml:"sched"`
+}
+
+// Sched is the priority and ageing of queued work (card M5.1a; slot count
+// and reservations, card M5.2a). Priorities is the base priority per
+// class, AgingPerMinute adds to a task's priority for every minute it has
+// been waiting, and the aging cap is Floor() - 1, so aged work never
+// climbs into the reserved band. Floor is the smallest MinPriority in
+// Reservations, or ReservationFloor when Reservations is empty — the
+// M5.1a key stays as the fallback. Slots is the engine's slot count
+// (slot 0 work, slot 1 the reserved chat slot,
+// docs/runtime/engine-callers.md) and Reservations is the list of
+// reserved slot blocks: a file that sets 'reservations:' replaces the
+// whole list (a list is not merged), and 'reservations: []' means no
+// reservations.
+type Sched struct {
+	Priorities       map[string]int  `yaml:"priorities"`
+	AgingPerMinute   float64         `yaml:"aging_per_minute"`
+	ReservationFloor int             `yaml:"reservation_floor"`
+	Slots            int             `yaml:"slots"`
+	Reservations     []Reservation   `yaml:"reservations"`
+}
+
+// Reservation is one block of reserved slots (card M5.2a): Slots engine
+// slots are kept for work whose priority is at least MinPriority.
+type Reservation struct {
+	Slots       int `yaml:"slots"`
+	MinPriority int `yaml:"min_priority"`
+}
+
+// Floor is the lowest reservation threshold: the smallest MinPriority in
+// Reservations, or ReservationFloor when Reservations is empty (the
+// M5.1a key stays as the fallback, so configs written before M5.2a keep
+// their cap).
+func (s Sched) Floor() int {
+	if len(s.Reservations) == 0 {
+		return s.ReservationFloor
+	}
+	f := s.Reservations[0].MinPriority
+	for _, r := range s.Reservations[1:] {
+		if r.MinPriority < f {
+			f = r.MinPriority
+		}
+	}
+	return f
 }
 
 // PermRule is one allow or deny rule from the permissions config. Tool is
@@ -144,6 +178,8 @@ func Default() Config {
 	}
 	c.Sched.AgingPerMinute = 0.5
 	c.Sched.ReservationFloor = 90
+	c.Sched.Slots = 2
+	c.Sched.Reservations = []Reservation{{Slots: 1, MinPriority: 90}}
 	return c
 }
 
@@ -285,18 +321,39 @@ func (c Config) Validate() error {
 	if c.Sched.ReservationFloor < 1 {
 		return fmt.Errorf("sched.reservation_floor: %d must be at least 1", c.Sched.ReservationFloor)
 	}
+	if c.Sched.Slots < 1 {
+		return fmt.Errorf("sched.slots: %d must be at least 1", c.Sched.Slots)
+	}
+	reserved := 0
+	for i, r := range c.Sched.Reservations {
+		if r.Slots < 1 {
+			return fmt.Errorf("sched.reservations[%d].slots: %d must be at least 1", i, r.Slots)
+		}
+		if r.MinPriority < 1 {
+			return fmt.Errorf("sched.reservations[%d].min_priority: %d must be at least 1", i, r.MinPriority)
+		}
+		reserved += r.Slots
+	}
+	// At least one slot must stay unreserved, or nothing could ever run
+	// (card M5.2a).
+	if reserved >= c.Sched.Slots {
+		return fmt.Errorf("sched.reservations: %d reserved slots must be less than sched.slots %d (at least one slot must stay unreserved)",
+			reserved, c.Sched.Slots)
+	}
 	if _, ok := c.Sched.Priorities["background"]; !ok {
 		return fmt.Errorf("sched.priorities: missing the default class %q", "background")
 	}
-	// The aging cap (reservation_floor - 1) must never sit under a base
-	// priority of a class below the floor: such a class could never age
-	// above its own base (card M5.1a). For integer priorities the check
-	// holds by construction; it is written down so a future non-integer
-	// or derived floor (card M5.2) cannot break the invariant silently.
+	// The aging cap (Floor() - 1) must never sit under a base priority of
+	// a class below the floor: such a class could never age above its own
+	// base (card M5.1a, floor derived from the reservations list by
+	// M5.2a). For integer priorities the check holds by construction; it
+	// is written down so a future non-integer floor cannot break the
+	// invariant silently.
+	floor := c.Sched.Floor()
 	for class, p := range c.Sched.Priorities {
-		if p < c.Sched.ReservationFloor && p > c.Sched.ReservationFloor-1 {
-			return fmt.Errorf("sched.priorities.%s: %d is above the cap %d (sched.reservation_floor - 1)",
-				class, p, c.Sched.ReservationFloor-1)
+		if p < floor && p > floor-1 {
+			return fmt.Errorf("sched.priorities.%s: %d is above the cap %d (floor - 1)",
+				class, p, floor-1)
 		}
 	}
 	return nil
