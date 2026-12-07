@@ -105,3 +105,54 @@ its threshold and no other slot is idle.
 discarding its partial reply is card M5.3 (preemption), and nothing in
 loopd calls `sched.Assign` yet: `runtime/sched` stays pure until M5.5
 wires it into the loop, like `sched.Decide`.
+
+## Preemption and anti-thrash (M5.3)
+
+Four more keys under `sched:` in `loopd.yaml` (card M5.3a):
+
+- `sched.priority_gap` — how far above a running task's base priority a
+  candidate's effective priority must be before it may take the task's
+  slot (default 20, at least 1).
+- `sched.min_run_ms` — the minimum time a task must have been running
+  before it is preemptible (default 30000; 0 preempts immediately).
+- `sched.swap_budget` — the number of non-reserved preemptions allowed
+  per slot in any swap window (default 3; 0 allows none).
+- `sched.swap_window_ms` — the length of that window (default 600000).
+
+`sched.Preempt` takes the ready candidates that Assign did not place and
+names the slots to take back. A candidate may take a running task's slot
+when its effective priority is at least the victim's base plus
+`sched.priority_gap`, and the victim has been running for
+`sched.min_run_ms`; a running task's priority is its base — running
+tasks do not age. Among the eligible victims, the one taken is the
+lowest base; a tie goes to the most recently started (the least work to
+throw away), then to the lowest slot. A victim is chosen at most once,
+and a candidate with no eligible victim is skipped.
+
+The candidates are walked in `sched.Order` order: effective priority
+descending, then warm KV cache before cold, resuming work before new
+work, the longer wait (the earlier ready time), then the smaller task
+id.
+
+The swap budget is per slot and counts non-reserved preemptions only:
+a slot may spend no more than `sched.swap_budget` of them in any
+`sched.swap_window_ms` window, counting the preemptions already named
+earlier in the same call. A reserved slot taking back a task lent to it
+(M5.2b) ignores the budget and the gap — and the minimum run: a
+candidate that qualifies for the slot's threshold reclaims it whenever
+it is ready.
+
+Taking the slot back is not the same as cancelling the work. When
+loopd preempts a job (card M5.3e), `Loop.Preempt` cancels the running
+tick's model round with cause `ErrPreempted`: the stream is cut and the
+partial reply is discarded — no message, no op, no token count is
+recorded. The tick's outcome is `preempted`, the slot goes back to the
+pool with the tokens the job had before the tick (its KV cache stays
+warm), and the job goes back to ready with its pre-tick state, so the
+next tick resumes from the last checkpoint.
+
+**None of this is wired yet.** Nothing in loopd calls `sched.Preempt`,
+`sched.Assign` or `sched.Reclaim`: `runtime/sched` stays pure until M5.5
+wires it into the loop, like `sched.Decide`. The only preemption path
+that exists in the runtime today is `Loop.Preempt` itself (M5.3e),
+which cancels a tick by job id.
