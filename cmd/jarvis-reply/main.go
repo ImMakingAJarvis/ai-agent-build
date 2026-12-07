@@ -5,9 +5,15 @@
 // system prompt, the running job's ID, title and last output lines, plus
 // Nathan's message, and sends the answer with `jarvis-discord notify`.
 //
-// The request is pinned to the chat slot (llama.cpp id_slot, CHAT_SLOT_ID,
-// default 1) so it runs on the slot reserved for Nathan's conversation:
-// the build round keeps running on the work slot while he gets an answer.
+// When a runtime is configured (LOOPD_URL, card m5-5k) the chat goes
+// first to the runtime's POST /v1/chat at chat priority — the reply takes
+// its place in the runtime's loop instead of a pinned engine slot — and on
+// any runtime failure it falls back to the engine.
+//
+// The fallback request is pinned to the chat slot (llama.cpp id_slot,
+// CHAT_SLOT_ID, default 1) so it runs on the slot reserved for Nathan's
+// conversation: the build round keeps running on the work slot while he
+// gets an answer.
 //
 // Time limit 2 minutes; on timeout it says "I'm busy on <job>, I'll
 // answer after it" and goes on.
@@ -248,6 +254,89 @@ func replyToEngine(baseURL, model string, idSlot int, msgs []chatMessage, timeou
 	return rr.Choices[0].Message.Content, nil
 }
 
+// runtimeTimeout is the limit for one chat to the runtime (loopd), card
+// m5-5k. The call is a fast local hop; it must not hang a reply, and any
+// failure falls back to the engine.
+const runtimeTimeout = 15 * time.Second
+
+// runtimeChatRequest is the body for POST /v1/chat on the runtime (loopd),
+// card m5-5k: the same messages and max-token cap as the engine request,
+// class 'chat', stream off, thinking off. The runtime chooses its own
+// slot and ignores the model, so neither is sent.
+type runtimeChatRequest struct {
+	Messages           []chatMessage  `json:"messages"`
+	MaxTokens          int            `json:"max_tokens"`
+	Stream             bool           `json:"stream"`
+	Class              string         `json:"class"`
+	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs"`
+}
+
+// askRuntime sends one chat to the runtime (loopd) POST /v1/chat and
+// returns the reply's content, card m5-5k. The token becomes the bearer
+// header (never logged). It parses choices[0].message.content, like
+// replyToEngine. Any transport, status, or decode error is returned so
+// the caller can fall back to the engine.
+func askRuntime(url, token string, msgs []chatMessage, maxTokens int) (string, error) {
+	body, err := json.Marshal(runtimeChatRequest{
+		Messages:  msgs,
+		MaxTokens: maxTokens,
+		Stream:    false,
+		Class:     "chat",
+		ChatTemplateKwargs: map[string]any{"enable_thinking": false},
+	})
+	if err != nil {
+		return "", fmt.Errorf("marshal runtime chat request: %w", err)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, url+"/v1/chat", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("build runtime chat request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := (&http.Client{Timeout: runtimeTimeout}).Do(req)
+	if err != nil {
+		return "", fmt.Errorf("POST /v1/chat: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return "", fmt.Errorf("/v1/chat returned %d: %s", resp.StatusCode, b)
+	}
+
+	var rr replyResponse
+	if err := json.NewDecoder(resp.Body).Decode(&rr); err != nil {
+		return "", fmt.Errorf("decode runtime chat response: %w", err)
+	}
+	if len(rr.Choices) == 0 {
+		return "", errors.New("runtime chat response had no choices")
+	}
+	return rr.Choices[0].Message.Content, nil
+}
+
+// reply answers one reply: when a runtime is configured (models.
+// RuntimeFromEnv gives a URL, card m5-5k) the chat goes first to the
+// runtime's /v1/chat at chat priority; on any failure — connection error,
+// timeout, a non-200 status, or an empty reply — it prints one line to
+// stderr and goes on with the id_slot request to the engine, unchanged.
+func reply(msgs []chatMessage, runtimeURL, runtimeToken, baseURL, model string, idSlot int, timeout time.Duration) (string, error) {
+	if runtimeURL != "" {
+		answer, err := askRuntime(runtimeURL, runtimeToken, msgs, replyMaxTokens)
+		if err == nil && answer != "" {
+			return answer, nil
+		}
+		if err == nil {
+			err = errors.New("empty reply")
+		}
+		fmt.Fprintf(os.Stderr, "jarvis-reply: runtime unavailable (%v), using the engine\n", err)
+	}
+	return replyToEngine(baseURL, model, idSlot, msgs, timeout)
+}
+
 func main() {
 	var (
 		jobID   = flag.String("job", "", "job ID (default: $CONF/current-job)")
@@ -271,6 +360,7 @@ func main() {
 	env := readLocalEnv(confDir())
 	baseURL := envOr("ENGINE_URL", envOr("OLLAMA_URL", defaultEngineURL, env), env)
 	model := envOr("LOCAL_MODEL", defaultModel, env)
+	runtimeURL, runtimeToken := models.RuntimeFromEnv()
 	id := *jobID
 	if id == "" {
 		id = currentJobID()
@@ -278,8 +368,8 @@ func main() {
 	slotID := slotFlag(*slot)
 	title, lastOutput := jobContext(id)
 
-	answer, err := replyToEngine(baseURL, model, slotID,
-		buildMessages(id, title, lastOutput, message), *timeout)
+	answer, err := reply(buildMessages(id, title, lastOutput, message),
+		runtimeURL, runtimeToken, baseURL, model, slotID, *timeout)
 	if err != nil {
 		// Timed out: the brain was busy. Say so and move on (S1.5).
 		if errors.Is(err, context.DeadlineExceeded) {
