@@ -59,6 +59,49 @@ per class, `class <name> base=<n>`, base priority descending, and a final
 **M5.1 is not wired into loopd yet.** `runtime/sched` is pure — no I/O, no
 clock reads, no goroutines; time is always passed in as `now` — and
 nothing in the loop calls it: `sched.Decide` gets its first caller when
-M5.5 lands, at which point the runtime owns every slot. Card M5.2
-(reservations) will replace `reservation_floor` with a value derived from
-the reservations list.
+M5.5 lands, at which point the runtime owns every slot. M5.2 (below)
+superseded the note that reservations would replace `reservation_floor`:
+the cap now comes from the reservations list, and
+`sched.reservation_floor` is only the fallback when that list is empty.
+
+## Reserved capacity and lending (M5.2)
+
+Two more keys under `sched:` in `loopd.yaml` (card M5.2a):
+
+- `sched.slots` — the engine's slot count (default 2: slot 0 the work
+  slot, slot 1 the reserved chat slot, as in
+  docs/runtime/engine-callers.md).
+- `sched.reservations` — the list of reserved slot blocks, each a
+  `slots:` count and a `min_priority:` threshold. The default is one
+  slot at `min_priority: 90`. A file that sets `reservations:`
+  replaces the whole list (a list is not merged), and
+  `reservations: []` means no reservations.
+
+The reserved slots are the highest slot IDs: `sched.ReservedSlots`
+pairs each reservation's threshold onto the slots with the highest IDs,
+highest threshold first, so with the defaults slot 1 — the chat slot —
+is reserved for work at priority 90 and up, and slot 0 is unreserved
+(more reserved slots than `sched.slots` are ignored).
+
+The aging cap from M5.1 is now the smallest `min_priority` in the list
+minus one (`sched.Floor` - 1); `sched.reservation_floor` is only the
+fallback when the list is empty, so configs written before M5.2a keep
+their cap.
+
+`sched.Assign` gives the idle slots to the ready tasks in Decide order:
+a task that qualifies for an idle reserved slot (its effective priority
+at or above the slot's threshold) takes the highest-threshold one it
+qualifies for; a task that qualifies for none uses the lowest-ID idle
+unreserved slot. An idle reserved slot is lent to a waiting task only
+while no task in the ready list qualifies for that slot's threshold, and
+a lent assignment is marked preemptible (`Assignment.Preemptible`,
+`Slot.Preemptible`).
+
+`sched.Reclaim` names the lent slots to take back: a running,
+preemptible reserved slot is reclaimed when a ready task qualifies for
+its threshold and no other slot is idle.
+
+**Reclaim only names the slots.** Cancelling the lent task's stream and
+discarding its partial reply is card M5.3 (preemption), and nothing in
+loopd calls `sched.Assign` yet: `runtime/sched` stays pure until M5.5
+wires it into the loop, like `sched.Decide`.

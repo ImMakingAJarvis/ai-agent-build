@@ -372,8 +372,9 @@ reason.
     ELR-132, M4.9c) a task may survive before the loop finishes it as
     failed; default 5, must be at least 1.
   - `sched.priorities`, `sched.aging_per_minute`,
-    `sched.reservation_floor` — the priority map, aging and reservation
-    floor of the scheduler (card M5.1a); documented in
+    `sched.reservation_floor`, `sched.slots`, `sched.reservations` — the
+    priority map, aging, reservation floor, slot count and reservations
+    of the scheduler (cards M5.1a, M5.2a); documented in
     docs/runtime/scheduler.md.
 - No compose profile since ELR-100 (M4.1h): it starts with plain
   `docker compose up -d`.
