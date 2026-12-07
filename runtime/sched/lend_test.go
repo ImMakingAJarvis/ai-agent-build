@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// These tests were written first (card M5.2b) and skipped until card
-// M5.2c implements Floor, ReservedSlots, Qualifies, Assign and Reclaim.
+// These tests were written first (card M5.2b); card M5.2c implemented
+// Floor, ReservedSlots, Qualifies, Assign and Reclaim and unskipped them.
 // They pin the reserved-capacity and lending rules; as in sched_test.go
 // every test drives the simulated clock from the fixed base time t0.
 
@@ -27,7 +27,6 @@ var pl = Params{
 }
 
 func TestFloorFromReservations(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	p := pl
 	p.Reservations = []Reservation{{1, 100}, {1, 90}}
 	if got := p.Floor(); got != 90 {
@@ -44,7 +43,6 @@ func TestFloorFromReservations(t *testing.T) {
 }
 
 func TestReservedSlotsHighestIDs(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	slots := []Slot{{ID: 0}, {ID: 1}, {ID: 2}}
 	if got := ReservedSlots(pl, slots); !reflect.DeepEqual(got, map[int]int{2: 90}) {
 		t.Errorf("ReservedSlots(slots 0,1,2, [{1,90}]) = %v, want {2:90} (highest ID)", got)
@@ -57,7 +55,6 @@ func TestReservedSlotsHighestIDs(t *testing.T) {
 }
 
 func TestQualifies(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	chat := Task{ID: "c1", Class: "chat", ReadySince: t0}
 	if !Qualifies(pl, chat, t0, 90) {
 		t.Errorf("Qualifies(fresh chat, 90) = false, want true (base 90 reaches the threshold)")
@@ -74,7 +71,6 @@ func TestQualifies(t *testing.T) {
 }
 
 func TestAssignQualifyingPrefersReserved(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	ready := []Task{
 		{ID: "c1", Class: "chat", ReadySince: t0},
 		{ID: "f1", Class: "fix", ReadySince: t0},
@@ -90,7 +86,6 @@ func TestAssignQualifyingPrefersReserved(t *testing.T) {
 }
 
 func TestAssignLendIdleReserved(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	ready := []Task{{ID: "b1", Class: "build", ReadySince: t0}}
 	slots := []Slot{{ID: 0, Running: true}, {ID: 1}} // 1 reserved at 90, idle
 	want := []Assignment{{Task: "b1", Slot: 1, Preemptible: true}}
@@ -100,7 +95,6 @@ func TestAssignLendIdleReserved(t *testing.T) {
 }
 
 func TestAssignNoLendWhileQualifyingReady(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	ready := []Task{
 		{ID: "c1", Class: "chat", ReadySince: t0},
 		{ID: "b1", Class: "build", ReadySince: t0},
@@ -113,7 +107,6 @@ func TestAssignNoLendWhileQualifyingReady(t *testing.T) {
 }
 
 func TestAssignUnreservedFirst(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	ready := []Task{{ID: "f1", Class: "fix", ReadySince: t0}}
 	slots := []Slot{{ID: 0}, {ID: 1}} // 1 reserved at 90
 	want := []Assignment{{Task: "f1", Slot: 0, Preemptible: false}}
@@ -123,7 +116,6 @@ func TestAssignUnreservedFirst(t *testing.T) {
 }
 
 func TestAssignSkipsRunningSlots(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	ready := []Task{{ID: "c1", Class: "chat", ReadySince: t0}}
 	slots := []Slot{{ID: 0, Running: true}, {ID: 1, Running: true}}
 	if got := Assign(pl, t0, ready, slots); got != nil {
@@ -132,7 +124,6 @@ func TestAssignSkipsRunningSlots(t *testing.T) {
 }
 
 func TestAssignNoReservations(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	ready := []Task{
 		{ID: "v1", Class: "voice", ReadySince: t0},
 		{ID: "c1", Class: "chat", ReadySince: t0},
@@ -149,7 +140,6 @@ func TestAssignNoReservations(t *testing.T) {
 }
 
 func TestAssignTwoTiers(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	p := pl
 	p.Reservations = []Reservation{{1, 100}, {1, 90}}
 	ready := []Task{
@@ -169,7 +159,6 @@ func TestAssignTwoTiers(t *testing.T) {
 }
 
 func TestReclaimLentSlot(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	ready := []Task{{ID: "c1", Class: "chat", ReadySince: t0}}
 	slots := []Slot{{ID: 0, Running: true}, {ID: 1, Running: true, Preemptible: true}}
 	want := []int{1}
@@ -179,7 +168,6 @@ func TestReclaimLentSlot(t *testing.T) {
 }
 
 func TestReclaimNeverTakesOwnSlot(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	ready := []Task{{ID: "c1", Class: "chat", ReadySince: t0}}
 	slots := []Slot{{ID: 1, Running: true}} // reserved at 90, but its task was not lent in
 	if got := Reclaim(pl, t0, ready, slots); got != nil {
@@ -188,7 +176,6 @@ func TestReclaimNeverTakesOwnSlot(t *testing.T) {
 }
 
 func TestReclaimNotNeededWithIdleSlot(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	ready := []Task{{ID: "c1", Class: "chat", ReadySince: t0}}
 	slots := []Slot{{ID: 0}, {ID: 1, Running: true, Preemptible: true}}
 	if got := Reclaim(pl, t0, ready, slots); got != nil {
@@ -197,7 +184,6 @@ func TestReclaimNotNeededWithIdleSlot(t *testing.T) {
 }
 
 func TestAssignDeterministicNoMutate(t *testing.T) {
-	t.Skip("enabled by card m5-2c")
 	now := t0.Add(10 * time.Minute)
 	ready := []Task{
 		{ID: "g1", Class: "background", ReadySince: t0.Add(5 * time.Minute)},
