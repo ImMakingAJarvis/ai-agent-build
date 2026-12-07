@@ -51,14 +51,20 @@ type Deps struct {
 	// (card ELR-107): perm.Decide runs the call, refuses it, or parks it
 	// for an approval. Empty rules leave the workspace and guard checks
 	// as the only gate.
-	Rules   perm.Rules
-	Store   *agentjob.Store
-	Config  config.Config
+	Rules  perm.Rules
+	Store  *agentjob.Store
+	Config config.Config
 	// Params carries the preemption rules chatPreempt consults to take a
 	// slot back from a running tick (card m5-5e). A zero value — in
 	// particular a nil Priorities map — means "never preempt", so a loop
 	// built without it behaves as before.
-	Params  sched.Params
+	Params sched.Params
+	// Sched carries the ready-queue priorities Queue reports (card m5-6e):
+	// the order of the ready list, with a reason per position, from the
+	// same inputs the loop orders by. A zero value — in particular a nil
+	// Priorities map — means no priorities: every class counts base 0,
+	// and the order is the ready age.
+	Sched   sched.Params
 	Now     func() time.Time
 	Metrics *Metrics
 	// Redact scrubs secrets from a finished op's output and error
@@ -106,6 +112,13 @@ type Loop struct {
 	readySince time.Time
 	idle       time.Duration
 	inTick     bool
+
+	// readyAt is when each id in ready first entered the list (card
+	// m5-6e): QueueTasks reports it as the task's ReadySince, so the
+	// queue view ages by the same clock the loop ticks by. Submit sets
+	// it, Step deletes it when it removes the id (dropFirstLocked).
+	// Guarded by mu; created lazily.
+	readyAt map[string]time.Time
 
 	// chatPoll is how often Chat polls for a slot while none is free
 	// (card m5-5d); New sets the 50ms default and tests shorten it.
@@ -245,6 +258,10 @@ func (l *Loop) Submit(jobID string) error {
 	if len(l.ready) == 0 && !l.inTick {
 		l.readySince = l.deps.Now()
 	}
+	if l.readyAt == nil {
+		l.readyAt = make(map[string]time.Time)
+	}
+	l.readyAt[jobID] = l.deps.Now()
 	l.ready = append(l.ready, jobID)
 	return nil
 }
@@ -809,9 +826,11 @@ func (l *Loop) allOpsFinished(jobID string) (bool, error) {
 }
 
 // dropFirstLocked removes the first ready job — the one this Step
-// processed. The callers hold l.mu.
+// processed — and forgets when it became ready (card m5-6e): the next
+// Submit starts a fresh ready interval. The callers hold l.mu.
 func (l *Loop) dropFirstLocked() {
 	if len(l.ready) > 0 {
+		delete(l.readyAt, l.ready[0])
 		l.ready = l.ready[1:]
 	}
 }
