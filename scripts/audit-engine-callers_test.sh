@@ -67,8 +67,8 @@ TestEveryRowIsPinnedOrUnpinned() {
             bad "$caller: $file has fewer than $lineno lines"; continue
         fi
         case $status in
-            pinned | unpinned) : ;;
-            *) bad "$caller: status '$status' is not pinned|unpinned"; continue ;;
+            pinned | unpinned | runtime-first) : ;;
+            *) bad "$caller: status '$status' is not pinned|unpinned|runtime-first"; continue ;;
         esac
         if [ -z "$how" ]; then
             bad "$caller: empty how"; continue

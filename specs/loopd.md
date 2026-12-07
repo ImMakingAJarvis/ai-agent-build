@@ -324,6 +324,22 @@ reason.
   A service that is down, past its 10 s request bound, or erroring
   (non-2xx, bad JSON) is a failed op result with a one-line error —
   the op never panics or hangs.
+- `POST /v1/chat` (cards m5-5g, m5-5h): one chat turn on a slot of
+  its own, beside the build ticks, without a store job. The OpenAI
+  chat-completions shape — `messages` (roles system/user/assistant/
+  tool), `stream`, `class` (`"chat"` default, `"voice"`), `max_tokens`
+  (capped at `chat_max_tokens`), `tools`, `chat_template_kwargs.
+  enable_thinking`; unknown fields (`model`, `id_slot`, …) are
+  ignored. The reply is the `chat.completion` JSON, or server-sent
+  `chat.completion.chunk` events ending in `data: [DONE]` when
+  `stream: true`. Errors: 400 bad JSON/role/class, 413 a body over
+  `chat_max_prompt_bytes`, 503 `chat is busy` + `Retry-After: 2` when
+  no slot frees within `chat_wait_ms`, 502 `engine: <msg>` for any
+  other failure before the first byte. The chat lease (owner `chat`)
+  takes a warm `chat` slot first (warm prefix reuse), never a
+  snapshot; while it waits it may preempt a running tick through
+  `sched.Preempt` (the victim resumes from its warm slot or
+  snapshot) — docs/runtime/chat.md.
 
 ## Configuration
 
@@ -380,6 +396,15 @@ reason.
     floor, slot count, reservations, the anti-thrash preemption keys and
     the context budget keys of the scheduler (cards M5.1a, M5.2a, M5.3a,
     M5.4a); documented in docs/runtime/scheduler.md.
+  - `chat_slot` — default 1; the reserved slot a chat takes first,
+    must be in `sched.slots` (the chat path, cards m5-5d through
+    m5-5h).
+  - `chat_wait_ms` — default 15000; the slot wait before
+    `POST /v1/chat` answers 503 busy.
+  - `chat_max_tokens` — default 1024; the cap on one chat reply's
+    `max_tokens`.
+  - `chat_max_prompt_bytes` — default 262144; the `POST /v1/chat`
+    body cap, 413 beyond it.
 - No compose profile since ELR-100 (M4.1h): it starts with plain
   `docker compose up -d`.
 - `read_only: true` and `tmpfs: /tmp` (card ELR-105, M4.2e): the
@@ -515,6 +540,15 @@ root-owned, which the container's uid 1001 cannot write.
     curl http://127.0.0.1:9110/v1/state         # → 401 {"error":"unauthorized"}
     curl -H "Authorization: Bearer $(cat /run/loopd/token)" \
          http://127.0.0.1:9110/v1/state         # → 200 {"draining":false,...}
+    curl -s -H "Authorization: Bearer $(cat /run/loopd/token)" \
+         -H 'Content-Type: application/json' \
+         -d '{"messages":[{"role":"user","content":"hello"}],"stream":false}' \
+         http://127.0.0.1:9110/v1/chat
+                                              # → 200, the OpenAI
+                                              #   chat.completion JSON (id,
+                                              #   choices[0].message, usage) —
+                                              #   "chat is busy" + Retry-After: 2
+                                              #   when no slot in chat_wait_ms
     docker exec jarvis-loopd curl -s -o /dev/null -w '%{http_code}' \
          http://127.0.0.1:9110/ui/              # → 200, the Overview page
     docker exec jarvis-loopd curl -s http://127.0.0.1:9110/ui/ \
@@ -614,3 +648,15 @@ card ELR-100), hence the docker cp.
   own network, so `http://memory:8101` fails name resolution. The push
   is non-fatal — the note still lands on the host notes mount and the
   host's 15-minute reindex picks it up.
+- A chat with no free slot within `chat_wait_ms` (default 15 s):
+  `POST /v1/chat` answers 503 `{"error":"chat is busy"}` with
+  `Retry-After: 2` — the request is not queued behind the wait.
+- An engine failure mid-chat: 502 `{"error":"engine: <msg>"}` before
+  the first byte (or one `{"error":{"message":...}}` event, then
+  `[DONE]`, after the stream has started) — the slot goes back empty
+  so the next chat does not trust a half-written cache (card m5-5h).
+- A preempted build: the victim tick is cancelled in its model round —
+  its partial reply is discarded, the slot returns with the pre-tick
+  token count, and the job goes back to ready to resume from its warm
+  slot or saved snapshot; each preemption is one `chat.preempt` event
+  and one `jarvis_loop_chat_preempt_total` count (card m5-5e).

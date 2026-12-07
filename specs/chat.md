@@ -17,6 +17,8 @@ depends_on:
     why: "classify and chat replies (ENGINE_URL)"
   - to: engine-igpu
     why: "fallback replies while a job is running; !igpu probes its health"
+  - to: loopd
+    why: "hermes chat asks the runtime's POST /v1/chat first (LOOPD_URL), engine id_slot call as fallback (cards m5-5j, m5-5l)"
   - to: memory
     why: "RAG context for replies (MEMORY_URL)"
   - to: redis
@@ -55,6 +57,13 @@ running round's inbox with a 👍 and is never answered by the chatbot.
   `MEMORY_URL`, `JARVIS_REDIS`, `RABBITMQ_URL`, `ART_URL`,
   `ART_GALLERY_URL` (must be the LAN IP), `DASHBOARD_ADDR`, `JARVIS_CONF`.
 - `env_file: ~/.config/jarvis/agent.env`; bot token in `discord.env`.
+- `LOOPD_URL` (compose: `http://jarvis-loopd:9110`) and
+  `LOOPD_TOKEN_FILE` (compose: `/run/secrets/loopd-token`, bind-mounted
+  ro from `~/.local/share/jarvis/secrets/loopd-token`): `withRuntime`
+  points the hermes clients at the loop runtime, so the bot's chat asks
+  `POST /v1/chat` first at chat priority; any failure falls back to the
+  engine through the `id_slot` pin (`CHAT_SLOT_ID`, default 1)
+  unchanged (cards m5-5j, m5-5l). Unset, the bot is engine-only.
 - `pid: host` + procps in the image so the agent-run liveness check sees
   host processes.
 

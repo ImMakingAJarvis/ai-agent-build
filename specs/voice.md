@@ -15,6 +15,8 @@ depends_on:
     why: "conversation replies (OLLAMA_URL)"
   - to: engine-igpu
     why: "fallback replies while a job is running"
+  - to: loopd
+    why: "brain-route turns go to the runtime's POST /v1/chat first (RUNTIME_URL), engine id_slot call as fallback (card m5-5m)"
   - to: memory
     why: "search_jobs tool"
   - to: jarvis-jobs
@@ -62,6 +64,15 @@ the voice-call session state machine (docs/voice-call.md).
 - `CHAT_SLOT_ID` (optional, unset in the container): the llama.cpp slot
   every brain chat body is pinned to — `chat_payload` sends it as
   `id_slot`, default 0 (ELR-122).
+- `RUNTIME_URL` (compose: `http://jarvis-loopd:9110`) and
+  `RUNTIME_TOKEN_FILE` (compose: `/run/secrets/loopd-token`, bind-mounted
+  ro from `~/.local/share/jarvis/secrets/loopd-token`): when set, brain
+  route turns go first to the loop runtime's `POST /v1/chat` at voice
+  priority (`class: "voice"`, stream off, token read at call time); any
+  failure — connection error, timeout, non-200, no choices — falls back
+  to the engine's `id_slot` call unchanged (card m5-5m). The iGPU
+  fallback route (`resolve_llm`) stays direct on the engine. Unset,
+  voice is engine-only.
 - `env_file`: `~/.config/jarvis/local.env`, then
   `/opt/jarvis-voice/auth-off.env` (auth is off because the HA integration
   sends no credentials).

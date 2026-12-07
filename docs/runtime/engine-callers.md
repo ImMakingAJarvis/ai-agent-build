@@ -8,7 +8,9 @@ port 11434 (spec: `specs/engine.md`). It runs two parallel slots: slot
 is **pinned** when its file reaches the engine through
 `models.Client.ChatSlot` / hermes `ChatSlot` or sends `id_slot` in the
 request; it is **unpinned** otherwise, and its requests take any idle
-slot.
+slot. A caller is **runtime-first** (card m5-5n) when it asks the loop
+runtime's `POST /v1/chat` first (loopd, docs/runtime/chat.md) and keeps
+the engine call as its fallback; the pin of the fallback still holds.
 
 This page lists every caller of the brain. A test keeps the table true:
 `scripts/audit-engine-callers.sh` prints the table from the code, and
@@ -22,9 +24,9 @@ differs from the script's output, so the doc cannot drift.
 cmd/worker|cmd/worker/main.go:542|pinned|planworker.NewClientEngine -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)
 internal/planworker|internal/planworker/engine.go:63|pinned|models.Client.ChatSlot via ClientEngine (id_slot = CHAT_SLOT_ID)
 cmd/jarvis-ha|cmd/jarvis-ha/main.go:15|unpinned|GET /v1/models model poll only (no chat)
-scripts/voice_service.py|scripts/voice_service.py:706|pinned|chat_payload pins the /v1/chat/completions body (id_slot = CHAT_SLOT_ID, default 0)
-cmd/jarvis-chat|cmd/jarvis-chat/main.go:150|pinned|hermes ChatSlot: models.ChatSlotFromEnv() (CHAT_SLOT_ID, default 1)
-cmd/jarvis-reply|cmd/jarvis-reply/main.go:68|pinned|id_slot in the /v1/chat/completions body (CHAT_SLOT_ID or --slot, default 1)
+scripts/voice_service.py|scripts/voice_service.py:47|runtime-first|brain-route turns POST /v1/chat at voice priority; engine id_slot fallback (id_slot = CHAT_SLOT_ID, default 0) or the iGPU engine via resolve_llm
+cmd/jarvis-chat|cmd/jarvis-chat/main.go:94|runtime-first|hermes chats through the runtime; engine id_slot fallback (hermes ChatSlot, CHAT_SLOT_ID default 1)
+cmd/jarvis-reply|cmd/jarvis-reply/main.go:322|runtime-first|POST /v1/chat at chat priority; engine id_slot fallback (id_slot = CHAT_SLOT_ID or --slot, default 1)
 cmd/superagent|internal/superagent/model.go:47|pinned|superagent.OllamaModel -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)
 ```
 <!-- audit-table:end -->
@@ -74,6 +76,17 @@ read at call time (default 0 — the container sets no `CHAT_SLOT_ID`,
 unlike the Go readers' default 1), so voice turns run on the named
 slot instead of taking any idle one (m4-6d).
 
+Runtime path (card m5-5m): when `RUNTIME_URL` is set (compose points it
+at `http://jarvis-loopd:9110`), brain-route turns go first to the
+runtime's `POST /v1/chat` at voice priority (`class: "voice"`, stream
+off, bearer token from `RUNTIME_TOKEN_FILE` read at call time); on any
+failure — connection error, timeout, a non-200 status, or no choices —
+the same turn goes to the engine unchanged (the `id_slot` body above).
+The iGPU fallback route (`resolve_llm` sends the turn to
+`FALLBACK_OLLAMA_URL` while the worker is busy or the brain engine is
+down) and a pinned call engine stay direct on the engine — they never
+go through the runtime (docs/runtime/chat.md).
+
 ## cmd/jarvis-chat
 
 The Discord bot. It builds the hermes agent with
@@ -82,6 +95,14 @@ second construction site is hermes_runner.go:49), and hermes routes its
 chat calls through `models.Client.ChatSlot`, sending `id_slot` for the
 slot `CHAT_SLOT_ID` names (default 1).
 
+Runtime path (cards m5-5j, m5-5l): `withRuntime`
+(cmd/jarvis-chat/main.go:100) points every model client at the loop
+runtime — `LOOPD_URL` and the bearer token from `LOOPD_TOKEN_FILE`
+through `models.RuntimeFromEnv` — so the bot's chat asks the runtime's
+`POST /v1/chat` first at chat priority; on any failure it falls back to
+the engine through the `id_slot` pin above, unchanged. When `LOOPD_URL`
+is unset the client is engine-only (docs/runtime/chat.md).
+
 ## cmd/jarvis-reply
 
 Sends a single-line reply to the owner's prompt. It posts
@@ -89,6 +110,14 @@ Sends a single-line reply to the owner's prompt. It posts
 `CHAT_SLOT_ID` (read by `models.ChatSlotFromEnv`), then the default 1
 (cmd/jarvis-reply/main.go:68, 133) — the reserved chat slot, so a
 reply never queues behind the work slot's long round.
+
+Runtime path (card m5-5k): when `LOOPD_URL` is set (the token from
+`LOOPD_TOKEN_FILE`, both read by `models.RuntimeFromEnv`), the reply
+goes first to the runtime's `POST /v1/chat` at chat priority; on any
+failure — connection error, timeout, a non-200 status, or an empty
+reply — it prints one line to stderr and sends the unchanged
+`id_slot` request to the engine. When `LOOPD_URL` is unset the reply
+is engine-only (docs/runtime/chat.md).
 
 ## cmd/superagent
 

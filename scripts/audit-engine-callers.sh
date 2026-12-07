@@ -3,14 +3,20 @@
 #
 # Prints one line per caller of the brain engine (llama.cpp, :11434):
 #
-#   <caller>|<file>:<line>|<pinned|unpinned>|<how>
+#   <caller>|<file>:<line>|<pinned|unpinned|runtime-first>|<how>
 #
 # A caller is pinned when its file reaches the engine through
 # models.Client.ChatSlot / hermes ChatSlot or sends id_slot; it is
-# unpinned otherwise. The line is the first grep hit of the caller's pin
-# pattern (pinned rows) or reach pattern (unpinned rows), so the table
-# tracks the code: drop a pin and the row flips to unpinned at the
-# reach line, and if a reach pattern vanishes the script exits 1.
+# unpinned otherwise. A caller is runtime-first (card m5-5n) when its
+# file carries the loop-runtime path — loopd's POST /v1/chat is asked
+# first and the engine call is the fallback; the row is at the first
+# hit of the caller's runtime pattern and the how names the fallback.
+# The line is the first grep hit of the caller's runtime pattern
+# (runtime-first rows), pin pattern (pinned rows) or reach pattern
+# (unpinned rows), so the table tracks the code: drop the runtime
+# path and the row flips back to pinned|unpinned at the pin or reach
+# line, drop a pin and the row flips to unpinned at the reach line,
+# and if a reach pattern vanishes the script exits 1.
 #
 # docs/runtime/engine-callers.md embeds this output between the
 # audit-table:begin/end markers and must equal it —
@@ -47,6 +53,33 @@ first_hit() {
 #                 contain '|'.
 while IFS='|' read -r caller file pin_pat reach_pat how; do
     [ -n "$caller" ] || continue
+    # Runtime path (card m5-5n): when the caller's file carries it, the
+    # loop runtime's POST /v1/chat is asked first and the engine call is
+    # the fallback — the row is runtime-first at the first hit of the
+    # runtime pattern. The patterns are the card's: reply is the
+    # '/v1/chat' string + RuntimeFromEnv, chat is withRuntime, voice is
+    # RUNTIME_URL. When a pattern vanishes the row falls back to its
+    # pinned|unpinned line below.
+    case $caller in
+        cmd/jarvis-reply)
+            if grep -qF -- '/v1/chat' "$file" && grep -qF -- 'RuntimeFromEnv' "$file"; then
+                printf '%s|%s|runtime-first|POST /v1/chat at chat priority; engine id_slot fallback (id_slot = CHAT_SLOT_ID or --slot, default 1)\n' \
+                    "$caller" "$(first_hit 'RuntimeFromEnv' "$file")"
+                continue
+            fi ;;
+        cmd/jarvis-chat)
+            if grep -qF -- 'withRuntime' "$file"; then
+                printf '%s|%s|runtime-first|hermes chats through the runtime; engine id_slot fallback (hermes ChatSlot, CHAT_SLOT_ID default 1)\n' \
+                    "$caller" "$(first_hit 'withRuntime' "$file")"
+                continue
+            fi ;;
+        scripts/voice_service.py)
+            if grep -qF -- 'RUNTIME_URL' "$file"; then
+                printf '%s|%s|runtime-first|brain-route turns POST /v1/chat at voice priority; engine id_slot fallback (id_slot = CHAT_SLOT_ID, default 0) or the iGPU engine via resolve_llm\n' \
+                    "$caller" "$(first_hit 'RUNTIME_URL' "$file")"
+                continue
+            fi ;;
+    esac
     if [ -n "$pin_pat" ] && grep -qF -- "$pin_pat" "$file"; then
         printf '%s|%s|pinned|%s\n' "$caller" "$(first_hit "$pin_pat" "$file")" "$how"
     else
