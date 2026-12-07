@@ -287,6 +287,14 @@ type State struct {
 	// active queue; the sweep clears it and returns the job to ready as
 	// soon as no dependency is broken (the blocker was requeued or done).
 	DepBlock string `json:"dep_block,omitempty"`
+	// Held (parked status): the owner pulled the job out of the queue with
+	// Store.Hold (card ELR-1 M5.6d) — parked, but not by the dependency
+	// sweep (DepBlock is empty) and not by the nightly gate. HeldReason
+	// carries the owner's reason (may be empty). Only Store.Release puts
+	// the job back to ready; SweepDeps and Recover never move it, so a
+	// held job stays parked until Release.
+	Held       bool   `json:"held,omitempty"`
+	HeldReason string `json:"held_reason,omitempty"`
 	// Lane is the dispatch lane that ran the current/last round ("" for
 	// the default agent-run lane, "cloud" for scripts/agent-cloud). Stop
 	// signals for a running job go to its lane's signal directory.
@@ -753,8 +761,10 @@ func DepBlocker(j Job, status, depBlock map[string]string) (string, string) {
 //     done. A done dep unblocks through the normal DepsMet gate — the job
 //     then runs, or waits in the queue for its remaining deps.
 //
-// Jobs parked for any other reason (nightly gate, manual stop) carry no
-// DepBlock and are never touched. The pass runs to a fixpoint, so a chain
+// Jobs parked for any other reason (nightly gate, manual stop, a hold)
+// carry no DepBlock and are never touched; the !Held guard in the unpark
+// branch keeps a held job parked until Release even if a state file ever
+// carries a stale DepBlock. The pass runs to a fixpoint, so a chain
 // A <- B <- C behind a failed head parks at every link, not only the one
 // next to the head. It uses setState directly so that sweeping never
 // re-enters itself through SetStatus. It does not reap dead owners
@@ -795,7 +805,7 @@ func (s *Store) SweepDeps() ([]Job, error) {
 					changed = append(changed, *j)
 					pass++
 				}
-			case j.Status == Parked && j.DepBlock != "":
+			case j.Status == Parked && j.DepBlock != "" && !j.Held:
 				if dep, _ := DepBlocker(*j, status, depBlock); dep == "" {
 					j.Status = Ready
 					j.DepBlock = ""
@@ -988,6 +998,59 @@ func (s *Store) SetStatus(id string, st State) error {
 	}
 	_, err := s.SweepDeps()
 	return err
+}
+
+// Hold takes a ready job out of the active queue (card ELR-1 M5.6d): the
+// owner holds it — it parks with Held set and the owner's reason (trimmed,
+// may be empty), and Next offers no held job until it is released. Only a
+// ready job can be held: a job that is parked (nightly, dep-blocked,
+// stopped), in flight or finished is out of the queue in its own way. The
+// job's Pin is cleared too (card m5-6c) — it left the owner's order with
+// the queue, and a released job must not reappear at a stale pinned
+// position.
+func (s *Store) Hold(id, reason string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if j.Status != Ready {
+		return fmt.Errorf("agentjob: job %s is %s, only a ready job can be held", id, j.Status)
+	}
+	st := j.State
+	st.Status = Parked
+	st.Held = true
+	st.HeldReason = strings.TrimSpace(reason)
+	if err := s.SetStatus(id, st); err != nil {
+		return err
+	}
+	j.Pin = 0
+	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+}
+
+// Release puts a held job back to ready (card ELR-1 M5.6d). It undoes
+// Store.Hold and nothing else: a held job with an unmet dependency comes
+// back ready and the sweep parks it again with DepBlock, exactly as for
+// any ready job. Every other job — ready, running, finished, or parked
+// for another reason (nightly, dep-block, stop) — is not held.
+func (s *Store) Release(id string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if j.Status != Parked || !j.Held {
+		return fmt.Errorf("agentjob: job %s is not held", id)
+	}
+	st := j.State
+	st.Status = Ready
+	st.Held = false
+	st.HeldReason = ""
+	return s.SetStatus(id, st)
 }
 
 // Pause transitions a running job to paused. It is idempotent: if the job
