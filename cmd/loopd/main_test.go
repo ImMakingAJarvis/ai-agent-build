@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -387,9 +388,12 @@ func chatDaemon(t *testing.T, cfg config.Config, eng engine.Engine, params sched
 		Store:    store,
 		Config:   cfg,
 		Params:   params,
-		Now:      time.Now,
-		Metrics:  m,
-		Redact:   red.Apply,
+		// Sched mirrors newDeps (card m5-6k): the queue view the
+		// handler serves runs sched.Explain over the same Params.
+		Sched:   params,
+		Now:     time.Now,
+		Metrics: m,
+		Redact:  red.Apply,
 	})
 	chat := func(ctx context.Context, class string, req engine.ChatRequest, emit func(engine.Chunk) error) error {
 		if _, err := l.Chat(ctx, class, req, emit); err != nil {
@@ -640,5 +644,119 @@ func TestChatParamsPassed(t *testing.T) {
 	}
 	if j.Status != agentjob.Ready {
 		t.Errorf("the build job is %q, want ready (a preemption rolls the tick back)", j.Status)
+	}
+}
+
+// gitRepo makes the git repo the task worktrees are cut from (a POST
+// /v1/tasks creates one per job): init, an identity and one committed
+// file — the same shape the API's submit tests use.
+func gitRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("init")
+	git("config", "user.email", "loopd-test@example.com")
+	git("config", "user.name", "loopd test")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "a.txt")
+	git("commit", "-m", "initial")
+	return repo
+}
+
+// postTaskID POSTs a task body to /v1/tasks and returns the created id,
+// failing the test on anything but a 201.
+func postTaskID(t *testing.T, base, body string) string {
+	t.Helper()
+	code, _, resp := doPost(t, base+"/v1/tasks", "Bearer test-token", body)
+	if code != http.StatusCreated {
+		t.Fatalf("POST /v1/tasks: got %d, want 201: %s", code, resp)
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(resp), &out); err != nil {
+		t.Fatalf("POST /v1/tasks: bad 201 body: %v: %s", err, resp)
+	}
+	if out.ID == "" {
+		t.Fatalf("POST /v1/tasks: the 201 body has no id: %s", resp)
+	}
+	return out.ID
+}
+
+// TestLoopdServesQueue (card m5-6k): the daemon over the fake engine
+// answers GET /v1/queue with the ready order the loop decides by. Two
+// jobs are submitted through POST /v1/tasks — the build one first, the
+// fix one second, the fix class set through the /priority endpoint the
+// milestone added (the submit body carries no class) — and the fix job
+// must lead even though it became ready last: only the loop's Sched
+// (sched.FromConfig) puts it ahead; ready age would not. Both are in
+// the queue array and every reason is non-empty.
+func TestLoopdServesQueue(t *testing.T) {
+	t.Setenv("LOOPD_REPO", gitRepo(t))
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir()) // the task worktrees land in a temp dir
+	cfg := config.Default()
+	cfg.Slots = []int{0, 1}
+	d, cfg, addr, _ := chatDaemon(t, cfg, fake.New(2), sched.FromConfig(cfg))
+
+	// The handler is served alone: run's scheduler would claim the
+	// ready jobs and start ticks on them, emptying the queue the test
+	// reads.
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: d.handler("test-token", addr)}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	waitServing(t, "http://"+addr)
+	base := "http://" + addr
+
+	idBuild := postTaskID(t, base, `{"title":"build job","instructions":"build the thing"}`)
+	idFix := postTaskID(t, base, `{"title":"fix job","instructions":"fix the thing"}`)
+	code, _, resp := doPost(t, base+"/v1/tasks/"+idFix+"/priority", "Bearer test-token", `{"class":"fix"}`)
+	if code != http.StatusNoContent {
+		t.Fatalf("POST /v1/tasks/%s/priority: got %d, want 204: %s", idFix, code, resp)
+	}
+
+	code, body := doGet(t, base+"/v1/queue", "Bearer test-token")
+	if code != http.StatusOK {
+		t.Fatalf("GET /v1/queue: got %d, want 200: %s", code, body)
+	}
+	var ans struct {
+		Queue []struct {
+			ID     string `json:"id"`
+			Class  string `json:"class"`
+			Reason string `json:"reason"`
+		} `json:"queue"`
+	}
+	if err := json.Unmarshal([]byte(body), &ans); err != nil {
+		t.Fatalf("GET /v1/queue: bad JSON: %v: %s", err, body)
+	}
+	if len(ans.Queue) != 2 {
+		t.Fatalf("the queue array has %d task(s), want both submitted tasks: %s", len(ans.Queue), body)
+	}
+	want := []string{idFix, idBuild} // the fix leads, though it became ready second
+	for i, q := range ans.Queue {
+		if q.ID != want[i] {
+			t.Errorf("queue position %d is %s, want %s: %s", i+1, q.ID, want[i], body)
+		}
+		if q.Reason == "" {
+			t.Errorf("queue position %d (%s) has an empty reason: %s", i+1, q.ID, body)
+		}
+	}
+	if ans.Queue[0].Class != agentjob.ClassFix {
+		t.Errorf("queue position 1's class is %q, want %q", ans.Queue[0].Class, agentjob.ClassFix)
+	}
+	if ans.Queue[1].Class != agentjob.ClassBuild {
+		t.Errorf("queue position 2's class is %q, want %q", ans.Queue[1].Class, agentjob.ClassBuild)
 	}
 }

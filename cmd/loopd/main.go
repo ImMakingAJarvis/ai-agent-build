@@ -85,8 +85,8 @@ type deps struct {
 	// closure, so it is set only when the loop is a real loop; the
 	// fakeLoop-based tests leave it nil, and the API then answers /v1/chat
 	// with 503 "chat is not served".
-	chat         func(ctx context.Context, class string, req engine.ChatRequest, emit func(engine.Chunk) error) error
-	metrics      *prometheus.Registry
+	chat    func(ctx context.Context, class string, req engine.ChatRequest, emit func(engine.Chunk) error) error
+	metrics *prometheus.Registry
 	// ownerDiscord is the owner's Discord id (the config's
 	// owner_discord_id): a POST /v1/tasks/{id}/approvals decided_by of the
 	// form discord:<id> must name it, or it is 403 (card ELR-109).
@@ -272,10 +272,14 @@ func newDeps(cfg config.Config) (deps, error) {
 		Store:    store,
 		Config:   cfg,
 		Params:   params,
-		Now:      time.Now,
-		Metrics:  m,
-		Redact:   red.Apply,
-		Hooks:    hooksRunner,
+		// Sched carries the same priorities the queue page reports
+		// (card m5-6k): Loop.Queue runs sched.Explain over it, so the
+		// daemon's GET /v1/queue shows the order the loop decides by.
+		Sched:   params,
+		Now:     time.Now,
+		Metrics: m,
+		Redact:  red.Apply,
+		Hooks:   hooksRunner,
 		Publish: func(jobID, typ string, data map[string]string) {
 			var raw []byte
 			if data != nil {
@@ -481,6 +485,18 @@ func (d deps) handler(token, listen string) http.Handler {
 		modelsFn = d.engineModels
 		alertsFn = d.engineAlerts
 	}
+	// Queue serves GET /v1/queue with the ready order the loop decides by
+	// (card m5-6k): the loop's Queue over its own Sched and the free slots
+	// the slot manager reports. It is a *loop.Loop method, so it is set
+	// only when the loop is a real loop (and a slot manager is present);
+	// the fakeLoop-based tests leave it nil, and the API then answers an
+	// empty queue.
+	var queueFn func() ([]sched.Entry, error)
+	if lp, ok := d.loop.(*loop.Loop); ok && d.slots != nil {
+		queueFn = func() ([]sched.Entry, error) {
+			return lp.Queue(d.freeSlots())
+		}
+	}
 	root.Handle("/", api.New(api.Deps{
 		Store:             d.store,
 		Runner:            d.runner,
@@ -498,8 +514,29 @@ func (d deps) handler(token, listen string) http.Handler {
 		Alerts:            alertsFn,
 		Chat:              d.chat,
 		ChatMaxBytes:      d.chatMaxBytes,
+		Queue:             queueFn,
 	}).Handler())
 	return root
+}
+
+// freeSlots is the number of slots the scheduler may start a tick in
+// right now (card m5-6k): the configured slots minus the ones a running
+// tick holds. The slot manager's Resident report is the source for both
+// halves — it has one entry per configured slot, and Running is true
+// while the slot runs a tick (its holder is set) — so the configured
+// count is len of the same list and no config is needed here. A nil
+// manager (a test-built deps) has no slots, so it answers 0.
+func (d deps) freeSlots() int {
+	if d.slots == nil {
+		return 0
+	}
+	free := 0
+	for _, r := range d.slots.Resident() {
+		if !r.Running {
+			free++
+		}
+	}
+	return free
 }
 
 // engineModels is the overview's models hook (card ELR-125, M4.8b): it
