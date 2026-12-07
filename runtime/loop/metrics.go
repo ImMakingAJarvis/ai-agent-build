@@ -22,6 +22,14 @@ const (
 	tickOutcomePreempted = "preempted"  // the tick was cancelled mid-stream (card M5.3e)
 )
 
+// The outcome labels of jarvis_loop_chat_total (card m5-5f).
+const (
+	chatOutcomeOK       = "ok"       // the reply streamed to the Done chunk
+	chatOutcomeBusy     = "busy"     // no slot came free within ChatWaitMs
+	chatOutcomeCanceled = "canceled" // the context ended before the reply
+	chatOutcomeError    = "error"    // anything else went wrong
+)
+
 // Metrics is the loop's Prometheus collectors, on a private registry.
 // Every collector here is touched by the loop's own code path; a loop
 // built with a nil *Metrics records nothing.
@@ -55,6 +63,16 @@ type Metrics struct {
 	OpsRunning prometheus.Gauge
 	// ReadyJobs is the number of jobs waiting in the ready list.
 	ReadyJobs prometheus.Gauge
+	// ChatTotal is one chat request per Chat call, labelled by the
+	// class ("chat" or "voice") and the outcome (ok, busy, canceled,
+	// error) — card m5-5f.
+	ChatTotal *prometheus.CounterVec
+	// ChatWaitSeconds is the time from the chat request to the slot
+	// lease (the whole wait for a busy chat), by class — card m5-5f.
+	ChatWaitSeconds *prometheus.HistogramVec
+	// ChatPreemptTotal counts the build ticks a chat took back to free
+	// a slot (card m5-5e) — card m5-5f.
+	ChatPreemptTotal prometheus.Counter
 }
 
 // NewMetrics builds and registers the loop's collectors on a fresh
@@ -103,11 +121,25 @@ func NewMetrics() (*Metrics, *prometheus.Registry) {
 			Name: "loopd_ready_jobs",
 			Help: "Jobs waiting in the ready list.",
 		}),
+		ChatTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "jarvis_loop_chat_total",
+			Help: "Chat requests answered by the loop, by class and outcome: ok, busy, canceled, error.",
+		}, []string{"class", "outcome"}),
+		ChatWaitSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "jarvis_loop_chat_wait_seconds",
+			Help:    "Time from a chat request to its slot lease; the whole wait for a busy chat.",
+			Buckets: []float64{.05, .25, 1, 3, 10, 30},
+		}, []string{"class"}),
+		ChatPreemptTotal: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "jarvis_loop_chat_preempt_total",
+			Help: "Build ticks a chat preempted to free a slot.",
+		}),
 	}
 	m.reg.MustRegister(
 		m.IdleWhileReadySeconds, m.TicksTotal, m.TickSeconds,
 		m.PromptTokens, m.OutputTokens, m.SnapshotSaves, m.SnapshotRestores,
 		m.WarmHits, m.OpsRunning, m.ReadyJobs,
+		m.ChatTotal, m.ChatWaitSeconds, m.ChatPreemptTotal,
 	)
 	return m, m.reg
 }
@@ -158,4 +190,26 @@ func (m *Metrics) countSnapshotSave() {
 		return
 	}
 	m.SnapshotSaves.Inc()
+}
+
+// chatDone records one finished chat request: its outcome (ok, busy,
+// canceled or error) under its class, and the wait — the time from the
+// request to the slot lease, or the whole wait for a busy chat (card
+// m5-5f). A nil receiver records nothing, so it is safe to call on
+// every return path of Loop.Chat.
+func (m *Metrics) chatDone(class, outcome string, wait time.Duration) {
+	if m == nil {
+		return
+	}
+	m.ChatTotal.WithLabelValues(class, outcome).Inc()
+	m.ChatWaitSeconds.WithLabelValues(class).Observe(wait.Seconds())
+}
+
+// chatPreempted records one build tick a chat took back to free a slot
+// (cards m5-5e, m5-5f). A nil receiver records nothing.
+func (m *Metrics) chatPreempted() {
+	if m == nil {
+		return
+	}
+	m.ChatPreemptTotal.Inc()
 }

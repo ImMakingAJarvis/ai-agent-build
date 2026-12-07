@@ -90,9 +90,27 @@ func (l *Loop) chatPreempt(class string) string {
 			})
 		}
 		// Card m5-5f bumps the chat-preemption metric here.
+		l.deps.Metrics.chatPreempted()
 		return p.Victim
 	}
 	return ""
+}
+
+// chatOutcome maps one Chat return to the outcome label of
+// jarvis_loop_chat_total (card m5-5f): ok for a nil error, busy for
+// ErrChatBusy, canceled when the context ended (ctx.Err() on any path),
+// and error for anything else.
+func chatOutcome(ctx context.Context, err error) string {
+	switch {
+	case err == nil:
+		return chatOutcomeOK
+	case errors.Is(err, ErrChatBusy):
+		return chatOutcomeBusy
+	case errors.Is(err, ctx.Err()):
+		return chatOutcomeCanceled
+	default:
+		return chatOutcomeError
+	}
 }
 
 // Chat answers one chat request on a slot of its own, beside the build
@@ -105,6 +123,7 @@ func (l *Loop) chatPreempt(class string) string {
 // LocalRunning, and writes nothing to the job store.
 func (l *Loop) Chat(ctx context.Context, class string, req engine.ChatRequest, emit func(engine.Chunk) error) (ChatResult, error) {
 	if !chatClasses[class] {
+		l.deps.Metrics.chatDone(class, chatOutcomeError, 0)
 		return ChatResult{}, fmt.Errorf("loop: chat class %q is not \"chat\" or \"voice\"", class)
 	}
 	// Shape the request for the chat path: cap the reply, cache the
@@ -133,16 +152,19 @@ func (l *Loop) Chat(ctx context.Context, class string, req engine.ChatRequest, e
 			break
 		}
 		if !errors.Is(err, slot.ErrNoSlot) {
+			l.deps.Metrics.chatDone(class, chatOutcome(ctx, err), l.deps.Now().Sub(start))
 			return ChatResult{}, err
 		}
 		if preempted == "" {
 			preempted = l.chatPreempt(class)
 		}
-		if l.deps.Now().Sub(start) >= time.Duration(l.deps.Config.ChatWaitMs)*time.Millisecond {
+		if d := l.deps.Now().Sub(start); d >= time.Duration(l.deps.Config.ChatWaitMs)*time.Millisecond {
+			l.deps.Metrics.chatDone(class, chatOutcomeBusy, d)
 			return ChatResult{}, ErrChatBusy
 		}
 		select {
 		case <-ctx.Done():
+			l.deps.Metrics.chatDone(class, chatOutcomeCanceled, l.deps.Now().Sub(start))
 			return ChatResult{}, ctx.Err()
 		case <-time.After(l.chatPoll):
 		}
@@ -158,6 +180,7 @@ func (l *Loop) Chat(ctx context.Context, class string, req engine.ChatRequest, e
 	stream, err := l.deps.Engine.Chat(ctx, req)
 	if err != nil {
 		l.deps.Slots.Release(lease, 0)
+		l.deps.Metrics.chatDone(class, chatOutcome(ctx, err), waited)
 		return ChatResult{}, err
 	}
 	var (
@@ -169,17 +192,20 @@ func (l *Loop) Chat(ctx context.Context, class string, req engine.ChatRequest, e
 		if err != nil {
 			stream.Close()
 			l.deps.Slots.Release(lease, 0)
+			l.deps.Metrics.chatDone(class, chatOutcome(ctx, err), waited)
 			return ChatResult{}, err
 		}
 		if err := emit(chunk); err != nil {
 			stream.Close()
 			l.deps.Slots.Release(lease, 0)
+			l.deps.Metrics.chatDone(class, chatOutcome(ctx, err), waited)
 			return ChatResult{}, err
 		}
 		if chunk.Err != nil {
 			// A mid-stream failure: the stream ends without a Done chunk.
 			stream.Close()
 			l.deps.Slots.Release(lease, 0)
+			l.deps.Metrics.chatDone(class, chatOutcome(ctx, chunk.Err), waited)
 			return ChatResult{}, chunk.Err
 		}
 		if chunk.Done {
@@ -188,6 +214,7 @@ func (l *Loop) Chat(ctx context.Context, class string, req engine.ChatRequest, e
 		}
 	}
 	l.deps.Slots.Release(lease, prompt+output)
+	l.deps.Metrics.chatDone(class, chatOutcomeOK, waited)
 	return ChatResult{
 		Slot:         lease.Slot,
 		Warm:         lease.Warm,

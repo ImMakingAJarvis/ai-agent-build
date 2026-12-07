@@ -8,6 +8,8 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -229,5 +231,130 @@ func TestMetricsIdleWhileReady(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(m.IdleWhileReadySeconds); got != 2 {
 		t.Errorf("idle_while_ready_seconds = %v, want 2", got)
+	}
+}
+
+// TestChatMetricsOutcomes: one chat per outcome — ok, error, busy and
+// canceled — and each is counted exactly once under its labels in
+// jarvis_loop_chat_total (card m5-5f).
+func TestChatMetricsOutcomes(t *testing.T) {
+	eng := fake.New(2)
+	l, _, _ := newChatEnv(t, eng)
+	m, _ := NewMetrics()
+	l.deps.Metrics = m
+	req := engine.ChatRequest{Messages: []engine.Message{{Role: "user", Content: chatKey}}}
+	emit := func(ch engine.Chunk) error { return nil }
+
+	// ok: a normal reply to the Done chunk.
+	eng.Script(chatKey, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "ok"},
+		PromptTokens: 10, OutputTokens: 5,
+	})
+	if _, err := l.Chat(context.Background(), "chat", req, emit); err != nil {
+		t.Fatalf("ok chat: %v", err)
+	}
+
+	// error: the emit fails, so the stream ends without a Done chunk.
+	eng.Script(chatKey, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "boom"},
+		PromptTokens: 10, OutputTokens: 5,
+	})
+	emitErr := errors.New("emit failed")
+	if _, err := l.Chat(context.Background(), "chat", req,
+		func(ch engine.Chunk) error { return emitErr }); !errors.Is(err, emitErr) {
+		t.Fatalf("error chat = %v, want the emit error", err)
+	}
+
+	// busy and canceled: both slots held by blocked build ticks.
+	if _, err := l.deps.Slots.Acquire(context.Background(), "b0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.deps.Slots.Acquire(context.Background(), "b1"); err != nil {
+		t.Fatal(err)
+	}
+	l.deps.Config.ChatWaitMs = 20
+	l.chatPoll = time.Millisecond
+	clk := &stepClock{now: time.Unix(0, 0), step: 5 * time.Millisecond}
+	l.deps.Now = clk.Now
+	if _, err := l.Chat(context.Background(), "chat", req, emit); !errors.Is(err, ErrChatBusy) {
+		t.Fatalf("busy chat = %v, want ErrChatBusy", err)
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := l.Chat(cctx, "chat", req, emit); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled chat = %v, want context.Canceled", err)
+	}
+
+	for _, outcome := range []string{chatOutcomeOK, chatOutcomeBusy, chatOutcomeCanceled, chatOutcomeError} {
+		if got := testutil.ToFloat64(m.ChatTotal.WithLabelValues("chat", outcome)); got != 1 {
+			t.Errorf("chat_total{class=\"chat\",outcome=%q} = %v, want 1", outcome, got)
+		}
+	}
+	if got := testutil.ToFloat64(m.ChatTotal.WithLabelValues("voice", chatOutcomeOK)); got != 0 {
+		t.Errorf("chat_total{class=\"voice\",outcome=\"ok\"} = %v, want 0 (no voice chats ran)", got)
+	}
+}
+
+// TestChatMetricsNilSafe: a nil *Metrics records nothing and does not
+// panic — the methods are safe to call, and a loop without metrics runs
+// its chat paths quietly (card m5-5f).
+func TestChatMetricsNilSafe(t *testing.T) {
+	var m *Metrics
+	m.chatDone("chat", chatOutcomeOK, time.Second)
+	m.chatPreempted()
+
+	eng := fake.New(2)
+	l, _, _ := newChatEnv(t, eng) // Deps.Metrics is nil
+	eng.Script(chatKey, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "ok"},
+		PromptTokens: 10, OutputTokens: 5,
+	})
+	if _, err := l.Chat(context.Background(), "chat",
+		engine.ChatRequest{Messages: []engine.Message{{Role: "user", Content: chatKey}}},
+		func(ch engine.Chunk) error { return nil }); err != nil {
+		t.Fatalf("Chat through a nil *Metrics: %v", err)
+	}
+}
+
+// TestChatWaitBuckets: the wait of a busy chat lands in the right
+// bucket — a 2s wait in the 3s bucket, not the 1s one (card m5-5f).
+func TestChatWaitBuckets(t *testing.T) {
+	eng := fake.New(2)
+	l, _, _ := newChatEnv(t, eng)
+	m, _ := NewMetrics()
+	l.deps.Metrics = m
+	// Both slots held: the chat will give up busy.
+	if _, err := l.deps.Slots.Acquire(context.Background(), "b0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.deps.Slots.Acquire(context.Background(), "b1"); err != nil {
+		t.Fatal(err)
+	}
+	// A 2s step clock and a 1s budget: the first poll finds 2s gone, so
+	// the whole wait — and the observed one — is exactly 2s.
+	l.deps.Config.ChatWaitMs = 1000
+	l.chatPoll = time.Millisecond
+	clk := &stepClock{now: time.Unix(0, 0), step: 2 * time.Second}
+	l.deps.Now = clk.Now
+	_, err := l.Chat(context.Background(), "chat",
+		engine.ChatRequest{Messages: []engine.Message{{Role: "user", Content: chatKey}}},
+		func(ch engine.Chunk) error { return nil })
+	if !errors.Is(err, ErrChatBusy) {
+		t.Fatalf("Chat = %v, want ErrChatBusy", err)
+	}
+	if err := testutil.CollectAndCompare(m.ChatWaitSeconds, strings.NewReader(`
+		# HELP jarvis_loop_chat_wait_seconds Time from a chat request to its slot lease; the whole wait for a busy chat.
+		# TYPE jarvis_loop_chat_wait_seconds histogram
+		jarvis_loop_chat_wait_seconds_bucket{class="chat",le="0.05"} 0
+		jarvis_loop_chat_wait_seconds_bucket{class="chat",le="0.25"} 0
+		jarvis_loop_chat_wait_seconds_bucket{class="chat",le="1"} 0
+		jarvis_loop_chat_wait_seconds_bucket{class="chat",le="3"} 1
+		jarvis_loop_chat_wait_seconds_bucket{class="chat",le="10"} 1
+		jarvis_loop_chat_wait_seconds_bucket{class="chat",le="30"} 1
+		jarvis_loop_chat_wait_seconds_bucket{class="chat",le="+Inf"} 1
+		jarvis_loop_chat_wait_seconds_sum{class="chat"} 2
+		jarvis_loop_chat_wait_seconds_count{class="chat"} 1
+	`)); err != nil {
+		t.Errorf("chat_wait_seconds after a 2s busy wait: %v", err)
 	}
 }
