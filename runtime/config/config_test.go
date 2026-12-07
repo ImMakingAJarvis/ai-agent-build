@@ -330,3 +330,68 @@ func TestInstructionFilesEmptyEntryRejected(t *testing.T) {
 		t.Errorf("Validate() with a non-empty entry = %v, want nil", err)
 	}
 }
+
+func TestSchedDefaults(t *testing.T) {
+	c := Default()
+	want := map[string]int{"voice": 100, "chat": 90, "fix": 70, "build": 50, "background": 20}
+	if !reflect.DeepEqual(c.Sched.Priorities, want) {
+		t.Errorf("Sched.Priorities = %v, want %v", c.Sched.Priorities, want)
+	}
+	if got, want := c.Sched.AgingPerMinute, 0.5; got != want {
+		t.Errorf("Sched.AgingPerMinute = %v, want %v", got, want)
+	}
+	if got, want := c.Sched.ReservationFloor, 90; got != want {
+		t.Errorf("Sched.ReservationFloor = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with sched keys does not validate: %v", err)
+	}
+}
+
+// TestSchedOverlayKeepsOtherClasses (card M5.1a): a file that sets only
+// {voice: 95} must keep the other four classes. The decoder merges a
+// partial mapping into the existing map (Load also re-merges any default
+// class the file did not set, which is what an explicit null would
+// otherwise wipe), so only the named class changes.
+func TestSchedOverlayKeepsOtherClasses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("sched:\n  priorities:\n    voice: 95\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.Sched.Priorities["voice"], 95; got != want {
+		t.Errorf("voice = %d, want %d", got, want)
+	}
+	for class, want := range map[string]int{"chat": 90, "fix": 70, "build": 50, "background": 20} {
+		if got := c.Sched.Priorities[class]; got != want {
+			t.Errorf("%s = %d, want %d (a file that sets one class keeps the others)", class, got, want)
+		}
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for a partial priorities overlay", err)
+	}
+}
+
+func TestSchedValidateRejects(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{"negative priority", func(c *Config) { c.Sched.Priorities["fix"] = -1 }},
+		{"negative aging", func(c *Config) { c.Sched.AgingPerMinute = -0.5 }},
+		{"floor 0", func(c *Config) { c.Sched.ReservationFloor = 0 }},
+		{"missing background", func(c *Config) { delete(c.Sched.Priorities, "background") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			tc.mutate(&c)
+			if err := c.Validate(); err == nil {
+				t.Errorf("Validate() = nil, want an error for %s", tc.name)
+			}
+		})
+	}
+}

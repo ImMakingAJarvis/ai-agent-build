@@ -82,6 +82,18 @@ type Config struct {
 	Discord struct {
 		Approver bool `yaml:"approver"`
 	} `yaml:"discord"`
+	// Sched is the priority and ageing of queued work (card M5.1a):
+	// Priorities is the base priority per class, AgingPerMinute adds to a
+	// task's priority for every minute it has been waiting, and
+	// ReservationFloor is the lowest reservation threshold — the aging cap
+	// is ReservationFloor - 1, so aged work never climbs into the
+	// reserved band. Card M5.2 will derive the floor from a reservations
+	// list and replace this key.
+	Sched struct {
+		Priorities       map[string]int `yaml:"priorities"`
+		AgingPerMinute   float64        `yaml:"aging_per_minute"`
+		ReservationFloor int            `yaml:"reservation_floor"`
+	} `yaml:"sched"`
 }
 
 // PermRule is one allow or deny rule from the permissions config. Tool is
@@ -123,6 +135,15 @@ func Default() Config {
 	c.Loopd.Listen = ":9110"
 	c.Workspace.Root = "/var/lib/jarvis/workspaces"
 	c.Workspace.Repo = "/home/agent/ai-agent-build"
+	c.Sched.Priorities = map[string]int{
+		"voice":      100,
+		"chat":       90,
+		"fix":        70,
+		"build":      50,
+		"background": 20,
+	}
+	c.Sched.AgingPerMinute = 0.5
+	c.Sched.ReservationFloor = 90
 	return c
 }
 
@@ -146,6 +167,21 @@ func Load(path string) (Config, error) {
 			return c, nil // empty file: all defaults
 		}
 		return Default(), fmt.Errorf("config %s: %w", path, err)
+	}
+	// What the decoder actually does with sched.priorities (card M5.1a):
+	// a partial mapping merges into the existing map, so a file that sets
+	// only {voice: 95} keeps the other four default classes on its own —
+	// but an explicit null resets the map to nil and the defaults are
+	// lost. Merge back any default class the file did not set either way,
+	// so a partial priorities list only ever overrides the classes it
+	// names and the five defaults are always present after Load.
+	if c.Sched.Priorities == nil {
+		c.Sched.Priorities = map[string]int{}
+	}
+	for class, base := range Default().Sched.Priorities {
+		if _, ok := c.Sched.Priorities[class]; !ok {
+			c.Sched.Priorities[class] = base
+		}
 	}
 	return c, nil
 }
@@ -237,6 +273,31 @@ func (c Config) Validate() error {
 	}
 	if err := validatePermRules("deny", c.Permissions.Deny); err != nil {
 		return err
+	}
+	for class, p := range c.Sched.Priorities {
+		if p < 0 {
+			return fmt.Errorf("sched.priorities.%s: %d is negative", class, p)
+		}
+	}
+	if c.Sched.AgingPerMinute < 0 {
+		return fmt.Errorf("sched.aging_per_minute: %v is negative", c.Sched.AgingPerMinute)
+	}
+	if c.Sched.ReservationFloor < 1 {
+		return fmt.Errorf("sched.reservation_floor: %d must be at least 1", c.Sched.ReservationFloor)
+	}
+	if _, ok := c.Sched.Priorities["background"]; !ok {
+		return fmt.Errorf("sched.priorities: missing the default class %q", "background")
+	}
+	// The aging cap (reservation_floor - 1) must never sit under a base
+	// priority of a class below the floor: such a class could never age
+	// above its own base (card M5.1a). For integer priorities the check
+	// holds by construction; it is written down so a future non-integer
+	// or derived floor (card M5.2) cannot break the invariant silently.
+	for class, p := range c.Sched.Priorities {
+		if p < c.Sched.ReservationFloor && p > c.Sched.ReservationFloor-1 {
+			return fmt.Errorf("sched.priorities.%s: %d is above the cap %d (sched.reservation_floor - 1)",
+				class, p, c.Sched.ReservationFloor-1)
+		}
 	}
 	return nil
 }
