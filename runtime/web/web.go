@@ -9,7 +9,8 @@
 // local timezone.
 //
 // Page templates build on templates/layout.html: the layout's header
-// (title, the Overview | Waiting nav, the as-of stamp) wraps a "content"
+// (title, the Overview | Waiting | Queue nav, the as-of stamp) wraps a
+// "content"
 // block it defines with a placeholder, and a page template redefines
 // "content" (a template parsed later wins, so the page's content
 // replaces the placeholder). Each page that redefines "content" keeps
@@ -75,13 +76,15 @@ type PageData struct {
 
 // New builds the web shell's root handler (card ELR-126): a mux for the
 // Overview page (/ui/, card ELR-127), the Waiting page (/ui/waiting,
-// card ELR-128), the embedded static files (/ui/static/) and the event
-// proxy (/ui/events), wrapped in LoopbackOnly. The more specific
-// /ui/waiting pattern wins over the /ui/ subtree.
+// card ELR-128), the Queue page (/ui/queue, card m5-6m), the embedded
+// static files (/ui/static/) and the event proxy (/ui/events), wrapped
+// in LoopbackOnly. The more specific /ui/waiting and /ui/queue patterns
+// win over the /ui/ subtree.
 func New(c Client) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /ui/", overviewPage{client: c})
 	mux.Handle("GET /ui/waiting", waitingPage{client: c})
+	mux.Handle("GET /ui/queue", queuePage{client: c})
 	mux.Handle("GET /ui/static/", http.StripPrefix("/ui/static/", http.FileServerFS(staticFiles)))
 	mux.HandleFunc("GET /ui/events", eventsProxy{client: c}.ServeHTTP)
 	return LoopbackOnly(mux)
