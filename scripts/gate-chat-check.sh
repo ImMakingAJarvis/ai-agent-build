@@ -79,7 +79,7 @@ curl -fsS --max-time 5 "$LOOPD_URL/healthz" >/dev/null \
 echo "gate-chat-check: submitting the build task"
 task_body=$(jq -n --arg ws "$scratch" '{
     title: "M5.5 gate: chat during a build",
-    instructions: "write the numbers 1 to 300, one per line, to /tmp/gate-chat-count.txt using the shell tool, then read it back",
+    instructions: "write the numbers 1 to 300, one per line, to gate-chat-count.txt in the working directory using the shell tool (end the command with && wc -l gate-chat-count.txt so it prints something), then read it back",
     workspace: $ws
 }')
 http_code=$(curl -sS --max-time 15 -o "$tmp/task" -w '%{http_code}' \

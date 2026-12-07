@@ -876,6 +876,18 @@ services:
       # /.local/share/jarvis — pin it at the mount point.
       HOME: /home/agent
       LOOPD_ADDR: ":9110"
+      # The runtime config (config/runtime.yaml, mounted below): slots
+      # [0,1] and chat_slot 1 for the engine's two parallel slots.
+      LOOPD_CONFIG: /etc/jarvis/runtime.yaml
+      # The repo the task worktrees are cut from: only its .git is
+      # mounted (below), at the host path, so the worktree gitdir links
+      # resolve the same on both sides.
+      LOOPD_REPO: /home/agent/ai-agent-build
+      # Docker creates the mount's parent dir as root, so git sees the
+      # repo as another user's: trust that one path.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: /home/agent/ai-agent-build
       # Read-only rootfs (ELR-105): the Go caches sit on the /tmp tmpfs
       # so in-container builds and tests keep working.
       GOCACHE: /tmp/gocache
@@ -910,6 +922,9 @@ services:
       # default $JARVIS_DISCORD_ENV path. Names only — no values in the
       # compose file or the image (the Plane keys come from env_file).
       - /home/agent/.config/jarvis/discord.env:/home/agent/.config/jarvis/discord.env:ro
+      # The runtime config (LOOPD_CONFIG above), from this repo.
+      - ./config/runtime.yaml:/etc/jarvis/runtime.yaml:ro
+      - /home/agent/ai-agent-build/.git:/home/agent/ai-agent-build/.git
     # loopd.shutdown_grace_seconds (default 60) + 10s headroom for the
     # HTTP shutdown and the lock release. Raise it with the config if
     # the grace is raised.

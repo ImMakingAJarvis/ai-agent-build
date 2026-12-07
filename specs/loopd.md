@@ -527,6 +527,13 @@ guard (ELR-99, M4.1g) runs first: it asks the running daemon
 `running_ops` is not empty, unless `--force` is given (which names the
 ops and goes ahead). When the daemon is not reachable — or the token
 file is missing, so it cannot be up — the install proceeds.
+On the box the compose service mounts `config/runtime.yaml` (slots
+`[0, 1]`, `chat_slot` 1, `engine.url` `http://jarvis-engine:11434`) at
+`/etc/jarvis/runtime.yaml` via `LOOPD_CONFIG`, and the repo's `.git`
+(`LOOPD_REPO`, plus a `safe.directory` through `GIT_CONFIG_*`) so task
+branches can be cut. Bring it up in the `ai-agent-build` compose project
+(`COMPOSE_PROJECT_NAME=ai-agent-build`), so it shares a network with
+the engine, chat and voice. Gate: `docs/runtime/gate-chat.md`.
 Before the first `up`, the writable mount sources must exist on the
 host owned by the agent user (`/var/lib/jarvis/workspaces`,
 `/var/lib/jarvis/slots`): Docker creates a missing bind source

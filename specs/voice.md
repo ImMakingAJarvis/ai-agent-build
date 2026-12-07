@@ -111,6 +111,12 @@ streaming of run_tool_loop against a local fake SSE server.
 
 ## Failure modes
 
+- Stale `/opt/jarvis-voice` (found 2026-12-07, m5-5p): the code is
+  bind-mounted from the host, so a merged change does nothing until it is
+  copied there. `/chat` kept bypassing the runtime (`class="voice"` never
+  moved) until the copy; `/chat` goes through loopd only when the request
+  names a `model`, otherwise `resolve_llm` may send it to the iGPU. With
+  loopd stopped `/chat` still answers through the engine.
 - Mic never worked: buffer size, sample rate, binary frames, raw PCM (5
   bugs, 2026-10-27 PR #69).
 - HTTPS dropped by containerization → browser blocks the mic silently

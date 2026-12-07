@@ -1,0 +1,9 @@
+# loopd runtime config (LOOPD_CONFIG; mounted read-only into the loopd
+# container at /etc/jarvis/runtime.yaml). Keys: specs/loopd.md.
+# The brain engine runs --parallel 2: slot 0 is the build slot, slot 1 is
+# the reserved chat slot (docs/runtime/chat.md, gate: docs/runtime/gate-chat.md).
+slots: [0, 1]
+chat_slot: 1
+# The engine is a sibling container on the compose network, not loopback.
+engine:
+  url: http://jarvis-engine:11434
