@@ -1,0 +1,69 @@
+package sched
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
+)
+
+func TestFromConfigDefaults(t *testing.T) {
+	c := config.Default()
+	p := FromConfig(c)
+	want := map[string]int{
+		"voice":      100,
+		"chat":       90,
+		"fix":        70,
+		"build":      50,
+		"background": 20,
+	}
+	for class, base := range want {
+		if got := Base(p, class); got != base {
+			t.Errorf("Base(%q) = %d, want %d (config default)", class, got, base)
+		}
+	}
+	if got := Cap(p); got != 89 {
+		t.Errorf("Cap() = %d, want 89 (default reservation floor 90 - 1)", got)
+	}
+	if got := p.AgingPerMinute; got != 0.5 {
+		t.Errorf("AgingPerMinute = %v, want 0.5 (config default)", got)
+	}
+}
+
+func TestFromConfigCopiesMap(t *testing.T) {
+	c := config.Default()
+	p := FromConfig(c)
+	p.Priorities["voice"] = 1
+	p.Priorities["newclass"] = 5
+	delete(p.Priorities, "build")
+	if got := c.Sched.Priorities["voice"]; got != 100 {
+		t.Errorf("config voice = %d after mutating the Params map, want 100", got)
+	}
+	if _, ok := c.Sched.Priorities["build"]; !ok {
+		t.Error("config lost \"build\" after deleting it from the Params map")
+	}
+	if _, ok := c.Sched.Priorities["newclass"]; ok {
+		t.Error("config gained \"newclass\" after adding it to the Params map")
+	}
+	if got := len(c.Sched.Priorities); got != 5 {
+		t.Errorf("config has %d classes after mutating the Params map, want 5", got)
+	}
+}
+
+func TestTableOrderAndFormat(t *testing.T) {
+	now := t0.Add(30 * time.Minute)
+	// Given out of order on purpose: the lines must come back in
+	// Decide's order, best first.
+	ready := []Task{
+		{ID: "b1", Class: "build", ReadySince: t0},                     // 50 + 30 = 80
+		{ID: "g1", Class: "background", ReadySince: t0},                // 20 + 30 = 50
+		{ID: "f1", Class: "fix", ReadySince: t0.Add(10 * time.Minute)}, // 70 + 20 = 90 -> 89
+	}
+	want := "f1 fix base=70 effective=89.0\n" +
+		"b1 build base=50 effective=80.0\n" +
+		"g1 background base=20 effective=50.0\n" +
+		"cap=89 aging_per_minute=1.0\n"
+	if got := p0.Table(now, ready); got != want {
+		t.Errorf("Table() =\n%s\nwant\n%s", got, want)
+	}
+}
