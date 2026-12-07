@@ -15,6 +15,7 @@ import (
 	"sort"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 )
@@ -69,6 +70,14 @@ type Deps struct {
 	// /v1/models fetch fails. nil adds none; the built-in alerts (draining,
 	// a lost op, an approval past its remind time) are computed regardless.
 	Alerts func() []Alert
+	// Chat answers POST /v1/chat (card m5-5g): one streamed chat turn,
+	// mapped from the OpenAI chat-completions body (chat.go). cmd/loopd
+	// wires it to Loop.Chat, mapping loop.ErrChatBusy onto ErrChatBusy
+	// (card m5-5i). nil answers 503 {"error":"chat is not served"}.
+	Chat func(ctx context.Context, class string, req engine.ChatRequest, emit func(engine.Chunk) error) error
+	// ChatMaxBytes caps the POST /v1/chat body (card m5-5g); 0 means
+	// the default of 262144.
+	ChatMaxBytes int64
 }
 
 // Server is loopd's HTTP server: the read and write sides of the API
@@ -118,6 +127,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/tasks/{id}/approvals", s.handleListApprovals)
 	mux.HandleFunc("GET /v1/overview", s.handleOverview)
 	mux.HandleFunc("GET /v1/waiting", s.handleWaiting)
+	mux.HandleFunc("POST /v1/chat", s.handleChat)
 	return Guard(s.deps.Token, mux)
 }
 
