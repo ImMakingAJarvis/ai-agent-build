@@ -23,6 +23,13 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
 )
 
+// ErrPreempted is the context cause a preempted tick's model round is
+// cancelled with (card M5.3e), and the error tick returns for it: the
+// partial reply is discarded (no message, no op, no token count), the
+// slot goes back with the pre-tick token count, the job goes back to
+// ready, and Step leaves it in the ready list.
+var ErrPreempted = errors.New("loop: tick preempted")
+
 // emptyReplyNote is the user message appended after a tick whose reply
 // has neither text nor tool calls (card ELR-88): the job is not done,
 // the model gets one more try, and the guard in Step fails it if the
@@ -130,6 +137,27 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 		return err // no slot, no tick: nothing to record
 	}
 
+	// The tick is preemptable while it is in its model round (card
+	// M5.3e): the derived context is registered under the job, so
+	// Preempt can cancel it with cause ErrPreempted. The registration
+	// also drops right after ask returns — a tick past the model round
+	// cannot be preempted, its reply is checkpointed or being
+	// checkpointed — and the defer keeps the map honest on the return
+	// paths before ask.
+	ctx, cancel := context.WithCancelCause(ctx)
+	l.preemptMu.Lock()
+	if l.preempt == nil {
+		l.preempt = make(map[string]context.CancelCauseFunc)
+	}
+	l.preempt[jobID] = cancel
+	l.preemptMu.Unlock()
+	defer func() {
+		l.preemptMu.Lock()
+		delete(l.preempt, jobID)
+		l.preemptMu.Unlock()
+		cancel(nil)
+	}()
+
 	// The tick is recorded when it ends, by which time the outcome is
 	// known (final, tool_calls, error). A closure: defer evaluates its
 	// arguments when the defer statement runs, so a plain call would
@@ -171,7 +199,21 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 
 	// Ask the model and read the stream to the Done chunk.
 	reply, promptTok, outputTok, err := l.ask(ctx, jobID, lease.Slot)
+	// The model round is over: the tick is no longer preemptable.
+	l.preemptMu.Lock()
+	delete(l.preempt, jobID)
+	l.preemptMu.Unlock()
 	if err != nil {
+		if errors.Is(context.Cause(ctx), ErrPreempted) {
+			// A preemption (card M5.3e): nothing of the partial reply is
+			// recorded — no message, no op, no token count, and no
+			// runtime note. The slot goes back with the pre-tick count
+			// and the job goes back to ready; Step keeps it in the
+			// ready list.
+			outcome = tickOutcomePreempted
+			giveBack()
+			return ErrPreempted
+		}
 		// The model round could not be used (card ELR-88): before the job
 		// goes back to ready, leave the model one note about it, so the
 		// next tick can answer the failure instead of just retrying blind.

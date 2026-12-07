@@ -121,6 +121,14 @@ type Loop struct {
 	// A job that has not been prompted yet is simply absent.
 	instrMu   sync.Mutex
 	instrText map[string]string
+
+	// preemptMu guards preempt: the cancel function of each job whose
+	// tick is in its model round (card M5.3e). The tick registers it
+	// right after Acquire and unregisters it right after ask returns,
+	// so Preempt can cancel only a mid-stream tick — never one whose
+	// reply is already checkpointed or being checkpointed.
+	preemptMu sync.Mutex
+	preempt   map[string]context.CancelCauseFunc
 }
 
 // New returns a Loop with its collaborators. Now defaults to time.Now.
@@ -129,6 +137,22 @@ func New(d Deps) *Loop {
 		d.Now = time.Now
 	}
 	return &Loop{deps: d}
+}
+
+// Preempt cancels jobID's running tick with cause ErrPreempted (card
+// M5.3e): true when a tick is in its model round and was cancelled,
+// false when the job has no tick in its model round — an unknown job,
+// or a tick already past ask, whose reply is checkpointed or being
+// checkpointed.
+func (l *Loop) Preempt(jobID string) bool {
+	l.preemptMu.Lock()
+	cancel, ok := l.preempt[jobID]
+	l.preemptMu.Unlock()
+	if !ok {
+		return false
+	}
+	cancel(ErrPreempted)
+	return true
 }
 
 // markOpStarted records that this process started the op in the Runner
@@ -697,8 +721,10 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	l.mu.Lock()
 	l.inTick = false
 	switch {
-	case errors.Is(err, slot.ErrNoSlot):
-		// Nothing ran; the job stays first in the list.
+	case errors.Is(err, slot.ErrNoSlot), errors.Is(err, ErrPreempted):
+		// Nothing ran (no slot), or the tick was preempted mid-stream
+		// and rolled back (card M5.3e): not an error, the job stays
+		// first in the ready list.
 		l.afterTickLocked()
 		l.deps.Metrics.setReadyJobs(len(l.ready))
 		l.mu.Unlock()

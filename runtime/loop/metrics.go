@@ -19,6 +19,7 @@ const (
 	tickOutcomeFinal     = "final"      // no tool call: the job is done
 	tickOutcomeToolCalls = "tool_calls" // the job waits on the calls
 	tickOutcomeError     = "error"      // the model round did not finish
+	tickOutcomePreempted = "preempted"  // the tick was cancelled mid-stream (card M5.3e)
 )
 
 // Metrics is the loop's Prometheus collectors, on a private registry.
@@ -32,7 +33,7 @@ type Metrics struct {
 	// exists to keep small.
 	IdleWhileReadySeconds prometheus.Counter
 	// TicksTotal is one model round per tick, labelled by outcome
-	// (final, tool_calls, error).
+	// (final, tool_calls, error, preempted).
 	TicksTotal *prometheus.CounterVec
 	// TickSeconds is the wall time of one tick: slot acquisition, the
 	// model round, and the checkpoint.
@@ -67,7 +68,7 @@ func NewMetrics() (*Metrics, *prometheus.Registry) {
 		}),
 		TicksTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "loopd_ticks_total",
-			Help: "Model rounds run by the loop, by outcome: final, tool_calls, error.",
+			Help: "Model rounds run by the loop, by outcome: final, tool_calls, error, preempted.",
 		}, []string{"outcome"}),
 		TickSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "loopd_tick_seconds",
@@ -111,10 +112,10 @@ func NewMetrics() (*Metrics, *prometheus.Registry) {
 	return m, m.reg
 }
 
-// recordTick records one tick: its outcome (final, tool_calls or error),
-// its wall time, and the tokens the model round consumed; warm and
-// restored mark the lease the tick ran under. A nil receiver records
-// nothing, so it is safe to call through a nil Deps.Metrics.
+// recordTick records one tick: its outcome (final, tool_calls, error or
+// preempted), its wall time, and the tokens the model round consumed;
+// warm and restored mark the lease the tick ran under. A nil receiver
+// records nothing, so it is safe to call through a nil Deps.Metrics.
 func (m *Metrics) recordTick(outcome string, d time.Duration, promptTokens, outputTokens int, warm, restored bool) {
 	if m == nil {
 		return
