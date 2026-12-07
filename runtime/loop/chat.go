@@ -11,9 +11,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
 )
 
@@ -40,11 +42,58 @@ type ChatResult struct {
 // and for card m5-5e; it changes nothing else here.
 var chatClasses = map[string]bool{"chat": true, "voice": true}
 
-// chatPreempt is offered a chance to free a slot for the chat when none
-// is free (card m5-5d). It is a no-op in this card and returns "" — card
-// m5-5e makes it preempt a build tick and return that job's id, which
-// Chat then reports in ChatResult.Preempted.
-func (l *Loop) chatPreempt(class string) string { return "" }
+// chatPreempt tries to free a slot for the chat by taking one back from
+// a running tick (card m5-5e). It offers the ready 'chat' candidate to
+// sched.Preempt against the ticks in their model round (l.ticking) and
+// the loop's swap budget (l.swaps); when sched names a preemption whose
+// candidate is 'chat', it cancels the victim's tick with Preempt,
+// records the swap in the budget (a reserved preemption spends none),
+// publishes the 'chat.preempt' event and returns the victim's job id —
+// which Chat reports in ChatResult.Preempted. It returns "" when
+// nothing may be taken: Deps.Params is zero (preemption not configured),
+// sched.Preempt names no chat preemption, or the victim's tick was no
+// longer in its model round when Preempt reached it.
+func (l *Loop) chatPreempt(class string) string {
+	if l.deps.Params.Priorities == nil {
+		return ""
+	}
+	now := l.deps.Now()
+	cands := []sched.Candidate{{Task: sched.Task{ID: "chat", Class: class, ReadySince: now}}}
+	l.preemptMu.Lock()
+	var running []sched.Running
+	for id, ti := range l.ticking {
+		running = append(running, sched.Running{Task: id, Slot: ti.Slot, Class: ti.Class, StartedAt: ti.StartedAt})
+	}
+	swaps := l.swaps
+	l.preemptMu.Unlock()
+	var slots []sched.Slot
+	for _, r := range l.deps.Slots.Resident() {
+		slots = append(slots, sched.Slot{ID: r.Slot})
+	}
+	for _, p := range sched.Preempt(l.deps.Params, now, cands, running, slots, swaps) {
+		if p.Candidate != "chat" {
+			continue
+		}
+		if !l.Preempt(p.Victim) {
+			return ""
+		}
+		if !p.Reserved {
+			l.preemptMu.Lock()
+			l.swaps = sched.RecordSwap(l.deps.Params, now, l.swaps, p.Slot)
+			l.preemptMu.Unlock()
+		}
+		if l.deps.Publish != nil {
+			l.deps.Publish(p.Victim, "chat.preempt", map[string]string{
+				"job":   p.Victim,
+				"slot":  strconv.Itoa(p.Slot),
+				"class": class,
+			})
+		}
+		// Card m5-5f bumps the chat-preemption metric here.
+		return p.Victim
+	}
+	return ""
+}
 
 // Chat answers one chat request on a slot of its own, beside the build
 // ticks (card m5-5d). class must be "chat" or "voice". The reply is
@@ -67,8 +116,11 @@ func (l *Loop) Chat(ctx context.Context, class string, req engine.ChatRequest, e
 	req.CachePrompt = true
 
 	// Wait for a slot: the reserved chat slot first. When none is free,
-	// chatPreempt is offered a chance to free one (a no-op until card
-	// m5-5e) before the next poll. Time comes from l.deps.Now.
+	// chatPreempt is offered a chance to free one by preempting a build
+	// tick (card m5-5e) before the next poll — once it has taken a
+	// victim the calls stop, so a second poll cannot take a second tick
+	// back while the first one is still giving its slot back. Time comes
+	// from l.deps.Now.
 	var (
 		lease     slot.Lease
 		preempted string
@@ -83,7 +135,9 @@ func (l *Loop) Chat(ctx context.Context, class string, req engine.ChatRequest, e
 		if !errors.Is(err, slot.ErrNoSlot) {
 			return ChatResult{}, err
 		}
-		preempted = l.chatPreempt(class)
+		if preempted == "" {
+			preempted = l.chatPreempt(class)
+		}
 		if l.deps.Now().Sub(start) >= time.Duration(l.deps.Config.ChatWaitMs)*time.Millisecond {
 			return ChatResult{}, ErrChatBusy
 		}

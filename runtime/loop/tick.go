@@ -137,23 +137,41 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 		return err // no slot, no tick: nothing to record
 	}
 
+	job, err := l.deps.Store.Get(jobID)
+	if err != nil {
+		l.deps.Slots.Release(lease, 0)
+		return err
+	}
+	oldTokens := job.State.Tokens
+
 	// The tick is preemptable while it is in its model round (card
 	// M5.3e): the derived context is registered under the job, so
 	// Preempt can cancel it with cause ErrPreempted. The registration
 	// also drops right after ask returns — a tick past the model round
 	// cannot be preempted, its reply is checkpointed or being
-	// checkpointed — and the defer keeps the map honest on the return
-	// paths before ask.
+	// checkpointed — and the defer keeps the maps honest on the return
+	// paths before ask. ticking records what chatPreempt (card m5-5e)
+	// sees: the class ('build' when the spec has none), the slot and
+	// the start time.
 	ctx, cancel := context.WithCancelCause(ctx)
 	l.preemptMu.Lock()
 	if l.preempt == nil {
 		l.preempt = make(map[string]context.CancelCauseFunc)
 	}
 	l.preempt[jobID] = cancel
+	if l.ticking == nil {
+		l.ticking = make(map[string]tickInfo)
+	}
+	class := job.Spec.Class
+	if class == "" {
+		class = agentjob.ClassBuild
+	}
+	l.ticking[jobID] = tickInfo{Class: class, Slot: lease.Slot, StartedAt: start}
 	l.preemptMu.Unlock()
 	defer func() {
 		l.preemptMu.Lock()
 		delete(l.preempt, jobID)
+		delete(l.ticking, jobID)
 		l.preemptMu.Unlock()
 		cancel(nil)
 	}()
@@ -170,13 +188,6 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 	defer func() {
 		l.deps.Metrics.recordTick(outcome, l.deps.Now().Sub(start), promptTok, outputTok, lease.Warm, lease.Restored)
 	}()
-
-	job, err := l.deps.Store.Get(jobID)
-	if err != nil {
-		l.deps.Slots.Release(lease, 0)
-		return err
-	}
-	oldTokens := job.State.Tokens
 
 	// giveBack rolls the tick back when the model round does not finish:
 	// the slot goes back with the tokens the job had BEFORE this tick,
@@ -202,6 +213,7 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 	// The model round is over: the tick is no longer preemptable.
 	l.preemptMu.Lock()
 	delete(l.preempt, jobID)
+	delete(l.ticking, jobID)
 	l.preemptMu.Unlock()
 	if err != nil {
 		if errors.Is(context.Cause(ctx), ErrPreempted) {

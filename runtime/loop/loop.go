@@ -32,6 +32,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/tools"
 )
@@ -53,6 +54,11 @@ type Deps struct {
 	Rules   perm.Rules
 	Store   *agentjob.Store
 	Config  config.Config
+	// Params carries the preemption rules chatPreempt consults to take a
+	// slot back from a running tick (card m5-5e). A zero value — in
+	// particular a nil Priorities map — means "never preempt", so a loop
+	// built without it behaves as before.
+	Params  sched.Params
 	Now     func() time.Time
 	Metrics *Metrics
 	// Redact scrubs secrets from a finished op's output and error
@@ -126,13 +132,29 @@ type Loop struct {
 	instrMu   sync.Mutex
 	instrText map[string]string
 
-	// preemptMu guards preempt: the cancel function of each job whose
-	// tick is in its model round (card M5.3e). The tick registers it
-	// right after Acquire and unregisters it right after ask returns,
-	// so Preempt can cancel only a mid-stream tick — never one whose
-	// reply is already checkpointed or being checkpointed.
+	// preemptMu guards preempt, ticking and swaps: the cancel function
+	// of each job whose tick is in its model round (card M5.3e). The
+	// tick registers it right after Acquire and unregisters it right
+	// after ask returns, so Preempt can cancel only a mid-stream tick —
+	// never one whose reply is already checkpointed or being
+	// checkpointed. ticking holds, under the same lock, what chatPreempt
+	// (card m5-5e) knows about each such tick, and swaps is the loop's
+	// swap budget (sched.Swaps), recorded on every non-reserved
+	// preemption the chat takes.
 	preemptMu sync.Mutex
 	preempt   map[string]context.CancelCauseFunc
+	ticking   map[string]tickInfo
+	swaps     sched.Swaps
+}
+
+// tickInfo is what chatPreempt (card m5-5e) knows about one tick that is
+// in its model round: the job's class (the Spec's, 'build' when the spec
+// has none), the slot the tick runs in, and when it started (the tick's
+// start, as Deps.Now saw it).
+type tickInfo struct {
+	Class     string
+	Slot      int
+	StartedAt time.Time
 }
 
 // New returns a Loop with its collaborators. Now defaults to time.Now
