@@ -1,18 +1,20 @@
-# Assign every ready-for-review PR in this repo to the owner (Nathan219).
+# Request the owner's (Nathan219) review on every ready-for-review PR.
 #
-# The agent's GitHub App cannot set assignees itself (the "Assign issues" /
-# "Assign pull requests" fine-grained permissions are not granted to the
-# installation; assignee writes from the app token return 2xx and are
-# silently dropped), so this workflow does it with the Actions token.
+# Owner's call (2026-12-07, chat-1796672515-74de): reviewer request, not
+# assignee. The assign API is silently dropped for this repo (the app
+# token and the Actions token both lack the fine-grained "Assign"
+# permission; the reviewer API works), so this workflow requests his
+# review instead.
 #
 # Triggers:
 #   - a non-draft PR is opened or reopened
 #   - a draft PR is marked ready for review
-#   - manual dispatch (workflow_dispatch): catch-up, assigns every open
-#     non-draft PR (used once, for the PRs that predate this workflow)
-# Assignments stick, so `synchronize` (new commits) is not handled.
+#   - manual dispatch (workflow_dispatch): catch-up for PRs that predate
+#     this workflow (drafts are skipped — GitHub rejects review requests
+#     on drafts)
+# Review requests are idempotent (201 again, no duplication).
 
-name: Assign PRs to owner
+name: Request owner review
 
 on:
   pull_request:
@@ -23,7 +25,7 @@ permissions:
   pull-requests: write
 
 jobs:
-  assign:
+  request-review:
     if: >-
       github.event_name == 'workflow_dispatch'
       || github.event.action == 'ready_for_review'
@@ -31,21 +33,25 @@ jobs:
           && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     steps:
-      - name: Assign to owner
+      - name: Request owner's review
         env:
           GH_TOKEN: ${{ github.token }}
-        # REST (gh api), not `gh pr edit` — the GraphQL edit path 500s in
-        # this repo (Projects classic deprecation error).
         run: |
+          request() {
+            curl -sS -o /dev/null -w "PR #$1: HTTP %{http_code}\n" \
+              -X POST -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              -d '{"reviewers":["Nathan219"]}' \
+              "https://api.github.com/repos/${{ github.repository }}/pulls/$1/requested_reviewers"
+          }
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            gh api "repos/${{ github.repository }}/pulls?state=open" --paginate \
-              --jq '.[] | select(.draft | not) | .number' \
-              | while read -r n; do
-                  gh api -X PATCH "repos/${{ github.repository }}/pulls/$n" \
-                    -f assignees[]=Nathan219
-                  echo "assigned #$n"
-                done
+            # for-loop, not `| while read` — a command inside the loop
+            # steals the pipe's stdin and drops the later PRs.
+            for n in $(gh api "repos/${{ github.repository }}/pulls?state=open" --paginate \
+                --jq '.[] | select(.draft | not) | .number'); do
+              request "$n"
+            done
           else
-            gh api -X PATCH "repos/${{ github.repository }}/pulls/${{ github.event.number }}" \
-              -f assignees[]=Nathan219
+            request "${{ github.event.number }}"
           fi
