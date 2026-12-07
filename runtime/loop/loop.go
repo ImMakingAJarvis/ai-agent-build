@@ -101,6 +101,10 @@ type Loop struct {
 	idle       time.Duration
 	inTick     bool
 
+	// chatPoll is how often Chat polls for a slot while none is free
+	// (card m5-5d); New sets the 50ms default and tests shorten it.
+	chatPoll time.Duration
+
 	// opsMu guards opsLive: the set of op ids THIS process started in
 	// the Runner. markOpFinished moves the ops gauge only for them — an
 	// adopted op (M3.1b) or an unknown-tool failure finishes an op this
@@ -131,12 +135,13 @@ type Loop struct {
 	preempt   map[string]context.CancelCauseFunc
 }
 
-// New returns a Loop with its collaborators. Now defaults to time.Now.
+// New returns a Loop with its collaborators. Now defaults to time.Now
+// and chatPoll to 50ms (card m5-5d).
 func New(d Deps) *Loop {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Loop{deps: d}
+	return &Loop{deps: d, chatPoll: 50 * time.Millisecond}
 }
 
 // Preempt cancels jobID's running tick with cause ErrPreempted (card
