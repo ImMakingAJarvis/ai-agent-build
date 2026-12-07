@@ -8,8 +8,11 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 )
 
 // queueOrderMaxBytes caps the POST /v1/queue/order body (64 KiB): the
@@ -80,5 +83,104 @@ func (s *Server) handleQueueClear(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) publishQueueEvent() {
 	if s.deps.Broker != nil {
 		s.deps.Broker.Publish(Event{Type: "queue"})
+	}
+}
+
+// handleTaskHold serves POST /v1/tasks/{id}/hold (card m5-6j): the write
+// behind the hold button — it takes the job out of the active queue and
+// parks it held (Store.Hold, card m5-6d). The body is optional:
+// {"reason":"..."} carries the owner's reason (the store trims it). 204
+// on success, and it publishes Event{Type:"queue", JobID:id} when the
+// Broker is set. Errors: unknown id 404 (the store's not-found, as the
+// other task routes); 409 with the store's message when the job is not
+// ready (parked, in flight or finished); 400 a body that is not JSON.
+func (s *Server) handleTaskHold(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.deps.Store.Get(id); err != nil {
+		notFound(w)
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+		httpError(w, http.StatusBadRequest, "bad request body: %v", err)
+		return
+	}
+	if err := s.deps.Store.Hold(id, in.Reason); err != nil {
+		httpError(w, http.StatusConflict, "%v", err)
+		return
+	}
+	s.publishTaskQueueEvent(id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleTaskRelease serves POST /v1/tasks/{id}/release (card m5-6j): the
+// write behind the release button — it puts a held job back to ready
+// (Store.Release, card m5-6d). 204 on success, and it publishes
+// Event{Type:"queue", JobID:id} when the Broker is set. Unknown id 404; a
+// job that is not held — ready, running, finished, or parked for another
+// reason — is 409 with the store's message.
+func (s *Server) handleTaskRelease(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.deps.Store.Get(id); err != nil {
+		notFound(w)
+		return
+	}
+	if err := s.deps.Store.Release(id); err != nil {
+		httpError(w, http.StatusConflict, "%v", err)
+		return
+	}
+	s.publishTaskQueueEvent(id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleTaskPriority serves POST /v1/tasks/{id}/priority (card m5-6j):
+// the write behind the change-priority buttons — it reclassifies the job
+// through Store.SetOrder, keeping the job's current within-class
+// Priority. The body is {"class":"fix"|"build"|"background"}: voice and
+// chat are not store classes, so any other class (and bad JSON) is 400.
+// Only a ready or parked job may change — a running, claimed or finished
+// job's place is decided by its state, not by the owner's drag (409).
+// 204 on success, and it publishes Event{Type:"queue", JobID:id} when the
+// Broker is set. Unknown id 404.
+func (s *Server) handleTaskPriority(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	job, err := s.deps.Store.Get(id)
+	if err != nil {
+		notFound(w)
+		return
+	}
+	var in struct {
+		Class string `json:"class"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		httpError(w, http.StatusBadRequest, "bad request body: %v", err)
+		return
+	}
+	switch in.Class {
+	case agentjob.ClassFix, agentjob.ClassBuild, agentjob.ClassBackground:
+	default:
+		httpError(w, http.StatusBadRequest, "unknown class %q (want fix, build or background)", in.Class)
+		return
+	}
+	if job.Status != agentjob.Ready && job.Status != agentjob.Parked {
+		httpError(w, http.StatusConflict, "job %s is %s, only a ready or parked job may change priority", id, job.Status)
+		return
+	}
+	if err := s.deps.Store.SetOrder(id, in.Class, job.Priority); err != nil {
+		httpError(w, http.StatusInternalServerError, "set order: %v", err)
+		return
+	}
+	s.publishTaskQueueEvent(id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// publishTaskQueueEvent publishes the queue event that names the job
+// whose place changed (card m5-6j), so the other pages re-read the
+// order. A nil Broker is fine.
+func (s *Server) publishTaskQueueEvent(jobID string) {
+	if s.deps.Broker != nil {
+		s.deps.Broker.Publish(Event{Type: "queue", JobID: jobID})
 	}
 }
