@@ -21,6 +21,10 @@ type Config struct {
 	Engine struct {
 		URL     string `yaml:"url"`
 		SlotDir string `yaml:"slot_dir"`
+		// Model is the registry id of the model this runtime drives
+		// (card m6-2k): its suspend marker in the store gates the loop's
+		// ticks, and the API's /v1/models/{id} routes act on it.
+		Model string `yaml:"model"`
 	} `yaml:"engine"`
 	Slots []int `yaml:"slots"`
 	// The chat path keys (card M5.5a): ChatSlot is the slot a chat request
@@ -180,6 +184,9 @@ func Default() Config {
 	var c Config
 	c.Engine.URL = "http://127.0.0.1:11434"
 	c.Engine.SlotDir = "/var/lib/jarvis/slots"
+	// The model the runtime drives (card m6-2k): the brain's registry
+	// id; its suspend marker gates the loop's ticks.
+	c.Engine.Model = "brain"
 	c.Slots = []int{0}
 	// Chat path defaults (card M5.5a): chat takes the reserved slot 1
 	// first and waits 15s for a slot (preempting a build tick) before the

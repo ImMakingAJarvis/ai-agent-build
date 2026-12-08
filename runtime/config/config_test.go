@@ -49,6 +49,29 @@ func TestDefaultValid(t *testing.T) {
 	}
 }
 
+// TestEngineModelDefault (card m6-2k): the model the runtime drives
+// defaults to "brain", and the file's engine.model overrides it without
+// touching the other engine keys.
+func TestEngineModelDefault(t *testing.T) {
+	if got, want := Default().Engine.Model, "brain"; got != want {
+		t.Errorf("Engine.Model = %q, want %q", got, want)
+	}
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("engine:\n  model: igpu\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.Engine.Model, "igpu"; got != want {
+		t.Errorf("Engine.Model = %q, want %q (the file's engine.model)", got, want)
+	}
+	if got, want := c.Engine.URL, Default().Engine.URL; got != want {
+		t.Errorf("Engine.URL = %q, want the default %q", got, want)
+	}
+}
+
 func TestLoadMissingFileIsDefault(t *testing.T) {
 	c, err := Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
 	if err != nil {

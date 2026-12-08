@@ -105,6 +105,12 @@ type deps struct {
 	// ELR-125): the overview's models hook records it and the alerts hook
 	// reports it as "engine unreachable".
 	engineState *engineState
+	// suspender adapts the loop to api.Suspender (card m6-2k): the
+	// /v1/models/{id}/suspend|resume|state routes act on it. It is a
+	// *loop.Loop closure, so it is set only when the loop is a real
+	// loop; the fakeLoop-based deps leave it nil, and the API then
+	// answers 503 on those routes, like the other loop-tied hooks.
+	suspender api.Suspender
 }
 
 // engineState is the shared memory behind the overview's engine hooks
@@ -165,6 +171,42 @@ func configPath() string {
 	}
 	return filepath.Join(home, ".config", "jarvis", "loopd.yaml")
 }
+
+// loopSuspender adapts the loop to api.Suspender (card m6-2k): the api
+// package must not import runtime/loop (models.go owns the interface),
+// so the daemon converts the loop's results to the API's types here.
+// The errors pass through unwrapped: the API maps the
+// "loop: tick did not stop" prefix to 504, and wrapping would break the
+// match.
+type loopSuspender struct {
+	l     *loop.Loop
+	id    string
+	grace time.Duration
+}
+
+// ModelID is the {id} of the /v1/models/{id} routes: the registry id of
+// the model the loop drives.
+func (s *loopSuspender) ModelID() string { return s.id }
+
+// Suspend calls the loop's Suspend (cards m6-2e, m6-2f): grace < 0 means
+// the request carried no grace_ms, so the config's suspend_grace_ms
+// applies.
+func (s *loopSuspender) Suspend(ctx context.Context, grace time.Duration) (api.SuspendOut, error) {
+	if grace < 0 {
+		grace = s.grace
+	}
+	res, err := s.l.Suspend(ctx, grace)
+	return api.SuspendOut{Parked: res.Parked, Preempted: res.Preempted, Snapshots: res.Snapshots}, err
+}
+
+// Resume calls the loop's Resume (card m6-2g).
+func (s *loopSuspender) Resume(ctx context.Context) (api.ResumeOut, error) {
+	res, err := s.l.Resume(ctx)
+	return api.ResumeOut{Released: res.Released, StillWaiting: res.StillWaiting}, err
+}
+
+// Suspended reports the loop's model marker in the store.
+func (s *loopSuspender) Suspended() bool { return s.l.Suspended() }
 
 // newDeps builds the runtime pieces run drives: the store, the engine,
 // the slot manager, the tool registry, the op runner, the broker and the
@@ -271,6 +313,10 @@ func newDeps(cfg config.Config) (deps, error) {
 		Registry: reg,
 		Store:    store,
 		Config:   cfg,
+		// Model is the registry id of the brain the daemon drives
+		// (card m6-2k): its suspend marker in the store gates the
+		// loop's ticks, and the API's /v1/models/{id} routes act on it.
+		Model:    cfg.Engine.Model,
 		Params:   params,
 		// Sched carries the same priorities the queue page reports
 		// (card m5-6k): Loop.Queue runs sched.Explain over it, so the
@@ -302,6 +348,23 @@ func newDeps(cfg config.Config) (deps, error) {
 		return nil
 	}
 
+	// The suspend/resume adapter (card m6-2k): the API's
+	// /v1/models/{id} routes act on the model this loop drives. The
+	// grace is the config's suspend_grace_ms — the API passes -1 when
+	// the request carries no grace_ms, and the adapter substitutes it.
+	suspender := &loopSuspender{
+		l:     l,
+		id:    cfg.Engine.Model,
+		grace: time.Duration(cfg.SuspendGraceMs) * time.Millisecond,
+	}
+	// The marker survives a restart (it lives in the store): when the
+	// daemon comes back with its model still suspended, it stays so —
+	// nothing is resumed, the log line tells the owner the ticks are
+	// held (card m6-2k).
+	if l.Suspended() {
+		log.Printf("loopd: model %s is suspended; ticks are held", cfg.Engine.Model)
+	}
+
 	return deps{
 		store:        store,
 		runner:       runner,
@@ -316,6 +379,7 @@ func newDeps(cfg config.Config) (deps, error) {
 		slots:        mgr,
 		engineURL:    cfg.Engine.URL,
 		engineState:  &engineState{http: &http.Client{Timeout: 10 * time.Second}},
+		suspender:    suspender,
 	}, nil
 }
 
@@ -515,6 +579,9 @@ func (d deps) handler(token, listen string) http.Handler {
 		Chat:              d.chat,
 		ChatMaxBytes:      d.chatMaxBytes,
 		Queue:             queueFn,
+		// Suspender adapts the loop to the API (card m6-2k); nil in
+		// fakeLoop-based deps answers 503 on the model routes.
+		Suspender: d.suspender,
 	}).Handler())
 	return root
 }

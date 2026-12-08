@@ -394,6 +394,9 @@ func chatDaemon(t *testing.T, cfg config.Config, eng engine.Engine, params sched
 		Now:     time.Now,
 		Metrics: m,
 		Redact:  red.Apply,
+		// Model mirrors newDeps (card m6-2k): the loop drives the
+		// config's engine.model ("brain" by default).
+		Model: cfg.Engine.Model,
 	})
 	chat := func(ctx context.Context, class string, req engine.ChatRequest, emit func(engine.Chunk) error) error {
 		if _, err := l.Chat(ctx, class, req, emit); err != nil {
@@ -758,5 +761,165 @@ func TestLoopdServesQueue(t *testing.T) {
 	}
 	if ans.Queue[1].Class != agentjob.ClassBuild {
 		t.Errorf("queue position 2's class is %q, want %q", ans.Queue[1].Class, agentjob.ClassBuild)
+	}
+}
+
+// TestLoopSuspenderConvertsResult (card m6-2k): the adapter turns the
+// loop's results into the API's types — Suspend's parked ids, Resume's
+// released ids — and Suspended tracks the marker in the store.
+func TestLoopSuspenderConvertsResult(t *testing.T) {
+	cfg := config.Default()
+	d, cfg, _, l := chatDaemon(t, cfg, fake.New(1), sched.FromConfig(cfg))
+	for _, id := range []string{"j1", "j2"} {
+		if _, err := d.store.Ingest(agentjob.Spec{
+			ID: id, Title: id, Instructions: "work " + id,
+			Driver: "loop", Workspace: "/ws/" + id,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Submit("j1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit("j2"); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &loopSuspender{l: l, id: cfg.Engine.Model, grace: time.Duration(cfg.SuspendGraceMs) * time.Millisecond}
+	if got, want := s.ModelID(), "brain"; got != want {
+		t.Fatalf("ModelID = %q, want %q", got, want)
+	}
+	if s.Suspended() {
+		t.Fatal("the adapter reports suspended before Suspend")
+	}
+
+	out, err := s.Suspend(context.Background(), 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if len(out.Parked) != 2 || out.Parked[0] != "j1" || out.Parked[1] != "j2" {
+		t.Errorf("Parked = %v, want [j1 j2]", out.Parked)
+	}
+	if out.Preempted != "" {
+		t.Errorf("Preempted = %q, want \"\" (no tick was running)", out.Preempted)
+	}
+	if !s.Suspended() {
+		t.Error("the adapter does not report the marker after Suspend")
+	}
+
+	rout, err := s.Resume(context.Background())
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if len(rout.Released) != 2 || rout.Released[0] != "j1" || rout.Released[1] != "j2" {
+		t.Errorf("Released = %v, want [j1 j2]", rout.Released)
+	}
+	if len(rout.StillWaiting) != 0 {
+		t.Errorf("StillWaiting = %v, want none", rout.StillWaiting)
+	}
+	if s.Suspended() {
+		t.Error("the adapter still reports suspended after Resume")
+	}
+}
+
+// TestLoopSuspenderDefaultGrace (card m6-2k): a suspend request without
+// a grace_ms reaches the adapter as grace -1, and the config's
+// suspend_grace_ms applies — a tick blocked mid-reply is preempted
+// after the configured 50 ms, not at once and not after the 30 s
+// default.
+func TestLoopSuspenderDefaultGrace(t *testing.T) {
+	cfg := config.Default()
+	cfg.SuspendGraceMs = 50 // the configured grace the adapter must use
+	eng := fake.New(1)
+	eng.Script(buildKey, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "building"},
+		PromptTokens: 100, OutputTokens: 20,
+	})
+	d, cfg, _, l := chatDaemon(t, cfg, &blockingEngine{Engine: eng}, sched.FromConfig(cfg))
+
+	if _, err := d.store.Ingest(agentjob.Spec{
+		ID: "build", Title: "build", Instructions: buildKey,
+		Driver: "loop", Workspace: "/ws/build",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A tick blocked mid-reply: it never finishes on its own.
+	if err := l.Submit("build"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _, _ = l.Step(context.Background()); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		in := false
+		for _, u := range eng.Timeline() {
+			if u.Key == buildKey {
+				in = true
+			}
+		}
+		if in {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the build tick never entered its model round")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	s := &loopSuspender{l: l, id: cfg.Engine.Model, grace: time.Duration(cfg.SuspendGraceMs) * time.Millisecond}
+	start := time.Now()
+	out, err := s.Suspend(context.Background(), -1) // no grace_ms: the config's 50 ms
+	if err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if out.Preempted != "build" {
+		t.Errorf("Preempted = %q, want %q (the blocked tick is cut after the configured grace)", out.Preempted, "build")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("Suspend took %v: the configured 50 ms grace was not used", elapsed)
+	}
+	if len(out.Parked) != 1 || out.Parked[0] != "build" {
+		t.Errorf("Parked = %v, want [build] — the preempted job went back to ready and was parked", out.Parked)
+	}
+	j, err := d.store.Get("build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Waiting || j.WaitReason != agentjob.WaitModel {
+		t.Errorf("the build job is %q (wait_reason %q), want waiting on the model", j.Status, j.WaitReason)
+	}
+	<-done
+}
+
+// TestLoopdStartsSuspendedWhenMarkerPresent (card m6-2k): the marker
+// survives a restart — when newDeps builds the loop over a store that
+// already carries the model's marker, the daemon logs that the ticks
+// are held and leaves the suspension in place (no resume, no clear).
+func TestLoopdStartsSuspendedWhenMarkerPresent(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	cfg := config.Default() // Engine.Model = "brain"
+	store, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetModelSuspended(cfg.Engine.Model, true); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+	d, err := newDeps(cfg)
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+
+	if !strings.Contains(buf.String(), "model brain is suspended; ticks are held") {
+		t.Fatalf("no startup log for the survived marker: %q", buf.String())
+	}
+	if !store.ModelSuspended(cfg.Engine.Model) {
+		t.Error("the marker was cleared at start, want it left in place")
+	}
+	if d.suspender == nil || !d.suspender.Suspended() {
+		t.Error("the adapter is not wired or does not report the survived marker")
 	}
 }
