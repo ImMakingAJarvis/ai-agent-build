@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -100,6 +101,11 @@ type Config struct {
 	} `yaml:"discord"`
 	// Sched is the priority and ageing of queued work (cards M5.1a, M5.2a).
 	Sched Sched `yaml:"sched"`
+	// Snapshot is the two-tier snapshot store (card M7.1a): the engine
+	// saves and restores only inside its RAM slot dir (engine.slot_dir);
+	// Snapshot.DiskDir is the durable copy a write-behind goroutine keeps
+	// there. DiskDir empty (the default) means tiering is off.
+	Snapshot Snapshot `yaml:"snapshot"`
 }
 
 // Sched is the priority and ageing of queued work (card M5.1a; slot count
@@ -177,6 +183,17 @@ type PermRule struct {
 	Pattern string `yaml:"pattern"`
 }
 
+// Snapshot is the two-tier snapshot store (card M7.1a). The engine saves
+// and restores only inside its RAM slot dir (engine.slot_dir, host tmpfs);
+// DiskDir is the durable copy, kept there by a write-behind goroutine that
+// copies each snapshot and fsyncs it. DiskDir empty (the default) means
+// tiering is off and nothing changes. WriteBehindQueue is how many pending
+// copies the write-behind goroutine buffers before it blocks.
+type Snapshot struct {
+	DiskDir          string `yaml:"disk_dir"`
+	WriteBehindQueue int    `yaml:"write_behind_queue"`
+}
+
 // Default returns the runtime defaults. snapshot_min_tokens is 900, the
 // value decided in docs/runtime/measurements.md ("Decision:
 // snapshot_min_tokens = 900") — measured, not guessed.
@@ -248,6 +265,11 @@ func Default() Config {
 	c.Sched.ContextTokens = 131072
 	c.Sched.ContextHeadroom = 4096
 	c.Sched.ReplyReserve = 8192
+	// Snapshot tiering (card M7.1a): off by default — the engine saves and
+	// restores only in the RAM slot dir; the durable copy is opt-in via
+	// snapshot.disk_dir.
+	c.Snapshot.DiskDir = ""
+	c.Snapshot.WriteBehindQueue = 64
 	return c
 }
 
@@ -340,6 +362,21 @@ func (c Config) Validate() error {
 	}
 	if c.SnapshotMinTokens < 0 {
 		return fmt.Errorf("snapshot_min_tokens: %d is negative", c.SnapshotMinTokens)
+	}
+	// Snapshot tiering keys (card M7.1a). The write-behind queue must hold
+	// at least one pending copy; DiskDir empty is the default and means
+	// tiering is off, but when it is set it must be an absolute path and a
+	// different directory from the RAM slot dir the engine saves into.
+	if c.Snapshot.WriteBehindQueue < 1 {
+		return fmt.Errorf("snapshot.write_behind_queue: %d must be at least 1", c.Snapshot.WriteBehindQueue)
+	}
+	if c.Snapshot.DiskDir != "" {
+		if !filepath.IsAbs(c.Snapshot.DiskDir) {
+			return fmt.Errorf("snapshot.disk_dir: %q must be an absolute path", c.Snapshot.DiskDir)
+		}
+		if filepath.Clean(c.Snapshot.DiskDir) == filepath.Clean(c.Engine.SlotDir) {
+			return fmt.Errorf("snapshot.disk_dir: must differ from engine.slot_dir")
+		}
 	}
 	if c.InlineWaitMS < 0 {
 		return fmt.Errorf("inline_wait_ms: %d is negative", c.InlineWaitMS)

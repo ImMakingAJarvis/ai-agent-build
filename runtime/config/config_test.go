@@ -902,3 +902,79 @@ func TestSuspendGraceFromYAML(t *testing.T) {
 		t.Errorf("Validate() = %v, want nil for the suspend grace overlay", err)
 	}
 }
+
+// TestSnapshotDefaultsOff (card M7.1a): snapshot tiering is off by default
+// — no durable dir, a 64-deep write-behind queue, and Default() stays valid.
+func TestSnapshotDefaultsOff(t *testing.T) {
+	c := Default()
+	if got, want := c.Snapshot.DiskDir, ""; got != want {
+		t.Errorf("Snapshot.DiskDir = %q, want %q (tiering off by default)", got, want)
+	}
+	if got, want := c.Snapshot.WriteBehindQueue, 64; got != want {
+		t.Errorf("Snapshot.WriteBehindQueue = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with snapshot keys does not validate: %v", err)
+	}
+}
+
+// TestSnapshotOverlay (card M7.1a): a file that sets only
+// snapshot.disk_dir loads it and keeps the write-behind queue at its
+// default.
+func TestSnapshotOverlay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("snapshot:\n  disk_dir: /x/y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.Snapshot.DiskDir, "/x/y"; got != want {
+		t.Errorf("Snapshot.DiskDir = %q, want %q", got, want)
+	}
+	if got, want := c.Snapshot.WriteBehindQueue, 64; got != want {
+		t.Errorf("Snapshot.WriteBehindQueue = %d, want %d (a file that sets one key keeps the other)", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for a snapshot overlay", err)
+	}
+}
+
+// TestSnapshotValidateRejects (card M7.1a): the write-behind queue must be
+// at least 1, and a set disk_dir must be an absolute path and a different
+// directory from the RAM slot dir — each error names its key.
+func TestSnapshotValidateRejects(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+		key    string
+	}{
+		{"relative disk_dir", func(c *Config) { c.Snapshot.DiskDir = "relative/path" }, "snapshot.disk_dir"},
+		{"disk_dir equals slot_dir (trailing slash)", func(c *Config) {
+			c.Snapshot.DiskDir = Default().Engine.SlotDir + "/"
+		}, "snapshot.disk_dir"},
+		{"write_behind_queue 0", func(c *Config) { c.Snapshot.WriteBehindQueue = 0 }, "snapshot.write_behind_queue"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			tc.mutate(&c)
+			err := c.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("Validate() = %v, want an error naming %s", err, tc.key)
+			}
+		})
+	}
+}
+
+// TestSnapshotYAMLShowsKeys (card M7.1a): the rendered config carries both
+// snapshot keys.
+func TestSnapshotYAMLShowsKeys(t *testing.T) {
+	out := Default().YAML()
+	for _, key := range []string{"disk_dir", "write_behind_queue"} {
+		if !strings.Contains(out, key) {
+			t.Errorf("YAML() does not contain %q:\n%s", key, out)
+		}
+	}
+}
