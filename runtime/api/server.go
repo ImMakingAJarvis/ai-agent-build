@@ -83,11 +83,13 @@ type Deps struct {
 	// ChatMaxBytes caps the POST /v1/chat body (card m5-5g); 0 means
 	// the default of 262144.
 	ChatMaxBytes int64
-	// Suspender is the model the loop drives (card m6-2i): POST
-	// /v1/models/{id}/suspend calls its Suspend. The interface is this
+	// Suspender is the model the loop drives (cards m6-2i, m6-2j): POST
+	// /v1/models/{id}/suspend calls its Suspend, POST
+	// /v1/models/{id}/resume its Resume, and GET
+	// /v1/models/{id}/state reads its Suspended. The interface is this
 	// package's (models.go) so the api package never imports
 	// runtime/loop — cmd/loopd adapts loop.Loop to it (card m6-2k).
-	// nil answers 503 on the suspend route.
+	// nil answers 503 on the suspend, resume and state routes.
 	Suspender Suspender
 }
 
@@ -146,6 +148,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/queue/order", s.handleQueueClear)
 	mux.HandleFunc("POST /v1/chat", s.handleChat)
 	mux.HandleFunc("POST /v1/models/{id}/suspend", s.handleSuspend)
+	mux.HandleFunc("POST /v1/models/{id}/resume", s.handleResume)
+	mux.HandleFunc("GET /v1/models/{id}/state", s.handleModelState)
 	return Guard(s.deps.Token, mux)
 }
 

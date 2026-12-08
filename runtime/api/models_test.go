@@ -1,7 +1,8 @@
-// models_test.go covers POST /v1/models/{id}/suspend (card m6-2i) with
-// a fake Suspender: the grace the handler passes, the error mapping,
-// the unknown-model 404, the nil-Suspender 503 and the Guard's token
-// check.
+// models_test.go covers POST /v1/models/{id}/suspend (card m6-2i) and
+// POST /v1/models/{id}/resume and GET /v1/models/{id}/state (card
+// m6-2j) with a fake Suspender: the grace the handler passes, the
+// error mapping, the unknown-model 404, the nil-Suspender 503 and the
+// Guard's token check.
 package api
 
 import (
@@ -18,24 +19,29 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 )
 
-// fakeSuspender is a Suspender (card m6-2i) for the handler tests: it
-// records the grace Suspend was called with and answers with what the
-// test set on it.
+// fakeSuspender is a Suspender (cards m6-2i, m6-2j) for the handler
+// tests: it records the grace Suspend was called with, keeps the
+// suspended marker the state route reads (Suspend sets it, Resume
+// clears it), and answers with what the test set on it.
 type fakeSuspender struct {
 	model     string
 	grace     time.Duration // set by Suspend; the tests check it
 	result    SuspendOut
 	err       error
+	resumeOut ResumeOut // set by the tests; Resume returns it
+	resumeErr error
 	suspended bool
 }
 
 func (f *fakeSuspender) ModelID() string { return f.model }
 func (f *fakeSuspender) Suspended() bool { return f.suspended }
 func (f *fakeSuspender) Resume(context.Context) (ResumeOut, error) {
-	return ResumeOut{}, nil
+	f.suspended = false
+	return f.resumeOut, f.resumeErr
 }
 func (f *fakeSuspender) Suspend(_ context.Context, grace time.Duration) (SuspendOut, error) {
 	f.grace = grace
+	f.suspended = true
 	return f.result, f.err
 }
 
@@ -176,5 +182,113 @@ func TestSuspendNeedsToken(t *testing.T) {
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("code = %d, want 401 (body %s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestResumeOK(t *testing.T) {
+	fake := &fakeSuspender{
+		model:     "brain",
+		suspended: true,
+		resumeOut: ResumeOut{Released: []string{"j1"}, StillWaiting: []string{"j2"}},
+	}
+	s := newSuspendServer(t, fake)
+	rec := postSuspend(t, s.Handler(), "/v1/models/brain/resume", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	var out ResumeOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal: %v (body %s)", err, rec.Body.String())
+	}
+	if len(out.Released) != 1 || out.Released[0] != "j1" {
+		t.Fatalf("released = %v, want [j1]", out.Released)
+	}
+	if len(out.StillWaiting) != 1 || out.StillWaiting[0] != "j2" {
+		t.Fatalf("still_waiting = %v, want [j2]", out.StillWaiting)
+	}
+}
+
+func TestResumeNotSuspendedOK(t *testing.T) {
+	// Resuming a model that is not suspended is idempotent: 200 with
+	// empty lists.
+	fake := &fakeSuspender{
+		model:     "brain",
+		resumeOut: ResumeOut{Released: []string{}, StillWaiting: []string{}},
+	}
+	s := newSuspendServer(t, fake)
+	rec := postSuspend(t, s.Handler(), "/v1/models/brain/resume", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	var out ResumeOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal: %v (body %s)", err, rec.Body.String())
+	}
+	if len(out.Released) != 0 || len(out.StillWaiting) != 0 {
+		t.Fatalf("released = %v, still_waiting = %v, want both empty", out.Released, out.StillWaiting)
+	}
+}
+
+func TestResumeUnknown404(t *testing.T) {
+	fake := &fakeSuspender{model: "brain"}
+	s := newSuspendServer(t, fake)
+	rec := postSuspend(t, s.Handler(), "/v1/models/other/resume", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("code = %d, want 404 (body %s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestResumeNoSuspender503(t *testing.T) {
+	s := newSuspendServer(t, nil)
+	rec := postSuspend(t, s.Handler(), "/v1/models/brain/resume", "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code = %d, want 503 (body %s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestModelStateReflectsSuspend(t *testing.T) {
+	type stateOut struct {
+		ID        string `json:"id"`
+		Suspended bool   `json:"suspended"`
+	}
+	fake := &fakeSuspender{model: "brain"}
+	s := newSuspendServer(t, fake)
+	h := s.Handler()
+	state := func() stateOut {
+		rec := getWithToken(t, h, "/v1/models/brain/state")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("state: code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+		}
+		var st stateOut
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			t.Fatalf("state: unmarshal: %v (body %s)", err, rec.Body.String())
+		}
+		if st.ID != "brain" {
+			t.Fatalf("state id = %q, want brain", st.ID)
+		}
+		return st
+	}
+	rec := postSuspend(t, h, "/v1/models/brain/suspend", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("suspend: code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	if st := state(); !st.Suspended {
+		t.Fatal("state after suspend: suspended = false, want true")
+	}
+	rec = postSuspend(t, h, "/v1/models/brain/resume", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resume: code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	if st := state(); st.Suspended {
+		t.Fatal("state after resume: suspended = true, want false")
+	}
+}
+
+func TestModelStateUnknown404(t *testing.T) {
+	fake := &fakeSuspender{model: "brain"}
+	s := newSuspendServer(t, fake)
+	rec := getWithToken(t, s.Handler(), "/v1/models/other/state")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("code = %d, want 404 (body %s)", rec.Code, rec.Body.String())
 	}
 }

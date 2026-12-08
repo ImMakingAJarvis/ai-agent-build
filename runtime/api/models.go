@@ -1,8 +1,11 @@
-// models.go is the model-suspend side of the API (card m6-2i): POST
-// /v1/models/{id}/suspend — the HTTP write that suspends the model the
-// loop drives. It calls the loop's Suspend (cards m6-2e, m6-2f) through
-// the Suspender interface defined here, so this package must not import
-// runtime/loop: cmd/loopd adapts loop.Loop to it (card m6-2k).
+// models.go is the model-suspend side of the API: POST
+// /v1/models/{id}/suspend (card m6-2i) — the HTTP write that suspends
+// the model the loop drives — and POST /v1/models/{id}/resume and GET
+// /v1/models/{id}/state (card m6-2j), the resume write and the suspend
+// read resourced polls. The handlers call the loop's Suspend, Resume
+// and Suspended (cards m6-2e, m6-2g) through the Suspender interface
+// defined here, so this package must not import runtime/loop: cmd/loopd
+// adapts loop.Loop to it (card m6-2k).
 package api
 
 import (
@@ -105,4 +108,46 @@ func (s *Server) handleSuspend(w http.ResponseWriter, r *http.Request) {
 		s.deps.Broker.Publish(Event{Type: "model", Data: data})
 	}
 	s.writeJSON(w, out)
+}
+
+// handleResume serves POST /v1/models/{id}/resume (card m6-2j): it
+// resumes the model through Deps.Suspender.Resume (card m6-2g). The
+// request carries no body. A server without a Suspender 503s; a {id}
+// that is not Suspender.ModelID() 404s; a Resume error 500s. Success
+// answers 200 with ResumeOut — resuming a model that is not suspended
+// is 200 with empty lists (idempotent).
+func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Suspender == nil {
+		httpError(w, http.StatusServiceUnavailable, "resume not wired")
+		return
+	}
+	id := r.PathValue("id")
+	if id != s.deps.Suspender.ModelID() {
+		notFound(w)
+		return
+	}
+	out, err := s.deps.Suspender.Resume(r.Context())
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "resume: %v", err)
+		return
+	}
+	s.writeJSON(w, out)
+}
+
+// handleModelState serves GET /v1/models/{id}/state (card m6-2j):
+// {"id": id, "suspended": bool} — the model's suspend marker (the
+// Suspender's Suspended, card m6-2g), read by resourced's poll. A
+// server without a Suspender 503s; a {id} that is not
+// Suspender.ModelID() 404s.
+func (s *Server) handleModelState(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Suspender == nil {
+		httpError(w, http.StatusServiceUnavailable, "model state not wired")
+		return
+	}
+	id := r.PathValue("id")
+	if id != s.deps.Suspender.ModelID() {
+		notFound(w)
+		return
+	}
+	s.writeJSON(w, map[string]any{"id": id, "suspended": s.deps.Suspender.Suspended()})
 }
