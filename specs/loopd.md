@@ -387,6 +387,20 @@ reason.
   snapshot; while it waits it may preempt a running tick through
   `sched.Preempt` (the victim resumes from its warm slot or
   snapshot) — docs/runtime/chat.md.
+- Model suspend and resume (cards m6-2i, m6-2j, m6-2k) — the loop's
+  half of the brain swap window, docs/runtime/suspend.md:
+  `POST /v1/models/{id}/suspend` (optional body `{"grace_ms": n}`,
+  otherwise `suspend_grace_ms`; 200 `{"parked":[...],
+  "preempted":"","snapshots":[...]}`, 400 a bad body or a negative
+  `grace_ms`, 504 `loop: tick did not stop` — the marker stays set and
+  a retry continues), `POST /v1/models/{id}/resume` (no body; 200
+  `{"released":[...],"still_waiting":[...]}`, idempotent — a model that
+  is not suspended answers with empty lists) and `GET
+  /v1/models/{id}/state` (200 `{"id":...,"suspended":bool}`, the read
+  the swap bracket polls). `{id}` must be the model the loop drives
+  (`engine.model`, default `brain`), anything else 404; a server
+  without a Suspender wired 503s. While suspended, Step starts no tick
+  and parks every ready job on the model; operations keep running.
 
 ## Configuration
 
@@ -452,6 +466,14 @@ reason.
     `max_tokens`.
   - `chat_max_prompt_bytes` — default 262144; the `POST /v1/chat`
     body cap, 413 beyond it.
+- `suspend_grace_ms` (card M6.2a) — how long a running tick may finish
+  before a suspend preempts it; default 30000, 0 preempts at once,
+  negative is rejected by `Validate`. The suspend request's `grace_ms`
+  overrides it per call.
+- `engine.model` (card m6-2k) — the registry id (M6.1,
+  `config/models.yaml`) of the model this runtime drives; default
+  `brain`. Its suspend marker (Data) gates the loop's ticks, and it is
+  the `{id}` the `/v1/models` routes accept.
 - No compose profile since ELR-100 (M4.1h): it starts with plain
   `docker compose up -d`.
 - `read_only: true` and `tmpfs: /tmp` (card ELR-105, M4.2e): the
@@ -511,6 +533,13 @@ reason.
   when the marker exists AND the non-blocking probe finds `loop.lock`
   held, so a marker a crashed daemon left behind is no hold (the kernel
   released its flock).
+- Model suspend marker (card M6.2b): `<store>/suspended-models/<model>`
+  — set by `Suspend`, cleared by `Resume`, written atomically (the
+  content is the RFC3339 UTC set-time). A loopd restart in the middle
+  of a brain swap does not forget the suspension: the daemon logs
+  `model <id> is suspended; ticks are held` at startup and stays
+  gated; the resume comes from the swap bracket, not from loopd
+  (docs/runtime/suspend.md).
 - Picker split (card ELR-112, M4.4b): the daemon picks its own jobs with
   `Store.NextLoop` — the same Recover + SweepDeps + ready/dependencies-done
   walk as `NextExcluding`, restricted to jobs whose spec driver is
@@ -674,6 +703,26 @@ root-owned, which the container's uid 1001 cannot write.
     # 'cannot run: <why>' when the queue is not idle at start
     docker cp scripts/queue-gate.sh jarvis-loopd:/tmp/
     docker exec jarvis-loopd bash /tmp/queue-gate.sh
+    # Model suspend (card m6-2n) — the M6.2 live check: suspend the
+    # model the loop drives, read the state, resume; the parked jobs
+    # come back ready, the warm slots are snapshotted and erased
+    curl -s -X POST -H "Authorization: Bearer $(cat /run/loopd/token)" \
+         http://127.0.0.1:9110/v1/models/brain/suspend
+                                              # → 200 {"parked":[...],
+    #                                                 "preempted":"",
+    #                                                 "snapshots":[...]}
+    curl -s -H "Authorization: Bearer $(cat /run/loopd/token)" \
+         http://127.0.0.1:9110/v1/models/brain/state
+                                              # → 200 {"id":"brain",
+    #                                                 "suspended":true}
+    curl -s -X POST -H "Authorization: Bearer $(cat /run/loopd/token)" \
+         http://127.0.0.1:9110/v1/models/brain/resume
+                                              # → 200 {"released":[...],
+    #                                                 "still_waiting":[]}
+    curl -s -H "Authorization: Bearer $(cat /run/loopd/token)" \
+         http://127.0.0.1:9110/v1/models/brain/state
+                                              # → 200 {"id":"brain",
+    #                                                 "suspended":false}
 
 The API is loopback-only (published on 127.0.0.1:9110): the verify
 commands run on the box itself; from other machines the port is not
@@ -737,3 +786,16 @@ card ELR-100), hence the docker cp.
   token count, and the job goes back to ready to resume from its warm
   slot or saved snapshot; each preemption is one `chat.preempt` event
   and one `jarvis_loop_chat_preempt_total` count (card m5-5e).
+- A suspend that cannot stop the tick (card M6.2e): the tick does not
+  end in the grace plus the 5 s post-preemption wait, and the API
+  answers 504 `loop: tick did not stop` — the marker stays set, the
+  next Step parks everything ready, and a retry of the suspend
+  continues where this one left off (docs/runtime/suspend.md).
+- A loopd restart in the middle of a brain swap: the suspend marker is
+  on disk, so the daemon comes back already gated (it logs `model <id>
+  is suspended; ticks are held`) and stays suspended — the resume
+  comes from the swap bracket, not from loopd.
+- A job left waiting on the model without the marker (a crash after
+  the clear): the next `Resume` releases it — resuming a model that is
+  not suspended is not an error; its sweep runs with or without the
+  marker.
