@@ -58,3 +58,7 @@ Decision: min_residency_seconds = 80
 Plan status: continue
 
 Basis: 900 tokens is the measured break-even (save+restore about 0.3 s against 2100-3000 tokens/s prefill). Slots share one KV pool (a) and an unpinned request lands on the least recently used slot and can evict its cache (b), so every caller pins a slot. Restore works after a restart and into either slot (c); a cancelled request keeps its prompt cache (d); sending `reasoning_content` back keeps the cache hit (e). Mean reload is 3.83 s, 20 times that is 76.6 s, rounded up to 80.
+
+## Queue page
+
+- 2026-12-08, card m5-6r (epic branch 003929a; loopd image rebuilt 17:40 local and restarted): gate FAIL at step 3 — `POST /v1/queue/order` → 409 because the live loop consumed probe tasks gate-a/gate-b before the pin; root cause: loopd runs in a private PID namespace (no `pid: host`, unlike the chat service), so `Store.LocalRunning()` — the ELR-118 gate in `Loop.Step` that keeps the loop quiet while a live local round runs — never sees agent-run's host PID and is always false. Page: in-container `GET /ui/queue` → 200 in 167 ms, Backlog section rendered (ready list empty after the probe tasks were cleaned up). LAN `GET http://111.1.2.27:9110/ui/queue` → connection refused (published on 127.0.0.1:9110 only; the page is loopback-only by design per specs/loopd.md until the guard gains a trusted-proxy rule).
