@@ -1046,3 +1046,80 @@ func TestSnapshotRamCapNegative(t *testing.T) {
 		t.Errorf("Validate() = %v, want an error naming snapshot.ram_cap_mb", err)
 	}
 }
+
+// TestMemoryCapDefault (card M7.3a): the unified RAM budget defaults to
+// 32 GiB with weight locking on, and Default() stays valid.
+func TestMemoryCapDefault(t *testing.T) {
+	c := Default()
+	if got, want := c.Memory.CapMB, 32768; got != want {
+		t.Errorf("Memory.CapMB = %d, want %d", got, want)
+	}
+	if got, want := c.Memory.LockWeights, true; got != want {
+		t.Errorf("Memory.LockWeights = %v, want %v", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with the memory budget does not validate: %v", err)
+	}
+}
+
+// TestMemoryCapOverlay (card M7.3a): a file that sets both memory keys
+// loads them, and the other sections keep their defaults.
+func TestMemoryCapOverlay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("memory:\n  cap_mb: 100\n  lock_weights: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.Memory.CapMB, 100; got != want {
+		t.Errorf("Memory.CapMB = %d, want %d", got, want)
+	}
+	if got, want := c.Memory.LockWeights, false; got != want {
+		t.Errorf("Memory.LockWeights = %v, want %v", got, want)
+	}
+	// The other sections keep their defaults.
+	if got, want := c.Snapshot.RamCapMB, 8192; got != want {
+		t.Errorf("Snapshot.RamCapMB = %d, want %d (a memory file keeps the other sections)", got, want)
+	}
+	if got, want := c.Sched.Slots, 2; got != want {
+		t.Errorf("Sched.Slots = %d, want %d (a memory file keeps the other sections)", got, want)
+	}
+	if got, want := c.Engine.URL, Default().Engine.URL; got != want {
+		t.Errorf("Engine.URL = %q, want the default %q", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for a memory overlay", err)
+	}
+}
+
+// TestMemoryCapZero (card M7.3a): an explicit 0 loads and is legal — it
+// means no cap.
+func TestMemoryCapZero(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("memory:\n  cap_mb: 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.Memory.CapMB, 0; got != want {
+		t.Errorf("Memory.CapMB = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for a zero cap (no cap)", err)
+	}
+}
+
+// TestMemoryCapNegative (card M7.3a): a negative cap is refused and the
+// error names the key.
+func TestMemoryCapNegative(t *testing.T) {
+	c := Default()
+	c.Memory.CapMB = -1
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "memory.cap_mb") {
+		t.Errorf("Validate() = %v, want an error naming memory.cap_mb", err)
+	}
+}

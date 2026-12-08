@@ -106,6 +106,13 @@ type Config struct {
 	// Snapshot.DiskDir is the durable copy a write-behind goroutine keeps
 	// there. DiskDir empty (the default) means tiering is off.
 	Snapshot Snapshot `yaml:"snapshot"`
+	// Memory is the unified RAM budget (card M7.3a): one cap over
+	// everything the runtime keeps in RAM — the snapshot tier (M7.2) and
+	// the model weights in the page cache. While usage exceeds CapMB the
+	// M7.3 ledger evicts in a fixed order, snapshots first and weights
+	// last; LockWeights declares that the engine mlocked its resident
+	// weights (Caps.MLock, card m7-3f), so the OS cannot page them out.
+	Memory Memory `yaml:"memory"`
 }
 
 // Sched is the priority and ageing of queued work (card M5.1a; slot count
@@ -199,6 +206,21 @@ type Snapshot struct {
 	RamCapMB         int    `yaml:"ram_cap_mb"`
 }
 
+// Memory is the unified RAM budget (card M7.3a): one cap over everything
+// the runtime keeps in RAM — the snapshot tier (M7.2) and the model
+// weights in the page cache. CapMB is the cap in MiB (0 means no cap);
+// while usage exceeds it, the M7.3 ledger evicts in a fixed order —
+// snapshots first (remove the RAM file, keep the disk copy), weights last
+// (fadvise DONTNEED drops the page-cache pages; the next load re-reads
+// from disk at the M0.3 reload cost). LockWeights declares that the
+// engine locks its resident weights in memory (mlock, Caps.MLock, card
+// m7-3f): llama.cpp exposes no API for its startup flags, so the config
+// says what the engine was started with.
+type Memory struct {
+	CapMB       int  `yaml:"cap_mb"`
+	LockWeights bool `yaml:"lock_weights"`
+}
+
 // Default returns the runtime defaults. snapshot_min_tokens is 900, the
 // value decided in docs/runtime/measurements.md ("Decision:
 // snapshot_min_tokens = 900") — measured, not guessed.
@@ -279,6 +301,12 @@ func Default() Config {
 	// measured (2.2 GB at 100K prompt tokens, docs/runtime/measurements.md)
 	// and far under this box's ~61 GiB /dev/shm; 0 would mean no cap.
 	c.Snapshot.RamCapMB = 8192
+	// Unified RAM budget (card M7.3a): 32 GiB — over this box's brain
+	// weights (~18.5 GB resident, docs/runtime/measurements.md) plus the
+	// 2.2 GB largest snapshot measured there, and under the ~61 GiB
+	// /dev/shm; the engine locks its resident weights in memory.
+	c.Memory.CapMB = 32768
+	c.Memory.LockWeights = true
 	return c
 }
 
@@ -390,6 +418,11 @@ func (c Config) Validate() error {
 		if filepath.Clean(c.Snapshot.DiskDir) == filepath.Clean(c.Engine.SlotDir) {
 			return fmt.Errorf("snapshot.disk_dir: must differ from engine.slot_dir")
 		}
+	}
+	// Unified RAM budget (card M7.3a): 0 is legal (no cap); negative is
+	// not. LockWeights is a plain declaration, nothing to check.
+	if c.Memory.CapMB < 0 {
+		return fmt.Errorf("memory.cap_mb: %d is negative", c.Memory.CapMB)
 	}
 	if c.InlineWaitMS < 0 {
 		return fmt.Errorf("inline_wait_ms: %d is negative", c.InlineWaitMS)
