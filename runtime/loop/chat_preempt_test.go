@@ -122,13 +122,16 @@ func TestChatPreemptsBuild(t *testing.T) {
 	clk := &stepClock{now: time.Unix(0, 0), step: time.Millisecond}
 	l.deps.Now = clk.Now
 	setPreemptParams(t, l, 5)
+	// The config and poll values are set before the build starts: the
+	// tick reads the loop's config while it runs (the compaction check),
+	// so a write after startBlockedBuild would race it.
+	l.deps.Config.ChatWaitMs = 20
+	l.chatPoll = time.Millisecond
 	done := startBlockedBuild(t, l, block)
 	// Slot 1 is held by a second blocked build: every slot is busy.
 	if _, err := l.deps.Slots.Acquire(context.Background(), "b1"); err != nil {
 		t.Fatal(err)
 	}
-	l.deps.Config.ChatWaitMs = 20
-	l.chatPoll = time.Millisecond
 	eng.Script(chatKey, fake.Step{
 		Reply:        engine.Message{Role: "assistant", Content: "hi"},
 		PromptTokens: 10, OutputTokens: 5,
@@ -177,6 +180,11 @@ func TestChatPreemptRespectsMinRun(t *testing.T) {
 	// The minimum run (100 fake ms) outlives the chat's whole wait
 	// (20 fake ms).
 	setPreemptParams(t, l, 100)
+	// The config and poll values are set before the build starts: the
+	// tick reads the loop's config while it runs (the compaction check),
+	// so a write after startBlockedBuild would race it.
+	l.deps.Config.ChatWaitMs = 20
+	l.chatPoll = time.Millisecond
 	done := startBlockedBuild(t, l, block)
 	defer func() {
 		// Unblock the tick so the test ends with no running Step.
@@ -188,8 +196,6 @@ func TestChatPreemptRespectsMinRun(t *testing.T) {
 	if _, err := l.deps.Slots.Acquire(context.Background(), "b1"); err != nil {
 		t.Fatal(err)
 	}
-	l.deps.Config.ChatWaitMs = 20
-	l.chatPoll = time.Millisecond
 	_, err := l.Chat(context.Background(), "chat",
 		engine.ChatRequest{Messages: []engine.Message{{Role: "user", Content: chatKey}}},
 		func(ch engine.Chunk) error { return nil })
@@ -256,12 +262,15 @@ func TestChatPreemptedBuildResumes(t *testing.T) {
 	clk := &stepClock{now: time.Unix(0, 0), step: time.Millisecond}
 	l.deps.Now = clk.Now
 	setPreemptParams(t, l, 5)
+	// The config and poll values are set before the build starts: the
+	// tick reads the loop's config while it runs (the compaction check),
+	// so a write after startBlockedBuild would race it.
+	l.deps.Config.ChatWaitMs = 20
+	l.chatPoll = time.Millisecond
 	done := startBlockedBuild(t, l, block)
 	if _, err := l.deps.Slots.Acquire(context.Background(), "b1"); err != nil {
 		t.Fatal(err)
 	}
-	l.deps.Config.ChatWaitMs = 20
-	l.chatPoll = time.Millisecond
 	eng.Script(chatKey, fake.Step{
 		Reply:        engine.Message{Role: "assistant", Content: "hi"},
 		PromptTokens: 10, OutputTokens: 5,
@@ -342,12 +351,15 @@ func TestChatPreemptEvent(t *testing.T) {
 		datas = append(datas, data)
 		mu.Unlock()
 	}
+	// The config and poll values are set before the build starts: the
+	// tick reads the loop's config while it runs (the compaction check),
+	// so a write after startBlockedBuild would race it.
+	l.deps.Config.ChatWaitMs = 20
+	l.chatPoll = time.Millisecond
 	done := startBlockedBuild(t, l, block)
 	if _, err := l.deps.Slots.Acquire(context.Background(), "b1"); err != nil {
 		t.Fatal(err)
 	}
-	l.deps.Config.ChatWaitMs = 20
-	l.chatPoll = time.Millisecond
 	eng.Script(chatKey, fake.Step{
 		Reply:        engine.Message{Role: "assistant", Content: "hi"},
 		PromptTokens: 10, OutputTokens: 5,

@@ -85,6 +85,10 @@ type Metrics struct {
 	// SuspendSnapshotsTotal counts the KV caches a Suspend saved to a
 	// snapshot file (card m6-2l).
 	SuspendSnapshotsTotal prometheus.Counter
+	// CompactionsTotal counts the conversations compactIfNeeded
+	// summarized: the oldest messages replaced by one summary so a
+	// long-lived job continues in a smaller context (card m8-3e).
+	CompactionsTotal prometheus.Counter
 }
 
 // NewMetrics builds and registers the loop's collectors on a fresh
@@ -163,6 +167,10 @@ func NewMetrics() (*Metrics, *prometheus.Registry) {
 			Name: "loopd_suspend_snapshots_total",
 			Help: "KV caches a Suspend call saved to a snapshot file.",
 		}),
+		CompactionsTotal: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "loopd_compactions_total",
+			Help: "Long-lived conversations the loop compacted: the oldest messages replaced by one summary.",
+		}),
 	}
 	m.reg.MustRegister(
 		m.IdleWhileReadySeconds, m.TicksTotal, m.TickSeconds,
@@ -171,6 +179,7 @@ func NewMetrics() (*Metrics, *prometheus.Registry) {
 		m.ChatTotal, m.ChatWaitSeconds, m.ChatPreemptTotal,
 		m.ModelSuspended, m.SuspendSeconds,
 		m.SuspendPreemptionsTotal, m.SuspendSnapshotsTotal,
+		m.CompactionsTotal,
 	)
 	return m, m.reg
 }
@@ -274,4 +283,14 @@ func (m *Metrics) observeSuspend(d time.Duration, preempted bool, snapshots int)
 	if snapshots > 0 {
 		m.SuspendSnapshotsTotal.Add(float64(snapshots))
 	}
+}
+
+// countCompaction records one summarized long-lived conversation
+// (card m8-3e). A nil receiver records nothing, so it is safe to call
+// through a nil Deps.Metrics.
+func (m *Metrics) countCompaction() {
+	if m == nil {
+		return
+	}
+	m.CompactionsTotal.Inc()
 }

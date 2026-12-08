@@ -217,6 +217,30 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 		return err
 	}
 
+	// Compaction of a long-lived conversation (card m8-3e): right after
+	// the job is marked running, before the model round — when the
+	// job's context has grown past compact_at, the oldest messages are
+	// replaced by one summary and the job's snapshot and warm slot are
+	// invalidated, so the ask below re-prefills the compacted
+	// conversation cold. A failure is returned without a runtime note:
+	// the log is untouched, giveBack rolls the tick back, and the next
+	// tick retries on the same log.
+	compacted, err := l.compactIfNeeded(ctx, jobID, eng, slots, lease)
+	if err != nil {
+		giveBack()
+		return err
+	}
+	if compacted {
+		// The compaction cleared the snapshot reference in the store:
+		// the checkpoint builds from the current state, or its
+		// whole-state write would write the pre-compaction reference
+		// back.
+		if job, err = l.deps.Store.Get(jobID); err != nil {
+			giveBack()
+			return err
+		}
+	}
+
 	// Ask the model and read the stream to the Done chunk.
 	reply, promptTok, outputTok, err := l.ask(ctx, jobID, eng, lease.Slot)
 	// The model round is over: the tick is no longer preemptable.
