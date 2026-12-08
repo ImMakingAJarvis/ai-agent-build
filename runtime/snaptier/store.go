@@ -27,12 +27,17 @@ import (
 // latest write, and a copy cancelled by Drop (card m7-1e) is skipped.
 // pending counts the names queued or copying.
 //
-// The RAM budget (card m7-2b) bounds the total RAM the snapshots
-// occupy: SetCap sets the bound in bytes (0 = no cap) and Waiting
-// marks a name as waiting on the owner's approval, so its snapshot is
-// evicted before any less recently used one. The eviction pass is
-// card m7-2c; until then the two methods are stubs and the Stats
-// budget fields stay zero.
+// The RAM budget (cards m7-2b/m7-2c) bounds the total RAM the
+// snapshots occupy: SetCap sets the bound in bytes (0 = no cap) and
+// Waiting marks a name as waiting on the owner's approval, so its
+// snapshot is evicted before any less recently used one. Each tracked
+// name keeps its RAM file size, the time of the last Written or
+// Ensure that touched it in RAM, and its waiting flag in budget;
+// ramBytes is the running sum and capBytes the bound. evict
+// enforces the bound after every event that can grow the tier: it
+// removes the coldest evictable name (waiting first, then least
+// recently touched, only with a file in diskDir and no copy in
+// flight) until the tier fits or no candidate is left.
 type Store struct {
 	ramDir  string
 	diskDir string
@@ -43,6 +48,14 @@ type Store struct {
 	mu      sync.Mutex
 	states  map[string]state
 	pending int
+
+	// RAM budget (card m7-2c), all under mu.
+	budget           map[string]budgetEntry
+	ramBytes         int64 // sum of the tracked RAM files' sizes
+	capBytes         int64 // the bound; 0 = no cap
+	touchSeq         int64 // monotonic touch order, an LRU tiebreak
+	evictions        int64
+	evictionsWaiting int64
 
 	ramHits, diskHits, misses int64
 	copied, copyErrors        int64
@@ -59,13 +72,23 @@ const (
 	stateCancelled              // Drop cancelled it before the copy ran
 )
 
+// budgetEntry is a tracked name's RAM footprint (card m7-2c): the
+// size of its RAM file, when the last Written or Ensure touched it in
+// RAM, and whether it waits on the owner's approval.
+type budgetEntry struct {
+	size    int64
+	touched time.Time
+	seq     int64 // the touchSeq at the last touch: orders equal times
+	waiting bool
+}
+
 // Stats counts the store's tiering decisions: how often Ensure found
 // the name in RAM, restored it from disk, or missed it, and how many
 // write-behind copies succeeded or failed. The budget fields (card
 // m7-2b): RAMBytes is the sum of the sizes of the files the RAM tier
 // holds, CapBytes the bound (0 = none), Evictions the snapshots
 // evicted from RAM and EvictionsWaiting the share of those that were
-// flagged waiting; they stay zero until card m7-2c.
+// flagged waiting.
 type Stats struct {
 	RAMHits, DiskHits, Misses, Copied, CopyErrors   int64
 	RAMBytes, CapBytes, Evictions, EvictionsWaiting int64
@@ -99,6 +122,7 @@ func New(ramDir, diskDir string, queue int) (*Store, error) {
 		ch:      make(chan string, queue),
 		done:    make(chan struct{}),
 		states:  make(map[string]state),
+		budget:  make(map[string]budgetEntry),
 	}
 	go s.run()
 	return s, nil
@@ -114,44 +138,59 @@ func validName(name string) bool {
 // durable copy to diskDir/name. It never blocks the caller: when the
 // queue is full, the OLDEST queued name is dropped (the next Written
 // or Scan re-queues it). A name that is empty, has a "/" or contains
-// ".." is ignored.
+// ".." is ignored. The RAM file is tracked for the budget (size by
+// stat, touched now) and the tier is evicted down to the cap
+// afterwards (card m7-2c).
 func (s *Store) Written(name string) {
 	if !validName(name) {
 		return
 	}
 	s.mu.Lock()
+	inPipeline := false
 	if st, ok := s.states[name]; ok && (st == stateQueued || st == stateCopying) {
 		// already in the pipeline: it will be copied once, reading
 		// the latest RAM bytes when the copy runs (a missing key
 		// reads as the zero state, so check ok)
-		s.mu.Unlock()
-		return
+		inPipeline = true
+	} else {
+		// not in the pipeline (or a dead cancelled letter): enqueue
+		s.states[name] = stateQueued
+		s.pending++
 	}
-	// not in the pipeline (or a dead cancelled letter): enqueue
-	s.states[name] = stateQueued
-	s.pending++
+	// The engine just wrote the RAM file: track its size and the
+	// touch; a stat that finds the file gone untracks the name.
+	if fi, err := os.Stat(filepath.Join(s.ramDir, name)); err == nil {
+		s.touch(name, fi.Size())
+	} else if errors.Is(err, fs.ErrNotExist) {
+		s.untrack(name)
+	}
 	s.mu.Unlock()
 
-	for {
-		select {
-		case s.ch <- name:
-			return
-		default:
-		}
-		// Full: take the oldest name off with a non-blocking
-		// receive, drop it, then send this one.
-		select {
-		case old := <-s.ch:
-			s.mu.Lock()
-			if s.states[old] == stateQueued {
-				delete(s.states, old)
-				s.pending--
+	if !inPipeline {
+	enqueue:
+		for {
+			select {
+			case s.ch <- name:
+				break enqueue
+			default:
 			}
-			s.mu.Unlock()
-		default:
-			// drained between the two selects: retry the send
+			// Full: take the oldest name off with a non-blocking
+			// receive, drop it, then send this one.
+			select {
+			case old := <-s.ch:
+				s.mu.Lock()
+				if s.states[old] == stateQueued {
+					delete(s.states, old)
+					s.pending--
+				}
+				s.mu.Unlock()
+			default:
+				// drained between the two selects: retry the send
+			}
 		}
 	}
+	// The touch may have grown the tier past the cap.
+	s.evict()
 }
 
 // run is the write-behind goroutine: it copies each queued name from
@@ -173,7 +212,8 @@ func (s *Store) run() {
 		s.states[name] = stateCopying
 		s.mu.Unlock()
 
-		if _, err := CopyAtomic(filepath.Join(s.ramDir, name), filepath.Join(s.diskDir, name)); err != nil {
+		_, err := CopyAtomic(filepath.Join(s.ramDir, name), filepath.Join(s.diskDir, name))
+		if err != nil {
 			s.mu.Lock()
 			s.copyErrors++
 			s.mu.Unlock()
@@ -192,6 +232,12 @@ func (s *Store) run() {
 		}
 		s.pending--
 		s.mu.Unlock()
+
+		if err == nil {
+			// The durable copy just landed: the name is evictable
+			// now, so the pass may free its RAM file (card m7-2c).
+			s.evict()
+		}
 	}
 }
 
@@ -200,19 +246,29 @@ func (s *Store) run() {
 // neither -> Misses++ and return ErrMissing. A bad name returns an
 // error. The store mutex is held across both stat and the copy, so two
 // goroutines Ensuring the same name copy it once (rare; simple is
-// fine) (card m7-1e).
+// fine) (card m7-1e). A hit or a restore refreshes the name's RAM
+// budget touch, and a stat that finds the RAM file gone untracks the
+// name (card m7-2c); the mutex is dropped before the eviction pass a
+// restore may trigger.
 func (s *Store) Ensure(name string) error {
 	if !validName(name) {
 		return fmt.Errorf("snaptier: Ensure: bad name %q", name)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
-	if _, err := os.Stat(filepath.Join(s.ramDir, name)); err == nil {
+	if fi, err := os.Stat(filepath.Join(s.ramDir, name)); err == nil {
+		// Already in RAM: the hit refreshes the touch; the size
+		// comes from the stat just done.
 		s.ramHits++
+		s.touch(name, fi.Size())
+		s.mu.Unlock()
 		return nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
+		s.mu.Unlock()
 		return err
+	} else {
+		// The stat found the RAM file gone: untrack the name.
+		s.untrack(name)
 	}
 
 	// RAM copy is gone. Is the disk copy there?
@@ -220,22 +276,33 @@ func (s *Store) Ensure(name string) error {
 	if _, err := os.Stat(diskPath); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			s.misses++
+			s.mu.Unlock()
 			return ErrMissing
 		}
+		s.mu.Unlock()
 		return err
 	}
 
 	if _, err := CopyAtomic(diskPath, filepath.Join(s.ramDir, name)); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	s.diskHits++
+	// The restored RAM file is tracked again: size by stat, touched now.
+	if fi, err := os.Stat(filepath.Join(s.ramDir, name)); err == nil {
+		s.touch(name, fi.Size())
+	}
+	s.mu.Unlock()
+	// The restored file may have grown the tier past the cap.
+	s.evict()
 	return nil
 }
 
 // Drop removes name from both tiers; a missing file is not an error,
 // and a copy of that name still in the write-behind pipeline is
 // cancelled (run checks the mark before it copies and skips it). A
-// bad name returns an error.
+// bad name returns an error. Dropping also frees the name's tracked
+// RAM bytes (card m7-2c).
 func (s *Store) Drop(name string) error {
 	if !validName(name) {
 		return fmt.Errorf("snaptier: Drop: bad name %q", name)
@@ -246,6 +313,8 @@ func (s *Store) Drop(name string) error {
 		// accounts pending) when it reaches it.
 		s.states[name] = stateCancelled
 	}
+	// The RAM file is about to go: drop it from the budget.
+	s.untrack(name)
 	s.mu.Unlock()
 
 	if err := os.Remove(filepath.Join(s.ramDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -258,15 +327,125 @@ func (s *Store) Drop(name string) error {
 }
 
 // SetCap bounds the RAM tier in bytes: 0 (the zero value) means no
-// cap. A lower cap evicts at once. (card m7-2b stub; card m7-2c
-// implements it)
-func (s *Store) SetCap(bytes int64) {}
+// cap. Setting the first cap or a lower one evicts at once: the pass
+// removes the coldest evictable snapshots until the tier fits or no
+// candidate is left.
+func (s *Store) SetCap(bytes int64) {
+	s.mu.Lock()
+	down := bytes > 0 && (bytes < s.capBytes || s.capBytes == 0)
+	s.capBytes = bytes
+	s.mu.Unlock()
+	if down {
+		s.evict()
+	}
+}
 
 // Waiting flags name as a task that waits on the owner's approval:
 // the longest waits, so its snapshot is the coldest and is evicted
-// before any less recently used one. Bad names are ignored, like
-// Written. (card m7-2b stub; card m7-2c implements it)
-func (s *Store) Waiting(name string, waiting bool) {}
+// before any less recently used one. Flagging a name on evicts at
+// once. Bad names are ignored, like Written.
+func (s *Store) Waiting(name string, waiting bool) {
+	if !validName(name) {
+		return
+	}
+	s.mu.Lock()
+	if e, ok := s.budget[name]; ok {
+		e.waiting = waiting
+		s.budget[name] = e
+	}
+	s.mu.Unlock()
+	if waiting {
+		s.evict()
+	}
+}
+
+// evict enforces the RAM budget (card m7-2c): under the mutex, while
+// a cap is set and the tracked RAM usage is over it, remove the
+// coldest evictable snapshot's RAM file and count it. pickVictim
+// chooses the victim (waiting first, then least recently touched,
+// only names with a file in diskDir and no write-behind copy in
+// flight); when no candidate is left the pass stops, over the cap.
+// Each eviction is logged with the name.
+func (s *Store) evict() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for s.capBytes > 0 && s.ramBytes > s.capBytes {
+		name, ok := s.pickVictim()
+		if !ok {
+			return // no evictable name: stay over the cap until one is
+		}
+		e := s.budget[name]
+		s.untrack(name)
+		switch err := os.Remove(filepath.Join(s.ramDir, name)); {
+		case err == nil:
+			s.evictions++
+			if e.waiting {
+				s.evictionsWaiting++
+			}
+			log.Printf("snaptier: evict %s", name)
+		case errors.Is(err, fs.ErrNotExist):
+			// gone between the candidate check and the remove: the
+			// bookkeeping is fixed, nothing was evicted
+		default:
+			log.Printf("snaptier: evict %s: %v", name, err)
+		}
+	}
+}
+
+// pickVictim chooses the eviction victim among the budget entries:
+// waiting names first, then the least recently touched (the touchSeq
+// orders touches the clock cannot separate); a name qualifies only
+// with a file in diskDir and no write-behind copy in flight. The
+// caller holds s.mu.
+func (s *Store) pickVictim() (string, bool) {
+	var (
+		best    string
+		bestW   bool
+		bestT   time.Time
+		bestSeq int64
+		have    bool
+	)
+	for name, e := range s.budget {
+		if _, inFlight := s.states[name]; inFlight {
+			continue // a copy is queued or running
+		}
+		if _, err := os.Stat(filepath.Join(s.diskDir, name)); err != nil {
+			continue // no durable copy: evicting would lose the data
+		}
+		better := !have ||
+			(e.waiting && !bestW) ||
+			(!e.waiting && !bestW &&
+				(e.touched.Before(bestT) ||
+					(e.touched.Equal(bestT) && e.seq < bestSeq)))
+		if better {
+			best, bestW, bestT, bestSeq, have = name, e.waiting, e.touched, e.seq, true
+		}
+	}
+	return best, have
+}
+
+// touch records that name was just written or found in RAM: its size
+// is size (the stat the caller just did) and its touch is now; a
+// waiting flag already set is kept. The caller holds s.mu.
+func (s *Store) touch(name string, size int64) {
+	var waiting bool
+	if e, ok := s.budget[name]; ok {
+		s.ramBytes -= e.size
+		waiting = e.waiting
+	}
+	s.touchSeq++
+	s.budget[name] = budgetEntry{size: size, touched: time.Now(), seq: s.touchSeq, waiting: waiting}
+	s.ramBytes += size
+}
+
+// untrack forgets name (its RAM file is gone): drop the entry and its
+// bytes from the running total. The caller holds s.mu.
+func (s *Store) untrack(name string) {
+	if e, ok := s.budget[name]; ok {
+		delete(s.budget, name)
+		s.ramBytes -= e.size
+	}
+}
 
 // Scan lists the names in diskDir that are not in ramDir (what a
 // reboot lost from RAM), sorted. Directories and temp files (a leading
@@ -313,12 +492,16 @@ func (s *Store) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Stats{
-		RAMHits:    s.ramHits,
-		DiskHits:   s.diskHits,
-		Misses:     s.misses,
-		Copied:     s.copied,
-		CopyErrors: s.copyErrors,
-		Pending:    s.pending,
+		RAMHits:          s.ramHits,
+		DiskHits:         s.diskHits,
+		Misses:           s.misses,
+		Copied:           s.copied,
+		CopyErrors:       s.copyErrors,
+		RAMBytes:         s.ramBytes,
+		CapBytes:         s.capBytes,
+		Evictions:        s.evictions,
+		EvictionsWaiting: s.evictionsWaiting,
+		Pending:          s.pending,
 	}
 }
 

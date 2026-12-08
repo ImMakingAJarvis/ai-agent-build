@@ -1,7 +1,7 @@
 // Tests for the two-tier snapshot store (ELR-1, M7.1, card m7-1c).
 // They are written before the implementation; card m7-1d enabled the
-// write-behind tests, card m7-1e the Ensure/Drop/Scan tests, and the
-// RAM-budget tests (card m7-2b, M7.2) stay skipped until card m7-2c.
+// write-behind tests, card m7-1e the Ensure/Drop/Scan tests, and card
+// m7-2c the RAM-budget tests (card m7-2b, M7.2).
 // Every test uses t.TempDir for the RAM and disk tiers.
 package snaptier
 
@@ -305,7 +305,6 @@ func TestScanListsDiskOnly(t *testing.T) {
 // every disk copy exists: the oldest Written is evicted, its disk
 // file survives, RAMBytes 48 KiB, Evictions 1.
 func TestSetCapEvictsLRU(t *testing.T) {
-	t.Skip("enabled by card m7-2c")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -343,7 +342,6 @@ func TestSetCapEvictsLRU(t *testing.T) {
 // is evicted, Evictions 1, the second stays in RAM and RAMBytes is
 // under the cap.
 func TestEvictNeedsDiskCopy(t *testing.T) {
-	t.Skip("enabled by card m7-2c")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -390,7 +388,6 @@ func TestEvictNeedsDiskCopy(t *testing.T) {
 // name: the pass evicts the waiting newest, not the LRU, and
 // EvictionsWaiting is 1.
 func TestWaitingEvictedFirst(t *testing.T) {
-	t.Skip("enabled by card m7-2c")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -430,7 +427,6 @@ func TestWaitingEvictedFirst(t *testing.T) {
 // RAMBytes stays at 48 KiB, Evictions 0. Chmod back, Flush so the
 // (re-queued) copies land, and the next pass evicts.
 func TestNoCandidateStopsOverCap(t *testing.T) {
-	t.Skip("enabled by card m7-2c")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -475,7 +471,6 @@ func TestNoCandidateStopsOverCap(t *testing.T) {
 // TestCapZeroNeverEvicts: cap 0 (the zero value) means no cap, no
 // matter the sizes: nothing is evicted.
 func TestCapZeroNeverEvicts(t *testing.T) {
-	t.Skip("enabled by card m7-2c")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -506,7 +501,6 @@ func TestCapZeroNeverEvicts(t *testing.T) {
 // older one (a RAM hit), then a cap that fits one: the other is
 // evicted.
 func TestEnsureRAMHitRefreshesLRU(t *testing.T) {
-	t.Skip("enabled by card m7-2c")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -545,7 +539,6 @@ func TestEnsureRAMHitRefreshesLRU(t *testing.T) {
 // TestDropFreesRAMBytes: dropping a tracked name drops RAMBytes by
 // its size, and it is no longer a candidate.
 func TestDropFreesRAMBytes(t *testing.T) {
-	t.Skip("enabled by card m7-2c")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -585,7 +578,6 @@ func TestDropFreesRAMBytes(t *testing.T) {
 // TestWaitingBadNameIgnored: a bad name ("../x.bin") is ignored, like
 // Written: no panic, no state change.
 func TestWaitingBadNameIgnored(t *testing.T) {
-	t.Skip("enabled by card m7-2c")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
