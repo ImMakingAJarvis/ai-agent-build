@@ -45,6 +45,24 @@ type Config struct {
 	// OnSave, when set, is called after each successful SaveSlot (the
 	// loop wires it to loopd_snapshot_saves_total).
 	OnSave func()
+	// Tiers, when set, is the snapshot tier store the manager consults
+	// before it restores and tells it after it saves (ELR-1, M7.1);
+	// nil means no tiers, and the behaviour is exactly as without this
+	// field (card m7-1f).
+	Tiers Tiers
+}
+
+// Tiers is the snapshot tier store the slot manager consults (ELR-1,
+// M7.1). The slot package does not import the store (runtime/snaptier);
+// it declares the two small calls it needs, and a manager built without
+// Tiers behaves exactly as before the hook existed (card m7-1f).
+type Tiers interface {
+	// Written is called after each successful SaveSlot of name.
+	Written(name string)
+	// Ensure makes name available to the engine before RestoreSlot; an
+	// error satisfying errors.Is(err, fs.ErrNotExist) means no tier has
+	// it.
+	Ensure(name string) error
 }
 
 // JobState is what the job store records about a job's slot history:
