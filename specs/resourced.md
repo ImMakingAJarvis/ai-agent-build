@@ -29,6 +29,8 @@ depends_on:
     why: "opens a maintenance window before stopping the brain"
   - to: agent-run
     why: "writes the restart-signal to cut a running round when a game needs the GPU"
+  - to: loopd
+    why: "suspend and resume around a window"
 ---
 
 ## Purpose
@@ -50,7 +52,13 @@ depends_on:
 - `POST /lease`, `DELETE /lease/<id>`, `GET /state`, `GET /healthz`,
   `GET /metrics`, `POST /measure`, `POST/DELETE /window/voice`.
 - `jarvis-swap out --for <caps> | --game | --voice`, `in`, `status`,
-  `handoff`. Only resourced calls `out` between rounds.
+  `handoff`. Only resourced calls `out` between rounds. The bracket
+  parks the loop's model through loopd (docs/runtime/suspend.md):
+  `out` calls `POST /v1/models/brain/suspend` before `docker stop`
+  (grace 0 for `--game`), and `in` calls
+  `POST /v1/models/brain/resume` once the brain is serving — after
+  `/health` answers 200 plus the API check on the start path, after
+  the `brain_up` check when it is already serving.
 - Events: `lease.*`, `window.*`, `stream.*`.
 
 ## Configuration
@@ -58,7 +66,14 @@ depends_on:
 - Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`,
   `CAPABILITIES_FILE`, `REFRESH_INTERVAL`, `WINDOW_INTERVAL`,
   `MAX_WINDOW`/`MAX_BRAIN_WAIT`/`MIN_WINDOW` (2h/20m/2m),
-  `SUNSHINE_STREAM_PORT`, `STEAM_GAME_EXCLUDES`.
+  `MIN_RESIDENCY` (default 3m: the brain stays up this long after a
+  window closes before the next capability window opens; the game and
+  voice windows ignore it), `SUNSHINE_STREAM_PORT`,
+  `STEAM_GAME_EXCLUDES`.
+- `jarvis-swap` env: `SWAP_LOOPD_URL` (default `http://127.0.0.1:9110`),
+  `SWAP_LOOPD_TOKEN_FILE` (default `/run/loopd/token`),
+  `SWAP_BRAIN_MODEL_ID` (default `brain`), `SWAP_SUSPEND_GRACE_MS`
+  (empty = loopd's `suspend_grace_ms`).
 - Runs on the host: it needs docker, nvidia-smi and the job store.
 
 ## Data
@@ -78,6 +93,12 @@ The installer covers the binary only; `jarvis-swap` deploys separately
 
     curl -s 172.17.0.1:9104/state | head -c 400
     jarvis-swap status
+    # loopd's model state (what the swap bracket polls): the host token
+    # file is the one the loopd container mounts read-only at
+    # /run/loopd/token — the path the script's SWAP_LOOPD_TOKEN_FILE
+    # default names:
+    curl -s -H "Authorization: Bearer $(cat /home/agent/.local/share/jarvis/secrets/loopd-token)" \
+         127.0.0.1:9110/v1/models/brain/state
     tail -n 20 ~/.local/state/jarvis/resourced.log
 
 ## Failure modes
@@ -90,3 +111,13 @@ The installer covers the binary only; `jarvis-swap` deploys separately
   a loop (2026-11-19, PR #268).
 - An unidentified caller started the engine mid-game (2026-11-19, noted in
   PR #267).
+- A suspend 504 (a tick would not stop) aborts the swap with the brain
+  still up — nothing is marked, no half-open window; the next tick
+  retries.
+- A resume failure leaves the window marker in place, so the next close
+  retries the whole `in` — every step is idempotent, and a resume on a
+  model that is not suspended answers 200.
+- loopd down (connection failure, missing token file, or a 404 for the
+  model id) means no loop parking: the swap runs the old path and
+  agent-job rounds are still covered by the round guard (`out` aborts
+  while a local round is in flight).
