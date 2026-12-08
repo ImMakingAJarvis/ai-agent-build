@@ -497,6 +497,42 @@ func (s *Store) List() ([]Job, error) {
 	return jobs, nil
 }
 
+// Children returns every job whose Spec.ParentID is parentID, sorted by
+// ID; nil and nil when there are none. (ELR M8.1a: the store answers the
+// task tree — which jobs are a given job's children.)
+func (s *Store) Children(parentID string) ([]Job, error) {
+	jobs, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	var out []Job
+	for _, j := range jobs {
+		if j.ParentID == parentID {
+			out = append(out, j)
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
+	return out, nil
+}
+
+// OpenChildren counts the parentID children that are still open — status
+// ready, claimed, running or waiting. Terminal (done, failed, skipped)
+// and parked children are closed.
+func (s *Store) OpenChildren(parentID string) (int, error) {
+	children, err := s.Children(parentID)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, c := range children {
+		switch c.Status {
+		case Ready, Claimed, Running, Waiting:
+			n++
+		}
+	}
+	return n, nil
+}
+
 // SetOrder updates a job's class and within-class priority (higher priority
 // runs first within the class). It rewrites the job's spec (job.json) and
 // leaves its state untouched. This is the persistence behind the dashboard's
