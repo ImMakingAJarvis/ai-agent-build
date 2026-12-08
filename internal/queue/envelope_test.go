@@ -33,6 +33,7 @@ func v2TestMessage(t *testing.T) Message {
 		Resources:     &Resources{VRAMMB: 12000, RAMMB: 2048},
 		Deadline:      &deadline,
 		Attempt:       1,
+		PostStep:      "echo post-ok",
 		SchemaVersion: 2,
 	}
 }
@@ -99,8 +100,31 @@ func TestV2RoundTrip(t *testing.T) {
 	if got.Attempt != m.Attempt {
 		t.Errorf("Attempt = %d, want %d", got.Attempt, m.Attempt)
 	}
+	if got.PostStep != m.PostStep {
+		t.Errorf("PostStep = %q, want %q", got.PostStep, m.PostStep)
+	}
 	if got.SchemaVersion != m.SchemaVersion {
 		t.Errorf("SchemaVersion = %d, want %d", got.SchemaVersion, m.SchemaVersion)
+	}
+}
+
+// TestMessagePostStepRoundTrip: a v2 message with post_step set (card
+// m6-5f) encodes with the key present and decodes back with the same value.
+func TestMessagePostStepRoundTrip(t *testing.T) {
+	m := v2TestMessage(t)
+	body, err := encodeMessage(m)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if !strings.Contains(string(body), `"post_step"`) {
+		t.Errorf("encoded v2 JSON does not carry the post_step key: %s", body)
+	}
+	got, err := DecodeMessage(body)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.PostStep != m.PostStep {
+		t.Errorf("PostStep = %q, want %q", got.PostStep, m.PostStep)
 	}
 }
 
@@ -143,7 +167,7 @@ func TestV1DecodeUnchanged(t *testing.T) {
 func assertV2Empty(t *testing.T, m Message) {
 	t.Helper()
 	if m.Capability != "" || m.CorrelationID != "" || m.ReplyTo != "" || m.WakeJob != "" ||
-		m.ParentJob != "" || m.OutDir != "" || m.Location != "" {
+		m.ParentJob != "" || m.OutDir != "" || m.Location != "" || m.PostStep != "" {
 		t.Errorf("v2 string fields not empty: %+v", m)
 	}
 	if m.Input != nil || m.InputRefs != nil || m.Resources != nil || m.Deadline != nil {
@@ -171,7 +195,7 @@ func TestV2FieldsOmittedWhenEmpty(t *testing.T) {
 	for _, key := range []string{
 		`"capability"`, `"correlation_id"`, `"reply_to"`, `"wake_job"`, `"parent_job"`,
 		`"input"`, `"input_refs"`, `"out_dir"`, `"location"`, `"resources"`,
-		`"deadline"`, `"attempt"`, `"v"`,
+		`"deadline"`, `"attempt"`, `"post_step"`, `"v"`,
 	} {
 		if strings.Contains(s, key) {
 			t.Errorf("v1-encoded JSON contains v2 key %s: %s", key, s)
