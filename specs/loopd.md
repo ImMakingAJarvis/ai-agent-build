@@ -538,6 +538,15 @@ reason.
 - `compact_keep` (cards m8-3a..e, M8.3) — the number of the most
   recent messages kept verbatim after a compaction; default 30, a
   negative value is rejected by `Validate`.
+- `heartbeat_silence` (cards m8-4a, m8-4b) — how long a Quick or
+  Normal op may stay silent before it is hung; default 5m, 0 turns the
+  heartbeat watchdog off, and a negative value is rejected by
+  `Validate`. A Long op is exempt from the watchdog (M8.5's stall rule
+  covers it).
+- `gpu_lease_capacity` (cards m8-4a, m8-4d, m8-4e) — how many NeedsGPU
+  ops may run at once: the GPU ledger's unit count; default 1, 0 means
+  NeedsGPU ops take no lease (no ledger is built), and a negative value
+  is rejected by `Validate`.
 - The `devices` section of the registry file (cards m6-5a, m6-5d) —
   one entry per device: `id`, `engine` (the engine type, e.g.
   `llama.cpp`), `endpoint` (e.g. `http://127.0.0.1:11435`) and `slots`
@@ -983,3 +992,27 @@ card ELR-100), hence the docker cp.
   and the next tick retries on the same log — compaction is idempotent:
   the log is either untouched or fully rewritten, and the snapshot and
   warm slot are invalidated only after the summary succeeded.
+- A Quick or Normal op that is silent for `heartbeat_silence` (default
+  5m) is hung (cards m8-4b, m8-4g): the runner's watchdog cancels the
+  op's context, the op's process group is killed, and the op ends as a
+  `timeout` with the error `hung: no output for <duration>` (5m0s at
+  the default). Long ops are exempt from the watchdog (M8.5's stall
+  rule covers them).
+- A timeout — the op's deadline or a hung op (cards m8-4b, m8-4c) —
+  kills the op's process group: the command runs in its own group, so
+  the whole tree dies, not just the shell. The result carries a short
+  output — the last 500 runes plus the pointer `[truncated; full output
+  in <op log>]`, since the full output was already streamed to the op
+  log — and every non-timeout result keeps its output whole.
+- A cancel cascades to the task tree (card m8-4f): `POST
+  /v1/tasks/{id}/cancel` cancels the job's running ops and takes the
+  job to its then-state, and the same cancel walks the descendants
+  breadth-first, landing every one of them in the same then-state; a
+  descendant already stopped or finished is left alone, so a cancel
+  that lands after a clean finish touches nothing.
+- A NeedsGPU op waits for a ledger lease before it starts (cards
+  m8-4d, m8-4e, m8-4g): with the GPU ledger at its capacity (default 1)
+  it blocks in FIFO wait order — a newcomer cannot jump the queue — and
+  it never runs without the lease; the unit is returned when the op
+  ends, after its result is computed and before its done callback, so
+  the unit frees even if the callback blocks.

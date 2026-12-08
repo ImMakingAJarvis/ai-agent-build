@@ -145,6 +145,38 @@ task waits on the approval holding no slot.
 - An approval is the owner's call: do not retry a denied call
   with another spelling.
 
+## Op timeout and cancel
+
+An op runs with a deadline and a silence watchdog, can be cancelled
+from the tree, and — when it marks NeedsGPU — holds the GPU's unit
+while it runs.
+
+- **The deadline.** The op's context is bounded by the call's
+  `timeout_seconds` when it has one, else the class default
+  (`timeouts.quick_seconds`, 30, or `timeouts.normal_seconds`, 600); a
+  Long op runs without a deadline. When it passes, the op ends as a
+  `timeout`.
+- **The silence watchdog.** A Quick or Normal op that produces no
+  output for `heartbeat_silence` (default 5m; 0 = off) is hung: the
+  runner cancels it and the result ends as a `timeout` with the error
+  `hung: no output for 5m0s`. Long ops are exempt (M8.5's stall rule
+  covers them).
+- **The short result.** A timeout — deadline or hung — kills the op's
+  process group (the command runs in its own group, so the whole tree
+  dies, not just the shell) and the result carries only the last 500
+  runes of the output plus a pointer to the op log; the full output was
+  already streamed there. Every other status keeps its output whole.
+- **Cancel cascades.** A cancel of a task cancels its running ops and
+  takes it to its then-state — and the same cancel walks the task tree:
+  every descendant lands in the same then-state, and a descendant
+  already stopped or finished is left alone.
+- **The GPU lease.** An op whose spec marks NeedsGPU checks out a unit
+  of the GPU ledger (capacity `gpu_lease_capacity`, default 1) before
+  it starts; with the capacity full it waits in FIFO order — a newcomer
+  never jumps the queue — and it never runs without the lease. The unit
+  is freed when the op ends. `gpu_lease_capacity: 0` means no ledger:
+  NeedsGPU ops run without one.
+
 ## Snapshots and resume
 
 The slot manager (`runtime/slot`) keeps the KV cache of a task that is
