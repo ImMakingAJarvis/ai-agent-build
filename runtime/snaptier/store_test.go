@@ -1,7 +1,8 @@
 // Tests for the two-tier snapshot store (ELR-1, M7.1, card m7-1c).
 // They are written before the implementation; card m7-1d enabled the
-// write-behind tests and card m7-1e enabled the Ensure/Drop/Scan
-// tests. Every test uses t.TempDir for the RAM and disk tiers.
+// write-behind tests, card m7-1e the Ensure/Drop/Scan tests, and the
+// RAM-budget tests (card m7-2b, M7.2) stay skipped until card m7-2c.
+// Every test uses t.TempDir for the RAM and disk tiers.
 package snaptier
 
 import (
@@ -294,5 +295,305 @@ func TestScanListsDiskOnly(t *testing.T) {
 	want := []string{"a.bin", "b.bin"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Scan() = %v, want %v (disk-only names, sorted)", got, want)
+	}
+}
+
+// --- RAM budget (card m7-2b, M7.2, tests first; enabled by card
+// m7-2c) ---
+
+// TestSetCapEvictsLRU: 3 files of 24 KiB, cap 48 KiB, all Flushed so
+// every disk copy exists: the oldest Written is evicted, its disk
+// file survives, RAMBytes 48 KiB, Evictions 1.
+func TestSetCapEvictsLRU(t *testing.T) {
+	t.Skip("enabled by card m7-2c")
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	const size = 24 << 10
+	for _, name := range []string{"a.bin", "b.bin", "c.bin"} {
+		writeTier(t, ram, name, make([]byte, size))
+		s.Written(name)
+	}
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	s.SetCap(48 << 10)
+
+	// a.bin (the oldest Written) is evicted from RAM; its disk file
+	// survives.
+	if _, err := os.Stat(filepath.Join(ram, "a.bin")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a.bin still in RAM: the oldest Written must be evicted (%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(disk, "a.bin")); err != nil {
+		t.Errorf("a.bin's disk file must survive the eviction: %v", err)
+	}
+	st := s.Stats()
+	if st.RAMBytes != 48<<10 {
+		t.Errorf("RAMBytes = %d, want %d (the two survivors)", st.RAMBytes, 48<<10)
+	}
+	if st.Evictions != 1 {
+		t.Errorf("Evictions = %d, want 1", st.Evictions)
+	}
+}
+
+// TestEvictNeedsDiskCopy: chmod diskDir 0555 (and defer it back)
+// before the second Written, so the second copy fails: CopyErrors 1.
+// Cap 32 KiB with two 24 KiB files: only the first is a candidate, it
+// is evicted, Evictions 1, the second stays in RAM and RAMBytes is
+// under the cap.
+func TestEvictNeedsDiskCopy(t *testing.T) {
+	t.Skip("enabled by card m7-2c")
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	const size = 24 << 10
+	writeTier(t, ram, "a.bin", make([]byte, size))
+	s.Written("a.bin")
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	// The disk tier is read-only now: the next copy fails.
+	if err := os.Chmod(disk, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	defer os.Chmod(disk, 0o755)
+	writeTier(t, ram, "b.bin", make([]byte, size))
+	s.Written("b.bin") // its copy fails: CopyErrors 1
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	s.SetCap(32 << 10)
+
+	// Only a.bin is a candidate (b.bin has no disk copy): a.bin is
+	// evicted, b.bin stays in RAM, RAMBytes under the cap.
+	if _, err := os.Stat(filepath.Join(ram, "a.bin")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a.bin still in RAM: the only candidate must be evicted (%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(ram, "b.bin")); err != nil {
+		t.Errorf("b.bin has no disk copy, so it must stay in RAM: %v", err)
+	}
+	st := s.Stats()
+	if st.CopyErrors != 1 {
+		t.Errorf("CopyErrors = %d, want 1 (the second copy hit the read-only disk)", st.CopyErrors)
+	}
+	if st.Evictions != 1 {
+		t.Errorf("Evictions = %d, want 1", st.Evictions)
+	}
+	if st.RAMBytes != 24<<10 {
+		t.Errorf("RAMBytes = %d, want %d (b.bin only, under the cap)", st.RAMBytes, 24<<10)
+	}
+}
+
+// TestWaitingEvictedFirst: 3 files, all Flushed; Waiting on the NEWEST
+// name: the pass evicts the waiting newest, not the LRU, and
+// EvictionsWaiting is 1.
+func TestWaitingEvictedFirst(t *testing.T) {
+	t.Skip("enabled by card m7-2c")
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	const size = 24 << 10
+	for _, name := range []string{"a.bin", "b.bin", "c.bin"} {
+		writeTier(t, ram, name, make([]byte, size))
+		s.Written(name)
+	}
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	s.Waiting("c.bin", true) // the newest waits
+	s.SetCap(48 << 10)
+
+	// The waiting c.bin is evicted, not the LRU a.bin.
+	if _, err := os.Stat(filepath.Join(ram, "c.bin")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("c.bin still in RAM: waiting names are evicted first (%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(ram, "a.bin")); err != nil {
+		t.Errorf("a.bin (the LRU) must not be evicted while c.bin waits: %v", err)
+	}
+	st := s.Stats()
+	if st.Evictions != 1 {
+		t.Errorf("Evictions = %d, want 1", st.Evictions)
+	}
+	if st.EvictionsWaiting != 1 {
+		t.Errorf("EvictionsWaiting = %d, want 1", st.EvictionsWaiting)
+	}
+	if st.RAMBytes != 48<<10 {
+		t.Errorf("RAMBytes = %d, want %d", st.RAMBytes, 48<<10)
+	}
+}
+
+// TestNoCandidateStopsOverCap: 2 files, no disk copy (chmod diskDir
+// 0555 before both Written), cap 16 KiB: the pass finds no candidate,
+// RAMBytes stays at 48 KiB, Evictions 0. Chmod back, Flush so the
+// (re-queued) copies land, and the next pass evicts.
+func TestNoCandidateStopsOverCap(t *testing.T) {
+	t.Skip("enabled by card m7-2c")
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	const size = 24 << 10
+	if err := os.Chmod(disk, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	defer os.Chmod(disk, 0o755)
+	for _, name := range []string{"a.bin", "b.bin"} {
+		writeTier(t, ram, name, make([]byte, size))
+		s.Written(name) // both copies fail: read-only disk
+	}
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	s.SetCap(16 << 10)
+
+	// No disk copy, no candidate: the pass stops over the cap.
+	if st := s.Stats(); st.RAMBytes != 48<<10 {
+		t.Errorf("RAMBytes = %d, want %d (over the cap, nothing evicted)", st.RAMBytes, 48<<10)
+	}
+	if st := s.Stats(); st.Evictions != 0 {
+		t.Errorf("Evictions = %d, want 0 (no candidate without a disk copy)", st.Evictions)
+	}
+	// The copies can land now: re-queue them, Flush, and the next
+	// pass has candidates and evicts.
+	if err := os.Chmod(disk, 0o755); err != nil {
+		t.Fatalf("chmod back: %v", err)
+	}
+	for _, name := range []string{"a.bin", "b.bin"} {
+		s.Written(name)
+	}
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if st := s.Stats(); st.Evictions < 1 {
+		t.Errorf("Evictions = %d, want >= 1 (once the copies land the next pass evicts)", st.Evictions)
+	}
+}
+
+// TestCapZeroNeverEvicts: cap 0 (the zero value) means no cap, no
+// matter the sizes: nothing is evicted.
+func TestCapZeroNeverEvicts(t *testing.T) {
+	t.Skip("enabled by card m7-2c")
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	const size = 24 << 10
+	for _, name := range []string{"a.bin", "b.bin"} {
+		writeTier(t, ram, name, make([]byte, size))
+		s.Written(name)
+	}
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	s.SetCap(0) // no cap
+
+	st := s.Stats()
+	if st.Evictions != 0 {
+		t.Errorf("Evictions = %d, want 0 (cap 0 means no cap)", st.Evictions)
+	}
+	if st.RAMBytes != 48<<10 {
+		t.Errorf("RAMBytes = %d, want %d (nothing evicted)", st.RAMBytes, 48<<10)
+	}
+	if st.CapBytes != 0 {
+		t.Errorf("CapBytes = %d, want 0", st.CapBytes)
+	}
+}
+
+// TestEnsureRAMHitRefreshesLRU: 2 files with disk copies; Ensure the
+// older one (a RAM hit), then a cap that fits one: the other is
+// evicted.
+func TestEnsureRAMHitRefreshesLRU(t *testing.T) {
+	t.Skip("enabled by card m7-2c")
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	const size = 24 << 10
+	for _, name := range []string{"a.bin", "b.bin"} {
+		writeTier(t, ram, name, make([]byte, size))
+		s.Written(name)
+	}
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	// A RAM hit on the older file makes it the most recently used, so
+	// the newer one is the LRU now.
+	if err := s.Ensure("a.bin"); err != nil {
+		t.Fatalf("Ensure(a): %v", err)
+	}
+	s.SetCap(24 << 10) // fits exactly one 24 KiB file
+
+	// b.bin (the other, now-LRU) is evicted; a.bin stays.
+	if _, err := os.Stat(filepath.Join(ram, "b.bin")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("b.bin still in RAM: after the Ensure it is the LRU (%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(ram, "a.bin")); err != nil {
+		t.Errorf("a.bin (just Ensured) must stay in RAM: %v", err)
+	}
+	st := s.Stats()
+	if st.Evictions != 1 {
+		t.Errorf("Evictions = %d, want 1", st.Evictions)
+	}
+	if st.RAMBytes != 24<<10 {
+		t.Errorf("RAMBytes = %d, want %d", st.RAMBytes, 24<<10)
+	}
+}
+
+// TestDropFreesRAMBytes: dropping a tracked name drops RAMBytes by
+// its size, and it is no longer a candidate.
+func TestDropFreesRAMBytes(t *testing.T) {
+	t.Skip("enabled by card m7-2c")
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	const size = 24 << 10
+	for _, name := range []string{"a.bin", "b.bin"} {
+		writeTier(t, ram, name, make([]byte, size))
+		s.Written(name)
+	}
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if st := s.Stats(); st.RAMBytes != 48<<10 {
+		t.Fatalf("RAMBytes = %d, want %d before the Drop", st.RAMBytes, 48<<10)
+	}
+	if err := s.Drop("a.bin"); err != nil {
+		t.Fatalf("Drop(a): %v", err)
+	}
+	if st := s.Stats(); st.RAMBytes != 24<<10 {
+		t.Errorf("RAMBytes = %d, want %d (dropped by a.bin's size)", st.RAMBytes, 24<<10)
+	}
+	// a.bin is no longer a candidate: a cap that fits neither evicts
+	// only b.bin, not the dropped a.bin.
+	s.SetCap(16 << 10)
+	if _, err := os.Stat(filepath.Join(ram, "b.bin")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("b.bin still in RAM: the only candidate must be evicted (%v)", err)
+	}
+	st := s.Stats()
+	if st.Evictions != 1 {
+		t.Errorf("Evictions = %d, want 1 (a.bin was dropped, not evicted)", st.Evictions)
+	}
+	if st.RAMBytes != 0 {
+		t.Errorf("RAMBytes = %d, want 0", st.RAMBytes)
+	}
+}
+
+// TestWaitingBadNameIgnored: a bad name ("../x.bin") is ignored, like
+// Written: no panic, no state change.
+func TestWaitingBadNameIgnored(t *testing.T) {
+	t.Skip("enabled by card m7-2c")
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	before := s.Stats()
+	s.Waiting("../x.bin", true)
+	s.Waiting("../x.bin", false)
+	if after := s.Stats(); before != after {
+		t.Errorf("Waiting with a bad name changed state: %+v -> %+v", before, after)
 	}
 }

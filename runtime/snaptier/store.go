@@ -26,6 +26,13 @@ import (
 // state so a name already in the pipeline is copied once, after its
 // latest write, and a copy cancelled by Drop (card m7-1e) is skipped.
 // pending counts the names queued or copying.
+//
+// The RAM budget (card m7-2b) bounds the total RAM the snapshots
+// occupy: SetCap sets the bound in bytes (0 = no cap) and Waiting
+// marks a name as waiting on the owner's approval, so its snapshot is
+// evicted before any less recently used one. The eviction pass is
+// card m7-2c; until then the two methods are stubs and the Stats
+// budget fields stay zero.
 type Store struct {
 	ramDir  string
 	diskDir string
@@ -54,10 +61,15 @@ const (
 
 // Stats counts the store's tiering decisions: how often Ensure found
 // the name in RAM, restored it from disk, or missed it, and how many
-// write-behind copies succeeded or failed.
+// write-behind copies succeeded or failed. The budget fields (card
+// m7-2b): RAMBytes is the sum of the sizes of the files the RAM tier
+// holds, CapBytes the bound (0 = none), Evictions the snapshots
+// evicted from RAM and EvictionsWaiting the share of those that were
+// flagged waiting; they stay zero until card m7-2c.
 type Stats struct {
-	RAMHits, DiskHits, Misses, Copied, CopyErrors int64
-	Pending int // copies queued or running
+	RAMHits, DiskHits, Misses, Copied, CopyErrors   int64
+	RAMBytes, CapBytes, Evictions, EvictionsWaiting int64
+	Pending                                         int // copies queued or running
 }
 
 // ErrMissing is returned by Ensure when a name is in neither tier.
@@ -244,6 +256,17 @@ func (s *Store) Drop(name string) error {
 	}
 	return nil
 }
+
+// SetCap bounds the RAM tier in bytes: 0 (the zero value) means no
+// cap. A lower cap evicts at once. (card m7-2b stub; card m7-2c
+// implements it)
+func (s *Store) SetCap(bytes int64) {}
+
+// Waiting flags name as a task that waits on the owner's approval:
+// the longest waits, so its snapshot is the coldest and is evicted
+// before any less recently used one. Bad names are ignored, like
+// Written. (card m7-2b stub; card m7-2c implements it)
+func (s *Store) Waiting(name string, waiting bool) {}
 
 // Scan lists the names in diskDir that are not in ramDir (what a
 // reboot lost from RAM), sorted. Directories and temp files (a leading
