@@ -30,12 +30,13 @@ default_split_executor: claude-fable-5-1
 
 models:
   # Dense 27B, Q4_K_M, the always-loaded brain model (docs/local-brain.md):
-  # 128K context at ~20.4 GB VRAM on the 4090, served by Ollama on 11434.
+  # 128K context at ~20.4 GB VRAM on the 4090, served by llama.cpp
+  # (container jarvis-engine, pinned build) on 11434.
   # Executor, and planner for small epics.
   - id: qwen3.8-27b
     display_name: Qwen 3.8 27B (dense)
     location: local
-    engine: ollama
+    engine: llama.cpp
     endpoint: http://localhost:11434/v1
     roles: [executor, planner]
     context_tokens: 131072

@@ -69,8 +69,8 @@ func TestLoadRealRegistry(t *testing.T) {
 		if !hasRole(m, "executor") || !hasRole(m, "planner") {
 			t.Errorf("roles = %v, want executor and planner", m.Roles)
 		}
-		if m.Location != "local" || m.Engine != "ollama" {
-			t.Errorf("location/engine = %s/%s, want local/ollama", m.Location, m.Engine)
+		if m.Location != "local" || m.Engine != "llama.cpp" {
+			t.Errorf("location/engine = %s/%s, want local/llama.cpp", m.Location, m.Engine)
 		}
 		if m.ContextTokens != 131072 {
 			t.Errorf("context_tokens = %d, want 131072", m.ContextTokens)
