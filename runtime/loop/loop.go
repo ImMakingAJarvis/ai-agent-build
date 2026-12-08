@@ -27,9 +27,11 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lifecycle"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
@@ -295,7 +297,9 @@ var editTools = map[string]bool{"write_file": true, "edit_file": true, "apply_ed
 // it is done. It is called by the Runner's OnDone, from the op's
 // goroutine. A repeated event — an op already finished — changes nothing.
 // An op with no tool call is internal (the after_edit check): its result
-// is a plain user message, not a tool message.
+// is a plain user message, not a tool message. When this loop's model is
+// suspended, the wake parks the job on the model instead of making it
+// ready (card m6-2h): Resume releases it.
 func (l *Loop) HandleOpDone(jobID, opID string, res ops.Result) error {
 	op, err := l.deps.Store.GetOp(jobID, opID)
 	if err != nil {
@@ -386,6 +390,34 @@ func (l *Loop) HandleOpDone(jobID, opID string, res ops.Result) error {
 	if chk.ID != "" {
 		return l.startOp(context.Background(), jobID, chk)
 	}
+
+	// A suspended model outranks the settle (card m6-2h): the ops
+	// finished while this loop's model is suspended, so the job parks on
+	// the model (lifecycle rule 3) and Resume releases it — going ready
+	// now would only park it one Step later.
+	if l.Suspended() {
+		j, err := l.deps.Store.Get(jobID)
+		if err != nil {
+			return err
+		}
+		out := lifecycle.Transition(lifecycle.In{
+			Status:     j.State.Status,
+			WaitReason: j.State.WaitReason,
+			Event:      queue.EvModelSuspended,
+		})
+		if !out.Changed {
+			return nil // already parked on the model
+		}
+		st := j.State
+		st.Status = out.Status
+		st.WaitReason = out.WaitReason
+		st.WaitingSince = l.deps.Now().UTC().Format(time.RFC3339)
+		if err := l.deps.Store.SetStatus(jobID, st); err != nil {
+			return err
+		}
+		return nil
+	}
+
 	j, err := l.deps.Store.Get(jobID)
 	if err != nil {
 		return err
