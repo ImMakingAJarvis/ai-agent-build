@@ -44,6 +44,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/snaptier"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/tools"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/web"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/workspace"
@@ -228,7 +229,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		return deps{}, fmt.Errorf("open store: %w", err)
 	}
 
-	eng := llamacpp.New(cfg.Engine.URL)
+	eng := llamacpp.New(cfg.Engine.URL).WithMLock(cfg.Engine.MLock)
 
 	// The loop's private registry, served at /metrics — the same registry
 	// the skeleton already served (card ELR-33) — is built before the
@@ -244,6 +245,21 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	tiers, waitingHook, tiersClose, err := buildTiers(cfg, metrics)
 	if err != nil {
 		return deps{}, fmt.Errorf("snapshot tiers: %w", err)
+	}
+
+	// The unified memory budget (card m7-3h): with memory.cap_mb set, the
+	// ledger owns the cap the store had (M7.2) and tracks the engine's
+	// model weights in the page cache as well; a zero cap leaves the
+	// store's own cap in charge. The feed goroutine runs on a 1 s tick
+	// for the life of the daemon.
+	var ledgerStore *snaptier.Store
+	if tiers != nil {
+		ledgerStore = tiers.(*snaptier.Store)
+	}
+	buildLedger(cfg, eng, ledgerStore, metrics, time.Second)
+	log.Printf("loopd: unified memory budget cap=%dMB mlock=%v", cfg.Memory.CapMB, eng.Caps().MLock)
+	if cfg.Memory.LockWeights && !eng.Caps().MLock {
+		log.Printf("loopd: warning: memory.lock_weights is set but the engine is not declared mlocked (engine.mlock): the resident weights are not locked and may page out")
 	}
 
 	mgr := slot.New(
