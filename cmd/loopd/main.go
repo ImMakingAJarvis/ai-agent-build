@@ -37,6 +37,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lease"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lock"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/loop"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
@@ -214,6 +215,35 @@ func (s *loopSuspender) Resume(ctx context.Context) (api.ResumeOut, error) {
 
 // Suspended reports the loop's model marker in the store.
 func (s *loopSuspender) Suspended() bool { return s.l.Suspended() }
+
+// buildRunner wires the op runner's M8.4 knobs (card m8-4g): the
+// heartbeat silence straight from config, and — when gpu_lease_capacity
+// names a capacity — the NeedsGPU lease of a ledger of that many units
+// (the GPU ledger, card m8-4d). A capacity of 0 means no ledger: the
+// runner's Lease stays nil and NeedsGPU ops run without one (card
+// m8-4e). The ledger is returned alongside so a caller — or a test —
+// can watch its holders; it is nil when no ledger was built.
+func buildRunner(reg *ops.Registry, cfg config.Config) (*ops.Runner, *lease.Ledger, error) {
+	runner := &ops.Runner{
+		Registry: reg,
+		Timeouts: map[ops.Class]time.Duration{
+			ops.Quick:  time.Duration(cfg.Timeouts.QuickSeconds) * time.Second,
+			ops.Normal: time.Duration(cfg.Timeouts.NormalSeconds) * time.Second,
+		},
+		Heartbeat: cfg.HeartbeatSilence,
+	}
+	if cfg.GPULeaseCapacity > 0 {
+		led, err := lease.New(cfg.GPULeaseCapacity)
+		if err != nil {
+			return nil, nil, fmt.Errorf("gpu lease: %w", err)
+		}
+		runner.Lease = func(ctx context.Context, opID string, spec ops.Spec) (func(), error) {
+			return led.Acquire(ctx, "op:"+opID)
+		}
+		return runner, led, nil
+	}
+	return runner, nil, nil
+}
 
 // newDeps builds the runtime pieces run drives: the store, the engine,
 // the slot manager, the tool registry, the op runner, the broker and the
@@ -410,12 +440,9 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		DefaultTimeout: 60 * time.Second,
 	}
 
-	runner := &ops.Runner{
-		Registry: reg,
-		Timeouts: map[ops.Class]time.Duration{
-			ops.Quick:  time.Duration(cfg.Timeouts.QuickSeconds) * time.Second,
-			ops.Normal: time.Duration(cfg.Timeouts.NormalSeconds) * time.Second,
-		},
+	runner, _, err := buildRunner(reg, cfg)
+	if err != nil {
+		return deps{}, err
 	}
 	// The broker carries the event stream (card ELR-96) and the loop's
 	// approval events (card ELR-115): the loop publishes through

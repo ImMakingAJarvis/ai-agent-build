@@ -923,3 +923,97 @@ func TestLoopdStartsSuspendedWhenMarkerPresent(t *testing.T) {
 		t.Error("the adapter is not wired or does not report the survived marker")
 	}
 }
+
+// gpuBlockTool is a NeedsGPU tool that holds its op open until its done
+// channel closes: a test can watch the GPU ledger while the op is
+// running (card m8-4g).
+type gpuBlockTool struct {
+	done chan struct{}
+}
+
+func (g *gpuBlockTool) Spec() ops.Spec {
+	return ops.Spec{
+		Name:        "gpu-block",
+		Description: "holds until done closes",
+		Schema:      json.RawMessage(`{"type":"object"}`),
+		Class:       ops.Normal,
+		NeedsGPU:    true,
+	}
+}
+
+func (g *gpuBlockTool) Run(_ context.Context, _ ops.Call, _ func()) ops.Result {
+	<-g.done
+	return ops.Result{Status: "done"}
+}
+
+// TestRunnerGPULeaseWired (card m8-4g): with gpu_lease_capacity 1 the
+// runner loopd builds takes its NeedsGPU lease from a one-unit ledger —
+// while the op runs the holder "op:<id>" is in the ledger, and it is
+// gone when the op ends. The heartbeat knob comes from config.
+func TestRunnerGPULeaseWired(t *testing.T) {
+	cfg := config.Default()
+	cfg.GPULeaseCapacity = 1
+	cfg.HeartbeatSilence = 30 * time.Second
+
+	tool := &gpuBlockTool{done: make(chan struct{})}
+	runner, led, err := buildRunner(ops.NewRegistry(tool), cfg)
+	if err != nil {
+		t.Fatalf("buildRunner: %v", err)
+	}
+	if runner.Heartbeat != cfg.HeartbeatSilence {
+		t.Fatalf("Heartbeat = %v, want %v", runner.Heartbeat, cfg.HeartbeatSilence)
+	}
+	if runner.Lease == nil {
+		t.Fatal("Lease is nil, want the one-unit ledger lease")
+	}
+	if led == nil {
+		t.Fatal("ledger is nil, want the one-unit ledger")
+	}
+
+	done := make(chan ops.Result, 1)
+	runner.OnDone = func(jobID, opID string, res ops.Result) { done <- res }
+	if err := runner.Start(ops.Call{Name: "gpu-block", JobID: "job1", OpID: "op1"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// The lease is taken in Start, before the tool runs: while the op
+	// is running the holder is "op:op1".
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		h := led.Holders()
+		if len(h) == 1 && h[0] == "op:op1" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("holders while the op runs = %v, want [op:op1]", h)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	close(tool.done)
+	<-done
+	if h := led.Holders(); len(h) != 0 {
+		t.Fatalf("holders after the op = %v, want none", h)
+	}
+}
+
+// TestRunnerNoGPULedger (card m8-4g): with gpu_lease_capacity 0 loopd
+// builds no ledger — the runner's Lease stays nil and NeedsGPU ops run
+// without one.
+func TestRunnerNoGPULedger(t *testing.T) {
+	cfg := config.Default()
+	cfg.GPULeaseCapacity = 0
+	runner, led, err := buildRunner(ops.NewRegistry(), cfg)
+	if err != nil {
+		t.Fatalf("buildRunner: %v", err)
+	}
+	if runner.Lease != nil {
+		t.Error("Lease is set, want nil with capacity 0")
+	}
+	if led != nil {
+		t.Error("ledger is set, want nil with capacity 0")
+	}
+	if runner.Heartbeat != cfg.HeartbeatSilence {
+		t.Errorf("Heartbeat = %v, want %v", runner.Heartbeat, cfg.HeartbeatSilence)
+	}
+}
