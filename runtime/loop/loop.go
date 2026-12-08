@@ -126,6 +126,12 @@ type Deps struct {
 	// (tests). EnsureCapConsumer (card m6-4b) consumes the task's
 	// capability Results from taskreplies.<job-id> on it.
 	Conn *queue.Conn
+
+	// SnapshotWaiting, when set, is told when a job parks on the owner's
+	// approval (true) and when the approval is decided (false): the
+	// budget evicts a waiting task's snapshot before less recently used
+	// ones (M7.2). nil = no budget.
+	SnapshotWaiting func(jobID string, waiting bool)
 }
 
 // Loop interleaves the ticks of the ready jobs.

@@ -71,6 +71,13 @@ func (l *Loop) HandleApprovalDecided(jobID, approvalID string) error {
 		// The job left the queue; the decision lapses with it.
 		return nil
 	}
+	// Every guard passed: a decided approval the op still waits on, in a
+	// job that is still live. The wait ends either way the decision
+	// goes, so the snapshot budget hears it before the switch acts
+	// (M7.2e) — the no-op exits above return before this.
+	if l.deps.SnapshotWaiting != nil {
+		l.deps.SnapshotWaiting(jobID, false)
+	}
 	switch a.Status {
 	case agentjob.ApprovalApproved:
 		return l.startApprovedOp(jobID, op)

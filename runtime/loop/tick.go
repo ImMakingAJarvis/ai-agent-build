@@ -600,7 +600,16 @@ func (l *Loop) parkForApproval(jobID string, op agentjob.LoopOp) error {
 	st := job.State
 	st.Status = agentjob.Waiting
 	st.WaitReason = agentjob.WaitApproval
-	return l.deps.Store.SetStatus(jobID, st)
+	if err := l.deps.Store.SetStatus(jobID, st); err != nil {
+		return err
+	}
+	// The job now waits on the owner's approval: the snapshot budget
+	// hears it, after the status write, so the task's snapshot can be
+	// evicted before less recently used ones (M7.2e).
+	if l.deps.SnapshotWaiting != nil {
+		l.deps.SnapshotWaiting(jobID, true)
+	}
+	return nil
 }
 
 // ask builds the prompt, sends it to the model in the leased slot and
