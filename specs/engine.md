@@ -9,7 +9,7 @@ compose: [engine]
 binaries: [scripts/install_engine.sh]
 ports: ["11434 (127.0.0.1; compose name engine)"]
 health: http://engine:11434/health
-docs: [docs/local-brain.md, docs/worker-moe-incident-2026-11-04.md, docs/brain-swap.md]
+docs: [docs/local-brain.md, docs/worker-moe-incident-2026-11-04.md, docs/brain-swap.md, docs/engine-choice.md]
 depends_on: []
 ---
 
@@ -23,6 +23,13 @@ Prometheus metrics. It is the model behind `agent-run` local rounds
 voice and the worker. This is the **only** brain deployment: there is no
 systemd brain (removed 2026-11-06, PR #184; Nathan chose compose as
 canonical 2026-11-08).
+
+Strata was evaluated as a replacement (2026-12-08, job
+`chat-1796747809-0f49`) and **rejected**: its engine runs a closed set of
+MoE architectures and does not load our dense `qwen35` (Qwen3.8-27B) GGUF —
+see `docs/engine-choice.md`, "Strata evaluation." llama.cpp stays; MTP
+speculative decoding is the feasible follow-up (the nextn layer is in the
+GGUF).
 
 ## Interfaces
 
