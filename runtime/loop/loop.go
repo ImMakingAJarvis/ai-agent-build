@@ -451,6 +451,28 @@ func (l *Loop) HandleOpDone(jobID, opID string, res ops.Result) error {
 		return l.startOp(context.Background(), jobID, chk)
 	}
 
+	// The parent parks on its open children (card m8-1c): every op is done,
+	// but a child is still open — the job waits with wait_reason child
+	// instead of going ready; a child reaching a terminal status wakes it
+	// (card m8-1d). No open children: the settle runs as before.
+	open, err := l.deps.Store.OpenChildren(jobID)
+	if err != nil {
+		return err
+	}
+	if open > 0 {
+		j, err := l.deps.Store.Get(jobID)
+		if err != nil {
+			return err
+		}
+		st := j.State
+		st.Status = agentjob.Waiting
+		st.WaitReason = agentjob.WaitChild
+		if err := l.deps.Store.SetStatus(jobID, st); err != nil {
+			return err
+		}
+		return nil
+	}
+
 	// A suspended model outranks the settle (card m6-2h; per model from
 	// card m6-5c): the ops finished while the job's model is suspended,
 	// so the job parks on it (lifecycle rule 3) and Resume releases it —
