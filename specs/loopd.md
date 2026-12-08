@@ -532,6 +532,12 @@ reason.
   approval is evicted before any less recently used one (the loop
   flags a job parked on an approval through its `SnapshotWaiting`
   hook, card m7-2e, and unflags it when the approval is decided).
+- `compact_at` (cards m8-3a..e, M8.3) — the context tokens a
+  long-lived job's conversation may reach before the tick compacts it;
+  default 0 = off, and a negative value is rejected by `Validate`.
+- `compact_keep` (cards m8-3a..e, M8.3) — the number of the most
+  recent messages kept verbatim after a compaction; default 30, a
+  negative value is rejected by `Validate`.
 - The `devices` section of the registry file (cards m6-5a, m6-5d) —
   one entry per device: `id`, `engine` (the engine type, e.g.
   `llama.cpp`), `endpoint` (e.g. `http://127.0.0.1:11435`) and `slots`
@@ -967,3 +973,13 @@ card ELR-100), hence the docker cp.
   (cards m7-2c, m7-2e): by design — the waiting flag is evicted before
   any less recently used one, and it restores from disk when the
   approval is decided, so nothing is lost.
+- A long-lived job whose log is shorter than the keep window
+  (cards m8-3d, m8-3e): the split point is 0 — the keep window reaches
+  the front of the log — so there is nothing to summarize yet: the tick
+  leaves the log alone and compaction waits until the job has grown
+  past it.
+- A failed compaction summary round (card m8-3e): the error is returned
+  before the log is rewritten, the tick rolls the job back to ready,
+  and the next tick retries on the same log — compaction is idempotent:
+  the log is either untouched or fully rewritten, and the snapshot and
+  warm slot are invalidated only after the summary succeeded.

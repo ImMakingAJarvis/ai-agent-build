@@ -180,6 +180,24 @@ tasks to the rails and the next tick rebuilds from the messages. The
 instruction text a task started with is kept per task, so the prompt prefix
 is the same on every tick (see Instruction files).
 
+## Compaction
+
+A job's conversation may outlive one context window. Compaction triggers
+only for jobs whose spec carries the `long-lived` tag, and only once the
+engine's measured context for the job's last tick reaches `compact_at`
+(default 0 = off). It replaces the oldest messages with one summary user
+message at a tool-pair boundary: the split keeps the last `compact_keep`
+messages (default 30) verbatim, walked back over tool results so the kept
+tail never starts with a tool message. The summary is one engine call in
+the job's own slot — a fixed prompt plus the rendered transcript of the
+dropped messages, no tools — and the kept tail follows it, Seq
+renumbered. The snapshot reference and the warm slot are invalidated,
+because the snapshot file and the slot's KV cache still hold the
+pre-compaction conversation, so the next tick re-prefills cold from the
+compacted log. A failed summary round fails the tick (the status rolls
+back) and the next tick retries on the same log: compaction is
+idempotent, and the log is rewritten only after the summary succeeded.
+
 ## Slots and the brain
 
 The brain is the one llama.cpp engine (`jarvis-engine`). A task's tick runs
