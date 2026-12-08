@@ -161,6 +161,15 @@ a snapshot only saves time. The waiting page shows each waiting task's
 snapshot (file, tokens, bytes, tier). `loopd_snapshot_saves_total` and
 `loopd_snapshot_restores_total` count them.
 
+In the deployed runtime the engine's slot dir is the RAM tier: the
+engine saves and restores only inside its `--slot-save-path` (host
+`/dev/shm/jarvis-slots`, tmpfs), and loopd's write-behind goroutine
+keeps the durable copy in `snapshot.disk_dir`
+(`/var/lib/jarvis/slots`). A restore tries the tiers in order — the RAM
+copy first, then the disk copy (loopd copies it back into the RAM dir
+before the engine reads it) — and when a snapshot is in neither tier
+the task re-prefills: it re-reads its prompt, and nothing is lost.
+
 On a restart the runtime does not adopt running ops; Recover returns the
 tasks to the rails and the next tick rebuilds from the messages. The
 instruction text a task started with is kept per task, so the prompt prefix

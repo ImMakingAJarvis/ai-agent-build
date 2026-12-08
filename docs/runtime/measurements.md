@@ -11,7 +11,7 @@
 snapshot_min_tokens: 900
 
 prefill time = tokens / rate; snapshot cost = save s + restore s; above snapshot_min_tokens a snapshot is cheaper than re-reading the prompt (linear interpolation between sizes).
-tmpfs: skipped. The engine reads only its --slot-save-path (/var/lib/jarvis/slots, bind mount), so a snapshot elsewhere cannot be restored.
+The engine reads only its --slot-save-path, so the RAM tier is made by pointing that path at tmpfs (M7.1: host /dev/shm/jarvis-slots, seen in the containers as /var/lib/jarvis/slots-ram, the durable copy kept in /var/lib/jarvis/slots); the live numbers are in "Snapshot tiers (M7.1)".
 
 Measured 2026-11-25 on the live brain (slot 0, unified 128K KV, q4_0 cache) by `scripts/measure_slots.sh`; no other job was running during the run and none started. The smallest size measured (8000 tokens) already favours a snapshot (prefill 2.6 s vs 0.29 s save+restore), so 900 is extrapolated: save+restore is about 0.3 s at small sizes, which prefill matches at about 900 tokens. Save of the 100K snapshot (3.24 s) is the slow part; restore stays under 0.4 s.
 

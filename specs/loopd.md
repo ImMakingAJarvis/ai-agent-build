@@ -514,6 +514,16 @@ reason.
   `config/models.yaml`) of the model this runtime drives; default
   `brain`. Its suspend marker (Data) gates the loop's ticks, and it is
   the `{id}` the `/v1/models` routes accept.
+- `snapshot.disk_dir` and `snapshot.write_behind_queue` (cards
+  m7-1a, m7-1i) — the two-tier snapshot store: `disk_dir` is the
+  durable copy of the slot snapshots, kept there by a write-behind
+  goroutine that copies and fsyncs each one; empty (the default) turns
+  tiering off and the managers behave as before. `write_behind_queue`
+  is how many pending copies the goroutine buffers before it blocks —
+  default 64, must be at least 1, and a set `disk_dir` must be an
+  absolute path different from `engine.slot_dir`. `engine.slot_dir` is
+  the RAM dir: the engine saves and restores only inside it (its
+  `--slot-save-path`), which the deployed config points at tmpfs.
 - The `devices` section of the registry file (cards m6-5a, m6-5d) —
   one entry per device: `id`, `engine` (the engine type, e.g.
   `llama.cpp`), `endpoint` (e.g. `http://127.0.0.1:11435`) and `slots`
@@ -625,9 +635,14 @@ reason.
 - Workspace root `/var/lib/jarvis/workspaces` (`workspace.root`,
   default): one of the three writable mounts (card ELR-105, M4.2e) —
   the bind mount that holds the task worktrees.
-- Engine slot dir `/var/lib/jarvis/slots` (`engine.slot_dir`,
-  default): the writable mount for slot save and restore (card
-  ELR-105).
+- Snapshot tiers (cards m7-1a..m7-1k): `/var/lib/jarvis/slots-ram`
+  (`engine.slot_dir` in the deployed config; host
+  `/dev/shm/jarvis-slots`, tmpfs) — the volatile RAM tier the engine
+  saves and restores slot snapshots in (its `--slot-save-path`);
+  `/var/lib/jarvis/slots` (`snapshot.disk_dir`) — the disk tier, the
+  durable copy a write-behind goroutine copies there and fsyncs. The
+  slot-dir mount dates from card ELR-105; M7.1 made it the RAM tier and
+  added the disk tier.
 - The repo's notes dir (card ELR-133, M4.9d), mounted read-write at
   `/opt/jarvis/notes` (under the image workdir, so `JARVIS_REPO_DIR`
   and the hooks' relative `notes/` paths resolve to it): `jarvis-notes`
@@ -659,9 +674,12 @@ reason.
 
     scripts/install_loopd.sh [--force]
 
-The script builds the image and runs
-`docker compose --profile loop build loopd && docker compose
---profile loop up -d loopd`, then waits for `/healthz` — the
+The script first installs the RAM tier's tmpfiles entry —
+`config/tmpfiles.d/jarvis-slots.conf` into `/etc/tmpfiles.d/`, then
+`systemd-tmpfiles --create` (card m7-1j) — and exits 1 unless
+`/dev/shm/jarvis-slots` is agent-owned after; it then builds the image
+and runs `docker compose --profile loop build loopd && docker compose
+--profile loop up -d loopd`, and waits for `/healthz` — the
 `--profile loop` flags are inert since the service lost its profile
 (ELR-100); the plain equivalent is `docker compose build loopd &&
 docker compose up -d loopd`. The deploy
@@ -681,14 +699,23 @@ branches can be cut. Bring it up in the `ai-agent-build` compose project
 the engine, chat and voice. Gate: `docs/runtime/gate-chat.md`.
 Before the first `up`, the writable mount sources must exist on the
 host owned by the agent user (`/var/lib/jarvis/workspaces`,
-`/var/lib/jarvis/slots`): Docker creates a missing bind source
-root-owned, which the container's uid 1001 cannot write.
+`/var/lib/jarvis/slots`, and `/dev/shm/jarvis-slots` — the tmpfiles
+entry above is what creates the last one): Docker creates a missing
+bind source root-owned, which the container's uid 1001 cannot write.
 
 ## Verify live
 
     docker compose build loopd && docker compose up -d loopd
     curl http://127.0.0.1:9110/healthz          # → ok
     curl http://127.0.0.1:9110/metrics          # → 200, the loop's series
+    curl -s http://127.0.0.1:9110/metrics | grep '^loopd_snapshot'
+                                              # → the tier series (present
+                                                # when snapshot.disk_dir is
+                                                # set): loopd_snapshot_tier_restores_total{tier=ram|disk},
+                                                # loopd_snapshot_tier_misses_total,
+                                                # loopd_snapshot_writebehind_copied_total,
+                                                # loopd_snapshot_writebehind_errors_total,
+                                                # loopd_snapshot_writebehind_pending
     curl http://127.0.0.1:9110/v1/state         # → 401 {"error":"unauthorized"}
     curl -H "Authorization: Bearer $(cat /run/loopd/token)" \
          http://127.0.0.1:9110/v1/state         # → 200 {"draining":false,...}
@@ -896,3 +923,21 @@ card ELR-100), hence the docker cp.
   is Long, the task's model call is suspended around it (M6.2/M6.3),
   and the Result lands on `taskreplies.<job-id>` when the worker
   finishes, with the brain back.
+- A reboot empties the RAM tier: `/dev/shm/jarvis-slots` is tmpfs, so
+  the snapshots in it are gone; a restore of one of them then reads the
+  disk copy (`loopd_snapshot_tier_restores_total{tier=disk}`), and at
+  start loopd logs how many disk names are missing from RAM (`loopd:
+  snapshot tiers: ram=... disk=... on disk but not in RAM: N`).
+- A write-behind lag or a failed copy
+  (`loopd_snapshot_writebehind_errors_total`): the snapshot exists only
+  in RAM until the copy lands — a reboot in between loses it, and the
+  task that needs it re-prefills (a snapshot in neither tier is a miss,
+  not an error).
+- A full write-behind queue (`snapshot.write_behind_queue`, default
+  64): writing a new snapshot drops the oldest queued name — a later
+  save of the same name re-queues it, so it is copied once the queue
+  drains.
+- A missing RAM dir (`engine.slot_dir`): the tier store's build errors
+  and loopd refuses to start (a build error is fatal at start) — the
+  tmpfiles entry (Deploy) is what makes `/dev/shm/jarvis-slots` exist
+  before the first up.

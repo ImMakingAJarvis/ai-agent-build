@@ -31,7 +31,8 @@ canonical 2026-11-08).
   (200 ready, 503 while loading).
 - `GET /metrics` — `llamacpp:*` counters/gauges (scraped by prometheus,
   folded by token-ledger).
-- Slot save/restore to `/var/lib/jarvis/slots`.
+- Slot save/restore to `/var/lib/jarvis/slots-ram` (host
+  `/dev/shm/jarvis-slots`, tmpfs).
 
 ## Configuration
 
@@ -46,7 +47,9 @@ canonical 2026-11-08).
 ## Data
 
 - Model, binary, templates: `/opt/jarvis-engine` (read-only mount).
-- Slots: `/var/lib/jarvis/slots`.
+- Slots: `/var/lib/jarvis/slots-ram` (host `/dev/shm/jarvis-slots`,
+  tmpfs) — the volatile tier the engine reads and writes; loopd keeps
+  the durable copy in `/var/lib/jarvis/slots` (specs/loopd.md).
 - VRAM: ~18.5 GB of the 24.5 GB at idle; less free while serving.
 
 ## Deploy
