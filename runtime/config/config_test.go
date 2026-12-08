@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultValid(t *testing.T) {
@@ -1269,5 +1270,91 @@ func TestCompactionConfig(t *testing.T) {
 				t.Errorf("Validate() = %v, want an error naming %s", err, tc.key)
 			}
 		})
+	}
+}
+
+// TestHeartbeatAndGPULeaseDefaults (card m8-4a, M8.4): an op may stay
+// silent for 5 minutes before it is hung, and one NeedsGPU op may hold
+// the ledger lease at a time.
+func TestHeartbeatAndGPULeaseDefaults(t *testing.T) {
+	c := Default()
+	if got, want := c.HeartbeatSilence, 5*time.Minute; got != want {
+		t.Errorf("HeartbeatSilence = %v, want %v", got, want)
+	}
+	if got, want := c.GPULeaseCapacity, 1; got != want {
+		t.Errorf("GPULeaseCapacity = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with the M8.4 knobs does not validate: %v", err)
+	}
+}
+
+// TestHeartbeatAndGPULeaseZeroLegal (card m8-4a, M8.4): 0 is legal for
+// both knobs — the heartbeat watchdog is off and NeedsGPU ops take no
+// ledger lease.
+func TestHeartbeatAndGPULeaseZeroLegal(t *testing.T) {
+	c := Default()
+	c.HeartbeatSilence = 0
+	c.GPULeaseCapacity = 0
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() with heartbeat_silence 0 and gpu_lease_capacity 0 = %v, want nil", err)
+	}
+}
+
+// TestHeartbeatAndGPULeaseNegativeRejected (card m8-4a, M8.4): a negative
+// value for either knob is an error naming the key.
+func TestHeartbeatAndGPULeaseNegativeRejected(t *testing.T) {
+	c := Default()
+	c.HeartbeatSilence = -time.Second
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "heartbeat_silence") {
+		t.Errorf("Validate() = %v, want an error naming heartbeat_silence", err)
+	}
+	c2 := Default()
+	c2.GPULeaseCapacity = -1
+	err = c2.Validate()
+	if err == nil || !strings.Contains(err.Error(), "gpu_lease_capacity") {
+		t.Errorf("Validate() = %v, want an error naming gpu_lease_capacity", err)
+	}
+}
+
+// TestHeartbeatAndGPULeaseFromYAML (card m8-4a, M8.4): a document with
+// both keys loads them — the silence as a Go duration string — and an
+// explicit heartbeat_silence: 0s loads zero, which validates.
+func TestHeartbeatAndGPULeaseFromYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("heartbeat_silence: 10m\ngpu_lease_capacity: 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.HeartbeatSilence, 10*time.Minute; got != want {
+		t.Errorf("HeartbeatSilence = %v, want %v", got, want)
+	}
+	if got, want := c.GPULeaseCapacity, 2; got != want {
+		t.Errorf("GPULeaseCapacity = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for the M8.4 overlay", err)
+	}
+
+	path2 := filepath.Join(t.TempDir(), "loopd2.yaml")
+	if err := os.WriteFile(path2, []byte("heartbeat_silence: 0s\ngpu_lease_capacity: 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Load(path2)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if c2.HeartbeatSilence != 0 {
+		t.Errorf("HeartbeatSilence = %v, want 0 (an explicit 0s is the watchdog off)", c2.HeartbeatSilence)
+	}
+	if c2.GPULeaseCapacity != 0 {
+		t.Errorf("GPULeaseCapacity = %d, want 0 (no lease)", c2.GPULeaseCapacity)
+	}
+	if err := c2.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for explicit zero M8.4 keys", err)
 	}
 }

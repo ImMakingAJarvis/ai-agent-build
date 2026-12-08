@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -74,6 +75,12 @@ type Config struct {
 	MaxStopBlocks           int      `yaml:"max_stop_blocks"`
 	AfterEdit               []string `yaml:"after_edit"`
 	AfterEditTimeoutSeconds int      `yaml:"after_edit_timeout_seconds"`
+	// M8.4 (card m8-4a): HeartbeatSilence is how long an op may stay
+	// silent before it is hung — 0 turns the heartbeat watchdog off — and
+	// GPULeaseCapacity is how many NeedsGPU ops may run at once — 0 means
+	// a NeedsGPU op takes no ledger lease.
+	HeartbeatSilence time.Duration `yaml:"heartbeat_silence"`
+	GPULeaseCapacity int           `yaml:"gpu_lease_capacity"`
 	// Approval is the parking the loop does for a tool call Decide wants a
 	// human answer for (card ELR-107, M4.3b): the op waits
 	// awaiting_approval until ApprovalExpiryHours are up, and the owner is
@@ -283,6 +290,11 @@ func Default() Config {
 	c.MaxAcceptanceFails = 5
 	c.MaxStopBlocks = 5
 	c.AfterEditTimeoutSeconds = 300
+	// M8.4 (card m8-4a): an op silent for 5 minutes is hung (the watchdog
+	// kills its process group and returns a short result); one NeedsGPU
+	// op holds the ledger lease at a time.
+	c.HeartbeatSilence = 5 * time.Minute
+	c.GPULeaseCapacity = 1
 	c.ApprovalExpiryHours = 24
 	c.ApprovalRemindMinutes = 60
 	c.Timeouts.QuickSeconds = 30
@@ -508,6 +520,15 @@ func (c Config) Validate() error {
 	}
 	if c.AfterEditTimeoutSeconds < 0 {
 		return fmt.Errorf("after_edit_timeout_seconds: %d is negative", c.AfterEditTimeoutSeconds)
+	}
+	// M8.4 (card m8-4a): heartbeat_silence 0 turns the heartbeat watchdog
+	// off and is legal; negative is not. gpu_lease_capacity 0 means
+	// NeedsGPU ops take no ledger lease and is legal; negative is not.
+	if c.HeartbeatSilence < 0 {
+		return fmt.Errorf("heartbeat_silence: %v is negative", c.HeartbeatSilence)
+	}
+	if c.GPULeaseCapacity < 0 {
+		return fmt.Errorf("gpu_lease_capacity: %d is negative", c.GPULeaseCapacity)
 	}
 	if c.ApprovalExpiryHours < 0 {
 		return fmt.Errorf("approval_expiry_hours: %d is negative", c.ApprovalExpiryHours)
