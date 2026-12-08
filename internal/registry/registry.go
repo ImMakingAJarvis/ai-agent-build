@@ -126,6 +126,36 @@ func (f *File) ByRole(role string) ([]Model, error) {
 	return out, nil
 }
 
+// Get returns the entry with the given id, enabled or not. The boolean is
+// false when no entry has that id.
+func (f *File) Get(id string) (Model, bool) {
+	for _, m := range f.Models {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return Model{}, false
+}
+
+// Serves reports whether the model declares capability among its
+// Capabilities.
+func (m Model) Serves(capability string) bool {
+	return contains(m.Capabilities, capability)
+}
+
+// ByCapability returns the enabled models that serve capability, in file
+// order. The catalog owns the list of capability names, so an unknown
+// capability simply yields an empty slice, not an error.
+func (f *File) ByCapability(capability string) []Model {
+	out := []Model{}
+	for _, m := range f.Models {
+		if m.Enabled && m.Serves(capability) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // Validate checks known values and entry semantics.
 func (f *File) Validate() error {
 	if len(f.Models) == 0 {
