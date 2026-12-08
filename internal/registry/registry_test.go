@@ -199,6 +199,44 @@ func TestLoadRealRegistry(t *testing.T) {
 	})
 }
 
+// TestLocalEntriesDeclareCapabilities (M6.1f): every local entry declares
+// the capabilities it serves, and each capability worker's model names its
+// capability — the same pairing config/capabilities.yaml declares.
+func TestLocalEntriesDeclareCapabilities(t *testing.T) {
+	f, err := Load(registryPath(t))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	byID := make(map[string]Model, len(f.Models))
+	for _, m := range f.Models {
+		if m.Location == "local" && len(m.Capabilities) == 0 {
+			t.Errorf("local entry %s declares no capabilities", m.ID)
+		}
+		byID[m.ID] = m
+	}
+	cases := []struct {
+		id   string
+		want []string
+	}{
+		{"qwen3.8-flash-next", []string{"chat"}},
+		{"glm5.3-flash", []string{"chat"}},
+		{"qwen3-vl-2b", []string{"image.describe"}},
+		{"qwen3-vl-8b", []string{"image.describe"}},
+		{"whisper-small", []string{"audio.transcribe"}},
+		{"llama-bench", []string{"bench.run"}},
+		{"qwen2.5-7b-instruct", []string{"llm.small"}},
+	}
+	for _, tc := range cases {
+		m, ok := byID[tc.id]
+		if !ok {
+			t.Fatalf("missing %s entry", tc.id)
+		}
+		if !sameStrings(m.Capabilities, tc.want) {
+			t.Errorf("%s capabilities = %v, want %v", tc.id, m.Capabilities, tc.want)
+		}
+	}
+}
+
 // validDoc declares every required field with known values.
 const validDoc = `models:
   - id: a

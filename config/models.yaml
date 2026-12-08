@@ -80,6 +80,11 @@ models:
     enabled: false
     home_location: gpu
     fallback_location: cpu
+    capabilities: [chat]
+    arch: moe
+    tool_protocol: openai
+    start: ""   # runs on demand via `ft serve` (FreeToken), not a compose command
+    stop: ""
 
   # Zhipu GLM 5.3 flash MoE — second local MoE candidate
   # (docs/benchmarks/moe-models-to-benchmark.md). Served the same way as
@@ -101,6 +106,11 @@ models:
     enabled: false
     home_location: gpu
     fallback_location: cpu
+    capabilities: [chat]
+    arch: moe
+    tool_protocol: openai
+    start: ""   # runs on demand via `ft serve` (FreeToken), not a compose command
+    stop: ""
 
   # Qwen 4 35B-A3B MoE (35B total / 3B active) — the quant-bench + brain
   # decision rollout (docs/benchmarks/qwen4-35b-a3b-plan.md, Plane QW4).
@@ -124,6 +134,7 @@ models:
     enabled: false
     home_location: gpu
     fallback_location: cpu
+    capabilities: [chat]   # conversational planner, like the sibling MoEs above
 
   # Small local vision models behind the image.describe capability
   # (EVB-21). They are capability resources, not conversational models:
@@ -146,6 +157,11 @@ models:
     enabled: false
     home_location: gpu
     fallback_location: cpu
+    capabilities: [image.describe]
+    arch: dense
+    tool_protocol: none
+    start: ""   # copied from config/capabilities.yaml (worker-managed coprocess)
+    stop: ""
 
   - id: qwen3-vl-8b
     display_name: Qwen3-VL 8B (VLM)
@@ -161,6 +177,11 @@ models:
     enabled: false
     home_location: cpu
     fallback_location: cpu
+    capabilities: [image.describe]
+    arch: dense
+    tool_protocol: none
+    start: ""   # copied from config/capabilities.yaml (worker-managed coprocess)
+    stop: ""
 
   # Whisper small (ASR) behind the audio.transcribe capability (EVB-22).
   # A capability resource, not a conversational model: the
@@ -184,6 +205,9 @@ models:
     enabled: false
     home_location: cpu
     fallback_location: none
+    capabilities: [audio.transcribe]
+    arch: dense
+    tool_protocol: none
 
   # llama-bench — the benchmark tool behind the bench.run capability
   # (EVB-24). A tool, not a model: the bench-worker runs the pinned Vulkan
@@ -207,6 +231,8 @@ models:
     enabled: false
     home_location: igpu
     fallback_location: cpu
+    capabilities: [bench.run]
+    tool_protocol: none
 
   # Qwen2.5-7B-Instruct (llm.small capability, EVB-23). A capability
   # resource, not a conversational model: the llm-small worker runs it as
@@ -237,6 +263,11 @@ models:
     enabled: false
     home_location: gpu
     fallback_location: cpu
+    capabilities: [llm.small]
+    arch: dense
+    tool_protocol: openai
+    start: ""   # copied from config/capabilities.yaml (worker-managed coprocess)
+    stop: ""
 
   # Cloud planner and reviewer for big or stuck epics.
   - id: claude-sonnet-5-5
