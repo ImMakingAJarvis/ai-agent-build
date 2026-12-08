@@ -108,3 +108,19 @@ The brain was brought back with `jarvis-swap in` (a second `in` was
 needed to clear the window marker after the first one's API check ran
 while the model was still loading). Stale marker from 2026-12-03 (a voice
 window that never closed) was overwritten and cleared by this run.
+
+## Unified memory budget (M7.3)
+
+NOT VERIFIED LIVE: the box is not running the M7.2 tiers, so the unified budget cannot be exercised. Round 2026-12-08 (card m7-3i-gate-live), nothing deployed and `config/runtime.yaml` unchanged.
+
+Evidence (checked 2026-12-08 08:15 PST):
+- `docker inspect jarvis-engine`: up 8 h, started with `--slot-save-path /var/lib/jarvis/slots` and mounts only `/var/lib/jarvis/slots`; `docker-compose.yml` (line 183, 197) wants `/dev/shm/jarvis-slots:/var/lib/jarvis/slots-ram` and `--slot-save-path /var/lib/jarvis/slots-ram`. The engine was never recreated with the tmpfs tier, so `/dev/shm/jarvis-slots` is empty and snapshots go straight to disk.
+- `docker inspect jarvis-loopd`: image built 2026-12-08 01:52 PST (before m7-3h); its `/etc/jarvis/runtime.yaml` is bind-mounted from the old worktree `.wt-elr-m6-4g` (no `snapshot` or `memory` keys, `engine.slot_dir` default). It has no unified budget.
+- `--mlock` is absent from the brain's real startup args, so `engine.mlock` would be `false` (and `memory.lock_weights` must stay off or the start log warns).
+- Deploying loopd from the epic config alone would point `engine.slot_dir` at `slots-ram`, a path the running engine does not have, and break loop snapshots. Recreating the engine is forbidden this round (the brain serves the rounds).
+
+Results not obtained: cap (planned 18000 MB), usage bytes before/after, evicted snapshot name, sha256 match, the `unified memory budget cap=18000MB mlock=...` start line, loopd image build time for the new image.
+
+The weight path is unit-tested (`TestLedgerSwapsResident`, card m7-3h); a live weight eviction needs a real model swap and is out of scope for this gate.
+
+Verifying round needs: the brain's swap window (or a deliberate engine recreation by `docker compose up -d engine` between rounds) so the engine mounts the tmpfs tier, then `scripts/install_loopd.sh` from epics/ELR-1 with `memory.cap_mb: 18000` and `engine.mlock: false`, then steps 2 and 3 of the card.
