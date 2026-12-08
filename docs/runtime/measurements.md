@@ -207,3 +207,29 @@ Run 2026-12-08 14:14–14:17 PST (card m8-3g-gate-live), loopd built from `epics
 - **Control** `task-1796768180-38a9ac21` (same instructions, no tag): ran to 3,421 tokens (above 3000) in 18 messages, `grep -c compacted` = 0, finished `done`; the counter stayed at 1 (the tagged task's). The untagged control never compacts.
 
 Observations: tagged and control ran concurrently on the two slots. Compaction rewrote the log atomically, and the tick continued into the next ask without a failed tick.
+
+## Heartbeat, cancel cascade and GPU lease (M8.4)
+
+Run 2026-12-08 (card m8-4i-gate-live), loopd built from `epics/ELR-1` at 4f3de42 (worktree `.wt-elr-m8-4i`), container `jarvis-loopd`, against the live job store. The brain engine was not touched. Test 1 ran with `heartbeat_silence: 20s` added to the deployed `runtime.yaml` (reverted afterwards; the container was restarted and `/etc/jarvis/runtime.yaml` has no `heartbeat` line again).
+
+**Test 1 — a hung op dies short: met.** A task whose only op was a silent `sleep 300`.
+
+- The op ended as `Status` timeout after exactly 20.0 s (not 300 s), with `Error` "hung: no output for 20s" and an empty `Output`, so the result in the log is a few tokens.
+- The process group was killed: no `sleep` left in the pgid. A zombie entry for it stays, because loopd is PID 1 in the container with no init to reap it (finding 3).
+
+**Test 2 — cancel takes the tree: partly met.** A real two-task tree: the parent called `spawn_task`, the child (`<parent>-c1`) ran a long `sleep` op. The parent was then cancelled through the API.
+
+- The parent was parked within 0.22 s of the cancel. The child's running op was killed and its result is `cancelled`. Met.
+- **"Both jobs parked" was NOT met.** The child did not stay parked: it went `ready`, then `running`, then `done` about 3–6 s after the cancel. Reproduced twice. The cancelled op's tool message (`ERROR: `) wakes the child's model, which finishes the task (finding 2).
+
+**Test 3 — a GPU op waits for the lease: met.** `gpu_lease_capacity` 1 (the default). A throwaway Go test (not committed) built the real runner (`buildRunner`) with a fake tool, `NeedsGPU`, that only sleeps. No model load, no brain engine. Op A held the lease for 8 s and op B was started 1.0 s later; a sampler polled the ledger.
+
+- 1.0 s to 7.0 s: `Holders=[op:opA] Waiters=1`; op B's `Start` had not returned.
+- 8.00 s: op A done and released; op B's `Start` returned and op B started at once, `Holders=[op:opB] Waiters=0`.
+
+Findings:
+
+1. **A stray `.full` file breaks `Store.Ops`.** `internal/agentjob/loopops.go` skips only `.tmp`, `.log` and `.exit` files. A `.full` handle file left in a job's `ops/` dir by the M8.2 gate (parent `task-1796761350-4d558216`) made every loop step fail with `step: invalid character 'E'`, and the child stayed `ready`. I moved the file to `/tmp` to continue. `Store.Ops` should skip `.full` (not fixed here: docs only).
+2. **A cancelled child is revived.** Cancel marks the child parked and kills its op, but the op's `cancelled` result is delivered as a tool message and the loop picks the job up again. Open: the cascade should keep the child parked.
+3. **Zombie not reaped.** The killed shell leaves a defunct process, as loopd runs as container PID 1; an init (`init: true` in the compose service) would clear it.
+4. **`Runner.Start` blocks on the lease.** A NeedsGPU op waits inside `Start`, so the caller is held for the whole wait; the ledger shows the waiter, but the job shows no state change while it waits.
