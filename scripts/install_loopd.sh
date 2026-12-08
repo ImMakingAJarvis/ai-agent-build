@@ -69,6 +69,24 @@ for o in d.get("running_ops") or []:
   fi
 fi
 
+echo "==> Installing the /dev/shm/jarvis-slots tmpfiles entry (M7.1j)"
+# The slot tiers write to a RAM-backed dir (/dev/shm is tmpfs, so the dir
+# vanishes on every reboot). Docker would create a missing bind source
+# root-owned, which the engine (uid 1001) and loopd cannot write, so the
+# tmpfiles entry restores it agent-owned before the first up. Idempotent:
+# install overwrites the conf, systemd-tmpfiles --create adjusts the existing
+# dir. systemd-tmpfiles-setup recreates it after each boot.
+sudo install -m 0644 config/tmpfiles.d/jarvis-slots.conf /etc/tmpfiles.d/jarvis-slots.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/jarvis-slots.conf
+SLOTS_OWNER="$(stat -c %U /dev/shm/jarvis-slots 2>/dev/null || true)"
+if [[ "$SLOTS_OWNER" != "agent" ]]; then
+  echo "ERROR: /dev/shm/jarvis-slots is not owned by 'agent' (got: ${SLOTS_OWNER:-<missing>})." >&2
+  echo "The engine (uid 1001) and loopd cannot write a missing or root-owned dir." >&2
+  echo "Check that the 'agent' user exists and that systemd-tmpfiles ran." >&2
+  exit 1
+fi
+echo "==> /dev/shm/jarvis-slots is agent-owned"
+
 echo "==> Building the loopd image"
 docker compose --profile loop build loopd
 
