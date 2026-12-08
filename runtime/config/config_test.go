@@ -72,6 +72,28 @@ func TestEngineModelDefault(t *testing.T) {
 	}
 }
 
+// TestEngineMLock (card m7-3f): Engine.MLock defaults to false and an
+// overlay with engine: {mlock: true} loads true.
+func TestEngineMLock(t *testing.T) {
+	if Default().Engine.MLock {
+		t.Error("Engine.MLock = true, want false by default")
+	}
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("engine:\n  mlock: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if !c.Engine.MLock {
+		t.Error("Engine.MLock = false, want true (the file's engine.mlock)")
+	}
+	if got, want := c.Engine.URL, Default().Engine.URL; got != want {
+		t.Errorf("Engine.URL = %q, want the default %q", got, want)
+	}
+}
+
 func TestLoadMissingFileIsDefault(t *testing.T) {
 	c, err := Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
 	if err != nil {

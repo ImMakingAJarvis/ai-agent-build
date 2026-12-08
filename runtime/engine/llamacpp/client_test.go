@@ -246,6 +246,20 @@ func TestHTTPErrorIncludesBody(t *testing.T) {
 	}
 }
 
+// TestCaps (card m7-3f): the MLock cap defaults to false; the caller
+// declares it with WithMLock because llama.cpp exposes no API for
+// startup flags.
+func TestCaps(t *testing.T) {
+	c := New("http://127.0.0.1:11434")
+	if c.Caps().MLock {
+		t.Error("Caps().MLock = true on a fresh client, want false")
+	}
+	c.WithMLock(true)
+	if !c.Caps().MLock {
+		t.Error("Caps().MLock = false after WithMLock(true), want true")
+	}
+}
+
 func mustRead(t *testing.T, r io.Reader) string {
 	t.Helper()
 	b, err := io.ReadAll(r)

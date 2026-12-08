@@ -230,3 +230,16 @@ func TestBadSlot(t *testing.T) {
 		t.Error("SlotTokens -1: want an error")
 	}
 }
+
+// TestCaps (card m7-3f): the fake reports its MLock field; zero value
+// false, a test sets it.
+func TestCaps(t *testing.T) {
+	e := New(1)
+	if e.Caps().MLock {
+		t.Error("Caps().MLock = true on a fresh engine, want false")
+	}
+	e.MLock = true
+	if !e.Caps().MLock {
+		t.Error("Caps().MLock = false after MLock = true, want true")
+	}
+}

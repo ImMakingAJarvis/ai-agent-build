@@ -26,6 +26,11 @@ type Config struct {
 		// (card m6-2k): its suspend marker in the store gates the loop's
 		// ticks, and the API's /v1/models/{id} routes act on it.
 		Model string `yaml:"model"`
+		// MLock declares the engine was started with --mlock (false by
+		// default); loopd passes it to the client's WithMLock (card
+		// m7-3h), and the ledger (M7.3) then treats resident weights as
+		// pinned.
+		MLock bool `yaml:"mlock"`
 	} `yaml:"engine"`
 	Slots []int `yaml:"slots"`
 	// The chat path keys (card M5.5a): ChatSlot is the slot a chat request

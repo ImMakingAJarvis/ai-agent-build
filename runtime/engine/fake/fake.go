@@ -56,6 +56,9 @@ type Engine struct {
 	slotTok  []int
 	saved    map[string]savedSlot
 	info     engine.ModelInfo
+	// MLock is the value Caps reports (card m7-3f); zero value false,
+	// tests set it.
+	MLock bool
 }
 
 // New returns an Engine with the given number of slots. The simulated
@@ -170,7 +173,7 @@ func (e *Engine) Info(ctx context.Context) (engine.ModelInfo, error) {
 
 // Caps reports the optional behaviours this backend supports.
 func (e *Engine) Caps() engine.Caps {
-	return engine.Caps{SlotSave: true}
+	return engine.Caps{SlotSave: true, MLock: e.MLock}
 }
 
 // Slots reports the state of every engine slot.

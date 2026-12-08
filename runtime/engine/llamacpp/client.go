@@ -37,6 +37,10 @@ type Client struct {
 	BaseURL string
 	HTTP    *http.Client
 	SlotDir string
+	// mlock is declared by the caller (WithMLock): llama.cpp exposes
+	// no API for startup flags, so the server cannot report that it
+	// was started with --mlock itself.
+	mlock bool
 }
 
 // New creates a Client for baseURL with a 10s client timeout and the
@@ -48,6 +52,14 @@ func New(baseURL string) *Client {
 		HTTP:    &http.Client{Timeout: 10 * time.Second},
 		SlotDir: defaultSlotDir,
 	}
+}
+
+// WithMLock declares that the server was started with --mlock and
+// returns the same Client, so it chains after New (loopd calls it
+// with cfg.Engine.MLock, card m7-3h).
+func (c *Client) WithMLock(mlock bool) *Client {
+	c.mlock = mlock
+	return c
 }
 
 // Health returns nil only when GET /health answers 200.
@@ -121,7 +133,7 @@ func (c *Client) Info(ctx context.Context) (engine.ModelInfo, error) {
 
 // Caps reports the optional behaviours this backend supports.
 func (c *Client) Caps() engine.Caps {
-	return engine.Caps{SlotSave: true}
+	return engine.Caps{SlotSave: true, MLock: c.mlock}
 }
 
 // SaveSlot writes slot's KV cache to a snapshot named name and reports

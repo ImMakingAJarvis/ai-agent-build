@@ -142,6 +142,12 @@ type Caps struct {
 	Priority         bool
 	ExpertOffload    bool
 	VariableTickCost bool
+	// MLock: the backend locks the loaded model's weights in memory
+	// (the OS does not page them out); the ledger (M7.3) treats
+	// resident weights as pinned when true; llama.cpp exposes no API
+	// for startup flags, so the caller declares it (cards m7-3a,
+	// m7-3h).
+	MLock bool
 }
 
 // Engine is the interface every model backend implements.
