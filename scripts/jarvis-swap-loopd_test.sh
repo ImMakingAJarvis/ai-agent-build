@@ -381,6 +381,154 @@ else
   FAILS=$(( FAILS + 1 ))
 fi
 
+########################################
+# cmd_in — the M6.3e resume bracket: once the brain answers (start,
+# /health, API check), the loop's model is resumed so the parked loop
+# tasks restore their snapshots; a resume that fails 3 times exits 1
+# with the window marker kept (the whole close is retried), and a resume
+# that lands on attempt 2 exits 0 and clears it. Same stubs as the
+# cmd_out section: fake start/notify on a private PATH, jarvis-watchdog
+# and nvidia-smi stubbed, plus a fake docker (the brain-down path runs
+# `docker compose stop art bench` and the call-engine stops). Like
+# brain_up/jarvis-jobs above, the brain-facing functions are redefined
+# after the source: brain_up false (the full start path), wait_health
+# and api_check gated by flags, and loopd_call a counter — it records
+# each resume in the order file and fails the first RESUME_FAIL_TIMES
+# calls.
+########################################
+
+printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/docker"
+chmod +x "$BIN/docker"
+
+brain_up() { return 1; }    # brain down: cmd_in runs the full start path
+WAIT_HEALTH_OK=1
+API_CHECK_OK=1
+wait_health() {
+  [[ "$WAIT_HEALTH_OK" == 1 ]] || return 1
+  echo "health" >> "$ORDER"
+  return 0
+}
+api_check() { [[ "$API_CHECK_OK" == 1 ]]; }
+
+RESUME_FAIL_TIMES=0
+RESUME_CALLS=0
+loopd_call() {
+  [[ "${1:-}" == "resume" ]] || return 0
+  RESUME_CALLS=$(( RESUME_CALLS + 1 ))
+  echo "resume" >> "$ORDER"
+  if (( RESUME_CALLS <= RESUME_FAIL_TIMES )); then
+    return 1
+  fi
+  return 0
+}
+MARKER_JSON='{"for":[],"reason":"test","opened_at":"2026-12-08T00:00:00Z"}'
+
+# 16. In order: start, then health, then resume — and the run exits 0
+#     and clears the window marker.
+: > "$ORDER"
+RESUME_CALLS=0
+RESUME_FAIL_TIMES=0
+printf '%s\n' "$MARKER_JSON" > "$WINDOW_STATE"
+out=$(cmd_in 2>&1); rc=$?
+printf '%s\n' "$out" >> "$OUTLOG"
+check_rc "in: full run" 0 "$rc"
+if [[ "$(sed -n '1p' "$ORDER")" == "start" && "$(sed -n '2p' "$ORDER")" == "health" && "$(sed -n '3p' "$ORDER")" == "resume" ]]; then
+  echo "PASS: in order is start, health, resume"
+else
+  echo "FAIL: in order wrong ($(tr '\n' ' ' < "$ORDER"))"
+  FAILS=$(( FAILS + 1 ))
+fi
+if [[ ! -f "$WINDOW_STATE" ]]; then
+  echo "PASS: the window marker was cleared"
+else
+  echo "FAIL: the window marker survived a successful in"
+  FAILS=$(( FAILS + 1 ))
+fi
+
+# 17. A brain that never answers: wait_health fails -> the run exits 1
+#     and resume is never called (the brain is not usable — the tasks
+#     stay parked, the watchdog is retrying the brain).
+: > "$ORDER"
+RESUME_CALLS=0
+RESUME_FAIL_TIMES=0
+WAIT_HEALTH_OK=0
+printf '%s\n' "$MARKER_JSON" > "$WINDOW_STATE"
+out=$(cmd_in 2>&1); rc=$?
+printf '%s\n' "$out" >> "$OUTLOG"
+WAIT_HEALTH_OK=1
+check_rc "in: brain never answers" 1 "$rc"
+if ! grep -qx "resume" "$ORDER"; then
+  echo "PASS: no resume call when the brain never answers"
+else
+  echo "FAIL: resume was called without a usable brain (calls=$RESUME_CALLS)"
+  FAILS=$(( FAILS + 1 ))
+fi
+if [[ -f "$WINDOW_STATE" ]]; then
+  echo "PASS: the marker stays when the brain never answers"
+else
+  echo "FAIL: the marker was cleared without a usable brain"
+  FAILS=$(( FAILS + 1 ))
+fi
+
+# 18. Resume failing 3 times: the run exits 1, resume is attempted
+#     exactly 3 times, the window marker is still there for resourced's
+#     next tick, and the failure is logged and notified.
+: > "$ORDER"
+RESUME_CALLS=0
+RESUME_FAIL_TIMES=3
+printf '%s\n' "$MARKER_JSON" > "$WINDOW_STATE"
+out=$(cmd_in 2>&1); rc=$?
+printf '%s\n' "$out" >> "$OUTLOG"
+RESUME_FAIL_TIMES=0
+check_rc "in: resume fails 3 times" 1 "$rc"
+if [[ "$(grep -cx 'resume' "$ORDER")" == 3 ]]; then
+  echo "PASS: resume was attempted 3 times"
+else
+  echo "FAIL: resume attempts wrong (got $(grep -cx 'resume' "$ORDER"), want 3)"
+  FAILS=$(( FAILS + 1 ))
+fi
+if [[ -f "$WINDOW_STATE" ]]; then
+  echo "PASS: the window marker is still there for the retry"
+else
+  echo "FAIL: the marker was cleared despite the failed resume"
+  FAILS=$(( FAILS + 1 ))
+fi
+if grep -q "ERROR: loopd resume failed — loop tasks stay parked" "$LOG"; then
+  echo "PASS: the resume failure is logged"
+else
+  echo "FAIL: the resume failure is not logged"
+  FAILS=$(( FAILS + 1 ))
+fi
+if grep -qx "notify" "$ORDER"; then
+  echo "PASS: the resume failure notified"
+else
+  echo "FAIL: the resume failure did not notify"
+  FAILS=$(( FAILS + 1 ))
+fi
+
+# 19. Resume succeeding on attempt 2: the run exits 0 and the marker is
+#     cleared (the loop tasks are back).
+: > "$ORDER"
+RESUME_CALLS=0
+RESUME_FAIL_TIMES=1
+printf '%s\n' "$MARKER_JSON" > "$WINDOW_STATE"
+out=$(cmd_in 2>&1); rc=$?
+printf '%s\n' "$out" >> "$OUTLOG"
+RESUME_FAIL_TIMES=0
+check_rc "in: resume succeeds on attempt 2" 0 "$rc"
+if [[ "$(grep -cx 'resume' "$ORDER")" == 2 ]]; then
+  echo "PASS: the second resume attempt landed"
+else
+  echo "FAIL: resume attempts wrong (got $(grep -cx 'resume' "$ORDER"), want 2)"
+  FAILS=$(( FAILS + 1 ))
+fi
+if [[ ! -f "$WINDOW_STATE" ]]; then
+  echo "PASS: the window marker was cleared"
+else
+  echo "FAIL: the marker survived the successful in"
+  FAILS=$(( FAILS + 1 ))
+fi
+
 echo
 if [[ "$FAILS" == 0 ]]; then
   echo "PASS: all cases passed"

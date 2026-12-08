@@ -78,6 +78,9 @@
 # reads it to know the window is open. Idempotent re-runs: `out` while the
 # window is open re-records the marker and re-flips jobs; `in` while the
 # brain is up just closes the maintenance window and clears the marker.
+# A successful `in` also resumes the loop's model through loopd (card
+# M6.3e) — `out` parked it before the window marker (M6.3d) — and keeps
+# the marker on a resume failure so the close is retried.
 set -u
 
 REPO="${SWAP_REPO:-/home/agent/ai-agent-build}"
@@ -802,6 +805,39 @@ cmd_in() {
       notify "swap IN: brain healthy but the API check failed (see $LOG) — one more round of the watchdog's grace applies"
       return 1
     }
+  fi
+
+  # 6. Release the loop's model (card M6.3e): `out` parked it before the
+  #    window marker (M6.3d), so now that the brain is serving /health
+  #    AND (on the start path) answered the API check, resume it — the
+  #    parked loop tasks restore their snapshots against a live engine.
+  #    Reached on the brain-already-up path too: the watchdog may have
+  #    re-armed the brain at the deadline while the loop is still parked.
+  #    Up to 3 attempts, 5 s apart (loopd may still be settling after the
+  #    window). loopd unreachable answers 0 inside loopd_call — nothing
+  #    changes for the old agent-job path. The brain-down failure paths
+  #    above (start, health, API check) return before reaching this: the
+  #    brain is not usable then, the tasks stay parked, and the watchdog
+  #    is retrying the brain. A total failure keeps the window marker
+  #    (the return below skips the clear), so resourced's next tick — or
+  #    a manual `jarvis-swap in` — retries the whole close; every step of
+  #    `in` is idempotent and a resume on a model that is not suspended
+  #    answers 200.
+  local resume_ok=0 i
+  for (( i = 1; i <= 3; i++ )); do
+    if loopd_call resume; then
+      resume_ok=1
+      break
+    fi
+    if (( i < 3 )); then
+      log "loopd resume attempt ${i}/3 failed — retrying in 5 s"
+      sleep 5
+    fi
+  done
+  if [[ "$resume_ok" != 1 ]]; then
+    log "ERROR: loopd resume failed — loop tasks stay parked"
+    notify "swap IN: brain is back but loop tasks did not resume (see $LOG)"
+    return 1
   fi
 
   # The window is closed: drop the marker (resourced's State() reads it).
