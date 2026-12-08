@@ -5,10 +5,12 @@ package loop
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
@@ -495,4 +497,270 @@ func TestSuspendNoModel(t *testing.T) {
 	if store.ModelSuspended("brain") {
 		t.Error("a marker was set for a model the loop does not drive")
 	}
+}
+
+// storeBridge is the slot.Jobs view over the agent job store (the same
+// adapter loopd wires in newDeps): the slot manager's snapshot and warm
+// slot writes land in the store the loop's Suspend reads.
+type storeBridge struct{ store *agentjob.Store }
+
+func (b storeBridge) Get(id string) (slot.JobState, error) {
+	job, err := b.store.Get(id)
+	if err != nil {
+		return slot.JobState{}, err
+	}
+	js := slot.JobState{ID: id, Running: job.Status == agentjob.Running, Tokens: job.Tokens}
+	if job.Snapshot != nil {
+		js.Snapshot = job.Snapshot.File
+		js.SnapshotFingerprint = job.Snapshot.Fingerprint
+	}
+	return js, nil
+}
+
+func (b storeBridge) SetSnapshot(id, file, fingerprint string, tokens int) error {
+	job, err := b.store.Get(id)
+	if err != nil {
+		return err
+	}
+	job.Snapshot = &agentjob.SnapshotRef{File: file, Fingerprint: fingerprint, Tokens: tokens}
+	job.Tokens = tokens
+	return b.store.SetStatus(id, job.State)
+}
+
+func (b storeBridge) SetWarmSlot(id string, s *int) error {
+	job, err := b.store.Get(id)
+	if err != nil {
+		return err
+	}
+	job.WarmSlot = s
+	return b.store.SetStatus(id, job.State)
+}
+
+// newSuspendSlotEnv is newSuspendEnv with the slot manager wired to the
+// real job store through storeBridge (as loopd does) and returned, so
+// the tests can warm slots and read the snapshots Suspend's EraseWarm
+// saves (card m6-2f).
+func newSuspendSlotEnv(t *testing.T, slots []int, eng engine.Engine) (*Loop, *agentjob.Store, *slot.Manager) {
+	t.Helper()
+	store, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: tickJobID, Title: "tick job", Instructions: tickInstructions,
+		Driver: "loop", Workspace: "/ws/" + tickJobID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Slots = slots
+	reg := ops.NewRegistry()
+	runner := &ops.Runner{Registry: reg}
+	mgr := slot.New(slot.Config{Slots: cfg.Slots, SnapshotMinTokens: cfg.SnapshotMinTokens},
+		eng, storeBridge{store: store})
+	l := New(Deps{
+		Engine: eng, Slots: mgr, Runner: runner, Registry: reg,
+		Store: store, Config: cfg, Now: time.Now, Model: "brain",
+	})
+	return l, store, mgr
+}
+
+// warmSlot leaves jobID's KV cache warm in a slot of the manager,
+// holding tokens tokens: the test acquires a slot for the job and
+// releases it. It returns the slot's number.
+func warmSlot(t *testing.T, mgr *slot.Manager, jobID string, tokens int) int {
+	t.Helper()
+	lz, err := mgr.Acquire(context.Background(), jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.Release(lz, tokens)
+	return lz.Slot
+}
+
+// TestSuspendSnapshotsWarmSlots: a warm cache that reaches
+// SnapshotMinTokens is saved to "<job>.bin" and then its slot is
+// erased; the job's snapshot ref is set in the store and the result
+// lists the job (card m6-2f).
+func TestSuspendSnapshotsWarmSlots(t *testing.T) {
+	eng := fake.New(1)
+	l, store, mgr := newSuspendSlotEnv(t, []int{0}, eng)
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	slotN := warmSlot(t, mgr, tickJobID, 5000)
+
+	res, err := l.Suspend(context.Background(), 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if _, ok := eng.Saved()[tickJobID+".bin"]; !ok {
+		t.Errorf("the engine saved %v, want %q", eng.Saved(), tickJobID+".bin")
+	}
+	if n, err := eng.SlotTokens(slotN); err != nil || n != 0 {
+		t.Errorf("slot %d holds %d tokens after Suspend, want it erased (SaveSlot before EraseSlot)",
+			slotN, n)
+	}
+	j, err := store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Snapshot == nil || j.Snapshot.File != tickJobID+".bin" {
+		t.Errorf("snapshot ref = %+v, want file %q", j.Snapshot, tickJobID+".bin")
+	}
+	if len(res.Snapshots) != 1 || res.Snapshots[0] != tickJobID {
+		t.Errorf("Snapshots = %v, want [%s]", res.Snapshots, tickJobID)
+	}
+	if res.Erased != 1 {
+		t.Errorf("Erased = %d, want 1", res.Erased)
+	}
+}
+
+// TestSuspendSmallCacheNoSnapshot: a warm cache below SnapshotMinTokens
+// is erased without being saved — nothing is recorded and the job keeps
+// no snapshot ref (card m6-2f).
+func TestSuspendSmallCacheNoSnapshot(t *testing.T) {
+	eng := fake.New(1)
+	l, store, mgr := newSuspendSlotEnv(t, []int{0}, eng)
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	slotN := warmSlot(t, mgr, tickJobID, 500)
+
+	res, err := l.Suspend(context.Background(), 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if got := eng.Saved(); len(got) != 0 {
+		t.Errorf("the engine saved %v, want no snapshot", got)
+	}
+	if n, err := eng.SlotTokens(slotN); err != nil || n != 0 {
+		t.Errorf("slot %d holds %d tokens after Suspend, want it erased", slotN, n)
+	}
+	if len(res.Snapshots) != 0 {
+		t.Errorf("Snapshots = %v, want none", res.Snapshots)
+	}
+	if res.Erased != 1 {
+		t.Errorf("Erased = %d, want 1", res.Erased)
+	}
+	j, err := store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Snapshot != nil {
+		t.Errorf("snapshot ref = %+v, want none", j.Snapshot)
+	}
+}
+
+// TestSuspendPublishesEvents: each parked job gets one model.suspended
+// event, carrying the model it is parked on (card m6-2f).
+func TestSuspendPublishesEvents(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newSuspendEnv(t, eng)
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "j2", Title: "second job", Instructions: "count to four",
+		Driver: "loop", Workspace: "/ws/j2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit("j2"); err != nil {
+		t.Fatal(err)
+	}
+	type ev struct {
+		id   string
+		typ  string
+		data map[string]string
+	}
+	var got []ev
+	l.deps.Publish = func(jobID, typ string, data map[string]string) {
+		got = append(got, ev{jobID, typ, data})
+	}
+
+	res, err := l.Suspend(context.Background(), 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("Publish was called %d times, want once per parked job", len(got))
+	}
+	for i, id := range res.Parked {
+		if got[i].id != id || got[i].typ != queue.EvModelSuspended {
+			t.Errorf("event %d = %s %q, want %s %q", i, got[i].id, got[i].typ, id, queue.EvModelSuspended)
+		}
+		if got[i].data["model"] != "brain" {
+			t.Errorf("event %d data = %v, want model=brain", i, got[i].data)
+		}
+	}
+}
+
+// TestSuspendSlotsColdAfter: after Suspend every slot is cold again —
+// no warm job and no tokens left in the slot records (card m6-2f).
+func TestSuspendSlotsColdAfter(t *testing.T) {
+	eng := fake.New(2)
+	l, store, mgr := newSuspendSlotEnv(t, []int{0, 1}, eng)
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "j2", Title: "second job", Instructions: "count to four",
+		Driver: "loop", Workspace: "/ws/j2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit("j2"); err != nil {
+		t.Fatal(err)
+	}
+	warmSlot(t, mgr, tickJobID, 5000)
+	warmSlot(t, mgr, "j2", 5000)
+
+	res, err := l.Suspend(context.Background(), 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if res.Erased != 2 {
+		t.Errorf("Erased = %d, want 2", res.Erased)
+	}
+	for _, r := range mgr.Resident() {
+		if r.Job != "" || r.Tokens != 0 {
+			t.Errorf("slot %d is still warm for %q with %d tokens, want cold",
+				r.Slot, r.Job, r.Tokens)
+		}
+	}
+}
+
+// TestSuspendBusySlot: a slot still running a tick is left warm, and
+// Suspend ends with ErrSuspendBusy — the marker stays set, so a retry
+// continues (card m6-2f).
+func TestSuspendBusySlot(t *testing.T) {
+	eng := fake.New(1)
+	l, store, mgr := newSuspendSlotEnv(t, []int{0}, eng)
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	lz, err := mgr.Acquire(context.Background(), tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The lease stays held: the slot runs a tick, Suspend must not touch it.
+
+	res, err := l.Suspend(context.Background(), 10*time.Millisecond)
+	if !errors.Is(err, ErrSuspendBusy) {
+		t.Fatalf("Suspend = %v, want ErrSuspendBusy", err)
+	}
+	if !store.ModelSuspended("brain") {
+		t.Error("the model marker is not set after a busy Suspend")
+	}
+	for _, r := range mgr.Resident() {
+		if !r.Running || r.Job != tickJobID {
+			t.Errorf("slot %d = %+v, want still running for %s", r.Slot, r, tickJobID)
+		}
+	}
+	if res.Erased != 0 || len(res.Snapshots) != 0 {
+		t.Errorf("busy Suspend erased %d slot(s) and snapshotted %v, want none",
+			res.Erased, res.Snapshots)
+	}
+	mgr.Release(lz, 100)
 }
