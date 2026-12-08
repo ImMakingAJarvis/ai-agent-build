@@ -7,3 +7,7 @@ chat_slot: 1
 # The engine is a sibling container on the compose network, not loopback.
 engine:
   url: http://jarvis-engine:11434
+  slot_dir: /var/lib/jarvis/slots-ram
+# Durable copy of slot snapshots, written by loopd (engine saves to tmpfs).
+snapshot:
+  disk_dir: /var/lib/jarvis/slots

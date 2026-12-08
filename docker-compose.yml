@@ -161,8 +161,10 @@ services:
     image: jarvis/engine:local
     container_name: jarvis-engine
     restart: unless-stopped
-    # agent's uid on the host: keeps files created in /var/lib/jarvis/slots
-    # agent-owned (uid 1001) so host-side tooling can read them. This
+    # agent's uid on the host: keeps files created in the slot dir
+    # agent-owned (uid 1001) so host-side tooling can read them. Slot
+    # snapshots now live in tmpfs (/dev/shm/jarvis-slots, seen here as
+    # /var/lib/jarvis/slots-ram); the durable copy is written by loopd. This
     # container is the only brain deployment — no native brain unit exists.
     user: "1001:1001"
     runtime: nvidia
@@ -178,7 +180,7 @@ services:
     volumes:
       - /opt/jarvis-engine:/opt/jarvis-engine:ro
       - /usr/local/cuda-13.1/lib64:/usr/local/cuda-13.1/lib64:ro
-      - /var/lib/jarvis/slots:/var/lib/jarvis/slots
+      - /dev/shm/jarvis-slots:/var/lib/jarvis/slots-ram
     # --host 0.0.0.0: llama-server defaults to 127.0.0.1, which inside the
     # container is unreachable from the host-side port mapping.
     command:
@@ -192,7 +194,7 @@ services:
         "--chat-template-file", "/opt/jarvis-engine/templates/qwen3.8-chat-template.jinja",
         "--cache-type-k", "q4_0",
         "--cache-type-v", "q4_0",
-        "--slot-save-path", "/var/lib/jarvis/slots",
+        "--slot-save-path", "/var/lib/jarvis/slots-ram",
         "--metrics",
         "--log-disable" ]
     # --metrics: expose the engine's Prometheus endpoint at /metrics
@@ -913,6 +915,7 @@ services:
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
       - /var/lib/jarvis/workspaces:/var/lib/jarvis/workspaces
       - /var/lib/jarvis/slots:/var/lib/jarvis/slots
+      - /dev/shm/jarvis-slots:/var/lib/jarvis/slots-ram
       - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/loopd/token:ro
       # The repo's notes dir (card ELR-133): jarvis-notes writes
       # notes/agent/*.md and the hooks read notes/conversations, all
