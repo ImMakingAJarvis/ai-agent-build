@@ -88,6 +88,15 @@ BRAIN_URL="${SWAP_BRAIN_URL:-http://127.0.0.1:11434}"
 BRAIN_UNIT="${SWAP_BRAIN_UNIT:-jarvis-engine}"
 BRAIN_START_CMD="${SWAP_BRAIN_START_CMD:-docker start}"
 BRAIN_STOP_CMD="${SWAP_BRAIN_STOP_CMD:-docker stop}"
+# loopd — the event-loop runtime (specs/loopd.md). The M6.3 swap bracket
+# suspends and resumes the loop's model through its API (cards m6-2i and
+# m6-2j, docs/runtime/suspend.md) while the brain is out. loopd is
+# optional: a call that cannot reach it degrades to "no loop tasks to
+# park" and the old agent-job path stays.
+LOOPD_URL="${SWAP_LOOPD_URL:-http://127.0.0.1:9110}"
+LOOPD_TOKEN_FILE="${SWAP_LOOPD_TOKEN_FILE:-/run/loopd/token}"
+BRAIN_MODEL_ID="${SWAP_BRAIN_MODEL_ID:-brain}"
+SUSPEND_GRACE_MS="${SWAP_SUSPEND_GRACE_MS:-}"   # empty = loopd's suspend_grace_ms
 ART_URL="http://127.0.0.1:8120"
 BENCH_URL="http://127.0.0.1:8121"
 VOICE_ENGINE_URL="http://127.0.0.1:11436"   # the brain call engine (docs/voice-call.md)
@@ -136,6 +145,67 @@ http_probe() {
   local code
   code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' "$1/health" 2>/dev/null) || code=000
   echo "$code"
+}
+
+# loopd_call <suspend|resume> [grace_ms] — the shell half of the swap
+# bracket (card M6.3c): park or release the loop's model through loopd's
+# API (cards m6-2i and m6-2j, docs/runtime/suspend.md). POSTs
+# $LOOPD_URL/v1/models/$BRAIN_MODEL_ID/<verb> with the bearer token read
+# from $LOOPD_TOKEN_FILE into a variable (never logged); a suspend with a
+# grace_ms argument sends the body {"grace_ms":N}, otherwise loopd's
+# suspend_grace_ms applies. Prints the HTTP code. Return: 2xx -> 0; a
+# connection failure (000), a missing token file, or a 404 (not the
+# loop's model) -> "loopd not reachable — no loop tasks to park", 0
+# (loopd is optional — the old agent-job path stays); any other code
+# (401, 503, 504, 5xx) -> the code and the first 200 chars of the
+# response body are logged, 1.
+loopd_call() {
+  local verb="${1:-}" grace="${2:-}" body=""
+  case "$verb" in
+    suspend)
+      [[ -n "$grace" ]] && body='{"grace_ms":'"$grace"'}'
+      ;;
+    resume) ;;
+    *) log "loopd_call: unknown verb '${verb:-?}' (want suspend|resume)"; return 1 ;;
+  esac
+  if [[ "$DRY_RUN" == 1 ]]; then
+    log "[DRY-RUN] would POST $LOOPD_URL/v1/models/$BRAIN_MODEL_ID/$verb${body:+ body $body}"
+    return 0
+  fi
+  if [[ ! -f "$LOOPD_TOKEN_FILE" ]]; then
+    log "loopd not reachable — no loop tasks to park"
+    return 0
+  fi
+  local token
+  if ! token=$(cat "$LOOPD_TOKEN_FILE" 2>/dev/null) || [[ -z "$token" ]]; then
+    log "loopd not reachable — no loop tasks to park"
+    return 0
+  fi
+  local url="$LOOPD_URL/v1/models/$BRAIN_MODEL_ID/$verb"
+  local tmp code resp
+  tmp=$(mktemp) || return 1
+  if [[ -n "$body" ]]; then
+    code=$(curl -s -m 150 -o "$tmp" -w '%{http_code}' \
+      -X POST "$url" -H "Authorization: Bearer $token" \
+      -H 'Content-Type: application/json' -d "$body" 2>/dev/null) || code=000
+  else
+    code=$(curl -s -m 150 -o "$tmp" -w '%{http_code}' \
+      -X POST "$url" -H "Authorization: Bearer $token" 2>/dev/null) || code=000
+  fi
+  resp=$(head -c 200 "$tmp" 2>/dev/null)
+  rm -f "$tmp"
+  echo "$code"
+  case "$code" in
+    2??)
+      log "loopd $verb ok (HTTP $code): $resp"
+      return 0 ;;
+    000|404)
+      log "loopd not reachable — no loop tasks to park"
+      return 0 ;;
+    *)
+      log "loopd $verb failed (HTTP $code): ${resp:0:200}"
+      return 1 ;;
+  esac
 }
 
 vram_free_mb() {
@@ -759,6 +829,9 @@ EOF
 ########################################
 # main
 ########################################
+# A test may source this file for its functions (scripts/
+# jarvis-swap-loopd_test.sh); stop before the dispatch.
+[[ "${JARVIS_SWAP_SOURCE_ONLY:-0}" == 1 ]] && return 0 2>/dev/null || true
 case "${1:-}" in
   status)   shift; cmd_status "$@" ;;
   out)      shift; cmd_out "$@" ;;
