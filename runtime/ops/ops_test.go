@@ -4,9 +4,11 @@ package ops
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -484,5 +486,125 @@ func TestSpecsSorted(t *testing.T) {
 	}
 	if !specs[0].ExpectFast || !specs[2].NeedsGPU {
 		t.Fatalf("spec fields lost: %+v", specs)
+	}
+}
+
+// TestLeaseTakenForNeedsGPU (card M8.4e): an op whose Spec marks NeedsGPU
+// takes the Runner's lease exactly once before Run starts and releases
+// it exactly once after Run ends.
+func TestLeaseTakenForNeedsGPU(t *testing.T) {
+	var seq int32
+	next := func() int32 { return atomic.AddInt32(&seq, 1) }
+	var acquires, releases int32
+	var acq, rel int32 // sequence numbers of the acquire and the release
+	tool := &fakeTool{spec: Spec{Name: "gpu", Class: Normal, NeedsGPU: true}}
+	var runStart, runEnd int32
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		runStart = next()
+		select {
+		case <-time.After(20 * time.Millisecond):
+		case <-ctx.Done():
+			return Result{}
+		}
+		runEnd = next()
+		return Result{Status: agentjob.OpDone, Output: "ran"}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry: NewRegistry(tool),
+		Lease: func(ctx context.Context, opID string, spec Spec) (func(), error) {
+			atomic.AddInt32(&acquires, 1)
+			acq = next()
+			var released int32
+			return func() {
+				if atomic.CompareAndSwapInt32(&released, 0, 1) {
+					atomic.AddInt32(&releases, 1)
+					rel = next()
+				}
+			}, nil
+		},
+		OnDone: func(jobID, opID string, res Result) { doneCh <- res },
+	}
+
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "gpu"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	res := waitDone(t, doneCh)
+	if res.Status != agentjob.OpDone || res.Output != "ran" {
+		t.Fatalf("got %+v, want done with output %q", res, "ran")
+	}
+	if acquires != 1 || releases != 1 {
+		t.Fatalf("acquires=%d releases=%d, want 1 and 1", acquires, releases)
+	}
+	if !(acq < runStart && runStart < runEnd && runEnd < rel) {
+		t.Fatalf("order wrong: acquire=%d runStart=%d runEnd=%d release=%d",
+			acq, runStart, runEnd, rel)
+	}
+	if len(r.Running()) != 0 {
+		t.Fatalf("finished op still listed as running: %v", r.Running())
+	}
+}
+
+// TestLeaseErrorStartsNothing (card M8.4e): a leaser that errors means
+// Start returns the error, the tool never runs, and OnDone never fires.
+func TestLeaseErrorStartsNothing(t *testing.T) {
+	tool := &fakeTool{spec: Spec{Name: "gpu", Class: Normal, NeedsGPU: true}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		t.Error("Run started despite the lease error")
+		return Result{}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry: NewRegistry(tool),
+		Lease: func(ctx context.Context, opID string, spec Spec) (func(), error) {
+			return nil, errors.New("no unit left")
+		},
+		OnDone: func(jobID, opID string, res Result) { doneCh <- res },
+	}
+
+	err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "gpu"})
+	if err == nil {
+		t.Fatal("Start returned nil error for a leaser that errors")
+	}
+	if !strings.Contains(err.Error(), "no unit left") {
+		t.Fatalf("Start error %q does not carry the leaser's error", err)
+	}
+	select {
+	case res := <-doneCh:
+		t.Fatalf("OnDone arrived for an op that never started: %+v", res)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if ids := r.Running(); len(ids) != 0 {
+		t.Fatalf("a failed lease left a running op: %v", ids)
+	}
+}
+
+// TestLeaseNotCalledForNonGPU (card M8.4e): an op whose Spec does not
+// mark NeedsGPU never calls the Runner's lease, and ends done.
+func TestLeaseNotCalledForNonGPU(t *testing.T) {
+	var calls int32
+	tool := &fakeTool{spec: Spec{Name: "cpu", Class: Normal}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		return Result{Status: agentjob.OpDone, Output: "cpu ok"}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry: NewRegistry(tool),
+		Lease: func(ctx context.Context, opID string, spec Spec) (func(), error) {
+			atomic.AddInt32(&calls, 1)
+			return func() {}, nil
+		},
+		OnDone: func(jobID, opID string, res Result) { doneCh <- res },
+	}
+
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "cpu"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	res := waitDone(t, doneCh)
+	if res.Status != agentjob.OpDone {
+		t.Fatalf("got %+v, want done", res)
+	}
+	if calls != 0 {
+		t.Fatalf("leaser called %d times for a non-NeedsGPU op, want 0", calls)
 	}
 }

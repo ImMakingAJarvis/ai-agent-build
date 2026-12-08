@@ -18,6 +18,12 @@
 // A timeout result carries only the last 500 runes of its output plus a
 // pointer to the op's log when it has one (card M8.4c); no other status
 // is touched.
+//
+// With Runner.Lease set, an op whose Spec marks NeedsGPU checks out a
+// lease from it before the tool starts and the Runner returns the lease
+// exactly once when the op ends (card M8.4e). A nil Lease keeps today's
+// behavior; a leaser that errors means Start fails and the op starts
+// nothing.
 package ops
 
 import (
@@ -132,7 +138,14 @@ type Runner struct {
 	// Heartbeat, when > 0, is how long a non-Long op may stay silent
 	// before its watchdog cancels it and reports it as a hung timeout
 	// (card M8.4b). Zero is off — today's behavior.
-	Heartbeat  time.Duration
+	Heartbeat time.Duration
+	// Lease, when set, is checked out by Start for every op whose Spec
+	// marks NeedsGPU: it is called with the op's context before the tool
+	// runs and must return release, the function that frees the unit.
+	// The Runner calls release exactly once when the op ends — after the
+	// result is computed, before OnDone. A nil Lease is today's
+	// behavior: NeedsGPU ops run without a lease (card M8.4e).
+	Lease      func(ctx context.Context, opID string, spec Spec) (func(), error)
 	OnProgress func(jobID, opID string)
 	OnDone     func(jobID, opID string, res Result)
 
@@ -143,14 +156,16 @@ type Runner struct {
 
 // run is one live op: the cancel of its context and the nonce that
 // identifies this Start, so a late finish cannot un-register a newer op
-// that re-used the same OpID. hung records that the heartbeat watchdog
+// that re-used the same OpID. release frees the op's GPU lease (M8.4e),
+// nil when the op holds none. hung records that the heartbeat watchdog
 // cancelled this op for silence (M8.4b); stop is the watchdog's exit
 // signal, closed by finish.
 type run struct {
-	cancel context.CancelFunc
-	nonce  int
-	hung   bool
-	stop   chan struct{}
+	cancel  context.CancelFunc
+	release func()
+	nonce   int
+	hung    bool
+	stop    chan struct{}
 }
 
 // Start runs c's tool in one goroutine and returns at once. An unknown
@@ -171,6 +186,19 @@ func (r *Runner) Start(c Call) error {
 	spec := tool.Spec()
 	ctx, cancel := r.contextFor(c, spec.Class)
 
+	// M8.4e: a NeedsGPU op checks out the Runner's lease before the
+	// tool starts, under the op's own context. A leaser error means the
+	// op starts nothing — no run entry, no OnDone.
+	var release func()
+	if spec.NeedsGPU && r.Lease != nil {
+		var err error
+		release, err = r.Lease(ctx, c.OpID, spec)
+		if err != nil {
+			cancel()
+			return err
+		}
+	}
+
 	// M8.4b: a non-Long op with a Heartbeat runs under a watchdog. rearm
 	// carries the tool's progress ticks to it; stop closes when the op
 	// ends, so the watchdog never outlives its op.
@@ -186,7 +214,7 @@ func (r *Runner) Start(c Call) error {
 	}
 	r.nonce++
 	nonce := r.nonce
-	r.runs[c.OpID] = run{cancel: cancel, nonce: nonce, stop: stop}
+	r.runs[c.OpID] = run{cancel: cancel, release: release, nonce: nonce, stop: stop}
 	r.mu.Unlock()
 
 	if stop != nil {
@@ -220,6 +248,11 @@ func (r *Runner) Start(c Call) error {
 			res = shortenTimeoutOutput(res, c.LogPath)
 		}
 		r.finish(c.OpID, nonce, cancel)
+		if release != nil {
+			// M8.4e: free the unit after the result is computed, before
+			// OnDone, so the unit frees even if OnDone blocks.
+			release()
+		}
 		if r.OnDone != nil {
 			r.OnDone(c.JobID, c.OpID, res)
 		}
