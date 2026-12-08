@@ -132,15 +132,24 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 	// has been written.
 	defer l.syncHold()
 	start := l.deps.Now()
-	lease, err := l.deps.Slots.Acquire(ctx, jobID)
-	if err != nil {
-		return err // no slot, no tick: nothing to record
-	}
-
 	job, err := l.deps.Store.Get(jobID)
 	if err != nil {
-		l.deps.Slots.Release(lease, 0)
 		return err
+	}
+	// The backend of the device the job's model names (card m6-5b): the
+	// job's model is Spec.WantModel when set, else the loop's own model
+	// — the same value the park gate (card m6-2c) uses. The tick
+	// acquires and releases its slot on that backend's slot manager and
+	// asks that backend's engine, so a task on one device runs
+	// alongside a task on another, each with its own slots.
+	model := job.Spec.WantModel
+	if model == "" {
+		model = l.deps.Model
+	}
+	eng, slots := l.backendFor(model)
+	lease, err := slots.Acquire(ctx, jobID)
+	if err != nil {
+		return err // no slot, no tick: nothing to record
 	}
 	oldTokens := job.State.Tokens
 
@@ -193,7 +202,7 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 	// the slot goes back with the tokens the job had BEFORE this tick,
 	// and the job goes back to ready, so Step can offer it again.
 	giveBack := func() {
-		l.deps.Slots.Release(lease, oldTokens)
+		slots.Release(lease, oldTokens)
 		st := job.State
 		st.Status = agentjob.Ready
 		_ = l.deps.Store.SetStatus(jobID, st)
@@ -209,7 +218,7 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 	}
 
 	// Ask the model and read the stream to the Done chunk.
-	reply, promptTok, outputTok, err := l.ask(ctx, jobID, lease.Slot)
+	reply, promptTok, outputTok, err := l.ask(ctx, jobID, eng, lease.Slot)
 	// The model round is over: the tick is no longer preemptable.
 	l.preemptMu.Lock()
 	delete(l.preempt, jobID)
@@ -368,14 +377,14 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 			note = stopNote
 		}
 		if err := l.appendUserNote(jobID, note); err != nil {
-			l.deps.Slots.Release(lease, tokens)
+			slots.Release(lease, tokens)
 			return err
 		}
 	}
 
 	// The slot is free for the next ready job; it keeps the job's KV
 	// cache with the tokens this tick left in it.
-	l.deps.Slots.Release(lease, tokens)
+	slots.Release(lease, tokens)
 
 	// Start the tools, one Runner call per op.
 	for _, op := range tickOps {
@@ -596,8 +605,10 @@ func (l *Loop) parkForApproval(jobID string, op agentjob.LoopOp) error {
 
 // ask builds the prompt, sends it to the model in the leased slot and
 // reads the stream to the Done chunk, which carries the complete reply
-// and the prompt and output token counts.
-func (l *Loop) ask(ctx context.Context, jobID string, slotNum int) (engine.Message, int, int, error) {
+// and the prompt and output token counts. The engine is the backend of
+// the device the job's model names (card m6-5b): the tick resolves it
+// with backendFor and passes it in.
+func (l *Loop) ask(ctx context.Context, jobID string, eng engine.Engine, slotNum int) (engine.Message, int, int, error) {
 	msgs, err := l.prompt(jobID)
 	if err != nil {
 		return engine.Message{}, 0, 0, err
@@ -608,7 +619,7 @@ func (l *Loop) ask(ctx context.Context, jobID string, slotNum int) (engine.Messa
 		tools = append(tools, engine.ToolSpec{Name: s.Name, Description: s.Description, Schema: s.Schema})
 	}
 
-	stream, err := l.deps.Engine.Chat(ctx, engine.ChatRequest{
+	stream, err := eng.Chat(ctx, engine.ChatRequest{
 		Slot:        slotNum,
 		Messages:    msgs,
 		Tools:       tools,

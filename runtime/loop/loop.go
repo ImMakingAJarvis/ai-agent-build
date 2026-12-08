@@ -28,6 +28,7 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
@@ -39,14 +40,25 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/tools"
 )
 
+// DeviceSet is one device's engine and slot set (card m6-5a).
+type DeviceSet struct {
+	Engine engine.Engine
+	Slots  *slot.Manager
+}
+
 // Deps are the loop's collaborators: the model backend, the slot manager
 // that assigns engine slots to ticks, the runner that executes tool calls
 // outside the model, the registry of the tools the model may call, the
 // job store, the runtime config, the clock, and the metrics (a nil
 // *Metrics records nothing).
 type Deps struct {
-	Engine   engine.Engine
-	Slots    *slot.Manager
+	Engine engine.Engine
+	Slots  *slot.Manager
+	// Devices holds one engine and one slot manager per registered
+	// device (card m6-5b): a tick on a model that names a device runs
+	// on that device's set, so tasks on different devices tick on
+	// their own engines with their own slots.
+	Devices  map[string]DeviceSet // device id -> set; empty = the legacy single Engine/Slots
 	Runner   *ops.Runner
 	Registry *ops.Registry
 	// Rules is the permission set the loop consults before every op
@@ -102,6 +114,13 @@ type Deps struct {
 	// no tick and parks the ready jobs on the model. "" means the loop
 	// is never suspended.
 	Model string
+
+	// ModelReg is the model registry (config/models.yaml): backendFor
+	// (card m6-5b) reads the model's entry to find the device that
+	// serves it, and resolves the device's set from Deps.Devices. nil =
+	// no device resolution: every tick runs on the loop's own Engine
+	// and Slots.
+	ModelReg *registry.File
 
 	// Conn is the broker connection; nil where no capability is used
 	// (tests). EnsureCapConsumer (card m6-4b) consumes the task's
@@ -207,6 +226,22 @@ func New(d Deps) *Loop {
 		d.Now = time.Now
 	}
 	return &Loop{deps: d, chatPoll: 50 * time.Millisecond}
+}
+
+// backendFor resolves the engine and slot manager that serve a model:
+// the model's registry entry names the device, and the device's set
+// comes from Deps.Devices. Any miss (no want-model, unknown model, no
+// device named, or no devices registered) falls back to the loop's own
+// Engine and Slots.
+func (l *Loop) backendFor(model string) (engine.Engine, *slot.Manager) {
+	if model != "" && l.deps.ModelReg != nil {
+		if m, ok := l.deps.ModelReg.Get(model); ok && m.Device != "" {
+			if ds, ok := l.deps.Devices[m.Device]; ok {
+				return ds.Engine, ds.Slots
+			}
+		}
+	}
+	return l.deps.Engine, l.deps.Slots
 }
 
 // Preempt cancels jobID's running tick with cause ErrPreempted (card
