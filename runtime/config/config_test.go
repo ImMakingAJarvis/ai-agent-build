@@ -827,3 +827,55 @@ func TestChatOverlayKeepsOthers(t *testing.T) {
 		t.Errorf("Validate() = %v, want nil for a partial chat overlay", err)
 	}
 }
+
+// TestSuspendGraceDefault (card M6.2a): the suspend grace is 30s — a
+// running tick may finish within 30s of a suspend request before the
+// suspend preempts it.
+func TestSuspendGraceDefault(t *testing.T) {
+	c := Default()
+	if got, want := c.SuspendGraceMs, 30000; got != want {
+		t.Errorf("SuspendGraceMs = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with the suspend grace does not validate: %v", err)
+	}
+}
+
+// TestSuspendGraceRejectsNegative (card M6.2a): a negative grace is an
+// error naming suspend_grace_ms.
+func TestSuspendGraceRejectsNegative(t *testing.T) {
+	c := Default()
+	c.SuspendGraceMs = -1
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "suspend_grace_ms") {
+		t.Errorf("Validate() = %v, want an error naming suspend_grace_ms", err)
+	}
+}
+
+// TestSuspendGraceZeroLegal (card M6.2a): 0 is legal — preempt at once.
+func TestSuspendGraceZeroLegal(t *testing.T) {
+	c := Default()
+	c.SuspendGraceMs = 0
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() with suspend_grace_ms 0 = %v, want nil (0 preempts at once)", err)
+	}
+}
+
+// TestSuspendGraceFromYAML (card M6.2a): a document with
+// suspend_grace_ms: 5000 loads as 5000.
+func TestSuspendGraceFromYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("suspend_grace_ms: 5000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.SuspendGraceMs, 5000; got != want {
+		t.Errorf("SuspendGraceMs = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for the suspend grace overlay", err)
+	}
+}

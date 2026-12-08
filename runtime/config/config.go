@@ -34,6 +34,9 @@ type Config struct {
 	ChatMaxPromptBytes int `yaml:"chat_max_prompt_bytes"`
 	SnapshotMinTokens  int `yaml:"snapshot_min_tokens"`
 	InlineWaitMS       int `yaml:"inline_wait_ms"`
+	// SuspendGraceMs is how long a running tick may finish before a
+	// suspend preempts it (card M6.2a): 0 preempts at once.
+	SuspendGraceMs     int `yaml:"suspend_grace_ms"`
 	SpillBytes         int `yaml:"spill_bytes"`
 	MaxTicks           int `yaml:"max_ticks"`
 	MaxTaskTokens      int `yaml:"max_task_tokens"`
@@ -188,6 +191,9 @@ func Default() Config {
 	c.ChatMaxPromptBytes = 262144
 	c.SnapshotMinTokens = 900
 	c.InlineWaitMS = 300
+	// Suspend grace (card M6.2a): a running tick may finish within 30s of
+	// a suspend request before the suspend preempts it; 0 preempts at once.
+	c.SuspendGraceMs = 30000
 	c.SpillBytes = 8192
 	c.MaxTicks = 200
 	c.MaxTaskTokens = 100000
@@ -330,6 +336,11 @@ func (c Config) Validate() error {
 	}
 	if c.InlineWaitMS < 0 {
 		return fmt.Errorf("inline_wait_ms: %d is negative", c.InlineWaitMS)
+	}
+	// Suspend grace (card M6.2a): 0 is legal (preempt at once); negative
+	// is not.
+	if c.SuspendGraceMs < 0 {
+		return fmt.Errorf("suspend_grace_ms: %d is negative", c.SuspendGraceMs)
 	}
 	if c.SpillBytes < 0 {
 		return fmt.Errorf("spill_bytes: %d is negative", c.SpillBytes)
