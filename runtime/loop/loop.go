@@ -102,6 +102,11 @@ type Deps struct {
 	// no tick and parks the ready jobs on the model. "" means the loop
 	// is never suspended.
 	Model string
+
+	// Conn is the broker connection; nil where no capability is used
+	// (tests). EnsureCapConsumer (card m6-4b) consumes the task's
+	// capability Results from taskreplies.<job-id> on it.
+	Conn *queue.Conn
 }
 
 // Loop interleaves the ticks of the ready jobs.
@@ -169,6 +174,20 @@ type Loop struct {
 	preempt   map[string]context.CancelCauseFunc
 	ticking   map[string]tickInfo
 	swaps     sched.Swaps
+
+	// capMu guards capWaiters (card m6-4b): the capability waiters,
+	// keyed by capKey(jobID, opID) — one per op that waits for its
+	// Result on taskreplies.<job-id>. Created lazily.
+	capMu      sync.Mutex
+	capWaiters map[string]*capWaiter
+
+	// capConsumerMu guards capConsumers (card m6-4b): the job ids whose
+	// taskreplies consumer goroutine (EnsureCapConsumer) is running —
+	// the set a second EnsureCapConsumer call leaves alone, and the set
+	// a dead consumer's goroutine removes on the way out. Created
+	// lazily.
+	capConsumerMu sync.Mutex
+	capConsumers  map[string]struct{}
 }
 
 // tickInfo is what chatPreempt (card m5-5e) knows about one tick that is
