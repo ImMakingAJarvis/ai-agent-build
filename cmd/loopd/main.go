@@ -31,6 +31,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/approver"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
@@ -230,6 +231,40 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		storeJobs{store: store},
 	)
 
+	// The model registry (card m6-1), loaded the way the worker loads it:
+	// LOOPD_MODELS_FILE, else config/models.yaml. Its devices section (card
+	// m6-5a) drives the per-device engines below. A missing or unreadable
+	// file leaves modelReg nil and the daemon on the single engine above.
+	modelsFile := os.Getenv("LOOPD_MODELS_FILE")
+	if modelsFile == "" {
+		modelsFile = "config/models.yaml"
+	}
+	var modelReg *registry.File
+	if f, err := registry.Load(modelsFile); err != nil {
+		log.Printf("loopd: model registry %s unreadable, single-engine wiring: %v", modelsFile, err)
+	} else {
+		modelReg = f
+	}
+	// One engine and one slot set per registered device (card m6-5d): a
+	// tick on a model that names a device runs on that device's set. nil =
+	// no devices, so the loop falls back to the legacy Engine/Slots above
+	// and the wiring is unchanged.
+	devices := devicesFromRegistry(modelReg,
+		func(endpoint string) engine.Engine { return llamacpp.New(endpoint) },
+		func(dev registry.Device, e engine.Engine) *slot.Manager {
+			return slot.New(
+				slot.Config{Slots: slotIDs(dev.Slots), SnapshotMinTokens: cfg.SnapshotMinTokens},
+				e,
+				storeJobs{store: store},
+			)
+		},
+	)
+	if devices != nil {
+		for _, dev := range modelReg.Devices {
+			log.Printf("loopd: device %s at %s with %d slot(s)", dev.ID, dev.Endpoint, dev.Slots)
+		}
+	}
+
 	// The daemon has no single workspace of its own: jobs carry theirs,
 	// and the guard roots the file tools in the job store, the one
 	// directory the daemon owns.
@@ -355,6 +390,11 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	l = loop.New(loop.Deps{
 		Engine:   eng,
 		Slots:    mgr,
+		// Devices and ModelReg (card m6-5d) let the loop run a task's model
+		// on the device its registry entry names; empty Devices means every
+		// tick uses the legacy Engine/Slots pair above.
+		Devices:  devices,
+		ModelReg: modelReg,
 		Runner:   runner,
 		Registry: reg,
 		Store:    store,
