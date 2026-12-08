@@ -445,11 +445,28 @@ func (l *Loop) HandleOpDone(jobID, opID string, res ops.Result) error {
 		return l.startOp(context.Background(), jobID, chk)
 	}
 
-	// A suspended model outranks the settle (card m6-2h): the ops
-	// finished while this loop's model is suspended, so the job parks on
-	// the model (lifecycle rule 3) and Resume releases it — going ready
-	// now would only park it one Step later.
-	if l.Suspended() {
+	// A suspended model outranks the settle (card m6-2h; per model from
+	// card m6-5c): the ops finished while the job's model is suspended,
+	// so the job parks on it (lifecycle rule 3) and Resume releases it —
+	// going ready now would only park it one Step later. With devices the
+	// check is the job's own model, so a job on an unsuspended model goes
+	// ready; without, the loop's model (card m6-2c).
+	var susp bool
+	{
+		j0, err := l.deps.Store.Get(jobID)
+		if err != nil {
+			return err
+		}
+		susp = l.Suspended()
+		if len(l.deps.Devices) > 0 {
+			m := j0.Spec.WantModel
+			if m == "" {
+				m = l.deps.Model
+			}
+			susp = l.modelSuspended(m)
+		}
+	}
+	if susp {
 		j, err := l.deps.Store.Get(jobID)
 		if err != nil {
 			return err
@@ -764,6 +781,63 @@ func (l *Loop) failGuard(jobID string, j agentjob.Job, reason string) (bool, err
 	return true, nil
 }
 
+// modelSuspended reports whether the given model is suspended (the marker
+// from card m6-2b). An empty model means the loop's own model — the
+// single-model behaviour from before devices existed.
+func (l *Loop) modelSuspended(model string) bool {
+	if model == "" {
+		model = l.deps.Model
+	}
+	return model != "" && l.deps.Store.ModelSuspended(model)
+}
+
+// parkReadySuspendedModels parks every ready job whose own model is
+// suspended (card m6-5c): with devices, a suspension is per model, so a
+// job on an unsuspended model keeps ticking. It mirrors
+// parkReadyForModel but filters on each job's model (Spec.WantModel, else
+// the loop's own). It returns the ids it parked; a job whose state already
+// carries the wait is left and not listed.
+func (l *Loop) parkReadySuspendedModels() ([]string, error) {
+	l.mu.Lock()
+	ids := append([]string(nil), l.ready...)
+	l.mu.Unlock()
+
+	parked := []string{}
+	for _, id := range ids {
+		j, err := l.deps.Store.Get(id)
+		if err != nil {
+			return parked, err
+		}
+		model := j.Spec.WantModel
+		if model == "" {
+			model = l.deps.Model
+		}
+		if !l.modelSuspended(model) {
+			continue // this job's model is not suspended: it keeps ticking
+		}
+		out := lifecycle.Transition(lifecycle.In{
+			Status:     j.State.Status,
+			WaitReason: j.State.WaitReason,
+			Event:      queue.EvModelSuspended,
+		})
+		if !out.Changed {
+			continue
+		}
+		st := j.State
+		st.Status = out.Status
+		st.WaitReason = out.WaitReason
+		st.WaitingSince = l.deps.Now().UTC().Format(time.RFC3339)
+		if err := l.deps.Store.SetStatus(id, st); err != nil {
+			return parked, err
+		}
+		l.mu.Lock()
+		l.removeReadyLocked(id)
+		l.mu.Unlock()
+		parked = append(parked, id)
+	}
+	return parked, nil
+}
+
 // Step runs at most ONE tick for the first ready job; ran is false when
 // nothing ran. A job over its tick or token budget is failed and removed
 // instead of ticking. On slot.ErrNoSlot the list is left as it is and
@@ -776,11 +850,26 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	if err := l.SweepApprovals(); err != nil {
 		return false, err
 	}
-	// The suspend gate (card m6-2c): while this loop's model is
-	// suspended, nothing is assigned a tick — every ready job parks on
-	// the model (lifecycle rule 3) and ClaimNext below is not reached,
-	// so no new job is claimed either.
-	if l.Suspended() {
+	// The suspend gate (card m6-2c; per model from card m6-5c): with
+	// devices registered a suspension is per task model, so only the
+	// ready jobs whose own model is suspended park (lifecycle rule 3)
+	// and the rest keep ticking — this is what lets the box run photo
+	// work on the 4090 while the iGPU helper keeps working. With no
+	// devices it is the single-model gate: while the loop's model is
+	// suspended, nothing is assigned a tick, every ready job parks, and
+	// ClaimNext below is not reached, so no new job is claimed either.
+	if len(l.deps.Devices) > 0 {
+		if _, err := l.parkReadySuspendedModels(); err != nil {
+			return false, err
+		}
+		l.mu.Lock()
+		empty := len(l.ready) == 0
+		l.mu.Unlock()
+		if empty {
+			l.deps.Metrics.setReadyJobs(0)
+			return false, nil
+		}
+	} else if l.Suspended() {
 		if _, err := l.parkReadyForModel(); err != nil {
 			return false, err
 		}
