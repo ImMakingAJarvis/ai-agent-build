@@ -50,9 +50,13 @@ type Config struct {
 	SpillBytes     int `yaml:"spill_bytes"`
 	MaxTicks       int `yaml:"max_ticks"`
 	MaxTaskTokens  int `yaml:"max_task_tokens"`
-	MaxBadReplies  int `yaml:"max_bad_replies"`
-	RepeatWarn     int `yaml:"repeat_warn"`
-	RepeatFail     int `yaml:"repeat_fail"`
+	// Compaction of long-lived conversations (card m8-3a, M8.3): CompactAt
+	// switches it on and CompactKeep sizes its keep window.
+	CompactAt     int `yaml:"compact_at"`   // context tokens a long-lived conversation may reach before it is compacted; 0 = off
+	CompactKeep   int `yaml:"compact_keep"` // the most-recent messages kept verbatim after compaction
+	MaxBadReplies int `yaml:"max_bad_replies"`
+	RepeatWarn    int `yaml:"repeat_warn"`
+	RepeatFail    int `yaml:"repeat_fail"`
 	// Error side-task knobs (card m8-2a, M8.2): a failed or timed-out op
 	// whose error text is longer than ErrorInlineBytes, or whose identical
 	// call has now failed ErrorRepeat times, is offloaded to a fix child
@@ -262,6 +266,11 @@ func Default() Config {
 	c.SpillBytes = 8192
 	c.MaxTicks = 200
 	c.MaxTaskTokens = 100000
+	// Compaction (card m8-3a, M8.3): opt-in — compact_at 0 leaves
+	// long-lived conversations untouched; when a file turns it on, the
+	// last 30 messages are kept verbatim after each compaction.
+	c.CompactAt = 0
+	c.CompactKeep = 30
 	c.MaxBadReplies = 3
 	c.RepeatWarn = 3
 	c.RepeatFail = 5
@@ -460,6 +469,14 @@ func (c Config) Validate() error {
 	}
 	if c.MaxTaskTokens < 0 {
 		return fmt.Errorf("max_task_tokens: %d is negative", c.MaxTaskTokens)
+	}
+	// Compaction (card m8-3a, M8.3): 0 is legal for compact_at (off);
+	// a negative value is not, for either key.
+	if c.CompactAt < 0 {
+		return fmt.Errorf("compact_at: %d is negative", c.CompactAt)
+	}
+	if c.CompactKeep < 0 {
+		return fmt.Errorf("compact_keep: %d is negative", c.CompactKeep)
 	}
 	if c.MaxBadReplies < 0 {
 		return fmt.Errorf("max_bad_replies: %d is negative", c.MaxBadReplies)

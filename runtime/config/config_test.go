@@ -1197,3 +1197,77 @@ func TestErrorSideTaskConfig(t *testing.T) {
 		t.Errorf("Validate() with error_repeat 0 = %v, want an error naming error_repeat", err)
 	}
 }
+
+// TestCompactionConfig (card m8-3a, M8.3): Default leaves compaction off
+// (compact_at 0) with a 30-message keep window; a YAML that sets both
+// round-trips them; an explicit compact_at: 0 stays off; each negative
+// value is rejected naming the key.
+func TestCompactionConfig(t *testing.T) {
+	c := Default()
+	if got, want := c.CompactAt, 0; got != want {
+		t.Errorf("CompactAt = %d, want %d (compaction off by default)", got, want)
+	}
+	if got, want := c.CompactKeep, 30; got != want {
+		t.Errorf("CompactKeep = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with the compaction keys does not validate: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("compact_at: 100000\ncompact_keep: 40\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.CompactAt, 100000; got != want {
+		t.Errorf("CompactAt = %d, want %d", got, want)
+	}
+	if got, want := c.CompactKeep, 40; got != want {
+		t.Errorf("CompactKeep = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for the compaction overlay", err)
+	}
+
+	// An explicit compact_at: 0 loads and stays off; compact_keep keeps
+	// its default when the file does not set it.
+	path2 := filepath.Join(t.TempDir(), "loopd2.yaml")
+	if err := os.WriteFile(path2, []byte("compact_at: 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Load(path2)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c2.CompactAt, 0; got != want {
+		t.Errorf("CompactAt = %d, want %d (an explicit 0 stays off)", got, want)
+	}
+	if got, want := c2.CompactKeep, 30; got != want {
+		t.Errorf("CompactKeep = %d, want %d (a file that sets one key keeps the other)", got, want)
+	}
+	if err := c2.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for an explicit zero compact_at", err)
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+		key    string
+	}{
+		{"compact_at -1", func(c *Config) { c.CompactAt = -1 }, "compact_at"},
+		{"compact_keep -1", func(c *Config) { c.CompactKeep = -1 }, "compact_keep"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			tc.mutate(&c)
+			err := c.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("Validate() = %v, want an error naming %s", err, tc.key)
+			}
+		})
+	}
+}
