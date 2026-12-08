@@ -978,3 +978,71 @@ func TestSnapshotYAMLShowsKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestSnapshotRamCapDefault (card m7-2a): the RAM cap defaults to 8 GiB and
+// Default() stays valid.
+func TestSnapshotRamCapDefault(t *testing.T) {
+	c := Default()
+	if got, want := c.Snapshot.RamCapMB, 8192; got != want {
+		t.Errorf("Snapshot.RamCapMB = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with the RAM cap does not validate: %v", err)
+	}
+}
+
+// TestSnapshotRamCapOverlay (card m7-2a): a file that sets only
+// snapshot.ram_cap_mb loads it and keeps the other snapshot keys at their
+// defaults.
+func TestSnapshotRamCapOverlay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("snapshot:\n  ram_cap_mb: 100\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.Snapshot.RamCapMB, 100; got != want {
+		t.Errorf("Snapshot.RamCapMB = %d, want %d", got, want)
+	}
+	if got, want := c.Snapshot.DiskDir, ""; got != want {
+		t.Errorf("Snapshot.DiskDir = %q, want %q (a file that sets one key keeps the others)", got, want)
+	}
+	if got, want := c.Snapshot.WriteBehindQueue, 64; got != want {
+		t.Errorf("Snapshot.WriteBehindQueue = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for a RAM cap overlay", err)
+	}
+}
+
+// TestSnapshotRamCapZero (card m7-2a): an explicit 0 loads and is legal —
+// it means no cap.
+func TestSnapshotRamCapZero(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("snapshot:\n  ram_cap_mb: 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.Snapshot.RamCapMB, 0; got != want {
+		t.Errorf("Snapshot.RamCapMB = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for a zero RAM cap (no cap)", err)
+	}
+}
+
+// TestSnapshotRamCapNegative (card m7-2a): a negative cap is refused and
+// the error names the key.
+func TestSnapshotRamCapNegative(t *testing.T) {
+	c := Default()
+	c.Snapshot.RamCapMB = -1
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "snapshot.ram_cap_mb") {
+		t.Errorf("Validate() = %v, want an error naming snapshot.ram_cap_mb", err)
+	}
+}

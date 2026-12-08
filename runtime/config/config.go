@@ -188,10 +188,15 @@ type PermRule struct {
 // DiskDir is the durable copy, kept there by a write-behind goroutine that
 // copies each snapshot and fsyncs it. DiskDir empty (the default) means
 // tiering is off and nothing changes. WriteBehindQueue is how many pending
-// copies the write-behind goroutine buffers before it blocks.
+// copies the write-behind goroutine buffers before it blocks. RamCapMB
+// (card m7-2a) bounds the total RAM the snapshots may occupy: while the
+// total exceeds it, the store evicts the least recently used name that has
+// a finished disk copy and is not mid-copy (waiting names first); 0 means
+// no cap.
 type Snapshot struct {
 	DiskDir          string `yaml:"disk_dir"`
 	WriteBehindQueue int    `yaml:"write_behind_queue"`
+	RamCapMB         int    `yaml:"ram_cap_mb"`
 }
 
 // Default returns the runtime defaults. snapshot_min_tokens is 900, the
@@ -270,6 +275,10 @@ func Default() Config {
 	// snapshot.disk_dir.
 	c.Snapshot.DiskDir = ""
 	c.Snapshot.WriteBehindQueue = 64
+	// RAM cap (card m7-2a): 8 GiB — four times the largest snapshot
+	// measured (2.2 GB at 100K prompt tokens, docs/runtime/measurements.md)
+	// and far under this box's ~61 GiB /dev/shm; 0 would mean no cap.
+	c.Snapshot.RamCapMB = 8192
 	return c
 }
 
@@ -369,6 +378,10 @@ func (c Config) Validate() error {
 	// different directory from the RAM slot dir the engine saves into.
 	if c.Snapshot.WriteBehindQueue < 1 {
 		return fmt.Errorf("snapshot.write_behind_queue: %d must be at least 1", c.Snapshot.WriteBehindQueue)
+	}
+	// RAM cap (card m7-2a): 0 is legal (no cap); negative is not.
+	if c.Snapshot.RamCapMB < 0 {
+		return fmt.Errorf("snapshot.ram_cap_mb: %d is negative", c.Snapshot.RamCapMB)
 	}
 	if c.Snapshot.DiskDir != "" {
 		if !filepath.IsAbs(c.Snapshot.DiskDir) {
