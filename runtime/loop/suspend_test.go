@@ -5,6 +5,7 @@ package loop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -763,4 +764,263 @@ func TestSuspendBusySlot(t *testing.T) {
 			res.Erased, res.Snapshots)
 	}
 	mgr.Release(lz, 100)
+}
+
+// TestResumeReleasesWaiting: jobs parked on the model by Suspend go
+// ready and back into the loop's ready list when it resumes; the
+// result lists them (card m6-2g).
+func TestResumeReleasesWaiting(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newSuspendEnv(t, eng)
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "j2", Title: "second job", Instructions: "count to four",
+		Driver: "loop", Workspace: "/ws/j2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit("j2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Suspend(context.Background(), 10*time.Millisecond); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+
+	res, err := l.Resume(context.Background())
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if len(res.Released) != 2 || res.Released[0] != tickJobID || res.Released[1] != "j2" {
+		t.Errorf("Released = %v, want [%s j2]", res.Released, tickJobID)
+	}
+	if len(res.StillWaiting) != 0 {
+		t.Errorf("StillWaiting = %v, want none", res.StillWaiting)
+	}
+	for _, id := range []string{tickJobID, "j2"} {
+		j, err := store.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.Status != agentjob.Ready || j.WaitReason != "" {
+			t.Errorf("%s is %q (wait_reason %q), want ready", id, j.Status, j.WaitReason)
+		}
+	}
+	l.mu.Lock()
+	n := len(l.ready)
+	l.mu.Unlock()
+	if n != 2 {
+		t.Errorf("ready list has %d jobs, want 2", n)
+	}
+}
+
+// TestResumeKeepsOpWaiting: a job with an operation still running stays
+// waiting when the model resumes — now on the operation, not the model
+// (card m6-2g, lifecycle rule 4).
+func TestResumeKeepsOpWaiting(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newSuspendEnv(t, eng)
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Suspend(context.Background(), 10*time.Millisecond); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if err := store.PutOp(tickJobID, agentjob.LoopOp{
+		ID: "op1", Tool: "shell",
+		Args:   json.RawMessage(`{"cmd":"sleep 1"}`),
+		Status: agentjob.OpRunning,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := l.Resume(context.Background())
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if len(res.Released) != 0 {
+		t.Errorf("Released = %v, want none — the job still has an open op", res.Released)
+	}
+	if len(res.StillWaiting) != 1 || res.StillWaiting[0] != tickJobID {
+		t.Errorf("StillWaiting = %v, want [%s]", res.StillWaiting, tickJobID)
+	}
+	j, err := store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Waiting || j.WaitReason != agentjob.WaitOperation {
+		t.Errorf("job is %q (wait_reason %q), want waiting on the operation",
+			j.Status, j.WaitReason)
+	}
+	l.mu.Lock()
+	n := len(l.ready)
+	l.mu.Unlock()
+	if n != 0 {
+		t.Errorf("ready list has %d jobs, want 0", n)
+	}
+}
+
+// TestResumeClearsMarker: the model's marker is off and the loop no
+// longer reports suspended after Resume (card m6-2g).
+func TestResumeClearsMarker(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newSuspendEnv(t, eng)
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Suspend(context.Background(), 10*time.Millisecond); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if !store.ModelSuspended("brain") {
+		t.Fatal("setup: the model marker is not set")
+	}
+
+	if _, err := l.Resume(context.Background()); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if store.ModelSuspended("brain") {
+		t.Error("the model marker is still set after Resume")
+	}
+	if l.Suspended() {
+		t.Error("the loop reports suspended after Resume")
+	}
+}
+
+// TestResumeWithoutSuspendIsNoop: with no marker and nothing waiting on
+// the model, Resume is not an error and changes nothing (card m6-2g).
+func TestResumeWithoutSuspendIsNoop(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newSuspendEnv(t, eng)
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := l.Resume(context.Background())
+	if err != nil {
+		t.Fatalf("Resume without a prior Suspend: %v, want no error", err)
+	}
+	if len(res.Released) != 0 || len(res.StillWaiting) != 0 {
+		t.Errorf("Resume = %+v, want nothing released or still waiting", res)
+	}
+	j, err := store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Ready || j.WaitReason != "" {
+		t.Errorf("job is %q (wait_reason %q), want ready and untouched", j.Status, j.WaitReason)
+	}
+}
+
+// TestResumeSweepsOrphan: the marker is already off but a job is still
+// waiting on the model — a crash between the clear and the park — and
+// Resume's sweep releases it (card m6-2g).
+func TestResumeSweepsOrphan(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newSuspendEnv(t, eng)
+	if store.ModelSuspended("brain") {
+		t.Fatal("setup: the model marker is set")
+	}
+	j, err := store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := j.State
+	st.Status = agentjob.Waiting
+	st.WaitReason = agentjob.WaitModel
+	if err := store.SetStatus(tickJobID, st); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := l.Resume(context.Background())
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if len(res.Released) != 1 || res.Released[0] != tickJobID {
+		t.Errorf("Released = %v, want [%s]", res.Released, tickJobID)
+	}
+	if len(res.StillWaiting) != 0 {
+		t.Errorf("StillWaiting = %v, want none", res.StillWaiting)
+	}
+	j, err = store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Ready || j.WaitReason != "" {
+		t.Errorf("job is %q (wait_reason %q), want ready", j.Status, j.WaitReason)
+	}
+	l.mu.Lock()
+	n := len(l.ready)
+	l.mu.Unlock()
+	if n != 1 {
+		t.Errorf("ready list has %d jobs, want 1", n)
+	}
+}
+
+// TestResumePublishesEvents: each job the sweep settles gets one
+// model.resumed event, carrying the model it was parked on (card
+// m6-2g, as Suspend publishes model.suspended per parked job from
+// m6-2f).
+func TestResumePublishesEvents(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newSuspendEnv(t, eng)
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "j2", Title: "second job", Instructions: "count to four",
+		Driver: "loop", Workspace: "/ws/j2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit("j2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Suspend(context.Background(), 10*time.Millisecond); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	type ev struct {
+		id   string
+		typ  string
+		data map[string]string
+	}
+	var got []ev
+	l.deps.Publish = func(jobID, typ string, data map[string]string) {
+		got = append(got, ev{jobID, typ, data})
+	}
+
+	res, err := l.Resume(context.Background())
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("Publish was called %d times, want once per released job", len(got))
+	}
+	for i, id := range res.Released {
+		if got[i].id != id || got[i].typ != queue.EvModelResumed {
+			t.Errorf("event %d = %s %q, want %s %q", i, got[i].id, got[i].typ, id, queue.EvModelResumed)
+		}
+		if got[i].data["model"] != "brain" {
+			t.Errorf("event %d data = %v, want model=brain", i, got[i].data)
+		}
+	}
+}
+
+// TestResumeNoModel: a loop without Deps.Model has no model to resume —
+// an error, and the marker of some other model is left as it was
+// (card m6-2g).
+func TestResumeNoModel(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newTickEnv(t, eng) // Deps.Model is ""
+	if err := store.SetModelSuspended("brain", true); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := l.Resume(context.Background())
+	if err == nil || err.Error() != "loop: no model to resume" {
+		t.Fatalf("Resume = %+v, %v, want the no-model error", res, err)
+	}
+	if !store.ModelSuspended("brain") {
+		t.Error("the marker of a model the loop does not drive was cleared")
+	}
 }

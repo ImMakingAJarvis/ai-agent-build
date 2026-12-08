@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lifecycle"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
@@ -160,6 +161,85 @@ func (l *Loop) Suspend(ctx context.Context, grace time.Duration) (SuspendResult,
 		return res, ErrSuspendBusy
 	}
 	return res, nil
+}
+
+// ResumeResult is what Resume did (card m6-2g): Released lists the ids
+// of the jobs that were waiting on the model and are now ready and
+// submitted; StillWaiting the ids that stay waiting — on an open
+// operation (children: 0 until M8, so nothing yet).
+type ResumeResult struct {
+	Released     []string
+	StillWaiting []string
+}
+
+// Resume undoes Suspend (card m6-2g): the model's marker is cleared in
+// the store first — a crash after the clear leaves the jobs waiting on
+// the model, which the next Resume or the startup sweep releases — and
+// every job still waiting on the model is settled: one with an open
+// operation stays waiting, now on the operation (lifecycle rule 4), and
+// one without goes ready and is submitted. No snapshot is restored
+// here: slot.Acquire restores it when the job's first tick takes a
+// slot (card m6-2f). Resuming with the marker already off is not an
+// error: the sweep still runs, and it is how orphaned waits are
+// released.
+func (l *Loop) Resume(ctx context.Context) (ResumeResult, error) {
+	var res ResumeResult
+	if l.deps.Model == "" {
+		return res, errors.New("loop: no model to resume")
+	}
+	if err := l.deps.Store.SetModelSuspended(l.deps.Model, false); err != nil {
+		return res, err
+	}
+	for _, j := range l.deps.Store.WaitingJobs() {
+		if j.State.WaitReason != agentjob.WaitModel {
+			continue
+		}
+		open, err := l.openOps(j.ID)
+		if err != nil {
+			return res, err
+		}
+		out := lifecycle.Transition(lifecycle.In{
+			Status:     j.State.Status,
+			WaitReason: j.State.WaitReason,
+			Event:      queue.EvModelResumed,
+			OpenOps:    open, // OpenChildren stays 0 until M8.
+		})
+		st := j.State
+		st.Status = out.Status
+		st.WaitReason = out.WaitReason
+		if err := l.deps.Store.SetStatus(j.ID, st); err != nil {
+			return res, err
+		}
+		if out.Status == agentjob.Ready {
+			if err := l.Submit(j.ID); err != nil {
+				return res, err
+			}
+			res.Released = append(res.Released, j.ID)
+		} else {
+			res.StillWaiting = append(res.StillWaiting, j.ID)
+		}
+		if l.deps.Publish != nil {
+			l.deps.Publish(j.ID, queue.EvModelResumed, map[string]string{"model": l.deps.Model})
+		}
+	}
+	return res, nil
+}
+
+// openOps counts the job's operations that have not finished (card
+// m6-2g): pending, awaiting approval or running ops keep a resumed job
+// waiting on the operation.
+func (l *Loop) openOps(jobID string) (int, error) {
+	ops, err := l.deps.Store.Ops(jobID)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, op := range ops {
+		if !op.Finished() {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // snapshotFile is the file of the job's recorded snapshot — "" when the
