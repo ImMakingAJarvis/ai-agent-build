@@ -1,6 +1,9 @@
 package registry
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // newFieldsExtra are the seven optional M6.1a fields appended to validDoc
 // (the one-entry valid document in registry_test.go), each set to a value
@@ -77,5 +80,52 @@ func TestNewFieldsOptional(t *testing.T) {
 	}
 	if m.Stop != "" {
 		t.Errorf("Stop = %q, want empty", m.Stop)
+	}
+}
+
+func TestValidateNewFields(t *testing.T) {
+	// base is the valid one-entry document with every M6.1a field set to a
+	// known value; each failing case mutates one of them.
+	base := validDoc + newFieldsExtra
+	mutate := func(line, replacement string) string {
+		got := strings.Replace(base, line, replacement, 1)
+		if got == base {
+			t.Fatalf("mutation %q did not apply", line)
+		}
+		return got
+	}
+	cases := []struct {
+		name string
+		doc  string
+		want string // substring of the error; empty means the doc must pass
+	}{
+		{"all new fields valid", base, ""},
+		{"unknown arch", mutate("    arch: moe", "    arch: transformer"), `unknown arch "transformer"`},
+		{"unknown kv_type", mutate("    kv_type: q8_0", "    kv_type: q3_0"), `unknown kv_type "q3_0"`},
+		{"unknown tool_protocol", mutate("    tool_protocol: anthropic", "    tool_protocol: google"), `unknown tool_protocol "google"`},
+		{"negative load_seconds", mutate("    load_seconds: 12.5", "    load_seconds: -1"), "load_seconds must be >= 0"},
+		{"capability with a space", mutate("    capabilities: [chat, image.generate]", `    capabilities: [chat, "image gen"]`), `bad capability "image gen"`},
+		{"start without stop", mutate("    stop: ./scripts/stop-a", `    stop: ""`), "start and stop must be set together"},
+		{"cloud model with start", mutate("    location: local", "    location: cloud"), "cloud model cannot have start/stop"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.doc))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("Parse: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("Parse accepted an invalid document")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not mention %q", err, tc.want)
+			}
+			if !strings.Contains(err.Error(), "model a") {
+				t.Fatalf("error %q does not name the model id", err)
+			}
+		})
 	}
 }

@@ -172,6 +172,32 @@ func (f *File) Validate() error {
 		if !contains(Placements, m.FallbackLocation) {
 			problems = append(problems, fmt.Sprintf("unknown fallback_location %q", m.FallbackLocation))
 		}
+		if m.Arch != "" && !contains(Archs, m.Arch) {
+			problems = append(problems, fmt.Sprintf("unknown arch %q", m.Arch))
+		}
+		if m.KVType != "" && !contains(KVTypes, m.KVType) {
+			problems = append(problems, fmt.Sprintf("unknown kv_type %q", m.KVType))
+		}
+		if m.ToolProtocol != "" && !contains(ToolProtocols, m.ToolProtocol) {
+			problems = append(problems, fmt.Sprintf("unknown tool_protocol %q", m.ToolProtocol))
+		}
+		if m.LoadSeconds < 0 {
+			problems = append(problems, "load_seconds must be >= 0")
+		}
+		// Capability names are not checked against config/capabilities.yaml
+		// here (internal/catalog imports this package; card m6-1g checks the
+		// pairing).
+		for _, c := range m.Capabilities {
+			if c == "" || strings.Contains(c, " ") {
+				problems = append(problems, fmt.Sprintf("bad capability %q", c))
+			}
+		}
+		if (m.Start == "") != (m.Stop == "") {
+			problems = append(problems, "start and stop must be set together")
+		}
+		if m.Location == "cloud" && (m.Start != "" || m.Stop != "") {
+			problems = append(problems, "cloud model cannot have start/stop")
+		}
 		if len(problems) > 0 {
 			return fmt.Errorf("model %s: %s", label(m.ID, i), strings.Join(problems, "; "))
 		}
