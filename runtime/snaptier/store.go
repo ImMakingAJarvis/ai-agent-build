@@ -4,6 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
 )
 
 // Store keeps the engine's snapshot files in two tiers: ramDir, the
@@ -12,14 +18,37 @@ import (
 // Ensure makes a name present in RAM, restoring it from disk when the
 // RAM copy is gone; Scan lists the names a reboot lost from RAM.
 //
-// Card m7-1c pins the API with zero-value stubs; the tests in
-// store_test.go are written against it and stay skipped until card
-// m7-1d (New, Written, Flush, Close, Stats — the write-behind) and
-// card m7-1e (Ensure, Drop, Scan) implement it.
+// The write-behind (card m7-1d) is one goroutine (run) that copies
+// queued names from ramDir to diskDir, one at a time, fed by a
+// channel of capacity queue. A mutex-guarded map tracks each name's
+// state so a name already in the pipeline is copied once, after its
+// latest write, and a copy cancelled by Drop (card m7-1e) is skipped.
+// pending counts the names queued or copying.
 type Store struct {
 	ramDir  string
 	diskDir string
+
+	ch   chan string
+	done chan struct{}
+
+	mu      sync.Mutex
+	states  map[string]state
+	pending int
+
+	ramHits, diskHits, misses int64
+	copied, copyErrors        int64
+
+	closeOnce sync.Once
 }
+
+// state is a name's position in the write-behind pipeline.
+type state int
+
+const (
+	stateQueued    state = iota // waiting in the channel
+	stateCopying                // the goroutine is copying it now
+	stateCancelled              // Drop cancelled it before the copy ran
+)
 
 // Stats counts the store's tiering decisions: how often Ensure found
 // the name in RAM, restored it from disk, or missed it, and how many
@@ -35,17 +64,122 @@ var ErrMissing = fmt.Errorf("snaptier: snapshot in neither tier: %w", fs.ErrNotE
 // New creates diskDir (0o755) if missing; ramDir must already exist
 // (it is the engine's mount), else New returns an error. queue is the
 // write-behind channel's capacity, and New starts the write-behind
-// goroutine. (card m7-1c stub; card m7-1d implements it)
+// goroutine.
 func New(ramDir, diskDir string, queue int) (*Store, error) {
-	return &Store{}, nil
+	fi, err := os.Stat(ramDir)
+	if err != nil {
+		return nil, fmt.Errorf("snaptier: ram dir: %w", err)
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("snaptier: ram dir %s is not a directory", ramDir)
+	}
+	if err := os.MkdirAll(diskDir, 0o755); err != nil {
+		return nil, fmt.Errorf("snaptier: disk dir: %w", err)
+	}
+	if queue < 1 {
+		queue = 1 // a full-queue drop frees one slot; there must be one
+	}
+	s := &Store{
+		ramDir:  ramDir,
+		diskDir: diskDir,
+		ch:      make(chan string, queue),
+		done:    make(chan struct{}),
+		states:  make(map[string]state),
+	}
+	go s.run()
+	return s, nil
+}
+
+// validName reports whether name may be a snapshot file name:
+// non-empty, no "/" (no paths) and no ".." (no traversal).
+func validName(name string) bool {
+	return name != "" && !strings.Contains(name, "/") && !strings.Contains(name, "..")
 }
 
 // Written reports that the engine just wrote ramDir/name and queues a
 // durable copy to diskDir/name. It never blocks the caller: when the
 // queue is full, the OLDEST queued name is dropped (the next Written
 // or Scan re-queues it). A name that is empty, has a "/" or contains
-// ".." is ignored. (card m7-1c stub; card m7-1d implements it)
-func (s *Store) Written(name string) {}
+// ".." is ignored.
+func (s *Store) Written(name string) {
+	if !validName(name) {
+		return
+	}
+	s.mu.Lock()
+	if st, ok := s.states[name]; ok && (st == stateQueued || st == stateCopying) {
+		// already in the pipeline: it will be copied once, reading
+		// the latest RAM bytes when the copy runs (a missing key
+		// reads as the zero state, so check ok)
+		s.mu.Unlock()
+		return
+	}
+	// not in the pipeline (or a dead cancelled letter): enqueue
+	s.states[name] = stateQueued
+	s.pending++
+	s.mu.Unlock()
+
+	for {
+		select {
+		case s.ch <- name:
+			return
+		default:
+		}
+		// Full: take the oldest name off with a non-blocking
+		// receive, drop it, then send this one.
+		select {
+		case old := <-s.ch:
+			s.mu.Lock()
+			if s.states[old] == stateQueued {
+				delete(s.states, old)
+				s.pending--
+			}
+			s.mu.Unlock()
+		default:
+			// drained between the two selects: retry the send
+		}
+	}
+}
+
+// run is the write-behind goroutine: it copies each queued name from
+// the RAM tier to the disk tier, one at a time, until Close closes
+// the channel.
+func (s *Store) run() {
+	defer close(s.done)
+	for name := range s.ch {
+		s.mu.Lock()
+		st, ok := s.states[name]
+		if !ok || st == stateCancelled {
+			// Drop cancelled it while it sat in the queue (card
+			// m7-1e), or this pipeline entry already ran: no copy.
+			delete(s.states, name)
+			s.pending--
+			s.mu.Unlock()
+			continue
+		}
+		s.states[name] = stateCopying
+		s.mu.Unlock()
+
+		if _, err := CopyAtomic(filepath.Join(s.ramDir, name), filepath.Join(s.diskDir, name)); err != nil {
+			s.mu.Lock()
+			s.copyErrors++
+			s.mu.Unlock()
+			log.Printf("snaptier: write-behind copy %s: %v", name, err)
+		} else {
+			s.mu.Lock()
+			s.copied++
+			s.mu.Unlock()
+		}
+
+		s.mu.Lock()
+		if cur := s.states[name]; cur == stateCopying || cur == stateCancelled {
+			// finished (or cancelled mid-copy by Drop): the name is
+			// out of the pipeline again
+			delete(s.states, name)
+		}
+		s.pending--
+		s.mu.Unlock()
+	}
+}
 
 // Ensure makes ramDir/name exist: already there -> RAMHits++; else
 // copy diskDir/name into ramDir with CopyAtomic -> DiskHits++;
@@ -63,15 +197,47 @@ func (s *Store) Drop(name string) error { return nil }
 // implements it)
 func (s *Store) Scan() []string { return nil }
 
-// Flush blocks until Pending == 0 or ctx is done. (card m7-1c stub;
-// card m7-1d implements it)
-func (s *Store) Flush(ctx context.Context) error { return nil }
+// Flush blocks until Pending == 0 or ctx is done.
+func (s *Store) Flush(ctx context.Context) error {
+	for {
+		s.mu.Lock()
+		pending := s.pending
+		s.mu.Unlock()
+		if pending == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
 
 // Stats reports the counters; Pending is the number of copies queued
-// or running. (card m7-1c stub; card m7-1d implements it)
-func (s *Store) Stats() Stats { return Stats{} }
+// or running.
+func (s *Store) Stats() Stats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Stats{
+		RAMHits:    s.ramHits,
+		DiskHits:   s.diskHits,
+		Misses:     s.misses,
+		Copied:     s.copied,
+		CopyErrors: s.copyErrors,
+		Pending:    s.pending,
+	}
+}
 
 // Close flushes with a 30 s limit, then stops the write-behind
-// goroutine; it is safe to call twice. (card m7-1c stub; card m7-1d
-// implements it)
-func (s *Store) Close() error { return nil }
+// goroutine; it is safe to call twice.
+func (s *Store) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err := s.Flush(ctx)
+	cancel()
+	s.closeOnce.Do(func() {
+		close(s.ch)
+		<-s.done
+	})
+	return err
+}

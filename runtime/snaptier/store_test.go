@@ -1,9 +1,8 @@
 // Tests for the two-tier snapshot store (ELR-1, M7.1, card m7-1c).
-// They are written before the implementation and stay skipped until
-// the implementation cards make them pass: the write-behind tests
-// (card m7-1d) each start with t.Skip("enabled by card m7-1d"), the
-// Ensure/Drop/Scan tests (card m7-1e) with t.Skip("enabled by card
-// m7-1e"). Every test uses t.TempDir for the RAM and disk tiers.
+// They are written before the implementation; card m7-1d enabled the
+// write-behind tests, and the Ensure/Drop/Scan tests stay skipped
+// until card m7-1e (they start with t.Skip("enabled by card m7-1e")).
+// Every test uses t.TempDir for the RAM and disk tiers.
 package snaptier
 
 import (
@@ -43,7 +42,6 @@ func writeTier(t *testing.T, dir, name string, data []byte) {
 // queues it, Flush waits for the copy, and the disk copy is byte equal
 // with Stats().Copied 1.
 func TestWrittenCopiesToDisk(t *testing.T) {
-	t.Skip("enabled by card m7-1d")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -69,7 +67,6 @@ func TestWrittenCopiesToDisk(t *testing.T) {
 // copy, 50 Written calls return in under 200 ms — the queue drops the
 // oldest name, it never blocks the caller.
 func TestWrittenNeverBlocks(t *testing.T) {
-	t.Skip("enabled by card m7-1d")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 1)
 	defer s.Close()
@@ -89,7 +86,6 @@ func TestWrittenNeverBlocks(t *testing.T) {
 // calls Written again; after Flush the disk copy holds the new bytes
 // (a name queued twice is copied once, after its latest write).
 func TestWrittenOverwriteRecopies(t *testing.T) {
-	t.Skip("enabled by card m7-1d")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -117,7 +113,6 @@ func TestWrittenOverwriteRecopies(t *testing.T) {
 // does not exist: the copy fails, Flush still returns, and
 // Stats().CopyErrors is 1.
 func TestMissingRAMFileCountsCopyError(t *testing.T) {
-	t.Skip("enabled by card m7-1d")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -134,7 +129,6 @@ func TestMissingRAMFileCountsCopyError(t *testing.T) {
 // TestCloseFlushes: Close waits for the queued copy to land before it
 // returns, and a second Close returns nil.
 func TestCloseFlushes(t *testing.T) {
-	t.Skip("enabled by card m7-1d")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 
@@ -159,7 +153,6 @@ func TestCloseFlushes(t *testing.T) {
 // ".." are refused: Written ignores them, so nothing is copied, queued
 // or errored.
 func TestBadNamesIgnored(t *testing.T) {
-	t.Skip("enabled by card m7-1d")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
