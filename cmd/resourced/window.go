@@ -364,6 +364,9 @@ type windowInfo struct {
 	Reason    string         `json:"reason,omitempty"`
 	LastTick  time.Time      `json:"last_tick,omitempty"`
 	CapDepths map[string]int `json:"cap_depths,omitempty"`
+	// BrainBackAt is when the last closeWindow brought the brain back
+	// (M6.3b); zero = unknown, no min_residency hold.
+	BrainBackAt time.Time `json:"brain_back_at,omitempty"`
 }
 
 // windowController owns one window's lifecycle: it ticks on its own
@@ -395,6 +398,10 @@ type windowController struct {
 	swapMu sync.Mutex // serializes every jarvis-swap operation (see openWindow/closeWindow)
 	mu     sync.Mutex
 	last   windowInfo
+	// brainBackAt (M6.3b): when the last closeWindow brought the brain
+	// back, under mu with last. In memory only — a resourced restart
+	// drops it, and a lost min_residency hold is the safe direction.
+	brainBackAt time.Time
 
 	brainUp func(ctx context.Context) bool // the game window's steady-state probe (httpBrainUp)
 }
@@ -514,6 +521,9 @@ func (wc *windowController) tick(ctx context.Context) {
 		return
 	}
 
+	wc.mu.Lock()
+	brainBackAt := wc.brainBackAt // M6.3b: the min_residency hold is measured from it
+	wc.mu.Unlock()
 	d := resources.DecideWindow(wc.cfg, resources.WindowInput{
 		WindowOpen:   open,
 		OpenedAt:     openedAt,
@@ -521,6 +531,7 @@ func (wc *windowController) tick(ctx context.Context) {
 		CapDepth:     depth,
 		RunningLocal: running,
 		ReadyLocal:   ready,
+		BrainBackAt:  brainBackAt,
 	})
 	// A drained close with the unacked counts unknown is a guess: the
 	// ready count says zero but a delivery may still be in flight.
@@ -617,12 +628,17 @@ func (wc *windowController) closeWindow(ctx context.Context, reason, cls string)
 		wc.dropVoiceLease(ctx, "swap window closing: "+reason)
 	}
 	if err := wc.swap.Close(ctx, reason); err != nil {
-		return err
+		return err // the brain is not back — brainBackAt stays as it was
 	}
 	wc.closesTotal.WithLabelValues(cls).Inc()
 	wc.publish(ctx, queue.WindowEvent("closed", map[string]any{"for": forCaps, "reason": reason}))
+	// M6.3b: the brain is back — record when it came back, so the
+	// min_residency hold keeps the next capability window from opening
+	// on top of a fresh model load.
+	now := time.Now()
 	wc.mu.Lock()
-	wc.last = windowInfo{Reason: "closed: " + reason, LastTick: time.Now().UTC()}
+	wc.brainBackAt = now
+	wc.last = windowInfo{BrainBackAt: now, Reason: "closed: " + reason, LastTick: now.UTC()}
 	wc.mu.Unlock()
 	return nil
 }
@@ -843,10 +859,14 @@ func (wc *windowController) publish(ctx context.Context, ev queue.Event) {
 }
 
 // State is the window's last known shape (the "window" field of /state).
+// BrainBackAt is always the controller's current value (M6.3b): the
+// last's snapshot may predate the most recent close.
 func (wc *windowController) State() windowInfo {
 	wc.mu.Lock()
 	defer wc.mu.Unlock()
-	return wc.last
+	st := wc.last
+	st.BrainBackAt = wc.brainBackAt
+	return st
 }
 
 // closeClass buckets a close reason for the metric label (a bounded

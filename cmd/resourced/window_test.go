@@ -839,6 +839,164 @@ func TestCloseWindowDropsVoiceLease(t *testing.T) {
 	}
 }
 
+// TestCloseRecordsBrainBack: a successful close (the tick policy's
+// drained close) records when the brain came back (M6.3b) — the
+// min_residency hold is measured from it.
+func TestCloseRecordsBrainBack(t *testing.T) {
+	swap := &fakeSwap{}
+	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
+	wc := newTestWindowController(t, swap, w, &fakePub{})
+	ctx := context.Background()
+
+	wc.tick(ctx) // open
+	if !swap.open {
+		t.Fatalf("setup: the window should open")
+	}
+	if !wc.brainBackAt.IsZero() {
+		t.Fatalf("brainBackAt = %v before any close, want zero", wc.brainBackAt)
+	}
+	w.setDepth(map[string]int{})
+	swap.backdate(10 * time.Minute) // past min_window
+	wc.tick(ctx) // drained + old → close
+	if swap.open || swap.closeCalls != 1 {
+		t.Fatalf("close: open=%v closes=%d, want closed", swap.open, swap.closeCalls)
+	}
+	if wc.brainBackAt.IsZero() {
+		t.Fatal("a successful close must record brainBackAt")
+	}
+	if since := time.Since(wc.brainBackAt); since < 0 || since > 10*time.Second {
+		t.Fatalf("brainBackAt = %v, want ~now", wc.brainBackAt)
+	}
+}
+
+// TestCloseFailureDoesNotRecord: a failed close must not record
+// brainBackAt (the brain is not back) — and the retried close that
+// succeeds records it then.
+func TestCloseFailureDoesNotRecord(t *testing.T) {
+	swap := &fakeSwap{}
+	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
+	wc := newTestWindowController(t, swap, w, &fakePub{})
+	ctx := context.Background()
+
+	wc.tick(ctx) // open
+	if !swap.open {
+		t.Fatalf("setup: the window should open")
+	}
+	w.setDepth(map[string]int{})
+	swap.backdate(10 * time.Minute)
+	swap.mu.Lock()
+	swap.failClose = errors.New("brain start hung")
+	swap.mu.Unlock()
+	wc.tick(ctx) // close attempted, fails
+	if swap.closeCalls != 1 || !swap.open {
+		t.Fatalf("failed close: calls=%d open=%v, want one failed attempt, still open", swap.closeCalls, swap.open)
+	}
+	if !wc.brainBackAt.IsZero() {
+		t.Fatalf("a failed close must not record brainBackAt (got %v)", wc.brainBackAt)
+	}
+	swap.mu.Lock()
+	swap.failClose = nil
+	swap.mu.Unlock()
+	wc.tick(ctx) // retry → closes for real
+	if swap.open || swap.closeCalls != 2 {
+		t.Fatalf("close retry: open=%v calls=%d, want closed", swap.open, swap.closeCalls)
+	}
+	if wc.brainBackAt.IsZero() {
+		t.Fatal("the successful retry must record brainBackAt")
+	}
+}
+
+// TestTickHoldsInsideMinResidency: a window that just closed (the brain
+// came back moments ago) must not open again for queued capability work
+// inside min_residency — a stream of photo jobs must not thrash the
+// 4090 (M6.3b).
+func TestTickHoldsInsideMinResidency(t *testing.T) {
+	swap := &fakeSwap{}
+	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
+	wc := newTestWindowController(t, swap, w, &fakePub{})
+	ctx := context.Background()
+
+	wc.brainBackAt = time.Now() // the window just closed
+	wc.tick(ctx)
+	if swap.openCalls != 0 || swap.open {
+		t.Fatalf("inside min_residency: openCalls=%d open=%v, want no open", swap.openCalls, swap.open)
+	}
+	st := wc.State()
+	if st.Open {
+		t.Fatalf("state = %+v, want closed", st)
+	}
+	if !strings.Contains(st.Reason, "min_residency") {
+		t.Fatalf("hold reason = %q, want the min_residency reason", st.Reason)
+	}
+}
+
+// TestTickOpensAfterMinResidency: past min_residency the queued work
+// opens the window again. The controller has no clock hook (it uses the
+// wall clock), so advancing the clock past it means backdating
+// brainBackAt.
+func TestTickOpensAfterMinResidency(t *testing.T) {
+	swap := &fakeSwap{}
+	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
+	wc := newTestWindowController(t, swap, w, &fakePub{})
+	ctx := context.Background()
+
+	// The brain came back past min_residency (default 3m).
+	wc.brainBackAt = time.Now().Add(-4 * time.Minute)
+	wc.tick(ctx)
+	if swap.openCalls != 1 || !swap.open {
+		t.Fatalf("past min_residency: openCalls=%d open=%v, want the window open", swap.openCalls, swap.open)
+	}
+	if len(swap.forCaps) != 1 || swap.forCaps[0] != "image.generate" {
+		t.Fatalf("opened for %v, want [image.generate]", swap.forCaps)
+	}
+}
+
+// TestStateShowsBrainBackAt: GET /state's window field carries
+// brain_back_at after a close (M6.3b) and omits it before one
+// (omitempty).
+func TestStateShowsBrainBackAt(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	swap := &fakeSwap{}
+	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
+	svc.window = newTestWindowController(t, swap, w, &fakePub{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /state", svc.handleState)
+
+	// Before any close: brain_back_at is the zero time (zero = unknown,
+	// no hold). Go's omitempty does not omit a time.Time struct, so the
+	// field is always present in the JSON.
+	code, st := doWith(t, mux, "GET", "/state", "")
+	if code != http.StatusOK {
+		t.Fatalf("state: %d", code)
+	}
+	winfo := st["window"].(map[string]any)
+	if v, _ := winfo["brain_back_at"].(string); v != "0001-01-01T00:00:00Z" {
+		t.Fatalf("brain_back_at = %v before any close, want the zero time", winfo["brain_back_at"])
+	}
+
+	// Open → drain → close.
+	ctx := context.Background()
+	svc.window.tick(ctx)
+	if !swap.open {
+		t.Fatalf("setup: the window should open")
+	}
+	w.setDepth(map[string]int{})
+	swap.backdate(10 * time.Minute)
+	svc.window.tick(ctx)
+	if swap.open || swap.closeCalls != 1 {
+		t.Fatalf("close: open=%v closes=%d, want closed", swap.open, swap.closeCalls)
+	}
+
+	code, st = doWith(t, mux, "GET", "/state", "")
+	if code != http.StatusOK {
+		t.Fatalf("state: %d", code)
+	}
+	winfo = st["window"].(map[string]any)
+	if v, ok := winfo["brain_back_at"].(string); !ok || v == "" {
+		t.Fatalf("brain_back_at = %v (%T) after a close, want an RFC3339 string", winfo["brain_back_at"], winfo["brain_back_at"])
+	}
+}
+
 // TestMgmtBase derives the management API base from the amqp URL (same
 // host and credentials, port 15672) and rejects a URL with no host.
 func TestMgmtBase(t *testing.T) {
