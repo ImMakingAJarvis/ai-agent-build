@@ -227,6 +227,53 @@ reason.
     request text through the Redactor (card ELR-109); an empty array
     for a job with no approvals yet, 404 for an unknown job.
   Config changes are not an endpoint in M4.
+- Queue explanation (ELR-53, M5.6), behind the same Guard — the rules,
+  the Pin order and the reason text are in
+  docs/runtime/scheduler.md ("The queue explains itself"):
+  - `GET /v1/queue` (cards m5-6g, m5-6h) answers
+    `{"queue":[...],"backlog":[...]}` (the Redactor round-trips through
+    a map, so the keys come out alphabetical on the wire): `queue` is
+    the ready order in the loop's `Queue(freeSlots)` order — one
+    `sched.Entry` per task: `id`, `position`, `class`, `base`,
+    `effective`, `pin`, `starts`, `reason` — with the job's `title`
+    joined from the store (empty when the job is gone); `backlog` is
+    every parked loop job (id, title, class, kind, reason, since) with
+    kind one of `held`, `blocked`, `nightly`, `parked` (first match
+    wins). Both lists are `[]`, never null; a Queue error is 500
+    `{"error":"queue: <msg>"}`.
+  - `POST /v1/queue/order` (card m5-6i): the body `{"ids":[...]}` is
+    the full top-to-bottom ready order the owner dragged; it pins it
+    through `Store.SetPins`, answers 204 and publishes a `queue` event
+    (the open pages re-read). 400 bad JSON or an empty `ids` (use
+    DELETE to clear); 409 an id the store rejects (not ready, unknown,
+    duplicate); 413 a body over 64 KiB.
+  - `DELETE /v1/queue/order` (card m5-6i): clears every pin, 204, the
+    same `queue` event; 409 only on a store fault.
+  - `POST /v1/tasks/{id}/hold` (card m5-6j): takes a ready job out of
+    the queue — parks it with `Held` set and the optional body
+    `{"reason":"..."}` (trimmed), clears its Pin. 204 and a `queue`
+    event naming the job; 404 an unknown id; 409 not ready; 400 a body
+    that is not JSON.
+  - `POST /v1/tasks/{id}/release` (card m5-6j): puts a held job back
+    to ready (undoes the hold and nothing else). 204 and the event;
+    404 an unknown id; 409 not held.
+  - `POST /v1/tasks/{id}/priority` (card m5-6j): reclasses a ready or
+    parked job through `Store.SetOrder`, keeping its within-class
+    `Priority`; body `{"class":"fix"|"build"|"background"}`. 204 and
+    the event; 400 an unknown class or bad JSON; 404 an unknown id;
+    409 a running, claimed or finished job.
+  - Queue page (card m5-6m): `GET /ui/queue` on the web shell — the
+    ready order with reasons (position, id/title, class, effective
+    priority, pinned and starts-now tags, the reason text) and the
+    backlog list (kind, reason, since via moment, in the viewer's local
+    timezone). Its write forms — `POST /ui/queue/hold`, `/release`,
+    `/class`, `/move` (card m5-6n) and `/order`, `/unpin` (card m5-6o,
+    the drag) — are plain HTML forms that call the routes above through
+    the shell's Client (they work with the scripts off); a failed write
+    lands back on the page as a `?error=` banner, and the page's script
+    re-renders after every `queue` event. Same loopback guard as the
+    other pages; a present Origin header must name the page's own host
+    (403 otherwise).
 - Drain (ELR-97, M4.1e), behind the same Guard:
   `POST /v1/drain` starts the drain through `Deps.Drainer.Begin` and
   answers at once (it does not wait) with
@@ -477,6 +524,13 @@ reason.
   `duration` — written through `Store.SetStatus`, the same call
   `jarvis-jobs finish` uses, so a finished task leaves its summary and
   PR link in the store.
+- Queue explanation fields (ELR-53, M5.6c/d): `pin` on the job spec
+  (job.json; `Pin int` — the owner's position in the ready order from
+  `Store.SetPins`, `ids[0]` is 1; ignored for any job that is not
+  ready, and cleared by `Store.Hold`), and `held` / `held_reason` on
+  the state (state.json; `Held bool`, `HeldReason string` — set by
+  `Store.Hold`, ready → parked with the owner's trimmed reason, and
+  cleared by `Store.Release`, parked-held → ready).
 - Workspace root `/var/lib/jarvis/workspaces` (`workspace.root`,
   default): one of the three writable mounts (card ELR-105, M4.2e) —
   the bind mount that holds the task worktrees.
@@ -604,6 +658,22 @@ root-owned, which the container's uid 1001 cannot write.
     docker exec jarvis-loopd jarvis-discord --help
                                               # no send is made; --help is
                                               # enough
+    # The queue gate (card m5-6q) — the M5.6 live check: the repo
+    # script is not in the image, hence the docker cp. It runs inside
+    # the loopd container, reads the token from the mounted token file
+    # (never printed), submits three gate tasks (gate-a/-b/-c, class
+    # build) and keeps them ready, checks GET /v1/queue shows all
+    # three with a non-empty reason, pins the order [c, a, b] via
+    # POST /v1/queue/order and checks c's reason starts 'pinned at
+    # position 1', holds b (it leaves the queue and appears in the
+    # backlog kind held) and releases it (back), reclasses gate-a to
+    # fix and clears the pins (gate-a is position 1 with a 'fix
+    # priority' reason), checks the /ui/queue page shows the tasks and
+    # the backlog, cancels the three tasks — one 'ok <step>' line per
+    # step and the final line 'queue-gate: PASS'; it exits 2 with
+    # 'cannot run: <why>' when the queue is not idle at start
+    docker cp scripts/queue-gate.sh jarvis-loopd:/tmp/
+    docker exec jarvis-loopd bash /tmp/queue-gate.sh
 
 The API is loopback-only (published on 127.0.0.1:9110): the verify
 commands run on the box itself; from other machines the port is not

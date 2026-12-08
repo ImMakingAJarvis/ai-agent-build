@@ -214,3 +214,165 @@ by restore instead of re-prefilling.
 wires it into the loop, like `sched.Decide`. When it lands, the loop must
 pass each job's real prompt token count (the `prompt` map), not an
 estimate.
+
+## The queue explains itself (M5.6)
+
+M5.6 makes the ready order visible and owner-editable: the loop's ready
+list is served with a reason per task, the owner can pin, hold, re-class
+and drag the rows, and the loop runs the order the page shows. The cards
+are m5-6a through m5-6o; the live gate is card m5-6q (specs/loopd.md,
+Verify live).
+
+### The Pin rule
+
+`Task.Pin` (card m5-6a) is the owner's manual place in the ready queue:
+`Pin > 0` names a position, `0` is unpinned. `Decide` and `Explain`
+honour it (card m5-6b): the pinned tasks come first, `Pin` ascending, a
+tie by the smaller id — then the unpinned tasks in the order above
+(effective priority descending, the longer wait, the smaller id). Pin
+never changes a task's effective priority — `Effective` ignores it — it
+only changes the order.
+
+The store side (card m5-6c): `Store.SetPins(ids)` records the owner's
+hand-made order — `ids[0]` is pinned at position 1, `ids[1]` at 2, and
+so on — and clears the Pin of every job that carried one and is not in
+`ids`; an empty `ids` clears every pin. It validates before writing
+anything — each id must be a valid job id, exist, be ready, and appear
+at most once — and the first bad id is an error naming it, nothing
+written. The store's `List` (and so `NextLoop`) sorts ready pinned jobs
+first, `Pin` ascending, before the band/priority walk; Pin is ignored
+for any job that is not ready, so a parked or finished job that keeps a
+stale Pin keeps its old place.
+
+### The Reason format
+
+`sched.Explain` (card m5-6b) reports, for each ready task, where it
+stands in the order and why: one `sched.Entry` per task, in the order
+`Decide` would start them, carrying `position` (from 1), `class`,
+`base`, `effective`, `pin`, `starts` (the position is within the free
+slots) and the `reason` text. The reason has three parts (card m5-6a):
+
+1. the pin or priority — `pinned at position <Pin>` for a pinned task,
+   else `<class> priority <base>`, with `+ <x.x> aging (<n> min
+   waiting)` when the task has aged and ` (aging capped at <cap>)`
+   when the cap binds (an unknown class prints as given, plus
+   ` (unknown class, counts as background)`);
+2. the place — `first in line` at position 1, else
+   `behind <previous id>: <cause>` — the cause being `pinned ahead`
+   (the previous task is pinned, this one is not), `pinned earlier`
+   (both pinned), `higher priority`, `waiting longer` (an exact
+   effective tie, the earlier ready time), or `tie broken by id`;
+3. the start — `starts now` when the position is within the free
+   slots, else `waits for a free slot`.
+
+Two worked examples (the card m5-6a tests):
+
+    build priority 50 + 7.5 aging (7 min waiting); behind f1: higher priority; waits for a free slot
+    pinned at position 2; first in line; starts now
+
+The first: an unpinned build task (base 50) that has waited seven
+minutes (0.5 a minute, +7.5) stands second, behind a higher-priority
+task `f1`, and with no free slot it waits. The second: a task the owner
+pinned at position 2 — before every unpinned task, whatever their
+priorities — and a slot is free for it.
+
+### The API (loopd, behind the bearer guard)
+
+`GET /v1/queue` (cards m5-6g, m5-6h) answers the ready order and the
+backlog in one object: `queue` in `Entry` order — the loop's
+`Queue(freeSlots)` over its own `Sched` and clock, so the view the
+owner reads is the same decision the loop works by — with the job's
+`title` joined from the store (empty when the job is gone), and
+`backlog`, every parked loop job and why it is not in the order. Both
+lists are `[]`, never null; every string passes the Redactor (the
+keys come out alphabetical on the wire); a Queue error is 500
+`{"error":"queue: <msg>"}`:
+
+    {"backlog":[{"class":"build","id":"t-9","kind":"held",
+                 "reason":"held by you: after the review",
+                 "since":"","title":"tune the swap window"}],
+     "queue":[{"base":70,"class":"fix","effective":74,
+               "id":"t-7","pin":0,"position":1,
+               "reason":"fix priority 70 + 4.0 aging (8 min waiting); first in line; starts now",
+               "starts":true,"title":"fix the flaky bench"}]}
+
+The backlog kinds, first match wins (only parked jobs whose spec driver
+is `loop` are in it): `held` — `Held` is set, reason `held by you`
+plus `: <HeldReason>` when the owner left a reason; `blocked` —
+`DepBlock` is set, reason `waiting on <dep-id>: <why>` (the sweep's
+`<dep-id>:<why>`, split at the first `:`); `nightly` — the `nightly`
+tag, reason `waits for the nightly gate`; otherwise `parked`, reason
+`parked`. `since` is always empty — the store's state has no parked-at
+time. Order: held, blocked, nightly, parked; inside a kind by created
+time, then id. A ready job never appears in the backlog.
+
+`POST /v1/queue/order` (card m5-6i) — the write behind the drag: the
+body `{"ids":["c","a","b"]}` is the full top-to-bottom order of the
+ready tasks, top first; it pins the order through `Store.SetPins`,
+answers 204, and publishes a `queue` event on the broker so every other
+open page re-reads. 400 a bad body or an empty `ids` (use DELETE to
+clear); 409 the store's message when an id is rejected (not ready,
+unknown, duplicate); 413 a body over 64 KiB.
+
+`DELETE /v1/queue/order` (card m5-6i) — clears every pin
+(`SetPins(nil)`), answers 204 and publishes the same `queue` event;
+409 only on a store fault.
+
+`POST /v1/tasks/{id}/hold` (card m5-6j) — takes the job out of the
+queue: the store parks it with `Held` set and the owner's reason
+(optional body `{"reason":"..."}`, trimmed), and clears the job's Pin.
+Only a ready job can be held — parked, in flight or finished jobs are
+out of the queue in their own way. 204 and a `queue` event naming the
+job; 404 an unknown id; 409 not ready; 400 a body that is not JSON.
+
+`POST /v1/tasks/{id}/release` (card m5-6j) — puts a held job back to
+ready; it undoes the hold and nothing else (a held job with an unmet
+dependency comes back ready and the sweep parks it again, as for any
+ready job). 204 and the event; 404 an unknown id; 409 not held.
+
+`POST /v1/tasks/{id}/priority` (card m5-6j) — reclasses the job
+through `Store.SetOrder`, keeping its within-class `Priority`; the body
+is `{"class":"fix"|"build"|"background"}` — voice and chat are not
+store classes, so any other class is 400. Only a ready or parked job
+may change — a running, claimed or finished job's place is decided by
+its state, not the owner's drag (409). 204 and the event; 404 an
+unknown id.
+
+### The Queue page (/ui/queue)
+
+The web shell serves the Queue page at `GET /ui/queue` (card m5-6m)
+from `GET /v1/queue`: each ready row shows its position, id and title,
+class, effective priority to one decimal, a pinned tag (Pin > 0), a
+starts-now tag and the Reason text; the backlog is a separate list with
+kind, reason and since (a `<time datetime>` the page's script renders
+in the viewer's local timezone with moment — no raw UTC). A read
+failure renders a banner in the page, not a 500; `?fragment=1`
+executes only the content block, which the page's script swaps in after
+every `queue` event on `/ui/events` — every queue write above
+publishes one, so an owner's edit shows on every open page without a
+refresh.
+
+The page's controls are plain HTML forms (they work with the scripts
+off, card m5-6n). Each is a `POST /ui/queue/<action>` form that calls
+the API through the shell's Client; a failed write lands back on the
+page as a `?error=` banner, and the forms check their Origin (a present
+`Origin` header must name the page's own host — 403 otherwise; curl
+sends none and is allowed):
+
+| control | form | the API call behind it |
+|---|---|---|
+| a row's Hold (with a reason) | `POST /ui/queue/hold` | `POST /v1/tasks/{id}/hold` |
+| a held row's Release | `POST /ui/queue/release` | `POST /v1/tasks/{id}/release` |
+| a row's class select + Set | `POST /ui/queue/class` | `POST /v1/tasks/{id}/priority` |
+| a row's up/down | `POST /ui/queue/move` | swaps the id with its neighbour (a no-op at the ends) and pins the new full list via `POST /v1/queue/order` |
+| drag a row to a new place (card m5-6o) | `POST /ui/queue/order` | `POST /v1/queue/order` with the full dragged order |
+| Unpin all (card m5-6o) | `POST /ui/queue/unpin` | `DELETE /v1/queue/order` |
+
+### The loop runs the order
+
+`Loop.Step` (card m5-6f) takes the next job in the scheduler's order,
+not the FIFO head: it runs `sched.Decide` over its ready list for one
+slot and ticks the first named job — the same order the Queue page
+shows: a pinned job before an unpinned one, a fix before a build, an
+aged job overtaking a fresh one of its class up to the cap. Only when
+Decide names nothing does the FIFO head run, as before.
