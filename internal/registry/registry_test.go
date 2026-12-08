@@ -504,3 +504,155 @@ func TestFileDefaultSplitExecutor(t *testing.T) {
 		t.Fatalf("Parse with an unknown knob = %v, want a default_split_executor error", err)
 	}
 }
+
+// deviceDoc (M6.5a) is a registry with two devices: one local model on each
+// device and one cloud model that names none.
+const deviceDoc = `devices:
+  - id: d0
+    engine: llama.cpp
+    endpoint: http://127.0.0.1:11434
+    slots: 2
+  - id: d1
+    engine: llama.cpp
+    endpoint: http://127.0.0.1:11435
+    slots: 1
+models:
+  - id: a
+    display_name: A
+    location: local
+    engine: llama.cpp
+    endpoint: http://127.0.0.1:11434
+    roles: [executor]
+    context_tokens: 1024
+    vram_gb: 4
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: gpu
+    fallback_location: cpu
+    device: d0
+  - id: b
+    display_name: B
+    location: local
+    engine: llama.cpp
+    endpoint: http://127.0.0.1:11435
+    roles: [executor]
+    context_tokens: 1024
+    vram_gb: 2
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: igpu
+    fallback_location: cpu
+    device: d1
+  - id: cloud-a
+    display_name: Cloud A
+    location: cloud
+    engine: anthropic
+    endpoint: https://api.anthropic.com
+    roles: [planner]
+    context_tokens: 1024
+    vram_gb: 0
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 3
+    enabled: true
+    home_location: cloud
+    fallback_location: none
+`
+
+// loadDoc writes doc as a registry file and loads it through Load (the
+// on-disk path Parse serves).
+func loadDoc(t *testing.T, doc string) *File {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "models.yaml")
+	if err := os.WriteFile(p, []byte(doc), 0o644); err != nil {
+		t.Fatalf("write registry file: %v", err)
+	}
+	f, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	return f
+}
+
+// TestLoadDevices (M6.5a): a two-device file loads, DeviceByID finds each
+// device, and the local models name their devices.
+func TestLoadDevices(t *testing.T) {
+	f := loadDoc(t, deviceDoc)
+	if len(f.Devices) != 2 {
+		t.Fatalf("got %d devices, want 2", len(f.Devices))
+	}
+	d0, ok := f.DeviceByID("d0")
+	if !ok || d0.Engine != "llama.cpp" || d0.Endpoint != "http://127.0.0.1:11434" || d0.Slots != 2 {
+		t.Fatalf("DeviceByID(d0) = %+v, %v; want the d0 device", d0, ok)
+	}
+	d1, ok := f.DeviceByID("d1")
+	if !ok || d1.Endpoint != "http://127.0.0.1:11435" || d1.Slots != 1 {
+		t.Fatalf("DeviceByID(d1) = %+v, %v; want the d1 device", d1, ok)
+	}
+	if _, ok := f.DeviceByID("d9"); ok {
+		t.Fatal("DeviceByID found a device that is not in the file")
+	}
+	if f.Models[0].Device != "d0" || f.Models[1].Device != "d1" {
+		t.Errorf("local models name devices %q, %q; want d0, d1", f.Models[0].Device, f.Models[1].Device)
+	}
+	if f.Models[2].Device != "" {
+		t.Errorf("cloud model names device %q; want none", f.Models[2].Device)
+	}
+}
+
+// TestLoadDevicesErrors (M6.5a): each device violation is its own error.
+func TestLoadDevicesErrors(t *testing.T) {
+	mutate := func(line, replacement string) string {
+		got := strings.Replace(deviceDoc, line, replacement, 1)
+		if got == deviceDoc {
+			t.Fatalf("mutation %q did not apply", line)
+		}
+		return got
+	}
+	cases := []struct {
+		name string
+		doc  string
+		want string
+	}{
+		{"duplicate device id", mutate("  - id: d1\n", "  - id: d0\n"), "duplicate device id"},
+		{"device with slots 0", mutate("    slots: 1", "    slots: 0"), "slots must be >= 1"},
+		{"local model names unknown device", mutate("    device: d0", "    device: d9"), "is not in the registry"},
+		{"cloud model with a device", mutate("    fallback_location: none\n", "    fallback_location: none\n    device: d0\n"), "cloud model cannot name a device"},
+		{"model names a device in a file with no devices section",
+			strings.Replace(validDoc, "    fallback_location: cpu\n", "    fallback_location: cpu\n    device: d0\n", 1), "no devices section"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "models.yaml")
+			if err := os.WriteFile(p, []byte(tc.doc), 0o644); err != nil {
+				t.Fatalf("write registry file: %v", err)
+			}
+			_, err := Load(p)
+			if err == nil {
+				t.Fatal("Load accepted an invalid document")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestLoadNoDevicesUnchanged (M6.5a): a file without the devices section
+// loads exactly as before and DeviceByID reports not found.
+func TestLoadNoDevicesUnchanged(t *testing.T) {
+	f := loadDoc(t, validDoc)
+	if len(f.Devices) != 0 {
+		t.Fatalf("Devices = %v, want none", f.Devices)
+	}
+	if f.Models[0].Device != "" {
+		t.Fatalf("model a names device %q, want none", f.Models[0].Device)
+	}
+	if _, ok := f.DeviceByID("d0"); ok {
+		t.Fatal("DeviceByID found a device in a file with no devices section")
+	}
+}
