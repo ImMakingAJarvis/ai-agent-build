@@ -55,7 +55,7 @@ In Plane, the selector is a label: `plane-bridge` keeps one `plan:<id>` label pe
 | id | `qwen3.8-flash-next` | Key used in jobs and logs |
 | display\_name | Qwen 3.8 Flash Next (MoE) | Shown in the selector |
 | location | local / cloud | Groups the dropdown |
-| engine | ollama / llama.cpp / vllm / anthropic / openai-compatible | How the worker calls it |
+| engine | llama.cpp (the brain) / vllm / anthropic / openai-compatible | How the worker calls it |
 | endpoint | `http://localhost:8080/v1` | Base URL |
 | roles | planner, executor, reviewer | Which buttons offer it |
 | context\_tokens | 131072 | Caps what the planner packs in |
@@ -64,6 +64,12 @@ In Plane, the selector is a label: `plane-bridge` keeps one `plan:<id>` label pe
 | cost\_per\_mtok | 0 for local | Shown next to cloud picks |
 | enabled | true | Hide without deleting |
 | home\_location / fallback\_location | gpu / none | Where the worker always runs it, and where it goes if home is unavailable |
+| load_seconds | 3.83 | Seconds from start until the engine is healthy (page-cache warm); 0 = unknown |
+| capabilities | chat | Capability names (config/capabilities.yaml) the model serves, plus chat |
+| arch | dense | Model shape: dense / moe / looped |
+| kv_type | q4_0 | KV cache quantisation: f16 / q8_0 / q4_0 |
+| tool_protocol | openai | Tool-call format: openai / anthropic / none |
+| start / stop | `docker compose up -d engine` / `docker compose stop engine` | Commands that bring the engine up and stop it; what the runtime's suspend/resume (M6.2) runs |
 
 Starting entries:
 

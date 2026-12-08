@@ -54,6 +54,9 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
   `WORKER_MODELS_FILE=/config/models.yaml`, `WORKER_PROMPTS_DIR`,
   `WORKER_REPO_ROOT`, `DASHBOARD_ADDR`; `env_file: agent.env`.
 - Mounts the repo's `config/`, `prompts/` and the repo itself read-only.
+- The registry may also carry the optional M6.1 fields `load_seconds`,
+  `capabilities`, `arch`, `kv_type`, `tool_protocol` and `start`/`stop`;
+  start/stop are the commands the runtime's suspend/resume (M6.2) will run.
 
 ## Data
 
