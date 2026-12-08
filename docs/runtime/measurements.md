@@ -147,3 +147,24 @@ Run 2026-12-08, loopd built from `epics/ELR-1` (worktree `.wt-elr-m7-1m`, ad97d8
 - `runtime/engine/engine.go` `Content string json:"content,omitempty"` drops `content` from a tool message with empty output (e.g. `sleep 20`), and the engine answers 400 "All non-assistant messages must contain 'content'". Probe 1 ended `failed: model gave 3 unusable replies in a row` this way. Probes 3, 5 and 6 also got 400s on their first ticks with a single saved message; that cause is not found.
 
 Verifying round needs: the two fixes above (or a task whose tool outputs are never empty), then run steps 2–5 on one task with the same snapshot size for the RAM and disk timings.
+
+## Task trees (M8.1)
+
+Run 2026-12-08 11:51–11:53 PST (card m8-1g-gate-live), loopd built from `epics/ELR-1` at 085666d (worktree `.wt-elr-m8-1g`), against the live brain (never restarted). All four steps ran live.
+
+- **Deploy.** `COMPOSE_PROJECT_NAME=ai-agent-build scripts/install_loopd.sh`: whole script 15.5 s; `jarvis/loopd:local` image created 2026-12-08 11:51:40 PST. `origin/main` is an ancestor of `epics/ELR-1` (0 commits behind), so no rebase was needed.
+- **Root task.** `task-1796759510-d348968a`, submitted with `POST /v1/tasks`; instructions: spawn_task the brief "count the tasks in docs/runtime/tasks.json and answer with the number", read_archive the child with query "count" when its note arrives, finish with both.
+- **Child id.** `task-1796759510-d348968a-c1`. `spawn_task` returned `spawned task-1796759510-d348968a-c1` 6 s after the root was ingested. The child ran as an ordinary loop job (claimed 11:52:28, done 11:52:59, 6,954 tokens).
+- **Parent's wait state.** Polled `state.json` every 10 s from 11:52:03 to 11:52:53: `status: waiting`, `wait_reason: child` on all six polls. At 11:53:03 it was `running` (woken), at 11:53:13 `done`.
+- **The note** (the parent's message 4, exactly one `[child ` message in its log):
+  `[child task-1796759510-d348968a-c1 done] The file exists in the repo's git history but not checked out in this workspace. The count in the latest version of `docs/runtime/tasks.json` is:` then `**316**` and `Transcript: read_archive("task-1796759510-d348968a-c1", "<query>")`. 316 is the number of entries in `tasks` in the epic's `docs/runtime/tasks.json`.
+- **read_archive output** (call: `task_id` = the child id, `query` = `count`; the tool message, message 6 of the parent):
+  ```
+  count the tasks in docs/runtime/tasks.json and answer with the number
+  The file exists in the repo's git history but not checked out in this workspace. The count in the latest version of `docs/runtime/tasks.json` is:
+  ```
+  Two lines: the child's brief (its first message) and its final answer, the lines that contain "count".
+- **Archive kept.** `jobs/task-1796759510-d348968a-c1/messages.jsonl` is still present after the child finished (33 lines, 16,904 bytes).
+- **Parent's finish.** `done`, 2,250 tokens, summary "the count is **316**" with the read_archive lines.
+
+Observations: the child's workspace is cut from `HEAD` of `LOOPD_REPO` (main), where the file is not checked out; the child found it through git history and still answered 316. The note's transcript hint carries the literal placeholder `<query>`; the parent passed its own query.
