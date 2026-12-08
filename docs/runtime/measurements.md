@@ -62,3 +62,49 @@ Basis: 900 tokens is the measured break-even (save+restore about 0.3 s against 2
 ## Queue page
 
 - 2026-12-08, card m5-6r (epic branch 003929a; loopd image rebuilt 17:40 local and restarted): gate FAIL at step 3 — `POST /v1/queue/order` → 409 because the live loop consumed probe tasks gate-a/gate-b before the pin; root cause: loopd runs in a private PID namespace (no `pid: host`, unlike the chat service), so `Store.LocalRunning()` — the ELR-118 gate in `Loop.Step` that keeps the loop quiet while a live local round runs — never sees agent-run's host PID and is always false. Page: in-container `GET /ui/queue` → 200 in 167 ms, Backlog section rendered (ready list empty after the probe tasks were cleaned up). LAN `GET http://111.1.2.27:9110/ui/queue` → connection refused (published on 127.0.0.1:9110 only; the page is loopback-only by design per specs/loopd.md until the guard gains a trusted-proxy rule).
+
+## Resource swap with suspend (M6.3)
+
+**NOT VERIFIED LIVE.** The gate run on 2026-12-08 (card m6-3g-gate-live)
+failed at the first step: `jarvis-swap out` did not suspend the loop, so
+the brain went down with the loop task still `ready`. Nothing below proves
+the suspend/restore path on the real engine.
+
+Deploy: `scripts/install_resourced.sh` and `scripts/install_agent_run.sh`
+run from `origin/epics/ELR-1` (a98f85c, already on main's tip). The
+installed `jarvis-swap` contains `loopd_call`; the resourced log line
+`swap window controller wired` shows `min_residency=3m0s`.
+
+| Measure | Value |
+|---|---|
+| Suspend seconds | none — `loopd_call` never reached loopd |
+| Task parked with a snapshot | no (stayed `ready`, no snapshot) |
+| Engine container down during the window | yes |
+| `swap out` (brain stop → art+bench healthy) | 22 s |
+| Out-to-in seconds (`out` complete → `in` start) | 14 s; brain `/health` 200 about 12 s after `in` started |
+| Restore seconds / `loopd_snapshot_restores_total` | not measured (stayed 0) |
+| Loop task finished | no |
+| `min_residency` hold seen | not run (no photo work queued; the loop gate failed first) |
+
+Why it failed: `scripts/jarvis-swap` defaults `LOOPD_TOKEN_FILE` to
+`/run/loopd/token`, a path that exists only inside the loopd container.
+The host has no such file, so `loopd_call` logged "loopd not reachable —
+no loop tasks to park" and returned 0 — the designed soft-fail for "loopd
+optional" — and the brain was stopped anyway. The host copy of the token
+is `~/.local/share/jarvis/secrets/loopd-token` (the file compose mounts
+into the container). resourced runs `jarvis-swap` without
+`SWAP_LOOPD_TOKEN_FILE`, so the owner's path has the same gap. Fix needed
+before the gate re-runs: default the token file to the host path (and
+update specs/loopd.md, specs/resourced.md), or have the install script set
+`SWAP_LOOPD_TOKEN_FILE`. Also note that a missing token file is treated as
+"no loopd", which hides this misconfiguration when loopd is up.
+
+Second observation: with the task `ready` and the brain back, loopd did
+not tick it (`loopd_idle_while_ready_seconds_total` rose, ticks stayed at
+6) while this round's job was running; the gate needs a moment with no
+agent round in flight (specs/loopd.md, ELR-118).
+
+The brain was brought back with `jarvis-swap in` (a second `in` was
+needed to clear the window marker after the first one's API check ran
+while the model was still loading). Stale marker from 2026-12-03 (a voice
+window that never closed) was overwritten and cleared by this run.
