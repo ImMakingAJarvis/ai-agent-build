@@ -4,6 +4,7 @@ package ops
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -142,6 +143,83 @@ func TestTimeout(t *testing.T) {
 		if got[opID].Status != wantStatus {
 			t.Fatalf("op %s: status %q, want %q", opID, got[opID].Status, wantStatus)
 		}
+	}
+}
+
+// TestTimeoutShortOutput (card M8.4c): a timeout result that carries a
+// 5 KB Output is shortened to its last 500 runes plus a pointer to the
+// op's log; with no LogPath the pointer is omitted.
+func TestTimeoutShortOutput(t *testing.T) {
+	big := strings.Repeat("abcdefgh", 640) // 5 KB of output
+	tool := &fakeTool{spec: Spec{Name: "chatty", Class: Normal}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		<-ctx.Done()
+		return Result{Output: big}
+	}
+	tail := big[len(big)-500:]
+	for _, tc := range []struct {
+		name    string
+		logPath string
+		want    string
+	}{
+		{"with-log", "/var/log/ops/op.log", tail + "\n[truncated; full output in /var/log/ops/op.log]"},
+		{"no-log", "", tail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ptr := ""
+			if tc.logPath != "" {
+				ptr = "\n[truncated; full output in " + tc.logPath + "]"
+			}
+			doneCh := make(chan Result, 1)
+			r := &Runner{
+				Registry: NewRegistry(tool),
+				Timeouts: map[Class]time.Duration{Normal: 50 * time.Millisecond},
+				OnDone:   func(jobID, opID string, res Result) { doneCh <- res },
+			}
+			if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "chatty", LogPath: tc.logPath}); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			res := waitDone(t, doneCh)
+			if res.Status != agentjob.OpTimeout {
+				t.Fatalf("got %+v, want status %q", res, agentjob.OpTimeout)
+			}
+			if !strings.HasPrefix(res.Output, tail) {
+				t.Fatalf("output lost the last 500 runes of the original output:\n%s",
+					res.Output[max(0, len(res.Output)-80):])
+			}
+			if n := len([]rune(res.Output)); n != 500+len([]rune(ptr)) {
+				t.Fatalf("output is %d runes, want %d (500 tail + pointer)", n, 500+len([]rune(ptr)))
+			}
+			if res.Output != tc.want {
+				t.Fatalf("output %q, want %q", res.Output, tc.want)
+			}
+		})
+	}
+}
+
+// TestDoneOutputUntouched (card M8.4c): the shortening applies to
+// timeouts only — a done result keeps its full output, however long.
+func TestDoneOutputUntouched(t *testing.T) {
+	big := strings.Repeat("abcdefgh", 640)
+	tool := &fakeTool{spec: Spec{Name: "fast", Class: Normal}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		return Result{Status: agentjob.OpDone, Output: big}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry: NewRegistry(tool),
+		OnDone:   func(jobID, opID string, res Result) { doneCh <- res },
+	}
+	logPath := filepath.Join(t.TempDir(), "op.log")
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "fast", LogPath: logPath}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	res := waitDone(t, doneCh)
+	if res.Status != agentjob.OpDone {
+		t.Fatalf("got %+v, want status %q", res, agentjob.OpDone)
+	}
+	if res.Output != big {
+		t.Fatalf("done output was modified (got %d runes, want %d)", len(res.Output), len(big))
 	}
 }
 

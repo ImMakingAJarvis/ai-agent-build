@@ -130,3 +130,51 @@ func TestShellCancelKillsGroup(t *testing.T) {
 		t.Errorf("sleeps still running after cancel:\n%s", out)
 	}
 }
+
+// TestShellTimeoutKillsGroup (card M8.4c): a shell op run through the
+// Runner with a 100 ms timeout, whose command spawns a background sleep
+// in the group, ends as a timeout with a short output — and the sleep
+// is dead with the rest of the process group.
+func TestShellTimeoutKillsGroup(t *testing.T) {
+	dir := t.TempDir()
+	done := make(chan ops.Result, 1)
+	r := &ops.Runner{
+		Registry: ops.NewRegistry(ShellTool(&perm.Guard{WorkDir: dir})),
+		OnDone:   func(jobID, opID string, res ops.Result) { done <- res },
+	}
+	args, err := json.Marshal(map[string]any{"cmd": "echo started; sleep 30.927 & wait"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(ops.Call{
+		JobID:     "j1",
+		OpID:      "op1",
+		Name:      "shell",
+		Workspace: dir,
+		Args:      args,
+		LogPath:   filepath.Join(dir, "shell.log"),
+		Timeout:   100 * time.Millisecond,
+	}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	select {
+	case res := <-done:
+		if res.Status != agentjob.OpTimeout {
+			t.Fatalf("status %q (err %q), want %q", res.Status, res.Error, agentjob.OpTimeout)
+		}
+		if !strings.Contains(res.Output, "started") {
+			t.Errorf("output %q, want the short tail with \"started\"", res.Output)
+		}
+		if len(res.Output) > 512 {
+			t.Errorf("output too long for a short result: %d bytes", len(res.Output))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("op did not end within 5 s of its 100 ms timeout")
+	}
+	// The whole group must be gone: both bashes and the sleep. pgrep
+	// exits 1 when nothing matches.
+	out, err := exec.Command("pgrep", "-f", "sleep 30.927").Output()
+	if err == nil {
+		t.Errorf("sleep still running after timeout:\n%s", out)
+	}
+}

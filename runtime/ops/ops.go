@@ -14,6 +14,10 @@
 // With Runner.Heartbeat set, a non-Long op that produces no output for
 // one Heartbeat is hung: a watchdog cancels its context and the result
 // ends as a timeout carrying the hung reason (card M8.4b).
+//
+// A timeout result carries only the last 500 runes of its output plus a
+// pointer to the op's log when it has one (card M8.4c); no other status
+// is touched.
 package ops
 
 import (
@@ -209,6 +213,12 @@ func (r *Runner) Start(c Call) error {
 		if res.Status == "" {
 			res.Status = agentjob.OpDone
 		}
+		// M8.4c: only a timeout ends with a short result — the last
+		// 500 runes plus a pointer to the full log. Every other status
+		// keeps its output untouched.
+		if res.Status == agentjob.OpTimeout {
+			res = shortenTimeoutOutput(res, c.LogPath)
+		}
 		r.finish(c.OpID, nonce, cancel)
 		if r.OnDone != nil {
 			r.OnDone(c.JobID, c.OpID, res)
@@ -239,6 +249,24 @@ func runTool(ctx context.Context, tool Tool, c Call, progress func()) (res Resul
 		}
 	}()
 	return tool.Run(ctx, c, progress)
+}
+
+// shortenTimeoutOutput caps a timeout result's Output at its last 500
+// runes and points at the op's log (card M8.4c): the full output is
+// already streamed to the log, so the result only needs a short tail.
+// The pointer line is appended only when the op has a log. Output of
+// 500 runes or less — and every non-timeout result, which never calls
+// here — is returned unchanged.
+func shortenTimeoutOutput(res Result, logPath string) Result {
+	const limit = 500
+	out := []rune(res.Output)
+	if len(out) > limit {
+		res.Output = string(out[len(out)-limit:])
+		if logPath != "" {
+			res.Output += "\n[truncated; full output in " + logPath + "]"
+		}
+	}
+	return res
 }
 
 // progress forwards the tool's output ticks to the runner's OnProgress
