@@ -124,3 +124,26 @@ Results not obtained: cap (planned 18000 MB), usage bytes before/after, evicted 
 The weight path is unit-tested (`TestLedgerSwapsResident`, card m7-3h); a live weight eviction needs a real model swap and is out of scope for this gate.
 
 Verifying round needs: the brain's swap window (or a deliberate engine recreation by `docker compose up -d engine` between rounds) so the engine mounts the tmpfs tier, then `scripts/install_loopd.sh` from epics/ELR-1 with `memory.cap_mb: 18000` and `engine.mlock: false`, then steps 2 and 3 of the card.
+
+## Snapshot tiers (M7.1)
+
+NOT VERIFIED LIVE: step 5 (miss: delete both copies, resume, task re-prefills and finishes) and a same-size RAM-versus-disk timing. A loop task that keeps ticking could not be had after the first probe: the engine answered `HTTP 400 "All non-assistant messages must contain 'content'"` (see Bugs found). Steps 1–4 ran live on the box; their numbers are below. A verifying round is queued for step 5.
+
+Run 2026-12-08, loopd built from `epics/ELR-1` (worktree `.wt-elr-m7-1m`, ad97d87), against the live brain (never restarted this round).
+
+- **Step 1, install.** `scripts/install_loopd.sh` with `COMPOSE_PROJECT_NAME=ai-agent-build` (without it a worktree directory makes a second compose project and `/jarvis-loopd` collides). loopd image build: 18 s with `--no-cache` (15 s for the first, cached build including install). `/var/lib/jarvis/slots-ram` is tmpfs in both containers. Engine mount line: `/dev/shm/jarvis-slots -> /var/lib/jarvis/slots-ram (bind)`.
+- **Task id.** `task-1796757190-29e8340b` (probe 1: reads of `specs/loopd.md` in 200-line steps, about 4,400 prompt tokens by step 4). Probes 2–6 (`task-1796757441-7adb5915`, `-1796757589-4103569f`, `-1796757873-1f02699f`, `-1796758194-5d10a3a8`, `-1796758481-87ab9092`) failed or never ticked; no step number comes from them.
+- **Step 2, save and write-behind.** Forced suspend took 1.27 s. A 2,277,247,636-byte `.bin` was in `/dev/shm/jarvis-slots` at 11:13:25.8 and in `/var/lib/jarvis/slots` at 11:13:26.66 (0.9 s later, inside the 5 s limit). sha256 identical on both: `377487a0e0ef83a3895df47593cfcd76c6f49cb29fd0bd64469f8b38bb783a29` (sha256 match: yes). `loopd_snapshot_writebehind_copied_total` 0 → 1, `loopd_snapshot_writebehind_pending` back to 0.
+- **Step 3, RAM restore.** `loopd_snapshot_tier_restores_total{tier="ram"}` 0 → 1, seen 3.47 s after the resume call (includes the next tick's start). Engine `llamacpp:prompt_tokens_total` 449412 → 449550, +138 tokens against a 4,374-token context: the prompt was not re-read.
+- **Step 4, disk restore.** Second snapshot, 3,545,306,408 bytes: suspend 1.9 s, on disk with matching sha256 (`d3c3359c7537efb5f1b73a05ab08ef53fe22440efbfcac6d1b5a499d370c0370`, sha256 match: yes) within 4.7 s of the suspend. After `rm` of the RAM file only, resume: `tier="disk"` 0 → 1, seen 2.15 s after the resume call; prompt tokens unchanged (449899); the task went on (status ready).
+- **Step 5, miss.** Not verified (see above). The counter `loopd_snapshot_tier_misses_total` reads 1 at the end of the round, but no finishing task is attributable to it.
+- **Step 6, restore seconds.** RAM 3.47 s (2.28 GB), disk 2.15 s (3.55 GB). Not like-for-like: both are resume-call-to-metric times and include tick start, and the sizes differ, so no RAM-versus-disk conclusion is drawn. For reference, the table in `## Save, restore, re-prefill` has engine restore alone at 0.36 s for 2,212 MB.
+- **Metrics used:** `loopd_snapshot_tier_restores_total{tier="ram|disk"}`, `loopd_snapshot_tier_misses_total`, `loopd_snapshot_writebehind_copied_total` (plus `loopd_snapshot_writebehind_pending`).
+- **Cleanup.** Test tasks set `failed`, their `.bin` files removed from both tiers; brain `/health` 200; older `.bin` files untouched.
+
+### Bugs found
+
+- `internal/agentjob/loopops.go` `Store.Ops` skips `.tmp`, `.log` and `.exit` but not `.full` (overflow output of a large op, e.g. a 105 KB search). `Resume` then fails with 500 `invalid character '/'` through `openOps`. Worked around by moving the file out of the ops directory.
+- `runtime/engine/engine.go` `Content string json:"content,omitempty"` drops `content` from a tool message with empty output (e.g. `sleep 20`), and the engine answers 400 "All non-assistant messages must contain 'content'". Probe 1 ended `failed: model gave 3 unusable replies in a row` this way. Probes 3, 5 and 6 also got 400s on their first ticks with a single saved message; that cause is not found.
+
+Verifying round needs: the two fixes above (or a task whose tool outputs are never empty), then run steps 2–5 on one task with the same snapshot size for the RAM and disk timings.
