@@ -1,13 +1,15 @@
 // Tests for the two-tier snapshot store (ELR-1, M7.1, card m7-1c).
 // They are written before the implementation; card m7-1d enabled the
-// write-behind tests, card m7-1e the Ensure/Drop/Scan tests, and card
-// m7-2c the RAM-budget tests (card m7-2b, M7.2).
+// write-behind tests, card m7-1e the Ensure/Drop/Scan tests, card
+// m7-2c the RAM-budget tests (card m7-2b, M7.2), and card m7-3e
+// (M7.3) the Holders/EvictRAM tests.
 // Every test uses t.TempDir for the RAM and disk tiers.
 package snaptier
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io/fs"
 	"os"
@@ -587,5 +589,228 @@ func TestWaitingBadNameIgnored(t *testing.T) {
 	s.Waiting("../x.bin", false)
 	if after := s.Stats(); before != after {
 		t.Errorf("Waiting with a bad name changed state: %+v -> %+v", before, after)
+	}
+}
+
+// --- Holders and EvictRAM (card m7-3e, M7.3: the ledger's view of the
+// store) ---
+
+// mustRead reads a whole file, failing the test on error.
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return b
+}
+
+// TestHoldersListsTracked: every written name appears in Holders with
+// its RAM file's size, one entry per tracked name, sorted by name.
+func TestHoldersListsTracked(t *testing.T) {
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	sizes := map[string]int64{
+		"a.bin": 1 << 10,
+		"b.bin": 2 << 10,
+		"c.bin": 4 << 10,
+	}
+	for name, size := range sizes {
+		writeTier(t, ram, name, make([]byte, size))
+		s.Written(name)
+	}
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	got := s.Holders()
+	wantNames := []string{"a.bin", "b.bin", "c.bin"} // sorted by name
+	if len(got) != len(wantNames) {
+		t.Fatalf("Holders() = %d entries, want %d (one per tracked name)", len(got), len(wantNames))
+	}
+	for i, h := range got {
+		if h.Name != wantNames[i] {
+			t.Errorf("Holders()[%d].Name = %q, want %q (sorted by name)", i, h.Name, wantNames[i])
+		}
+		if h.Bytes != sizes[h.Name] {
+			t.Errorf("Holders()[%d] (%s).Bytes = %d, want %d", i, h.Name, h.Bytes, sizes[h.Name])
+		}
+	}
+}
+
+// TestHoldersWaitingFlag: a name flagged Waiting reports Waiting true;
+// the other tracked names report false.
+func TestHoldersWaitingFlag(t *testing.T) {
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	const size = 24 << 10
+	for _, name := range []string{"a.bin", "b.bin"} {
+		writeTier(t, ram, name, make([]byte, size))
+		s.Written(name)
+	}
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	s.Waiting("b.bin", true)
+
+	byName := make(map[string]Holder, len(s.Holders()))
+	for _, h := range s.Holders() {
+		byName[h.Name] = h
+	}
+	if !byName["b.bin"].Waiting {
+		t.Errorf("b.bin.Waiting = false, want true (flagged Waiting)")
+	}
+	if byName["a.bin"].Waiting {
+		t.Errorf("a.bin.Waiting = true, want false (not flagged)")
+	}
+}
+
+// TestHoldersNoDiskCopy: a name whose disk copy never landed reports
+// Fallback false; a name whose copy landed reports true.
+func TestHoldersNoDiskCopy(t *testing.T) {
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	const size = 24 << 10
+	if err := os.Chmod(disk, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	writeTier(t, ram, "a.bin", make([]byte, size))
+	s.Written("a.bin") // its copy fails: read-only disk
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if err := os.Chmod(disk, 0o755); err != nil {
+		t.Fatalf("chmod back: %v", err)
+	}
+	writeTier(t, ram, "b.bin", make([]byte, size))
+	s.Written("b.bin") // its copy lands
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	byName := make(map[string]Holder, len(s.Holders()))
+	for _, h := range s.Holders() {
+		byName[h.Name] = h
+	}
+	if h, ok := byName["a.bin"]; !ok || h.Fallback {
+		t.Errorf("a.bin Fallback = %v, want false (its disk copy never landed)", h.Fallback)
+	}
+	if h, ok := byName["b.bin"]; !ok || !h.Fallback {
+		t.Errorf("b.bin Fallback = %v, want true (its disk copy landed)", h.Fallback)
+	}
+}
+
+// TestEvictRAMKeepsDisk: EvictRAM removes the RAM file, keeps the disk
+// copy byte for byte (the same sha256), returns the bytes freed and
+// drops them from the store's RAM total.
+func TestEvictRAMKeepsDisk(t *testing.T) {
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	data := make([]byte, 32<<10)
+	for i := range data {
+		data[i] = byte(i)
+	}
+	writeTier(t, ram, "a.bin", data)
+	s.Written("a.bin")
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if st := s.Stats(); st.RAMBytes != int64(len(data)) {
+		t.Fatalf("RAMBytes = %d, want %d before EvictRAM", st.RAMBytes, len(data))
+	}
+	sumBefore := sha256.Sum256(mustRead(t, filepath.Join(disk, "a.bin")))
+
+	freed, err := s.EvictRAM("a.bin")
+	if err != nil {
+		t.Fatalf("EvictRAM(a): %v", err)
+	}
+	if freed != int64(len(data)) {
+		t.Errorf("EvictRAM freed = %d, want %d (the RAM file's size)", freed, len(data))
+	}
+	if _, err := os.Stat(filepath.Join(ram, "a.bin")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a.bin still in RAM: EvictRAM must remove it (%v)", err)
+	}
+	sumAfter := sha256.Sum256(mustRead(t, filepath.Join(disk, "a.bin")))
+	if sumBefore != sumAfter {
+		t.Errorf("the disk copy changed (sha256 %x -> %x): it must stay", sumBefore, sumAfter)
+	}
+	if st := s.Stats(); st.RAMBytes != 0 {
+		t.Errorf("RAMBytes = %d, want 0 (the evicted name is untracked)", st.RAMBytes)
+	}
+}
+
+// TestEvictRAMRefusesWithoutDiskCopy: a name without a finished disk
+// copy is refused (0, nil), like the cap pass of card m7-2c: its RAM
+// file stays and its bytes stay tracked.
+func TestEvictRAMRefusesWithoutDiskCopy(t *testing.T) {
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	const size = 24 << 10
+	writeTier(t, ram, "a.bin", make([]byte, size))
+	if err := os.Chmod(disk, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	defer os.Chmod(disk, 0o755)
+	s.Written("a.bin") // its copy fails: read-only disk
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	freed, err := s.EvictRAM("a.bin")
+	if err != nil {
+		t.Fatalf("EvictRAM(a) = %v, want nil (a refusal, not an error)", err)
+	}
+	if freed != 0 {
+		t.Errorf("EvictRAM freed = %d, want 0 (refused: no disk copy)", freed)
+	}
+	if _, err := os.Stat(filepath.Join(ram, "a.bin")); err != nil {
+		t.Errorf("a.bin must stay in RAM while it has no disk copy: %v", err)
+	}
+	if st := s.Stats(); st.RAMBytes != size {
+		t.Errorf("RAMBytes = %d, want %d (the refusal changes nothing)", st.RAMBytes, size)
+	}
+}
+
+// TestEvictRAMBadName: a name with a path separator (or empty, or with
+// "..") is a bad name: EvictRAM returns an error, like Ensure and Drop.
+func TestEvictRAMBadName(t *testing.T) {
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	for _, name := range []string{"", "a/b.bin", "..", "../escape.bin"} {
+		freed, err := s.EvictRAM(name)
+		if err == nil {
+			t.Errorf("EvictRAM(%q) = %d, nil; want an error (bad name)", name, freed)
+		}
+		if freed != 0 {
+			t.Errorf("EvictRAM(%q) freed = %d, want 0", name, freed)
+		}
+	}
+}
+
+// TestEvictRAMUnknown: a name the store does not track is refused
+// quietly: (0, nil).
+func TestEvictRAMUnknown(t *testing.T) {
+	ram, disk := t.TempDir(), t.TempDir()
+	s := newStore(t, ram, disk, 4)
+	defer s.Close()
+
+	freed, err := s.EvictRAM("ghost.bin")
+	if err != nil {
+		t.Fatalf("EvictRAM(ghost) = %v, want nil (unknown is refused, not an error)", err)
+	}
+	if freed != 0 {
+		t.Errorf("EvictRAM freed = %d, want 0 (nothing tracked)", freed)
 	}
 }

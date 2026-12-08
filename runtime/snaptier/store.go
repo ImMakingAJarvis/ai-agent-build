@@ -38,6 +38,10 @@ import (
 // removes the coldest evictable name (waiting first, then least
 // recently touched, only with a file in diskDir and no copy in
 // flight) until the tier fits or no candidate is left.
+//
+// Holders and EvictRAM (card m7-3e) hand the per-name state to the
+// unified memory budget's ledger (runtime/ledger): the ledger lists
+// the tracked names and evicts one RAM file through the store.
 type Store struct {
 	ramDir  string
 	diskDir string
@@ -359,6 +363,40 @@ func (s *Store) Waiting(name string, waiting bool) {
 	}
 }
 
+// Holder is one tracked name as the unified budget's ledger (card
+// m7-3e) reads it: the RAM file's size, its last touch, the waiting
+// flag, and whether a disk copy exists right now.
+type Holder struct {
+	Name     string
+	Bytes    int64
+	Touch    time.Time
+	Waiting  bool
+	Fallback bool // a disk copy exists right now
+}
+
+// Holders reads the per-name state: one Holder per tracked name,
+// sorted by name.
+func (s *Store) Holders() []Holder {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Holder, 0, len(s.budget))
+	for name, e := range s.budget {
+		fallback := false
+		if _, err := os.Stat(filepath.Join(s.diskDir, name)); err == nil {
+			fallback = true
+		}
+		out = append(out, Holder{
+			Name:     name,
+			Bytes:    e.size,
+			Touch:    e.touched,
+			Waiting:  e.waiting,
+			Fallback: fallback,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
 // evict enforces the RAM budget (card m7-2c): under the mutex, while
 // a cap is set and the tracked RAM usage is over it, remove the
 // coldest evictable snapshot's RAM file and count it. pickVictim
@@ -422,6 +460,43 @@ func (s *Store) pickVictim() (string, bool) {
 		}
 	}
 	return best, have
+}
+
+// EvictRAM removes name's RAM file, keeping the disk copy, and returns
+// the bytes freed. A name without a disk copy is refused (0, nil),
+// like the cap pass of card m7-2c; bad names return an error. It is
+// the ledger's snapshot evictor (card m7-3h): the per-name state and
+// the store's RAM byte count are updated the way the pass does
+// (untrack), but the store's own eviction counters are the pass's.
+func (s *Store) EvictRAM(name string) (int64, error) {
+	if !validName(name) {
+		return 0, fmt.Errorf("snaptier: EvictRAM: bad name %q", name)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.budget[name]
+	if !ok {
+		return 0, nil // unknown: nothing tracked
+	}
+	if _, inFlight := s.states[name]; inFlight {
+		return 0, nil // mid-copy: refused, like the pass's candidate check
+	}
+	if _, err := os.Stat(filepath.Join(s.diskDir, name)); err != nil {
+		return 0, nil // no finished disk copy: evicting would lose the data
+	}
+	// The named victim: the pass's eviction of one name (card m7-2c).
+	s.untrack(name)
+	switch err := os.Remove(filepath.Join(s.ramDir, name)); {
+	case err == nil:
+		return e.size, nil
+	case errors.Is(err, fs.ErrNotExist):
+		// gone between the candidate check and the remove: the
+		// bookkeeping is fixed, nothing was freed
+		return 0, nil
+	default:
+		log.Printf("snaptier: EvictRAM %s: %v", name, err)
+		return 0, err
+	}
 }
 
 // touch records that name was just written or found in RAM: its size
