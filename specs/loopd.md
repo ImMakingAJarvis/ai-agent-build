@@ -371,6 +371,29 @@ reason.
   A service that is down, past its 10 s request bound, or erroring
   (non-2xx, bad JSON) is a failed op result with a one-line error —
   the op never panics or hangs.
+- `capability` tool (cards m6-4c, m6-4d): `runtime/tools.
+  CapabilityTool`, registered in `cmd/loopd`'s `ops.NewRegistry` — a
+  loop task requests a capability as an op and blocks until its Result.
+  Arguments: `capability` (required, the dotted name, e.g.
+  `image.generate`), `input` (a free-form JSON object), `input_refs`
+  (paths the worker reads), `out_dir` (default `<job store>/artifacts/
+  <job-id>` — under the job store, so the file tools can read the
+  Result's artifact paths), and `location` (pin the device: `gpu`,
+  `igpu`, `cpu` or `remote:<host>`). Class `Long`: the op must outlive
+  a swap window, and a Long op has no runner deadline — the 2-hour
+  envelope deadline (`tools.CapDeadline`) and the M8.5 stall rule
+  govern it instead. It publishes the v2 envelope to `cap.<capability>`
+  (`correlation_id` the op id, `reply_to` the task's
+  `taskreplies.<job-id>`, card m6-4a) and waits on the loop's per-op
+  waiter (`AttachCapResult`, card m6-4b), fed by the task's consumer on
+  that queue (`EnsureCapConsumer`). The Result becomes the tool message:
+  `ok` carries the summary, the worker (and the model, when set) and
+  the artifact paths, one per line — the paths are what the task reads
+  next; `error` fails the op with the Result's error; `timeout` fails it
+  as timed out ("capability deadline passed"); `cancelled` cancels it. A
+  broker that is unreachable at start leaves the daemon up, and a
+  capability op then fails with a clear error until a restart re-enables
+  the tool.
 - `POST /v1/chat` (cards m5-5g, m5-5h): one chat turn on a slot of
   its own, beside the build ticks, without a store job. The OpenAI
   chat-completions shape — `messages` (roles system/user/assistant/
@@ -540,6 +563,17 @@ reason.
   `model <id> is suspended; ticks are held` at startup and stays
   gated; the resume comes from the swap bracket, not from loopd
   (docs/runtime/suspend.md).
+- Task reply queues `taskreplies.<job-id>` (card m6-4a): one per loop
+  task that runs a capability op — created on demand by
+  `EnsureTaskReplyQueue`, durable with the standard `jarvis.dlx`
+  dead-letter args (a Result rejected or past its delivery budget lands
+  on `dead` with a reason), and never bound to the `tasks` exchange —
+  the capability worker reaches it by name through the request's
+  `reply_to` property, so only the task's own consumer sees it. The
+  loop keeps one consumer per task (`EnsureCapConsumer`, card m6-4b)
+  that routes each Result to the waiting op (`deliverCapResults`), and
+  a consumer that dies is restarted by the next call, so a broker
+  hiccup cannot leave a task without its results.
 - Picker split (card ELR-112, M4.4b): the daemon picks its own jobs with
   `Store.NextLoop` — the same Recover + SweepDeps + ready/dependencies-done
   walk as `NextExcluding`, restricted to jobs whose spec driver is
@@ -799,3 +833,27 @@ card ELR-100), hence the docker cp.
   the clear): the next `Resume` releases it — resuming a model that is
   not suspended is not an error; its sweep runs with or without the
   marker.
+- A capability op whose Result never comes (card m6-4b): the op fails
+  at the 2-hour envelope deadline with `timeout` ("capability deadline
+  passed") — the task sees the error in its tool message and can retry
+  the op or report it; the deadline and a late Result race for the same
+  registration and only one completes the op.
+- A stale capability Result (card m6-4b): a Result whose op already
+  finished, timed out or was cancelled is dropped and acked — the
+  waiter is registered once per op, and the first delivery (a real
+  Result or the deadline) removes it, so a late copy or a redelivery
+  cannot complete the op twice.
+- A loopd restart with a capability op running (card m6-4e): the op
+  has no process to adopt — the Result is already on the durable
+  `taskreplies.<job-id>` queue, so Recover re-establishes the task's
+  consumer and re-attaches the waiter, bounded by the op's recorded
+  deadline; a broker that is down at the restart is not a recovery
+  failure — the waiter still stands and the op re-attaches on the next
+  restart.
+- A capability that needs the brain out (cards m6-4c, m6-4f): the
+  window controller opens the swap bracket on the cap queue depth
+  (`internal/resources.DecideWindow`), and rule 3 holds because a loop
+  task is not a local round — so the op waits through the bracket: it
+  is Long, the task's model call is suspended around it (M6.2/M6.3),
+  and the Result lands on `taskreplies.<job-id>` when the worker
+  finishes, with the brain back.
