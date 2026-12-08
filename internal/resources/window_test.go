@@ -6,6 +6,7 @@ package resources
 // and on a brain job's max_brain_wait; hold everywhere else.
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -198,5 +199,91 @@ func TestDefaultWindowConfig(t *testing.T) {
 	cfg := DefaultWindowConfig()
 	if cfg.MaxWindow != 2*time.Hour || cfg.MaxBrainWait != 20*time.Minute || cfg.MinWindow != 2*time.Minute {
 		t.Errorf("defaults = %+v, want 2h / 20m / 2m", cfg)
+	}
+}
+
+// M6.3a: min_residency — after the brain comes back from a window it
+// stays loaded for cfg.MinResidency before the next capability window
+// may open (a stream of photo jobs must not thrash the 4090).
+
+// TestMinResidencyHoldsFreshBrain: queued GPU work, nothing running, but
+// the brain came back only 30 s ago — the controller holds.
+func TestMinResidencyHoldsFreshBrain(t *testing.T) {
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	got := DecideWindow(testWindowCfg(), WindowInput{
+		Now:         now,
+		CapDepth:    map[string]int{"image.generate": 2},
+		BrainBackAt: now.Add(-30 * time.Second),
+	})
+	if got.Action != WindowHold {
+		t.Fatalf("action = %q (%s), want hold", got.Action, got.Reason)
+	}
+	if !strings.Contains(got.Reason, "min_residency") {
+		t.Errorf("reason = %q, want it to mention min_residency", got.Reason)
+	}
+}
+
+// TestMinResidencyOpensAfter: the brain came back 4 min ago, past the
+// default min_residency of 3 min — the window opens as before.
+func TestMinResidencyOpensAfter(t *testing.T) {
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	got := DecideWindow(testWindowCfg(), WindowInput{
+		Now:         now,
+		CapDepth:    map[string]int{"image.generate": 1},
+		BrainBackAt: now.Add(-4 * time.Minute),
+	})
+	if got.Action != WindowOpen {
+		t.Fatalf("action = %q (%s), want open", got.Action, got.Reason)
+	}
+	if len(got.For) != 1 || got.For[0] != "image.generate" {
+		t.Errorf("for = %v, want [image.generate]", got.For)
+	}
+}
+
+// TestMinResidencyZeroBrainBackAtNoHold: BrainBackAt zero (unknown) means
+// no hold — the window opens.
+func TestMinResidencyZeroBrainBackAtNoHold(t *testing.T) {
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	got := DecideWindow(testWindowCfg(), WindowInput{
+		Now:      now,
+		CapDepth: map[string]int{"image.generate": 1},
+	})
+	if got.Action != WindowOpen {
+		t.Fatalf("action = %q (%s), want open", got.Action, got.Reason)
+	}
+}
+
+// TestMinResidencyZeroConfigDisables: MinResidency 0 disables the hold —
+// open even one second after the brain came back.
+func TestMinResidencyZeroConfigDisables(t *testing.T) {
+	cfg := testWindowCfg()
+	cfg.MinResidency = 0
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	got := DecideWindow(cfg, WindowInput{
+		Now:         now,
+		CapDepth:    map[string]int{"image.generate": 1},
+		BrainBackAt: now.Add(-time.Second),
+	})
+	if got.Action != WindowOpen {
+		t.Fatalf("action = %q (%s), want open", got.Action, got.Reason)
+	}
+}
+
+// TestMinResidencyDoesNotAffectClose: with a window open, min_residency
+// plays no part — a drained old window closes with the plain reason even
+// though the brain came back moments ago.
+func TestMinResidencyDoesNotAffectClose(t *testing.T) {
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	got := DecideWindow(testWindowCfg(), WindowInput{
+		WindowOpen:  true,
+		OpenedAt:    now.Add(-3 * time.Minute),
+		Now:         now,
+		BrainBackAt: now.Add(-30 * time.Second),
+	})
+	if got.Action != WindowClose {
+		t.Fatalf("action = %q (%s), want close", got.Action, got.Reason)
+	}
+	if got.Reason != "drained (all capability queues empty)" {
+		t.Errorf("reason = %q, want the plain drained reason", got.Reason)
 	}
 }
