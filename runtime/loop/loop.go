@@ -94,6 +94,12 @@ type Deps struct {
 	// the finish step (its blocks are capped by Config.MaxStopBlocks).
 	// nil = no hooks; the loop runs as before.
 	Hooks *hooks.Runner
+
+	// Model is the registry id of the model this loop drives (card
+	// m6-2c): while it is suspended (Store.ModelSuspended), Step starts
+	// no tick and parks the ready jobs on the model. "" means the loop
+	// is never suspended.
+	Model string
 }
 
 // Loop interleaves the ticks of the ready jobs.
@@ -680,6 +686,17 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	// even when no job is ready to tick.
 	if err := l.SweepApprovals(); err != nil {
 		return false, err
+	}
+	// The suspend gate (card m6-2c): while this loop's model is
+	// suspended, nothing is assigned a tick — every ready job parks on
+	// the model (lifecycle rule 3) and ClaimNext below is not reached,
+	// so no new job is claimed either.
+	if l.Suspended() {
+		if _, err := l.parkReadyForModel(); err != nil {
+			return false, err
+		}
+		l.deps.Metrics.setReadyJobs(0)
+		return false, nil
 	}
 	// Slot 0 is shared with agent-run until M5 (card ELR-118): while a
 	// live local job runs, Step claims nothing and starts no tick —
