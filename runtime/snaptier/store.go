@@ -2,11 +2,13 @@ package snaptier
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -184,18 +186,86 @@ func (s *Store) run() {
 // Ensure makes ramDir/name exist: already there -> RAMHits++; else
 // copy diskDir/name into ramDir with CopyAtomic -> DiskHits++;
 // neither -> Misses++ and return ErrMissing. A bad name returns an
-// error. (card m7-1c stub; card m7-1e implements it)
-func (s *Store) Ensure(name string) error { return nil }
+// error. The store mutex is held across both stat and the copy, so two
+// goroutines Ensuring the same name copy it once (rare; simple is
+// fine) (card m7-1e).
+func (s *Store) Ensure(name string) error {
+	if !validName(name) {
+		return fmt.Errorf("snaptier: Ensure: bad name %q", name)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, err := os.Stat(filepath.Join(s.ramDir, name)); err == nil {
+		s.ramHits++
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	// RAM copy is gone. Is the disk copy there?
+	diskPath := filepath.Join(s.diskDir, name)
+	if _, err := os.Stat(diskPath); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			s.misses++
+			return ErrMissing
+		}
+		return err
+	}
+
+	if _, err := CopyAtomic(diskPath, filepath.Join(s.ramDir, name)); err != nil {
+		return err
+	}
+	s.diskHits++
+	return nil
+}
 
 // Drop removes name from both tiers; a missing file is not an error,
-// and a copy of that name still queued is cancelled. A bad name
-// returns an error. (card m7-1c stub; card m7-1e implements it)
-func (s *Store) Drop(name string) error { return nil }
+// and a copy of that name still in the write-behind pipeline is
+// cancelled (run checks the mark before it copies and skips it). A
+// bad name returns an error.
+func (s *Store) Drop(name string) error {
+	if !validName(name) {
+		return fmt.Errorf("snaptier: Drop: bad name %q", name)
+	}
+	s.mu.Lock()
+	if _, inPipeline := s.states[name]; inPipeline {
+		// Mark it cancelled; run skips the entry and clears it (and
+		// accounts pending) when it reaches it.
+		s.states[name] = stateCancelled
+	}
+	s.mu.Unlock()
+
+	if err := os.Remove(filepath.Join(s.ramDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Remove(filepath.Join(s.diskDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
 
 // Scan lists the names in diskDir that are not in ramDir (what a
-// reboot lost from RAM), sorted. (card m7-1c stub; card m7-1e
-// implements it)
-func (s *Store) Scan() []string { return nil }
+// reboot lost from RAM), sorted. Directories and temp files (a leading
+// ".") in diskDir are ignored.
+func (s *Store) Scan() []string {
+	entries, err := os.ReadDir(s.diskDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(s.ramDir, e.Name())); err == nil {
+			continue // present in RAM
+		}
+		out = append(out, e.Name())
+	}
+	sort.Strings(out) // ReadDir already sorts; kept explicit
+	return out
+}
 
 // Flush blocks until Pending == 0 or ctx is done.
 func (s *Store) Flush(ctx context.Context) error {

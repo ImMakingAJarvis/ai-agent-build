@@ -1,8 +1,7 @@
 // Tests for the two-tier snapshot store (ELR-1, M7.1, card m7-1c).
 // They are written before the implementation; card m7-1d enabled the
-// write-behind tests, and the Ensure/Drop/Scan tests stay skipped
-// until card m7-1e (they start with t.Skip("enabled by card m7-1e")).
-// Every test uses t.TempDir for the RAM and disk tiers.
+// write-behind tests and card m7-1e enabled the Ensure/Drop/Scan
+// tests. Every test uses t.TempDir for the RAM and disk tiers.
 package snaptier
 
 import (
@@ -175,7 +174,6 @@ func TestBadNamesIgnored(t *testing.T) {
 // TestEnsureRAMHit: the file is already in RAM: Ensure returns nil and
 // Stats().RAMHits is 1.
 func TestEnsureRAMHit(t *testing.T) {
-	t.Skip("enabled by card m7-1e")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -193,7 +191,6 @@ func TestEnsureRAMHit(t *testing.T) {
 // the RAM copy): Ensure restores it into RAM with CopyAtomic, the
 // bytes are equal and Stats().DiskHits is 1.
 func TestEnsureRestoresFromDisk(t *testing.T) {
-	t.Skip("enabled by card m7-1e")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -217,7 +214,6 @@ func TestEnsureRestoresFromDisk(t *testing.T) {
 // TestEnsureMissing: the name is in neither tier: Ensure returns
 // ErrMissing (which wraps fs.ErrNotExist) and Stats().Misses is 1.
 func TestEnsureMissing(t *testing.T) {
-	t.Skip("enabled by card m7-1e")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -237,7 +233,6 @@ func TestEnsureMissing(t *testing.T) {
 // TestDropBothTiers: Drop removes the name from RAM and disk; a
 // missing file is not an error.
 func TestDropBothTiers(t *testing.T) {
-	t.Skip("enabled by card m7-1e")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
@@ -261,7 +256,6 @@ func TestDropBothTiers(t *testing.T) {
 // A.bin sits in the queue behind it; Drop(A) cancels the queued copy,
 // so after Flush A.bin never reaches disk.
 func TestDropCancelsQueuedCopy(t *testing.T) {
-	t.Skip("enabled by card m7-1e")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 1)
 	defer s.Close()
@@ -286,7 +280,6 @@ func TestDropCancelsQueuedCopy(t *testing.T) {
 // in ramDir (what a reboot lost from RAM), sorted; a name present in
 // both tiers is not listed.
 func TestScanListsDiskOnly(t *testing.T) {
-	t.Skip("enabled by card m7-1e")
 	ram, disk := t.TempDir(), t.TempDir()
 	s := newStore(t, ram, disk, 4)
 	defer s.Close()
