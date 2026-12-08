@@ -908,7 +908,7 @@ func TestLoopdStartsSuspendedWhenMarkerPresent(t *testing.T) {
 
 	var buf bytes.Buffer
 	logSetOutput(t, &buf)
-	d, err := newDeps(cfg)
+	d, err := newDeps(cfg, context.Background())
 	if err != nil {
 		t.Fatalf("newDeps: %v", err)
 	}

@@ -30,6 +30,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/approver"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
@@ -149,7 +150,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	d, err := newDeps(cfg)
+	d, err := newDeps(cfg, ctx)
 	if err != nil {
 		log.Fatalf("loopd: %v", err)
 	}
@@ -211,7 +212,12 @@ func (s *loopSuspender) Suspended() bool { return s.l.Suspended() }
 // newDeps builds the runtime pieces run drives: the store, the engine,
 // the slot manager, the tool registry, the op runner, the broker and the
 // drainer, the redactor, and the loop with its private metrics.
-func newDeps(cfg config.Config) (deps, error) {
+// processCtx is main's long-lived context, the one the scheduler and the
+// other consumers run under: the capability tool's Publish closure passes
+// it to the loop's cap consumer (card m6-4d), never an op's context, so
+// one op finishing never stops the consumer the task's other ops still
+// need.
+func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	store, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
 		return deps{}, fmt.Errorf("open store: %w", err)
@@ -238,6 +244,20 @@ func newDeps(cfg config.Config) (deps, error) {
 	}
 	red := redact.New(redactValues)
 
+	// The broker connection (card m6-4d): the capability tool publishes
+	// its envelopes on it, and the loop's per-task cap consumer
+	// (Deps.Conn) consumes the Results on it. When it is unreachable at
+	// start — the container sets no RABBITMQ_URL, or the broker is
+	// mid-restart — loopd stays up without it: a capability op then
+	// fails with EnsureCapConsumer's clear error, and a restart with the
+	// broker back re-enables the tool.
+	var conn *queue.Conn
+	if c, err := queue.NewConn(); err != nil {
+		log.Printf("loopd: broker unavailable, capability tool off until restart: %v", err)
+	} else {
+		conn = c
+	}
+
 	toolList := make([]ops.Tool, 0, 8)
 	toolList = append(toolList, tools.FileTools(guard)...)
 	toolList = append(toolList, tools.ShellTool(guard))
@@ -256,6 +276,32 @@ func newDeps(cfg config.Config) (deps, error) {
 	// Claude Code round searches it. URL and Client stay at the tool's
 	// defaults (the MEMORY_URL env, else the compose name; 10 s bound).
 	toolList = append(toolList, tools.MemorySearch{Redactor: red})
+	// capability (card m6-4d): the tool runs a capability and blocks on
+	// its Result. The closures capture l — assigned below, the loop is
+	// built from this registry, so the tool cannot hold it at build time
+	// — and conn. Publish mirrors jarvis-mq submit: it ensures the
+	// task's reply consumer (m6-4b), creates cap.<name> on demand, and
+	// publishes to <queue>.default.
+	var l *loop.Loop
+	toolList = append(toolList, &tools.CapabilityTool{
+		// The artifacts root is under the job-store root — the same
+		// root the op log paths are built from — so the file tools,
+		// rooted at the job store, can read a Result's artifact paths.
+		ArtifactsRoot: filepath.Join(agentjob.DataDir(), "artifacts"),
+		Publish: func(ctx context.Context, cap string, m queue.Message) error {
+			if err := l.EnsureCapConsumer(processCtx, m.WakeJob); err != nil {
+				return err
+			}
+			q := queue.CapQueueName(cap)
+			if err := conn.EnsureCapQueue(q); err != nil {
+				return err
+			}
+			return conn.Publish(m, q+".default")
+		},
+		Wait: func(jobID, opID string, deadline time.Time) (<-chan queue.Result, func()) {
+			return l.AttachCapResult(jobID, opID, deadline)
+		},
+	})
 	reg := ops.NewRegistry(toolList...)
 
 	// The hooks (card ELR-132, M4.9c): the .claude/settings.json of the
@@ -306,7 +352,7 @@ func newDeps(cfg config.Config) (deps, error) {
 	// would mean "never preempt", so this is what makes chat preemption
 	// possible at all.
 	params := sched.FromConfig(cfg)
-	l := loop.New(loop.Deps{
+	l = loop.New(loop.Deps{
 		Engine:   eng,
 		Slots:    mgr,
 		Runner:   runner,
@@ -316,8 +362,8 @@ func newDeps(cfg config.Config) (deps, error) {
 		// Model is the registry id of the brain the daemon drives
 		// (card m6-2k): its suspend marker in the store gates the
 		// loop's ticks, and the API's /v1/models/{id} routes act on it.
-		Model:    cfg.Engine.Model,
-		Params:   params,
+		Model:  cfg.Engine.Model,
+		Params: params,
 		// Sched carries the same priorities the queue page reports
 		// (card m5-6k): Loop.Queue runs sched.Explain over it, so the
 		// daemon's GET /v1/queue shows the order the loop decides by.
@@ -326,6 +372,11 @@ func newDeps(cfg config.Config) (deps, error) {
 		Metrics: m,
 		Redact:  red.Apply,
 		Hooks:   hooksRunner,
+		// Conn is the broker connection the loop's per-task cap consumer
+		// (card m6-4b) consumes capability Results on; nil when the
+		// broker was unreachable at start (card m6-4d), in which case a
+		// capability op fails with EnsureCapConsumer's clear error.
+		Conn: conn,
 		Publish: func(jobID, typ string, data map[string]string) {
 			var raw []byte
 			if data != nil {
