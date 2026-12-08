@@ -140,3 +140,20 @@ func TestEdit(t *testing.T) {
 		t.Fatal("edit missing job: want error")
 	}
 }
+
+// TestIsLongLived covers M8.3c: the long-lived tag tells compaction
+// which conversations to protect.
+func TestIsLongLived(t *testing.T) {
+	ll := Spec{Tags: []string{TagLongLived}}
+	if !ll.IsLongLived() {
+		t.Error("spec with the tag: want true")
+	}
+	plain := Spec{}
+	if plain.IsLongLived() {
+		t.Error("spec without the tag: want false")
+	}
+	mixed := Spec{Tags: []string{TagPhoto, TagLongLived, TagNightly}}
+	if !mixed.IsLongLived() {
+		t.Error("spec with the tag among other tags: want true")
+	}
+}

@@ -223,6 +223,12 @@ const TagThink = "think"
 // runs in parallel with local work.
 const TagNeedsBrain = "needs-brain"
 
+// TagLongLived marks a job for M8.3 compaction: the job's conversation
+// may outlive one context window, so once the engine's measured context
+// reaches compact_at the tick compacts the log (oldest messages become
+// one summary) instead of failing the job.
+const TagLongLived = "long-lived" // the job's conversation may outlive one context window
+
 // HasTag reports whether the spec carries tag.
 func (sp Spec) HasTag(tag string) bool {
 	for _, t := range sp.Tags {
@@ -231,6 +237,11 @@ func (sp Spec) HasTag(tag string) bool {
 		}
 	}
 	return false
+}
+
+// IsLongLived reports whether the spec carries the long-lived tag.
+func (sp Spec) IsLongLived() bool {
+	return sp.HasTag(TagLongLived)
 }
 
 // WaitReason values for State.WaitReason (ELR M1.2a): what a waiting job
