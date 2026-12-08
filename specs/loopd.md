@@ -410,6 +410,17 @@ reason.
   snapshot; while it waits it may preempt a running tick through
   `sched.Preempt` (the victim resumes from its warm slot or
   snapshot) — docs/runtime/chat.md.
+- Per-device routing (cards m6-5b, m6-5d) — with the registry's
+  `devices` section present, a tick runs on the device its model
+  names: the job's model is `Spec.WantModel` when set, else the
+  loop's own model, and `backendFor` resolves the model's registry
+  entry to the device's engine and slot manager — the tick acquires
+  and releases its slot on that device's slot manager and asks that
+  device's engine. Two devices tick at the same time: each has its
+  own engine and its own slots, so a busy slot on one device holds
+  back no tick on the other. A model that does not resolve to a
+  registered device (unknown model, or a registry/config mismatch)
+  runs on the loop's own engine and slots — see Failure modes.
 - Model suspend and resume (cards m6-2i, m6-2j, m6-2k) — the loop's
   half of the brain swap window, docs/runtime/suspend.md:
   `POST /v1/models/{id}/suspend` (optional body `{"grace_ms": n}`,
@@ -422,8 +433,14 @@ reason.
   /v1/models/{id}/state` (200 `{"id":...,"suspended":bool}`, the read
   the swap bracket polls). `{id}` must be the model the loop drives
   (`engine.model`, default `brain`), anything else 404; a server
-  without a Suspender wired 503s. While suspended, Step starts no tick
-  and parks every ready job on the model; operations keep running.
+  without a Suspender wired 503s. The park scope is per model
+  (card m6-5c): with devices registered, Step parks only the ready
+  jobs whose own model is suspended — the jobs on the other models
+  and devices keep ticking through the window — and the settle of a
+  finished op checks the job's own model the same way; with no
+  devices, the single-model gate holds (while the loop's model is
+  suspended, Step starts no tick and parks every ready job).
+  Operations keep running.
 
 ## Configuration
 
@@ -497,6 +514,17 @@ reason.
   `config/models.yaml`) of the model this runtime drives; default
   `brain`. Its suspend marker (Data) gates the loop's ticks, and it is
   the `{id}` the `/v1/models` routes accept.
+- The `devices` section of the registry file (cards m6-5a, m6-5d) —
+  one entry per device: `id`, `engine` (the engine type, e.g.
+  `llama.cpp`), `endpoint` (e.g. `http://127.0.0.1:11435`) and `slots`
+  (the device's slot count; the validator requires a non-empty
+  endpoint, `slots >= 1` and unique ids). A local model names the
+  device it runs on with the `device` field — a cloud model may not,
+  and with the section present every local model must. loopd builds one
+  engine (llama.cpp at the device's endpoint) and one slot manager per
+  device (`devicesFromRegistry`); when the section is absent — or the
+  registry file is unreadable, which the daemon logs and degrades to
+  the same wiring — the legacy single-engine wiring stays unchanged.
 - No compose profile since ELR-100 (M4.1h): it starts with plain
   `docker compose up -d`.
 - `read_only: true` and `tmpfs: /tmp` (card ELR-105, M4.2e): the
@@ -833,6 +861,17 @@ card ELR-100), hence the docker cp.
   the clear): the next `Resume` releases it — resuming a model that is
   not suspended is not an error; its sweep runs with or without the
   marker.
+- A device's endpoint is down (cards m6-5b, m6-5d): the ticks on that
+  device fail at the engine error — the job gets the
+  `[runtime] your last reply could not be used: ...` note and goes
+  back to ready, where it parks and retries while the device is down.
+  The other devices are unaffected: they have their own engines and
+  slots, so their tasks keep ticking.
+- A model whose device is unknown (card m6-5b): the model's registry
+  entry names a device the loop did not build (the registry and the
+  running wiring disagree), so the tick silently falls back to the
+  loop's own engine and slots — a registry/config mismatch to fix in
+  `config/models.yaml` (or the deploy), not a routing feature.
 - A capability op whose Result never comes (card m6-4b): the op fails
   at the 2-hour envelope deadline with `timeout` ("capability deadline
   passed") — the task sees the error in its tool message and can retry

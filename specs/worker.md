@@ -57,6 +57,10 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 - The registry may also carry the optional M6.1 fields `load_seconds`,
   `capabilities`, `arch`, `kv_type`, `tool_protocol` and `start`/`stop`;
   start/stop are the commands the runtime's suspend/resume (M6.2) will run.
+- The v2 capability envelope carries an optional `post_step` field
+  (card m6-5f): a shell command the worker runs in the request's
+  `out_dir` after the main step succeeds — the semantics live in
+  docs/event-driven.md, "Capability envelope (v2)".
 
 ## Data
 

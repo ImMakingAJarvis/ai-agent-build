@@ -104,6 +104,20 @@ its prompt from scratch: the tick still runs, it is a re-prefill.
   settle (card m6-2h), so the job parks on the model (lifecycle rule
   3) instead, and `Resume` releases it.
 
+## Per-model scope (M6.5 devices)
+
+With devices registered (docs/runtime/agent-loop.md), a suspension is
+per model (card m6-5c): while a model's marker is set, the loop's
+park gate parks only the ready jobs whose own model is suspended —
+each job's model is `Spec.WantModel` when set, else the loop's own
+model — and the settle of a finished op checks the job's own model the
+same way. Tasks on the other models, and therefore on the other
+devices, keep ticking through the window. Without devices the
+single-model gate holds (above): while the loop's model is suspended,
+Step parks every ready job and starts no tick. The Suspend/Resume
+mechanism itself — marker, grace, preemption, snapshots, lazy restore —
+is unchanged from M6.2.
+
 ## The endpoints
 
 All three routes are behind the bearer-token guard (specs/loopd.md,

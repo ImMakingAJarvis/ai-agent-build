@@ -271,6 +271,16 @@ of both the JSON and the AMQP properties.
 - `resources` — `{vram_mb, ram_mb}` the request expects to need.
 - `deadline` — when the request expires.
 - `attempt` — which delivery this is (0 for the first).
+- `post_step` — a shell command the worker runs in the request's
+  `out_dir` after the main step succeeds (card m6-5f, run by
+  `capworker` from card m6-5g), bounded by a 5-minute deadline that
+  kills the whole process group. A zero exit records
+  `data.post_step = "ok"` in the Result (plus
+  `data.post_step_output`, the trimmed output, when non-empty); a
+  non-zero exit or a timeout marks the Result `error` with
+  `error: "post_step: exit <n>: <last 512 bytes>"` (or
+  `"post_step: timeout"` for the deadline) and leaves the main
+  step's artifacts untouched.
 - `v` — the envelope schema version, `2`.
 
 The **result** is a small separate message (`queue.Result`) published to
