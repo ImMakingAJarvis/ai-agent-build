@@ -878,6 +878,13 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	if err := l.SweepApprovals(); err != nil {
 		return false, err
 	}
+	// Child results (card m8-1d), like the approval sweep, run before the
+	// step picks work: a terminal child delivers its one capped note to
+	// the parent that waits on it, and a parent whose last child finished
+	// wakes.
+	if err := l.SweepChildren(); err != nil {
+		return false, err
+	}
 	// The suspend gate (card m6-2c; per model from card m6-5c): with
 	// devices registered a suspension is per task model, so only the
 	// ready jobs whose own model is suspended park (lifecycle rule 3)
