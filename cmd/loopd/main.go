@@ -238,8 +238,10 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// The snapshot tier store (card m7-1i): nil when snapshot.disk_dir is
 	// empty (the default); a build error is fatal at start, like the
 	// token-file error in run. The close func drains the write-behind in
-	// run's shutdown path.
-	tiers, tiersClose, err := buildTiers(cfg, metrics)
+	// run's shutdown path. The waiting hook (card m7-2f) goes on the
+	// loop's Deps.SnapshotWaiting: nil together with the tiers when
+	// tiering is off.
+	tiers, waitingHook, tiersClose, err := buildTiers(cfg, metrics)
 	if err != nil {
 		return deps{}, fmt.Errorf("snapshot tiers: %w", err)
 	}
@@ -440,6 +442,11 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 			}
 			broker.Publish(api.Event{Type: typ, JobID: jobID, Data: raw})
 		},
+		// SnapshotWaiting (card m7-2f): the loop tells the tier store
+		// when a job parks on the owner's approval and when the approval
+		// is decided, so the budget evicts a waiting task's snapshot
+		// before less recently used ones. nil when tiering is off.
+		SnapshotWaiting: waitingHook,
 	})
 	// chat is the API's Deps.Chat (card m5-5i): it calls the loop's Chat
 	// and maps loop.ErrChatBusy to api.ErrChatBusy, wrapped with %w so the
