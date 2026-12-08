@@ -78,6 +78,31 @@ func TestLoadRealRegistry(t *testing.T) {
 		if m.CostPerMTok != 0 {
 			t.Errorf("cost_per_mtok = %v, want 0 for a local model", m.CostPerMTok)
 		}
+		// M6.1e: the new fields carry true values, taken from what runs.
+		if m.LoadSeconds != 3.83 {
+			t.Errorf("load_seconds = %v, want 3.83 (measured, docs/runtime/measurements.md '## Reload time')", m.LoadSeconds)
+		}
+		if len(m.Capabilities) != 1 || m.Capabilities[0] != "chat" {
+			t.Errorf("capabilities = %v, want [chat]", m.Capabilities)
+		}
+		if !m.Serves("chat") {
+			t.Error("the brain must serve the chat capability")
+		}
+		if m.Arch != "dense" {
+			t.Errorf("arch = %s, want dense", m.Arch)
+		}
+		if m.KVType != "q4_0" {
+			t.Errorf("kv_type = %s, want q4_0 (compose engine command --cache-type-k q4_0)", m.KVType)
+		}
+		if m.ToolProtocol != "openai" {
+			t.Errorf("tool_protocol = %s, want openai", m.ToolProtocol)
+		}
+		if m.Start != "docker compose up -d engine" {
+			t.Errorf("start = %q, want the engine compose command", m.Start)
+		}
+		if m.Stop != "docker compose stop engine" {
+			t.Errorf("stop = %q, want the engine compose command", m.Stop)
+		}
 	})
 
 	t.Run("qwen3.8-flash-next", func(t *testing.T) {

@@ -19,6 +19,13 @@
 #   enabled            false hides the entry without deleting it
 #   home_location      gpu | cpu | igpu | cloud | none — where it always runs
 #   fallback_location  same values — where it goes if home is unavailable
+#   load_seconds       seconds from start until the engine is healthy (page-cache warm); 0 = unknown, optional
+#   capabilities       capability names (config/capabilities.yaml) the model serves, plus "chat"; optional
+#   arch               dense | moe | looped; optional
+#   kv_type            KV cache quantisation: f16 | q8_0 | q4_0; optional
+#   tool_protocol      openai | anthropic | none; optional
+#   start              command that brings the engine up; optional, set together with stop
+#   stop               command that stops it; optional, set together with start
 #
 # default_split_executor  top-level key: the model id a Plane task card
 #                         with no model: label (run_task) runs on; must
@@ -47,6 +54,13 @@ models:
     enabled: true
     home_location: gpu
     fallback_location: cpu
+    load_seconds: 3.83   # measured, docs/runtime/measurements.md '## Reload time' (page-cache warm; a cold read from disk is slower)
+    capabilities: [chat]
+    arch: dense
+    kv_type: q4_0
+    tool_protocol: openai
+    start: "docker compose up -d engine"
+    stop: "docker compose stop engine"
 
   # ~100 GB IQ4_XS MoE, mostly RAM-resident (docs/freetoken-runner.md); the
   # engine (ft serve, llama.cpp-compatible) runs on 11436 while it is armed
