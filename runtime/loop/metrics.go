@@ -73,6 +73,18 @@ type Metrics struct {
 	// ChatPreemptTotal counts the build ticks a chat took back to free
 	// a slot (card m5-5e) — card m5-5f.
 	ChatPreemptTotal prometheus.Counter
+	// ModelSuspended is 1 while the model this loop drives carries its
+	// suspend marker in the store, 0 otherwise (card m6-2l).
+	ModelSuspended prometheus.Gauge
+	// SuspendSeconds is the wall time one Suspend call took: the marker,
+	// the grace and preemption, the park, the snapshots (card m6-2l).
+	SuspendSeconds prometheus.Histogram
+	// SuspendPreemptionsTotal counts the running ticks a Suspend cut
+	// short (card m6-2l).
+	SuspendPreemptionsTotal prometheus.Counter
+	// SuspendSnapshotsTotal counts the KV caches a Suspend saved to a
+	// snapshot file (card m6-2l).
+	SuspendSnapshotsTotal prometheus.Counter
 }
 
 // NewMetrics builds and registers the loop's collectors on a fresh
@@ -134,12 +146,31 @@ func NewMetrics() (*Metrics, *prometheus.Registry) {
 			Name: "jarvis_loop_chat_preempt_total",
 			Help: "Build ticks a chat preempted to free a slot.",
 		}),
+		ModelSuspended: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "loopd_model_suspended",
+			Help: "1 while the model this loop drives is suspended, 0 otherwise.",
+		}),
+		SuspendSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "loopd_suspend_seconds",
+			Help:    "Wall time a Suspend call took: marker, grace and preemption, park, snapshots.",
+			Buckets: []float64{0.1, 0.5, 1, 5, 10, 30, 60, 120},
+		}),
+		SuspendPreemptionsTotal: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "loopd_suspend_preemptions_total",
+			Help: "Running ticks a Suspend call cut short.",
+		}),
+		SuspendSnapshotsTotal: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "loopd_suspend_snapshots_total",
+			Help: "KV caches a Suspend call saved to a snapshot file.",
+		}),
 	}
 	m.reg.MustRegister(
 		m.IdleWhileReadySeconds, m.TicksTotal, m.TickSeconds,
 		m.PromptTokens, m.OutputTokens, m.SnapshotSaves, m.SnapshotRestores,
 		m.WarmHits, m.OpsRunning, m.ReadyJobs,
 		m.ChatTotal, m.ChatWaitSeconds, m.ChatPreemptTotal,
+		m.ModelSuspended, m.SuspendSeconds,
+		m.SuspendPreemptionsTotal, m.SuspendSnapshotsTotal,
 	)
 	return m, m.reg
 }
@@ -212,4 +243,35 @@ func (m *Metrics) chatPreempted() {
 		return
 	}
 	m.ChatPreemptTotal.Inc()
+}
+
+// setModelSuspended sets the suspended-model gauge to 1 or 0: Suspend
+// raises it when the marker is set in the store, Resume lowers it when
+// the marker is cleared (card m6-2l). A nil receiver records nothing.
+func (m *Metrics) setModelSuspended(suspended bool) {
+	if m == nil {
+		return
+	}
+	if suspended {
+		m.ModelSuspended.Set(1)
+	} else {
+		m.ModelSuspended.Set(0)
+	}
+}
+
+// observeSuspend records one finished Suspend call (card m6-2l): its
+// wall time, and the preemption and snapshot counters when the call cut
+// a tick or saved caches. A nil receiver records nothing, so it is safe
+// to defer through every return path of Loop.Suspend.
+func (m *Metrics) observeSuspend(d time.Duration, preempted bool, snapshots int) {
+	if m == nil {
+		return
+	}
+	m.SuspendSeconds.Observe(d.Seconds())
+	if preempted {
+		m.SuspendPreemptionsTotal.Inc()
+	}
+	if snapshots > 0 {
+		m.SuspendSnapshotsTotal.Add(float64(snapshots))
+	}
 }

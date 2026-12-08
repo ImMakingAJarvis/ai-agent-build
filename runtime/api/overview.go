@@ -111,13 +111,21 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 // builtinAlerts is the alert set the API computes itself (card ELR-125,
-// M4.8b): a started drain, every op with status lost, and every pending
-// approval past its remind time. Since is the condition's start — the op's
-// start, the approval's remind time — empty when there is none.
+// M4.8b, suspended model added in m6-2l): a started drain, a suspended
+// model (when the Suspender is wired and reports one), every op with
+// status lost, and every pending approval past its remind time. Since is
+// the condition's start — the op's start, the approval's remind time —
+// empty when there is none.
 func (s *Server) builtinAlerts(jobs []agentjob.Job) []Alert {
 	alerts := []Alert{}
 	if s.Draining() {
 		alerts = append(alerts, Alert{Level: "warning", Text: "draining"})
+	}
+	if s.deps.Suspender != nil && s.deps.Suspender.Suspended() {
+		alerts = append(alerts, Alert{
+			Level: "warning",
+			Text:  fmt.Sprintf("model %s is suspended", s.deps.Suspender.ModelID()),
+		})
 	}
 	now := time.Now().UTC()
 	for _, j := range jobs {

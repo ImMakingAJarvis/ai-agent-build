@@ -107,6 +107,14 @@ func (l *Loop) Suspend(ctx context.Context, grace time.Duration) (SuspendResult,
 	if err := l.deps.Store.SetModelSuspended(l.deps.Model, true); err != nil {
 		return res, err
 	}
+	// The gauge mirrors the marker — 1 from now until Resume clears it
+	// — and the histogram records how long this Suspend took, observed
+	// through every return path (card m6-2l).
+	start := l.deps.Now()
+	l.deps.Metrics.setModelSuspended(true)
+	defer func() {
+		l.deps.Metrics.observeSuspend(l.deps.Now().Sub(start), res.Preempted != "", len(res.Snapshots))
+	}()
 	if !l.WaitTickEnd(ctx, grace) {
 		if job := l.TickJob(); job != "" && l.Preempt(job) {
 			res.Preempted = job
@@ -190,6 +198,7 @@ func (l *Loop) Resume(ctx context.Context) (ResumeResult, error) {
 	if err := l.deps.Store.SetModelSuspended(l.deps.Model, false); err != nil {
 		return res, err
 	}
+	l.deps.Metrics.setModelSuspended(false) // the gauge mirrors the marker (card m6-2l)
 	for _, j := range l.deps.Store.WaitingJobs() {
 		if j.State.WaitReason != agentjob.WaitModel {
 			continue

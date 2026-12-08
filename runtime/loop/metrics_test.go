@@ -358,3 +358,53 @@ func TestChatWaitBuckets(t *testing.T) {
 		t.Errorf("chat_wait_seconds after a 2s busy wait: %v", err)
 	}
 }
+
+// TestSuspendMetrics: a Suspend that cuts one running tick and saves one
+// warm cache records the gauge, the histogram and both counters (card
+// m6-2l); Resume lowers the gauge.
+func TestSuspendMetrics(t *testing.T) {
+	eng := fake.New(2)
+	hold := &holdEngine{Engine: eng, release: make(chan struct{})}
+	l, store, mgr := newSuspendSlotEnv(t, []int{0, 1}, hold)
+	m, _ := NewMetrics()
+	l.deps.Metrics = m
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "j2", Title: "second job", Instructions: "count to four",
+		Driver: "loop", Workspace: "/ws/j2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// One tick blocked mid-reply (cut by the short grace) and one warm
+	// cache over the snapshot threshold (saved by the Suspend).
+	done := startBlockedTick(t, l, eng)
+	warmSlot(t, mgr, "j2", 5000)
+
+	res, err := l.Suspend(context.Background(), 50*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if res.Preempted != tickJobID || len(res.Snapshots) != 1 || res.Snapshots[0] != "j2" {
+		t.Fatalf("Suspend = %+v, want the preempted tick and the j2 snapshot", res)
+	}
+	if got := testutil.ToFloat64(m.ModelSuspended); got != 1 {
+		t.Errorf("model_suspended = %v after Suspend, want 1", got)
+	}
+	if n := testutil.CollectAndCount(m.SuspendSeconds); n != 1 {
+		t.Errorf("suspend_seconds: collected %d series, want 1 (one observed suspend)", n)
+	}
+	if got := testutil.ToFloat64(m.SuspendPreemptionsTotal); got != 1 {
+		t.Errorf("suspend_preemptions_total = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(m.SuspendSnapshotsTotal); got != 1 {
+		t.Errorf("suspend_snapshots_total = %v, want 1", got)
+	}
+
+	if _, err := l.Resume(context.Background()); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if got := testutil.ToFloat64(m.ModelSuspended); got != 0 {
+		t.Errorf("model_suspended = %v after Resume, want 0", got)
+	}
+	<-done
+}

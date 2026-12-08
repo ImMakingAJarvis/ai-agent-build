@@ -313,3 +313,25 @@ func hasAlert(alerts []Alert, text string) bool {
 	}
 	return false
 }
+
+// TestOverviewSuspendedAlert checks the built-in suspended-model alert
+// (card m6-2l): a Suspender whose model is suspended appears in the
+// overview's alerts; without one (or suspended false) it does not.
+func TestOverviewSuspendedAlert(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.deps.Suspender = &fakeSuspender{model: "brain", suspended: true}
+	b := getOverview(t, s)
+	if !hasAlert(b.Alerts, "model brain is suspended") {
+		t.Fatalf("alerts = %+v, want the suspended alert", b.Alerts)
+	}
+
+	s, _ = newTestServer(t) // no Suspender: no alert
+	if b := getOverview(t, s); hasAlert(b.Alerts, "model brain is suspended") {
+		t.Fatalf("alerts without a Suspender = %+v, want none", b.Alerts)
+	}
+	s, _ = newTestServer(t)
+	s.deps.Suspender = &fakeSuspender{model: "brain"} // not suspended: no alert
+	if b := getOverview(t, s); hasAlert(b.Alerts, "model brain is suspended") {
+		t.Fatalf("alerts for a non-suspended model = %+v, want none", b.Alerts)
+	}
+}
