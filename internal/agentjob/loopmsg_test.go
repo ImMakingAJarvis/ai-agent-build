@@ -125,3 +125,101 @@ func TestMessagesLongLine(t *testing.T) {
 			len(msgs[0].Content), len(want))
 	}
 }
+
+// TestReplaceMessagesRewritesLog: append then replace — the log holds
+// exactly the new messages, Seq renumbered from 1, the old content gone.
+func TestReplaceMessagesRewritesLog(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendMessages("j4",
+		LoopMessage{Role: "user", Content: json.RawMessage(`"old-one"`)},
+		LoopMessage{Role: "assistant", Content: json.RawMessage(`"old-two"`)},
+	); err != nil {
+		t.Fatal(err)
+	}
+	newMsgs := []LoopMessage{
+		{Role: "user", Content: json.RawMessage(`"summary"`)},
+		{Role: "user", Content: json.RawMessage(`"kept-tail"`)},
+	}
+	if err := s.ReplaceMessages("j4", newMsgs); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages("j4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("len = %d, want 2 (exactly the new messages)", len(msgs))
+	}
+	for i, m := range msgs {
+		if m.Seq != i+1 {
+			t.Errorf("msgs[%d].Seq = %d, want %d (renumbered from 1)", i, m.Seq, i+1)
+		}
+	}
+	if string(msgs[0].Content) != `"summary"` || string(msgs[1].Content) != `"kept-tail"` {
+		t.Errorf("contents = %s, %s — old content should be gone",
+			msgs[0].Content, msgs[1].Content)
+	}
+}
+
+// TestReplaceMessagesEmptyTruncates: replacing with an empty slice
+// truncates the log.
+func TestReplaceMessagesEmptyTruncates(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendMessages("j5",
+		LoopMessage{Role: "user", Content: json.RawMessage(`"one"`)},
+		LoopMessage{Role: "user", Content: json.RawMessage(`"two"`)},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceMessages("j5", nil); err != nil {
+		t.Fatalf("replace with empty: err = %v, want nil", err)
+	}
+	msgs, err := s.Messages("j5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 0 {
+		t.Fatalf("len(msgs) = %d, want 0 (truncated)", len(msgs))
+	}
+}
+
+// TestReplaceMessagesStampsZeroAt: a zero At comes back stamped with a
+// non-zero time.
+func TestReplaceMessagesStampsZeroAt(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceMessages("j6",
+		[]LoopMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := s.Messages("j6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("len = %d, want 1", len(msgs))
+	}
+	if msgs[0].At.IsZero() {
+		t.Error("At is zero, want stamped with now")
+	}
+}
+
+// TestReplaceMessagesInvalidID: a bad id errors, like AppendMessages.
+func TestReplaceMessagesInvalidID(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceMessages("../evil",
+		[]LoopMessage{{Role: "user", Content: json.RawMessage(`"x"`)}}); err == nil {
+		t.Fatal("bad id: err = nil, want error")
+	}
+}

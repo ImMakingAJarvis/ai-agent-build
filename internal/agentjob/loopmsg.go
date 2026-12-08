@@ -85,6 +85,57 @@ func (s *Store) AppendMessages(id string, msgs ...LoopMessage) ([]LoopMessage, e
 	return msgs, nil
 }
 
+// ReplaceMessages rewrites the whole message log of job id with msgs.
+// It is the controlled exception to the append-only log (compaction
+// M8.3, and torn-line recovery): it renumbers Seq from 1, stamps zero
+// At values with now, and writes the file atomically (temp file in the
+// job dir, then rename), so a crash never leaves a half-written log.
+func (s *Store) ReplaceMessages(id string, msgs []LoopMessage) error {
+	if !ValidID(id) {
+		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	if err := os.MkdirAll(s.JobDir(id), 0o755); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	var buf bytes.Buffer
+	for i := range msgs {
+		msgs[i].Seq = i + 1
+		if msgs[i].At.IsZero() {
+			msgs[i].At = now
+		}
+		line, err := json.Marshal(&msgs[i])
+		if err != nil {
+			return err
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	// Atomic replace: write a temp file in the job dir, then rename it
+	// over messages.jsonl. A crash lands the log whole or not at all.
+	tmp, err := os.CreateTemp(s.JobDir(id), "messages.jsonl.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op once renamed into place
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, s.MessagesPath(id)); err != nil {
+		return err
+	}
+	return nil
+}
+
 // Messages reads a job's conversation log, one message per line. A missing
 // file returns nil, nil. A final line that is not valid JSON (a write cut
 // off by a crash) is ignored; any other bad line is an error. It reads with
