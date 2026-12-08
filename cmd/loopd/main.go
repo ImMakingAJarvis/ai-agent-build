@@ -113,6 +113,10 @@ type deps struct {
 	// loop; the fakeLoop-based deps leave it nil, and the API then
 	// answers 503 on those routes, like the other loop-tied hooks.
 	suspender api.Suspender
+	// tiersClose drains the snapshot tier store's write-behind (card
+	// m7-1i): run calls it after the loop stops, before exit. It is a
+	// no-op when tiering is off and nil in test-built deps.
+	tiersClose func()
 }
 
 // engineState is the shared memory behind the overview's engine hooks
@@ -225,8 +229,23 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	}
 
 	eng := llamacpp.New(cfg.Engine.URL)
+
+	// The loop's private registry, served at /metrics — the same registry
+	// the skeleton already served (card ELR-33) — is built before the
+	// slot managers: the tier store's metrics register into it too
+	// (card m7-1i).
+	m, metrics := loop.NewMetrics()
+	// The snapshot tier store (card m7-1i): nil when snapshot.disk_dir is
+	// empty (the default); a build error is fatal at start, like the
+	// token-file error in run. The close func drains the write-behind in
+	// run's shutdown path.
+	tiers, tiersClose, err := buildTiers(cfg, metrics)
+	if err != nil {
+		return deps{}, fmt.Errorf("snapshot tiers: %w", err)
+	}
+
 	mgr := slot.New(
-		slot.Config{Slots: cfg.Slots, SnapshotMinTokens: cfg.SnapshotMinTokens},
+		slot.Config{Slots: cfg.Slots, SnapshotMinTokens: cfg.SnapshotMinTokens, Tiers: tiers},
 		eng,
 		storeJobs{store: store},
 	)
@@ -253,7 +272,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		func(endpoint string) engine.Engine { return llamacpp.New(endpoint) },
 		func(dev registry.Device, e engine.Engine) *slot.Manager {
 			return slot.New(
-				slot.Config{Slots: slotIDs(dev.Slots), SnapshotMinTokens: cfg.SnapshotMinTokens},
+				slot.Config{Slots: slotIDs(dev.Slots), SnapshotMinTokens: cfg.SnapshotMinTokens, Tiers: tiers},
 				e,
 				storeJobs{store: store},
 			)
@@ -366,9 +385,6 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		DefaultTimeout: 60 * time.Second,
 	}
 
-	// The loop records into its private registry, served at /metrics —
-	// the same registry the skeleton already served (card ELR-33).
-	m, metrics := loop.NewMetrics()
 	runner := &ops.Runner{
 		Registry: reg,
 		Timeouts: map[ops.Class]time.Duration{
@@ -471,6 +487,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		engineURL:    cfg.Engine.URL,
 		engineState:  &engineState{http: &http.Client{Timeout: 10 * time.Second}},
 		suspender:    suspender,
+		tiersClose:   tiersClose,
 	}, nil
 }
 
@@ -606,6 +623,13 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 	cancel()
 	if len(left) > 0 {
 		log.Printf("loopd: shutdown deadline reached; still running: %v", left)
+	}
+
+	// The loop has stopped, so no more snapshots are written: drain the
+	// tier store's write-behind, flushing the last copies to disk before
+	// exit (card m7-1i).
+	if d.tiersClose != nil {
+		d.tiersClose()
 	}
 
 	sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
