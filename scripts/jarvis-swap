@@ -396,7 +396,8 @@ cmd_out() {
   local running local_rounds="" id drv
   running=$(jarvis-jobs list running 2>/dev/null | awk '$1 == "running" {print $2}')
   for id in $running; do
-    drv=$(jarvis-jobs show "$id" 2>/dev/null | sed -n 's/^driver: //p')
+    # First line only: a body can carry a stale "driver:" line.
+    drv=$(jarvis-jobs show "$id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
     [[ "$drv" == "local" || -z "$drv" ]] && local_rounds="${local_rounds:+$local_rounds }$id"
   done
   local n

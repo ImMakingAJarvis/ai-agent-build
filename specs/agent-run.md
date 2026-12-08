@@ -171,3 +171,12 @@ confirm the new text is in the prompt.
   chat-1796080761-4d17): key re-rotated into `Claude-API-Key-9152027`;
   agent.env, agent-run and the worker were already on the new value (old
   key 401, new key 200), so no restart was needed — verified live.
+- A stale `driver:` line in a job body (the job was created by pasting a
+  prior `jarvis-jobs show` output) made the spec-driver extraction print
+  two lines; the `^(local|igpu|sonnet|superagent)$` check failed and a
+  sonnet-specced job silently fell back to the last round's driver —
+  local (2026-12-04, elr-bm-6-after-m6-v2, ELR-83). The `sed` pipelines
+  in `agent-run` (dispatch + the supervised-dispatch note) and the
+  running-rounds check in `jarvis-swap` now take only the first line
+  (`| head -1`): the resolved header `jarvis-jobs show` always prints
+  before the body.

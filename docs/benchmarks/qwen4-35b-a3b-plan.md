@@ -50,9 +50,14 @@ model sits in VRAM vs RAM, and the quant decides bytes per token:
 Same suite as the MoE 128K context suite
 (`docs/benchmarks/moe-128k-suite-plan.md`): `ft serve` on :11436,
 128K context, **300 MB free-VRAM target** (the practical floor learned
-from the GLM sweep), `--moe-strategy hybrid --moe-cache-auto`, three
-components — standard 3-run sweep, coding battery (86 checks), 128K
-needle. One self-contained point per quant:
+from the GLM sweep), three components — standard 3-run sweep, coding
+battery (86 checks), 128K needle. One self-contained point per quant:
+
+Serve strategy: the QW4 slugs run the offload strategy
+(`--moe-strategy offload --moe-cache-auto --ple-backend pinned
+--embed-weights host`, per the Opus analysis 2026-12-06, mail corr
+q4-vram-4386); the point script applies it to the `qwen4-35b-*` slugs
+only — all other slugs keep `--moe-strategy hybrid --moe-cache-auto`.
 
 ```
 scripts/moe-128k-point.sh qwen4-35b-q4km 300   # UD-Q4_K_M

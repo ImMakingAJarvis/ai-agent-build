@@ -19,7 +19,7 @@
 #   8. print one SUMMARY line for the round's agent.
 #
 # Usage:  scripts/moe-128k-point.sh <model-slug> <target-free-MB>
-#   model-slug  qwen3.8-flash-next | glm5.3-flash
+#   model-slug  qwen3.8-flash-next | glm5.3-flash | qwen4-35b-q4km | qwen4-35b-q8
 #   target      400 | 300 | 250 | 200 | 150 | 100
 #
 # Exit 0 = point complete. Component-level failures (a failed exercise, a
@@ -62,6 +62,16 @@ esac
 SHARD="$(ls "$QDIR"/*.gguf 2>/dev/null | sort | head -1)"
 [[ -n "$SHARD" && -f "$SHARD" ]] || { echo "first shard missing in $QDIR" >&2; exit 2; }
 
+# Serve flags per slug. The Qwen4 35B-A3B points run the offload strategy
+# (Opus analysis 2026-12-06, mail corr q4-vram-4386): experts offload to
+# RAM, the PLE n-gram table pinned in host RAM, embed weights on host.
+# All other slugs keep the hybrid strategy proven in the 128K suite.
+case "$SLUG" in
+  qwen4-35b-*) SERVE_FLAGS=(--moe-strategy offload --moe-cache-auto
+                             --ple-backend pinned --embed-weights host) ;;
+  *)           SERVE_FLAGS=(--moe-strategy hybrid --moe-cache-auto) ;;
+esac
+
 FT=/home/agent/ftvenv/bin/ft
 OUT="$HOME/.local/share/jarvis/bench/moe-128k/${SLUG}-${TARGET_MB}"
 DOC="$REPO/docs/benchmarks/moe-128k-${SLUG}-${TARGET_MB}mb.md"
@@ -85,14 +95,33 @@ fail() { POINT_RC=1; POINT_FAIL="$1"; log "FAILED: $1"; }
 free_mib() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | tr -d ' '; }
 
 # ---------------------------------------------------------------- brain --
+# The gate is delta-based (2026-12-06, QW4-3): the GNOME+Sunshine desktop
+# holds ~2 GB of the 4090 permanently, so absolute free tops out near
+# 22.5 GB and the old `> 23000 MiB` check could never pass. Require the
+# brain's own share (~18.5 GB) to come back instead: free after the stop
+# >= free with the brain running + 18000, within 120 s. Other consumers
+# (desktop, a spare-VRAM worker) cancel out in the delta.
+VRAM_DELTA_MIB=18000
+VRAM_BASE=""      # free MiB measured with the brain running (set by stop_brain)
 stop_brain() {
+  local B f i
+  B=$(free_mib)
+  [[ -n "$B" ]] || { log "cannot read VRAM baseline (nvidia-smi failed) — refusing to stop the brain"; return 1; }
+  VRAM_BASE="$B"
+  log "VRAM baseline with the brain running: ${B} MiB free"
   log "stopping the brain (compose engine)"
   $COMPOSE stop engine >/dev/null 2>&1 || true
-  local f i
+  local need=$(( B + VRAM_DELTA_MIB ))
   for i in $(seq 1 60); do
-    f=$(free_mib); (( ${f:-0} > 23000 )) && { log "VRAM freed: ${f} MiB free"; return 0; }
+    f=$(free_mib)
+    if (( ${f:-0} >= need )); then
+      log "VRAM freed: ${f} MiB free (baseline ${B} + ${VRAM_DELTA_MIB}, needed >= ${need})"
+      return 0
+    fi
     sleep 2
   done
+  log "VRAM gate failed: ${f:-?} MiB free < ${need} (baseline ${B} + ${VRAM_DELTA_MIB}) — GPU compute apps now:"
+  nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader 2>&1 | tee -a "$OUT/point.log"
   return 1
 }
 
@@ -186,7 +215,7 @@ jarvis-watchdog maintain 4h "moe-128k point $SLUG ${TARGET_MB}mb" >/dev/null 2>&
   || log "warning: could not open a watchdog maintenance window"
 
 # ------------------------------------------------------------------ run --
-stop_brain || { fail "VRAM not freed after stopping the brain (still $(free_mib) MiB free)"; exit 1; }
+stop_brain || { fail "VRAM gate: baseline ${VRAM_BASE:-?} + ${VRAM_DELTA_MIB} needed, still $(free_mib) MiB free"; exit 1; }
 
 R0=$(python3 -c "print(round(1 - $TARGET_MB/20000.0, 4))")
 
@@ -194,7 +223,7 @@ start_ft() {  # $1 = memory-ratio; sets FT_PID; 0 = ready
   local r="$1" i
   log "starting ft serve (memory-ratio=$r)"
   PATH=/home/agent/ftvenv/bin:$PATH "$FT" serve \
-    --model "$SHARD" --port 11436 --moe-strategy hybrid --moe-cache-auto \
+    --model "$SHARD" --port 11436 "${SERVE_FLAGS[@]}" \
     --max-seq-len-override 131072 --kv-reserve-tokens 131072 \
     --memory-ratio "$r" >"$FTLOG" 2>&1 &
   FT_PID=$!
