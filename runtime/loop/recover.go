@@ -2,9 +2,10 @@
 // (ELR-1, M3.1b, card ELR-32): the ops a torn checkpoint left missing are
 // rebuilt by Store.RecoverLoop, an op whose process survived the restart
 // is adopted (a watcher finishes it when the process exits), an op whose
-// process is gone is finished from its .exit file or lost, a pending op
-// is started again, and every job that ends up ready is put back in the
-// ready list.
+// process is gone is finished from its .exit file or lost, a running
+// capability op is re-attached to its Result on the durable taskreplies
+// queue (card m6-4e), a pending op is started again, and every job that
+// ends up ready is put back in the ready list.
 package loop
 
 import (
@@ -18,6 +19,7 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/tools"
 )
 
 // recoverPoll is how often the watcher of an adopted op checks whether
@@ -83,15 +85,57 @@ func (l *Loop) recoverJob(jobID string) error {
 }
 
 // recoverRunningOp disposes of one op that was running when loopd died:
+// a capability op has no process to adopt — its waiter is re-attached
+// and its Result's consumer re-established (card m6-4e); a shell op with
 // its PID known and the process alive, a watcher adopts it and finishes
 // it when the process exits; the PID missing (0) or the process gone,
 // the op is finished right away (card ELR-90).
 func (l *Loop) recoverRunningOp(jobID string, op agentjob.LoopOp) error {
+	if op.Tool == "capability" {
+		// The broker redelivers nothing: the Result is already on the
+		// durable taskreplies.<jobID> queue, so the consumer that picks
+		// it up must be re-established here, with the process-lifetime
+		// context main's publish closure uses (context.Background() is
+		// the loop's equivalent — it holds until the process exits, and
+		// when the loop's context ends nothing is done: the op stays
+		// recorded and the next restart re-attaches). A nil Conn
+		// (broker down) is not a recovery failure: the waiter below
+		// still stands and the op is re-attached on the next restart.
+		_ = l.EnsureCapConsumer(context.Background(), jobID)
+		// One waiter per op at a time: the AttachCapResult registration
+		// is keyed by op id, and recover runs once per restart
+		// (bootRecover), so this is the only attach the op ever gets in
+		// this process — a second one would replace, never duplicate, a
+		// live waiter.
+		go l.waitRecoveredCapOp(jobID, op)
+		return nil
+	}
 	if op.PID > 0 && processAlive(op.PID) {
 		go l.watchRecoveredOp(jobID, op.ID, op.PID)
 		return nil
 	}
 	return l.finishGoneOp(jobID, op.ID)
+}
+
+// waitRecoveredCapOp re-attaches the waiter of a capability op that was
+// running when loopd died (card m6-4e): the same shape as the running
+// op's original wait (the capability tool's), on a result channel
+// instead of a PID. The op's recorded deadline bounds the wait, as the
+// tool's deadline bounded the original — a record without one waits on
+// the Result alone. When the Result is routed to the waiter, the op is
+// finished through HandleOpDone with the same mapping the tool applies;
+// the cancel is a no-op after the delivery claimed the waiter, and when
+// the loop's context ends (the process exits) before that, nothing is
+// done — the op stays recorded, and the next restart re-attaches.
+func (l *Loop) waitRecoveredCapOp(jobID string, op agentjob.LoopOp) {
+	deadline := time.Time{}
+	if op.Deadline != nil {
+		deadline = *op.Deadline
+	}
+	ch, cancel := l.AttachCapResult(jobID, op.ID, deadline)
+	defer cancel()
+	r := <-ch
+	_ = l.HandleOpDone(jobID, op.ID, tools.CapabilityResultToOps(r))
 }
 
 // watchRecoveredOp polls the adopted process every recoverPoll and, when

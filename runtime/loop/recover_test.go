@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
@@ -234,6 +235,122 @@ func TestRecoverPendingOpStarts(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the runner never received the call")
+	}
+}
+
+// toolMessagesFor returns the contents of the tool messages in msgs that
+// answer tool call callID.
+func toolMessagesFor(msgs []agentjob.LoopMessage, callID string) []string {
+	var out []string
+	for _, m := range msgs {
+		if m.Role != "tool" {
+			continue
+		}
+		var tc toolContent
+		if err := json.Unmarshal(m.Content, &tc); err != nil {
+			continue
+		}
+		if tc.ToolCallID == callID {
+			out = append(out, tc.Content)
+		}
+	}
+	return out
+}
+
+// TestRecoverCapabilityOp: a running capability op is re-attached by
+// recover (card m6-4e) — no PID is adopted; a Result with status ok and
+// one artifact, delivered for the op through the router the way the
+// taskreplies consumer would, completes the op exactly once (HandleOpDone
+// with the artifact path, the op done) and the waiter is then
+// unregistered (a redelivery is dropped).
+func TestRecoverCapabilityOp(t *testing.T) {
+	eng := fake.New(1)
+	l, store := recoverSetup(t, eng, "call_1", "capability", agentjob.OpRunning, 0)
+	if err := l.Recover([]string{tickJobID}); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	op, err := store.GetOp(tickJobID, "call_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.Status != agentjob.OpRunning {
+		t.Fatalf("op is %q after Recover, want running (the waiter is attached, nothing finished it)", op.Status)
+	}
+	errc := make(chan error, 1)
+	go func() {
+		errc <- l.deliverCapResults(tickJobID, queue.Result{
+			CorrelationID: "call_1", Status: queue.ResultOK,
+			Summary: "one image", Worker: "image.generate@gpu",
+			Artifacts: []string{"/artifacts/j1/out.png"},
+		})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		op, err := store.GetOp(tickJobID, "call_1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if op.Status == agentjob.OpDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("op is %q after its Result, want done", op.Status)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := <-errc; err != nil {
+		t.Fatalf("delivery: %v", err)
+	}
+	msgs, err := store.Messages(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := toolMessagesFor(msgs, "call_1")
+	if len(got) != 1 {
+		t.Fatalf("%d tool messages for the op, want 1", len(got))
+	}
+	if !strings.Contains(got[0], "/artifacts/j1/out.png") {
+		t.Errorf("tool message lacks the artifact path: %s", got[0])
+	}
+	// The waiter is unregistered after the delivery: a second Result for
+	// the same op finds no waiter, is dropped (nil), and adds no second
+	// tool message.
+	if err := l.deliverCapResults(tickJobID, queue.Result{CorrelationID: "call_1", Status: queue.ResultOK}); err != nil {
+		t.Fatalf("redelivery: %v", err)
+	}
+	msgs, err = store.Messages(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolMessagesFor(msgs, "call_1"); len(got) != 1 {
+		t.Errorf("%d tool messages after the redelivery, want 1", len(got))
+	}
+}
+
+// TestRecoverCapabilityOpNoResult: no Result arrives before the loop's
+// context ends (the test finishes, the process would exit): HandleOpDone
+// never runs — no tool message, the op stays recorded as running — and
+// nothing panics (card m6-4e).
+func TestRecoverCapabilityOpNoResult(t *testing.T) {
+	eng := fake.New(1)
+	l, store := recoverSetup(t, eng, "call_1", "capability", agentjob.OpRunning, 0)
+	if err := l.Recover([]string{tickJobID}); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond) // no delivery: the waiter just waits
+	op, err := store.GetOp(tickJobID, "call_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.Status != agentjob.OpRunning {
+		t.Errorf("op is %q without its Result, want running", op.Status)
+	}
+	msgs, err := store.Messages(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolMessagesFor(msgs, "call_1"); len(got) != 0 {
+		t.Errorf("HandleOpDone ran without a Result: %v", got)
 	}
 }
 
