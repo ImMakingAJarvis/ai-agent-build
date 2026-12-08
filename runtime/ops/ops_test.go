@@ -261,6 +261,133 @@ func TestProgressCallback(t *testing.T) {
 	}
 }
 
+// TestHeartbeatHung (card M8.4b): an op that emits a few progress ticks
+// and then goes silent for one Heartbeat is hung — the watchdog cancels
+// its context and it ends as a timeout carrying the hung reason, well
+// under a second.
+func TestHeartbeatHung(t *testing.T) {
+	tool := &fakeTool{spec: Spec{Name: "silent", Class: Normal}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		for i := 0; i < 3; i++ {
+			progress()
+			select {
+			case <-time.After(5 * time.Millisecond):
+			case <-ctx.Done():
+				return Result{}
+			}
+		}
+		<-ctx.Done() // silent from here on: the watchdog must kill us
+		return Result{}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry:  NewRegistry(tool),
+		Heartbeat: 50 * time.Millisecond,
+		OnDone:    func(jobID, opID string, res Result) { doneCh <- res },
+	}
+
+	started := time.Now()
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "silent"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	res := waitDone(t, doneCh)
+	if el := time.Since(started); el >= time.Second {
+		t.Fatalf("hung op took %v to end, want well under a second", el)
+	}
+	if res.Status != agentjob.OpTimeout {
+		t.Fatalf("got %+v, want status %q", res, agentjob.OpTimeout)
+	}
+	if want := "hung: no output for 50ms"; res.Error != want {
+		t.Fatalf("error %q, want %q", res.Error, want)
+	}
+}
+
+// TestHeartbeatKeptAlive (card M8.4b): progress ticks faster than
+// Heartbeat keep the silence timer re-armed, so an op that talks
+// continuously for 3x Heartbeat ends done.
+func TestHeartbeatKeptAlive(t *testing.T) {
+	tool := &fakeTool{spec: Spec{Name: "chatty", Class: Normal}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		for i := 0; i < 30; i++ { // 30 x 5 ms = 150 ms = 3x the 50 ms heartbeat
+			progress()
+			select {
+			case <-time.After(5 * time.Millisecond):
+			case <-ctx.Done():
+				return Result{}
+			}
+		}
+		return Result{Status: agentjob.OpDone}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry:  NewRegistry(tool),
+		Heartbeat: 50 * time.Millisecond,
+		OnDone:    func(jobID, opID string, res Result) { doneCh <- res },
+	}
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "chatty"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	res := waitDone(t, doneCh)
+	if res.Status != agentjob.OpDone {
+		t.Fatalf("got %+v, want status %q (ticks keep the op alive)", res, agentjob.OpDone)
+	}
+}
+
+// TestHeartbeatCancelWins (card M8.4b): a user Cancel that lands before
+// any silence ends the op cancelled, not as a hung timeout.
+func TestHeartbeatCancelWins(t *testing.T) {
+	tool := &fakeTool{spec: Spec{Name: "hang", Class: Normal}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		<-ctx.Done()
+		return Result{}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry:  NewRegistry(tool),
+		Heartbeat: 200 * time.Millisecond,
+		OnDone:    func(jobID, opID string, res Result) { doneCh <- res },
+	}
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "hang"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitRunning(t, r, "op1")
+	if !r.Cancel("op1") {
+		t.Fatal("Cancel returned false for a running op")
+	}
+	res := waitDone(t, doneCh)
+	if res.Status != agentjob.OpCancelled {
+		t.Fatalf("got %+v, want status %q (cancel landed before the silence)", res, agentjob.OpCancelled)
+	}
+}
+
+// TestHeartbeatExemptsLong (card M8.4b): a Long-class op is exempt from
+// the heartbeat — it may stay silent past the heartbeat and still ends
+// done (M8.5's stall rule governs those).
+func TestHeartbeatExemptsLong(t *testing.T) {
+	tool := &fakeTool{spec: Spec{Name: "long", Class: Long}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		select {
+		case <-time.After(150 * time.Millisecond): // 3x the 50 ms heartbeat, silent
+		case <-ctx.Done():
+			return Result{}
+		}
+		return Result{Status: agentjob.OpDone, Output: "long"}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry:  NewRegistry(tool),
+		Heartbeat: 50 * time.Millisecond,
+		OnDone:    func(jobID, opID string, res Result) { doneCh <- res },
+	}
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "long"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	res := waitDone(t, doneCh)
+	if res.Status != agentjob.OpDone {
+		t.Fatalf("got %+v, want status %q (Long is exempt from the heartbeat)", res, agentjob.OpDone)
+	}
+}
+
 // TestSpecsSorted: Specs returns every registered spec, sorted by name.
 func TestSpecsSorted(t *testing.T) {
 	reg := NewRegistry(
