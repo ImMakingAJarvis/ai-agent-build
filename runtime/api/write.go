@@ -115,7 +115,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 
 // handleCancel serves POST /v1/tasks/{id}/cancel: it cancels every
 // running op of the job through the Runner, then takes the job to the
-// then-state (card ELR-114). The optional body is
+// then-state (card ELR-114) — and the same cancel cascades to the whole
+// task tree: every descendant lands in the same then-state (card
+// m8-4f). The optional body is
 // {"then": "stop" | "pause" | "restart"}; an empty body is a plain
 // cancel (stop). stop parks the job — the store's parked status (the
 // plan's "stopped/parked"): out of the active queue, its ready
@@ -126,11 +128,11 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 // the target status directly, so a signal never misses. Unknown id is
 // 404; a job that is already stopped or finished is a 200 no-op — a
 // cancel that lands after a clean finish must not touch a done, failed
-// or skipped job (Store.Stop's rule); an unknown then is 400.
+// or skipped job (Store.Stop's rule) — the same rule applies to every
+// descendant in the cascade; an unknown then is 400.
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	job, err := s.deps.Store.Get(id)
-	if err != nil {
+	if _, err := s.deps.Store.Get(id); err != nil {
 		notFound(w)
 		return
 	}
@@ -160,11 +162,62 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "unknown then %q (want stop, pause or restart)", then)
 		return
 	}
+	if err := s.cancelJob(id, target); err != nil {
+		httpError(w, http.StatusInternalServerError, "cancel: %v", err)
+		return
+	}
+	// The cancel cascades to the whole task tree (card m8-4f): walk the
+	// descendants breadth-first and cancel each one with the same
+	// target. cancelJob no-ops a job that is already stopped or
+	// finished, so a cancel that lands after a clean finish touches
+	// nothing; seen keeps a corrupt parent link from looping the walk.
+	queue := []string{id}
+	seen := map[string]bool{id: true}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		kids, err := s.deps.Store.Children(cur)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "children: %v", err)
+			return
+		}
+		for _, k := range kids {
+			if seen[k.ID] {
+				continue
+			}
+			seen[k.ID] = true
+			queue = append(queue, k.ID)
+			if err := s.cancelJob(k.ID, target); err != nil {
+				httpError(w, http.StatusInternalServerError, "cancel: %v", err)
+				return
+			}
+		}
+	}
+	job, err := s.deps.Store.Get(id)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "get: %v", err)
+		return
+	}
+	s.writeJSON(w, map[string]any{"id": id, "status": job.Status})
+}
+
+// cancelJob cancels one job of a cancel: it cancels every running op of
+// the job through the Runner, then lands the job in the target status
+// (card m8-4f). target is the then-state — Parked (stop), Paused (pause)
+// or Ready (restart) — reached through the store's signal methods
+// (Stop/Pause/Restart) with a direct SetStatus fallback, so a signal
+// never misses a job the method does not reach. An unknown job is an
+// error; a job that is already parked, done, failed or skipped is a
+// no-op.
+func (s *Server) cancelJob(id string, target string) error {
+	job, err := s.deps.Store.Get(id)
+	if err != nil {
+		return err
+	}
 	if s.deps.Runner != nil {
 		jobOps, err := s.deps.Store.Ops(id)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, "ops: %v", err)
-			return
+			return err
 		}
 		for _, op := range jobOps {
 			if op.Status == agentjob.OpRunning {
@@ -172,48 +225,38 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	status := job.Status
-	switch status {
+	switch job.Status {
 	case agentjob.Parked, agentjob.Done, agentjob.Failed, agentjob.Skipped:
 		// Already stopped or finished: the cancel changes nothing.
+		return nil
 	default:
-		// apply lands the job in the target status: the store's signal
-		// method first, then the real status is checked and a direct
-		// SetStatus finishes the job at the target when the method did
-		// not reach it — Stop/Pause refuse a job that is not running,
-		// and Restart silently no-ops on one.
-		apply := func() (string, error) {
-			switch then {
-			case "stop":
-				_ = s.deps.Store.Stop(id)
-			case "pause":
-				_ = s.deps.Store.Pause(id)
-			case "restart":
-				_ = s.deps.Store.Restart(id)
-			}
-			cur, err := s.deps.Store.Get(id)
-			if err != nil {
-				return "", err
-			}
-			switch cur.Status {
-			case target, agentjob.Parked, agentjob.Done, agentjob.Failed, agentjob.Skipped:
-				// Already at the target — or finished while the signal
-				// was in flight: leave it where it is.
-				return cur.Status, nil
-			}
-			st := cur.State
-			st.Status = target
-			if err := s.deps.Store.SetStatus(id, st); err != nil {
-				return "", err
-			}
-			return target, nil
+		// Lands the job in the target status: the store's signal method
+		// first, then the real status is checked and a direct SetStatus
+		// finishes the job at the target when the method did not reach
+		// it — Stop/Pause refuse a job that is not running, and Restart
+		// silently no-ops on one.
+		switch target {
+		case agentjob.Parked:
+			_ = s.deps.Store.Stop(id)
+		case agentjob.Paused:
+			_ = s.deps.Store.Pause(id)
+		case agentjob.Ready:
+			_ = s.deps.Store.Restart(id)
 		}
-		if status, err = apply(); err != nil {
-			httpError(w, http.StatusInternalServerError, "set status: %v", err)
-			return
+		cur, err := s.deps.Store.Get(id)
+		if err != nil {
+			return err
 		}
+		switch cur.Status {
+		case target, agentjob.Parked, agentjob.Done, agentjob.Failed, agentjob.Skipped:
+			// Already at the target — or finished while the signal was
+			// in flight: leave it where it is.
+			return nil
+		}
+		st := cur.State
+		st.Status = target
+		return s.deps.Store.SetStatus(id, st)
 	}
-	s.writeJSON(w, map[string]any{"id": id, "status": status})
 }
 
 // handleAddMessage serves POST /v1/tasks/{id}/messages: {"text":..} is

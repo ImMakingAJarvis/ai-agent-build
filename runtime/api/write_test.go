@@ -314,6 +314,143 @@ func TestCancelThenUnknown400(t *testing.T) {
 	}
 }
 
+// ingestTree ingests a three-level task tree root -> child -> grand.
+func ingestTree(t *testing.T, store *agentjob.Store) {
+	t.Helper()
+	for _, sp := range []agentjob.Spec{
+		{ID: "root", Title: "r", Instructions: "i"},
+		{ID: "child", Title: "c", Instructions: "i", ParentID: "root"},
+		{ID: "grand", Title: "g", Instructions: "i", ParentID: "child"},
+	} {
+		if _, err := store.Ingest(sp); err != nil {
+			t.Fatalf("ingest %s: %v", sp.ID, err)
+		}
+	}
+}
+
+// TestCancelCascadesToDescendants: cancelling the root of a three-level
+// tree cancels the whole tree — the child's running op is cancelled and
+// every descendant lands in the same then-state as the root (card
+// m8-4f). The grandchild is ready (not started): its cancel must take
+// the direct SetStatus fallback, not Store.Stop.
+func TestCancelCascadesToDescendants(t *testing.T) {
+	store, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	ingestTree(t, store)
+	for _, id := range []string{"root", "child"} {
+		if err := store.SetStatus(id, agentjob.State{Status: agentjob.Running}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.PutOp("child", agentjob.LoopOp{ID: "op1", Tool: "hang", Status: agentjob.OpRunning}); err != nil {
+		t.Fatal(err)
+	}
+	doneCh := make(chan ops.Result, 1)
+	runner := &ops.Runner{
+		Registry: ops.NewRegistry(hangTool{}),
+		Timeouts: map[ops.Class]time.Duration{ops.Normal: 10 * time.Second},
+		OnDone:   func(jobID, opID string, res ops.Result) { doneCh <- res },
+	}
+	if err := runner.Start(ops.Call{JobID: "child", OpID: "op1", Name: "hang"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitRunningOp(t, runner, "op1")
+
+	s := New(Deps{Store: store, Runner: runner, Token: testToken})
+	rec := postWithToken(t, s.Handler(), "/v1/tasks/root/cancel", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal: %v (body %s)", err, rec.Body.String())
+	}
+	if body.ID != "root" || body.Status != agentjob.Parked {
+		t.Fatalf("response = %+v, want the root parked", body)
+	}
+	select {
+	case res := <-doneCh:
+		if res.Status != agentjob.OpCancelled {
+			t.Fatalf("op result = %+v, want status %q", res, agentjob.OpCancelled)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("OnDone did not arrive after the cancel")
+	}
+	for _, id := range []string{"root", "child", "grand"} {
+		job, err := store.Get(id)
+		if err != nil {
+			t.Fatalf("get %s: %v", id, err)
+		}
+		if job.Status != agentjob.Parked {
+			t.Fatalf("%s status = %q, want %q (stop cascades to the whole tree)", id, job.Status, agentjob.Parked)
+		}
+	}
+}
+
+// TestCancelCascadeLeavesFinishedDescendants: a cancel that lands after
+// a descendant finished cleanly must not touch the finished job — the
+// rest of the tree still cascades (card m8-4f).
+func TestCancelCascadeLeavesFinishedDescendants(t *testing.T) {
+	s, store := newTestServer(t)
+	ingestTree(t, store)
+	for _, id := range []string{"root", "grand"} {
+		if err := store.SetStatus(id, agentjob.State{Status: agentjob.Running}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetStatus("child", agentjob.State{Status: agentjob.Done}); err != nil {
+		t.Fatal(err)
+	}
+	rec := postWithToken(t, s.Handler(), "/v1/tasks/root/cancel", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	for id, want := range map[string]string{
+		"root":  agentjob.Parked,
+		"child": agentjob.Done, // finished: the cascade leaves it where it is
+		"grand": agentjob.Parked,
+	} {
+		job, err := store.Get(id)
+		if err != nil {
+			t.Fatalf("get %s: %v", id, err)
+		}
+		if job.Status != want {
+			t.Fatalf("%s status = %q, want %q", id, job.Status, want)
+		}
+	}
+}
+
+// TestCancelThenPauseCascades: {"then":"pause"} on the root parks no
+// one — every descendant of the running tree comes out paused, like the
+// root (card m8-4f).
+func TestCancelThenPauseCascades(t *testing.T) {
+	s, store := newTestServer(t)
+	ingestTree(t, store)
+	for _, id := range []string{"root", "child", "grand"} {
+		if err := store.SetStatus(id, agentjob.State{Status: agentjob.Running}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := postWithToken(t, s.Handler(), "/v1/tasks/root/cancel", `{"then":"pause"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	for _, id := range []string{"root", "child", "grand"} {
+		job, err := store.Get(id)
+		if err != nil {
+			t.Fatalf("get %s: %v", id, err)
+		}
+		if job.Status != agentjob.Paused {
+			t.Fatalf("%s status = %q, want %q (pause cascades to the whole tree)", id, job.Status, agentjob.Paused)
+		}
+	}
+}
+
 func TestMessageAppended(t *testing.T) {
 	s, store := newTestServer(t)
 	if _, err := store.Ingest(agentjob.Spec{ID: "j1", Title: "j", Instructions: "i"}); err != nil {
