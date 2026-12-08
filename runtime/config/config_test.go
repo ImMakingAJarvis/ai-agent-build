@@ -1145,3 +1145,55 @@ func TestMemoryCapNegative(t *testing.T) {
 		t.Errorf("Validate() = %v, want an error naming memory.cap_mb", err)
 	}
 }
+
+// TestErrorSideTaskConfig (card m8-2a, M8.2): Default carries the three
+// error side-task knobs and validates; a YAML that sets all three
+// round-trips them; Validate rejects an unknown on_error (naming the
+// value) and an error_repeat of 0 (naming the key).
+func TestErrorSideTaskConfig(t *testing.T) {
+	c := Default()
+	if got, want := c.OnError, "side_task"; got != want {
+		t.Errorf("OnError = %q, want %q", got, want)
+	}
+	if got, want := c.ErrorInlineBytes, 2048; got != want {
+		t.Errorf("ErrorInlineBytes = %d, want %d", got, want)
+	}
+	if got, want := c.ErrorRepeat, 2; got != want {
+		t.Errorf("ErrorRepeat = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with the error side-task knobs does not validate: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("on_error: off\nerror_inline_bytes: 4096\nerror_repeat: 3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.OnError, "off"; got != want {
+		t.Errorf("OnError = %q, want %q", got, want)
+	}
+	if got, want := c.ErrorInlineBytes, 4096; got != want {
+		t.Errorf("ErrorInlineBytes = %d, want %d", got, want)
+	}
+	if got, want := c.ErrorRepeat, 3; got != want {
+		t.Errorf("ErrorRepeat = %d, want %d", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil for the error side-task overlay", err)
+	}
+
+	bad := Default()
+	bad.OnError = "bogus"
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "bogus") {
+		t.Errorf("Validate() with on_error bogus = %v, want an error naming the value", err)
+	}
+	bad = Default()
+	bad.ErrorRepeat = 0
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "error_repeat") {
+		t.Errorf("Validate() with error_repeat 0 = %v, want an error naming error_repeat", err)
+	}
+}

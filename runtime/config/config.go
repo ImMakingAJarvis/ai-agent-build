@@ -46,14 +46,23 @@ type Config struct {
 	InlineWaitMS       int `yaml:"inline_wait_ms"`
 	// SuspendGraceMs is how long a running tick may finish before a
 	// suspend preempts it (card M6.2a): 0 preempts at once.
-	SuspendGraceMs     int `yaml:"suspend_grace_ms"`
-	SpillBytes         int `yaml:"spill_bytes"`
-	MaxTicks           int `yaml:"max_ticks"`
-	MaxTaskTokens      int `yaml:"max_task_tokens"`
-	MaxBadReplies      int `yaml:"max_bad_replies"`
-	RepeatWarn         int `yaml:"repeat_warn"`
-	RepeatFail         int `yaml:"repeat_fail"`
-	MaxAcceptanceFails int `yaml:"max_acceptance_fails"`
+	SuspendGraceMs int `yaml:"suspend_grace_ms"`
+	SpillBytes     int `yaml:"spill_bytes"`
+	MaxTicks       int `yaml:"max_ticks"`
+	MaxTaskTokens  int `yaml:"max_task_tokens"`
+	MaxBadReplies  int `yaml:"max_bad_replies"`
+	RepeatWarn     int `yaml:"repeat_warn"`
+	RepeatFail     int `yaml:"repeat_fail"`
+	// Error side-task knobs (card m8-2a, M8.2): a failed or timed-out op
+	// whose error text is longer than ErrorInlineBytes, or whose identical
+	// call has now failed ErrorRepeat times, is offloaded to a fix child
+	// (the M8.1 spawn path) instead of inlined into the parent's context.
+	// OnError selects the behaviour: "side_task" offloads, "off" keeps the
+	// existing inline spill path.
+	OnError            string `yaml:"on_error"`
+	ErrorInlineBytes   int    `yaml:"error_inline_bytes"`
+	ErrorRepeat        int    `yaml:"error_repeat"`
+	MaxAcceptanceFails int    `yaml:"max_acceptance_fails"`
 	// MaxStopBlocks is how many consecutive Stop hook blocks a task may
 	// survive before the loop finishes it as failed with the hook's
 	// last reason (card ELR-132, M4.9c) — a hook that never lets go
@@ -256,6 +265,12 @@ func Default() Config {
 	c.MaxBadReplies = 3
 	c.RepeatWarn = 3
 	c.RepeatFail = 5
+	// Error side-task (card m8-2a, M8.2): on by default — a big or
+	// repeated tool error becomes a fix child with one short status line
+	// in the parent's context, the error text itself saved to a handle.
+	c.OnError = "side_task"
+	c.ErrorInlineBytes = 2048
+	c.ErrorRepeat = 2
 	c.MaxAcceptanceFails = 5
 	c.MaxStopBlocks = 5
 	c.AfterEditTimeoutSeconds = 300
@@ -454,6 +469,19 @@ func (c Config) Validate() error {
 	}
 	if c.RepeatFail < 0 {
 		return fmt.Errorf("repeat_fail: %d is negative", c.RepeatFail)
+	}
+	// Error side-task (card m8-2a, M8.2): on_error must name a known
+	// behaviour; error_inline_bytes 0 is legal (every error overflows),
+	// negative is not; error_repeat counts identical failing calls, so at
+	// least 1.
+	if c.OnError != "off" && c.OnError != "side_task" {
+		return fmt.Errorf("on_error: %q must be off or side_task", c.OnError)
+	}
+	if c.ErrorInlineBytes < 0 {
+		return fmt.Errorf("error_inline_bytes: %d is negative", c.ErrorInlineBytes)
+	}
+	if c.ErrorRepeat < 1 {
+		return fmt.Errorf("error_repeat: %d must be at least 1", c.ErrorRepeat)
 	}
 	if c.MaxAcceptanceFails < 0 {
 		return fmt.Errorf("max_acceptance_fails: %d is negative", c.MaxAcceptanceFails)
