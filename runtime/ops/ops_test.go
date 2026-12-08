@@ -468,6 +468,172 @@ func TestHeartbeatExemptsLong(t *testing.T) {
 	}
 }
 
+// TestStallKillsSilentLong (card M8.5a): a Long op that emits a few
+// progress ticks and then goes silent for one Stall is stalled — the
+// watchdog cancels its context and it ends as a timeout carrying the
+// stalled reason.
+func TestStallKillsSilentLong(t *testing.T) {
+	tool := &fakeTool{spec: Spec{Name: "long", Class: Long}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		for i := 0; i < 3; i++ {
+			progress()
+			select {
+			case <-time.After(5 * time.Millisecond):
+			case <-ctx.Done():
+				return Result{}
+			}
+		}
+		<-ctx.Done() // silent from here on: the stall watchdog must kill us
+		return Result{}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry: NewRegistry(tool),
+		Stall:    100 * time.Millisecond,
+		OnDone:   func(jobID, opID string, res Result) { doneCh <- res },
+	}
+
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "long"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	res := waitDone(t, doneCh)
+	if res.Status != agentjob.OpTimeout {
+		t.Fatalf("got %+v, want status %q", res, agentjob.OpTimeout)
+	}
+	if want := "stalled: no progress for 100ms"; res.Error != want {
+		t.Fatalf("error %q, want %q", res.Error, want)
+	}
+}
+
+// TestStallKeptAliveByTicks (card M8.5a): a Long op that keeps ticking
+// faster than Stall is not killed by duration — it is still running
+// after two full Stall windows have passed.
+func TestStallKeptAliveByTicks(t *testing.T) {
+	tool := &fakeTool{spec: Spec{Name: "long", Class: Long}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		for i := 0; i < 30; i++ { // 30 x 20 ms = 600 ms, ticking every 20 ms
+			progress()
+			select {
+			case <-time.After(20 * time.Millisecond):
+			case <-ctx.Done():
+				return Result{}
+			}
+		}
+		return Result{Status: agentjob.OpDone}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry: NewRegistry(tool),
+		Stall:    100 * time.Millisecond,
+		OnDone:   func(jobID, opID string, res Result) { doneCh <- res },
+	}
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "long"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// Two full Stall windows have passed; the ticking op must still be
+	// running — stall, not duration, is what kills a Long op.
+	time.Sleep(250 * time.Millisecond)
+	if !r.Cancel("op1") {
+		t.Fatal("Cancel returned false: the ticking Long op died early")
+	}
+	res := waitDone(t, doneCh)
+	if res.Status != agentjob.OpCancelled {
+		t.Fatalf("got %+v, want cancelled (we cancelled a still-running op)", res)
+	}
+}
+
+// TestStallCancelWins (card M8.5a): a user Cancel of a Long op that
+// lands before the stall window ends the op cancelled, not as a stalled
+// timeout.
+func TestStallCancelWins(t *testing.T) {
+	tool := &fakeTool{spec: Spec{Name: "long", Class: Long}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		<-ctx.Done()
+		return Result{}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry: NewRegistry(tool),
+		Stall:    300 * time.Millisecond,
+		OnDone:   func(jobID, opID string, res Result) { doneCh <- res },
+	}
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "long"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitRunning(t, r, "op1")
+	if !r.Cancel("op1") {
+		t.Fatal("Cancel returned false for a running op")
+	}
+	res := waitDone(t, doneCh)
+	if res.Status != agentjob.OpCancelled {
+		t.Fatalf("got %+v, want status %q (cancel landed before the stall)", res, agentjob.OpCancelled)
+	}
+}
+
+// TestStallExemptsNonLong (card M8.5a): a silent quick/normal op is
+// untouched by the stall rule — its own deadline governs it, not Stall
+// (the M8.4b heartbeat is its other watchdog). The op's 400 ms deadline
+// is longer than the 100 ms Stall, so if the stall rule applied it would
+// end at 100 ms with the stalled reason; it must not.
+func TestStallExemptsNonLong(t *testing.T) {
+	tool := &fakeTool{spec: Spec{Name: "quick", Class: Quick}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		<-ctx.Done()
+		return Result{}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry: NewRegistry(tool),
+		Timeouts: map[Class]time.Duration{Quick: 400 * time.Millisecond},
+		Stall:    100 * time.Millisecond,
+		OnDone:   func(jobID, opID string, res Result) { doneCh <- res },
+	}
+
+	started := time.Now()
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "quick"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	res := waitDone(t, doneCh)
+	if res.Status != agentjob.OpTimeout {
+		t.Fatalf("got %+v, want status %q (the op's own deadline governs it)", res, agentjob.OpTimeout)
+	}
+	if strings.Contains(res.Error, "stalled") {
+		t.Fatalf("silent non-Long op was killed by the stall rule: %q", res.Error)
+	}
+	if el := time.Since(started); el < 350*time.Millisecond {
+		t.Fatalf("op ended after %v, before its 400 ms deadline — the stall rule touched it", el)
+	}
+}
+
+// TestStallOffRunsUntilCancelled (card M8.5a): with Stall unset, a
+// silent Long op has no watchdog — it survives past where a stall
+// window would have fired and runs until it is cancelled.
+func TestStallOffRunsUntilCancelled(t *testing.T) {
+	tool := &fakeTool{spec: Spec{Name: "long", Class: Long}}
+	tool.run = func(ctx context.Context, c Call, progress func()) Result {
+		<-ctx.Done()
+		return Result{}
+	}
+	doneCh := make(chan Result, 1)
+	r := &Runner{
+		Registry: NewRegistry(tool), // Stall: 0 (off)
+		OnDone:   func(jobID, opID string, res Result) { doneCh <- res },
+	}
+	if err := r.Start(Call{JobID: "j1", OpID: "op1", Name: "long"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// Silent well past a 100 ms stall window; with Stall off nothing
+	// may have killed it.
+	time.Sleep(150 * time.Millisecond)
+	if !r.Cancel("op1") {
+		t.Fatal("Cancel returned false: a silent Long op with Stall off died early")
+	}
+	res := waitDone(t, doneCh)
+	if res.Status != agentjob.OpCancelled {
+		t.Fatalf("got %+v, want status %q", res, agentjob.OpCancelled)
+	}
+}
+
 // TestSpecsSorted: Specs returns every registered spec, sorted by name.
 func TestSpecsSorted(t *testing.T) {
 	reg := NewRegistry(

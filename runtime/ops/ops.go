@@ -6,7 +6,7 @@
 // A Tool's Run blocks until the tool finishes; the Runner makes it
 // asynchronous. Each running op has one context: a deadline (the
 // call's own Timeout if set, else the class default from Runner.Timeouts)
-// or, for class Long, no deadline at all — the stall rule (card M8.5)
+// or, for class Long, no deadline at all — the stall rule (card M8.5a)
 // governs those instead. Hitting the deadline reports Status timeout,
 // Runner.Cancel reports cancelled, a panic inside Run is recovered and
 // reported as failed. Statuses use the agentjob op constants.
@@ -39,8 +39,8 @@ import (
 )
 
 // Class is a tool's size class, as declared in its Spec. The Runner maps
-// the class to the default deadline; Long runs without one (M8.5 adds the
-// stall rule).
+// the class to the default deadline; Long runs without one (M8.5a adds
+// the stall rule).
 type Class string
 
 const (
@@ -59,6 +59,11 @@ type Spec struct {
 	Class       Class
 	ExpectFast  bool
 	NeedsGPU    bool
+	// Resumable marks a tool whose work can be re-run after a daemon
+	// restart and continue from its on-disk state (a download resumes
+	// from its partial file): Recover restarts a running resumable op
+	// instead of reporting it lost (card M8.5c).
+	Resumable bool
 }
 
 // Call is one tool invocation. Name selects the tool in the Registry.
@@ -139,6 +144,12 @@ type Runner struct {
 	// before its watchdog cancels it and reports it as a hung timeout
 	// (card M8.4b). Zero is off — today's behavior.
 	Heartbeat time.Duration
+	// Stall, when > 0, is how long a Long op may make no progress before
+	// its watchdog cancels it and reports it as a stalled timeout. A
+	// Long op has no duration deadline, so only silence kills it — a
+	// Long op that keeps ticking runs as long as it takes (card M8.5a).
+	// Zero is off — today's behavior: a Long op runs until cancelled.
+	Stall time.Duration
 	// Lease, when set, is checked out by Start for every op whose Spec
 	// marks NeedsGPU: it is called with the op's context before the tool
 	// runs and must return release, the function that frees the unit.
@@ -158,13 +169,15 @@ type Runner struct {
 // identifies this Start, so a late finish cannot un-register a newer op
 // that re-used the same OpID. release frees the op's GPU lease (M8.4e),
 // nil when the op holds none. hung records that the heartbeat watchdog
-// cancelled this op for silence (M8.4b); stop is the watchdog's exit
-// signal, closed by finish.
+// cancelled this op for silence (M8.4b); stalled records that the stall
+// watchdog killed this Long op for making no progress (M8.5a); stop is
+// the watchdog's exit signal, closed by finish.
 type run struct {
 	cancel  context.CancelFunc
 	release func()
 	nonce   int
 	hung    bool
+	stalled bool
 	stop    chan struct{}
 }
 
@@ -172,12 +185,14 @@ type run struct {
 // tool name is an error and starts nothing.
 //
 // The op's deadline is c.Timeout when it is > 0, else Timeouts[class];
-// for class Long there is no deadline (card M8.5 adds the stall rule).
+// for class Long there is no deadline (card M8.5a adds the stall rule).
 // The result — with Status timeout when the deadline passed, cancelled
 // when Cancel was called, failed with the panic text when Run panicked —
 // is delivered through OnDone. With Heartbeat set and the class not Long,
 // an op silent for one Heartbeat ends as a timeout with the hung reason
-// instead (card M8.4b).
+// instead (card M8.4b). With Stall set and the class Long, an op silent
+// for one Stall ends as a timeout with the stalled reason instead — a
+// Long op that keeps ticking runs as long as it takes (card M8.5a).
 func (r *Runner) Start(c Call) error {
 	tool, ok := r.Registry.Get(c.Name)
 	if !ok {
@@ -199,11 +214,18 @@ func (r *Runner) Start(c Call) error {
 		}
 	}
 
-	// M8.4b: a non-Long op with a Heartbeat runs under a watchdog. rearm
-	// carries the tool's progress ticks to it; stop closes when the op
-	// ends, so the watchdog never outlives its op.
+	// M8.4b: a non-Long op with a Heartbeat runs under a watchdog;
+	// M8.5a: a Long op with a Stall runs under the same shape of
+	// watchdog, armed for Stall and re-armed on every progress tick, so
+	// a Long op is killed for making no progress, never for running
+	// long. rearm carries the tool's progress ticks to it; stop closes
+	// when the op ends, so the watchdog never outlives its op.
 	var rearm, stop chan struct{}
-	if r.Heartbeat > 0 && spec.Class != Long {
+	switch {
+	case r.Heartbeat > 0 && spec.Class != Long:
+		rearm = make(chan struct{}, 1)
+		stop = make(chan struct{})
+	case r.Stall > 0 && spec.Class == Long:
 		rearm = make(chan struct{}, 1)
 		stop = make(chan struct{})
 	}
@@ -218,7 +240,11 @@ func (r *Runner) Start(c Call) error {
 	r.mu.Unlock()
 
 	if stop != nil {
-		go r.heartbeat(c.OpID, nonce, cancel, rearm, stop)
+		if spec.Class == Long {
+			go r.stall(c.OpID, nonce, cancel, rearm, stop)
+		} else {
+			go r.heartbeat(c.OpID, nonce, cancel, rearm, stop)
+		}
 	}
 
 	go func() {
@@ -228,12 +254,20 @@ func (r *Runner) Start(c Call) error {
 			case errors.Is(err, context.DeadlineExceeded):
 				res.Status = agentjob.OpTimeout
 			case errors.Is(err, context.Canceled):
-				if r.hung(c.OpID, nonce) {
-					// The watchdog cancelled this op for silence: a
-					// timeout with the hung reason, not a user cancel.
+				switch {
+				case r.hung(c.OpID, nonce):
+					// The heartbeat watchdog cancelled this op for
+					// silence: a timeout with the hung reason, not a
+					// user cancel.
 					res.Status = agentjob.OpTimeout
 					res.Error = "hung: no output for " + r.Heartbeat.String()
-				} else {
+				case r.stalled(c.OpID, nonce):
+					// The stall watchdog cancelled this Long op for
+					// making no progress: a timeout with the stalled
+					// reason, not a user cancel.
+					res.Status = agentjob.OpTimeout
+					res.Error = "stalled: no progress for " + r.Stall.String()
+				default:
 					res.Status = agentjob.OpCancelled
 				}
 			}
@@ -329,6 +363,16 @@ func (r *Runner) hung(opID string, nonce int) bool {
 	return ok && cur.nonce == nonce && cur.hung
 }
 
+// stalled reports whether this Start's stall watchdog fired (the op was
+// marked stalled for making no progress). It must be read before finish
+// deletes the entry.
+func (r *Runner) stalled(opID string, nonce int) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cur, ok := r.runs[opID]
+	return ok && cur.nonce == nonce && cur.stalled
+}
+
 // heartbeat is the M8.4b watchdog for one op: a timer armed for
 // Heartbeat, re-armed on every progress tick on rearm. When the timer
 // fires the op is hung — the run entry is marked hung and the op's
@@ -367,9 +411,49 @@ func (r *Runner) heartbeat(opID string, nonce int, cancel context.CancelFunc, re
 	}
 }
 
+// stall is the M8.5a watchdog for one Long op: a timer armed for Stall,
+// re-armed on every progress tick on rearm. When the timer fires the op
+// has made no progress for a full Stall — the run entry is marked
+// stalled and the op's context cancelled, so its result ends as a
+// timeout with the stalled reason. A Long op that keeps ticking is
+// re-armed on every tick and runs as long as it takes. It exits when
+// stop closes (the op ended) or right after it fires; finish closes
+// stop, so it never leaks.
+func (r *Runner) stall(opID string, nonce int, cancel context.CancelFunc, rearm, stop chan struct{}) {
+	timer := time.NewTimer(r.Stall)
+	defer timer.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-rearm:
+			// A tick: the op is still making progress, re-arm the timer.
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(r.Stall)
+		case <-timer.C:
+			// No progress for one Stall: stalled. Mark this Start's
+			// entry — the nonce keeps a re-used OpID from being
+			// mis-marked — and cancel the op's context.
+			r.mu.Lock()
+			if cur, ok := r.runs[opID]; ok && cur.nonce == nonce {
+				cur.stalled = true
+				r.runs[opID] = cur
+			}
+			r.mu.Unlock()
+			cancel()
+			return
+		}
+	}
+}
+
 // finish un-registers a finished op (only if this Start still owns the
-// OpID), closes its heartbeat stop channel (the watchdog, if any,
-// exits) and releases its context.
+// OpID), closes its watchdog stop channel (the watchdog, if any, exits)
+// and releases its context.
 func (r *Runner) finish(opID string, nonce int, cancel context.CancelFunc) {
 	r.mu.Lock()
 	if cur, ok := r.runs[opID]; ok && cur.nonce == nonce {
