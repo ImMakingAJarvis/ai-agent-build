@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -279,4 +280,63 @@ func (a moveAction) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ids[pos], ids[n] = ids[n], ids[pos]
 	queueRedirect(w, r, a.client.Order(r.Context(), ids))
+}
+
+// orderRequest is the POST /ui/queue/order body (card m5-6o): the full
+// top-to-bottom ids of the ready tasks as the page shows them after a drag
+// — ids[0] is the top task.
+type orderRequest struct {
+	IDs []string `json:"ids"`
+}
+
+// orderAction answers POST /ui/queue/order (card m5-6o): the write behind
+// the drag. The body is {"ids":[...]} (Content-Type application/json) — the
+// full ready order the owner dragged to — and it pins that order through
+// Client.Order. The same Origin rule as the m5-6n forms applies (a present
+// Origin header must name the page's own host; curl sends none). 204 on
+// success; 400 a body that is not JSON or has an empty ids list (before the
+// Client is called — an empty list would otherwise reach Order as nil and
+// clear every pin, the Unpin-all job); 409 when the order write fails, with
+// the message — the flat Client interface hands the failure back as a plain
+// error, so a conflict from a live loopd and a down loopd both land here.
+type orderAction struct{ client Client }
+
+func (a orderAction) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !originOK(r) {
+		crossOrigin(w)
+		return
+	}
+	var in orderRequest
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		http.Error(w, "bad request body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if len(in.IDs) == 0 {
+		http.Error(w, "ids must not be empty; use Unpin all to clear", http.StatusBadRequest)
+		return
+	}
+	if err := a.client.Order(r.Context(), in.IDs); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// unpinAction answers POST /ui/queue/unpin (card m5-6o): the page's
+// "Unpin all" button — it clears every pin by calling Client.Order with
+// nil, which the client turns into DELETE /v1/queue/order. The same Origin
+// rule as the m5-6n forms applies. 204 on success; 409 when the clear
+// fails, with the message.
+type unpinAction struct{ client Client }
+
+func (a unpinAction) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !originOK(r) {
+		crossOrigin(w)
+		return
+	}
+	if err := a.client.Order(r.Context(), nil); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

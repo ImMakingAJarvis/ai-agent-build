@@ -3,9 +3,13 @@
 {{if .APIError}}<div class="banner" id="api-error">Queue data unavailable: {{.APIError}}</div>{{end}}
 {{if .ActionError}}<div class="banner" id="action-error">Action failed: {{.ActionError}}</div>{{end}}
 <section id="queue"><h2>Queue ({{.QueueCount}})</h2>
+<div class="qbar" style="display:flex;gap:14px;align-items:center;margin:0 0 10px">
+<form method="post" action="/ui/queue/unpin"><button type="submit">Unpin all</button></form>
+<div id="drag-error" style="color:var(--bad);font-size:12px;display:none"></div>
+</div>
 {{if .QueueRows}}<table>
 <tr><th>#</th><th>Task</th><th>Class</th><th class="num">Priority</th><th>Tags</th><th>Why</th><th>Actions</th></tr>
-{{range .QueueRows}}<tr class="qrow" data-id="{{.ID}}"><td class="num">{{.Position}}</td><td class="mono">{{.ID}}{{if .Title}} — {{.Title}}{{end}}</td><td>{{.Class}}</td><td class="num">{{.Priority}}</td><td>{{if .Pinned}}<span class="tag">pinned</span> {{end}}{{if .StartsNow}}<span class="tag">starts now</span>{{end}}</td><td>{{.Reason}}</td><td>
+{{range .QueueRows}}<tr class="qrow" draggable="true" data-id="{{.ID}}"><td class="num">{{.Position}}</td><td class="mono">{{.ID}}{{if .Title}} — {{.Title}}{{end}}</td><td>{{.Class}}</td><td class="num">{{.Priority}}</td><td>{{if .Pinned}}<span class="tag">pinned</span> {{end}}{{if .StartsNow}}<span class="tag">starts now</span>{{end}}</td><td>{{.Reason}}</td><td>
 <form method="post" action="/ui/queue/hold"><input type="hidden" name="id" value="{{.ID}}"><input type="text" name="reason" size="10" aria-label="reason"><button type="submit">hold</button></form>
 <form method="post" action="/ui/queue/move"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="dir" value="up"><button type="submit" aria-label="move up">up</button></form>
 <form method="post" action="/ui/queue/move"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="dir" value="down"><button type="submit" aria-label="move down">down</button></form>
@@ -47,6 +51,98 @@
     es.addEventListener(t, refresh);
   });
   es.onmessage = refresh;
+})();
+</script>
+<script>
+(function () {
+  // Card m5-6o: drag a ready row to re-order the queue. An enhancement on
+  // the m5-6n buttons — the page still works without this script. The drag
+  // handlers are delegated to document (attached once, below) so they
+  // survive the m5-6m fragment swaps that replace <main>; the rows carry
+  // draggable="true" from the template so a freshly swapped row is already
+  // draggable. The guard means the script never re-runs after a swap.
+  if (!('draggable' in document.createElement('div'))) return;
+  if (window.__queueDrag) return;
+  window.__queueDrag = true;
+  var dragRow = null;
+  function qrow(e) {
+    var t = e.target;
+    while (t && t !== document) {
+      if (t.nodeType === 1 && t.classList && t.classList.contains('qrow')) return t;
+      t = t.parentNode;
+    }
+    return null;
+  }
+  function markDraggable() {
+    document.querySelectorAll('#queue tr.qrow').forEach(function (row) {
+      row.setAttribute('draggable', 'true');
+    });
+  }
+  function showError(text) {
+    var el = document.getElementById('drag-error');
+    if (!el) return;
+    el.textContent = text;
+    el.style.display = text ? 'block' : 'none';
+  }
+  function swap() {
+    fetch('/ui/queue?fragment=1')
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+      .then(function (html) {
+        var d = document.createElement('div');
+        d.innerHTML = html;
+        var m = d.querySelector('main');
+        if (!m || !document.querySelector('main')) return;
+        m.querySelectorAll('script').forEach(function (s) { s.remove(); });
+        document.querySelector('main').replaceWith(m);
+        m.querySelectorAll('time[datetime]').forEach(function (el) {
+          var tm = window.moment(el.getAttribute('datetime'));
+          if (tm.isValid()) el.textContent = tm.format('MMM D, h:mm a');
+        });
+        markDraggable();
+      })
+      .catch(function () {});
+  }
+  document.addEventListener('dragstart', function (e) {
+    var row = qrow(e);
+    if (!row) return;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', row.getAttribute('data-id'));
+    dragRow = row;
+  });
+  document.addEventListener('dragover', function (e) {
+    if (!qrow(e)) return;
+    e.preventDefault(); // allow a drop on a ready row
+    e.dataTransfer.dropEffect = 'move';
+  });
+  document.addEventListener('drop', function (e) {
+    var row = qrow(e);
+    if (!row || !dragRow || dragRow === row || !row.parentNode) return;
+    e.preventDefault();
+    var dragged = dragRow;
+    dragRow = null;
+    // Insert before or after the target by the pointer's half of the row.
+    var rect = row.getBoundingClientRect();
+    var after = (e.clientY - rect.top) >= rect.height / 2;
+    if (after) row.parentNode.insertBefore(dragged, row.nextSibling);
+    else row.parentNode.insertBefore(dragged, row);
+    // POST the new full list of data-id values, in table order.
+    var ids = Array.prototype.map.call(
+      document.querySelectorAll('#queue tr.qrow'),
+      function (r) { return r.getAttribute('data-id'); });
+    fetch('/ui/queue/order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: ids }),
+    }).then(function (r) {
+      if (r.ok) {
+        showError('');
+        swap(); // the new order is now the server's
+      } else {
+        r.text().then(function (t) { showError(t); swap(); }); // restore the old order
+      }
+    }).catch(function () {});
+  });
+  markDraggable();
 })();
 </script>
 </main>
