@@ -168,3 +168,23 @@ Run 2026-12-08 11:51–11:53 PST (card m8-1g-gate-live), loopd built from `epics
 - **Parent's finish.** `done`, 2,250 tokens, summary "the count is **316**" with the read_archive lines.
 
 Observations: the child's workspace is cut from `HEAD` of `LOOPD_REPO` (main), where the file is not checked out; the child found it through git history and still answered 316. The note's transcript hint carries the literal placeholder `<query>`; the parent passed its own query.
+
+## Errors become side-tasks (M8.2)
+
+NOT VERIFIED LIVE: the big-error trigger and the `[child ...]` note. A big shell failure never reaches the trigger (finding 1), and the fix child stopped at an approval wait, so no child reached a terminal status in the round (finding 3). The repeat trigger, the parent's wait state and the status line were verified live. The fixes for findings 1–3 are not part of this card.
+
+Run 2026-12-08 12:20–12:23 PST (card m8-2e-gate-live), loopd built from `epics/ELR-1` at 5380f7f (worktree `.wt-elr-m8-2e`), against the live brain (never restarted). `origin/main` is an ancestor of `epics/ELR-1`, so no rebase was needed.
+
+- **Deploy.** `COMPOSE_PROJECT_NAME=ai-agent-build scripts/install_loopd.sh`; `jarvis/loopd:local` image created 2026-12-08 12:20:14 PST. Defaults in `runtime/config/config.go`: `on_error` side_task, `error_inline_bytes` 2048, `error_repeat` 2.
+- **Big trigger: did not fire.** Parent `task-1796761224-5246af38` ran `python3 -c "import sys; sys.stderr.write('BIGERR '*1000); sys.exit(1)"` (7,000 bytes of stderr, exit 1). The op failed, but the parent's tool message was `ERROR: ` (7 bytes) and no child was spawned; the job finished `done` in 7 s.
+- **Repeat trigger: fired.** Parent `task-1796761350-4d558216` ran `shell {"cmd":"false"}` twice. Message 3 (first failure, below `error_repeat`): `ERROR: `. Message 5 (second identical failure) was the one status line, not the error:
+  `[error /home/agent/.local/share/jarvis/jobs/task-1796761350-4d558216/ops/hVG3bcJPpW03NisfLFudp3DMJoBMtz01.full] shell failed (2 time(s), repeat); fix side-task task-1796761350-4d558216-c1 spawned`
+- **Fix child.** `task-1796761350-4d558216-c1`, claimed 20:22:34Z, 1.1 s after the parent's second failure. Its first message is the packed brief: the failing call (shell, failed 2 times), the handle, and both approaches already tried.
+- **Parent's wait state.** `state.json` at 20:23 and later: `status: waiting`, `wait_reason: child`, no `[child ` message in its log (0).
+- **Child's state.** `status: waiting`, `wait_reason: approval`: the child tried shell commands outside the auto-approved set and parked on the approval gate, so it did not finish. Both jobs were left as they were at the end of the round.
+
+Findings, for follow-up cards:
+
+1. **Shell failures carry no error text for the trigger.** `runtime/tools/shell.go` returns a failed op with the stderr in `Output` and `Error` empty. `errorSideTask` (`runtime/loop/errorsidewire.go`) measures `"ERROR: " + res.Error`, so a shell failure is always 7 bytes and only the repeat trigger can fire. The same gap makes the parent's inline message `ERROR: ` with no stderr. The saved handle holds only `ERROR: `, so the fix child has nothing to diagnose. The error text should be `res.Error`, or `res.Output` when `Error` is empty.
+2. **`search_output` rejects the handle.** The status line names a full path ending `.full`. The child's `search_output` call with that path answered `ERROR: search_output: bad handle`, and the child fell back to reading the file with shell.
+3. **A fix child can park on approval.** With nobody to approve, the parent stays in `waiting`/`child` until the 2 h deadline.
