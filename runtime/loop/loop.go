@@ -399,18 +399,35 @@ func (l *Loop) HandleOpDone(jobID, opID string, res ops.Result) error {
 		return l.finishAfterEditOp(jobID, op.ID, res)
 	}
 
-	// The text the model reads: the output, or the error.
-	text := res.Output
-	if res.Status != agentjob.OpDone {
-		text = "ERROR: " + res.Error
-	}
-	spilled, err := tools.Spill(text, l.deps.Config.SpillBytes, l.spillSave(jobID, op.ID))
+	// A big or repeated error is offloaded to a fix child (card m8-2d)
+	// instead of spilled into the parent's context: the parent's tool
+	// message is one short status line naming the saved error's handle
+	// and the spawned child, and the parent parks on the open child
+	// (M8.1c); the child reads the error back with search_output.
+	line, spawned, err := l.errorSideTask(context.Background(), jobID, op, res)
 	if err != nil {
 		return err
 	}
-	content, err := json.Marshal(toolContent{ToolCallID: op.ToolCallID, Content: spilled.Text})
-	if err != nil {
-		return err
+	var content json.RawMessage
+	if spawned {
+		content, err = json.Marshal(toolContent{ToolCallID: op.ToolCallID, Content: line})
+		if err != nil {
+			return err
+		}
+	} else {
+		// The text the model reads: the output, or the error.
+		text := res.Output
+		if res.Status != agentjob.OpDone {
+			text = "ERROR: " + res.Error
+		}
+		spilled, err := tools.Spill(text, l.deps.Config.SpillBytes, l.spillSave(jobID, op.ID))
+		if err != nil {
+			return err
+		}
+		content, err = json.Marshal(toolContent{ToolCallID: op.ToolCallID, Content: spilled.Text})
+		if err != nil {
+			return err
+		}
 	}
 	if _, err := l.deps.Store.AppendMessages(jobID, agentjob.LoopMessage{
 		Role:    "tool",
