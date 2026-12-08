@@ -348,6 +348,13 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// Claude Code round searches it. URL and Client stay at the tool's
 	// defaults (the MEMORY_URL env, else the compose name; 10 s bound).
 	toolList = append(toolList, tools.MemorySearch{Redactor: red})
+	// spawn_task (card m8-1b) and read_archive (card m8-1e), the task-tree
+	// tools of M8.1: both are wired to the store newDeps opens — spawn_task
+	// ingests a child job in it, read_archive reads a task's transcript from
+	// its job directory. ClaimNext already claims driver-loop children, and
+	// the hold logic already counts the waiting parent.
+	toolList = append(toolList, tools.NewSpawnTask(store))
+	toolList = append(toolList, tools.NewReadArchive(store))
 	// capability (card m6-4d): the tool runs a capability and blocks on
 	// its Result. The closures capture l — assigned below, the loop is
 	// built from this registry, so the tool cannot hold it at build time
