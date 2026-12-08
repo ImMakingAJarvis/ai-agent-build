@@ -30,6 +30,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"sync"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
@@ -204,10 +205,35 @@ func (m *Manager) Acquire(ctx context.Context, jobID string) (Lease, error) {
 				return Lease{}, err
 			}
 			if js.SnapshotFingerprint == info.Fingerprint() {
-				if err := m.eng.RestoreSlot(ctx, s.num, js.Snapshot); err != nil {
-					return Lease{}, err
+				if m.cfg.Tiers != nil {
+					// Ask the tier store to make the snapshot available
+					// before the engine restores it (card m7-1g).
+					if err := m.cfg.Tiers.Ensure(js.Snapshot); err != nil {
+						if !errors.Is(err, fs.ErrNotExist) {
+							return Lease{}, err
+						}
+						// No tier has the snapshot: clear the reference
+						// and drop whatever the slot still holds, and
+						// continue without Restored — the tick re-reads
+						// the prompt and prefills fresh.
+						if err := m.jobs.SetSnapshot(jobID, "", "", 0); err != nil {
+							return Lease{}, err
+						}
+						if err := m.eng.EraseSlot(ctx, s.num); err != nil {
+							return Lease{}, err
+						}
+					} else {
+						if err := m.eng.RestoreSlot(ctx, s.num, js.Snapshot); err != nil {
+							return Lease{}, err
+						}
+						lease.Restored = true
+					}
+				} else {
+					if err := m.eng.RestoreSlot(ctx, s.num, js.Snapshot); err != nil {
+						return Lease{}, err
+					}
+					lease.Restored = true
 				}
-				lease.Restored = true
 			} else {
 				// Stale: the tick will re-read the prompt, so drop the
 				// snapshot from the store.
@@ -343,6 +369,9 @@ func (m *Manager) evictSlot(ctx context.Context, s *slotRecord) error {
 			}
 			if err := m.jobs.SetSnapshot(w, w+".bin", info.Fingerprint(), s.tokens); err != nil {
 				return err
+			}
+			if m.cfg.Tiers != nil {
+				m.cfg.Tiers.Written(w + ".bin")
 			}
 		}
 		if err := m.jobs.SetWarmSlot(w, nil); err != nil {

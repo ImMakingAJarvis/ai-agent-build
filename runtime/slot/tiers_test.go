@@ -4,9 +4,9 @@
 // package does not import the store; Config.Tiers is declared here and
 // wired by card m7-1g.
 //
-// Every test below starts with a skip enabled by card m7-1g, except
-// TestNilTiersUnchanged, which pins that a Config without Tiers
-// (nil) behaves exactly as today and runs on the current code.
+// TestNilTiersUnchanged pins that a Config without Tiers (nil) behaves
+// exactly as before the hook existed; the other tests run the wired
+// manager (card m7-1g).
 //
 // The fake Tiers records its calls on an event log shared with a thin
 // logging wrapper around the fake engine, so a test can assert the
@@ -125,7 +125,6 @@ var _ engine.Engine = (*logEngine)(nil)
 // SaveSlot then Written("W.bin"), in that order, and OnSave still
 // fires (card m7-1f, enabled by card m7-1g).
 func TestEvictionCallsWritten(t *testing.T) {
-	t.Skip("enabled by card m7-1g")
 	eng := fake.New(1)
 	log := newEventLog()
 	tiers := newFakeTiers(log)
@@ -175,7 +174,6 @@ func TestEvictionCallsWritten(t *testing.T) {
 // SnapshotMinTokens saves nothing and does not call Written
 // (card m7-1f, enabled by card m7-1g).
 func TestSmallCacheNoWritten(t *testing.T) {
-	t.Skip("enabled by card m7-1g")
 	eng := fake.New(1)
 	log := newEventLog()
 	tiers := newFakeTiers(log)
@@ -212,7 +210,6 @@ func TestSmallCacheNoWritten(t *testing.T) {
 // tier store first: Ensure("A.bin") then RestoreSlot, with Restored
 // true (card m7-1f, enabled by card m7-1g).
 func TestRestoreCallsEnsureFirst(t *testing.T) {
-	t.Skip("enabled by card m7-1g")
 	eng := fake.New(1)
 	log := newEventLog()
 	tiers := newFakeTiers(log)
@@ -267,7 +264,6 @@ func TestRestoreCallsEnsureFirst(t *testing.T) {
 // "", "", 0), erases the slot, and Acquire returns the lease with a
 // nil error (card m7-1f, enabled by card m7-1g).
 func TestEnsureMissingFallsBackToPrefill(t *testing.T) {
-	t.Skip("enabled by card m7-1g")
 	eng := fake.New(1)
 	log := newEventLog()
 	tiers := newFakeTiers(log)
@@ -324,7 +320,6 @@ func TestEnsureMissingFallsBackToPrefill(t *testing.T) {
 // wrap fs.ErrNotExist: Acquire returns that error and the slot's
 // holder stays empty (card m7-1f, enabled by card m7-1g).
 func TestEnsureOtherErrorFails(t *testing.T) {
-	t.Skip("enabled by card m7-1g")
 	eng := fake.New(1)
 	log := newEventLog()
 	tiers := newFakeTiers(log)
@@ -370,7 +365,6 @@ func TestEnsureOtherErrorFails(t *testing.T) {
 // does not ask the tier store: Ensure is never called (card m7-1f,
 // enabled by card m7-1g).
 func TestStaleFingerprintSkipsEnsure(t *testing.T) {
-	t.Skip("enabled by card m7-1g")
 	eng := fake.New(1)
 	log := newEventLog()
 	tiers := newFakeTiers(log)
