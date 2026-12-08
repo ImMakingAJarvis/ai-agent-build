@@ -190,17 +190,25 @@ func (h *holdEngine) Chat(ctx context.Context, req engine.ChatRequest) (engine.S
 	if err != nil {
 		return nil, err
 	}
-	return &holdStream{next: s, release: h.release}, nil
+	return &holdStream{next: s, release: h.release, ctx: ctx}, nil
 }
 
-// holdStream blocks on release until it is closed, then delegates.
+// holdStream blocks on release until it is closed, then delegates; if
+// the tick's context is cancelled first — a preemption (card m6-2e) —
+// Recv returns the context error instead, so a preempted tick's model
+// round ends even though the stream was never released.
 type holdStream struct {
 	next    engine.Stream
 	release chan struct{}
+	ctx     context.Context
 }
 
 func (s *holdStream) Recv() (engine.Chunk, error) {
-	<-s.release
+	select {
+	case <-s.release:
+	case <-s.ctx.Done():
+		return engine.Chunk{}, s.ctx.Err()
+	}
 	return s.next.Recv()
 }
 
@@ -298,5 +306,193 @@ func TestWaitTickEndIdle(t *testing.T) {
 	l, _, _ := newSuspendEnv(t, eng)
 	if !l.WaitTickEnd(context.Background(), 0) {
 		t.Error("WaitTickEnd with no tick and max 0 = false, want true")
+	}
+}
+
+// TestSuspendIdleParksReady: with no tick running, Suspend sets the
+// marker and parks every ready job on the model; the result lists the
+// ids it parked (card m6-2e).
+func TestSuspendIdleParksReady(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newSuspendEnv(t, eng)
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "j2", Title: "second job", Instructions: "count to four",
+		Driver: "loop", Workspace: "/ws/j2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit("j2"); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := l.Suspend(context.Background(), 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if res.Preempted != "" {
+		t.Errorf("Preempted = %q, want \"\" (no tick was running)", res.Preempted)
+	}
+	if len(res.Parked) != 2 || res.Parked[0] != tickJobID || res.Parked[1] != "j2" {
+		t.Errorf("Parked = %v, want [%s j2]", res.Parked, tickJobID)
+	}
+	if !store.ModelSuspended("brain") {
+		t.Error("the model marker is not set after Suspend")
+	}
+	for _, id := range []string{tickJobID, "j2"} {
+		j, err := store.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.Status != agentjob.Waiting || j.WaitReason != agentjob.WaitModel {
+			t.Errorf("%s is %q (wait_reason %q), want waiting on the model",
+				id, j.Status, j.WaitReason)
+		}
+	}
+	l.mu.Lock()
+	n := len(l.ready)
+	l.mu.Unlock()
+	if n != 0 {
+		t.Errorf("ready list has %d jobs, want 0", n)
+	}
+}
+
+// TestSuspendWaitsForTickWithinGrace: a tick blocked mid-reply that
+// finishes within the grace is not preempted — it ends as its reply
+// dictates, and the park takes only what is still ready (card m6-2e).
+func TestSuspendWaitsForTickWithinGrace(t *testing.T) {
+	eng := fake.New(1)
+	hold := &holdEngine{Engine: eng, release: make(chan struct{})}
+	l, store, _ := newSuspendEnv(t, hold)
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "j2", Title: "second job", Instructions: "count to four",
+		Driver: "loop", Workspace: "/ws/j2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The running tick and the ready job behind it.
+	done := startBlockedTick(t, l, eng)
+	if err := l.Submit("j2"); err != nil {
+		t.Fatal(err)
+	}
+	// Release the stream well inside the 2 s grace.
+	time.Sleep(100 * time.Millisecond)
+	close(hold.release)
+
+	res, err := l.Suspend(context.Background(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if res.Preempted != "" {
+		t.Errorf("Preempted = %q, want \"\" (the tick finished within the grace)", res.Preempted)
+	}
+	if len(res.Parked) != 1 || res.Parked[0] != "j2" {
+		t.Errorf("Parked = %v, want [j2] — the running job ended as its reply dictated", res.Parked)
+	}
+	j, err := store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Done || j.Summary != "all done" {
+		t.Errorf("%s is %q (summary %q), want done (summary %q)",
+			tickJobID, j.Status, j.Summary, "all done")
+	}
+	j2, err := store.Get("j2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j2.Status != agentjob.Waiting || j2.WaitReason != agentjob.WaitModel {
+		t.Errorf("j2 is %q (wait_reason %q), want waiting on the model", j2.Status, j2.WaitReason)
+	}
+	<-done
+}
+
+// TestSuspendPreemptsAfterGrace: a tick that does not finish within the
+// grace is preempted — its partial reply is discarded, the job goes back
+// to ready and the park moves it to waiting on the model (card m6-2e).
+func TestSuspendPreemptsAfterGrace(t *testing.T) {
+	eng := fake.New(1)
+	hold := &holdEngine{Engine: eng, release: make(chan struct{})}
+	l, store, _ := newSuspendEnv(t, hold)
+	done := startBlockedTick(t, l, eng)
+
+	res, err := l.Suspend(context.Background(), 50*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if res.Preempted != tickJobID {
+		t.Errorf("Preempted = %q, want %q", res.Preempted, tickJobID)
+	}
+	if len(res.Parked) != 1 || res.Parked[0] != tickJobID {
+		t.Errorf("Parked = %v, want [%s] — the preempted job went back to ready and was parked",
+			res.Parked, tickJobID)
+	}
+	j, err := store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Waiting || j.WaitReason != agentjob.WaitModel {
+		t.Errorf("job is %q (wait_reason %q), want waiting on the model", j.Status, j.WaitReason)
+	}
+	msgs, err := store.Messages(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.Role == "assistant" {
+			t.Errorf("an assistant message was written for the preempted reply: %s", m.Content)
+		}
+	}
+	<-done
+}
+
+// TestSuspendTwiceIdempotent: a second Suspend just continues — the
+// marker is already set, no tick runs, nothing is left ready to park
+// (card m6-2e).
+func TestSuspendTwiceIdempotent(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newSuspendEnv(t, eng)
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	res, err := l.Suspend(context.Background(), 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("first Suspend: %v", err)
+	}
+	if len(res.Parked) != 1 || res.Parked[0] != tickJobID || res.Preempted != "" {
+		t.Fatalf("first Suspend = %+v, want the job parked and nothing preempted", res)
+	}
+	res2, err := l.Suspend(context.Background(), 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("second Suspend: %v", err)
+	}
+	if len(res2.Parked) != 0 || res2.Preempted != "" {
+		t.Errorf("second Suspend = %+v, want nothing parked and nothing preempted", res2)
+	}
+	if !store.ModelSuspended("brain") {
+		t.Error("the model marker is not set after the second Suspend")
+	}
+	j, err := store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Waiting || j.WaitReason != agentjob.WaitModel {
+		t.Errorf("job is %q (wait_reason %q), want waiting on the model", j.Status, j.WaitReason)
+	}
+}
+
+// TestSuspendNoModel: a loop without Deps.Model has no model to suspend
+// (card m6-2e).
+func TestSuspendNoModel(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newTickEnv(t, eng) // Deps.Model is ""
+	res, err := l.Suspend(context.Background(), 10*time.Millisecond)
+	if err == nil || err.Error() != "loop: no model to suspend" {
+		t.Fatalf("Suspend = %+v, %v, want the no-model error", res, err)
+	}
+	if store.ModelSuspended("brain") {
+		t.Error("a marker was set for a model the loop does not drive")
 	}
 }
