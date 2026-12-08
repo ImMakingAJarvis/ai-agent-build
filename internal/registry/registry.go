@@ -13,10 +13,13 @@ import (
 
 // Known values from the PLAN.md field table.
 var (
-	Locations  = []string{"local", "cloud"}
-	Engines    = []string{"ollama", "llama.cpp", "vllm", "anthropic", "openai-compatible", "whisper"}
-	Roles      = []string{"planner", "executor", "reviewer"}
-	Placements = []string{"gpu", "cpu", "igpu", "cloud", "none"}
+	Locations     = []string{"local", "cloud"}
+	Engines       = []string{"ollama", "llama.cpp", "vllm", "anthropic", "openai-compatible", "whisper"}
+	Roles         = []string{"planner", "executor", "reviewer"}
+	Placements    = []string{"gpu", "cpu", "igpu", "cloud", "none"}
+	Archs         = []string{"dense", "moe", "looped"}
+	KVTypes       = []string{"f16", "q8_0", "q4_0"}
+	ToolProtocols = []string{"openai", "anthropic", "none"}
 )
 
 // Required lists the fields every entry must declare.
@@ -42,6 +45,13 @@ type Model struct {
 	Enabled          bool     `yaml:"enabled"`
 	HomeLocation     string   `yaml:"home_location"`
 	FallbackLocation string   `yaml:"fallback_location"`
+	LoadSeconds      float64  `yaml:"load_seconds"`  // seconds from start until the engine is healthy, weights in page cache; 0 = unknown
+	Capabilities     []string `yaml:"capabilities"`  // capability names (config/capabilities.yaml) the model serves, plus "chat"
+	Arch             string   `yaml:"arch"`          // dense | moe | looped
+	KVType           string   `yaml:"kv_type"`       // KV cache quantisation: f16 | q8_0 | q4_0
+	ToolProtocol     string   `yaml:"tool_protocol"` // openai | anthropic | none
+	Start            string   `yaml:"start"`         // command that brings the engine up ("" = always on or not ours to start)
+	Stop             string   `yaml:"stop"`          // command that stops it
 }
 
 // File is the root of config/models.yaml.
