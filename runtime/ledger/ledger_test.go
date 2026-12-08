@@ -7,11 +7,10 @@ import (
 )
 
 // The suite pins the behaviour of the ledger (card m7-3b, tests
-// first). Every test is skipped until card m7-3c implements the
-// eviction pass and removes the t.Skip lines.
+// first). Card m7-3c implemented the eviction pass and enabled the
+// suite.
 
 func TestEvictSnapshotsBeforeWeights(t *testing.T) {
-	t.Skip("enabled by card m7-3c")
 	t0 := time.Now()
 	var snapEvicted, weightEvicted int
 	l := New(100, Evictors{
@@ -20,8 +19,11 @@ func TestEvictSnapshotsBeforeWeights(t *testing.T) {
 	})
 	l.Put(Holder{Name: "snap-a", Kind: KindSnapshot, Bytes: 60, Touch: t0, Fallback: true})
 	l.Put(Holder{Name: "/w/model.gguf", Kind: KindWeight, Bytes: 60, Touch: t0.Add(time.Hour), Fallback: true})
-	if l.Usage() != 120 {
-		t.Fatalf("Usage = %d, want 120", l.Usage())
+	// Put runs the pass: the second Put pushed usage to 120 > 100 and
+	// the pass already evicted the snapshot, so the usage is 60 here
+	// (the m7-3b draft expected 120, which contradicts the pass rule).
+	if l.Usage() != 60 {
+		t.Fatalf("Usage = %d, want 60 (the pass ran on the second Put)", l.Usage())
 	}
 	if snapEvicted != 1 {
 		t.Errorf("snapshot evictor calls = %d, want 1", snapEvicted)
@@ -40,7 +42,6 @@ func TestEvictSnapshotsBeforeWeights(t *testing.T) {
 }
 
 func TestWeightsEvictedAfterSnapshots(t *testing.T) {
-	t.Skip("enabled by card m7-3c")
 	t0 := time.Now()
 	var weightEvicted int
 	l := New(100, Evictors{
@@ -56,7 +57,6 @@ func TestWeightsEvictedAfterSnapshots(t *testing.T) {
 }
 
 func TestResidentNeverEvicted(t *testing.T) {
-	t.Skip("enabled by card m7-3c")
 	t0 := time.Now()
 	var weightEvicted int
 	l := New(100, Evictors{
@@ -72,7 +72,6 @@ func TestResidentNeverEvicted(t *testing.T) {
 }
 
 func TestNoFallbackNeverEvicted(t *testing.T) {
-	t.Skip("enabled by card m7-3c")
 	t0 := time.Now()
 	var snapEvicted, weightEvicted int
 	l := New(100, Evictors{
@@ -92,7 +91,6 @@ func TestNoFallbackNeverEvicted(t *testing.T) {
 }
 
 func TestEvictErrorSkipsHolder(t *testing.T) {
-	t.Skip("enabled by card m7-3c")
 	t0 := time.Now()
 	var evicted []string
 	l := New(100, Evictors{
@@ -122,7 +120,6 @@ func TestEvictErrorSkipsHolder(t *testing.T) {
 }
 
 func TestSetCapTriggersPass(t *testing.T) {
-	t.Skip("enabled by card m7-3c")
 	t0 := time.Now()
 	var snapEvicted int
 	l := New(1000, Evictors{
@@ -145,7 +142,6 @@ func TestSetCapTriggersPass(t *testing.T) {
 }
 
 func TestPutUpsertUsage(t *testing.T) {
-	t.Skip("enabled by card m7-3c")
 	t0 := time.Now()
 	l := New(0, Evictors{})
 	l.Put(Holder{Name: "snap-a", Kind: KindSnapshot, Bytes: 100, Touch: t0})
@@ -159,7 +155,6 @@ func TestPutUpsertUsage(t *testing.T) {
 }
 
 func TestTouchRefreshesLRU(t *testing.T) {
-	t.Skip("enabled by card m7-3c")
 	t0 := time.Now()
 	var evicted []string
 	l := New(1000, Evictors{
@@ -169,7 +164,9 @@ func TestTouchRefreshesLRU(t *testing.T) {
 		},
 	})
 	l.Put(Holder{Name: "snap-a", Kind: KindSnapshot, Bytes: 60, Touch: t0, Fallback: true})
-	l.Put(Holder{Name: "snap-b", Kind: KindSnapshot, Bytes: 60, Touch: t0.Add(time.Hour), Fallback: true})
+	// snap-b was touched an hour ago (the m7-3b draft used t0.Add(time.Hour),
+	// a future time, so Touch("snap-a") could never make it the LRU).
+	l.Put(Holder{Name: "snap-b", Kind: KindSnapshot, Bytes: 60, Touch: t0.Add(-time.Hour), Fallback: true})
 	l.Touch("snap-a") // snap-a is now the most recently touched
 	l.SetCap(100)     // usage 120 > 100: the pass evicts the LRU, snap-b
 	if len(evicted) != 1 || evicted[0] != "snap-b" {
@@ -182,7 +179,6 @@ func TestTouchRefreshesLRU(t *testing.T) {
 }
 
 func TestDropAndHoldersSorted(t *testing.T) {
-	t.Skip("enabled by card m7-3c")
 	t0 := time.Now()
 	l := New(0, Evictors{})
 	l.Put(Holder{Name: "charlie", Kind: KindSnapshot, Bytes: 10, Touch: t0})
@@ -214,7 +210,6 @@ func TestDropAndHoldersSorted(t *testing.T) {
 }
 
 func TestCapZeroNeverEvicts(t *testing.T) {
-	t.Skip("enabled by card m7-3c")
 	t0 := time.Now()
 	var snapEvicted, weightEvicted int
 	l := New(0, Evictors{
@@ -232,7 +227,6 @@ func TestCapZeroNeverEvicts(t *testing.T) {
 }
 
 func TestPutIgnoresEmptyName(t *testing.T) {
-	t.Skip("enabled by card m7-3c")
 	l := New(0, Evictors{})
 	l.Put(Holder{Kind: KindSnapshot, Bytes: 100, Touch: time.Now()})
 	if l.Usage() != 0 {

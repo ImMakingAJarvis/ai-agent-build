@@ -5,9 +5,8 @@
 // It generalizes the snaptier RAM cap (runtime/snaptier, card m7-2c)
 // to two classes of file: snapshots (KindSnapshot, evicted to the
 // disk tier first) and weights (KindWeight, evicted from the page
-// cache last). Card m7-3b fixes the API, the bookkeeping and the test
-// suite (skipped until card m7-3c); the eviction pass is implemented
-// by card m7-3c.
+// cache last). Card m7-3b fixed the API, the bookkeeping and the test
+// suite; card m7-3c implements the eviction pass.
 package ledger
 
 import (
@@ -69,17 +68,16 @@ func New(capBytes int64, ev Evictors) *Ledger {
 	}
 }
 
-// SetCap changes the cap in bytes (0 = no cap). A lower cap runs the
-// pass at once (m7-3c).
+// SetCap changes the cap in bytes (0 = no cap) and runs the pass, so a
+// lower cap evicts at once.
 func (l *Ledger) SetCap(bytes int64) {
 	l.mu.Lock()
 	l.capB = bytes
+	l.pass()
 	l.mu.Unlock()
-	// m7-3c: when bytes > 0 and below the old cap, run the pass.
 }
 
-// Put upserts h by Name (an empty Name is ignored) and runs the pass
-// (m7-3c).
+// Put upserts h by Name (an empty Name is ignored) and runs the pass.
 func (l *Ledger) Put(h Holder) {
 	if h.Name == "" {
 		return
@@ -90,8 +88,8 @@ func (l *Ledger) Put(h Holder) {
 	}
 	l.holders[h.Name] = h
 	l.usage += h.Bytes
+	l.pass()
 	l.mu.Unlock()
-	// m7-3c: run the pass.
 }
 
 // Touch refreshes the LRU position of the named holder to now; unknown
@@ -147,4 +145,58 @@ func (l *Ledger) Stats() Stats {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.stats
+}
+
+// pass evicts until the usage is at or under the cap; it is a no-op
+// when the cap is 0 or the usage already fits. A victim is a holder
+// that is not Resident and has a Fallback copy, tried least recently
+// touched first with KindSnapshot before KindWeight. A failed evictor
+// counts in Stats.EvictErrors and its holder is skipped for the rest of
+// the pass. Callers hold l.mu.
+func (l *Ledger) pass() {
+	if l.capB <= 0 || l.usage <= l.capB {
+		return
+	}
+	var victims []Holder
+	for _, h := range l.holders {
+		if !h.Resident && h.Fallback {
+			victims = append(victims, h)
+		}
+	}
+	sort.Slice(victims, func(i, j int) bool {
+		if victims[i].Kind != victims[j].Kind {
+			return victims[i].Kind < victims[j].Kind
+		}
+		if !victims[i].Touch.Equal(victims[j].Touch) {
+			return victims[i].Touch.Before(victims[j].Touch)
+		}
+		return victims[i].Name < victims[j].Name
+	})
+	for _, h := range victims {
+		if l.usage <= l.capB {
+			return
+		}
+		var evict func(string) (int64, error)
+		if h.Kind == KindSnapshot {
+			evict = l.ev.Snapshot
+		} else {
+			evict = l.ev.Weight
+		}
+		if evict == nil {
+			continue
+		}
+		freed, err := evict(h.Name)
+		if err != nil {
+			l.stats.EvictErrors++
+			continue // failed holder: skipped for the rest of the pass
+		}
+		if h.Kind == KindSnapshot {
+			l.stats.EvictedSnapshots++
+		} else {
+			l.stats.EvictedWeights++
+		}
+		l.stats.FreedBytes += freed
+		l.usage -= freed
+		delete(l.holders, h.Name)
+	}
 }
