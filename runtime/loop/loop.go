@@ -109,7 +109,9 @@ type Deps struct {
 // while no tick was running, and idle is the total time the list was
 // non-empty while Step was not inside a tick. inTick is true from the
 // moment Step settles the idle interval until the tick returns, so time
-// inside a tick never counts as idle.
+// inside a tick never counts as idle. tickJob (card m6-2d) is the id of
+// the job in that tick: set with inTick and cleared with it, so
+// TickJob reports who is ticking and WaitTickEnd can wait for it to end.
 type Loop struct {
 	deps Deps
 
@@ -118,6 +120,7 @@ type Loop struct {
 	readySince time.Time
 	idle       time.Duration
 	inTick     bool
+	tickJob    string
 
 	// readyAt is when each id in ready first entered the list (card
 	// m5-6e): QueueTasks reports it as the task's ReadySince, so the
@@ -789,12 +792,14 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	l.mu.Lock()
 	l.settleIdleLocked()
 	l.inTick = true
+	l.tickJob = jobID
 	l.mu.Unlock()
 
 	err = l.tick(ctx, jobID)
 
 	l.mu.Lock()
 	l.inTick = false
+	l.tickJob = ""
 	switch {
 	case errors.Is(err, slot.ErrNoSlot), errors.Is(err, ErrPreempted):
 		// Nothing ran (no slot), or the tick was preempted mid-stream

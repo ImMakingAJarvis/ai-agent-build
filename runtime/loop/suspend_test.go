@@ -174,3 +174,129 @@ func TestEmptyModelNeverSuspended(t *testing.T) {
 		t.Fatal("a loop with Deps.Model \"\" reports suspended, want false")
 	}
 }
+
+// holdEngine wraps a fake engine (card m6-2d): every Chat returns a
+// stream that blocks on the release channel at its first Recv and then
+// replays the fake's scripted reply — a tick held mid-reply until the
+// test closes release. The step is popped through the fake's own Chat,
+// so the timeline and slot accounting are the fake's.
+type holdEngine struct {
+	*fake.Engine
+	release chan struct{}
+}
+
+func (h *holdEngine) Chat(ctx context.Context, req engine.ChatRequest) (engine.Stream, error) {
+	s, err := h.Engine.Chat(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return &holdStream{next: s, release: h.release}, nil
+}
+
+// holdStream blocks on release until it is closed, then delegates.
+type holdStream struct {
+	next    engine.Stream
+	release chan struct{}
+}
+
+func (s *holdStream) Recv() (engine.Chunk, error) {
+	<-s.release
+	return s.next.Recv()
+}
+
+func (s *holdStream) Close() error { return s.next.Close() }
+
+// startBlockedTick runs one Step in a goroutine against a blocked stream
+// and waits until the tick is inside the stream (TickJob reports the
+// job), so the test can inspect the loop mid-tick. It returns the done
+// channel of the Step goroutine.
+func startBlockedTick(t *testing.T, l *Loop, eng *fake.Engine) <-chan struct{} {
+	t.Helper()
+	eng.Script(tickInstructions, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "all done"},
+		PromptTokens: 100, OutputTokens: 10,
+	})
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = l.Step(context.Background())
+		close(done)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for l.TickJob() != tickJobID {
+		select {
+		case <-done:
+			t.Fatal("Step returned before its tick reached the stream")
+		case <-time.After(time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the tick never reached the stream")
+		}
+	}
+	return done
+}
+
+// TestTickJobDuringTick: while a tick is blocked mid-reply, TickJob
+// reports the job id; after the reply is released and the tick ends, it
+// is "" again (card m6-2d).
+func TestTickJobDuringTick(t *testing.T) {
+	eng := fake.New(1)
+	hold := &holdEngine{Engine: eng, release: make(chan struct{})}
+	l, _, _ := newSuspendEnv(t, hold)
+	done := startBlockedTick(t, l, eng)
+
+	if got := l.TickJob(); got != tickJobID {
+		t.Fatalf("TickJob during the tick = %q, want %q", got, tickJobID)
+	}
+	close(hold.release)
+	<-done
+	if got := l.TickJob(); got != "" {
+		t.Errorf("TickJob after the tick = %q, want \"\"", got)
+	}
+}
+
+// TestWaitTickEndTrue: with a tick blocked mid-reply, WaitTickEnd
+// returns true shortly after the release — within 1 s (card m6-2d).
+func TestWaitTickEndTrue(t *testing.T) {
+	eng := fake.New(1)
+	hold := &holdEngine{Engine: eng, release: make(chan struct{})}
+	l, _, _ := newSuspendEnv(t, hold)
+	done := startBlockedTick(t, l, eng)
+
+	close(hold.release)
+	start := time.Now()
+	if !l.WaitTickEnd(context.Background(), 10*time.Second) {
+		t.Fatal("WaitTickEnd = false after the release, want true")
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("WaitTickEnd took %v after the release, want under 1 s", d)
+	}
+	<-done
+}
+
+// TestWaitTickEndTimesOut: with the tick still blocked, WaitTickEnd
+// returns false when max passes (card m6-2d).
+func TestWaitTickEndTimesOut(t *testing.T) {
+	eng := fake.New(1)
+	hold := &holdEngine{Engine: eng, release: make(chan struct{})}
+	l, _, _ := newSuspendEnv(t, hold)
+	done := startBlockedTick(t, l, eng)
+
+	if l.WaitTickEnd(context.Background(), 50*time.Millisecond) {
+		t.Error("WaitTickEnd = true while the tick is still running, want false")
+	}
+	close(hold.release)
+	<-done
+}
+
+// TestWaitTickEndIdle: with no tick running, WaitTickEnd returns true at
+// once — even with max 0, the single check (card m6-2d).
+func TestWaitTickEndIdle(t *testing.T) {
+	eng := fake.New(1)
+	l, _, _ := newSuspendEnv(t, eng)
+	if !l.WaitTickEnd(context.Background(), 0) {
+		t.Error("WaitTickEnd with no tick and max 0 = false, want true")
+	}
+}

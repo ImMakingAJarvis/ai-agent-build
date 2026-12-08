@@ -6,6 +6,7 @@
 package loop
 
 import (
+	"context"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
@@ -19,6 +20,43 @@ import (
 func (l *Loop) Suspended() bool {
 	m := l.deps.Model
 	return m != "" && l.deps.Store.ModelSuspended(m)
+}
+
+// TickJob reports the id of the job in the running tick (card m6-2d),
+// or "" when no tick is running — the suspend gate, the local-running
+// gate and the budget exits all start no tick, and Step clears tickJob
+// with inTick on every tick exit.
+func (l *Loop) TickJob() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.tickJob
+}
+
+// WaitTickEnd waits for the running tick to end (card m6-2d): it polls
+// every 20 ms and returns true as soon as no tick is running. It
+// returns false when max passes first or ctx is done; max <= 0 checks
+// once and returns false while a tick is still running.
+func (l *Loop) WaitTickEnd(ctx context.Context, max time.Duration) bool {
+	deadline := time.Time{}
+	if max > 0 {
+		deadline = time.Now().Add(max)
+	}
+	for {
+		if l.TickJob() == "" {
+			return true
+		}
+		if max <= 0 {
+			return false
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // parkReadyForModel parks every ready job on the suspended model (card
