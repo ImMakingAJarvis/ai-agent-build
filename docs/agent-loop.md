@@ -168,7 +168,12 @@ keeps the durable copy in `snapshot.disk_dir`
 (`/var/lib/jarvis/slots`). A restore tries the tiers in order — the RAM
 copy first, then the disk copy (loopd copies it back into the RAM dir
 before the engine reads it) — and when a snapshot is in neither tier
-the task re-prefills: it re-reads its prompt, and nothing is lost.
+the task re-prefills: it re-reads its prompt, and nothing is lost. The
+RAM tier has a budget — `snapshot.ram_cap_mb` (default 8192 MiB, 0 = no
+cap) — and over it the least recently used snapshots that already have
+a disk copy are evicted, a task waiting on an approval before any less
+recently used one, so an evicted snapshot comes back from disk instead
+of being lost.
 
 On a restart the runtime does not adopt running ops; Recover returns the
 tasks to the rails and the next tick rebuilds from the messages. The

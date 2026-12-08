@@ -514,16 +514,24 @@ reason.
   `config/models.yaml`) of the model this runtime drives; default
   `brain`. Its suspend marker (Data) gates the loop's ticks, and it is
   the `{id}` the `/v1/models` routes accept.
-- `snapshot.disk_dir` and `snapshot.write_behind_queue` (cards
-  m7-1a, m7-1i) — the two-tier snapshot store: `disk_dir` is the
-  durable copy of the slot snapshots, kept there by a write-behind
-  goroutine that copies and fsyncs each one; empty (the default) turns
-  tiering off and the managers behave as before. `write_behind_queue`
-  is how many pending copies the goroutine buffers before it blocks —
-  default 64, must be at least 1, and a set `disk_dir` must be an
-  absolute path different from `engine.slot_dir`. `engine.slot_dir` is
-  the RAM dir: the engine saves and restores only inside it (its
-  `--slot-save-path`), which the deployed config points at tmpfs.
+- `snapshot.disk_dir`, `snapshot.write_behind_queue` and
+  `snapshot.ram_cap_mb` (cards m7-1a, m7-1i, m7-2a) — the two-tier
+  snapshot store: `disk_dir` is the durable copy of the slot
+  snapshots, kept there by a write-behind goroutine that copies and
+  fsyncs each one; empty (the default) turns tiering off and the
+  managers behave as before. `write_behind_queue` is how many pending
+  copies the goroutine buffers before it blocks — default 64, must be
+  at least 1, and a set `disk_dir` must be an absolute path different
+  from `engine.slot_dir`. `engine.slot_dir` is the RAM dir: the engine
+  saves and restores only inside it (its `--slot-save-path`), which
+  the deployed config points at tmpfs. `ram_cap_mb` (cards m7-2a..f)
+  bounds the total RAM the snapshots may occupy — default 8192 MiB, 0
+  means no cap, and a negative value is rejected by `Validate`; over
+  the cap, the least recently used snapshots leave the RAM tier once
+  their disk copy exists, and a snapshot of a task waiting on an
+  approval is evicted before any less recently used one (the loop
+  flags a job parked on an approval through its `SnapshotWaiting`
+  hook, card m7-2e, and unflags it when the approval is decided).
 - The `devices` section of the registry file (cards m6-5a, m6-5d) —
   one entry per device: `id`, `engine` (the engine type, e.g.
   `llama.cpp`), `endpoint` (e.g. `http://127.0.0.1:11435`) and `slots`
@@ -642,7 +650,9 @@ reason.
   `/var/lib/jarvis/slots` (`snapshot.disk_dir`) — the disk tier, the
   durable copy a write-behind goroutine copies there and fsyncs. The
   slot-dir mount dates from card ELR-105; M7.1 made it the RAM tier and
-  added the disk tier.
+  added the disk tier. The RAM budget's eviction (card m7-2c) never
+  removes a disk copy and never touches a snapshot the write-behind
+  has not finished copying.
 - The repo's notes dir (card ELR-133, M4.9d), mounted read-write at
   `/opt/jarvis/notes` (under the image workdir, so `JARVIS_REPO_DIR`
   and the hooks' relative `notes/` paths resolve to it): `jarvis-notes`
@@ -715,7 +725,13 @@ bind source root-owned, which the container's uid 1001 cannot write.
                                                 # loopd_snapshot_tier_misses_total,
                                                 # loopd_snapshot_writebehind_copied_total,
                                                 # loopd_snapshot_writebehind_errors_total,
-                                                # loopd_snapshot_writebehind_pending
+                                                # loopd_snapshot_writebehind_pending,
+                                                # and the RAM budget series
+                                                # (cards m7-2a..f):
+                                                # loopd_snapshot_ram_usage_bytes,
+                                                # loopd_snapshot_ram_cap_bytes,
+                                                # loopd_snapshot_ram_evictions_total,
+                                                # loopd_snapshot_ram_evictions_waiting_total
     curl http://127.0.0.1:9110/v1/state         # → 401 {"error":"unauthorized"}
     curl -H "Authorization: Bearer $(cat /run/loopd/token)" \
          http://127.0.0.1:9110/v1/state         # → 200 {"draining":false,...}
@@ -941,3 +957,13 @@ card ELR-100), hence the docker cp.
   and loopd refuses to start (a build error is fatal at start) — the
   tmpfiles entry (Deploy) is what makes `/dev/shm/jarvis-slots` exist
   before the first up.
+- RAM over the cap with nothing evictable (every snapshot still being
+  copied, card m7-2c): the eviction pass stops — no name has a
+  finished disk copy yet, and a name with a copy in flight is not a
+  candidate — and the RAM tier sits over the cap until the copies
+  land; each finished copy re-runs the pass, which then evicts down
+  to the cap.
+- A task waiting on an approval loses its snapshot from the RAM tier
+  (cards m7-2c, m7-2e): by design — the waiting flag is evicted before
+  any less recently used one, and it restores from disk when the
+  approval is decided, so nothing is lost.
