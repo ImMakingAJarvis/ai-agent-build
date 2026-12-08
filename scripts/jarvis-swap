@@ -421,7 +421,7 @@ cmd_status() {
 # out
 ########################################
 cmd_out() {
-  local maintain="$MAINTAIN_DEFAULT" forcaps="" jobs="" reason="GPU capability work" job="" force=0 bump="$SWAP_PRIORITY_DEFAULT" game=0 voice=0 voice_engine=""
+  local maintain="$MAINTAIN_DEFAULT" forcaps="" jobs="" reason="GPU capability work" job="" force=0 bump="$SWAP_PRIORITY_DEFAULT" game=0 voice=0 voice_engine="" already_out=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --for) forcaps="$2"; shift 2 ;;
@@ -463,6 +463,12 @@ cmd_out() {
   # cannot read counts as local (when in doubt, assume it uses the brain).
   # jarvis-jobs list prints "<status>  <id>  <text>" lines plus a "# N jobs:"
   # footer — take only real running lines, ids in column 2.
+  # Loop tasks are not agent-job rounds: they run in loopd's own runtime
+  # (specs/loopd.md), never in agent-run, so they never appear in
+  # `jarvis-jobs list` and a running loop tick can never trip this guard.
+  # That is the whole of "a loop task does not make the swap refuse"
+  # (card M6.3d) — parking the loop is the loopd suspend below, not this
+  # guard's job.
   local running local_rounds="" id drv
   running=$(jarvis-jobs list running 2>/dev/null | awk '$1 == "running" {print $2}')
   for id in $running; do
@@ -538,6 +544,7 @@ cmd_out() {
         return 1
       fi
       log "brain already down and a maintenance window is active — window already open"
+      already_out=1   # idempotent re-run: the loop's model is already out, do not suspend again
     else
       if [[ "$game" == 1 ]]; then
         log "ABORT: brain down without a maintenance window — the watchdog owns this, not the game"
@@ -545,6 +552,32 @@ cmd_out() {
       fi
       log "ABORT: brain is down and NO maintenance window is active — this is not a swap, it is the 2026-11-04 failure mode. Leaving it for the watchdog."
       notify "swap OUT aborted: brain down without a maintenance window — the watchdog owns this, not the swap"
+      return 1
+    fi
+  fi
+
+  # Park the loop's model BEFORE the window marker (card M6.3d): a tick
+  # cut mid-way would die with the brain, so loopd suspends first — it
+  # parks the ready jobs, snapshots the warm cache, and cuts the running
+  # tick if it does not finish in the grace. Placed before the marker and
+  # the watchdog window on purpose: a failure here leaves nothing marked
+  # and no half-open window to clean up — the brain is left running. The
+  # already-out paths above never reach this (the window is open and the
+  # loop is already parked). --game needs the VRAM now: grace 0 cuts the
+  # running tick at once ("cut the round for a game"); otherwise the
+  # configured grace applies (empty = loopd's suspend_grace_ms). loopd
+  # unreachable answers 0 — nothing changes for the old agent-job path.
+  local grace
+  if [[ "$game" == 1 ]]; then
+    grace=0
+  else
+    grace="$SUSPEND_GRACE_MS"
+  fi
+  if [[ "$already_out" -eq 0 ]]; then
+    if ! loopd_call suspend "$grace"; then
+      log "ABORT: loopd could not suspend (a tick would not stop) — brain left running"
+      loopd_call resume || true
+      [[ "$game" == 1 || "$voice" == 1 ]] || notify "swap OUT aborted: loopd could not suspend the loop's model (see $LOG)"
       return 1
     fi
   fi
@@ -573,6 +606,9 @@ cmd_out() {
     log "stopping brain container $BRAIN_UNIT ..."
     $BRAIN_STOP_CMD "$BRAIN_UNIT" || {
       log "ERROR: $BRAIN_STOP_CMD $BRAIN_UNIT failed"
+      # The brain is still up — release what the suspend parked above
+      # (card M6.3d): the loop must not sit parked next to a running brain.
+      loopd_call resume || true
       return 1
     }
   else

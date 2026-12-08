@@ -209,6 +209,178 @@ else
   FAILS=$(( FAILS + 1 ))
 fi
 
+########################################
+# cmd_out — the M6.3d suspend bracket: the loop's model is parked BEFORE
+# the window marker and the brain stop, --game cuts the tick at once
+# (grace 0), a failed suspend aborts with the brain left running, an
+# unreachable loopd changes nothing, and a failed stop releases the loop
+# again. SWAP_BRAIN_STOP_CMD / SWAP_BRAIN_START_CMD are scripts that
+# append their name to an order file; jarvis-watchdog and nvidia-smi are
+# stubbed on a private PATH; brain_up and the job listing are redefined
+# (after the source above) so the round guard sees no local round and the
+# already-out block never runs.
+########################################
+
+BIN="$WORK/bin"
+mkdir -p "$BIN"
+ORDER="$WORK/order"
+: > "$ORDER"
+for n in stop start notify; do
+  printf '#!/usr/bin/env bash\necho "%s" >> "%s"\nexit 0\n' "$n" "$ORDER" > "$BIN/fake-$n"
+done
+printf '#!/usr/bin/env bash\necho "stop" >> "%s"\nexit 1\n' "$ORDER" > "$BIN/fake-stop-fail"
+chmod +x "$BIN/fake-"*
+
+cat > "$BIN/jarvis-watchdog" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "maintain" && "${2:-}" == "status" ]]; then
+  echo "maintenance active: brain restarts skipped until 2026-12-08T04:00:00Z"
+fi
+exit 0
+EOF
+cat > "$BIN/nvidia-smi" <<'EOF'
+#!/usr/bin/env bash
+echo "24564, 100"
+EOF
+chmod +x "$BIN/jarvis-watchdog" "$BIN/nvidia-smi"
+PATH="$BIN:$PATH"
+
+BRAIN_STOP_CMD="$BIN/fake-stop"
+BRAIN_START_CMD="$BIN/fake-start"
+NOTIFY_CMD="$BIN/fake-notify"
+WINDOW_STATE="$WORK/swap-window.json"
+SUSPEND_GRACE_MS=""   # empty = loopd's own suspend_grace_ms
+BRAIN_MODEL_ID=brain
+LOOPD_TOKEN_FILE="$TOKEN_FILE"
+LOOPD_URL="http://127.0.0.1:$STUB_PORT"
+DRY_RUN=0
+brain_up() { return 0; }    # brain up: the already-out block never runs
+jarvis-jobs() { return 0; } # no running agent-job rounds: --force passes the guard
+
+# 10. Out order: the suspend lands on loopd BEFORE the window marker and
+#     the brain stop, and the marker + stop both happen on success.
+rm -f "$WINDOW_STATE"
+: > "$ORDER"
+out=$(cmd_out --force --game 2>&1); rc=$?
+printf '%s\n' "$out" >> "$OUTLOG"
+check_rc "out: full game run" 0 "$rc"
+sus_l=$(grep -n "loopd suspend ok" "$LOG" | tail -1 | cut -d: -f1)
+win_l=$(grep -n "window state:" "$LOG" | tail -1 | cut -d: -f1)
+sto_l=$(grep -n "stopping brain container" "$LOG" | tail -1 | cut -d: -f1)
+if [[ -n "$sus_l" && -n "$win_l" && -n "$sto_l" && "$sus_l" -lt "$win_l" && "$win_l" -lt "$sto_l" ]]; then
+  echo "PASS: out order is suspend, then window marker, then stop"
+else
+  echo "FAIL: out order wrong (suspend@$sus_l window@$win_l stop@$sto_l)"
+  FAILS=$(( FAILS + 1 ))
+fi
+if [[ -f "$WINDOW_STATE" && "$(head -1 "$ORDER")" == "stop" ]]; then
+  echo "PASS: window marker written and the brain stop ran"
+else
+  echo "FAIL: window marker missing or the stop never ran (order: $(head -1 "$ORDER"))"
+  FAILS=$(( FAILS + 1 ))
+fi
+
+# 11. Suspend 504 (the tick would not stop): the brain stop never runs,
+#     no window marker is written, a best-effort resume is sent, the
+#     abort is notified (plain run), and the run exits 1.
+rm -f "$WINDOW_STATE"
+: > "$ORDER"
+rec_before=$(wc -l < "$RECORD")
+BRAIN_MODEL_ID=busy   # the stub answers 504 for the model 'busy'
+out=$(cmd_out --force 2>&1); rc=$?
+printf '%s\n' "$out" >> "$OUTLOG"
+BRAIN_MODEL_ID=brain
+rec_new=$(tail -n +$(( rec_before + 1 )) "$RECORD")
+check_rc "out: suspend 504 aborts" 1 "$rc"
+if grep -q "ABORT: loopd could not suspend (a tick would not stop)" "$LOG"; then
+  echo "PASS: the 504 abort is logged"
+else
+  echo "FAIL: the 504 abort is not logged"
+  FAILS=$(( FAILS + 1 ))
+fi
+if [[ ! -f "$WINDOW_STATE" ]] && ! grep -qx "stop" "$ORDER"; then
+  echo "PASS: the stop never ran and no window marker was written"
+else
+  echo "FAIL: the stop ran or a marker was written (order: $(tr '\n' ' ' < "$ORDER"))"
+  FAILS=$(( FAILS + 1 ))
+fi
+if grep -qx "notify" "$ORDER"; then
+  echo "PASS: the plain-run abort notified"
+else
+  echo "FAIL: the plain-run abort did not notify"
+  FAILS=$(( FAILS + 1 ))
+fi
+rec_sus=$(grep -c "/v1/models/busy/suspend" <<< "$rec_new")
+rec_res=$(grep -c "/v1/models/busy/resume" <<< "$rec_new")
+if [[ "$rec_sus" -ge 1 && "$rec_res" -ge 1 ]]; then
+  echo "PASS: a resume was attempted after the failed suspend"
+else
+  echo "FAIL: no resume after the failed suspend (suspend=$rec_sus resume=$rec_res)"
+  FAILS=$(( FAILS + 1 ))
+fi
+
+# 12. --game sends grace_ms 0: the game needs the VRAM now, so the
+#     running tick is cut at once.
+rm -f "$WINDOW_STATE"
+: > "$ORDER"
+rec_before=$(wc -l < "$RECORD")
+out=$(cmd_out --force --game 2>&1); rc=$?
+printf '%s\n' "$out" >> "$OUTLOG"
+check_rc "out: game run" 0 "$rc"
+sent=$(tail -n +$(( rec_before + 1 )) "$RECORD" | awk -F'\t' '$1 == "/v1/models/brain/suspend" {print $3}' | tail -1)
+if [[ "$sent" == '{"grace_ms":0}' ]]; then
+  echo 'PASS: the game suspend sent {"grace_ms":0}'
+else
+  echo "FAIL: the game suspend body is wrong (got: ${sent:-nothing})"
+  FAILS=$(( FAILS + 1 ))
+fi
+
+# 13. loopd unreachable: loopd_call answers 0 and nothing changes — the
+#     brain stop still runs and the run succeeds.
+rm -f "$WINDOW_STATE"
+: > "$ORDER"
+LOOPD_TOKEN_FILE="$WORK/no-such-token"
+rec_before=$(wc -l < "$RECORD")
+out=$(cmd_out --force --game 2>&1); rc=$?
+printf '%s\n' "$out" >> "$OUTLOG"
+LOOPD_TOKEN_FILE="$TOKEN_FILE"
+rec_after=$(wc -l < "$RECORD")
+check_rc "out: unreachable loopd" 0 "$rc"
+if [[ -f "$WINDOW_STATE" && "$(head -1 "$ORDER")" == "stop" && "$rec_before" == "$rec_after" ]]; then
+  echo "PASS: unreachable loopd still stops the brain (no request on the wire)"
+else
+  echo "FAIL: unreachable-loopd run wrong (order: $(head -1 "$ORDER"), record lines $rec_before -> $rec_after)"
+  FAILS=$(( FAILS + 1 ))
+fi
+
+# 14. The brain stop fails (the brain is still up): a resume is sent so
+#     the loop is not left parked next to a running brain, and the run
+#     exits 1.
+rm -f "$WINDOW_STATE"
+: > "$ORDER"
+BRAIN_STOP_CMD="$BIN/fake-stop-fail"
+rec_before=$(wc -l < "$RECORD")
+out=$(cmd_out --force --game 2>&1); rc=$?
+printf '%s\n' "$out" >> "$OUTLOG"
+BRAIN_STOP_CMD="$BIN/fake-stop"
+rec_new=$(tail -n +$(( rec_before + 1 )) "$RECORD")
+check_rc "out: stop failure" 1 "$rc"
+if grep -qx "stop" "$ORDER" && grep -q "/v1/models/brain/resume" <<< "$rec_new"; then
+  echo "PASS: the stop failure triggered a resume"
+else
+  echo "FAIL: the stop failure did not resume (order: $(tr '\n' ' ' < "$ORDER"))"
+  FAILS=$(( FAILS + 1 ))
+fi
+
+# 15. The M6.3c invariant still holds after the cmd_out runs: the token
+#     never reached the log or the captured output.
+if ! grep -qF "$TOKEN" "$LOG" && ! grep -qF "$TOKEN" "$OUTLOG"; then
+  echo "PASS: token absent from log and output (after the cmd_out runs)"
+else
+  echo "FAIL: token leaked into the log or output"
+  FAILS=$(( FAILS + 1 ))
+fi
+
 echo
 if [[ "$FAILS" == 0 ]]; then
   echo "PASS: all cases passed"
