@@ -151,3 +151,85 @@ Every string in every response — every JSON field, including the ones
 inside raw request text the daemon echoes back, such as an approval's
 request — is redacted by the same `runtime/redact` Redactor the event
 stream runs its data through, so a plugin never sees a raw secret.
+
+## Event stream
+
+The daemon's event stream is `GET /v1/events`: the broker's events
+(`runtime/api/broker.go`) served as server-sent events
+(`runtime/api/sse.go`). The broker assigns each event the next id and
+fans it out to its subscribers; the handler writes each event to the
+client as it arrives and flushes after every one.
+
+### Wire format
+
+`GET /v1/events` answers `Content-Type: text/event-stream` and
+`Cache-Control: no-cache`. Each event is exactly
+`id: <ID>\nevent: <Type>\ndata: <json>\n\n` — the broker's id, the
+event's type, and its Data as JSON — and the handler flushes after
+every event, so events reach the client one at a time. An event
+without a payload writes `data: null`.
+
+### Ids
+
+One global counter lives in the Broker, shared by every event type:
+ids start at 1 and increase by one per published event, strictly
+increasing across all types. A gap in the ids you received means this
+subscriber dropped an event — its buffer was full — not that the
+daemon skipped one: the id is assigned when the event is published,
+before the fan-out, and is never reused or renumbered.
+
+### Delivery
+
+Delivery is at-most-once per subscriber. The publisher never blocks: a
+subscriber whose buffer (64 events) is full drops the event, and the
+loop does not stop for a slow client. There is no replay, no
+backfill and no catch-up — a fresh subscription sees only events from
+the moment it connects, and an event dropped for one subscriber is
+gone for that subscriber. A plugin that may miss events must
+reconcile through the GET endpoints (`/v1/state`, `/v1/tasks`, the
+approvals routes) or be correct about the events it skips.
+
+### Redaction
+
+Every event's Data is re-marshalled through the Redactor — the same
+`runtime/redact` Redactor the API responses pass through — before it
+is written, so the stream never carries raw secrets. Data that is not
+valid JSON is a publisher bug; the handler ends the stream rather
+than write it.
+
+### Lifecycle and reconnection
+
+The stream ends when the client goes away or the daemon shuts down.
+A robust plugin reopens the stream and reconciles its state through
+the GET endpoints — nothing is replayed for the time it was
+disconnected. The Discord approver (`internal/approver`) is the
+worked example: when its stream drops (the daemon restarted), it
+waits 2 seconds and re-follows.
+
+### Event catalog
+
+One line per event type the current code publishes, derived from the
+`Broker.Publish` call sites in `cmd/loopd/main.go`, `runtime/loop/`
+and `runtime/api/`. The data shown is the event's Data payload, as
+written in the `data` line; the set grows with later milestones.
+
+| type | fires | example data |
+| --- | --- | --- |
+| `op.progress` | the runner reports progress on a job's op | `null` |
+| `op.done` | a job's op finished | `{"status":"ok"}` |
+| `tick` | a scheduler tick finished after doing work | `null` |
+| `queue` | a queue write changed the ready order (`POST /v1/queue/order`, `DELETE /v1/queue/order`) or one job's place (a task hold, release or priority write) | `null` |
+| `model` | a model was suspended through the API (`POST /v1/models/{id}/suspend`) | `"qwen3.8-27b"` (the model id) |
+| `model.suspended` | the loop suspended its model for a swap window | `{"model":"qwen3.8-27b"}` |
+| `model.resumed` | the loop resumed its model | `{"model":"qwen3.8-27b"}` |
+| `chat.preempt` | a chat job preempted a running job | `{"job":"...","slot":"1","class":"..."}` |
+| `approval.requested` | the loop parked a job on the owner's approval | `{"job":"...","approval_id":"...","hash":"...","summary":"shell: curl ..."}` |
+| `approval.reminder` | a parked approval's reminder deadline came due | as `approval.requested` |
+| `approval.decided` | an approval was decided through `POST /v1/tasks/{id}/approvals` | `{"status":"approved"}` (or `"denied"`) |
+
+### Forward compatibility
+
+A plugin MUST ignore event types it does not understand: the stream
+carries whatever the daemon publishes, and publishing a new type must
+not break old plugins. Treat the catalog above as the current set,
+not a closed one.
