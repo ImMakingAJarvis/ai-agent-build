@@ -1,0 +1,94 @@
+package planesync
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// Map is the job-id to Plane-item-id mapping the listener keeps at
+// MapPath (~/.local/share/jarvis/plane-sync/map.json in the design),
+// plus the event ids applied per job (m9-2c fills Applied).
+type Map struct {
+	Items   map[string]string   `json:"items"`   // job id -> Plane work item id
+	Applied map[string][]string `json:"applied"` // job id -> applied event ids
+}
+
+// LoadMap reads the map at path. A missing file is an empty map (first
+// run); a file that exists but cannot be read or parsed is an error —
+// silently starting empty would lose the mapping and risk a duplicate
+// item for a re-published task.submitted.
+func LoadMap(path string) (*Map, error) {
+	m := &Map{Items: map[string]string{}, Applied: map[string][]string{}}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return m, nil
+		}
+		return nil, fmt.Errorf("planesync: read map %s: %w", path, err)
+	}
+	if err := json.Unmarshal(b, m); err != nil {
+		return nil, fmt.Errorf("planesync: parse map %s: %w", path, err)
+	}
+	if m.Items == nil {
+		m.Items = map[string]string{}
+	}
+	if m.Applied == nil {
+		m.Applied = map[string][]string{}
+	}
+	return m, nil
+}
+
+// Get returns the Plane item id recorded for jobID.
+func (m *Map) Get(jobID string) (string, bool) {
+	id, ok := m.Items[jobID]
+	return id, ok
+}
+
+// Set records itemID as the Plane item for jobID (in memory; Save
+// persists it).
+func (m *Map) Set(jobID, itemID string) {
+	if m.Items == nil {
+		m.Items = map[string]string{}
+	}
+	m.Items[jobID] = itemID
+}
+
+// Save writes the map to path atomically: a temp file in the same
+// directory, then rename, so a crash cannot leave a torn file. The
+// directory is created 0700 and the file written 0600 — the map holds
+// no secrets, but it is per-user state that nothing else should read.
+func (m *Map) Save(path string) error {
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return fmt.Errorf("planesync: encode map: %w", err)
+	}
+	b = append(b, '\n')
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("planesync: create map dir %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".plane-sync-map-*")
+	if err != nil {
+		return fmt.Errorf("planesync: temp map: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op once the rename has moved it
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("planesync: chmod temp map: %w", err)
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return fmt.Errorf("planesync: write map: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("planesync: close map: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("planesync: rename map into place: %w", err)
+	}
+	return nil
+}
