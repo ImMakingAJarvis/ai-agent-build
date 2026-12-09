@@ -286,4 +286,4 @@ Run 2026-12-08 (card m8-6h-gate-live), code from `epics/ELR-1` at c86f04f (workt
 - A parent with the real repo as its workspace spawned `p1-c1`: instructions 8,007 characters (about 2,001 tokens, the brief `do the thing` plus the map), and they end with the map's last line `[cut: 1076 more files, 7968 more symbols]`. That is within brief_tokens (2000).
 - A parent whose workspace does not exist (`/nonexistent/ws`) still spawned `p2-c1` (`spawned p2-c1`, status done); its instructions are just `do the thing` (12 characters): a failed map never blocks the spawn.
 
-Notes: the map counts every file in the checkout, including the other `.wt-*` worktrees it contains here only if present inside the walked root; the ranking is by symbol count, so large `_test.go` files rank among the top five. Not run: a spawn through the live loopd (its image predates M8.6 until it is redeployed).
+Notes: the ranking is by symbol count, so large `_test.go` files rank among the top five. Not run: a spawn through the live loopd (its image predates M8.6 until it is redeployed).
