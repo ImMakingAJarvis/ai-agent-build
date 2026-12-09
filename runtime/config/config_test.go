@@ -1417,3 +1417,143 @@ func TestRepoMapYAML(t *testing.T) {
 		t.Errorf("RepoMap.BriefTokens = %d, want %d", got, want)
 	}
 }
+
+// TestRoutesDefaultNone (card m9-4a): the routing table is empty by
+// default — work with no owner rule falls through to the keyword
+// classifier and the brain call, and Default() still validates.
+func TestRoutesDefaultNone(t *testing.T) {
+	c := Default()
+	if c.Routes != nil {
+		t.Errorf("Default().Routes = %v, want nil", c.Routes)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() does not validate: %v", err)
+	}
+	// A missing file keeps it empty too.
+	got, err := Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+	if err != nil {
+		t.Fatalf("Load(missing) = %v", err)
+	}
+	if len(got.Routes) != 0 {
+		t.Errorf("Routes = %v, want empty", got.Routes)
+	}
+}
+
+// TestRoutesFromYAML (card m9-4a): a file's routes: list lands on the
+// fields — one rule matching on tags and one on keywords, in file order.
+func TestRoutesFromYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	body := `routes:
+  - tags: [photo]
+    capability: image.generate
+    class: background
+    priority: 40
+  - keywords: [transcribe, audio]
+    capability: audio.transcribe
+    model: whisper-large
+    class: fix
+    priority: 100
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	want := []Route{
+		{
+			Tags:       []string{"photo"},
+			Capability: "image.generate",
+			Class:      "background",
+			Priority:   40,
+		},
+		{
+			Keywords:   []string{"transcribe", "audio"},
+			Capability: "audio.transcribe",
+			Model:      "whisper-large",
+			Class:      "fix",
+			Priority:   100,
+		},
+	}
+	if !reflect.DeepEqual(c.Routes, want) {
+		t.Errorf("Routes = %#v,\n want %#v", c.Routes, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("a config with valid routes does not validate: %v", err)
+	}
+}
+
+// TestRoutesValidateRejects (card m9-4a): a rule with nothing to match on
+// is rejected (it would match every job), and so is one that names a class
+// outside the three the queue knows. A rule with no action field at all is
+// fine — it fires on its tags and leaves the decision alone.
+func TestRoutesValidateRejects(t *testing.T) {
+	base := Default
+	tests := []struct {
+		name   string
+		routes []Route
+		want   string
+	}{
+		{
+			name:   "no match fields",
+			routes: []Route{{Capability: "image.generate"}},
+			want:   "routes[0]",
+		},
+		{
+			name:   "empty tags and keywords lists",
+			routes: []Route{{Tags: []string{}, Keywords: []string{}, Model: "brain"}},
+			want:   "routes[0]",
+		},
+		{
+			name:   "unknown class",
+			routes: []Route{{Tags: []string{"x"}, Class: "urgent"}},
+			want:   "routes[0].class",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := base()
+			c.Routes = tc.routes
+			err := c.Validate()
+			if err == nil {
+				t.Fatalf("Validate() = nil, want an error naming %s", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Validate() = %v, want it to name %s", err, tc.want)
+			}
+		})
+	}
+	// Legal: tags only, no action fields.
+	c := base()
+	c.Routes = []Route{{Tags: []string{"photo"}}}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil (a tag-only rule with no action)", err)
+	}
+}
+
+// TestRoutesYAMLRoundTrip (card m9-4a): the table renders back out, so a
+// config written by the runtime keeps its rules.
+func TestRoutesYAMLRoundTrip(t *testing.T) {
+	c := Default()
+	c.Routes = []Route{{Tags: []string{"photo"}, Capability: "image.generate"}}
+	out := c.YAML()
+	if !strings.Contains(out, "routes:") || !strings.Contains(out, "image.generate") {
+		t.Errorf("YAML() does not show the routes table:\n%s", out)
+	}
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load(YAML()) = %v", err)
+	}
+	if len(got.Routes) != 1 {
+		t.Fatalf("Routes after a round trip = %#v, want one rule", got.Routes)
+	}
+	r := got.Routes[0]
+	if !reflect.DeepEqual(r.Tags, []string{"photo"}) || r.Capability != "image.generate" {
+		t.Errorf("Routes after a round trip = %#v, want tags [photo] and capability image.generate", r)
+	}
+}

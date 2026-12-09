@@ -12,6 +12,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -148,7 +150,40 @@ type Config struct {
 		BriefTokens int    `yaml:"brief_tokens"`
 		CacheDir    string `yaml:"cache_dir"`
 	} `yaml:"repo_map"`
+	// Routes is the routing table the submit-time router reads (M9.4,
+	// card m9-4a): the owner's own mapping of a job's tags or title to
+	// where the work should run. It is the second step of the decision
+	// order — the submitter's explicit spec fields win over it, and the
+	// keyword classifier and the brain call only run when nothing here
+	// matched. A file that sets 'routes:' replaces the whole list (a list
+	// is not merged, as with sched.reservations); the default is no
+	// routes at all, so work falls through to the classifier and the
+	// default local model.
+	Routes []Route `yaml:"routes"`
 }
+
+// Route is one entry of Config.Routes (card m9-4a). Tags and Keywords are
+// the two ways a rule can fire: Tags intersect the job's tags, Keywords
+// occur in the job's title and instructions, both case-insensitively, and
+// the first rule that matches wins. Capability names the capability-catalog
+// item the work is (empty = a plain model round), Model the model that
+// should serve it (empty = the runtime's default local model), and Class
+// and Priority are the queue position it should take. Only the non-empty
+// action fields of the winning rule fill the decision, so a rule may set
+// just a capability and leave the class and priority to the defaults.
+type Route struct {
+	Tags       []string `yaml:"tags"`
+	Keywords   []string `yaml:"keywords"`
+	Capability string   `yaml:"capability"`
+	Model      string   `yaml:"model"`
+	Class      string   `yaml:"class"`
+	Priority   int      `yaml:"priority"`
+}
+
+// RouteClasses are the queue classes a Route may set. They are the same
+// classes sched.priorities carries; an empty Class is legal and means the
+// rule does not touch the job's class.
+var RouteClasses = []string{"fix", "build", "background"}
 
 // Sched is the priority and ageing of queued work (card M5.1a; slot count
 // and reservations, card M5.2a; the anti-thrash preemption numbers,
@@ -582,6 +617,9 @@ func (c Config) Validate() error {
 	if err := validatePermRules("deny", c.Permissions.Deny); err != nil {
 		return err
 	}
+	if err := validateRoutes(c.Routes); err != nil {
+		return err
+	}
 	for class, p := range c.Sched.Priorities {
 		if p < 0 {
 			return fmt.Errorf("sched.priorities.%s: %d is negative", class, p)
@@ -662,6 +700,26 @@ func (c Config) Validate() error {
 		if p < floor && p > floor-1 {
 			return fmt.Errorf("sched.priorities.%s: %d is above the cap %d (floor - 1)",
 				class, p, floor-1)
+		}
+	}
+	return nil
+}
+
+// validateRoutes checks the routing table (card m9-4a): a rule needs at
+// least one thing to match on — Tags or Keywords, both empty means it
+// would match every job and silently swallow the ones below it — and a
+// rule that sets a class must name one of RouteClasses. An empty Class is
+// legal (the rule does not touch the job's class) and a rule may set no
+// action field at all: it still fires on its tags and leaves the decision
+// at the defaults.
+func validateRoutes(routes []Route) error {
+	for i, r := range routes {
+		if len(r.Tags) == 0 && len(r.Keywords) == 0 {
+			return fmt.Errorf("routes[%d]: must have tags or keywords", i)
+		}
+		if r.Class != "" && !slices.Contains(RouteClasses, r.Class) {
+			return fmt.Errorf("routes[%d].class: %q must be one of %s", i, r.Class,
+				strings.Join(RouteClasses, ", "))
 		}
 	}
 	return nil
