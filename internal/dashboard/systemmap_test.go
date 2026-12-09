@@ -99,7 +99,7 @@ func TestMapHealthUsesProbe(t *testing.T) {
 	var probed []string
 	mapProbe = func(ctx context.Context, target string) probeResult {
 		probed = append(probed, target)
-		if strings.Contains(target, "engine:11434") {
+		if strings.Contains(target, "engine:8080") {
 			return probeResult{State: "down", Detail: "connection refused"}
 		}
 		return probeResult{State: "up", Detail: "HTTP 200"}

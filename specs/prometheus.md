@@ -11,7 +11,7 @@ health: http://prometheus:9090/-/healthy
 docs: [docs/services.md]
 depends_on:
   - to: engine
-    why: "llama_engine job (llamacpp:* metrics)"
+    why: "llama_engine job (the brain's /metrics at jarvis-engine:8080 — strata:* on Strata, llamacpp:* on the llama.cpp rollback)"
   - to: node-exporter
     why: "host metrics"
   - to: nvidia-exporter

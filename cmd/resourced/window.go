@@ -174,11 +174,13 @@ func (r *shellSwapRunner) State() (bool, []string, time.Time, error) {
 	return true, st.For, t, nil
 }
 
-// httpBrainUp probes the brain engine's HTTP endpoint (BRAIN_URL,
-// default http://127.0.0.1:11434): status < 400 = the engine is up and
-// answering. The game window's steady-state check uses it to tell "brain
-// out as intended" from "brain came back under a long game" without
-// parsing docker.
+// httpBrainUp probes the brain engine's keyless /health (BRAIN_URL base,
+// default http://127.0.0.1:11434): 200 = the engine is up and ready. The
+// bare base path is NOT a health check — llama.cpp answers 415 to a bare
+// GET and the Strata brain guards unknown paths with its 401 — so the
+// probe would always read "brain down". The game window's steady-state
+// check uses it to tell "brain out as intended" from "brain came back
+// under a long game" without parsing docker.
 func httpBrainUp(ctx context.Context) bool {
 	base := os.Getenv("BRAIN_URL")
 	if base == "" {
@@ -186,7 +188,7 @@ func httpBrainUp(ctx context.Context) bool {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, base, nil)
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/health", nil)
 	if err != nil {
 		return false
 	}

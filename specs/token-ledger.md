@@ -29,7 +29,9 @@ it as `jarvis_tokens_total{engine,kind}` (2026-11-07, PR #187).
 
 ## Configuration
 
-- `ENGINES` (name=url list), `LISTEN_ADDR`, `POLL_INTERVAL`, `STATE_DIR`.
+- `ENGINES` (name=url list; the brain is `http://jarvis-engine:8080`,
+  Strata's internal port — its /metrics is keyless), `LISTEN_ADDR`,
+  `POLL_INTERVAL`, `STATE_DIR`.
 
 ## Data
 
