@@ -320,9 +320,9 @@ func (l *Loop) Submit(jobID string) error {
 	}
 
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	for _, id := range l.ready {
 		if id == jobID {
+			l.mu.Unlock()
 			return nil
 		}
 	}
@@ -334,6 +334,14 @@ func (l *Loop) Submit(jobID string) error {
 	}
 	l.readyAt[jobID] = l.deps.Now()
 	l.ready = append(l.ready, jobID)
+	l.mu.Unlock()
+	// Card m9-2a: the task entered the ready list — publish the
+	// task.submitted event. The publish is outside the lock: a slow
+	// publisher must not hold the loop's mutex, and a re-submit (the job
+	// already ready) publishes nothing.
+	if l.deps.Publish != nil {
+		l.deps.Publish(jobID, queue.EvTaskSubmitted, nil)
+	}
 	return nil
 }
 
@@ -655,7 +663,11 @@ func (l *Loop) finishAcceptanceOp(jobID, opID string, res ops.Result) error {
 		st.Status = agentjob.Failed
 		st.WaitReason = ""
 		st.Error = fmt.Sprintf("acceptance check failed %d times", failed)
-		return l.deps.Store.SetStatus(jobID, st)
+		if err := l.deps.Store.SetStatus(jobID, st); err != nil {
+			return err
+		}
+		l.emitTaskDone(jobID, j, agentjob.Failed)
+		return nil
 	}
 	body := res.Output
 	if body == "" {
@@ -720,7 +732,67 @@ func (l *Loop) acceptancePass(jobID string) error {
 	st.Status = agentjob.Done
 	st.WaitReason = ""
 	st.Summary = summary
-	return l.deps.Store.SetStatus(jobID, st)
+	if err := l.deps.Store.SetStatus(jobID, st); err != nil {
+		return err
+	}
+	l.emitTaskDone(jobID, j, agentjob.Done)
+	return nil
+}
+
+// emitTaskDone publishes the task.done loop event (card m9-2a) for a job
+// that just finished: status done or failed, and a summary — the text of
+// the last assistant message with words in it, truncated to 200 chars, or
+// the job's title when there is none. It is a no-op when Publish is nil
+// (tests, a loop built without a publisher), and it runs outside l.mu:
+// the publishers it feeds (SSE, the durable queue) must not hold the
+// loop's mutex.
+func (l *Loop) emitTaskDone(jobID string, j agentjob.Job, status string) {
+	if l.deps.Publish == nil {
+		return
+	}
+	l.deps.Publish(jobID, queue.EvTaskDone, map[string]string{
+		"status":  status,
+		"summary": clip200(l.lastAssistantText(jobID, j)),
+	})
+}
+
+// lastAssistantText is the text of the job's last assistant message that
+// carries one — walking the log backwards, a content that is a bare JSON
+// string is a plain answer, and a tool-call message carries no text. A
+// log with no assistant text answers the job's title (card m9-2a).
+func (l *Loop) lastAssistantText(jobID string, j agentjob.Job) string {
+	msgs, err := l.deps.Store.Messages(jobID)
+	if err != nil {
+		return j.Spec.Title
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != "assistant" {
+			continue
+		}
+		var a assistantContent
+		if err := json.Unmarshal(msgs[i].Content, &a); err != nil {
+			var s string
+			if serr := json.Unmarshal(msgs[i].Content, &s); serr != nil {
+				return j.Spec.Title
+			}
+			if s != "" {
+				return s
+			}
+		} else if a.Content != "" {
+			return a.Content
+		}
+	}
+	return j.Spec.Title
+}
+
+// clip200 shortens s to at most 200 chars (the task.done summary cap,
+// card m9-2a).
+func clip200(s string) string {
+	r := []rune(s)
+	if len(r) > 200 {
+		return string(r[:200])
+	}
+	return s
 }
 
 // afterEditOps lists the job's ops by walking the ops directory like
@@ -823,6 +895,7 @@ func (l *Loop) failGuard(jobID string, j agentjob.Job, reason string) (bool, err
 	l.afterTickLocked()
 	l.deps.Metrics.setReadyJobs(len(l.ready))
 	l.mu.Unlock()
+	l.emitTaskDone(jobID, j, agentjob.Failed)
 	return true, nil
 }
 
@@ -990,6 +1063,7 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 		l.afterTickLocked()
 		l.deps.Metrics.setReadyJobs(len(l.ready))
 		l.mu.Unlock()
+		l.emitTaskDone(jobID, j, agentjob.Failed)
 		return true, nil
 	}
 

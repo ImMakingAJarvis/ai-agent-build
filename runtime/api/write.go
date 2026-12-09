@@ -101,6 +101,11 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "submit: %v", err)
 		return
 	}
+	// Card m9-2a: the task entered the runtime — publish it, with its
+	// title, so a durable event feed can follow it.
+	if s.deps.PublishEvent != nil {
+		s.deps.PublishEvent("task.submitted", id, map[string]string{"title": req.Title})
+	}
 	b, err := s.redacted(map[string]any{"id": id})
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "encode: %v", err)
@@ -293,6 +298,10 @@ func (s *Server) handleAddMessage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "append message: %v", err)
 		return
+	}
+	// Card m9-2a: the user message is part of the task's lifecycle feed.
+	if s.deps.PublishEvent != nil {
+		s.deps.PublishEvent("user.message", id, map[string]string{"text": body.Text})
 	}
 	s.writeJSON(w, map[string]any{"seq": msgs[0].Seq})
 }

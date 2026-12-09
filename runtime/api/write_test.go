@@ -514,3 +514,65 @@ func TestWritesRequireToken(t *testing.T) {
 		}
 	}
 }
+
+// TestCreateTaskPublishesEvent: a create and a message each publish their
+// loop event with the right payload (card m9-2a).
+func TestCreateTaskPublishesEvent(t *testing.T) {
+	store, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	var mu sync.Mutex
+	var events []struct {
+		typ   string
+		jobID string
+		data  map[string]string
+	}
+	s := New(Deps{
+		Store:    store,
+		Redactor: redact.New(nil),
+		Token:    testToken,
+		Version:  "test",
+		PublishEvent: func(typ, jobID string, data map[string]string) {
+			mu.Lock()
+			events = append(events, struct {
+				typ   string
+				jobID string
+				data  map[string]string
+			}{typ, jobID, data})
+			mu.Unlock()
+		},
+	})
+	rec := postWithToken(t, s.Handler(), "/v1/tasks",
+		`{"title":"the task","instructions":"do the thing"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("code = %d, want 201 (body %s)", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	rec = postWithToken(t, s.Handler(), "/v1/tasks/"+created.ID+"/messages", `{"text":"a note"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	got := make([]struct {
+		typ   string
+		jobID string
+		data  map[string]string
+	}, len(events))
+	copy(got, events)
+	mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("events = %+v, want task.submitted then user.message", got)
+	}
+	if got[0].typ != "task.submitted" || got[0].jobID != created.ID || got[0].data["title"] != "the task" {
+		t.Errorf("first event = %+v, want task.submitted with the title", got[0])
+	}
+	if got[1].typ != "user.message" || got[1].jobID != created.ID || got[1].data["text"] != "a note" {
+		t.Errorf("second event = %+v, want user.message with the text", got[1])
+	}
+}

@@ -151,8 +151,9 @@ func TestExpiryDeniesWithExpiredNote(t *testing.T) {
 	if err := l.SweepApprovals(); err != nil {
 		t.Fatal(err)
 	}
-	if len(*events) != 1 || (*events)[0] != tickJobID+"/approval.requested" {
-		t.Fatalf("events = %v, want the park's approval.requested only (the expiry publishes no reminder)", *events)
+	if len(*events) != 2 || (*events)[0] != tickJobID+"/approval.requested" ||
+		(*events)[1] != tickJobID+"/task.submitted" {
+		t.Fatalf("events = %v, want the park's approval.requested then the re-queue's task.submitted (the expiry publishes no reminder)", *events)
 	}
 	aps, err := store.Approvals(tickJobID)
 	if err != nil || len(aps) != 1 {

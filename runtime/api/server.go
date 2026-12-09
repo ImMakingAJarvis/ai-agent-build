@@ -91,6 +91,14 @@ type Deps struct {
 	// runtime/loop — cmd/loopd adapts loop.Loop to it (card m6-2k).
 	// nil answers 503 on the suspend, resume and state routes.
 	Suspender Suspender
+	// PublishEvent emits a loop event for a task the API created or
+	// touched (card m9-2a): handleCreateTask publishes
+	// "task.submitted" with the task's title, handleAddMessage
+	// publishes "user.message" with the message text. cmd/loopd wires
+	// it to the same fan-out as the loop's Publish (SSE broker and,
+	// when the broker is configured, the durable loop.events queue);
+	// nil emits nothing.
+	PublishEvent func(typ, jobID string, data map[string]string)
 }
 
 // Server is loopd's HTTP server: the read and write sides of the API

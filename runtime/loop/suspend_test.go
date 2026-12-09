@@ -993,15 +993,24 @@ func TestResumePublishesEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	if len(got) != 2 {
-		t.Fatalf("Publish was called %d times, want once per released job", len(got))
+	// Each released job also re-enters the ready list — card m9-2a
+	// publishes a task.submitted per re-queue — so keep the model
+	// events only.
+	resumed := []ev{}
+	for _, e := range got {
+		if e.typ == queue.EvModelResumed {
+			resumed = append(resumed, e)
+		}
+	}
+	if len(resumed) != len(res.Released) {
+		t.Fatalf("events = %+v, want one model.resumed per released job", got)
 	}
 	for i, id := range res.Released {
-		if got[i].id != id || got[i].typ != queue.EvModelResumed {
-			t.Errorf("event %d = %s %q, want %s %q", i, got[i].id, got[i].typ, id, queue.EvModelResumed)
+		if resumed[i].id != id {
+			t.Errorf("event %d = %s, want %s", i, resumed[i].id, id)
 		}
-		if got[i].data["model"] != "brain" {
-			t.Errorf("event %d data = %v, want model=brain", i, got[i].data)
+		if resumed[i].data["model"] != "brain" {
+			t.Errorf("event %d data = %v, want model=brain", i, resumed[i].data)
 		}
 	}
 }

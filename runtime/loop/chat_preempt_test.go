@@ -372,10 +372,18 @@ func TestChatPreemptEvent(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(typs) != 1 || typs[0] != "chat.preempt" {
+	// The preempted tick re-queues its job, which card m9-2a publishes
+	// as task.submitted — the event under test is the chat.preempt.
+	preempt := -1
+	for i, typ := range typs {
+		if typ == "chat.preempt" {
+			preempt = i
+		}
+	}
+	if preempt < 0 {
 		t.Fatalf("events = %v, want one \"chat.preempt\"", typs)
 	}
-	d := datas[0]
+	d := datas[preempt]
 	if d["job"] != tickJobID || d["slot"] != "0" || d["class"] != "chat" {
 		t.Errorf("event data = %v, want job=%s slot=0 class=chat", d, tickJobID)
 	}

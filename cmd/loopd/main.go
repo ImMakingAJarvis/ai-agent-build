@@ -120,6 +120,28 @@ type deps struct {
 	// m7-1i): run calls it after the loop stops, before exit. It is a
 	// no-op when tiering is off and nil in test-built deps.
 	tiersClose func()
+	// publishDurable is the durable half of the event fan-out (card
+	// m9-2a): it builds a queue.LoopEvent and publishes it to the
+	// loop.events queue. Set in newDeps only when RABBITMQ_URL is set
+	// and the broker connection opened — otherwise the events stay
+	// SSE-only, exactly as before the card.
+	publishDurable func(jobID, typ, opID string, data map[string]string)
+}
+
+// publishEvent fans one loop event out to both event streams (card
+// m9-2a): the SSE broker always, and the durable loop.events queue when
+// publishDurable is set. The durable half never fails this call — its
+// errors are logged inside the closure, because the events are a UI
+// outbox, not the source of truth.
+func (d deps) publishEvent(typ, jobID, opID string, data map[string]string) {
+	var raw []byte
+	if data != nil {
+		raw, _ = json.Marshal(data)
+	}
+	d.broker.Publish(api.Event{Type: typ, JobID: jobID, OpID: opID, Data: raw})
+	if d.publishDurable != nil {
+		d.publishDurable(jobID, typ, opID, data)
+	}
 }
 
 // engineState is the shared memory behind the overview's engine hooks
@@ -361,6 +383,32 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		conn = c
 	}
 
+	// The durable event publisher (card m9-2a): every loop event that
+	// goes to the SSE broker also lands on the durable loop.events
+	// queue, where the plane-sync listener (cards m9-2b..e) reads it.
+	// It is on only when RABBITMQ_URL is set and the connection opened
+	// above — with the env unset, nothing changes (SSE only). Publish
+	// blocks until the broker confirms; a failure is logged, never
+	// fatal.
+	var publishDurable func(jobID, typ, opID string, data map[string]string)
+	if conn != nil && os.Getenv("RABBITMQ_URL") != "" {
+		publishDurable = func(jobID, typ, opID string, data map[string]string) {
+			ev := queue.NewLoopEvent(typ, jobID)
+			ev.OpID = opID
+			if data != nil {
+				raw, err := json.Marshal(data)
+				if err != nil {
+					log.Printf("loopd: durable event %s %s: %v", jobID, typ, err)
+					return
+				}
+				ev.Payload = raw
+			}
+			if err := conn.PublishLoopEvent(processCtx, ev); err != nil {
+				log.Printf("loopd: durable event %s %s: %v", jobID, typ, err)
+			}
+		}
+	}
+
 	// The repo map (M8.6, card m8-6f): the mapper the repo_map tool
 	// serves and the child briefs carry. When repo_map.cache_dir is empty
 	// the per-commit inventory cache lives under the job store root, next
@@ -516,12 +564,19 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		// broker was unreachable at start (card m6-4d), in which case a
 		// capability op fails with EnsureCapConsumer's clear error.
 		Conn: conn,
+		// Publish is the loop's event fan-out (card m9-2a): the SSE
+		// broker always, the durable loop.events queue when it is on.
+		// (The deps value is not built yet — the loop is — so the closure
+		// captures the two pieces directly.)
 		Publish: func(jobID, typ string, data map[string]string) {
 			var raw []byte
 			if data != nil {
 				raw, _ = json.Marshal(data)
 			}
 			broker.Publish(api.Event{Type: typ, JobID: jobID, Data: raw})
+			if publishDurable != nil {
+				publishDurable(jobID, typ, "", data)
+			}
 		},
 		// SnapshotWaiting (card m7-2f): the loop tells the tier store
 		// when a job parks on the owner's approval and when the approval
@@ -561,21 +616,22 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	}
 
 	return deps{
-		store:        store,
-		runner:       runner,
-		broker:       broker,
-		drainer:      api.NewDrainer(),
-		redactor:     red,
-		loop:         l,
-		chat:         chat,
-		chatMaxBytes: int64(cfg.ChatMaxPromptBytes),
-		metrics:      metrics,
-		ownerDiscord: cfg.OwnerDiscordID,
-		slots:        mgr,
-		engineURL:    cfg.Engine.URL,
-		engineState:  &engineState{http: &http.Client{Timeout: 10 * time.Second}},
-		suspender:    suspender,
-		tiersClose:   tiersClose,
+		store:          store,
+		runner:         runner,
+		broker:         broker,
+		drainer:        api.NewDrainer(),
+		redactor:       red,
+		loop:           l,
+		chat:           chat,
+		chatMaxBytes:   int64(cfg.ChatMaxPromptBytes),
+		metrics:        metrics,
+		ownerDiscord:   cfg.OwnerDiscordID,
+		slots:          mgr,
+		engineURL:      cfg.Engine.URL,
+		engineState:    &engineState{http: &http.Client{Timeout: 10 * time.Second}},
+		suspender:      suspender,
+		tiersClose:     tiersClose,
+		publishDurable: publishDurable,
 	}, nil
 }
 
@@ -602,11 +658,10 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 	// back to the loop.
 	l := d.loop
 	d.runner.OnProgress = func(jobID, opID string) {
-		d.broker.Publish(api.Event{Type: "op.progress", JobID: jobID, OpID: opID})
+		d.publishEvent(queue.EvOpProgress, jobID, opID, nil)
 	}
 	d.runner.OnDone = func(jobID, opID string, res ops.Result) {
-		data, _ := json.Marshal(map[string]any{"status": res.Status})
-		d.broker.Publish(api.Event{Type: "op.done", JobID: jobID, OpID: opID, Data: data})
+		d.publishEvent(queue.EvOpDone, jobID, opID, map[string]string{"status": res.Status})
 		if err := l.HandleOpDone(jobID, opID, res); err != nil {
 			log.Printf("loopd: HandleOpDone(%s, %s): %v", jobID, opID, err)
 		}
@@ -789,6 +844,13 @@ func (d deps) handler(token, listen string) http.Handler {
 		// Suspender adapts the loop to the API (card m6-2k); nil in
 		// fakeLoop-based deps answers 503 on the model routes.
 		Suspender: d.suspender,
+		// PublishEvent is the API's own event fan-out (card m9-2a):
+		// task.submitted from POST /v1/tasks and user.message from POST
+		// /v1/tasks/{id}/messages take the same two streams as the
+		// loop's events.
+		PublishEvent: func(typ, jobID string, data map[string]string) {
+			d.publishEvent(typ, jobID, "", data)
+		},
 	}).Handler())
 	return root
 }

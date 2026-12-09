@@ -11,13 +11,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
 )
 
 // oneCallScript is a first tick with one tool call to the named tool.
@@ -342,5 +347,150 @@ func TestToolOutputIsRedacted(t *testing.T) {
 	}
 	if !strings.Contains(string(full), "[redacted]") {
 		t.Errorf("the .full file has no [redacted]")
+	}
+}
+
+// pubRec captures the calls a test makes to Deps.Publish (card m9-2a).
+type pubRec struct {
+	mu     sync.Mutex
+	events []pubEvent
+}
+
+type pubEvent struct {
+	jobID string
+	typ   string
+	data  map[string]string
+}
+
+func (p *pubRec) Publish(jobID, typ string, data map[string]string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.events = append(p.events, pubEvent{jobID, typ, data})
+}
+
+func (p *pubRec) all() []pubEvent {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]pubEvent(nil), p.events...)
+}
+
+// newAcceptEnv is newTickEnv's environment with an acceptance command in
+// the spec, so a final answer settles through the accept op — the
+// loop's Done finish point (card m9-2a).
+func newAcceptEnv(t *testing.T, eng engine.Engine, tools ...ops.Tool) (*Loop, *agentjob.Store, *ops.Runner) {
+	t.Helper()
+	store, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: tickJobID, Title: "tick job", Instructions: tickInstructions,
+		Driver: "loop", Workspace: "/ws/" + tickJobID, Acceptance: []string{"true"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	reg := ops.NewRegistry(tools...)
+	runner := &ops.Runner{Registry: reg}
+	mgr := slot.New(slot.Config{Slots: cfg.Slots, SnapshotMinTokens: cfg.SnapshotMinTokens},
+		eng, &gateJobs{states: map[string]slot.JobState{}, warm: map[string]int{}})
+	l := New(Deps{
+		Engine: eng, Slots: mgr, Runner: runner, Registry: reg,
+		Store: store, Config: cfg, Now: time.Now,
+	})
+	return l, store, runner
+}
+
+// TestTaskSubmittedAndDoneEvents: a submit publishes task.submitted with
+// no data, and a pass through the accept op publishes task.done with the
+// status and the last assistant text as summary (card m9-2a).
+func TestTaskSubmittedAndDoneEvents(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newAcceptEnv(t, eng, captureTool{name: "shell", res: ops.Result{Status: agentjob.OpDone, Output: "ok"}})
+	rec := &pubRec{}
+	l.deps.Publish = rec.Publish
+	eng.Script(tickInstructions, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "all done"},
+		PromptTokens: 100, OutputTokens: 10,
+	})
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	if ran, err := l.Step(context.Background()); err != nil || !ran {
+		t.Fatalf("step = %v, %v", ran, err)
+	}
+	if err := l.HandleOpDone(tickJobID, "accept-1", ops.Result{Status: agentjob.OpDone, Output: "ok"}); err != nil {
+		t.Fatalf("HandleOpDone: %v", err)
+	}
+	if j, _ := store.Get(tickJobID); j.Status != agentjob.Done {
+		t.Fatalf("job is %q, want done", j.Status)
+	}
+	events := rec.all()
+	if len(events) != 2 {
+		t.Fatalf("events = %+v, want task.submitted then task.done", events)
+	}
+	if events[0].typ != queue.EvTaskSubmitted || events[0].jobID != tickJobID || events[0].data != nil {
+		t.Errorf("first event = %+v, want task.submitted with no data", events[0])
+	}
+	if events[1].typ != queue.EvTaskDone || events[1].jobID != tickJobID {
+		t.Fatalf("second event = %+v, want task.done", events[1])
+	}
+	if events[1].data["status"] != agentjob.Done || events[1].data["summary"] != "all done" {
+		t.Errorf("task.done payload = %v, want status %q and summary %q", events[1].data, agentjob.Done, "all done")
+	}
+}
+
+// TestTaskFailedEvent: a job the budget fails publishes task.done with
+// status failed and the job's title as summary — the log's last
+// assistant message is a tool call with no text (card m9-2a).
+func TestTaskFailedEvent(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newTickEnv(t, eng, captureTool{name: "shell", res: ops.Result{Status: agentjob.OpDone, Output: "ok"}})
+	l.deps.Config.MaxTaskTokens = 100
+	rec := &pubRec{}
+	l.deps.Publish = rec.Publish
+	eng.Script(tickInstructions,
+		oneCallScript("call_1", "shell"), // leaves the job at 120 tokens
+		fake.Step{Reply: engine.Message{Role: "assistant", Content: "late"}, PromptTokens: 100, OutputTokens: 10},
+	)
+	if err := l.Submit(tickJobID); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if ran, err := l.Step(ctx); err != nil || !ran {
+		t.Fatalf("step 1 = %v, %v", ran, err)
+	}
+	if err := l.HandleOpDone(tickJobID, "call_1", ops.Result{Status: agentjob.OpDone, Output: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	// Over the token budget: the job is failed, not ticked.
+	if ran, err := l.Step(ctx); err != nil || !ran {
+		t.Fatalf("step 2 = %v, %v", ran, err)
+	}
+	if j, _ := store.Get(tickJobID); j.Status != agentjob.Failed {
+		t.Fatalf("job is %q, want failed", j.Status)
+	}
+	events := rec.all()
+	if len(events) < 2 {
+		t.Fatalf("events = %+v, want at least task.submitted and task.done", events)
+	}
+	if events[0].typ != queue.EvTaskSubmitted || events[0].jobID != tickJobID || events[0].data != nil {
+		t.Errorf("first event = %+v, want task.submitted with no data", events[0])
+	}
+	last := events[len(events)-1]
+	if last.typ != queue.EvTaskDone || last.jobID != tickJobID {
+		t.Fatalf("last event = %+v, want task.done", last)
+	}
+	if last.data["status"] != agentjob.Failed || last.data["summary"] != "tick job" {
+		t.Errorf("task.done payload = %v, want status %q and summary %q", last.data, agentjob.Failed, "tick job")
+	}
+	var doneCount int
+	for _, e := range events {
+		if e.typ == queue.EvTaskDone {
+			doneCount++
+		}
+	}
+	if doneCount != 1 {
+		t.Errorf("task.done events = %d, want 1", doneCount)
 	}
 }
