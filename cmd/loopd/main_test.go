@@ -28,6 +28,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/tools"
 )
 
 // fakeLoop is a loop the tests drive: Step counts itself and, when
@@ -1069,5 +1070,74 @@ func TestStallFromConfig(t *testing.T) {
 				t.Fatalf("runner.Stall = %v, want %v", d.runner.Stall, tc.want)
 			}
 		})
+	}
+}
+
+// TestRegistryOffersRepoMap (card m8-6f): the registry loopd builds
+// offers repo_map as Normal and ExpectFast — the map is a quick read of
+// the workspace, never a long op.
+func TestRegistryOffersRepoMap(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+	d, err := newDeps(config.Default(), context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	tool, ok := d.runner.Registry.Get("repo_map")
+	if !ok {
+		t.Fatal("the built registry has no repo_map tool")
+	}
+	spec := tool.Spec()
+	if spec.Class != ops.Normal {
+		t.Errorf("repo_map Class = %v, want Normal", spec.Class)
+	}
+	if !spec.ExpectFast {
+		t.Error("repo_map ExpectFast = false, want true")
+	}
+}
+
+// TestSpawnCarriesRepoMap (card m8-6f): spawn_task's Map is wired when
+// repo_map is enabled (the default) — the child briefs carry the parent's
+// workspace map — and nil when the section is turned off, when the briefs
+// are the packed brief alone.
+func TestSpawnCarriesRepoMap(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+	d, err := newDeps(config.Default(), context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	tool, ok := d.runner.Registry.Get("spawn_task")
+	if !ok {
+		t.Fatal("the built registry has no spawn_task tool")
+	}
+	spawn, ok := tool.(*tools.SpawnTask)
+	if !ok {
+		t.Fatal("the built registry's spawn_task is not a *tools.SpawnTask")
+	}
+	if spawn.Map == nil {
+		t.Error("spawn_task Map = nil, want non-nil with repo_map enabled (the default)")
+	}
+
+	buf.Reset()
+	logSetOutput(t, &buf)
+	cfg := config.Default()
+	cfg.RepoMap.Enabled = false
+	d2, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps (repo_map off): %v", err)
+	}
+	tool2, ok := d2.runner.Registry.Get("spawn_task")
+	if !ok {
+		t.Fatal("the built registry has no spawn_task tool")
+	}
+	spawn2, ok := tool2.(*tools.SpawnTask)
+	if !ok {
+		t.Fatal("the built registry's spawn_task is not a *tools.SpawnTask")
+	}
+	if spawn2.Map != nil {
+		t.Error("spawn_task Map != nil, want nil with repo_map.enabled false")
 	}
 }

@@ -138,6 +138,16 @@ type Config struct {
 	// last; LockWeights declares that the engine mlocked its resident
 	// weights (Caps.MLock, card m7-3f), so the OS cannot page them out.
 	Memory Memory `yaml:"memory"`
+	// RepoMap is the repo map (M8.6, card m8-6f): Enabled turns the
+	// repo_map tool and the child-brief map on, BriefTokens is the token
+	// budget of the map a child brief carries, and CacheDir is where the
+	// mapper keeps its per-commit inventory cache (empty = under the job
+	// store root, wired in loopd).
+	RepoMap struct {
+		Enabled     bool   `yaml:"enabled"`
+		BriefTokens int    `yaml:"brief_tokens"`
+		CacheDir    string `yaml:"cache_dir"`
+	} `yaml:"repo_map"`
 }
 
 // Sched is the priority and ageing of queued work (card M5.1a; slot count
@@ -348,6 +358,12 @@ func Default() Config {
 	// /dev/shm; the engine locks its resident weights in memory.
 	c.Memory.CapMB = 32768
 	c.Memory.LockWeights = true
+	// Repo map (M8.6, card m8-6f): on by default — a child brief carries
+	// the parent's workspace map at 2000 tokens; the per-commit cache
+	// lives under the job store root when cache_dir is empty (loopd
+	// wires that).
+	c.RepoMap.Enabled = true
+	c.RepoMap.BriefTokens = 2000
 	return c
 }
 

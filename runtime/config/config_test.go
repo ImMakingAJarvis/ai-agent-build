@@ -1358,3 +1358,62 @@ func TestHeartbeatAndGPULeaseFromYAML(t *testing.T) {
 		t.Errorf("Validate() = %v, want nil for explicit zero M8.4 keys", err)
 	}
 }
+
+// TestRepoMapDefaults (card m8-6f): the repo_map section defaults to
+// enabled with a 2000-token brief budget and no explicit cache dir —
+// absent from the file, the defaults survive Load.
+func TestRepoMapDefaults(t *testing.T) {
+	c, err := Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+	if err != nil {
+		t.Fatalf("Load(missing) = %v", err)
+	}
+	if !c.RepoMap.Enabled {
+		t.Error("RepoMap.Enabled = false, want the default true")
+	}
+	if got, want := c.RepoMap.BriefTokens, 2000; got != want {
+		t.Errorf("RepoMap.BriefTokens = %d, want %d", got, want)
+	}
+	if c.RepoMap.CacheDir != "" {
+		t.Errorf("RepoMap.CacheDir = %q, want empty", c.RepoMap.CacheDir)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with repo_map keys does not validate: %v", err)
+	}
+}
+
+// TestRepoMapYAML (card m8-6f): a file that sets the section lands on
+// the fields, and a partial section only overrides the keys it names.
+func TestRepoMapYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("repo_map:\n  enabled: false\n  brief_tokens: 1000\n  cache_dir: /x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if c.RepoMap.Enabled {
+		t.Error("RepoMap.Enabled = true, want false (the file's repo_map.enabled)")
+	}
+	if got, want := c.RepoMap.BriefTokens, 1000; got != want {
+		t.Errorf("RepoMap.BriefTokens = %d, want %d (the file's brief_tokens)", got, want)
+	}
+	if got, want := c.RepoMap.CacheDir, "/x"; got != want {
+		t.Errorf("RepoMap.CacheDir = %q, want %q", got, want)
+	}
+	// A partial section keeps the default for the key it does not name.
+	path2 := filepath.Join(t.TempDir(), "loopd2.yaml")
+	if err := os.WriteFile(path2, []byte("repo_map:\n  brief_tokens: 500\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Load(path2)
+	if err != nil {
+		t.Fatalf("Load(partial) = %v", err)
+	}
+	if !c2.RepoMap.Enabled {
+		t.Error("RepoMap.Enabled = false, want the default true (the file did not set it)")
+	}
+	if got, want := c2.RepoMap.BriefTokens, 500; got != want {
+		t.Errorf("RepoMap.BriefTokens = %d, want %d", got, want)
+	}
+}

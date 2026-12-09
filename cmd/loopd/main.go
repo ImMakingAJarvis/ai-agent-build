@@ -43,6 +43,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/repomap"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/snaptier"
@@ -360,6 +361,18 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		conn = c
 	}
 
+	// The repo map (M8.6, card m8-6f): the mapper the repo_map tool
+	// serves and the child briefs carry. When repo_map.cache_dir is empty
+	// the per-commit inventory cache lives under the job store root, next
+	// to the other daemon-owned state.
+	mapper := &repomap.Mapper{
+		CacheDir:      cfg.RepoMap.CacheDir,
+		DefaultBudget: cfg.RepoMap.BriefTokens,
+	}
+	if mapper.CacheDir == "" {
+		mapper.CacheDir = filepath.Join(agentjob.DataDir(), "repo-map")
+	}
+
 	toolList := make([]ops.Tool, 0, 8)
 	toolList = append(toolList, tools.FileTools(guard)...)
 	toolList = append(toolList, tools.ShellTool(guard))
@@ -383,12 +396,25 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// Claude Code round searches it. URL and Client stay at the tool's
 	// defaults (the MEMORY_URL env, else the compose name; 10 s bound).
 	toolList = append(toolList, tools.MemorySearch{Redactor: red})
+	// repo_map (card m8-6d): the ranked map of the op's own workspace,
+	// served by the mapper above — a quick read, never a long op.
+	toolList = append(toolList, tools.RepoMap{Mapper: mapper})
 	// spawn_task (card m8-1b) and read_archive (card m8-1e), the task-tree
 	// tools of M8.1: both are wired to the store newDeps opens — spawn_task
 	// ingests a child job in it, read_archive reads a task's transcript from
 	// its job directory. ClaimNext already claims driver-loop children, and
 	// the hold logic already counts the waiting parent.
-	toolList = append(toolList, tools.NewSpawnTask(store))
+	spawn := tools.NewSpawnTask(store)
+	// The child brief carries the parent's workspace map (card m8-6e):
+	// nil paths, budgeted at repo_map.brief_tokens; spawn treats it as
+	// best-effort. repo_map.enabled false leaves Map nil — the briefs are
+	// the packed brief alone.
+	if cfg.RepoMap.Enabled {
+		spawn.Map = func(root string) (string, error) {
+			return mapper.Map(context.Background(), root, nil, cfg.RepoMap.BriefTokens)
+		}
+	}
+	toolList = append(toolList, spawn)
 	toolList = append(toolList, tools.NewReadArchive(store))
 	// capability (card m6-4d): the tool runs a capability and blocks on
 	// its Result. The closures capture l — assigned below, the loop is
