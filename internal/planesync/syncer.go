@@ -10,8 +10,11 @@ package planesync
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 
@@ -40,7 +43,9 @@ type Config struct {
 	// Conn is the broker connection (plane.sync is declared and consumed
 	// through it).
 	Conn *queue.Conn
-	// Plane is the client the items are written through.
+	// Plane is the client the items are written through. Built with
+	// MaxRateAttempts 1: a 429 surfaces at once as *plane.APIError and
+	// the Syncer's own bounded backoff (retryPlane, m9-2d) rides it out.
 	Plane *plane.Client
 	// Project is the Plane project (UUID) the items are created in.
 	Project string
@@ -50,6 +55,9 @@ type Config struct {
 	// MapPath is where the job-to-item map is kept
 	// (~/.local/share/jarvis/plane-sync/map.json).
 	MapPath string
+	// Sleep waits out one retry pause (m9-2d); default time.Sleep. Tests
+	// inject a recorder so the backoff is asserted, not waited.
+	Sleep func(time.Duration)
 	// Log is optional (nil = quiet).
 	Log *slog.Logger
 }
@@ -68,6 +76,9 @@ type Syncer struct {
 // re-published task.submitted is visible and fixable, a listener that
 // cannot start is not.
 func New(cfg Config) *Syncer {
+	if cfg.Sleep == nil {
+		cfg.Sleep = time.Sleep
+	}
 	m, err := LoadMap(cfg.MapPath)
 	if err != nil {
 		if cfg.Log != nil {
@@ -169,12 +180,17 @@ func (s *Syncer) applyTaskSubmitted(ev queue.LoopEvent) error {
 		parent = s.cfg.EpicItem
 	}
 	// Apply has no ctx (the card's signature); the plane client's
-	// transport timeout bounds the call, and a 429 rides out its
-	// Retry-After inside the client.
-	item, err := s.cfg.Plane.CreateWorkItem(context.Background(), s.cfg.Project, plane.WorkItemCreate{
-		Name:            name,
-		DescriptionHTML: p.Summary,
-		Parent:          parent,
+	// transport timeout bounds a call, and a 429 rides out its
+	// Retry-After in the Syncer's bounded backoff (m9-2d).
+	var item *plane.WorkItem
+	err := s.retryPlane(func() error {
+		var callErr error
+		item, callErr = s.cfg.Plane.CreateWorkItem(context.Background(), s.cfg.Project, plane.WorkItemCreate{
+			Name:            name,
+			DescriptionHTML: p.Summary,
+			Parent:          parent,
+		})
+		return callErr
 	})
 	if err != nil {
 		return fmt.Errorf("planesync: create item for job %s: %w", jobID, err)
@@ -197,8 +213,8 @@ func (s *Syncer) applyTaskSubmitted(ev queue.LoopEvent) error {
 // before the applied id is recorded (Apply does that once this succeeds).
 func (s *Syncer) applyEffect(ev queue.LoopEvent, jobID, item string) error {
 	// Apply has no ctx (the card's signature); the plane client's
-	// transport timeout bounds the call, and a 429 rides out its
-	// Retry-After inside the client.
+	// transport timeout bounds a call, and a 429 rides out its
+	// Retry-After in the Syncer's bounded backoff (m9-2d).
 	ctx := context.Background()
 	switch ev.Type {
 	case queue.EvTaskReady:
@@ -206,7 +222,11 @@ func (s *Syncer) applyEffect(ev queue.LoopEvent, jobID, item string) error {
 		if err != nil {
 			return fmt.Errorf("planesync: job %s: resolve In Progress: %w", jobID, err)
 		}
-		if _, err := s.cfg.Plane.SetState(ctx, s.cfg.Project, item, stateID); err != nil {
+		err = s.retryPlane(func() error {
+			_, callErr := s.cfg.Plane.SetState(ctx, s.cfg.Project, item, stateID)
+			return callErr
+		})
+		if err != nil {
 			return fmt.Errorf("planesync: job %s: set In Progress: %w", jobID, err)
 		}
 	case queue.EvUserMessage:
@@ -218,7 +238,11 @@ func (s *Syncer) applyEffect(ev queue.LoopEvent, jobID, item string) error {
 				return fmt.Errorf("planesync: event %s: decode payload: %w", ev.ID, err)
 			}
 		}
-		if _, err := s.cfg.Plane.AddComment(ctx, s.cfg.Project, item, CommentPrefix+p.Text); err != nil {
+		err := s.retryPlane(func() error {
+			_, callErr := s.cfg.Plane.AddComment(ctx, s.cfg.Project, item, CommentPrefix+p.Text)
+			return callErr
+		})
+		if err != nil {
 			return fmt.Errorf("planesync: job %s: comment user message: %w", jobID, err)
 		}
 	case queue.EvTaskDone:
@@ -231,7 +255,11 @@ func (s *Syncer) applyEffect(ev queue.LoopEvent, jobID, item string) error {
 				return fmt.Errorf("planesync: event %s: decode payload: %w", ev.ID, err)
 			}
 		}
-		if _, err := s.cfg.Plane.AddComment(ctx, s.cfg.Project, item, CommentPrefix+p.Summary); err != nil {
+		err := s.retryPlane(func() error {
+			_, callErr := s.cfg.Plane.AddComment(ctx, s.cfg.Project, item, CommentPrefix+p.Summary)
+			return callErr
+		})
+		if err != nil {
 			return fmt.Errorf("planesync: job %s: comment task.done: %w", jobID, err)
 		}
 		stateName := stateDone
@@ -242,7 +270,11 @@ func (s *Syncer) applyEffect(ev queue.LoopEvent, jobID, item string) error {
 		if err != nil {
 			return fmt.Errorf("planesync: job %s: resolve %s: %w", jobID, stateName, err)
 		}
-		if _, err := s.cfg.Plane.SetState(ctx, s.cfg.Project, item, stateID); err != nil {
+		err = s.retryPlane(func() error {
+			_, callErr := s.cfg.Plane.SetState(ctx, s.cfg.Project, item, stateID)
+			return callErr
+		})
+		if err != nil {
 			return fmt.Errorf("planesync: job %s: set %s: %w", jobID, stateName, err)
 		}
 	}
@@ -259,12 +291,58 @@ func (s *Syncer) stateID(ctx context.Context, name string) (string, error) {
 	if id, ok := s.states[name]; ok {
 		return id, nil
 	}
-	st, err := s.cfg.Plane.StateByName(ctx, s.cfg.Project, name)
+	var st *plane.State
+	err := s.retryPlane(func() error {
+		var callErr error
+		st, callErr = s.cfg.Plane.StateByName(ctx, s.cfg.Project, name)
+		return callErr
+	})
 	if err != nil {
 		return "", err
 	}
 	s.states[name] = st.ID
 	return st.ID, nil
+}
+
+// Retry bounds for the Syncer's plane calls (m9-2d): a 429 from Plane
+// never loses an event (Run nacks + requeues on the error, the queue's
+// DLX args dead-letter the delivery after the broker's max requeue) and
+// never holds the consumer past a bound (both the attempt count and the
+// sleeps are capped).
+const (
+	planeRetryAttempts = 5                // total attempts per plane call
+	rateWaitCap        = 60 * time.Second // a 429's Retry-After sleep, capped
+	backoffBase        = 2 * time.Second  // first pause after a non-429 error
+)
+
+// retryPlane runs one plane call with bounded retry: a *plane.APIError
+// with Status 429 sleeps min(RetryAfter, rateWaitCap) and retries; any
+// other error backs off backoffBase, doubled per attempt, capped at
+// rateWaitCap. After planeRetryAttempts total attempts the last error is
+// returned — Apply hands it to Run, which nacks + requeues, so nothing is
+// lost (the queue is durable and the Applied record is written only on
+// success).
+func (s *Syncer) retryPlane(call func() error) error {
+	backoff := backoffBase
+	var err error
+	for attempt := 1; attempt <= planeRetryAttempts; attempt++ {
+		if err = call(); err == nil {
+			return nil
+		}
+		if attempt == planeRetryAttempts {
+			break
+		}
+		var apiErr *plane.APIError
+		if errors.As(err, &apiErr) && apiErr.IsStatus(http.StatusTooManyRequests) {
+			s.cfg.Sleep(min(apiErr.RetryAfter, rateWaitCap))
+		} else {
+			s.cfg.Sleep(backoff)
+			if backoff = backoff * 2; backoff > rateWaitCap {
+				backoff = rateWaitCap
+			}
+		}
+	}
+	return err
 }
 
 // Run consumes plane.sync for the lifetime of ctx: Apply each event,

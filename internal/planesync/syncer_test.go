@@ -2,6 +2,7 @@ package planesync
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
@@ -423,5 +425,164 @@ func TestApplyUnmappedJobIsSkipped(t *testing.T) {
 	}
 	if got := fake.patchStates(); len(got) != 0 {
 		t.Errorf("SetState calls = %v, want none for a job with no mapping", got)
+	}
+}
+
+// flakyCreateServer answers POST .../work-items/ with status (and a
+// Retry-After header when ra != "") for the first fails requests, then
+// creates the item (id wi-1) like the fake plane. calls reports the total
+// create attempts seen.
+func flakyCreateServer(t *testing.T, fails, status int, ra string) (*httptest.Server, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/work-items/") {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n <= fails {
+			if ra != "" {
+				w.Header().Set("Retry-After", ra)
+			}
+			http.Error(w, "flaky plane", status)
+			return
+		}
+		var raw map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(map[string]any{"id": "wi-1", "name": raw["name"], "sequence_id": 1})
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
+}
+
+// recordedSleep records the pauses passed to it instead of waiting — the
+// Config.Sleep injection that keeps the backoff tests fast.
+type recordedSleep struct {
+	mu    sync.Mutex
+	waits []time.Duration
+}
+
+func (r *recordedSleep) sleep(d time.Duration) {
+	r.mu.Lock()
+	r.waits = append(r.waits, d)
+	r.mu.Unlock()
+}
+
+func (r *recordedSleep) durations() []time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]time.Duration(nil), r.waits...)
+}
+
+// newRetrySyncer builds a Syncer against srv with the plane client set to
+// MaxRateAttempts 1 — a 429 surfaces at once as *plane.APIError, so it is
+// the Syncer's own bounded backoff that rides it out — and a recorded
+// sleep.
+func newRetrySyncer(t *testing.T, srv *httptest.Server, rec *recordedSleep) *Syncer {
+	t.Helper()
+	c, err := plane.New(plane.Config{
+		BaseURL:         srv.URL,
+		APIKey:          "testkey",
+		Workspace:       "testws",
+		MaxRateAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("plane.New: %v", err)
+	}
+	return New(Config{
+		Plane:   c,
+		Project: "proj-1",
+		MapPath: filepath.Join(t.TempDir(), "map.json"),
+		Sleep:   rec.sleep,
+	})
+}
+
+// m9-2d: a 429 must not lose the event — Plane throttles twice (each with
+// Retry-After: 1) and the item lands on the third call.
+func TestApplyRetriesRateLimitUntilSuccess(t *testing.T) {
+	rec := &recordedSleep{}
+	srv, calls := flakyCreateServer(t, 2, http.StatusTooManyRequests, "1")
+	s := newRetrySyncer(t, srv, rec)
+
+	ev := submittedEvent(t, "job-1", map[string]string{"title": "Do the thing"})
+	if err := s.Apply(ev); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := calls(); got != 3 {
+		t.Errorf("create calls = %d, want exactly 3 (two 429s, then success)", got)
+	}
+	m, err := LoadMap(s.cfg.MapPath)
+	if err != nil {
+		t.Fatalf("LoadMap: %v", err)
+	}
+	if item, ok := m.Get("job-1"); !ok || item != "wi-1" {
+		t.Errorf("map[\"job-1\"] = %q (ok=%v), want \"wi-1\" (the item must land)", item, ok)
+	}
+	if got := rec.durations(); !reflect.DeepEqual(got, []time.Duration{time.Second, time.Second}) {
+		t.Errorf("sleeps = %v, want [1s 1s] (min(Retry-After, 60s) per 429)", got)
+	}
+}
+
+// m9-2d: a 429 must not hold the consumer past a bound — Plane that
+// throttles forever makes Apply return its error after exactly
+// planeRetryAttempts attempts, with the pauses recorded, not waited.
+func TestApplyReturnsErrorAfterFiveAttempts(t *testing.T) {
+	rec := &recordedSleep{}
+	srv, calls := flakyCreateServer(t, 1<<30, http.StatusTooManyRequests, "1")
+	s := newRetrySyncer(t, srv, rec)
+
+	ev := submittedEvent(t, "job-1", map[string]string{"title": "Do the thing"})
+	err := s.Apply(ev)
+	if err == nil {
+		t.Fatal("Apply: want the 429 error back after five attempts, got nil")
+	}
+	var apiErr *plane.APIError
+	if !errors.As(err, &apiErr) || !apiErr.IsStatus(http.StatusTooManyRequests) {
+		t.Errorf("Apply error = %v, want the 429 *plane.APIError", err)
+	}
+	if got := calls(); got != 5 {
+		t.Errorf("create calls = %d, want exactly 5 (the attempt bound)", got)
+	}
+	if got := rec.durations(); !reflect.DeepEqual(got, []time.Duration{time.Second, time.Second, time.Second, time.Second}) {
+		t.Errorf("sleeps = %v, want [1s 1s 1s 1s] (recorded, not waited)", got)
+	}
+	m, err := LoadMap(s.cfg.MapPath)
+	if err != nil {
+		t.Fatalf("LoadMap: %v", err)
+	}
+	if _, ok := m.Get("job-1"); ok {
+		t.Error("a failed create must not record a mapping")
+	}
+}
+
+// m9-2d: a non-429 error (here a 500) takes the exponential backoff
+// 2s, 4s, ... — not the Retry-After path.
+func TestApplyBacksOffOnOtherErrors(t *testing.T) {
+	rec := &recordedSleep{}
+	srv, calls := flakyCreateServer(t, 2, http.StatusInternalServerError, "")
+	s := newRetrySyncer(t, srv, rec)
+
+	ev := submittedEvent(t, "job-1", map[string]string{"title": "Do the thing"})
+	if err := s.Apply(ev); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := calls(); got != 3 {
+		t.Errorf("create calls = %d, want exactly 3 (two 500s, then success)", got)
+	}
+	if got := rec.durations(); !reflect.DeepEqual(got, []time.Duration{2 * time.Second, 4 * time.Second}) {
+		t.Errorf("sleeps = %v, want [2s 4s] (the exponential backoff)", got)
 	}
 }
