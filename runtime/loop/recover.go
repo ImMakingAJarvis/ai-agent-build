@@ -88,8 +88,10 @@ func (l *Loop) recoverJob(jobID string) error {
 // a capability op has no process to adopt — its waiter is re-attached
 // and its Result's consumer re-established (card m6-4e); a shell op with
 // its PID known and the process alive, a watcher adopts it and finishes
-// it when the process exits; the PID missing (0) or the process gone,
-// the op is finished right away (card ELR-90).
+// it when the process exits; the PID missing (0) or the process gone, an
+// op of a Resumable tool is restarted through startOp and continues from
+// its on-disk state (card M8.5c), and every other op is finished right
+// away (card ELR-90).
 func (l *Loop) recoverRunningOp(jobID string, op agentjob.LoopOp) error {
 	if op.Tool == "capability" {
 		// The broker redelivers nothing: the Result is already on the
@@ -113,6 +115,17 @@ func (l *Loop) recoverRunningOp(jobID string, op agentjob.LoopOp) error {
 	if op.PID > 0 && processAlive(op.PID) {
 		go l.watchRecoveredOp(jobID, op.ID, op.PID)
 		return nil
+	}
+	// The process is gone (or was never recorded): an op of a tool whose
+	// Spec marks it Resumable is restarted instead of being reported
+	// lost (card M8.5c) — startOp re-runs the permission gate and the
+	// PreToolUse hooks (a rule change can still deny or park it), flips
+	// the op back to running with a fresh StartedAt, and the tool picks
+	// up from its on-disk state (a download at its partial file). An
+	// unknown or non-resumable tool keeps the old path: the .exit file,
+	// else lost.
+	if tool, known := l.deps.Registry.Get(op.Tool); known && tool.Spec().Resumable {
+		return l.startOp(context.Background(), jobID, op)
 	}
 	return l.finishGoneOp(jobID, op.ID)
 }

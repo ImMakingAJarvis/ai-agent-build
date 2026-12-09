@@ -1,10 +1,12 @@
-// recover_test.go covers card m3-1b (ELR-32) and card ELR-90: after
-// loopd restarts, a running op whose process is gone is finished from
-// its .exit file (done or failed with the real exit code) or lost with
-// the check-first advice, a running op whose process survived is adopted
-// and the job comes back ready when the process exits, a pending op is
-// started again through the same path the tick uses, and every job that
-// ends up ready is submitted.
+// recover_test.go covers card m3-1b (ELR-32), card ELR-90 and card
+// M8.5c: after loopd restarts, a running op of a Resumable tool whose
+// process is gone is restarted instead of being lost, a running op of
+// any other tool whose process is gone is finished from its .exit file
+// (done or failed with the real exit code) or lost with the check-first
+// advice, a running op whose process survived is adopted and the job
+// comes back ready when the process exits, a pending op is started
+// again through the same path the tick uses, and every job that ends up
+// ready is submitted.
 package loop
 
 import (
@@ -162,6 +164,90 @@ func TestRecoverLostTellsModelToCheck(t *testing.T) {
 	}
 }
 
+// resumableCaptureTool is a captureTool whose Spec reports Resumable
+// (card M8.5c) — the fake of a tool whose work can be re-run after a
+// daemon restart and continue from its on-disk state.
+type resumableCaptureTool struct {
+	captureTool
+}
+
+func (r resumableCaptureTool) Spec() ops.Spec {
+	s := r.captureTool.Spec()
+	s.Resumable = true
+	return s
+}
+
+// TestRecoverResumableOpRestarts: after a restart (a fresh Loop over the
+// same store), a running op of a Resumable tool whose PID is dead and
+// that left no .exit file is not lost — it is running again, started
+// again through startOp (card M8.5c).
+func TestRecoverResumableOpRestarts(t *testing.T) {
+	got := make(chan ops.Call, 1)
+	eng := fake.New(1)
+	l, store := recoverSetup(t, eng, "call_1", "download", agentjob.OpRunning, deadPID(t),
+		resumableCaptureTool{captureTool{name: "download", gotCh: got}})
+	if err := l.Recover([]string{tickJobID}); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	op, err := store.GetOp(tickJobID, "call_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.Status != agentjob.OpRunning {
+		t.Fatalf("op is %q after Recover, want running (the tool is Resumable)", op.Status)
+	}
+	select {
+	case c := <-got:
+		if c.OpID != "call_1" || c.Workspace != "/ws/"+tickJobID {
+			t.Errorf("call = %+v, want call_1 in the job workspace", c)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the runner never received the restarted op")
+	}
+	msgs, err := store.Messages(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.Role == "tool" && strings.Contains(string(m.Content), "lost") {
+			t.Errorf("tool message says the op was lost: %s", m.Content)
+		}
+	}
+}
+
+// TestRecoverNonResumableOpLost: the same restart for an op of a tool
+// whose Spec is not Resumable keeps today's path: the dead PID and the
+// missing .exit file end the op lost with the lostOpText (card M8.5c).
+func TestRecoverNonResumableOpLost(t *testing.T) {
+	eng := fake.New(1)
+	l, store := recoverSetup(t, eng, "call_1", "download", agentjob.OpRunning, deadPID(t))
+	if err := l.Recover([]string{tickJobID}); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	op, err := store.GetOp(tickJobID, "call_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.Status != agentjob.OpLost {
+		t.Fatalf("op is %q, want lost", op.Status)
+	}
+	msgs, err := store.Messages(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The tool message is JSON and the marshal escapes the "<branch>"
+	// in lostOpText, so match the prefix before it (card ELR-90).
+	found := false
+	for _, m := range msgs {
+		if m.Role == "tool" && strings.Contains(string(m.Content), "operation was lost when loopd restarted") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no tool message with the lostOpText advice in the log")
+	}
+}
+
 // deadPID starts and reaps a short-lived process and returns its (now
 // dead) PID.
 func deadPID(t *testing.T) int {
@@ -275,6 +361,23 @@ func TestRecoverCapabilityOp(t *testing.T) {
 	}
 	if op.Status != agentjob.OpRunning {
 		t.Fatalf("op is %q after Recover, want running (the waiter is attached, nothing finished it)", op.Status)
+	}
+	// The waiter registers in the goroutine Recover started; wait for
+	// the registration before delivering, so the delivery never races
+	// it — a delivery that wins the race claims no waiter and is
+	// dropped, and the op would never finish.
+	attachDeadline := time.Now().Add(2 * time.Second)
+	for {
+		l.capMu.Lock()
+		attached := l.capWaiters[capKey(tickJobID, "call_1")] != nil
+		l.capMu.Unlock()
+		if attached {
+			break
+		}
+		if time.Now().After(attachDeadline) {
+			t.Fatal("the recovered op's waiter never attached")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	errc := make(chan error, 1)
 	go func() {
