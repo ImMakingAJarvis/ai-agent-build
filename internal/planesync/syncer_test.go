@@ -16,17 +16,65 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
-// fakePlane answers the one call this card makes — POST
-// /work-items/ — and records every create's request body.
+// fakePlane answers the calls these cards make and records each request
+// body: POST /work-items/ (create), GET /projects/<p>/states/ (StateByName),
+// PATCH /work-items/<id>/ (SetState), and POST /work-items/<id>/comments/
+// (AddComment).
 type fakePlane struct {
-	mu      sync.Mutex
-	created []map[string]any
-	nextSeq int
+	mu       sync.Mutex
+	created  []map[string]any
+	patches  []map[string]any
+	comments []string
+	order    []string // one token per request, in arrival order
+	nextSeq  int
 }
 
 func (f *fakePlane) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/work-items/") {
+		path := r.URL.Path
+		// GET .../states/ — the StateByName source. A bare array is a
+		// single page, which the client's list decode accepts.
+		if r.Method == http.MethodGet && strings.HasSuffix(path, "/states/") {
+			f.mu.Lock()
+			f.order = append(f.order, "states")
+			f.mu.Unlock()
+			json.NewEncoder(w).Encode([]map[string]any{
+				{"id": "st-inprogress", "name": "In Progress", "group": "started", "sequence": 4},
+				{"id": "st-done", "name": "Done", "group": "completed", "sequence": 6},
+				{"id": "st-blocked", "name": "Blocked", "group": "cancelled", "sequence": 7},
+			})
+			return
+		}
+		// PATCH .../work-items/<id>/ — SetState.
+		if r.Method == http.MethodPatch && strings.Contains(path, "/work-items/") && !strings.HasSuffix(path, "/work-items/") {
+			var raw map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			f.mu.Lock()
+			f.patches = append(f.patches, raw)
+			f.order = append(f.order, "patch:"+fmt.Sprint(raw["state"]))
+			f.mu.Unlock()
+			json.NewEncoder(w).Encode(map[string]any{"state": raw["state"]})
+			return
+		}
+		// POST .../work-items/<id>/comments/ — AddComment.
+		if r.Method == http.MethodPost && strings.HasSuffix(path, "/comments/") {
+			var raw map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			f.mu.Lock()
+			f.comments = append(f.comments, fmt.Sprint(raw["comment_html"]))
+			f.order = append(f.order, "comment:"+fmt.Sprint(raw["comment_html"]))
+			f.mu.Unlock()
+			json.NewEncoder(w).Encode(map[string]any{"id": "c1", "comment_html": raw["comment_html"]})
+			return
+		}
+		// POST .../work-items/ — create.
+		if r.Method != http.MethodPost || !strings.HasSuffix(path, "/work-items/") {
 			http.NotFound(w, r)
 			return
 		}
@@ -39,6 +87,7 @@ func (f *fakePlane) handler() http.Handler {
 		f.nextSeq++
 		seq := f.nextSeq
 		f.created = append(f.created, raw)
+		f.order = append(f.order, "create")
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(map[string]any{
@@ -48,6 +97,29 @@ func (f *fakePlane) handler() http.Handler {
 			"sequence_id": seq,
 		})
 	})
+}
+
+// patchStates returns the state id of every SetState call, in order.
+func (f *fakePlane) patchStates() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(f.patches))
+	for _, p := range f.patches {
+		out = append(out, fmt.Sprint(p["state"]))
+	}
+	return out
+}
+
+func (f *fakePlane) commentList() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.comments...)
+}
+
+func (f *fakePlane) orderLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.order...)
 }
 
 // newTestSyncer builds a Syncer against a fake plane server and a map
@@ -82,6 +154,45 @@ func submittedEvent(t *testing.T, jobID string, payload map[string]string) queue
 		ev.Payload = b
 	}
 	return ev
+}
+
+// loopEvent builds a loop event of type typ for jobID with a JSON payload
+// built from the given string map (nil = no payload), the shape the
+// publishers send.
+func loopEvent(t *testing.T, typ, jobID string, payload map[string]string) queue.LoopEvent {
+	t.Helper()
+	ev := queue.NewLoopEvent(typ, jobID)
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		ev.Payload = b
+	}
+	return ev
+}
+
+// commentBeforePatch reports whether want appears in order before patch.
+func commentBeforePatch(order []string, want, patch string) bool {
+	w, p := -1, -1
+	for i, tok := range order {
+		switch {
+		case tok == want && w == -1:
+			w = i
+		case tok == patch && p == -1:
+			p = i
+		}
+	}
+	return w != -1 && p != -1 && w < p
+}
+
+// submitFirst applies a task.submitted for jobID so the job has its Plane
+// item (wi-1), the mapping the state and comment events build on.
+func submitFirst(t *testing.T, s *Syncer, jobID string) {
+	t.Helper()
+	if err := s.Apply(submittedEvent(t, jobID, map[string]string{"title": "Do the thing"})); err != nil {
+		t.Fatalf("Apply(task.submitted): %v", err)
+	}
 }
 
 func (f *fakePlane) count() int {
@@ -212,5 +323,105 @@ func TestLoadMapMissingFileIsEmpty(t *testing.T) {
 	}
 	if len(m.Items) != 0 || len(m.Applied) != 0 {
 		t.Errorf("missing file = %+v, want an empty map", m)
+	}
+}
+
+func TestApplyTaskReadySetsInProgress(t *testing.T) {
+	s, fake := newTestSyncer(t)
+	submitFirst(t, s, "job-1")
+
+	if err := s.Apply(loopEvent(t, queue.EvTaskReady, "job-1", nil)); err != nil {
+		t.Fatalf("Apply(task.ready): %v", err)
+	}
+	if got := fake.patchStates(); len(got) != 1 || got[0] != "st-inprogress" {
+		t.Errorf("SetState calls = %v, want [st-inprogress]", got)
+	}
+	if got := fake.commentList(); len(got) != 0 {
+		t.Errorf("comments = %v, want none for task.ready", got)
+	}
+}
+
+func TestApplyTaskDoneCommentsThenDone(t *testing.T) {
+	s, fake := newTestSyncer(t)
+	submitFirst(t, s, "job-1")
+
+	ev := loopEvent(t, queue.EvTaskDone, "job-1", map[string]string{"status": "done", "summary": "finished the thing"})
+	if err := s.Apply(ev); err != nil {
+		t.Fatalf("Apply(task.done): %v", err)
+	}
+	if got := fake.commentList(); len(got) != 1 || got[0] != CommentPrefix+"finished the thing" {
+		t.Errorf("comments = %v, want [%q]", got, CommentPrefix+"finished the thing")
+	}
+	if got := fake.patchStates(); len(got) != 1 || got[0] != "st-done" {
+		t.Errorf("SetState calls = %v, want [st-done]", got)
+	}
+	// The comment lands before the state move.
+	if got := fake.orderLog(); !commentBeforePatch(got, "comment:"+CommentPrefix+"finished the thing", "patch:st-done") {
+		t.Errorf("request order = %v, want the task.done comment before the Done PATCH", got)
+	}
+}
+
+func TestApplyTaskDoneFailedSetsBlocked(t *testing.T) {
+	s, fake := newTestSyncer(t)
+	submitFirst(t, s, "job-1")
+
+	ev := loopEvent(t, queue.EvTaskDone, "job-1", map[string]string{"status": "failed", "summary": "it broke"})
+	if err := s.Apply(ev); err != nil {
+		t.Fatalf("Apply(task.done failed): %v", err)
+	}
+	if got := fake.commentList(); len(got) != 1 || got[0] != CommentPrefix+"it broke" {
+		t.Errorf("comments = %v, want [%q]", got, CommentPrefix+"it broke")
+	}
+	if got := fake.patchStates(); len(got) != 1 || got[0] != "st-blocked" {
+		t.Errorf("SetState calls = %v, want [st-blocked]", got)
+	}
+}
+
+func TestApplyUserMessageComments(t *testing.T) {
+	s, fake := newTestSyncer(t)
+	submitFirst(t, s, "job-1")
+
+	if err := s.Apply(loopEvent(t, queue.EvUserMessage, "job-1", map[string]string{"text": "hello there"})); err != nil {
+		t.Fatalf("Apply(user.message): %v", err)
+	}
+	if got := fake.commentList(); len(got) != 1 || got[0] != CommentPrefix+"hello there" {
+		t.Errorf("comments = %v, want [%q]", got, CommentPrefix+"hello there")
+	}
+	if got := fake.patchStates(); len(got) != 0 {
+		t.Errorf("SetState calls = %v, want none for user.message", got)
+	}
+}
+
+func TestApplyRedeliveredEventIsIdempotent(t *testing.T) {
+	s, fake := newTestSyncer(t)
+	submitFirst(t, s, "job-1")
+
+	// The same event value (same id) delivered twice.
+	ev := loopEvent(t, queue.EvTaskDone, "job-1", map[string]string{"status": "done", "summary": "done once"})
+	if err := s.Apply(ev); err != nil {
+		t.Fatalf("Apply first: %v", err)
+	}
+	if err := s.Apply(ev); err != nil {
+		t.Fatalf("Apply redelivery: %v", err)
+	}
+	if got := fake.commentList(); len(got) != 1 {
+		t.Errorf("comments = %v, want exactly 1 (a redelivery must not double-comment)", got)
+	}
+	if got := fake.patchStates(); len(got) != 1 {
+		t.Errorf("SetState calls = %v, want exactly 1 (a redelivery must not double-move)", got)
+	}
+}
+
+func TestApplyUnmappedJobIsSkipped(t *testing.T) {
+	s, fake := newTestSyncer(t)
+	// No task.submitted for job-9: it has no Plane item.
+	if err := s.Apply(loopEvent(t, queue.EvTaskDone, "job-9", map[string]string{"status": "done", "summary": "orphan"})); err != nil {
+		t.Fatalf("Apply(task.done unmapped): %v", err)
+	}
+	if got := fake.commentList(); len(got) != 0 {
+		t.Errorf("comments = %v, want none for a job with no mapping", got)
+	}
+	if got := fake.patchStates(); len(got) != 0 {
+		t.Errorf("SetState calls = %v, want none for a job with no mapping", got)
 	}
 }

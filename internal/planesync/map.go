@@ -56,6 +56,30 @@ func (m *Map) Set(jobID, itemID string) {
 	m.Items[jobID] = itemID
 }
 
+// AppliedContains reports whether eventID was already applied for jobID
+// (the idempotency check card m9-2c uses to skip a redelivered event).
+func (m *Map) AppliedContains(jobID, eventID string) bool {
+	for _, id := range m.Applied[jobID] {
+		if id == eventID {
+			return true
+		}
+	}
+	return false
+}
+
+// MarkApplied records eventID as applied for jobID (in memory; Save
+// persists it). A duplicate id is ignored, so calling it twice does not
+// grow the list.
+func (m *Map) MarkApplied(jobID, eventID string) {
+	if m.Applied == nil {
+		m.Applied = map[string][]string{}
+	}
+	if m.AppliedContains(jobID, eventID) {
+		return
+	}
+	m.Applied[jobID] = append(m.Applied[jobID], eventID)
+}
+
 // Save writes the map to path atomically: a temp file in the same
 // directory, then rename, so a crash cannot leave a torn file. The
 // directory is created 0700 and the file written 0600 — the map holds
