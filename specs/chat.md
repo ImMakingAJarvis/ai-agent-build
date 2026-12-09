@@ -51,9 +51,13 @@ running round's inbox with a 👍 and is never answered by the chatbot.
 
 ## Configuration
 
-- Compose env: `ENGINE_URL`, `FALLBACK_ENGINE_URL`, `FALLBACK_MODEL`,
+- Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
+  `ENGINE_AUTH_FILE` (its Bearer key — Strata gates /v1/*),
+  `FALLBACK_ENGINE_URL`, `FALLBACK_MODEL`,
   `MEMORY_URL`, `JARVIS_REDIS`, `RABBITMQ_URL`, `ART_URL`,
   `ART_GALLERY_URL` (must be the LAN IP), `DASHBOARD_ADDR`, `JARVIS_CONF`.
+- Brain key file mounted at `/opt/strata-key/strata-api-key` (host
+  `/var/lib/jarvis/engine`, ro).
 - `env_file: ~/.config/jarvis/agent.env`; bot token in `discord.env`.
 - `pid: host` + procps in the image so the agent-run liveness check sees
   host processes.
