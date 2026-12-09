@@ -233,3 +233,34 @@ Findings:
 2. **A cancelled child is revived.** Cancel marks the child parked and kills its op, but the op's `cancelled` result is delivered as a tool message and the loop picks the job up again. Open: the cascade should keep the child parked.
 3. **Zombie not reaped.** The killed shell leaves a defunct process, as loopd runs as container PID 1; an init (`init: true` in the compose service) would clear it.
 4. **`Runner.Start` blocks on the lease.** A NeedsGPU op waits inside `Start`, so the caller is held for the whole wait; the ledger shows the waiter, but the job shows no state change while it waits.
+
+## Stall rule and the download tool (M8.5)
+
+Run 2026-12-08 (card m8-5f-gate-live), loopd built from `epics/ELR-1` at 4f2a6c5 (worktree `.wt-elr-m8-5f`), container `jarvis-loopd`, against the live job store, with `timeouts.stall_minutes: 1` added to the mounted `runtime.yaml` (reverted afterwards and loopd redeployed; the container's `runtime.yaml` has no `stall` line again). The servers were a throwaway local Python HTTP server on the host (`172.18.0.1:8810`: `/silent`, `/trickle`, `/flaky.bin` 8 MiB, `/slow.bin` 30 MiB at about 128 KB/s, both with Range support). Each task's instruction was to call `download` once; the brain drove them (no real model download, the engine not touched).
+
+**Test 1 — a silent stream is killed at the stall window: met.** `/silent` sends 100 bytes, then nothing.
+
+- Op started 16:44:45.8; it ended `timeout` with `Error` "stalled: no progress for 1m0s" at 16:45:47, about 62 s after the start (the 100 bytes were the last progress). `silent.bin.part` stayed at 100 bytes.
+- The 60 s stream stall and the 1 min stall window are equal here, so the two bounds race; the op reported the runner's stall text, not a `download failed after N attempts` error.
+
+**Test 2 — a trickle is not killed by duration: met.** `/trickle` sends 1 byte per second.
+
+- Started 16:44:48.5. At 16:50:04 (5 m 16 s, more than five stall windows) the op was still `running`, `trickle.bin.part` 316 bytes and growing. It was ended by a cancel through the API (`cancelled`, error "context canceled"), not by the rule.
+
+**Test 3 — download, verify, resume: met.** `/flaky.bin`, 8 MiB random file, with its sha256; the server cuts the connection at 4,194,304 bytes on the first request only.
+
+- The op finished `done` in under 2 s: `downloaded flaky.bin: 8388608 bytes, sha256 verified (2 attempts)`. The server saw the second request as `Range: bytes=4194304-`. `sha256sum` of the file matched the given digest.
+- The first attempt was a connection reset mid-stream, not a 60 s silence (the retry path is the same: resume from the partial's size). The 60 s stream-stall retry itself was not run here.
+
+**Test 4 — a download survives a restart: met.** `/slow.bin`, 30 MiB at about 128 KB/s (about 4 min), sha256 given.
+
+- Restart 1 (a plain `scripts/install_loopd.sh`, at 16:52:35, partial 18,481,152 bytes): the op was `running` again at once, and the server saw `Range: bytes=18481152-` — it resumed at the partial's size.
+- Restart 2 (`scripts/install_loopd.sh --force`, started 16:52:57, container recreated 16:53:59): the partial had grown to 29,360,128 bytes while the image built (the old container kept downloading until the recreate); the op was `running` with a fresh `started_at` and the server saw `Range: bytes=29360128-`.
+- The file completed at 16:54:18 (about 4 min after the 16:50:08 start): 31,457,280 bytes, sha256 matched, op `done`, `downloaded slow.bin: 31457280 bytes, sha256 verified` (no attempt note: the restart resume is a fresh start, not a retry).
+
+Findings:
+
+1. **The deploy guard was silently skipped from the host.** `scripts/install_loopd.sh` defaults `LOOPD_TOKEN_FILE` to `/run/loopd/token`, a path that exists only inside the container; on the host the file is missing, so the script prints "no token file ...; loopd cannot be running; proceeding" and restarts over the running op (restart 1 above, no `--force`). With `LOOPD_TOKEN_FILE=$HOME/.local/share/jarvis/secrets/loopd-token` the guard works: it exited 1 naming `task-1796777407-ae2ed928/<op>`, and `--force` went ahead. The script's default should be the host token path (not fixed here: docs only).
+2. **`download` writes to the container's cwd, not the task worktree.** The files landed in `~/.local/share/jarvis/` (the op's work dir), not under `workspaces/<job>/`, so a relative `path` is shared by every task and the file tools of the task do not see it.
+3. **A cancel leaves the job `ready`.** Cancelling the trickle task returned `status: ready`; the loop woke it on the cancelled op's tool message (the M8.4 finding 2 again) and it finished `done`.
+4. **The partial keeps growing until the container is recreated.** `install_loopd.sh` builds first, so the old daemon keeps downloading for the build time; the resume point is the partial's size at the recreate, not at the script's start.
