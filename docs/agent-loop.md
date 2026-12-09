@@ -119,7 +119,8 @@ has waited, at `/ui/waiting` on loopd (loopback only, see
 `specs/loopd.md`) or `GET /v1/waiting`. A restart does not lose waiting
 tasks: Recover puts them back on the rails holding no slot. Operations do
 not survive a container restart (the children die with it); Recover
-reports them.
+reports them — except a running op of a Resumable tool (the download),
+which is restarted and continues from its partial file.
 
 ## Approvals
 
@@ -147,20 +148,34 @@ task waits on the approval holding no slot.
 
 ## Op timeout and cancel
 
-An op runs with a deadline and a silence watchdog, can be cancelled
-from the tree, and — when it marks NeedsGPU — holds the GPU's unit
-while it runs.
+An op runs with a deadline — or, when it is Long, a stall rule — and
+a silence watchdog, can be cancelled from the tree, and — when it
+marks NeedsGPU — holds the GPU's unit while it runs.
 
 - **The deadline.** The op's context is bounded by the call's
   `timeout_seconds` when it has one, else the class default
   (`timeouts.quick_seconds`, 30, or `timeouts.normal_seconds`, 600); a
-  Long op runs without a deadline. When it passes, the op ends as a
-  `timeout`.
+  Long op runs without a deadline (the stall rule bounds it instead).
+  When it passes, the op ends as a `timeout`.
 - **The silence watchdog.** A Quick or Normal op that produces no
   output for `heartbeat_silence` (default 5m; 0 = off) is hung: the
   runner cancels it and the result ends as a `timeout` with the error
-  `hung: no output for 5m0s`. Long ops are exempt (M8.5's stall rule
+  `hung: no output for 5m0s`. Long ops are exempt (the stall rule
   covers them).
+- **The stall rule.** A Long op has no duration deadline: with
+  `timeouts.stall_minutes` (default 10; 0 = off) it runs under a
+  per-op watchdog — a timer armed at start and re-armed on every
+  progress tick. A Long op that makes no progress for the window is
+  killed and ends as a `timeout` with the error `stalled: no progress
+  for 10m0s`; one that keeps making progress runs as long as it takes.
+  A user cancel that lands first still reports `cancelled`.
+- **The download tool.** `download` (`url`, `path`, `sha256?`) is
+  Class Long and Resumable: it checks the free disk, streams the
+  URL's body to a partial file `<path>.part`, reports progress (at
+  most one tick per second), and verifies the finished file — the
+  given `sha256`, else the server's Content-Length. A stream that
+  makes no byte for 60 s, or a daemon restart, is retried by resuming
+  from the partial's size with a Range request, up to 3 attempts.
 - **The short result.** A timeout — deadline or hung — kills the op's
   process group (the command runs in its own group, so the whole tree
   dies, not just the shell) and the result carries only the last 500
@@ -176,6 +191,10 @@ while it runs.
   never jumps the queue — and it never runs without the lease. The unit
   is freed when the op ends. `gpu_lease_capacity: 0` means no ledger:
   NeedsGPU ops run without one.
+- **Restart survival.** After a daemon restart, Recover restarts a
+  running Resumable op instead of reporting it lost — it continues
+  from its on-disk state, the download resuming at its partial
+  `<path>.part` file; every other op keeps the adopt-or-lost path.
 
 ## Snapshots and resume
 
@@ -207,8 +226,10 @@ a disk copy are evicted, a task waiting on an approval before any less
 recently used one, so an evicted snapshot comes back from disk instead
 of being lost.
 
-On a restart the runtime does not adopt running ops; Recover returns the
-tasks to the rails and the next tick rebuilds from the messages. The
+On a restart the running ops die with the container; Recover returns the
+tasks to the rails, restarts a running op of a Resumable tool (the
+download continues from its partial file — see Op timeout and cancel),
+and the next tick rebuilds from the messages. The
 instruction text a task started with is kept per task, so the prompt prefix
 is the same on every tick (see Instruction files).
 

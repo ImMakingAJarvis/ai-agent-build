@@ -394,6 +394,20 @@ reason.
   broker that is unreachable at start leaves the daemon up, and a
   capability op then fails with a clear error until a restart re-enables
   the tool.
+- `download` tool (card m8-5b): `runtime/tools.Download`, registered
+  in `cmd/loopd`'s `ops.NewRegistry` — downloads an http(s) URL to a
+  file in the work dir. Arguments: `url` (required, an http or https
+  URL), `path` (required, relative to the work dir), `sha256`
+  (optional, the expected hex digest). Class `Long`, `Resumable`: no
+  duration deadline — the stall rule (`timeouts.stall_minutes`) bounds
+  the op instead. It checks the free disk before writing, streams the
+  body to a partial file `<path>.part`, reports progress (at most one
+  tick per second), and verifies the finished file — the given
+  `sha256`, else the server's Content-Length. A stream that makes no
+  byte for the stream stall (default 60 s), or a daemon restart, is
+  retried by resuming from the partial's size with a Range request, up
+  to 3 attempts; a 200 answer truncates a pre-seeded partial and starts
+  over.
 - `POST /v1/chat` (cards m5-5g, m5-5h): one chat turn on a slot of
   its own, beside the build ticks, without a store job. The OpenAI
   chat-completions shape — `messages` (roles system/user/assistant/
@@ -541,8 +555,14 @@ reason.
 - `heartbeat_silence` (cards m8-4a, m8-4b) — how long a Quick or
   Normal op may stay silent before it is hung; default 5m, 0 turns the
   heartbeat watchdog off, and a negative value is rejected by
-  `Validate`. A Long op is exempt from the watchdog (M8.5's stall rule
-  covers it).
+  `Validate`. A Long op is exempt from the watchdog (the stall rule,
+  `timeouts.stall_minutes`, covers it).
+- `timeouts.stall_minutes` (cards m8-5a, m8-5d) — how long a Class
+  Long op may make no progress before the runner's stall watchdog
+  kills it; default 10, 0 turns the stall rule off (a Long op runs
+  until it is cancelled), and a negative value is rejected by
+  `Validate`. It applies to Class Long ops only — Quick and Normal ops
+  are governed by `heartbeat_silence` (M8.4).
 - `gpu_lease_capacity` (cards m8-4a, m8-4d, m8-4e) — how many NeedsGPU
   ops may run at once: the GPU ledger's unit count; default 1, 0 means
   NeedsGPU ops take no lease (no ledger is built), and a negative value
@@ -686,12 +706,16 @@ reason.
   reminds once at `approval_remind_minutes` and expires at
   `approval_expiry_hours`; the records survive a restart, where the
   jobs wait on the approvals holding no slot.
-- Restart survival (decision, card ELR-100, M4.1h): operations do NOT
-  survive a container restart — the children die with the container.
-  loopd relies on Recover (M1.2e) plus resume (card M8.5) to adopt or
-  finish them at the next start, and the deploy guard (card ELR-99)
-  refuses a restart while ops run. There is no separate loop-ops
-  container in M4.
+- Restart survival (decision, card ELR-100, M4.1h; realized by card
+  M8.5c): operations do NOT survive a container restart — the children
+  die with the container. At the next start Recover restarts a running
+  op of a tool whose spec is Resumable (the download) through the
+  normal start path, and it continues from its on-disk state — the
+  download picks up at its partial `<path>.part` file — while every
+  other op keeps the adopt-or-lost path (a known PID whose process is
+  alive is adopted by a watcher, a missing or dead PID is reported
+  lost), and the deploy guard (card ELR-99) refuses a restart while
+  ops run. There is no separate loop-ops container in M4.
 - No other state: the loop's metrics registry is in-process and resets
   on restart.
 
@@ -869,13 +893,16 @@ card ELR-100), hence the docker cp.
   holder and exits 3 without serving anything.
 - SIGTERM with a tick or ops still running at the grace deadline: the
   daemon exits 0 anyway and names what is still running in the log line
-  (`shutdown deadline reached; still running: ...`); the ops are adopted
-  or reported lost on the next start (ELR-90).
+  (`shutdown deadline reached; still running: ...`); the ops are
+  adopted or reported lost on the next start (ELR-90 — a running op of
+  a Resumable tool is restarted instead, card M8.5c).
 - A hard restart (crash, or a forced redeploy): the running ops die
   with the container — there is no loop-ops container (decision, card
-  ELR-100); Recover plus resume (card M8.5) adopts or reports them
-  lost at the next start, and the deploy guard (ELR-99) refuses a
-  graceful restart while ops run.
+  ELR-100). At the next start Recover restarts a running op of a
+  Resumable tool (the download) and it continues from its on-disk
+  state (the partial file); every other op is adopted or reported
+  lost (card M8.5c), and the deploy guard (ELR-99) refuses a graceful
+  restart while ops run.
 - The `/ui/` pages show 502 when loopd's API is down: the shell's HTTP
   client reads the API through the daemon's own loopback address, and a
   failed fetch renders the one-line 502 page instead of the overview.
@@ -996,8 +1023,17 @@ card ELR-100), hence the docker cp.
   5m) is hung (cards m8-4b, m8-4g): the runner's watchdog cancels the
   op's context, the op's process group is killed, and the op ends as a
   `timeout` with the error `hung: no output for <duration>` (5m0s at
-  the default). Long ops are exempt from the watchdog (M8.5's stall
-  rule covers them).
+  the default). Long ops are exempt from the watchdog (the stall rule,
+  `timeouts.stall_minutes`, covers them).
+- A Class Long op that makes no progress for `timeouts.stall_minutes`
+  (default 10) is stalled (cards m8-5a, m8-5d): the runner's stall
+  watchdog — a per-op timer armed at start and re-armed on every
+  progress tick — cancels the op and it ends as a `timeout` with the
+  error `stalled: no progress for <duration>` (10m0s at the default).
+  A Long op that keeps making progress runs as long as it takes — it
+  has no duration deadline — and a user cancel that lands first still
+  reports `cancelled`; `stall_minutes: 0` turns the rule off (the
+  Long op runs until it is cancelled).
 - A timeout — the op's deadline or a hung op (cards m8-4b, m8-4c) —
   kills the op's process group: the command runs in its own group, so
   the whole tree dies, not just the shell. The result carries a short
