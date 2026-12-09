@@ -264,3 +264,26 @@ Findings:
 2. **`download` writes to the container's cwd, not the task worktree.** The files landed in `~/.local/share/jarvis/` (the op's work dir), not under `workspaces/<job>/`, so a relative `path` is shared by every task and the file tools of the task do not see it.
 3. **A cancel leaves the job `ready`.** Cancelling the trickle task returned `status: ready`; the loop woke it on the cancelled op's tool message (the M8.4 finding 2 again) and it finished `done`.
 4. **The partial keeps growing until the container is recreated.** `install_loopd.sh` builds first, so the old daemon keeps downloading for the build time; the resume point is the partial's size at the recreate, not at the script's start.
+
+## Repo map (M8.6)
+
+Run 2026-12-08 (card m8-6h-gate-live), code from `epics/ELR-1` at c86f04f (worktree `.wt-elr-m8-6h`). A throwaway `go run` program called the real `repomap.Mapper` and the real `tools.SpawnTask` (with the `Map` hook wired as `cmd/loopd/main.go` wires it) against the real repo checkout, with a scratch job store and cache under `/tmp/rm6h`. The running loopd was not touched, so the spawn check is SpawnTask with the real Mapper, not a spawn through the live daemon.
+
+**Test 1 — the map of the real repo at the 2000 budget: met.**
+
+- Header line: `repo map: 1239 files, 10122 KiB`.
+- The five ranked files (by symbol count): `internal/plane/plane.go` (99 syms), `internal/dashboard/dashboard.go` (77), `internal/agentjob/store.go` (75), `internal/bridge/bridge_test.go` (69), `runtime/config/config_test.go` (65).
+- Rendered size: 7,993 characters (about 2,000 tokens at 4 chars per token); the text ends `[cut: ... more files, ... more symbols]`.
+
+**Test 2 — the cache: met.** The cache file is `<cache_dir>/<sha256 of root + NUL + commit>.json` (here `/tmp/rm6h/repo-map/ccbb7c97...37c0.json`; in loopd the dir is `repo_map.cache_dir`, else `repo-map/` under the job store root).
+
+- First call (walk and parse, cold): 147.6 ms. Second call at the same commit (cache hit): 9.5 ms, about 6% of the first; the rendered text was byte-identical.
+
+**Test 3 — the languages: met.** With `paths` set to one file, the map carries symbols from the regex path: `scripts/memory_service.py` (23 syms: `class Embedder:`, `def chunk_text(...)`, `class MemoryStore:` ...) and `scripts/jarvis_app/app.js` (26 syms: `function loadState() {`, `function saveHistory() {` ...). Both are whole source lines, the regex fallback's shape, not go/parser signatures.
+
+**Test 4 — the child brief: met.**
+
+- A parent with the real repo as its workspace spawned `p1-c1`: instructions 8,007 characters (about 2,001 tokens, the brief `do the thing` plus the map), and they end with the map's last line `[cut: 1076 more files, 7968 more symbols]`. That is within brief_tokens (2000).
+- A parent whose workspace does not exist (`/nonexistent/ws`) still spawned `p2-c1` (`spawned p2-c1`, status done); its instructions are just `do the thing` (12 characters): a failed map never blocks the spawn.
+
+Notes: the map counts every file in the checkout, including the other `.wt-*` worktrees it contains here only if present inside the walked root; the ranking is by symbol count, so large `_test.go` files rank among the top five. Not run: a spawn through the live loopd (its image predates M8.6 until it is redeployed).
