@@ -122,6 +122,34 @@ not survive a container restart (the children die with it); Recover
 reports them — except a running op of a Resumable tool (the download),
 which is restarted and continues from its partial file.
 
+## Subtasks
+
+A task that has work too big for one tree hands out children:
+`spawn_task` (`runtime/tools`) ingests one child job from a packed
+brief — `brief` (required, self-contained: the child sees nothing of
+the parent's conversation but what the brief and its `inputs`
+references say), `model` and `priority` (the parent's when absent) —
+and answers `spawned <child id>` at once, without waiting. The child
+is a loop job of its own (id `<parent>-c1`, `-c2`, …) working in the
+parent's worktree, and the parent parks with the `child` wait reason
+until its children are done (see `specs/loopd.md`).
+
+- **The child's brief.** A child's instructions are the packed brief
+  plus the repo map of the parent's workspace, at about
+  `repo_map.brief_tokens` (default 2000) — the compact ranked summary
+  of the workspace's files, top-level symbols and signatures, cut to
+  the budget. The map is best-effort: one that cannot be built is
+  skipped and the child gets the packed brief alone; a spawn never
+  fails on the map. `repo_map.enabled: false` drops the map from the
+  briefs.
+- **`repo_map`.** The tool is available to the model in any job:
+  `repo_map(paths?, budget_tokens?)` answers with the map of the
+  call's own workspace — the same ranked text the child briefs carry,
+  cut to `budget_tokens` (default the brief budget) and kept to the
+  files under `paths` when given. The inventory is cached per commit:
+  a second call at the same commit costs nothing, a new commit
+  re-walks once.
+
 ## Approvals
 
 Before every op the permission layer (`runtime/perm`) allows it, refuses it

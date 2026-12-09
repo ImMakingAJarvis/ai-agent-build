@@ -408,6 +408,24 @@ reason.
   retried by resuming from the partial's size with a Range request, up
   to 3 attempts; a 200 answer truncates a pre-seeded partial and starts
   over.
+- `repo_map` tool (card m8-6d): `runtime/tools.RepoMap`, registered
+  in `cmd/loopd`'s `ops.NewRegistry` — the model maps its own
+  workspace: a compact ranked summary of the files, top-level symbols
+  and signatures, cut to a token budget. Arguments: `paths` (optional,
+  keep only the files under these relative path prefixes) and
+  `budget_tokens` (optional; default the mapper's — `repo_map.
+  brief_tokens`). The root is the call's workspace; an empty
+  workspace, bad args or a failed map is a failed result, never a
+  panic. Class `Normal`, `ExpectFast`: a quick read, never a long op.
+  The map is served by the injected mapper (the `repo_map` section,
+  Configuration): the inventory walks the worktree, skipping VCS dirs,
+  vendored and build trees, binary files and files over 1 MiB; Go
+  files are parsed with the standard library for their top-level
+  funcs, types, consts and vars, every other text file by a line
+  regex; the ranked text — files by symbol count, then each file's
+  symbols — is cut to the budget estimated at 4 chars per token; and
+  the inventory is cached per commit (Data), so a second call at the
+  same commit costs nothing.
 - `POST /v1/chat` (cards m5-5g, m5-5h): one chat turn on a slot of
   its own, beside the build ticks, without a store job. The OpenAI
   chat-completions shape — `messages` (roles system/user/assistant/
@@ -567,6 +585,15 @@ reason.
   ops may run at once: the GPU ledger's unit count; default 1, 0 means
   NeedsGPU ops take no lease (no ledger is built), and a negative value
   is rejected by `Validate`.
+- `repo_map` (M8.6, card m8-6f) — the repo map: `enabled` (default
+  true) turns the child-brief map on — off, a child's brief is the
+  packed brief alone (the `repo_map` tool stays registered and a call
+  to it still answers from the mapper); `brief_tokens` (default 2000)
+  is the token budget of the map a child brief carries and the
+  default budget of the `repo_map` tool; `cache_dir` is where the
+  mapper keeps its per-commit inventory cache — empty (the default)
+  puts it under the job store root, `<store>/repo-map`, wired in
+  `cmd/loopd` (Data).
 - The `devices` section of the registry file (cards m6-5a, m6-5d) —
   one entry per device: `id`, `engine` (the engine type, e.g.
   `llama.cpp`), `endpoint` (e.g. `http://127.0.0.1:11435`) and `slots`
@@ -699,6 +726,12 @@ reason.
   store directory — one per submitted task, cut from `HEAD` of
   `LOOPD_REPO`, created by `POST /v1/tasks` and removed again when the
   submit fails after the create.
+- Repo-map cache (M8.6, card m8-6f): `<store>/repo-map` (the
+  `repo_map.cache_dir` empty, the default) — the mapper's per-commit
+  inventory cache: one JSON inventory per root plus git HEAD commit.
+  A map at the same commit reads the cache and skips the walk; a new
+  commit re-walks once; a non-git root is mapped but never cached, and
+  a failed cache write is ignored — the map still goes out.
 - Approval requests the loop parks for the owner live under the job's
   `approvals/` directory in the job store — one JSON per request,
   pending until decided or expired (card ELR-107); a recorded decision
@@ -1052,3 +1085,8 @@ card ELR-100), hence the docker cp.
   it never runs without the lease; the unit is returned when the op
   ends, after its result is computed and before its done callback, so
   the unit frees even if the callback blocks.
+- A repo map that cannot be built (M8.6): the map is best-effort — a
+  failed or empty map is skipped, the child's brief is the packed
+  brief alone, and the spawn goes on; a spawn never fails on the map
+  (card m8-6e). The `repo_map` tool answers the same failure as its
+  normal failed op result (one-line error, card m8-6d).
