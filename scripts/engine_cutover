@@ -56,11 +56,16 @@ KEY="$(tr -d '[:space:]' < "$KEY_FILE")"
 command -v docker >/dev/null || die "docker not on PATH"
 
 # --- old (llama.cpp) engine spec, for the rollback path -------------------
-# Captured from origin/main docker-compose.yml (service `engine`): image
-# jarvis/engine:local, the 27B GGUF, 128k ctx, q4_0 KV, 2 slots, metrics on.
+# Captured from the RUNNING container (docker inspect, 2026-12-08), not from
+# compose: the live engine serves from a RAM slot store
+# (/dev/shm/jarvis-slots -> /var/lib/jarvis/slots-ram) instead of the
+# compose spec's /var/lib/jarvis/slots. Rolling back to the exact running
+# spec keeps the saved slot state alive across the swap.
 OLD_IMAGE="jarvis/engine:local"
 OLD_MODEL="/opt/jarvis-engine/models/jarvis-brain.gguf"
 OLD_TEMPLATE="/opt/jarvis-engine/templates/qwen3.8-chat-template.jinja"
+OLD_SLOTS="/dev/shm/jarvis-slots"          # host dir, RAM-backed
+OLD_SLOT_PATH="/var/lib/jarvis/slots-ram"  # in-container path
 
 job_status() {
   local f="$HOME/.local/share/jarvis/jobs/$JOB_ID/state.json"
@@ -132,14 +137,14 @@ start_old_engine() {
     -p "127.0.0.1:${PORT}:${PORT}" \
     -v /opt/jarvis-engine:/opt/jarvis-engine:ro \
     -v /usr/local/cuda-13.1/lib64:/usr/local/cuda-13.1/lib64:ro \
-    -v /var/lib/jarvis/slots:/var/lib/jarvis/slots \
+    -v "${OLD_SLOTS}:${OLD_SLOT_PATH}" \
     "$OLD_IMAGE" \
     -m "$OLD_MODEL" \
     --host 0.0.0.0 --port "$PORT" \
     --parallel 2 --ctx-size 131072 --kv-unified --jinja \
     --chat-template-file "$OLD_TEMPLATE" \
     --cache-type-k q4_0 --cache-type-v q4_0 \
-    --slot-save-path /var/lib/jarvis/slots \
+    --slot-save-path "$OLD_SLOT_PATH" \
     --metrics --log-disable >/dev/null
 }
 
