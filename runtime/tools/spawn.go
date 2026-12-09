@@ -25,6 +25,10 @@ const spawnChildMax = 100
 // SpawnTask is the spawn_task tool (card m8-1b-spawn-tool).
 type SpawnTask struct {
 	Store *agentjob.Store
+	// Map renders the parent's workspace into a repo map that the
+	// child's brief ends with (card m8-6e-brief); nil leaves the brief
+	// as the packed brief alone.
+	Map func(root string) (string, error)
 }
 
 // NewSpawnTask wires the tool to the store.
@@ -63,7 +67,9 @@ func (SpawnTask) Spec() ops.Spec {
 }
 
 // Run ingests the child and returns "spawned <child id>". It never waits
-// on the child.
+// on the child. When Map is set and the parent has a workspace, the map
+// of that workspace ends the child's brief (best-effort: a failed map
+// never blocks the spawn, card m8-6e-brief).
 func (t *SpawnTask) Run(_ context.Context, c ops.Call, _ func()) ops.Result {
 	var a struct {
 		Brief    string   `json:"brief"`
@@ -106,9 +112,17 @@ func (t *SpawnTask) Run(_ context.Context, c ops.Call, _ func()) ops.Result {
 	if a.Priority != 0 {
 		priority = a.Priority
 	}
+	// The repo map is best-effort (card m8-6e-brief): an error or empty
+	// text is skipped and the child gets the packed brief alone.
+	brief := packBrief(a.Brief, a.Inputs)
+	if t.Map != nil && parent.Workspace != "" {
+		if mapText, merr := t.Map(parent.Workspace); merr == nil && mapText != "" {
+			brief += "\n\n" + mapText
+		}
+	}
 	child := agentjob.Spec{
 		ID:           childID,
-		Instructions: packBrief(a.Brief, a.Inputs),
+		Instructions: brief,
 		Driver:       agentjob.DriverLoop,
 		Class:        parent.Class,
 		ParentID:     parent.ID,

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -37,6 +38,19 @@ func spawnStore(t *testing.T, wantModel string, priority int) *agentjob.Store {
 func spawnCall(t *testing.T, store *agentjob.Store, jobID string, args string) ops.Result {
 	t.Helper()
 	return NewSpawnTask(store).Run(context.Background(), ops.Call{
+		JobID: jobID,
+		Args:  json.RawMessage(args),
+	}, nil)
+}
+
+// spawnCallMap runs spawn_task with the Map hook set (card m8-6e-brief);
+// a nil Map keeps the default, map-less behavior.
+func spawnCallMap(t *testing.T, store *agentjob.Store, jobID string, args string,
+	m func(root string) (string, error)) ops.Result {
+	t.Helper()
+	tool := NewSpawnTask(store)
+	tool.Map = m
+	return tool.Run(context.Background(), ops.Call{
 		JobID: jobID,
 		Args:  json.RawMessage(args),
 	}, nil)
@@ -152,5 +166,112 @@ func TestSpawnModelAndPriority(t *testing.T) {
 	}
 	if strings.Contains(child.Instructions, "Inputs") {
 		t.Errorf("no inputs given, instructions %q", child.Instructions)
+	}
+}
+
+// TestSpawnChildWithMap: the child's instructions are the packed brief,
+// a blank line, then the map text of the parent's workspace
+// (card m8-6e-brief).
+func TestSpawnChildWithMap(t *testing.T) {
+	store := spawnStore(t, "", 0)
+	var gotRoot string
+	res := spawnCallMap(t, store, "parent-1",
+		`{"brief":"summarize the log","inputs":["a.txt"]}`,
+		func(root string) (string, error) {
+			gotRoot = root
+			return "runtime/tools/spawn.go (2)\nruntime/repomap/mapper.go (1)", nil
+		})
+	if res.Status != agentjob.OpDone {
+		t.Fatalf("status %q (err %q), want done", res.Status, res.Error)
+	}
+	if gotRoot != "/work/parent-1" {
+		t.Errorf("map root %q, want the parent's workspace", gotRoot)
+	}
+	child, err := store.Get("parent-1-c1")
+	if err != nil {
+		t.Fatalf("child not ingested: %v", err)
+	}
+	want := "summarize the log\n\nInputs (read these):\n- a.txt" +
+		"\n\nruntime/tools/spawn.go (2)\nruntime/repomap/mapper.go (1)"
+	if child.Instructions != want {
+		t.Errorf("instructions %q, want %q", child.Instructions, want)
+	}
+}
+
+// TestSpawnChildMapNil: with Map nil the instructions are exactly the
+// packed brief (today's behavior).
+func TestSpawnChildMapNil(t *testing.T) {
+	store := spawnStore(t, "", 0)
+	res := spawnCall(t, store, "parent-1",
+		`{"brief":"summarize the log","inputs":["a.txt"]}`)
+	if res.Status != agentjob.OpDone {
+		t.Fatalf("status %q (err %q), want done", res.Status, res.Error)
+	}
+	child, err := store.Get("parent-1-c1")
+	if err != nil {
+		t.Fatalf("child not ingested: %v", err)
+	}
+	want := "summarize the log\n\nInputs (read these):\n- a.txt"
+	if child.Instructions != want {
+		t.Errorf("instructions %q, want exactly the packed brief %q",
+			child.Instructions, want)
+	}
+}
+
+// TestSpawnChildMapError: a Map that errors is skipped — the spawn still
+// succeeds and the child gets the packed brief alone.
+func TestSpawnChildMapError(t *testing.T) {
+	store := spawnStore(t, "", 0)
+	res := spawnCallMap(t, store, "parent-1",
+		`{"brief":"summarize the log","inputs":["a.txt"]}`,
+		func(string) (string, error) { return "", errors.New("no map") })
+	if res.Status != agentjob.OpDone {
+		t.Fatalf("status %q (err %q), want done", res.Status, res.Error)
+	}
+	child, err := store.Get("parent-1-c1")
+	if err != nil {
+		t.Fatalf("child not ingested: %v", err)
+	}
+	want := "summarize the log\n\nInputs (read these):\n- a.txt"
+	if child.Instructions != want {
+		t.Errorf("instructions %q, want the packed brief alone %q",
+			child.Instructions, want)
+	}
+}
+
+// TestSpawnChildMapNoWorkspace: with no workspace on the parent the Map
+// is not called and the brief is the packed brief alone.
+func TestSpawnChildMapNoWorkspace(t *testing.T) {
+	store, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	sp := agentjob.Spec{
+		ID:           "parent-1",
+		Title:        "parent job",
+		Instructions: "the parent's work",
+		Driver:       agentjob.DriverLoop,
+	}
+	if _, err := store.Ingest(sp); err != nil {
+		t.Fatalf("ingest parent: %v", err)
+	}
+	called := false
+	res := spawnCallMap(t, store, "parent-1", `{"brief":"go"}`,
+		func(string) (string, error) {
+			called = true
+			return "a map", nil
+		})
+	if res.Status != agentjob.OpDone {
+		t.Fatalf("status %q (err %q), want done", res.Status, res.Error)
+	}
+	if called {
+		t.Error("Map must not be called when the parent has no workspace")
+	}
+	child, err := store.Get("parent-1-c1")
+	if err != nil {
+		t.Fatalf("child not ingested: %v", err)
+	}
+	if child.Instructions != "go" {
+		t.Errorf("instructions %q, want %q", child.Instructions, "go")
 	}
 }
