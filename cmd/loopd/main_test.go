@@ -1017,3 +1017,57 @@ func TestRunnerNoGPULedger(t *testing.T) {
 		t.Errorf("Heartbeat = %v, want %v", runner.Heartbeat, cfg.HeartbeatSilence)
 	}
 }
+
+// TestRegistryOffersDownload (card m8-5d): the registry loopd builds
+// offers the download tool as Class Long and Resumable — the stall rule
+// (not a duration deadline) bounds it, and recover restarts it after a
+// daemon restart (card m8-5c).
+func TestRegistryOffersDownload(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+	d, err := newDeps(config.Default(), context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	tool, ok := d.runner.Registry.Get("download")
+	if !ok {
+		t.Fatal("the built registry has no download tool")
+	}
+	spec := tool.Spec()
+	if spec.Class != ops.Long {
+		t.Errorf("download Class = %v, want Long", spec.Class)
+	}
+	if !spec.Resumable {
+		t.Error("download Resumable = false, want true")
+	}
+}
+
+// TestStallFromConfig (card m8-5d): the runner the daemon drives takes
+// its stall window from timeouts.stall_minutes — 7 means 7 minutes, and
+// 0 turns the stall rule off.
+func TestStallFromConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mins int
+		want time.Duration
+	}{
+		{"seven minutes", 7, 7 * time.Minute},
+		{"zero is off", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cfg, addr, _ := testDaemon(t, 10)
+			cfg.Timeouts.StallMinutes = tc.mins
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			errs := make(chan error, 1)
+			go func() { errs <- run(ctx, cfg, d) }()
+			// run sets the knob before it listens, so a served /healthz
+			// means it is set.
+			waitServing(t, "http://"+addr)
+			if d.runner.Stall != tc.want {
+				t.Fatalf("runner.Stall = %v, want %v", d.runner.Stall, tc.want)
+			}
+		})
+	}
+}

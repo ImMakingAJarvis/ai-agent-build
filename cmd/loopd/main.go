@@ -364,6 +364,11 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	toolList = append(toolList, tools.FileTools(guard)...)
 	toolList = append(toolList, tools.ShellTool(guard))
 	toolList = append(toolList, tools.FetchTool())
+	// The download tool (card m8-5b): Class Long, resumable — it streams
+	// a URL's body to a file, resuming from the partial after a stream
+	// stall or a daemon restart. The stall rule that bounds it is wired
+	// in run from timeouts.stall_minutes (card m8-5d).
+	toolList = append(toolList, tools.DownloadTool(guard))
 	// The spill store is the ops directory under each job dir: a spilled
 	// handle is the path of the full text, so reading it back is a
 	// ReadFile (the same wiring loopctl uses).
@@ -580,6 +585,10 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 			log.Printf("loopd: HandleOpDone(%s, %s): %v", jobID, opID, err)
 		}
 	}
+	// The stall rule (card m8-5a) is config-driven: timeouts.stall_minutes
+	// is how long a Class Long op may make no progress before the runner
+	// kills it. 0 means the rule is off — a Long op runs until cancelled.
+	d.runner.Stall = time.Duration(cfg.Timeouts.StallMinutes) * time.Minute
 
 	srv := &http.Server{Addr: listen, Handler: d.handler(token, listen)}
 	ln, err := net.Listen("tcp", listen)
