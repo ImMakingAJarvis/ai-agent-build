@@ -35,6 +35,7 @@ temporary auto-delete ones the CLI creates to `tail` an exchange.
 | `agent.<name>.inbox` | agent mailbox (EVB-35): direct mail between identities — `question`/`answer`/`fyi`/`handoff`/`review_request` envelopes; a question's `wake_job` wakes when the answer lands. Identities: `brain`, `igpu-helper`, `sonnet`, `planner` (+ `remote-<n>` when it lands) | the round that sends — read with `jarvis-mq inbox` / `take`; sent with `ask` / `tell` / `answer` | — | `jarvis.dlx` |
 | `dead` | dead letters from `flow.*`/`cap.*`: rejected (nack without requeue after the `MaxAttempts` budget) or expired (TTL), each carrying an `x-death` header (reason, queue, count, time) | nobody consumes it — the dashboard's Dead Letters section reads it and offers requeue / drop | — | — |
 | `loop.events` | runtime events for jobs with driver loop (tool finished, user message, approval decided, cancel); a consumer acks only after the effect is on disk | loopd (`internal/queue.ConsumeLoopEvents`); published by loopd and its operation runner | — | `jarvis.dlx` |
+| `plane.sync` | the plane-sync listener's own durable copy of the loop-event fan-out (bound `loop.events.#`): the outward syncer that writes the task lifecycle (task.submitted / task.ready / task.done / user.message) to Plane (ELR-1 M9.2) consumes its own queue, so it never steals deliveries from `loop.events` | plane-sync (`EnsurePlaneSyncQueue` / `ConsumePlaneSync`); published by loopd via the `tasks` exchange | — | `jarvis.dlx` |
 | `events` (topic) | lifecycle events: `job.<capability>.<started\|progress\|done\|failed>`, `agent.<job-id>.<yielded\|woken\|resumed>`, `window.<opened\|closed>`, `lease.<granted\|released\|denied>`, `stream.<started\|stopped>` | publishers: worker (the jobs it runs), task-runner (`job.run_task.*`), agent-run (`agent.*`), resourced (`window.*`, `lease.*`, `stream.*`); declared by `definitions.json` + `EventPublisher` | — | — |
 | `jarvis.dlx` (fanout) | the dead-letter exchange — fanout, so every dead letter lands on its single bound queue, `dead` | `EnsureDLX` (called from every `flow.*`/`cap.*` declare and dead-letter operation) | — | — |
 
@@ -57,8 +58,9 @@ Notes:
   declare + bind before publish and are deleted by hand, a task reply
   queue declares without a binding (its Result arrives by name, through
   the request's `reply_to`). They carry the DLX argument
-  (`x-dead-letter-exchange=jarvis.dlx`) — as do `loop.events` and
-  `sched.*` — while the worker- and location-owned queues do not: a
+  (`x-dead-letter-exchange=jarvis.dlx`) — as do `loop.events`,
+  `plane.sync` and `sched.*` — while the worker- and location-owned
+  queues do not: a
   message the worker nacks there is dropped and logged, and the
   dead-letter guarantee (invariant 9) covers the DLX queues.
 - **`dead` is a mailbox, not a queue**: read get-style so listing never

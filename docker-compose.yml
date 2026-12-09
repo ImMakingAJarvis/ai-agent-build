@@ -933,6 +933,40 @@ services:
     # the grace is raised.
     stop_grace_period: 70s
 
+  # ---------------- plane-sync (outward Plane syncer, M9.2) --------------
+  # The outward syncer for the loop's task lifecycle (ELR-1, M9.2):
+  # consumes plane.sync — its own durable copy of the loop.events fan-out,
+  # bound loop.events.# — and writes the events to Plane: creates the item
+  # on task.submitted, moves state on task.ready / task.done, and posts
+  # "plane-sync: "-prefixed comments (specs/plane-sync.md). The queue is
+  # durable, so events published before the service first starts are held
+  # on the broker. Profile "loop": it runs with the event loop, not the
+  # default stack (docker compose --profile loop up -d plane-sync).
+  plane-sync:
+    build:
+      context: .
+      dockerfile: docker/jarvis-go/Dockerfile
+      args: { BIN: cmd/plane-sync }
+    image: jarvis/plane-sync:local
+    container_name: jarvis-plane-sync
+    profiles: ["loop"]
+    restart: unless-stopped
+    depends_on:
+      - rabbitmq
+    env_file:
+      # PLANE_URL / PLANE_API_KEY (the bot key — the echo guard writes as
+      # the bot); the rest have defaults in the binary.
+      - /home/agent/.config/jarvis/agent.env
+    environment:
+      # The image has no /etc/passwd entry for uid 1001, so the runtime
+      # leaves HOME at "/" and the map path would resolve to
+      # /.local/share/jarvis — pin it at the mount point (loopd's case).
+      HOME: /home/agent
+      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
+    volumes:
+      # The job-to-item map (~/.local/share/jarvis/plane-sync/map.json).
+      - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+
   # ---------------- cap-echo (event-driven brain test worker) -------------
   # The fake capability behind the Phase 2 wait/wake gate (plan task 17):
   # consumes cap.echo, sleeps ECHO_DELAY, writes an artifact file to the

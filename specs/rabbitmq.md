@@ -21,7 +21,9 @@ The message broker. Worker queues `voice`/`fix`/`image`/`coding`/
 (loop tasks, ELR-1 M6.4), mailboxes `agent.<name>.inbox`, loop events
 `loop.events` (runtime events for jobs with driver loop — tool
 finished, user message, approval decided, cancel; a consumer acks only
-after the effect is on disk), cadence queues `sched.<cadence>`, the
+after the effect is on disk), the plane-sync listener's own durable
+copy of that fan-out `plane.sync` (bound `loop.events.#`, dead-lettered
+like `loop.events`), cadence queues `sched.<cadence>`, the
 `tasks` and `events` topic exchanges, and the `jarvis.dlx` → `dead`
 dead-letter path. The MQTT plugin on 1883 carries the Home Assistant
 sensors.
