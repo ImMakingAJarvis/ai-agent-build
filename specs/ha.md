@@ -32,9 +32,13 @@ last-will availability topic.
 
 ## Configuration
 
-- `HA_MQTT_URL`, `HA_ENGINE_URL`, `RABBITMQ_URL`, `JARVIS_CONF`;
-  `env_file`: `agent.env`, `ha.env`. nvidia-smi bind-mounted for GPU
-  sensors. `systemd/jarvis-ha.service` is the legacy host unit (disabled).
+- `HA_MQTT_URL`, `HA_ENGINE_URL` (the Strata brain,
+  `http://jarvis-engine:8080`), `ENGINE_AUTH_FILE` (its Bearer key — the
+  loaded-model sensor reads /v1/models), `RABBITMQ_URL`, `JARVIS_CONF`;
+  `env_file`: `agent.env`, `ha.env`. Brain key file mounted at
+  `/opt/strata-key/strata-api-key` (host `/var/lib/jarvis/engine`, ro).
+  nvidia-smi bind-mounted for GPU sensors. `systemd/jarvis-ha.service` is
+  the legacy host unit (disabled).
 
 ## Data
 

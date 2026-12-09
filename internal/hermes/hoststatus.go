@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 )
 
 // The chat daemon runs in a container (docker-compose service `chat`) that
@@ -91,14 +92,20 @@ func engineUp(ctx context.Context, base string) bool {
 }
 
 // engineModelName fetches the loaded model's display name from the
-// engine's /v1/models (both llama.cpp and Ollama serve it). llama.cpp
-// reports the GGUF path — reduce it to the file name without extension
-// ("jarvis-brain", not "/opt/jarvis-engine/models/jarvis-brain.gguf").
+// engine's /v1/models (llama.cpp lists "models", OpenAI-shaped engines —
+// Strata — list "data"). The brain (Strata) guards /v1/models with its
+// Bearer key; keyless engines (the iGPU fallback) ignore the header.
+// llama.cpp reports the GGUF path — reduce it to the file name without
+// extension ("jarvis-brain", not "/opt/jarvis-engine/models/jarvis-brain.gguf");
+// Strata's ids are already display names.
 func engineModelName(ctx context.Context, base string) string {
 	client := &http.Client{Timeout: 3 * time.Second}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
 	if err != nil {
 		return ""
+	}
+	if key := models.AuthKey(); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -116,6 +123,9 @@ func engineModelName(ctx context.Context, base string) string {
 		Models []struct {
 			Name string `json:"name"`
 		} `json:"models"`
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return ""
@@ -128,6 +138,11 @@ func engineModelName(ctx context.Context, base string) string {
 		name = strings.TrimSuffix(name, ".gguf")
 		if name != "" {
 			return name
+		}
+	}
+	for _, m := range out.Data {
+		if m.ID != "" {
+			return m.ID
 		}
 	}
 	return ""

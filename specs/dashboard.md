@@ -68,11 +68,15 @@ and the **System map** (`/map`), drawn from `specs/`.
 
 ## Configuration
 
-- Compose env: `ENGINE_URL`, `IGPU_URL`, `ART_URL`, `JARVIS_REDIS`,
+- Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
+  `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `ART_URL`,
+  `JARVIS_REDIS`,
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
   `RESOURCED_URL`, `JARVIS_CONF`;
   `env_file: agent.env`; `extra_hosts: host.docker.internal:host-gateway`.
+- Brain key file mounted at `/opt/strata-key/strata-api-key` (host
+  `/var/lib/jarvis/engine`, ro).
 - Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
   (kshadow's bind-mounted `/data`); `KSHADOW_STATE` overrides.
 - Templates and specs are embedded at build time — a template or spec

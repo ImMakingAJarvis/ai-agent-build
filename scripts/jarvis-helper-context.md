@@ -22,7 +22,7 @@ Be brief: the direct answer, then the command(s) if any. Max ~10 lines.
 
 | service | port(s) | what it is |
 |---|---|---|
-| engine | 11434 (127.0.0.1) | the brain: llama.cpp serving jarvis-brain (qwen3.8 27B GGUF) |
+| engine | 11434 (127.0.0.1) | the brain: Strata serving qwen4-35b-a3b (UD-IQ4_XS, MTP drafting) since the 2026-12-08 swap; `/v1/*` needs a Bearer key (see Key paths), `/health`+`/metrics` are keyless. Before the swap it was llama.cpp serving jarvis-brain (qwen3.8 27B GGUF, no key) |
 | engine-igpu | 11435 (127.0.0.1) | you: Vulkan llama.cpp serving jarvis-igpu (Qwen2.5-3B GGUF) on the Ryzen iGPU — always on, never stopped by photo swap windows |
 | art | 8120 | photo generation (Z-Image-Turbo 6B + FLUX.2 [klein] 4B reference model) + gallery site |
 | bench | 8121 (127.0.0.1) | T2I model benchmark: candidate models, blind swipe voting |
@@ -100,7 +100,7 @@ path — prefer `docker compose` for the running stack.
 
 - Repo `/home/agent/ai-agent-build` — `docs/` is the authoritative docs,
   `CLAUDE.md` the standing instructions, `docker-compose.yml` the stack
-- Brain GGUF `/opt/jarvis-engine/models/jarvis-brain.gguf` (templates in `/opt/jarvis-engine/templates/`)
+- Brain model store `/mnt/ssd1t/strata-brain` (Strata `--data-dir`: models + prepared packs, ~50 GB on the SSD). The Strata API key file: `/var/lib/jarvis/engine/strata-api-key` (0600; bind-mounted read-only into the engine and voice containers). Rollback brain GGUF (llama.cpp, pre-swap): `/opt/jarvis-engine/models/jarvis-brain.gguf`
 - Helper GGUF `/opt/jarvis-igpu/models/jarvis-igpu.gguf` (swap by replacing the file + `docker compose restart engine-igpu`; the container bind-mounts `/opt/jarvis-igpu`)
 - Config & secrets `~/.config/jarvis/` (agent.env, local.env, ha.env, discord.env) — never printed or committed
 - Job store `~/.local/share/jarvis/jobs` · memory db `~/.local/share/jarvis/memory` · kanban `~/.local/share/jarvis/kanban`
@@ -108,5 +108,5 @@ path — prefer `docker compose` for the running stack.
 
 ## Model endpoints (OpenAI-compatible)
 
-- Brain: `http://127.0.0.1:11434/v1/chat/completions`, model `jarvis-brain`
+- Brain: `http://127.0.0.1:11434/v1/chat/completions` — Strata (2026-12-08): send `Authorization: Bearer $(cat /var/lib/jarvis/engine/strata-api-key)`; the model id comes from `/v1/models` (qwen4 family). Pre-swap llama.cpp: no key, model `jarvis-brain`
 - Helper: `http://127.0.0.1:11435/v1/chat/completions`, model `jarvis-igpu`

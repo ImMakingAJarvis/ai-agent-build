@@ -46,10 +46,13 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
 ## Configuration
 
-- Compose env: `ENGINE_URL`, `IGPU_URL`, `RABBITMQ_URL`,
+- Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
+  `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `RABBITMQ_URL`,
   `WORKER_MODELS_FILE=/config/models.yaml`, `WORKER_PROMPTS_DIR`,
   `WORKER_REPO_ROOT`, `DASHBOARD_ADDR`; `env_file: agent.env`.
-- Mounts the repo's `config/`, `prompts/` and the repo itself read-only.
+- Mounts the repo's `config/`, `prompts/` and the repo itself read-only,
+  plus the brain key file at `/opt/strata-key/strata-api-key` (host
+  `/var/lib/jarvis/engine`, ro).
 
 ## Data
 

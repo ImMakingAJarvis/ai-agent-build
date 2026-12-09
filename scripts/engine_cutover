@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+#
+# engine_cutover — swap the main brain from llama.cpp to Strata (Qwen4-35B-A3B,
+# MTP drafting), with live verification and automatic rollback.
+#
+# The running brain serves the conversation this script is launched from, so
+# the swap can NOT happen mid-round: the 4090 holds ~18.5 GB for the dense
+# brain and Strata needs ~20 GB free — they cannot coexist. This script is a
+# background watcher (setsid nohup) that waits until the round that launched
+# it is fully finished, then performs the swap once, verifies it, and rolls
+# back on any failure.
+#
+# Safety gates (ALL must hold before the swap proceeds):
+#   1. the launching job has left "running" (round over)
+#   2. no ESTABLISHED TCP connection to 127.0.0.1:11434 (the harness process
+#      has exited — we detect the real thing, not a ps pattern)
+#   3. the current (llama.cpp) engine is healthy — we only swap from a
+#      known-good state
+#   4. no brain-swap / maintenance window is open
+#
+# While the old engine is stopped and Strata is loading, 11434 is down, so
+# `jarvis-jobs next` skips local (brain) jobs — the serial agent loop will not
+# dispatch a new brain round into the gap. A round that was dispatched in the
+# tiny pre-stop window and loses its engine is requeued and runs against
+# Strata on the next tick; no data is lost.
+#
+# Usage:
+#   engine_cutover [JOB_ID]     JOB_ID defaults to $JARVIS_JOB_ID
+#
+# Runs the whole thing to a log: /var/lib/jarvis/engine-cutover.log
+# Exit 0 = Strata is serving and verified; 1 = rolled back to llama.cpp.
+
+set -uo pipefail
+
+JOB_ID="${1:-${JARVIS_JOB_ID:-}}"
+PORT=11434
+HEALTH_URL="http://127.0.0.1:${PORT}/health"
+MODELS_URL="http://127.0.0.1:${PORT}/v1/models"
+MSG_URL="http://127.0.0.1:${PORT}/v1/messages"
+
+STRATA_IMAGE="ghcr.io/niko1221/strata:0.2.29-cuda13"
+STRATA_DATA="/mnt/ssd1t/strata-brain"          # host dir mounted at /data
+KEY_DIR="/var/lib/jarvis/engine"               # host dir with the API key
+KEY_FILE="${KEY_DIR}/strata-api-key"
+LOG="/var/lib/jarvis/engine-cutover.log"
+MARKER="/var/lib/jarvis/engine-cutover.active"
+
+mkdir -p "$(dirname "$LOG")"
+log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
+die() { log "FATAL: $*"; exit 1; }
+
+[[ -n "$JOB_ID" ]] || die "no job id (pass one or set JARVIS_JOB_ID)"
+[[ -r "$KEY_FILE" ]] || die "Strata API key not readable at $KEY_FILE"
+KEY="$(tr -d '[:space:]' < "$KEY_FILE")"
+
+command -v docker >/dev/null || die "docker not on PATH"
+
+# --- old (llama.cpp) engine spec, for the rollback path -------------------
+# Captured from the RUNNING container (docker inspect, 2026-12-08), not from
+# compose: the live engine serves from a RAM slot store
+# (/dev/shm/jarvis-slots -> /var/lib/jarvis/slots-ram) instead of the
+# compose spec's /var/lib/jarvis/slots. Rolling back to the exact running
+# spec keeps the saved slot state alive across the swap.
+OLD_IMAGE="jarvis/engine:local"
+OLD_MODEL="/opt/jarvis-engine/models/jarvis-brain.gguf"
+OLD_TEMPLATE="/opt/jarvis-engine/templates/qwen3.8-chat-template.jinja"
+OLD_SLOTS="/dev/shm/jarvis-slots"          # host dir, RAM-backed
+OLD_SLOT_PATH="/var/lib/jarvis/slots-ram"  # in-container path
+
+job_status() {
+  local f="$HOME/.local/share/jarvis/jobs/$JOB_ID/state.json"
+  [[ -r "$f" ]] || { echo "missing"; return; }
+  python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('status','?'))" "$f" 2>/dev/null || echo "?"
+}
+
+estab_to_port() {
+  # Count ESTABLISHED connections to 127.0.0.1:$PORT (either side).
+  ss -Htan "sport = :${PORT} or dport = :${PORT}" 2>/dev/null | awk '$1=="ESTAB"{n++} END{print n+0}'
+}
+
+engine_health_ok() {
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$HEALTH_URL" 2>/dev/null)
+  # llama.cpp: 200 {"status":"ok"} / 503 while loading; Strata: 200 when ready.
+  [[ "$code" == "200" ]]
+}
+
+swap_window_open() {
+  # jarvis-swap status prints "  window  none|<name>" and
+  # "  maintenance  no maintenance window|<reason>". Unknown = be conservative.
+  local out win maint
+  out=$(jarvis-swap status 2>/dev/null) || return 0
+  win=$(echo "$out" | sed -n 's/^[[:space:]]*window[[:space:]]*//p')
+  maint=$(echo "$out" | sed -n 's/^[[:space:]]*maintenance[[:space:]]*//p')
+  [[ -n "$win" && "$win" != "none" ]] && return 0
+  [[ -n "$maint" && "$maint" != "no maintenance window" ]] && return 0
+  return 1
+}
+
+start_strata() {
+  log "starting Strata engine ($STRATA_IMAGE) as container jarvis-engine"
+  # --network: the compose network, so the dashboard health probe and
+  # prometheus (jarvis-engine:8080) can reach it by container name.
+  docker run -d \
+    --name jarvis-engine \
+    --restart unless-stopped \
+    --network ai-agent-build_default \
+    --runtime nvidia \
+    -e NVIDIA_VISIBLE_DEVICES=all \
+    -e FAMILY=qwen4-35b-a3b \
+    -e MODEL=UD-IQ4_XS \
+    -e CONTEXT=128k \
+    -e KV=q4_0 \
+    -e DRAFTING=mtp \
+    -e VISION=off \
+    -e TUNE=skip \
+    -e PORT=8080 \
+    -e API_KEY_FILE=/opt/strata-key/strata-api-key \
+    --shm-size 16gb \
+    -p "127.0.0.1:${PORT}:8080" \
+    -v "${STRATA_DATA}:/data" \
+    -v "${KEY_DIR}:/opt/strata-key:ro" \
+    "$STRATA_IMAGE" >/dev/null
+}
+
+start_old_engine() {
+  log "ROLLBACK: restarting the old llama.cpp engine ($OLD_IMAGE)"
+  docker run -d \
+    --name jarvis-engine \
+    --restart unless-stopped \
+    --network ai-agent-build_default \
+    --user 1001:1001 \
+    --runtime nvidia \
+    -e NVIDIA_VISIBLE_DEVICES=all \
+    -e LD_LIBRARY_PATH=/usr/local/cuda-13.1/lib64 \
+    --shm-size 16gb \
+    -p "127.0.0.1:${PORT}:${PORT}" \
+    -v /opt/jarvis-engine:/opt/jarvis-engine:ro \
+    -v /usr/local/cuda-13.1/lib64:/usr/local/cuda-13.1/lib64:ro \
+    -v "${OLD_SLOTS}:${OLD_SLOT_PATH}" \
+    "$OLD_IMAGE" \
+    -m "$OLD_MODEL" \
+    --host 0.0.0.0 --port "$PORT" \
+    --parallel 2 --ctx-size 131072 --kv-unified --jinja \
+    --chat-template-file "$OLD_TEMPLATE" \
+    --cache-type-k q4_0 --cache-type-v q4_0 \
+    --slot-save-path "$OLD_SLOT_PATH" \
+    --metrics --log-disable >/dev/null
+}
+
+wait_healthy() {
+  # $1 = max seconds. Poll /health until 200.
+  local max=$1 i=0 code
+  while (( i < max )); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$HEALTH_URL" 2>/dev/null)
+    if [[ "$code" == "200" ]]; then log "engine healthy after ~${i}s"; return 0; fi
+    sleep 5; (( i += 5 ))
+  done
+  log "engine not healthy after ${max}s"
+  return 1
+}
+
+verify_strata() {
+  log "verifying Strata: /v1/models (auth) + /v1/messages (Anthropic path)"
+  # 1) model is listed (Bearer auth)
+  local models model
+  models=$(curl -s --max-time 10 -H "Authorization: Bearer $KEY" "$MODELS_URL" 2>/dev/null)
+  model=$(echo "$models" | python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+arr=d.get("data") or d.get("models") or []
+print((arr[0].get("id") or arr[0].get("name") or "") if arr else "")
+' 2>/dev/null)
+  if [[ -z "$model" ]]; then
+    log "verify FAIL: no model in /v1/models (resp: ${models:0:200})"
+    return 1
+  fi
+  log "verify: model id = $model"
+
+  # 2) the Anthropic /v1/messages path Claude Code actually uses returns a
+  #    completion. This is the live proof the harness will work against it.
+  local body resp code
+  body=$(jq -nc --arg m "$model" \
+    '{model:$m, max_tokens:32,
+      messages:[{role:"user", content:"Reply with exactly: OK"}]}')
+  code=$(curl -s -o /tmp/strata-msg.out -w '%{http_code}' --max-time 120 \
+    -H "Authorization: Bearer $KEY" \
+    -H "Content-Type: application/json" \
+    -H "x-api-key: $KEY" \
+    -H "anthropic-version: 2023-06-01" \
+    -X POST -d "$body" "$MSG_URL" 2>/dev/null)
+  if [[ "$code" != "200" ]]; then
+    log "verify FAIL: /v1/messages HTTP $code (resp: $(head -c 300 /tmp/strata-msg.out))"
+    return 1
+  fi
+  local text
+  text=$(python3 -c '
+import json,sys
+try:
+    d=json.load(open("/tmp/strata-msg.out"))
+except Exception:
+    sys.exit(1)
+print("".join(b.get("text","") for b in d.get("content",[]) if b.get("type")=="text"))
+' 2>/dev/null)
+  if [[ -z "$text" ]]; then
+    log "verify FAIL: /v1/messages returned no text (resp: $(head -c 300 /tmp/strata-msg.out))"
+    return 1
+  fi
+  log "verify OK: /v1/messages completed (model $model, reply: ${text:0:40})"
+
+  # 3) informational: is the MTP drafter active? (not fatal if the field
+  #    name differs across Strata versions)
+  docker logs --tail 400 jarvis-engine 2>&1 \
+    | grep -iE "mtp|draft" | tail -5 | sed 's/^/  log: /' | tee -a "$LOG" || true
+
+  # 4) point the harness at the new model id. Every brain round sends
+  #    LOCAL_MODEL (~/.config/jarvis/local.env) as the model name in its
+  #    /v1/messages calls — the llama.cpp id does not exist under Strata,
+  #    so a round after the swap would fail on every call. The old value
+  #    is kept in $MARKER.env so the rollback path restores it.
+  local envf="$HOME/.config/jarvis/local.env" old
+  if [[ -r "$envf" ]]; then
+    old=$(sed -n 's/^LOCAL_MODEL=//p' "$envf" | head -1)
+    if [[ -n "$old" && "$old" != "$model" ]]; then
+      sed -i "s/^LOCAL_MODEL=.*/LOCAL_MODEL=${model}/" "$envf"
+      echo "${old}" > "${MARKER}.env"
+      log "verify: LOCAL_MODEL ${old} -> ${model}"
+    fi
+  fi
+  return 0
+}
+
+rollback() {
+  local reason="$1"
+  log "ROLLBACK triggered: $reason"
+  # verify_strata may have pointed the harness at Strata's model id —
+  # restore the old one so the llama.cpp brain answers again.
+  local envf="$HOME/.config/jarvis/local.env" oldlm
+  if [[ -f "${MARKER}.env" ]]; then
+    oldlm=$(cat "${MARKER}.env")
+    sed -i "s/^LOCAL_MODEL=.*/LOCAL_MODEL=${oldlm}/" "$envf"
+    rm -f "${MARKER}.env"
+    log "ROLLBACK: LOCAL_MODEL restored to ${oldlm}"
+  fi
+  docker rm -f jarvis-engine >/dev/null 2>&1 || true
+  start_old_engine || { log "ROLLBACK FAILED to start the old engine — MANUAL INTERVENTION"; return 1; }
+  if wait_healthy 240; then
+    log "ROLLBACK complete: old llama.cpp brain is healthy again"
+  else
+    log "ROLLBACK: old engine not healthy after 240s — MANUAL INTERVENTION"
+  fi
+  systemctl start jarvis-watchdog 2>/dev/null || log "WARN: could not restart jarvis-watchdog"
+  return 0
+}
+
+notify() {
+  # Best-effort Discord note; never let a notify failure change the outcome.
+  jarvis-discord notify "$1" >/dev/null 2>&1 || log "discord notify failed (ignored)"
+}
+
+# ===========================================================================
+log "=== engine_cutover start (job $JOB_ID) ==="
+log "gates: job done + no 11434 connections + engine healthy + no swap window"
+
+# --- wait for the launching round to be fully over ------------------------
+while true; do
+  st=$(job_status)
+  if [[ "$st" != "running" ]]; then
+    log "gate 1 ok: job $JOB_ID status = $st"
+    break
+  fi
+  log "job $JOB_ID still running; sleeping 10s"
+  sleep 10
+done
+
+# --- wait for a quiet moment: no round is actively using the brain -------
+# While any agent round is generating, its harness holds an ESTABLISHED
+# connection to :$PORT (per-request sockets, so between rounds this is 0).
+# If the queue stays busy we wait rather than clobber a running round — with
+# a hard timeout so a wedged state surfaces instead of looping forever.
+i=0
+while true; do
+  n=$(estab_to_port)
+  if [[ "$n" == "0" ]]; then
+    log "gate 2 ok: no established connections to :$PORT"
+    break
+  fi
+  log "gate 2: $n established connection(s) to :$PORT (a round is using the brain); sleeping 10s"
+  sleep 10; (( i += 10 ))
+  if (( i >= 2700 )); then
+    log "gate 2: brain busy for 45 min — aborting; re-arm engine_cutover later"
+    notify "engine_cutover: ABORT — the brain was busy with other rounds for 45 min, swap not performed (re-arm it)"
+    exit 1
+  fi
+done
+
+# --- preflight: no swap window, current engine known-good ----------------
+i=0
+while true; do
+  if swap_window_open; then
+    log "preflight: swap/maintenance window open — waiting for it to close"
+    sleep 30
+    continue
+  fi
+  if engine_health_ok; then
+    log "gates 3+4 ok: no swap window, current (llama.cpp) engine healthy"
+    break
+  fi
+  log "preflight: current engine not healthy yet (loading?); sleeping 15s"
+  sleep 15; (( i += 15 ))
+  if (( i >= 600 )); then
+    log "preflight: current engine unhealthy for 10 min — aborting (no swap performed)"
+    notify "engine_cutover: ABORT — current brain unhealthy for 10 min, no swap performed"
+    exit 1
+  fi
+done
+
+# The watchdog re-arms a dead brain; keep it out of the gap so it cannot
+# start the old engine and fight Strata for :11434. It comes back after.
+log "stopping jarvis-watchdog for the swap window"
+systemctl stop jarvis-watchdog 2>/dev/null || log "WARN: could not stop jarvis-watchdog (continuing)"
+
+# --- perform the swap (one-shot) -----------------------------------------
+touch "$MARKER"
+trap 'rm -f "$MARKER"' EXIT
+
+log "stopping old llama.cpp engine (container jarvis-engine)"
+docker stop -t 30 jarvis-engine >/dev/null 2>&1 || true
+docker rm -f jarvis-engine >/dev/null 2>&1 || true
+
+start_strata || { rollback "docker run of Strata failed"; notify "engine_cutover: FAILED — Strata would not start, rolled back to llama.cpp"; exit 1; }
+
+# Strata loads ~35 GB from the SSD and prepares packs; give it room.
+if ! wait_healthy 900; then
+  docker logs --tail 60 jarvis-engine 2>&1 | sed 's/^/  log: /' | tee -a "$LOG" || true
+  rollback "Strata /health never came up within 900s"
+  notify "engine_cutover: FAILED — Strata engine did not become healthy, rolled back to llama.cpp (brain is the old 27B model)"
+  exit 1
+fi
+
+if ! verify_strata; then
+  rollback "Strata verification failed"
+  notify "engine_cutover: FAILED — Strata was up but failed live verification (/v1/models or /v1/messages), rolled back to llama.cpp"
+  exit 1
+fi
+
+# --- success --------------------------------------------------------------
+# The watchdog stays in service for Strata: it probes the keyless /health and
+# re-arms the dead brain with `docker start/restart jarvis-engine` — by
+# container name, so it drives whichever engine holds the name.
+log "=== engine_cutover SUCCESS: brain is now Strata (qwen4-35b-a3b, MTP) on :$PORT ==="
+systemctl start jarvis-watchdog 2>/dev/null || log "WARN: could not restart jarvis-watchdog"
+notify "engine swap complete: the main brain on :11434 is now Strata serving Qwen4-35B-A3B (UD-IQ4_XS) with MTP drafting. Verified /v1/models + /v1/messages live. Non-MOE models (iGPU helper :11435, voice engine) unchanged on llama.cpp."
+rm -f "$MARKER" "${MARKER}.env"
+log "=== engine_cutover done (exit 0) ==="
+exit 0
