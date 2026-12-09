@@ -106,6 +106,9 @@ reason.
 
 ## Interfaces
 
+- External plugins talk to loopd only through the HTTP API and the
+  event stream (M9.1); the contract is documented in
+  docs/plugin-contract.md and pinned by the tests in runtime/plugin.
 - `GET /healthz` on `loopd.listen` (default `:9110`; the `LOOPD_ADDR`
   env, when set, still overrides it) — returns 200 and the text `ok`.
   Containers on the compose network reach it at

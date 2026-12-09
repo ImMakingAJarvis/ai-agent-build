@@ -174,6 +174,17 @@ task waits on the approval holding no slot.
 - An approval is the owner's call: do not retry a denied call
   with another spelling.
 
+## Plugins
+
+A plugin is a separate process on the box; its only interface to loopd
+is the HTTP API and the event stream — no in-process hooks, no store
+access. The contract is docs/plugin-contract.md (pinned by the tests
+in runtime/plugin): the bearer token authenticates it, every served
+string is redacted, and the event stream is at-most-once with no
+replay — a plugin that misses events reconciles through the GET
+endpoints and ignores event types it does not understand. The Discord
+approver (`internal/approver`) is the reference implementation.
+
 ## Op timeout and cancel
 
 An op runs with a deadline — or, when it is Long, a stall rule — and
