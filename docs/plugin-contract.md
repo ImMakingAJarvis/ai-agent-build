@@ -233,3 +233,57 @@ A plugin MUST ignore event types it does not understand: the stream
 carries whatever the daemon publishes, and publishing a new type must
 not break old plugins. Treat the catalog above as the current set,
 not a closed one.
+
+## Worked example: the Discord approver
+
+The Discord approver (`internal/approver/approver.go`) is the
+contract's worked example: it talks to loopd through nothing but the
+HTTP API — one subscription to `GET /v1/events` and one kind of
+write, `POST /v1/tasks/{job}/approvals`. A numbered walkthrough of
+the file, one step per number; each step names the contract rule it
+exercises.
+
+1. **Identity.** The `Approver` holds `LoopdURL`, `Token`, `OwnerID`,
+   a `Sender` and `LinkBase`; the token is the plugin's identity
+   ([Authentication](#authentication)). It goes on every request the
+   approver makes — the stream subscription and the decision POST —
+   and it is the owner's identity: the daemon will not accept a
+   decision spoken for anyone but its bearer.
+2. **Follow.** `follow` opens `GET /v1/events` with the bearer token
+   and reads the frames per the [wire format](#wire-format): each
+   event arrives as `id`, `event` and `data` lines closed by an empty
+   line, flushed to the client one at a time. The scanner tracks the
+   frame's `event:` and `data:` lines; the `id:` line is not consumed
+   — the approver checks no gaps, because it acts on exactly two
+   types and a missed frame only means the owner is not prompted.
+3. **Filter.** A frame acts only when its type is
+   `approval.requested` or `approval.reminder`; every other type is
+   ignored — [forward
+   compatibility](#forward-compatibility) in practice. The data line
+   is the same gate: data that is not JSON, or whose `job` field is
+   empty, is treated as an event of another kind and skipped, so a
+   new event type with a new payload shape cannot break the approver.
+4. **Ask.** `Send.Ask` posts the frame's `summary` — the stream's
+   data, already passed through the daemon's
+   [redactor](#redaction) — with the two buttons `Approve` and
+   `Deny` to the owner (when `LinkBase` is set, a link to the task's
+   page is appended). `Ask` answers with the pressed choice and the
+   Discord id of who pressed it, and a press by anyone but `OwnerID`
+   is ignored: only the owner's answer counts — the plugin-side half
+   of the daemon's own `decided_by` rule.
+5. **Decide.** On the owner's press, `decide` POSTs
+   `/v1/tasks/{job}/approvals` with the event's `approval_id` and
+   `hash`, `decision` `approve` or `deny`, and `decided_by`
+   `discord:<OwnerID>` ([POST /v1/tasks/{id}/approvals](#post-v1tasksidapprovals)).
+   The hash binds the decision to the exact call the approval covers
+   — a mismatch is 400 —, a `decided_by` id that is not the owner is
+   403, and a second decision on the same approval is idempotent:
+   `{"changed": false}`.
+6. **Reconnect.** `Run` loops: when the stream ends in error it waits
+   2 s and follows again; a clean end — the stream closed without
+   error, the broker closed — stops the run ([Lifecycle and
+   reconnection](#lifecycle-and-reconnection)). Nothing is replayed
+   for the disconnected time ([Delivery](#delivery)); the approver
+   tolerates the gap because a missed `approval.requested` only means
+   the owner is not prompted — the approval stays parked and can
+   still be decided through the API.
