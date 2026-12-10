@@ -61,6 +61,21 @@ type Deps struct {
 	Devices  map[string]DeviceSet // device id -> set; empty = the legacy single Engine/Slots
 	Runner   *ops.Runner
 	Registry *ops.Registry
+	// ReviewEngine and ReviewSlots are the review backend (card
+	// l1-6-review-engine): a review child (Spec.IsReview) or a fix
+	// child (Spec.IsReviewFix) ticks on this engine and these slots
+	// when both are set and ReviewEngine.Health reports it serving, so
+	// a review runs on a different model than the build it judges.
+	// Both nil (the default) means review work runs on the primary
+	// Engine/Slots pair, as before; a review job whose review engine
+	// is unhealthy falls back to the primary for that tick — the
+	// review still runs, in a fresh context, on the same model. The
+	// two belong together: ReviewSlots is the slot manager built on
+	// ReviewEngine, so the snapshot fingerprints each manager compares
+	// are that engine's own Info and a review snapshot never restores
+	// into the primary's slots.
+	ReviewEngine engine.Engine
+	ReviewSlots  *slot.Manager
 	// Rules is the permission set the loop consults before every op
 	// (card ELR-107): perm.Decide runs the call, refuses it, or parks it
 	// for an approval. Empty rules leave the workspace and guard checks
@@ -257,6 +272,23 @@ func (l *Loop) backendFor(model string) (engine.Engine, *slot.Manager) {
 		}
 	}
 	return l.deps.Engine, l.deps.Slots
+}
+
+// reviewBackend resolves the engine and slot manager pair a review child
+// ticks on (card l1-6-review-engine): the configured review backend when
+// the loop has one — ReviewEngine and ReviewSlots both set — and
+// ReviewEngine.Health reports it ready to serve. It returns nil, nil when
+// review work runs on the primary pair: no review backend configured, or
+// the review engine unhealthy. The health gate is per tick, so a review
+// engine that recovers serves the next review without a restart.
+func (l *Loop) reviewBackend(ctx context.Context) (engine.Engine, *slot.Manager) {
+	if l.deps.ReviewEngine == nil || l.deps.ReviewSlots == nil {
+		return nil, nil
+	}
+	if l.deps.ReviewEngine.Health(ctx) != nil {
+		return nil, nil
+	}
+	return l.deps.ReviewEngine, l.deps.ReviewSlots
 }
 
 // Preempt cancels jobID's running tick with cause ErrPreempted (card

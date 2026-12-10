@@ -148,6 +148,23 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 		model = l.deps.Model
 	}
 	eng, slots := l.backendFor(model)
+	// Review children tick on the review backend when the loop has one
+	// and it is healthy (card l1-6-review-engine): a different model
+	// reviews the build it judges, on its own slots, with its own
+	// engine fingerprint — the slot manager compares that engine's own
+	// Info, so a review snapshot never restores into the primary's
+	// slots. The resolution happens once, before the first engine or
+	// slot call, and is threaded through every one below: Acquire, the
+	// classify rounds, compaction, ask, the snapshot erase and Release.
+	// Everything else — and a review job whose review engine is
+	// unhealthy or unconfigured — runs on the primary pair above: a dead
+	// review engine falls back per tick, the review still runs in a
+	// fresh context on the same model.
+	if job.IsReview() || job.IsReviewFix() {
+		if reng, rslots := l.reviewBackend(ctx); reng != nil {
+			eng, slots = reng, rslots
+		}
+	}
 	lease, err := slots.Acquire(ctx, jobID)
 	if err != nil {
 		return err // no slot, no tick: nothing to record

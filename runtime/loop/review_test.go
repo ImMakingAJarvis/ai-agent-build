@@ -10,16 +10,29 @@
 // publishes review.result and nothing else, request_changes queues the
 // fix child (below the cap) or escalates (at it), and a missing or
 // invalid verdict escalates.
+//
+// The l1-6 section covers card l1-6-review-engine (L1.6): review children
+// tick on the configured review engine when it is healthy, an unhealthy
+// review engine falls back to the primary per tick, a build job never
+// touches the review backend, and the review lease comes from the review
+// slot manager.
 package loop
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
 )
 
 // reviewTaskID is the done driver:loop task the review tests queue a
@@ -589,5 +602,184 @@ func TestSettleMissingVerdictEscalates(t *testing.T) {
 	}
 	if n := len(eventsOfType(rec, reviewResult)); n != 0 {
 		t.Errorf("review.result events = %d, want 0 on a missing verdict", n)
+	}
+}
+
+// ---- card l1-6-review-engine: the review backend ----
+
+// l16Env builds a loop over a fresh store with a primary backend and a
+// review backend (card l1-6): two fake engines, each with its own slot
+// manager, ReviewEngine/ReviewSlots set on the Deps. The fake engines
+// key a conversation on the first user message's content, so a job's
+// instructions double as its script key.
+func l16Env(t *testing.T) (*Loop, *agentjob.Store, *fake.Engine, *fake.Engine, *slot.Manager, *slot.Manager) {
+	t.Helper()
+	store, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	jobs := func() *gateJobs { return &gateJobs{states: map[string]slot.JobState{}, warm: map[string]int{}} }
+	mainEng, revEng := fake.New(2), fake.New(2)
+	mainSlots := slot.New(slot.Config{Slots: cfg.Slots, SnapshotMinTokens: cfg.SnapshotMinTokens}, mainEng, jobs())
+	revSlots := slot.New(slot.Config{Slots: cfg.Slots, SnapshotMinTokens: cfg.SnapshotMinTokens}, revEng, jobs())
+	l := New(Deps{
+		Engine:       mainEng,
+		Slots:        mainSlots,
+		Registry:     ops.NewRegistry(),
+		Store:        store,
+		Config:       cfg,
+		Now:          time.Now,
+		ReviewEngine: revEng,
+		ReviewSlots:  revSlots,
+	})
+	return l, store, mainEng, revEng, mainSlots, revSlots
+}
+
+// l16ReviewSpec is the review child a l1-6 test ticks: review-tagged,
+// driver loop, and a want-model the registry does not know (the review
+// backend wins over the device resolution regardless).
+func l16ReviewSpec(id, instr string) agentjob.Spec {
+	return agentjob.Spec{
+		ID: id, Title: "review: the widget", Instructions: instr,
+		Tags: []string{agentjob.TagReview}, Driver: agentjob.DriverLoop,
+		Workspace: "/ws/" + id, WantModel: "review-model",
+	}
+}
+
+// downReviewEngine wraps a fake engine whose Health always fails — the
+// configured review engine that is down (card l1-6's fallback).
+type downReviewEngine struct {
+	*fake.Engine
+}
+
+func (downReviewEngine) Health(context.Context) error {
+	return errors.New("review engine: unhealthy")
+}
+
+// TestReviewJobUsesReviewEngine: a review-tagged job ticks on the review
+// backend — the review fake engine records the Chat call and the primary
+// fake records none — and the job completes on the review engine's reply.
+func TestReviewJobUsesReviewEngine(t *testing.T) {
+	l, store, mainEng, revEng, _, _ := l16Env(t)
+	const instr = "review the widget diff"
+	if _, err := store.Ingest(l16ReviewSpec("review-1", instr)); err != nil {
+		t.Fatal(err)
+	}
+	revEng.Script(instr, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "VERDICT: approve"},
+		PromptTokens: 50, OutputTokens: 5,
+	})
+	if err := l.tick(context.Background(), "review-1"); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if uses := revEng.Timeline(); len(uses) != 1 || uses[0].Key != instr {
+		t.Errorf("review engine timeline = %+v, want exactly the review chat", uses)
+	}
+	if uses := mainEng.Timeline(); len(uses) != 0 {
+		t.Errorf("primary engine timeline = %+v, want no calls", uses)
+	}
+	j, err := store.Get("review-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Done {
+		t.Errorf("review job status = %q, want done", j.Status)
+	}
+}
+
+// TestReviewEngineUnhealthyFallsBack: the review engine's Health errors,
+// so the review still runs — in its fresh context, on the same model —
+// on the primary backend for this tick.
+func TestReviewEngineUnhealthyFallsBack(t *testing.T) {
+	l, store, mainEng, revEng, _, _ := l16Env(t)
+	l.deps.ReviewEngine = downReviewEngine{revEng}
+	const instr = "review the widget diff"
+	if _, err := store.Ingest(l16ReviewSpec("review-1", instr)); err != nil {
+		t.Fatal(err)
+	}
+	mainEng.Script(instr, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "VERDICT: approve"},
+		PromptTokens: 50, OutputTokens: 5,
+	})
+	if err := l.tick(context.Background(), "review-1"); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if uses := mainEng.Timeline(); len(uses) != 1 || uses[0].Key != instr {
+		t.Errorf("primary engine timeline = %+v, want the fallback review chat", uses)
+	}
+	if uses := revEng.Timeline(); len(uses) != 0 {
+		t.Errorf("review engine timeline = %+v, want no calls when unhealthy", uses)
+	}
+	j, err := store.Get("review-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Done {
+		t.Errorf("review job status = %q, want done on the fallback", j.Status)
+	}
+}
+
+// TestBuildJobNeverUsesReviewEngine: a job without a review tag ticks on
+// the primary backend even with a healthy review engine configured — the
+// review backend serves review children and nobody else.
+func TestBuildJobNeverUsesReviewEngine(t *testing.T) {
+	l, store, mainEng, revEng, _, _ := l16Env(t)
+	const instr = "build the widget"
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "build-1", Title: "build the widget", Instructions: instr,
+		Driver: agentjob.DriverLoop, Workspace: "/ws/build-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mainEng.Script(instr, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "all done"},
+		PromptTokens: 40, OutputTokens: 4,
+	})
+	if err := l.tick(context.Background(), "build-1"); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if uses := mainEng.Timeline(); len(uses) != 1 || uses[0].Key != instr {
+		t.Errorf("primary engine timeline = %+v, want the build chat", uses)
+	}
+	if uses := revEng.Timeline(); len(uses) != 0 {
+		t.Errorf("review engine timeline = %+v, want no calls for a build job", uses)
+	}
+}
+
+// TestReviewLeaseFromReviewSlots: the review tick's lease comes from
+// ReviewSlots — after the tick the review slot manager holds the job warm
+// and the primary manager never saw a holder for it.
+func TestReviewLeaseFromReviewSlots(t *testing.T) {
+	l, store, _, revEng, mainSlots, revSlots := l16Env(t)
+	const instr = "review the widget diff"
+	if _, err := store.Ingest(l16ReviewSpec("review-1", instr)); err != nil {
+		t.Fatal(err)
+	}
+	revEng.Script(instr, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "VERDICT: approve"},
+		PromptTokens: 50, OutputTokens: 5,
+	})
+	if err := l.tick(context.Background(), "review-1"); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	// The review manager kept the job's slot warm through the release;
+	// the primary manager's slots are all cold.
+	warm := revSlots.Warm()
+	if len(warm) != 1 {
+		t.Fatalf("review slots warm = %+v, want exactly one slot held by the review job", warm)
+	}
+	for _, jobID := range warm {
+		if jobID != "review-1" {
+			t.Errorf("review slot warm holder = %q, want review-1", jobID)
+		}
+	}
+	if w := mainSlots.Warm(); len(w) != 0 {
+		t.Errorf("primary slots warm = %+v, want none — the primary manager saw no holder", w)
+	}
+	for _, r := range mainSlots.Resident() {
+		if r.Job != "" || r.Running {
+			t.Errorf("primary slot %d = %+v, want no job and not running", r.Slot, r)
+		}
 	}
 }
