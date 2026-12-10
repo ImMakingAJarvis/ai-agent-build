@@ -34,6 +34,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/moe"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/loop"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
@@ -1665,5 +1666,55 @@ func TestMemoryWiring(t *testing.T) {
 	}
 	if d2.fixMemory != nil {
 		t.Errorf("deps.fixMemory = %v, want nil with fix_memory_enabled false", d2.fixMemory)
+	}
+}
+
+// TestMoEWrap (card l3-7-wire-docs): a config declaring the MoE split
+// builds the wrapped engine — ExpertOffload true on the adapter's caps
+// and both MiB parts converted to bytes exactly — while both parts zero
+// leaves the plain llamacpp client.
+func TestMoEWrap(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+
+	// Both parts set: the engine is the moe adapter over the client.
+	cfg := config.Default()
+	cfg.Engine.MoEVramMB = 12288
+	cfg.Engine.MoERamMB = 2048
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	a, ok := d.eng.(*moe.Adapter)
+	if !ok {
+		t.Fatalf("engine is %T, want *moe.Adapter", d.eng)
+	}
+	if caps := a.Caps(); !caps.ExpertOffload {
+		t.Error("Caps().ExpertOffload = false, want true on the wrapped engine")
+	}
+	if got, want := a.Split().VramBytes, int64(12288)<<20; got != want {
+		t.Errorf("Split().VramBytes = %d, want %d (12288 MiB in bytes)", got, want)
+	}
+	if got, want := a.Split().RamBytes, int64(2048)<<20; got != want {
+		t.Errorf("Split().RamBytes = %d, want %d (2048 MiB in bytes)", got, want)
+	}
+	if !strings.Contains(buf.String(), "moe split vram=12288MB ram=2048MB") {
+		t.Errorf("no startup log for the moe split: %q", buf.String())
+	}
+
+	// Both zero: the plain client, no adapter.
+	buf.Reset()
+	cfgOff := config.Default()
+	d2, err := newDeps(cfgOff, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps (no split): %v", err)
+	}
+	c, ok := d2.eng.(*llamacpp.Client)
+	if !ok {
+		t.Fatalf("engine is %T, want the plain *llamacpp.Client", d2.eng)
+	}
+	if c.BaseURL != cfgOff.Engine.URL {
+		t.Errorf("client URL = %q, want %q", c.BaseURL, cfgOff.Engine.URL)
 	}
 }

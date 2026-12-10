@@ -40,10 +40,12 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/moe"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/fixmem"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/instructions"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lease"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ledger"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lock"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/loop"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/mcp"
@@ -124,6 +126,18 @@ type deps struct {
 	// engineURL is the engine's base URL (card ELR-125): the overview's
 	// models come from its /v1/models.
 	engineURL string
+	// eng is the engine newDeps built (card l3-7-wire-docs, L3.7): the
+	// llamacpp client, or the moe adapter wrapping it when the config
+	// declares a MoE split. The loop and the slot manager drive it; the
+	// field is what the daemon keeps the wrapped engine under (and what
+	// the card's test reads the split back from).
+	eng engine.Engine
+	// rates is the per-model measured-rate table (card L3.4, wired by
+	// L3.7): newDeps builds it from config.rate_alpha and hands it to
+	// the loop (Deps.Rates, card L3.6); the overview's models hook reads
+	// it to fill ModelInfo.TPS. Nil in a test-built deps — the models
+	// hook then answers the rate-less shapes as before.
+	rates *sched.Rates
 	// engineState remembers the last failed /v1/models fetch (card
 	// ELR-125): the overview's models hook records it and the alerts hook
 	// reports it as "engine unreachable".
@@ -335,7 +349,27 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		}
 	}
 
-	eng := llamacpp.New(cfg.Engine.URL).WithMLock(cfg.Engine.MLock)
+	var eng engine.Engine = llamacpp.New(cfg.Engine.URL).WithMLock(cfg.Engine.MLock)
+
+	// The MoE adapter (card l3-1-moe-adapter, wired by L3.7): when the
+	// config declares a MoE split, the engine the daemon drives is the
+	// adapter over the llamacpp client — ExpertOffload on the caps and
+	// the declared split as two ledger entries (put below, once the
+	// unified budget exists). Both parts zero leaves the plain client.
+	// A split moe.New rejects is a config error: newDeps fails and
+	// loopd exits with the message.
+	var moeAdapter *moe.Adapter
+	if cfg.Engine.MoEVramMB > 0 || cfg.Engine.MoERamMB > 0 {
+		moeAdapter, err = moe.New(eng, moe.Split{
+			VramBytes: int64(cfg.Engine.MoEVramMB) << 20,
+			RamBytes:  int64(cfg.Engine.MoERamMB) << 20,
+		})
+		if err != nil {
+			return deps{}, fmt.Errorf("moe split: %w", err)
+		}
+		eng = moeAdapter
+		log.Printf("loopd: moe split vram=%dMB ram=%dMB", cfg.Engine.MoEVramMB, cfg.Engine.MoERamMB)
+	}
 
 	// The loop's private registry, served at /metrics — the same registry
 	// the skeleton already served (card ELR-33) — is built before the
@@ -362,7 +396,17 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	if tiers != nil {
 		ledgerStore = tiers.(*snaptier.Store)
 	}
-	buildLedger(cfg, eng, ledgerStore, metrics, time.Second)
+	memLedger := buildLedger(cfg, eng, ledgerStore, metrics, time.Second)
+	// The MoE split joins the unified budget (card l3-7-wire-docs): with
+	// the ledger wired (memory.cap_mb set) and a declared split, the
+	// adapter's two holders — the VRAM-hot part (Resident, no fallback)
+	// and the RAM-pinned part (Resident, the model file as fallback) —
+	// go in under the model ID the ledger already uses, after the first
+	// successful Info: the engine may still be loading, or in a swap
+	// window, so the wait retries until processCtx ends.
+	if moeAdapter != nil && memLedger != nil {
+		go putMoELedger(processCtx, memLedger, moeAdapter)
+	}
 	log.Printf("loopd: unified memory budget cap=%dMB mlock=%v", cfg.Memory.CapMB, eng.Caps().MLock)
 	if cfg.Memory.LockWeights && !eng.Caps().MLock {
 		log.Printf("loopd: warning: memory.lock_weights is set but the engine is not declared mlocked (engine.mlock): the resident weights are not locked and may page out")
@@ -675,9 +719,15 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	reviewInstr := func(childWorkdir string) (string, error) {
 		return instructions.Load([]string{reviewFile}, childWorkdir, red)
 	}
+	// The measured-rate table (card L3.4, wired by L3.7): the loop
+	// records every chat stream it runs into it (Deps.Rates, card L3.6)
+	// and the overview's models hook reads it for ModelInfo.TPS. alpha
+	// is config.rate_alpha (default 0.3); NewRates normalizes it.
+	rates := sched.NewRates(cfg.RateAlpha)
 	l = loop.New(loop.Deps{
 		Engine: eng,
 		Slots:  mgr,
+		Rates:  rates,
 		// The review backend (card l1-6-review-engine, wired by L1.8):
 		// the engines entry cfg.ReviewModel names, both nil when
 		// ReviewModel is empty — review children then tick on the
@@ -801,6 +851,8 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		reviewEngine:   reviewEng,
 		reviewSlots:    reviewSlots,
 		fixMemory:      fixMem,
+		eng:            eng,
+		rates:          rates,
 		engineURL:      cfg.Engine.URL,
 		engineState:    &engineState{http: &http.Client{Timeout: 10 * time.Second}},
 		suspender:      suspender,
@@ -812,6 +864,32 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		sessionTTL:     time.Duration(cfg.Loopd.SessionHours) * time.Hour,
 	}, nil
 }
+
+// putMoELedger waits for the first successful engine Info and Puts the
+// MoE adapter's two ledger holders (card l3-7-wire-docs) under the model
+// ID the ledger already uses for the model — the model file the Info
+// reports. It returns once the holders are in, or when ctx ends first
+// (the daemon is going down, or the engine never came up).
+func putMoELedger(ctx context.Context, l *ledger.Ledger, a *moe.Adapter) {
+	for {
+		info, err := a.Info(ctx)
+		if err == nil {
+			for _, h := range a.LedgerEntries(info.ModelFile, time.Now()) {
+				l.Put(h)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(moeLedgerRetry):
+		}
+	}
+}
+
+// moeLedgerRetry is how long putMoELedger waits between Info attempts
+// while the engine is down or still loading.
+const moeLedgerRetry = 5 * time.Second
 
 // defaultCatalog returns the capability catalog text the loop's router
 // brain classify (card m9-4g) prompts with: the `jarvis-mq caps` listing,
@@ -1180,7 +1258,9 @@ func (d deps) freeSlots() int {
 // engineModels is the overview's models hook (card ELR-125, M4.8b): it
 // reads GET <engine url>/v1/models — the OpenAI-compatible list llama.cpp
 // serves — and names each model with the slot it is loaded in (0: the
-// list carries no slot of its own). An unreachable engine, or an
+// list carries no slot of its own), filled with the model's measured
+// tokens per second from the rate table (card l3-7-wire-docs; 0 — the
+// field omits — when unmeasured). An unreachable engine, or an
 // unparseable reply, answers the empty list and records the error, which
 // engineAlerts then reports.
 func (d deps) engineModels(ctx context.Context) []api.ModelInfo {
@@ -1207,7 +1287,17 @@ func (d deps) engineModels(ctx context.Context) []api.ModelInfo {
 	d.engineState.setErr(nil)
 	out := make([]api.ModelInfo, 0, len(raw.Data))
 	for _, m := range raw.Data {
-		out = append(out, api.ModelInfo{Name: m.ID, Slot: 0})
+		info := api.ModelInfo{Name: m.ID, Slot: 0}
+		// The measured rate (card l3-7-wire-docs): the per-model tokens
+		// per second the loop records (Deps.Rates), 0 — the field
+		// omits — while the model has no samples. The table is keyed by
+		// the model ID, the same /v1/models id this list reports.
+		if d.rates != nil {
+			if tps, ok := d.rates.Get(m.ID); ok {
+				info.TPS = tps
+			}
+		}
+		out = append(out, info)
 	}
 	return out
 }

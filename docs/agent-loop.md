@@ -549,6 +549,28 @@ runtime may use; the default is `[0]`.
 - A game still gets the GPU (standing rule above). Never stop, start or
   restart the brain engine from a task.
 
+## Model backends and the measured rate (L3)
+
+Two more model backends sit beside the llama.cpp one. The **MoE
+adapter** (`runtime/engine/moe`) wraps any engine serving a
+mixture-of-experts model: llama.cpp keeps part of the expert weights hot
+in VRAM and pins the rest in host RAM but exposes no API for the split,
+so the config declares it (`engine.moe_vram_mb` / `engine.moe_ram_mb`)
+and the adapter reports it to the unified memory budget as two separate
+ledger entries — the VRAM-hot part with no fallback (it lives in the
+engine, not the page cache) and the RAM-pinned part with the model file
+on disk as its fallback. The **vLLM backend** (`runtime/engine/vllm`)
+speaks vLLM's OpenAI-compatible HTTP API; vLLM has no slot
+save/restore, so a vLLM-served model has `SlotSave` false and the loop
+degrades to re-prefilling the conversation every tick (the existing
+behaviour for any engine without slot save). Beside the backends, the
+scheduler estimates cost from **measured tokens per second per model**:
+the loop records every chat stream it runs (output tokens over stream
+duration) into a per-model EMA table, and until a model has been
+measured an estimate falls back to the configured `default_tps` (2 by
+default). The overview's models list shows the measured rate as `tps`,
+omitted while a model is unmeasured.
+
 ## Hooks
 
 The loop runs the hooks in the daemon's `.claude/settings.json`

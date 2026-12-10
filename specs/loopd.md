@@ -248,13 +248,15 @@ reason.
   - `GET /v1/overview` answers the overview page in one object:
     `{"slots":[{"slot":n,"job":id}],"waiting":
     {"operation":n,"approval":n,"model":n,"child":n,"user":n},"next":
-    [{"id":..,"title":..,"priority":n}],"models":[{"name":..,"slot":n}],
-    "alerts":[{"level":..,"text":..,"since":..}]}`. `slots` comes from
+    [{"id":..,"title":..,"priority":n}],"models":[{"name":..,"slot":n,
+    "tps":n}],"alerts":[{"level":..,"text":..,"since":..}]}`. `slots` comes from
     `Deps.Slots` — `slot.Manager.Warm`, wired by `cmd/loopd` — sorted by
     slot id (an unwarmed slot is absent); `waiting` counts the waiting
     jobs by their `WaitReason` (one key per reason, zero when none);
     `next` is `ListReadyLoop(5)` — what the loop will run next, at most
-    five; `models` comes from `Deps.Models` (nil hook: the empty list);
+    five; `models` comes from `Deps.Models` (nil hook: the empty list),
+    each entry carrying `tps` — the model's measured tokens per second
+    from the rate table (card l3-7-wire-docs), omitted while unmeasured;
     `alerts` joins the built-ins — a started drain (warning), every op
     with status `lost` (error, `since` the op's start), every pending
     approval past its remind time (warning, `since` the remind time) —
@@ -874,6 +876,30 @@ reason.
   is on unless the config turns it off. When false `cmd/loopd` does
   not open the store and the loop's `Deps.Memory` is nil: fix children
   get no hints section and no outcome is recorded. No `Validate` rule.
+- The L3 model-backend and rate keys (cards l3-5-config,
+  l3-7-wire-docs):
+  - `engine.moe_vram_mb` — the VRAM-hot part of a MoE model's weights in
+    MiB, 0 (default) and negatives rejected by `Validate`; with either
+    part > 0 `cmd/loopd` wraps the engine in the moe adapter
+    (`ExpertOffload` on the caps).
+  - `engine.moe_ram_mb` — the RAM-pinned part of the split in MiB, same
+    rules; a partial split (one part zero) is legal. The declared split
+    joins the unified memory budget (when `memory.cap_mb` is set) as two
+    `KindWeight` holders Put after the first successful engine Info:
+    `<model>-vram` (Resident, no fallback — it lives in the engine, not
+    the page cache) and `<model>-ram` (Resident, the model file on disk
+    as fallback).
+  - `engine.vllm_url` — the base URL of an optional vLLM-served engine;
+    the vllm backend implements `engine.Engine` over vLLM's
+    OpenAI-compatible API. vLLM has no slot save/restore, so a model it
+    serves re-prefills every tick (`Caps().SlotSave` false). Empty by
+    default.
+  - `default_tps` — the fallback tokens per second a cost estimate uses
+    for a model the rate table has not measured yet; default 2, negative
+    rejected by `Validate`.
+  - `rate_alpha` — the EMA weight of the newest measured stream in the
+    per-model rate table the loop records; default 0.3, outside (0,1]
+    rejected by `Validate`.
 - `snapshot.disk_dir`, `snapshot.write_behind_queue` and
   `snapshot.ram_cap_mb` (cards m7-1a, m7-1i, m7-2a) — the two-tier
   snapshot store: `disk_dir` is the durable copy of the slot

@@ -5,6 +5,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -151,6 +152,36 @@ func TestOverviewSlotsFromHook(t *testing.T) {
 	b = getOverview(t, s)
 	if len(b.Slots) != 0 {
 		t.Fatalf("slots without hook = %+v, want empty", b.Slots)
+	}
+}
+
+// TestOverviewModelsTPS (card l3-7-wire-docs): the models list carries
+// the measured rate — the Deps.Models provider fills tps for a model
+// the rate table measured, and an unmeasured model's entry omits the
+// field (the provider answers 0, and omitempty drops it).
+func TestOverviewModelsTPS(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.deps.Models = func(context.Context) []ModelInfo {
+		return []ModelInfo{
+			{Name: "measured-model", Slot: 0, TPS: 12.5},
+			{Name: "unmeasured-model", Slot: 0},
+		}
+	}
+	rec := getWithToken(t, s.Handler(), "/v1/overview")
+	var body struct {
+		Models []map[string]any `json:"models"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if len(body.Models) != 2 {
+		t.Fatalf("models = %+v, want two entries", body.Models)
+	}
+	if v, ok := body.Models[0]["tps"]; !ok || v != 12.5 {
+		t.Errorf("measured model tps = %v (present: %v), want 12.5", v, ok)
+	}
+	if _, ok := body.Models[1]["tps"]; ok {
+		t.Errorf("unmeasured model carries tps = %v, want the field absent", body.Models[1]["tps"])
 	}
 }
 

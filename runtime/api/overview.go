@@ -16,10 +16,13 @@ import (
 )
 
 // ModelInfo is one model the engine serves (card ELR-125, M4.8b): the
-// model name and the engine slot it is loaded in.
+// model name, the engine slot it is loaded in, and the measured tokens
+// per second (card l3-7-wire-docs, L3.7) the rate table holds for it —
+// 0, and the field omits, when the model has no measured rate yet.
 type ModelInfo struct {
-	Name string `json:"name"`
-	Slot int    `json:"slot"`
+	Name string  `json:"name"`
+	Slot int     `json:"slot"`
+	TPS  float64 `json:"tps,omitempty"`
 }
 
 // Alert is one current problem the overview reports (card ELR-125,
@@ -45,7 +48,7 @@ var waitReasons = []string{
 
 // handleOverview serves GET /v1/overview (card ELR-125, M4.8b):
 // {slots:[{slot,job}], waiting:{operation,approval,model,child,user},
-// next:[{id,title,priority}] (at most five), models:[{name,slot}],
+// next:[{id,title,priority}] (at most five), models:[{name,slot,tps}],
 // alerts:[{level,text,since}]}. Slots come from Deps.Slots — the slot
 // manager's warm map, sorted by slot id — nil answers the empty list;
 // models from Deps.Models, nil answers the empty list; the alerts join
