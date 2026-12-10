@@ -174,7 +174,7 @@ func TestSendRoundTripAppendsHistory(t *testing.T) {
 		OutputTokens: 2,
 	})
 
-	reply, err := c.Send(ctx, id, "hello")
+	reply, _, err := c.Send(ctx, id, "hello")
 	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestSendTrimsHistory(t *testing.T) {
 	)
 
 	for i := 0; i < 2; i++ {
-		if _, err := c.Send(ctx, id, "ping"); err != nil {
+		if _, _, err := c.Send(ctx, id, "ping"); err != nil {
 			t.Fatalf("Send %d: %v", i+1, err)
 		}
 	}
@@ -260,7 +260,7 @@ func TestSendTrimsHistory(t *testing.T) {
 		t.Fatalf("history = %d messages after two turns, want 3", n)
 	}
 
-	if _, err := c.Send(ctx, id, "ping"); err != nil {
+	if _, _, err := c.Send(ctx, id, "ping"); err != nil {
 		t.Fatalf("Send 3: %v", err)
 	}
 	reqs := rec.recorded()
@@ -294,7 +294,7 @@ func TestSendRedactsOwnerText(t *testing.T) {
 		Reply: engine.Message{Role: "assistant", Content: "ok"},
 	})
 
-	if _, err := c.Send(ctx, id, "use token "+secret+" now"); err != nil {
+	if _, _, err := c.Send(ctx, id, "use token "+secret+" now"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	reqs := rec.recorded()
@@ -316,7 +316,7 @@ func TestSendUnknownSession(t *testing.T) {
 	ctx := context.Background()
 	c, rec, _, _ := newTest(t, "", 0)
 
-	if _, err := c.Send(ctx, "chat-deadbeef", "hello"); err == nil {
+	if _, _, err := c.Send(ctx, "chat-deadbeef", "hello"); err == nil {
 		t.Fatal("Send on an unknown session returned no error")
 	}
 	if reqs := rec.recorded(); len(reqs) != 0 {
@@ -349,7 +349,7 @@ func TestConcurrentSendSerialized(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, errs[i] = c.Send(ctx, id, "ping")
+			_, _, errs[i] = c.Send(ctx, id, "ping")
 		}(i)
 	}
 	wg.Wait()
@@ -399,7 +399,7 @@ func TestCloseReleasesSlot(t *testing.T) {
 			t.Errorf("slot %d is still held after Close", slot)
 		}
 	}
-	if _, err := c.Send(ctx, id, "hello"); err == nil {
+	if _, _, err := c.Send(ctx, id, "hello"); err == nil {
 		t.Error("Send after Close returned no error")
 	}
 	if len(c.List()) != 0 {
@@ -427,7 +427,7 @@ func TestSetToolsSendsSpecs(t *testing.T) {
 		fake.Step{Reply: engine.Message{Role: "assistant", Content: "r2"}},
 	)
 
-	if _, err := c.Send(ctx, id, "ping"); err != nil {
+	if _, _, err := c.Send(ctx, id, "ping"); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	specs := []engine.ToolSpec{{
@@ -436,7 +436,7 @@ func TestSetToolsSendsSpecs(t *testing.T) {
 		Schema:      []byte(`{"type":"object"}`),
 	}}
 	c.SetTools(id, specs)
-	if _, err := c.Send(ctx, id, "ping"); err != nil {
+	if _, _, err := c.Send(ctx, id, "ping"); err != nil {
 		t.Fatalf("Send 2: %v", err)
 	}
 
