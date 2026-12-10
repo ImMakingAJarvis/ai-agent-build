@@ -1023,14 +1023,14 @@ func healthUp(url string) bool {
 // of their band (docs/brain-swap.md).
 func cmdRequeue(store *agentjob.Store, args []string) error {
 	fs := flag.NewFlagSet("requeue", flag.ContinueOnError)
-	driver := fs.String("driver", "", "re-set the job's driver: local, igpu, sonnet, opus or superagent")
+	driver := fs.String("driver", "", "re-set the job's driver: local, igpu, sonnet, opus, superagent or loop")
 	class := fs.String("class", "", "re-set the job's class: fix, build or background")
 	priority := fs.Int("priority", -1, "re-set the job's priority (higher runs first within the class)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("requeue [-driver local|igpu|sonnet|opus|superagent] [-class fix|build|background] [-priority N] <id>")
+		return fmt.Errorf("requeue [-driver local|igpu|sonnet|opus|superagent|loop] [-class fix|build|background] [-priority N] <id>")
 	}
 	id := fs.Arg(0)
 	if *driver != "" {

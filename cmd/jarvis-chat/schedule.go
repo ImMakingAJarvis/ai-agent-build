@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -169,10 +170,33 @@ func agentRunUp() bool {
 }
 
 func enqueueConfirm(id string) string {
+	if loopJobsOn() {
+		return fmt.Sprintf("Queued agent job %s. The loop-jobs switch is on: loopd takes it at its next tick (agent-run skips loop-driver jobs).", id)
+	}
 	if agentRunUp() {
 		return fmt.Sprintf("Queued agent job %s for the worker. agent-run is up; it will pick this up at the next checkpoint.", id)
 	}
 	return fmt.Sprintf("Queued agent job %s for the worker. queued; agent-run is not running, so it will wait.", id)
+}
+
+// loopJobsOn reports whether chat-queued agent jobs go to loopd instead
+// of agent-run: the marker file $JARVIS_CONF/loop-jobs (default
+// ~/.config/jarvis/loop-jobs; the no-cloud toggle's pattern — a switch,
+// not a job). With the file present, enqueueFromChat stores driver
+// "loop", which agent-run's NextExcluding skips and loopd's NextLoop
+// claims; removing the file rolls back to driver "local" with agent-run
+// untouched as the fallback path.
+func loopJobsOn() bool {
+	dir := os.Getenv("JARVIS_CONF")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		dir = filepath.Join(home, ".config", "jarvis")
+	}
+	_, err := os.Stat(filepath.Join(dir, "loop-jobs"))
+	return err == nil
 }
 
 // fixNowConfirm is the owner reply to a !fixnow: the fix is queued at the top
@@ -191,11 +215,18 @@ func enqueueFromChat(in chat.Incoming, class, title, instructions string, priori
 		return "", err
 	}
 	id = newChatJobID()
+	// The cutover switch: with ~/.config/jarvis/loop-jobs present the
+	// job goes to loopd (driver "loop"); otherwise agent-run takes it
+	// as before (driver "local").
+	driver := "local"
+	if loopJobsOn() {
+		driver = agentjob.DriverLoop
+	}
 	_, err = store.Ingest(agentjob.Spec{
 		ID:               id,
 		Title:            title,
 		Instructions:     instructions,
-		Driver:           "local",
+		Driver:           driver,
 		Class:            class,
 		Priority:         priority,
 		Source:           "discord",

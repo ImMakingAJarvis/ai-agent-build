@@ -51,6 +51,24 @@ func TestLoadMissingListedFileErrors(t *testing.T) {
 	}
 }
 
+func TestLoadRelativeListedFileFallsBackToWorkdir(t *testing.T) {
+	// The cutover fallback: a repo-relative listed file the checkout
+	// lacks is read from the task's worktree instead (the worktree is
+	// cut from the deploy's base ref and carries it).
+	workdir := t.TempDir()
+	writeFile(t, filepath.Join(workdir, "relbrief.md"), "brief from worktree")
+	got, err := Load([]string{"relbrief.md"}, workdir, nil)
+	if err != nil {
+		t.Fatalf("Load with a repo-relative listed file: %v", err)
+	}
+	if !strings.Contains(got, "brief from worktree") {
+		t.Errorf("workdir fallback content missing:\n%s", got)
+	}
+	if !strings.Contains(got, "## "+filepath.Join(workdir, "relbrief.md")) {
+		t.Errorf("fallback block header missing:\n%s", got)
+	}
+}
+
 func TestLoadPicksUpClaudeAndAgentsMd(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "CLAUDE.md"), "claude rules")

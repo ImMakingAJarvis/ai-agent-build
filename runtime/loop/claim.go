@@ -3,6 +3,8 @@
 package loop
 
 import (
+	"context"
+	"fmt"
 	"strconv"
 	"sync"
 
@@ -32,6 +34,29 @@ func (l *Loop) ClaimNext() (string, error) {
 	round := "loopd-" + strconv.FormatInt(l.deps.Now().UnixNano(), 10)
 	if _, err := l.deps.Store.ClaimLoop(j.ID, round); err != nil {
 		return "", err
+	}
+	// The cutover: a store-claimed loop job (chat, ingest) arrives
+	// without a worktree — only the API submit path creates one. Cut it
+	// after claiming, so a failed create cannot leave a dangling
+	// branch that jams the next tick's create; the job stays claimed
+	// and the startup Recover adopts it. The path is recorded on the
+	// spec so the checkout survives a restart.
+	if j.Spec.Workspace == "" && l.deps.NewWorkspace != nil {
+		branch := j.Spec.Branch
+		if branch == "" {
+			branch = "loop/" + j.ID
+		}
+		base := l.deps.WorkspaceBase
+		if base == "" {
+			base = "HEAD"
+		}
+		path, err := l.deps.NewWorkspace(context.Background(), j.ID, branch, base)
+		if err != nil {
+			return "", fmt.Errorf("claim %s: worktree: %w", j.ID, err)
+		}
+		if err := l.deps.Store.SetWorkspace(j.ID, path); err != nil {
+			return "", fmt.Errorf("claim %s: record workspace: %w", j.ID, err)
+		}
 	}
 	if err := l.Submit(j.ID); err != nil {
 		return "", err

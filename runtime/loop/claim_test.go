@@ -84,6 +84,54 @@ func TestClaimNextIgnoresLocalDriverJob(t *testing.T) {
 	}
 }
 
+// TestClaimNextCutsWorktreeForJobWithoutOne: the cutover — a
+// store-ingested loop job (chat, queue) arrives without a workspace;
+// the claim cuts one through Deps.NewWorkspace (branch loop/<id>, the
+// configured base ref) and records the path on the spec.
+func TestClaimNextCutsWorktreeForJobWithoutOne(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newTickEnv(t, eng, captureTool{name: "shell"})
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "jws", Title: "chat job", Instructions: "do the thing",
+		Driver: agentjob.DriverLoop,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Finish the tick job (it carries a workspace) so the ingested one
+	// is the only ready loop job.
+	j, err := store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Status = agentjob.Done
+	if err := store.SetStatus(tickJobID, j.State); err != nil {
+		t.Fatal(err)
+	}
+	var gotBranch, gotBase string
+	l.deps.NewWorkspace = func(ctx context.Context, jobID, branch, base string) (string, error) {
+		gotBranch, gotBase = branch, base
+		return "/var/lib/jarvis/workspaces/" + jobID, nil
+	}
+	l.deps.WorkspaceBase = "origin/main"
+	id, err := l.ClaimNext()
+	if err != nil {
+		t.Fatalf("ClaimNext: %v", err)
+	}
+	if id != "jws" {
+		t.Fatalf("ClaimNext = %q, want jws", id)
+	}
+	if gotBranch != "loop/jws" || gotBase != "origin/main" {
+		t.Errorf("NewWorkspace called with branch %q base %q, want loop/jws and origin/main", gotBranch, gotBase)
+	}
+	jw, err := store.Get("jws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jw.Spec.Workspace != "/var/lib/jarvis/workspaces/jws" {
+		t.Errorf("recorded workspace = %q, want the created path", jw.Spec.Workspace)
+	}
+}
+
 // TestClaimNextEmptyReturnsBlank: with no ready loop job the claim
 // returns "" and no error.
 func TestClaimNextEmptyReturnsBlank(t *testing.T) {
