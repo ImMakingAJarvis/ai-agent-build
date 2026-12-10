@@ -14,7 +14,6 @@ package tokenledger
 
 import (
 	"encoding/json"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -177,19 +176,30 @@ func ParseCounters(body string) (map[Kind]uint64, error) {
 		}
 		for kind, names := range Counters {
 			for _, name := range names {
-				if !strings.HasPrefix(line, name+" ") {
+				if !strings.HasPrefix(line, name) {
 					continue
 				}
-				raw := strings.TrimSpace(line[len(name)+1:])
 				// Guard against a longer name that shares this prefix
-				// (e.g. llamacpp:prompt_tokens_seconds_total) and
-				// against labelled variants of the same counter.
-				if strings.ContainsAny(raw, "{}") {
+				// (e.g. llamacpp:prompt_tokens_seconds_total): the next
+				// character must be a space (plain sample) or '{'
+				// (labelled sample — Strata prints e.g.
+				// vllm:prompt_tokens_total{model_name="..."}).
+				rest := line[len(name):]
+				if rest == "" || (rest[0] != ' ' && rest[0] != '{') {
 					continue
 				}
+				raw := rest
+				if rest[0] == '{' {
+					end := strings.Index(rest, "}")
+					if end < 0 {
+						continue
+					}
+					raw = rest[end+1:]
+				}
+				raw = strings.TrimSpace(raw)
 				v, err := strconv.ParseFloat(raw, 64)
 				if err != nil || v < 0 {
-					return nil, fmt.Errorf("tokenledger: parse %s: %w", name, err)
+					continue
 				}
 				out[kind] = uint64(math.Round(v))
 			}
