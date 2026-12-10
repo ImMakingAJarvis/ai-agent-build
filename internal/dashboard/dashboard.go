@@ -497,6 +497,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /", s.handleIndex)
 	mux.HandleFunc("GET /html/lightweight", s.handleLightweightHTML)
 	mux.HandleFunc("GET /html/machine", s.handleMachineHTML)
+	mux.HandleFunc("GET /kafka", s.handleKafkaPage)
 	mux.HandleFunc("GET /html/kafka-shadow", s.handleKafkaShadowHTML)
 	mux.HandleFunc("GET /html/jobs-section", s.handleJobsSectionHTML)
 	mux.HandleFunc("GET /html/recent-jobs", s.handleRecentJobsMore)
