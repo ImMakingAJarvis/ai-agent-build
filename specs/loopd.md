@@ -126,6 +126,14 @@ reason.
 - External plugins talk to loopd only through the HTTP API and the
   event stream (M9.1); the contract is documented in
   docs/plugin-contract.md and pinned by the tests in runtime/plugin.
+- Task runner as a submitter (cards m9-3a..e): the task runner
+  (`cmd/task-runner`) submits its card work as runtime tasks — a
+  `POST /v1/tasks` with the bearer token (`TASK_RUNNER_LOOPD_TOKEN`) and
+  an external `workspace` path (the card's worktree under
+  `<Repo>/.worktrees/`, used as-is: no worktree created, none removed on
+  rollback), then polls `GET /v1/tasks/<id>` until the job is done or
+  failed. The task spec carries no acceptance check, so the job settles
+  done when the model reports done.
 - Durable loop-event publish and the planein consumer (ELR M9.2,
   m9-2a/m9-2h): gated on `RABBITMQ_URL` — the durable `loop.events`
   publish alongside the SSE fan-out, and a consumer on the durable
