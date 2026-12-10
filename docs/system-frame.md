@@ -1,5 +1,11 @@
 # System frame — the whole Jarvis in one document
 
+> **Superseded (2026-12-09):** this frame was verified 2026-11-05, before the
+> 2026-12-08 Strata brain cutover and several stack changes since. For current
+> facts use the service specs (`specs/`, drawn as the System map at
+> http://111.1.2.27:8080/map), `docs/engine-choice.md`, and
+> `jarvis-stack-status`. Kept as a historical snapshot.
+
 Job `chat-1793853777-c10e`, 2026-11-05. A single map of the whole system:
 every service, container, database and external box, what talks to what, and
 the complete Discord command surface. Verified against the live box on

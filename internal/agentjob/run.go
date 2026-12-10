@@ -502,7 +502,7 @@ func (r *Runner) continuationBlock(j Job) string {
 // shared by everything submitted before the yield — so batch the GPU
 // requests. The ~2 min figure is measured, not guessed (2026-11-12
 // Phase 4 gate run: window open → brain back, image included —
-// docs/e2e-event-flow-gate-2026-11-12.md).
+// docs/archive/e2e-event-flow-gate-2026-11-12.md).
 const capsCostModel = "Cost model: submitting a capability that is \"needs brain out\" costs ~2 min of swap (the window bracket, shared); batch requests — if you will need several such capabilities, submit them all before yielding (one window, one wake). Capabilities that \"run alongside you\" cost no window; prefer a cpu/igpu placement when it is good enough."
 
 // Prompt is the stage-3 rules, the machine snapshot, the capability
