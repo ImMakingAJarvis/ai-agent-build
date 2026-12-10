@@ -91,7 +91,7 @@ type PageData struct {
 // and Plugins pages (/ui/connections, /ui/plugins, card m9-6e), the Task
 // page and its approvals form (/ui/task/{id} and
 // /ui/task/{id}/approvals, card m9-6f), the History page (/ui/history,
-// card m9-6g), the embedded
+// card m9-6g), the Models and memory page (/ui/models, card m9-6h), the embedded
 // static files (/ui/static/) and the event proxy (/ui/events), wrapped in
 // LoopbackOnly. The more specific /ui/waiting,
 // /ui/queue and /ui/queue/* patterns win over the /ui/ subtree.
@@ -111,6 +111,7 @@ func New(c Client) http.Handler {
 	mux.Handle("POST /ui/queue/unpin", unpinAction{client: c})
 	mux.Handle("POST /ui/task/{id}/approvals", taskApprovalsAction{client: c})
 	mux.Handle("GET /ui/history", historyPage{client: c})
+	mux.Handle("GET /ui/models", modelsPage{client: c})
 	mux.Handle("GET /ui/static/", http.StripPrefix("/ui/static/", http.FileServerFS(staticFiles)))
 	mux.HandleFunc("GET /ui/events", eventsProxy{client: c}.ServeHTTP)
 	return LoopbackOnly(mux)
