@@ -27,7 +27,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/notifier"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/notify"
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planetask"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
@@ -194,19 +194,18 @@ func run() error {
 		planHandler = nil
 	}
 
-	// Plan delivery (B4): a finished plan goes to the board — a page with
-	// the plan, the tasks as sub-items in Plan review, the epic moved
-	// there. It uses the same board client as the bridge (board
-	// credentials from the environment / agent.env); without them the
-	// worker still plans (plan.md is written to the store) but plan jobs
-	// fail on delivery.
+	// Plan delivery (B4, M9.2i): a finished plan goes out as planetask
+	// events (plane.plan.create, one per task) on the event bus — the
+	// plane-sync consumer makes the board items; the worker performs no
+	// direct Plane writes. Without the event publisher the worker still
+	// plans (plan.md is written to the store) but plan jobs fail on
+	// delivery.
 	var planDeliverer *planworker.Deliverer
 	if planHandler != nil {
-		pc, derr := plane.FromEnv()
-		if derr != nil {
-			log.Printf("worker: plan delivery unavailable (%v) — plan_epic jobs fail on delivery", derr)
+		if events == nil {
+			log.Printf("worker: plan delivery unavailable (no event publisher) — plan_epic jobs fail on delivery")
 		} else {
-			planDeliverer = &planworker.Deliverer{Plane: pc, Registry: planHandler.Models}
+			planDeliverer = &planworker.Deliverer{Events: planetask.NewQueuePublisher(events), Registry: planHandler.Models}
 		}
 	}
 
@@ -246,11 +245,11 @@ func run() error {
 			log.Printf("worker: plan job %s: store plan: %v", msg.ID, err)
 		}
 
-		// Deliver the plan to the board (B4). The pipeline already wrote
-		// plan.md, so a delivery failure records the job as failed — the
-		// plan exists in the store, the board is not.
+		// Deliver the plan (B4). The pipeline already wrote plan.md, so a
+		// delivery failure records the job as failed — the plan exists in
+		// the store, the events did not go out.
 		if planDeliverer == nil {
-			derr := fmt.Errorf("plan delivery unavailable (no board credentials)")
+			derr := fmt.Errorf("plan delivery unavailable (no event publisher)")
 			log.Printf("worker: plan job %s: %v", msg.ID, derr)
 			history.Fail(rec, derr)
 			emitEvent(queue.JobEvent(msg, "failed", map[string]any{"error": derr.Error()}))
@@ -259,7 +258,7 @@ func run() error {
 			resolvePlanJobStore(jobStore, msg, job.ModelID, "", derr.Error())
 			return nil // recorded as failed; ack so it is not redelivered
 		}
-		delivery, derr := planDeliverer.Deliver(context.Background(), job, res)
+		derr := planDeliverer.Deliver(context.Background(), job, res)
 		if derr != nil {
 			log.Printf("worker: plan job %s: delivery failed: %v", msg.ID, derr)
 			history.Fail(rec, derr)
@@ -269,8 +268,8 @@ func run() error {
 			resolvePlanJobStore(jobStore, msg, job.ModelID, "", derr.Error())
 			return nil // recorded as failed; ack so it is not redelivered
 		}
-		log.Printf("worker: plan job %s: plan delivered (page %s, %d sub-item(s))",
-			msg.ID, delivery.Page.ID, len(delivery.Items))
+		log.Printf("worker: plan job %s: plan delivered (%d task event(s) published)",
+			msg.ID, len(res.Tasks.Tasks))
 
 		rec.Summary = agentjob.Summary(res.Plan)
 		history.Complete(rec)
