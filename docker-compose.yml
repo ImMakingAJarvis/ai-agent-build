@@ -1152,6 +1152,12 @@ services:
   prometheus:
     image: prom/prometheus:v2.53.0
     container_name: jarvis-prometheus
+    # 1001 (the agent user) so the read-only strata key mount (0600
+    # agent:agent) is readable for the scrape's credentials_file. The
+    # prometheus_data volume is chowned to 1001 to match (one-off:
+    # docker run --rm -v ai-agent-build_prometheus_data:/d alpine
+    # chown -R 1001:1001 /d).
+    user: "1001:1001"
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
     ports:
