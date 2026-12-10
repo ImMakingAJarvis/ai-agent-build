@@ -1,0 +1,1 @@
+J5 worktree verification 2026-12-10 — throwaway, safe to delete
