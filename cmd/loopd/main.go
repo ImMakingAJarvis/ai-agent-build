@@ -171,6 +171,11 @@ type deps struct {
 	// means no routes — every job falls through to the fast classifier
 	// and the defaults, exactly as before the table existed.
 	routes []config.Route
+	// workspaceBase is the config's workspace.base (Config.Workspace.Base):
+	// the ref the submit path cuts a task's worktree from (shared-mainline
+	// J3 — the deploy sets origin/main, which resolves in the bare store
+	// at LOOPD_REPO; empty falls back to HEAD inside api.NewSubmit).
+	workspaceBase string
 	// mcpClients holds the external MCP stdio clients newDeps spawned
 	// (card m9-5e): run closes them on shutdown so no server process
 	// loopd started outlives the daemon. Empty when the config lists no
@@ -903,6 +908,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		tiersClose:     tiersClose,
 		publishDurable: publishDurable,
 		routes:         cfg.Routes,
+		workspaceBase:  cfg.Workspace.Base,
 		mcpClients:     mcpClients,
 		secrets:        secStore,
 		sessionTTL:     time.Duration(cfg.Loopd.SessionHours) * time.Hour,
@@ -1183,7 +1189,7 @@ func (d deps) handler(token, listen string) http.Handler {
 	// submit is the function POST /v1/tasks runs; the MCP server's submit
 	// tool (card m9-5h) calls the same one, so a task submitted over MCP
 	// takes the same workspace and routing path as one over HTTP.
-	submit := api.NewSubmit(d.store, workspaceManager(), d.routes, d.loop.Submit)
+	submit := api.NewSubmit(d.store, workspaceManager(), d.routes, d.workspaceBase, d.loop.Submit)
 	// The MCP server role (card m9-5h): the three tools the server
 	// advertises at POST /mcp, wired to the same store, submit function
 	// and approval callback the API's Deps get. The Guard runs before the
@@ -1425,7 +1431,11 @@ func (e *engineState) getErr() error {
 // workspaceManager builds the task worktree manager (card ELR-104,
 // M4.2d): the worktrees live under the job store — the one directory
 // the container mounts, so they survive a restart — and are cut from
-// the repo at $LOOPD_REPO.
+// the repo at $LOOPD_REPO. Since the shared-mainline J3 that is the
+// bare store /var/lib/jarvis/repos/ai-agent-build.git (kept fresh by
+// jarvis-repo-refresh.timer), not the working checkout, and the
+// worktrees are cut from workspace.base (origin/main), which resolves
+// in the store; the checkout's HEAD would not.
 func workspaceManager() *workspace.Manager {
 	return &workspace.Manager{
 		Repo: os.Getenv("LOOPD_REPO"),

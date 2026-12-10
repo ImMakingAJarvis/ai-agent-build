@@ -29,10 +29,11 @@ snapshot:
 instruction_files:
   - docs/agent-loop.md
 # Task worktrees: store-claimed loop jobs (chat, queue) get a worktree at
-# claim, cut from workspace.base. The deploy sets origin/main so a job
-# never runs against whatever branch the LOOPD_REPO checkout sits on
-# (the main checkout is shared with other work and may be on a feature
-# branch); install_loopd.sh refreshes origin/main before restarting.
+# claim, and API-submitted tasks at submit, cut from workspace.base. The
+# repo is the shared mainline bare store at LOOPD_REPO
+# (/var/lib/jarvis/repos/ai-agent-build.git, shared-mainline J3), kept
+# fresh by jarvis-repo-refresh.timer — the store's HEAD names no branch,
+# so the base must be a real ref (origin/main), never HEAD.
 workspace:
   base: origin/main
 

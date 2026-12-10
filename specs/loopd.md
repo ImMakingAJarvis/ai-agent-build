@@ -287,7 +287,9 @@ reason.
     parked (the plan's "stopped") — and a branch checked out in another
     worktree (`workspace.ErrBranchInUse`), both as an error wrapping
     `api.ErrConflict`; it then `Create()`s the task's worktree (cut from
-    `HEAD` of the repo at `LOOPD_REPO`), sets `Spec.Workspace` to the
+    `workspace.base` of the repo at `LOOPD_REPO` — the bare store since
+    shared-mainline J3; an empty base falls back to `HEAD`), sets
+    `Spec.Workspace` to the
     worktree's path, `Ingest`s the job (id `task-<unix seconds>-<8 hex>`
     from crypto/rand, class `build`, source `api`), and hands the id to
     the loop's `Submit` — any error after the worktree exists removes it
@@ -769,7 +771,13 @@ reason.
   `loopd.listen`.
 - `LOOPD_REPO` — the git repo the task worktrees are cut from (ELR-104,
   M4.2d); unset, `NewSubmit`'s `ws.Create` fails and `POST /v1/tasks`
-  answers 500.
+  answers 500. Since shared-mainline J3 the deploy points it at the
+  bare store `/var/lib/jarvis/repos/ai-agent-build.git` (bootstrapped
+  by `jarvis-worktree ensure`, kept fresh by `jarvis-repo-refresh.timer`),
+  mounted read-write into the container at the same path — `git worktree
+  add` writes the worktree registrations into the store and a job's
+  commits write objects there. The store's `HEAD` names no branch, so
+  `workspace.base` (origin/main) must be a real ref.
 - The runtime config file (`$LOOPD_CONFIG`, default
   `~/.config/jarvis/loopd.yaml`) carries the `loopd` keys (ELR-93,
   M4.1a), defined and validated in `runtime/config`:
@@ -792,20 +800,26 @@ reason.
     (card m9-6k); default `~/.config/jarvis/loopd-secrets.key` (0600,
     created from `crypto/rand` when missing), must not be empty. Never
     committed, never exposed by the API or the UI.
-  - `workspace.root` — the task-worktree root, default
-    `/var/lib/jarvis/workspaces`, must not be empty (card ELR-105,
-    M4.2e); the container's worktree mount is this directory.
-  - `workspace.repo` — the git repo the task worktrees are cut from,
-    default `/home/agent/ai-agent-build`, must not be empty (card
-    ELR-105); the daemon still reads the `LOOPD_REPO` env for the repo
-    path (card ELR-104).
-  - `workspace.base` — the ref store-claimed jobs' worktrees are cut
-    from (the cutover, 2026-12-10): the claim path (`ClaimNext`) creates
-    a worktree for a store-ingested loop job that arrives without one
-    (chat, queue — only the API submit path used to create worktrees)
-    and records it via `agentjob.Store.SetWorkspace`. Default `HEAD`;
-    the deploy sets `origin/main` so a job never runs against whatever
-    branch the shared LOOPD_REPO checkout sits on. A failed create
+  - `workspace.root` — validated (must not be empty, default
+    `/var/lib/jarvis/workspaces`, card ELR-105, M4.2e) but not read by
+    the daemon: `cmd/loopd`'s `workspaceManager` puts the worktrees
+    under the job store's data dir
+    (`<JARVIS_DATA_DIR or ~/.local/share/jarvis>/workspaces/<jobID>`,
+    in the container `/home/agent/.local/share/jarvis/workspaces`,
+    which rides the job-store mount). Documented as-is since J3; wiring
+    the key is left to a later card.
+  - `workspace.repo` — validated (must not be empty, default
+    `/home/agent/ai-agent-build`, card ELR-105) but not read by the
+    daemon either: the repo path comes from the `LOOPD_REPO` env
+    (card ELR-104), which the deploy points at the bare store since J3.
+  - `workspace.base` — the ref task worktrees are cut from. The claim
+    path (`ClaimNext`) creates a worktree for a store-ingested loop job
+    that arrives without one (chat, queue) and records it via
+    `agentjob.Store.SetWorkspace`; since shared-mainline J3 the API
+    submit path (`api.NewSubmit`) cuts from the same base instead of a
+    hardcoded `HEAD`. Default `HEAD`; the deploy sets `origin/main` —
+    required in the bare store, whose HEAD names no branch — so a job
+    never runs against a stale or branch-less ref. A failed create
     leaves the job claimed and unticked; the startup Recover adopts it.
   - `instruction_files` — the files the instruction text is assembled
     from, in order, before the task workdir's CLAUDE.md and AGENTS.md
@@ -1142,9 +1156,12 @@ reason.
   (`<store>/kanban`, what `jarvis-kanban` reads and writes) needs no
   mount of its own — it rides on the job-store mount above.
 - Task worktrees (ELR-104, M4.2d) under `workspaces/<jobID>` in the
-  store directory — one per submitted task, cut from `HEAD` of
-  `LOOPD_REPO`, created by `POST /v1/tasks` and removed again when the
-  submit fails after the create.
+  job-store directory — one per submitted task or store-claimed job,
+  cut from `workspace.base` (`origin/main`) of the bare store at
+  `LOOPD_REPO` since shared-mainline J3, created by `POST /v1/tasks`
+  (and by the claim path) and removed again when the submit fails
+  after the create. The worktree registrations live in the store's
+  `worktrees/` directory; a job's commits write objects into the store.
 - Repo-map cache (M8.6, card m8-6f): `<store>/repo-map` (the
   `repo_map.cache_dir` empty, the default) — the mapper's per-commit
   inventory cache: one JSON inventory per root plus git HEAD commit.
@@ -1175,9 +1192,10 @@ reason.
 
     scripts/install_loopd.sh [--force]
 
-The script first refreshes `origin/main` in the LOOPD_REPO checkout
-(best effort — a failed fetch warns; `workspace.base` cuts the
-claim-path worktrees from that ref), then installs the RAM tier's
+The script does no repo refresh (shared-mainline J3): the worktrees are
+cut from the bare store at `LOOPD_REPO`, and `jarvis-repo-refresh.timer`
+on the host owns its freshness (`jarvis-worktree ensure` bootstraps the
+store). It installs the RAM tier's
 tmpfiles entry —
 `config/tmpfiles.d/jarvis-slots.conf` into `/etc/tmpfiles.d/`, then
 `systemd-tmpfiles --create` (card m7-1j) — and exits 1 unless
@@ -1201,9 +1219,13 @@ inside the container, the host's 11434 mapping is loopback-only — with
 `engine.vllm_api_key_file` `/opt/strata-key/strata-api-key`, a read-only
 mount of `/var/lib/jarvis/engine`, the same source the chat service uses;
 `workspace.base` `origin/main`; `instruction_files` `docs/agent-loop.md`)
-at `/etc/jarvis/runtime.yaml` via `LOOPD_CONFIG`, and the repo's `.git`
-(`LOOPD_REPO`, plus a `safe.directory` through `GIT_CONFIG_*`) so task
-branches can be cut. Bring it up in the `ai-agent-build` compose project
+at `/etc/jarvis/runtime.yaml` via `LOOPD_CONFIG`, and the shared
+mainline store `/var/lib/jarvis/repos` read-write at the same absolute
+path `LOOPD_REPO` names (`/var/lib/jarvis/repos/ai-agent-build.git`,
+shared-mainline J3) so task branches can be cut from the store; the
+working checkout `/home/agent/ai-agent-build` stays mounted for the
+task-runner's card worktrees until J4. A `safe.directory` through
+`GIT_CONFIG_*` trusts both paths. Bring it up in the `ai-agent-build` compose project
 (`COMPOSE_PROJECT_NAME=ai-agent-build`), so it shares a network with
 the engine, chat and voice. Gate: `docs/runtime/gate-chat.md`.
 Before the first `up`, the writable mount sources must exist on the
@@ -1247,11 +1269,30 @@ bind source root-owned, which the container's uid 1001 cannot write.
     # /home/agent/.config/jarvis/loop-jobs present (the chat container
     # mounts ~/.config/jarvis), a Discord !build stores driver "loop"
     # and loopd claims it: the job's spec carries a worktree under
-    # /var/lib/jarvis/workspaces cut from origin/main (workspace.base),
-    # and its tick prompt opens with docs/agent-loop.md (instruction_files).
+    # <DataDir>/workspaces (in the container
+    # /home/agent/.local/share/jarvis/workspaces) cut from origin/main
+    # (workspace.base) of the bare store, and its tick prompt opens
+    # with docs/agent-loop.md (instruction_files).
     # Removing the file rolls chat back to driver "local" — agent-run,
     # the fallback path, stays up and takes it. The two runtimes never
     # take the same job (Store.NextLoop vs NextExcluding).
+    # Shared-mainline J3 (2026-12-10): a throwaway POST /v1/tasks gets a
+    # worktree cut from the store at origin/main — check the base and
+    # the store registration, then cancel and remove it:
+    TOK=$(cat /run/loopd/token)
+    curl -s -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
+         -d '{"title":"j3-probe","instructions":"reply OK and finish"}' \
+         http://127.0.0.1:9110/v1/tasks          # → 201 {"id":"task-..."}
+    git -C /var/lib/jarvis/repos/ai-agent-build.git worktree list | grep "$ID"
+                                              # → the tree under
+                                              #   /home/agent/.local/share/jarvis/workspaces/<id>
+    git -C /home/agent/.local/share/jarvis/workspaces/$ID rev-parse --abbrev-ref HEAD
+                                              # → loop/<id>; its tip ==
+                                              #   the store's origin/main
+    git -C /var/lib/jarvis/repos/ai-agent-build.git worktree remove \
+         /home/agent/.local/share/jarvis/workspaces/$ID   # release the tree
+    curl -s -X POST -H "Authorization: Bearer $TOK" \
+         http://127.0.0.1:9110/v1/tasks/$ID/cancel        # then cancel the job
     docker exec jarvis-loopd curl -s -o /dev/null -w '%{http_code}' \
          http://127.0.0.1:9110/ui/              # → 200, the Overview page
     docker exec jarvis-loopd curl -s http://127.0.0.1:9110/ui/ \
@@ -1393,6 +1434,15 @@ ignored. Never print the key.
 - The deploy guard (ELR-99): `scripts/install_loopd.sh` exits 1 with
   the running ops while `running_ops` is not empty; that is the guard
   working — drain first (`loopctl drain --wait 10m`) or pass `--force`.
+- The store missing or its `origin/main` stale (shared-mainline J3):
+  worktree creation fails — `POST /v1/tasks` answers 500 and a
+  store-claimed job stays claimed and unticked — when
+  `/var/lib/jarvis/repos/ai-agent-build.git` is gone (bootstrap with
+  `jarvis-worktree ensure ai-agent-build`) or the refresher timer has
+  stopped (`systemctl status jarvis-repo-refresh.timer`; jobs then cut
+  from an old mainline, not a broken one). Do not point `LOOPD_REPO`
+  back at a `--mirror` clone: a mirror fetch `--prune` deletes local
+  worker branches even while checked out (J1's probe, 2026-12-10).
 - An unusable token file (missing, empty, or group/other readable —
   `mode & 0o077` != 0, ELR-93) makes the daemon fail to start: `run`
   returns before the listener opens (card ELR-98).
