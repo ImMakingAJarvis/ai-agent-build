@@ -35,6 +35,17 @@ type Config struct {
 		// m7-3h), and the ledger (M7.3) then treats resident weights as
 		// pinned.
 		MLock bool `yaml:"mlock"`
+		// MoE split (card l3-5-config): MoEVramMB is the VRAM-hot part of
+		// a MoE model's weights in MiB and MoERamMB the RAM-pinned part
+		// in MiB — the unified budget (M7.3's ledger) counts the two
+		// separately. llama.cpp exposes no API for the split (the same
+		// reason M7.3f declares MLock), so both are declared here; 0 =
+		// no MoE split, one zero = a legal partial split.
+		MoEVramMB int `yaml:"moe_vram_mb"`
+		MoERamMB  int `yaml:"moe_ram_mb"`
+		// VLLMURL is the base URL of an optional second, vLLM-served
+		// engine (card l3-5-config); empty = none.
+		VLLMURL string `yaml:"vllm_url"`
 	} `yaml:"engine"`
 	Slots []int `yaml:"slots"`
 	// The chat path keys (card M5.5a): ChatSlot is the slot a chat request
@@ -207,6 +218,13 @@ type Config struct {
 	// and later verdicts raise or lower a record's confidence. On by
 	// default; a config file may turn it off with fix_memory_enabled.
 	FixMemoryEnabled bool `yaml:"fix_memory_enabled"`
+	// Rate keys (card l3-5-config): DefaultTPS is the fallback tokens
+	// per second the scheduler estimates with until a model has been
+	// measured (default 2); RateAlpha is the EMA weight of the newest
+	// sample in the per-model rate table (default 0.3). 0 on either means
+	// the default (Validate accepts it).
+	DefaultTPS float64 `yaml:"default_tps"`
+	RateAlpha  float64 `yaml:"rate_alpha"`
 	// Engines is the named map of secondary engines the review loop may
 	// run a review child on (card l1-1-config): each key names an engine
 	// and review_model must name one of them when set. The primary engine
@@ -495,6 +513,12 @@ func Default() Config {
 	c.ReviewMaxRounds = 2
 	// Fix memory (card l2-1-config): on by default.
 	c.FixMemoryEnabled = true
+	// Rate keys (card l3-5-config): a 2 tok/s fallback estimate until a
+	// model has been measured, EMA weight 0.3 on the newest sample. The
+	// MoE split and VLLMURL additions on Engine stay zero (no split, no
+	// second engine).
+	c.DefaultTPS = 2
+	c.RateAlpha = 0.3
 	return c
 }
 
@@ -579,6 +603,24 @@ func (c Config) Validate() error {
 	}
 	if c.Engine.URL == "" {
 		return fmt.Errorf("engine.url: empty")
+	}
+	// MoE split (card l3-5-config): each part must be >= 0 — both zero
+	// means no MoE split, one zero a legal partial split. Negative is
+	// not a size.
+	if c.Engine.MoEVramMB < 0 {
+		return fmt.Errorf("engine.moe_vram_mb: %d is negative", c.Engine.MoEVramMB)
+	}
+	if c.Engine.MoERamMB < 0 {
+		return fmt.Errorf("engine.moe_ram_mb: %d is negative", c.Engine.MoERamMB)
+	}
+	// Rate keys (card l3-5-config): 0 on either is legal and means the
+	// default (2 tok/s, alpha 0.3); a negative default_tps or an alpha
+	// outside (0,1] is rejected.
+	if c.DefaultTPS < 0 {
+		return fmt.Errorf("default_tps: %v is negative", c.DefaultTPS)
+	}
+	if c.RateAlpha < 0 || c.RateAlpha > 1 {
+		return fmt.Errorf("rate_alpha: %v outside (0,1]", c.RateAlpha)
 	}
 	for i, f := range c.InstructionFiles {
 		if f == "" {

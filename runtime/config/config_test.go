@@ -1910,3 +1910,92 @@ func TestFixMemoryDefault(t *testing.T) {
 		t.Error("FixMemoryEnabled = false, want true (absent key keeps the default)")
 	}
 }
+
+// TestMoEAndVLLMDefaults (card l3-5-config): the MoE split keys and
+// vLLM URL default to zero (no split, no second engine), and the rate
+// keys default to 2 tok/s and alpha 0.3.
+func TestMoEAndVLLMDefaults(t *testing.T) {
+	c := Default()
+	if c.Engine.MoEVramMB != 0 || c.Engine.MoERamMB != 0 {
+		t.Errorf("Engine MoE split = (%d, %d), want (0, 0) by default", c.Engine.MoEVramMB, c.Engine.MoERamMB)
+	}
+	if c.Engine.VLLMURL != "" {
+		t.Errorf("Engine.VLLMURL = %q, want empty by default", c.Engine.VLLMURL)
+	}
+	if c.DefaultTPS != 2 {
+		t.Errorf("DefaultTPS = %v, want 2", c.DefaultTPS)
+	}
+	if c.RateAlpha != 0.3 {
+		t.Errorf("RateAlpha = %v, want 0.3", c.RateAlpha)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil (defaults are valid)", err)
+	}
+}
+
+// TestMoEAndVLLMOverlay (card l3-5-config): a file setting the engine
+// MoE split, the vLLM URL and both rate keys loads them, leaving the
+// other engine keys at their defaults.
+func TestMoEAndVLLMOverlay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte(
+		"engine:\n  moe_vram_mb: 12288\n  moe_ram_mb: 4096\n  vllm_url: \"http://127.0.0.1:8000\"\ndefault_tps: 4\nrate_alpha: 0.5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if c.Engine.MoEVramMB != 12288 || c.Engine.MoERamMB != 4096 {
+		t.Errorf("Engine MoE split = (%d, %d), want (12288, 4096)", c.Engine.MoEVramMB, c.Engine.MoERamMB)
+	}
+	if got, want := c.Engine.VLLMURL, "http://127.0.0.1:8000"; got != want {
+		t.Errorf("Engine.VLLMURL = %q, want %q", got, want)
+	}
+	if c.DefaultTPS != 4 {
+		t.Errorf("DefaultTPS = %v, want 4", c.DefaultTPS)
+	}
+	if c.RateAlpha != 0.5 {
+		t.Errorf("RateAlpha = %v, want 0.5", c.RateAlpha)
+	}
+	if got, want := c.Engine.URL, Default().Engine.URL; got != want {
+		t.Errorf("Engine.URL = %q, want the default %q", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil", err)
+	}
+}
+
+// TestRateValidateRejects (card l3-5-config): a negative default_tps and
+// a rate_alpha outside (0,1] are rejected; a partial MoE split (one part
+// zero) is legal.
+func TestRateValidateRejects(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+		key    string
+	}{
+		{"default_tps -1", func(c *Config) { c.DefaultTPS = -1 }, "default_tps"},
+		{"rate_alpha 1.5", func(c *Config) { c.RateAlpha = 1.5 }, "rate_alpha"},
+		{"rate_alpha -0.1", func(c *Config) { c.RateAlpha = -0.1 }, "rate_alpha"},
+		{"moe_vram_mb -1", func(c *Config) { c.Engine.MoEVramMB = -1 }, "moe_vram_mb"},
+		{"moe_ram_mb -1", func(c *Config) { c.Engine.MoERamMB = -1 }, "moe_ram_mb"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			tc.mutate(&c)
+			err := c.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("Validate() = %v, want an error naming %s", err, tc.key)
+			}
+		})
+	}
+	// One zero = a legal partial split.
+	c := Default()
+	c.Engine.MoEVramMB = 12288
+	c.Engine.MoERamMB = 0
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() with a partial MoE split = %v, want nil", err)
+	}
+}
