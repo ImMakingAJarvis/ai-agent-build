@@ -1,0 +1,77 @@
+---
+id: improve-loop
+name: Improve loop (idle-time system/UI improvement)
+summary: When the real queue drains, improve jobs inspect the system and UIs — UI fixes ship as PRs, system improvements become proposals that the owner approves and that auto-schedule planning jobs.
+group: agent
+kind: timer
+status: active
+units: [jarvis-improve-topup.service, jarvis-improve-topup.timer]
+binaries: [cmd/jarvis-improve, scripts/improve_topup.py, scripts/install_improve.sh]
+ports: ["— (timer + CLI)"]
+docs: [docs/improve-loop.md]
+depends_on:
+  - to: jarvis-jobs
+    why: "improve jobs are queued into and claimed from the agentjob store"
+  - to: discord
+    why: "improve runs notify PRs; the owner is the approver"
+---
+
+## Purpose
+
+Nathan (2026-12-10): idle time should inspect the system and the UIs and
+make them better, not think about random stuff. Improve jobs (tag
+`improve`, class background, priority -50 — above the think jobs' -100,
+below every real job) do one inspection target per round from
+`config/improve-backlog.md`. Bounded UI fixes are applied directly (PR);
+system improvements are posted as proposals for the owner's approval;
+nothing concrete found is a fast no-op. Thinking work is the fallback
+underneath (docs/idle-work.md).
+
+## Interfaces
+
+- `jarvis-improve-topup.timer` (15 min) runs `scripts/improve_topup.py`,
+  which keeps `IMPROVE_FLOOR` (default 2) improve jobs ready and enqueues a
+  daily `improve-refill-<YYYYMMDD>` job when the backlog runs out.
+- `jarvis-improve` CLI: `add`, `list`, `show`, `approve`, `reject`,
+  `schedule`. Approve records the decision and queues the planning job
+  `improveplan-<proposal-id>` (class build, tags improve,plan); the first
+  decision wins and a scheduled proposal is never re-queued.
+- Phase 2 (scheduled): dashboard `/improvements` page with Approve/Reject
+  hitting the same store.
+
+## Configuration
+
+- Env for the top-up: `JARVIS_REPO_DIR`, `JARVIS_DATA_DIR`,
+  `IMPROVE_FLOOR` (2), `IMPROVE_PRIORITY` (-50).
+- Env for the CLI: `JARVIS_DATA_DIR` (default `~/.local/share/jarvis`).
+- Backlog: `config/improve-backlog.md`, one `- <slug>: <target>` line per
+  entry; the slug becomes the job id `improve-<slug>`.
+
+## Data
+
+- Proposals: one JSON file per proposal under
+  `<JARVIS_DATA_DIR>/improve/proposals/<id>.json` (id `imp-<YYYYMMDD>-
+  <6hex>`; statuses proposed → approved → scheduled, or rejected). Go
+  package `internal/improve`.
+- Improve jobs and their transcripts in the agentjob store like any job.
+
+## Deploy
+
+    sudo bash scripts/install_improve.sh
+
+(The CLI installs with the other `cmd/` binaries via the normal build;
+the dashboard page in phase 2 ships with the dashboard image rebuild.)
+
+## Verify live
+
+    systemctl list-timers 'jarvis-improve*' --no-pager
+    jarvis-jobs list | grep improve        # floor of improve jobs ready
+    jarvis-improve list                   # proposals (empty until a run posts one)
+    journalctl -u jarvis-improve-topup -n 20 --no-pager
+
+## Failure modes
+
+- New 2026-12-10; nothing recorded yet. A missing backlog or job store is
+  a logged no-op, never a failed unit. An approve whose enqueue failed
+  leaves the proposal `approved` — retry with `jarvis-improve schedule
+  <id>`.
