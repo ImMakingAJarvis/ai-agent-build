@@ -98,3 +98,11 @@ container:
   unknown" (2026-11-17, PR #256). Hermes `enqueue_job` still reports
   success without a queue connection (noted in PR #256).
 - Stale image turned `!fullauto on` into a job (2026-11-04).
+- Stale container after the Strata cutover (2026-12-09): a chat container
+  created before ea3abf7 kept `ENGINE_URL=http://engine:11434`, and the
+  `engine` DNS name stopped existing when engine_cutover started Strata
+  with plain `docker run` → every LLM reply failed with
+  `lookup engine ... server misbehaving` → "my brain stumbled". Fix is a
+  redeploy (`docker compose build chat && docker compose up -d chat`)
+  from a compose that sets `ENGINE_URL=http://jarvis-engine:8080` +
+  `ENGINE_AUTH_FILE`; `docker restart` keeps the old env.
