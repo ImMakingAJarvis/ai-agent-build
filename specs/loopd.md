@@ -129,8 +129,10 @@ reason.
 - Task runner as a submitter (cards m9-3a..e): the task runner
   (`cmd/task-runner`) submits its card work as runtime tasks — a
   `POST /v1/tasks` with the bearer token (`TASK_RUNNER_LOOPD_TOKEN`) and
-  an external `workspace` path (the card's worktree under
-  `<Repo>/.worktrees/`, used as-is: no worktree created, none removed on
+  an external `workspace` path (the card's tree under
+  `/var/lib/jarvis/trees/<slug>/`, cut from the shared store by the
+  runner since J4 — mounted into the container at the same path; used
+  as-is: no worktree created, none removed on
   rollback), then polls `GET /v1/tasks/<id>` until the job is done or
   failed. The task spec carries no acceptance check, so the job settles
   done when the model reports done.
@@ -1162,6 +1164,11 @@ reason.
   (and by the claim path) and removed again when the submit fails
   after the create. The worktree registrations live in the store's
   `worktrees/` directory; a job's commits write objects into the store.
+  The task-runner's own epic/task trees ride a second store mount,
+  `/var/lib/jarvis/trees` (J4), at the same absolute path the runner
+  sends as the external `workspace`; the old checkout mount
+  (`/home/agent/ai-agent-build`, card m9-3b) is gone since J4 moved
+  the card trees there.
 - Repo-map cache (M8.6, card m8-6f): `<store>/repo-map` (the
   `repo_map.cache_dir` empty, the default) — the mapper's per-commit
   inventory cache: one JSON inventory per root plus git HEAD commit.

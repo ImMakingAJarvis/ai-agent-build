@@ -19,7 +19,9 @@ depends_on:
   - to: discord
     why: "the sweep's end of day digest (review-sweep only)"
   - to: github
-    why: "worktrees, commits and pushes on the PR branch (reviewers only)"
+    why: "pushes the PR branch from the review worktree (reviewers only)"
+  - to: jarvis-worktree
+    why: "review worktrees are cut from its bare mirror /var/lib/jarvis/repos/ai-agent-build.git (J4), mounted rw into the reviewer containers"
 ---
 
 ## Purpose
@@ -50,8 +52,13 @@ review service block in docker-compose.yml gains a GPU.
 - `agent.env` (env_file): `ANTHROPIC_API_KEY`, the `PLANE_*` set.
   `review-sweep` also loads `discord.env` (`DISCORD_BOT_TOKEN`,
   `DISCORD_OWNER_ID`) — it reads the token from the environment.
-- `RABBITMQ_URL`, `REVIEW_REPO=/repo`, `REVIEW_WORKTREE_BASE=/worktrees`
-  (reviewers); `JARVIS_REVIEW_CFG=/config/review.yaml` (sweep).
+- `RABBITMQ_URL`, `REVIEW_WORKTREE_BASE=/worktrees` (reviewers);
+  `REVIEW_REPO=/var/lib/jarvis/repos/ai-agent-build.git` — the shared
+  mainline store's bare mirror (J4); the binary defaults to the same
+  path even without the env var. The checkout is no longer mounted into
+  the reviewer containers; `/var/lib/jarvis/repos` is (rw: `git worktree
+  add` writes the registration and the local branch into the mirror).
+  `JARVIS_REVIEW_CFG=/config/review.yaml` (sweep).
 - Per-model Plane keys live in the local secrets store
   (`reviewplane.KeyName`, `~/.local/share/jarvis/secrets`).
 - The fable model id defaults to claude-fable-5-1; `AGENT_FABLE_MODEL`
@@ -63,8 +70,13 @@ review service block in docker-compose.yml gains a GPU.
   (`pr-<n>.json`); a revival line in the log is a bug, not noise to
   delete.
 - Worktrees: `/var/lib/jarvis/review-worktrees` (host dir, safe to clean
-  between reviews) plus git worktree metadata under the repo's
-  `.git/worktrees`.
+  between reviews) plus git worktree metadata under the store mirror
+  (`/var/lib/jarvis/repos/ai-agent-build.git/worktrees`). Deliberately
+  NOT under the store's trees root `/var/lib/jarvis/trees`: review
+  worktrees are throwaways keyed by PR number (`pr-<n>`), while that
+  root belongs to worktreestore's instance-id lifecycle — including an
+  age-based `Prune` that could sweep a review mid-flight. Only the
+  mirror is shared.
 - The sweep reads the agent job store `~/.local/share/jarvis/jobs`.
 
 ## Deploy

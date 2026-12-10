@@ -41,7 +41,9 @@ CLI (`/usr/local/bin/jarvis-worktree`):
   `--trees-root DIR` (default `/var/lib/jarvis/trees`).
 
 Go API: `worktreestore.Store{ReposRoot, TreesRoot}` with `Ensure`, `Get`,
-`Release`, `ReleaseForce`, `Prune`; `Get` reuses `runtime/workspace.Manager`
+`Release`, `ReleaseForce`, `DeleteBranch` (remove `refs/heads/<branch>`
+from the store after a release; missing branch is a no-op),
+`Prune`; `Get` reuses `runtime/workspace.Manager`
 (idempotent create, branch-in-use via `workspace.ErrBranchInUse`, dangling
 prune) and `runtime/lock` for the flock.
 
