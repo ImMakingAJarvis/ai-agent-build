@@ -301,7 +301,12 @@ func TestSendRedactsOwnerText(t *testing.T) {
 	if len(reqs) != 1 {
 		t.Fatalf("%d engine calls, want 1", len(reqs))
 	}
-	got := reqs[0].Messages[0]
+	// The request is [system, user]: with no Deps text set the built-in
+	// default paragraph leads (m9-7e), the owner's message second.
+	if reqs[0].Messages[0].Role != "system" || reqs[0].Messages[0].Content != defaultChatSystem {
+		t.Errorf("first message = %+v, want the built-in system message", reqs[0].Messages[0])
+	}
+	got := reqs[0].Messages[1]
 	if got.Content != want {
 		t.Errorf("user message = %q, want %q", got.Content, want)
 	}
@@ -449,5 +454,111 @@ func TestSetToolsSendsSpecs(t *testing.T) {
 	}
 	if len(reqs[1].Tools) != 1 || reqs[1].Tools[0].Name != "submit_task" {
 		t.Errorf("second request tools = %+v, want the session's submit_task spec", reqs[1].Tools)
+	}
+}
+
+// newInstrTest builds a Chat over the given Deps on a fresh fake engine
+// and slot manager, filling in the engine wrapper, the manager and the
+// redactor (the m9-7e instruction tests).
+func newInstrTest(t *testing.T, d Deps) (*Chat, *recEngine) {
+	t.Helper()
+	fe := fake.New(2)
+	rec := &recEngine{Engine: fe}
+	mgr := slot.New(slot.Config{Slots: []int{0, 1}}, fe, newMemJobs())
+	d.Engine = rec
+	d.Slots = mgr
+	d.Redactor = redact.New(nil)
+	return New(d), rec
+}
+
+// TestInstructionsLandAsFirstSystemMessage: with Deps.Instructions set
+// (m9-7e — loopd wires instructions.Load of runtime/instructions/chat.md),
+// its text is the first system message of the engine request, ahead of
+// Deps.System, and the owner's message follows it.
+func TestInstructionsLandAsFirstSystemMessage(t *testing.T) {
+	ctx := context.Background()
+	c, rec := newInstrTest(t, Deps{
+		System:       "deps system",
+		Instructions: func() (string, error) { return "loaded chat instructions", nil },
+	})
+
+	id, err := c.Start(ctx)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	rec.Engine.Script("hello", fake.Step{
+		Reply: engine.Message{Role: "assistant", Content: "ok"},
+	})
+	if _, _, err := c.Send(ctx, id, "hello"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	reqs := rec.recorded()
+	if len(reqs) != 1 {
+		t.Fatalf("%d engine calls, want 1", len(reqs))
+	}
+	if len(reqs[0].Messages) != 2 {
+		t.Fatalf("request has %d messages, want [system, user]", len(reqs[0].Messages))
+	}
+	first := reqs[0].Messages[0]
+	if first.Role != "system" || first.Content != "loaded chat instructions" {
+		t.Errorf("first message = %+v, want the instruction text as the system message", first)
+	}
+	if reqs[0].Messages[1].Role != "user" || reqs[0].Messages[1].Content != "hello" {
+		t.Errorf("second message = %+v, want the owner's text", reqs[0].Messages[1])
+	}
+}
+
+// TestDefaultSystemWhenBothEmpty: with no Instructions and no System,
+// the built-in defaultChatSystem paragraph is the first system message
+// (m9-7e — the request always carries one).
+func TestDefaultSystemWhenBothEmpty(t *testing.T) {
+	ctx := context.Background()
+	c, rec := newInstrTest(t, Deps{})
+
+	id, err := c.Start(ctx)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	rec.Engine.Script("hello", fake.Step{
+		Reply: engine.Message{Role: "assistant", Content: "ok"},
+	})
+	if _, _, err := c.Send(ctx, id, "hello"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	reqs := rec.recorded()
+	if len(reqs) != 1 {
+		t.Fatalf("%d engine calls, want 1", len(reqs))
+	}
+	first := reqs[0].Messages[0]
+	if first.Role != "system" || first.Content != defaultChatSystem {
+		t.Errorf("first message = %+v, want the built-in default system text", first)
+	}
+}
+
+// TestInstructionsErrorFailsTurn: an error from Deps.Instructions fails
+// the turn before the engine is called — the request never goes out.
+func TestInstructionsErrorFailsTurn(t *testing.T) {
+	ctx := context.Background()
+	c, rec := newInstrTest(t, Deps{
+		Instructions: func() (string, error) {
+			return "", fmt.Errorf("instructions: runtime/instructions/chat.md: no such file")
+		},
+	})
+
+	id, err := c.Start(ctx)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	_, _, err = c.Send(ctx, id, "hello")
+	if err == nil {
+		t.Fatal("Send with a failing Instructions returned no error")
+	}
+	if !strings.Contains(err.Error(), "instructions") {
+		t.Errorf("error %q does not mention the instructions", err)
+	}
+	if reqs := rec.recorded(); len(reqs) != 0 {
+		t.Errorf("engine got %d requests, want 0", len(reqs))
 	}
 }

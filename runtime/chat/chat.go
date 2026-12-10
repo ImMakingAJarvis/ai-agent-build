@@ -22,6 +22,12 @@
 // called again, until a reply with no tool calls or the 8-round guard
 // (which ends the turn with a note appended to the reply). Send returns
 // the TaskRefs of the tasks the turn created.
+//
+// Card m9-7e makes the system text file-loaded: Deps.Instructions
+// (cmd/loopd wires instructions.Load of runtime/instructions/chat.md)
+// wins, a nil Instructions falls back to Deps.System, and when both
+// are empty the built-in defaultChatSystem paragraph is used — the
+// request always carries its system message.
 package chat
 
 import (
@@ -45,17 +51,26 @@ import (
 // defaultMaxMessages is the history bound when Deps.MaxMessages is 0.
 const defaultMaxMessages = 40
 
+// defaultChatSystem is the built-in system text (card m9-7e): the
+// one-paragraph fallback used when neither Deps.Instructions nor
+// Deps.System provides one — the runtime's plan-to-tasks rules in
+// short, so the request always carries a system message.
+const defaultChatSystem = "You are the runtime's built-in chat, talking with the owner about the task queue. When the owner hands you a plan — pasted text or a path in the repo — read it and split it into small cards the way the runtime splits its own plans: one small change per card, the exact files it touches, signatures in the card, one runnable check, and a code card names its test file and test cases. Then call submit_task once per card in dependency order and report each created task id as you go. Never invent a plan the owner did not give you; if an existing task already covers a card, say so and skip it. Keep replies short."
+
 // Deps are what a Chat needs: the engine the sessions talk to, the slot
 // manager their leases come from, the redactor that scrubs the owner's
 // text before it is stored, the history bound (0 means 40) and the
-// system instruction text (m9-7e makes it file-loaded; empty means no
-// system message).
+// system text (card m9-7e). The system text resolves in order:
+// Instructions when it is set (an error fails the turn, an empty text
+// falls through), then System, then the built-in defaultChatSystem
+// paragraph — the request always carries a system message.
 type Deps struct {
-	Engine      engine.Engine
-	Slots       *slot.Manager
-	Redactor    *redact.Redactor
-	MaxMessages int
-	System      string
+	Engine       engine.Engine
+	Slots        *slot.Manager
+	Redactor     *redact.Redactor
+	MaxMessages  int
+	System       string
+	Instructions func() (string, error)
 }
 
 // Info describes one session for List.
@@ -223,14 +238,38 @@ func (c *Chat) Send(ctx context.Context, id, text string) (engine.Message, []Tas
 	return reply, refs, nil
 }
 
+// systemText resolves the text of the system message (card m9-7e):
+// Deps.Instructions when it is set — its error fails the turn, an
+// empty text falls through — else Deps.System, else the built-in
+// defaultChatSystem paragraph. The caller holds s.mu; the result is
+// byte-identical on every turn of a session whose sources do not
+// change, so the engine's prompt cache keeps hitting.
+func (c *Chat) systemText() (string, error) {
+	if c.deps.Instructions != nil {
+		text, err := c.deps.Instructions()
+		if err != nil {
+			return "", fmt.Errorf("chat: instructions: %w", err)
+		}
+		if text != "" {
+			return text, nil
+		}
+	}
+	if c.deps.System != "" {
+		return c.deps.System, nil
+	}
+	return defaultChatSystem, nil
+}
+
 // ask builds [system, history...] for s and reads one streamed reply
 // from the engine, done chunk included (the loop's ask, runtime/loop/
 // tick.go). The caller holds s.mu.
 func (c *Chat) ask(ctx context.Context, s *session) (engine.Message, error) {
-	msgs := make([]engine.Message, 0, len(s.history)+1)
-	if c.deps.System != "" {
-		msgs = append(msgs, engine.Message{Role: "system", Content: c.deps.System})
+	sys, err := c.systemText()
+	if err != nil {
+		return engine.Message{}, err
 	}
+	msgs := make([]engine.Message, 0, len(s.history)+1)
+	msgs = append(msgs, engine.Message{Role: "system", Content: sys})
 	msgs = append(msgs, s.history...)
 
 	stream, err := c.deps.Engine.Chat(ctx, engine.ChatRequest{

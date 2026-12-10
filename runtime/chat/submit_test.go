@@ -182,14 +182,16 @@ func TestTurnExecutesToolAndContinues(t *testing.T) {
 		t.Fatalf("%d engine calls, want 2 (tool call then final answer)", len(reqs))
 	}
 	msgs := reqs[1].Messages
-	if len(msgs) != 3 {
-		t.Fatalf("second request has %d messages, want [user, assistant-call, tool]", len(msgs))
+	// The built-in system message leads (m9-7e): [system, user,
+	// assistant-call, tool].
+	if len(msgs) != 4 {
+		t.Fatalf("second request has %d messages, want [system, user, assistant-call, tool]", len(msgs))
 	}
-	if len(msgs[1].ToolCalls) != 1 || msgs[1].ToolCalls[0].ID != "call-1" {
-		t.Errorf("second message = %+v, want the assistant tool-call message", msgs[1])
+	if len(msgs[2].ToolCalls) != 1 || msgs[2].ToolCalls[0].ID != "call-1" {
+		t.Errorf("third message = %+v, want the assistant tool-call message", msgs[2])
 	}
-	if msgs[2].Role != "tool" || msgs[2].ToolCallID != "call-1" || msgs[2].Content != "task-1" {
-		t.Errorf("third message = %+v, want the tool result task-1", msgs[2])
+	if msgs[3].Role != "tool" || msgs[3].ToolCallID != "call-1" || msgs[3].Content != "task-1" {
+		t.Errorf("fourth message = %+v, want the tool result task-1", msgs[3])
 	}
 	// History: user, assistant call, tool result, final assistant.
 	if n := c.List()[0].Messages; n != 4 {
