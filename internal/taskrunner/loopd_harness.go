@@ -27,9 +27,10 @@ const defaultLoopdPoll = 5 * time.Second
 // prompt to loopd's /v1/tasks with the task worktree as the workspace,
 // then poll GET /v1/tasks/<id> until the job settles. loopd's submit
 // honors the request's Workspace (an existing directory is used as-is —
-// no worktree created, none removed on rollback), and the repo is
-// mounted in the loopd container at its host path, so the worktree (its
-// .git file points into <Repo>/.git) is visible and git works inside.
+// no worktree created, none removed on rollback), and the shared store
+// is mounted in the loopd container at its host path, so the tree (its
+// .git file points into the store mirror under /var/lib/jarvis/repos)
+// is visible and git works inside.
 //
 // The request carries no branch (the worktree is already on the card's
 // task branch; the store's branch record is bookkeeping only) and no

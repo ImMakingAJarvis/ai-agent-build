@@ -42,16 +42,21 @@ func (f *fakePRs) Ready(ctx context.Context, head string) error {
 	return nil
 }
 
-// withOrigin gives the runner's repo an origin remote (a local bare repo)
-// so pushEpic really pushes.
-func withOrigin(t *testing.T, repo, url string) {
+// storePush redirects the store mirror's pushes to url. pushEpic pushes
+// from the epic tree, whose origin is the mirror's: it stays on the toy
+// repo (Run's Ensure fetches from it) while git's pushurl sends the epic
+// branch's push where the test can inspect it — or to a missing path, to
+// fail it. The mirror is created first (Ensure is idempotent; Run's own
+// Ensure keeps the toy-repo fetch working either way).
+func storePush(t *testing.T, r *Runner, url string) {
 	t.Helper()
-	for _, args := range [][]string{{"remote", "add", "origin", url}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repo
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v (%s)", args, err, out)
-		}
+	if err := r.Store.Ensure(context.Background(), r.Slug, ""); err != nil {
+		t.Fatalf("store ensure: %v", err)
+	}
+	cmd := exec.Command("git", "-C", r.Store.MirrorPath(r.Slug),
+		"config", "remote.origin.pushurl", url)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git config remote.origin.pushurl: %v (%s)", err, out)
 	}
 }
 
@@ -88,7 +93,7 @@ func TestRunOpensDraftPRThenReady(t *testing.T) {
 		contentChecker{file: "health.py", want: "ok"})
 	r.PRs = prs
 	origin := bareRepo(t)
-	withOrigin(t, r.Repo, origin)
+	storePush(t, r, origin)
 
 	if res, err := runJob(t, r, "card1", "epic1", "model:local-27b"); err != nil || !res.Passed {
 		t.Fatalf("Run card1 = %+v, %v", res, err)
@@ -135,7 +140,7 @@ func TestRunPushFailureIsReported(t *testing.T) {
 	r := testRunner(t, board, &fakeHarness{passAfter: 1, good: "ok", bad: "x", file: "health.py"},
 		contentChecker{file: "health.py", want: "ok"})
 	r.PRs = prs
-	withOrigin(t, r.Repo, filepath.Join(t.TempDir(), "missing.git"))
+	storePush(t, r, filepath.Join(t.TempDir(), "missing.git"))
 
 	if res, err := runJob(t, r, "card1", "epic1", "model:local-27b"); err != nil || !res.Passed {
 		t.Fatalf("Run = %+v, %v (a failed push must not fail a merged task)", res, err)
