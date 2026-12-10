@@ -56,7 +56,8 @@ func mustSub(fsys fs.FS, dir string) fs.FS {
 // Client is what the pages read from the loopd API (card ELR-126): the
 // two one-shot read endpoints of card ELR-125 (M4.8b), the event stream
 // (M4.1d), the queue read and the four queue writes (card m5-6l), and
-// the topology feed (card m9-6d).
+// the topology feed (card m9-6d). The Task reads and Decide (card
+// m9-6f) back the Task page and its approvals panel.
 type Client interface {
 	Overview(ctx context.Context) (Overview, error)
 	Waiting(ctx context.Context) (Waiting, error)
@@ -67,6 +68,10 @@ type Client interface {
 	Release(ctx context.Context, id string) error
 	SetClass(ctx context.Context, id, class string) error
 	Connections(ctx context.Context) (Conns, error)
+	Task(ctx context.Context, id string) (Task, error)
+	TaskMessages(ctx context.Context, id string) ([]Message, error)
+	TaskApprovals(ctx context.Context, id string) ([]Approval, error)
+	Decide(ctx context.Context, id, approvalID, decision, hash string) error
 }
 
 // PageData is what the shell templates receive: AsOf is the render time
@@ -81,7 +86,9 @@ type PageData struct {
 // card ELR-128), the Queue page (/ui/queue, card m5-6m) and its write
 // forms (POST /ui/queue/hold, /release, /class and /move, card m5-6n, plus
 // /order and /unpin for the drag re-order, card m5-6o), the Connections
-// and Plugins pages (/ui/connections, /ui/plugins, card m9-6e), the embedded
+// and Plugins pages (/ui/connections, /ui/plugins, card m9-6e), the Task
+// page and its approvals form (/ui/task/{id} and
+// /ui/task/{id}/approvals, card m9-6f), the embedded
 // static files (/ui/static/) and the event proxy (/ui/events), wrapped in
 // LoopbackOnly. The more specific /ui/waiting,
 // /ui/queue and /ui/queue/* patterns win over the /ui/ subtree.
@@ -92,12 +99,14 @@ func New(c Client) http.Handler {
 	mux.Handle("GET /ui/queue", queuePage{client: c})
 	mux.Handle("GET /ui/connections", connectionsPage{client: c})
 	mux.Handle("GET /ui/plugins", pluginsPage{client: c})
+	mux.Handle("GET /ui/task/{id}", taskPage{client: c})
 	mux.Handle("POST /ui/queue/hold", holdAction{client: c})
 	mux.Handle("POST /ui/queue/release", releaseAction{client: c})
 	mux.Handle("POST /ui/queue/class", classAction{client: c})
 	mux.Handle("POST /ui/queue/move", moveAction{client: c})
 	mux.Handle("POST /ui/queue/order", orderAction{client: c})
 	mux.Handle("POST /ui/queue/unpin", unpinAction{client: c})
+	mux.Handle("POST /ui/task/{id}/approvals", taskApprovalsAction{client: c})
 	mux.Handle("GET /ui/static/", http.StripPrefix("/ui/static/", http.FileServerFS(staticFiles)))
 	mux.HandleFunc("GET /ui/events", eventsProxy{client: c}.ServeHTTP)
 	return LoopbackOnly(mux)

@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -150,6 +151,70 @@ type Conns struct {
 	Edges []Edge     `json:"edges"`
 }
 
+// ErrNotFound marks the answer of a read for an id the API does not
+// know (card m9-6f): GET /v1/tasks/{id} and friends answer 404, and the
+// Task page renders its not-found state for it instead of an error
+// banner. Callers test it with errors.Is.
+var ErrNotFound = errors.New("not found")
+
+// TaskJob is the job record of GET /v1/tasks/{id} (card m9-6f): the
+// fields the Task page's header renders — id, title, state (Status),
+// class, priority, driver, the driver that last ran it, the warm slot
+// (nil when the job is not slotted) and the created stamp (RFC3339).
+type TaskJob struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	Class     string `json:"class"`
+	Priority  int    `json:"priority"`
+	Driver    string `json:"driver"`
+	RanWith   string `json:"ran_with"`
+	CreatedAt string `json:"created_at"`
+	WarmSlot  *int   `json:"warm_slot"`
+}
+
+// TaskOp is one operation of the task (card m9-6f): the op's id, the
+// tool it runs, its state and when it started (RFC3339, empty when it
+// has not started). The API's op record carries no class and no finish
+// time, so the page's ops table renders these fields.
+type TaskOp struct {
+	ID        string `json:"id"`
+	Tool      string `json:"tool"`
+	Status    string `json:"status"`
+	StartedAt string `json:"started_at"`
+}
+
+// Task mirrors the JSON of GET /v1/tasks/{id} (card m9-6f): the job's
+// spec and state plus its ops.
+type Task struct {
+	Job TaskJob  `json:"job"`
+	Ops []TaskOp `json:"ops"`
+}
+
+// Message is one line of the conversation log (card m9-6f): the seq,
+// the role, the content and when it was written (RFC3339). Content is
+// raw JSON — a quoted string for user and system messages, an object
+// for assistant ones (the reply plus its tool calls) — the page renders
+// what it can of each shape.
+type Message struct {
+	Seq     int             `json:"seq"`
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+	At      string          `json:"at"`
+}
+
+// Approval is one approval of the task (card m9-6f): the id, the op it
+// covers, the request (raw JSON), the state and the hash that binds the
+// decision to the exact call. The Task page's panel lists the pending
+// ones and posts the hash back with the decision.
+type Approval struct {
+	ID      string          `json:"id"`
+	OpID    string          `json:"op_id"`
+	Request json.RawMessage `json:"request"`
+	Status  string          `json:"status"`
+	Hash    string          `json:"hash"`
+}
+
 // httpClient is the Client backed by loopd's HTTP API.
 type httpClient struct {
 	base   string
@@ -190,6 +255,44 @@ func (c *httpClient) Connections(ctx context.Context) (Conns, error) {
 	var cc Conns
 	err := c.get(ctx, "/v1/connections", &cc)
 	return cc, err
+}
+
+// Task reads GET /v1/tasks/{id} (card m9-6f): the job's spec and state
+// plus its ops — what the Task page's header and ops table render. An
+// id the API does not know answers ErrNotFound.
+func (c *httpClient) Task(ctx context.Context, id string) (Task, error) {
+	var t Task
+	err := c.get(ctx, "/v1/tasks/"+id, &t)
+	return t, err
+}
+
+// TaskMessages reads GET /v1/tasks/{id}/messages (card m9-6f): the
+// conversation log, oldest first.
+func (c *httpClient) TaskMessages(ctx context.Context, id string) ([]Message, error) {
+	var ms []Message
+	err := c.get(ctx, "/v1/tasks/"+id+"/messages", &ms)
+	return ms, err
+}
+
+// TaskApprovals reads GET /v1/tasks/{id}/approvals (card m9-6f): the
+// task's approvals — the Task page's panel lists the pending ones.
+func (c *httpClient) TaskApprovals(ctx context.Context, id string) ([]Approval, error) {
+	var as []Approval
+	err := c.get(ctx, "/v1/tasks/"+id+"/approvals", &as)
+	return as, err
+}
+
+// Decide records the owner's decision on one of the task's approvals
+// (card m9-6f): POST /v1/tasks/{id}/approvals with the approval's id,
+// its hash and "approve" or "deny" — what the API's approvals handler
+// expects. A hash that no longer matches the pending call answers an
+// error the page shows as ?error=.
+func (c *httpClient) Decide(ctx context.Context, id, approvalID, decision, hash string) error {
+	return c.post(ctx, http.MethodPost, "/v1/tasks/"+id+"/approvals", struct {
+		ApprovalID string `json:"approval_id"`
+		Hash       string `json:"hash"`
+		Decision   string `json:"decision"`
+	}{ApprovalID: approvalID, Hash: hash, Decision: decision})
 }
 
 // Order pins the owner's drag: POST /v1/queue/order with the full
@@ -255,6 +358,9 @@ func (c *httpClient) get(ctx context.Context, path string, out any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("GET %s: %w", path, ErrNotFound)
+		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return fmt.Errorf("GET %s: %s: %s", path, resp.Status, body)
 	}
