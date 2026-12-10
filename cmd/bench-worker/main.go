@@ -9,7 +9,7 @@
 //	    only the mesa ICD, so the 4090 is not visible from here; a 4090
 //	    bench is the Phase 4 resourced story) or CPU-only.
 //	bench "live" — scripts/benchmark_q6.py against a serving engine
-//	    (default: the brain container at http://jarvis-engine:11434,
+//	    (default: the brain container at http://jarvis-engine:8080,
 //	    reachable by name on the compose network; the iGPU helper is
 //	    http://jarvis-engine-igpu:11435). It drives the engine while it
 //	    serves, so a brain-targeted run is slow for the brain's own
@@ -34,7 +34,7 @@
 //	["prompt_tokens"] int, default 512
 //	["gen_tokens"]    int, default 512
 //	["runs"]          int, default 3
-//	["base_url"]      live: engine base URL, default http://localhost:11434
+//	["base_url"]      live: engine base URL, default http://jarvis-engine:8080
 //	["fill_tokens"]   live: long-context fill, default 0 (off)
 //
 // Output (in the request's OutDir):
@@ -193,7 +193,7 @@ func parseParams(in map[string]any) (benchParams, error) {
 		prompt: 512,
 		gen:    512,
 		runs:   3,
-		base:   "http://jarvis-engine:11434", // the brain, by container name
+		base:   "http://jarvis-engine:8080", // the brain (Strata), by container name
 		fill:   0,
 	}
 	var err error

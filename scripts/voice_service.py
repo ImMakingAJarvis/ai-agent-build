@@ -113,6 +113,33 @@ FALLBACK_OLLAMA_URL = os.getenv(
     "FALLBACK_OLLAMA_URL", "http://host.docker.internal:11435"
 )
 FALLBACK_MODEL = os.getenv("FALLBACK_MODEL", "jarvis-igpu")
+
+
+def _load_engine_auth():
+    """Bearer key for the brain engine, "" when absent (llama.cpp accepts
+    anything). The Strata brain (2026-12-08 swap) requires it on /v1/* —
+    /health stays keyless. The key file is bind-mounted into this container
+    at /opt/strata-key/; on the host it lives at /var/lib/jarvis/engine/.
+    An ENGINE_AUTH_TOKEN env var wins over both files."""
+    tok = os.getenv("ENGINE_AUTH_TOKEN", "").strip()
+    if tok:
+        return tok
+    for p in ("/opt/strata-key/strata-api-key",
+              "/var/lib/jarvis/engine/strata-api-key"):
+        try:
+            with open(p) as f:
+                return f.read().strip()
+        except OSError:
+            continue
+    return ""
+
+
+ENGINE_AUTH_TOKEN = _load_engine_auth()
+
+
+def _auth_headers():
+    # llama.cpp engines (iGPU fallback, rollback brain) ignore the header.
+    return {"Authorization": f"Bearer {ENGINE_AUTH_TOKEN}"} if ENGINE_AUTH_TOKEN else {}
 JOBS_DIR = os.getenv(
     "JOBS_DIR", os.path.expanduser("~/.local/share/jarvis/jobs")
 )
@@ -719,7 +746,8 @@ async def _stream_chat_round(client, base_url, payload, on_sentence):
     tool_calls = {}  # index -> accumulated tool call
     buf = ""
     async with client.stream(
-        "POST", f"{base_url}/v1/chat/completions", json=payload
+        "POST", f"{base_url}/v1/chat/completions",
+        json=payload, headers=_auth_headers()
     ) as resp:
         resp.raise_for_status()
         async for line in resp.aiter_lines():
@@ -820,7 +848,8 @@ async def run_tool_loop(client, messages, on_action=None, model=None,
                 )
             else:
                 resp = await client.post(
-                    f"{base_url}/v1/chat/completions", json=payload
+                    f"{base_url}/v1/chat/completions",
+                    json=payload, headers=_auth_headers()
                 )
                 resp.raise_for_status()
                 result = resp.json()
@@ -1470,12 +1499,15 @@ async def health():
     llm_ok = False
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(f"{OLLAMA_URL}/v1/models")
+            resp = await client.get(f"{OLLAMA_URL}/v1/models",
+                                    headers=_auth_headers())
             if resp.status_code == 200:
                 # llama.cpp reports the GGUF path; Ollama reports e.g.
-                # "jarvis-brain:latest" — match by substring.
-                models = [m.get("name", "")
-                          for m in resp.json().get("models", [])]
+                # "jarvis-brain:latest" — match by substring. llama.cpp
+                # answers {"models": [...]}, Strata {"data": [...]}.
+                body = resp.json()
+                raw = body.get("models") or body.get("data") or []
+                models = [m.get("id") or m.get("name") or "" for m in raw]
                 llm_ok = any(LOCAL_MODEL in m for m in models) or bool(models)
     except Exception:
         pass
@@ -1542,9 +1574,11 @@ async def models_endpoint():
     models = []
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(f"{OLLAMA_URL}/v1/models")
+            resp = await client.get(f"{OLLAMA_URL}/v1/models",
+                                    headers=_auth_headers())
             if resp.status_code == 200:
-                for m in resp.json().get("models", []):
+                body = resp.json()
+                for m in (body.get("models") or body.get("data") or []):
                     mid = m.get("id") or m.get("name") or ""
                     if not mid:
                         continue

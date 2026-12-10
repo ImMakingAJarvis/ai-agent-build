@@ -14,10 +14,11 @@ depends_on: []
 
 ## Purpose
 
-The conversational model for a voice call (Nathan, 2026-11-18): the same
-27B GGUF as the brain with a fresh short context (`--parallel 1
---ctx-size 32768`) so a call gets fast, short turns. It runs inside a
-voice swap window: the brain steps out and this engine takes the GPU.
+The conversational model for a voice call (Nathan, 2026-11-18): the 27B
+GGUF with a fresh short context (`--parallel 1 --ctx-size 32768`) so a
+call gets fast, short turns. It runs inside a voice swap window: the
+brain steps out and this engine takes the GPU. It is a llama.cpp
+carve-out — its own image and model path, untouched by the Strata brain.
 
 ## Interfaces
 
@@ -28,17 +29,19 @@ voice swap window: the brain steps out and this engine takes the GPU.
 ## Configuration
 
 - Compose profile `voice` — it never starts with `docker compose up -d`.
-- Same image and mounts as `engine` (`jarvis/engine:local`,
-  `/opt/jarvis-engine`).
+- Own llama.cpp image `jarvis/engine:local` (no longer shared with the
+  brain), reading `/opt/jarvis-engine/models/jarvis-brain.gguf` (ro) —
+  the old brain model.
 
 ## Data
 
-- None of its own (reads the brain's model).
+- None of its own (reads `/opt/jarvis-engine/models/jarvis-brain.gguf`).
 
 ## Deploy
 
-Image is shared with `engine`: `docker compose build engine`. It is
-started and stopped by the voice window, not by hand.
+Its image is `jarvis/engine:local` (the old brain image — the Strata
+brain does not use it). It is started and stopped by the voice window,
+not by hand.
 
 ## Verify live
 

@@ -45,9 +45,11 @@ func TestLiveStateCommand(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
+	// --sync: this test checks the direct Plane path (the default queues
+	// the write in the board outbox; internal/boardoutbox tests delivery).
 	run := func(args ...string) (string, error) {
 		t.Helper()
-		out, err := exec.Command(bin, args...).CombinedOutput()
+		out, err := exec.Command(bin, append([]string{args[0], "--sync"}, args[1:]...)...).CombinedOutput()
 		return strings.TrimSpace(string(out)), err
 	}
 	stateID := func(name string) string {

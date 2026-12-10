@@ -270,6 +270,46 @@
     padding: 40px 0;
     font-size: 0.9rem;
   }
+  .worker-list { display: flex; flex-direction: column; gap: 6px; }
+  .worker {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 12px;
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+  }
+  .worker-active { border-color: var(--green); }
+  .worker-name {
+    flex: 0 0 92px;
+    font-weight: 600;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    font-size: 0.85rem;
+    padding-top: 2px;
+  }
+  .worker-lane {
+    display: inline-block;
+    margin-left: 6px;
+    font-size: 0.65rem;
+    font-weight: 400;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 6px;
+    color: var(--muted);
+  }
+  .lane-cloud { color: var(--blue); border-color: var(--blue); }
+  .worker-detail { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .worker-line { font-size: 0.82rem; line-height: 1.5; }
+  .worker-line a { color: var(--fg); text-decoration: none; }
+  .worker-line a:hover { color: var(--blue); text-decoration: underline; }
+  .w-icon { margin-right: 5px; font-size: 0.7rem; }
+  .worker-line.running .w-icon { color: var(--green); }
+  .worker-line.idle { color: var(--muted); }
+  .worker-line.waiting .w-icon { color: var(--yellow); }
+  .worker-line.held .w-icon { color: var(--red); }
+  .w-since { color: var(--muted); font-size: 0.72rem; }
+  .w-more { color: var(--muted); font-size: 0.75rem; }
   .refresh-info {
     color: var(--muted);
     font-size: 0.7rem;
@@ -630,7 +670,8 @@
   <p><a href="/map" style="color:#c9a0ff;font-weight:600">System map</a>
      &nbsp;&middot;&nbsp; <a href="/logs" style="color:#8cf">Engine status &amp; logs</a>
      &nbsp;&middot;&nbsp; <a href="/secrets" style="color:#8cf">Secrets</a>
-     &nbsp;&middot;&nbsp; <a href="/benchmarks" style="color:#8cf">MoE benchmarks</a></p>
+     &nbsp;&middot;&nbsp; <a href="/benchmarks" style="color:#8cf">MoE benchmarks</a>
+     &nbsp;&middot;&nbsp; <a href="/kafka" style="color:#c9a0ff;font-weight:600">Kafka queues</a></p>
   <div id="status" hx-get="/html/lightweight" hx-trigger="load, every 5s" hx-swap="innerHTML">
     <div class="empty-state">Loading queue status&hellip;</div>
   </div>
@@ -638,18 +679,7 @@
   <div id="machine-section" hx-get="/html/machine" hx-trigger="load, every 5s" hx-swap="innerHTML">
     <div class="section"><div class="section-title">Machine</div><div class="empty-state">Loading&hellip;</div></div>
   </div>
-  <!-- Kafka shadow: phase-1 dual-write mirror parity (AMQP tap → Kafka). -->
-  <div id="kafka-shadow-section" hx-get="/html/kafka-shadow" hx-trigger="load, every 60s" hx-swap="innerHTML">
-    <div class="section"><div class="section-title">Kafka shadow</div><div class="empty-state">Loading&hellip;</div></div>
-  </div>
-  <!-- Kafka queues: topics/depth/lag from the Admin API (plan §4). -->
-  <div id="kafka-queues-section" hx-get="/html/kafka-queues" hx-trigger="load, every 30s" hx-swap="innerHTML">
-    <div class="section"><div class="section-title">Kafka queues</div><div class="empty-state">Loading&hellip;</div></div>
-  </div>
-  <!-- Kafka history: per-topic record table with click-through payload. -->
-  <div id="kafka-history-section" hx-get="/html/kafka-history" hx-trigger="load" hx-swap="innerHTML">
-    <div class="section"><div class="section-title">Kafka history</div><div class="empty-state">Loading&hellip;</div></div>
-  </div>
+  <!-- Kafka lists (shadow parity, queues, history) moved to /kafka. -->
   <div id="jobs-section" hx-get="/html/jobs-section" hx-trigger="load" hx-swap="innerHTML">
     <div class="section"><div class="section-title">Cost Tracking</div><div class="empty-state">Loading&hellip;</div></div>
   </div>
@@ -664,6 +694,13 @@
        own .GalleryURL (the photo-gallery link) would render empty.
        (No double braces in this comment — html/template parses them.) -->
   {{ template "queue-section" . }}
+  <!-- Workers: one row per model worker (local, igpu, sonnet, opus + any
+       other driver with live work). Read-only, so it refreshes server-side
+       like the other sections; the four model workers always show, even idle,
+       so the cloud-lane (sonnet/opus) workers are visible when they are quiet. -->
+  <div id="workers-section" hx-get="/html/workers" hx-trigger="load, every 15s" hx-swap="innerHTML">
+    <div class="section"><div class="section-title">Workers</div><div class="empty-state">Loading&hellip;</div></div>
+  </div>
   <!-- Plans: upload a plan file (md or anything else). The dashboard saves it
        and enqueues a ready plan job; the worker's round for that job reads the
        plan and creates all the jobs around it. Lives in the static shell so a

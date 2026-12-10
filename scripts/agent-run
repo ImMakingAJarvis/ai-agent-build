@@ -362,7 +362,9 @@ while :; do
     # fall back to the driver of the last round (the $DRIVER file), then
     # local. Anything else — an empty file, "agent", a stale value —
     # normalizes to local.
-    d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p')
+    # First line only: the resolved header. A body can carry stale
+    # "driver:" lines (jobs created from a pasted `jarvis-jobs show`).
+    d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
     if ! [[ "$d" =~ ^(local|igpu|sonnet|superagent)$ ]]; then
       d=$(cat "$DRIVER" 2>/dev/null | tr -d '[:space:]')
     fi
@@ -490,7 +492,7 @@ $q"); then
       # dispatch diverges from it, say so — moe-bench-250 was specced for
       # sonnet but ran on local and stopped its own brain (2026-11-04).
       if [[ -n "$job_id" ]]; then
-        specd=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p')
+        specd=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
         if [[ "$specd" =~ ^(local|igpu|sonnet|superagent)$ && "$specd" != "$d" ]]; then
           notify "Note: ${job_title} is specced for the $specd driver, but this round runs on $d."
         fi

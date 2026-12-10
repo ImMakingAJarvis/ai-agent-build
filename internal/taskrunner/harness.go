@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 )
 
 // Harness edits files in a working directory according to a prompt. Aider
@@ -69,7 +71,13 @@ func (a Aider) Run(ctx context.Context, dir string, prompt string, files []strin
 	}
 	key := a.APIKey
 	if key == "" {
-		key = "sk-local"
+		// The local engines ignored any key (aider requires one); the
+		// Strata brain (2026-12-08) enforces its Bearer key, so use the
+		// real one when it is present.
+		key = models.AuthKey()
+		if key == "" {
+			key = "sk-local"
+		}
 	}
 	timeout := a.Timeout
 	if timeout == 0 {
@@ -212,6 +220,11 @@ func servedModel(ctx context.Context, endpoint string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(endpoint, "/")+"/models", nil)
 	if err != nil {
 		return "", fmt.Errorf("aider: %w", err)
+	}
+	// Strata brain guards /v1/models with its Bearer key; keyless engines
+	// (the iGPU helper) ignore the header.
+	if key := models.AuthKey(); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

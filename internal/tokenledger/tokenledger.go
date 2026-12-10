@@ -14,7 +14,6 @@ package tokenledger
 
 import (
 	"encoding/json"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -32,12 +31,14 @@ const (
 	KindPromptCached Kind = "prompt_cached" // prompt tokens served from cache
 )
 
-// Counters maps a tracked kind to the raw counter name exposed by
-// llama-server's /metrics endpoint.
-var Counters = map[Kind]string{
-	KindPrompt:       "llamacpp:prompt_tokens_total",
-	KindGenerated:    "llamacpp:tokens_predicted_total",
-	KindPromptCached: "llamacpp:prompt_tokens_cached_total",
+// Counters maps a tracked kind to the raw counter names its engine may
+// expose. More than one name per kind covers the engine swap: llama-server
+// printed llamacpp:* counters, the Strata engine (vLLM lineage) prints
+// vllm:* — the first name present in a scrape wins.
+var Counters = map[Kind][]string{
+	KindPrompt:       {"llamacpp:prompt_tokens_total", "vllm:prompt_tokens_total"},
+	KindGenerated:    {"llamacpp:tokens_predicted_total", "vllm:generation_tokens_total"},
+	KindPromptCached: {"llamacpp:prompt_tokens_cached_total", "vllm:prefix_cache_hits_total"},
 }
 
 // stateEntry is the persisted state for one engine + counter.
@@ -173,21 +174,35 @@ func ParseCounters(body string) (map[Kind]uint64, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		for kind, name := range Counters {
-			if !strings.HasPrefix(line, name+" ") {
-				continue
+		for kind, names := range Counters {
+			for _, name := range names {
+				if !strings.HasPrefix(line, name) {
+					continue
+				}
+				// Guard against a longer name that shares this prefix
+				// (e.g. llamacpp:prompt_tokens_seconds_total): the next
+				// character must be a space (plain sample) or '{'
+				// (labelled sample — Strata prints e.g.
+				// vllm:prompt_tokens_total{model_name="..."}).
+				rest := line[len(name):]
+				if rest == "" || (rest[0] != ' ' && rest[0] != '{') {
+					continue
+				}
+				raw := rest
+				if rest[0] == '{' {
+					end := strings.Index(rest, "}")
+					if end < 0 {
+						continue
+					}
+					raw = rest[end+1:]
+				}
+				raw = strings.TrimSpace(raw)
+				v, err := strconv.ParseFloat(raw, 64)
+				if err != nil || v < 0 {
+					continue
+				}
+				out[kind] = uint64(math.Round(v))
 			}
-			raw := strings.TrimSpace(line[len(name)+1:])
-			// Guard against a longer name that shares this prefix
-			// (e.g. llamacpp:prompt_tokens_seconds_total).
-			if strings.ContainsAny(raw, "{}") {
-				continue
-			}
-			v, err := strconv.ParseFloat(raw, 64)
-			if err != nil || v < 0 {
-				return nil, fmt.Errorf("tokenledger: parse %s: %w", name, err)
-			}
-			out[kind] = uint64(math.Round(v))
 		}
 	}
 	return out, nil

@@ -263,7 +263,7 @@ func main() {
 			die("%v", herr)
 		}
 		if held != "" {
-			fmt.Fprintf(os.Stderr, "jarvis-jobs: run %s: needs the brain, but a local round is running (%s); it stays ready\n", args[0], held)
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: run %s: needs the brain, waiting for %s to finish (reserved; it stays ready)\n", args[0], held)
 			os.Exit(3)
 		}
 		j, err := r.Run(context.Background(), args[0], *round, *driver, *note)
@@ -572,7 +572,7 @@ func runAuto(store *agentjob.Store, id, driver, round, note, lane string) error 
 		return err
 	}
 	if held != "" {
-		return fmt.Errorf("%w: needs the brain, local round %s is running", errAutoHeld, held)
+		return fmt.Errorf("%w: needs the brain, waiting for %s (reserved)", errAutoHeld, held)
 	}
 	defer release()
 	r := runnerFor(store, lane)
@@ -906,8 +906,8 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 			}
 		}
 		if lane == laneCloud && j.HasTag(agentjob.TagNeedsBrain) {
-			if busy := localRoundRunning(store); busy != "" {
-				fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — needs the brain, local round %s is running (it stays ready)\n", j.ID, busy)
+			if busy := otherBrainUse(store, j.ID); busy != "" {
+				fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — needs the brain, %s holds it (it stays ready)\n", j.ID, busy)
 				exclude[j.ID] = true
 				continue
 			}

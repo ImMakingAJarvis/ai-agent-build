@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 )
 
 const (
@@ -229,6 +230,11 @@ func replyToEngine(baseURL, model string, idSlot int, msgs []chatMessage, timeou
 		return "", fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// Strata brain (2026-12-08): /v1/* is Bearer-gated; the llama.cpp
+	// rollback engine ignores the header.
+	if key := models.AuthKey(); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

@@ -172,7 +172,7 @@ func TestParseParams(t *testing.T) {
 		if p.bench != benchLive || p.base != "http://jarvis-engine-igpu:11435" || p.fill != 0 {
 			t.Errorf("got %+v", p)
 		}
-		if _, err := parseParams(map[string]any{"bench": "live", "base_url": "http://jarvis-engine:11434"}); err != nil {
+		if _, err := parseParams(map[string]any{"bench": "live", "base_url": "http://jarvis-engine:8080"}); err != nil {
 			t.Errorf("default base_url should work: %v", err)
 		}
 	})

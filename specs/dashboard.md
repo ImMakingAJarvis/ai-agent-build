@@ -35,24 +35,31 @@ depends_on:
 ## Purpose
 
 The queue site Nathan uses. Static shell + async sections: queue (bands,
-drag to reorder, edit, photo band), agent jobs with live/human-readable
-logs, Talk box and Stop, machine panel (loaded models, swap window,
-VRAM), the Kafka shadow parity tile, kanban board + comments, plan upload,
-dead letters, secrets (write-only), MoE benchmarks, and the **System map**
-(`/map`), drawn from `specs/`.
+drag to reorder, edit, photo band), **Workers** (per-driver: what each model
+worker is running now, has yielded, has queued, and holds parked — always
+shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane), agent
+jobs with live/human-readable logs, Talk box and Stop, machine panel (loaded
+models, swap window, VRAM), the Kafka lists (on `/kafka`), kanban board +
+comments, plan upload, dead letters, secrets (write-only), MoE benchmarks,
+and the **System map** (`/map`), drawn from `specs/`.
 
 ## Interfaces
 
 - Pages: `/`, `/jobs/{id}`, `/logs`, `/kanban`, `/secrets`,
-  `/benchmarks`, `/map`.
+  `/benchmarks`, `/map`, `/kafka` (the Kafka lists — shadow parity,
+  queues, history — moved off the main page here on the owner's ask,
+  2026-12-09; the main page keeps a "Kafka queues" nav link).
 - HTMX sections: `/html/machine`, `/html/kafka-shadow` (the Kafka shadow
   parity tile — kshadow's state + management counters + a scan of the
   `source=amqp` records; cached 60s server-side), `/html/kafka-queues`
   (the Kafka side of the queues page — topics/depth/lag from the Admin
   API, snapshot cached 20 s server-side) and `/html/kafka-history`
-  (per-topic record table, click-through to the payload), the
+  (per-topic record table, click-through to the payload), `/html/workers`
+  (the Workers panel — one row per driver, refreshed every 15 s), the
   job/agent-job sections.
-- APIs: `/api/queue*`, `/api/jobs*`, `/api/owner-message`,
+- APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
+  grouped by effective driver), `/api/queue*`, `/api/jobs*`,
+  `/api/owner-message`,
   `/api/kanban/*`, `/api/plans`, `/api/dead-letters*`, `/api/secrets*`,
   `/api/photo/*`, `/api/map`, `/api/map/health`, `/api/map/spec/{id}`,
   `/api/kafka/topics`, `/api/kafka/history?topic=&n=`,
@@ -63,11 +70,15 @@ dead letters, secrets (write-only), MoE benchmarks, and the **System map**
 
 ## Configuration
 
-- Compose env: `ENGINE_URL`, `IGPU_URL`, `ART_URL`, `JARVIS_REDIS`,
+- Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
+  `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `ART_URL`,
+  `JARVIS_REDIS`,
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
   `RESOURCED_URL`, `JARVIS_CONF`;
   `env_file: agent.env`; `extra_hosts: host.docker.internal:host-gateway`.
+- Brain key file mounted at `/opt/strata-key/strata-api-key` (host
+  `/var/lib/jarvis/engine`, ro).
 - Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
   (kshadow's bind-mounted `/data`); `KSHADOW_STATE` overrides.
 - Templates and specs are embedded at build time — a template or spec
@@ -110,3 +121,9 @@ Open the changed page from another device on the LAN.
   data — "can't evaluate field At in type func() interface {}"
   (2026-11-22). The render error now goes to stderr; pass the data map
   itself, never a closure.
+- The dashboard container has no docker CLI and no docker socket, so
+  `docker inspect`-based status can never work in it — the `/logs` page
+  status bar was permanently "unknown" until 2026-12-09, when it became
+  health-probe based (model/context/loaded parsed from the engine's
+  `/health`). Do not re-add container-state probing without mounting the
+  socket (root-equivalent; not planned).
