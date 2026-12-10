@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -30,6 +31,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/approver"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planein"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
@@ -409,6 +411,29 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		}
 	}
 
+	// The planein consumer (card m9-2h): planetask events from the
+	// bridge's webhooks and the plan pipeline land on plane.inbound, and
+	// this consumer applies them — plan and run job ingest + queue
+	// publish, comments into the job message log, cancel. Same gate as
+	// the durable publisher: only with RABBITMQ_URL set and the
+	// connection open; with no broker the runtime simply does not hear
+	// about board changes (the bridge catch-up re-triggers later).
+	if conn != nil && os.Getenv("RABBITMQ_URL") != "" {
+		consumer := planein.New(planein.Config{
+			Conn:          conn,
+			Store:         store,
+			Registry:      modelReg,
+			PlanQueue:     queue.NewPlanPublisher(conn, queue.BackgroundQueue),
+			LocationQueue: queue.NewLocationPublisher(conn),
+			Log:           slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		})
+		go func() {
+			if err := consumer.Run(processCtx); err != nil && processCtx.Err() == nil {
+				log.Printf("loopd: planein consumer stopped: %v", err)
+			}
+		}()
+	}
+
 	// The repo map (M8.6, card m8-6f): the mapper the repo_map tool
 	// serves and the child briefs carry. When repo_map.cache_dir is empty
 	// the per-commit inventory cache lives under the job store root, next
@@ -535,8 +560,8 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// possible at all.
 	params := sched.FromConfig(cfg)
 	l = loop.New(loop.Deps{
-		Engine:   eng,
-		Slots:    mgr,
+		Engine: eng,
+		Slots:  mgr,
 		// Devices and ModelReg (card m6-5d) let the loop run a task's model
 		// on the device its registry entry names; empty Devices means every
 		// tick uses the legacy Engine/Slots pair above.
