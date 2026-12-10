@@ -99,6 +99,93 @@ func TestSubmitSetsWorkspace(t *testing.T) {
 	}
 }
 
+// TestSubmitHonorsExistingWorkspace is card m9-3a: a request that names
+// an existing directory uses it as the task's workspace — no worktree is
+// created under the manager root, and the ingested job carries the given
+// path.
+func TestSubmitHonorsExistingWorkspace(t *testing.T) {
+	h := newSubmitHarness(t)
+	given := t.TempDir()
+	id := taskIDFrom201(t, postTask(t, h,
+		`{"title":"t","instructions":"do it","branch":"b1","workspace":`+quoteJSON(given)+`}`))
+	job, err := h.store.Get(id)
+	if err != nil {
+		t.Fatalf("job not in the store: %v", err)
+	}
+	if job.Workspace != given {
+		t.Fatalf("job.Workspace = %q, want %q", job.Workspace, given)
+	}
+	entries, err := os.ReadDir(h.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("worktree root not empty after a workspace submit: %v", entries)
+	}
+	h.submu.Lock()
+	submitted := append([]string(nil), h.submitted...)
+	h.submu.Unlock()
+	if len(submitted) != 1 || submitted[0] != id {
+		t.Fatalf("submitted = %v, want [%s]", submitted, id)
+	}
+}
+
+// TestSubmitWorkspaceNotRemovedOnRollback is card m9-3a: when the store
+// add fails, rollback must leave a workspace the request named alone —
+// submit does not own it.
+func TestSubmitWorkspaceNotRemovedOnRollback(t *testing.T) {
+	h := newSubmitHarness(t)
+	given := t.TempDir()
+	jobsDir := filepath.Join(h.store.Dir(), "jobs")
+	if err := os.Chmod(jobsDir, 0o555); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	defer os.Chmod(jobsDir, 0o755)
+	rec := postTask(t, h,
+		`{"instructions":"x","branch":"b1","workspace":`+quoteJSON(given)+`}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("code = %d, want 500 (body %s)", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(given); err != nil {
+		t.Fatalf("the named workspace was removed by rollback: %v", err)
+	}
+}
+
+// TestSubmitWorkspaceMissingErrors is card m9-3a: a Workspace path that
+// is not an existing directory is refused, and nothing lands in the
+// store.
+func TestSubmitWorkspaceMissingErrors(t *testing.T) {
+	h := newSubmitHarness(t)
+	missing := filepath.Join(t.TempDir(), "nope")
+	rec := postTask(t, h, `{"instructions":"x","branch":"b1","workspace":`+quoteJSON(missing)+`}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("code = %d, want 500 (body %s)", rec.Code, rec.Body.String())
+	}
+	jobs, err := h.store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 0 {
+		t.Fatalf("refused task landed in the store: %d jobs", len(jobs))
+	}
+	entries, err := os.ReadDir(h.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("worktree root not empty after a refused workspace: %v", entries)
+	}
+}
+
+// quoteJSON renders s as a JSON string literal.
+func quoteJSON(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
 func TestSubmitTwoTasksTwoWorktrees(t *testing.T) {
 	h := newSubmitHarness(t)
 	ids := []string{}

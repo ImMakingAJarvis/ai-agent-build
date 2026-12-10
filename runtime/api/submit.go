@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
@@ -28,13 +29,16 @@ const worktreeBase = "HEAD"
 //     branch is checked out in a worktree the store does not know) —
 //     both as an error wrapping ErrConflict, so the API answers 409;
 //   - it generates the branch loop/<id> when the request names none;
-//   - it Create()s the worktree, sets Spec.Workspace to the worktree's
-//     path, adds the job to the store and calls loopSubmit(id) — a nil
-//     loopSubmit (a server without a loop) leaves the job ready in the
-//     store.
+//   - it Create()s the worktree — or, when the request names an existing
+//     directory as Workspace (card m9-3a), uses that directory as the
+//     task's workspace and creates no worktree — sets Spec.Workspace to
+//     the workspace's path, adds the job to the store and calls
+//     loopSubmit(id) — a nil loopSubmit (a server without a loop) leaves
+//     the job ready in the store.
 //
-// Any error after the worktree exists removes it again before the error
-// is returned.
+// Any error after a worktree this submit created exists removes it again
+// before the error is returned; a workspace the request named belongs to
+// the caller and is never removed.
 func NewSubmit(store *agentjob.Store, ws *workspace.Manager, loopSubmit func(jobID string) error) func(TaskRequest) (string, error) {
 	return func(req TaskRequest) (string, error) {
 		id, err := newTaskID()
@@ -51,16 +55,34 @@ func NewSubmit(store *agentjob.Store, ws *workspace.Manager, loopSubmit func(job
 			return "", fmt.Errorf("%w: branch %s is used by live job %s", ErrConflict, branch, other)
 		}
 		ctx := context.Background()
-		path, err := ws.Create(ctx, id, branch, worktreeBase)
-		if err != nil {
-			if errors.Is(err, workspace.ErrBranchInUse) {
-				return "", fmt.Errorf("%w: branch %s is checked out in another worktree", ErrConflict, branch)
+		var path string
+		if req.Workspace != "" {
+			// Card m9-3a: the request names an existing directory (the
+			// task runner's card worktree) — use it as-is.
+			fi, err := os.Stat(req.Workspace)
+			if err != nil {
+				return "", fmt.Errorf("workspace %s: %w", req.Workspace, err)
 			}
-			return "", err
+			if !fi.IsDir() {
+				return "", fmt.Errorf("workspace %s: not a directory", req.Workspace)
+			}
+			path = req.Workspace
+		} else {
+			path, err = ws.Create(ctx, id, branch, worktreeBase)
+			if err != nil {
+				if errors.Is(err, workspace.ErrBranchInUse) {
+					return "", fmt.Errorf("%w: branch %s is checked out in another worktree", ErrConflict, branch)
+				}
+				return "", err
+			}
 		}
 		// Rollback removes the worktree this submit created; a failed
-		// remove is reported alongside the original error.
+		// remove is reported alongside the original error. A workspace
+		// the request named (m9-3a) is not this submit's to remove.
 		rollback := func(err error) error {
+			if req.Workspace != "" {
+				return err
+			}
 			if rerr := ws.Remove(ctx, id); rerr != nil {
 				err = fmt.Errorf("%v (worktree rollback: %v)", err, rerr)
 			}
