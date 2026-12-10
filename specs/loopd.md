@@ -343,8 +343,11 @@ reason.
   runtime page uses. `web.Client` (`web.NewHTTPClient(baseURL, token,
   hc)`, a nil `hc` uses `http.DefaultClient`) reads only the loopd API —
   `Overview`/`Waiting` (the M4.8b JSON, decoded into the client's
-  mirror types) and `Events` (the M4.1d stream body) — with the bearer
-  token added server side, so the browser never holds it.
+  mirror types), `Events` (the M4.1d stream body) and, since M9.6,
+  `Queue`, `Connections`, `History`, `ConfigDoc`, `SaveConfig`,
+  `SecretsList`, `SecretsAdd`, `SecretsRemove`, `Task`, `TaskMessages`,
+  `TaskApprovals`, `Decide` and the queue write methods — with the
+  bearer token added server side, so the browser never holds it.
   `web.New(c)` builds a loopback-only mux: `GET /ui/` (the Overview
   page, ELR-127, M4.8d — `templates/overview.html` redefines the
   layout's "content" block: a card per slot, the waiting counts by
@@ -374,22 +377,146 @@ reason.
   `GET /ui/events` (streams the M4.1d `/v1/events` body unchanged —
   `text/event-stream`, flushed per chunk — ending when the browser
   leaves; loopd down answers 502 with a one-line page, not a hang).
-  `web.LoopbackOnly(next)` answers 403 when the RemoteAddr is not
-  127.0.0.1 or ::1, or when an `X-Forwarded-For` header is present.
-  Every `<time datetime>` is rewritten client side with moment into the
+  `web.LoopbackOnly(next)` is the M4.8 rule (403 off 127.0.0.1/::1 or on
+  any `X-Forwarded-For`); the shell now mounts under the session guard
+  (card m9-6m) instead, and `LoopbackOnly` stays for tests. Every
+  `<time datetime>` is rewritten client side with moment into the
   viewer's local timezone. `cmd/loopd` mounts the shell at `/ui/` on the
   same listener as the API (card ELR-129, M4.8f): the root handler adds
-  `web.LoopbackOnly(web.New(web.NewHTTPClient("http://127.0.0.1:<listen
-  port>", token, nil)))` under `/ui/` — the pages read the API through
-  the daemon's own loopback address with the bearer token added server
-  side, so the browser never holds it. The API's Guard still protects
-  `/v1`; `/ui` has its own loopback guard (403 off-box or
-  `X-Forwarded-For`). Compose publishes 127.0.0.1:9110 only — there is
-  no LAN access. Through the published port, docker's proxy presents
-  the host as the bridge IP (172.17.0.1), so the guard answers 403 to
-  the box's own curl too: the pages answer from the container's own
-  netns only (`docker exec jarvis-loopd curl …`), until the guard gains
-  a trusted-proxy rule.
+  `web.New(web.NewHTTPClient("http://127.0.0.1:<listen port>", token,
+  nil), token, d.sessionTTL)` under `/ui/` — the pages read the API
+  through the daemon's own loopback address with the bearer token added
+  server side, so the browser never holds it. The API's Guard still
+  protects `/v1`; `/ui` has its own access rule (below). Compose
+  publishes 127.0.0.1:9110 only — there is no LAN access. Through the
+  published port, docker's proxy presents the host as the bridge IP
+  (172.17.0.1), so the guard answers 302/403 to the box's own curl too:
+  the pages answer from the container's own netns
+  (`docker exec jarvis-loopd curl …`), until the guard gains a
+  trusted-proxy rule.
+- M9.6 pages (cards m9-6a..o, one design): the same pattern as the two
+  M4.8 pages — a page struct, a template that redefines the layout's
+  "content" block, a route in `web.New`, a nav link in
+  `templates/layout.html`, and a mock-up checked by
+  `scripts/check-mockups.sh`. The nav is Overview, Waiting, Queue,
+  Connections, Plugins, Models, Config, Secrets, History (the Task page
+  has no nav link — it is reached from a task id on Waiting and Queue).
+  - `GET /ui/connections` (card m9-6e) — the topology graph of
+    `GET /v1/connections` as server-side SVG: loopd in the centre, the
+    other nodes on a ring, one edge line per `Edges` entry, every node
+    labelled with its name, detail and since/last-event. Reads
+    `Client.Connections`. Read only.
+  - `GET /ui/plugins` (card m9-6e) — the table of the plugin nodes of
+    the same answer (id, since, last event, events, dropped) — who is
+    listening on `/v1/events`. Reads `Client.Connections`. Read only.
+  - `GET /ui/task/{id}` (card m9-6f) — one runtime task: header (title,
+    state, class, priority, driver, created), the conversation log
+    (`GET /v1/tasks/{id}/messages`), the ops table and the approvals
+    panel with the Approve/Deny forms, carried by
+    `POST /ui/task/{id}/approvals` through `Client.Decide`. The only M9.6
+    page with a write form besides Config and Secrets.
+  - `GET /ui/history` (card m9-6g) — the finished-jobs feed of
+    `GET /v1/history?limit=n` (done and failed, newest first) as a table
+    (id, title, state, driver, finished as a `<time datetime>`), every
+    row linking to `/ui/task/{id}`, plus a limit input. Reads
+    `Client.History`. Read only.
+  - `GET /ui/models` (card m9-6h) — Models and memory: the models table
+    (name, slot), the warm slots table (slot, job), the current alerts,
+    and the memory panel (the done/failed counts plus the last ten
+    finished jobs, each linking to its task page). No new API — reads
+    `Client.Overview` (models, slots, alerts) and `Client.History`.
+    Read only.
+  - `GET /ui/config` + `POST /ui/config/save` (card m9-6j) — loopd's
+    YAML in a textarea, prefilled from `GET /v1/config` with the
+    parse-and-validate verdict line; Save posts the textarea through
+    `Client.SaveConfig` (`POST /v1/config`), which validates before it
+    replaces the file. A saved change applies on restart — the page
+    says so, because the running daemon keeps the config it loaded.
+  - `GET /ui/secrets` + `POST /ui/secrets/add` and
+    `POST /ui/secrets/remove` (card m9-6l) — loopd's stored secrets
+    (name, bytes, updated) with a remove button per row and an add form
+    (name + value). Values are write-only: the list carries metadata
+    only and loopd never returns a stored value, so the page says to
+    remove and re-add a secret to change it. Reads
+    `Client.SecretsList`/`SecretsAdd`/`SecretsRemove`.
+  - `GET /ui/login` + `POST /ui/login` + `POST /ui/logout`
+    (card m9-6m) — the sign-in form, reachable without a session. See
+    "Login and sessions" below.
+- Login and sessions (card m9-6m): `web.Sessions` is a mutex-guarded map
+  of a random 32-byte hex cookie value to its expiry. `POST /ui/login`
+  takes the loopd bearer token as the password (`token`), checks it
+  against the one the daemon passes to `web.New`, and on a match
+  `Issue()`s a session and sets the `loopd_ui` cookie — `Path=/ui/` (only
+  sent to the web shell), `HttpOnly` (no page script can read it),
+  `SameSite=Lax` (a cross-site form post does not carry it) — then
+  redirects to `/ui/`. The token itself never travels to the browser
+  again. The ttl is `loopd.session_hours` (default 12), handed to
+  `web.New`; `Valid` drops expired entries as it passes over them, so
+  the map cannot grow while browsers sit on the login page. `POST
+  /ui/logout` drops the cookie's session. `web.sessionGuard` is the
+  /ui/ access rule (it replaces the M4.8 `LoopbackOnly` wrap): any
+  `X-Forwarded-For` header is refused 403 — the shell is not behind a
+  proxy; `/ui/login`, `/ui/logout` and `/ui/static/` pass without a
+  session; a request from 127.0.0.1 or ::1 passes; anything else needs
+  a valid `loopd_ui` cookie and is 302'd to `/ui/login` without one.
+- TLS and the non-loopback rule (card m9-6n): when both
+  `loopd.tls_cert` and `loopd.tls_key` are set, `cmd/loopd` loads the
+  pair with `tls.LoadX509KeyPair` and wraps the listener
+  (`tls.NewListener`) before `Serve`, so `/ui/` — and the API — are
+  reachable beyond localhost over HTTPS; the startup log then reads
+  `loopd listening on <addr> (tls)`. A bad pair fails startup with the
+  pair's own error. `Validate` requires the pair for a listen address
+  that is not loopback (`0.0.0.0` binds every interface and counts as
+  non-loopback, as does a hostname), so the default (`:9110`) cannot be
+  the all-interfaces listener by accident. The login guard is unchanged
+  either way.
+- The secrets store (cards m9-6k, m9-6l): `runtime/secrets.Store` keeps
+  loopd's runtime secrets encrypted at rest — one file per secret under
+  `secrets.dir` (default `~/.config/jarvis/loopd-secrets`, 0700), each
+  file a 12-byte nonce followed by AES-256-GCM ciphertext of the value
+  (0600, atomic writes), keyed by `secrets.key_file` (default
+  `~/.config/jarvis/loopd-secrets.key`; created 0600 from `crypto/rand`
+  when missing, and an existing key file must be exactly 32 bytes or
+  `New` fails). A name is 1-128 chars of letters, digits, `.`, `_` and
+  `-`, starting with a letter or digit (`nameRe` — no separators, so no
+  path traversal; no leading dot). One value is capped at 1 MiB
+  (`MaxValueLen`). Write-only by policy: `Info` has no value field and
+  the API and UI paths never carry one; `Get` exists for the CLI and
+  the tests only. The routes are `GET /v1/secrets` (name, bytes,
+  updated — no value), `POST /v1/secrets` (`{"name","value"}`, answered
+  `{"ok": true}`, never echoing the value) and
+  `DELETE /v1/secrets/{name}`, all behind the bearer-token Guard. A
+  store that will not open is logged and does not kill the daemon — the
+  routes then answer 503 and the Secrets page shows its banner.
+- `GET /v1/history` (card m9-6c): `{"jobs":[HistoryJob...]}`, the
+  finished jobs, most recent first — each `id`, `title`, `status`,
+  `driver`, `pr_url`, `started`, `finished` (RFC3339).
+  `HistoryFromStore` keeps only the done and failed jobs, sorts by
+  `FinishedAt` descending (unparseable sorts last, ties by id ascending)
+  and takes at most `?limit=n` — default 50, capped at 200; `limit <= 0`
+  takes all. `Jobs` is always an array, never null.
+  Wired to `Deps.History`.
+- `GET /v1/connections` (card m9-6d): `{"nodes":[ConnNode...],
+  "edges":[Edge...]}` — the topology snapshot the Connections and
+  Plugins pages draw. A node is `id`, `type`, `name`, `detail`, `since`,
+  `last_event`; an edge is `from`/`to`. `Nodes` is always an array;
+  `Edges` may be empty. Built by `Deps.Conns`; a server without the hook
+  answers the loopd node alone. Every string passes the Redactor
+  (`writeJSON`), so `name` and `detail` never leak a secret.
+- `GET /v1/config` and `POST /v1/config` (card m9-6i): the GET answers
+  the file at `Deps.ConfigPath` with a parse-and-validate verdict (the
+  yaml plus `valid`/`error`); the POST takes `{"yaml": ...}`, parses and
+  validates it, and replaces the file only when it passes — the running
+  daemon keeps the config it loaded, so a saved change applies on
+  restart. Both behind the Guard; the Config page is the only UI that
+  writes the config.
+- Event subscriber identity (card m9-6b): `Broker.Subscribe` returns a
+  `SubInfo` — `id` (`s1`, `s2`, … in connect order), `Since` (RFC3339),
+  `LastEvent` (`<Type>/<id>`), and the `Events`/`Dropped` counters — and
+  `Broker.Subs()` snapshots the live subscribers sorted by id, which is
+  what the Plugins page shows. `Publish` bumps the delivered/dropped
+  counters under the broker lock. `sse.go` discards the identity, so
+  `/v1/events` itself is unchanged.
 - `memory_search` tool (card ELR-134, M4.9e): `runtime/tools.
   MemorySearch`, registered in `cmd/loopd`'s `ops.NewRegistry` — a
   loop task searches the vector graph the way a Claude Code round
@@ -572,7 +699,22 @@ reason.
   - `loopd.token_file` — bearer token file, default `/run/loopd/token`
     (must be owned and private, no group/other bits).
   - `loopd.shutdown_grace_seconds` — default 60, must not be negative.
-  - `loopd.listen` — default `:9110`, must not be empty.
+  - `loopd.listen` — default `:9110`, must not be empty. A listen
+    address that is not loopback requires TLS (card m9-6n): both
+    `loopd.tls_cert` and `loopd.tls_key` must be set or `Validate`
+    fails with "non-loopback listen requires TLS".
+  - `loopd.session_hours` — how long a `/ui/` login session cookie
+    stays valid after `POST /ui/login` (card m9-6m); default 12.
+  - `loopd.tls_cert`, `loopd.tls_key` — the PEM certificate and key
+    files loopd serves with (card m9-6n); both default empty (plain
+    HTTP). See `loopd.listen` above for the non-loopback rule.
+  - `secrets.dir` — the directory holding loopd's encrypted secret
+    files (cards m9-6k, m9-6l); default `~/.config/jarvis/loopd-secrets`
+    (0700), must not be empty.
+  - `secrets.key_file` — the 32-byte AES key that decrypts them
+    (card m9-6k); default `~/.config/jarvis/loopd-secrets.key` (0600,
+    created from `crypto/rand` when missing), must not be empty. Never
+    committed, never exposed by the API or the UI.
   - `workspace.root` — the task-worktree root, default
     `/var/lib/jarvis/workspaces`, must not be empty (card ELR-105,
     M4.2e); the container's worktree mount is this directory.

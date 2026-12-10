@@ -379,6 +379,78 @@ roles:
   tool-level failure comes back inside a successful result with
   `isError` set, not as a JSON-RPC error.
 
+## Web UI (M9.6)
+
+loopd serves its own web UI at `/ui/` on the same listener as the API
+(:9110 by default) — the runtime's pages, not the jarvis dashboard on
+:8080. The shell is `runtime/web`: embedded templates (`layout.html`
+carries the header and nav, each page redefines its "content" block),
+embedded static files under `/ui/static/` (`ui.css`, a vendored
+`moment.min.js`, no CDN), and an events proxy at `/ui/events`. Every
+page reads the API through `runtime/web.Client`, which adds the bearer
+token **server side** — the browser never holds it — and refreshes live
+after every event on the stream. Dates are rendered with moment in the
+viewer's local timezone, never raw UTC.
+
+**Reaching it.** From the box:
+
+    docker exec jarvis-loopd curl -s http://127.0.0.1:9110/ui/
+
+Through the published port, docker's proxy presents the host as the
+bridge IP, so the guard 302s to the login page for the box's own curl —
+check the pages from inside the container. A browser beyond localhost
+gets in over HTTPS: set `loopd.tls_cert` and `loopd.tls_key`, and a
+listen address that is not loopback is refused by `Validate` unless both
+are set. Any request carrying `X-Forwarded-For` is refused 403 — the
+shell is not behind a proxy, and there is no trusted-proxy rule yet.
+
+**Logging in.** `loopd.session_hours` (default 12) long, with the
+loopd bearer token as the password: sign in at `/ui/login`, which sets
+the `loopd_ui` cookie (`Path=/ui/`, `HttpOnly`, `SameSite=Lax`) and
+redirects. Requests from 127.0.0.1/::1 pass without a session. The
+token itself never travels to the browser. `POST /ui/logout` ends it.
+
+**The pages** (nav: Overview, Waiting, Queue, Connections, Plugins,
+Models, Config, Secrets, History):
+
+- **Overview** (`/ui/`) — a card per slot, the waiting counts by reason,
+  the next five ready tasks, the loaded models and the alerts, from
+  `GET /v1/overview`. Read only.
+- **Waiting** (`/ui/waiting`) — the parked jobs in the five wait-reason
+  groups, each with how long it has waited and where its snapshot sits
+  (file, tokens, bytes, tier). Read only.
+- **Queue** (`/ui/queue`) — the ready jobs, drag to reorder, hold,
+  release and reclass, through the `/v1/queue` writes.
+- **Connections** (`/ui/connections`) — the topology graph of
+  `GET /v1/connections` as server-side SVG: loopd in the centre, the
+  rest on a ring. Read only.
+- **Plugins** (`/ui/plugins`) — who is listening on `/v1/events`: the
+  subscribers' id, since, last event and delivered/dropped counts. Read
+  only.
+- **Models** (`/ui/models`) — what the engine serves and what the store
+  remembers: the models, the warm slots, the alerts, and the memory
+  panel (done/failed counts, the last ten finished jobs). Read only.
+- **History** (`/ui/history`) — the finished jobs (done and failed,
+  newest first) from `GET /v1/history`, every row linking to its task
+  page. Read only.
+- **Task** (`/ui/task/{id}`, no nav link — reached from a task id on
+  Waiting or Queue) — one job: its header, conversation log, ops table
+  and the Approve/Deny panel. This is where the owner decides a parked
+  approval.
+- **Config** (`/ui/config`) — loopd's YAML in a textarea with the
+  parse-and-validate verdict; Save replaces the file after it validates.
+  **A saved change applies on restart** — the running daemon keeps the
+  config it loaded.
+- **Secrets** (`/ui/secrets`) — loopd's own secrets (name, bytes,
+  updated), stored AES-GCM encrypted under `secrets.dir` and keyed by
+  `secrets.key_file`. **Write-only**: nothing returns a stored value, so
+  to change one, remove it and add it again under the same name. (The
+  dashboard's `/secrets` page is a separate store — see "Secrets —
+  write-only" below.)
+
+The UI's mock-ups live under `docs/runtime/mockups/` and are checked by
+`scripts/check-mockups.sh`; a page change starts there.
+
 ## Slots and the brain
 
 The brain is the one llama.cpp engine (`jarvis-engine`). A task's tick runs
