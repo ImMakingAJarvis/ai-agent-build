@@ -1,8 +1,14 @@
-// Package vllm is the vLLM backend for the engine.Engine interface
-// (ELR-1, L3.2, card l3-2-vllm-client). This file covers the non-chat
-// half: health, model info, virtual slot state, and the (unsupported)
-// slot save/restore over vLLM's OpenAI-compatible HTTP API. The chat
-// stream will add the Chat method in a later card, as with llamacpp.
+// Package vllm is the OpenAI-compatible HTTP backend for the
+// engine.Engine interface (ELR-1, L3.2, card l3-2-vllm-client). This
+// file covers the non-chat half: health, model info, virtual slot
+// state, and the (unsupported) slot save/restore over the OpenAI-
+// compatible HTTP API. The chat stream adds the Chat method in a later
+// card, as with llamacpp.
+//
+// The package stays generic over any OpenAI-compatible server: vLLM
+// itself and Strata (the brain, whose /v1/* routes sit behind a Bearer
+// key — see APIKey) are both served by it; cmd/loopd selects it as the
+// primary backend when engine.vllm_url is set.
 //
 // vLLM has no slot save/restore API, so Caps().SlotSave is false and
 // SaveSlot/RestoreSlot return ErrNoSlotSave; the loop degrades to
@@ -28,13 +34,18 @@ import (
 // RestoreSlot.
 var ErrNoSlotSave = errors.New("vllm: slot save is not supported")
 
-// Client talks to one vLLM server. BaseURL has no trailing slash.
-// Model is the model ID vLLM serves; the OpenAI API wants it in chat
-// requests, and Info sets it from the first /v1/models entry.
+// Client talks to one OpenAI-compatible server. BaseURL has no
+// trailing slash. Model is the model ID the server serves; the OpenAI
+// API wants it in chat requests, and Info sets it from the first
+// /v1/models entry. APIKey, when non-empty, is sent as
+// "Authorization: Bearer <key>" on every request (Strata's /v1/* and
+// /metrics require it; vLLM ignores the header, and /health needs no
+// credential, so it is harmless there too).
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
 	Model   string
+	APIKey  string
 }
 
 // New creates a Client for baseURL with a 10s client timeout,
@@ -63,6 +74,7 @@ func (c *Client) Health(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("build /health request: %w", err)
 	}
+	c.auth(req)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return fmt.Errorf("get /health: %w", err)
@@ -132,6 +144,7 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return fmt.Errorf("build %s request: %w", path, err)
 	}
+	c.auth(req)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return fmt.Errorf("get %s: %w", path, err)
@@ -153,4 +166,14 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 func httpError(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
 	return fmt.Errorf("%s %s: HTTP %d: %s", resp.Request.Method, resp.Request.URL.Path, resp.StatusCode, body)
+}
+
+// auth sets the Bearer credential on req when APIKey is non-empty; an
+// empty APIKey leaves the request unauthenticated (vLLM's default).
+// Every request the client makes goes through here, Health and get
+// alike.
+func (c *Client) auth(req *http.Request) {
+	if c.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
 }

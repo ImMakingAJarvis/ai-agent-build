@@ -120,3 +120,51 @@ func TestNoSlotSave(t *testing.T) {
 		t.Errorf("EraseSlot err = %v, want nil", err)
 	}
 }
+// TestAuthHeaderHealthAndInfo: with APIKey set, both /health and
+// /v1/models carry "Authorization: Bearer <key>" (Strata requires it on
+// /v1/*; sending it to /health is harmless); with an empty APIKey
+// neither request is authenticated.
+func TestAuthHeaderHealthAndInfo(t *testing.T) {
+	var healthAuth, modelsAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			healthAuth = r.Header.Get("Authorization")
+		case "/v1/models":
+			modelsAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"data":[{"id":"m"}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL)
+	c.APIKey = "test-key"
+	if err := c.Health(context.Background()); err != nil {
+		t.Fatalf("Health: %v", err)
+	}
+	if _, err := c.Info(context.Background()); err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	if healthAuth != "Bearer test-key" {
+		t.Errorf("/health Authorization = %q, want %q", healthAuth, "Bearer test-key")
+	}
+	if modelsAuth != "Bearer test-key" {
+		t.Errorf("/v1/models Authorization = %q, want %q", modelsAuth, "Bearer test-key")
+	}
+
+	healthAuth, modelsAuth = "unset", "unset"
+	c2 := New(srv.URL)
+	if err := c2.Health(context.Background()); err != nil {
+		t.Fatalf("Health without key: %v", err)
+	}
+	if _, err := c2.Info(context.Background()); err != nil {
+		t.Fatalf("Info without key: %v", err)
+	}
+	if healthAuth != "" {
+		t.Errorf("/health Authorization = %q, want empty without APIKey", healthAuth)
+	}
+	if modelsAuth != "" {
+		t.Errorf("/v1/models Authorization = %q, want empty without APIKey", modelsAuth)
+	}
+}

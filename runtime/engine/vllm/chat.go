@@ -172,6 +172,7 @@ func (c *Client) Chat(ctx context.Context, req engine.ChatRequest) (engine.Strea
 		return nil, fmt.Errorf("build chat request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	c.auth(httpReq)
 	resp, err := hc.Do(httpReq)
 	if err != nil {
 		cancel()

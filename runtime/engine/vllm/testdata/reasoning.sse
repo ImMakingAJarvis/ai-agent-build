@@ -1,0 +1,7 @@
+data: {"choices":[{"delta":{"reasoning_content":"The user said hi; reply briefly."}}]}
+
+data: {"choices":[{"delta":{"content":"OK"}}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":1}}
+
+data: [DONE]
