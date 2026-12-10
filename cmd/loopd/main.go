@@ -128,6 +128,12 @@ type deps struct {
 	// and the broker connection opened — otherwise the events stay
 	// SSE-only, exactly as before the card.
 	publishDurable func(jobID, typ, opID string, data map[string]string)
+	// routes is the config's routing table (Config.Routes, card m9-4a):
+	// the submit-time router reads it (card m9-4f) so a stored spec
+	// already carries the routing its tags or keywords decide. Empty
+	// means no routes — every job falls through to the fast classifier
+	// and the defaults, exactly as before the table existed.
+	routes []config.Route
 }
 
 // publishEvent fans one loop event out to both event streams (card
@@ -657,6 +663,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		suspender:      suspender,
 		tiersClose:     tiersClose,
 		publishDurable: publishDurable,
+		routes:         cfg.Routes,
 	}, nil
 }
 
@@ -854,7 +861,7 @@ func (d deps) handler(token, listen string) http.Handler {
 		Redactor:          d.redactor,
 		Token:             token,
 		Version:           version,
-		Submit:            api.NewSubmit(d.store, workspaceManager(), d.loop.Submit),
+		Submit:            api.NewSubmit(d.store, workspaceManager(), d.routes, d.loop.Submit),
 		Submitter:         d.loop.Submit,
 		Broker:            d.broker,
 		Drainer:           d.drainer,

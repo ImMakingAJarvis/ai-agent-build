@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/router"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/workspace"
 )
 
@@ -36,10 +38,18 @@ const worktreeBase = "HEAD"
 //     loopSubmit(id) — a nil loopSubmit (a server without a loop) leaves
 //     the job ready in the store.
 //
+// It also runs the router's submit-time steps (card m9-4f): before
+// store.Ingest, router.Pick decides the job being built from the routes
+// table and the fast classifier (TaskRequest carries no routing fields,
+// so nothing is explicit here), and the decision's non-zero fields —
+// Capability, WantModel, Class, Priority — go into the Spec, so the
+// stored spec already carries its routing. A job nothing matched keeps
+// the default: class build, no capability, no model pin.
+//
 // Any error after a worktree this submit created exists removes it again
 // before the error is returned; a workspace the request named belongs to
 // the caller and is never removed.
-func NewSubmit(store *agentjob.Store, ws *workspace.Manager, loopSubmit func(jobID string) error) func(TaskRequest) (string, error) {
+func NewSubmit(store *agentjob.Store, ws *workspace.Manager, routes []config.Route, loopSubmit func(jobID string) error) func(TaskRequest) (string, error) {
 	return func(req TaskRequest) (string, error) {
 		id, err := newTaskID()
 		if err != nil {
@@ -88,7 +98,7 @@ func NewSubmit(store *agentjob.Store, ws *workspace.Manager, loopSubmit func(job
 			}
 			return err
 		}
-		if _, err := store.Ingest(agentjob.Spec{
+		spec := agentjob.Spec{
 			ID:           id,
 			Title:        req.Title,
 			Instructions: req.Instructions,
@@ -97,10 +107,37 @@ func NewSubmit(store *agentjob.Store, ws *workspace.Manager, loopSubmit func(job
 			Acceptance:   req.Acceptance,
 			DependsOn:    req.DependsOn,
 			Driver:       "loop",
-			Class:        agentjob.ClassBuild,
 			Source:       "api",
 			CreatedAt:    time.Now().UTC(),
-		}); err != nil {
+		}
+		// Card m9-4f: the router's steps 1-3 run at submit. Step 1 is a
+		// no-op here — TaskRequest carries no routing fields — so the
+		// routes table (step 2) and the fast classifier (step 3) fill
+		// the decision, and its non-zero fields go into the Spec before
+		// the job is stored. Step 4 (the brain) is the first tick's.
+		if d, ok := router.Pick(agentjob.Job{Spec: agentjob.Spec{
+			Title:        req.Title,
+			Instructions: req.Instructions,
+		}}, routes); ok {
+			if d.Capability != "" {
+				spec.Capability = d.Capability
+			}
+			if d.Model != "" {
+				spec.WantModel = d.Model
+			}
+			if d.Class != "" {
+				spec.Class = d.Class
+			}
+			if d.Priority != 0 {
+				spec.Priority = d.Priority
+			}
+		}
+		// Nothing matched: the job runs on the default local model,
+		// class build (the pre-m9-4f behaviour).
+		if spec.Class == "" {
+			spec.Class = agentjob.ClassBuild
+		}
+		if _, err := store.Ingest(spec); err != nil {
 			return "", rollback(err)
 		}
 		if loopSubmit != nil {
