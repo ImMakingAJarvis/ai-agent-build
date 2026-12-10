@@ -73,7 +73,7 @@ func overviewBody(t *testing.T, c Client, target string) string {
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	req.RemoteAddr = "127.0.0.1:44444"
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s: status = %d, want 200", target, rec.Code)
 	}

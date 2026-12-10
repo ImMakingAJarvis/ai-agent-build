@@ -24,7 +24,7 @@ func postJSON(t *testing.T, c Client, target, body, origin string) *httptest.Res
 		req.Header.Set("Origin", origin)
 	}
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	return rec
 }
 

@@ -148,6 +148,11 @@ type deps struct {
 	// Nil when the store could not be opened — the routes then answer
 	// 503 and the page shows its banner.
 	secrets *secrets.Store
+	// sessionTTL is how long a /ui/ login session stays valid (card
+	// m9-6m): the config's loopd.session_hours, handed to web.New with
+	// the bearer token. Zero in a test-built deps — those tests drive
+	// the loopback path, which passes the guard without a session.
+	sessionTTL time.Duration
 }
 
 // publishEvent fans one loop event out to both event streams (card
@@ -721,6 +726,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		routes:         cfg.Routes,
 		mcpClients:     mcpClients,
 		secrets:        secStore,
+		sessionTTL:     time.Duration(cfg.Loopd.SessionHours) * time.Hour,
 	}, nil
 }
 
@@ -912,10 +918,12 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 
 // handler is the daemon's root handler: the API's guarded mux, the
 // loop's private /metrics registry (the skeleton's route, kept), and the
-// web shell at /ui/ (card ELR-129, M4.8f) — the loopback-only pages,
-// reading the API through the daemon's own loopback listener, so the
-// browser never holds the bearer token. The API's Guard still protects
-// /v1; /ui has its own loopback guard. The overview's hooks (card
+// web shell at /ui/ (card ELR-129, M4.8f) — the pages, reading the API
+// through the daemon's own loopback listener, so the browser never holds
+// the bearer token. Access is web's session guard (card m9-6m): loopback
+// passes, a browser beyond loopback signs in at /ui/login with the token
+// and carries the session cookie, X-Forwarded-For is refused. The API's
+// Guard still protects /v1. The overview's hooks (card
 // ELR-125) are nil when the deps carry no slot manager or engine — a
 // test-built deps does — so the endpoints answer empty lists instead of
 // panicking. The MCP server role (card m9-5h) is mounted at POST /mcp
@@ -923,7 +931,7 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 func (d deps) handler(token, listen string) http.Handler {
 	root := http.NewServeMux()
 	root.Handle("GET /metrics", promhttp.HandlerFor(d.metrics, promhttp.HandlerOpts{}))
-	root.Handle("/ui/", web.LoopbackOnly(web.New(web.NewHTTPClient("http://127.0.0.1:"+listenPort(listen), token, nil))))
+	root.Handle("/ui/", web.New(web.NewHTTPClient("http://127.0.0.1:"+listenPort(listen), token, nil), token, d.sessionTTL))
 	var slotsFn func() map[int]string
 	if d.slots != nil {
 		slotsFn = d.slots.Warm

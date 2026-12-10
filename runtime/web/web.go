@@ -1,12 +1,14 @@
 // Package web is the web shell for the runtime pages (card ELR-126,
 // M4.8c): the skeleton every page uses. It reads only the loopd API —
 // through a Client, with the bearer token added server side, so the
-// browser never holds it — and is loopback only: LoopbackOnly answers
-// 403 for a RemoteAddr that is not 127.0.0.1 or ::1, and for any
-// request carrying an X-Forwarded-For header. Templates and static
-// files are embedded with go:embed (no Node build step, no CDN); every
-// <time datetime> is rewritten client side with moment into the viewer's
-// local timezone.
+// browser never holds it. Access (card m9-6m): a loopback request
+// passes; beyond loopback a request needs a valid login session cookie
+// (POST /ui/login mints one from the bearer token, login.go) and gets
+// 302 to /ui/login without it. Any X-Forwarded-For header is refused
+// with 403, as before — the shell is not behind a proxy. Templates and
+// static files are embedded with go:embed (no Node build step, no CDN);
+// every <time datetime> is rewritten client side with moment into the
+// viewer's local timezone.
 //
 // Page templates build on templates/layout.html: the layout's header
 // (title, the Overview | Waiting | Queue nav, the as-of stamp) wraps a
@@ -30,6 +32,8 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"strings"
+	"time"
 )
 
 //go:embed templates/*.html static/*
@@ -101,11 +105,17 @@ type PageData struct {
 // card m9-6g), the Models and memory page (/ui/models, card m9-6h), the
 // Config page and its save form (/ui/config and /ui/config/save, card
 // m9-6j), the Secrets page and its add and remove forms (/ui/secrets,
-// /ui/secrets/add, /ui/secrets/remove, card m9-6l), the embedded
-// static files (/ui/static/) and the event proxy (/ui/events), wrapped in
-// LoopbackOnly. The more specific /ui/waiting,
+// /ui/secrets/add, /ui/secrets/remove, card m9-6l), the login and logout
+// routes (/ui/login, /ui/logout, card m9-6m), the embedded static files
+// (/ui/static/) and the event proxy (/ui/events). token is the loopd
+// bearer token POST /ui/login checks the password against; ttl is how
+// long a session cookie stays valid (loopd.session_hours). The whole mux
+// is wrapped in the session guard: loopback passes, a valid session
+// cookie passes, anything else 302s to /ui/login, and X-Forwarded-For is
+// still refused (sessionGuard). The more specific /ui/waiting,
 // /ui/queue and /ui/queue/* patterns win over the /ui/ subtree.
-func New(c Client) http.Handler {
+func New(c Client, token string, ttl time.Duration) http.Handler {
+	sessions := NewSessions(ttl)
 	mux := http.NewServeMux()
 	mux.Handle("GET /ui/", overviewPage{client: c})
 	mux.Handle("GET /ui/waiting", waitingPage{client: c})
@@ -127,9 +137,48 @@ func New(c Client) http.Handler {
 	mux.Handle("GET /ui/secrets", secretsPage{client: c})
 	mux.Handle("POST /ui/secrets/add", secretsAddAction{client: c})
 	mux.Handle("POST /ui/secrets/remove", secretsRemoveAction{client: c})
+	mux.Handle("GET /ui/login", loginPage{})
+	mux.Handle("POST /ui/login", loginAction{token: token, sessions: sessions})
+	mux.Handle("POST /ui/logout", logoutAction{sessions: sessions})
 	mux.Handle("GET /ui/static/", http.StripPrefix("/ui/static/", http.FileServerFS(staticFiles)))
 	mux.HandleFunc("GET /ui/events", eventsProxy{client: c}.ServeHTTP)
-	return LoopbackOnly(mux)
+	return sessionGuard(sessions, mux)
+}
+
+// sessionGuard is the /ui/ access rule (card m9-6m, replacing the plain
+// LoopbackOnly wrap of card ELR-126): any X-Forwarded-For header is
+// still refused with 403 — the shell is not behind a proxy. The login
+// form, the logout form and the static assets are reachable without a
+// session (the login page needs its stylesheet before anyone is signed
+// in, and signing out must work from any state). A request from
+// 127.0.0.1/::1 passes. Everything else needs a valid loopd_ui cookie —
+// a browser on the LAN signs in at /ui/login once — and without one is
+// 302'd to /ui/login.
+func sessionGuard(s *Sessions, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header["X-Forwarded-For"] != nil {
+			forbidden(w)
+			return
+		}
+		switch r.URL.Path {
+		case "/ui/login", "/ui/logout":
+			next.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/ui/static/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && isLoopback(host) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if c, err := r.Cookie(SessionCookieName); err == nil && s.Valid(c.Value) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		http.Redirect(w, r, "/ui/login", http.StatusFound)
+	})
 }
 
 // eventsProxy streams the loopd event stream to the browser unchanged

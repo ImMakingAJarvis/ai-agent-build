@@ -125,7 +125,7 @@ func secretsBody(t *testing.T, c Client, target string) string {
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	req.RemoteAddr = "127.0.0.1:44444"
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s: status = %d, want 200", target, rec.Code)
 	}
@@ -178,7 +178,7 @@ func TestSecretsPageAddFormPostsNameAndValue(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:44444"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST /ui/secrets/add: status = %d, want 303", rec.Code)
 	}
@@ -197,7 +197,7 @@ func TestSecretsPageAddErrorRedirectsBack(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:44444"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST /ui/secrets/add: status = %d, want 303", rec.Code)
 	}
@@ -223,7 +223,7 @@ func TestSecretsPageRemoveButtonPostsName(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:44444"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST /ui/secrets/remove: status = %d, want 303", rec.Code)
 	}
@@ -242,7 +242,7 @@ func TestSecretsPageRemoveErrorRedirectsBack(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:44444"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST /ui/secrets/remove: status = %d, want 303", rec.Code)
 	}

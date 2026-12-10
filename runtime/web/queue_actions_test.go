@@ -93,7 +93,7 @@ func postAction(t *testing.T, c Client, target, form, origin string) *httptest.R
 		req.Header.Set("Origin", origin)
 	}
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	return rec
 }
 
@@ -190,7 +190,7 @@ func TestActionAPIErrorBanner(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/ui/queue?error="+url.QueryEscape(msg), nil)
 	req.RemoteAddr = "127.0.0.1:44444"
 	rec := httptest.NewRecorder()
-	New(&actionClient{q: moveQueue}).ServeHTTP(rec, req)
+	testShell(&actionClient{q: moveQueue}).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /ui/queue?error=…: status = %d, want 200 with a banner", rec.Code)
 	}
@@ -211,7 +211,7 @@ func TestCrossOriginPost403(t *testing.T) {
 	req.Host = "127.0.0.1:8080"
 	req.RemoteAddr = "127.0.0.1:44444"
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403 for a cross-origin post", rec.Code)
 	}
@@ -225,19 +225,24 @@ func TestCrossOriginPost403(t *testing.T) {
 	req2.Host = "127.0.0.1:8080"
 	req2.RemoteAddr = "127.0.0.1:44444"
 	rec2 := httptest.NewRecorder()
-	New(c).ServeHTTP(rec2, req2)
+	testShell(c).ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303 for the page's own origin", rec2.Code)
 	}
 }
 
 func TestPostNeedsLoopback(t *testing.T) {
+	// Card m9-6m: a non-loopback post without a session is 302'd to the
+	// login page by the guard before any action handler runs.
 	req := httptest.NewRequest(http.MethodPost, "/ui/queue/hold", strings.NewReader("id=t-1&reason=x"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.RemoteAddr = "10.0.0.5:55555"
 	rec := httptest.NewRecorder()
-	New(&actionClient{}).ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403 for a non-loopback post", rec.Code)
+	testShell(&actionClient{}).ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302 for a non-loopback post", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/ui/login" {
+		t.Fatalf("Location = %q, want /ui/login", loc)
 	}
 }

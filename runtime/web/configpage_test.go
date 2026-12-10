@@ -106,7 +106,7 @@ func configBody(t *testing.T, c Client, target string) string {
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	req.RemoteAddr = "127.0.0.1:44444"
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s: status = %d, want 200", target, rec.Code)
 	}
@@ -195,7 +195,7 @@ func TestConfigPageSavePostsTextareaThroughSaveConfig(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:44444"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST /ui/config/save: status = %d, want 303", rec.Code)
 	}
@@ -214,7 +214,7 @@ func TestConfigPageSaveErrorRedirectsBack(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:44444"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST /ui/config/save: status = %d, want 303", rec.Code)
 	}

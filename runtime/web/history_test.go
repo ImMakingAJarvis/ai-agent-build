@@ -91,7 +91,7 @@ func historyBody(t *testing.T, c Client, target string) string {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	req.RemoteAddr = "127.0.0.1:44444"
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s: %d: %s", target, rec.Code, rec.Body.String())
 	}

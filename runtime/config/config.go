@@ -102,6 +102,9 @@ type Config struct {
 		TokenFile            string `yaml:"token_file"`
 		ShutdownGraceSeconds int    `yaml:"shutdown_grace_seconds"`
 		Listen               string `yaml:"listen"`
+		// SessionHours is how long a /ui/ login session cookie stays
+		// valid after POST /ui/login (card m9-6m); default 12.
+		SessionHours int `yaml:"session_hours"`
 	} `yaml:"loopd"`
 	// Permissions are the allow/deny rule lists the loop consults before a
 	// tool call (card ELR-102). Defaults empty: with no rules the loop
@@ -379,6 +382,7 @@ func Default() Config {
 	c.Loopd.TokenFile = "/run/loopd/token"
 	c.Loopd.ShutdownGraceSeconds = 60
 	c.Loopd.Listen = ":9110"
+	c.Loopd.SessionHours = 12
 	c.Workspace.Root = "/var/lib/jarvis/workspaces"
 	c.Workspace.Repo = "/home/agent/ai-agent-build"
 	c.Sched.Priorities = map[string]int{

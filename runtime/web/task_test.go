@@ -136,7 +136,7 @@ func TestTaskPageRendersJob(t *testing.T) {
 		approvals: []Approval{{ID: "apr-1", OpID: "op-1", Request: json.RawMessage(`{"cmd":"rm -rf x"}`), Status: "pending", Hash: "deadbeef1234"}},
 	}
 	rec := httptest.NewRecorder()
-	New(stub).ServeHTTP(rec, taskRequest("/ui/task/task-1"))
+	testShell(stub).ServeHTTP(rec, taskRequest("/ui/task/task-1"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -167,7 +167,7 @@ func TestTaskPageApproveForm(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.RemoteAddr = "127.0.0.1:44444"
 	rec := httptest.NewRecorder()
-	New(stub).ServeHTTP(rec, req)
+	testShell(stub).ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303", rec.Code)
 	}
@@ -183,7 +183,7 @@ func TestTaskPageApproveForm(t *testing.T) {
 	stub.decided = nil
 	stub.decideErr = fmt.Errorf("hash mismatch")
 	rec = httptest.NewRecorder()
-	New(stub).ServeHTTP(rec, req)
+	testShell(stub).ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("failed decision status = %d, want 303", rec.Code)
 	}
@@ -198,7 +198,7 @@ func TestTaskPageApproveForm(t *testing.T) {
 func TestTaskPageNotFound(t *testing.T) {
 	stub := &taskClient{taskErr: fmt.Errorf("GET /v1/tasks/nope: %w", ErrNotFound)}
 	rec := httptest.NewRecorder()
-	New(stub).ServeHTTP(rec, taskRequest("/ui/task/nope"))
+	testShell(stub).ServeHTTP(rec, taskRequest("/ui/task/nope"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
