@@ -28,6 +28,10 @@ var prRe = regexp.MustCompile(`https://github\.com/[\w.-]+/[\w.-]+/pull/\d+`)
 
 // Runner runs claimed jobs and records the result.
 type Runner struct {
+	// Lane is the dispatch lane this runner serves ("" = the default
+	// agent-run lane, "cloud" = scripts/agent-cloud). It is recorded on
+	// the job's state so a stop signal finds the lane running the job.
+	Lane    string
 	Store   *Store
 	History *queue.History
 	// Command builds the agent command for a driver, full prompt, and reasoning
@@ -498,7 +502,7 @@ func (r *Runner) continuationBlock(j Job) string {
 // shared by everything submitted before the yield — so batch the GPU
 // requests. The ~2 min figure is measured, not guessed (2026-11-12
 // Phase 4 gate run: window open → brain back, image included —
-// docs/e2e-event-flow-gate-2026-11-12.md).
+// docs/archive/e2e-event-flow-gate-2026-11-12.md).
 const capsCostModel = "Cost model: submitting a capability that is \"needs brain out\" costs ~2 min of swap (the window bracket, shared); batch requests — if you will need several such capabilities, submit them all before yielding (one window, one wake). Capabilities that \"run alongside you\" cost no window; prefer a cpu/igpu placement when it is good enough."
 
 // Prompt is the stage-3 rules, the machine snapshot, the capability
@@ -768,6 +772,7 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	j.Model = ModelFor(driver)
 	j.State.Model = j.Model
 	j.Status = Running
+	j.Lane = r.Lane
 	j.StartedAt = time.Now().UTC().Format(time.RFC3339)
 	r.Store.SetStatus(id, j.State)
 

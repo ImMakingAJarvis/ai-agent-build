@@ -20,6 +20,8 @@
 //	TASK_RUNNER_REPO      repo root the worktrees live under
 //	                      (default /home/agent/ai-agent-build)
 //	TASK_RUNNER_MODELS_FILE  model registry (default <repo>/config/models.yaml)
+//	TASK_RUNNER_PRS       "off" stops the runner opening the epic's draft PR
+//	                      (default on: gh + ghapp-token, docs/github-access.md)
 //	JARVIS_DATA_DIR       agent job store dir (default ~/.local/share/jarvis —
 //	                      the same store plane-bridge writes into)
 //	SUNSHINE_ENDPOINT / STEAM_ENDPOINT  optional extras for the game
@@ -35,6 +37,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -152,6 +155,29 @@ func run(log *slog.Logger) error {
 		Caps: taskrunner.NewQueueCapabilityClient(conn),
 		Log:  log,
 	}
+	// Epic PRs (C3): a draft PR per epic branch, opened after the first
+	// pushed task and marked ready when every task is Done.
+	// TASK_RUNNER_PRS=off turns it off.
+	if !strings.EqualFold(envOr("TASK_RUNNER_PRS", "on"), "off") {
+		runner.PRs = taskrunner.GHPRClient{Repo: repo}
+	}
+
+	// Cloud lane (C3): cloud models run as one-shot Claude Code
+	// sessions — the agent-cloud lane's proven path (docs/work-board/
+	// NOTES.md). Enabled when the claude binary is on PATH and the
+	// Anthropic key is set; TASK_RUNNER_CLOUD=off forces it off, and a
+	// missing binary/key only disables the lane, never the runner.
+	if !strings.EqualFold(envOr("TASK_RUNNER_CLOUD", "on"), "off") {
+		cloudBin := envOr("TASK_RUNNER_CLAUDE_BIN", "claude")
+		if _, err := exec.LookPath(cloudBin); err != nil || os.Getenv("ANTHROPIC_API_KEY") == "" {
+			log.Warn("cloud lane disabled (no claude binary or ANTHROPIC_API_KEY)", "bin", cloudBin)
+		} else {
+			runner.CloudHarness = func(model string) taskrunner.Harness {
+				return taskrunner.ClaudeCLI{Model: model, Bin: cloudBin, Log: log}
+			}
+			log.Info("cloud lane enabled (one-shot Claude Code sessions)", "bin", cloudBin)
+		}
+	}
 
 	// Settle the job's store entry from the run result. A missing entry
 	// (the bridge ingest has not landed) is created first, so the store
@@ -242,6 +268,24 @@ func run(log *slog.Logger) error {
 	// wedge the lane. The watcher always runs — Steam games are
 	// detected via a /proc-cmdline scan, Sunshine over /proc or its API,
 	// NVENC utilization the fallback; the endpoints are optional extras.
+	// The GPU lane is paused while a game holds the 4090 OR a needs-brain
+	// cloud job holds (or has reserved) the brain (agentjob brain-hold,
+	// docs/agent-lanes.md); it resumes only when neither is true, so one
+	// condition ending never reopens the lane under the other. A card
+	// already running is not interrupted.
+	gate := &gpuGate{lw: lw, log: log}
+	go func() {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				gate.setBrain(store.BrainHolder(time.Now()))
+			}
+		}
+	}()
 	streamCh := make(chan streamwatcher.StateChange, 1)
 	streamWatcher := streamwatcher.New(streamwatcher.Config{
 		SunshineEndpoint: os.Getenv("SUNSHINE_ENDPOINT"),
@@ -253,12 +297,12 @@ func run(log *slog.Logger) error {
 			switch {
 			case change.Stream.IsGame():
 				log.Info("game stream started — pausing the GPU location queue", "stream", change.Stream)
-				lw.Pause(queue.JobsGPUQueue)
+				gate.setGame(true)
 			case change.Stream != streamwatcher.NoStream:
 				log.Info("desktop stream started — the GPU location queue stays open (NVENC only)", "stream", change.Stream)
 			default:
-				log.Info("stream ended — resuming the GPU location queue")
-				lw.Resume(queue.JobsGPUQueue)
+				log.Info("stream ended — the GPU location queue may resume")
+				gate.setGame(false)
 			}
 		}
 	}()

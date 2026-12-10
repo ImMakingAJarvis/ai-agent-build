@@ -31,6 +31,10 @@ background (the highest non-empty queue is always unpaused). Text jobs
 run on the model `pickModel` chooses; `image` messages become photo-tagged
 agent jobs; `plan_epic`/`replan_epic` jobs run the Plan → Decompose →
 Review pipeline (`prompts/`, `config/models.yaml`) and deliver to Plane.
+A decompose (or review) reply whose task descriptions are under 200
+characters or only point at the plan ("Job 2a of the plan") is rejected
+and retried (`planworker.CheckDescriptions`): every task card carries its
+full brief, with line breaks kept as `<br>`.
 `enqueue` is the test-publish CLI. Not the same queue as the agentjob
 store that agent-run pulls from (docs/system-frame.md §4.2).
 
@@ -42,10 +46,13 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
 ## Configuration
 
-- Compose env: `ENGINE_URL`, `IGPU_URL`, `RABBITMQ_URL`,
+- Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
+  `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `RABBITMQ_URL`,
   `WORKER_MODELS_FILE=/config/models.yaml`, `WORKER_PROMPTS_DIR`,
   `WORKER_REPO_ROOT`, `DASHBOARD_ADDR`; `env_file: agent.env`.
-- Mounts the repo's `config/`, `prompts/` and the repo itself read-only.
+- Mounts the repo's `config/`, `prompts/` and the repo itself read-only,
+  plus the brain key file at `/opt/strata-key/strata-api-key` (host
+  `/var/lib/jarvis/engine`, ro).
 
 ## Data
 
@@ -62,6 +69,11 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
     docker logs --tail 20 jarvis-worker
     enqueue --type=fix --id=check-$(date +%s) --prompt="Say ok"   # then watch the log
+    # consumer survival across a broker restart:
+    rabbitmqctl -q list_queues name consumers  # (or management API) shows 1
+    # consumer on voice/fix/image/coding/background; after
+    # `docker restart jarvis-rabbitmq` the worker logs "re-subscribed
+    # after reconnect" per queue and the consumer counts return.
 
 ## Failure modes
 
@@ -69,3 +81,8 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 - Spoke the Ollama API to a llama.cpp engine (fixed 2026-10-29, PR #113).
 - A local planner only runs when the engine's GGUF basename matches the
   registry id (open since 2026-11-02, "D1 naming gap").
+- Went silent after a broker restart: the consume loops exited on the
+  closed deliveries channels and never re-subscribed (2026-11-22, one
+  background job sat undelivered for a week). Fixed: a closed channel now
+  triggers `Consumer.resubscribe` — Reconnect + declare/bind/qos/consume —
+  backing off 5 s while the broker is down.

@@ -51,9 +51,13 @@ running round's inbox with a 👍 and is never answered by the chatbot.
 
 ## Configuration
 
-- Compose env: `ENGINE_URL`, `FALLBACK_ENGINE_URL`, `FALLBACK_MODEL`,
+- Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
+  `ENGINE_AUTH_FILE` (its Bearer key — Strata gates /v1/*),
+  `FALLBACK_ENGINE_URL`, `FALLBACK_MODEL`,
   `MEMORY_URL`, `JARVIS_REDIS`, `RABBITMQ_URL`, `ART_URL`,
   `ART_GALLERY_URL` (must be the LAN IP), `DASHBOARD_ADDR`, `JARVIS_CONF`.
+- Brain key file mounted at `/opt/strata-key/strata-api-key` (host
+  `/var/lib/jarvis/engine`, ro).
 - `env_file: ~/.config/jarvis/agent.env`; bot token in `discord.env`.
 - `pid: host` + procps in the image so the agent-run liveness check sees
   host processes.
@@ -94,3 +98,11 @@ container:
   unknown" (2026-11-17, PR #256). Hermes `enqueue_job` still reports
   success without a queue connection (noted in PR #256).
 - Stale image turned `!fullauto on` into a job (2026-11-04).
+- Stale container after the Strata cutover (2026-12-09): a chat container
+  created before ea3abf7 kept `ENGINE_URL=http://engine:11434`, and the
+  `engine` DNS name stopped existing when engine_cutover started Strata
+  with plain `docker run` → every LLM reply failed with
+  `lookup engine ... server misbehaving` → "my brain stumbled". Fix is a
+  redeploy (`docker compose build chat && docker compose up -d chat`)
+  from a compose that sets `ENGINE_URL=http://jarvis-engine:8080` +
+  `ENGINE_AUTH_FILE`; `docker restart` keeps the old env.

@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+#
+# agent-cloud: the cloud dispatch lane (docs/agent-lanes.md).
+#
+# Runs sonnet/opus jobs from the job store next to agent-run, so a paid
+# round no longer waits for a local round to end and the brain no longer
+# sits idle while a sonnet round runs. Before this, agent-run was the
+# only consumer and ran one round at a time on any driver: in the week
+# to 2026-11-30, 9.3 h of sonnet rounds never overlapped a single local
+# round.
+#
+# Only active when AGENT_LANES=split (agent.env). agent-run then takes the
+# local lane (`jarvis-jobs next -lane local`) and this loop the cloud lane
+# (`jarvis-jobs next -lane cloud`). Without the setting this loop idles
+# and agent-run takes every job, exactly as before.
+#
+# Full auto only: the cloud lane never asks "who runs it?" — the job's
+# spec driver decides. It runs when the full_auto flag is on and the
+# no-cloud file is absent. Each round:
+#   - runs under its own NoBrakes marker (nobrakes:running:cloud), so one
+#     cloud round and one local round can be in flight at once;
+#   - polls its own signal files ($JARVIS_CONF/lanes/cloud/); the
+#     dashboard Stop button finds the lane from the job state;
+#   - runs in its own checkout (AGENT_CLOUD_CHECKOUT, a detached worktree
+#     of the agent's repo at origin/main), so it never edits the files a
+#     local round is editing. Anything a previous round left uncommitted
+#     is stashed, never deleted.
+# A job tagged needs-brain (benches, gates, pilots that drive the brain)
+# runs only while no local round runs, and holds the local lane off until
+# it ends (`jarvis-jobs run -lane cloud` takes the brain-hold marker).
+#
+# "Credit balance is too low" turns the paid drivers off (touches
+# $JARVIS_CONF/no-cloud), puts the job back in the queue and tells the
+# owner once — instead of failing every queued sonnet job in turn (118
+# instant failures on 2026-11-30).
+#
+# Env: AGENT_LANES (split to enable), AGENT_CLOUD_REPO (default
+# ~/ai-agent-build), AGENT_CLOUD_CHECKOUT (default ~/ai-agent-build-cloud),
+# AGENT_CLOUD_POLL (idle poll seconds, default 30).
+
+set -uo pipefail
+
+CONF="${JARVIS_CONF:-$HOME/.config/jarvis}"
+DATA="${JARVIS_DATA_DIR:-$HOME/.local/share/jarvis}"
+REPO="${AGENT_CLOUD_REPO:-$HOME/ai-agent-build}"
+WT="${AGENT_CLOUD_CHECKOUT:-$HOME/ai-agent-build-cloud}"
+POLL="${AGENT_CLOUD_POLL:-30}"
+LANE_DIR="$CONF/lanes/cloud"
+
+notify() { jarvis-discord notify "$1" || true; }
+log() { echo "==> $(date '+%F %T') cloud: $*"; }
+
+mkdir -p "$LANE_DIR"
+
+# prepare_checkout puts the lane's checkout at a fresh origin/main.
+prepare_checkout() {
+  if [[ ! -e "$WT/.git" ]]; then
+    git -C "$REPO" fetch -q origin || return 1
+    git -C "$REPO" worktree add -q --detach "$WT" origin/main || return 1
+  fi
+  git -C "$WT" fetch -q origin || return 1
+  if [[ -n "$(git -C "$WT" status --porcelain)" ]]; then
+    git -C "$WT" stash push -u -q -m "agent-cloud: left by a previous round $(date -u +%FT%TZ)" || return 1
+    log "stashed leftovers of a previous round in $WT (git stash list)"
+  fi
+  git -C "$WT" checkout -q --detach origin/main
+}
+
+job_status() { jarvis-jobs list 2>/dev/null | awk -v id="$1" '$2 == id {print $1}'; }
+
+credits_out() {
+  grep -qi "credit balance is too low" "$DATA/jobs/$1/output.txt" 2>/dev/null
+}
+
+idle_note=""
+idle() {  # $1 = reason; logged once per change, then sleep
+  if [[ "$1" != "$idle_note" ]]; then log "idle: $1"; idle_note="$1"; fi
+  sleep "${2:-$POLL}"
+}
+
+start_fail_n=0
+while :; do
+  if [[ "${AGENT_LANES:-}" != split ]]; then idle "AGENT_LANES is not split (agent-run takes cloud jobs)" 300; continue; fi
+  if [[ -f "$CONF/no-cloud" ]]; then idle "paid drivers are off ($CONF/no-cloud)" 60; continue; fi
+  if [[ "$(jarvis-jobs fullauto 2>/dev/null || echo off)" != on ]]; then idle "full auto is off" 60; continue; fi
+
+  next=$(jarvis-jobs next -lane cloud 2>/dev/null) || { idle "no ready cloud job"; continue; }
+  job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
+  d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p')
+  [[ "$d" =~ ^(sonnet|opus)$ ]] || d=sonnet
+  if ! prepare_checkout; then idle "could not prepare $WT" 60; continue; fi
+  idle_note=""
+
+  log "job $job_id on $d"
+  rm -f "$LANE_DIR/restart-signal" "$LANE_DIR/stop-signal" "$LANE_DIR/pause-signal"
+  t0=$(date +%s)
+  (cd "$WT" && jarvis-jobs run "$job_id" -driver "$d" -round "cloud-$t0" -lane cloud -auto); status=$?
+  if (( status == 3 )); then
+    # Another cloud round holds the lane marker, or the job needs the
+    # brain and a local round is running: it stays ready.
+    idle "$job_id held (lane busy or brain in use)"
+    continue
+  fi
+  st=$(job_status "$job_id")
+  log "job $job_id $st (exit $status, $(( $(date +%s) - t0 ))s)"
+
+  if [[ "$st" == failed ]] && credits_out "$job_id"; then
+    touch "$CONF/no-cloud"
+    jarvis-jobs requeue "$job_id" >/dev/null 2>&1 || true
+    notify "Cloud lane: the Anthropic credit balance is too low. Paid drivers are off (touched no-cloud) and ${job_title} is back in the queue. Top up, then: rm $CONF/no-cloud"
+    continue
+  fi
+  if [[ "$st" == failed ]]; then
+    if [[ "$(jarvis-jobs keepgoing 2>/dev/null || echo off)" == on ]]; then
+      jarvis-jobs failnote "$job_id" || true
+    else
+      jarvis-jobs autopause "$job_id" || true
+    fi
+  fi
+  # A round that ends within 30 s and leaves the job ready never really
+  # started: back off 30 s, 60 s, ... up to 10 min (as agent-run does).
+  if (( $(date +%s) - t0 < 30 )) && [[ "$st" == ready ]]; then
+    start_fail_n=$((start_fail_n + 1))
+    backoff=$((30 * start_fail_n)); (( backoff > 600 )) && backoff=600
+    log "$job_id did not start; retry in ${backoff}s"
+    sleep "$backoff"
+  else
+    start_fail_n=0
+  fi
+done

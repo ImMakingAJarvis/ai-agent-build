@@ -24,12 +24,19 @@ depends_on:
 the round runner: it builds the round prompt and runs the driver. Run
 order is class (fix → build → background, re-orderable) then priority
 then age; photo-tagged jobs run as code (`jarvis-photo`), not as a model
-round. `jarvis-notes` keeps the done/system/asked notes and pushes them
+round. `next` holds think-tagged jobs while any job is stalled in
+`waiting` past its wake deadline (`Store.StalledWaiting`) — the loop
+idles and the stall is surfaced instead of burning hours on idle filler
+while real work sits parked (chat-1795918219-4739). `jarvis-notes` keeps the done/system/asked notes and pushes them
 into memory.
 
 ## Interfaces
 
-- `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message`
+- `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
+- `next -lane local|cloud`, `run -lane cloud`: split dispatch lanes
+  (docs/agent-lanes.md); a lane has its own NoBrakes marker
+  (`nobrakes:running:<lane>`) and signal dir; tag `needs-brain` keeps a
+  cloud bench/gate exclusive with local rounds (`brain-hold` marker).
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - Statuses: ready, claimed, running, waiting, parked, done, failed, skipped.

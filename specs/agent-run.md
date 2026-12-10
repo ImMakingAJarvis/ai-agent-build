@@ -39,7 +39,13 @@ RESUME blocks when the job was parked or preempted).
 
 ## Interfaces
 
+- With `AGENT_LANES=split` it takes only local-lane jobs
+  (`jarvis-jobs next -lane local`); `agent-cloud` runs sonnet/opus jobs
+  beside it (docs/agent-lanes.md). Unset: it takes every job, as before.
 - Drivers: `local` (brain), `igpu`, `sonnet`, `opus`, `superagent`.
+  While `~/.config/jarvis/no-cloud` exists, the paid drivers are off:
+  a sonnet/opus dispatch is remapped to `local` with a Discord note,
+  and the supervised "Who runs it?" question hides the Sonnet button.
 - Hooks in `.claude/settings.json`: notes Stop hook, owner-message hook
   (PreToolUse + Stop), brain-guard hook (PreToolUse, Bash),
   context-window guard hook (PreToolUse, all tools — measures the prompt
@@ -53,10 +59,26 @@ RESUME blocks when the job was parked or preempted).
 
 - Unit `EnvironmentFile`: `~/.config/jarvis/agent.env`; drop-ins in
   `systemd/agent-run.service.d/` (effort, output tokens).
+- `ANTHROPIC_API_KEY` in `agent.env` authenticates the paid drivers
+  (sonnet/opus run the `claude` binary with it; the unit reads the file
+  once at start). The value is the Claude API key secret in the store —
+  `Claude-API-Key-<id>` in `jarvis-secrets list` (the id changes when the
+  secret is re-added), read with `jarvis-secrets get <name>`. After a
+  rotation: put the new value in the `ANTHROPIC_API_KEY=` line of
+  `agent.env`, then `agent-run-restart` (it defers to after the running
+  round) so the unit re-reads the file.
 - Briefs: `~/.config/jarvis/stage3-<driver>.txt`, written by
   `bootstrap.sh` (the source of truth for their text).
 - Standing instructions: repo `CLAUDE.md` + `~/.claude/CLAUDE.md`
   (installed from `docs/agent-claude.md` by `scripts/install_claude_md.sh`).
+- `~/.config/jarvis/no-cloud` — while this file exists, cloud (paid-API)
+  drivers are off (owner 2026-11-30: "stop running jobs on Sonnet. Only
+  local for the time being"). The loop remaps a sonnet/opus dispatch to
+  `local` (full auto: spec or last-round driver; supervised: a typed
+  "sonnet" answer) and drops the Sonnet button from the "Who runs it?"
+  question. Read on every loop iteration, so removing the file re-enables
+  the paid drivers on the next iteration — no rebuild, and an
+  `agent-run-restart` only matters for a question already on Discord.
 
 ## Data
 
@@ -87,6 +109,10 @@ confirm the new text is in the prompt.
 
 ## Failure modes
 
+- Re-ran finished jobs in a loop (2026-11-29/30): jarvis-loopd's full
+  `Store.Recover` reset host rounds to ready mid-round (container PID
+  namespace), and finish read the ready as a `!restart`. ELR-135 ran ~65
+  sonnet rounds. Fixed in loopd (RecoverLoopClaims, PR #309).
 - Dispatched a sonnet-specced job on the local brain, which stopped its own
   engine (2026-11-04).
 - Re-dispatched into a dead engine 11 times (2026-11-04) — no circuit
@@ -103,3 +129,20 @@ confirm the new text is in the prompt.
   stderr line, and retries back off 30 s, 60 s, ... up to 10 min. The
   run's stderr is copied to `~/.config/jarvis/auto-run.err` and then to
   agent.log.
+- A rotated key left in the secret store but not in `agent.env`: paid
+  driver rounds died on their first API call with 401 "Invalid API key"
+  (2026-11-14, review job for PR #253; fixed 2026-11-24, job
+  chat-1795515224-5027 — env file updated from the Claude API key secret,
+  unit restarted via `agent-run-restart`). 2026-11-30 rotation (job
+  chat-1796080761-4d17): key re-rotated into `Claude-API-Key-9152027`;
+  agent.env, agent-run and the worker were already on the new value (old
+  key 401, new key 200), so no restart was needed — verified live.
+- A stale `driver:` line in a job body (the job was created by pasting a
+  prior `jarvis-jobs show` output) made the spec-driver extraction print
+  two lines; the `^(local|igpu|sonnet|superagent)$` check failed and a
+  sonnet-specced job silently fell back to the last round's driver —
+  local (2026-12-04, elr-bm-6-after-m6-v2, ELR-83). The `sed` pipelines
+  in `agent-run` (dispatch + the supervised-dispatch note) and the
+  running-rounds check in `jarvis-swap` now take only the first line
+  (`| head -1`): the resolved header `jarvis-jobs show` always prints
+  before the body.

@@ -123,14 +123,14 @@ type DashboardState struct {
 	Slots           []slots.SlotInfo `json:"slots"` // Engine parallel slots
 	Queues          []QueueDepth     `json:"queues"`
 	RecentJobs      []JobRecord      `json:"recent_jobs"`
-	AgentJobs       []agentjob.Job   `json:"agent_jobs"`      // build work: ready, claimed, running, done, failed
-	SlotQueues      []SlotQueue      `json:"slot_queues"`     // Currently-running jobs per slot
+	AgentJobs       []agentjob.Job   `json:"agent_jobs"`       // build work: ready, claimed, running, done, failed
+	SlotQueues      []SlotQueue      `json:"slot_queues"`      // Currently-running jobs per slot
 	TotalCost       float64          `json:"total_cost"`       // Running total of estimated costs for API jobs
 	TotalPowerCost  float64          `json:"total_power_cost"` // $ electricity for local jobs (sampled GPU power × $/kWh)
 	TotalKwh        float64          `json:"total_kwh"`        // Energy used by local jobs
 	APICount        int              `json:"api_job_count"`    // Number of API-dispatched jobs
 	LocalCount      int              `json:"local_job_count"`  // Number of local jobs
-	WorkerMessages  int              `json:"worker_messages"` // Owner messages waiting in the agent inbox
+	WorkerMessages  int              `json:"worker_messages"`  // Owner messages waiting in the agent inbox
 
 	// Agent-jobs panel view (HTML only): active work, capped waiting list,
 	// and the most recent finished jobs, so the 15s refresh stays small.
@@ -263,14 +263,15 @@ type Server struct {
 
 	// Machine panel (machine.go): the endpoints the panel probes for the
 	// loaded models, VRAM and the swap-window state file.
-	engineURL    string
-	igpuURL      string
-	artURL       string
-	nvidiaURL    string
-	resourcedURL string // measured-VRAM overlay (EVB-28)
-	swapLog      string
-	windowPath   string
-	httpClient   *http.Client
+	engineURL     string
+	engineAuthKey string // Bearer key for the Strata brain's /v1/* (empty = llama.cpp)
+	igpuURL       string
+	artURL        string
+	nvidiaURL     string
+	resourcedURL  string // measured-VRAM overlay (EVB-28)
+	swapLog       string
+	windowPath    string
+	httpClient    *http.Client
 
 	// Kafka shadow tile (kshadow.go): the parity report's sources and its
 	// 60s cache.
@@ -347,6 +348,9 @@ func New() *Server {
 	if engineURL == "" {
 		engineURL = "http://127.0.0.1:11434"
 	}
+	// Strata brain (2026-12-08): its /v1/* needs the Bearer key; the file is
+	// mounted read-only when present. Empty for the llama.cpp rollback.
+	engineAuthKey := loadEngineAuthKey(os.Getenv("ENGINE_AUTH_FILE"))
 	igpuURL := os.Getenv("IGPU_URL")
 	if igpuURL == "" {
 		igpuURL = "http://127.0.0.1:11435"
@@ -395,28 +399,29 @@ func New() *Server {
 	}
 
 	return &Server{
-		addr:         addr,
-		ollama:       models.NewClient(),
-		engineClient: engineClient,
-		historyPath:  historyPath,
-		amqpURL:      amqpURL,
-		authUser:     os.Getenv("DASHBOARD_USER"),
-		authPass:     os.Getenv("DASHBOARD_PASS"),
-		tmpl:         tmpl,
-		kanban:       initKanban(historyDir),
-		redis:        redisClient,
-		plans:        initPlans(historyDir),
-		secrets:      initSecrets(historyDir),
-		engineURL:    engineURL,
-		igpuURL:      igpuURL,
-		artURL:       artURL,
-		nvidiaURL:    nvidiaURL,
-		resourcedURL: resourcedURL,
-		swapLog:      filepath.Join(stateDir, "swap.log"),
-		windowPath:   filepath.Join(stateDir, "swap-window.json"),
-		httpClient:   &http.Client{Timeout: probeTimeout},
-		kafkaBrokers: kafkaBrokers,
-		kshadowState: kshadowState,
+		addr:          addr,
+		ollama:        models.NewClient(),
+		engineClient:  engineClient,
+		historyPath:   historyPath,
+		amqpURL:       amqpURL,
+		authUser:      os.Getenv("DASHBOARD_USER"),
+		authPass:      os.Getenv("DASHBOARD_PASS"),
+		tmpl:          tmpl,
+		kanban:        initKanban(historyDir),
+		redis:         redisClient,
+		plans:         initPlans(historyDir),
+		secrets:       initSecrets(historyDir),
+		engineURL:     engineURL,
+		engineAuthKey: engineAuthKey,
+		igpuURL:       igpuURL,
+		artURL:        artURL,
+		nvidiaURL:     nvidiaURL,
+		resourcedURL:  resourcedURL,
+		swapLog:       filepath.Join(stateDir, "swap.log"),
+		windowPath:    filepath.Join(stateDir, "swap-window.json"),
+		httpClient:    &http.Client{Timeout: probeTimeout},
+		kafkaBrokers:  kafkaBrokers,
+		kshadowState:  kshadowState,
 	}
 }
 
@@ -492,6 +497,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /", s.handleIndex)
 	mux.HandleFunc("GET /html/lightweight", s.handleLightweightHTML)
 	mux.HandleFunc("GET /html/machine", s.handleMachineHTML)
+	mux.HandleFunc("GET /kafka", s.handleKafkaPage)
 	mux.HandleFunc("GET /html/kafka-shadow", s.handleKafkaShadowHTML)
 	mux.HandleFunc("GET /html/jobs-section", s.handleJobsSectionHTML)
 	mux.HandleFunc("GET /html/recent-jobs", s.handleRecentJobsMore)
@@ -516,6 +522,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/owner-message", s.handleOwnerMessage)
 	mux.HandleFunc("POST /api/jobs/{id}/stop", s.handleJobStop)
 	mux.HandleFunc("GET /api/queue", s.handleQueue)
+	mux.HandleFunc("GET /api/workers", s.handleWorkers)
+	mux.HandleFunc("GET /html/workers", s.handleWorkersHTML)
 	mux.HandleFunc("POST /api/queue/reorder", s.handleQueueReorder)
 	mux.HandleFunc("POST /api/queue/band-order", s.handleQueueBandOrder)
 	mux.HandleFunc("POST /api/queue/edit", s.handleQueueEdit)

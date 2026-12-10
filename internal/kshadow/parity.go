@@ -52,6 +52,7 @@ type DryRunRow struct {
 	Inversions  int64     `json:"inversions"` // priority/FIFO violations (worker family)
 	WouldExpire int64     `json:"would_expire"` // simulated TTL expiries (janitor, plan §3.3)
 	Malformed   int64     `json:"malformed"`
+	Excluded    int64     `json:"excluded,omitempty"` // test/echo + plane background runs (not gated)
 	LastAction  string    `json:"last_action,omitempty"`
 	LastAt      time.Time `json:"last_at,omitempty"`
 }
@@ -73,6 +74,7 @@ func DryRunReportFromState(st *DryRunState, deadNew int64) *DryRunReport {
 		if c, ok := st.Families[f.Name]; ok {
 			row.Seen, row.Matched, row.Late, row.Stale = c.Seen, c.Matched, c.Late, c.Stale
 			row.Inversions, row.WouldExpire, row.Malformed = c.Inversions, c.WouldExpire, c.Malformed
+			row.Excluded = c.Excluded
 			row.LastAction, row.LastAt = c.LastAction, c.LastAt
 		}
 		row.Unmatched = row.Stale - row.Late

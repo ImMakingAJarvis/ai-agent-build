@@ -33,8 +33,8 @@ func TestLoadRealRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(f.Models) != 12 {
-		t.Fatalf("got %d models, want 12", len(f.Models))
+	if len(f.Models) != 13 {
+		t.Fatalf("got %d models, want 13", len(f.Models))
 	}
 	byID := make(map[string]Model, len(f.Models))
 	for _, m := range f.Models {
@@ -146,10 +146,13 @@ func TestLoadRealRegistry(t *testing.T) {
 		if !m.Enabled {
 			t.Error("claude-fable-5-1 should be enabled")
 		}
-		// Planner-only by design: offered in the plan: selector, and used
-		// only when an epic is explicitly labelled plan:claude-fable-5-1.
-		if len(m.Roles) != 1 || m.Roles[0] != "planner" {
-			t.Errorf("roles = %v, want [planner]", m.Roles)
+		// Planner by design: offered in the plan: selector, and runs an
+		// epic only when it is explicitly labelled plan:claude-fable-5-1
+		// (chat-1794348211-f033). Also an executor: the registry's
+		// default split executor — unlabeled run cards run on it until a
+		// local model is deep enough (owner knob, default_split_executor).
+		if len(m.Roles) != 2 || m.Roles[0] != "planner" || m.Roles[1] != "executor" {
+			t.Errorf("roles = %v, want [planner executor]", m.Roles)
 		}
 		if m.Location != "cloud" || m.Engine != "anthropic" {
 			t.Errorf("location/engine = %s/%s, want cloud/anthropic", m.Location, m.Engine)
@@ -338,9 +341,10 @@ func TestByRoleRealRegistry(t *testing.T) {
 	}{
 		// qwen3.8-flash-next and glm5.3-flash are planners but disabled,
 		// so they must not appear. claude-fable-5-1 is an enabled
-		// planner-only entry (opt-in cloud planner, chat-1794348211-f033).
+		// planner (opt-in cloud planner, chat-1794348211-f033) and the
+		// default split executor (default_split_executor).
 		{"planner", []string{"qwen3.8-27b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
-		{"executor", []string{"qwen3.8-27b"}},
+		{"executor", []string{"qwen3.8-27b", "claude-fable-5-1"}},
 		{"reviewer", []string{"claude-sonnet-5-5"}},
 	}
 	for _, tc := range cases {
@@ -403,5 +407,37 @@ func TestByRoleUnknownRole(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "unknown role") {
 		t.Fatalf("error %q does not mention unknown role", err)
+	}
+}
+
+// TestFileDefaultSplitExecutor: the owner knob (default_split_executor)
+// is parsed and must name a registry model.
+func TestFileDefaultSplitExecutor(t *testing.T) {
+	base := `models:
+  - id: local-x
+    display_name: Local X
+    location: local
+    engine: ollama
+    endpoint: http://localhost:1/v1
+    roles: [executor]
+    context_tokens: 1000
+    vram_gb: 4
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: gpu
+    fallback_location: cpu
+`
+	f, err := Parse([]byte(base + "default_split_executor: local-x\n"))
+	if err != nil {
+		t.Fatalf("Parse with a known knob: %v", err)
+	}
+	if f.DefaultSplitExecutor != "local-x" {
+		t.Fatalf("DefaultSplitExecutor = %q, want local-x", f.DefaultSplitExecutor)
+	}
+	if _, err := Parse([]byte(base + "default_split_executor: no-such-model\n")); err == nil ||
+		!strings.Contains(err.Error(), "default_split_executor") {
+		t.Fatalf("Parse with an unknown knob = %v, want a default_split_executor error", err)
 	}
 }

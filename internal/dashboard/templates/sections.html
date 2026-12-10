@@ -827,6 +827,64 @@ setInterval(function () { if (!qDragged && !qBusy && !qEditing) qLoad(false); },
 
 {{end}}
 
+{{define "workers-section"}}
+<!-- Workers: one row per driver (local, igpu, sonnet, opus, plus any other
+     driver with live work). Shows what the worker is running now, what it has
+     yielded and is waiting on, the ready jobs queued for it (run order — the
+     Queue section shows the full list), and how many it holds parked/paused.
+     The four model workers always show, even idle. Read-only: it refreshes
+     server-side like the other sections. -->
+<div class="section" id="workers">
+  <div class="section-title">Workers</div>
+  <p class="subtitle">What each model worker is running, has yielded, and has queued &mdash; sonnet &amp; opus share the <em>cloud</em> lane (agent-cloud, one round at a time); local, igpu and the rest run on the <em>local</em> lane (agent-run). Queues show the top of the run order; the full list is in <a href="#queue">Queue</a>.</p>
+  {{ if .Workers }}
+  <div class="worker-list">
+    {{ range .Workers }}{{ template "worker-row" . }}{{ end }}
+  </div>
+  {{ else }}
+  <div class="empty-state">No workers.</div>
+  {{ end }}
+</div>
+{{end}}
+
+{{define "worker-row"}}
+{{ $w := . }}
+<div class="worker{{ if or $w.Running $w.Waiting }} worker-active{{ end }}">
+  <div class="worker-name">{{ $w.Driver }} <span class="worker-lane lane-{{ $w.Lane }}">{{ $w.Lane }}</span></div>
+  <div class="worker-detail">
+    {{ if $w.Running }}
+    <div class="worker-line running">
+      <span class="w-icon" title="Running now">&#9654;</span>
+      {{ range $i, $j := $w.Running }}{{ if $i }}, {{ end }}<a href="/jobs/{{ $j.ID }}" title="{{ $j.ID }}">{{ $j.Title }}</a>{{ end }}
+      {{ with index $w.Running 0 }}{{ if .StartedAt }} <span class="w-since">since {{ .StartedAt }}</span>{{ end }}{{ end }}
+    </div>
+    {{ else }}
+    <div class="worker-line idle"><span class="w-icon">&#9675;</span> idle</div>
+    {{ end }}
+    {{ if $w.Waiting }}
+    <div class="worker-line waiting">
+      <span class="w-icon" title="Yielded, waiting on results">&#9203;</span>
+      waiting ({{ len $w.Waiting }}):
+      {{ range $i, $j := $w.Waiting }}{{ if $i }}, {{ end }}<a href="/jobs/{{ $j.ID }}" title="{{ $j.ID }}">{{ $j.Title }}</a>{{ end }}
+    </div>
+    {{ end }}
+    {{ if $w.Queue }}
+    <div class="worker-line queue">
+      <span class="w-icon" title="Ready, in run order">&#128203;</span>
+      queue ({{ len $w.Queue }}):
+      {{ range $i, $j := $w.Queue }}{{ if lt $i 3 }}{{ if $i }}, {{ end }}<a href="/jobs/{{ $j.ID }}" title="{{ $j.ID }}">{{ $j.Title }}</a>{{ end }}{{ end }}
+      {{ if $w.QueueExtra }} <span class="w-more">+{{ $w.QueueExtra }} more</span>{{ end }}
+    </div>
+    {{ else if not $w.Running }}
+    <div class="worker-line queueempty"><span class="w-icon">&#128203;</span> queue empty</div>
+    {{ end }}
+    {{ if $w.Held }}
+    <div class="worker-line held"><span class="w-icon" title="Parked or paused, out of the active queue">&#10074;&#10074;</span> held ({{ $w.Held }})</div>
+    {{ end }}
+  </div>
+</div>
+{{end}}
+
 {{define "plans-list"}}
 {{ if . }}
 <div class="table-wrap">

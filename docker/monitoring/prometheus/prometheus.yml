@@ -31,10 +31,18 @@ scrape_configs:
     static_configs:
       - targets: ["jarvis-worker:9101"]
 
+  # The brain engine. Since the 2026-12-08 Strata swap this is the Strata
+  # engine (container port 8080); metric names are vllm:* and strata:*,
+  # not llamacpp:*. Unlike /health, /metrics is Bearer-key gated, so the
+  # scrape sends the key from the read-only mount of the host key file.
+  # The target is the container_name, stable across recreations.
   - job_name: "llama_engine"
     metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/strata-key/strata-api-key
     static_configs:
-      - targets: ["jarvis-engine:11434"]
+      - targets: ["jarvis-engine:8080"]
 
   # All-time token cumulatives (jarvis_tokens_total), persisted across
   # engine restarts by the ledger container.

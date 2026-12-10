@@ -65,6 +65,14 @@ M2="${AGENT_STAGE2_MODEL:-sonnet}"
 notify() { jarvis-discord notify "$1" || true; }
 gpu_ok() { nvidia-smi -L >/dev/null 2>&1; }
 
+# Cloud (paid-API) drivers are off while $CONF/no-cloud exists — owner
+# 2026-11-30: "stop running jobs on Sonnet. Only local for the time
+# being." The loop remaps a sonnet/opus dispatch to local (with a Discord
+# note) and hides the Sonnet button from the "Who runs it?" question. The
+# flag is a file, read on every loop iteration: remove it to turn the
+# paid drivers back on (agent-run-restart only if a question is open).
+cloud_off() { [[ -f "$CONF/no-cloud" ]]; }
+
 # If the agent ran agent-reboot, the machine is shutting down and the
 # driver won't be loaded until it's back. Stop here without touching the
 # stage, so agent-resume carries on the same stage after boot.
@@ -315,6 +323,7 @@ round=0
 # start_fail_job/start_fail_n track the streak: the running note is posted
 # once per job, the failure once per streak, and the retry backs off.
 start_fail_job=""; start_fail_n=0
+cloud_remapped_job=""   # the job whose sonnet/opus→local remap was already announced
 while :; do
   # NoBrakes (2/6): read the Redis auto_mode flag on every iteration.
   # When it is on and today's nightly window is unprocessed, parked
@@ -324,7 +333,12 @@ while :; do
   jarvis-jobs nightly || true
 
   job_id=""; job_title=""
-  if next=$(jarvis-jobs next 2>/dev/null); then
+  # Split lanes (AGENT_LANES=split, docs/agent-lanes.md): this loop takes
+  # only local-lane jobs and scripts/agent-cloud runs the sonnet/opus ones
+  # beside it. Unset, this loop takes every job as before.
+  lane_args=()
+  [[ "${AGENT_LANES:-}" == split ]] && lane_args=(-lane local)
+  if next=$(jarvis-jobs next "${lane_args[@]}" 2>/dev/null); then
     job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
   fi
   # NoBrakes full auto mode: when the full_auto flag is on, run
@@ -348,11 +362,24 @@ while :; do
     # fall back to the driver of the last round (the $DRIVER file), then
     # local. Anything else — an empty file, "agent", a stale value —
     # normalizes to local.
-    d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p')
+    # First line only: the resolved header. A body can carry stale
+    # "driver:" lines (jobs created from a pasted `jarvis-jobs show`).
+    d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
     if ! [[ "$d" =~ ^(local|igpu|sonnet|superagent)$ ]]; then
       d=$(cat "$DRIVER" 2>/dev/null | tr -d '[:space:]')
     fi
     if ! [[ "$d" =~ ^(local|igpu|sonnet|superagent)$ ]]; then
+      d=local
+    fi
+    # Cloud off: a sonnet/opus dispatch (the spec driver, or the last
+    # round's driver) runs on the local brain instead. Announce the swap
+    # once per job — the start-failure backoff re-enters this branch and
+    # must not re-notify on every retry.
+    if cloud_off && [[ "$d" =~ ^(sonnet|opus)$ ]]; then
+      if [[ "$job_id" != "$cloud_remapped_job" ]]; then
+        notify "Cloud models are off (no-cloud flag): ${job_title} (${job_id}) is specced for the ${d} driver — running on local instead."
+        cloud_remapped_job="$job_id"
+      fi
       d=local
     fi
     note=""
@@ -380,7 +407,12 @@ while :; do
     else
       if [[ -n "$job_id" ]]; then
         q="Next: $job_title ($job_id). Who runs it? You can also type instructions for this round."
-        choices="Local model,iGPU model,Sonnet,Super agent,Skip,Stop,Full auto,Auto mode,Keep going"
+        if cloud_off; then
+          # No Sonnet button while the no-cloud flag is set.
+          choices="Local model,iGPU model,Super agent,Skip,Stop,Full auto,Auto mode,Keep going"
+        else
+          choices="Local model,iGPU model,Sonnet,Super agent,Skip,Stop,Full auto,Auto mode,Keep going"
+        fi
       else
         q="No ready jobs in the queue. Type instructions, or Stop."
         choices="Stop,Full auto,Auto mode,Keep going"
@@ -402,7 +434,13 @@ $q"); then
                  [[ -n "$job_id" ]] && jarvis-jobs skip "$job_id"
                  msg="Skipped ${job_id:-nothing}."
                  continue ;;
-        sonnet)  d=sonnet; note="" ;;
+        sonnet)  if cloud_off; then
+                   # The button is hidden while cloud is off, but the owner
+                   # can still type it: honor the flag, not the request.
+                   d=local; note="Sonnet is off (no-cloud flag) — running on local."
+                 else
+                   d=sonnet; note=""
+                 fi ;;
         "igpu model"|igpu) d=igpu; note="" ;;
         "local model"|local) d=local; note="" ;;
         "super agent"|superagent) d=superagent; note="" ;;
@@ -454,7 +492,7 @@ $q"); then
       # dispatch diverges from it, say so — moe-bench-250 was specced for
       # sonnet but ran on local and stopped its own brain (2026-11-04).
       if [[ -n "$job_id" ]]; then
-        specd=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p')
+        specd=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
         if [[ "$specd" =~ ^(local|igpu|sonnet|superagent)$ && "$specd" != "$d" ]]; then
           notify "Note: ${job_title} is specced for the $specd driver, but this round runs on $d."
         fi

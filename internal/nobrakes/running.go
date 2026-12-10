@@ -30,6 +30,25 @@ const RunningKey = "nobrakes:running"
 // takeover is checked back against the key after the write, so two
 // contenders racing on the same stale marker cannot both win.
 func (s *Store) AcquireRunning(ctx context.Context, jobID string, alive func(string) bool) (string, bool, error) {
+	return s.AcquireRunningKey(ctx, RunningKey, jobID, alive)
+}
+
+// LaneRunningKey is the auto-run marker of one dispatch lane. The default
+// lane ("") keeps RunningKey, so a single agent-run behaves exactly as
+// before; the cloud lane (scripts/agent-cloud) holds its own marker
+// "nobrakes:running:cloud", so one auto round per lane can run at once —
+// a sonnet round no longer waits for a local round, and the reverse.
+func LaneRunningKey(lane string) string {
+	if lane == "" {
+		return RunningKey
+	}
+	return RunningKey + ":" + lane
+}
+
+// AcquireRunningKey is AcquireRunning on an explicit marker key
+// (LaneRunningKey).
+func (s *Store) AcquireRunningKey(ctx context.Context, key, jobID string, alive func(string) bool) (string, bool, error) {
+	RunningKey := key // shadow: the body below is the single-marker code
 	ok, err := s.client.SetNX(ctx, RunningKey, jobID, 0).Result()
 	if err != nil {
 		return "", false, err
@@ -81,6 +100,12 @@ func (s *Store) AcquireRunning(ctx context.Context, jobID string, alive func(str
 // can never clear a newer round's marker. A missing key (already
 // released, or wiped) is not an error.
 func (s *Store) ReleaseRunning(ctx context.Context, jobID string) error {
+	return s.ReleaseRunningKey(ctx, RunningKey, jobID)
+}
+
+// ReleaseRunningKey is ReleaseRunning on an explicit marker key.
+func (s *Store) ReleaseRunningKey(ctx context.Context, key, jobID string) error {
+	RunningKey := key
 	cur, err := s.client.Get(ctx, RunningKey).Result()
 	if errors.Is(err, redis.Nil) {
 		return nil

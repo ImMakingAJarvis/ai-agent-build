@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 )
 
 // Harness edits files in a working directory according to a prompt. Aider
@@ -69,7 +71,13 @@ func (a Aider) Run(ctx context.Context, dir string, prompt string, files []strin
 	}
 	key := a.APIKey
 	if key == "" {
-		key = "sk-local"
+		// The local engines ignored any key (aider requires one); the
+		// Strata brain (2026-12-08) enforces its Bearer key, so use the
+		// real one when it is present.
+		key = models.AuthKey()
+		if key == "" {
+			key = "sk-local"
+		}
 	}
 	timeout := a.Timeout
 	if timeout == 0 {
@@ -127,6 +135,83 @@ func (a Aider) Run(ctx context.Context, dir string, prompt string, files []strin
 	return nil
 }
 
+// ClaudeCLI runs a cloud model as a one-shot Claude Code session — the
+// proven path of the agent-cloud lane (docs/work-board/NOTES.md), not the
+// local aider endpoint: one `claude -p` invocation in the task worktree,
+// the prompt on stdin, edits through Claude Code's own tools. The harness
+// contract holds: it must not commit (the prompt says so); the runner
+// commits when the check passes.
+type ClaudeCLI struct {
+	// Model is the registry id (claude-fable-5-1, claude-sonnet-5-5, …)
+	// passed as --model.
+	Model string
+	// Bin is the claude executable; the default is "claude" on PATH.
+	Bin string
+	// Timeout bounds the whole session. Zero means DefaultClaudeTimeout.
+	Timeout time.Duration
+	// Log receives progress lines; nil is fine.
+	Log *slog.Logger
+}
+
+// DefaultClaudeTimeout bounds one cloud session: split cards are minutes
+// of work, the bound is a safety net for a wedged session.
+const DefaultClaudeTimeout = 45 * time.Minute
+
+// claudeArgs builds the one-shot invocation; factored out for tests.
+func claudeArgs(model string) []string {
+	return []string{"--model", model, "--dangerously-skip-permissions", "-p"}
+}
+
+func (c ClaudeCLI) Run(ctx context.Context, dir string, prompt string, files []string) error {
+	if c.Model == "" {
+		return fmt.Errorf("claude: no model")
+	}
+	bin := c.Bin
+	if bin == "" {
+		bin = "claude"
+	}
+	t := c.Timeout
+	if t <= 0 {
+		t = DefaultClaudeTimeout
+	}
+	cctx, cancel := context.WithTimeout(ctx, t)
+	defer cancel()
+
+	// The prompt rides stdin (`claude -p < prompt.md`): the prompt is a
+	// file by contract (plan page + notes + task), and argv is the wrong
+	// place for it.
+	scratch, err := os.MkdirTemp("", "taskrunner-claude-")
+	if err != nil {
+		return fmt.Errorf("claude: scratch dir: %w", err)
+	}
+	defer os.RemoveAll(scratch)
+	msgFile := filepath.Join(scratch, "prompt.md")
+	if err := os.WriteFile(msgFile, []byte(prompt), 0o644); err != nil {
+		return fmt.Errorf("claude: prompt file: %w", err)
+	}
+	pf, err := os.Open(msgFile)
+	if err != nil {
+		return fmt.Errorf("claude: prompt file: %w", err)
+	}
+	defer pf.Close()
+
+	cmd := exec.CommandContext(cctx, bin, claudeArgs(c.Model)...)
+	cmd.Dir = dir
+	cmd.Env = os.Environ()
+	cmd.Stdin = pf
+	out, err := cmd.CombinedOutput()
+	if c.Log != nil {
+		c.Log.Info("claude session finished", "dir", dir, "model", c.Model, "err", err)
+	}
+	if err != nil {
+		if cctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("claude: session timed out after %s", t)
+		}
+		return fmt.Errorf("claude: %v: %s", err, tail(string(out), 2000))
+	}
+	return nil
+}
+
 // servedModel asks an OpenAI-compatible /v1/models endpoint for the model
 // it serves. The local engines serve exactly one model; more than one is
 // ambiguous and refused (the runner must know which model it is paying
@@ -135,6 +220,11 @@ func servedModel(ctx context.Context, endpoint string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(endpoint, "/")+"/models", nil)
 	if err != nil {
 		return "", fmt.Errorf("aider: %w", err)
+	}
+	// Strata brain guards /v1/models with its Bearer key; keyless engines
+	// (the iGPU helper) ignore the header.
+	if key := models.AuthKey(); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

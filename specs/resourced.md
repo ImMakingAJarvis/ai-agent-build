@@ -85,3 +85,7 @@ The installer covers the binary only; `jarvis-swap` deploys separately
   a loop (2026-11-19, PR #268).
 - An unidentified caller started the engine mid-game (2026-11-19, noted in
   PR #267).
+- The game window's steady-state brain check probed the engine's bare root
+  — llama.cpp answers 415 to it (Strata 401), so it always read "brain
+  down" (fixed 2026-12-08: it probes the keyless /health on the BRAIN_URL
+  base, default http://127.0.0.1:11434).

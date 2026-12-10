@@ -11,7 +11,7 @@ health: http://prometheus:9090/-/healthy
 docs: [docs/services.md]
 depends_on:
   - to: engine
-    why: "llama_engine job (llamacpp:* metrics)"
+    why: "llama_engine job (the brain's /metrics at jarvis-engine:8080 — strata:* on Strata, llamacpp:* on the llama.cpp rollback)"
   - to: node-exporter
     why: "host metrics"
   - to: nvidia-exporter
@@ -39,6 +39,11 @@ per-month buckets; the all-time token total lives in the token ledger).
 
 - `docker/monitoring/prometheus/prometheus.yml` (mounted). Scrape targets
   use **container names**, not compose aliases.
+- The brain job (`llama_engine`, jarvis-engine:8080) sends a Bearer key:
+  Strata gates `/metrics`. The key file is mounted read-only from
+  `/var/lib/jarvis/engine/strata-api-key` to `/etc/strata-key/` and
+  referenced via `authorization.credentials_file`. Without it the target
+  answers 401 and stays down.
 
 ## Data
 

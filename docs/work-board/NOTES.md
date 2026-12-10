@@ -758,6 +758,37 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
   catch-up; 03:03 — the new task-runner picked it up, the TST-3 card
   moved to In Progress, and the run started (the C1 loop end-to-end, the
   first Plane task executed by the loop).
+## ELR-69 (M9.2) — Plane as an event-synced UI: the board outbox (2026-11-30)
+
+- **Why:** on 2026-11-30 Plane answered 429 most of the day (one bot API
+  key shared by every service, per-key limit). Each `jarvis-board` call
+  in an agent round then waited out 30 s pauses until its 2-minute
+  timeout, so cards were not marked Done and finished jobs re-ran. The
+  label-sync retry storm that caused it was fixed in PR #311, but the
+  shared limit still produces an occasional 429.
+- **Decision (Nathan):** Plane is a view and assignment UI, not the source
+  of truth. The local job store is. Agent rounds never block on Plane.
+- **Outbound:** `internal/boardoutbox`. `jarvis-board comment|state|done`
+  and `internal/boardnote` (yield/wake comments, jarvis-mq mailbox
+  mirroring) append one JSON file per write to
+  `~/.local/share/jarvis/board-outbox/pending/`. Each file is staged in
+  `tmp/`, fsynced, then renamed. They exit 0 at once with no Plane call
+  and no Plane config needed. `--sync` / `JARVIS_BOARD_SYNC=1` keeps the
+  old direct path.
+- **Syncer:** one goroutine in plane-bridge. It delivers in order per
+  item, coalesces repeated state moves to the last, and treats a 429 as a
+  pause for the whole outbox until Retry-After. The client now parses
+  Retry-After, and `plane.Config.MaxRateAttempts: 1` returns the 429
+  instead of sleeping. A 4xx other than 429, or an unknown item/state,
+  goes to `dead/` with the error. Other failures stay pending with the
+  error and back off up to 10 min, then go to `dead/` after 72 h.
+  `/healthz` and `/metrics` on :8102 report the depth.
+- **Inbound:** unchanged (webhooks + catch-up).
+- **Reads:** `item`/`assign`/`describe` stay direct, with a short timeout
+  and no 429 retry loop. `link <PREFIX-n>` makes no call.
+- **Behaviour change:** an unknown state name no longer fails the CLI;
+  it is dead-lettered and shown by `jarvis-board outbox`.
+
 - ODO-36: Vendor frontend libraries — done 2026-12-01 (commit 8e8c5eb)
 - ODO-37: Implement web app shell and CSS — done 2026-12-01 (commit f327069)
 - ODO-39: Create PWA manifest — done 2026-12-01 (commit 51d4304)

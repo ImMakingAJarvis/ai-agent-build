@@ -17,8 +17,8 @@ depends_on:
     why: "records results and wakes waiting jobs in the store"
   - to: discord
     why: "notify listeners"
-  - to: plane
-    why: "yield/wake comments on board-mapped jobs"
+  - to: plane-bridge
+    why: "yield/wake comments on board-mapped jobs, queued in the board outbox (ELR-69) that the bridge delivers"
 ---
 
 ## Purpose
@@ -26,8 +26,14 @@ depends_on:
 EVB-14. Durable listener records ("when a message lands on queue Q, do
 A") — wake a waiting job, forward to another queue, or notify Discord. A
 wake peeks (does not consume) so the woken round reads the result itself.
-Times out waits whose deadline passed (reason `timeout`). Resubscribes
-after a broker restart.
+Times out waits whose deadline passed (reason `timeout`): the timeout
+pass scans EVERY waiting job in the store, not just the ones with a
+registered listener — a yield parks the job on a corr that may never
+arrive on a listener queue (a detached bench, a gate, an owner reply),
+and its `--wait-until` deadline must still fire. The listener's Timeout
+is only a fallback when the job carries no deadline, and its
+notify-on-timeout action only applies when the listener exists.
+Resubscribes after a broker restart.
 
 ## Interfaces
 
@@ -56,3 +62,11 @@ after a broker restart.
 
 - Nil connection after a failed reconnect → SIGSEGV on broker restart
   (fixed 2026-11-09, EVB-17).
+- Timeout pass keyed on listener files (fixed 2026-11-28,
+  chat-1795918219-4739): a job yielded without a live listener (a plain
+  `jarvis-jobs yield` on a detached-bench corr) was invisible to the
+  timeout pass — its deadline never fired and it parked for days while
+  its dependents sat dep-blocked and think jobs took the idle machine.
+  The pass now scans all waiting jobs; the picker additionally holds
+  think jobs while any job is stalled past its wake deadline
+  (Store.StalledWaiting, cmd/jarvis-jobs nextRunnable).

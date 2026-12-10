@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -131,6 +132,33 @@ func (sp Spec) WaitDeadline() time.Time {
 	return *sp.WaitUntil
 }
 
+// StalledWaiting returns every waiting job whose wake deadline has passed
+// but which the switchboard has not woken yet — the job is stuck (the
+// timeout pass is overdue or not running), and anything it blocks stays
+// blocked. The picker uses it to hold think-tagged jobs: while real work
+// is stalled, the machine should idle and surface the stall, not burn
+// hours on idle filler (chat-1795918219-4739). Jobs waiting with no
+// deadline at all are not stalled: they wait by design. (A park on an
+// owner reply whose deadline already passed is stalled on purpose — the
+// wake re-runs the round, which re-parks with a longer deadline.)
+func (s *Store) StalledWaiting(now time.Time) ([]Job, error) {
+	jobs, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	var out []Job
+	for _, j := range jobs {
+		if j.Status != Waiting {
+			continue
+		}
+		dl := j.WaitDeadline()
+		if !dl.IsZero() && now.After(dl) {
+			out = append(out, j)
+		}
+	}
+	return out, nil
+}
+
 // TagNightly marks a job for NoBrakes autonomous nightly execution. A
 // nightly-tagged job is stored parked (out of the active queue) and is
 // auto-enqueued — moved to ready — by the nightly gate when the Redis
@@ -154,6 +182,26 @@ const TagPhoto = "photo"
 // iGPU model without asking "Who runs it?" (scripts/agent-run). Full
 // auto needs no tag: it honors the spec driver on its own.
 const TagIGPUDirect = "igpu-direct"
+
+// TagThink marks a job as idle filler (docs/idle-work.md): the think queue
+// the top-up keeps at THINK_FLOOR, class background, priority -100. The
+// design promise is that `jarvis-jobs next` returns one only when nothing
+// else is ready. The picker enforces a stronger rule: a think job is held
+// while any non-think job is stalled in waiting past its wake deadline
+// (Store.StalledWaiting) — that is work the machine should be doing, and
+// thinking while it sits is exactly what the owner complained about
+// (chat-1795918219-4739, 2026-11-28: "you had ELR work, but you chose to
+// think instead").
+const TagThink = "think"
+
+// TagNeedsBrain marks a job that needs the brain (the 4090 engine) to
+// itself even though it runs on a cloud driver: benchmarks, gates and
+// pilots that drive or measure the local model (the ELR bench and gate
+// cards). With split lanes (docs/agent-lanes.md) the cloud lane runs such
+// a job only while no local round is running, and holds the local lane
+// off (the brain-hold marker) until it ends. A cloud job without the tag
+// runs in parallel with local work.
+const TagNeedsBrain = "needs-brain"
 
 // HasTag reports whether the spec carries tag.
 func (sp Spec) HasTag(tag string) bool {
@@ -198,6 +246,10 @@ type State struct {
 	// active queue; the sweep clears it and returns the job to ready as
 	// soon as no dependency is broken (the blocker was requeued or done).
 	DepBlock string `json:"dep_block,omitempty"`
+	// Lane is the dispatch lane that ran the current/last round ("" for
+	// the default agent-run lane, "cloud" for scripts/agent-cloud). Stop
+	// signals for a running job go to its lane's signal directory.
+	Lane string `json:"lane,omitempty"`
 }
 
 // Job is a spec plus its state.
@@ -383,6 +435,27 @@ func (s *Store) SetOrder(id, class string, priority int) error {
 	}
 	j.Class = class
 	j.Priority = priority
+	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+}
+
+// AddTag adds tag to a job's spec (job.json "tags") without touching its
+// state. Adding a tag the job already has is a no-op.
+func (s *Store) AddTag(id, tag string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	tag = strings.TrimSpace(tag)
+	if tag == "" || strings.ContainsAny(tag, ", \t\n") {
+		return fmt.Errorf("agentjob: bad tag %q", tag)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if j.HasTag(tag) {
+		return nil
+	}
+	j.Tags = append(j.Tags, tag)
 	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
 }
 

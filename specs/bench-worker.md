@@ -31,6 +31,10 @@ report.md + index.json in the out dir. Never touches the 4090.
 
 - `RABBITMQ_URL`, `RESOURCED_URL`, `CAPABILITIES_FILE`; `/dev/dri` for
   Vulkan; models from `/opt/jarvis-igpu` and the Ollama store (ro).
+- `ENGINE_AUTH_FILE` (brain key, `/opt/strata-key/strata-api-key`): the
+  `bench: live` default is the Strata brain `http://jarvis-engine:8080`,
+  and `benchmark_q6.py` sends the Bearer key on /v1/* and derives tok/s
+  from the usage counts (Strata has no llama.cpp `timings`).
 
 ## Data
 
@@ -46,4 +50,6 @@ report.md + index.json in the out dir. Never touches the 4090.
 
 ## Failure modes
 
-- None recorded since 2026-11-10.
+- `benchmark_q6.py` carried a syntax error from a 2026-11-30 merge (stray
+  usage lines outside the docstring) — every `bench: live` job died before
+  it ran; fixed 2026-12-08 together with the Strata key/timings support.

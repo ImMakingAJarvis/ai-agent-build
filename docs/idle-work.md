@@ -26,7 +26,12 @@ notes Nathan can react to in the morning, and it keeps the machine warm.
 
 ## The thought loop (built)
 
-- **Think jobs** are ordinary agent jobs with the `think` tag,
+- **Think jobs** are ordinary agent jobs with the `think` tag. The picker
+  holds them while any job is stalled in `waiting` past its wake deadline
+  (`jarvis-jobs next` prints a stderr line naming the stalled job and the
+  loop idles): stalled work is work the machine should be doing, and
+  thinking through it is the failure the owner caught on 2026-11-28
+  ("you had ELR work, but you chose to think instead").
   `class=background`, `priority=-100` (below every real job — verified:
   all existing priorities are ≥ 0), `driver=local`, `effort=low`.
   `jarvis-jobs next` therefore returns one only when nothing else is ready.

@@ -114,8 +114,8 @@ type machineWaiting struct {
 
 // MachineState is the body of the machine section (GET /html/machine).
 type MachineState struct {
-	Swap       string            `json:"swap"`        // "brain running" | "swap window open" | "brain down"
-	SwapTone   string            `json:"swap_tone"`   // ok | warn | bad
+	Swap       string            `json:"swap"`      // "brain running" | "swap window open" | "brain down"
+	SwapTone   string            `json:"swap_tone"` // ok | warn | bad
 	SwapDetail string            `json:"swap_detail,omitempty"`
 	Engines    []machineEngine   `json:"engines"`
 	VRAM       *machineVRAM      `json:"vram,omitempty"`
@@ -359,9 +359,52 @@ func (s *Server) getBody(url string) (string, error) {
 	return string(b), nil
 }
 
-// probeEngine asks one engine's /v1/models for its loaded model.
+// loadEngineAuthKey reads the brain's Bearer key (Strata, 2026-12-08): the
+// file named by ENGINE_AUTH_FILE, default the read-only mount of
+// /var/lib/jarvis/engine/strata-api-key. Empty when absent — the llama.cpp
+// rollback engine needs no key and ignores the header.
+func loadEngineAuthKey(path string) string {
+	if path == "" {
+		path = "/opt/strata-key/strata-api-key"
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// getBodyAuth is getBody with an optional Bearer token.
+func (s *Server) getBodyAuth(url, token string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	res, err := s.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET %s: status %d", url, res.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// probeEngine asks one engine's /v1/models for its loaded model. The brain
+// (Strata) answers OpenAI-style {"data":[{"id":...}]} behind a Bearer key;
+// the llama.cpp engines answer {"models":[{"name":...}]} with no key.
 func (s *Server) probeEngine(base string) (up bool, model string) {
-	body, err := s.getBody(base + "/v1/models")
+	body, err := s.getBodyAuth(base+"/v1/models", s.engineAuthKey)
 	if err != nil {
 		return false, ""
 	}
@@ -369,11 +412,20 @@ func (s *Server) probeEngine(base string) (up bool, model string) {
 		Models []struct {
 			Name string `json:"name"`
 		} `json:"models"`
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal([]byte(body), &out); err != nil || len(out.Models) == 0 {
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
 		return false, ""
 	}
-	return true, modelDisplayName(out.Models[0].Name)
+	if len(out.Models) > 0 {
+		return true, modelDisplayName(out.Models[0].Name)
+	}
+	if len(out.Data) > 0 {
+		return true, modelDisplayName(out.Data[0].ID)
+	}
+	return false, ""
 }
 
 // probeArt asks the art service's /health; it is only up in a photo window.
@@ -450,10 +502,10 @@ func (s *Server) probeResourced() *resourcedProbe {
 			Since      time.Time `json:"since"`
 		} `json:"leases"`
 		Window struct {
-			Open      bool          `json:"open"`
-			For       []string      `json:"for"`
-			OpenedAt  time.Time     `json:"opened_at"`
-			Reason    string        `json:"reason"`
+			Open      bool           `json:"open"`
+			For       []string       `json:"for"`
+			OpenedAt  time.Time      `json:"opened_at"`
+			Reason    string         `json:"reason"`
 			CapDepths map[string]int `json:"cap_depths"` // the tick's depth snapshot (EVB-30)
 		} `json:"window"`
 	}

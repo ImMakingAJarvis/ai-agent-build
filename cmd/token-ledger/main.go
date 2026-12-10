@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/tokenledger"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -182,7 +183,19 @@ func main() {
 }
 
 func fetch(client *http.Client, url string) (string, bool) {
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", false
+	}
+	// Strata serves /metrics behind the Bearer key and only emits the
+	// Prometheus text format when asked for via Accept (without it the
+	// body is one giant JSON blob). llama.cpp ignores both, so the
+	// headers are harmless for the rollback engine and the iGPU helper.
+	req.Header.Set("Accept", "application/openmetrics-text")
+	if key := models.AuthKey(); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", false
 	}

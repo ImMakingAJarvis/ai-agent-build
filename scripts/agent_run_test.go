@@ -111,6 +111,7 @@ type agentRunScenario struct {
 	afterAsk map[int][]agentRunJob // the queue once question N is answered
 	answers  []string              // checkpoint answers, in order ("stop" after)
 	fullAuto bool
+	noCloud  bool           // writes $CONF/no-cloud (paid drivers remapped to local)
 	runFail  map[string]int // job id -> how many of its starts fail (exit 2, still ready)
 }
 
@@ -184,6 +185,9 @@ func runAgentRun(t *testing.T, sc agentRunScenario) []string {
 		write(filepath.Join(stub, "runfail-"+id), strconv.Itoa(n)+"\n", 0o644)
 	}
 	write(filepath.Join(conf, "stage"), "3\n", 0o644)
+	if sc.noCloud {
+		write(filepath.Join(conf, "no-cloud"), "paid drivers off\n", 0o644)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -226,6 +230,7 @@ func indexOf(log []string, prefix string) int {
 var (
 	igpuDirectJob = agentRunJob{id: "chat-1", title: "igpu: restart the brain", driver: "igpu", tags: "igpu-direct"}
 	localJob      = agentRunJob{id: "j1", title: "a local job", driver: "local"}
+	sonnetJob     = agentRunJob{id: "s1", title: "a sonnet job", driver: "sonnet"}
 )
 
 // Supervised loop: an !igpu job is dispatched on the iGPU model without the
@@ -402,5 +407,60 @@ func TestAgentRunFullAutoReportsRecoveryAfterFailedStart(t *testing.T) {
 	}
 	if indexOf(log, "notify Full auto: a local job (j1) ran after 1 failed start(s) (exit 0).") < 0 {
 		t.Errorf("no recovery note:\n%s", all)
+	}
+}
+
+// Cloud off (owner 2026-11-30, "only local for the time being"): full auto
+// remaps a sonnet-specced job to the local brain and says so once.
+func TestAgentRunFullAutoRunsSonnetJobOnLocalWhenCloudOff(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:     []agentRunJob{sonnetJob},
+		queue:    []agentRunJob{sonnetJob},
+		fullAuto: true,
+		noCloud:  true,
+	})
+	runs := withPrefix(log, "run ")
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run s1 -driver local ") || !strings.HasSuffix(runs[0], "-auto") {
+		t.Fatalf("runs = %q, want s1 on the local driver as an auto round\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+	remaps := withPrefix(log, "notify Cloud models are off (no-cloud flag): a sonnet job (s1)")
+	if len(remaps) != 1 || !strings.Contains(remaps[0], "running on local instead") {
+		t.Errorf("remap notes = %q, want one explaining the sonnet→local swap:\n%s", remaps, strings.Join(log, "\n"))
+	}
+}
+
+// Without the flag the behavior is unchanged: full auto still honors a
+// sonnet spec (the remap is a switch, not a behavior change).
+func TestAgentRunFullAutoStillRunsSonnetWhenCloudOn(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:     []agentRunJob{sonnetJob},
+		queue:    []agentRunJob{sonnetJob},
+		fullAuto: true,
+	})
+	runs := withPrefix(log, "run ")
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run s1 -driver sonnet ") {
+		t.Fatalf("runs = %q, want s1 on the sonnet driver\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+	if indexOf(log, "notify Cloud models are off") >= 0 {
+		t.Errorf("no remap note is expected while cloud is on:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// Supervised loop with the flag set: a "Sonnet" answer (the button is
+// hidden, but the owner can still type it) runs on local, and the round's
+// note says why.
+func TestAgentRunSupervisedSonnetAnswerRunsLocalWhenCloudOff(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:    []agentRunJob{sonnetJob},
+		queue:   []agentRunJob{sonnetJob},
+		answers: []string{"Sonnet"},
+		noCloud: true,
+	})
+	runs := withPrefix(log, "run ")
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run s1 -driver local ") {
+		t.Fatalf("runs = %q, want s1 on the local driver\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+	if !strings.Contains(runs[0], "-note ") || !strings.Contains(runs[0], "no-cloud") {
+		t.Errorf("the round note must explain the remap: %q", runs[0])
 	}
 }

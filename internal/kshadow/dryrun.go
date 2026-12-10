@@ -74,6 +74,13 @@ type Family struct {
 	Suffix string
 	Bases  [][]string
 	Stale  time.Duration // before an unmatched would-do is counted stale
+	// ExcludeTopic / ExcludeID name traffic whose would-do is NOT expected
+	// to produce a matching real event, so gating on it would false-positive
+	// the 7-day gate: the mirror mirrors it faithfully (phase-1 parity
+	// covers its fidelity) but the downstream job event never fires under the
+	// envelope id. Prefix-matched against the topic name / the envelope id.
+	ExcludeTopic []string
+	ExcludeID    []string
 }
 
 // Families is the eight queue families in plan §5 cutover order.
@@ -85,9 +92,24 @@ func Families() []Family {
 		{Name: "review", Mode: matchDepth,
 			Static: []string{"review.sonnet", "review.opus", "review.fable", "review.local"}},
 		{Name: "mailboxes", Mode: matchAgent, Prefix: "agent.", Suffix: ".inbox", Stale: 30 * time.Minute},
-		{Name: "cap", Mode: matchEvent, Prefix: "cap.", Stale: 30 * time.Minute},
+		// cap: the echo/echotest capability and the per-run ephemeral
+		// test queues (capwp/capws/capwl-<ns>) are live-test traffic
+		// (capworker_live_test, jarvis-mq live tests) — a lightweight
+		// echo that does not emit a matching job.<cap>.* event, so it
+		// would false-positive the gate. Real capabilities (cap.vlm,
+		// cap.transcribe, …) stay gated.
+		{Name: "cap", Mode: matchEvent, Prefix: "cap.", Stale: 30 * time.Minute,
+			ExcludeTopic: []string{"cap.echo", "cap.echotest", "cap.capwp-", "cap.capws-", "cap.capwl-"}},
 		{Name: "flow", Mode: matchAgent, Prefix: "flow.", Stale: 30 * time.Minute},
-		{Name: "jobs", Mode: matchEvent, Static: []string{"jobs.gpu", "jobs.cpu", "jobs.igpu"}, Stale: 4 * time.Hour},
+		// jobs: plane-bridge background run_task jobs carry a run id
+		// (plane-run_task-<uuid>) as their envelope id but their real
+		// job event (if any) is keyed by the Plane item id, so the run-id
+		// would-do can never match. Their cutover fidelity is already
+		// proven by phase-1 parity (the mirror delivers exactly what the
+		// AMQP consumer consumed); agent-round jobs (envelope id == job
+		// id) stay gated.
+		{Name: "jobs", Mode: matchEvent, Static: []string{"jobs.gpu", "jobs.cpu", "jobs.igpu"}, Stale: 4 * time.Hour,
+			ExcludeID: []string{"plane-run_task-"}},
 		{
 			Name:  "worker",
 			Mode:  matchEvent,
@@ -138,6 +160,7 @@ type FamilyCounters struct {
 	Inversions  int64     `json:"inversions"` // priority/FIFO violations (worker family)
 	WouldExpire int64     `json:"would_expire"`
 	Malformed   int64     `json:"malformed"`
+	Excluded    int64     `json:"excluded,omitempty"` // test/echo + plane background runs (counted, not gated)
 	LastAction  string    `json:"last_action,omitempty"`
 	LastAt      time.Time `json:"last_at,omitempty"`
 }
@@ -473,6 +496,14 @@ func (d *DryRun) process(f Family, rec kafka.Message) {
 		d.note(f.Name, "malformed "+rec.Topic, now, func(c *FamilyCounters) { c.Malformed++ })
 		return
 	}
+	// Excluded traffic (test/echo caps, plane background runs): the mirror
+	// mirrors it faithfully (phase-1 parity) but its would-do is not
+	// expected to produce a matching real event, so gating on it would
+	// false-positive the 7-day gate. Count it, do not gate on it.
+	if excl(f, rec.Topic, id, m.ID) {
+		d.note(f.Name, "skip "+rec.Topic, now, func(c *FamilyCounters) { c.Excluded++ })
+		return
+	}
 	if f.Mode == matchDepth {
 		d.note(f.Name, "ok "+rec.Topic, now, nil)
 		return
@@ -500,6 +531,23 @@ func (d *DryRun) process(f Family, rec kafka.Message) {
 	}
 	d.mu.Unlock()
 	d.note(f.Name, "would-do "+rec.Topic+" "+jobID, now, nil)
+}
+
+// excl reports whether a record is excluded traffic: its topic name or
+// envelope id matches one of the family's prefix lists (see Family).
+func excl(f Family, topic, id, mid string) bool {
+	for _, p := range f.ExcludeTopic {
+		if strings.HasPrefix(topic, p) {
+			return true
+		}
+	}
+	for _, p := range f.ExcludeID {
+		if (id != "" && strings.HasPrefix(id, p)) ||
+			(mid != "" && strings.HasPrefix(mid, p)) {
+			return true
+		}
+	}
+	return false
 }
 
 // matchKey is the id the real side's event carries for this would-do:

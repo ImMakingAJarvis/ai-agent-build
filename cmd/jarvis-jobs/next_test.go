@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 )
@@ -213,5 +215,93 @@ func TestHealthUp(t *testing.T) {
 	}
 	if healthUp(deadURL + "/health") {
 		t.Error("connection refused should count as down")
+	}
+}
+
+// TestNextRunnableHoldsThinkWhileWorkStalled: while a non-think job is
+// stalled in waiting past its wake deadline, the picker holds the think job
+// (the only ready work) — the loop idles and the stderr line surfaces the
+// stall, instead of burning hours thinking through parked real work
+// (chat-1795918219-4739: "you had ELR work, but you chose to think
+// instead"). Once the stalled job is woken (the switchboard's timeout pass),
+// it outranks the think job and runs.
+func TestNextRunnableHoldsThinkWhileWorkStalled(t *testing.T) {
+	s, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-id", "thinkjob", "-title", "T thinkjob", "-priority", "-100", "-driver", "local", "-tags", "think"}
+	if err := cmdAdd(s, args, strings.NewReader("think")); err != nil {
+		t.Fatal(err)
+	}
+	brain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(brain.Close)
+	t.Setenv("JARVIS_BRAIN_URL", brain.URL)
+	t.Setenv("JARVIS_IGPU_URL", brain.URL)
+
+	// No stall: the think job is the only ready work and runs.
+	j, err := nextRunnable(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j == nil || j.ID != "thinkjob" {
+		t.Fatalf("no stalled work: nextRunnable got %v, want thinkjob", j)
+	}
+
+	// Real work parks with a wake deadline an hour back and the
+	// wake never fired (switchboard down or overdue): the job is stalled,
+	// and the think job is held while it sits.
+	seedWithDriver(t, s, "elrjob2", "local", 50)
+	if _, err := s.Claim("elrjob2", "r1", "local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStatus("elrjob2", agentjob.State{Status: agentjob.Running}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Yield("elrjob2", []string{"c1"}, time.Now().UTC().Add(time.Hour), "parked"); err != nil {
+		t.Fatal(err)
+	}
+	stallWaiting(t, s, "elrjob2")
+	j, err = nextRunnable(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j != nil {
+		t.Fatalf("stalled work waiting: nextRunnable got %v, want nil (think held)", j.ID)
+	}
+
+	// Woken by the timeout pass: the real job outranks think and runs.
+	if _, err := s.Wake("elrjob2", ""); err != nil {
+		t.Fatal(err)
+	}
+	j, err = nextRunnable(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j == nil || j.ID != "elrjob2" {
+		t.Fatalf("stalled work woken: nextRunnable got %v, want elrjob2", j)
+	}
+}
+
+// stallWaiting rewrites the job's job.json so its wake deadline is an hour
+// in the past: Yield refuses a past deadline (every waiting job must carry a
+// future one), so the overdue state is made after the fact — the same trick
+// the switchboard timeout tests use.
+func stallWaiting(t *testing.T, s *agentjob.Store, id string) {
+	t.Helper()
+	j, err := s.Get(id)
+	if err != nil {
+		t.Fatalf("get %s: %v", id, err)
+	}
+	past := time.Now().UTC().Add(-time.Hour)
+	j.Spec.WaitUntil = &past
+	b, err := json.Marshal(j.Spec)
+	if err != nil {
+		t.Fatalf("marshal spec %s: %v", id, err)
+	}
+	if err := os.WriteFile(filepath.Join(s.JobDir(id), "job.json"), b, 0o644); err != nil {
+		t.Fatalf("write job.json %s: %v", id, err)
 	}
 }

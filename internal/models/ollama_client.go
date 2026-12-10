@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -21,11 +22,38 @@ const (
 	defaultTimeout   = 120 * time.Second
 )
 
-// Client wraps HTTP calls to the local model engine (Ollama or
-// llama.cpp).
+// Client wraps HTTP calls to the local model engine (Ollama, llama.cpp
+// or Strata).
 type Client struct {
 	baseURL string
 	http    *http.Client
+	// authKey is the brain's Bearer key (Strata, 2026-12-08). Empty for
+	// keyless engines — llama.cpp and the iGPU helper ignore the header.
+	authKey string
+}
+
+// engineAuthKeyFile is the default brain key location: the host path,
+// readable by every host-side service (agent user). Containers mount the
+// same file elsewhere and name it with ENGINE_AUTH_FILE.
+const engineAuthKeyFile = "/var/lib/jarvis/engine/strata-api-key"
+
+// AuthKey returns the Bearer key for the brain engine, or "" when there
+// is none (llama.cpp engines need no key and ignore the header).
+// Precedence: ENGINE_AUTH_TOKEN (inline value), ENGINE_AUTH_FILE (path to
+// the key file), then the default host key file.
+func AuthKey() string {
+	if tok := os.Getenv("ENGINE_AUTH_TOKEN"); tok != "" {
+		return tok
+	}
+	path := os.Getenv("ENGINE_AUTH_FILE")
+	if path == "" {
+		path = engineAuthKeyFile
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 // NewClient creates an Ollama client pointing at the local instance.
@@ -43,6 +71,16 @@ func NewClient() *Client {
 	return NewClientWithBase(base)
 }
 
+// authorize adds the Bearer key to a /v1/* request when one is
+// configured. It is never sent to /api/* (Ollama-native) or /health
+// (keyless on Strata), so a missing key can only surface where the
+// engine actually demands it.
+func (c *Client) authorize(req *http.Request) {
+	if c.authKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.authKey)
+	}
+}
+
 // NewClientWithBase creates a client for the engine at baseURL — one
 // engine per registry endpoint (plan worker, B2).
 func NewClientWithBase(baseURL string) *Client {
@@ -58,6 +96,7 @@ func NewClientWithBaseTimeout(baseURL string, timeout time.Duration) *Client {
 		http: &http.Client{
 			Timeout: timeout,
 		},
+		authKey: AuthKey(),
 	}
 }
 
@@ -107,7 +146,10 @@ func (c *Client) Generate(model, prompt string) (*GenerateResponse, error) {
 			return nil, fmt.Errorf("decode generate response: %w", err)
 		}
 		return &gr, nil
-	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
+	// 401: Strata guards every unknown path with its Bearer check instead
+	// of answering 404 — same fallback, the /v1/* path carries the key.
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed ||
+		resp.StatusCode == http.StatusUnauthorized:
 		return c.llamaGenerate(model, prompt)
 	default:
 		b, _ := io.ReadAll(resp.Body)
@@ -126,7 +168,13 @@ func (c *Client) llamaGenerate(model, prompt string) (*GenerateResponse, error) 
 		return nil, fmt.Errorf("marshal completions request: %w", err)
 	}
 
-	resp, err := c.http.Post(c.baseURL+"/v1/completions", "application/json", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, c.baseURL+"/v1/completions", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("build completions request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	c.authorize(req)
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("POST /v1/completions: %w", err)
 	}
@@ -218,8 +266,9 @@ func (c *Client) UnloadModel(model string) error {
 		return fmt.Errorf("POST /api/generate (unload): %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
-		return nil // llama.cpp: model stays resident
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed ||
+		resp.StatusCode == http.StatusUnauthorized {
+		return nil // llama.cpp/Strata: model stays resident
 	}
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(resp.Body)
@@ -291,7 +340,8 @@ func (c *Client) ModelPS() ([]ModelInfo, error) {
 			return nil, fmt.Errorf("decode /api/ps: %w", err)
 		}
 		return out.Models, nil
-	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed ||
+		resp.StatusCode == http.StatusUnauthorized:
 		return c.llamaModelInfo()
 	default:
 		b, _ := io.ReadAll(resp.Body)
@@ -306,7 +356,12 @@ func (c *Client) ModelPS() ([]ModelInfo, error) {
 // SizeVRAM stays 0: the API does not report VRAM use (the dashboard's GPU
 // memory panel covers that).
 func (c *Client) llamaModelInfo() ([]ModelInfo, error) {
-	resp, err := c.http.Get(c.baseURL + "/v1/models")
+	req, err := http.NewRequest(http.MethodGet, c.baseURL+"/v1/models", nil)
+	if err != nil {
+		return nil, fmt.Errorf("build model list request: %w", err)
+	}
+	c.authorize(req)
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GET /v1/models: %w", err)
 	}
@@ -400,7 +455,13 @@ func (c *Client) Chat(model string, messages []ChatMessage) (string, error) {
 		return "", fmt.Errorf("marshal chat request: %w", err)
 	}
 
-	resp, err := c.http.Post(c.baseURL+"/v1/chat/completions", "application/json", bytes.NewReader(body))
+	httpReq, err := http.NewRequest(http.MethodPost, c.baseURL+"/v1/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("build chat request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	c.authorize(httpReq)
+	resp, err := c.http.Do(httpReq)
 	if err != nil {
 		return "", fmt.Errorf("POST /v1/chat/completions: %w", err)
 	}

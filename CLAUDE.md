@@ -101,7 +101,7 @@ Work that lives on Plane or between agents has its own channels:
 The work board is Plane at `http://111.1.2.222:8088` (workspace `jarvis`).
 **Board standard (2026-10-31, Nathan's call): one project per epic.**
 Each epic is its own Plane project with a short identifier prefix
-(currently E2E, TST, NBR, MOE, QDB, VCH, T2I, WBD — see
+(currently E2E, TST, NBR, MOE, QDB, VCH, T2I, WBD, GLM, RCL, EVB, DRY, WRD, CTX, REV, BWT, RAC, ODO, ELR, QW4 — see
 `docs/work-board/NOTES.md`); the epic is the project's epic work item
 (label `epic`) and its tasks live in the same project, parented to it.
 The project is named after the epic title, and `plane-epic` resolves an
@@ -146,6 +146,11 @@ there.
   item and leave the outcome as a model-prefixed comment:
 
       jarvis-board done T2I-3 "done: <what shipped> (PR #n)"
+
+  `comment`, `state` and `done` queue the write in the local board outbox
+  and return at once; plane-bridge delivers it to Plane (ELR-69: Plane is
+  a view, not the source of truth). `jarvis-board outbox` shows what is
+  still queued or was rejected; `--sync` waits for Plane's answer.
 
   A failed or stuck job goes to `Blocked` with the reason
   (`jarvis-board state T2I-3 Blocked "..."`) instead of being left
