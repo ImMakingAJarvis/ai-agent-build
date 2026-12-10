@@ -333,6 +333,52 @@ conversation, not the task's, and the task round must start clean. The
 router is a hint, not a gate — a failed or unparseable classify reply
 leaves the job on the default local model and the tick proceeds.
 
+## MCP — client and server (M9.5)
+
+loopd speaks the Model Context Protocol (JSON-RPC 2.0, protocol
+`2025-06-18`) in both directions, through one small stdlib-only codec
+in `runtime/mcp` (card m9-5a) — no external MCP dependency. The two
+roles:
+
+- **Client (stdio)** — every `mcp.servers` entry in the loopd config
+  names a local MCP server: a command to spawn. loopd spawns it over
+  stdio, completes the handshake (an `initialize` request, then the
+  `notifications/initialized` notification), calls `tools/list`, and
+  exposes every advertised tool as one of the runtime's own ops tools,
+  named `<server name>_<tool name>` (collision-safe across servers),
+  with the MCP tool's description and JSON Schema, class Normal.
+  Running the tool calls `tools/call` and maps the content text onto
+  the result — done with the text on success, failed when the tool
+  answers `isError` or the transport fails. A server that cannot be
+  spawned, fails the handshake or fails `tools/list` is logged and
+  skipped, never fatal — loopd starts with the tools it got.
+
+- **Server (HTTP)** — `POST /mcp`, behind the same bearer-token guard
+  as `/v1`, advertising exactly three tools, each reusing the same
+  calls the HTTP API makes:
+
+    1. **submit** — builds a `TaskRequest` and calls the same `Submit`
+       function `POST /v1/tasks` runs; answers the new task id.
+    2. **status** — reads the same store data the overview and task
+       pages use: with no id, the job counts and the running jobs;
+       with an id, the job's state plus its approvals, each with the
+       hash the approve tool needs.
+    3. **approve** — validates the decision hash and records it as
+       `mcp` through the store's `DecideApproval`, then acts on it
+       through the loop, exactly as
+       `POST /v1/tasks/{id}/approvals` does.
+
+  A worked call:
+
+      curl -s -X POST http://127.0.0.1:9110/mcp \
+        -H "Authorization: Bearer $(cat /run/loopd/token)" \
+        -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+             "params":{"name":"status","arguments":{}}}'
+
+  answers the counts and the running jobs as JSON text content. A
+  tool-level failure comes back inside a successful result with
+  `isError` set, not as a JSON-RPC error.
+
 ## Slots and the brain
 
 The brain is the one llama.cpp engine (`jarvis-engine`). A task's tick runs

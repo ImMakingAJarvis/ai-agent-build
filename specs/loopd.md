@@ -506,6 +506,58 @@ reason.
   devices, the single-model gate holds (while the loop's model is
   suspended, Step starts no tick and parks every ready job).
   Operations keep running.
+- MCP client role (M9.5, cards m9-5b, m9-5c, m9-5d, m9-5e): every
+  `mcp.servers` entry (Configuration) names a local MCP server loopd
+  spawns over stdio as a client — the daemon completes the MCP
+  handshake (an `initialize` request, then the `notifications/
+  initialized` notification, protocol `2025-06-18`), calls
+  `tools/list`, and exposes every advertised tool as one of the
+  runtime's own ops tools through `runtime/mcp.Adapter`: the spec name
+  is the server's `name` + `'_'` + the MCP tool name
+  (collision-safe across servers), the description and JSON Schema
+  come from the MCP tool, class Normal. Run calls `tools/call` and
+  maps the content text onto an `ops.Result` — done with the joined
+  text on success, failed with the error text when the tool answers
+  `isError` or the transport fails. A server that cannot be spawned,
+  fails the handshake or fails `tools/list` is logged and skipped,
+  never fatal; the spawned processes are closed before the daemon
+  exits.
+- MCP server role (M9.5, cards m9-5f, m9-5g, m9-5h): `POST /mcp` on
+  `loopd.listen`, mounted under the same bearer-token Guard as `/v1`
+  (the Guard runs before the handler, so `/mcp` needs the token
+  exactly like `/v1`; a non-POST method is 405). It answers JSON-RPC
+  2.0 MCP requests — `initialize`, `tools/list`, `tools/call`;
+  notifications are accepted with no reply — from `runtime/mcp.Server`
+  (codec card m9-5a), advertising exactly three tools, each reusing
+  the calls the HTTP API makes:
+  - `submit` — builds an `api.TaskRequest` (title required;
+    instructions, branch, workspace optional) and calls the deps'
+    `Submit`, the same function `POST /v1/tasks` runs, so a task
+    submitted over MCP takes the same workspace and routing path;
+    answers the new task id.
+  - `status` — no id: the job counts by state and the running jobs
+    (the store data `GET /v1/overview` builds); with an id: that job's
+    title, instructions and state plus its approvals, each with its id
+    and hash (the data `GET /v1/tasks/{id}` and
+    `GET /v1/tasks/{id}/approvals` use) — the hash an `approve` call
+    needs.
+  - `approve` — arguments `id`, `approval_id`, `decision`
+    (`approve`|`deny`), `hash` (the approval's stored hash, from the
+    status tool) and optional `note`; validates the hash through
+    `Store.DecideApproval` as `decided_by` `mcp`, then acts on a new
+    decision through `OnApprovalDecided` (the loop's
+    `HandleApprovalDecided`, as `POST /v1/tasks/{id}/approvals`
+    does); a second decision changes nothing (`changed:false`). A
+    wrong hash or an unknown id is an error that changes nothing.
+  Tool-level failures come back inside a successful result with
+  `isError` set (the error text as content); only an unknown tool or
+  bad params is a JSON-RPC error. Worked `tools/call`:
+
+      {"jsonrpc":"2.0","id":1,"method":"tools/call",
+       "params":{"name":"status","arguments":{}}}
+
+  with the bearer header answers 200 with the counts and the running
+  jobs as text content.
 
 ## Configuration
 
@@ -637,6 +689,18 @@ reason.
   only its non-empty action fields fill the decision. The default is
   no routes, so work falls through to the fast classifier and the
   default local model.
+- `mcp.servers` (M9.5, cards m9-5b, m9-5e) — the list of local MCP
+  servers loopd spawns as a client over stdio (Interfaces); each entry
+  is `name` (the handle every advertised tool is prefixed with —
+  non-empty, ASCII letters, digits, `-` and `_` only), `command` (the
+  program to spawn, non-empty), `args` (the command's arguments) and
+  `env` (extra environment variables in `KEY=VALUE` form; args and env
+  may be empty). `Validate` rejects an empty name, a name with a
+  character outside that set, an empty command and an `env` entry
+  without an `=`. Default empty: no external servers are spawned, and
+  a server that fails to spawn, handshake or `tools/list` is logged
+  and skipped, never fatal. The server side (`POST /mcp`, Interfaces)
+  needs no config.
 - The `devices` section of the registry file (cards m6-5a, m6-5d) —
   one entry per device: `id`, `engine` (the engine type, e.g.
   `llama.cpp`), `endpoint` (e.g. `http://127.0.0.1:11435`) and `slots`
