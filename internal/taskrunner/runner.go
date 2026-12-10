@@ -77,7 +77,8 @@ type Runner struct {
 	// NotesFile is appended with one line per Done card, relative to
 	// Repo. Empty means DefaultNotesFile.
 	NotesFile string
-	// Harness edits files (Aider in production, a fake in tests).
+	// Harness edits files (a loopd runtime task in production, a fake
+	// in tests).
 	Harness Harness
 	// CloudHarness, when set, returns the harness for a cloud card
 	// (location cloud): a one-shot Claude Code session per card (C3).

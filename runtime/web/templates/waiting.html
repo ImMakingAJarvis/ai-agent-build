@@ -1,0 +1,38 @@
+{{define "content"}}
+<main>
+{{if .APIError}}<div class="banner" id="api-error">Waiting data unavailable: {{.APIError}}</div>{{end}}
+{{range .Groups}}<section id="{{.Reason}}"><h2>{{.Heading}} ({{.Count}})</h2>
+{{if .Rows}}<table>
+<tr><th>Task</th><th>Waited</th><th>Snapshot</th><th class="num">Tokens</th><th class="num">Bytes</th><th>Tier</th></tr>
+{{range .Rows}}<tr><td class="mono">{{.ID}}{{if .Title}} — {{.Title}}{{end}}</td><td><time datetime="{{.DurationISO}}">{{.Duration}}</time></td><td class="mono">{{if .NoSnapshot}}—{{else}}{{.Snapshot}}{{end}}</td><td class="num">{{if .NoSnapshot}}—{{else}}{{.Tokens}}{{end}}</td><td class="num">{{if .NoSnapshot}}—{{else}}{{.Bytes}}{{end}}</td><td>{{if .NoSnapshot}}—{{else}}<span class="tag{{if .TierClass}} {{.TierClass}}{{end}}">{{.Tier}}</span>{{end}}</td></tr>
+{{end}}</table>
+{{else}}<p class="note">none</p>{{end}}</section>
+{{end}}
+<script>
+(function () {
+  // Card ELR-128: re-fetch the fragment on any event and swap <main>.
+  // The page works without this script — it only refreshes.
+  if (!window.EventSource || window.__waitingLive) return;
+  window.__waitingLive = true;
+  function refresh() {
+    fetch('/ui/waiting?fragment=1')
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+      .then(function (html) {
+        var d = document.createElement('div');
+        d.innerHTML = html;
+        var m = d.querySelector('main');
+        if (!m || !document.querySelector('main')) return;
+        m.querySelectorAll('script').forEach(function (s) { s.remove(); });
+        document.querySelector('main').replaceWith(m);
+      })
+      .catch(function () {});
+  }
+  var es = new EventSource('/ui/events');
+  ['tick', 'op.progress', 'op.done', 'approval.requested', 'approval.reminder', 'approval.decided'].forEach(function (t) {
+    es.addEventListener(t, refresh);
+  });
+  es.onmessage = refresh;
+})();
+</script>
+</main>
+{{end}}

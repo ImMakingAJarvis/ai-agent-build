@@ -78,6 +78,9 @@
 # reads it to know the window is open. Idempotent re-runs: `out` while the
 # window is open re-records the marker and re-flips jobs; `in` while the
 # brain is up just closes the maintenance window and clears the marker.
+# A successful `in` also resumes the loop's model through loopd (card
+# M6.3e) — `out` parked it before the window marker (M6.3d) — and keeps
+# the marker on a resume failure so the close is retried.
 set -u
 
 REPO="${SWAP_REPO:-/home/agent/ai-agent-build}"
@@ -92,10 +95,31 @@ BRAIN_KEY_FILE="${SWAP_BRAIN_KEY_FILE:-/var/lib/jarvis/engine/strata-api-key}"
 BRAIN_UNIT="${SWAP_BRAIN_UNIT:-jarvis-engine}"
 BRAIN_START_CMD="${SWAP_BRAIN_START_CMD:-docker start}"
 BRAIN_STOP_CMD="${SWAP_BRAIN_STOP_CMD:-docker stop}"
+# loopd — the event-loop runtime (specs/loopd.md). The M6.3 swap bracket
+# suspends and resumes the loop's model through its API (cards m6-2i and
+# m6-2j, docs/runtime/suspend.md) while the brain is out. loopd is
+# optional: a call that cannot reach it degrades to "no loop tasks to
+# park" and the old agent-job path stays.
+LOOPD_URL="${SWAP_LOOPD_URL:-http://127.0.0.1:9110}"
+LOOPD_TOKEN_FILE="${SWAP_LOOPD_TOKEN_FILE:-/run/loopd/token}"
+BRAIN_MODEL_ID="${SWAP_BRAIN_MODEL_ID:-brain}"
+SUSPEND_GRACE_MS="${SWAP_SUSPEND_GRACE_MS:-}"   # empty = loopd's suspend_grace_ms
 ART_URL="http://127.0.0.1:8120"
 BENCH_URL="http://127.0.0.1:8121"
-VOICE_ENGINE_URL="http://127.0.0.1:11436"   # the call engine (docs/voice-call.md)
+VOICE_ENGINE_URL="http://127.0.0.1:11436"   # the brain call engine (docs/voice-call.md)
 VOICE_ENGINE_LOAD_WAIT_S=900    # same 27B GGUF as the brain, 32K ctx
+# The voice call's conversational engine (docs/voice-call.md): "moshi" —
+# Kyutai's full-duplex speech-to-speech model (container jarvis-moshi,
+# :8124, ~16-18 GB bf16) — or "brain", the 27B on :11436 (STT->LLM->TTS).
+# The voice service reads the same value from ~/.config/jarvis/local.env
+# (compose env_file), so one file switches both sides.
+VOICE_CALL_ENGINE="${VOICE_CALL_ENGINE:-moshi}"
+if [[ -f "$HOME/.config/jarvis/local.env" ]]; then
+  _lce=$(sed -n 's/^VOICE_CALL_ENGINE=//p' "$HOME/.config/jarvis/local.env" | head -1)
+  [[ -n "$_lce" ]] && VOICE_CALL_ENGINE="$_lce"
+fi
+MOSHI_URL="http://127.0.0.1:8124"
+MOSHI_LOAD_WAIT_S=1200          # load + warmup; first window adds the ~15 GB HF download
 NOTIFY_CMD="${SWAP_NOTIFY_CMD:-jarvis-discord notify}"
 MAINTAIN_DEFAULT=4h
 VRAM_FREE_WANT_MB=12500     # art's min_free gate is 12 GB; leave headroom
@@ -128,6 +152,67 @@ http_probe() {
   local code
   code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' "$1/health" 2>/dev/null) || code=000
   echo "$code"
+}
+
+# loopd_call <suspend|resume> [grace_ms] — the shell half of the swap
+# bracket (card M6.3c): park or release the loop's model through loopd's
+# API (cards m6-2i and m6-2j, docs/runtime/suspend.md). POSTs
+# $LOOPD_URL/v1/models/$BRAIN_MODEL_ID/<verb> with the bearer token read
+# from $LOOPD_TOKEN_FILE into a variable (never logged); a suspend with a
+# grace_ms argument sends the body {"grace_ms":N}, otherwise loopd's
+# suspend_grace_ms applies. Prints the HTTP code. Return: 2xx -> 0; a
+# connection failure (000), a missing token file, or a 404 (not the
+# loop's model) -> "loopd not reachable — no loop tasks to park", 0
+# (loopd is optional — the old agent-job path stays); any other code
+# (401, 503, 504, 5xx) -> the code and the first 200 chars of the
+# response body are logged, 1.
+loopd_call() {
+  local verb="${1:-}" grace="${2:-}" body=""
+  case "$verb" in
+    suspend)
+      [[ -n "$grace" ]] && body='{"grace_ms":'"$grace"'}'
+      ;;
+    resume) ;;
+    *) log "loopd_call: unknown verb '${verb:-?}' (want suspend|resume)"; return 1 ;;
+  esac
+  if [[ "$DRY_RUN" == 1 ]]; then
+    log "[DRY-RUN] would POST $LOOPD_URL/v1/models/$BRAIN_MODEL_ID/$verb${body:+ body $body}"
+    return 0
+  fi
+  if [[ ! -f "$LOOPD_TOKEN_FILE" ]]; then
+    log "loopd not reachable — no loop tasks to park"
+    return 0
+  fi
+  local token
+  if ! token=$(cat "$LOOPD_TOKEN_FILE" 2>/dev/null) || [[ -z "$token" ]]; then
+    log "loopd not reachable — no loop tasks to park"
+    return 0
+  fi
+  local url="$LOOPD_URL/v1/models/$BRAIN_MODEL_ID/$verb"
+  local tmp code resp
+  tmp=$(mktemp) || return 1
+  if [[ -n "$body" ]]; then
+    code=$(curl -s -m 150 -o "$tmp" -w '%{http_code}' \
+      -X POST "$url" -H "Authorization: Bearer $token" \
+      -H 'Content-Type: application/json' -d "$body" 2>/dev/null) || code=000
+  else
+    code=$(curl -s -m 150 -o "$tmp" -w '%{http_code}' \
+      -X POST "$url" -H "Authorization: Bearer $token" 2>/dev/null) || code=000
+  fi
+  resp=$(head -c 200 "$tmp" 2>/dev/null)
+  rm -f "$tmp"
+  echo "$code"
+  case "$code" in
+    2??)
+      log "loopd $verb ok (HTTP $code): $resp"
+      return 0 ;;
+    000|404)
+      log "loopd not reachable — no loop tasks to park"
+      return 0 ;;
+    *)
+      log "loopd $verb failed (HTTP $code): ${resp:0:200}"
+      return 1 ;;
+  esac
 }
 
 vram_free_mb() {
@@ -168,6 +253,25 @@ wait_health() {
     sleep 5
   done
   log "ERROR: $label not healthy after ${max} s"
+  return 1
+}
+
+# wait_http <base-url> <label> <max-s> — like wait_health but for a service
+# with no /health: any HTTP 2xx/3xx on <base-url>/ counts as ready (moshi
+# serves its static UI at / only after the model load + warmup).
+wait_http() {
+  local base="$1" label="$2" max="${3:-60}" code i
+  if [[ "$DRY_RUN" == 1 ]]; then
+    log "[DRY-RUN] would wait for $label at $base/ (up to ${max} s)"
+    return 0
+  fi
+  log "waiting for $label at $base/ (up to ${max} s) ..."
+  for (( i = 0; i < max; i += 5 )); do
+    code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' "${base}/" 2>/dev/null) || code=000
+    [[ "$code" =~ ^[23] ]] && { log "$label is ready (HTTP $code)"; return 0; }
+    sleep 5
+  done
+  log "ERROR: $label not ready after ${max} s (last code ${code:-000})"
   return 1
 }
 
@@ -311,6 +415,8 @@ cmd_status() {
   echo "  art (8120)   $(http_probe "$ART_URL")  $(curl -s -m 3 "$ART_URL/health" 2>/dev/null | head -c 120)"
   echo "  bench (8121) $(http_probe "$BENCH_URL")  $(curl -s -m 3 "$BENCH_URL/health" 2>/dev/null | head -c 120)"
   echo "  call (11436) $(http_probe "$VOICE_ENGINE_URL")  (voice window: $(docker inspect -f '{{.State.Status}}' jarvis-engine-voice 2>/dev/null || echo absent))"
+  local mcode; mcode=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "${MOSHI_URL}/" 2>/dev/null) || mcode=000
+  echo "  moshi (8124) ${mcode}  (container: $(docker inspect -f '{{.State.Status}}' jarvis-moshi 2>/dev/null || echo absent), engine: ${VOICE_CALL_ENGINE})"
   echo "  maintenance  $(jarvis-watchdog maintain status 2>/dev/null)"
   window_state_line
   local hf="$REPO/notes/brain-handoff.md"
@@ -328,7 +434,7 @@ cmd_status() {
 # out
 ########################################
 cmd_out() {
-  local maintain="$MAINTAIN_DEFAULT" forcaps="" jobs="" reason="GPU capability work" job="" force=0 bump="$SWAP_PRIORITY_DEFAULT" game=0 voice=0
+  local maintain="$MAINTAIN_DEFAULT" forcaps="" jobs="" reason="GPU capability work" job="" force=0 bump="$SWAP_PRIORITY_DEFAULT" game=0 voice=0 voice_engine="" already_out=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --for) forcaps="$2"; shift 2 ;;
@@ -340,6 +446,7 @@ cmd_out() {
       --force) force=1; shift ;;
       --game) game=1; shift ;;
       --voice) voice=1; shift ;;
+      --voice-engine) voice_engine="$2"; shift 2 ;;
       --dry-run) DRY_RUN=1; shift ;;
       *) echo "unknown argument: $1" >&2; return 2 ;;
     esac
@@ -369,6 +476,12 @@ cmd_out() {
   # cannot read counts as local (when in doubt, assume it uses the brain).
   # jarvis-jobs list prints "<status>  <id>  <text>" lines plus a "# N jobs:"
   # footer — take only real running lines, ids in column 2.
+  # Loop tasks are not agent-job rounds: they run in loopd's own runtime
+  # (specs/loopd.md), never in agent-run, so they never appear in
+  # `jarvis-jobs list` and a running loop tick can never trip this guard.
+  # That is the whole of "a loop task does not make the swap refuse"
+  # (card M6.3d) — parking the loop is the loopd suspend below, not this
+  # guard's job.
   local running local_rounds="" id drv
   running=$(jarvis-jobs list running 2>/dev/null | awk '$1 == "running" {print $2}')
   for id in $running; do
@@ -421,6 +534,7 @@ cmd_out() {
         if [[ "$DRY_RUN" == 0 ]]; then
           (cd "$REPO" && docker compose stop art bench) || log "WARNING: docker compose stop art bench failed"
           docker stop jarvis-engine-voice >/dev/null 2>&1 || true   # a call engine, if up, holds the game's VRAM
+          docker stop jarvis-moshi >/dev/null 2>&1 || true         # same for Moshi (its 7B holds ~16 GB)
           jarvis-watchdog maintain "$maintain" "game swap window: $reason" || log "WARNING: could not re-arm the watchdog maintenance window"
           window_state_write "$forcaps" "$reason"
         else
@@ -443,6 +557,7 @@ cmd_out() {
         return 1
       fi
       log "brain already down and a maintenance window is active — window already open"
+      already_out=1   # idempotent re-run: the loop's model is already out, do not suspend again
     else
       if [[ "$game" == 1 ]]; then
         log "ABORT: brain down without a maintenance window — the watchdog owns this, not the game"
@@ -450,6 +565,32 @@ cmd_out() {
       fi
       log "ABORT: brain is down and NO maintenance window is active — this is not a swap, it is the 2026-11-04 failure mode. Leaving it for the watchdog."
       notify "swap OUT aborted: brain down without a maintenance window — the watchdog owns this, not the swap"
+      return 1
+    fi
+  fi
+
+  # Park the loop's model BEFORE the window marker (card M6.3d): a tick
+  # cut mid-way would die with the brain, so loopd suspends first — it
+  # parks the ready jobs, snapshots the warm cache, and cuts the running
+  # tick if it does not finish in the grace. Placed before the marker and
+  # the watchdog window on purpose: a failure here leaves nothing marked
+  # and no half-open window to clean up — the brain is left running. The
+  # already-out paths above never reach this (the window is open and the
+  # loop is already parked). --game needs the VRAM now: grace 0 cuts the
+  # running tick at once ("cut the round for a game"); otherwise the
+  # configured grace applies (empty = loopd's suspend_grace_ms). loopd
+  # unreachable answers 0 — nothing changes for the old agent-job path.
+  local grace
+  if [[ "$game" == 1 ]]; then
+    grace=0
+  else
+    grace="$SUSPEND_GRACE_MS"
+  fi
+  if [[ "$already_out" -eq 0 ]]; then
+    if ! loopd_call suspend "$grace"; then
+      log "ABORT: loopd could not suspend (a tick would not stop) — brain left running"
+      loopd_call resume || true
+      [[ "$game" == 1 || "$voice" == 1 ]] || notify "swap OUT aborted: loopd could not suspend the loop's model (see $LOG)"
       return 1
     fi
   fi
@@ -478,6 +619,9 @@ cmd_out() {
     log "stopping brain container $BRAIN_UNIT ..."
     $BRAIN_STOP_CMD "$BRAIN_UNIT" || {
       log "ERROR: $BRAIN_STOP_CMD $BRAIN_UNIT failed"
+      # The brain is still up — release what the suspend parked above
+      # (card M6.3d): the loop must not sit parked next to a running brain.
+      loopd_call resume || true
       return 1
     }
   else
@@ -495,15 +639,36 @@ cmd_out() {
   #    the call engine (the 27B in its own container, :11436) and waits
   #    for it to serve.
   if [[ "$voice" == 1 ]]; then
-    if [[ "$DRY_RUN" == 0 ]]; then
-      (cd "$REPO" && docker compose --profile voice up -d engine-voice) || {
-        log "ERROR: docker compose --profile voice up -d engine-voice failed"
-        return 1
-      }
+    # Which conversational engine the call gets (docs/voice-call.md): the
+    # --voice-engine flag, else VOICE_CALL_ENGINE (local.env), else moshi.
+    local venc="${voice_engine:-$VOICE_CALL_ENGINE}"
+    if [[ "$venc" == "moshi" ]]; then
+      if [[ "$DRY_RUN" == 0 ]]; then
+        (cd "$REPO" && docker compose --profile voice up -d moshi) || {
+          log "ERROR: docker compose --profile voice up -d moshi failed"
+          return 1
+        }
+      else
+        log "[DRY-RUN] would run: docker compose --profile voice up -d moshi"
+      fi
+      # Moshi has no /health: it serves the static UI at / only AFTER the
+      # model load + warmup, so a 200 on / is the ready signal.
+      if [[ "$DRY_RUN" == 0 ]]; then
+        wait_http "$MOSHI_URL" "moshi" "$MOSHI_LOAD_WAIT_S" || return 1
+      else
+        log "[DRY-RUN] would wait for $MOSHI_URL/ (200)"
+      fi
     else
-      log "[DRY-RUN] would run: docker compose --profile voice up -d engine-voice"
+      if [[ "$DRY_RUN" == 0 ]]; then
+        (cd "$REPO" && docker compose --profile voice up -d engine-voice) || {
+          log "ERROR: docker compose --profile voice up -d engine-voice failed"
+          return 1
+        }
+      else
+        log "[DRY-RUN] would run: docker compose --profile voice up -d engine-voice"
+      fi
+      wait_health "$VOICE_ENGINE_URL" "call engine" "$VOICE_ENGINE_LOAD_WAIT_S" || return 1
     fi
-    wait_health "$VOICE_ENGINE_URL" "call engine" "$VOICE_ENGINE_LOAD_WAIT_S" || return 1
   elif [[ "$game" == 1 ]]; then
     log "game window: no photo services — the 4090's VRAM is the game's"
   else
@@ -560,7 +725,12 @@ cmd_out() {
   if [[ "$game" == 1 ]]; then
     notify "brain swap OUT: the brain is out for the active game ($reason). No photo services loaded — the 4090's VRAM is the game's; the brain comes back when the game ends (window until ${until:-?})."
   elif [[ "$voice" == 1 ]]; then
-    notify "brain swap OUT: voice call in progress ($reason). The brain is out and the call engine is on :11436; it ends on goodbye or 5 quiet minutes (window until ${until:-?})."
+    local veng="${voice_engine:-$VOICE_CALL_ENGINE}"
+    if [[ "$veng" == "moshi" ]]; then
+      notify "brain swap OUT: voice call in progress ($reason). The brain is out and Moshi (my speech-to-speech voice) has the 4090; it ends on goodbye or 5 quiet minutes (window until ${until:-?})."
+    else
+      notify "brain swap OUT: voice call in progress ($reason). The brain is out and the call engine is on :11436; it ends on goodbye or 5 quiet minutes (window until ${until:-?})."
+    fi
   else
     notify "brain swap OUT: brain paused for GPU capability work ($reason; window serves ${forcaps:-?}). art+bench on the 4090; capability jobs run as code (no model round), window until ${until:-?}. I pick up from notes/brain-handoff.md when I am back. Flipped: ${flipped:-none}."
   fi
@@ -595,6 +765,7 @@ cmd_in() {
       # tenant (two 27Bs in 24.5 GB) — stop it; the voice session sees
       # engine-voice down and degrades. No-op if it is not running.
       docker stop jarvis-engine-voice >/dev/null 2>&1 || true
+      docker stop jarvis-moshi >/dev/null 2>&1 || true
     else
       log "[DRY-RUN] would run: jarvis-watchdog maintain off"
     fi
@@ -612,11 +783,12 @@ cmd_in() {
     #    VRAM). `docker stop` by container name (the profile-gated service
     #    is not visible to a plain `compose stop`); no-ops if not running.
     if [[ "$DRY_RUN" == 0 ]]; then
-      log "stopping photo services (art, bench) + call engine ..."
+      log "stopping photo services (art, bench) + call engines ..."
       (cd "$REPO" && docker compose stop art bench) || log "WARNING: docker compose stop art bench failed"
       docker stop jarvis-engine-voice >/dev/null 2>&1 || true
+      docker stop jarvis-moshi >/dev/null 2>&1 || true
     else
-      log "[DRY-RUN] would run: docker compose stop art bench; docker stop jarvis-engine-voice"
+      log "[DRY-RUN] would run: docker compose stop art bench; docker stop jarvis-engine-voice; docker stop jarvis-moshi"
     fi
     wait_vram 2000 || log "WARNING: VRAM did not fully clear; continuing (the brain loads on top of whatever is free)"
 
@@ -643,6 +815,39 @@ cmd_in() {
       notify "swap IN: brain healthy but the API check failed (see $LOG) — one more round of the watchdog's grace applies"
       return 1
     }
+  fi
+
+  # 6. Release the loop's model (card M6.3e): `out` parked it before the
+  #    window marker (M6.3d), so now that the brain is serving /health
+  #    AND (on the start path) answered the API check, resume it — the
+  #    parked loop tasks restore their snapshots against a live engine.
+  #    Reached on the brain-already-up path too: the watchdog may have
+  #    re-armed the brain at the deadline while the loop is still parked.
+  #    Up to 3 attempts, 5 s apart (loopd may still be settling after the
+  #    window). loopd unreachable answers 0 inside loopd_call — nothing
+  #    changes for the old agent-job path. The brain-down failure paths
+  #    above (start, health, API check) return before reaching this: the
+  #    brain is not usable then, the tasks stay parked, and the watchdog
+  #    is retrying the brain. A total failure keeps the window marker
+  #    (the return below skips the clear), so resourced's next tick — or
+  #    a manual `jarvis-swap in` — retries the whole close; every step of
+  #    `in` is idempotent and a resume on a model that is not suspended
+  #    answers 200.
+  local resume_ok=0 i
+  for (( i = 1; i <= 3; i++ )); do
+    if loopd_call resume; then
+      resume_ok=1
+      break
+    fi
+    if (( i < 3 )); then
+      log "loopd resume attempt ${i}/3 failed — retrying in 5 s"
+      sleep 5
+    fi
+  done
+  if [[ "$resume_ok" != 1 ]]; then
+    log "ERROR: loopd resume failed — loop tasks stay parked"
+    notify "swap IN: brain is back but loop tasks did not resume (see $LOG)"
+    return 1
   fi
 
   # The window is closed: drop the marker (resourced's State() reads it).
@@ -706,6 +911,9 @@ EOF
 ########################################
 # main
 ########################################
+# A test may source this file for its functions (scripts/
+# jarvis-swap-loopd_test.sh); stop before the dispatch.
+[[ "${JARVIS_SWAP_SOURCE_ONLY:-0}" == 1 ]] && return 0 2>/dev/null || true
 case "${1:-}" in
   status)   shift; cmd_status "$@" ;;
   out)      shift; cmd_out "$@" ;;

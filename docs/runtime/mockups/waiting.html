@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Waiting for Nathan (mock-up)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="mock.css"></head><body>
+<header><h1>Waiting for Nathan</h1>
+<nav><a href="overview.html">Overview</a><a href="waiting.html">Waiting for Nathan</a></nav>
+<span class="stamp">MOCK-UP, sample data &middot; as of <time datetime="2026-11-28T22:46:22-08:00">Nov 28, 10:46 PM</time></span></header>
+<main>
+<section id="operation"><h2>Waiting on an operation (3)</h2><table>
+<tr><th>Task</th><th>Waiting on</th><th>Waited</th><th>Snapshot</th><th class="num">Tokens</th><th class="num">Bytes</th><th>Tier</th></tr>
+<tr><td class="mono">elr-m4-5b-photo-batch</td><td>image.generate img1</td><td><time datetime="PT12M">12 min</time></td><td class="mono">state/elr-m4-5b.snap</td><td class="num">31,204</td><td class="num">118,440</td><td><span class="tag ok">warm</span></td></tr>
+<tr><td class="mono">voice-stream-3</td><td>audio.transcribe tr-1</td><td><time datetime="PT4M">4 min</time></td><td class="mono">state/voice-stream-3.snap</td><td class="num">18,010</td><td class="num">70,211</td><td><span class="tag ok">warm</span></td></tr>
+<tr><td class="mono">bench-gap-1</td><td>bench.run b1</td><td><time datetime="PT1H5M">1 h 5 min</time></td><td class="mono">state/bench-gap-1.snap</td><td class="num">9,880</td><td class="num">40,016</td><td><span class="tag warn">cold</span></td></tr>
+</table></section>
+<section id="approval"><h2>Waiting on an approval (2)</h2><table>
+<tr><th>Task</th><th>Waiting on</th><th>Waited</th><th>Snapshot</th><th class="num">Tokens</th><th class="num">Bytes</th><th>Tier</th></tr>
+<tr><td class="mono">kafka-migrate-2</td><td>PR #318 review</td><td><time datetime="PT3H20M">3 h 20 min</time></td><td class="mono">state/kafka-migrate-2.snap</td><td class="num">52,331</td><td class="num">201,908</td><td><span class="tag warn">cold</span></td></tr>
+<tr><td class="mono">rac-gates-2</td><td>!review-release 305</td><td><time datetime="PT1D2H">1 d 2 h</time></td><td class="mono">state/rac-gates-2.snap</td><td class="num">27,640</td><td class="num">104,377</td><td><span class="tag bad">archived</span></td></tr>
+</table></section>
+<section id="model"><h2>Waiting on a model (1)</h2><table>
+<tr><th>Task</th><th>Waiting on</th><th>Waited</th><th>Snapshot</th><th class="num">Tokens</th><th class="num">Bytes</th><th>Tier</th></tr>
+<tr><td class="mono">think-gate-1</td><td>sonnet driver slot</td><td><time datetime="PT7M">7 min</time></td><td class="mono">state/think-gate-1.snap</td><td class="num">22,509</td><td class="num">88,102</td><td><span class="tag ok">warm</span></td></tr>
+</table></section>
+<section id="child"><h2>Waiting on a child (4)</h2><table>
+<tr><th>Task</th><th>Waiting on</th><th>Waited</th><th>Snapshot</th><th class="num">Tokens</th><th class="num">Bytes</th><th>Tier</th></tr>
+<tr><td class="mono">elr-m4-split</td><td>elr-m4-8a-mockups</td><td><time datetime="PT18M">18 min</time></td><td class="mono">state/elr-m4-split.snap</td><td class="num">14,002</td><td class="num">55,870</td><td><span class="tag ok">warm</span></td></tr>
+<tr><td class="mono">rac-camera-1</td><td>rac-camera-2, rac-camera-3</td><td><time datetime="PT2H">2 h</time></td><td class="mono">state/rac-camera-1.snap</td><td class="num">35,771</td><td class="num">139,420</td><td><span class="tag warn">cold</span></td></tr>
+<tr><td class="mono">reel-plan-9</td><td>reel-plan-10</td><td><time datetime="PT5H">5 h</time></td><td class="mono">state/reel-plan-9.snap</td><td class="num">41,115</td><td class="num">160,004</td><td><span class="tag bad">archived</span></td></tr>
+<tr><td class="mono">audit-weekly</td><td>audit-disk, audit-queue</td><td><time datetime="PT40M">40 min</time></td><td class="mono">state/audit-weekly.snap</td><td class="num">12,330</td><td class="num">49,018</td><td><span class="tag ok">warm</span></td></tr>
+</table></section>
+<section id="user"><h2>Waiting on the user (1)</h2><table>
+<tr><th>Task</th><th>Waiting on</th><th>Waited</th><th>Snapshot</th><th class="num">Tokens</th><th class="num">Bytes</th><th>Tier</th></tr>
+<tr><td class="mono">discord-ask-77</td><td>Nathan: "Keep the old dashboard route?"</td><td><time datetime="PT6H15M">6 h 15 min</time></td><td class="mono">state/discord-ask-77.snap</td><td class="num">8,204</td><td class="num">33,611</td><td><span class="tag bad">archived</span></td></tr>
+</table></section>
+</main></body></html>

@@ -55,6 +55,10 @@ func (e *ClientEngine) Unload(ctx context.Context, model string) error {
 	return e.C.UnloadModel(model)
 }
 
+// Chat pins the request to the reserved chat slot (CHAT_SLOT_ID, default
+// 1) so planning turns run on the chat slot, never the work slot
+// (ELR-120): the local engine's planning chat is chat traffic to the
+// brain, and the work slot stays clear for the build round.
 func (e *ClientEngine) Chat(ctx context.Context, model string, messages []models.ChatMessage) (string, error) {
-	return e.C.Chat(model, messages)
+	return e.C.ChatSlot(model, messages, models.ChatSlotFromEnv())
 }

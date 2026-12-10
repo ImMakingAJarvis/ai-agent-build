@@ -235,6 +235,44 @@ services:
         "--cache-type-v", "q4_0",
         "--log-disable" ]
 
+  # ---------------- Moshi (the speech-to-speech call engine, :8124) -------
+  # Kyutai's full-duplex conversational model (7B bf16 + Mimi codec), the
+  # DEFAULT voice-call engine (VOICE_CALL_ENGINE=moshi, docs/voice-call.md).
+  # Profile-gated like engine-voice: it NEVER starts on its own — only
+  # `jarvis-swap out --voice` runs it (the brain is stopped first; bf16
+  # wants the ~16-18 GB that frees up). :8124 is the LAN browser UI (mic +
+  # in-browser echo cancellation) and the /api/chat WebSocket the voice
+  # service bridges real-time audio through during a call. The model
+  # (~15 GB) and the web UI persist in the hf volume — the first window
+  # pays for the download, later ones only for the load.
+  moshi:
+    build:
+      context: .
+      dockerfile: docker/moshi/Dockerfile
+    image: jarvis/moshi:local
+    container_name: jarvis-moshi
+    profiles: ["voice"]
+    restart: "no"
+    runtime: nvidia
+    environment:
+      NVIDIA_VISIBLE_DEVICES: "all"
+      # Moshiko (male) matches the Jarvis persona; Moshika (female) is
+      # kyutai/moshika-pytorch-bf16.
+      HF_REPO: kyutai/moshiko-pytorch-bf16
+      # moshi wraps its hot modules in torch.compile (moshi.utils.compile).
+      # The image has no C compiler, so inductor's first CUDA JIT fails at
+      # warmup ("Failed to find C compiler") and the server exits 1. Setting
+      # NO_TORCH_COMPILE makes moshi run those modules in eager mode — no
+      # rebuild, no gcc, and no inductor JIT cost in the budget-sensitive
+      # first window. (Alternative if eager is too slow for real-time: add
+      # build-essential to the image so inductor can compile.)
+      NO_TORCH_COMPILE: "1"
+    shm_size: "8gb"
+    ports:
+      - "8124:8998"
+    volumes:
+      - /opt/jarvis-moshi/hf:/root/.cache/huggingface
+
   # ---------------- the iGPU helper (port 11435) ---------------------------
   # The small always-on model (Qwen2.5-3B Q4_K_M) on the Ryzen iGPU,
   # Vulkan. Its own container and its own port: containers reach it by
@@ -426,6 +464,10 @@ services:
       # store, already mounted below.
       FALLBACK_ENGINE_URL: http://jarvis-engine-igpu:11435
       FALLBACK_MODEL: jarvis-igpu
+      # Chat goes through the loop runtime first (cards m5-5j/5-5l):
+      # ChatSlot tries the runtime, then falls back to the engine.
+      LOOPD_URL: http://jarvis-loopd:9110
+      LOOPD_TOKEN_FILE: /run/secrets/loopd-token
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
@@ -443,6 +485,9 @@ services:
       # !review mints a GitHub App installation token from the app key;
       # read-only, no token file is written (the cache is in-memory).
       - /home/agent/.config/ghapp:/home/agent/.config/ghapp:ro
+      # loopd bearer token for runtime chat (LOOPD_TOKEN_FILE): same
+      # source file and :ro mechanism as the loopd service's own mount.
+      - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/secrets/loopd-token:ro
       # Strata brain's Bearer key (2026-12-08 swap) for brain /v1/* calls;
       # the llama.cpp rollback engine ignores it.
       - /var/lib/jarvis/engine:/opt/strata-key:ro
@@ -678,6 +723,11 @@ services:
       # its own container (jarvis-engine-igpu) on its own port.
       FALLBACK_OLLAMA_URL: http://jarvis-engine-igpu:11435
       FALLBACK_MODEL: jarvis-igpu
+      # Brain-route turns go through the loop runtime first, at voice
+      # priority (card m5-5m); on any failure the same turn goes to the
+      # engine, and the iGPU fallback route stays direct.
+      RUNTIME_URL: http://jarvis-loopd:9110
+      RUNTIME_TOKEN_FILE: /run/secrets/loopd-token
     volumes:
       - /opt/jarvis-voice:/opt/jarvis-voice
       # Strata brain's Bearer key (2026-12-08 swap): the voice service reads
@@ -692,6 +742,10 @@ services:
       # path ~/.config/jarvis/tls/voice.{crt,key}, HOME is /home/agent here);
       # regenerate with scripts/gen_voice_cert.sh after the IP changes
       - /home/agent/.config/jarvis/tls:/home/agent/.config/jarvis/tls:ro
+      # loopd bearer token for runtime chat (RUNTIME_TOKEN_FILE): same
+      # source file and :ro mechanism as the loopd service's own mount
+      # (card m5-5l).
+      - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/secrets/loopd-token:ro
 
   # ---------------- memory (vector search over work logs, port 8101) --------
   memory:
@@ -824,6 +878,128 @@ services:
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
+      - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+
+  # ---------------- loopd (event-loop runtime, port 9110) -----------------
+  # The event-loop agent runtime daemon (epic ELR-1): schedules ticks for
+  # jobs with driver loop. A normal service since card ELR-100 (M4.1h) —
+  # no profile, it starts with the stack. The API is published on
+  # 127.0.0.1 only; the bearer token file is mounted read-only at
+  # /run/loopd/token. The rootfs is read-only (card ELR-105, M4.2e): the
+  # only writable mounts are the job store, the task worktrees
+  # (workspace.root) and the engine slots (engine.slot_dir), plus the
+  # /tmp tmpfs. The image keeps the Go toolchain, git and gh because
+  # rounds build and test inside it (caches on /tmp).
+  loopd:
+    build:
+      context: .
+      dockerfile: docker/loopd/Dockerfile
+    image: jarvis/loopd:local
+    container_name: jarvis-loopd
+    restart: unless-stopped
+    env_file:
+      - /home/agent/.config/jarvis/agent.env
+    environment:
+      # The image has no /etc/passwd entry for uid 1001, so the runtime
+      # leaves HOME at "/" and the job-store path would resolve to
+      # /.local/share/jarvis — pin it at the mount point.
+      HOME: /home/agent
+      LOOPD_ADDR: ":9110"
+      # The runtime config (config/runtime.yaml, mounted below): slots
+      # [0,1] and chat_slot 1 for the engine's two parallel slots.
+      LOOPD_CONFIG: /etc/jarvis/runtime.yaml
+      # The repo the task worktrees are cut from: mounted into the
+      # container at the host path (below), so the worktree gitdir links
+      # resolve the same on both sides.
+      LOOPD_REPO: /home/agent/ai-agent-build
+      # Docker creates the mount's parent dir as root, so git sees the
+      # repo as another user's: trust that one path.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: /home/agent/ai-agent-build
+      # Read-only rootfs (ELR-105): the Go caches sit on the /tmp tmpfs
+      # so in-container builds and tests keep working.
+      GOCACHE: /tmp/gocache
+      GOMODCACHE: /tmp/gomodcache
+      # The jarvis CLIs (card ELR-133, M4.9d): the repo root is the image
+      # workdir (the notes mount under it), the notes dir is the mount,
+      # and the memory graph is the compose service, not 127.0.0.1.
+      JARVIS_REPO_DIR: /opt/jarvis
+      JARVIS_AGENT_NOTES_DIR: /opt/jarvis/notes/agent
+      MEMORY_URL: "http://memory:8101"
+    ports:
+      - "127.0.0.1:9110:9110"
+    # Writable mounts (card ELR-105, M4.2e): the job store, the
+    # task-worktree root (workspace.root, default /var/lib/jarvis/workspaces)
+    # and the engine slot dir (engine.slot_dir, default /var/lib/jarvis/slots);
+    # since card ELR-133 (M4.9d) also the repo's notes dir (jarvis-notes
+    # and the hook scripts work inside the container) and the kanban data
+    # dir — already covered by the job-store mount (~/.local/share/jarvis);
+    # since card m9-3b (M9.3b) the repo itself at its host path — the
+    # task-runner's card worktrees live under <Repo>/.worktrees and their
+    # gitdirs in <Repo>/.git/worktrees, so loopd must see the worktree
+    # and its gitdir at the same absolute path for git to work.
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      - /var/lib/jarvis/workspaces:/var/lib/jarvis/workspaces
+      - /var/lib/jarvis/slots:/var/lib/jarvis/slots
+      - /dev/shm/jarvis-slots:/var/lib/jarvis/slots-ram
+      - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/loopd/token:ro
+      # The repo's notes dir (card ELR-133): jarvis-notes writes
+      # notes/agent/*.md and the hooks read notes/conversations, all
+      # under the image workdir /opt/jarvis.
+      - /home/agent/ai-agent-build/notes:/opt/jarvis/notes
+      # The Discord creds for jarvis-discord (card ELR-133): the CLI's
+      # default $JARVIS_DISCORD_ENV path. Names only — no values in the
+      # compose file or the image (the Plane keys come from env_file).
+      - /home/agent/.config/jarvis/discord.env:/home/agent/.config/jarvis/discord.env:ro
+      # The runtime config (LOOPD_CONFIG above), from this repo.
+      - ./config/runtime.yaml:/etc/jarvis/runtime.yaml:ro
+      # The repo itself (card m9-3b, M9.3b): a worktree's .git file points
+      # into <Repo>/.git/worktrees, so the whole repo must exist inside the
+      # container at the same absolute path for git to run in the
+      # task-runner's worktrees.
+      - /home/agent/ai-agent-build:/home/agent/ai-agent-build
+    # loopd.shutdown_grace_seconds (default 60) + 10s headroom for the
+    # HTTP shutdown and the lock release. Raise it with the config if
+    # the grace is raised.
+    stop_grace_period: 70s
+
+  # ---------------- plane-sync (outward Plane syncer, M9.2) --------------
+  # The outward syncer for the loop's task lifecycle (ELR-1, M9.2):
+  # consumes plane.sync — its own durable copy of the loop.events fan-out,
+  # bound loop.events.# — and writes the events to Plane: creates the item
+  # on task.submitted, moves state on task.ready / task.done, and posts
+  # "plane-sync: "-prefixed comments (specs/plane-sync.md). The queue is
+  # durable, so events published before the service first starts are held
+  # on the broker. Profile "loop": it runs with the event loop, not the
+  # default stack (docker compose --profile loop up -d plane-sync).
+  plane-sync:
+    build:
+      context: .
+      dockerfile: docker/jarvis-go/Dockerfile
+      args: { BIN: cmd/plane-sync }
+    image: jarvis/plane-sync:local
+    container_name: jarvis-plane-sync
+    profiles: ["loop"]
+    restart: unless-stopped
+    depends_on:
+      - rabbitmq
+    env_file:
+      # PLANE_URL / PLANE_API_KEY (the bot key — the echo guard writes as
+      # the bot); the rest have defaults in the binary.
+      - /home/agent/.config/jarvis/agent.env
+    environment:
+      # The image has no /etc/passwd entry for uid 1001, so the runtime
+      # leaves HOME at "/" and the map path would resolve to
+      # /.local/share/jarvis — pin it at the mount point (loopd's case).
+      HOME: /home/agent
+      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
+    volumes:
+      # The job-to-item map (~/.local/share/jarvis/plane-sync/map.json).
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
 
   # ---------------- cap-echo (event-driven brain test worker) -------------

@@ -122,6 +122,14 @@ type Message struct {
 	// Attempt is the delivery attempt number (0 = first).
 	Attempt int `json:"attempt,omitempty"`
 
+	// PostStep is an optional shell command the worker runs after the main
+	// step succeeds, in the request's OutDir (card m6-5f). A zero exit
+	// records Data["post_step"] = "ok" in the Result; a non-zero exit or a
+	// timeout marks the Result an error carrying the command's last output
+	// (card m6-5g runs it). Empty means no post step, and the field then
+	// does not encode at all.
+	PostStep string `json:"post_step,omitempty"`
+
 	// SchemaVersion is the envelope version; 2 for capability jobs. 0
 	// (absent) means a v1 message.
 	SchemaVersion int `json:"v,omitempty"`

@@ -1,7 +1,7 @@
 ---
 id: plane-bridge
 name: Plane bridge
-summary: Turns Plane board changes (webhooks + catch-up sync) into agent jobs and plan/run_task messages; syncs plan/model/run labels; drains the board-write outbox to Plane.
+summary: Turns Plane board changes (webhooks + catch-up sync) into planetask events on the events exchange; syncs plan/model/run labels; drains the board-write outbox to Plane.
 group: board
 kind: host-service
 status: active
@@ -14,22 +14,35 @@ depends_on:
   - to: plane
     why: "webhooks in, API calls out (bot session for webhook management)"
   - to: rabbitmq
-    why: "publishes plan_epic and run_task jobs (jobs.gpu/cpu/igpu)"
-  - to: jarvis-jobs
-    why: "ingests board jobs into the agentjob store"
+    why: "every board effect is published as a planetask event (events exchange → plane.inbound, consumed by loopd)"
 ---
 
 ## Purpose
 
-The board → queue path. Receives HMAC-verified Plane webhooks for every
-project in `PLANE_PROJECTS`, runs a catch-up sync on start, and turns
-board changes into work: a `plan:<model>` label queues planning, Plan
-approved moves sub-items to Ready, a Ready card queues a `run_task` —
-a run card with no `model:` label falls back to the registry's
-`default_split_executor` (owner knob, `config/models.yaml`) instead of
-Blocking.
+The board → events path (ELR M9.2: Plane is an event-synced UI, not the
+source of truth and not on the hot path). Receives HMAC-verified Plane
+webhooks for every project in `PLANE_PROJECTS`, runs a catch-up sync on
+start, and turns every board effect into one **planetask event** on the
+events exchange (`internal/planetask`): routing key
+`plane.<item-or-plan>.<action>`, action `create|schedule|update|cancel`.
+The bridge holds no job-store writer and no job queue — loopd's planein
+consumer (queue `plane.inbound`, bound `plane.#`) applies the events:
+`create`/`schedule` ingest the plan/run job and publish it to the plan
+or location lane (a run card with no `model:` label falls back to the
+registry's `default_split_executor`, owner knob, `config/models.yaml`),
+`update` appends comments to the job's message log, `cancel` parks it.
+UI-side moves — a card in Planning, approve to Ready, Blocked, comments
+— remain direct Plane writes (the outbox syncer below), not events.
 Keeps `plan:`/`model:`/`run:` labels in step with `config/models.yaml`
 and posts fit-check comments.
+
+Echo guard, three layers, so the loop's own writes never feed back: the
+bridge drops webhooks authored by the bot (`isBot`), skips comments
+carrying the shared `plane-sync: ` prefix (`planetask.CommentPrefix`),
+and the planein consumer dedupes on the stable job id
+`plane-<trigger>-<item>`. A broker outage is non-fatal: publishes
+retry, the connection is watched, and the catch-up sync republishes the
+board effects missed while the bridge was down.
 
 Plane is a view and assignment UI, not the source of truth (ELR-69,
 2026-11-30): the local job store is. Inbound (assign, move to Ready)
@@ -62,8 +75,9 @@ other way round).
   not scraped yet).
 - Board outbox `~/.local/share/jarvis/board-outbox/` (writers: the
   `jarvis-board` CLI, boardnote).
-- Publishes to the plan queue and the location queues
-  `jobs.gpu`/`jobs.cpu`/`jobs.igpu`.
+- Publishes planetask events to the events exchange (topic), bound to
+  the durable `plane.inbound` queue consumed by loopd's planein
+  consumer; the bridge publishes no jobs and writes no store.
 
 ## Configuration
 

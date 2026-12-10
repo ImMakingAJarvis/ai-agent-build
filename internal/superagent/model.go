@@ -36,11 +36,13 @@ func NewOllamaModel(baseURL, model string) *OllamaModel {
 	return &OllamaModel{C: models.NewClientWithBase(baseURL), Model: model}
 }
 
-// Chat runs one completion against the pinned model.
+// Chat runs one completion against the pinned model. It pins the request
+// to the reserved chat slot (CHAT_SLOT_ID, default 1) so the agent's
+// turns never queue behind the work slot's long round.
 func (m *OllamaModel) Chat(ctx context.Context, messages []Message) (string, error) {
 	msgs := make([]models.ChatMessage, len(messages))
 	for i, msg := range messages {
 		msgs[i] = models.ChatMessage{Role: msg.Role, Content: msg.Content}
 	}
-	return m.C.Chat(m.Model, msgs)
+	return m.C.ChatSlot(m.Model, msgs, models.ChatSlotFromEnv())
 }

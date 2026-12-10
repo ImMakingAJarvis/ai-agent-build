@@ -1,15 +1,17 @@
 // task-runner is the C1 execution loop host service (Phase C of
 // docs/work-board/PLAN.md): it consumes the location queues
 // (jobs.gpu/jobs.cpu/jobs.igpu) that plane-bridge publishes run_task jobs
-// onto and drives each card to Done or Blocked — branch, worktree, Aider,
-// acceptance check, commit, merge, NOTES.md line, board comments.
+// onto and drives each card to Done or Blocked — branch, worktree, the
+// loopd round (LLM lane), acceptance check, commit, merge, NOTES.md line,
+// board comments.
 //
 // It runs on the host, not in the worker container: the worker mounts the
-// repo read-only and carries no git, no Python, no Go toolchain, while the
-// loop needs a writable worktree, the aider venv, and the Go toolchain for
-// the build/lint gate. The worker's placeholder location consumers (which
-// would have been competing consumers for these queues) were removed with
-// C1.
+// repo read-only and carries no git, no Go toolchain, while the loop needs
+// a writable worktree and the Go toolchain for the build/lint gate. The
+// model round itself runs in loopd (m9-3): the repo is mounted into the
+// loopd container at its host path, so the worktree is visible there. The
+// worker's placeholder location consumers (which would have been competing
+// consumers for these queues) were removed with C1.
 //
 // Environment (from ~/.config/jarvis/agent.env):
 //
@@ -20,6 +22,11 @@
 //	TASK_RUNNER_REPO      repo root the worktrees live under
 //	                      (default /home/agent/ai-agent-build)
 //	TASK_RUNNER_MODELS_FILE  model registry (default <repo>/config/models.yaml)
+//	TASK_RUNNER_LOOPD     loopd base URL for the LLM lane's runtime tasks
+//	                      (default http://127.0.0.1:9110)
+//	TASK_RUNNER_LOOPD_TOKEN
+//	                      loopd bearer token file
+//	                      (default ~/.local/share/jarvis/secrets/loopd-token)
 //	TASK_RUNNER_PRS       "off" stops the runner opening the epic's draft PR
 //	                      (default on: gh + ghapp-token, docs/github-access.md)
 //	JARVIS_DATA_DIR       agent job store dir (default ~/.local/share/jarvis —
@@ -142,10 +149,15 @@ func run(log *slog.Logger) error {
 	}
 
 	runner := &taskrunner.Runner{
-		Board:       client,
-		Registry:    reg,
-		Repo:        repo,
-		Harness:     taskrunner.Aider{Log: log},
+		Board:    client,
+		Registry: reg,
+		Repo:     repo,
+		Harness: taskrunner.LoopdHarness{
+			BaseURL:   envOr("TASK_RUNNER_LOOPD", "http://127.0.0.1:9110"),
+			TokenFile: envOr("TASK_RUNNER_LOOPD_TOKEN", "/home/agent/.local/share/jarvis/secrets/loopd-token"),
+			Poll:      5 * time.Second,
+			Log:       log,
+		},
 		Checks:      taskrunner.ShellChecker{},
 		Live:        live,
 		MaxAttempts: 3,

@@ -3,17 +3,29 @@
 // HMAC-SHA256 signature, ignores events made by the Jarvis bot (so the
 // bridge and the bot never loop), and logs every event it acts on.
 //
-// Board changes do not act on the board directly: an item "in a trigger
-// state" becomes an agent job in the agentjob store, which the agent-run
-// loop picks up. The two trigger states (per PLAN.md P4):
+// Board changes do not act on the board directly and never touch the job
+// store: an item "in a trigger state" becomes one planetask event on the
+// events exchange (internal/planetask, routing plane.<item>.<action>),
+// which the runtime's planein consumer applies to the internal task
+// (M9.2g / M9.2h). Plane is an event-synced UI, not the source of truth.
+// The bridge's effects (M9.2g):
 //
-//   - plan_epic: a top-level card in Planning whose assignee maps to a
-//     planner model (internal/planeassign). A card that already has a
-//     delivered plan is re-planned instead. The older Backlog + plan:
-//     label path still queues, so labeled cards keep working.
-//   - run_task: a sub-item (has a parent) in the Ready state with no job
-//     yet → an execution job. The executor is the assignee's model when
-//     that assignee is a known user, otherwise the model: label.
+//   - create: a top-level card in Planning whose assignee maps to a
+//     planner model (internal/planeassign), or an epic with a plan: label
+//     in Backlog. A card that already carries a delivered plan is
+//     re-planned instead (same event, the re-plan trigger).
+//   - schedule: a sub-item (has a parent) in the Ready state. The
+//     executor is the assignee's model when that assignee is a known
+//     user, otherwise the model: label, otherwise the registry's
+//     default_split_executor. A card placement cannot place is moved to
+//     Blocked (UI) and publishes nothing.
+//   - cancel: an item moved to Cancelled.
+//   - update: a human comment on a watched item (the listener's own
+//     "plane-sync: "-prefixed comments are the echo guard).
+//
+// The UI-side moves (Planning, Ready on approval, Blocked) and the
+// courtesy comments (fit verdict, the block reason, the no-planner
+// explanation) still happen here: they are board affordances, not work.
 //
 // The bridge watches a set of projects (one Plane project per epic, per
 // the board standard — see docs/work-board/NOTES.md): webhooks are
@@ -41,34 +53,40 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/fit"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/placement"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planeassign"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planetask"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 )
 
-// Trigger names recorded in queued job specs.
+// Trigger names recorded in planetask events.
 const (
 	TriggerPlan   = "plan_epic"
 	TriggerReplan = "replan_epic"
 	TriggerRun    = "run_task"
 )
 
-// The epic states the B5 approval/re-plan paths key on (same names the
+// The epic states the approval/re-plan/cancel paths key on (same names the
 // planeepic standard states use).
 const (
 	planReviewState = "Plan review"
 	readyState      = "Ready"
 	blockedState    = "Blocked"
+	cancelledState  = "Cancelled"
 )
+
+// The echo-guard prefix on comment webhooks and re-plan comments is
+// planetask.CommentPrefix (m9-2j): the listener (internal/planesync)
+// posts its progress and summaries on Plane with that prefix, so a
+// prefixed comment is the listener's own write and publishes nothing and
+// rides into no re-plan.
 
 // Config configures a Bridge.
 type Config struct {
 	Plane *plane.Client
-	Store *agentjob.Store
 	Log   *slog.Logger
 	// Projects are the project IDs whose items are checked for triggers
 	// (the board standard is one project per epic, so this is usually
@@ -76,7 +94,7 @@ type Config struct {
 	// projects are logged but never acted on.
 	Projects []string
 	// ProjectNames maps a project id to its identifier for human-readable
-	// job titles (e.g. "T2I"); ids not present fall back to "plane".
+	// event titles (e.g. "T2I"); ids not present fall back to "plane".
 	ProjectNames map[string]string
 	// WebhookURL is the full URL Plane posts events to (must match the
 	// registered webhook).
@@ -87,46 +105,28 @@ type Config struct {
 	// BotEmail is the Jarvis bot account (e.g. jarvis-bot2@nathan.homes);
 	// events whose actor matches it are ignored.
 	BotEmail string
-	// BoardURL is the Plane base URL, recorded in job specs.
+	// BoardURL is the Plane base URL, recorded in event descriptions.
 	BoardURL string
-	// Workspace is the Plane workspace slug, recorded in job specs.
+	// Workspace is the Plane workspace slug, recorded in event
+	// descriptions.
 	Workspace string
 	// EventsFile is an optional JSONL file that receives one line per
 	// event the bridge acted on (not bot events, not bad signatures).
 	EventsFile string
 	// ModelsFile is the model registry (config/models.yaml) for the A4
-	// fit check; empty disables the fit comment.
+	// fit check and the run placement decision; empty disables the fit
+	// comment.
 	ModelsFile string
 	// FitSource reads the live free memory for the fit comment; nil
 	// uses fit.Live (nvidia-smi + /proc/meminfo).
 	FitSource fit.Source
-	// PlanQueue publishes plan_epic jobs at the front of the background
-	// queue (B1). Nil keeps the store-only path: the job still lands in
-	// the store, which is the idempotency anchor either way.
-	PlanQueue PlanQueuePublisher
-	// LocationQueue routes run_task jobs to the location queue the
-	// placement decision picked (C1). Nil means no broker at bridge
-	// start: run entries settle to failed instead, so the next catch-up
-	// re-triggers them once a publisher is back.
-	LocationQueue LocationQueuePublisher
+	// Planetask publishes every board effect as a planetask event
+	// (required). The bridge holds no job-store writer and no job queue:
+	// the runtime's planein consumer applies the events.
+	Planetask planetask.Publisher
 	// Present is the box location snapshot (placement.Detect, A5) for
-	// the run_task placement decision; nil means every location is
-	// present.
+	// the run placement decision; nil means every location is present.
 	Present map[placement.Location]bool
-}
-
-// LocationQueuePublisher routes a run_task job to the location queue its
-// placement decision picked. The implementation is
-// queue.LocationPublisher; tests use a fake.
-type LocationQueuePublisher interface {
-	PublishLocation(ctx context.Context, loc string, m queue.Message) error
-}
-
-// PlanQueuePublisher publishes a plan_epic job at the front of the
-// background queue and reports how many jobs line up behind it. The
-// implementation is queue.PlanPublisher; tests use a fake.
-type PlanQueuePublisher interface {
-	PublishPlan(ctx context.Context, m queue.Message) (int, error)
 }
 
 // Bridge verifies, logs and routes Plane webhooks and runs the trigger
@@ -147,14 +147,14 @@ type Bridge struct {
 	wg sync.WaitGroup // in-flight trigger checks
 }
 
-// New builds a Bridge. cfg.Plane, cfg.Store, cfg.Projects,
+// New builds a Bridge. cfg.Plane, cfg.Planetask, cfg.Projects,
 // cfg.WebhookURL and cfg.SecretFile are required.
 func New(cfg Config) (*Bridge, error) {
 	if cfg.Plane == nil {
 		return nil, errors.New("bridge: Plane client is required")
 	}
-	if cfg.Store == nil {
-		return nil, errors.New("bridge: job store is required")
+	if cfg.Planetask == nil {
+		return nil, errors.New("bridge: planetask publisher is required")
 	}
 	if len(cfg.Projects) == 0 || cfg.WebhookURL == "" || cfg.SecretFile == "" {
 		return nil, errors.New("bridge: Projects, WebhookURL and SecretFile are required")
@@ -286,14 +286,24 @@ type Payload struct {
 // full nested serializers in the webhook body — state and labels are
 // objects and the project reference is "project", not bare ids (verified
 // against a live delivery). On delete events Plane sends only the id.
+// On issue_comment events the object is the comment itself: ID names the
+// comment, Issue the item it was posted on, Comment its HTML body.
 type Data struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	ProjectID  string     `json:"project"`
-	State      *StateRef  `json:"state"`
-	Parent     string     `json:"parent"`
-	Labels     []LabelRef `json:"labels"`
-	SequenceID int        `json:"sequence_id"`
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	ProjectID string     `json:"project"`
+	State     *StateRef  `json:"state"`
+	Parent    string     `json:"parent"`
+	Labels    []LabelRef `json:"labels"`
+	// Issue is the item an issue_comment event is about (the comment's
+	// parent issue); empty on issue events.
+	Issue string `json:"issue"`
+	// Comment is the comment's HTML body (issue_comment events).
+	Comment string `json:"comment"`
+	// CommentHTML is the alternative body field name this Plane build
+	// may use for the same comment.
+	CommentHTML string `json:"comment_html"`
+	SequenceID  int    `json:"sequence_id"`
 }
 
 // StateRef is the state serializer embedded in a webhook data object.
@@ -369,7 +379,19 @@ func (b *Bridge) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 			if n, err := b.CheckItem(ctx, projectID, itemID); err != nil {
 				b.cfg.Log.Error("trigger check failed", "item", itemID, "err", err)
 			} else if n > 0 {
-				b.cfg.Log.Info("trigger check queued jobs", "item", itemID, "queued", n)
+				b.cfg.Log.Info("trigger check published events", "item", itemID, "events", n)
+			}
+		}()
+	}
+	if p.Event == "issue_comment" && p.Data != nil && b.isWatched(p.Data.ProjectID) {
+		projectID := p.Data.ProjectID
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		b.wg.Add(1)
+		go func() {
+			defer cancel()
+			defer b.wg.Done()
+			if err := b.publishCommentUpdate(ctx, projectID, p.Data); err != nil {
+				b.cfg.Log.Error("comment update publish failed", "item", p.Data.commentItemID(), "err", err)
 			}
 		}()
 	}
@@ -434,6 +456,57 @@ func (p *Payload) actorEmail() string {
 	return ""
 }
 
+// commentItemID is the item an issue_comment webhook is about: the
+// comment's issue. (The payload's own id names the comment object.)
+func (d *Data) commentItemID() string {
+	if d == nil {
+		return ""
+	}
+	if d.Issue != "" {
+		return d.Issue
+	}
+	return d.ID
+}
+
+// commentText is the comment's plain text, whichever body field the
+// delivery used.
+func (d *Data) commentText() string {
+	if d == nil {
+		return ""
+	}
+	if d.Comment != "" {
+		return d.Comment
+	}
+	return d.CommentHTML
+}
+
+// publishCommentUpdate turns a human comment on a watched item into one
+// planetask update event carrying the comment text. The listener's own
+// comments (the "plane-sync: " prefix) are the echo guard and publish
+// nothing; bot-actor events never reach here (HandleWebhook drops them).
+func (b *Bridge) publishCommentUpdate(ctx context.Context, projectID string, d *Data) error {
+	itemID := d.commentItemID()
+	if itemID == "" {
+		b.cfg.Log.Warn("comment webhook has no issue reference; dropped")
+		return nil
+	}
+	text := stripHTML(d.commentText())
+	if strings.HasPrefix(text, planetask.CommentPrefix) {
+		b.cfg.Log.Info("comment webhook skipped (plane-sync echo)", "item", itemID)
+		return nil
+	}
+	err := b.cfg.Planetask.PublishPlaneTask(ctx, planetask.Event{
+		Action:   planetask.ActionUpdate,
+		ItemID:   itemID,
+		Comments: []string{text},
+	})
+	if err != nil {
+		return fmt.Errorf("publishing comment update: %w", err)
+	}
+	b.cfg.Log.Info("comment webhook published update", "item", itemID)
+	return nil
+}
+
 // logEvent appends one JSONL line to the events file and logs it.
 func (b *Bridge) logEvent(p *Payload) {
 	line := map[string]any{
@@ -485,8 +558,11 @@ func (p *Payload) fieldName() string {
 
 // --- trigger checks -------------------------------------------------------------------
 
-// CheckItem re-reads the item from the API and queues jobs for any trigger
-// state it is in. It is idempotent: already-queued items queue nothing.
+// CheckItem re-reads the item from the API and publishes one planetask
+// event per trigger state it is in. Every evaluation publishes: dedupe is
+// the consumer's job (the stable plan reference plane-<trigger>-<item>
+// rides on the create events), so redelivered webhooks and repeated
+// catch-ups are safe.
 func (b *Bridge) CheckItem(ctx context.Context, projectID, itemID string) (int, error) {
 	item, err := b.cfg.Plane.GetWorkItem(ctx, projectID, itemID)
 	if err != nil {
@@ -496,7 +572,7 @@ func (b *Bridge) CheckItem(ctx context.Context, projectID, itemID string) (int, 
 }
 
 // CatchUp runs the trigger check over every item in every watched project.
-// It is called on every start; it returns how many jobs were queued.
+// It is called on every start; it returns how many events were published.
 func (b *Bridge) CatchUp(ctx context.Context) (int, error) {
 	b.invalidateMeta() // fresh board metadata after downtime
 	total, items := 0, 0
@@ -516,12 +592,12 @@ func (b *Bridge) CatchUp(ctx context.Context) (int, error) {
 		}
 	}
 	b.cfg.Log.Info("catch-up sync done", "projects", len(b.cfg.Projects),
-		"items", items, "queued", total)
+		"items", items, "published", total)
 	return total, nil
 }
 
 // evaluate decides whether item (of projectID) is in a trigger state and
-// queues the matching job(s).
+// publishes the matching planetask event(s), returning how many.
 func (b *Bridge) evaluate(ctx context.Context, projectID string, item *plane.WorkItem) (int, error) {
 	names, err := b.labelNames(ctx, item)
 	if err != nil {
@@ -531,7 +607,19 @@ func (b *Bridge) evaluate(ctx context.Context, projectID string, item *plane.Wor
 	if err != nil {
 		return 0, err
 	}
-	var queued int
+	// Cancelled short-circuits everything: one cancel event, no other
+	// effect.
+	if strings.EqualFold(stateName, cancelledState) {
+		if err := b.cfg.Planetask.PublishPlaneTask(ctx, planetask.Event{
+			Action: planetask.ActionCancel,
+			ItemID: item.ID,
+		}); err != nil {
+			return 0, fmt.Errorf("publishing cancel: %w", err)
+		}
+		b.cfg.Log.Info("cancelled item published cancel", "item", item.ID)
+		return 1, nil
+	}
+	var published int
 	modelID := modelLabel(names)
 	isEpic := hasLabel(names, "epic") && item.Parent == ""
 	// Assignee + Planning is the plan trigger. The assignee names the
@@ -541,7 +629,7 @@ func (b *Bridge) evaluate(ctx context.Context, projectID string, item *plane.Wor
 		if id == "" && modelID == "" {
 			// Nothing names a planner: say so on the card instead of
 			// skipping it on every catch-up without a trace.
-			b.cfg.Log.Info("planning card not queued", "item", item.ID,
+			b.cfg.Log.Info("planning card has no planner", "item", item.ID,
 				"reason", "no assignee is a model bot", "assignees", len(item.Assignees))
 			b.noteOnce(ctx, projectID, item, "bridge: not planning — no assignee is a model bot. "+
 				"Assign the planner (e.g. "+planeassign.QwenEmail+") to start planning.")
@@ -550,17 +638,17 @@ func (b *Bridge) evaluate(ctx context.Context, projectID string, item *plane.Wor
 			if reason := b.plannerBlock(id); reason != "" {
 				b.noteOnce(ctx, projectID, item, "bridge: not planning — "+reason)
 			} else if strings.Contains(item.DescriptionHTML, plane.PlanPageMarker) {
-				if b.enqueueReplan(ctx, projectID, item, id, names) {
-					queued++
+				if b.publishReplan(ctx, projectID, item, id, names) {
+					published++
 				}
-			} else if b.enqueue(ctx, projectID, TriggerPlan, item, id, names) {
-				queued++
+			} else if b.publishCreate(ctx, projectID, TriggerPlan, item, id, names) {
+				published++
 			}
 		}
 	}
 	if isEpic && modelID != "" && strings.EqualFold(stateName, "Backlog") {
-		if b.enqueue(ctx, projectID, TriggerPlan, item, modelID, names) {
-			queued++
+		if b.publishCreate(ctx, projectID, TriggerPlan, item, modelID, names) {
+			published++
 		}
 	}
 	// B5, "Approval in Plane": an epic moved to Plan approved moves its
@@ -568,21 +656,21 @@ func (b *Bridge) evaluate(ctx context.Context, projectID string, item *plane.Wor
 	// back to Planning is re-planned with its comments as feedback.
 	if isEpic {
 		if strings.EqualFold(stateName, "Plan approved") {
-			queued += b.approveSubItems(ctx, projectID, item)
+			published += b.approveSubItems(ctx, projectID, item)
 		}
 		if modelID != "" && strings.EqualFold(stateName, "Planning") &&
 			strings.Contains(item.DescriptionHTML, plane.PlanPageMarker) {
-			if b.enqueueReplan(ctx, projectID, item, modelID, names) {
-				queued++
+			if b.publishReplan(ctx, projectID, item, modelID, names) {
+				published++
 			}
 		}
 	}
 	if item.Parent != "" && strings.EqualFold(stateName, "Ready") {
-		if b.enqueueRun(ctx, projectID, item, names) {
-			queued++
+		if b.publishSchedule(ctx, projectID, item, names) {
+			published++
 		}
 	}
-	return queued, nil
+	return published, nil
 }
 
 // modelLabel returns the model id from a plan:<id> label, or "".
@@ -604,116 +692,60 @@ func hasLabel(names []string, want string) bool {
 	return false
 }
 
-// enqueue stores the job for this trigger+item, or reports it already
-// exists. Job ids are deterministic (plane-<trigger>-<item id>), so
-// redelivered webhooks and repeated catch-ups never duplicate.
+// publishCreate publishes the plan event for a card in a plan trigger
+// state: a top-level card in Planning with a planner, or an epic with a
+// plan: label in Backlog.
 //
-// A planning job (B1) takes a second path on top of the store: it is
-// published at the front of the background queue (PlanEpicPriority), it
-// moves the epic to Planning, and it comments its queue position. The
-// order is chosen so partial failures self-repair: if the store ingest
-// fails, the next redelivery re-runs the whole unit (the duplicate queue
-// message is harmless — the worker's ingest is idempotent), while the
-// store write is the anchor that makes a redelivery a no-op.
-func (b *Bridge) enqueue(ctx context.Context, projectID, trigger string, item *plane.WorkItem, modelID string, labelNames []string) bool {
-	id := "plane-" + trigger + "-" + item.ID
-	if existing, err := b.cfg.Store.Get(id); err == nil {
-		// A job for this trigger+item already exists. For a plan that
-		// failed, the card would sit in Planning for good with no sign
-		// why, so log and note it.
-		if trigger == TriggerPlan && existing.Status == agentjob.Failed {
-			b.cfg.Log.Info("planning card not queued", "item", item.ID,
-				"reason", "plan job already exists", "job", id, "status", existing.Status)
-			b.noteOnce(ctx, projectID, item, "bridge: not planning — the plan job "+id+
-				" failed. Run jarvis-jobs requeue "+id+" to plan again.")
-		}
-		return false
-	}
+// The event's PlanID is the stable dedupe reference
+// plane-<trigger>-<item id> — every evaluation publishes, and the
+// consumer's dedupe is what makes redelivered webhooks and repeated
+// catch-ups a no-op. The board side effects stay here (they are
+// affordances, not work): the card moves to Planning, and the fit verdict
+// is posted as a courtesy comment.
+func (b *Bridge) publishCreate(ctx context.Context, projectID, trigger string, item *plane.WorkItem, modelID string, labelNames []string) bool {
 	effort := ""
 	if trigger == TriggerPlan {
 		effort = effortLabel(labelNames)
 	}
-	spec := agentjob.Spec{
-		ID:       id,
-		Title:    b.title(projectID, trigger, item, modelID),
-		Class:    agentjob.ClassBackground,
-		Priority: 100, // front of the background band; conversation work still
-		// runs first (it is a different system)
-		Source:       "plane-bridge",
-		CreatedAt:    time.Now().UTC(),
-		Instructions: instructions(trigger, b.cfg, projectID, item, modelID, effort, labelNames, nil),
-	}
-	// Queue path (B1): the plan job jumps to the front of the background
-	// queue itself, so the worker ingests it ahead of normal background
-	// work. The publish failure is not fatal — the store ingest below is
-	// the anchor and the agent-run loop reads from it (store-only mode).
-	published, behind := false, 0
-	if trigger == TriggerPlan && b.cfg.PlanQueue != nil {
-		pos, err := b.cfg.PlanQueue.PublishPlan(ctx, queue.Message{
-			ID:              id,
-			Type:            queue.BackgroundQueue,
-			Priority:        queue.PlanEpicPriority,
-			Kind:            queue.KindAgent,
-			Class:           spec.Class,
-			Title:           spec.Title,
-			Instructions:    spec.Instructions,
-			ReasoningEffort: effort,
-			Source:          "plane-bridge",
-			CreatedAt:       spec.CreatedAt,
-		})
-		if err != nil {
-			b.cfg.Log.Warn("plan job queue publish failed; store-only", "job", id, "err", err)
-		} else {
-			published, behind = true, pos
-		}
-	}
-	if trigger == TriggerPlan {
-		b.moveToPlanning(ctx, projectID, item)
-	}
-	added, err := b.cfg.Store.Ingest(spec)
+	err := b.cfg.Planetask.PublishPlaneTask(ctx, planetask.Event{
+		Action:      planetask.ActionCreate,
+		ItemID:      item.ID,
+		PlanID:      "plane-" + trigger + "-" + item.ID,
+		EpicID:      item.ID,
+		Title:       b.title(projectID, trigger, item, modelID),
+		Description: instructions(trigger, b.cfg, projectID, item, modelID, effort, labelNames, nil),
+		Model:       modelID,
+	})
 	if err != nil {
-		b.cfg.Log.Error("queuing job failed", "job", id, "err", err)
+		b.cfg.Log.Error("plan event publish failed; catch-up republishes", "item", item.ID, "err", err)
 		return false
 	}
-	if added {
-		b.cfg.Log.Info("queued job from trigger state", "job", id, "trigger", trigger,
-			"item", item.ID, "name", item.Name, "model", modelID)
-		if trigger == TriggerPlan {
-			if published {
-				b.postPositionComment(ctx, projectID, item, behind)
-			}
-			b.postFitComment(ctx, projectID, item, modelID)
-		}
+	b.cfg.Log.Info("published plan create event", "plan", "plane-"+trigger+"-"+item.ID,
+		"item", item.ID, "name", item.Name, "model", modelID)
+	if trigger == TriggerPlan {
+		b.moveToPlanning(ctx, projectID, item)
+		b.postFitComment(ctx, projectID, item, modelID)
 	}
-	return added
+	return true
 }
 
-// enqueueRun stores and publishes the run_task job for a Ready sub-item
-// (C1). It differs from the generic enqueue in three ways:
+// publishSchedule publishes the schedule event for a Ready sub-item
+// (C1). The executor is the assignee's model when that assignee is a
+// known user, otherwise the card's model:<id> label, otherwise the
+// registry's default_split_executor (config/models.yaml) — the same
+// resolution chain the runner applies at run time.
 //
-//   - placement: the card's model:<id> label is resolved in the registry
-//     and placement.Decide picks a box queue (a run:<loc> label pins
-//     one). A card that cannot be placed (missing, unknown or disabled
-//     model, no usable location, invalid override) is moved to Blocked
-//     with a comment instead of queued — the runner would refuse it
-//     anyway, and the Blocked state makes the problem visible on the
-//     board.
-//   - re-trigger: a finished store entry (done/failed/skipped) for a
-//     Ready card is Refreshed and republished. The two paths that settle
-//     an entry while the card is still Ready — a dep-waiting run (the
-//     runner settles it skipped) and a publish failure (settled failed)
-//     — emit no webhook for this card, so only the periodic catch-up
-//     re-runs evaluate for it.
-//   - the queue is the delivery mechanism: nothing else reads run_task
-//     entries out of the store, so a missing publisher or a failed
-//     publish settles the entry to failed — the next catch-up
-//     re-triggers it (terminal entry + Ready card), which self-heals
-//     once the broker or publisher is back.
-func (b *Bridge) enqueueRun(ctx context.Context, projectID string, item *plane.WorkItem, labelNames []string) bool {
-	id := "plane-" + TriggerRun + "-" + item.ID
-	// The assignee is the model. Stamp it onto the job payload as a
-	// model: label so the runner, which reads that label, places the
-	// card even when the board itself has no model: tag.
+// Placement still gates the publish: a card that cannot be placed
+// (missing, unknown or disabled model, no usable location, invalid
+// override) is moved to Blocked with a comment and publishes nothing —
+// the runtime would refuse it anyway, and the Blocked state makes the
+// problem visible on the board. The placement decision itself
+// (runPlacement) no longer writes to the job store; nothing here does.
+func (b *Bridge) publishSchedule(ctx context.Context, projectID string, item *plane.WorkItem, labelNames []string) bool {
+	// The assignee is the model. Stamp it onto the event as a model:
+	// label so the placement check below, and the runtime reading the
+	// event, see the assignee's executor even when the board itself has
+	// no model: tag.
 	if modelID := b.assigneeModel(ctx, item); modelID != "" {
 		labelNames = withModelLabel(labelNames, modelID)
 	}
@@ -727,80 +759,24 @@ func (b *Bridge) enqueueRun(ctx context.Context, projectID string, item *plane.W
 			b.cfg.Log.Info("run card uses the default split executor", "item", item.ID, "model", def)
 		}
 	}
-	spec := agentjob.Spec{
-		ID:           id,
-		Title:        b.title(projectID, TriggerRun, item, ""),
-		Class:        agentjob.ClassBackground,
-		Priority:     100,
-		Source:       "plane-bridge",
-		CreatedAt:    time.Now().UTC(),
-		Instructions: instructions(TriggerRun, b.cfg, projectID, item, "", "", labelNames, nil),
-	}
-
-	// An in-flight entry owns the card (the runner moves it to In
-	// progress); any repeated trigger is a no-op.
-	exists := false
-	if existing, err := b.cfg.Store.Get(id); err == nil {
-		exists = true
-		if existing.Status != agentjob.Done &&
-			existing.Status != agentjob.Failed && existing.Status != agentjob.Skipped {
-			return false
-		}
-	}
-
-	loc, reason := b.runPlacement(ctx, item, labelNames)
-	if reason != "" {
+	if _, reason := b.runPlacement(ctx, item, labelNames); reason != "" {
 		b.blockRunCard(ctx, projectID, item, reason)
-		if _, err := b.cfg.Store.Ingest(spec); err != nil {
-			b.cfg.Log.Error("settling blocked run job failed", "job", id, "err", err)
-			return false
-		}
-		if err := b.cfg.Store.SetStatus(id, agentjob.State{
-			Status:     agentjob.Done,
-			Summary:    "blocked: " + reason,
-			FinishedAt: time.Now().UTC().Format(time.RFC3339),
-		}); err != nil {
-			b.cfg.Log.Error("settling blocked run job failed", "job", id, "err", err)
-		}
-		b.cfg.Log.Info("run card blocked by placement", "job", id, "item", item.ID, "reason", reason)
-		return true
-	}
-
-	if exists {
-		// Finished entry on a Ready card: re-trigger. Refresh resets
-		// the status to ready (it enforces the terminal check itself)
-		// before the republish below.
-		if err := b.cfg.Store.Refresh(spec); err != nil {
-			b.cfg.Log.Error("re-triggering finished run job failed", "job", id, "err", err)
-			return false
-		}
-		b.cfg.Log.Info("re-triggered finished run job", "job", id, "item", item.ID)
-	}
-	if err := b.publishRunJob(ctx, item, spec, loc); err != nil {
-		// The entry must exist (SetStatus has no anchor otherwise) and
-		// must end terminal: a ready entry would read as in flight and
-		// never be re-triggered. A crash between a successful publish
-		// and the Ingest below self-heals through the runner, which
-		// ingests a missing entry when it consumes the message.
-		if _, ierr := b.cfg.Store.Ingest(spec); ierr != nil {
-			b.cfg.Log.Error("queuing run job failed", "job", id, "err", ierr)
-			return false
-		}
-		if serr := b.cfg.Store.SetStatus(id, agentjob.State{
-			Status:     agentjob.Failed,
-			Error:      "queue publish failed: " + err.Error(),
-			FinishedAt: time.Now().UTC().Format(time.RFC3339),
-		}); serr != nil {
-			b.cfg.Log.Error("settling failed run job", "job", id, "err", serr)
-		}
-		b.cfg.Log.Error("run job queue publish failed; catch-up will re-trigger it", "job", id, "err", err)
+		b.cfg.Log.Info("run card blocked by placement; nothing published", "item", item.ID, "reason", reason)
 		return false
 	}
-	if _, err := b.cfg.Store.Ingest(spec); err != nil {
-		b.cfg.Log.Error("queuing run job failed", "job", id, "err", err)
+	modelID := labelValue(labelNames, placement.ModelPrefix)
+	err := b.cfg.Planetask.PublishPlaneTask(ctx, planetask.Event{
+		Action:      planetask.ActionSchedule,
+		ItemID:      item.ID,
+		Title:       b.title(projectID, TriggerRun, item, ""),
+		Description: instructions(TriggerRun, b.cfg, projectID, item, "", "", labelNames, nil),
+		Model:       modelID,
+	})
+	if err != nil {
+		b.cfg.Log.Error("schedule event publish failed; catch-up republishes", "item", item.ID, "err", err)
 		return false
 	}
-	b.cfg.Log.Info("queued run job", "job", id, "item", item.ID, "location", string(loc))
+	b.cfg.Log.Info("published schedule event", "item", item.ID, "model", modelID)
 	return true
 }
 
@@ -861,37 +837,6 @@ func (b *Bridge) defaultSplitExecutor() string {
 	return f.DefaultSplitExecutor
 }
 
-// publishRunJob delivers the run job to the location queue the placement
-// decision picked. Cloud jobs have no cloud queue yet (C3): they are
-// published to jobs.igpu as a wake lane — the lane is never paused by the
-// game watchdog, and the runner re-decides placement at run time and
-// leaves the card in Ready with a comment until C3 lands.
-func (b *Bridge) publishRunJob(ctx context.Context, item *plane.WorkItem, spec agentjob.Spec, loc placement.Location) error {
-	if b.cfg.LocationQueue == nil {
-		return errors.New("no location queue publisher (broker down at bridge start)")
-	}
-	if loc == placement.Cloud {
-		loc = placement.IGPU
-	}
-	// PublishLocation takes the location ("cpu") and maps it to the queue
-	// itself; the lane name stays on the message — Type names the queue.
-	lane, ok := queue.LocationQueueFor(string(loc))
-	if !ok {
-		return fmt.Errorf("location %q has no box queue", loc)
-	}
-	return b.cfg.LocationQueue.PublishLocation(ctx, string(loc), queue.Message{
-		ID:           spec.ID,
-		Type:         lane,
-		Priority:     spec.Priority,
-		Kind:         queue.KindAgent,
-		Class:        spec.Class,
-		Title:        spec.Title,
-		Instructions: spec.Instructions,
-		Source:       "plane-bridge",
-		CreatedAt:    spec.CreatedAt,
-	})
-}
-
 // blockRunCard moves a card that placement cannot place to Blocked with a
 // comment (the bridge's own block path; the runner's says "taskrunner:").
 // A card whose reason was already commented (a blocked card Nathan moved
@@ -943,13 +888,13 @@ func labelValue(names []string, prefix string) string {
 }
 
 // approveSubItems is the B5 approval: an epic moved to "Plan approved"
-// moves its sub-items that are still in Plan review to Ready, and
-// enqueues the run_task job for each of them (a Ready sub-item is a
+// moves its sub-items that are still in Plan review to Ready, then
+// publishes the schedule event for each of them (a Ready sub-item is a
 // trigger state — without this the cards would sit there until the next
 // catch-up). Cards in other states are left alone: Nathan may have
 // blocked one, and one already in Ready or Done needs no move. The
 // bridge ignores bot-actor events, so the moves cannot retrigger
-// themselves. It returns how many run_task jobs were queued.
+// themselves. It returns how many schedule events were published.
 func (b *Bridge) approveSubItems(ctx context.Context, projectID string, epic *plane.WorkItem) int {
 	review, err := b.cfg.Plane.StateByName(ctx, projectID, planReviewState)
 	if err != nil {
@@ -966,7 +911,7 @@ func (b *Bridge) approveSubItems(ctx context.Context, projectID string, epic *pl
 		b.cfg.Log.Warn("approval: listing sub-items failed", "project", projectID, "err", err)
 		return 0
 	}
-	var queued int
+	var published int
 	for i := range items {
 		it := &items[i]
 		if it.Parent != epic.ID || it.State != review.ID {
@@ -982,100 +927,69 @@ func (b *Bridge) approveSubItems(ctx context.Context, projectID string, epic *pl
 			b.cfg.Log.Warn("approval: label lookup failed", "item", it.ID, "err", err)
 			continue
 		}
-		if b.enqueueRun(ctx, projectID, it, names) {
-			queued++
+		if b.publishSchedule(ctx, projectID, it, names) {
+			published++
 		}
 	}
-	return queued
+	return published
 }
 
-// enqueueReplan queues the B5 re-plan: an epic with a delivered plan (a
-// plan-page: line in its description) that was moved back to Planning is
-// planned again, with the epic's comments as feedback. The job id is
-// deterministic per epic; a finished re-plan is refreshed in place
-// (Store.Refresh) with the new comments, so a second round of feedback
-// re-runs it, while a re-plan that is already in flight (ready/claimed/
-// running/paused) makes a new trigger a no-op.
-func (b *Bridge) enqueueReplan(ctx context.Context, projectID string, item *plane.WorkItem, modelID string, labelNames []string) bool {
+// publishReplan publishes the B5 re-plan: an epic with a delivered plan
+// (a plan-page: line in its description) that was moved back to Planning
+// is planned again, with the epic's comments as feedback. The event is a
+// create whose PlanID is the stable reference plane-replan_epic-<item>,
+// so the consumer's dedupe decides whether a repeat evaluation is a no-op
+// — the bridge itself publishes on every trigger. The card is already in
+// Planning (that is the trigger), so no state move happens here.
+func (b *Bridge) publishReplan(ctx context.Context, projectID string, item *plane.WorkItem, modelID string, labelNames []string) bool {
 	comments, err := b.replanComments(ctx, projectID, item.ID)
 	if err != nil {
 		b.cfg.Log.Warn("re-plan: listing epic comments failed", "item", item.ID, "err", err)
 		return false
 	}
 	effort := effortLabel(labelNames)
-	spec := agentjob.Spec{
-		ID:           "plane-" + TriggerReplan + "-" + item.ID,
-		Title:        b.title(projectID, TriggerReplan, item, modelID),
-		Class:        agentjob.ClassBackground,
-		Priority:     100, // front of the background band, as plan_epic
-		Source:       "plane-bridge",
-		CreatedAt:    time.Now().UTC(),
-		Instructions: instructions(TriggerReplan, b.cfg, projectID, item, modelID, effort, labelNames, comments),
-	}
-	existing, err := b.cfg.Store.Get(spec.ID)
-	var added bool
-	switch {
-	case err != nil:
-		if added, err = b.cfg.Store.Ingest(spec); err != nil {
-			b.cfg.Log.Error("queuing re-plan failed", "job", spec.ID, "err", err)
-			return false
-		}
-	case existing.Status == agentjob.Done || existing.Status == agentjob.Failed || existing.Status == agentjob.Skipped:
-		if err := b.cfg.Store.Refresh(spec); err != nil {
-			b.cfg.Log.Error("refreshing re-plan failed", "job", spec.ID, "err", err)
-			return false
-		}
-		added = true
-	default:
-		b.cfg.Log.Info("re-plan already in flight, skipping", "job", spec.ID, "status", existing.Status)
+	err = b.cfg.Planetask.PublishPlaneTask(ctx, planetask.Event{
+		Action:      planetask.ActionCreate,
+		ItemID:      item.ID,
+		PlanID:      "plane-" + TriggerReplan + "-" + item.ID,
+		EpicID:      item.ID,
+		Title:       b.title(projectID, TriggerReplan, item, modelID),
+		Description: instructions(TriggerReplan, b.cfg, projectID, item, modelID, effort, labelNames, comments),
+		Model:       modelID,
+	})
+	if err != nil {
+		b.cfg.Log.Error("re-plan event publish failed; catch-up republishes", "item", item.ID, "err", err)
 		return false
 	}
-	// Queue path, as plan_epic: the re-plan jumps to the front of the
-	// background queue. A publish failure is not fatal — the store is the
-	// anchor and the agent-run loop reads from it (store-only mode).
-	if b.cfg.PlanQueue != nil {
-		pos, err := b.cfg.PlanQueue.PublishPlan(ctx, queue.Message{
-			ID:              spec.ID,
-			Type:            queue.BackgroundQueue,
-			Priority:        queue.PlanEpicPriority,
-			Kind:            queue.KindAgent,
-			Class:           spec.Class,
-			Title:           spec.Title,
-			Instructions:    spec.Instructions,
-			ReasoningEffort: effort,
-			Source:          "plane-bridge",
-			CreatedAt:       spec.CreatedAt,
-		})
-		if err != nil {
-			b.cfg.Log.Warn("re-plan queue publish failed; store-only", "job", spec.ID, "err", err)
-		} else {
-			b.postPositionComment(ctx, projectID, item, pos)
-		}
-	}
-	b.cfg.Log.Info("queued job from trigger state", "job", spec.ID, "trigger", TriggerReplan,
+	b.cfg.Log.Info("published re-plan create event", "plan", "plane-"+TriggerReplan+"-"+item.ID,
 		"item", item.ID, "name", item.Name, "model", modelID, "comments", len(comments))
-	return added
+	return true
 }
 
 // replanComments returns the epic's comments as plain text, oldest first,
-// with the bot's own comments dropped — the bot's machine notes (queue
-// position, fit verdict, "Plan ready") are not planning feedback. When
-// the bot's member id cannot be resolved everything is kept: dropping
-// human feedback is worse than carrying a line of machine noise.
+// with the bot's own comments and the listener's prefixed comments
+// (planetask.CommentPrefix, m9-2j) dropped — the bot's machine notes
+// (queue position, fit verdict, "Plan ready") and the listener's progress
+// lines are not planning feedback. When the bot's member id cannot be
+// resolved the prefix filter still applies: dropping human feedback is
+// worse than carrying a line of machine noise, but the listener's own
+// writes must never ride back into a re-plan.
 func (b *Bridge) replanComments(ctx context.Context, projectID, itemID string) ([]string, error) {
 	comments, err := b.cfg.Plane.ListComments(ctx, projectID, itemID)
 	if err != nil {
 		return nil, err
 	}
-	botID, _ := b.botMemberID(ctx) // "" = unresolvable: keep all
+	botID, _ := b.botMemberID(ctx) // "" = unresolvable: keep all but the prefixed
 	out := make([]string, 0, len(comments))
 	for _, c := range comments {
 		if botID != "" && c.CreatedBy == botID {
 			continue
 		}
-		if text := stripHTML(c.CommentHTML); text != "" {
-			out = append(out, text)
+		text := stripHTML(c.CommentHTML)
+		if text == "" || strings.HasPrefix(text, planetask.CommentPrefix) {
+			continue
 		}
+		out = append(out, text)
 	}
 	return out, nil
 }
@@ -1141,26 +1055,6 @@ func (b *Bridge) moveToPlanning(ctx context.Context, projectID string, item *pla
 		return
 	}
 	b.cfg.Log.Info("epic moved to Planning", "item", item.ID)
-}
-
-// postPositionComment posts the B1 queue-position comment on the epic
-// whose planning job was just published to the front of the background
-// queue. Like the fit comment, any failure is logged and dropped — a
-// courtesy, never a gate.
-func (b *Bridge) postPositionComment(ctx context.Context, projectID string, item *plane.WorkItem, behind int) {
-	plural := "jobs"
-	if behind == 1 {
-		plural = "job"
-	}
-	html := fmt.Sprintf(
-		"<p>Planning job queued at the front of the background queue — %d %s behind. "+
-			"It starts as soon as the current background job finishes; conversation jobs still come first.</p>",
-		behind, plural)
-	if _, err := b.cfg.Plane.AddComment(ctx, projectID, item.ID, html); err != nil {
-		b.cfg.Log.Warn("position comment failed", "item", item.ID, "err", err)
-		return
-	}
-	b.cfg.Log.Info("position comment posted", "item", item.ID, "behind", behind)
 }
 
 // postFitComment posts the A4 VRAM/RAM fit verdict for modelID on the

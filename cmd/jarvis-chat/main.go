@@ -35,7 +35,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"sync"
@@ -92,6 +91,18 @@ type photoSender interface {
 	SendImage(context.Context, string, string) error
 }
 
+// withRuntime points a model client at the loop runtime (card m5-5j):
+// ChatSlot tries the runtime first, then falls back to the engine.
+// LOOPD_URL / LOOPD_TOKEN_FILE come from docker-compose; with them unset
+// the client is returned untouched and behaviour is exactly as before.
+// Both construction sites (main, newHermesRunner) go through this so a
+// third site cannot forget the routing.
+func withRuntime(c *models.Client) *models.Client {
+	c.RuntimeURL, c.RuntimeToken = models.RuntimeFromEnv()
+	c.RuntimeClass = "chat"
+	return c
+}
+
 func main() {
 	loadEnvFile()
 
@@ -138,7 +149,7 @@ func main() {
 	// classify/chat calls route to the small fallback engine
 	// (FALLBACK_ENGINE_URL, the iGPU helper); NewFallbackClient is a
 	// pass-through when that is unset.
-	ollamaClient := NewFallbackClient(models.NewClient())
+	ollamaClient := NewFallbackClient(withRuntime(models.NewClient()))
 	modelName := os.Getenv("LOCAL_MODEL")
 	if modelName == "" {
 		modelName = defaultModel
@@ -157,7 +168,7 @@ func main() {
 		Model:       modelName,
 		MaxHistory:  20,
 		AccessLevel: config.AccessFull,
-		ChatSlot:    chatSlotID(),
+		ChatSlot:    models.ChatSlotFromEnv(),
 	})
 	hermesAgent.SetOllamaClient(ollamaClient)
 
@@ -431,18 +442,6 @@ func main() {
 // pickOwnerID returns the owner ID for a bot. For the primary bot, it uses
 // DISCORD_OWNER_ID. For additional bots, it uses the first allowed user.
 // Falls back to reading from the signal file config.
-// chatSlotID returns the llama.cpp slot reserved for chat traffic. Slot 0
-// is the work slot (build rounds); chat replies run on slot 1 so both
-// happen at once. Override with CHAT_SLOT_ID.
-func chatSlotID() int {
-	if v := os.Getenv("CHAT_SLOT_ID"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 1
-}
-
 func pickOwnerID(bCfg config.BotConfig, confDir string) string {
 	// Try the first allowed user.
 	if len(bCfg.AllowedUsers) > 0 {

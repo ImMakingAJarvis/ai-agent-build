@@ -81,6 +81,9 @@
 //	                   long. Default 20m (plan §7.2).
 //	MIN_WINDOW         a drained window younger than this holds.
 //	                   Default 2m (plan §7.2).
+//	MIN_RESIDENCY      the brain stays loaded this long after a window
+//	                   closes before the next capability window opens.
+//	                   Default 3m (M6.3a).
 //	RABBITMQ_URL       the events broker (queue.NewConn's default when unset).
 //	CAPABILITIES_FILE  the capability catalog (its needs_brain_out caps
 //	                   are the queues the window drains). Default
@@ -541,11 +544,13 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 		MaxWindow:    durEnv("MAX_WINDOW", def.MaxWindow, log),
 		MaxBrainWait: durEnv("MAX_BRAIN_WAIT", def.MaxBrainWait, log),
 		MinWindow:    durEnv("MIN_WINDOW", def.MinWindow, log),
+		MinResidency: durEnv("MIN_RESIDENCY", def.MinResidency, log),
 	}
 	log.Info("swap window controller wired", "caps", caps,
 		"max_window", cfg.MaxWindow.String(),
 		"max_brain_wait", cfg.MaxBrainWait.String(),
-		"min_window", cfg.MinWindow.String())
+		"min_window", cfg.MinWindow.String(),
+		"min_residency", cfg.MinResidency.String())
 	return newWindowController(
 		cfg,
 		newShellSwapRunner(envOr("SWAP_CMD", "jarvis-swap"), os.Getenv("SWAP_STATE_FILE"), 0, log),
@@ -561,6 +566,8 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 			return localJobs(store, log)
 		},
 		func(caps []string) []resources.Lease { return ledger.RevokeGPULeasesFor(caps) },
+		func(mb int64) (resources.Lease, bool) { return ledger.SetVoiceLease(mb) },
+		func() (resources.Lease, bool) { return ledger.ClearVoiceLease() },
 		pub,
 		reg,
 		log,

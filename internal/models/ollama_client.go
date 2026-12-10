@@ -27,6 +27,16 @@ const (
 type Client struct {
 	baseURL string
 	http    *http.Client
+
+	// Runtime routing (card m5-5j): when RuntimeURL is set, ChatSlot sends
+	// the chat to the runtime's (loopd's) /v1/chat and, on any failure,
+	// falls back to the direct engine path. All four are set by the caller
+	// after NewClient; zero values keep today's behaviour exactly.
+	RuntimeURL     string        // e.g. http://jarvis-loopd:9110; '' disables
+	RuntimeToken   string        // bearer token for the runtime API
+	RuntimeClass   string        // 'chat' (default) or 'voice'
+	RuntimeTimeout time.Duration // runtime request timeout; 0 = 15 s default
+
 	// authKey is the brain's Bearer key (Strata, 2026-12-08). Empty for
 	// keyless engines — llama.cpp and the iGPU helper ignore the header.
 	authKey string

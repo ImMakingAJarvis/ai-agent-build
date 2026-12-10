@@ -1,0 +1,53 @@
+{{define "content"}}
+<main>
+<section id="plugins"><h2>Connected plugins</h2>
+{{if .APIError}}<div class="banner" id="api-error">Connections data unavailable: {{.APIError}}</div>{{else}}
+{{if .Rows}}<table>
+<thead><tr><th>Id</th><th>Since</th><th>Last event</th><th class="num">Events</th><th class="num">Dropped</th></tr></thead>
+<tbody>
+{{range .Rows}}<tr>
+  <td class="mono">{{.ID}}</td>
+  <td>{{if .Since}}<time datetime="{{.Since}}">{{.Since}}</time>{{else}}—{{end}}</td>
+  <td>{{if .LastEvent}}<time datetime="{{.LastEvent}}">{{.LastEvent}}</time>{{else}}—{{end}}</td>
+  <td class="num">{{.Events}}</td>
+  <td class="num">{{.Dropped}}</td>
+</tr>{{end}}
+</tbody>
+</table>{{else}}
+<p class="note" id="no-plugins">No plugins are subscribed — nobody is listening on the event stream.</p>
+{{end}}
+<p class="note">Events counts messages delivered to the subscriber over the events stream; dropped counts messages the stream discarded because the subscriber could not keep up. Identities come from the subscriber registration on <span class="mono">/ui/events</span>.</p>
+{{end}}
+</section>
+</main>
+<script>
+(function () {
+  // Card m9-6e: re-fetch the fragment on any event and swap <main>.
+  // The page works without this script — it only refreshes.
+  if (!window.EventSource || window.__pluginsLive) return;
+  window.__pluginsLive = true;
+  function refresh() {
+    fetch('/ui/plugins?fragment=1')
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+      .then(function (html) {
+        var d = document.createElement('div');
+        d.innerHTML = html;
+        var m = d.querySelector('main');
+        if (!m || !document.querySelector('main')) return;
+        m.querySelectorAll('script').forEach(function (s) { s.remove(); });
+        document.querySelector('main').replaceWith(m);
+        m.querySelectorAll('time[datetime]').forEach(function (el) {
+          var tm = window.moment(el.getAttribute('datetime'));
+          if (tm.isValid()) el.textContent = tm.format('MMM D, h:mm a');
+        });
+      })
+      .catch(function () {});
+  }
+  var es = new EventSource('/ui/events');
+  ['tick', 'op.progress', 'op.done', 'approval.requested', 'approval.reminder', 'approval.decided'].forEach(function (t) {
+    es.addEventListener(t, refresh);
+  });
+  es.onmessage = refresh;
+})();
+</script>
+{{end}}

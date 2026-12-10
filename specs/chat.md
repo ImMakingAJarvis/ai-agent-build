@@ -17,6 +17,8 @@ depends_on:
     why: "classify and chat replies (ENGINE_URL)"
   - to: engine-igpu
     why: "fallback replies while a job is running; !igpu probes its health"
+  - to: loopd
+    why: "hermes chat asks the runtime's POST /v1/chat first (LOOPD_URL), engine id_slot call as fallback (cards m5-5j, m5-5l)"
   - to: memory
     why: "RAG context for replies (MEMORY_URL)"
   - to: redis
@@ -59,6 +61,13 @@ running round's inbox with a 👍 and is never answered by the chatbot.
 - Brain key file mounted at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
 - `env_file: ~/.config/jarvis/agent.env`; bot token in `discord.env`.
+- `LOOPD_URL` (compose: `http://jarvis-loopd:9110`) and
+  `LOOPD_TOKEN_FILE` (compose: `/run/secrets/loopd-token`, bind-mounted
+  ro from `~/.local/share/jarvis/secrets/loopd-token`): `withRuntime`
+  points the hermes clients at the loop runtime, so the bot's chat asks
+  `POST /v1/chat` first at chat priority; any failure falls back to the
+  engine through the `id_slot` pin (`CHAT_SLOT_ID`, default 1)
+  unchanged (cards m5-5j, m5-5l). Unset, the bot is engine-only.
 - `BRAVE_API_KEY` (the `web_search` builtin, job chat-1796887801-645f):
   resolved env-first (`agent.env` mirrors the dashboard secret), then from
   the mounted secret store `~/.local/share/jarvis/secrets/Brave-API-key`.

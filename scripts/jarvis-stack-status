@@ -35,6 +35,12 @@ rather than silently missing:
                                                Strata since 2026-12-08, llama.cpp before)
   igpu   docker container `jarvis-engine-igpu` (helper on the Ryzen iGPU, :11435)
 
+The voice call window gets its own line after the engines: the moshi
+container's state and readiness (host port 8124 — any 2xx on /, moshi has
+no /health) and the selected call engine (VOICE_CALL_ENGINE in
+~/.config/jarvis/local.env, the same file jarvis-swap and the voice
+service read — docs/voice-call.md).
+
 Usage:
   jarvis-stack-status          human-readable report
   jarvis-stack-status --json   machine-readable JSON
@@ -104,6 +110,16 @@ def http_json(url, token=None):
     except Exception as e:  # URLError, HTTPError, timeout, bad JSON
         return False, str(e)
 
+
+def http_status(url):
+    """GET a URL and report the HTTP status code; return (ok, code|error-string).
+    Unlike http_json the body is not parsed — moshi's readiness signal is any
+    2xx on / (it has no /health endpoint)."""
+    try:
+        with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT) as r:
+            return True, r.status
+    except Exception as e:  # URLError, HTTPError, timeout
+        return False, str(e)
 
 STRATA_KEY = "/var/lib/jarvis/engine/strata-api-key"
 
@@ -414,6 +430,30 @@ def known_engine_states(container_ids):
     return states
 
 
+def voice_window_info():
+    """The voice call window (docs/voice-call.md): the moshi container
+    (host port 8124) and the selected call engine. VOICE_CALL_ENGINE is read
+    from ~/.config/jarvis/local.env — the same file jarvis-swap and the voice
+    service read, so one file switches both sides of the window. moshi has no
+    /health: any 2xx on / means it is loaded and ready."""
+    rc, out = sh(["docker", "inspect", "-f", "{{.State.Status}}",
+                  "jarvis-moshi"], timeout=5)
+    state = out.strip() if rc == 0 else "stopped"
+    engine = "moshi"
+    try:
+        with open(os.path.expanduser("~/.config/jarvis/local.env")) as f:
+            for line in f:
+                if line.startswith("VOICE_CALL_ENGINE="):
+                    engine = line.split("=", 1)[1].strip() or "moshi"
+                    break
+    except OSError:
+        pass
+    ok, code = http_status("http://127.0.0.1:8124/")
+    ready = "2xx" if ok else "down"
+    return {"container": "jarvis-moshi", "state": state, "engine": engine,
+            "ready": ready, "code": code if ok else None}
+
+
 def compose_env_drift(running):
     """Find running containers whose engine-endpoint env vars disagree with
     what compose declares. Returns a list of {container, service, key,
@@ -512,6 +552,7 @@ def build_report(include_stopped):
 
     container_ids = {}
     report["known_engines"] = known_engine_states(container_ids)
+    report["voice"] = voice_window_info()
 
     raw = find_llama_servers()
     vram = gpu_vram()
@@ -668,6 +709,11 @@ def print_human(r):
     for st in r["known_engines"]:
         if st["state"] != "running":
             print(f"  [DOWN] known engine {st['kind']}={st['name']} — {st['state']}")
+
+    v = r.get("voice")
+    if v:
+        print(f"Voice:  moshi (8124) {v['ready']:<5}  "
+              f"(container: {v['container']} {v['state']}, engine: {v['engine']})")
 
     h = r.get("host") or {}
     if h:

@@ -36,6 +36,16 @@ uses the job spec's driver), and runs one Claude Code round through
 `jarvis-jobs run`. Each round prompt = the stage-3 brief for the driver +
 MACHINE SNAPSHOT + CAPABILITIES + MAILBOX + the job (plus CONTINUATION or
 RESUME blocks when the job was parked or preempted).
+Slot 0 is shared with the loop runtime until M5 (card ELR-118, M4.5c):
+while a local job this loop started is claimed or running with a live
+PID, loopd's scheduler idles over it — it claims nothing and starts no
+tick (`Store.LocalRunning` gates `Step`) — and the runtime hold marker
+(`specs/loopd.md`) is what marks the runtime's own unfinished work on
+the other side of the same slot. A dead-PID local job does not hold the
+slot, so a crashed round releases it. Failure mode from this side: a
+local job stuck running with a live PID starves the loop runtime —
+loopd idles forever rather than taking the engine away, so the stuck
+job must be finished or killed for runtime work to resume.
 
 ## Interfaces
 
@@ -79,6 +89,30 @@ RESUME blocks when the job was parked or preempted).
   question. Read on every loop iteration, so removing the file re-enables
   the paid drivers on the next iteration — no rebuild, and an
   `agent-run-restart` only matters for a question already on Discord.
+
+## Voice window
+
+The voice-call swap window (`for:["voice"]`) is owned by resourced's tick
+policy, like the photo window: the voice service's call session opens it
+(`POST /window/voice`) and closes it (goodbye / 5-min idle / 60-min max,
+`DELETE /window/voice`) — never from a round, never by hand
+(`specs/voice.md`, "Voice call window"). Consequences for the loop:
+
+- A local (brain) round may never open the window: `jarvis-swap` aborts a
+  swap while a local job is running (round guard), so the end-to-end
+  voice test (`scripts/voice_session_test.py`) runs as an **igpu**-driver
+  job — igpu rounds run on the iGPU helper and do not use the brain, so
+  the window may open while one is in flight.
+- While the window is open, the brain is down: `jarvis-jobs next` skips
+  local jobs through it (photo jobs are exempt, local jobs wait), and
+  resourced's tick holds the voice window (the queue/drain policy never
+  closes it) and keeps its ~17.5 GB GPU lease until the session
+  releases it.
+- `jarvis-stack-status` reports a `Voice:` line — the moshi container's
+  state and readiness (host :8124, any 2xx on /) plus the selected
+  engine (`VOICE_CALL_ENGINE` in `~/.config/jarvis/local.env`, the same
+  file jarvis-swap and the voice service read: moshi = the full-duplex
+  model, brain = the legacy engine-voice 27B).
 
 ## Data
 

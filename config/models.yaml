@@ -19,6 +19,13 @@
 #   enabled            false hides the entry without deleting it
 #   home_location      gpu | cpu | igpu | cloud | none — where it always runs
 #   fallback_location  same values — where it goes if home is unavailable
+#   load_seconds       seconds from start until the engine is healthy (page-cache warm); 0 = unknown, optional
+#   capabilities       capability names (config/capabilities.yaml) the model serves, plus "chat"; optional
+#   arch               dense | moe | looped; optional
+#   kv_type            KV cache quantisation: f16 | q8_0 | q4_0; optional
+#   tool_protocol      openai | anthropic | none; optional
+#   start              command that brings the engine up; optional, set together with stop
+#   stop               command that stops it; optional, set together with start
 #
 # default_split_executor  top-level key: the model id a Plane task card
 #                         with no model: label (run_task) runs on; must
@@ -30,12 +37,13 @@ default_split_executor: claude-fable-5-1
 
 models:
   # Dense 27B, Q4_K_M, the always-loaded brain model (docs/local-brain.md):
-  # 128K context at ~20.4 GB VRAM on the 4090, served by Ollama on 11434.
+  # 128K context at ~20.4 GB VRAM on the 4090, served by llama.cpp
+  # (container jarvis-engine, pinned build) on 11434.
   # Executor, and planner for small epics.
   - id: qwen3.8-27b
     display_name: Qwen 3.8 27B (dense)
     location: local
-    engine: ollama
+    engine: llama.cpp
     endpoint: http://localhost:11434/v1
     roles: [executor, planner]
     context_tokens: 131072
@@ -46,6 +54,13 @@ models:
     enabled: true
     home_location: gpu
     fallback_location: cpu
+    load_seconds: 3.83   # measured, docs/runtime/measurements.md '## Reload time' (page-cache warm; a cold read from disk is slower)
+    capabilities: [chat]
+    arch: dense
+    kv_type: q4_0
+    tool_protocol: openai
+    start: "docker compose up -d engine"
+    stop: "docker compose stop engine"
 
   # ~100 GB IQ4_XS MoE, mostly RAM-resident (docs/freetoken-runner.md); the
   # engine (ft serve, llama.cpp-compatible) runs on 11436 while it is armed
@@ -65,6 +80,11 @@ models:
     enabled: false
     home_location: gpu
     fallback_location: cpu
+    capabilities: [chat]
+    arch: moe
+    tool_protocol: openai
+    start: ""   # runs on demand via `ft serve` (FreeToken), not a compose command
+    stop: ""
 
   # Zhipu GLM 5.3 flash MoE — second local MoE candidate
   # (docs/benchmarks/moe-models-to-benchmark.md). Served the same way as
@@ -86,6 +106,11 @@ models:
     enabled: false
     home_location: gpu
     fallback_location: cpu
+    capabilities: [chat]
+    arch: moe
+    tool_protocol: openai
+    start: ""   # runs on demand via `ft serve` (FreeToken), not a compose command
+    stop: ""
 
   # Qwen 4 35B-A3B MoE (35B total / 3B active) — the quant-bench + brain
   # decision rollout (docs/benchmarks/qwen4-35b-a3b-plan.md, Plane QW4).
@@ -109,6 +134,7 @@ models:
     enabled: false
     home_location: gpu
     fallback_location: cpu
+    capabilities: [chat]   # conversational planner, like the sibling MoEs above
 
   # Small local vision models behind the image.describe capability
   # (EVB-21). They are capability resources, not conversational models:
@@ -131,6 +157,11 @@ models:
     enabled: false
     home_location: gpu
     fallback_location: cpu
+    capabilities: [image.describe]
+    arch: dense
+    tool_protocol: none
+    start: ""   # copied from config/capabilities.yaml (worker-managed coprocess)
+    stop: ""
 
   - id: qwen3-vl-8b
     display_name: Qwen3-VL 8B (VLM)
@@ -146,6 +177,11 @@ models:
     enabled: false
     home_location: cpu
     fallback_location: cpu
+    capabilities: [image.describe]
+    arch: dense
+    tool_protocol: none
+    start: ""   # copied from config/capabilities.yaml (worker-managed coprocess)
+    stop: ""
 
   # Whisper small (ASR) behind the audio.transcribe capability (EVB-22).
   # A capability resource, not a conversational model: the
@@ -169,6 +205,9 @@ models:
     enabled: false
     home_location: cpu
     fallback_location: none
+    capabilities: [audio.transcribe]
+    arch: dense
+    tool_protocol: none
 
   # llama-bench — the benchmark tool behind the bench.run capability
   # (EVB-24). A tool, not a model: the bench-worker runs the pinned Vulkan
@@ -192,6 +231,8 @@ models:
     enabled: false
     home_location: igpu
     fallback_location: cpu
+    capabilities: [bench.run]
+    tool_protocol: none
 
   # Qwen2.5-7B-Instruct (llm.small capability, EVB-23). A capability
   # resource, not a conversational model: the llm-small worker runs it as
@@ -222,6 +263,11 @@ models:
     enabled: false
     home_location: gpu
     fallback_location: cpu
+    capabilities: [llm.small]
+    arch: dense
+    tool_protocol: openai
+    start: ""   # copied from config/capabilities.yaml (worker-managed coprocess)
+    stop: ""
 
   # Cloud planner and reviewer for big or stuck epics.
   - id: claude-sonnet-5-5

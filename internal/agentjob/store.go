@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -111,7 +112,8 @@ type Spec struct {
 
 	// Tags is an open set of job-level markers (job.json "tags"). Tags with
 	// built-in semantics: TagNightly (NoBrakes nightly gate), TagPhoto
-	// (brain-swap photo window), TagIGPUDirect (the owner's !igpu jobs).
+	// (brain-swap photo window), TagIGPUDirect (the owner's !igpu jobs),
+	// TagReview / TagReviewFix (review-loop children, L1).
 	Tags []string `json:"tags,omitempty"`
 
 	// WaitOn and WaitUntil describe the job's current wait, set by Store.
@@ -121,6 +123,25 @@ type Spec struct {
 	// (kept for history) once the job has been woken or finished.
 	WaitOn    []string   `json:"wait_on,omitempty"`
 	WaitUntil *time.Time `json:"wait_until,omitempty"`
+
+	// ELR M1.2a — the fields a runtime task carries. All optional: a job
+	// written before they existed loads with them empty. WantModel (not
+	// Model) because State already has a Model field and Job embeds both
+	// structs, so two fields named Model would clash.
+	ParentID   string   `json:"parent_id,omitempty"`
+	RootID     string   `json:"root_id,omitempty"`
+	Capability string   `json:"capability,omitempty"`
+	WantModel  string   `json:"want_model,omitempty"`
+	Workspace  string   `json:"workspace,omitempty"`
+	Acceptance []string `json:"acceptance,omitempty"`
+
+	// ELR M5.6c — the owner's hand-made order: 0 = not pinned, n > 0 =
+	// position n in the owner's order (lower first), set by Store.SetPins.
+	// In List order a ready job with Pin > 0 sorts before every unpinned
+	// job, pinned jobs by Pin ascending; Pin is ignored for any job that is
+	// not ready. A job that leaves ready keeps the field; the next SetPins
+	// clears it.
+	Pin int `json:"pin,omitempty"`
 }
 
 // WaitDeadline returns the job's wait deadline, or the zero time when the
@@ -203,6 +224,23 @@ const TagThink = "think"
 // runs in parallel with local work.
 const TagNeedsBrain = "needs-brain"
 
+// TagLongLived marks a job for M8.3 compaction: the job's conversation
+// may outlive one context window, so once the engine's measured context
+// reaches compact_at the tick compacts the log (oldest messages become
+// one summary) instead of failing the job.
+const TagLongLived = "long-lived" // the job's conversation may outlive one context window
+
+// TagReview marks a job as a review child in the review loop (L1): when a
+// driver:loop task finishes, the loop queues a fresh-context review on
+// another model when one is configured and healthy; its verdict (approve /
+// request_changes / escalate) drives the loop.
+const TagReview = "review"
+
+// TagReviewFix marks a job as a fix child: queued on the same worktree and
+// branch after a request_changes verdict; when it finishes, a new review
+// round follows.
+const TagReviewFix = "review-fix"
+
 // HasTag reports whether the spec carries tag.
 func (sp Spec) HasTag(tag string) bool {
 	for _, t := range sp.Tags {
@@ -211,6 +249,45 @@ func (sp Spec) HasTag(tag string) bool {
 		}
 	}
 	return false
+}
+
+// IsLongLived reports whether the spec carries the long-lived tag.
+func (sp Spec) IsLongLived() bool {
+	return sp.HasTag(TagLongLived)
+}
+
+// IsReview reports whether the spec carries the review tag (a review-loop
+// child). A fix child (TagReviewFix) is not itself a review: the loop tells
+// review children and fix children apart by tag.
+func (sp Spec) IsReview() bool {
+	return sp.HasTag(TagReview)
+}
+
+// IsReviewFix reports whether the spec carries the review-fix tag (the fix
+// child queued after a request_changes verdict).
+func (sp Spec) IsReviewFix() bool {
+	return sp.HasTag(TagReviewFix)
+}
+
+// WaitReason values for State.WaitReason (ELR M1.2a): what a waiting job
+// is waiting on.
+const (
+	WaitOperation = "operation"
+	WaitApproval  = "approval"
+	WaitModel     = "model"
+	WaitChild     = "child"
+	WaitUser      = "user"
+)
+
+// SnapshotRef describes a saved context snapshot (ELR M1.2a): the file it
+// was written to, a fingerprint of its content, how much context it held,
+// its size, and the tier it was kept at.
+type SnapshotRef struct {
+	File        string `json:"file"`
+	Fingerprint string `json:"fingerprint"`
+	Tokens      int    `json:"tokens"`
+	Bytes       int64  `json:"bytes"`
+	Tier        string `json:"tier"`
 }
 
 // State is the mutable record (state.json).
@@ -246,10 +323,29 @@ type State struct {
 	// active queue; the sweep clears it and returns the job to ready as
 	// soon as no dependency is broken (the blocker was requeued or done).
 	DepBlock string `json:"dep_block,omitempty"`
+	// Held (parked status): the owner pulled the job out of the queue with
+	// Store.Hold (card ELR-1 M5.6d) — parked, but not by the dependency
+	// sweep (DepBlock is empty) and not by the nightly gate. HeldReason
+	// carries the owner's reason (may be empty). Only Store.Release puts
+	// the job back to ready; SweepDeps and Recover never move it, so a
+	// held job stays parked until Release.
+	Held       bool   `json:"held,omitempty"`
+	HeldReason string `json:"held_reason,omitempty"`
 	// Lane is the dispatch lane that ran the current/last round ("" for
 	// the default agent-run lane, "cloud" for scripts/agent-cloud). Stop
 	// signals for a running job go to its lane's signal directory.
 	Lane string `json:"lane,omitempty"`
+
+	// ELR M1.2a — runtime fields. All optional: a state file written before
+	// they existed loads with them zero.
+	WaitReason string       `json:"wait_reason,omitempty"` // one of the Wait* constants
+	Tokens     int          `json:"tokens,omitempty"`
+	WarmSlot   *int         `json:"warm_slot,omitempty"`
+	Snapshot   *SnapshotRef `json:"snapshot,omitempty"`
+	// ELR M1.2f — version of the loop-file layout (messages, ops, state)
+	// this state was last written with. 0 = written before the field
+	// existed (no loop files yet); always accepted.
+	LoopSchema int `json:"loop_schema,omitempty"`
 }
 
 // Job is a spec plus its state.
@@ -383,9 +479,23 @@ func (s *Store) setState(id string, st State) error {
 	return writeJSON(filepath.Join(s.JobDir(id), "state.json"), st)
 }
 
-// List returns all jobs in queue order: band first (in the current runtime
-// band order, default fix, then build, then background — Store.BandOrder),
-// then priority desc within the band, oldest first, then ID.
+// pinKey is the first key of List order (ELR M5.6c): a ready job with
+// Pin > 0 sorts before every unpinned job, and pinned ready jobs sort by
+// Pin ascending. Pin is ignored for any job that is not ready, so a
+// finished, failed or parked job that still carries a stale Pin keeps its
+// old place. All unpinned (or non-ready) jobs share one key and fall
+// through to today's order.
+func pinKey(j Job) int {
+	if j.Status == Ready && j.Pin > 0 {
+		return j.Pin
+	}
+	return math.MaxInt
+}
+
+// List returns all jobs in queue order: ready pinned jobs first (by Pin
+// ascending, ELR M5.6c), then band (in the current runtime band order,
+// default fix, then build, then background — Store.BandOrder), then
+// priority desc within the band, oldest first, then ID.
 func (s *Store) List() ([]Job, error) {
 	rank, err := s.bandRank()
 	if err != nil {
@@ -406,6 +516,9 @@ func (s *Store) List() ([]Job, error) {
 	}
 	sort.Slice(jobs, func(a, b int) bool {
 		x, y := jobs[a], jobs[b]
+		if kx, ky := pinKey(x), pinKey(y); kx != ky {
+			return kx < ky
+		}
 		if rx, ry := rank[EffectiveClass(x.Class, x.Source)], rank[EffectiveClass(y.Class, y.Source)]; rx != ry {
 			return rx < ry
 		}
@@ -418,6 +531,42 @@ func (s *Store) List() ([]Job, error) {
 		return x.ID < y.ID
 	})
 	return jobs, nil
+}
+
+// Children returns every job whose Spec.ParentID is parentID, sorted by
+// ID; nil and nil when there are none. (ELR M8.1a: the store answers the
+// task tree — which jobs are a given job's children.)
+func (s *Store) Children(parentID string) ([]Job, error) {
+	jobs, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	var out []Job
+	for _, j := range jobs {
+		if j.ParentID == parentID {
+			out = append(out, j)
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
+	return out, nil
+}
+
+// OpenChildren counts the parentID children that are still open — status
+// ready, claimed, running or waiting. Terminal (done, failed, skipped)
+// and parked children are closed.
+func (s *Store) OpenChildren(parentID string) (int, error) {
+	children, err := s.Children(parentID)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, c := range children {
+		switch c.Status {
+		case Ready, Claimed, Running, Waiting:
+			n++
+		}
+	}
+	return n, nil
 }
 
 // SetOrder updates a job's class and within-class priority (higher priority
@@ -479,6 +628,28 @@ func (s *Store) SetDriver(id, driver string) error {
 	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
 }
 
+// SetRouting records the router's decision on the job's spec (capability
+// and want_model) - the persistence behind the brain's classify answer
+// (card m9-4e), so later steps see what the item is without asking again.
+// An empty argument leaves that field untouched. It rewrites the job's spec
+// (job.json) and leaves its state untouched.
+func (s *Store) SetRouting(id, capability, wantModel string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if capability != "" {
+		j.Capability = capability
+	}
+	if wantModel != "" {
+		j.WantModel = wantModel
+	}
+	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+}
+
 // ApplyOrder rewrites the class and priority of each listed job so that,
 // within each class band, jobs run in the given top-to-bottom order (the
 // first id runs first). The band order itself (fix, build, background) is
@@ -493,6 +664,58 @@ func (s *Store) ApplyOrder(orders map[string][]string) error {
 			if err := s.SetOrder(id, class, len(ids)-i); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// SetPins records the owner's hand-made order (ELR M5.6c): ids[0] is
+// pinned at position 1, ids[1] at 2, and so on, and every other job that
+// carried a Pin loses it. An empty ids slice clears every pin. It
+// validates before writing anything — every id must pass ValidID, exist,
+// be ready, and appear at most once — and on the first bad id returns an
+// error naming it with nothing written. Only job.json is rewritten (the
+// same writeJSON as SetOrder); state is untouched.
+func (s *Store) SetPins(ids []string) error {
+	seen := map[string]bool{}
+	saved := make([]Spec, 0, len(ids))
+	for _, id := range ids {
+		if !ValidID(id) {
+			return fmt.Errorf("agentjob: pin: bad job id %q", id)
+		}
+		if seen[id] {
+			return fmt.Errorf("agentjob: pin: duplicate id %q", id)
+		}
+		seen[id] = true
+		j, err := s.Get(id)
+		if err != nil {
+			return fmt.Errorf("agentjob: pin: no such job %q", id)
+		}
+		if j.Status != Ready {
+			return fmt.Errorf("agentjob: pin: job %s is %s, only a ready job can be pinned", id, j.Status)
+		}
+		saved = append(saved, j.Spec)
+	}
+	jobs, err := s.List()
+	if err != nil {
+		return err
+	}
+	// Every pin outside the new order is cleared first (in any status),
+	// so a job that had a position but is not in ids loses it.
+	for i := range jobs {
+		j := &jobs[i]
+		if j.Pin == 0 || seen[j.ID] {
+			continue
+		}
+		j.Pin = 0
+		if err := writeJSON(filepath.Join(s.JobDir(j.ID), "job.json"), j.Spec); err != nil {
+			return err
+		}
+	}
+	for i := range saved {
+		saved[i].Pin = i + 1
+		if err := writeJSON(filepath.Join(s.JobDir(saved[i].ID), "job.json"), saved[i]); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -537,13 +760,33 @@ func (s *Store) Edit(id, title, instructions string) error {
 // Recover puts claimed/running jobs whose owner process is gone (crash or
 // reboot) back to ready. A job whose owner is alive is left alone, so it is
 // never run twice at once.
-func (s *Store) Recover() error {
+func (s *Store) Recover() error { return s.recover(nil) }
+
+// RecoverLoopClaims is Recover limited to the loop runtime's own claims
+// (RanWith == DriverLoop) — the only Recover loopd may run. loopd lives in
+// a container with its own PID namespace: the PID agent-run's
+// `jarvis-jobs run` records for a host round does not exist in there, so
+// a full Recover judged every host round dead and put it back to ready
+// mid-round. The round's finish then read that ready as a !restart and
+// left the job queued, and agent-run ran it again — about 70 repeat
+// sonnet rounds of finished cards on 2026-11-29/30. Host claims are
+// recovered on the host (jarvis-jobs next), never from the container.
+func (s *Store) RecoverLoopClaims() error {
+	return s.recover(func(j Job) bool { return j.RanWith == DriverLoop })
+}
+
+// recover is Recover over the jobs for which only reports true (all jobs
+// when only is nil).
+func (s *Store) recover(only func(Job) bool) error {
 	jobs, err := s.List()
 	if err != nil {
 		return err
 	}
 	for _, j := range jobs {
-		if (j.Status == Claimed || j.Status == Running) && !alive(j.PID) {
+		if only != nil && !only(j) {
+			continue
+		}
+		if (j.Status == Claimed || j.Status == Running) && s.claimDead(j) {
 			if err := s.setState(j.ID, State{Status: Ready}); err != nil {
 				return err
 			}
@@ -612,8 +855,10 @@ func DepBlocker(j Job, status, depBlock map[string]string) (string, string) {
 //     done. A done dep unblocks through the normal DepsMet gate — the job
 //     then runs, or waits in the queue for its remaining deps.
 //
-// Jobs parked for any other reason (nightly gate, manual stop) carry no
-// DepBlock and are never touched. The pass runs to a fixpoint, so a chain
+// Jobs parked for any other reason (nightly gate, manual stop, a hold)
+// carry no DepBlock and are never touched; the !Held guard in the unpark
+// branch keeps a held job parked until Release even if a state file ever
+// carries a stale DepBlock. The pass runs to a fixpoint, so a chain
 // A <- B <- C behind a failed head parks at every link, not only the one
 // next to the head. It uses setState directly so that sweeping never
 // re-enters itself through SetStatus. It does not reap dead owners
@@ -654,7 +899,7 @@ func (s *Store) SweepDeps() ([]Job, error) {
 					changed = append(changed, *j)
 					pass++
 				}
-			case j.Status == Parked && j.DepBlock != "":
+			case j.Status == Parked && j.DepBlock != "" && !j.Held:
 				if dep, _ := DepBlocker(*j, status, depBlock); dep == "" {
 					j.Status = Ready
 					j.DepBlock = ""
@@ -685,7 +930,11 @@ func (s *Store) Next() (*Job, error) { return s.NextExcluding(nil) }
 // ready and the worker idles on them instead of burning a dead round. It
 // sweeps dependencies first: the agent-run loop polls this on every idle
 // tick, so a blocker that got requeued or done between polls unblocks its
-// dependents here, and a newly failed task parks its dependents here.
+// dependents here, and a newly failed task parks its dependents here. It
+// also never returns a job whose spec driver is DriverLoop (card ELR-112,
+// M4.4b): agent-run must not see those jobs — loopd owns them through
+// NextLoop, and the two pickers must not be able to hand one job to two
+// runtimes. A skipped loop job stays ready, untouched.
 func (s *Store) NextExcluding(exclude map[string]bool) (*Job, error) {
 	if err := s.Recover(); err != nil {
 		return nil, err
@@ -702,7 +951,51 @@ func (s *Store) NextExcluding(exclude map[string]bool) (*Job, error) {
 		status[j.ID] = j.Status
 	}
 	for _, j := range jobs {
-		if j.Status != Ready || exclude[j.ID] {
+		if j.Status != Ready || exclude[j.ID] || j.Driver == DriverLoop {
+			continue
+		}
+		ok := true
+		for _, d := range j.DependsOn {
+			if status[d] != Done {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			j := j
+			return &j, nil
+		}
+	}
+	return nil, nil
+}
+
+// NextLoop is loopd's picker (card ELR-112, M4.4b): the same Recover +
+// SweepDeps + ready/dependencies-done walk as NextExcluding, but returning
+// only jobs whose spec driver is DriverLoop. NextExcluding skips exactly
+// those jobs, so a job can never be offered to agent-run and loopd at the
+// same time. A loop job already claimed (by loopd, with or without the
+// runtime lock) is not ready, so the walk skips it like any claimed job;
+// a dead loop claim is put back to ready by the RecoverLoopClaims up
+// front and offered again. It never recovers a host claim.
+func (s *Store) NextLoop() (*Job, error) {
+	// Loop claims only: a full Recover from inside the loopd container
+	// resets host rounds (RecoverLoopClaims).
+	if err := s.RecoverLoopClaims(); err != nil {
+		return nil, err
+	}
+	if _, err := s.SweepDeps(); err != nil {
+		return nil, err
+	}
+	jobs, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	status := map[string]string{}
+	for _, j := range jobs {
+		status[j.ID] = j.Status
+	}
+	for _, j := range jobs {
+		if j.Status != Ready || j.Driver != DriverLoop {
 			continue
 		}
 		ok := true
@@ -778,7 +1071,7 @@ func (s *Store) Claim(id, round, driver string) (Job, error) {
 	if err != nil {
 		return j, err
 	}
-	if (j.Status == Claimed || j.Status == Running) && !alive(j.PID) {
+	if (j.Status == Claimed || j.Status == Running) && s.claimDead(j) {
 		j.Status = Ready
 	}
 	if j.Status != Ready {
@@ -799,6 +1092,59 @@ func (s *Store) SetStatus(id string, st State) error {
 	}
 	_, err := s.SweepDeps()
 	return err
+}
+
+// Hold takes a ready job out of the active queue (card ELR-1 M5.6d): the
+// owner holds it — it parks with Held set and the owner's reason (trimmed,
+// may be empty), and Next offers no held job until it is released. Only a
+// ready job can be held: a job that is parked (nightly, dep-blocked,
+// stopped), in flight or finished is out of the queue in its own way. The
+// job's Pin is cleared too (card m5-6c) — it left the owner's order with
+// the queue, and a released job must not reappear at a stale pinned
+// position.
+func (s *Store) Hold(id, reason string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if j.Status != Ready {
+		return fmt.Errorf("agentjob: job %s is %s, only a ready job can be held", id, j.Status)
+	}
+	st := j.State
+	st.Status = Parked
+	st.Held = true
+	st.HeldReason = strings.TrimSpace(reason)
+	if err := s.SetStatus(id, st); err != nil {
+		return err
+	}
+	j.Pin = 0
+	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+}
+
+// Release puts a held job back to ready (card ELR-1 M5.6d). It undoes
+// Store.Hold and nothing else: a held job with an unmet dependency comes
+// back ready and the sweep parks it again with DepBlock, exactly as for
+// any ready job. Every other job — ready, running, finished, or parked
+// for another reason (nightly, dep-block, stop) — is not held.
+func (s *Store) Release(id string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if j.Status != Parked || !j.Held {
+		return fmt.Errorf("agentjob: job %s is not held", id)
+	}
+	st := j.State
+	st.Status = Ready
+	st.Held = false
+	st.HeldReason = ""
+	return s.SetStatus(id, st)
 }
 
 // Pause transitions a running job to paused. It is idempotent: if the job
@@ -825,6 +1171,9 @@ func (s *Store) Pause(id string) error {
 // it later with SetStatus(Ready). Like Pause, it is a no-op when the job
 // is already parked, and it refuses a job that is not running: a signal
 // that lands after a clean finish must not park a done or skipped job.
+// A loop job parked on an approval (waiting, reason approval, card
+// ELR-108) stops too: its awaiting_approval ops are closed as cancelled
+// first, so nothing waits on a decision that will never come.
 func (s *Store) Stop(id string) error {
 	j, err := s.Get(id)
 	if err != nil {
@@ -833,8 +1182,24 @@ func (s *Store) Stop(id string) error {
 	if j.Status == Parked {
 		return nil
 	}
-	if j.Status != Running {
+	approvalWait := j.Status == Waiting && j.WaitReason == WaitApproval
+	if j.Status != Running && !approvalWait {
 		return fmt.Errorf("job %s is %s, not running", id, j.Status)
+	}
+	if approvalWait {
+		ops, err := s.Ops(id)
+		if err != nil {
+			return err
+		}
+		for _, op := range ops {
+			if op.Status != OpAwaitingApproval {
+				continue
+			}
+			op.Status = OpCancelled
+			if err := s.PutOp(id, op); err != nil {
+				return err
+			}
+		}
 	}
 	j.Status = Parked
 	return s.setState(id, j.State)

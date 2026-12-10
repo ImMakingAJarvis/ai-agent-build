@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Models (mock-up)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="mock.css"></head><body>
+<header><h1>Models</h1>
+<nav><a href="overview.html">Overview</a><a href="connections.html">Connections</a><a href="plugins.html">Plugins</a><a href="task.html">Task</a><a href="models.html">Models</a><a href="config.html">Config</a><a href="secrets.html">Secrets</a><a href="history.html">History</a><a href="waiting.html">Waiting</a></nav>
+<span class="stamp">MOCK-UP, sample data &middot; as of <time datetime="2026-12-09T18:05:12-08:00">Dec 9, 6:05 PM</time></span></header>
+<main>
+<section id="models"><h2>Engine slots</h2><table>
+<tr><th>Engine</th><th>Slot</th><th>Model</th><th class="num">Ctx</th><th class="num">Tokens</th><th>Health</th></tr>
+<tr><td>brain 127.0.0.1:11434</td><td>0 &middot; chat</td><td>Qwen3.8-27B Q4_K_M</td><td class="num">128K</td><td class="num">41.2K / 64K</td><td><span class="tag ok">ok</span></td></tr>
+<tr><td>brain 127.0.0.1:11434</td><td>1 &middot; work</td><td>Qwen3.8-27B Q4_K_M</td><td class="num">128K</td><td class="num">48.8K / 64K</td><td><span class="tag ok">ok</span></td></tr>
+<tr><td>iGPU 127.0.0.1:11435</td><td>2 &middot; helper</td><td>Qwen2.5-3B Q4_K_M</td><td class="num">32K</td><td class="num">0 / 32K</td><td><span class="tag ok">ok</span></td></tr>
+</table><p class="note">GPU 22.2 / 24.0 GB &middot; engine up 19 h</p></section>
+<section id="warm"><h2>Warm slots</h2><table>
+<tr><th>Slot</th><th>Model</th><th>Warmed</th><th>Last request</th><th class="num">Idle</th></tr>
+<tr><td>0 &middot; chat</td><td>Qwen3.8-27B Q4_K_M</td><td><time datetime="2026-12-08T22:14:03-08:00">Dec 8, 10:14 PM</time></td><td><time datetime="2026-12-09T18:04:58-08:00">6:04:58 PM</time></td><td class="num">14 s</td></tr>
+<tr><td>1 &middot; work</td><td>Qwen3.8-27B Q4_K_M</td><td><time datetime="2026-12-09T16:02:37-08:00">4:02 PM</time></td><td><time datetime="2026-12-09T18:03:12-08:00">6:03 PM</time></td><td class="num">2 m</td></tr>
+<tr><td>2 &middot; helper</td><td>Qwen2.5-3B Q4_K_M</td><td><time datetime="2026-12-09T17:58:20-08:00">5:58 PM</time></td><td>&mdash;</td><td class="num">7 m</td></tr>
+</table></section>
+<section id="memory"><h2>Memory</h2>
+<div class="counts"><div><b>1,026</b>finished jobs</div><div><b>3,418</b>indexed chunks</div><div><b>14 min</b>since reindex</div></div>
+<table style="margin-top:10px">
+<tr><th>Job</th><th>Title</th><th>State</th><th>Finished</th><th></th></tr>
+<tr><td class="mono">elr-m9-5i-docs</td><td>spec and docs for the two MCP roles</td><td><span class="tag ok">done</span></td><td><time datetime="2026-12-09T15:47:10-08:00">3:47 PM</time></td><td><a href="task.html" style="color:inherit">open</a></td></tr>
+<tr><td class="mono">elr-m9-5h-mount</td><td>mount the MCP server at POST /mcp</td><td><span class="tag ok">done</span></td><td><time datetime="2026-12-09T13:22:48-08:00">1:22 PM</time></td><td><a href="task.html" style="color:inherit">open</a></td></tr>
+<tr><td class="mono">rac-camera-2</td><td>camera gate: frame diff check</td><td><span class="tag bad">failed</span></td><td><time datetime="2026-12-08T21:10:00-08:00">Dec 8, 9:10 PM</time></td><td><a href="task.html" style="color:inherit">open</a></td></tr>
+</table></section>
+</main></body></html>

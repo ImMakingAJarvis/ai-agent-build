@@ -1,0 +1,9 @@
+data: {"choices":[{"delta":{"content":"Hello"}}]}
+
+data: {"choices":[{"delta":{"content":" there"}}]}
+
+data: {"choices":[{"delta":{"content":"!"}}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3}}
+
+data: [DONE]

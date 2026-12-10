@@ -37,11 +37,13 @@ depends_on:
 The queue site Nathan uses. Static shell + async sections: queue (bands,
 drag to reorder, edit, photo band), **Workers** (per-driver: what each model
 worker is running now, has yielded, has queued, and holds parked — always
-shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane), agent
-jobs with live/human-readable logs, Talk box and Stop, machine panel (loaded
-models, swap window, VRAM), the Kafka lists (on `/kafka`), kanban board +
-comments, plan upload, dead letters, secrets (write-only), MoE benchmarks,
-and the **System map** (`/map`), drawn from `specs/`.
+shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
+Talk box and Stop, machine panel (loaded models, swap window, VRAM), the
+Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
+letters, secrets (write-only), MoE benchmarks, and the **System map**
+(`/map`), drawn from `specs/`. The agent-jobs panel with live
+human-readable logs is retired (card m9-6f): loopd's `/ui/` and
+`/ui/task/{id}` serve the runtime's jobs now.
 
 ## Interfaces
 
@@ -49,6 +51,13 @@ and the **System map** (`/map`), drawn from `specs/`.
   `/benchmarks`, `/map`, `/kafka` (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
   2026-12-09; the main page keeps a "Kafka queues" nav link).
+- **Retired (card m9-6f): the "Agent Jobs" section.** loopd's web UI at
+  `/ui/` replaced it — the running and parked jobs, their logs and their
+  approvals live at `http://<loopd>/ui/` and `http://<loopd>/ui/task/{id}`
+  (see `specs/loopd.md` and `docs/agent-loop.md`, "Web UI"). The
+  section's template (`templates/agent-jobs-section.html`) and its panel
+  are gone; `/api/jobs*` stays, because `/jobs/{id}` and the logs still
+  read it.
 - HTMX sections: `/html/machine`, `/html/kafka-shadow` (the Kafka shadow
   parity tile — kshadow's state + management counters + a scan of the
   `source=amqp` records; cached 60s server-side), `/html/kafka-queues`
@@ -56,7 +65,7 @@ and the **System map** (`/map`), drawn from `specs/`.
   API, snapshot cached 20 s server-side) and `/html/kafka-history`
   (per-topic record table, click-through to the payload), `/html/workers`
   (the Workers panel — one row per driver, refreshed every 15 s), the
-  job/agent-job sections.
+  job sections.
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
   grouped by effective driver), `/api/queue*`, `/api/jobs*`,
   `/api/owner-message`,

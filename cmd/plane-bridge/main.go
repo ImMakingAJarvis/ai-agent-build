@@ -1,9 +1,12 @@
-// plane-bridge receives Plane webhooks and turns board changes into agent
-// jobs (P4 of docs/work-board/PLAN.md). It runs as a systemd service
-// (systemd/plane-bridge.service) and, on every start, runs a catch-up
-// sync over all watched projects so events missed while it was down are
-// picked up. The board standard is one Plane project per epic, so the
-// watched set usually grows as epics are added (plane-epic keeps
+// plane-bridge receives Plane webhooks and turns board changes into
+// planetask events (internal/planetask) on the events exchange — the
+// runtime's planein consumer (queue.PlanetaskInboundQueue, bound to
+// plane.#) applies them to the internal task (ELR-1 M9.2g; the bridge
+// holds no job store and no job queue of its own). It runs as a systemd
+// service (systemd/plane-bridge.service) and, on every start, runs a
+// catch-up sync over all watched projects so events missed while it was
+// down are picked up. The board standard is one Plane project per epic,
+// so the watched set usually grows as epics are added (plane-epic keeps
 // PLANE_PROJECTS in sync).
 //
 // Environment (from ~/.config/jarvis/agent.env):
@@ -27,7 +30,9 @@
 //	                 (default /home/agent/ai-agent-build/config/models.yaml)
 //	BRIDGE_CATCHUP_INTERVAL  periodic catch-up period (default 5m; 0
 //	                 disables it — webhooks only)
-//	JARVIS_DATA_DIR      agent job store dir (default ~/.local/share/jarvis)
+//	JARVIS_DATA_DIR      jarvis data dir (default ~/.local/share/jarvis;
+//	                 the default events file lives under it — the bridge
+//	                 itself opens no job store)
 //	JARVIS_BOARD_OUTBOX  board-write outbox the syncer drains (default
 //	                 $JARVIS_DATA_DIR/board-outbox)
 //	BRIDGE_OUTBOX_SYNC   "0" turns the outbox syncer off (default on)
@@ -53,12 +58,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/boardoutbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/bridge"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/placement"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planeepic"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planetask"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planlabels"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
@@ -134,23 +139,28 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("watching projects", "projects", identifiers, "board", planeURL)
 
-	store, err := agentjob.Open(agentjob.DataDir())
-	if err != nil {
-		return fmt.Errorf("opening job store: %w", err)
-	}
-
-	// B1: plan_epic jobs jump to the front of the background queue. A
-	// RabbitMQ outage must not stop the bridge — the store ingest is the
-	// idempotency anchor — so a failed connect degrades to store-only.
-	// The relay makes that degradation temporary: a connect retry until
-	// the broker is back, then a watchdog that reconnects a dead
-	// connection (broker restart, network drop), so the C1 catch-up
-	// re-trigger of run jobs can publish them without a bridge restart.
+	// Every board effect becomes a planetask event on the events exchange
+	// (plane.<item>.<action>), applied by the runtime's planein consumer.
+	// A RabbitMQ outage must not kill the bridge: the relay fails publishes
+	// while no publisher is set (logged, not fatal), a connect retry runs
+	// until the broker is back, and a watchdog reconnects a dead connection
+	// (broker restart, network drop) — the catch-up republishes whatever a
+	// dead stretch missed.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	relay := &queueRelay{}
+	setPlanetaskPublisher := func(qc *queue.Conn) bool {
+		events, err := queue.NewEventPublisher(qc, "plane-bridge")
+		if err != nil {
+			log.Warn("events publisher unavailable, retrying", "err", err)
+			return false
+		}
+		relay.set(planetask.NewQueuePublisher(events))
+		log.Info("planetask publisher ready", "exchange", "events")
+		return true
+	}
 	if qconn, err := queue.NewConn(); err != nil {
-		log.Warn("rabbitmq unavailable; jobs are store-only until the broker is back", "err", err)
+		log.Warn("rabbitmq unavailable; planetask events fail to publish until the broker is back", "err", err)
 		go func() {
 			for {
 				select {
@@ -163,19 +173,16 @@ func run(log *slog.Logger) error {
 					log.Warn("rabbitmq still unavailable, retrying", "err", err)
 					continue
 				}
-				relay.set(queue.NewPlanPublisher(qc, queue.BackgroundQueue), queue.NewLocationPublisher(qc))
-				log.Info("queue publishers ready (broker back)")
-				go watchConn(ctx, log, qc)
-				return
+				if setPlanetaskPublisher(qc) {
+					log.Info("planetask publisher live (broker back)")
+					go watchConn(ctx, log, qc)
+					return
+				}
 			}
 		}()
 	} else {
 		defer qconn.Close()
-		relay.set(queue.NewPlanPublisher(qconn, queue.BackgroundQueue), queue.NewLocationPublisher(qconn))
-		log.Info("plan queue publisher ready", "queue", queue.BackgroundQueue)
-		// C1: run_task jobs are placement-routed to the location queues
-		// (jobs.gpu/cpu/igpu), consumed by the host task-runner.
-		log.Info("location queue publisher ready")
+		setPlanetaskPublisher(qconn)
 		go watchConn(ctx, log, qconn)
 	}
 
@@ -195,21 +202,19 @@ func run(log *slog.Logger) error {
 	log.Info("box locations detected", "locations", placement.Names(present))
 
 	br, err := bridge.New(bridge.Config{
-		Plane:         client,
-		Store:         store,
-		Log:           log,
-		Projects:      projectIDs,
-		ProjectNames:  projectNames,
-		WebhookURL:    webhookURL,
-		SecretFile:    secretFile,
-		BotEmail:      botEmail,
-		BoardURL:      planeURL,
-		Workspace:     workspace,
-		EventsFile:    eventsFile,
-		ModelsFile:    modelsFile,
-		PlanQueue:     relay,
-		LocationQueue: relay,
-		Present:       present,
+		Plane:        client,
+		Log:          log,
+		Projects:     projectIDs,
+		ProjectNames: projectNames,
+		WebhookURL:   webhookURL,
+		SecretFile:   secretFile,
+		BotEmail:     botEmail,
+		BoardURL:     planeURL,
+		Workspace:    workspace,
+		EventsFile:   eventsFile,
+		ModelsFile:   modelsFile,
+		Planetask:    relay,
+		Present:      present,
 	})
 	if err != nil {
 		return err
@@ -237,12 +242,6 @@ func run(log *slog.Logger) error {
 	catchUpDone := make(chan struct{})
 	go func() {
 		for {
-			// A restart reaps claimed/running entries whose owner PID is
-			// gone (crashed task-runner, reboot) so the catch-up below
-			// can re-trigger them.
-			if err := store.Recover(); err != nil {
-				log.Warn("store recover failed", "err", err)
-			}
 			syncProjectMembers(ctx, log, client)
 			n, err := br.CatchUp(ctx)
 			if err != nil {
@@ -255,7 +254,7 @@ func run(log *slog.Logger) error {
 				}
 				continue
 			}
-			log.Info("startup catch-up complete", "queued", n)
+			log.Info("startup catch-up complete", "published", n)
 			close(catchUpDone)
 			return
 		}
@@ -263,10 +262,9 @@ func run(log *slog.Logger) error {
 
 	// C1: periodic catch-up. A webhook re-runs evaluate only for the
 	// item that changed, so a card whose trigger state re-enters
-	// silently is only seen here: a dep-waiting run settles its entry
-	// skipped while the card stays Ready, and the dep finishing emits no
-	// event for it. Recover first — a crashed task-runner leaves its
-	// entry claimed with a dead PID, which reads as in flight.
+	// silently is only seen here — and a publish that failed while the
+	// broker was down is republished by the next pass (the consumer
+	// dedupes on the stable plan reference).
 	go func() {
 		interval, perr := time.ParseDuration(envOr("BRIDGE_CATCHUP_INTERVAL", "5m"))
 		if perr != nil {
@@ -285,10 +283,6 @@ func run(log *slog.Logger) error {
 				return
 			case <-t.C:
 			}
-			if err := store.Recover(); err != nil {
-				log.Warn("store recover failed", "err", err)
-				continue
-			}
 			syncProjectMembers(ctx, log, client)
 			n, err := br.CatchUp(ctx)
 			if err != nil {
@@ -296,7 +290,7 @@ func run(log *slog.Logger) error {
 				continue
 			}
 			if n > 0 {
-				log.Info("periodic catch-up queued jobs", "queued", n)
+				log.Info("periodic catch-up published events", "published", n)
 			}
 		}
 	}()
@@ -447,6 +441,14 @@ func writeMetrics(w http.ResponseWriter, s *boardoutbox.Syncer) {
 // already exist get users added to the workspace later. The catch-up
 // calls this on each pass so the set stays complete without a manual run.
 func syncProjectMembers(ctx context.Context, log *slog.Logger, client *plane.Client) {
+	// BRIDGE_SYNC_MEMBERS=0 skips the workspace-wide member sync. It is an
+	// escape hatch for the live bridge test (and ops): the sync sweeps every
+	// project in the workspace, which is slow and rate-limit-prone at scale,
+	// and the webhook-to-event behaviour it guards has nothing to do with it.
+	// Default is on, so production is unchanged.
+	if envOr("BRIDGE_SYNC_MEMBERS", "1") == "0" {
+		return
+	}
 	report, err := planeepic.SyncMembers(ctx, client)
 	if err != nil {
 		log.Warn("project member sync failed", "err", err, "added", len(report.Added))
@@ -532,55 +534,53 @@ func defaultSecretFile() string {
 }
 
 func defaultEventsFile() string {
-	return agentjob.DataDir() + "/plane-bridge/events.jsonl"
+	if d := os.Getenv("JARVIS_DATA_DIR"); d != "" {
+		return d + "/plane-bridge/events.jsonl"
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = "/home/agent"
+	}
+	return home + "/.local/share/jarvis/plane-bridge/events.jsonl"
 }
 
 // queueRetry is the period for the broker connect retry and the dead-
 // connection watchdog.
 const queueRetry = 30 * time.Second
 
-// queueRelay holds the queue publishers behind a mutex so a (re)connect
-// can swap them in without touching a publish in flight. While no
-// publisher is set (broker down at start, before the retry lands) the
-// methods fail with the error the bridge expects: the job settles failed
-// and the catch-up re-triggers it once the publisher is back.
+// queueRelay holds the planetask publisher behind a mutex so a
+// (re)connect can swap it in without touching a publish in flight. While
+// no publisher is set (broker down at start, before the retry lands) the
+// publish fails with the error the bridge logs: the bridge's own
+// catch-up republishes missed events once the publisher is back (the
+// consumer dedupes on the stable plan reference).
 type queueRelay struct {
-	mu       sync.Mutex
-	plan     bridge.PlanQueuePublisher
-	location bridge.LocationQueuePublisher
+	mu        sync.Mutex
+	planetask planetask.Publisher
 }
 
-func (r *queueRelay) set(plan bridge.PlanQueuePublisher, location bridge.LocationQueuePublisher) {
+func (r *queueRelay) set(p planetask.Publisher) {
 	r.mu.Lock()
-	r.plan = plan
-	r.location = location
+	r.planetask = p
 	r.mu.Unlock()
 }
 
-func (r *queueRelay) PublishPlan(ctx context.Context, m queue.Message) (int, error) {
+// PublishPlaneTask publishes e on the current planetask publisher.
+func (r *queueRelay) PublishPlaneTask(ctx context.Context, e planetask.Event) error {
 	r.mu.Lock()
-	p := r.plan
-	r.mu.Unlock()
-	if p == nil {
-		return 0, errors.New("no plan queue publisher (broker down at bridge start)")
-	}
-	return p.PublishPlan(ctx, m)
-}
-
-func (r *queueRelay) PublishLocation(ctx context.Context, loc string, m queue.Message) error {
-	r.mu.Lock()
-	p := r.location
+	p := r.planetask
 	r.mu.Unlock()
 	if p == nil {
-		return errors.New("no location queue publisher (broker down at bridge start)")
+		return errors.New("no planetask publisher (broker down at bridge start)")
 	}
-	return p.PublishLocation(ctx, loc, m)
+	return p.PublishPlaneTask(ctx, e)
 }
 
 // watchConn reconnects qconn while its underlying AMQP connection is dead
 // (broker restart, network drop). Reconnect is safe under concurrent
-// publish: a publish racing the swap errors once and the bridge's
-// store-settle plus catch-up re-trigger retries it.
+// publish: a publish racing the drop errors once — the publisher itself
+// retries a reconnect before giving up — and the bridge's catch-up
+// republishes what the drop missed.
 func watchConn(ctx context.Context, log *slog.Logger, qconn *queue.Conn) {
 	for {
 		select {

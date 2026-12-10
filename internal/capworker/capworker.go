@@ -56,15 +56,19 @@
 package capworker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -76,6 +80,9 @@ import (
 // confirm the Result before giving up (the same bar as the switchboard's
 // forwards).
 const resultConfirmTimeout = 10 * time.Second
+
+// PostStepTimeout is the wall clock a post step may use (card m6-5f).
+const PostStepTimeout = 5 * time.Minute
 
 // Handler does the work of one capability request and returns the Result
 // (status, artifacts, summary; the SDK stamps the envelope fields). The
@@ -196,6 +203,10 @@ type Worker struct {
 	inflight atomic.Int32
 	// lastWork is the unix time the worker last picked up a request.
 	lastWork atomic.Int64
+	// postStepTimeout is the wall clock a request's post_step may use
+	// (card m6-5g); New fills PostStepTimeout. Unexported: a test
+	// shortens it to exercise the deadline without waiting five minutes.
+	postStepTimeout time.Duration
 
 	// VRAM footprint measurement (EVB-28): the reporter (nil = log only)
 	// and the first-run baseline — the GPU's used-MB when Run started,
@@ -235,6 +246,7 @@ func New(cfg Config) *Worker {
 		}
 	}
 	w := &Worker{cfg: cfg, log: cfg.Log, metrics: NewMetrics(), measureReporter: rep}
+	w.postStepTimeout = PostStepTimeout
 	if cfg.LeaseBroker != nil && cfg.LeaseSpec.Capability != "" {
 		poll := cfg.LeasePollS
 		if poll <= 0 {
@@ -627,7 +639,84 @@ func (w *Worker) handle(ctx context.Context, del amqp.Delivery) {
 	w.measureFirstRun()
 	w.log.Printf("capworker %s: %s done in %s (status %s)", w.cfg.Cap, req.CorrelationID, time.Since(started).Round(time.Millisecond), res.Status)
 	res.StartedAt = started
+	// Post step (card m6-5g): the main step succeeded, so run the
+	// request's post_step in OutDir and fold its outcome into the Result
+	// before the Result is published and the marker is written (both in
+	// finish). A failed post step marks the Result an error but the
+	// marker is still written, so a redelivery re-replies the stored
+	// result instead of re-running the step.
+	if res.Status != queue.ResultError && res.Status != queue.ResultTimeout && res.Status != queue.ResultCancelled {
+		w.runPostStep(ctx, req, &res)
+	}
 	w.finish(ctx, del, req, outDir, res)
+}
+
+// runPostStep runs req.PostStep after a successful main step, with
+// req.OutDir as the working directory and a context bounded by
+// PostStepTimeout. A zero exit records Data["post_step"] = "ok" in res
+// (plus Data["post_step_output"], the trimmed stdout, when non-empty).
+// A non-zero exit or a timeout sets res.Status to ResultError and
+// res.Error to "post_step: exit <n>: <last 512 bytes>" (or
+// "post_step: timeout" for the deadline); the main step's artifacts are
+// left untouched. An empty PostStep returns without running anything.
+func (w *Worker) runPostStep(ctx context.Context, req queue.Message, res *queue.Result) {
+	if req.PostStep == "" {
+		return
+	}
+	pctx, cancel := context.WithTimeout(ctx, w.postStepTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(pctx, "sh", "-c", req.PostStep)
+	if req.OutDir != "" {
+		cmd.Dir = req.OutDir
+	}
+	// The step runs in its own process group, and the deadline kills the
+	// whole group: killing only sh would leave its children holding the
+	// output pipe, and Wait would block on them past the deadline.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	// Backstop for a child that leaves the group (setsid): the delivery
+	// loop (prefetch=1) must never block on the I/O copy past the
+	// deadline either.
+	cmd.WaitDelay = w.postStepTimeout
+	// One stream for the tail: a post step that writes its failure reason
+	// to stderr (the usual case) must land in res.Error.
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Run(); err != nil {
+		if pctx.Err() == context.DeadlineExceeded {
+			res.Status = queue.ResultError
+			res.Error = "post_step: timeout"
+		} else {
+			code := 1
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				code = ee.ExitCode()
+			}
+			tail := out.String()
+			if len(tail) > 512 {
+				tail = tail[len(tail)-512:]
+			}
+			tail = strings.TrimSpace(tail)
+			if tail != "" {
+				res.Error = fmt.Sprintf("post_step: exit %d: %s", code, tail)
+			} else {
+				res.Error = fmt.Sprintf("post_step: exit %d", code)
+			}
+		}
+		res.Status = queue.ResultError
+		w.log.Printf("capworker %s: %s: post step failed: %s", w.cfg.Cap, req.CorrelationID, res.Error)
+		return
+	}
+	if res.Data == nil {
+		res.Data = map[string]any{}
+	}
+	res.Data["post_step"] = "ok"
+	if s := strings.TrimSpace(out.String()); s != "" {
+		res.Data["post_step_output"] = s
+	}
 }
 
 // outcomeOf maps a handler outcome to the metric's outcome label.

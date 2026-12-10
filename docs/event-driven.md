@@ -16,7 +16,7 @@ channel between agent identities ([Mailboxes](#mailboxes-agent-to-agent)).
 
 ## Queues
 
-Everything lives on vhost `/`: three durable exchanges and nine queue
+Everything lives on vhost `/`: three durable exchanges and ten queue
 families. Every queue is durable; the only transient queues are the
 temporary auto-delete ones the CLI creates to `tail` an exchange.
 
@@ -31,9 +31,13 @@ temporary auto-delete ones the CLI creates to `tail` an exchange.
 | `jobs.gpu` / `jobs.cpu` / `jobs.igpu` | execution jobs placed by `internal/placement` from free VRAM/RAM | task-runner (LocationWorkers); publishers: plane-bridge (board `run_task` jobs) and the worker's LocationPublisher | — | — |
 | `flow.<name>` | event-driven handoff between models across rounds (The pattern below); created on demand, one per flow | the round that created it — read with `jarvis-mq peek` / `consume` | — | `jarvis.dlx` |
 | `cap.<capability>` | request channel for a capability — v2 messages, e.g. `cap.image.generate`; created on demand; the result goes to the request's `reply_to`, not here | the capability's worker (capworker SDK; `cap-echo` consumes `cap.echo`, the Phase 2 gate's test worker) | 10 | `jarvis.dlx` |
+| `taskreplies.<job-id>` | per-task capability reply queue for loop tasks (ELR-1 M6.4): the task's capability ops get their Results here directly (the request's `reply_to`); created on demand, never bound to the `tasks` exchange | loopd (`EnsureCapConsumer`; declared on demand by `EnsureTaskReplyQueue`) | — | `jarvis.dlx` |
 | `agent.<name>.inbox` | agent mailbox (EVB-35): direct mail between identities — `question`/`answer`/`fyi`/`handoff`/`review_request` envelopes; a question's `wake_job` wakes when the answer lands. Identities: `brain`, `igpu-helper`, `sonnet`, `planner` (+ `remote-<n>` when it lands) | the round that sends — read with `jarvis-mq inbox` / `take`; sent with `ask` / `tell` / `answer` | — | `jarvis.dlx` |
 | `dead` | dead letters from `flow.*`/`cap.*`: rejected (nack without requeue after the `MaxAttempts` budget) or expired (TTL), each carrying an `x-death` header (reason, queue, count, time) | nobody consumes it — the dashboard's Dead Letters section reads it and offers requeue / drop | — | — |
-| `events` (topic) | lifecycle events: `job.<capability>.<started\|progress\|done\|failed>`, `agent.<job-id>.<yielded\|woken\|resumed>`, `window.<opened\|closed>`, `lease.<granted\|released\|denied>`, `stream.<started\|stopped>` | publishers: worker (the jobs it runs), task-runner (`job.run_task.*`), agent-run (`agent.*`), resourced (`window.*`, `lease.*`, `stream.*`); declared by `definitions.json` + `EventPublisher` | — | — |
+| `loop.events` | runtime events for jobs with driver loop (tool finished, user message, approval decided, cancel); a consumer acks only after the effect is on disk | loopd (`internal/queue.ConsumeLoopEvents`); published by loopd and its operation runner | — | `jarvis.dlx` |
+| `plane.sync` | the plane-sync listener's own durable copy of the loop-event fan-out (bound `loop.events.#`): the outward syncer that writes the task lifecycle (task.submitted / task.ready / task.done / user.message) to Plane (ELR-1 M9.2) consumes its own queue, so it never steals deliveries from `loop.events` | plane-sync (`EnsurePlaneSyncQueue` / `ConsumePlaneSync`); published by loopd via the `tasks` exchange | — | `jarvis.dlx` |
+| `events` (topic) | lifecycle events: `job.<capability>.<started\|progress\|done\|failed>`, `agent.<job-id>.<yielded\|woken\|resumed>`, `window.<opened\|closed>`, `lease.<granted\|released\|denied>`, `stream.<started\|stopped>`, `plane.<item-or-plan>.<action>` (the planetask family: action `create\|schedule\|update\|cancel` — board effects from plane-bridge, plan events from the plan pipeline; ELR M9.2) | publishers: worker (the jobs it runs), task-runner (`job.run_task.*`), agent-run (`agent.*`), resourced (`window.*`, `lease.*`, `stream.*`), plane-bridge + planworker (`plane.*` via `internal/planetask`); declared by `definitions.json` + `EventPublisher` | — | — |
+| `plane.inbound` | the inward leg of M9.2: durable queue bound to the `events` exchange on `plane.#` — planetask events (`plane.<item-or-plan>.<action>`) published by plane-bridge (webhooks + catch-up) and the plan pipeline, applied by loopd's planein consumer (ingest/publish plan + run jobs, append comments, cancel), idempotent on the stable job id `plane-<trigger>-<item>` | loopd (`EnsurePlanetaskInboundQueue` / `ConsumePlanetaskInbound`); published via `internal/planetask` | — | `jarvis.dlx` |
 | `jarvis.dlx` (fanout) | the dead-letter exchange — fanout, so every dead letter lands on its single bound queue, `dead` | `EnsureDLX` (called from every `flow.*`/`cap.*` declare and dead-letter operation) | — | — |
 
 Notes:
@@ -49,12 +53,17 @@ Notes:
   declared it at runtime).
 - **Location queues** (`jobs.*`) are in `definitions.json` and consumed by
   the task-runner; the game-pause gate pauses/resumes `jobs.gpu`.
-- **`flow.*` and `cap.*` are never in `definitions.json`** — every round
-  can spawn its own, so they are created on demand (declare + bind before
-  publish) and deleted by hand. They alone carry the DLX argument
-  (`x-dead-letter-exchange=jarvis.dlx`); the worker- and location-owned
-  queues do not — a message the worker nacks there is dropped and logged,
-  and the dead-letter guarantee (invariant 9) covers `flow.*` and `cap.*`.
+- **`flow.*`, `cap.*` and `taskreplies.*` are never in `definitions.json`**
+  — every round (and every loop task, with its `taskreplies.<job-id>`)
+  can spawn its own, so they are created on demand: `flow.*`/`cap.*`
+  declare + bind before publish and are deleted by hand, a task reply
+  queue declares without a binding (its Result arrives by name, through
+  the request's `reply_to`). They carry the DLX argument
+  (`x-dead-letter-exchange=jarvis.dlx`) — as do `loop.events`,
+  `plane.sync`, `plane.inbound` and `sched.*` — while the worker- and location-owned
+  queues do not: a
+  message the worker nacks there is dropped and logged, and the
+  dead-letter guarantee (invariant 9) covers the DLX queues.
 - **`dead` is a mailbox, not a queue**: read get-style so listing never
   destroys a dead letter (`ListDead`), `RequeueDead` republishes to the
   queue named in `x-death` (recreated if it is gone), `DropDead` discards.
@@ -265,6 +274,16 @@ of both the JSON and the AMQP properties.
 - `resources` — `{vram_mb, ram_mb}` the request expects to need.
 - `deadline` — when the request expires.
 - `attempt` — which delivery this is (0 for the first).
+- `post_step` — a shell command the worker runs in the request's
+  `out_dir` after the main step succeeds (card m6-5f, run by
+  `capworker` from card m6-5g), bounded by a 5-minute deadline that
+  kills the whole process group. A zero exit records
+  `data.post_step = "ok"` in the Result (plus
+  `data.post_step_output`, the trimmed output, when non-empty); a
+  non-zero exit or a timeout marks the Result `error` with
+  `error: "post_step: exit <n>: <last 512 bytes>"` (or
+  `"post_step: timeout"` for the deadline) and leaves the main
+  step's artifacts untouched.
 - `v` — the envelope schema version, `2`.
 
 The **result** is a small separate message (`queue.Result`) published to
@@ -341,6 +360,37 @@ run (2026-11-09) caught a real bug: while the broker was down,
 failed Dial left the connection nil, and the second attempt's
 close-of-the-old-connection SIGSEGV'd the switchboard. `Reconnect` and
 `Close` now tolerate a nil conn/channel.
+
+## Capabilities from a loop task
+
+The loop runtime (driver `loop`) has its own path for the same v2
+envelope. A loop task calls its `capability` tool (card m6-4c): it
+publishes the same v2 envelope to `cap.<name>` — `correlation_id` the
+op id, `reply_to` the task's own queue `taskreplies.<job-id>` (card
+m6-4a; never bound to the `tasks` exchange) — and blocks on the loop's
+per-op waiter (card m6-4b), fed by the task's consumer on that queue.
+The Result becomes the op's done result: the summary, the worker, and
+the artifact paths land in the tool message, so the task's next tick
+reads the files it pointed at. No flow queue, no yield, no switchboard
+wake — the op completes in the loop's process, exactly once.
+
+A capability that needs the brain out runs in the swap window the
+controller opens on the cap queue depth (rules 3–4,
+`internal/resources.DecideWindow`): the op is class Long, so it has no
+runner deadline and survives the bracket while the task's model call is
+suspended around it (M6.2/M6.3) — the Result lands on
+`taskreplies.<job-id>` when the worker finishes, with the brain back
+(card m6-4f proves the round trip). A Result that never comes fails the
+op at its 2-hour envelope deadline.
+
+The two paths, and when each is used:
+
+- **The loop task's `capability` op** — in-process, for driver-loop
+  tasks: the Result *is* the tool message, no round boundary.
+- **The v1 path** — `jarvis-mq submit` + `listen` + `jarvis-jobs yield`,
+  the Result to a `flow.<id>` queue and the switchboard's wake: for
+  agent jobs (brain/sonnet/opus rounds) and the CLI, which park across
+  rounds (the Phase 2 gate above).
 
 ## The game watchdog (streams and GPU leases)
 
@@ -632,6 +682,11 @@ because a notify listener can only send its static text — the result body
 - `internal/queue/cap.go` — `CapQueueName`, `IsCapQueue`, `EnsureCapQueue`
   (on-demand declare + bind, DLX args — the request side of the v2
   envelope), `ValidCapabilityName`, `ParseDeadline`.
+- `internal/queue/taskreply.go` — the per-task reply queue (ELR-1,
+  M6.4a): `TaskReplyQueue`, `EnsureTaskReplyQueue` (durable, DLX args,
+  no exchange binding — reachable by name only), and
+  `ConsumeTaskReplies` (prefetch 1, manual ack, the shared delivery
+  budget).
 - `internal/queue/mailbox.go` — the agent mailboxes (EVB-35):
   `MailboxQueueName`/`IsMailboxQueue`/`ValidMailboxAgent`, the
   `MailboxMessage` envelope (kind/from/to/subject/body + corr/wake_job/
@@ -641,8 +696,24 @@ because a notify listener can only send its static text — the result body
 - `internal/queue/events.go` — the `events` exchange: `Event`, the
   `JobEvent`/`AgentEvent`/`WindowEvent`/`LeaseEvent` builders, and the
   fire-and-forget `EventPublisher`.
+- `internal/queue/loopevents.go` — the `loop.events` queue (ELR-1,
+  M1.3a): the `LoopEvent` envelope and the `Ev*` type constants,
+  `NewLoopEvent`, `EnsureLoopEventsQueue` (durable, DLX args — like
+  `flow.*`), `PublishLoopEvent` (confirm mode), `EncodeLoopEvent`/
+  `DecodeLoopEvent`, and `ConsumeLoopEvents` (prefetch 1, manual ack —
+  the handler's effect is on disk before the ack; a handler error
+  burns the shared delivery budget, then dead-letters with a reason).
 - `internal/queue/dlx.go` — `EnsureDLX`, the `dead` queue, the
   `x-attempts` delivery budget, and `ListDead`/`RequeueDead`/`DropDead`.
+- `runtime/tools/capability.go` — the loop task's `capability` tool
+  (ELR-1, M6.4c): the v2 envelope publish to `cap.<cap>`, `CapDeadline`
+  (the 2-hour envelope deadline), and `CapabilityResultToOps` (the
+  Result-to-tool-message mapping with the artifact paths).
+- `runtime/loop/capresult.go` — the loop's per-task capability result
+  router (ELR-1, M6.4b): `AttachCapResult` (the per-op waiter and its
+  deadline), `EnsureCapConsumer` (the per-task consumer on
+  `taskreplies.<job-id>`), and `deliverCapResults` (route or drop,
+  exactly once).
 - `cmd/jarvis-mq/main.go` — the CLI above (including `ask`/`tell`/`answer`/
   `inbox`/`take` and `tell --kind review_request --wake`).
 - `scripts/jarvis-review.sh` — the reviewer-flow sender one-shot (EVB-36):

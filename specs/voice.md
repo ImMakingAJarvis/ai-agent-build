@@ -15,6 +15,8 @@ depends_on:
     why: "conversation replies (OLLAMA_URL)"
   - to: engine-igpu
     why: "fallback replies while a job is running"
+  - to: loopd
+    why: "brain-route turns go to the runtime's POST /v1/chat first (RUNTIME_URL), engine id_slot call as fallback (card m5-5m)"
   - to: memory
     why: "search_jobs tool"
   - to: jarvis-jobs
@@ -22,7 +24,11 @@ depends_on:
   - to: home-assistant
     why: "the jarvis_voice HA integration posts here"
   - to: engine-voice
-    why: "conversational model during a voice call window"
+    why: "conversational model during a voice call window (VOICE_CALL_ENGINE=brain)"
+  - to: moshi
+    why: "live audio bridge (MoshiBridge) during a voice call window (VOICE_CALL_ENGINE=moshi)"
+  - to: resourced
+    why: "voice-call window open/close (POST/DELETE /window/voice)"
 ---
 
 ## Purpose
@@ -55,6 +61,21 @@ the voice-call session state machine (docs/voice-call.md).
   (the key, mounted at `/opt/strata-key/strata-api-key` — host
   `/var/lib/jarvis/engine`, ro), `FALLBACK_OLLAMA_URL`, `FALLBACK_MODEL`,
   `MEMORY_URL`, `WHISPER_MODEL`, `JARVIS_VOICE`, `LISTEN_PORT`.
+- `VOICE_CALL_ENGINE` (moshi|brain, default moshi) and `MOSHI_URL`
+  (default `http://moshi:8998`) — the voice-call engine and the MoshiBridge
+  target; both from `local.env` (shared with `scripts/jarvis-swap`).
+- `CHAT_SLOT_ID` (optional, unset in the container): the llama.cpp slot
+  every brain chat body is pinned to — `chat_payload` sends it as
+  `id_slot`, default 0 (ELR-122).
+- `RUNTIME_URL` (compose: `http://jarvis-loopd:9110`) and
+  `RUNTIME_TOKEN_FILE` (compose: `/run/secrets/loopd-token`, bind-mounted
+  ro from `~/.local/share/jarvis/secrets/loopd-token`): when set, brain
+  route turns go first to the loop runtime's `POST /v1/chat` at voice
+  priority (`class: "voice"`, stream off, token read at call time); any
+  failure — connection error, timeout, non-200, no choices — falls back
+  to the engine's `id_slot` call unchanged (card m5-5m). The iGPU
+  fallback route (`resolve_llm`) stays direct on the engine. Unset,
+  voice is engine-only.
 - `env_file`: `~/.config/jarvis/local.env`, then
   `/opt/jarvis-voice/auth-off.env` (auth is off because the HA integration
   sends no credentials).
@@ -72,7 +93,8 @@ Copy the service code to `/opt/jarvis-voice`, update `DEPLOYED_FROM`, then
 
     docker compose build voice && docker compose up -d voice
 
-The image needs ffmpeg (webm/opus decode and resampling).
+The image needs ffmpeg (webm/opus decode and resampling), sphn (the Moshi
+bridge's opus codec) and websockets (the /api/chat client).
 
 ## Verify live
 
@@ -92,6 +114,12 @@ streaming of run_tool_loop against a local fake SSE server.
 
 ## Failure modes
 
+- Stale `/opt/jarvis-voice` (found 2026-12-07, m5-5p): the code is
+  bind-mounted from the host, so a merged change does nothing until it is
+  copied there. `/chat` kept bypassing the runtime (`class="voice"` never
+  moved) until the copy; `/chat` goes through loopd only when the request
+  names a `model`, otherwise `resolve_llm` may send it to the iGPU. With
+  loopd stopped `/chat` still answers through the engine.
 - Mic never worked: buffer size, sample rate, binary frames, raw PCM (5
   bugs, 2026-10-27 PR #69).
 - HTTPS dropped by containerization → browser blocks the mic silently
@@ -102,6 +130,41 @@ streaming of run_tool_loop against a local fake SSE server.
   this service's edge-tts — tuning TTS here does not change the satellite
   voice (2026-11-16). It used to pay for that dead edge-tts pass on every
   turn; it now sends `X-Audio: 0` (2026-11-26).
+
+## Voice call window
+
+The call session (`CallSession` in `scripts/voice_service.py`,
+docs/voice-call.md) is the source of truth for the window: trigger →
+`POST {RESOURCED_URL}/window/voice` → resourced opens the swap window
+(`jarvis-swap out --voice`: brain out, call engine up) → active; goodbye,
+5-min idle (`VOICE_SESSION_IDLE_S`) or 60-min max (`VOICE_SESSION_MAX_S`)
+→ `end()` → `DELETE /window/voice` → brain back. The window is opened and
+closed on resourced's tick policy only — never from a round, never by hand.
+
+- `VOICE_CALL_ENGINE` (moshi|brain, default moshi) — the conversational
+  engine during the window. Read from `local.env` by BOTH this service
+  and `scripts/jarvis-swap`, so one file switches both sides. `moshi` =
+  the full-duplex model in the `moshi` container (`MOSHI_URL`, compose
+  name `moshi:8998` from inside the network); `brain` = the legacy
+  `engine-voice` on :11436 with the STT → LLM → TTS turn path.
+- Turns route to the call engine only while `state == active` and
+  `window == "open"` and `call_engine_up()` probes the engine — otherwise
+  normal routing (iGPU fallback while the brain is out). A failed window
+  acquire (409 / resourced unreachable) degrades the call to that same
+  normal routing; the session keeps working without the window.
+- **MoshiBridge** (engine=moshi, docs/voice-call.md "Moshi mode"): one
+  WebSocket to `MOSHI_URL/api/chat`, opened when the window opens.
+  `/voice/ws` binary frames stream to moshi (16→24 kHz linear resample,
+  sphn opus) and its reply streams back as the usual small 24 kHz WAV
+  chunks; whisper stays the supervisor (trigger/goodbye/gating) and an
+  in-call addressed turn gets kind `"live"` (no LLM/TTS). `POST /voice`
+  and `/voice/json` are never live — in a moshi window they answer via the
+  iGPU fallback. A connect failure or a mid-call moshi death degrades the
+  call to that same normal routing; `/voice/session` shows `live`.
+- End-to-end test: `scripts/voice_session_test.py`, run as an **igpu**-
+  driver job (it stops the brain — a local round may never open the
+  window): trigger, window open, moshi ready (when engine=moshi), one
+  turn, quiet-turn gate, goodbye, window closed, brain back.
 - `/voice/chat` never played the audio: the WS client checked
   `instanceof Blob` while binary frames arrive as ArrayBuffer
   (binaryType default). Fixed with `ws.binaryType = 'arraybuffer'` +
