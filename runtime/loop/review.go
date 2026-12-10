@@ -1,15 +1,18 @@
 // review.go adds the review loop's dispatch (card l1-4-queue-review,
 // L1.4): when a driver:loop task becomes done, the loop idempotently
 // queues its review child — a fresh-context job, on another model when
-// one is configured — whose verdict drives the loop. This card queues
-// the child and bounds the rounds; settling the verdict, queueing the
-// fix child and the owner DMs come with the later cards (L1.5+).
+// one is configured — whose verdict drives the loop. Card
+// l1-5-verdict (L1.5) fills the settle half: ParseVerdict reads the
+// child's VERDICT line and settleReview acts on it — approve closes the
+// loop, request_changes queues the fix child, escalate (or the round
+// cap) stops it. The owner DMs come with L1.9.
 package loop
 
 import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +26,13 @@ const reviewEscalated = "review.escalated"
 
 // reviewEscalatedReason is the reason the round-cap escalation carries.
 const reviewEscalatedReason = "review_max_rounds reached"
+
+// reviewResult is the loop event published when a review child's verdict
+// has been settled (card L1.5): the data carries the reviewed task's
+// parent id, the review child's id, the verdict kind, the round number
+// and — for a request_changes verdict — the fix child's id. Like the
+// escalated event it runs outside l.mu: a nil Publish is a no-op.
+const reviewResult = "review.result"
 
 // onJobDone is the done dispatch (card L1.4): a job whose spec is a
 // review child goes to settleReview (the verdict settles the loop — a
@@ -42,13 +52,234 @@ func (l *Loop) onJobDone(jobID string) error {
 	return l.EnsureReview(jobID)
 }
 
-// settleReview settles a finished review child: it reads the child's
-// VERDICT line and acts on it (approve leaves the task done,
-// request_changes queues a fix child on the same worktree and branch,
-// escalate stops the loop and DMs the owner). Card L1.4 leaves it a
-// stub — L1.5 fills it; until then a done review child changes nothing.
-func (l *Loop) settleReview(jobID string) error {
-	return nil
+// Verdict is a parsed review verdict (card L1.5): Kind is one of
+// "approve", "request_changes" or "escalate"; Reason is the text under
+// the VERDICT line, trimmed and clipped to 500 chars.
+type Verdict struct {
+	Kind   string
+	Reason string
+}
+
+// The three verdict kinds ParseVerdict accepts.
+const (
+	verdictApprove        = "approve"
+	verdictRequestChanges = "request_changes"
+	verdictEscalate       = "escalate"
+)
+
+// noVerdictReason is the reason a missing or invalid VERDICT line
+// escalates with (card L1.5).
+const noVerdictReason = "no valid VERDICT line in the reviewer's final message"
+
+// maxVerdictReason is the reason's clip length, in chars (card L1.5).
+const maxVerdictReason = 500
+
+// ParseVerdict parses a review child's final message (card L1.5): the
+// LAST line starting with "VERDICT:" (case-insensitive) carries the kind
+// — approve, request_changes or escalate, trimmed and lowercased — and
+// the lines after it are the reason, trimmed and clipped to 500 chars.
+// A message with no such line, or with an unknown kind, is
+// (Verdict{}, false): settleReview treats it as an escalation.
+func ParseVerdict(final string) (Verdict, bool) {
+	lines := strings.Split(final, "\n")
+	idx, kind := -1, ""
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if len(t) >= len("VERDICT:") && strings.EqualFold(t[:len("VERDICT:")], "VERDICT:") {
+			idx = i
+			kind = strings.ToLower(strings.TrimSpace(t[len("VERDICT:"):]))
+		}
+	}
+	if idx < 0 {
+		return Verdict{}, false
+	}
+	switch kind {
+	case verdictApprove, verdictRequestChanges, verdictEscalate:
+	default:
+		return Verdict{}, false
+	}
+	var reason string
+	if idx+1 < len(lines) {
+		reason = strings.TrimSpace(strings.Join(lines[idx+1:], "\n"))
+	}
+	if r := []rune(reason); len(r) > maxVerdictReason {
+		reason = string(r[:maxVerdictReason])
+	}
+	return Verdict{Kind: kind, Reason: reason}, true
+}
+
+// settleReview settles a finished review child (card L1.5): it reads the
+// child's last assistant message, parses its VERDICT line and acts on it.
+//
+//   - approve publishes review.result and nothing else — the reviewed
+//     task stays done;
+//   - request_changes, below the round cap, Ingests the fix child on the
+//     reviewed task's worktree and branch — the reviewed task's original
+//     instructions plus the reviewer's reason (redacted) — Submits it and
+//     publishes review.result with the fix id. When the fix later
+//     finishes, L1.4's done hook queues the next review round. At or
+//     above the cap it takes the escalation path instead;
+//   - escalate — or a missing or invalid VERDICT line, treated as
+//     escalate — publishes review.escalated and stops the loop for the
+//     root: no task status changes, and the owner is DM'd by L1.9.
+//
+// rounds is the number of jobs tagged TagReview whose root is the
+// review's root (any status, this review included).
+func (l *Loop) settleReview(reviewID string) error {
+	review, err := l.deps.Store.Get(reviewID)
+	if err != nil {
+		return err
+	}
+	root := review.RootID
+	if root == "" {
+		root = review.ParentID
+	}
+	if root == "" {
+		root = reviewID
+	}
+	jobs, err := l.deps.Store.List()
+	if err != nil {
+		return err
+	}
+	rounds := 0
+	for _, j := range jobs {
+		if !j.IsReview() {
+			continue
+		}
+		r := j.RootID
+		if r == "" {
+			r = j.ID
+		}
+		if r == root {
+			rounds++
+		}
+	}
+	v, ok := ParseVerdict(l.lastAssistantText(reviewID, review))
+	if !ok {
+		v = Verdict{Kind: verdictEscalate, Reason: noVerdictReason}
+	}
+	switch v.Kind {
+	case verdictApprove:
+		l.publishReviewResult(review, v.Kind, rounds, "")
+		return nil
+	case verdictRequestChanges:
+		if rounds >= l.deps.Config.ReviewMaxRounds {
+			// The round cap: the loop stops here, as an escalate would.
+			l.publishReviewEscalated(root, reviewID, reviewEscalatedReason)
+			return nil
+		}
+		fixID, err := l.queueFixChild(review, root, v.Reason, rounds)
+		if err != nil {
+			return err
+		}
+		l.publishReviewResult(review, v.Kind, rounds, fixID)
+		return nil
+	default:
+		l.publishReviewEscalated(root, reviewID, v.Reason)
+		return nil
+	}
+}
+
+// queueFixChild ingests and submits the fix child for a request_changes
+// verdict (card L1.5): id "fix-" plus 8 random hex chars, tagged
+// TagReviewFix, titled "fix: <reviewed title> (round N)", instructed
+// with the reviewed task's original instructions plus the reviewer's
+// reason (redacted) and the closing instruction, on the reviewed task's
+// worktree and branch, parented to the review's parent. It returns the
+// fix child's id once it is in the ready list.
+func (l *Loop) queueFixChild(review agentjob.Job, root, reason string, round int) (string, error) {
+	reviewed, err := l.deps.Store.Get(review.ParentID)
+	if err != nil {
+		return "", err
+	}
+	if l.deps.Redact != nil {
+		reason = l.deps.Redact(reason)
+	}
+	fixID, err := newFixID()
+	if err != nil {
+		return "", err
+	}
+	sp := agentjob.Spec{
+		ID:       fixID,
+		Title:    fmt.Sprintf("fix: %s (round %d)", reviewed.Spec.Title, round),
+		Instructions: fixInstructions(reviewed.Spec.Instructions, reason),
+		Tags:         []string{agentjob.TagReviewFix},
+		Driver:       agentjob.DriverLoop,
+		Class:        agentjob.ClassBuild,
+		Source:       "review",
+		ParentID:     review.ParentID,
+		RootID:       root,
+		// The fix works in the reviewed task's worktree on its branch —
+		// the same workspace, branch and acceptance commands (card L1.5).
+		Workspace:  reviewed.Spec.Workspace,
+		Branch:     reviewed.Spec.Branch,
+		Acceptance: reviewed.Spec.Acceptance,
+		CreatedAt:  time.Now().UTC(),
+	}
+	if _, err := l.deps.Store.Ingest(sp); err != nil {
+		return "", err
+	}
+	if err := l.Submit(fixID); err != nil {
+		return "", err
+	}
+	return fixID, nil
+}
+
+// newFixID builds a fix child's id: "fix-" plus 8 random hex chars
+// (card L1.5), the same shape as a review child's.
+func newFixID() (string, error) {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("loop: fix id: %w", err)
+	}
+	return "fix-" + hex.EncodeToString(b[:]), nil
+}
+
+// fixInstructions builds the fix child's brief (card L1.5): the reviewed
+// task's original instructions plus the section carrying the reviewer's
+// requested changes (the reason, already redacted) and what the fix
+// child must do.
+func fixInstructions(original, reason string) string {
+	var b strings.Builder
+	b.WriteString(original)
+	b.WriteString("\n\nThe reviewer requested changes:\n")
+	b.WriteString(reason)
+	b.WriteString("\nMake these changes in this worktree and finish when the acceptance check passes.\n")
+	return b.String()
+}
+
+// publishReviewResult emits the review.result event (card L1.5): the
+// reviewed task's parent, the review child, the verdict kind, the round
+// number and — for request_changes — the fix child's id. A no-op when
+// Publish is nil; it runs outside l.mu like the other loop events.
+func (l *Loop) publishReviewResult(review agentjob.Job, verdict string, round int, fixID string) {
+	if l.deps.Publish == nil {
+		return
+	}
+	data := map[string]string{
+		"parent":  review.ParentID,
+		"review":  review.ID,
+		"verdict": verdict,
+		"round":   strconv.Itoa(round),
+	}
+	if fixID != "" {
+		data["fix"] = fixID
+	}
+	l.deps.Publish(review.ID, reviewResult, data)
+}
+
+// publishReviewEscalated emits the review.escalated event for a settled
+// verdict (card L1.5): the root task, the review child and the reason.
+// A no-op when Publish is nil; it runs outside l.mu.
+func (l *Loop) publishReviewEscalated(root, reviewID, reason string) {
+	if l.deps.Publish == nil {
+		return
+	}
+	l.deps.Publish(root, reviewEscalated, map[string]string{
+		"root":   root,
+		"review": reviewID,
+		"reason": reason,
+	})
 }
 
 // EnsureReview queues the review child of a done driver:loop task (card

@@ -4,9 +4,16 @@
 // disabled or the task is a review/fix child itself; the round cap stops
 // the loop with a review.escalated event; and Recover re-queues a review
 // the restart would have lost.
+//
+// The bottom half covers card l1-5-verdict (L1.5): ParseVerdict reads
+// the reviewer's VERDICT line, and settleReview acts on it — approve
+// publishes review.result and nothing else, request_changes queues the
+// fix child (below the cap) or escalates (at it), and a missing or
+// invalid verdict escalates.
 package loop
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -268,5 +275,319 @@ func TestRecoverQueuesMissingReview(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("child %s not in the ready list %v", kids[0].ID, readyIDs(l))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Card l1-5-verdict (L1.5): the verdict is parsed and acted on.
+// ---------------------------------------------------------------------------
+
+// settleSetup builds a loop over reviewSetup's store plus one done review
+// child ("review-1") of the done task, its final assistant message
+// carrying finalText, and a pubRec recording the loop events.
+func settleSetup(t *testing.T, finalText string) (*Loop, *agentjob.Store, *pubRec) {
+	t.Helper()
+	l, store := reviewSetup(t)
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "review-1", Title: "review: build the widget", Driver: "loop",
+		Tags: []string{agentjob.TagReview}, ParentID: reviewTaskID, RootID: reviewTaskID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	j, err := store.Get("review-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Status = agentjob.Done
+	if err := store.SetStatus("review-1", j.State); err != nil {
+		t.Fatal(err)
+	}
+	content, err := json.Marshal(assistantContent{Content: finalText})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessages("review-1",
+		agentjob.LoopMessage{Role: "assistant", Content: content}); err != nil {
+		t.Fatal(err)
+	}
+	rec := &pubRec{}
+	l.deps.Publish = rec.Publish
+	return l, store, rec
+}
+
+// fixChildren returns every fix-tagged job in the store.
+func fixChildren(t *testing.T, store *agentjob.Store) []agentjob.Job {
+	t.Helper()
+	jobs, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []agentjob.Job
+	for _, j := range jobs {
+		if j.IsReviewFix() {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+// eventsOfType filters a pubRec's events by type.
+func eventsOfType(rec *pubRec, typ string) []pubEvent {
+	var out []pubEvent
+	for _, e := range rec.all() {
+		if e.typ == typ {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// TestParseVerdictApprove: the VERDICT line alone parses to approve with
+// an empty reason.
+func TestParseVerdictApprove(t *testing.T) {
+	v, ok := ParseVerdict("The diff is clean and the acceptance passed.\nVERDICT: approve\n")
+	if !ok {
+		t.Fatal("ParseVerdict: ok = false, want true")
+	}
+	if v.Kind != "approve" {
+		t.Errorf("kind = %q, want approve", v.Kind)
+	}
+	if v.Reason != "" {
+		t.Errorf("reason = %q, want empty", v.Reason)
+	}
+}
+
+// TestParseVerdictRequestChanges: the kind lowercases and the lines
+// after the verdict line are the reason, joined and trimmed.
+func TestParseVerdictRequestChanges(t *testing.T) {
+	v, ok := ParseVerdict("Done reviewing.\nVERDICT: Request_Changes\nThe widget test fails;\nfix the nil check.\n")
+	if !ok {
+		t.Fatal("ParseVerdict: ok = false, want true")
+	}
+	if v.Kind != "request_changes" {
+		t.Errorf("kind = %q, want request_changes", v.Kind)
+	}
+	if want := "The widget test fails;\nfix the nil check."; v.Reason != want {
+		t.Errorf("reason = %q, want %q", v.Reason, want)
+	}
+}
+
+// TestParseVerdictEscalate: escalate parses, and a reason over 500 chars
+// is clipped to 500.
+func TestParseVerdictEscalate(t *testing.T) {
+	v, ok := ParseVerdict("VERDICT: escalate\nI cannot judge without the owner's answer.")
+	if !ok {
+		t.Fatal("ParseVerdict: ok = false, want true")
+	}
+	if v.Kind != "escalate" {
+		t.Errorf("kind = %q, want escalate", v.Kind)
+	}
+	if v.Reason != "I cannot judge without the owner's answer." {
+		t.Errorf("reason = %q", v.Reason)
+	}
+	long := strings.Repeat("x", 600)
+	v2, ok := ParseVerdict("VERDICT: escalate\n" + long)
+	if !ok {
+		t.Fatal("ParseVerdict(long): ok = false, want true")
+	}
+	if n := len([]rune(v2.Reason)); n != 500 {
+		t.Errorf("clipped reason = %d chars, want 500", n)
+	}
+}
+
+// TestParseVerdictLastLineWins: when the message carries several VERDICT
+// lines, the last one is the verdict; the lines after it are the reason.
+func TestParseVerdictLastLineWins(t *testing.T) {
+	v, ok := ParseVerdict("VERDICT: escalate\nfirst thought\nVERDICT: approve\nfinal note")
+	if !ok {
+		t.Fatal("ParseVerdict: ok = false, want true")
+	}
+	if v.Kind != "approve" {
+		t.Errorf("kind = %q, want approve (the last VERDICT line)", v.Kind)
+	}
+	if v.Reason != "final note" {
+		t.Errorf("reason = %q, want %q", v.Reason, "final note")
+	}
+}
+
+// TestParseVerdictMissing: no VERDICT line, or an unknown kind, is
+// (Verdict{}, false).
+func TestParseVerdictMissing(t *testing.T) {
+	for _, in := range []string{
+		"",
+		"I finished reviewing but forgot the verdict line.",
+		"VERDICT: maybe",
+		"VERDICT:",
+		"the verdict is: approve", // not a line starting with VERDICT:
+	} {
+		if v, ok := ParseVerdict(in); ok || v != (Verdict{}) {
+			t.Errorf("ParseVerdict(%q) = %+v, %v; want empty verdict, false", in, v, ok)
+		}
+	}
+}
+
+// TestSettleApprovePublishesOnly: approve publishes review.result with
+// parent, review, verdict and round — and nothing else: no fix child, no
+// status change, the reviewed task stays done.
+func TestSettleApprovePublishesOnly(t *testing.T) {
+	l, store, rec := settleSetup(t, "LGTM.\nVERDICT: approve\n")
+	if err := l.settleReview("review-1"); err != nil {
+		t.Fatalf("settleReview: %v", err)
+	}
+	events := eventsOfType(rec, reviewResult)
+	if len(events) != 1 {
+		t.Fatalf("review.result events = %d, want 1 (%+v)", len(events), rec.all())
+	}
+	e := events[0]
+	if e.jobID != "review-1" {
+		t.Errorf("event job = %q, want review-1", e.jobID)
+	}
+	for key, want := range map[string]string{
+		"parent": reviewTaskID, "review": "review-1",
+		"verdict": "approve", "round": "1",
+	} {
+		if e.data[key] != want {
+			t.Errorf("event data %s = %q, want %q", key, e.data[key], want)
+		}
+	}
+	if _, ok := e.data["fix"]; ok {
+		t.Errorf("approve event carries a fix id: %q", e.data["fix"])
+	}
+	if n := len(fixChildren(t, store)); n != 0 {
+		t.Errorf("fix children = %d, want 0 on approve", n)
+	}
+	if n := len(eventsOfType(rec, reviewEscalated)); n != 0 {
+		t.Errorf("escalated events = %d, want 0 on approve", n)
+	}
+	j, err := store.Get(reviewTaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Done {
+		t.Errorf("reviewed task status = %q, want done", j.Status)
+	}
+}
+
+// TestSettleRequestChangesQueuesFix: round 1 of a cap of 2 — the fix
+// child carries the card's fields (the reviewed task's instructions plus
+// the reviewer's reason, its worktree and branch) and is in the ready
+// list; review.result carries the fix id.
+func TestSettleRequestChangesQueuesFix(t *testing.T) {
+	l, store, rec := settleSetup(t,
+		"VERDICT: request_changes\nThe widget test fails; fix the nil check.")
+	l.deps.Config.ReviewMaxRounds = 2
+	if err := l.settleReview("review-1"); err != nil {
+		t.Fatalf("settleReview: %v", err)
+	}
+	fixes := fixChildren(t, store)
+	if len(fixes) != 1 {
+		t.Fatalf("fix children = %d, want 1", len(fixes))
+	}
+	f := fixes[0]
+	if !strings.HasPrefix(f.ID, "fix-") || len(f.ID) != len("fix-")+8 {
+		t.Errorf("fix id = %q, want \"fix-\" + 8 hex chars", f.ID)
+	}
+	if f.Title != "fix: build the widget (round 1)" {
+		t.Errorf("fix title = %q", f.Title)
+	}
+	if f.Driver != agentjob.DriverLoop || f.Class != agentjob.ClassBuild || f.Source != "review" {
+		t.Errorf("fix driver/class/source = %q/%q/%q, want loop/build/review",
+			f.Driver, f.Class, f.Source)
+	}
+	if f.ParentID != reviewTaskID {
+		t.Errorf("fix parent = %q, want %q (the review's parent)", f.ParentID, reviewTaskID)
+	}
+	if f.RootID != reviewTaskID {
+		t.Errorf("fix root = %q, want %q", f.RootID, reviewTaskID)
+	}
+	if f.Workspace != "/ws/task-1" || f.Branch != "loop/task-1" {
+		t.Errorf("fix workspace/branch = %q/%q, want the reviewed task's", f.Workspace, f.Branch)
+	}
+	if want := []string{"go test ./...", "bash -n run.sh"}; !reflect.DeepEqual(f.Acceptance, want) {
+		t.Errorf("fix acceptance = %v, want %v", f.Acceptance, want)
+	}
+	for _, want := range []string{"do it", "The reviewer requested changes:",
+		"The widget test fails; fix the nil check.",
+		"Make these changes in this worktree and finish when the acceptance check passes."} {
+		if !strings.Contains(f.Instructions, want) {
+			t.Errorf("fix instructions missing %q:\n%s", want, f.Instructions)
+		}
+	}
+	found := false
+	for _, id := range readyIDs(l) {
+		if id == f.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("fix child %s not in the ready list %v", f.ID, readyIDs(l))
+	}
+	events := eventsOfType(rec, reviewResult)
+	if len(events) != 1 || events[0].data["verdict"] != "request_changes" ||
+		events[0].data["fix"] != f.ID || events[0].data["round"] != "1" {
+		t.Errorf("review.result events = %+v, want one request_changes with fix %s", events, f.ID)
+	}
+	if n := len(eventsOfType(rec, reviewEscalated)); n != 0 {
+		t.Errorf("escalated events = %d, want 0 below the cap", n)
+	}
+}
+
+// TestSettleRequestChangesAtCapEscalates: at the round cap a
+// request_changes verdict takes the escalation path — no fix child, and
+// a review.escalated event with the round-cap reason.
+func TestSettleRequestChangesAtCapEscalates(t *testing.T) {
+	l, store, rec := settleSetup(t, "VERDICT: request_changes\nFix the nil check.")
+	l.deps.Config.ReviewMaxRounds = 1
+	if err := l.settleReview("review-1"); err != nil {
+		t.Fatalf("settleReview: %v", err)
+	}
+	if n := len(fixChildren(t, store)); n != 0 {
+		t.Errorf("fix children = %d, want 0 at the cap", n)
+	}
+	events := eventsOfType(rec, reviewEscalated)
+	if len(events) != 1 {
+		t.Fatalf("review.escalated events = %d, want 1 (%+v)", len(events), rec.all())
+	}
+	e := events[0]
+	if e.jobID != reviewTaskID {
+		t.Errorf("event job = %q, want %q", e.jobID, reviewTaskID)
+	}
+	for key, want := range map[string]string{
+		"root": reviewTaskID, "review": "review-1",
+		"reason": "review_max_rounds reached",
+	} {
+		if e.data[key] != want {
+			t.Errorf("event data %s = %q, want %q", key, e.data[key], want)
+		}
+	}
+	if n := len(eventsOfType(rec, reviewResult)); n != 0 {
+		t.Errorf("review.result events = %d, want 0 at the cap", n)
+	}
+}
+
+// TestSettleMissingVerdictEscalates: a final message with no valid
+// VERDICT line escalates with the missing-verdict reason and queues no
+// fix child.
+func TestSettleMissingVerdictEscalates(t *testing.T) {
+	l, store, rec := settleSetup(t, "I looked at the diff but I am not sure how to judge it.")
+	if err := l.settleReview("review-1"); err != nil {
+		t.Fatalf("settleReview: %v", err)
+	}
+	if n := len(fixChildren(t, store)); n != 0 {
+		t.Errorf("fix children = %d, want 0 on a missing verdict", n)
+	}
+	events := eventsOfType(rec, reviewEscalated)
+	if len(events) != 1 {
+		t.Fatalf("review.escalated events = %d, want 1 (%+v)", len(events), rec.all())
+	}
+	e := events[0]
+	if e.data["root"] != reviewTaskID || e.data["review"] != "review-1" {
+		t.Errorf("event data = %+v, want root %q and review review-1", e.data, reviewTaskID)
+	}
+	if want := "no valid VERDICT line in the reviewer's final message"; e.data["reason"] != want {
+		t.Errorf("reason = %q, want %q", e.data["reason"], want)
+	}
+	if n := len(eventsOfType(rec, reviewResult)); n != 0 {
+		t.Errorf("review.result events = %d, want 0 on a missing verdict", n)
 	}
 }
