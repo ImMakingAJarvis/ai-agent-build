@@ -33,6 +33,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -1100,5 +1101,185 @@ func TestFixChildHintsCappedAtThree(t *testing.T) {
 	if symptomLines != 3 {
 		t.Errorf("'- ' symptom lines = %d, want 3 (five records, capped at three):\n%s",
 			symptomLines, instructions)
+	}
+}
+
+// ---- card l2-7-outcome: the verdict feeds the fix memory ----
+
+// outcomeSymptom is the reviewer-reason section the fix child's
+// instructions carry in the l2-7 outcome tests; the records the tests
+// assert on are keyed on its normalized form.
+const outcomeSymptom = "widget test fails: nil pointer dereference in the nil check"
+
+// outcomeSetup builds the settle environment for a review whose parent is
+// a fix child (card l2-7-outcome): a fix child "fix-1" whose instructions
+// carry outcomeSymptom as the reviewer section and whose summary is
+// summary, and a done review "review-1" answering with finalText. The
+// loop's fix-memory store is a fresh temp file seeded with recs.
+func outcomeSetup(t *testing.T, finalText, summary string, recs ...fixmem.Record) (*Loop, *agentjob.Store, *fixmem.Store) {
+	t.Helper()
+	l, store := reviewSetup(t)
+	l.deps.Config.ReviewMaxRounds = 2
+	instr := "do it\n\nThe reviewer requested changes:\n" + outcomeSymptom +
+		"\nMake these changes in this worktree and finish when the acceptance check passes.\n"
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "fix-1", Title: "fix: the nil check", Instructions: instr,
+		Tags: []string{agentjob.TagReviewFix}, Driver: "loop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fj, err := store.Get("fix-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fj.State.Summary = summary
+	fj.Status = agentjob.Done
+	if err := store.SetStatus("fix-1", fj.State); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "review-1", Title: "review: the fix", Driver: "loop",
+		Tags: []string{agentjob.TagReview}, ParentID: "fix-1", RootID: "fix-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rj, err := store.Get("review-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rj.Status = agentjob.Done
+	if err := store.SetStatus("review-1", rj.State); err != nil {
+		t.Fatal(err)
+	}
+	content, err := json.Marshal(assistantContent{Content: finalText})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessages("review-1",
+		agentjob.LoopMessage{Role: "assistant", Content: content}); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := fixmem.Open(filepath.Join(t.TempDir(), "fixmem.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) > 0 {
+		if err := fs.Save(recs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.deps.Memory = fs
+	return l, store, fs
+}
+
+// outcomeRecord loads the store and returns the record for the symptom,
+// failing the test when there is none.
+func outcomeRecord(t *testing.T, fs *fixmem.Store, symptom string) fixmem.Record {
+	t.Helper()
+	recs, err := fs.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range recs {
+		if r.Symptom == symptom {
+			return r
+		}
+	}
+	t.Fatalf("no record for symptom %q (store has %d)", symptom, len(recs))
+	return fixmem.Record{}
+}
+
+func TestApproveFixUpdatesMemory(t *testing.T) {
+	summary := "guard the pointer before dereferencing in the widget loader"
+	l, _, fs := outcomeSetup(t, "LGTM, the nil check is fixed.\nVERDICT: approve\n", summary)
+	if err := l.settleReview("review-1"); err != nil {
+		t.Fatalf("settleReview: %v", err)
+	}
+	r := outcomeRecord(t, fs, fixmem.Normalize(outcomeSymptom))
+	if r.Fix != summary {
+		t.Errorf("Fix = %q, want %q", r.Fix, summary)
+	}
+	if r.Successes != 1 || r.Fails != 0 {
+		t.Errorf("successes/fails = %d/%d, want 1/0", r.Successes, r.Fails)
+	}
+	if math.Abs(r.Confidence-0.6) > 1e-9 {
+		t.Errorf("confidence = %v, want 0.6", r.Confidence)
+	}
+}
+
+func TestResentFixRecordsFailure(t *testing.T) {
+	earlierFix := "the fix that worked the first time"
+	l, _, fs := outcomeSetup(t,
+		"VERDICT: request_changes\nThe nil check is still wrong; fix it again.",
+		"a new summary that must not overwrite the earlier fix",
+		fixmem.Record{Symptom: fixmem.Normalize(outcomeSymptom), Fix: earlierFix, Confidence: 0.5})
+	if err := l.settleReview("review-1"); err != nil {
+		t.Fatalf("settleReview: %v", err)
+	}
+	r := outcomeRecord(t, fs, fixmem.Normalize(outcomeSymptom))
+	if r.Fails != 1 {
+		t.Errorf("fails = %d, want 1", r.Fails)
+	}
+	if math.Abs(r.Confidence-0.4) > 1e-9 {
+		t.Errorf("confidence = %v, want 0.4", r.Confidence)
+	}
+	if r.Fix != earlierFix {
+		t.Errorf("Fix = %q, want the earlier fix %q kept", r.Fix, earlierFix)
+	}
+}
+
+func TestEscalatedFixRecordsFailure(t *testing.T) {
+	l, _, fs := outcomeSetup(t,
+		"VERDICT: escalate\nI cannot tell what is wrong; escalating.",
+		"a summary of the escalated fix attempt",
+		fixmem.Record{Symptom: fixmem.Normalize(outcomeSymptom), Confidence: 0.5})
+	if err := l.settleReview("review-1"); err != nil {
+		t.Fatalf("settleReview: %v", err)
+	}
+	r := outcomeRecord(t, fs, fixmem.Normalize(outcomeSymptom))
+	if r.Fails != 1 {
+		t.Errorf("fails = %d, want 1", r.Fails)
+	}
+	if math.Abs(r.Confidence-0.4) > 1e-9 {
+		t.Errorf("confidence = %v, want 0.4", r.Confidence)
+	}
+}
+
+func TestOutcomeIgnoredForOrdinaryTasks(t *testing.T) {
+	l, _, _ := settleSetup(t, "LGTM.\nVERDICT: approve\n")
+	fs, err := fixmem.Open(filepath.Join(t.TempDir(), "fixmem.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.deps.Memory = fs
+	if err := l.settleReview("review-1"); err != nil {
+		t.Fatalf("settleReview: %v", err)
+	}
+	recs, err := fs.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 0 {
+		t.Errorf("records = %d, want 0 for an approve of an ordinary task", len(recs))
+	}
+}
+
+func TestOutcomeRedactsAndClips(t *testing.T) {
+	const secret = "sk-FAKE-secret-token-12345"
+	summary := secret + strings.Repeat("x", 800-len([]rune(secret)))
+	l, _, fs := outcomeSetup(t, "LGTM.\nVERDICT: approve\n", summary)
+	l.deps.Redact = strings.NewReplacer(secret, "[REDACTED]").Replace
+	if err := l.settleReview("review-1"); err != nil {
+		t.Fatalf("settleReview: %v", err)
+	}
+	r := outcomeRecord(t, fs, fixmem.Normalize(outcomeSymptom))
+	if strings.Contains(r.Fix, secret) {
+		t.Errorf("stored Fix carries the secret: %q", r.Fix)
+	}
+	if !strings.Contains(r.Fix, "[REDACTED]") {
+		t.Errorf("stored Fix lacks the redaction marker: %q", r.Fix)
+	}
+	if n := len([]rune(r.Fix)); n > 500 {
+		t.Errorf("stored Fix = %d runes, want <= 500", n)
 	}
 }

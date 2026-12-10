@@ -75,6 +75,11 @@ const noVerdictReason = "no valid VERDICT line in the reviewer's final message"
 // maxVerdictReason is the reason's clip length, in chars (card L1.5).
 const maxVerdictReason = 500
 
+// maxFixSummaryRunes is how many runes of a fix child's summary a fix
+// record keeps (card l2-7-outcome), so a very long summary cannot swamp
+// the store.
+const maxFixSummaryRunes = 500
+
 // ParseVerdict parses a review child's final message (card L1.5): the
 // LAST line starting with "VERDICT:" (case-insensitive) carries the kind
 // — approve, request_changes or escalate, trimmed and lowercased — and
@@ -138,6 +143,13 @@ func (l *Loop) settleReview(reviewID string) error {
 	if root == "" {
 		root = reviewID
 	}
+	// The job this review judged — a fix child when the loop is on a fix
+	// round (card l2-7-outcome). noteFixOutcome records its outcome against
+	// the fix memory; a failed fetch leaves it zero and the note is skipped
+	// (the memory is a hint source, not a gate, and the review settles
+	// either way).
+	reviewed, _ := l.deps.Store.Get(review.ParentID)
+	now := l.deps.Now()
 	jobs, err := l.deps.Store.List()
 	if err != nil {
 		return err
@@ -161,9 +173,15 @@ func (l *Loop) settleReview(reviewID string) error {
 	}
 	switch v.Kind {
 	case verdictApprove:
+		// The fix (when the reviewed job is one) worked: the record gains a
+		// success and its confidence rises (card l2-7-outcome).
+		l.noteFixOutcome(reviewed, true, now)
 		l.publishReviewResult(review, v.Kind, rounds, "")
 		return nil
 	case verdictRequestChanges:
+		// The fix round is sent back again: the attempt is recorded as not
+		// worked, below or at the cap (card l2-7-outcome).
+		l.noteFixOutcome(reviewed, false, now)
 		if rounds >= l.deps.Config.ReviewMaxRounds {
 			// The round cap: the loop stops here, as an escalate would.
 			l.publishReviewEscalated(root, reviewID, reviewEscalatedReason)
@@ -176,9 +194,43 @@ func (l *Loop) settleReview(reviewID string) error {
 		l.publishReviewResult(review, v.Kind, rounds, fixID)
 		return nil
 	default:
+		// An escalation on a fix child records the attempt as not worked
+		// (card l2-7-outcome); on anything else noteFixOutcome returns.
+		l.noteFixOutcome(reviewed, false, now)
 		l.publishReviewEscalated(root, reviewID, v.Reason)
 		return nil
 	}
+}
+
+// noteFixOutcome records the outcome of the reviewed job against the fix
+// memory (card l2-7-outcome). reviewed is the job the settled review
+// judged — a fix child when the loop is on a fix round. It returns without
+// writing unless the reviewed job is a fix child and the loop carries a
+// memory store: only a fix child's outcome feeds the memory. Otherwise the
+// symptom is read back out of the fix child's instructions (fixmem.
+// SymptomOf) — empty means the instructions carry no reviewer section and
+// there is nothing to record — and normalized for matching; the fix is the
+// reviewed job's summary, run through Redact when one is set and clipped to
+// maxFixSummaryRunes runes. worked records the outcome on the record: true
+// counts a success and raises the confidence, false records the attempt as
+// not worked and lowers it. An error from the store is swallowed — the
+// memory is a hint source, not a gate, and the review settles either way.
+func (l *Loop) noteFixOutcome(reviewed agentjob.Job, worked bool, now time.Time) {
+	if !reviewed.Spec.IsReviewFix() || l.deps.Memory == nil {
+		return
+	}
+	symptom := fixmem.SymptomOf(reviewed.Spec.Instructions)
+	if symptom == "" {
+		return
+	}
+	fix := reviewed.State.Summary
+	if l.deps.Redact != nil {
+		fix = l.deps.Redact(fix)
+	}
+	if r := []rune(fix); len(r) > maxFixSummaryRunes {
+		fix = string(r[:maxFixSummaryRunes])
+	}
+	_ = l.deps.Memory.NoteOutcome(fixmem.Normalize(symptom), fix, worked, now)
 }
 
 // queueFixChild ingests and submits the fix child for a request_changes
