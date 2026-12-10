@@ -945,6 +945,38 @@ func (d deps) handler(token, listen string) http.Handler {
 	historyFn := func(limit int) (api.History, error) {
 		return api.HistoryFromStore(d.store, limit)
 	}
+	// connsFn is the topology feed GET /v1/connections serves (card
+	// m9-6e): loopd itself, the configured engine, the workspace root,
+	// the job store and one node per broker subscriber, each linked back
+	// to loopd. The plugin node's Detail carries the broker SubInfo
+	// counters in the "<events> events, <dropped> dropped" shape the
+	// Plugins page (card m9-6e) parses back into its table.
+	connsFn := func() api.Conns {
+		var cc api.Conns
+		add := func(n api.ConnNode) {
+			cc.Nodes = append(cc.Nodes, n)
+			cc.Edges = append(cc.Edges, api.Edge{From: "loopd", To: n.ID})
+		}
+		add(api.ConnNode{ID: "loopd", Type: "loopd", Name: version})
+		if d.engineState != nil && d.engineURL != "" {
+			models := d.engineModels(context.Background())
+			add(api.ConnNode{ID: "engine", Type: "engine", Name: d.engineURL,
+				Detail: fmt.Sprintf("%d models", len(models))})
+		}
+		if d.broker != nil {
+			for _, s := range d.broker.Subs() {
+				add(api.ConnNode{ID: "plugin-" + s.ID, Type: "plugin", Name: s.ID,
+					Detail:    fmt.Sprintf("%d events, %d dropped", s.Events, s.Dropped),
+					Since:     s.Since,
+					LastEvent: s.LastEvent})
+			}
+		}
+		add(api.ConnNode{ID: "workspace", Type: "workspace", Name: workspaceManager().Root})
+		if d.store != nil {
+			add(api.ConnNode{ID: "store", Type: "store", Name: agentjob.DataDir()})
+		}
+		return cc
+	}
 	root.Handle("/", api.New(api.Deps{
 		Store:             d.store,
 		Runner:            d.runner,
@@ -966,6 +998,10 @@ func (d deps) handler(token, listen string) http.Handler {
 		// History is the finished-jobs feed (card m9-6c): GET
 		// /v1/history serves the store's done and failed jobs.
 		History: historyFn,
+		// Conns is the topology feed (card m9-6d/6e): GET
+		// /v1/connections serves the graph the Connections and
+		// Plugins pages render.
+		Conns: connsFn,
 		// Suspender adapts the loop to the API (card m6-2k); nil in
 		// fakeLoop-based deps answers 503 on the model routes.
 		Suspender: d.suspender,

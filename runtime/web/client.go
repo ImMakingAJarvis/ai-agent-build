@@ -122,6 +122,34 @@ type Queue struct {
 	Backlog []BacklogItem `json:"backlog"`
 }
 
+// ConnNode is one node of the topology graph (card m9-6e); the fields
+// mirror the JSON of GET /v1/connections (card m9-6d): Type is "loopd",
+// "engine", "workspace", "store" or "plugin", Name the display name,
+// Detail the one line under it, and Since (RFC3339) / LastEvent the
+// node's up-since and last event — the broker SubInfo identity a plugin
+// node carries. Both may be empty.
+type ConnNode struct {
+	ID        string `json:"id"`
+	Type      string `json:"type"`
+	Name      string `json:"name"`
+	Detail    string `json:"detail"`
+	Since     string `json:"since"`
+	LastEvent string `json:"last_event"`
+}
+
+// Edge is one link of the topology graph, from node ID to node ID.
+type Edge struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// Conns mirrors the JSON of GET /v1/connections (card m9-6d): the
+// graph's nodes and edges.
+type Conns struct {
+	Nodes []ConnNode `json:"nodes"`
+	Edges []Edge     `json:"edges"`
+}
+
 // httpClient is the Client backed by loopd's HTTP API.
 type httpClient struct {
 	base   string
@@ -154,6 +182,14 @@ func (c *httpClient) Queue(ctx context.Context) (Queue, error) {
 	var q Queue
 	err := c.get(ctx, "/v1/queue", &q)
 	return q, err
+}
+
+// Connections reads the topology feed GET /v1/connections (card m9-6d):
+// the nodes and edges the Connections and Plugins pages render (m9-6e).
+func (c *httpClient) Connections(ctx context.Context) (Conns, error) {
+	var cc Conns
+	err := c.get(ctx, "/v1/connections", &cc)
+	return cc, err
 }
 
 // Order pins the owner's drag: POST /v1/queue/order with the full
