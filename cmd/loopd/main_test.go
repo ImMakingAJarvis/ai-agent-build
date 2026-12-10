@@ -1613,3 +1613,57 @@ func TestDepsUnknownReviewModelFails(t *testing.T) {
 		t.Fatalf("validate = %v, want a review_model rejection", err)
 	}
 }
+
+// TestMemoryWiring (card L2.5): the fix-memory store the loop carries —
+// newDeps opens fix-memory.json under the data dir when the config's
+// fix_memory_enabled is on (the default) and hands it to the loop as
+// Deps.Memory; with the flag off the store is nil and the loop keeps no
+// memory.
+func TestMemoryWiring(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("JARVIS_DATA_DIR", dataDir)
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+
+	// Enabled (the default): the deps carry the store, and its file is
+	// fix-memory.json under the data dir — proven by writing a record
+	// through the store and finding the file there.
+	cfg := config.Default()
+	if !cfg.FixMemoryEnabled {
+		t.Fatal("FixMemoryEnabled = false, want the default on")
+	}
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	if d.fixMemory == nil {
+		t.Fatal("deps.fixMemory = nil, want the store handed to the loop's Deps.Memory")
+	}
+	if err := d.fixMemory.NoteOutcome("reviewer said X", "fix Y", true, time.Now()); err != nil {
+		t.Fatalf("NoteOutcome: %v", err)
+	}
+	recs, err := d.fixMemory.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(recs) != 1 || recs[0].Symptom != "reviewer said X" {
+		t.Errorf("records = %+v, want the one NoteOutcome wrote", recs)
+	}
+	path := filepath.Join(dataDir, "fix-memory.json")
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the store's file is not fix-memory.json under the data dir: %v", err)
+	}
+
+	// Disabled: no store at all.
+	buf.Reset()
+	logSetOutput(t, &buf)
+	cfgOff := config.Default()
+	cfgOff.FixMemoryEnabled = false
+	d2, err := newDeps(cfgOff, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps (fix memory off): %v", err)
+	}
+	if d2.fixMemory != nil {
+		t.Errorf("deps.fixMemory = %v, want nil with fix_memory_enabled false", d2.fixMemory)
+	}
+}

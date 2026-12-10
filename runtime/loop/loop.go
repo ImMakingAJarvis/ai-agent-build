@@ -31,6 +31,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/fixmem"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lifecycle"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
@@ -80,8 +81,11 @@ type Deps struct {
 	// (card ELR-107): perm.Decide runs the call, refuses it, or parks it
 	// for an approval. Empty rules leave the workspace and guard checks
 	// as the only gate.
-	Rules  perm.Rules
-	Store  *agentjob.Store
+	Rules perm.Rules
+	Store *agentjob.Store
+	// Memory is the fix-memory record store (card L2.2): nil = the loop
+	// keeps no memory and injects no hints.
+	Memory *fixmem.Store
 	Config config.Config
 	// Params carries the preemption rules chatPreempt consults to take a
 	// slot back from a running tick (card m5-5e). A zero value — in

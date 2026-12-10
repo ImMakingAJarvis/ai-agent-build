@@ -40,6 +40,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/fixmem"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/instructions"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lease"
@@ -116,6 +117,10 @@ type deps struct {
 	// children then run on the primary engine and slots above.
 	reviewEngine engine.Engine
 	reviewSlots  *slot.Manager
+	// fixMemory is the fix-memory record store newDeps opened (card
+	// L2.5), handed to the loop as Deps.Memory: nil when the config
+	// leaves fix memory off (fix_memory_enabled false).
+	fixMemory *fixmem.Store
 	// engineURL is the engine's base URL (card ELR-125): the overview's
 	// models come from its /v1/models.
 	engineURL string
@@ -315,6 +320,19 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	store, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
 		return deps{}, fmt.Errorf("open store: %w", err)
+	}
+
+	// The fix-memory store (card L2.5): the file the loop's Deps.Memory
+	// carries, opened beside the agentjob store. nil when the config
+	// turns fix memory off — the loop then keeps no memory and injects
+	// no hints. A store that will not open is fatal at start, like the
+	// agentjob store above.
+	var fixMem *fixmem.Store
+	if cfg.FixMemoryEnabled {
+		fixMem, err = fixmem.Open(filepath.Join(agentjob.DataDir(), "fix-memory.json"))
+		if err != nil {
+			return deps{}, fmt.Errorf("open fix memory: %w", err)
+		}
 	}
 
 	eng := llamacpp.New(cfg.Engine.URL).WithMLock(cfg.Engine.MLock)
@@ -674,7 +692,10 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		Runner:   runner,
 		Registry: reg,
 		Store:    store,
-		Config:   cfg,
+		// Memory is the fix-memory record store (card L2.5): nil when
+		// fix memory is off, so the loop injects no hints.
+		Memory: fixMem,
+		Config: cfg,
 		// Model is the registry id of the brain the daemon drives
 		// (card m6-2k): its suspend marker in the store gates the
 		// loop's ticks, and the API's /v1/models/{id} routes act on it.
@@ -779,6 +800,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		slots:          mgr,
 		reviewEngine:   reviewEng,
 		reviewSlots:    reviewSlots,
+		fixMemory:      fixMem,
 		engineURL:      cfg.Engine.URL,
 		engineState:    &engineState{http: &http.Client{Timeout: 10 * time.Second}},
 		suspender:      suspender,
