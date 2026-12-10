@@ -423,6 +423,16 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 		giveBack()
 		return err
 	}
+	if cs.Status == agentjob.Done {
+		// Card L1.4 (l1-4-queue-review): the task is done — the loop
+		// queues its review child here, after the Checkpoint that wrote
+		// Done. The dispatch is idempotent, and a queuing error fails the
+		// tick like any other step error: the job stays done, and Recover
+		// re-queues the missing review after a restart.
+		if err := l.onJobDone(jobID); err != nil {
+			return err
+		}
+	}
 	if cs.Status == agentjob.Ready {
 		// The job goes back to ready; a note tells the model why. The
 		// Stop hook's block note replaces the empty-reply note when the

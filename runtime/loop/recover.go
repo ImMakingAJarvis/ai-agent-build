@@ -81,6 +81,13 @@ func (l *Loop) recoverJob(jobID string) error {
 	if j.Status == agentjob.Ready {
 		return l.Submit(jobID)
 	}
+	if j.Status == agentjob.Done {
+		// Card L1.4 (l1-4-queue-review): a restart between done and
+		// queue must not lose the review — the dispatch re-queues the
+		// missing review child, and EnsureReview is idempotent, so a
+		// done job whose child already exists changes nothing.
+		return l.onJobDone(jobID)
+	}
 	return nil
 }
 

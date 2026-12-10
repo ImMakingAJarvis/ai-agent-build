@@ -745,7 +745,9 @@ func (l *Loop) acceptancePass(jobID string) error {
 		return err
 	}
 	l.emitTaskDone(jobID, j, agentjob.Done)
-	return nil
+	// Card L1.4 (l1-4-queue-review): the task is done — queue its review
+	// child (idempotent; a no-op while the review loop is disabled).
+	return l.onJobDone(jobID)
 }
 
 // emitTaskDone publishes the task.done loop event (card m9-2a) for a job
