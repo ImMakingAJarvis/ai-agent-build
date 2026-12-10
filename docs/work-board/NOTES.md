@@ -743,7 +743,6 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
   catch-up; 03:03 — the new task-runner picked it up, the TST-3 card
   moved to In Progress, and the run started (the C1 loop end-to-end, the
   first Plane task executed by the loop).
-
 ## ELR-69 (M9.2) — Plane as an event-synced UI: the board outbox (2026-11-30)
 
 - **Why:** on 2026-11-30 Plane answered 429 most of the day (one bot API
@@ -774,3 +773,8 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
   and no 429 retry loop. `link <PREFIX-n>` makes no call.
 - **Behaviour change:** an unknown state name no longer fails the CLI;
   it is dead-lettered and shown by `jarvis-board outbox`.
+
+- ODO-36: Vendor frontend libraries — done 2026-12-01 (commit 8e8c5eb)
+- ODO-37: Implement web app shell and CSS — done 2026-12-01 (commit f327069)
+- ODO-39: Create PWA manifest — done 2026-12-01 (commit 51d4304)
+- ODO-38: Implement web UI JavaScript modules — done 2026-12-01 (commit bb3ba40)
