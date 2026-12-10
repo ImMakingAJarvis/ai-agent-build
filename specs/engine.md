@@ -127,3 +127,10 @@ old spec (the cutover's `start_old_engine` is the reference).
   whatever the main-tree compose says (the old engine pre-merge).
 - No image input: `VISION=off`, so a round that tries to Read an image
   fails ("image input is not supported") — same as the dense brain.
+- **No `engine` DNS alias (pre-2026-12-09)**: `engine_cutover` starts the
+  container with plain `docker run --name jarvis-engine`, which registers
+  only that name — compose services configured with `http://engine:11434`
+  got `dial tcp: lookup engine ... server misbehaving` (jarvis-chat
+  "brain stumbled", 2026-12-09). The script now passes
+  `--network-alias engine`; consumers should still use the canonical
+  `http://jarvis-engine:8080` + Bearer key (see specs/chat.md).

@@ -101,10 +101,14 @@ start_strata() {
   log "starting Strata engine ($STRATA_IMAGE) as container jarvis-engine"
   # --network: the compose network, so the dashboard health probe and
   # prometheus (jarvis-engine:8080) can reach it by container name.
+  # --network-alias engine: plain `docker run` gets ONLY its --name as a
+  # DNS alias, so services configured with the compose name `engine`
+  # would fail to resolve it (jarvis-chat "brain stumbled", 2026-12-09).
   docker run -d \
     --name jarvis-engine \
     --restart unless-stopped \
     --network ai-agent-build_default \
+    --network-alias engine \
     --runtime nvidia \
     -e NVIDIA_VISIBLE_DEVICES=all \
     -e FAMILY=qwen4-35b-a3b \
@@ -129,6 +133,7 @@ start_old_engine() {
     --name jarvis-engine \
     --restart unless-stopped \
     --network ai-agent-build_default \
+    --network-alias engine \
     --user 1001:1001 \
     --runtime nvidia \
     -e NVIDIA_VISIBLE_DEVICES=all \
