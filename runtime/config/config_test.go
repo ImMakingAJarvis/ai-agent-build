@@ -173,8 +173,11 @@ func TestLoopdDefaults(t *testing.T) {
 	if got, want := c.Loopd.ShutdownGraceSeconds, 60; got != want {
 		t.Errorf("Loopd.ShutdownGraceSeconds = %d, want %d", got, want)
 	}
-	if got, want := c.Loopd.Listen, ":9110"; got != want {
+	if got, want := c.Loopd.Listen, "127.0.0.1:9110"; got != want {
 		t.Errorf("Loopd.Listen = %q, want %q", got, want)
+	}
+	if c.Loopd.TLSCert != "" || c.Loopd.TLSKey != "" {
+		t.Errorf("Loopd TLS defaults = %q/%q, want both empty", c.Loopd.TLSCert, c.Loopd.TLSKey)
 	}
 	if err := c.Validate(); err != nil {
 		t.Errorf("Default() with loopd keys does not validate: %v", err)
@@ -196,6 +199,43 @@ func TestLoopdUnknownKeyRejected(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("Load(file with unknown loopd key) = nil error, want an error")
+	}
+}
+
+// TestLoopdTLSRoundTrip (card m9-6n): loopd.tls_cert and loopd.tls_key
+// round-trip through the YAML — a snippet Load reads them, and a full
+// Config.YAML write comes back unchanged.
+func TestLoopdTLSRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("loopd:\n  tls_cert: /etc/loopd/cert.pem\n  tls_key: /etc/loopd/key.pem\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if c.Loopd.TLSCert != "/etc/loopd/cert.pem" || c.Loopd.TLSKey != "/etc/loopd/key.pem" {
+		t.Errorf("Load = %q/%q, want /etc/loopd/cert.pem//etc/loopd/key.pem", c.Loopd.TLSCert, c.Loopd.TLSKey)
+	}
+	if c.Loopd.Listen != Default().Loopd.Listen {
+		t.Errorf("Loopd.Listen = %q, want the default %q", c.Loopd.Listen, Default().Loopd.Listen)
+	}
+
+	c.Loopd.TLSCert = "/var/lib/loopd/tls/full.pem"
+	c.Loopd.TLSKey = "/var/lib/loopd/tls/full.key"
+	again := filepath.Join(t.TempDir(), "loopd2.yaml")
+	if err := os.WriteFile(again, []byte(c.YAML()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(again)
+	if err != nil {
+		t.Fatalf("Load(YAML()) = %v", err)
+	}
+	// Compare the loopd section: the whole-config round trip is not
+	// byte-exact (Default's nil slices marshal as [] and come back
+	// empty), which this card does not change.
+	if !reflect.DeepEqual(got.Loopd, c.Loopd) {
+		t.Errorf("loopd section after round trip = %+v, want %+v", got.Loopd, c.Loopd)
 	}
 }
 

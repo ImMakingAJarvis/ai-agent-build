@@ -9,6 +9,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -791,17 +792,38 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 	// kills it. 0 means the rule is off — a Long op runs until cancelled.
 	d.runner.Stall = time.Duration(cfg.Timeouts.StallMinutes) * time.Minute
 
+	// TLS (card m9-6n): when both loopd.tls_cert and loopd.tls_key are
+	// set the listener is wrapped so /ui/ (and the API) are reachable
+	// beyond localhost over HTTPS — Validate requires the pair for a
+	// non-loopback listen. A bad pair fails startup with the pair's own
+	// error; the login guard is unchanged either way.
+	var tlsConf *tls.Config
+	if cfg.Loopd.TLSCert != "" && cfg.Loopd.TLSKey != "" {
+		pair, err := tls.LoadX509KeyPair(cfg.Loopd.TLSCert, cfg.Loopd.TLSKey)
+		if err != nil {
+			return fmt.Errorf("tls key pair: %w", err)
+		}
+		tlsConf = &tls.Config{Certificates: []tls.Certificate{pair}}
+	}
+
 	srv := &http.Server{Addr: listen, Handler: d.handler(token, listen)}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", listen, err)
+	}
+	if tlsConf != nil {
+		ln = tls.NewListener(ln, tlsConf)
 	}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("loopd: serve: %v", err)
 		}
 	}()
-	log.Printf("loopd listening on %s", listen)
+	if tlsConf != nil {
+		log.Printf("loopd listening on %s (tls)", listen)
+	} else {
+		log.Printf("loopd listening on %s", listen)
+	}
 
 	// The Discord approver (card ELR-115): when discord.approver is on,
 	// the daemon follows its own event stream and asks the owner to

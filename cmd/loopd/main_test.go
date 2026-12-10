@@ -3,11 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	crand "crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -326,6 +334,143 @@ func TestAPIServedWithToken(t *testing.T) {
 	cancel()
 	if err := <-errs; err != nil {
 		t.Fatalf("run: %v", err)
+	}
+}
+
+// writeSelfSignedPair mints a throwaway self-signed certificate and key
+// valid for the IP in addr (card m9-6n), writes them as PEM files in a
+// temp dir and returns their paths.
+func writeSelfSignedPair(t *testing.T, addr string) (string, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, err := crand.Int(crand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "loopd-test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			tmpl.IPAddresses = []net.IP{ip}
+		}
+	}
+	der, err := x509.CreateCertificate(crand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "cert.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath
+}
+
+// TestValidateNonLoopbackRequiresTLS (card m9-6n): a listen address that
+// is not loopback — anything other than 127.0.0.1 or ::1, including an
+// empty host (= all interfaces) — requires both tls_cert and tls_key; a
+// loopback listen validates without them.
+func TestValidateNonLoopbackRequiresTLS(t *testing.T) {
+	c := config.Default()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("Default().Validate() = %v, want nil", err)
+	}
+	for _, listen := range []string{"0.0.0.0:9110", ":9110", "10.0.0.5:9110", "192.168.1.10:9110", "localhost:9110"} {
+		c.Loopd.Listen = listen
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "non-loopback listen requires TLS") {
+			t.Errorf("Validate() with listen %q and no TLS = %v, want non-loopback listen requires TLS", listen, err)
+		}
+	}
+	c.Loopd.Listen = "0.0.0.0:9110"
+	c.Loopd.TLSCert = filepath.Join(t.TempDir(), "cert.pem")
+	if err := c.Validate(); err == nil {
+		t.Error("Validate() = nil with a cert but no key, want an error")
+	}
+	c.Loopd.TLSKey = filepath.Join(t.TempDir(), "key.pem")
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() with cert and key = %v, want nil", err)
+	}
+	for _, listen := range []string{"127.0.0.1:9110", "[::1]:9110"} {
+		c.Loopd.Listen = listen
+		c.Loopd.TLSCert, c.Loopd.TLSKey = "", ""
+		if err := c.Validate(); err != nil {
+			t.Errorf("Validate() with loopback listen %q and no TLS = %v, want nil", listen, err)
+		}
+	}
+}
+
+// TestTLSServesHealthz (card m9-6n): with a self-signed pair configured,
+// the daemon answers /healthz over HTTPS. The client skips verification —
+// the pair is minted for the test.
+func TestTLSServesHealthz(t *testing.T) {
+	d, cfg, addr, _ := testDaemon(t, 10)
+	certPath, keyPath := writeSelfSignedPair(t, addr)
+	cfg.Loopd.TLSCert = certPath
+	cfg.Loopd.TLSKey = keyPath
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	errs := make(chan error, 1)
+	go func() { errs <- run(ctx, cfg, d) }()
+
+	client := &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := client.Get("https://" + addr + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				cancel()
+				if err := <-errs; err != nil {
+					t.Fatalf("run: %v", err)
+				}
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-errs
+	t.Fatal("the daemon did not answer /healthz over TLS")
+}
+
+// TestTLSBadPairFailsStartup (card m9-6n): an unusable pair fails startup
+// with the pair's own error, before anything is served.
+func TestTLSBadPairFailsStartup(t *testing.T) {
+	d, cfg, _, _ := testDaemon(t, 1)
+	garbage := filepath.Join(t.TempDir(), "garbage.pem")
+	if err := os.WriteFile(garbage, []byte("not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Loopd.TLSCert = garbage
+	cfg.Loopd.TLSKey = garbage
+	err := run(context.Background(), cfg, d)
+	if err == nil {
+		t.Fatal("run started with an unusable TLS pair")
+	}
+	if !strings.Contains(err.Error(), "tls key pair") {
+		t.Errorf("run() error = %v, want it wrapped as a tls key pair error", err)
 	}
 }
 

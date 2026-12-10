@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -105,6 +106,13 @@ type Config struct {
 		// SessionHours is how long a /ui/ login session cookie stays
 		// valid after POST /ui/login (card m9-6m); default 12.
 		SessionHours int `yaml:"session_hours"`
+		// TLSCert and TLSKey are the PEM certificate and key files
+		// loopd serves with (card m9-6n); both default empty (plain
+		// HTTP). A listen address that is not loopback requires both
+		// (Validate), so /ui/ is only reachable beyond localhost over
+		// HTTPS.
+		TLSCert string `yaml:"tls_cert"`
+		TLSKey  string `yaml:"tls_key"`
 	} `yaml:"loopd"`
 	// Permissions are the allow/deny rule lists the loop consults before a
 	// tool call (card ELR-102). Defaults empty: with no rules the loop
@@ -381,7 +389,11 @@ func Default() Config {
 	c.Timeouts.StallMinutes = 10
 	c.Loopd.TokenFile = "/run/loopd/token"
 	c.Loopd.ShutdownGraceSeconds = 60
-	c.Loopd.Listen = ":9110"
+	// Loopback by default (card m9-6n): a listen beyond loopback must
+	// carry TLS (Validate), so the default cannot be the all-interfaces
+	// ":9110". The deployment still binds ":9110" inside its container
+	// through the LOOPD_ADDR env override, published on 127.0.0.1 only.
+	c.Loopd.Listen = "127.0.0.1:9110"
 	c.Loopd.SessionHours = 12
 	c.Workspace.Root = "/var/lib/jarvis/workspaces"
 	c.Workspace.Repo = "/home/agent/ai-agent-build"
@@ -646,6 +658,12 @@ func (c Config) Validate() error {
 	if c.Loopd.Listen == "" {
 		return fmt.Errorf("loopd.listen: empty")
 	}
+	// Card m9-6n: a listen address that is not loopback exposes /ui/
+	// beyond this machine, so it must serve HTTPS. An empty host (":9110")
+	// binds every interface and counts as non-loopback.
+	if !loopbackListen(c.Loopd.Listen) && (c.Loopd.TLSCert == "" || c.Loopd.TLSKey == "") {
+		return fmt.Errorf("non-loopback listen requires TLS")
+	}
 	if c.Workspace.Root == "" {
 		return fmt.Errorf("workspace.root: empty")
 	}
@@ -756,6 +774,19 @@ func (c Config) Validate() error {
 		return fmt.Errorf("secrets.key_file: empty")
 	}
 	return nil
+}
+
+// loopbackListen reports whether a listen address binds the loopback
+// interface only: host 127.0.0.1 or ::1 (card m9-6n). Every other address
+// — an empty host (":9110" binds all interfaces), 0.0.0.0, a LAN address,
+// a hostname — is reachable beyond this machine and needs TLS. An address
+// without a port is taken whole as the host.
+func loopbackListen(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		host = strings.Trim(listen, "[]")
+	}
+	return host == "127.0.0.1" || host == "::1"
 }
 
 // validateRoutes checks the routing table (card m9-4a): a rule needs at
