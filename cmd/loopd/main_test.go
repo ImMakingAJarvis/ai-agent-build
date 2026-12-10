@@ -33,6 +33,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/loop"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
@@ -1526,5 +1527,89 @@ func TestMCPHandler(t *testing.T) {
 	}
 	if job.ID != id || job.Title != "the mcp job" {
 		t.Fatalf("status answered %q, want the submitted job %q", st.Result.Content[0].Text, id)
+	}
+}
+
+// TestDepsBuildReviewEngine (card L1.8): the engines map and the
+// review_model wiring — the deps carry the named entry's engine and
+// its slot list as the review pair, and an entry that is configured
+// but not named is still built (its startup log proves it) without
+// becoming the review backend.
+func TestDepsBuildReviewEngine(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	cfg := config.Default()
+	cfg.Engines = map[string]config.EngineDef{
+		"aux":      {URL: "http://127.0.0.1:11436", Slots: []int{0}},
+		"reviewer": {URL: "http://127.0.0.1:11440", Slots: []int{0, 1, 2}},
+	}
+	cfg.ReviewModel = "reviewer"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+
+	c, ok := d.reviewEngine.(*llamacpp.Client)
+	if !ok {
+		t.Fatalf("review engine is %T, want a *llamacpp.Client", d.reviewEngine)
+	}
+	if c.BaseURL != "http://127.0.0.1:11440" {
+		t.Errorf("review engine URL = %q, want the reviewer entry's", c.BaseURL)
+	}
+	if d.reviewSlots == nil {
+		t.Fatal("review slots are nil, want the reviewer entry's slot manager")
+	}
+	var got []int
+	for _, r := range d.reviewSlots.Resident() {
+		got = append(got, r.Slot)
+	}
+	if len(got) != 3 || got[0] != 0 || got[1] != 1 || got[2] != 2 {
+		t.Errorf("review slot list = %v, want [0 1 2]", got)
+	}
+	if !strings.Contains(buf.String(), "engine aux at http://127.0.0.1:11436") {
+		t.Errorf("no startup log for the aux engine: %q", buf.String())
+	}
+}
+
+// TestDepsNoReviewModelNil (card L1.8): an empty review_model leaves
+// both review pieces nil — the review children run on the primary
+// engine — even when secondary engines are configured.
+func TestDepsNoReviewModelNil(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	cfg := config.Default() // ReviewModel ""
+	cfg.Engines = map[string]config.EngineDef{
+		"aux": {URL: "http://127.0.0.1:11436", Slots: []int{0}},
+	}
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	if d.reviewEngine != nil || d.reviewSlots != nil {
+		t.Errorf("review pair = (%v, %v), want (nil, nil) with an empty review_model",
+			d.reviewEngine, d.reviewSlots)
+	}
+}
+
+// TestDepsUnknownReviewModelFails (card L1.8): a review_model that
+// names no engines entry is rejected by the config validation, so a
+// loaded config can never carry it into newDeps.
+func TestDepsUnknownReviewModelFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	data := "review_model: ghost\nengines:\n  aux:\n    url: http://127.0.0.1:11436\n    slots: [0]\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	err = cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "review_model") {
+		t.Fatalf("validate = %v, want a review_model rejection", err)
 	}
 }

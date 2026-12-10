@@ -41,6 +41,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/instructions"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lease"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lock"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/loop"
@@ -109,6 +110,12 @@ type deps struct {
 	// slots is the slot manager (card ELR-125): its Warm map feeds the
 	// overview's slots.
 	slots *slot.Manager
+	// reviewEngine and reviewSlots are the review backend newDeps built
+	// (card L1.8): the engine and slot manager for the cfg.Engines entry
+	// cfg.ReviewModel names. Both nil when ReviewModel is empty — review
+	// children then run on the primary engine and slots above.
+	reviewEngine engine.Engine
+	reviewSlots  *slot.Manager
 	// engineURL is the engine's base URL (card ELR-125): the overview's
 	// models come from its /v1/models.
 	engineURL string
@@ -348,6 +355,36 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		eng,
 		storeJobs{store: store},
 	)
+
+	// The secondary engines (card l1-1-config, wired by L1.8): one
+	// engine and one slot manager per entry of cfg.Engines, each over
+	// its own slots, with OnSave wired to the existing snapshot metric
+	// (SnapshotSaves, loopd_snapshot_saves_total). The pair
+	// cfg.ReviewModel names becomes the loop's review backend (below);
+	// an empty ReviewModel leaves the review pair nil and the review
+	// children run on the primary. cfg.Validate rejects a review_model
+	// that names no entry, so the loopd start path never reaches here
+	// with a mismatch; a config built without Validate simply leaves
+	// the review pair nil.
+	var reviewEng engine.Engine
+	var reviewSlots *slot.Manager
+	for name, def := range cfg.Engines {
+		e := llamacpp.New(def.URL)
+		em := slot.New(
+			slot.Config{
+				Slots:             def.Slots,
+				SnapshotMinTokens: cfg.SnapshotMinTokens,
+				OnSave:            func() { m.SnapshotSaves.Inc() },
+			},
+			e,
+			storeJobs{store: store},
+		)
+		log.Printf("loopd: engine %s at %s with %d slot(s)", name, def.URL, len(def.Slots))
+		if name == cfg.ReviewModel {
+			reviewEng = e
+			reviewSlots = em
+		}
+	}
 
 	// The model registry (card m6-1), loaded the way the worker loads it:
 	// LOOPD_MODELS_FILE, else config/models.yaml. Its devices section (card
@@ -609,9 +646,26 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// would mean "never preempt", so this is what makes chat preemption
 	// possible at all.
 	params := sched.FromConfig(cfg)
+	// The reviewer's instruction text (card l1-7-review-instructions,
+	// wired by L1.8): the instructions.Load pattern over the review
+	// instruction file of the daemon's checkout plus the CLAUDE.md /
+	// AGENTS.md of the review child's own workdir, run through the same
+	// redactor as everything else. The loop calls it once per review job
+	// and keeps the result, so a later edit of the file cannot change a
+	// running review's prefix.
+	reviewFile := filepath.Join(workdir, "runtime", "instructions", "review.md")
+	reviewInstr := func(childWorkdir string) (string, error) {
+		return instructions.Load([]string{reviewFile}, childWorkdir, red)
+	}
 	l = loop.New(loop.Deps{
 		Engine: eng,
 		Slots:  mgr,
+		// The review backend (card l1-6-review-engine, wired by L1.8):
+		// the engines entry cfg.ReviewModel names, both nil when
+		// ReviewModel is empty — review children then tick on the
+		// primary Engine/Slots pair above.
+		ReviewEngine: reviewEng,
+		ReviewSlots:  reviewSlots,
 		// Devices and ModelReg (card m6-5d) let the loop run a task's model
 		// on the device its registry entry names; empty Devices means every
 		// tick uses the legacy Engine/Slots pair above.
@@ -658,6 +712,10 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		// ambiguous job. "" when the toolbox is missing or wedged, so a
 		// failed catalog never blocks a tick.
 		Catalog: defaultCatalog,
+		// ReviewInstructions (card l1-7-review-instructions, wired by
+		// L1.8): the reviewer's own instruction text opens a review or
+		// fix child's conversation instead of the builder's.
+		ReviewInstructions: reviewInstr,
 		// SnapshotWaiting (card m7-2f): the loop tells the tier store
 		// when a job parks on the owner's approval and when the approval
 		// is decided, so the budget evicts a waiting task's snapshot
@@ -719,6 +777,8 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		metrics:        metrics,
 		ownerDiscord:   cfg.OwnerDiscordID,
 		slots:          mgr,
+		reviewEngine:   reviewEng,
+		reviewSlots:    reviewSlots,
 		engineURL:      cfg.Engine.URL,
 		engineState:    &engineState{http: &http.Client{Timeout: 10 * time.Second}},
 		suspender:      suspender,
