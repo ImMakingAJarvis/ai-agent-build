@@ -603,6 +603,28 @@ func (s *Store) SetDriver(id, driver string) error {
 	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
 }
 
+// SetRouting records the router's decision on the job's spec (capability
+// and want_model) - the persistence behind the brain's classify answer
+// (card m9-4e), so later steps see what the item is without asking again.
+// An empty argument leaves that field untouched. It rewrites the job's spec
+// (job.json) and leaves its state untouched.
+func (s *Store) SetRouting(id, capability, wantModel string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if capability != "" {
+		j.Capability = capability
+	}
+	if wantModel != "" {
+		j.WantModel = wantModel
+	}
+	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+}
+
 // ApplyOrder rewrites the class and priority of each listed job so that,
 // within each class band, jobs run in the given top-to-bottom order (the
 // first id runs first). The band order itself (fix, build, background) is

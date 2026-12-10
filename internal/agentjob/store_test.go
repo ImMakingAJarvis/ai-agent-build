@@ -157,3 +157,70 @@ func TestIsLongLived(t *testing.T) {
 		t.Error("spec with the tag among other tags: want true")
 	}
 }
+
+// TestSetRouting covers M9.4e: the router's decision persists on the spec -
+// both fields at once, and a single empty argument leaving the other
+// untouched.
+func TestSetRouting(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := Spec{
+		ID:           "r1",
+		Title:        "route me",
+		Instructions: "classify me",
+		CreatedAt:    time.Now().UTC(),
+	}
+	if added, err := s.Ingest(spec); err != nil || !added {
+		t.Fatalf("ingest: added=%v err=%v", added, err)
+	}
+
+	// Both fields set.
+	if err := s.SetRouting("r1", "image.generate", "qwen3-8b"); err != nil {
+		t.Fatalf("set routing: %v", err)
+	}
+	j, err := s.Get("r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Capability != "image.generate" || j.WantModel != "qwen3-8b" {
+		t.Errorf("capability/want_model = %q/%q, want image.generate/qwen3-8b", j.Capability, j.WantModel)
+	}
+
+	// An empty capability argument leaves the other field to be replaced on
+	// its own and the capability untouched.
+	if err := s.SetRouting("r1", "", "qwen4-35b"); err != nil {
+		t.Fatalf("set routing (empty capability): %v", err)
+	}
+	j, err = s.Get("r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Capability != "image.generate" {
+		t.Errorf("capability = %q, want unchanged image.generate", j.Capability)
+	}
+	if j.WantModel != "qwen4-35b" {
+		t.Errorf("want_model = %q, want qwen4-35b", j.WantModel)
+	}
+
+	// An empty want_model argument leaves the capability untouched.
+	if err := s.SetRouting("r1", "echo", ""); err != nil {
+		t.Fatalf("set routing (empty want_model): %v", err)
+	}
+	j, err = s.Get("r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Capability != "echo" {
+		t.Errorf("capability = %q, want echo", j.Capability)
+	}
+	if j.WantModel != "qwen4-35b" {
+		t.Errorf("want_model = %q, want unchanged qwen4-35b", j.WantModel)
+	}
+
+	// A missing job is an error, not a silent write.
+	if err := s.SetRouting("nope", "echo", "m"); err == nil {
+		t.Fatal("set routing missing job: want error")
+	}
+}
