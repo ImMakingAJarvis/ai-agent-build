@@ -789,3 +789,5 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
   and no 429 retry loop. `link <PREFIX-n>` makes no call.
 - **Behaviour change:** an unknown state name no longer fails the CLI;
   it is dead-lettered and shown by `jarvis-board outbox`.
+
+- BWT-13: Fable split verification 2 (repo-change cloud run) — done 2026-12-01 (commit 5eba928)
