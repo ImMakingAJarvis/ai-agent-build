@@ -513,19 +513,23 @@ services:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
       RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
-      # The live checkout (rw: worktrees + commits on the PR branch) and a
-      # host dir for the worktrees themselves.
-      REVIEW_REPO: /repo
+      # The shared mainline store's bare mirror (J4): review worktrees
+      # are cut from it, never from a live checkout. The worktrees stay
+      # on their own host dir — the store's trees root belongs to
+      # worktreestore's instance-id lifecycle (and its age-based Prune).
+      REVIEW_REPO: /var/lib/jarvis/repos/ai-agent-build.git
       REVIEW_WORKTREE_BASE: /worktrees
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
-      # The repo: the reviewer works in git worktrees of it and pushes the
-      # PR branch. The ghapp app key (ro) lets the git credential helper
-      # (mounted .gitconfig, which calls the ghapp-token script in the image)
-      # mint the installation token for that push.
-      - /home/agent/ai-agent-build:/repo
+      # The shared mainline store (rw: `git worktree add` writes the
+      # worktree registration and the local branch into the mirror). The
+      # reviewer pushes the PR branch from the worktree. The ghapp app key
+      # (ro) lets the git credential helper (mounted .gitconfig, which
+      # calls the ghapp-token script in the image) mint the installation
+      # token for that push.
+      - /var/lib/jarvis/repos:/var/lib/jarvis/repos
       - /home/agent/.gitconfig:/home/agent/.gitconfig:ro
       - /home/agent/.config/ghapp:/home/agent/.config/ghapp:ro
       - /var/lib/jarvis/review-worktrees:/worktrees
@@ -544,13 +548,13 @@ services:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
       RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
-      REVIEW_REPO: /repo
+      REVIEW_REPO: /var/lib/jarvis/repos/ai-agent-build.git
       REVIEW_WORKTREE_BASE: /worktrees
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
-      - /home/agent/ai-agent-build:/repo
+      - /var/lib/jarvis/repos:/var/lib/jarvis/repos
       - /home/agent/.gitconfig:/home/agent/.gitconfig:ro
       - /home/agent/.config/ghapp:/home/agent/.config/ghapp:ro
       - /var/lib/jarvis/review-worktrees:/worktrees
@@ -569,13 +573,13 @@ services:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
       RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
-      REVIEW_REPO: /repo
+      REVIEW_REPO: /var/lib/jarvis/repos/ai-agent-build.git
       REVIEW_WORKTREE_BASE: /worktrees
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
-      - /home/agent/ai-agent-build:/repo
+      - /var/lib/jarvis/repos:/var/lib/jarvis/repos
       - /home/agent/.gitconfig:/home/agent/.gitconfig:ro
       - /home/agent/.config/ghapp:/home/agent/.config/ghapp:ro
       - /var/lib/jarvis/review-worktrees:/worktrees
@@ -908,15 +912,21 @@ services:
       # The runtime config (config/runtime.yaml, mounted below): slots
       # [0,1] and chat_slot 1 for the engine's two parallel slots.
       LOOPD_CONFIG: /etc/jarvis/runtime.yaml
-      # The repo the task worktrees are cut from: mounted into the
-      # container at the host path (below), so the worktree gitdir links
-      # resolve the same on both sides.
-      LOOPD_REPO: /home/agent/ai-agent-build
-      # Docker creates the mount's parent dir as root, so git sees the
-      # repo as another user's: trust that one path.
-      GIT_CONFIG_COUNT: "1"
+      # The repo the task worktrees are cut from: the shared mainline
+      # bare store (plan J3, docs/shared-mainline-workers.md), not the
+      # working checkout. Mounted into the container at the host path
+      # (below), so the worktree gitdir links resolve the same on both
+      # sides. Freshness is owned by jarvis-repo-refresh.timer on the
+      # host; install_loopd.sh no longer fetches anything.
+      LOOPD_REPO: /var/lib/jarvis/repos/ai-agent-build.git
+      # Docker creates the mount's parent dirs as root, so git may see a
+      # repo as another user's: trust the store mirror and the trees root
+      # (J4: the task-runner's card trees live there, cut from the store).
+      GIT_CONFIG_COUNT: "2"
       GIT_CONFIG_KEY_0: safe.directory
-      GIT_CONFIG_VALUE_0: /home/agent/ai-agent-build
+      GIT_CONFIG_VALUE_0: /var/lib/jarvis/repos/ai-agent-build.git
+      GIT_CONFIG_KEY_1: safe.directory
+      GIT_CONFIG_VALUE_1: /var/lib/jarvis/trees
       # Read-only rootfs (ELR-105): the Go caches sit on the /tmp tmpfs
       # so in-container builds and tests keep working.
       GOCACHE: /tmp/gocache
@@ -935,10 +945,10 @@ services:
     # since card ELR-133 (M4.9d) also the repo's notes dir (jarvis-notes
     # and the hook scripts work inside the container) and the kanban data
     # dir — already covered by the job-store mount (~/.local/share/jarvis);
-    # since card m9-3b (M9.3b) the repo itself at its host path — the
-    # task-runner's card worktrees live under <Repo>/.worktrees and their
-    # gitdirs in <Repo>/.git/worktrees, so loopd must see the worktree
-    # and its gitdir at the same absolute path for git to work.
+    # since J4 the task-runner's epic/task trees: they are cut from the
+    # store, so the trees root must exist inside the container at the
+    # same absolute path (a tree's .git file points into the store
+    # mirror's worktrees dir) for git to work in them.
     read_only: true
     tmpfs:
       - /tmp
@@ -962,11 +972,18 @@ services:
       - /home/agent/.config/jarvis/discord.env:/home/agent/.config/jarvis/discord.env:ro
       # The runtime config (LOOPD_CONFIG above), from this repo.
       - ./config/runtime.yaml:/etc/jarvis/runtime.yaml:ro
-      # The repo itself (card m9-3b, M9.3b): a worktree's .git file points
-      # into <Repo>/.git/worktrees, so the whole repo must exist inside the
-      # container at the same absolute path for git to run in the
-      # task-runner's worktrees.
-      - /home/agent/ai-agent-build:/home/agent/ai-agent-build
+      # The shared mainline store (plan J3), at the same absolute path
+      # LOOPD_REPO names: the task worktrees are cut from it, so git
+      # worktree add writes the worktree registrations into the store
+      # and a job's commits write objects there — hence read-write. The
+      # refresher timer fetches on the host side; a fetch during a
+      # worker's commit is harmless (different refs).
+      - /var/lib/jarvis/repos:/var/lib/jarvis/repos
+      # The task-runner's epic/task trees (J4): cut from the store above,
+      # at the same absolute path the runner hands loopd as the workspace.
+      # This replaces the old checkout mount (card m9-3b), which existed
+      # for the pre-J4 card worktrees under <checkout>/.worktrees.
+      - /var/lib/jarvis/trees:/var/lib/jarvis/trees
     # loopd.shutdown_grace_seconds (default 60) + 10s headroom for the
     # HTTP shutdown and the lock release. Raise it with the config if
     # the grace is raised.

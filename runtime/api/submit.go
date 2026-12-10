@@ -18,12 +18,16 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/workspace"
 )
 
-// worktreeBase is the ref the task worktrees are cut from: the repo's
-// current HEAD.
+// worktreeBase is the ref the task worktrees are cut from when the
+// caller passes an empty base: the repo's current HEAD.
 const worktreeBase = "HEAD"
 
 // NewSubmit builds the Deps.Submit path with the submit checks (card
-// ELR-104, M4.2d):
+// ELR-104, M4.2d). base is the ref the worktrees are cut from (the
+// runtime config's workspace.base; empty defaults to HEAD) — since the
+// shared-mainline J3 the repo is the bare store at LOOPD_REPO, whose
+// HEAD names no branch, so the deploy passes origin/main here exactly
+// like the claim path does:
 //
 //   - it refuses the task when another job in the store that is not
 //     done, failed or stopped (the store's parked status) has the same
@@ -49,7 +53,10 @@ const worktreeBase = "HEAD"
 // Any error after a worktree this submit created exists removes it again
 // before the error is returned; a workspace the request named belongs to
 // the caller and is never removed.
-func NewSubmit(store *agentjob.Store, ws *workspace.Manager, routes []config.Route, loopSubmit func(jobID string) error) func(TaskRequest) (string, error) {
+func NewSubmit(store *agentjob.Store, ws *workspace.Manager, routes []config.Route, base string, loopSubmit func(jobID string) error) func(TaskRequest) (string, error) {
+	if base == "" {
+		base = worktreeBase
+	}
 	return func(req TaskRequest) (string, error) {
 		id, err := newTaskID()
 		if err != nil {
@@ -78,7 +85,7 @@ func NewSubmit(store *agentjob.Store, ws *workspace.Manager, routes []config.Rou
 			}
 			path = req.Workspace
 		} else {
-			path, err = ws.Create(ctx, id, branch, worktreeBase)
+			path, err = ws.Create(ctx, id, branch, base)
 			if err != nil {
 				if errors.Is(err, workspace.ErrBranchInUse) {
 					return "", fmt.Errorf("%w: branch %s is checked out in another worktree", ErrConflict, branch)
