@@ -123,14 +123,14 @@ type DashboardState struct {
 	Slots           []slots.SlotInfo `json:"slots"` // Engine parallel slots
 	Queues          []QueueDepth     `json:"queues"`
 	RecentJobs      []JobRecord      `json:"recent_jobs"`
-	AgentJobs       []agentjob.Job   `json:"agent_jobs"`      // build work: ready, claimed, running, done, failed
-	SlotQueues      []SlotQueue      `json:"slot_queues"`     // Currently-running jobs per slot
+	AgentJobs       []agentjob.Job   `json:"agent_jobs"`       // build work: ready, claimed, running, done, failed
+	SlotQueues      []SlotQueue      `json:"slot_queues"`      // Currently-running jobs per slot
 	TotalCost       float64          `json:"total_cost"`       // Running total of estimated costs for API jobs
 	TotalPowerCost  float64          `json:"total_power_cost"` // $ electricity for local jobs (sampled GPU power × $/kWh)
 	TotalKwh        float64          `json:"total_kwh"`        // Energy used by local jobs
 	APICount        int              `json:"api_job_count"`    // Number of API-dispatched jobs
 	LocalCount      int              `json:"local_job_count"`  // Number of local jobs
-	WorkerMessages  int              `json:"worker_messages"` // Owner messages waiting in the agent inbox
+	WorkerMessages  int              `json:"worker_messages"`  // Owner messages waiting in the agent inbox
 
 	// Agent-jobs panel view (HTML only): active work, capped waiting list,
 	// and the most recent finished jobs, so the 15s refresh stays small.
@@ -247,6 +247,7 @@ type Server struct {
 	historyPath  string
 	amqpURL      string
 	rabbitConn   *queue.Conn // persistent connection for peeking at pending jobs
+	rabbitMu     sync.Mutex  // guards rabbitConn (lazy reconnect replaces it)
 	authUser     string
 	authPass     string
 	kanban       *kanbanState
@@ -256,14 +257,15 @@ type Server struct {
 
 	// Machine panel (machine.go): the endpoints the panel probes for the
 	// loaded models, VRAM and the swap-window state file.
-	engineURL    string
-	igpuURL      string
-	artURL       string
-	nvidiaURL    string
-	resourcedURL string // measured-VRAM overlay (EVB-28)
-	swapLog      string
-	windowPath   string
-	httpClient   *http.Client
+	engineURL     string
+	engineAuthKey string // Bearer key for the Strata brain's /v1/* (empty = llama.cpp)
+	igpuURL       string
+	artURL        string
+	nvidiaURL     string
+	resourcedURL  string // measured-VRAM overlay (EVB-28)
+	swapLog       string
+	windowPath    string
+	httpClient    *http.Client
 
 	// Kafka shadow tile (kshadow.go): the parity report's sources and its
 	// 60s cache.
@@ -340,6 +342,9 @@ func New() *Server {
 	if engineURL == "" {
 		engineURL = "http://127.0.0.1:11434"
 	}
+	// Strata brain (2026-12-08): its /v1/* needs the Bearer key; the file is
+	// mounted read-only when present. Empty for the llama.cpp rollback.
+	engineAuthKey := loadEngineAuthKey(os.Getenv("ENGINE_AUTH_FILE"))
 	igpuURL := os.Getenv("IGPU_URL")
 	if igpuURL == "" {
 		igpuURL = "http://127.0.0.1:11435"
@@ -388,28 +393,29 @@ func New() *Server {
 	}
 
 	return &Server{
-		addr:         addr,
-		ollama:       models.NewClient(),
-		engineClient: engineClient,
-		historyPath:  historyPath,
-		amqpURL:      amqpURL,
-		authUser:     os.Getenv("DASHBOARD_USER"),
-		authPass:     os.Getenv("DASHBOARD_PASS"),
-		tmpl:         tmpl,
-		kanban:       initKanban(historyDir),
-		redis:        redisClient,
-		plans:        initPlans(historyDir),
-		secrets:      initSecrets(historyDir),
-		engineURL:    engineURL,
-		igpuURL:      igpuURL,
-		artURL:       artURL,
-		nvidiaURL:    nvidiaURL,
-		resourcedURL: resourcedURL,
-		swapLog:      filepath.Join(stateDir, "swap.log"),
-		windowPath:   filepath.Join(stateDir, "swap-window.json"),
-		httpClient:   &http.Client{Timeout: probeTimeout},
-		kafkaBrokers: kafkaBrokers,
-		kshadowState: kshadowState,
+		addr:          addr,
+		ollama:        models.NewClient(),
+		engineClient:  engineClient,
+		historyPath:   historyPath,
+		amqpURL:       amqpURL,
+		authUser:      os.Getenv("DASHBOARD_USER"),
+		authPass:      os.Getenv("DASHBOARD_PASS"),
+		tmpl:          tmpl,
+		kanban:        initKanban(historyDir),
+		redis:         redisClient,
+		plans:         initPlans(historyDir),
+		secrets:       initSecrets(historyDir),
+		engineURL:     engineURL,
+		engineAuthKey: engineAuthKey,
+		igpuURL:       igpuURL,
+		artURL:        artURL,
+		nvidiaURL:     nvidiaURL,
+		resourcedURL:  resourcedURL,
+		swapLog:       filepath.Join(stateDir, "swap.log"),
+		windowPath:    filepath.Join(stateDir, "swap-window.json"),
+		httpClient:    &http.Client{Timeout: probeTimeout},
+		kafkaBrokers:  kafkaBrokers,
+		kshadowState:  kshadowState,
 	}
 }
 
@@ -449,15 +455,54 @@ func (s *Server) StartRabbitMQ() error {
 	if err != nil {
 		return fmt.Errorf("dashboard rabbitmq: %w", err)
 	}
+	s.rabbitMu.Lock()
 	s.rabbitConn = conn
+	s.rabbitMu.Unlock()
 	return nil
 }
 
 // CloseRabbitMQ shuts down the persistent RabbitMQ connection.
 func (s *Server) CloseRabbitMQ() {
+	s.rabbitMu.Lock()
+	defer s.rabbitMu.Unlock()
 	if s.rabbitConn != nil {
 		s.rabbitConn.Close()
 	}
+}
+
+// rabbit returns the persistent connection for a request path, or nil when
+// the broker is unreachable. It heals the two ways the connection goes bad:
+//
+//   - the underlying AMQP link died (broker restart, network drop). The
+//     wrapper's IsClosed only reports a close WE initiated, so every path
+//     guarded by it kept poking the dead channel: the site reported
+//     "RabbitMQ unreachable" forever after a blip, the queue depths came
+//     back null with no error (every QueueInspect silently skipped), and
+//     nothing ever reconnected — the dashboard had to be restarted (found
+//     2026-12-09: broker up 9 days, zero connections from the dashboard).
+//   - the broker was down when the dashboard started and StartRabbitMQ
+//     failed; the dial is retried lazily here instead of staying dead until
+//     the next dashboard restart.
+//
+// Reconnect is a no-op on a live connection and safe to call concurrently;
+// this Conn is dashboard-only, so no other caller's channels are dropped.
+func (s *Server) rabbit() *queue.Conn {
+	s.rabbitMu.Lock()
+	defer s.rabbitMu.Unlock()
+	if s.rabbitConn != nil {
+		if s.rabbitConn.Dead() {
+			if err := s.rabbitConn.Reconnect(); err != nil {
+				return nil
+			}
+		}
+		return s.rabbitConn
+	}
+	conn, err := queue.NewConn()
+	if err != nil {
+		return nil
+	}
+	s.rabbitConn = conn
+	return conn
 }
 
 // Serve starts the HTTP server.
@@ -485,6 +530,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /", s.handleIndex)
 	mux.HandleFunc("GET /html/lightweight", s.handleLightweightHTML)
 	mux.HandleFunc("GET /html/machine", s.handleMachineHTML)
+	mux.HandleFunc("GET /kafka", s.handleKafkaPage)
 	mux.HandleFunc("GET /html/kafka-shadow", s.handleKafkaShadowHTML)
 	mux.HandleFunc("GET /html/jobs-section", s.handleJobsSectionHTML)
 	mux.HandleFunc("GET /html/recent-jobs", s.handleRecentJobsMore)
@@ -780,10 +826,11 @@ func (s *Server) getCachedJobData() cachedJobData {
 }
 
 // checkRabbitMQ verifies the broker is reachable using the persistent connection.
-// Falls back to a dial-only check if the persistent connection is unavailable.
+// rabbit() reconnects a dead link first; if no connection could be made at
+// all, falls back to a dial-only check (the broker may have just come back).
 func (s *Server) checkRabbitMQ() bool {
-	if s.rabbitConn != nil && !s.rabbitConn.IsClosed() {
-		ch := s.rabbitConn.Channel()
+	if conn := s.rabbit(); conn != nil {
+		ch := conn.Channel()
 		if ch != nil {
 			// Try a lightweight operation to confirm the connection is alive.
 			_, err := ch.QueueInspect(queue.VoiceQueue)
@@ -940,18 +987,21 @@ func buildSlotQueues(running map[string]SlotQueue) []SlotQueue {
 }
 
 func (s *Server) getQueueDepths() ([]QueueDepth, error) {
-	if s.rabbitConn == nil || s.rabbitConn.IsClosed() {
+	conn := s.rabbit()
+	if conn == nil {
 		return nil, fmt.Errorf("rabbitmq connection not available")
 	}
-	ch := s.rabbitConn.Channel()
+	ch := conn.Channel()
 	if ch == nil {
 		return nil, fmt.Errorf("rabbitmq channel not available")
 	}
 
 	var depths []QueueDepth
+	var lastErr error
 	for _, q := range queue.AllQueues {
 		getCh, err := ch.QueueInspect(q)
 		if err != nil {
+			lastErr = err // a queue may not exist yet; only fatal if none do
 			continue
 		}
 		depths = append(depths, QueueDepth{
@@ -959,16 +1009,22 @@ func (s *Server) getQueueDepths() ([]QueueDepth, error) {
 			Depth: getCh.Messages,
 		})
 	}
+	// Surface a total inspect failure: returning (nil, nil) here used to
+	// render as empty queues with no log line, hiding a dead connection.
+	if len(depths) == 0 && lastErr != nil {
+		return nil, fmt.Errorf("queue inspect: %w", lastErr)
+	}
 	return depths, nil
 }
 
 // getPendingQueues peeks at pending messages in each queue.
 // Uses a temporary consumer to read up to 50 messages per queue without acking.
 func (s *Server) getPendingQueues() []PendingQueue {
-	if s.rabbitConn == nil || s.rabbitConn.IsClosed() {
+	conn := s.rabbit()
+	if conn == nil {
 		return nil
 	}
-	ch := s.rabbitConn.Channel()
+	ch := conn.Channel()
 	if ch == nil {
 		return nil
 	}
@@ -1313,8 +1369,8 @@ func (s *Server) approveJob(id string) {
 		msg.Type = target.Queue // use the queue name as the type for routing
 	}
 	routingKey := target.Queue + ".default"
-	if s.rabbitConn != nil {
-		s.rabbitConn.Publish(msg, routingKey)
+	if conn := s.rabbit(); conn != nil {
+		conn.Publish(msg, routingKey)
 	}
 }
 

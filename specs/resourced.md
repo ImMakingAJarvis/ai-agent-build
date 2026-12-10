@@ -121,3 +121,7 @@ The installer covers the binary only; `jarvis-swap` deploys separately
   model id) means no loop parking: the swap runs the old path and
   agent-job rounds are still covered by the round guard (`out` aborts
   while a local round is in flight).
+- The game window's steady-state brain check probed the engine's bare root
+  — llama.cpp answers 415 to it (Strata 401), so it always read "brain
+  down" (fixed 2026-12-08: it probes the keyless /health on the BRAIN_URL
+  base, default http://127.0.0.1:11434).

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
@@ -90,30 +91,41 @@ func CurrentJob() (string, error) {
 }
 
 // LoadedModel returns the model currently loaded in the engine at
-// engineURL. It understands both runtimes that have served port 11434 in
-// this build: the llama.cpp server (/v1/models lists the loaded model)
-// and Ollama (/api/ps lists models resident in memory).
+// engineURL. It understands the three runtimes that have served port
+// 11434 in this build: the llama.cpp server (/v1/models lists the loaded
+// model), Strata (OpenAI-shaped /v1/models, Bearer key) and Ollama
+// (/api/ps lists models resident in memory).
 func LoadedModel(engineURL string) (string, error) {
-	if m, err := fetchJSON(engineURL+"/v1/models", func(d []byte) (string, bool) {
+	if m, err := fetchJSON(engineURL+"/v1/models", models.AuthKey(), func(d []byte) (string, bool) {
 		var v struct {
 			Models []struct {
 				Name  string `json:"name"`
 				Model string `json:"model"`
 			} `json:"models"`
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
 		}
-		if json.Unmarshal(d, &v) != nil || len(v.Models) == 0 {
+		if json.Unmarshal(d, &v) != nil {
 			return "", false
 		}
-		name := v.Models[0].Name
-		if name == "" {
-			name = v.Models[0].Model
+		if len(v.Models) > 0 {
+			name := v.Models[0].Name
+			if name == "" {
+				name = v.Models[0].Model
+			}
+			// llama-server reports full GGUF paths; the basename is the headline.
+			return filepath.Base(name), true
 		}
-		// llama-server reports full GGUF paths; the basename is the headline.
-		return filepath.Base(name), true
+		// Strata: the id is already a display name.
+		if len(v.Data) > 0 && v.Data[0].ID != "" {
+			return v.Data[0].ID, true
+		}
+		return "", false
 	}); err == nil && m != "" {
 		return m, nil
 	}
-	if m, err := fetchJSON(engineURL+"/api/ps", func(d []byte) (string, bool) {
+	if m, err := fetchJSON(engineURL+"/api/ps", models.AuthKey(), func(d []byte) (string, bool) {
 		var v struct {
 			Models []struct {
 				Name string `json:"name"`
@@ -129,11 +141,20 @@ func LoadedModel(engineURL string) (string, error) {
 	return "", fmt.Errorf("no loaded model at %s", engineURL)
 }
 
-// fetchJSON GETs url and decodes the body with decode. It returns ""
-// (with nil error) for 404/405 so callers can try the next endpoint.
-func fetchJSON(url string, decode func([]byte) (string, bool)) (string, error) {
+// fetchJSON GETs url and decodes the body with decode. key, when
+// non-empty, is sent as a Bearer token (the Strata brain guards
+// /v1/models; keyless engines ignore the header). It returns "" (with
+// nil error) for 404/405 so callers can try the next endpoint.
+func fetchJSON(url, key string, decode func([]byte) (string, bool)) (string, error) {
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}

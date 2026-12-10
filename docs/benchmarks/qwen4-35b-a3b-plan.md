@@ -22,6 +22,7 @@ item per task below (QW4-2 … QW4-6 — QW4-1 is the project epic item), chaine
 
   | Quant | Size |
   |---|---|
+  | UD-IQ4_XS | 32.0 GB (pulled 2026-12-07, byte-exact shards) |
   | UD-Q4_K_M | 35.2 GB |
   | Q8_0 | 60.0 GB |
   | BF16 | 112.8 GB (3 shards) |
@@ -102,14 +103,7 @@ option: keep the brain and register Qwen4 as the MoE **planner** on
 
 Risks found up front (2026-12-04):
 
-1. **The brain's pinned llama.cpp (b11815) does not know `qwen4exp`**
-   (`strings` on `/opt/jarvis-engine/bin/llama-server` has no such arch).
-   Path A: rebuild the pinned binary (scripts/install_engine.sh flow)
-   from a llama.cpp that registers qwen4exp, swap in, re-test. Path B:
-   serve the winner via `ft serve` (the proven QW4 path) and point the
-   agent config at :11436, leaving the llama.cpp brain for rollback.
-   The switch round picks after a throwaway-container load test with the
-   current engine image — never straight into the real brain.
+1. **Resolved (verified 2026-12-07): the running `/opt/jarvis-engine/bin/llama-server` registers `qwen4exp`** (strings: load_arch_tensors / graph build / kpool / build_qkvz / build_hc_mix) — the 2026-12-04 finding is stale, the engine binary was updated since. The switch can load Qwen4 directly into the brain; still do a throwaway-container load test first, and keep `jarvis-brain.gguf.bak-qwen38-27b` as the rollback.
 2. Multi-shard GGUF: the engine mounts `/opt/jarvis-engine` read-only, so
    the winner quant directory is copied under
    `/opt/jarvis-engine/models/qwen4-35b-a3b/` and `-m` points at shard 1

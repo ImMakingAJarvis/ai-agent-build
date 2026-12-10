@@ -57,7 +57,14 @@ fi
 
 unset ANTHROPIC_API_KEY
 export ANTHROPIC_BASE_URL="${ENGINE_URL:-${OLLAMA_URL:-http://localhost:11434}}"
-export ANTHROPIC_AUTH_TOKEN=ollama
+# The Strata brain (2026-12-08 swap) authenticates with the key in
+# /var/lib/jarvis/engine/strata-api-key (compose API_KEY_FILE); the llama.cpp
+# rollback engine accepts anything, so fall back to the old no-op token.
+if [[ -r /var/lib/jarvis/engine/strata-api-key ]]; then
+  export ANTHROPIC_AUTH_TOKEN="$(tr -d '[:space:]' < /var/lib/jarvis/engine/strata-api-key)"
+else
+  export ANTHROPIC_AUTH_TOKEN=ollama
+fi
 # Match live jarvis-engine --ctx-size 131072 (128k). Override with LOCAL_CONTEXT_TOKENS / LOCAL_OUTPUT_TOKENS.
 # Output defaults to the model's hard limit (Qwen3.8 32768): one response must
 # never be able to push a hot window past --ctx-size on its own.

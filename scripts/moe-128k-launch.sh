@@ -31,6 +31,7 @@ SHORT="${3:-}"
 case "$SLUG" in
   qwen3.8-flash-next) SHORT="${SHORT:-qwen}" ;;
   glm5.3-flash)       SHORT="${SHORT:-glm}" ;;
+  qwen4-35b-*)        SHORT="${SHORT:-qwen4}" ;;
   *) echo "LAUNCH_FAILED reason=unknown model slug: $SLUG" >&2; exit 1 ;;
 esac
 case "$TARGET_MB" in 400|300|250|200|150|100) ;;

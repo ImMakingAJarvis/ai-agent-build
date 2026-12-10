@@ -1,82 +1,136 @@
 ---
 id: engine
-name: Brain engine (jarvis-brain)
-summary: The local brain — llama.cpp serving Qwen3.8-27B on the 4090; every local round, chat and voice reply runs on it.
+name: Brain engine (Strata, Qwen4-35B-A3B)
+summary: The local brain — Strata serving Qwen4-35B-A3B (UD-IQ4_XS, MTP drafting) on the 4090; every local round, chat and voice reply runs on it.
 group: brain
 kind: container
 status: active
 compose: [engine]
-binaries: [scripts/install_engine.sh]
-ports: ["11434 (127.0.0.1; compose name engine)"]
-health: http://engine:11434/health
-docs: [docs/local-brain.md, docs/worker-moe-incident-2026-11-04.md, docs/brain-swap.md]
+binaries: [scripts/engine_cutover, scripts/install_engine.sh]
+ports: ["11434 (127.0.0.1; container jarvis-engine, internal port 8080)"]
+health: http://jarvis-engine:8080/health
+docs: [docs/local-brain.md, docs/worker-moe-incident-2026-11-04.md, docs/brain-swap.md, docs/engine-choice.md]
 depends_on: []
 ---
 
 ## Purpose
 
-The brain: `llama-server` (pinned llama.cpp b11815) serving
-`jarvis-brain.gguf` — Qwen3.8-27B Q4_K_M — with a 128K context
-(`--ctx-size 131072`), 2 parallel slots, unified q4_0 KV cache and
-Prometheus metrics. It is the model behind `agent-run` local rounds
-(Claude Code talks to it through `ANTHROPIC_BASE_URL`), the Discord bot,
-voice and the worker. This is the **only** brain deployment: there is no
-systemd brain (removed 2026-11-06, PR #184; Nathan chose compose as
-canonical 2026-11-08).
+The brain: Strata (`ghcr.io/niko1221/strata:0.2.29-cuda13`) serving
+Qwen4-35B-A3B — a 35B MoE with ~3B active parameters — as the Unsloth
+UD-IQ4_XS GGUF, 128K context, q4_0 KV cache, MTP (multi-token-prediction)
+drafting, no vision. It is the model behind `agent-run` local rounds
+(Claude Code talks to it through `ANTHROPIC_BASE_URL` + Bearer key), the
+Discord bot and voice.
+
+Swapped in from the llama.cpp Qwen3.8-27B dense brain on 2026-12-08
+(job `chat-1796789476-a410`): the MoE is far faster per active
+parameter, and Strata's MoE-only engine (which rejected the dense `qwen35`
+GGUF — `docs/engine-choice.md`, "Strata evaluation") runs it natively
+with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
+(`jarvis-engine-igpu`, :11435) and the voice call engine (:11436).
 
 ## Interfaces
 
-- OpenAI-style `/v1/models`, `/v1/chat/completions`, `/v1/completions`;
-  Anthropic-style messages API used by Claude Code; `GET /health`
-  (200 ready, 503 while loading).
-- `GET /metrics` — `llamacpp:*` counters/gauges (scraped by prometheus,
-  folded by token-ledger).
-- Slot save/restore to `/var/lib/jarvis/slots-ram` (host
-  `/dev/shm/jarvis-slots`, tmpfs).
+- OpenAI-compatible `/v1/models`, `/v1/chat/completions` — Bearer key
+  required (Configuration).
+- Anthropic-native `/v1/messages` — the path Claude Code actually uses.
+- `GET /health` — **keyless** (200 when ready). `/metrics` is **Bearer-key
+  gated** (verified live 2026-12-09: 401 without the key) and only emits
+  Prometheus text with `Accept: application/openmetrics-text` (without it,
+  one giant JSON blob); metric names are `vllm:*`/`strata:*`. Prometheus
+  scrapes `jarvis-engine:8080` with the key and token-ledger folds the
+  counters.
+- No `/slots` (llama.cpp-specific): the dashboard's active-slots panel
+  is empty under Strata (its client swallows the error).
 
 ## Configuration
 
-- All flags are the compose `command:` (model path, ctx, parallel,
-  cache types, chat template `/opt/jarvis-engine/templates/qwen3.8-chat-template.jinja`).
-- CUDA 13.1 libs bind-mounted from `/usr/local/cuda-13.1/lib64`;
-  `LD_LIBRARY_PATH` set in compose. Image base is ubuntu:26.04 because the
-  binary links glibc 2.43.
-- Claude Code side: `scripts/agent-local` sets
-  `CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072` to match.
+- Engine settings are the container env (compose `engine` block or the
+  `docker run` in `scripts/engine_cutover`): `FAMILY=qwen4-35b-a3b`,
+  `MODEL=UD-IQ4_XS` (the launcher matches build names case-insensitively
+  and normalizes to the catalog spelling), `CONTEXT=128k`, `KV=q4_0`,
+  `DRAFTING=mtp`, `VISION=off`, `TUNE=skip`, `PORT=8080`,
+  `API_KEY_FILE=/opt/strata-key/strata-api-key`.
+- API key: host file `/var/lib/jarvis/engine/strata-api-key` (0600),
+  bind-mounted read-only at `/opt/strata-key` into the engine and voice
+  containers. No endpoint returns it; `/health` needs no key, `/metrics`
+  does (prometheus and token-ledger mount it read-only for their scrapes).
+- Clients: `scripts/agent-local` exports the key as `ANTHROPIC_AUTH_TOKEN`
+  (falls back to the old no-op token for the llama.cpp rollback engine);
+  `scripts/voice_service.py` sends it on brain `/v1/*` calls (llama.cpp
+  ignores it). The model id Claude Code sends is `LOCAL_MODEL` in
+  `~/.config/jarvis/local.env`.
 
 ## Data
 
-- Model, binary, templates: `/opt/jarvis-engine` (read-only mount).
-- Slots: `/var/lib/jarvis/slots-ram` (host `/dev/shm/jarvis-slots`,
-  tmpfs) — the volatile tier the engine reads and writes; loopd keeps
-  the durable copy in `/var/lib/jarvis/slots` (specs/loopd.md).
-- VRAM: ~18.5 GB of the 24.5 GB at idle; less free while serving.
+- Model + prepared packs + presets: `/mnt/ssd1t/strata-brain`
+  (bind-mounted at `/data`; Strata keeps state under `Strata-data/` —
+  ~50 GB: the UD-IQ4_XS trunk ~19.9 GB, a Q4_K_XL shard ~11.5 GB, the
+  prepared pack with dense weights, tokenizer and expert profile).
+- API key: `/var/lib/jarvis/engine/strata-api-key`.
+- VRAM: holds ~17–20 GB of the 4090's 24.5 GB at idle — photo
+  generation still runs in the brain's swap window (the resourced
+  window controller is unchanged).
+- Rollback assets (llama.cpp era): model, binary and chat template in
+  `/opt/jarvis-engine`, slots in `/var/lib/jarvis/slots`.
 
 ## Deploy
 
-    docker compose build engine && docker compose up -d engine
+The swap runs `scripts/engine_cutover` (gated, verified, auto-rollback):
 
-Only between rounds — the engine serves the round you are in. Model or
-binary swaps: `scripts/install_engine.sh`, `scripts/pull_models.sh`.
+    setsid nohup scripts/engine_cutover <JOB_ID> &
+
+It waits until the round that launched it is over, the brain is idle
+(no established connections to :11434) and no swap window is open, then
+stops the old container, starts Strata (`docker run`, container name
+`jarvis-engine`), verifies `/v1/models` and `/v1/messages` live and rolls
+back to the old llama.cpp spec on any failure. Log:
+`/var/lib/jarvis/engine-cutover.log`.
+
+The running deployment is a **standalone container, not compose-managed**
+(on purpose — the swap must not depend on the PR being merged). Once the
+swap PR is merged, formalize it between rounds with
+`docker rm -f jarvis-engine && docker compose up -d engine` (same image
+and env). Rollback by hand: `docker rm -f jarvis-engine` and start the
+old spec (the cutover's `start_old_engine` is the reference).
 
 ## Verify live
 
     curl -s 127.0.0.1:11434/health
-    curl -s 127.0.0.1:11434/v1/models | head -c 200      # lists jarvis-brain
+    KEY=$(tr -d '[:space:]' < /var/lib/jarvis/engine/strata-api-key)
+    curl -s -H "Authorization: Bearer $KEY" 127.0.0.1:11434/v1/models
+    curl -s -H "Authorization: Bearer $KEY" -H "anthropic-version: 2023-06-01" \
+        -X POST -H 'Content-Type: application/json' \
+        -d '{"model":"<id-from-/v1/models>","max_tokens":32,
+             "messages":[{"role":"user","content":"Reply with exactly: OK"}]}' \
+        127.0.0.1:11434/v1/messages
 
-`jarvis-stack-status` reports model, quant, ctx and VRAM.
+`jarvis-stack-status` reports model and VRAM;
+`docker logs jarvis-engine | grep -iE 'mtp|draft'` shows the drafter.
 
 ## Failure modes
 
-- **A local round stopped it** (`docker compose stop engine`): every later
-  round died on ECONNREFUSED, 4 h 57 m dark (2026-11-04). `restart:
-  unless-stopped` does not restart an explicit stop. Now blocked by
-  `scripts/brain-guard-hook.sh`; the watchdog re-arms it.
-- Two deployments fighting for :11434 (systemd unit vs container,
-  2026-10-29 → 11-08) — resolved: container only. Never start a host brain.
-- Zombie container "Up" on no network after a boot race (2026-11-05).
-- Stopped on purpose during a swap window (photo, voice call, game) — the
-  window controller brings it back; a stranded window leaves it down
-  (2026-11-06, 11-07).
-- No image input: the brain has no mmproj loaded, so a round that tries to
-  Read an image fails ("image input is not supported").
+- **VRAM exclusivity**: Strata needs ~20 GB free and cannot coexist with
+  the old brain or photo generation — the swap happens between rounds via
+  the cutover script, never mid-round; photo swap windows are unchanged.
+- **Compose name clash**: before the swap PR is merged,
+  `docker compose up -d engine` from the main tree (old spec) conflicts
+  with the standalone container on the name `jarvis-engine` — merge the
+  PR promptly, then formalize as above.
+- **Rollback asymmetry**: after a rollback, prometheus still targets
+  `jarvis-engine:8080` while the old engine serves 11434 — engine
+  metrics are missing until the PR is reverted; the brain itself works.
+- **Watchdog**: probes the keyless `/health` and re-arms a dead brain
+  with `docker start/restart jarvis-engine` (by container name, so it
+  drives whichever engine holds the name); only when the container is
+  *missing* does it fall to `docker compose start engine`, which starts
+  whatever the main-tree compose says (the old engine pre-merge).
+- No image input: `VISION=off`, so a round that tries to Read an image
+  fails ("image input is not supported") — same as the dense brain.
+- **No `engine` DNS alias (pre-2026-12-09)**: `engine_cutover` starts the
+  container with plain `docker run --name jarvis-engine`, which registers
+  only that name — compose services configured with `http://engine:11434`
+  got `dial tcp: lookup engine ... server misbehaving` (jarvis-chat
+  "brain stumbled", 2026-12-09). The script now passes
+  `--network-alias engine`; consumers should still use the canonical
+  `http://jarvis-engine:8080` + Bearer key (see specs/chat.md).

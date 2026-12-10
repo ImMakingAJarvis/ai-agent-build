@@ -50,10 +50,13 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
 ## Configuration
 
-- Compose env: `ENGINE_URL`, `IGPU_URL`, `RABBITMQ_URL`,
+- Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
+  `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `RABBITMQ_URL`,
   `WORKER_MODELS_FILE=/config/models.yaml`, `WORKER_PROMPTS_DIR`,
   `WORKER_REPO_ROOT`, `DASHBOARD_ADDR`; `env_file: agent.env`.
-- Mounts the repo's `config/`, `prompts/` and the repo itself read-only.
+- Mounts the repo's `config/`, `prompts/` and the repo itself read-only,
+  plus the brain key file at `/opt/strata-key/strata-api-key` (host
+  `/var/lib/jarvis/engine`, ro).
 - The registry may also carry the optional M6.1 fields `load_seconds`,
   `capabilities`, `arch`, `kv_type`, `tool_protocol` and `start`/`stop`;
   start/stop are the commands the runtime's suspend/resume (M6.2) will run.
@@ -61,6 +64,14 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
   (card m6-5f): a shell command the worker runs in the request's
   `out_dir` after the main step succeeds — the semantics live in
   docs/event-driven.md, "Capability envelope (v2)".
+- Brave web search access (job chat-1796887801-645f): `BRAVE_API_KEY`
+  arrives via `env_file: agent.env` (a mirror of the dashboard secret
+  `Brave-API-key`, picked up on the next container recreate), and the
+  secret store is mounted at
+  `~/.local/share/jarvis/secrets/` (`HOME=/home/agent`), readable with
+  `internal/secrets.Store` — the same file `jarvis-secrets get` reads on
+  the host. Nothing in the worker uses it yet; this is access, not a
+  feature.
 
 ## Data
 

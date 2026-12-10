@@ -670,7 +670,8 @@
   <p><a href="/map" style="color:#c9a0ff;font-weight:600">System map</a>
      &nbsp;&middot;&nbsp; <a href="/logs" style="color:#8cf">Engine status &amp; logs</a>
      &nbsp;&middot;&nbsp; <a href="/secrets" style="color:#8cf">Secrets</a>
-     &nbsp;&middot;&nbsp; <a href="/benchmarks" style="color:#8cf">MoE benchmarks</a></p>
+     &nbsp;&middot;&nbsp; <a href="/benchmarks" style="color:#8cf">MoE benchmarks</a>
+     &nbsp;&middot;&nbsp; <a href="/kafka" style="color:#c9a0ff;font-weight:600">Kafka queues</a></p>
   <div id="status" hx-get="/html/lightweight" hx-trigger="load, every 5s" hx-swap="innerHTML">
     <div class="empty-state">Loading queue status&hellip;</div>
   </div>
@@ -678,18 +679,7 @@
   <div id="machine-section" hx-get="/html/machine" hx-trigger="load, every 5s" hx-swap="innerHTML">
     <div class="section"><div class="section-title">Machine</div><div class="empty-state">Loading&hellip;</div></div>
   </div>
-  <!-- Kafka shadow: phase-1 dual-write mirror parity (AMQP tap → Kafka). -->
-  <div id="kafka-shadow-section" hx-get="/html/kafka-shadow" hx-trigger="load, every 60s" hx-swap="innerHTML">
-    <div class="section"><div class="section-title">Kafka shadow</div><div class="empty-state">Loading&hellip;</div></div>
-  </div>
-  <!-- Kafka queues: topics/depth/lag from the Admin API (plan §4). -->
-  <div id="kafka-queues-section" hx-get="/html/kafka-queues" hx-trigger="load, every 30s" hx-swap="innerHTML">
-    <div class="section"><div class="section-title">Kafka queues</div><div class="empty-state">Loading&hellip;</div></div>
-  </div>
-  <!-- Kafka history: per-topic record table with click-through payload. -->
-  <div id="kafka-history-section" hx-get="/html/kafka-history" hx-trigger="load" hx-swap="innerHTML">
-    <div class="section"><div class="section-title">Kafka history</div><div class="empty-state">Loading&hellip;</div></div>
-  </div>
+  <!-- Kafka lists (shadow parity, queues, history) moved to /kafka. -->
   <div id="jobs-section" hx-get="/html/jobs-section" hx-trigger="load" hx-swap="innerHTML">
     <div class="section"><div class="section-title">Cost Tracking</div><div class="empty-state">Loading&hellip;</div></div>
   </div>

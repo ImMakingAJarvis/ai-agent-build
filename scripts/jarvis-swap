@@ -88,6 +88,10 @@ STATE="$HOME/.local/state/jarvis"
 LOG="$STATE/swap.log"
 WINDOW_STATE="${SWAP_WINDOW_STATE:-$STATE/swap-window.json}"
 BRAIN_URL="${SWAP_BRAIN_URL:-http://127.0.0.1:11434}"
+# Strata gates /v1/* (and /metrics) with a Bearer key; api_check sends it
+# when the key file exists. The old llama.cpp engine ignores auth, so a
+# missing file simply means "no header" and the rollback path still works.
+BRAIN_KEY_FILE="${SWAP_BRAIN_KEY_FILE:-/var/lib/jarvis/engine/strata-api-key}"
 BRAIN_UNIT="${SWAP_BRAIN_UNIT:-jarvis-engine}"
 BRAIN_START_CMD="${SWAP_BRAIN_START_CMD:-docker start}"
 BRAIN_STOP_CMD="${SWAP_BRAIN_STOP_CMD:-docker stop}"
@@ -295,14 +299,20 @@ wait_art_loaded() {
 # api_check — the S3.3 pattern from scripts/engine-switch: a real completion
 # must come back, not just a /health 200.
 api_check() {
-  local resp
+  local resp auth=()
   if [[ "$DRY_RUN" == 1 ]]; then
     log "[DRY-RUN] would run API check against $BRAIN_URL"
     return 0
   fi
+  # Strata (2026-12-08 cutover) answers /v1/* with 401 unless the Bearer
+  # key is sent; the key lives in a 0600 host file (never in argv/env of
+  # the caller — read it here). llama.cpp rollback ignores the header.
+  if [[ -r "$BRAIN_KEY_FILE" ]]; then
+    auth=(-H "Authorization: Bearer $(tr -d '[:space:]' < "$BRAIN_KEY_FILE")")
+  fi
   log "API check: sending a 8-token completion to the brain ..."
   resp=$(curl -sf -m 60 -X POST "$BRAIN_URL/v1/chat/completions" \
-    -H 'Content-Type: application/json' \
+    -H 'Content-Type: application/json' "${auth[@]}" \
     -d '{"model":"test","messages":[{"role":"user","content":"Say ok in one word."}],"max_tokens":8}' 2>&1) \
     || { log "ERROR: API check failed (curl): ${resp:0:200}"; return 1; }
   if printf '%s' "$resp" | grep -q '"choices"'; then

@@ -149,59 +149,52 @@ services:
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
 
   # ---------------- the brain ----------------
-  # llama.cpp server (pinned b11815 build in /opt/jarvis-engine, installed by
-  # scripts/install_engine.sh). The binary is bind-mounted, not baked into the
-  # image: it links glibc 2.43 (Ubuntu 26.04) plus the CUDA 13.1 toolkit libs,
-  # so the image is a minimal ubuntu:26.04 runtime and the toolkit libs are
-  # bind-mounted (see docker/engine/Dockerfile).
+  # Strata engine (GGUF-native, MoE-only) serving Qwen4-35B-A3B UD-IQ4_XS
+  # with the MTP draft layer (DRAFTING=mtp) — the MoE brain decision of
+  # 2026-12-08 (job chat-1796789476-a410; see docs/engine-choice.md).
+  # The model is downloaded once from Hugging Face into /mnt/ssd1t/strata-brain
+  # (bind-mounted at /data; ~50 GB with prepared packs) and stays there across
+  # restarts — the SSD keeps / off the edge (the 4090 box runs at ~95% of /).
+  # Non-MOE engines stay on llama.cpp: engine-voice (11436) and engine-igpu (11435).
+  # The Bearer API key lives OUTSIDE the repo at
+  # /var/lib/jarvis/engine/strata-api-key (0600), bind-mounted read-only;
+  # every client that talks to :11434 sends it (agent-local, health_check,
+  # voice_service, ...). /health and /metrics are keyless.
+  # Rollback: git revert this block + `docker compose up -d engine` — the
+  # old llama.cpp 27B weights are still at
+  # /opt/jarvis-engine/models/jarvis-brain.gguf (engine-voice uses them).
   engine:
-    build:
-      context: .
-      dockerfile: docker/engine/Dockerfile
-    image: jarvis/engine:local
+    image: ghcr.io/niko1221/strata:0.2.29-cuda13
     container_name: jarvis-engine
     restart: unless-stopped
-    # agent's uid on the host: keeps files created in the slot dir
-    # agent-owned (uid 1001) so host-side tooling can read them. Slot
-    # snapshots now live in tmpfs (/dev/shm/jarvis-slots, seen here as
-    # /var/lib/jarvis/slots-ram); the durable copy is written by loopd. This
-    # container is the only brain deployment — no native brain unit exists.
-    user: "1001:1001"
     runtime: nvidia
     # nvidia-container-runtime in CDI "auto" mode injects nothing unless a
     # device is requested — this env var selects all GPUs.
     environment:
       NVIDIA_VISIBLE_DEVICES: "all"
-      # CUDA 13.1 toolkit libs (cudart/cublas .so.13) bind-mounted below
-      LD_LIBRARY_PATH: /usr/local/cuda-13.1/lib64
+      FAMILY: qwen4-35b-a3b
+      MODEL: UD-IQ4_XS
+      CONTEXT: 128k
+      KV: q4_0
+      DRAFTING: mtp
+      VISION: off
+      TUNE: skip
+      PORT: "8080"
+      API_KEY_FILE: /opt/strata-key/strata-api-key
     shm_size: "16gb"
     ports:
-      - "127.0.0.1:11434:11434"
+      - "127.0.0.1:11434:8080"
     volumes:
-      - /opt/jarvis-engine:/opt/jarvis-engine:ro
-      - /usr/local/cuda-13.1/lib64:/usr/local/cuda-13.1/lib64:ro
-      - /dev/shm/jarvis-slots:/var/lib/jarvis/slots-ram
-    # --host 0.0.0.0: llama-server defaults to 127.0.0.1, which inside the
-    # container is unreachable from the host-side port mapping.
-    command:
-      [ "-m", "/opt/jarvis-engine/models/jarvis-brain.gguf",
-        "--host", "0.0.0.0",
-        "--port", "11434",
-        "--parallel", "2",
-        "--ctx-size", "131072",
-        "--kv-unified",
-        "--jinja",
-        "--chat-template-file", "/opt/jarvis-engine/templates/qwen3.8-chat-template.jinja",
-        "--cache-type-k", "q4_0",
-        "--cache-type-v", "q4_0",
-        "--slot-save-path", "/var/lib/jarvis/slots-ram",
-        "--metrics",
-        "--log-disable" ]
-    # --metrics: expose the engine's Prometheus endpoint at /metrics
-    # (llamacpp:* counters — prompt/generation tokens, decode seconds,
-    # live tok/s gauges). Prometheus scrapes it in the "llama_engine"
-    # job; it counts ALL traffic to the engine (chat, agent, jobs),
-    # not just the worker's queue jobs.
+      - /mnt/ssd1t/strata-brain:/data
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
+    # The entrypoint runs `strata launch --no-tui --access lan --port 8080
+    # --data-dir /data/Strata-data` with the env above mapped to flags
+    # (FAMILY/MODEL/CONTEXT/KV/DRAFTING/TUNE). The engine answers ONE
+    # request at a time on this card — --parallel is deliberately not set.
+    # /metrics stays keyless, so the prometheus "llama_engine" scrape of
+    # jarvis-engine:8080 (the internal port; 11434 is only the host-side
+    # loopback mapping above) keeps working — metric names are strata:*,
+    # not llamacpp:* (token-ledger folds whatever it finds).
 
   # ---------------- the call engine (port 11436) ---------------------------
   # The voice-call takeover: the SAME 27B GGUF as the brain in its own
@@ -447,7 +440,12 @@ services:
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
-      ENGINE_URL: http://engine:11434
+      # Strata brain (2026-12-08): standalone container `jarvis-engine`
+      # (internal port 8080) until the swap PR formalizes it into compose;
+      # the service name `engine` does not resolve. /v1/* is Bearer-gated —
+      # the key is mounted below and named by ENGINE_AUTH_FILE.
+      ENGINE_URL: http://jarvis-engine:8080
+      ENGINE_AUTH_FILE: /opt/strata-key/strata-api-key
       RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       DASHBOARD_ADDR: dashboard:8080
       # NoBrakes flag store (!automode / !fullauto) + job live streams.
@@ -490,6 +488,9 @@ services:
       # loopd bearer token for runtime chat (LOOPD_TOKEN_FILE): same
       # source file and :ro mechanism as the loopd service's own mount.
       - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/secrets/loopd-token:ro
+      # Strata brain's Bearer key (2026-12-08 swap) for brain /v1/* calls;
+      # the llama.cpp rollback engine ignores it.
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
 
   # ---------------- PR review queues (Job 12a, docs/pr-review-build-plan.md)
   # The reviewers run the claude CLI against the Anthropic API — they never
@@ -621,7 +622,11 @@ services:
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
-      ENGINE_URL: http://engine:11434
+      # Strata brain (2026-12-08): container name + internal port 8080
+      # (see the chat service); ENGINE_AUTH_FILE names the Bearer key the
+      # machine panel's /v1/models probe sends.
+      ENGINE_URL: http://jarvis-engine:8080
+      ENGINE_AUTH_FILE: /opt/strata-key/strata-api-key
       # Machine panel (GET /html/machine): the iGPU helper is its own
       # container (jarvis-engine-igpu, port 11435), art and the nvidia
       # exporter are compose services.
@@ -642,6 +647,9 @@ services:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      # Strata brain's Bearer key (2026-12-08 swap), read by the machine
+      # panel's engine probe (ENGINE_AUTH_FILE).
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
 
   ha:
     build:
@@ -663,13 +671,20 @@ services:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
       HA_MQTT_URL: mqtt://rabbitmq:1883
-      HA_ENGINE_URL: http://engine:11434
+      # Strata brain (2026-12-08): container name + internal port 8080; the
+      # loaded-model sensor's /v1/models probe sends the Bearer key
+      # (ENGINE_AUTH_FILE, mounted below).
+      HA_ENGINE_URL: http://jarvis-engine:8080
+      ENGINE_AUTH_FILE: /opt/strata-key/strata-api-key
       RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
     volumes:
       - /usr/bin/nvidia-smi:/usr/bin/nvidia-smi:ro
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      # Strata brain's Bearer key (2026-12-08 swap) for the loaded-model
+      # sensor's /v1/models probe (ENGINE_AUTH_FILE).
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
 
   # ---------------- voice (STT -> brain -> TTS, ports 8100 + 8443) -------
   # Code is the pinned deploy point /opt/jarvis-voice (see its DEPLOYED_FROM).
@@ -699,7 +714,9 @@ services:
       # voice_prompts/jarvis.txt) — Nathan's voice-natural-tts ask. glados is
       # the sarcastic GLaDOS persona (EmmaNeural, -10% rate) — kept as a profile.
       JARVIS_VOICE: jarvis
-      OLLAMA_URL: http://engine:11434
+      # Strata brain (2026-12-08): container name + internal port 8080;
+      # voice_service.py sends the Bearer key (mounted below) on /v1/*.
+      OLLAMA_URL: http://jarvis-engine:8080
       MEMORY_URL: http://memory:8101
       # While the worker is deep in a job the 4090 brain is saturated, so
       # conversation LLM calls route to the iGPU helper engine instead —
@@ -713,6 +730,10 @@ services:
       RUNTIME_TOKEN_FILE: /run/secrets/loopd-token
     volumes:
       - /opt/jarvis-voice:/opt/jarvis-voice
+      # Strata brain's Bearer key (2026-12-08 swap): the voice service reads
+      # /opt/strata-key/strata-api-key for brain /v1/* calls (llama.cpp
+      # engines ignore it, so the iGPU fallback and rollback are unaffected).
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
       - /home/agent/.cache/huggingface:/home/agent/.cache/huggingface:ro
       # "Worker busy" signal: each job's state.json (status: running while
       # the agent round is in progress).
@@ -778,7 +799,10 @@ services:
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
-      ENGINE_URL: http://engine:11434
+      # Strata brain (2026-12-08): container name + internal port 8080;
+      # /v1/* is Bearer-gated — key mounted below, named by ENGINE_AUTH_FILE.
+      ENGINE_URL: http://jarvis-engine:8080
+      ENGINE_AUTH_FILE: /opt/strata-key/strata-api-key
       # The iGPU helper is a different container from the brain, on its own
       # port — the worker routes the registry's host-local 11435 endpoint
       # here instead of collapsing it into the brain (cmd/worker).
@@ -802,6 +826,9 @@ services:
       - /home/agent/ai-agent-build/config:/config:ro
       - /home/agent/ai-agent-build/prompts:/prompts:ro
       - /home/agent/ai-agent-build:/repo:ro
+      # Strata brain's Bearer key (2026-12-08 swap) for brain /v1/* calls
+      # (plan worker, LLM sub-tasks); the llama.cpp rollback ignores it.
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
 
   wake-queue:
     build:
@@ -1265,7 +1292,8 @@ services:
   # are bind-mounted from /opt/jarvis-igpu; Ollama names in requests
   # resolve through the host's Ollama store (read-only, no copies).
   # Engines for `bench: live` are reached by container name on the
-  # compose net (default http://jarvis-engine:11434, the brain).
+  # compose net (default http://jarvis-engine:8080, the Strata brain;
+  # its /v1/* is Bearer-gated — key mounted below, ENGINE_AUTH_FILE).
   bench-worker:
     build:
       context: .
@@ -1283,10 +1311,14 @@ services:
       # shared pool — it can never take the brain's VRAM
       RESOURCED_URL: http://host.docker.internal:9104
       CAPABILITIES_FILE: /etc/jarvis/capabilities.yaml
+      # Strata brain's Bearer key for `bench: live` (benchmark_q6.py reads
+      # it); keyless engines (the iGPU helper) ignore the header.
+      ENGINE_AUTH_FILE: /opt/strata-key/strata-api-key
     group_add: ["44", "990"]   # video, render (for /dev/dri, like engine-igpu)
     volumes:
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
       - /opt/jarvis-igpu:/opt/jarvis-igpu:ro
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
       - /usr/share/ollama/.ollama/models:/usr/share/ollama/.ollama/models:ro
       - ./config/capabilities.yaml:/etc/jarvis/capabilities.yaml:ro
     devices:
@@ -1296,6 +1328,12 @@ services:
   prometheus:
     image: prom/prometheus:v2.53.0
     container_name: jarvis-prometheus
+    # 1001 (the agent user) so the read-only strata key mount (0600
+    # agent:agent) is readable for the scrape's credentials_file. The
+    # prometheus_data volume is chowned to 1001 to match (one-off:
+    # docker run --rm -v ai-agent-build_prometheus_data:/d alpine
+    # chown -R 1001:1001 /d).
+    user: "1001:1001"
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
     ports:
@@ -1310,11 +1348,15 @@ services:
         "--web.listen-address=0.0.0.0:9090" ]
     volumes:
       - ./docker/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Strata gates /metrics with the Bearer key; the scrape config reads
+      # it from this read-only mount (credentials_file).
+      - /var/lib/jarvis/engine/strata-api-key:/etc/strata-key/strata-api-key:ro
       - prometheus_data:/prometheus
 
   # Persistent all-time token totals (see docs/services.md): polls the
-  # engines' llamacpp:* counters, folds restarts into a never-resetting
-  # cumulative kept in a host state dir, exposes :9102 for Prometheus.
+  # engines' token counters (llamacpp:* / vllm:*), folds restarts into a
+  # never-resetting cumulative kept in a host state dir, exposes :9102
+  # for Prometheus.
   token-ledger:
     build:
       context: .
@@ -1330,8 +1372,13 @@ services:
       # Both engines over the compose network (pinned container_name, which
       # survives container recreation): the brain container and the iGPU
       # helper's own container on its own port.
-      ENGINES: "brain=http://jarvis-engine:11434,igpu=http://jarvis-engine-igpu:11435"
+      # Strata brain (2026-12-08): internal port 8080 (prometheus scrapes
+      # the same target). Strata gates /metrics with the Bearer key, so
+      # the ledger sends it (models.AuthKey; llama.cpp engines ignore it).
+      ENGINES: "brain=http://jarvis-engine:8080,igpu=http://jarvis-engine-igpu:11435"
+      ENGINE_AUTH_FILE: "/etc/strata-key/strata-api-key"
     volumes:
+      - /var/lib/jarvis/engine/strata-api-key:/etc/strata-key/strata-api-key:ro
       - /home/agent/.local/share/jarvis/token-ledger:/state
 
   # resourced (VRAM/RAM ledger + lease broker + swap-window controller,

@@ -1,6 +1,6 @@
 # Brain swap — the photo-window runbook
 
-How the Jarvis brain (27B, llama.cpp, `127.0.0.1:11434`) gets out of the
+How the Jarvis brain (Strata, qwen4-35b-a3b MoE, `127.0.0.1:11434`) gets out of the
 way of photo generation, and comes back picking up right where it left
 off. Tooling: `scripts/jarvis-swap` (installed at `/usr/local/bin/
 jarvis-swap`). A short version of the protocol lives in the agent's
@@ -10,7 +10,7 @@ modes.
 
 ## Why this exists
 
-The 4090 has 24.5 GB. The brain holds ~17.6 GB of it. The art service
+The 4090 has 24.0 GB. The Strata brain holds ~22.6 GB of it (~1.4 GB free). The art service
 (Z-Image-Turbo, `127.0.0.1:8120`) and the t2i bench
 (`127.0.0.1:8121`) refuse to generate until **12 GB is free**
 (`min_free_mb: 12000`, `vram_wait_s: 90` on `/health`). So photo work can
@@ -105,7 +105,10 @@ Then the window controller carries it (no brain required):
 7. When the batch drains, the window controller runs `jarvis-swap in`: closes the
    window, stops art+bench, starts the brain container, waits up to 15 min
    for `/health`, runs the API check (a real completion must come back,
-   not just a 200), resumes the loop's model (below), notifies Discord.
+   not just a 200; it sends the Strata Bearer key from
+   `/var/lib/jarvis/engine/strata-api-key` when that file exists — the
+   old llama.cpp engine ignores it), resumes the loop's model (below),
+   notifies Discord.
 8. Next brain round: read `notes/brain-handoff.md`, and for each job in
    the window read its continuation (`jobs/<id>/continuation.md`) — the
    durable record; do "First thing on return", verify the photo results,

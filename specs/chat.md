@@ -53,9 +53,13 @@ running round's inbox with a 👍 and is never answered by the chatbot.
 
 ## Configuration
 
-- Compose env: `ENGINE_URL`, `FALLBACK_ENGINE_URL`, `FALLBACK_MODEL`,
+- Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
+  `ENGINE_AUTH_FILE` (its Bearer key — Strata gates /v1/*),
+  `FALLBACK_ENGINE_URL`, `FALLBACK_MODEL`,
   `MEMORY_URL`, `JARVIS_REDIS`, `RABBITMQ_URL`, `ART_URL`,
   `ART_GALLERY_URL` (must be the LAN IP), `DASHBOARD_ADDR`, `JARVIS_CONF`.
+- Brain key file mounted at `/opt/strata-key/strata-api-key` (host
+  `/var/lib/jarvis/engine`, ro).
 - `env_file: ~/.config/jarvis/agent.env`; bot token in `discord.env`.
 - `LOOPD_URL` (compose: `http://jarvis-loopd:9110`) and
   `LOOPD_TOKEN_FILE` (compose: `/run/secrets/loopd-token`, bind-mounted
@@ -64,6 +68,11 @@ running round's inbox with a 👍 and is never answered by the chatbot.
   `POST /v1/chat` first at chat priority; any failure falls back to the
   engine through the `id_slot` pin (`CHAT_SLOT_ID`, default 1)
   unchanged (cards m5-5j, m5-5l). Unset, the bot is engine-only.
+- `BRAVE_API_KEY` (the `web_search` builtin, job chat-1796887801-645f):
+  resolved env-first (`agent.env` mirrors the dashboard secret), then from
+  the mounted secret store `~/.local/share/jarvis/secrets/Brave-API-key`.
+  No key → the builtin falls back to DuckDuckGo + Wikipedia. The key is
+  never logged, never printed by the daemon.
 - `pid: host` + procps in the image so the agent-run liveness check sees
   host processes.
 
@@ -90,6 +99,14 @@ double enqueues, 2026-10-28 PR #108).
 Then a real DM: a daemon command gets its confirmation, a plain question
 gets a reply.
 
+Brave web search (key + network path + parser from inside the container):
+
+    docker exec jarvis-chat /usr/local/bin/app -brave-check "test query"
+
+Exit 0 prints web results; exit 1 means no key (check `BRAVE_API_KEY` in
+the container env or the secret-store mount) or the API call failed. The
+diagnostic never prints the key.
+
 ## Failure modes
 
 Most of its breakages were host assumptions that do not hold in the
@@ -103,3 +120,11 @@ container:
   unknown" (2026-11-17, PR #256). Hermes `enqueue_job` still reports
   success without a queue connection (noted in PR #256).
 - Stale image turned `!fullauto on` into a job (2026-11-04).
+- Stale container after the Strata cutover (2026-12-09): a chat container
+  created before ea3abf7 kept `ENGINE_URL=http://engine:11434`, and the
+  `engine` DNS name stopped existing when engine_cutover started Strata
+  with plain `docker run` → every LLM reply failed with
+  `lookup engine ... server misbehaving` → "my brain stumbled". Fix is a
+  redeploy (`docker compose build chat && docker compose up -d chat`)
+  from a compose that sets `ENGINE_URL=http://jarvis-engine:8080` +
+  `ENGINE_AUTH_FILE`; `docker restart` keeps the old env.

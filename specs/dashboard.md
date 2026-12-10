@@ -39,7 +39,7 @@ drag to reorder, edit, photo band), **Workers** (per-driver: what each model
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 Talk box and Stop, machine panel (loaded models, swap window, VRAM), the
-Kafka shadow parity tile, kanban board + comments, plan upload, dead
+Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), MoE benchmarks, and the **System map**
 (`/map`), drawn from `specs/`. The agent-jobs panel with live
 human-readable logs is retired (card m9-6f): loopd's `/ui/` and
@@ -48,7 +48,9 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 ## Interfaces
 
 - Pages: `/`, `/jobs/{id}`, `/logs`, `/kanban`, `/secrets`,
-  `/benchmarks`, `/map`.
+  `/benchmarks`, `/map`, `/kafka` (the Kafka lists — shadow parity,
+  queues, history — moved off the main page here on the owner's ask,
+  2026-12-09; the main page keeps a "Kafka queues" nav link).
 - **Retired (card m9-6f): the "Agent Jobs" section.** loopd's web UI at
   `/ui/` replaced it — the running and parked jobs, their logs and their
   approvals live at `http://<loopd>/ui/` and `http://<loopd>/ui/task/{id}`
@@ -77,11 +79,15 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 
 ## Configuration
 
-- Compose env: `ENGINE_URL`, `IGPU_URL`, `ART_URL`, `JARVIS_REDIS`,
+- Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
+  `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `ART_URL`,
+  `JARVIS_REDIS`,
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
   `RESOURCED_URL`, `JARVIS_CONF`;
   `env_file: agent.env`; `extra_hosts: host.docker.internal:host-gateway`.
+- Brain key file mounted at `/opt/strata-key/strata-api-key` (host
+  `/var/lib/jarvis/engine`, ro).
 - Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
   (kshadow's bind-mounted `/data`); `KSHADOW_STATE` overrides.
 - Templates and specs are embedded at build time — a template or spec
@@ -104,6 +110,7 @@ container runs.
 ## Verify live
 
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/
+    curl -s http://111.1.2.27:8080/api/state | grep -o '"rabbitmq_healthy":[a-z]*'
     curl -s http://111.1.2.27:8080/api/map | head -c 200
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
     curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200
@@ -119,8 +126,26 @@ Open the changed page from another device on the LAN.
   render (fixed 2026-11-05, PR #169).
 - RabbitMQ connection was never started, silently disabling queue views
   (fixed 2026-11-08, EVB-10).
+- A dead AMQP link was reported as "RabbitMQ unreachable" forever (fixed
+  2026-12-09): `queue.Conn.IsClosed` only reports a close *we* initiated,
+  so after a broker restart or network blip every path guarded by it kept
+  poking the dead channel — `getQueueDepths` skipped all failed inspects
+  and returned `(nil, nil)` (empty queues, no log line), and nothing ever
+  reconnected; only a dashboard restart helped. All rabbit paths now go
+  through `Server.rabbit()`, which reconnects a `Dead()` connection in
+  place, lazily starts one when `StartRabbitMQ` failed at boot, and
+  `getQueueDepths` surfaces a total inspect failure as an error. Live
+  check: `curl -s http://111.1.2.27:8080/api/state` →
+  `"rabbitmq_healthy": true`, and `rabbitmqctl list_connections` shows a
+  connection from the dashboard's IP.
 - `renderSection` swallowed the `ExecuteTemplate` error (bare 500, no
   log) and a handler once passed an un-called closure as the template
   data — "can't evaluate field At in type func() interface {}"
   (2026-11-22). The render error now goes to stderr; pass the data map
   itself, never a closure.
+- The dashboard container has no docker CLI and no docker socket, so
+  `docker inspect`-based status can never work in it — the `/logs` page
+  status bar was permanently "unknown" until 2026-12-09, when it became
+  health-probe based (model/context/loaded parsed from the engine's
+  `/health`). Do not re-add container-state probing without mounting the
+  socket (root-equivalent; not planned).
