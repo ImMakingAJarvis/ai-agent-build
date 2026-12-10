@@ -224,6 +224,16 @@ func main() {
 					return
 				}
 
+				// !opus / !opusfix queue a job for the Opus worker (opus.go):
+				// the owner picked the model when they sent it, so the job
+				// goes straight into the store, tagged opus-direct. Like
+				// !igpu it needs no local engine and no model call, so it is
+				// handled even while a checkpoint question is open; agent-run
+				// dispatches the tagged job on Opus without asking again.
+				if handleOpus(d, in) {
+					return
+				}
+
 				// Skip while a checkpoint question is open.
 				if _, err := os.Stat(confDir + "/ask-open"); err == nil {
 					return
