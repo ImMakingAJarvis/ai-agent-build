@@ -1,24 +1,20 @@
 # Local brain (stage 2)
 
 ## What was installed
-- **Ollama 0.40.7** via `scripts/install_ollama.sh` — **disabled** (superseded by the llama.cpp engine container; both want `localhost:11434`; kept as a host rollback option, docs/services.md). Its systemd drop-in `/etc/systemd/system/ollama.service.d/jarvis.conf` (`OLLAMA_KEEP_ALIVE=-1`, `OLLAMA_FLASH_ATTENTION=1`) is inert while Ollama is off.
-- **llama.cpp server** (docker compose service `engine`, container `jarvis-engine`) runs the brain model from a GGUF file at `/opt/jarvis-engine/models/jarvis-brain.gguf`, bind-mounted read-only. Defined in `docker-compose.yml` with `--ctx-size 131072`, `--parallel 2`, `--kv-unified`, and q4_0 cache types. This is the **only brain deployment** — the old host `jarvis-engine` systemd unit was removed 2026-11-06 (PR #184).
-- Model `jarvis-brain`, created from `models/brain.Modelfile` (`FROM qwen3.8:27b`, `num_ctx 131072`, `num_gpu 999`).
-- `~/.config/jarvis/local.env`:
-  ```
-  LOCAL_MODEL=jarvis-brain
-  LOCAL_CODER_MODEL=
-  ```
+- **Ollama 0.40.7** via `scripts/install_ollama.sh` — **disabled** (superseded by the engine container — Strata since 2026-12-08; both want `localhost:11434`; kept as a host rollback option, docs/services.md). Its systemd drop-in `/etc/systemd/system/ollama.service.d/jarvis.conf` (`OLLAMA_KEEP_ALIVE=-1`, `OLLAMA_FLASH_ATTENTION=1`) is inert while Ollama is off.
+- **Strata server** (docker compose service `engine`, container `jarvis-engine`) runs the brain since the 2026-12-08 cutover (`scripts/engine_cutover`): image `ghcr.io/niko1221/strata:0.2.29-cuda13`, model `qwen4-35b-a3b-ud-iq4_xs` from the on-disk store `/mnt/ssd1t/strata-brain`, published on `127.0.0.1:11434` (container port 8080), 128K context, q4_0 KV cache, MTP drafting, vision off. `/v1/*` and `/metrics` require `Authorization: Bearer $(cat /var/lib/jarvis/engine/strata-api-key)`; `/health` is keyless. The previous llama.cpp server (GGUF at `/opt/jarvis-engine/models/jarvis-brain.gguf`) is the rollback path — that GGUF stays in place. This is the **only brain deployment** — the old host `jarvis-engine` systemd unit was removed 2026-11-06 (PR #184). Canonical facts: `docs/engine-choice.md` and `specs/engine.md`; live state: `jarvis-stack-status`.
+- *(Historical)* the old llama.cpp/Ollama brain ran `jarvis-brain` (`FROM qwen3.8:27b` dense 27B, Q4_K_M) from a GGUF. Strata cannot run it — its architecture set is closed (dense qwen3.8-27B GGUF is out; PR #330).
+- `~/.config/jarvis/local.env`: `scripts/engine_cutover` rewrites `LOCAL_MODEL` there to the Strata model name (`qwen4-35b-a3b-ud-iq4_xs`); `LOCAL_CODER_MODEL=` stays empty.
 - `scripts/agent-local` now sets `CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072` (override with `LOCAL_CONTEXT_TOKENS` in local.env). Without it Claude Code assumes a 200k window for the unknown model name and would not compact before overflowing. It also resolves its own path for `check`. The copy in `/usr/local/bin` was refreshed from the repo.
 
 ## Models and why
-- **Brain: qwen3.8:27b** (dense 27B, Q4_K_M, ~16.5 GB, vision/tools/thinking, 256K native). Runs at Q4_K_M with a 128K context (~20.4 GB VRAM; 256K halves decode speed, see docs/benchmarks/qwen38-27b-q4-128k-256k.md). The GGUF is `Qwen3.8-27B-UD-Q4_K_M.gguf` from `unsloth/Qwen3.8-27B-GGUF`. The earlier Q6_K build is kept as `jarvis-brain.gguf.bak.q6`; the older Qwen 3.6 Q4 as `jarvis-brain.gguf.bak.q4`.
-- **Coder recommendation: no separate coding model for now.** qwen3.8:27b is marketed for agentic coding, is already loaded, and a second model would need a 24 GB GPU swap (or a CPU-offloaded 80B-class model, `qwen3-coder-next`, which is much slower and is 8 months old). Start with the brain doing the coding (`LOCAL_CODER_MODEL=` empty). Revisit `qwen3-coder-next` only if the brain's code quality or speed proves insufficient in stage 3; then pull it after you agree.
+- **Brain: qwen4-35b-a3b-ud-iq4_xs** (MoE, ~35B total / A3B active, IQ4_XS). Loaded at ~22.6 GB of the 4090's 24.0 GB, 128K context, q4_0 KV cache, MTP drafting, vision off. Chosen in the 2026-12-08 Strata cutover (`docs/engine-choice.md`); the previous dense qwen3.8:27b Q4_K_M brain (~16.5 GB, see docs/benchmarks/qwen38-27b-q4-128k-256k.md) is the rollback via the GGUF above.
+- **Coder recommendation: no separate coding model for now.** The brain model is the agentic coder and is already loaded, and a second model would need a 24 GB GPU swap (or a CPU-offloaded 80B-class model, `qwen3-coder-next`, which is much slower and is 8 months old). Start with the brain doing the coding (`LOCAL_CODER_MODEL=` empty). Revisit `qwen3-coder-next` only if the brain's code quality or speed proves insufficient in stage 3; then pull it after you agree.
 
 ## Context and VRAM
-- The engine loads `models/qwen3.8-chat-template.jinja` (installed at `/opt/jarvis-engine/templates/`) via `--chat-template-file`. Claude Code compatibility: non-leading system messages render in place; jinja `reasoning_effort` values the template does not know (`unknown`, `max`, `auto`) clamp to `xhigh` instead of HTTP 500. Per-job effort is `off|low|medium|high` (`jarvis-jobs add|run -effort`, `enqueue --effort`). Coding defaults to medium; voice/chat send `chat_template_kwargs.enable_thinking=false`. `agent-local` maps that onto Claude Code `--effort` (never `--reasoning-effort`, which Claude 2.1 rejects) and `CLAUDE_CODE_EFFORT_LEVEL`; `off` sets `CLAUDE_CODE_DISABLE_THINKING=1`. `high`/`max` become jinja `xhigh`.
-- Context 131072 tokens (128K). `--ctx-size 131072` on the llama.cpp server. The context-guard hook measures the real prompt size before every tool call in a round and trims/blocks at 65/75/85% — `docs/context-window.md`.
-- `nvidia-smi`: ~18.5 GB of 24.5 GB used (about 6 GB headroom), decode ~48 tok/s (Q6_K was ~17 tok/s). Nothing else big should use the GPU while the brain is loaded.
+- Chat-template handling moved into the Strata engine (no `--chat-template-file`, no jinja file; engine config is env-driven — compose service `engine`: FAMILY, MODEL, CONTEXT, KV, DRAFTING, VISION, TUNE, PORT, API_KEY_FILE). Per-job effort is `off|low|medium|high` (`jarvis-jobs add|run -effort`, `enqueue --effort`). Coding defaults to medium; voice/chat send `chat_template_kwargs.enable_thinking=false`. `agent-local` maps that onto Claude Code `--effort` (never `--reasoning-effort`, which Claude 2.1 rejects) and `CLAUDE_CODE_EFFORT_LEVEL`; `off` sets `CLAUDE_CODE_DISABLE_THINKING=1`. `high`/`max` become jinja `xhigh`.
+- Context 131072 tokens (128K), set by the `CONTEXT` env on the compose `engine` service. The context-guard hook measures the real prompt size before every tool call in a round and trims/blocks at 65/75/85% — `docs/context-window.md`.
+- `nvidia-smi`: ~22.6 GB of the 4090's 24.0 GB used by the loaded brain (~1.4 GB headroom) — which is why photo work still needs the swap window (`docs/brain-swap.md`). Nothing else big should use the GPU while the brain is loaded. Live numbers: `jarvis-stack-status`.
 - Thinking is on by default for this model; that can be slow but helps decisions.
 
 ## Running it yourself
@@ -32,7 +28,7 @@ agent-local                    # interactive
 
 `agent-run` can run a stage-3 round on the 3B helper on the Ryzen iGPU
 (container `jarvis-engine-igpu`, port 11435, see docs/igpu-model-handler.md)
-instead of the 27B brain or the API. Pick **"IGPU model"** in the round
+instead of the Strata brain or the API. Pick **"IGPU model"** in the round
 checkpoint, or run a job directly:
 
 ```
