@@ -41,6 +41,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/moe"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/vllm"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/fixmem"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/instructions"
@@ -124,8 +125,14 @@ type deps struct {
 	// leaves fix memory off (fix_memory_enabled false).
 	fixMemory *fixmem.Store
 	// engineURL is the engine's base URL (card ELR-125): the overview's
-	// models come from its /v1/models.
+	// models come from its /v1/models. That is engine.vllm_url when the
+	// OpenAI-compatible backend is selected, engine.url otherwise.
 	engineURL string
+	// engineAPIKey is the Bearer credential for engineURL, read from
+	// engine.vllm_api_key_file at wiring time (empty when the file is
+	// unset or no key is required). engineModels sends it on its
+	// /v1/models fetch; the engine client carries it on every request.
+	engineAPIKey string
 	// eng is the engine newDeps built (card l3-7-wire-docs, L3.7): the
 	// llamacpp client, or the moe adapter wrapping it when the config
 	// declares a MoE split. The loop and the slot manager drive it; the
@@ -349,7 +356,18 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		}
 	}
 
-	var eng engine.Engine = llamacpp.New(cfg.Engine.URL).WithMLock(cfg.Engine.MLock)
+	// The primary engine: the OpenAI-compatible backend (vllm package)
+	// when engine.vllm_url is set — the Strata case, whose /v1/* routes
+	// sit behind a Bearer key read from engine.vllm_api_key_file — and
+	// the llama.cpp client otherwise. See buildPrimaryEngine.
+	vllmKey, err := readEngineAPIKey(cfg)
+	if err != nil {
+		return deps{}, fmt.Errorf("engine key file: %w", err)
+	}
+	eng, err := buildPrimaryEngine(cfg, vllmKey, newVLLMClient)
+	if err != nil {
+		return deps{}, fmt.Errorf("primary engine: %w", err)
+	}
 
 	// The MoE adapter (card l3-1-moe-adapter, wired by L3.7): when the
 	// config declares a MoE split, the engine the daemon drives is the
@@ -360,15 +378,23 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// loopd exits with the message.
 	var moeAdapter *moe.Adapter
 	if cfg.Engine.MoEVramMB > 0 || cfg.Engine.MoERamMB > 0 {
-		moeAdapter, err = moe.New(eng, moe.Split{
-			VramBytes: int64(cfg.Engine.MoEVramMB) << 20,
-			RamBytes:  int64(cfg.Engine.MoERamMB) << 20,
-		})
-		if err != nil {
-			return deps{}, fmt.Errorf("moe split: %w", err)
+		if cfg.Engine.VLLMURL != "" {
+			// The split describes the llama.cpp backend; an
+			// OpenAI-compatible engine owns its own placement, and
+			// wrapping it would advertise ExpertOffload the backend
+			// cannot do. Warn and drive the vllm client unwrapped.
+			log.Printf("loopd: engine.vllm_url set — ignoring the MoE split (it describes the llama.cpp backend)")
+		} else {
+			moeAdapter, err = moe.New(eng, moe.Split{
+				VramBytes: int64(cfg.Engine.MoEVramMB) << 20,
+				RamBytes:  int64(cfg.Engine.MoERamMB) << 20,
+			})
+			if err != nil {
+				return deps{}, fmt.Errorf("moe split: %w", err)
+			}
+			eng = moeAdapter
+			log.Printf("loopd: moe split vram=%dMB ram=%dMB", cfg.Engine.MoEVramMB, cfg.Engine.MoERamMB)
 		}
-		eng = moeAdapter
-		log.Printf("loopd: moe split vram=%dMB ram=%dMB", cfg.Engine.MoEVramMB, cfg.Engine.MoERamMB)
 	}
 
 	// The loop's private registry, served at /metrics — the same registry
@@ -853,7 +879,8 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		fixMemory:      fixMem,
 		eng:            eng,
 		rates:          rates,
-		engineURL:      cfg.Engine.URL,
+		engineURL:      engineBaseURL(cfg),
+		engineAPIKey:   vllmKey,
 		engineState:    &engineState{http: &http.Client{Timeout: 10 * time.Second}},
 		suspender:      suspender,
 		tiersClose:     tiersClose,
@@ -1274,6 +1301,9 @@ func (d deps) engineModels(ctx context.Context) []api.ModelInfo {
 		d.engineState.setErr(err)
 		return []api.ModelInfo{}
 	}
+	if d.engineAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+d.engineAPIKey)
+	}
 	resp, err := d.engineState.http.Do(req)
 	if err != nil {
 		d.engineState.setErr(err)
@@ -1300,6 +1330,54 @@ func (d deps) engineModels(ctx context.Context) []api.ModelInfo {
 		out = append(out, info)
 	}
 	return out
+}
+
+// readEngineAPIKey reads the Bearer credential for the OpenAI-compatible
+// engine from engine.vllm_api_key_file, trimmed of the trailing newline
+// key files conventionally carry. It returns "" when the path is unset
+// (the plain vLLM case: no credential), and fails when the path is set
+// but unreadable — a missing key file is a config error, not something
+// to paper over with an anonymous request that would 401 later.
+func readEngineAPIKey(cfg config.Config) (string, error) {
+	if cfg.Engine.VLLMAPIKeyFile == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(cfg.Engine.VLLMAPIKeyFile)
+	if err != nil {
+		return "", fmt.Errorf("read engine.vllm_api_key_file: %w", err)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// newVLLMClient builds the vllm client for url with the API key; it is
+// the injected seam buildPrimaryEngine tests drive.
+func newVLLMClient(url, apiKey string) *vllm.Client {
+	c := vllm.New(url)
+	c.APIKey = apiKey
+	return c
+}
+
+// buildPrimaryEngine returns the engine the daemon drives: the
+// OpenAI-compatible vllm client over engine.vllm_url (the Strata case;
+// apiKey is the Bearer credential readEngineAPIKey found, empty for an
+// unauthenticated server) when the URL is set, and the llama.cpp client
+// otherwise — the unchanged default. vllmNew is the constructor seam,
+// not used on the llama.cpp path.
+func buildPrimaryEngine(cfg config.Config, apiKey string, vllmNew func(url, apiKey string) *vllm.Client) (engine.Engine, error) {
+	if cfg.Engine.VLLMURL != "" {
+		return vllmNew(cfg.Engine.VLLMURL, apiKey), nil
+	}
+	return llamacpp.New(cfg.Engine.URL).WithMLock(cfg.Engine.MLock), nil
+}
+
+// engineBaseURL is the base URL the overview probes (card ELR-125): the
+// selected engine's — engine.vllm_url when the OpenAI-compatible
+// backend is wired, engine.url otherwise.
+func engineBaseURL(cfg config.Config) string {
+	if cfg.Engine.VLLMURL != "" {
+		return cfg.Engine.VLLMURL
+	}
+	return cfg.Engine.URL
 }
 
 // engineAlerts is the overview's alerts hook (card ELR-125, M4.8b): it

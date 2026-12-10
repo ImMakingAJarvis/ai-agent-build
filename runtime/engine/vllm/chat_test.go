@@ -239,3 +239,84 @@ func TestChatCloseStops(t *testing.T) {
 		t.Fatalf("goroutines leaked: %d after Close, base %d", n, base)
 	}
 }
+// TestChatAuthHeader: with APIKey set the chat request carries
+// "Authorization: Bearer <key>" (Strata's /v1/* require it); with an
+// empty APIKey the header is absent (vLLM's default).
+func TestChatAuthHeader(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL)
+	c.Model = "test-model"
+	c.APIKey = "test-key"
+	s, err := c.Chat(context.Background(), engine.ChatRequest{
+		Messages: []engine.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	s.Close()
+	if got != "Bearer test-key" {
+		t.Errorf("Authorization = %q, want %q", got, "Bearer test-key")
+	}
+
+	got = "unset"
+	c2 := New(srv.URL)
+	c2.Model = "test-model"
+	s, err = c2.Chat(context.Background(), engine.ChatRequest{
+		Messages: []engine.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat without key: %v", err)
+	}
+	s.Close()
+	if got != "" {
+		t.Errorf("Authorization = %q, want empty without APIKey", got)
+	}
+}
+
+// TestChatIgnoresReasoningContent: Strata streams reasoning_content
+// deltas beside the content deltas; the chunk parser decodes only
+// content, tool_calls and usage, so the reasoning deltas are ignored —
+// the stream yields the content chunks and a clean Done.
+func TestChatIgnoresReasoningContent(t *testing.T) {
+	srv, _, _ := serveFixture(t, "reasoning.sse")
+	c := New(srv.URL)
+	c.Model = "test-model"
+	s, err := c.Chat(context.Background(), engine.ChatRequest{
+		Messages: []engine.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	defer s.Close()
+
+	ch, err := s.Recv()
+	if err != nil {
+		t.Fatalf("Recv: %v", err)
+	}
+	if ch.Err != nil {
+		t.Fatalf("chunk error (reasoning delta misparsed?): %v", ch.Err)
+	}
+	if ch.Done {
+		t.Fatal("Done before the content delta")
+	}
+	if ch.Text != "OK" {
+		t.Errorf("text = %q, want %q (the reasoning delta must not surface)", ch.Text, "OK")
+	}
+	ch, err = s.Recv()
+	if err != nil {
+		t.Fatalf("Recv done: %v", err)
+	}
+	if !ch.Done || ch.Message == nil || ch.Message.Content != "OK" {
+		t.Fatalf("done chunk = %+v, want Done with content OK", ch)
+	}
+	if ch.PromptTokens != 7 || ch.OutputTokens != 1 {
+		t.Errorf("tokens = %d/%d, want 7/1", ch.PromptTokens, ch.OutputTokens)
+	}
+}

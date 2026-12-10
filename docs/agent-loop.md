@@ -559,11 +559,26 @@ so the config declares it (`engine.moe_vram_mb` / `engine.moe_ram_mb`)
 and the adapter reports it to the unified memory budget as two separate
 ledger entries — the VRAM-hot part with no fallback (it lives in the
 engine, not the page cache) and the RAM-pinned part with the model file
-on disk as its fallback. The **vLLM backend** (`runtime/engine/vllm`)
-speaks vLLM's OpenAI-compatible HTTP API; vLLM has no slot
-save/restore, so a vLLM-served model has `SlotSave` false and the loop
-degrades to re-prefilling the conversation every tick (the existing
-behaviour for any engine without slot save). Beside the backends, the
+on disk as its fallback. A declared split beside `engine.vllm_url` is
+warned about and ignored — it describes the llama.cpp backend, and an
+OpenAI-compatible engine owns its own placement. The **vLLM backend**
+(`runtime/engine/vllm`) speaks any OpenAI-compatible HTTP API — vLLM
+itself or Strata (the brain), whose `/v1/*` routes sit behind a Bearer
+key. `cmd/loopd` selects it as the primary engine when
+`engine.vllm_url` is set; `engine.vllm_api_key_file` names a file whose
+content (trimmed) becomes `Authorization: Bearer <key>` on every engine
+request and on the overview's `/v1/models` fetch — the key is never
+committed, and a missing or keyless server simply ignores the header.
+The selection covers the primary engine only: the per-device registry
+and the secondary engines stay on the llama.cpp client until a
+per-device backend selector exists. The backend has no slot
+save/restore, so `Caps().SlotSave` is false and the slot manager
+enforces the degradation: eviction saves no snapshot (even above
+`SnapshotMinTokens`), and a snapshot reference left by a llama.cpp run
+is dropped on Acquire — the loop re-prefills the conversation instead.
+Strata's streams carry `reasoning_content` deltas; the chunk parser
+ignores them (only `content`, tool calls and usage are decoded). Beside
+the backends, the
 scheduler estimates cost from **measured tokens per second per model**:
 the loop records every chat stream it runs (output tokens over stream
 duration) into a per-model EMA table, and until a model has been

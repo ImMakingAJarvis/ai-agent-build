@@ -14,6 +14,7 @@ package fake
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -21,6 +22,11 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 )
+
+// ErrNoSlotSave reports that the engine was built with NoSlotSave: it
+// mirrors the vllm client's ErrNoSlotSave so slot-manager tests can
+// drive the degradation without importing the real backend.
+var ErrNoSlotSave = errors.New("fake: slot save is not supported")
 
 // Step is one scripted reply of a conversation.
 type Step struct {
@@ -59,6 +65,11 @@ type Engine struct {
 	// MLock is the value Caps reports (card m7-3f); zero value false,
 	// tests set it.
 	MLock bool
+	// NoSlotSave makes Caps report SlotSave false and SaveSlot/
+	// RestoreSlot fail with ErrNoSlotSave, mirroring the
+	// OpenAI-compatible vllm client (the Strata case) so slot-manager
+	// tests can drive the re-prefill degradation.
+	NoSlotSave bool
 }
 
 // New returns an Engine with the given number of slots. The simulated
@@ -171,9 +182,10 @@ func (e *Engine) Info(ctx context.Context) (engine.ModelInfo, error) {
 	return e.info, nil
 }
 
-// Caps reports the optional behaviours this backend supports.
+// Caps reports the optional behaviours this backend supports: slot
+// save unless NoSlotSave is set, mlock as declared.
 func (e *Engine) Caps() engine.Caps {
-	return engine.Caps{SlotSave: true, MLock: e.MLock}
+	return engine.Caps{SlotSave: !e.NoSlotSave, MLock: e.MLock}
 }
 
 // Slots reports the state of every engine slot.
@@ -233,10 +245,14 @@ func (e *Engine) Chat(ctx context.Context, req engine.ChatRequest) (engine.Strea
 	return &fakeStream{chunks: chunks}, nil
 }
 
-// SaveSlot records the slot's key and tokens under name.
+// SaveSlot records the slot's key and tokens under name. With
+// NoSlotSave it fails with ErrNoSlotSave, as the vllm client does.
 func (e *Engine) SaveSlot(ctx context.Context, slot int, name string) (engine.SnapshotMeta, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.NoSlotSave {
+		return engine.SnapshotMeta{}, ErrNoSlotSave
+	}
 	if err := e.checkSlot(slot); err != nil {
 		return engine.SnapshotMeta{}, err
 	}
@@ -244,10 +260,14 @@ func (e *Engine) SaveSlot(ctx context.Context, slot int, name string) (engine.Sn
 	return engine.SnapshotMeta{File: name, Tokens: e.slotTok[slot]}, nil
 }
 
-// RestoreSlot sets the slot's key and tokens from a saved name.
+// RestoreSlot sets the slot's key and tokens from a saved name. With
+// NoSlotSave it fails with ErrNoSlotSave, as the vllm client does.
 func (e *Engine) RestoreSlot(ctx context.Context, slot int, name string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.NoSlotSave {
+		return ErrNoSlotSave
+	}
 	if err := e.checkSlot(slot); err != nil {
 		return err
 	}

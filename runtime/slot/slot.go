@@ -199,7 +199,20 @@ func (m *Manager) Acquire(ctx context.Context, jobID string) (Lease, error) {
 		if err != nil {
 			js = JobState{}
 		}
-		if js.Snapshot != "" {
+		if js.Snapshot != "" && !m.eng.Caps().SlotSave {
+			// The engine cannot restore snapshots (Caps().SlotSave
+			// false — the OpenAI-compatible vllm client): a reference
+			// left by a llama.cpp run is dropped, whatever the slot
+			// still holds is erased, and the tick re-prefills — the
+			// degradation the engine contract promises when SlotSave
+			// is false.
+			if err := m.jobs.SetSnapshot(jobID, "", "", 0); err != nil {
+				return Lease{}, err
+			}
+			if err := m.eng.EraseSlot(ctx, s.num); err != nil {
+				return Lease{}, err
+			}
+		} else if js.Snapshot != "" {
 			info, err := m.eng.Info(ctx)
 			if err != nil {
 				return Lease{}, err
@@ -343,9 +356,11 @@ func (m *Manager) AcquireChat(ctx context.Context, prefer int) (Lease, error) {
 // evictSlot is the eviction Acquire's step 3, AcquireChat's step 4 and
 // EraseWarm share, applied to a free slot that is warm for s.warm (the
 // caller holds m.mu and s.warm is not ""): when a job's cache holds at
-// least SnapshotMinTokens it is saved to a snapshot named
-// "<job>.bin" with the engine's current fingerprint and recorded in
-// the jobs store; the job's warm slot is cleared in the store either
+// least SnapshotMinTokens and the engine can save slots
+// (Caps().SlotSave), it is saved to a snapshot named "<job>.bin" with
+// the engine's current fingerprint and recorded in the jobs store — an
+// engine without slot save (the OpenAI-compatible vllm client) has no
+// snapshot to write, and the next Acquire simply re-prefills; the job's warm slot is cleared in the store either
 // way, and the slot's record drops the warm job. A ChatOwner cache is
 // neither saved nor recorded — a chat request is not a store job — and
 // the record is only cleared: when the next owner is not ChatOwner the
@@ -356,7 +371,7 @@ func (m *Manager) AcquireChat(ctx context.Context, prefer int) (Lease, error) {
 func (m *Manager) evictSlot(ctx context.Context, s *slotRecord) error {
 	w := s.warm
 	if w != ChatOwner {
-		if s.tokens >= m.cfg.SnapshotMinTokens {
+		if s.tokens >= m.cfg.SnapshotMinTokens && m.eng.Caps().SlotSave {
 			info, err := m.eng.Info(ctx)
 			if err != nil {
 				return err
