@@ -16,6 +16,11 @@
 // review engine falls back to the primary per tick, a build job never
 // touches the review backend, and the review lease comes from the review
 // slot manager.
+//
+// The l1-7 section covers card l1-7-review-instructions (L1.7): a review
+// child's and a fix child's conversation opens with the reviewer's
+// instruction text instead of the builder's, cached once per job like
+// instrText; every other job is untouched.
 package loop
 
 import (
@@ -781,5 +786,176 @@ func TestReviewLeaseFromReviewSlots(t *testing.T) {
 		if r.Job != "" || r.Running {
 			t.Errorf("primary slot %d = %+v, want no job and not running", r.Slot, r)
 		}
+	}
+}
+
+// ---- card l1-7-review-instructions: the reviewer's first system message ----
+
+// l1-7 wires the reviewer's instruction text into the review child's (and
+// the fix child's) prompt: the conversation opens with the reviewer's
+// system text instead of the builder's.
+const (
+	l17ReviewText  = "REVIEWER RULES: judge the task, do not redo it."
+	l17ReviewText2 = "REVIEWER RULES v2: judge harder."
+	l17BuilderText = "BUILDER BRIEF: work in the workspace and finish."
+)
+
+// l17Env builds a loop over a recording engine with Deps.Instructions
+// and Deps.ReviewInstructions wired to distinguishable texts: the
+// builder's and the reviewer's.
+func l17Env(t *testing.T) (*Loop, *agentjob.Store, *recEngine, *fake.Engine) {
+	t.Helper()
+	eng := fake.New(1)
+	rec := &recEngine{Engine: eng}
+	l, store, _ := newTickEnv(t, rec)
+	l.deps.Instructions = func(string) (string, error) { return l17BuilderText, nil }
+	l.deps.ReviewInstructions = func(string) (string, error) { return l17ReviewText, nil }
+	return l, store, rec, eng
+}
+
+// TestReviewPromptUsesReviewInstructions: the review child's and the fix
+// child's conversation opens with the reviewer's instruction text — the
+// fake engine's first system message is that text, not the builder's —
+// and the text is cached once per job, so a provider change between
+// prompts cannot alter a running review's prefix. A loop without
+// ReviewInstructions runs review work with the normal instructions.
+func TestReviewPromptUsesReviewInstructions(t *testing.T) {
+	l, store, rec, eng := l17Env(t)
+	const (
+		reviewInstr = "review the widget diff"
+		fixInstr    = "fix the widget per the review"
+	)
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "review-p", Title: "review: the widget", Instructions: reviewInstr,
+		Tags: []string{agentjob.TagReview}, Driver: agentjob.DriverLoop,
+		Workspace: "/ws/review-p",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "fix-p", Title: "fix: the widget", Instructions: fixInstr,
+		Tags: []string{agentjob.TagReviewFix}, Driver: agentjob.DriverLoop,
+		Workspace: "/ws/fix-p",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Script(reviewInstr, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "VERDICT: approve"},
+		PromptTokens: 50, OutputTokens: 5,
+	})
+	eng.Script(fixInstr, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "fixed"},
+		PromptTokens: 40, OutputTokens: 4,
+	})
+
+	// The first prompt of the review job caches the reviewer's text.
+	p1, err := l.prompt("review-p")
+	if err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	if p1[0].Role != "system" || p1[0].Content != l17ReviewText {
+		t.Fatalf("first message = %+v, want the reviewer's instruction text", p1[0])
+	}
+
+	// A provider change after that first prompt must not reach the
+	// running review: the tick below still sends the cached v1 text.
+	l.deps.ReviewInstructions = func(string) (string, error) { return l17ReviewText2, nil }
+
+	if err := l.tick(context.Background(), "review-p"); err != nil {
+		t.Fatalf("tick review: %v", err)
+	}
+	if err := l.tick(context.Background(), "fix-p"); err != nil {
+		t.Fatalf("tick fix: %v", err)
+	}
+
+	reqs := rec.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("chats = %d, want 2", len(reqs))
+	}
+	// The review child: the reviewer's text first (the cached v1), then
+	// the fixed system message, then the job's instructions — and the
+	// builder's text nowhere.
+	rv := reqs[0].Messages
+	if len(rv) < 3 {
+		t.Fatalf("review prompt has %d messages, want at least 3", len(rv))
+	}
+	if rv[0].Role != "system" || rv[0].Content != l17ReviewText {
+		t.Errorf("review child's first message = %+v, want the cached reviewer text", rv[0])
+	}
+	if rv[1].Role != "system" || rv[1].Content != systemPrompt {
+		t.Errorf("review child's second message = %+v, want the fixed system prompt", rv[1])
+	}
+	if rv[2].Role != "user" || rv[2].Content != reviewInstr {
+		t.Errorf("review child's third message = %+v, want the job's instructions", rv[2])
+	}
+	for i, m := range rv {
+		if m.Content == l17BuilderText {
+			t.Errorf("review child message %d carries the builder text, want the reviewer's", i)
+		}
+	}
+	// The fix child opens with the reviewer's text too — its first prompt
+	// runs after the provider change, so it caches and sends v2.
+	fx := reqs[1].Messages
+	if len(fx) < 3 {
+		t.Fatalf("fix prompt has %d messages, want at least 3", len(fx))
+	}
+	if fx[0].Role != "system" || fx[0].Content != l17ReviewText2 {
+		t.Errorf("fix child's first message = %+v, want the reviewer's text", fx[0])
+	}
+
+	// The nil case: a loop without ReviewInstructions runs the review
+	// child with the normal instruction text.
+	l2, store2, _ := newTickEnv(t, fake.New(1))
+	l2.deps.Instructions = func(string) (string, error) { return l17BuilderText, nil }
+	if _, err := store2.Ingest(agentjob.Spec{
+		ID: "review-nil", Title: "review: the widget", Instructions: "review the nil case",
+		Tags: []string{agentjob.TagReview}, Driver: agentjob.DriverLoop,
+		Workspace: "/ws/review-nil",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msgs2, err := l2.prompt("review-nil")
+	if err != nil {
+		t.Fatalf("prompt (no ReviewInstructions): %v", err)
+	}
+	if msgs2[0].Role != "system" || msgs2[0].Content != l17BuilderText {
+		t.Errorf("review child's first message without ReviewInstructions = %+v, want the normal instruction text", msgs2[0])
+	}
+}
+
+// TestBuildPromptUnchanged: a job that is neither a review child nor a
+// fix child is untouched by Deps.ReviewInstructions — with Instructions
+// wired its prompt still opens with the builder's text, and a loop that
+// wires only ReviewInstructions keeps the old shape (the fixed system
+// message first).
+func TestBuildPromptUnchanged(t *testing.T) {
+	l, _, _, _ := l17Env(t)
+	msgs, err := l.prompt(tickJobID)
+	if err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	if len(msgs) < 3 {
+		t.Fatalf("prompt has %d messages, want at least 3", len(msgs))
+	}
+	if msgs[0].Role != "system" || msgs[0].Content != l17BuilderText {
+		t.Errorf("build job's first message = %+v, want the builder text", msgs[0])
+	}
+	if msgs[1].Role != "system" || msgs[1].Content != systemPrompt {
+		t.Errorf("build job's second message = %+v, want the fixed system prompt", msgs[1])
+	}
+	if msgs[2].Role != "user" || msgs[2].Content != tickInstructions {
+		t.Errorf("build job's third message = %+v, want the job's instructions", msgs[2])
+	}
+
+	// A loop that wires only ReviewInstructions leaves the build job at
+	// the old shape: no instruction text at all.
+	l2, _, _ := newTickEnv(t, fake.New(1))
+	l2.deps.ReviewInstructions = func(string) (string, error) { return l17ReviewText, nil }
+	msgs2, err := l2.prompt(tickJobID)
+	if err != nil {
+		t.Fatalf("prompt (ReviewInstructions only): %v", err)
+	}
+	if msgs2[0].Role != "system" || msgs2[0].Content != systemPrompt {
+		t.Errorf("build job's first message = %+v, want the fixed system prompt", msgs2[0])
 	}
 }

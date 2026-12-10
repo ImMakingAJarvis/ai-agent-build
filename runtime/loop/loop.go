@@ -117,6 +117,17 @@ type Deps struct {
 	// prompt starts with the fixed system message, as before.
 	Instructions func(workdir string) (string, error)
 
+	// ReviewInstructions builds the reviewer's instruction text (card
+	// l1-7-review-instructions) that opens a review child's (Spec.
+	// IsReview) or a fix child's (Spec.IsReviewFix) conversation as its
+	// first system message — the reviewer's own rules (the verdict
+	// protocol and the house rules of the worktree), instead of the
+	// builder's instruction text from Instructions. The loop calls it
+	// once per review job and keeps the result with it, so a later edit
+	// of the files cannot change a running review's prefix. nil = review
+	// work runs with the normal Instructions, as before.
+	ReviewInstructions func(workdir string) (string, error)
+
 	// Catalog returns the capability catalog text the router's brain
 	// classify (card m9-4g, M9.4g) puts in its prompt at the first tick
 	// of an ambiguous job — the `jarvis-mq caps` listing, one line per
@@ -202,13 +213,16 @@ type Loop struct {
 	// mu; consumed by afterEditCheck.
 	afterEdits map[string]bool
 
-	// instrMu guards instrText: the instruction text (card ELR-130)
-	// computed once per job and stored with it, so a later edit of an
-	// instruction file cannot change a running task's prefix — the
-	// prefix stays byte-identical and the engine's prompt cache holds.
-	// A job that has not been prompted yet is simply absent.
-	instrMu   sync.Mutex
-	instrText map[string]string
+	// instrMu guards instrText and reviewInstrText: the instruction text
+	// (card ELR-130) and the reviewer's instruction text (card
+	// l1-7-review-instructions), each computed once per job and stored
+	// with it, so a later edit of an instruction file cannot change a
+	// running task's prefix — the prefix stays byte-identical and the
+	// engine's prompt cache holds. A job that has not been prompted yet
+	// is simply absent.
+	instrMu         sync.Mutex
+	instrText       map[string]string
+	reviewInstrText map[string]string
 
 	// preemptMu guards preempt, ticking and swaps: the cancel function
 	// of each job whose tick is in its model round (card M5.3e). The

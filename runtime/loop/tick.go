@@ -752,12 +752,14 @@ func (l *Loop) ask(ctx context.Context, jobID string, eng engine.Engine, slotNum
 }
 
 // prompt builds the messages of one tick: the instruction text (card
-// ELR-130, when Deps.Instructions is set), the fixed system message,
-// the job's instructions, then one engine.Message per saved
-// LoopMessage. The fixed prefix is byte-identical on every tick of the
-// same job (the engine's prompt cache depends on it): the instruction
-// text is computed once per job and kept, and nothing that changes —
-// no time, no status — goes in it.
+// ELR-130, when Deps.Instructions is set) — the reviewer's text instead
+// (card l1-7-review-instructions, when Deps.ReviewInstructions is set)
+// for a review or fix child — the fixed system message, the job's
+// instructions, then one engine.Message per saved LoopMessage. The
+// fixed prefix is byte-identical on every tick of the same job (the
+// engine's prompt cache depends on it): the instruction text is
+// computed once per job and kept, and nothing that changes — no time,
+// no status — goes in it.
 func (l *Loop) prompt(jobID string) ([]engine.Message, error) {
 	j, err := l.deps.Store.Get(jobID)
 	if err != nil {
@@ -767,7 +769,20 @@ func (l *Loop) prompt(jobID string) ([]engine.Message, error) {
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: j.Spec.Instructions},
 	}
-	if l.deps.Instructions != nil {
+	// A review child and a fix child open with the reviewer's
+	// instruction text instead of the builder's (card l1-7-review-
+	// instructions); every other job keeps the Instructions text (or
+	// none), and a review job of a loop without ReviewInstructions
+	// runs with the normal Instructions.
+	if l.deps.ReviewInstructions != nil && (j.IsReview() || j.IsReviewFix()) {
+		text, err := l.reviewInstructionsFor(jobID, j.Spec.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		if text != "" {
+			msgs = append([]engine.Message{{Role: "system", Content: text}}, msgs...)
+		}
+	} else if l.deps.Instructions != nil {
 		text, err := l.instructionsFor(jobID, j.Spec.Workspace)
 		if err != nil {
 			return nil, err
@@ -839,5 +854,29 @@ func (l *Loop) instructionsFor(jobID, workdir string) (string, error) {
 		return "", err
 	}
 	l.instrText[jobID] = text
+	return text, nil
+}
+
+// reviewInstructionsFor returns the reviewer's instruction text (card
+// l1-7-review-instructions) for a review or fix child, calling
+// Deps.ReviewInstructions once and storing the result with the job —
+// the same cache rule as instructionsFor: a later edit of the reviewer's
+// instruction files does not change a running review's prefix, so its
+// prompt stays byte-identical tick to tick and the engine's prompt cache
+// holds.
+func (l *Loop) reviewInstructionsFor(jobID, workdir string) (string, error) {
+	l.instrMu.Lock()
+	defer l.instrMu.Unlock()
+	if l.reviewInstrText == nil {
+		l.reviewInstrText = map[string]string{}
+	}
+	if text, ok := l.reviewInstrText[jobID]; ok {
+		return text, nil
+	}
+	text, err := l.deps.ReviewInstructions(workdir)
+	if err != nil {
+		return "", err
+	}
+	l.reviewInstrText[jobID] = text
 	return text, nil
 }
