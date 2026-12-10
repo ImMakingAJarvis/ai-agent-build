@@ -1,0 +1,245 @@
+package agentjob
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func ingestJob(t *testing.T, s *Store, id string) {
+	t.Helper()
+	ingest(t, s, Spec{ID: id, Title: "t", Instructions: "do the thing", Priority: 5, CreatedAt: time.Now().UTC()})
+}
+
+// cwdStub writes a script that records the cwd it ran in and returns its
+// path, so a test can assert where the round actually started.
+func cwdStub(t *testing.T, proof string) string {
+	t.Helper()
+	stub := filepath.Join(t.TempDir(), "stub.sh")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\npwd > '"+proof+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return stub
+}
+
+// TestRunInTree: with trees on, Run starts the round in the tree (cmd.Dir,
+// proven by the stub's pwd), exports JARVIS_WORKTREE, and releases the tree
+// when the job finishes done.
+func TestRunInTree(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	t.Setenv("JARVIS_REDIS", "off")
+	s := newStore(t)
+	ingestJob(t, s, "t1")
+	tree, live := t.TempDir(), t.TempDir()
+	proof := filepath.Join(t.TempDir(), "pwd.txt")
+	stub := cwdStub(t, proof)
+	var captured *exec.Cmd
+	var released string
+	r := &Runner{
+		Store:       s,
+		MainlineDir: live,
+		Command: func(driver, prompt, effort string) *exec.Cmd {
+			captured = exec.Command("/bin/sh", stub)
+			return captured
+		},
+		TreeGet:     func(jobID string) (string, error) { return tree, nil },
+		TreeRelease: func(jobID string) error { released = jobID; return nil },
+	}
+	j, err := r.Run(context.Background(), "t1", "r1", "local", "")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if j.Status != Done {
+		t.Fatalf("status = %q, want Done", j.Status)
+	}
+	got, err := os.ReadFile(proof)
+	if err != nil {
+		t.Fatalf("stub did not run in a cwd: %v", err)
+	}
+	if strings.TrimSpace(string(got)) != tree {
+		t.Errorf("round cwd = %q, want tree %q", strings.TrimSpace(string(got)), tree)
+	}
+	var hasEnv bool
+	for _, kv := range captured.Env {
+		if kv == "JARVIS_WORKTREE="+tree {
+			hasEnv = true
+		}
+	}
+	if !hasEnv {
+		t.Errorf("JARVIS_WORKTREE=%s not in cmd env", tree)
+	}
+	if released != "t1" {
+		t.Errorf("released = %q, want t1", released)
+	}
+}
+
+// TestRunTreeFailureFallsBack: a tree that cannot be created is logged, not
+// fatal — the round runs in the inherited cwd (the pre-J5 behaviour).
+func TestRunTreeFailureFallsBack(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	t.Setenv("JARVIS_REDIS", "off")
+	s := newStore(t)
+	ingestJob(t, s, "t2")
+	stub := cwdStub(t, filepath.Join(t.TempDir(), "pwd.txt"))
+	r := &Runner{
+		Store:       s,
+		MainlineDir: t.TempDir(),
+		Command: func(driver, prompt, effort string) *exec.Cmd {
+			return exec.Command("/bin/sh", stub)
+		},
+		TreeGet: func(string) (string, error) { return "", errors.New("store unreachable") },
+	}
+	j, err := r.Run(context.Background(), "t2", "r1", "local", "")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if j.Status != Done {
+		t.Fatalf("status = %q, want Done", j.Status)
+	}
+}
+
+// TestFinishReleaseStatuses: finish releases the tree on Done and Failed and
+// keeps it on Waiting (a yielded job may wake back into the same tree).
+func TestFinishReleaseStatuses(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	cases := []struct {
+		setup   func(t *testing.T, s *Store, id string)
+		runErr  error
+		release bool
+	}{
+		{func(t *testing.T, s *Store, id string) { setRunning(t, s, id) }, nil, true},
+		{func(t *testing.T, s *Store, id string) { setRunning(t, s, id) }, errors.New("boom"), true},
+		{func(t *testing.T, s *Store, id string) { parkJob(t, s, id) }, nil, false},
+	}
+	for i, tc := range cases {
+		id := fmt.Sprintf("fin%d", i)
+		ingestJob(t, s, id)
+		tc.setup(t, s, id)
+		released := ""
+		r := &Runner{Store: s, MainlineDir: t.TempDir(), TreeRelease: func(string) error { released = id; return nil }}
+		j, err := s.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = r.finish(j, nil, "out", tc.runErr, 0, "tree-"+id)
+		if tc.release && released != id {
+			t.Errorf("%s: tree not released", id)
+		}
+		if !tc.release && released != "" {
+			t.Errorf("%s: tree released (%q), want kept", id, released)
+		}
+	}
+}
+
+// TestCopyBackNotesUnion: the tree's notes tail is appended into the live
+// copy (both sides survive), a replay adds nothing, and a missing live file
+// is created from the tree's copy.
+func TestCopyBackNotesUnion(t *testing.T) {
+	tree, live := t.TempDir(), t.TempDir()
+	write := func(dir, rel, content string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(rel string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(live, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	rel := filepath.Join("notes", "conversations", "agent-2026-12-10.md")
+	base := "# Day\n\n## 09:00 a\n- x\n"
+	write(tree, rel, base+"## 10:00 b\n- y\n")
+	write(live, rel, base+"## 10:30 c\n- z\n")
+	if err := copyBackNotes(tree, live); err != nil {
+		t.Fatalf("copyBackNotes: %v", err)
+	}
+	got := read(rel)
+	if !strings.Contains(got, "## 10:00 b") || !strings.Contains(got, "## 10:30 c") {
+		t.Errorf("union lost a side:\n%s", got)
+	}
+	// Replaying the same tree must not duplicate.
+	if err := copyBackNotes(tree, live); err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if n := strings.Count(read(rel), "## 10:00 b"); n != 1 {
+		t.Errorf("tree tail appears %d times in live, want 1", n)
+	}
+	// A bucket file the live copy does not have is created from the tree.
+	write(tree, filepath.Join("notes", "agent", "done.md"), "- shipped x\n")
+	if err := copyBackNotes(tree, live); err != nil {
+		t.Fatalf("buckets: %v", err)
+	}
+	if !strings.Contains(read(filepath.Join("notes", "agent", "done.md")), "shipped x") {
+		t.Error("done.md not copied back")
+	}
+}
+
+// TestResumeSessionIDUsesTreeCwd: a woken round looks its session file up
+// under the tree it runs in (claude slugifies the cwd), not the inherited one.
+func TestResumeSessionIDUsesTreeCwd(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	t.Chdir(t.TempDir()) // the inherited cwd — must NOT be where the lookup goes
+	tree := t.TempDir()
+	s := newStore(t)
+	parkJob(t, s, "w1")
+	if err := s.WriteContinuation(&Continuation{JobID: "w1", WaitOn: []string{"a", "b"}, At: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.ReadContinuation("w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SessionID = "sess-tree"
+	if err := s.WriteContinuation(c); err != nil {
+		t.Fatal(err)
+	}
+	// The session file exists only under the tree's claude project dir.
+	p := claudeSessionFile(tree, "sess-tree")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Store: s}
+	if got := r.resumeSessionID("w1", tree); got != "sess-tree" {
+		t.Errorf("tree cwd: got %q, want sess-tree", got)
+	}
+	// The inherited cwd has no such session file: an ordinary fresh round.
+	if got := r.resumeSessionID("w1", ""); got != "" {
+		t.Errorf("inherited cwd: got %q, want empty", got)
+	}
+}
+
+// TestWithTreeNote: the prompt note lands before the job marker and names
+// the tree.
+func TestWithTreeNote(t *testing.T) {
+	p := "PREFIX\n\n=== YOUR JOB THIS ROUND: j1 — title ===\ninstructions\n"
+	got := withTreeNote(p, "/var/lib/jarvis/trees/ai-agent-build/j1", "j1")
+	if !strings.HasPrefix(got, "PREFIX") {
+		t.Errorf("brief lost: %.60q", got)
+	}
+	if i := strings.Index(got, "=== YOUR JOB"); i < strings.Index(got, "/var/lib/jarvis/trees/ai-agent-build/j1") {
+		t.Error("note not before the job marker")
+	}
+	if !strings.Contains(got, "instructions") {
+		t.Error("original prompt lost")
+	}
+}

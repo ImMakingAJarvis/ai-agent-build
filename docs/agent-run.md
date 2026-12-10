@@ -176,3 +176,35 @@ helper and replies with its decision).
 Install: `sudo bash scripts/install_agent_run.sh` from a checkout of this repo.
 
 `agent-resume.service` still handles `agent-reboot` (marker `~/.config/jarvis/resume-pending`). This unit does not start while that marker exists.
+
+## Per-job worktrees (shared mainline J5)
+
+Every claude round runs in its own git worktree under
+`/var/lib/jarvis/trees/ai-agent-build/<job-id>` (branch
+`jarvis/<job-id>`, created from `origin/main` by the `jarvis-worktree`
+CLI — docs/shared-mainline-workers.md). Concurrent rounds never share a
+checkout; the live checkout `/home/agent/ai-agent-build` stays the notes
+and reference copy.
+
+- **Lifecycle.** The tree is created on the job's first round and kept
+  across resume/continue rounds (same job id → same tree). It is released
+  when the job finishes (Done or Failed): the round's notes are copied
+  back into the live checkout first, then the tree is removed (non-force —
+  a dirty tree stays for the pruner; the branch keeps its commits on
+  origin either way). Waiting/Paused/Parked keep the tree, so a yield
+  wakes back into the same checkout. A re-queue gets a fresh tree.
+  `jarvis-worktree prune --older-than 48h` sweeps strays.
+- **The round knows.** The prompt gets a `WORKTREE:` note before the job
+  brief, `JARVIS_WORKTREE` is exported to the round process, and the
+  resume session lookup happens inside the tree (claude slugifies the
+  round's cwd). The bash resume path (`agent-run`'s reboot resume) does
+  the same `jarvis-worktree get` + `cd` before re-running claude.
+- **Notes.** `notes/**` written inside a tree is union-merged into the
+  live checkout at release (the Stop-hook check, jarvis-notes and the
+  vector-graph reindex all read the live checkout; jarvis-notes writes
+  it directly). Notes are still never committed into a job PR.
+- **Photo jobs never get a tree** — they run as code, not a claude round.
+- **Kill switch and fallback.** `JARVIS_NO_TREES=1` in the agent-run
+  drop-in disables trees for every round without a rebuild. A
+  `jarvis-worktree` failure is logged, not fatal: the round runs in the
+  inherited cwd (the pre-J5 behaviour).

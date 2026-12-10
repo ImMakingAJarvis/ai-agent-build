@@ -34,6 +34,23 @@ sudo cp "$REPO_ROOT/scripts/agent-run-restart" "$BIN_DIR/agent-run-restart.tmp"
 sudo mv -f "$BIN_DIR/agent-run-restart.tmp" "$BIN_DIR/agent-run-restart"
 sudo chmod 755 "$BIN_DIR/agent-run-restart"
 
+echo "==> Building and installing jarvis-jobs atomically (the round runner: J5 per-job worktrees)"
+# sudo's secure_path usually lacks /usr/local/go/bin, and building as root
+# would use an empty module cache — resolve go explicitly and build as the
+# invoking user when we are root (warm GOMODCACHE, no re-downloads).
+GO_BIN="$(command -v go 2>/dev/null || true)"
+[[ -x "$GO_BIN" ]] || GO_BIN=/usr/local/go/bin/go
+[[ -x "$GO_BIN" ]] || { echo "go toolchain not found; cannot build jarvis-jobs" >&2; exit 1; }
+BUILD_AS=("$GO_BIN")
+if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+  BUILD_AS=(sudo -u "$SUDO_USER" -H "$GO_BIN")
+fi
+"${BUILD_AS[@]}" build -o /tmp/jarvis-jobs.build.$$ ./cmd/jarvis-jobs
+sudo cp /tmp/jarvis-jobs.build.$$ "$BIN_DIR/jarvis-jobs.tmp"
+sudo mv -f "$BIN_DIR/jarvis-jobs.tmp" "$BIN_DIR/jarvis-jobs"
+sudo chmod 755 "$BIN_DIR/jarvis-jobs"
+rm -f /tmp/jarvis-jobs.build.$$
+
 echo "==> Installing agent-cloud atomically (the cloud lane; idles unless AGENT_LANES=split)"
 sudo cp "$REPO_ROOT/scripts/agent-cloud" "$BIN_DIR/agent-cloud.tmp"
 sudo mv -f "$BIN_DIR/agent-cloud.tmp" "$BIN_DIR/agent-cloud"
