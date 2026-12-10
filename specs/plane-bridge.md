@@ -1,7 +1,7 @@
 ---
 id: plane-bridge
 name: Plane bridge
-summary: Turns Plane board changes (webhooks + catch-up sync) into planetask events on the events exchange; syncs plan/model/run labels; drains the board-write outbox to Plane.
+summary: Turns Plane board changes (webhooks + catch-up sync) into planetask events on the events exchange; syncs plan/model/run labels; drains the board-write outbox to Plane; keeps workspace members on every project.
 group: board
 kind: host-service
 status: active
@@ -44,6 +44,16 @@ and the planein consumer dedupes on the stable job id
 retry, the connection is watched, and the catch-up sync republishes the
 board effects missed while the bridge was down.
 
+Workspace member sync runs on every start and every catch-up tick but
+is incremental (`planeepic.MemberSyncer`): it sweeps only when the
+workspace-member set or the project set changed since the last
+successful sweep — an unchanged pass costs two listing calls. A sweep
+lists the workspace once, spaces per-project reads (`DefaultSyncPause`,
+100 ms), runs on a client with `MaxRateAttempts: 1`, and aborts the
+rest of the pass on a 429 or 5 consecutive project failures; the state
+is recorded only after a fully successful sweep, so the next tick
+retries. The state is in-memory: a restart sweeps once.
+
 Plane is a view and assignment UI, not the source of truth (ELR-69,
 2026-11-30): the local job store is. Inbound (assign, move to Ready)
 still arrives through webhooks and catch-up. Outbound board writes from
@@ -84,9 +94,12 @@ other way round).
 - `EnvironmentFile: ~/.config/jarvis/agent.env` — `PLANE_URL`,
   `PLANE_API_KEY`, `PLANE_BOT_EMAIL`/`PLANE_BOT_PASSWORD`,
   `PLANE_PROJECTS`, webhook secret file; `BRIDGE_LISTEN` (default
-  `:8102`); `BRIDGE_MODELS_FILE`.
+  `:8102`); `BRIDGE_MODELS_FILE`; `BRIDGE_CATCHUP_INTERVAL` (default
+  `5m`, `0` disables the periodic catch-up).
 - `JARVIS_BOARD_OUTBOX` (default `$JARVIS_DATA_DIR/board-outbox`);
   `BRIDGE_OUTBOX_SYNC=0` turns the syncer off.
+- `BRIDGE_SYNC_MEMBERS=0` skips the workspace member sync entirely —
+  an escape hatch for the live bridge test (m9-2g) and ops; default on.
 - `plane-epic create` adds a project to `PLANE_PROJECTS` and restarts it.
 
 ## Data
@@ -125,6 +138,13 @@ other way round).
 - Silent 400 on every webhook: payload shape assumed wrong (2026-10-31).
 - Kept dead publishers after a broker restart (fixed 2026-11-06, PR #173).
 - Plane rate limits (429) on bulk calls — the client backs off.
+- The member sync used to sweep every project in the workspace on every
+  start and every 5-minute tick (~95 projects, ~190 calls per pass, and
+  `EnsureMembers` re-listed the workspace per project), which slowed the
+  bridge, tripped Plane's burst limiter, and blocked the m9-2g live
+  test's startup catch-up (2026-12). The sweep is now incremental
+  (fingerprint of workspace members + project ids), listed once,
+  throttled, and aborts on a rate limit (`MemberSyncer`).
 - Read only the first page of a project's labels and states: a
   `plan:`/`model:` label past page 1 was dropped from cards ("no model:
   label on the card") and the label sync re-created it every 15 s (HTTP

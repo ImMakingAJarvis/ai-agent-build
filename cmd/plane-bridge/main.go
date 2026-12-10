@@ -30,6 +30,8 @@
 //	                 (default /home/agent/ai-agent-build/config/models.yaml)
 //	BRIDGE_CATCHUP_INTERVAL  periodic catch-up period (default 5m; 0
 //	                 disables it — webhooks only)
+//	BRIDGE_SYNC_MEMBERS  "0" skips the workspace member sync (escape
+//	                 hatch for the live bridge test and ops; default on)
 //	JARVIS_DATA_DIR      jarvis data dir (default ~/.local/share/jarvis;
 //	                 the default events file lives under it — the bridge
 //	                 itself opens no job store)
@@ -123,6 +125,20 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+
+	// Member sync gets its own client with MaxRateAttempts 1, so a 429
+	// surfaces at once and the sweep aborts the pass (the syncer retries
+	// on the next catch-up tick) instead of the client sleeping out the
+	// rate-limit window inside a ~95-project sweep.
+	memberClient, err := plane.New(plane.Config{
+		BaseURL: planeURL, APIKey: apiKey, Workspace: workspace,
+		Email: botEmail, Password: botPassword,
+		MaxRateAttempts: 1,
+	})
+	if err != nil {
+		return err
+	}
+	memberSync := planeepic.NewMemberSyncer(memberClient)
 
 	// Resolve each watched project to an id (identifiers accepted).
 	var projectIDs []string
@@ -242,7 +258,7 @@ func run(log *slog.Logger) error {
 	catchUpDone := make(chan struct{})
 	go func() {
 		for {
-			syncProjectMembers(ctx, log, client)
+			syncProjectMembers(ctx, log, memberSync)
 			n, err := br.CatchUp(ctx)
 			if err != nil {
 				log.Warn("catch-up sync failed, retrying", "err", err)
@@ -283,7 +299,7 @@ func run(log *slog.Logger) error {
 				return
 			case <-t.C:
 			}
-			syncProjectMembers(ctx, log, client)
+			syncProjectMembers(ctx, log, memberSync)
 			n, err := br.CatchUp(ctx)
 			if err != nil {
 				log.Warn("periodic catch-up failed", "err", err)
@@ -439,8 +455,11 @@ func writeMetrics(w http.ResponseWriter, s *boardoutbox.Syncer) {
 // syncProjectMembers puts every workspace member on every project as an
 // editor. New projects get the users that already exist; projects that
 // already exist get users added to the workspace later. The catch-up
-// calls this on each pass so the set stays complete without a manual run.
-func syncProjectMembers(ctx context.Context, log *slog.Logger, client *plane.Client) {
+// calls this on each pass; the syncer skips the per-project sweep when
+// neither the workspace members nor the projects changed since the last
+// successful sweep, so a steady-state pass costs two listing calls
+// instead of ~190 (m9-2g).
+func syncProjectMembers(ctx context.Context, log *slog.Logger, syncer *planeepic.MemberSyncer) {
 	// BRIDGE_SYNC_MEMBERS=0 skips the workspace-wide member sync. It is an
 	// escape hatch for the live bridge test (and ops): the sync sweeps every
 	// project in the workspace, which is slow and rate-limit-prone at scale,
@@ -449,11 +468,16 @@ func syncProjectMembers(ctx context.Context, log *slog.Logger, client *plane.Cli
 	if envOr("BRIDGE_SYNC_MEMBERS", "1") == "0" {
 		return
 	}
-	report, err := planeepic.SyncMembers(ctx, client)
+	report, err := syncer.Sync(ctx)
 	if err != nil {
 		log.Warn("project member sync failed", "err", err, "added", len(report.Added))
+		return
 	}
-	if err == nil && len(report.Added) == 0 && len(report.Inaccessible) == 0 {
+	if report.Skipped {
+		log.Debug("project member sync skipped", "projects", report.Projects)
+		return
+	}
+	if len(report.Added) == 0 && len(report.Inaccessible) == 0 {
 		return
 	}
 	log.Info("project member sync", "projects", report.Projects, "added", len(report.Added), "inaccessible", report.Inaccessible)
