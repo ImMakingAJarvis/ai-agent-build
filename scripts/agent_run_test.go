@@ -464,3 +464,157 @@ func TestAgentRunSupervisedSonnetAnswerRunsLocalWhenCloudOff(t *testing.T) {
 		t.Errorf("the round note must explain the remap: %q", runs[0])
 	}
 }
+
+// ---- !opus / !opusfix (cmd/jarvis-chat/opus.go) ----------------------------
+
+var (
+	opusDirectJob = agentRunJob{id: "chat-2", title: "opusfix: the dashboard 500s", driver: "opus", tags: "opus-direct"}
+	opusJob       = agentRunJob{id: "o1", title: "a plain opus job", driver: "opus"}
+)
+
+// Supervised loop: an !opus job is dispatched on the Opus driver without
+// the "Who runs it?" question, and not as an auto round.
+func TestAgentRunDispatchesOpusDirectJobWithoutAsking(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:  []agentRunJob{opusDirectJob},
+		queue: []agentRunJob{opusDirectJob},
+	})
+	runs := withPrefix(log, "run ")
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run chat-2 -driver opus ") {
+		t.Fatalf("runs = %q, want one round of chat-2 on the opus driver\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+	if strings.Contains(runs[0], "-auto") {
+		t.Errorf("a supervised round must not take the auto marker: %q", runs[0])
+	}
+	if ask := indexOf(log, "ask "); ask >= 0 && ask < indexOf(log, "run ") {
+		t.Errorf("the loop asked before running the !opus job:\n%s", strings.Join(log, "\n"))
+	}
+	if indexOf(log, "notify Opus job opusfix: the dashboard 500s (chat-2)") < 0 {
+		t.Errorf("no dispatch note for the !opus job:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// Full auto honors the opus spec driver: opus was missing from the driver
+// validation, so an opus job silently fell back to the last round's driver
+// (or local) before this.
+func TestAgentRunFullAutoRunsOpusJobOnItsSpecDriver(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:     []agentRunJob{opusJob},
+		queue:    []agentRunJob{opusJob},
+		fullAuto: true,
+	})
+	runs := withPrefix(log, "run ")
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run o1 -driver opus ") || !strings.HasSuffix(runs[0], "-auto") {
+		t.Fatalf("runs = %q, want o1 on the opus driver as an auto round\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+	if indexOf(log, "notify Cloud models are off") >= 0 {
+		t.Errorf("no remap note is expected while cloud is on:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// Full auto with the no-cloud flag: an opus job is remapped to local, and
+// the loop says so once.
+func TestAgentRunFullAutoRunsOpusJobOnLocalWhenCloudOff(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:     []agentRunJob{opusJob},
+		queue:    []agentRunJob{opusJob},
+		fullAuto: true,
+		noCloud:  true,
+	})
+	runs := withPrefix(log, "run ")
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run o1 -driver local ") || !strings.HasSuffix(runs[0], "-auto") {
+		t.Fatalf("runs = %q, want o1 on the local driver as an auto round\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+	remaps := withPrefix(log, "notify Cloud models are off (no-cloud flag): a plain opus job (o1)")
+	if len(remaps) != 1 || !strings.Contains(remaps[0], "running on local instead") {
+		t.Errorf("remap notes = %q, want one explaining the opus→local swap:\n%s", remaps, strings.Join(log, "\n"))
+	}
+}
+
+// Supervised loop: the "Opus" button answer runs the round on opus.
+func TestAgentRunSupervisedOpusAnswerRunsOpus(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:    []agentRunJob{opusJob},
+		queue:   []agentRunJob{opusJob},
+		answers: []string{"Opus"},
+	})
+	runs := withPrefix(log, "run ")
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run o1 -driver opus ") {
+		t.Fatalf("runs = %q, want o1 on the opus driver\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+	if indexOf(log, "ask ") < 0 {
+		t.Errorf("no checkpoint question was asked:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// Supervised loop with the no-cloud flag: an !opus job (button hidden, but
+// the owner sent it) runs on local, and the dispatch note says why.
+func TestAgentRunOpusDirectRunsLocalWhenCloudOff(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:    []agentRunJob{opusDirectJob},
+		queue:   []agentRunJob{opusDirectJob},
+		noCloud: true,
+	})
+	runs := withPrefix(log, "run ")
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run chat-2 -driver local ") {
+		t.Fatalf("runs = %q, want chat-2 on the local driver\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+	if indexOf(log, "notify Cloud models are off (no-cloud flag): opusfix: the dashboard 500s (chat-2) was sent with !opus") < 0 {
+		t.Errorf("no remap note for the !opus job:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// !opus / !opusfix typed while "Who runs it?" is open is a chat command,
+// not round instructions: the job named in the question is NOT started on
+// the local model; the loop re-reads the queue and runs the freshly
+// queued opus job.
+func TestAgentRunTreatsOpusAnswerAsCommand(t *testing.T) {
+	for _, answer := range []string{"!opusfix the dashboard 500s", "!OPUS fix the hard thing", "!opus"} {
+		log := runAgentRun(t, agentRunScenario{
+			jobs:     []agentRunJob{opusDirectJob, localJob},
+			queue:    []agentRunJob{localJob},
+			afterAsk: map[int][]agentRunJob{1: {opusDirectJob, localJob}},
+			answers:  []string{answer},
+		})
+		runs := withPrefix(log, "run ")
+		if strings.HasPrefix(strings.Join(runs, "\n"), "run j1") {
+			t.Errorf("answer %q: the job named in the question ran as round instructions:\n%s", answer, strings.Join(log, "\n"))
+		}
+		if len(runs) != 1 || !strings.HasPrefix(runs[0], "run chat-2 -driver opus ") {
+			t.Errorf("answer %q: runs = %q, want only chat-2 on the opus driver\nlog:\n%s", answer, runs, strings.Join(log, "\n"))
+		}
+	}
+}
+
+// When the chat daemon queued nothing (it is down, or runs an older
+// build), the !opus answer still starts no round, and the next question
+// says so.
+func TestAgentRunOpusAnswerWithNoJobQueued(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:    []agentRunJob{localJob},
+		queue:   []agentRunJob{localJob},
+		answers: []string{"!opusfix the dashboard 500s"},
+	})
+	if runs := withPrefix(log, "run "); len(runs) != 0 {
+		t.Fatalf("runs = %q, want none", runs)
+	}
+	asks := withPrefix(log, "ask ")
+	if len(asks) != 2 || !strings.Contains(asks[1], "send the command again") {
+		t.Errorf("asks = %q, want the second question to say the opus job did not show up", asks)
+	}
+}
+
+// "!opusify" is not one of our commands (word boundary), so it stays a
+// note for the round the question named — the old behavior, unchanged.
+func TestAgentRunOpusifyAnswerIsRoundInstructions(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:    []agentRunJob{localJob},
+		queue:   []agentRunJob{localJob},
+		answers: []string{"!opusify this is not a command"},
+	})
+	runs := withPrefix(log, "run ")
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run j1 -driver local ") ||
+		!strings.Contains(runs[0], "-note !opusify this is not a command") {
+		t.Fatalf("runs = %q, want j1 on local with the answer as its note\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+}
