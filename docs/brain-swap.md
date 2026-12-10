@@ -104,7 +104,9 @@ Then the window controller carries it (no brain required):
 7. When the batch drains, the window controller runs `jarvis-swap in`: closes the
    window, stops art+bench, starts the brain container, waits up to 15 min
    for `/health`, runs the API check (a real completion must come back,
-   not just a 200), notifies Discord.
+   not just a 200; it sends the Strata Bearer key from
+   `/var/lib/jarvis/engine/strata-api-key` when that file exists — the
+   old llama.cpp engine ignores it), notifies Discord.
 8. Next brain round: read `notes/brain-handoff.md`, and for each job in
    the window read its continuation (`jobs/<id>/continuation.md`) — the
    durable record; do "First thing on return", verify the photo results,
