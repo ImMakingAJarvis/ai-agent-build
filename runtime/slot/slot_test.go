@@ -280,6 +280,72 @@ func TestEvictSmallDoesNotSave(t *testing.T) {
 	}
 }
 
+// TestEvictNoSlotSave (vllm-backend card): on an engine without slot
+// save (Caps().SlotSave false) eviction saves nothing even above
+// SnapshotMinTokens — the job records no snapshot, B gets a cold lease,
+// and the next tick re-prefills. This is the degradation the engine
+// contract promises; without it a Strata-driven manager would fail
+// Acquire with ErrNoSlotSave.
+func TestEvictNoSlotSave(t *testing.T) {
+	eng := fake.New(1)
+	eng.NoSlotSave = true
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	l, err := m.Acquire(ctx, "A")
+	if err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+	m.Release(l, 5000)
+
+	lb, err := m.Acquire(ctx, "B")
+	if err != nil {
+		t.Fatalf("Acquire(B): %v", err)
+	}
+	if lb.Restored {
+		t.Errorf("Acquire(B): Restored = true, want false (nothing was saved)")
+	}
+
+	if saved := eng.Saved(); len(saved) != 0 {
+		t.Errorf("engine saved %v, want no save (NoSlotSave)", saved)
+	}
+	file, fp, _ := jobs.snapshotOf("A")
+	if file != "" || fp != "" {
+		t.Errorf("jobs snapshot for A = (%q, %q), want none", file, fp)
+	}
+	if sp := jobs.warmSlotOf("A"); sp != nil {
+		t.Errorf("A's warm slot = %d, want nil (evicted anyway)", *sp)
+	}
+}
+
+// TestRestoreNoSlotSave: a snapshot reference left by an earlier
+// llama.cpp run, on an engine without slot save: Acquire clears the
+// reference, erases the slot and hands out a cold lease — no error, no
+// Restored — instead of failing on the engine's ErrNoSlotSave.
+func TestRestoreNoSlotSave(t *testing.T) {
+	eng := fake.New(1)
+	eng.NoSlotSave = true
+	jobs := newMemJobs()
+	m := New(Config{Slots: []int{0}, SnapshotMinTokens: 1000}, eng, jobs)
+	ctx := context.Background()
+
+	if err := jobs.SetSnapshot("A", "A.bin", "some-fingerprint", 5000); err != nil {
+		t.Fatal(err)
+	}
+	l, err := m.Acquire(ctx, "A")
+	if err != nil {
+		t.Fatalf("Acquire(A): %v", err)
+	}
+	if l.Restored {
+		t.Errorf("Acquire(A): Restored = true, want false (NoSlotSave)")
+	}
+	file, fp, _ := jobs.snapshotOf("A")
+	if file != "" || fp != "" {
+		t.Errorf("jobs snapshot for A = (%q, %q), want cleared", file, fp)
+	}
+}
+
 // TestRestore: A releases with 5000 tokens; B takes the slot and then
 // releases; A acquires again: its snapshot "A.bin" is restored into the
 // slot.
