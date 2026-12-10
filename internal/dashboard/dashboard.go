@@ -187,13 +187,6 @@ type ApprovalPage struct {
 	ListPage
 }
 
-// AgentJobsPage is one window of the agent job store, ordered for display.
-type AgentJobsPage struct {
-	Items          []agentjob.Job
-	WorkerMessages int
-	ListPage
-}
-
 // RecentJobsPage is the cost cards plus one window of jobs.jsonl.
 type RecentJobsPage struct {
 	Items          []JobRecord
@@ -495,7 +488,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /html/kafka-shadow", s.handleKafkaShadowHTML)
 	mux.HandleFunc("GET /html/jobs-section", s.handleJobsSectionHTML)
 	mux.HandleFunc("GET /html/recent-jobs", s.handleRecentJobsMore)
-	mux.HandleFunc("GET /html/agent-jobs-section", s.handleAgentJobsSectionHTML)
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("GET /api/jobs", s.handleJobs)
 	mux.HandleFunc("GET /api/queues", s.handleQueues)
@@ -645,15 +637,6 @@ func (s *Server) handleJobsSectionHTML(w http.ResponseWriter, r *http.Request) {
 // handleRecentJobsMore appends the next window of recent jobs.
 func (s *Server) handleRecentJobsMore(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, "recent-jobs-more", s.recentJobsPage(parseOffset(r)))
-}
-
-func (s *Server) handleAgentJobsSectionHTML(w http.ResponseWriter, r *http.Request) {
-	off := parseOffset(r)
-	name := "agent-jobs-section"
-	if off > 0 {
-		name = "agent-jobs-more"
-	}
-	s.renderPage(w, name, s.agentJobsPage(off))
 }
 
 // renderPage renders one paginated section from the pre-compiled templates.
@@ -1288,13 +1271,6 @@ func (s *Server) recentJobsPage(offset int) RecentJobsPage {
 	}
 	items, info := window(all, offset, listPageSize)
 	return RecentJobsPage{Items: items, TotalCost: totalCost, TotalPowerCost: totalPowerCost, TotalKwh: totalKwh, APICount: apiCount, LocalCount: localCount, ListPage: info}
-}
-
-// agentJobsPage is one window of the agent job store, ordered for display.
-func (s *Server) agentJobsPage(offset int) AgentJobsPage {
-	cached := s.getCachedJobData()
-	items, info := window(orderAgentJobs(cached.agentJobs), offset, listPageSize)
-	return AgentJobsPage{Items: items, WorkerMessages: inbox.Count(), ListPage: info}
 }
 
 // approveJob re-enqueues a denied job with auto_approve set, so the worker
