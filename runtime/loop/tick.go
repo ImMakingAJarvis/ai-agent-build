@@ -21,6 +21,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/router"
 )
 
 // ErrPreempted is the context cause a preempted tick's model round is
@@ -215,6 +216,36 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 	if err := l.deps.Store.SetStatus(jobID, st); err != nil {
 		giveBack()
 		return err
+	}
+
+	// The router's brain fallback (card m9-4g, M9.4g): when the loop is
+	// wired with a capability catalog (Deps.Catalog — loopd sets it; the
+	// tests and loopctl pass nil, so they never make the classify call)
+	// and the submit-time steps (explicit fields, routes, fast pass)
+	// left the work item without a capability and without a model, ask
+	// the brain what it is — once, here, in this tick's own slot, between
+	// mark-Running and the task's ask. The decision persists on the spec
+	// (SetRouting; empty parts are no-ops). Afterwards the slot is erased
+	// whatever Classify returned: it holds the classify conversation or a
+	// partial one, and ask must start clean. The router is a hint, not a
+	// gate — a failed or unparseable answer leaves the spec untouched and
+	// the tick proceeds on the default local model. The engine is the one
+	// that serves this tick's slot: with no want-model that is the
+	// backend of the loop's own model, the loop's Engine unless it names
+	// a device.
+	if l.deps.Catalog != nil && job.Spec.Capability == "" && job.Spec.WantModel == "" {
+		catalog := l.deps.Catalog()
+		if d, cerr := router.Classify(ctx, eng, lease.Slot, catalog, job); cerr == nil {
+			if serr := l.deps.Store.SetRouting(jobID, d.Capability, d.Model); serr != nil {
+				_ = eng.EraseSlot(ctx, lease.Slot)
+				giveBack()
+				return serr
+			}
+		}
+		if eerr := eng.EraseSlot(ctx, lease.Slot); eerr != nil {
+			giveBack()
+			return eerr
+		}
 	}
 
 	// Compaction of a long-lived conversation (card m8-3e): right after

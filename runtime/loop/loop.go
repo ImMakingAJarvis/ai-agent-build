@@ -102,6 +102,15 @@ type Deps struct {
 	// prompt starts with the fixed system message, as before.
 	Instructions func(workdir string) (string, error)
 
+	// Catalog returns the capability catalog text the router's brain
+	// classify (card m9-4g, M9.4g) puts in its prompt at the first tick
+	// of an ambiguous job — the `jarvis-mq caps` listing, one line per
+	// capability. cmd/loopd wires a default that runs the tool and
+	// returns "" when it fails; a nil Catalog means the classify step
+	// is not wired (tests, loopctl) and the tick never asks the brain
+	// to classify.
+	Catalog func() string
+
 	// Hooks runs the .claude/settings.json hook commands a tick
 	// triggers (card ELR-132, M4.9c): a PreToolUse hook may stop a tool
 	// call before it starts, and a Stop hook may hold a task back from

@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -609,6 +610,11 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 				publishDurable(jobID, typ, "", data)
 			}
 		},
+		// Catalog (card m9-4g, M9.4g): the capability catalog text the
+		// router's brain classify prompts with at the first tick of an
+		// ambiguous job. "" when the toolbox is missing or wedged, so a
+		// failed catalog never blocks a tick.
+		Catalog: defaultCatalog,
 		// SnapshotWaiting (card m7-2f): the loop tells the tier store
 		// when a job parks on the owner's approval and when the approval
 		// is decided, so the budget evicts a waiting task's snapshot
@@ -665,6 +671,31 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		publishDurable: publishDurable,
 		routes:         cfg.Routes,
 	}, nil
+}
+
+// defaultCatalog returns the capability catalog text the loop's router
+// brain classify (card m9-4g) prompts with: the `jarvis-mq caps` listing,
+// one line per capability — where it runs, the cost, the queue depth, the
+// typical runtime. It mirrors internal/agentjob's defaultCapabilities: a
+// non-zero exit still yields output (the depths print as "-" when the
+// broker is down), so it returns "" only when the tool is missing or
+// prints no catalog, and never blocks a tick on a wedged toolbox.
+func defaultCatalog() string {
+	bin := "/usr/local/bin/jarvis-mq"
+	if _, err := os.Stat(bin); err != nil {
+		bin = "jarvis-mq"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "caps").CombinedOutput()
+	s := strings.TrimSpace(string(out))
+	if ctx.Err() == context.DeadlineExceeded {
+		return "" // never block a tick on a wedged catalog
+	}
+	if err != nil && !strings.Contains(s, "where=") {
+		return "" // missing tool or no catalog lines
+	}
+	return s
 }
 
 // run drives the daemon until ctx ends: it loads the token (failing to
