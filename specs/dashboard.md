@@ -119,3 +119,9 @@ Open the changed page from another device on the LAN.
   data — "can't evaluate field At in type func() interface {}"
   (2026-11-22). The render error now goes to stderr; pass the data map
   itself, never a closure.
+- The dashboard container has no docker CLI and no docker socket, so
+  `docker inspect`-based status can never work in it — the `/logs` page
+  status bar was permanently "unknown" until 2026-12-09, when it became
+  health-probe based (model/context/loaded parsed from the engine's
+  `/health`). Do not re-add container-state probing without mounting the
+  socket (root-equivalent; not planned).
