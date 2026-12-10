@@ -1382,7 +1382,7 @@
           "legendFormat": "Prefill tokens/s"
         },
         {
-          "expr": "strata:live_tok_s",
+          "expr": "strata:last_decode_tok_s",
           "refId": "C",
           "legendFormat": "Decode tok/s (engine gauge)"
         }
