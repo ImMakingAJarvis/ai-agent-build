@@ -940,6 +940,11 @@ func (d deps) handler(token, listen string) http.Handler {
 		OnApprovalDecided: d.loop.HandleApprovalDecided,
 	}).Tools()
 	root.Handle("POST /mcp", api.Guard(token, mcp.NewServer("loopd", version, mcpTools...)))
+	// history is the finished-jobs feed GET /v1/history serves (card
+	// m9-6c): the store's done and failed jobs, most recent first.
+	historyFn := func(limit int) (api.History, error) {
+		return api.HistoryFromStore(d.store, limit)
+	}
 	root.Handle("/", api.New(api.Deps{
 		Store:             d.store,
 		Runner:            d.runner,
@@ -958,6 +963,9 @@ func (d deps) handler(token, listen string) http.Handler {
 		Chat:              d.chat,
 		ChatMaxBytes:      d.chatMaxBytes,
 		Queue:             queueFn,
+		// History is the finished-jobs feed (card m9-6c): GET
+		// /v1/history serves the store's done and failed jobs.
+		History: historyFn,
 		// Suspender adapts the loop to the API (card m6-2k); nil in
 		// fakeLoop-based deps answers 503 on the model routes.
 		Suspender: d.suspender,

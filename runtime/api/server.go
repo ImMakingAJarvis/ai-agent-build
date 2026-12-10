@@ -91,6 +91,11 @@ type Deps struct {
 	// runtime/loop — cmd/loopd adapts loop.Loop to it (card m6-2k).
 	// nil answers 503 on the suspend, resume and state routes.
 	Suspender Suspender
+	// History is the finished-jobs feed (card m9-6c): GET /v1/history
+	// answers the most recent done and failed jobs, at most the requested
+	// limit. cmd/loopd wires it to HistoryFromStore over the job store;
+	// nil answers 503.
+	History func(limit int) (History, error)
 	// PublishEvent emits a loop event for a task the API created or
 	// touched (card m9-2a): handleCreateTask publishes
 	// "task.submitted" with the task's title, handleAddMessage
@@ -152,6 +157,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/overview", s.handleOverview)
 	mux.HandleFunc("GET /v1/waiting", s.handleWaiting)
 	mux.HandleFunc("GET /v1/queue", s.handleQueue)
+	mux.HandleFunc("GET /v1/history", s.handleHistory)
 	mux.HandleFunc("POST /v1/queue/order", s.handleQueueOrder)
 	mux.HandleFunc("DELETE /v1/queue/order", s.handleQueueClear)
 	mux.HandleFunc("POST /v1/chat", s.handleChat)
