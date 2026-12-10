@@ -173,6 +173,39 @@ reason.
   (Failure modes). The two events feed the Discord approver (card
   l1-9): an escalation and a `request_changes` round are DM'd to the
   owner, an approval posts nothing.
+- The fix memory (cards l2-1..l2-7, L2): the review loop's record of
+  past sent-back rounds, kept in `fix-memory.json` in the store
+  directory (Data) and opened by `cmd/loopd` only while
+  `fix_memory_enabled` is on (default true; Configuration) — off, the
+  loop's `Deps.Memory` is nil and neither hints nor records happen.
+  Each record ties one symptom (the reviewer's reason, normalized) to
+  the fix that worked, the attempts that did not (the newest five,
+  each with its time), the success and failure counts and a confidence
+  between 0 and 1 (a fresh record starts at 0.5; a success raises it
+  0.1 capped at 1, a failure lowers it 0.1 floored at 0). The review
+  loop touches it at two points:
+  - Hints (card l2-6): on a `request_changes` verdict the loop matches
+    the redacted reason against the records — Jaccard token overlap of
+    the normalized symptoms, kept at 0.2 and above, the best three by
+    score, then confidence, then recency — and appends them to the fix
+    child's instructions after the reviewer section as a
+    `Hints from past fixes (they are hints, not truth - verify each
+    before relying on it):` block: the symptom, the fix that worked
+    (or `(none yet)`), the last three failed attempts and the
+    confidence with two decimals. The matches are hints, never truth;
+    the fix child verifies each before relying on it. No store, no
+    records or no match appends nothing.
+  - Outcomes (card l2-7): when a settled review judged a fix child,
+    the loop records the outcome — `approve` counts a success and
+    raises the confidence (the fix becomes the one that worked);
+    `request_changes` or `escalate` records the attempt as not worked
+    (the newest five kept) and lowers the confidence; a failure never
+    erases a fix that previously worked. The symptom is read back out
+    of the fix child's instructions (`fixmem.SymptomOf` — empty means
+    there is nothing to record) and the fix is the reviewed job's
+    summary, redacted and clipped to 500 runes. Store errors on this
+    path are swallowed — the memory is a hint source, not a gate, and
+    the review settles either way.
 - `GET /healthz` on `loopd.listen` (default `:9110`; the `LOOPD_ADDR`
   env, when set, still overrides it) — returns 200 and the text `ok`.
   Containers on the compose network reach it at
@@ -836,6 +869,11 @@ reason.
     `review_model` names becomes the loop's review backend; the
     primary engine keeps its `engine.url` / slot keys — the map adds
     secondary engines on top, backward compatible.
+- The fix-memory key (card l2-1-config, L2.1) — `fix_memory_enabled` —
+  bool, default true: the review loop's fix memory (Interfaces, Data)
+  is on unless the config turns it off. When false `cmd/loopd` does
+  not open the store and the loop's `Deps.Memory` is nil: fix children
+  get no hints section and no outcome is recorded. No `Validate` rule.
 - `snapshot.disk_dir`, `snapshot.write_behind_queue` and
   `snapshot.ram_cap_mb` (cards m7-1a, m7-1i, m7-2a) — the two-tier
   snapshot store: `disk_dir` is the durable copy of the slot
@@ -959,6 +997,17 @@ reason.
 - The job store (`~/.local/share/jarvis`), mounted into the container:
   the daemon reads and writes the job specs, states, ops, and message
   logs (ELR-8, ELR-9) through `agentjob.Open(agentjob.DataDir())`.
+- The fix-memory file (cards l2-2-store, l2-5-deps, L2):
+  `<store>/fix-memory.json` — a sibling of the `jobs/` directory — a
+  JSON array of records, one per symptom the review loop has seen:
+  `symptom` (the normalized reviewer reason), `fix` (the fix that
+  worked, empty until one lands), `attempts` (the fixes that did not
+  work, the newest five, each `{fix, at}`), `successes` / `fails`,
+  `confidence` (0..1; a fresh record starts at 0.5) and `updated_at`.
+  Written atomically (temp file plus rename, mode 0600) on every
+  recorded outcome; the first save creates it, and a missing or empty
+  file is an empty store, not an error. Opened only while
+  `fix_memory_enabled` is on (Configuration).
 - `loop.lock` in the store directory — the single-runtime flock
   (ELR-87) the daemon holds for its whole life; the kernel releases it
   when the process dies. The store's dead-claimer rule (card ELR-111,
@@ -1455,3 +1504,16 @@ unit tests in `runtime/loop` (review.go, review_test.go) and
   idempotent — the review child is queued on the next start, and a
   redelivered done while one is already queued changes nothing, so
   the review is never lost and never doubled.
+- A corrupt or unreadable `fix-memory.json` (cards l2-2, l2-6, l2-7,
+  L2): `Load` errors and the two memory paths degrade differently. An
+  approve or escalate settlement swallows the outcome-note error — the
+  review settles as usual and the loop keeps running without memory.
+  A `request_changes` settlement fails the tick like any other step
+  error: the fix child is not queued, the job stays done, the daemon
+  logs the step error and keeps running, and the done hook is retried
+  by Recover after a restart — so the settlement goes through once the
+  file is repaired or deleted. A failed run never writes: a save
+  happens only after a successful load, so a corrupt file is never
+  silently overwritten; it stays until it is repaired or deleted, and
+  deleting it resets the memory to empty (a missing file is not an
+  error).

@@ -226,6 +226,31 @@ adds secondary engines on top. The review loop's live gate is card
 L1.11 (`specs/loopd.md`, Verify live): a real task reviewed end to
 end, recorded in `docs/runtime/measurements.md`.
 
+## Fix memory
+
+The review loop remembers its sent-back rounds. Every record ties one
+symptom — what the reviewer said was wrong — to the fix that worked,
+the attempts that did not, and a confidence between 0 and 1: when a
+later review approves the fix the record gains a success and the
+confidence rises; when the fix is sent back again or escalates, the
+attempt is recorded as not worked and the confidence falls.
+
+When a fix child is queued, the loop matches the reviewer's reason
+against those records and appends the best matches to the fix child's
+brief as a hints section — labelled as hints, never truth: the fix
+child verifies each one before relying on it.
+
+The records live in one file, `fix-memory.json`, in the loop's data
+directory (`~/.local/share/jarvis/fix-memory.json`, a sibling of the
+`jobs/` directory) — a plain JSON array you can read or delete at any
+time; deleting it just resets the memory. A corrupt file does not stop
+the loop: verdicts still settle, and the memory stays out of the way
+until the file is repaired or deleted.
+
+To turn it off, in the loopd config (`~/.config/jarvis/loopd.yaml`):
+
+    fix_memory_enabled: false   # default true: hints and records on
+
 ## Plugins
 
 A plugin is a separate process on the box; its only interface to loopd
