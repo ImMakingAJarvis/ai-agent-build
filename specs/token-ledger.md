@@ -30,8 +30,13 @@ it as `jarvis_tokens_total{engine,kind}` (2026-11-07, PR #187).
 ## Configuration
 
 - `ENGINES` (name=url list; the brain is `http://jarvis-engine:8080`,
-  Strata's internal port — its /metrics is keyless), `LISTEN_ADDR`,
-  `POLL_INTERVAL`, `STATE_DIR`.
+  Strata's internal port), `LISTEN_ADDR`, `POLL_INTERVAL`, `STATE_DIR`,
+  `ENGINE_AUTH_FILE` (Strata gates /metrics with the Bearer key; the
+  compose service mounts `/var/lib/jarvis/engine/strata-api-key` read-only
+  at `/etc/strata-key` and points here — llama.cpp engines ignore the
+  header). The ledger asks for `Accept: application/openmetrics-text`
+  (Strata returns a JSON blob otherwise) and parses both `llamacpp:*`
+  (rollback engine) and `vllm:*` (Strata) counter names.
 
 ## Data
 

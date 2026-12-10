@@ -1,0 +1,47 @@
+{{ define "kafka.html" }}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS &middot; Kafka shadow</title>
+<script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.js"></script>
+<style>
+  body { background:#0d1117; color:#c9d1d9; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; margin:0; }
+  .wrap { max-width:1100px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:1.4em; margin:0 0 4px; }
+  .sub { color:#8b949e; font-size:.9em; margin:0 0 16px; }
+  a { color:#58a6ff; text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .back { color:#c9a0ff; font-weight:600; }
+  /* The section partial carries its own .section styling from the main
+     dashboard CSS; re-declare the few rules it needs here so the page
+     renders standalone. */
+  .section { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:16px; margin-bottom:16px; }
+  .section-title { font-size:1.05em; font-weight:600; margin-bottom:10px; }
+  .empty-state { color:#8b949e; }
+  table { border-collapse:collapse; width:100%; font-size:.9em; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid #30363d; }
+  th { color:#8b949e; font-weight:600; }
+  .good { color:#3fb950; } .warn { color:#d29922; } .bad { color:#f85149; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p><a class="back" href="/">&larr; Queue dashboard</a> &nbsp;&middot;&nbsp; Kafka shadow</p>
+  <h1>Kafka shadow</h1>
+  <p class="sub">Mirror parity, queue depths and history for the Kafka shadow (phase-1 dual-write, AMQP tap &rarr; Kafka). These lists moved here from the main dashboard page (owner ask, 2026-12-09).</p>
+  <div id="kafka-shadow-section" hx-get="/html/kafka-shadow" hx-trigger="load, every 60s" hx-swap="innerHTML">
+    <div class="section"><div class="section-title">Kafka shadow</div><div class="empty-state">Loading&hellip;</div></div>
+  </div>
+  <!-- Kafka queues: topics/depth/lag from the Admin API (plan §4). -->
+  <div id="kafka-queues-section" hx-get="/html/kafka-queues" hx-trigger="load, every 30s" hx-swap="innerHTML">
+    <div class="section"><div class="section-title">Kafka queues</div><div class="empty-state">Loading&hellip;</div></div>
+  </div>
+  <!-- Kafka history: per-topic record table with click-through payload. -->
+  <div id="kafka-history-section" hx-get="/html/kafka-history" hx-trigger="load" hx-swap="innerHTML">
+    <div class="section"><div class="section-title">Kafka history</div><div class="empty-state">Loading&hellip;</div></div>
+  </div>
+</div>
+</body>
+</html>
+{{ end }}

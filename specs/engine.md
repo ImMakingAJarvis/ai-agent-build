@@ -34,8 +34,12 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
 - OpenAI-compatible `/v1/models`, `/v1/chat/completions` — Bearer key
   required (Configuration).
 - Anthropic-native `/v1/messages` — the path Claude Code actually uses.
-- `GET /health` (200 when ready), `/metrics` — **keyless**; prometheus
-  scrapes `jarvis-engine:8080` and folds counters into token-ledger.
+- `GET /health` — **keyless** (200 when ready). `/metrics` is **Bearer-key
+  gated** (verified live 2026-12-09: 401 without the key) and only emits
+  Prometheus text with `Accept: application/openmetrics-text` (without it,
+  one giant JSON blob); metric names are `vllm:*`/`strata:*`. Prometheus
+  scrapes `jarvis-engine:8080` with the key and token-ledger folds the
+  counters.
 - No `/slots` (llama.cpp-specific): the dashboard's active-slots panel
   is empty under Strata (its client swallows the error).
 
@@ -49,8 +53,8 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
   `API_KEY_FILE=/opt/strata-key/strata-api-key`.
 - API key: host file `/var/lib/jarvis/engine/strata-api-key` (0600),
   bind-mounted read-only at `/opt/strata-key` into the engine and voice
-  containers. No endpoint returns it; `/health` and `/metrics` need no
-  key.
+  containers. No endpoint returns it; `/health` needs no key, `/metrics`
+  does (prometheus and token-ledger mount it read-only for their scrapes).
 - Clients: `scripts/agent-local` exports the key as `ANTHROPIC_AUTH_TOKEN`
   (falls back to the old no-op token for the llama.cpp rollback engine);
   `scripts/voice_service.py` sends it on brain `/v1/*` calls (llama.cpp

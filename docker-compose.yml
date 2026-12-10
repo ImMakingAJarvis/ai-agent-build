@@ -1152,6 +1152,12 @@ services:
   prometheus:
     image: prom/prometheus:v2.53.0
     container_name: jarvis-prometheus
+    # 1001 (the agent user) so the read-only strata key mount (0600
+    # agent:agent) is readable for the scrape's credentials_file. The
+    # prometheus_data volume is chowned to 1001 to match (one-off:
+    # docker run --rm -v ai-agent-build_prometheus_data:/d alpine
+    # chown -R 1001:1001 /d).
+    user: "1001:1001"
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
     ports:
@@ -1166,11 +1172,15 @@ services:
         "--web.listen-address=0.0.0.0:9090" ]
     volumes:
       - ./docker/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Strata gates /metrics with the Bearer key; the scrape config reads
+      # it from this read-only mount (credentials_file).
+      - /var/lib/jarvis/engine/strata-api-key:/etc/strata-key/strata-api-key:ro
       - prometheus_data:/prometheus
 
   # Persistent all-time token totals (see docs/services.md): polls the
-  # engines' llamacpp:* counters, folds restarts into a never-resetting
-  # cumulative kept in a host state dir, exposes :9102 for Prometheus.
+  # engines' token counters (llamacpp:* / vllm:*), folds restarts into a
+  # never-resetting cumulative kept in a host state dir, exposes :9102
+  # for Prometheus.
   token-ledger:
     build:
       context: .
@@ -1187,9 +1197,12 @@ services:
       # survives container recreation): the brain container and the iGPU
       # helper's own container on its own port.
       # Strata brain (2026-12-08): internal port 8080 (prometheus scrapes
-      # the same target). /metrics stays keyless — no key needed here.
+      # the same target). Strata gates /metrics with the Bearer key, so
+      # the ledger sends it (models.AuthKey; llama.cpp engines ignore it).
       ENGINES: "brain=http://jarvis-engine:8080,igpu=http://jarvis-engine-igpu:11435"
+      ENGINE_AUTH_FILE: "/etc/strata-key/strata-api-key"
     volumes:
+      - /var/lib/jarvis/engine/strata-api-key:/etc/strata-key/strata-api-key:ro
       - /home/agent/.local/share/jarvis/token-ledger:/state
 
   # resourced (VRAM/RAM ledger + lease broker + swap-window controller,

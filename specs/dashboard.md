@@ -39,14 +39,16 @@ drag to reorder, edit, photo band), **Workers** (per-driver: what each model
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane), agent
 jobs with live/human-readable logs, Talk box and Stop, machine panel (loaded
-models, swap window, VRAM), the Kafka shadow parity tile, kanban board +
+models, swap window, VRAM), the Kafka lists (on `/kafka`), kanban board +
 comments, plan upload, dead letters, secrets (write-only), MoE benchmarks,
 and the **System map** (`/map`), drawn from `specs/`.
 
 ## Interfaces
 
 - Pages: `/`, `/jobs/{id}`, `/logs`, `/kanban`, `/secrets`,
-  `/benchmarks`, `/map`.
+  `/benchmarks`, `/map`, `/kafka` (the Kafka lists — shadow parity,
+  queues, history — moved off the main page here on the owner's ask,
+  2026-12-09; the main page keeps a "Kafka queues" nav link).
 - HTMX sections: `/html/machine`, `/html/kafka-shadow` (the Kafka shadow
   parity tile — kshadow's state + management counters + a scan of the
   `source=amqp` records; cached 60s server-side), `/html/kafka-queues`

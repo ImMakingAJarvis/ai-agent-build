@@ -74,6 +74,20 @@ func (s *Server) kshadowReport() (*ks.Report, error) {
 	return rep, nil
 }
 
+// handleKafkaPage renders the standalone Kafka shadow page (/kafka). The
+// queue list moved off the main dashboard here (owner ask, 2026-12-09):
+// the main page keeps a link at the top, the section itself lives on this
+// page and polls the same /html/kafka-shadow endpoint.
+func (s *Server) handleKafkaPage(w http.ResponseWriter, r *http.Request) {
+	var buf bytes.Buffer
+	if err := s.tmpl.ExecuteTemplate(&buf, "kafka.html", nil); err != nil {
+		http.Error(w, "render error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	buf.WriteTo(w)
+}
+
 func (s *Server) handleKafkaShadowHTML(w http.ResponseWriter, r *http.Request) {
 	rep, err := s.kshadowReport()
 	data := kshadowSectionData{Status: "down", StatusClass: "bad"}
