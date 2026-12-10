@@ -268,7 +268,7 @@ func TestApprovalRoundTrip(t *testing.T) {
 // ever fills the gap.
 func TestSlowSubscriberDrops(t *testing.T) {
 	b := api.NewBroker(1)
-	ch, cancel := b.Subscribe()
+	_, ch, cancel := b.Subscribe()
 	defer cancel()
 
 	b.Publish(api.Event{Type: "e"}) // id 1
