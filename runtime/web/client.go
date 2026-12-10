@@ -151,6 +151,27 @@ type Conns struct {
 	Edges []Edge     `json:"edges"`
 }
 
+// HistoryJob is one finished job of GET /v1/history (card m9-6g),
+// mirroring the JSON of the api.HistoryJob record (card m9-6c): the id
+// and title, the state ("done" or "failed"), the driver that ran it, the
+// pull request it landed (empty when it has none) and the started and
+// finished stamps (RFC3339).
+type HistoryJob struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Status   string `json:"status"`
+	Driver   string `json:"driver"`
+	PRURL    string `json:"pr_url"`
+	Started  string `json:"started"`
+	Finished string `json:"finished"`
+}
+
+// History mirrors the JSON of GET /v1/history (card m9-6c): the finished
+// jobs, most recent first. Jobs is always an array, never null.
+type History struct {
+	Jobs []HistoryJob `json:"jobs"`
+}
+
 // ErrNotFound marks the answer of a read for an id the API does not
 // know (card m9-6f): GET /v1/tasks/{id} and friends answer 404, and the
 // Task page renders its not-found state for it instead of an error
@@ -255,6 +276,14 @@ func (c *httpClient) Connections(ctx context.Context) (Conns, error) {
 	var cc Conns
 	err := c.get(ctx, "/v1/connections", &cc)
 	return cc, err
+}
+
+// History reads GET /v1/history?limit= (card m9-6g): the finished jobs
+// (done and failed), most recent first, at most limit of them.
+func (c *httpClient) History(ctx context.Context, limit int) (History, error) {
+	var h History
+	err := c.get(ctx, fmt.Sprintf("/v1/history?limit=%d", limit), &h)
+	return h, err
 }
 
 // Task reads GET /v1/tasks/{id} (card m9-6f): the job's spec and state
