@@ -188,6 +188,33 @@ type Config struct {
 		Dir     string `yaml:"dir"`
 		KeyFile string `yaml:"key_file"`
 	} `yaml:"secrets"`
+	// Review loop (card l1-1-config, L1.1): when a driver:loop task
+	// finishes, the loop may queue a review child — a fresh task
+	// conversation on a different model when one is configured and
+	// healthy — whose verdict (approve, request_changes or escalate)
+	// decides what happens next. ReviewEnabled switches the loop on
+	// (false by default: nothing is reviewed), ReviewModel names the
+	// engines entry the review child runs on (empty = same engine as the
+	// task), and ReviewMaxRounds bounds the review rounds a task may go
+	// through (default 2).
+	ReviewEnabled   bool   `yaml:"review_enabled"`
+	ReviewModel     string `yaml:"review_model"`
+	ReviewMaxRounds int    `yaml:"review_max_rounds"`
+	// Engines is the named map of secondary engines the review loop may
+	// run a review child on (card l1-1-config): each key names an engine
+	// and review_model must name one of them when set. The primary engine
+	// keeps its engine.url / slots keys — this map adds secondary engines
+	// on top, backward compatible.
+	Engines map[string]EngineDef `yaml:"engines"`
+}
+
+// EngineDef is one entry of Config.Engines (card l1-1-config): a secondary
+// engine the review loop can run a review child on. URL is the engine's
+// base URL and Slots the engine slots the child may take; both must be
+// non-empty (Validate).
+type EngineDef struct {
+	URL   string `yaml:"url"`
+	Slots []int  `yaml:"slots"`
 }
 
 // Route is one entry of Config.Routes (card m9-4a). Tags and Keywords are
@@ -452,6 +479,13 @@ func Default() Config {
 		c.Secrets.Dir = filepath.Join(home, ".config", "jarvis", "loopd-secrets")
 		c.Secrets.KeyFile = filepath.Join(home, ".config", "jarvis", "loopd-secrets.key")
 	}
+	// Review loop (card l1-1-config): off by default, no review model
+	// (a review child runs on the task's own engine when unset), and two
+	// review rounds bound the loop. No secondary engines are configured
+	// until a config file names them.
+	c.ReviewEnabled = false
+	c.ReviewModel = ""
+	c.ReviewMaxRounds = 2
 	return c
 }
 
@@ -772,6 +806,27 @@ func (c Config) Validate() error {
 	}
 	if c.Secrets.KeyFile == "" {
 		return fmt.Errorf("secrets.key_file: empty")
+	}
+	// Review loop (card l1-1-config): review_max_rounds bounds the review
+	// rounds a task may go through, so it must be at least 1; every engines
+	// entry needs a non-empty url and a non-empty slots list — an entry the
+	// loop could never call; and when review_model is set it must name an
+	// entry of engines, or the review child could never be placed.
+	if c.ReviewMaxRounds < 1 {
+		return fmt.Errorf("review_max_rounds: %d must be at least 1", c.ReviewMaxRounds)
+	}
+	for name, e := range c.Engines {
+		if e.URL == "" {
+			return fmt.Errorf("engines.%s: url is empty", name)
+		}
+		if len(e.Slots) == 0 {
+			return fmt.Errorf("engines.%s: slots is empty", name)
+		}
+	}
+	if c.ReviewModel != "" {
+		if _, ok := c.Engines[c.ReviewModel]; !ok {
+			return fmt.Errorf("review_model: %q does not name an entry of engines", c.ReviewModel)
+		}
 	}
 	return nil
 }

@@ -1715,3 +1715,160 @@ func TestMCPValidateRejects(t *testing.T) {
 		t.Errorf("Validate() = %v, want nil", err)
 	}
 }
+
+// TestReviewDefaults (card l1-1-config): the review loop is off by
+// default — no review model, two rounds, no secondary engines — and the
+// defaults validate.
+func TestReviewDefaults(t *testing.T) {
+	c, err := Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+	if err != nil {
+		t.Fatalf("Load(missing) = %v", err)
+	}
+	if c.ReviewEnabled {
+		t.Error("ReviewEnabled = true, want false by default")
+	}
+	if c.ReviewModel != "" {
+		t.Errorf("ReviewModel = %q, want empty by default", c.ReviewModel)
+	}
+	if got, want := c.ReviewMaxRounds, 2; got != want {
+		t.Errorf("ReviewMaxRounds = %d, want %d", got, want)
+	}
+	if len(c.Engines) != 0 {
+		t.Errorf("Engines = %v, want empty by default", c.Engines)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with review keys does not validate: %v", err)
+	}
+}
+
+// TestEnginesAndReviewOverlay (card l1-1-config): a file that sets both
+// the engines map and the review keys lands on the fields, and the
+// primary engine keys stay untouched (backward compatible).
+func TestEnginesAndReviewOverlay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte(
+		"review_enabled: true\n"+
+			"review_model: igpu\n"+
+			"review_max_rounds: 3\n"+
+			"engines:\n"+
+			"  igpu:\n"+
+			"    url: http://127.0.0.1:11435\n"+
+			"    slots: [0]\n"+
+			"  backup:\n"+
+			"    url: http://10.0.0.9:11434\n"+
+			"    slots: [0, 1]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if !c.ReviewEnabled {
+		t.Error("ReviewEnabled = false, want true (the file's review_enabled)")
+	}
+	if got, want := c.ReviewModel, "igpu"; got != want {
+		t.Errorf("ReviewModel = %q, want %q (the file's review_model)", got, want)
+	}
+	if got, want := c.ReviewMaxRounds, 3; got != want {
+		t.Errorf("ReviewMaxRounds = %d, want %d (the file's review_max_rounds)", got, want)
+	}
+	if got, want := len(c.Engines), 2; got != want {
+		t.Fatalf("len(Engines) = %d, want %d", got, want)
+	}
+	igpu, ok := c.Engines["igpu"]
+	if !ok {
+		t.Fatal("Engines[\"igpu\"] missing")
+	}
+	if got, want := igpu.URL, "http://127.0.0.1:11435"; got != want {
+		t.Errorf("Engines[igpu].URL = %q, want %q", got, want)
+	}
+	if !reflect.DeepEqual(igpu.Slots, []int{0}) {
+		t.Errorf("Engines[igpu].Slots = %v, want [0]", igpu.Slots)
+	}
+	backup, ok := c.Engines["backup"]
+	if !ok {
+		t.Fatal("Engines[\"backup\"] missing")
+	}
+	if got, want := backup.URL, "http://10.0.0.9:11434"; got != want {
+		t.Errorf("Engines[backup].URL = %q, want %q", got, want)
+	}
+	if !reflect.DeepEqual(backup.Slots, []int{0, 1}) {
+		t.Errorf("Engines[backup].Slots = %v, want [0, 1]", backup.Slots)
+	}
+	// The primary engine keeps its defaults.
+	if got, want := c.Engine.URL, Default().Engine.URL; got != want {
+		t.Errorf("Engine.URL = %q, want the untouched default %q", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil", err)
+	}
+}
+
+// TestReviewModelUnknownRejected (card l1-1-config): review_model must
+// name an entry of engines — a model no engine carries could never be
+// placed, so Validate rejects it.
+func TestReviewModelUnknownRejected(t *testing.T) {
+	c := Default()
+	c.ReviewEnabled = true
+	c.ReviewModel = "nope"
+	c.Engines = map[string]EngineDef{
+		"igpu": {URL: "http://127.0.0.1:11435", Slots: []int{0}},
+	}
+	err := c.Validate()
+	if err == nil {
+		t.Fatal("Validate() = nil, want an error for an unknown review_model")
+	}
+	if !strings.Contains(err.Error(), "review_model") {
+		t.Errorf("Validate() = %v, want it to name review_model", err)
+	}
+	// Legal: review_model names an engines entry.
+	c.ReviewModel = "igpu"
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil when review_model names an engine", err)
+	}
+}
+
+// TestEngineDefValidation (card l1-1-config): every engines entry needs a
+// non-empty url and a non-empty slots list; review_max_rounds must be at
+// least 1.
+func TestEngineDefValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		engines map[string]EngineDef
+		want    string
+	}{
+		{
+			name:    "missing url",
+			engines: map[string]EngineDef{"igpu": {Slots: []int{0}}},
+			want:    "engines.igpu",
+		},
+		{
+			name:    "empty slots",
+			engines: map[string]EngineDef{"igpu": {URL: "http://127.0.0.1:11435"}},
+			want:    "engines.igpu",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			c.Engines = tc.engines
+			err := c.Validate()
+			if err == nil {
+				t.Fatalf("Validate() = nil, want an error naming %s", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Validate() = %v, want it to name %s", err, tc.want)
+			}
+		})
+	}
+	// review_max_rounds must be at least 1.
+	c := Default()
+	c.ReviewMaxRounds = 0
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "review_max_rounds") {
+		t.Errorf("Validate() = %v, want an error naming review_max_rounds", err)
+	}
+	c.ReviewMaxRounds = 1
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil at review_max_rounds 1", err)
+	}
+}
