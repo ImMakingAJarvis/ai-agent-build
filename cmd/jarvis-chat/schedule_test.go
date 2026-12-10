@@ -87,9 +87,12 @@ func TestEnqueueFromChatAndConfirm(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "pause-signal")); !os.IsNotExist(err) {
 		t.Fatal("pause-signal must not be created")
 	}
-	confirm := enqueueConfirm(id)
+	confirm := enqueueConfirm(id, title)
 	if !strings.Contains(confirm, id) {
 		t.Fatalf("confirm %q", confirm)
+	}
+	if !strings.Contains(confirm, title) {
+		t.Fatalf("confirm does not name the job: %q", confirm)
 	}
 }
 
@@ -194,10 +197,10 @@ func TestApplyScheduleGoodAndMalformed(t *testing.T) {
 
 func TestCutBuildFix(t *testing.T) {
 	cases := []struct {
-		in      string
-		kind    string
-		rest    string
-		ok      bool
+		in   string
+		kind string
+		rest string
+		ok   bool
 	}{
 		{"!build add a handler", "build", "add a handler", true},
 		{"!FIX the fan curve", "fix", "the fan curve", true},
@@ -207,7 +210,7 @@ func TestCutBuildFix(t *testing.T) {
 		{"!fixnow", "fixnow", "", true},
 		{"!fixnow\ta tab-sep fix", "fixnow", "a tab-sep fix", true},
 		{"!fix", "fix", "", true},
-		{"!fixnowxyz a fix", "", "", false}, // no word boundary: not a fixnow
+		{"!fixnowxyz a fix", "", "", false},     // no word boundary: not a fixnow
 		{"!fixx a fix", "fix", "x a fix", true}, // !fix prefix still matches
 		{"hello", "", "", false},
 	}
@@ -239,7 +242,7 @@ func TestHandleMessageScheduleEnqueues(t *testing.T) {
 	scheduleReply := "On it.\nSCHEDULE:\ntitle: tiny health\ninstructions: add /health\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Model    string             `json:"model"`
+			Model    string               `json:"model"`
 			Messages []models.ChatMessage `json:"messages"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
@@ -391,5 +394,44 @@ func TestEnqueuePhotoJobWritesRef(t *testing.T) {
 	// can stage it and generate with the reference model.
 	if got, err := os.ReadFile(photo.RefPath(dir, id)); err != nil || !bytes.Equal(got, ref) {
 		t.Fatalf("ref sidecar = %v (err %v), want the uploaded bytes", got, err)
+	}
+}
+
+// TestParseScheduleBareBlock pins the leak from job
+// chat-1796889014-fec6: the brain answered a lookup with the SCHEDULE
+// fields and no header, and the daemon pasted "title: … / instructions: …"
+// straight back at the owner. The bare form is a schedule attempt now —
+// recognised, stripped, enqueued — and never posted as scaffolding.
+func TestParseScheduleBareBlock(t *testing.T) {
+	leaked := "title: SpaceX News\ninstructions: Use Brave search to look up today's SpaceX news.\n"
+	block, found, malformed, stripped := parseSchedule(leaked)
+	if !found || malformed {
+		t.Fatalf("found=%v malformed=%v, want a well-formed bare block", found, malformed)
+	}
+	if block.Title != "SpaceX News" {
+		t.Errorf("title = %q", block.Title)
+	}
+	if strings.TrimSpace(stripped) != "" {
+		t.Errorf("the whole reply was the block, so nothing should be left visible: %q", stripped)
+	}
+
+	// Prose in front of a bare block stays visible; the block does not.
+	vis, extra := applySchedule("Sure, I will get that for you.\ntitle: fix login\ninstructions: debug the auth flow\n",
+		chat.Incoming{ChannelID: "c", MessageID: "m"})
+	if !strings.Contains(vis, "Sure,") || strings.Contains(vis, "title:") {
+		t.Errorf("visible = %q", vis)
+	}
+	if !strings.Contains(extra, "fix login") {
+		t.Errorf("confirm should name the job: %q", extra)
+	}
+}
+
+// TestParseScheduleLeavesProseAlone keeps the bare form from eating an
+// ordinary reply: a line mentioning a title, without an instructions line,
+// is not a schedule block.
+func TestParseScheduleLeavesProseAlone(t *testing.T) {
+	text := "The config key is:\ntitle: the window title\nand that is all it does.\n"
+	if _, found, _, _ := parseSchedule(text); found {
+		t.Fatalf("prose was read as a schedule block: %q", text)
 	}
 }

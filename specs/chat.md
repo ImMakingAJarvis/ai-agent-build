@@ -48,6 +48,20 @@ running round's inbox with a 👍 and is never answered by the chatbot.
 - Writes jobs into the agentjob store; writes
   `~/.config/jarvis/restart-signal` for `!restart`/`!fixnow`/`!photonow`.
 - Logs every conversation to `notes/conversations/discord-<date>.md`.
+- **Inline web lookup** (job chat-1796889014-fec6): when a DM asks for news
+  or anything current — `looksLikeLookup` in `cmd/jarvis-chat/lookup.go` —
+  the chat searches before the brain answers (`hermes.Lookup`, Brave →
+  DuckDuckGo → Wikipedia), posts a "🔎 Looking up …" note, and puts the
+  results in the system prompt. A lookup is answered in that round; it is
+  never turned into a queued job. Questions that name our own machinery
+  (queue, repo, service, "we") skip the search.
+- **SCHEDULE blocks never reach the owner.** The brain's job-scheduling
+  block is parsed out of the reply (`parseSchedule` in
+  `cmd/jarvis-chat/schedule.go`) and replaced by a "Queued agent job <id> —
+  <title>" note. A block written without its `SCHEDULE:` header — a bare
+  `title:` / `instructions:` pair, which the brain has emitted — is
+  recognised too and stripped, so its scaffolding is never pasted back at
+  the owner. Prose in front of the block stays.
 
 ## Configuration
 
@@ -89,6 +103,15 @@ double enqueues, 2026-10-28 PR #108).
 
 Then a real DM: a daemon command gets its confirmation, a plain question
 gets a reply.
+
+The lookup path, end to end (it needs the owner's DM, so check it with him
+or from the log):
+
+    docker logs --tail 50 jarvis-chat | grep -i "web lookup"
+
+A current-events DM should log no lookup failure, and the reply should come
+back in the same round with a source named — not as a queued job and not as
+a `title:` / `instructions:` block.
 
 Brave web search (key + network path + parser from inside the container):
 

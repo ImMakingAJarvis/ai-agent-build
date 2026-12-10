@@ -74,6 +74,19 @@ func parseSchedule(text string) (block scheduleBlock, found, malformed bool, str
 		body, foundFence = extractPrefixBlock(text)
 	}
 	if !foundFence {
+		// No SCHEDULE header: the brain sometimes emits the fields bare
+		// ("title: …" / "instructions: …"). It is the same intent with the
+		// header dropped, and pasting it back at the owner is the bug that
+		// job chat-1796889014-fec6 is about — so recognise it and strip it
+		// either way. Any prose in front of the block stays visible.
+		if start, ok := bareBlockStart(text); ok {
+			title, instructions := parseTitleInstructions(text[start:])
+			head := strings.TrimSpace(text[:start])
+			if title == "" || instructions == "" {
+				return scheduleBlock{}, true, true, head
+			}
+			return scheduleBlock{Title: title, Instructions: instructions}, true, false, head
+		}
 		return scheduleBlock{}, false, false, text
 	}
 	title, instructions := parseTitleInstructions(body)
@@ -81,6 +94,28 @@ func parseSchedule(text string) (block scheduleBlock, found, malformed bool, str
 		return scheduleBlock{}, true, true, stripSchedule(text)
 	}
 	return scheduleBlock{Title: title, Instructions: instructions}, true, false, stripSchedule(text)
+}
+
+// bareBlockStart returns the offset of a headerless SCHEDULE block: the
+// first line starting with "title:" that is followed by an "instructions:"
+// line. Requiring both keeps an ordinary reply that happens to mention a
+// title (a config key, a job name) from being eaten — a half-written block
+// is left as text rather than silently consumed.
+func bareBlockStart(text string) (int, bool) {
+	offset := 0
+	titleAt := -1
+	for _, line := range strings.Split(text, "\n") {
+		low := strings.ToLower(strings.TrimSpace(line))
+		if titleAt < 0 {
+			if strings.HasPrefix(low, "title:") {
+				titleAt = offset
+			}
+		} else if strings.HasPrefix(low, "instructions:") {
+			return titleAt, true
+		}
+		offset += len(line) + 1 // +1 for the newline
+	}
+	return 0, false
 }
 
 func extractFence(text, lang string) (body string, found bool) {
@@ -168,11 +203,23 @@ func agentRunUp() bool {
 	return hermes.AgentRunLoopUp()
 }
 
-func enqueueConfirm(id string) string {
-	if agentRunUp() {
-		return fmt.Sprintf("Queued agent job %s for the worker. agent-run is up; it will pick this up at the next checkpoint.", id)
+// enqueueConfirm is the owner-facing note that work was scheduled. It names
+// the job: the owner could not tell from "Queued agent job chat-…" whether
+// the thing he asked for was the job that got created (job
+// chat-1796889014-fec6), so the title goes in the message.
+func enqueueConfirm(id, title string) string {
+	name := strings.TrimSpace(title)
+	if name == "" {
+		name = "job"
 	}
-	return fmt.Sprintf("Queued agent job %s for the worker. queued; agent-run is not running, so it will wait.", id)
+	if len(name) > 80 {
+		name = strings.TrimSpace(name[:80])
+	}
+	base := fmt.Sprintf("Queued agent job %s — %q — for the worker.", id, name)
+	if agentRunUp() {
+		return base + " agent-run is up; it will pick this up at the next checkpoint."
+	}
+	return base + " agent-run is not running, so it will wait."
 }
 
 // fixNowConfirm is the owner reply to a !fixnow: the fix is queued at the top
@@ -307,7 +354,7 @@ func applySchedule(answer string, in chat.Incoming) (visible, extra string) {
 	if err != nil {
 		return visible, "Could not enqueue the SCHEDULE job: " + err.Error()
 	}
-	return visible, enqueueConfirm(id)
+	return visible, enqueueConfirm(id, block.Title)
 }
 
 // used by tests to assert pause-signal is not created
