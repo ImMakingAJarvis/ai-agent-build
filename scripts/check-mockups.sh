@@ -6,7 +6,7 @@ dir="${1:-$(dirname "$0")/../docs/runtime/mockups}"
 fail=0
 bad() { echo "FAIL: $*" >&2; fail=1; }
 
-pages="overview.html waiting.html connections.html plugins.html task.html models.html config.html secrets.html history.html login.html"
+pages="overview.html waiting.html connections.html plugins.html task.html models.html config.html secrets.html history.html login.html chat.html"
 
 for f in $pages mock.css; do
 	[ -f "$dir/$f" ] || bad "missing $f"
@@ -39,6 +39,7 @@ check_page config.html config
 check_page secrets.html secrets add
 check_page history.html history
 check_page login.html login
+check_page chat.html messages tasks input
 
 [ "$fail" = 0 ] && echo "mockups ok"
 exit "$fail"
