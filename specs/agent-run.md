@@ -132,7 +132,9 @@ policy, like the photo window: the voice service's call session opens it
   `/var/lib/jarvis/repos/ai-agent-build.git` via the `jarvis-worktree`
   CLI (`/usr/local/bin/jarvis-worktree get|release|prune`,
   docs/shared-mainline-workers.md). Released when a job finishes done or
-  failed; notes are union-merged back into the live checkout first.
+  failed; notes are union-merged back into the live checkout first, then
+  restored/removed inside the tree so a notes-only tree releases without
+  `--force` (a tree with other uncommitted work stays for the pruner).
 
 ## Deploy
 

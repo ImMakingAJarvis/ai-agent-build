@@ -189,10 +189,13 @@ and reference copy.
 - **Lifecycle.** The tree is created on the job's first round and kept
   across resume/continue rounds (same job id → same tree). It is released
   when the job finishes (Done or Failed): the round's notes are copied
-  back into the live checkout first, then the tree is removed (non-force —
-  a dirty tree stays for the pruner; the branch keeps its commits on
-  origin either way). Waiting/Paused/Parked keep the tree, so a yield
-  wakes back into the same checkout. A re-queue gets a fresh tree.
+  back into the live checkout first, the merged note files are then
+  restored (tracked) or removed (untracked) inside the tree so a
+  notes-only tree releases without `--force`, and the tree is removed
+  (non-force — a tree with other uncommitted work stays for the pruner;
+  the branch keeps its commits on origin either way). Waiting/
+  Paused/Parked keep the tree, so a yield wakes back into the same
+  checkout. A re-queue gets a fresh tree.
   `jarvis-worktree prune --older-than 48h` sweeps strays.
 - **The round knows.** The prompt gets a `WORKTREE:` note before the job
   brief, `JARVIS_WORKTREE` is exported to the round process, and the

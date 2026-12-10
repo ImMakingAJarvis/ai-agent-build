@@ -121,18 +121,53 @@ func (r *Runner) treePath(jobID string) string {
 }
 
 // releaseTree is the terminal-status cleanup: copy the round's notes back
-// into the live checkout, then remove the tree. Best effort by design — a
+// into the live checkout, undo the notes in the tree (so a tree whose only
+// changes are notes — the normal case, every round writes them — releases
+// without --force), then remove the tree. Best effort by design — a
 // finished job must not fail because cleanup did, and the pruner (J6)
-// sweeps anything a failed release leaves behind.
+// sweeps anything a failed release leaves behind. A copy-back failure
+// leaves the tree untouched: its notes exist nowhere else.
 func (r *Runner) releaseTree(jobID, treeDir string) {
 	if treeDir == "" {
 		return
 	}
 	if err := copyBackNotes(treeDir, r.mainlineDir()); err != nil {
-		log.Printf("agentjob: %s: notes copy-back: %v", jobID, err)
+		log.Printf("agentjob: %s: notes copy-back failed, tree kept: %v", jobID, err)
+		return
 	}
+	cleanTreeNotes(treeDir)
 	if err := r.treeRelease(jobID); err != nil {
 		log.Printf("agentjob: %s: worktree release: %v", jobID, err)
+	}
+}
+
+// cleanTreeNotes restores the note files copyBackNotes just merged: tracked
+// ones go back to their committed state, untracked ones (the common case —
+// the day's conversation note, not yet in a notes-only commit) are removed.
+// Only the files copyBackNotes copies are touched, so discord logs and any
+// other untracked work survive; a tree with other uncommitted changes stays
+// dirty and is left for the pruner.
+func cleanTreeNotes(treeDir string) {
+	rel := []string{
+		filepath.Join("notes", "agent", "done.md"),
+		filepath.Join("notes", "agent", "system.md"),
+		filepath.Join("notes", "agent", "asked.md"),
+	}
+	if matches, err := filepath.Glob(filepath.Join(treeDir, "notes", "conversations", "agent-*.md")); err == nil {
+		for _, p := range matches {
+			if r, rerr := filepath.Rel(treeDir, p); rerr == nil {
+				rel = append(rel, r)
+			}
+		}
+	}
+	for _, r := range rel {
+		p := filepath.Join(treeDir, r)
+		if _, err := os.Stat(p); err != nil {
+			continue // the tree never had this file
+		}
+		if err := exec.Command("git", "-C", treeDir, "checkout", "--", r).Run(); err != nil {
+			os.Remove(p) // untracked — checkout cannot match it; drop the merged copy
+		}
 	}
 }
 

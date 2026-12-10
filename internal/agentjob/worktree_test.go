@@ -243,3 +243,75 @@ func TestWithTreeNote(t *testing.T) {
 		t.Error("original prompt lost")
 	}
 }
+
+// TestReleaseTreeCleansNotes: a round that only wrote notes must leave the
+// tree releasable — the copy-back merges into live, tracked note files are
+// restored, untracked ones removed — while unrelated uncommitted work stays
+// and keeps the release dirty (the pruner's job, not --force's).
+func TestReleaseTreeCleansNotes(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	tree, live := t.TempDir(), t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", tree, "-c", "user.email=t@t", "-c", "user.name=t"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	write := func(dir, rel, content string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	write(tree, filepath.Join("notes", "agent", "done.md"), "- base\n")
+	write(tree, "README.md", "base\n")
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+
+	// The round's work: a modified tracked note, a new untracked conversation
+	// note, and unrelated uncommitted code.
+	write(tree, filepath.Join("notes", "agent", "done.md"), "- base\n- shipped x\n")
+	write(tree, filepath.Join("notes", "conversations", "agent-2026-12-10.md"), "## 10:00 j5\n- verify\n")
+	write(tree, "code.go", "package main\n")
+
+	released, clean := "", true
+	r := &Runner{
+		MainlineDir: live,
+		TreeRelease: func(jobID string) error {
+			released = jobID
+			out, _ := exec.Command("git", "-C", tree, "status", "--porcelain").Output()
+			clean = strings.TrimSpace(string(out)) == ""
+			return nil
+		},
+	}
+	r.releaseTree("j9", tree)
+	if released != "j9" {
+		t.Fatal("release not called")
+	}
+	b, err := os.ReadFile(filepath.Join(live, "notes", "agent", "done.md"))
+	if err != nil || !strings.Contains(string(b), "shipped x") {
+		t.Errorf("done.md not copied back: %v %q", err, b)
+	}
+	if _, err := os.Stat(filepath.Join(live, "notes", "conversations", "agent-2026-12-10.md")); err != nil {
+		t.Errorf("conversation note not copied back: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(tree, "notes", "agent", "done.md")); strings.Contains(string(b), "shipped x") {
+		t.Error("tree done.md not restored to its committed state")
+	}
+	if _, err := os.Stat(filepath.Join(tree, "notes", "conversations", "agent-2026-12-10.md")); !os.IsNotExist(err) {
+		t.Errorf("untracked note still in tree: %v", err)
+	}
+	// The unrelated code.go keeps the tree dirty: a real release would refuse
+	// and the pruner owns it — cleanup must not have forced anything.
+	if clean {
+		t.Error("tree reported clean with uncommitted code.go present")
+	}
+}
