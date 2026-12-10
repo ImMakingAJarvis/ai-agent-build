@@ -174,6 +174,58 @@ task waits on the approval holding no slot.
 - An approval is the owner's call: do not retry a denied call
   with another spelling.
 
+## Review loop
+
+When `review_enabled: true` is set, every task the runtime finishes
+(driver `loop`, status done) is reviewed automatically: the loop queues
+a review child — a fresh conversation that never saw the task's work,
+opening with the reviewer's instructions instead of the builder's —
+which judges the finished branch in the task's own worktree. It runs
+on the model `review_model` names when that engine is configured and
+healthy; otherwise on the task's own engine.
+
+The reviewer's final message ends with one verdict line, and the loop
+acts on it:
+
+- **`VERDICT: approve`** — the task meets its instructions and the
+  acceptance output is green. It stays done; nothing else happens and
+  the owner is not disturbed.
+- **`VERDICT: request_changes`** — the reviewer names the concrete
+  changes. The loop queues a fix child on the same worktree and
+  branch, carrying the task's original instructions plus the
+  reviewer's reason; when the fix finishes, a new review round
+  follows. `review_max_rounds` (default 2) bounds the rounds — at the
+  cap the loop stops with an escalation instead of queueing another
+  review.
+- **`VERDICT: escalate`** — a reviewer that cannot judge the task
+  (or one whose final message carries no valid verdict line) stops the
+  loop for that task: no status changes, nothing re-queues, and the
+  owner hears about it.
+
+An escalation or a sent-back round is DM'd to the owner on Discord
+(the approver, when `discord.approver: true`): one line —
+`Review of <task> escalated: <reason> - branch <branch>` — plus the
+task's PR link when it has one; a sent-back round DMs
+`Review of <task> round <n> requested changes; fix <fix> queued.`
+An approval posts nothing.
+
+To turn it on, in the loopd config (`~/.config/jarvis/loopd.yaml`):
+
+    review_enabled: true       # off by default: nothing is reviewed
+    review_max_rounds: 2       # the round cap; must be at least 1
+    review_model: igpu         # names an engines entry; empty = the task's own engine
+    engines:
+      igpu:                    # a secondary engine the review can run on
+        url: http://jarvis-engine-igpu:11435   # as the loopd container reaches it
+        slots: [0]
+
+`review_model` must name an `engines` entry (the config is rejected
+otherwise), and each entry needs a non-empty `url` and `slots`. The
+primary engine keeps its own `engine.url` / slot keys — `engines`
+adds secondary engines on top. The review loop's live gate is card
+L1.11 (`specs/loopd.md`, Verify live): a real task reviewed end to
+end, recorded in `docs/runtime/measurements.md`.
+
 ## Plugins
 
 A plugin is a separate process on the box; its only interface to loopd

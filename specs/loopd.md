@@ -139,6 +139,40 @@ reason.
   publish alongside the SSE fan-out, and a consumer on the durable
   `plane.inbound` queue (bound `plane.#`, DLX) applying planetask
   events from plane-bridge; see Purpose.
+- The review loop (cards l1-1..l1-8, L1): when a driver-loop task is
+  marked done — the tick's finish, the acceptance pass, or Recover of
+  a job already Done after a restart — the loop idempotently queues
+  its review child (a no-op while `review_enabled` is false): a
+  fresh-context loop job tagged `review` (id `review-` plus 8 hex
+  chars), parented to the task with the task's root, working in the
+  task's own worktree and branch (no new worktree), on the engine
+  `review_model` names when one is configured and its `Health` reports
+  it serving, else on the primary engine and slots. The child opens
+  with the reviewer's instruction text (`runtime/instructions/
+  review.md`, card l1-7 — the fix child too) instead of the
+  builder's, and its brief names the reviewed task, its branch and
+  its acceptance commands. Its final message ends with the verdict
+  line: the LAST line starting `VERDICT:` (case-insensitive) carries
+  the kind `approve`, `request_changes` or `escalate`, and the lines
+  after it are the reason, redacted and clipped to 500 chars. When
+  the child finishes, `settleReview` acts on it: `approve` leaves the
+  task done and publishes `review.result` only; `request_changes`
+  below the round cap queues the fix child — id `fix-` plus 8 hex
+  chars, tagged `review-fix`, the reviewed task's original
+  instructions plus the reviewer's reason, on the same worktree,
+  branch and acceptance commands — and publishes `review.result`
+  with the fix id; when the fix later finishes, the done hook queues
+  the next review round. `escalate`, a missing or invalid VERDICT
+  line (the reason `no valid VERDICT line in the reviewer's final
+  message`), or the round cap — `review_max_rounds` counted as the
+  jobs tagged `review` whose root is the task's root — publishes
+  `review.escalated` and stops the loop for that root: no task status
+  changes and nothing re-queues. The queueing is idempotent — a job
+  tagged `review` already carrying the task as its parent stops a
+  second call, a redelivered done and a restart recovery alike
+  (Failure modes). The two events feed the Discord approver (card
+  l1-9): an escalation and a `request_changes` round are DM'd to the
+  owner, an approval posts nothing.
 - `GET /healthz` on `loopd.listen` (default `:9110`; the `LOOPD_ADDR`
   env, when set, still overrides it) — returns 200 and the text `ok`.
   Containers on the compose network reach it at
@@ -338,7 +372,15 @@ reason.
   approval, and `approval.reminder` from the sweep — each carrying
   `job`, `approval_id`, the approval's `hash` and a one-line
   `summary` of the call in the data (the only text a watcher sees; the
-  Redactor passes it through like every other event).
+  Redactor passes it through like every other event). The review
+  loop's two events (cards l1-4-queue-review, l1-5-verdict) publish
+  through the same `Deps.Publish`: `review.result` when a review
+  child's verdict settles — data `parent` (the reviewed task),
+  `review` (the child), `verdict` (`approve` or `request_changes`),
+  `round`, and `fix` (the fix child's id) on a `request_changes`
+  round — and `review.escalated` when the round cap or an `escalate`
+  verdict stops the loop — data `root` (the task's root), `reason`
+  and, when a verdict settled it, `review` (the child's id).
 - Web shell (ELR-126, M4.8c): `runtime/web` — the skeleton every
   runtime page uses. `web.Client` (`web.NewHTTPClient(baseURL, token,
   hc)`, a nil `hc` uses `http.DefaultClient`) reads only the loopd API —
@@ -773,6 +815,27 @@ reason.
   `config/models.yaml`) of the model this runtime drives; default
   `brain`. Its suspend marker (Data) gates the loop's ticks, and it is
   the `{id}` the `/v1/models` routes accept.
+- The review-loop keys (card l1-1-config, L1.1) — the review loop
+  (Interfaces):
+  - `review_enabled` — bool, default false: nothing is reviewed until
+    the owner turns it on.
+  - `review_model` — default empty: a review child runs on the same
+    engine as its task. When set, it names an entry of `engines`
+    (`Validate` rejects a name that matches no entry) and the review
+    children tick on that engine while it is healthy, falling back to
+    the primary when it is not (Failure modes).
+  - `review_max_rounds` — how many review rounds a task may go
+    through; default 2, must be at least 1 (`Validate`). At the cap
+    the loop stops with an escalation (`review.escalated`, reason
+    `review_max_rounds reached`) instead of queueing another review.
+  - `engines` — the named map of secondary engines the review children
+    may run on: each entry is `url` (the engine's base URL) and
+    `slots` (the slots a review child may take); `Validate` rejects an
+    entry with an empty url or an empty slots list. `cmd/loopd` builds
+    one engine and one slot manager per entry, and the pair
+    `review_model` names becomes the loop's review backend; the
+    primary engine keeps its `engine.url` / slot keys — the map adds
+    secondary engines on top, backward compatible.
 - `snapshot.disk_dir`, `snapshot.write_behind_queue` and
   `snapshot.ram_cap_mb` (cards m7-1a, m7-1i, m7-2a) — the two-tier
   snapshot store: `disk_dir` is the durable copy of the slot
@@ -1163,6 +1226,22 @@ commands run on the box itself; from other machines the port is not
 reachable. The image-check script is not in the image (the report on
 card ELR-100), hence the docker cp.
 
+The review loop's live gate is card **L1.11 (l1-11-live-gate)**: on
+the deployed loopd with `review_enabled: true` and an `engines` entry
+for the iGPU helper (`url http://127.0.0.1:11435`, `slots [0]`) named
+by `review_model` — or, when the iGPU engine is not healthy, no
+`review_model` and the review on the primary, said so in the record —
+POST a small real build task with an acceptance command and watch it
+go done → its `review` child appear in the store with the right parent
+and tags → the review tick on the review engine → the verdict land; a
+`request_changes` verdict is followed through its fix child to the
+next review round. The record lands in `docs/runtime/measurements.md`
+under `## L1 review loop gate`: the task id, each review id, the
+engine used per round, the verdict, and the seconds from task done to
+verdict. Until that gate runs, the review loop is verified by the
+unit tests in `runtime/loop` (review.go, review_test.go) and
+`runtime/config`, not live.
+
 ## Failure modes
 
 - Reset agent-run's host rounds to ready mid-round (2026-11-29 to
@@ -1358,3 +1437,21 @@ card ELR-100), hence the docker cp.
   brief alone, and the spawn goes on; a spawn never fails on the map
   (card m8-6e). The `repo_map` tool answers the same failure as its
   normal failed op result (one-line error, card m8-6d).
+- The review engine down (card l1-6-review-engine): a review child
+  ticks on the engine `review_model` names only while that engine's
+  `Health` reports it serving; down or unhealthy, the review child
+  ticks on the primary engine and slots instead — the review still
+  runs, just not on the model the owner named. A `review_model` that
+  names no `engines` entry never starts: `Validate` rejects it.
+- A reviewer with no valid VERDICT line (card l1-5-verdict): a missing
+  line, or one whose kind is not approve / request_changes / escalate,
+  settles as `escalate` with the reason `no valid VERDICT line in the
+  reviewer's final message` — the loop publishes `review.escalated`,
+  stops for the root (no task status changes, nothing re-queues) and
+  the owner is DM'd by the approver when it runs.
+- A loopd restart between a task's done and its review being queued
+  (card l1-4-queue-review): the startup Recover runs the done hook
+  over every recovered job whose status is Done, and the queueing is
+  idempotent — the review child is queued on the next start, and a
+  redelivered done while one is already queued changes nothing, so
+  the review is never lost and never doubled.
