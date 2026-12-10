@@ -59,7 +59,8 @@ func mustSub(fsys fs.FS, dir string) fs.FS {
 // the topology feed (card m9-6d). The Task reads and Decide (card
 // m9-6f) back the Task page and its approvals panel; History (card
 // m9-6g) backs the History page; ConfigDoc and SaveConfig (card
-// m9-6i) back the Config page.
+// m9-6i) back the Config page; SecretsList, SecretsAdd and
+// SecretsRemove (card m9-6l) back the Secrets page.
 type Client interface {
 	Overview(ctx context.Context) (Overview, error)
 	Waiting(ctx context.Context) (Waiting, error)
@@ -77,6 +78,9 @@ type Client interface {
 	History(ctx context.Context, limit int) (History, error)
 	ConfigDoc(ctx context.Context) (ConfigDoc, error)
 	SaveConfig(ctx context.Context, yaml string) error
+	SecretsList(ctx context.Context) ([]SecretInfo, error)
+	SecretsAdd(ctx context.Context, name, value string) error
+	SecretsRemove(ctx context.Context, name string) error
 }
 
 // PageData is what the shell templates receive: AsOf is the render time
@@ -96,7 +100,8 @@ type PageData struct {
 // /ui/task/{id}/approvals, card m9-6f), the History page (/ui/history,
 // card m9-6g), the Models and memory page (/ui/models, card m9-6h), the
 // Config page and its save form (/ui/config and /ui/config/save, card
-// m9-6j), the embedded
+// m9-6j), the Secrets page and its add and remove forms (/ui/secrets,
+// /ui/secrets/add, /ui/secrets/remove, card m9-6l), the embedded
 // static files (/ui/static/) and the event proxy (/ui/events), wrapped in
 // LoopbackOnly. The more specific /ui/waiting,
 // /ui/queue and /ui/queue/* patterns win over the /ui/ subtree.
@@ -119,6 +124,9 @@ func New(c Client) http.Handler {
 	mux.Handle("GET /ui/models", modelsPage{client: c})
 	mux.Handle("GET /ui/config", configPage{client: c})
 	mux.Handle("POST /ui/config/save", configSaveAction{client: c})
+	mux.Handle("GET /ui/secrets", secretsPage{client: c})
+	mux.Handle("POST /ui/secrets/add", secretsAddAction{client: c})
+	mux.Handle("POST /ui/secrets/remove", secretsRemoveAction{client: c})
 	mux.Handle("GET /ui/static/", http.StripPrefix("/ui/static/", http.FileServerFS(staticFiles)))
 	mux.HandleFunc("GET /ui/events", eventsProxy{client: c}.ServeHTTP)
 	return LoopbackOnly(mux)

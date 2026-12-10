@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -314,6 +315,47 @@ func (c *httpClient) SaveConfig(ctx context.Context, yaml string) error {
 	return c.post(ctx, http.MethodPost, "/v1/config", struct {
 		YAML string `json:"yaml"`
 	}{YAML: yaml})
+}
+
+// SecretInfo is one row of the secrets list (card m9-6l): the name, the
+// value's size in bytes and the time it was last written. There is no
+// value — the Secrets page is write-only by design.
+type SecretInfo struct {
+	Name    string `json:"name"`
+	Bytes   int    `json:"bytes"`
+	Updated string `json:"updated"`
+}
+
+// secretsListAnswer is the GET /v1/secrets envelope:
+// {"secrets": [{name, bytes, updated}, ...]}.
+type secretsListAnswer struct {
+	Secrets []SecretInfo `json:"secrets"`
+}
+
+// SecretsList reads GET /v1/secrets (card m9-6l): the stored secret
+// names with sizes and update times, sorted by name — never any value.
+func (c *httpClient) SecretsList(ctx context.Context) ([]SecretInfo, error) {
+	var ans secretsListAnswer
+	if err := c.get(ctx, "/v1/secrets", &ans); err != nil {
+		return nil, err
+	}
+	return ans.Secrets, nil
+}
+
+// SecretsAdd posts one secret to POST /v1/secrets (card m9-6l): the
+// value travels once and is never returned — the API answers {"ok":
+// true}. A rejected name or value comes back as the API's error.
+func (c *httpClient) SecretsAdd(ctx context.Context, name, value string) error {
+	return c.post(ctx, http.MethodPost, "/v1/secrets", struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	}{Name: name, Value: value})
+}
+
+// SecretsRemove deletes one secret (DELETE /v1/secrets/{name}, card
+// m9-6l). An unknown name is an error carrying the API's 404 text.
+func (c *httpClient) SecretsRemove(ctx context.Context, name string) error {
+	return c.post(ctx, http.MethodDelete, "/v1/secrets/"+url.PathEscape(name), nil)
 }
 
 // Task reads GET /v1/tasks/{id} (card m9-6f): the job's spec and state

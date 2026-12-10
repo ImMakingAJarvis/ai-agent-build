@@ -168,6 +168,15 @@ type Config struct {
 	MCP struct {
 		Servers []MCPServer `yaml:"servers"`
 	} `yaml:"mcp"`
+	// Secrets is loopd's secrets store (cards m9-6k, m9-6l): Dir holds
+	// the encrypted secret files (one per secret, 0600) and KeyFile the
+	// 32-byte AES key that encrypts them. The API's /v1/secrets routes
+	// and the Secrets page list, add and remove through the store;
+	// nothing on that path ever carries a value.
+	Secrets struct {
+		Dir     string `yaml:"dir"`
+		KeyFile string `yaml:"key_file"`
+	} `yaml:"secrets"`
 }
 
 // Route is one entry of Config.Routes (card m9-4a). Tags and Keywords are
@@ -420,6 +429,13 @@ func Default() Config {
 	// wires that).
 	c.RepoMap.Enabled = true
 	c.RepoMap.BriefTokens = 2000
+	// Secrets store (card m9-6l): under the owner's config dir, keyed by
+	// a 0600 key file beside it — ~/.config/jarvis/loopd-secrets and
+	// ~/.config/jarvis/loopd-secrets.key.
+	if home, err := os.UserHomeDir(); err == nil {
+		c.Secrets.Dir = filepath.Join(home, ".config", "jarvis", "loopd-secrets")
+		c.Secrets.KeyFile = filepath.Join(home, ".config", "jarvis", "loopd-secrets.key")
+	}
 	return c
 }
 
@@ -725,6 +741,15 @@ func (c Config) Validate() error {
 			return fmt.Errorf("sched.priorities.%s: %d is above the cap %d (floor - 1)",
 				class, p, floor-1)
 		}
+	}
+	// Secrets store keys (card m9-6l): both paths must be set — an empty
+	// dir or key file could never be opened, and the daemon should fail
+	// here with a named key rather than at secrets.New.
+	if c.Secrets.Dir == "" {
+		return fmt.Errorf("secrets.dir: empty")
+	}
+	if c.Secrets.KeyFile == "" {
+		return fmt.Errorf("secrets.key_file: empty")
 	}
 	return nil
 }

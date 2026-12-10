@@ -19,6 +19,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/secrets"
 )
 
 // Deps is what the Server needs to serve the read side (M4.1b) and the
@@ -114,6 +115,11 @@ type Deps struct {
 	// when the broker is configured, the durable loop.events queue);
 	// nil emits nothing.
 	PublishEvent func(typ, jobID string, data map[string]string)
+
+	// Secrets is loopd's secrets store (card m9-6l): the /v1/secrets
+	// routes list, add and remove through it, and never return a value.
+	// Nil means the store is not wired — the routes then answer 503.
+	Secrets *secrets.Store
 }
 
 // Server is loopd's HTTP server: the read and write sides of the API
@@ -171,6 +177,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/connections", s.handleConnections)
 	mux.HandleFunc("GET /v1/config", s.handleGetConfig)
 	mux.HandleFunc("POST /v1/config", s.handlePostConfig)
+	mux.HandleFunc("GET /v1/secrets", s.handleListSecrets)
+	mux.HandleFunc("POST /v1/secrets", s.handleAddSecret)
+	mux.HandleFunc("DELETE /v1/secrets/{name}", s.handleRemoveSecret)
 	mux.HandleFunc("POST /v1/queue/order", s.handleQueueOrder)
 	mux.HandleFunc("DELETE /v1/queue/order", s.handleQueueClear)
 	mux.HandleFunc("POST /v1/chat", s.handleChat)

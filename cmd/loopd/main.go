@@ -49,6 +49,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/repomap"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/secrets"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/snaptier"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/tools"
@@ -141,6 +142,12 @@ type deps struct {
 	// loopd started outlives the daemon. Empty when the config lists no
 	// servers or every configured one failed to start.
 	mcpClients []mcp.ToolCaller
+
+	// secrets is loopd's secrets store (card m9-6l): the /v1/secrets
+	// API routes and the Secrets page read, add and remove through it.
+	// Nil when the store could not be opened — the routes then answer
+	// 503 and the page shows its banner.
+	secrets *secrets.Store
 }
 
 // publishEvent fans one loop event out to both event streams (card
@@ -682,6 +689,18 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		log.Printf("loopd: model %s is suspended; ticks are held", cfg.Engine.Model)
 	}
 
+	// The secrets store (card m9-6l): encrypted secret files under
+	// secrets.dir, keyed by the 0600 key file. A store that will not
+	// open does not kill the daemon — like the MCP clients above it is
+	// logged and the /v1/secrets routes answer 503.
+	var secStore *secrets.Store
+	opened, secErr := secrets.New(cfg.Secrets.Dir, cfg.Secrets.KeyFile)
+	if secErr != nil {
+		log.Printf("loopd: secrets store: %v", secErr)
+	} else {
+		secStore = opened
+	}
+
 	return deps{
 		store:          store,
 		runner:         runner,
@@ -701,6 +720,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		publishDurable: publishDurable,
 		routes:         cfg.Routes,
 		mcpClients:     mcpClients,
+		secrets:        secStore,
 	}, nil
 }
 
@@ -1007,6 +1027,10 @@ func (d deps) handler(token, listen string) http.Handler {
 		// verdict, POST /v1/config replaces it once the posted yaml
 		// validates.
 		ConfigPath: configPath(),
+		// Secrets is loopd's secrets store (card m9-6l): the
+		// /v1/secrets routes list, add and remove through it and
+		// never return a value. Nil when the store did not open.
+		Secrets: d.secrets,
 		// Suspender adapts the loop to the API (card m6-2k); nil in
 		// fakeLoop-based deps answers 503 on the model routes.
 		Suspender: d.suspender,
