@@ -33,6 +33,10 @@ COPY --from=build /out/jarvis-kanban /usr/local/bin/jarvis-kanban
 # jarvis-notes is a Python script, not a cmd/ binary (card ELR-133).
 COPY scripts/jarvis-notes /usr/local/bin/jarvis-notes
 RUN chmod +x /usr/local/bin/jarvis-notes
+# The runtime instruction files (card ELR-130 / L1.11 gate fix): the
+# review loop loads runtime/instructions/review.md from the daemon's
+# workdir (/opt/jarvis), so the image must carry it.
+COPY runtime/instructions /opt/jarvis/runtime/instructions/
 # The repo's hook scripts (card ELR-133), copied to /opt/jarvis/scripts.
 # /opt/jarvis is the workdir, so `bash scripts/<hook>.sh` and the hooks'
 # own relative notes/ paths resolve against the mounted notes dir.
