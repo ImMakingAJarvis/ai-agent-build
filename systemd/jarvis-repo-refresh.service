@@ -1,0 +1,12 @@
+[Unit]
+Description=Jarvis shared mainline store refresh (jarvis-worktree ensure per slug)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=agent
+Group=agent
+Environment=HOME=/home/agent
+ExecStart=/usr/local/bin/jarvis-repo-refresh
+TimeoutStartSec=10min

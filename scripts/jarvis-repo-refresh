@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# jarvis-repo-refresh — keep every shared mainline mirror current.
+#
+# Runs `jarvis-worktree ensure` for each slug in the store config
+# (default /var/lib/jarvis/repos/config). Called by
+# jarvis-repo-refresh.timer (every 5 min). ensure is flock'd and
+# idempotent, so an on-demand ensure from a worker never collides with
+# this, and a failed slug does not stop the others.
+#
+# See specs/jarvis-repo-refresh.md.
+set -uo pipefail
+
+REPOS_ROOT="${JARVIS_REPOS_ROOT:-/var/lib/jarvis/repos}"
+CONFIG="$REPOS_ROOT/config"
+
+if [[ ! -r "$CONFIG" ]]; then
+  echo "jarvis-repo-refresh: no readable config at $CONFIG — nothing to do" >&2
+  exit 0
+fi
+
+rc=0
+while read -r slug _url; do
+  # skip blanks and comments
+  [[ -z "${slug// /}" || "$slug" == \#* ]] && continue
+  if jarvis-worktree ensure "$slug" --repos-root "$REPOS_ROOT"; then
+    head=$(git -C "$REPOS_ROOT/$slug.git" rev-parse --short origin/main 2>/dev/null || echo '?')
+    echo "jarvis-repo-refresh: $slug ok (origin/main $head)"
+  else
+    echo "jarvis-repo-refresh: $slug FAILED (exit $?)" >&2
+    rc=1
+  fi
+done < "$CONFIG"
+
+exit "$rc"
