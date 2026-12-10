@@ -95,6 +95,15 @@ type photoSender interface {
 func main() {
 	loadEnvFile()
 
+	// -brave-check [query]: one-shot Brave search diagnostic (specs/chat.md
+	// "Verify live"). Resolves the key exactly like the web_search builtin
+	// (BRAVE_API_KEY env, else the dashboard secret store) and runs one
+	// search, proving key + network path + parser from inside the container
+	// without starting the daemon. Exit 0 = results, 1 = no key or failure.
+	if len(os.Args) > 1 && os.Args[1] == "-brave-check" {
+		os.Exit(braveCheck(context.Background(), strings.Join(os.Args[2:], " ")))
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Printf("jarvis-chat: config load warning: %v", err)
@@ -1140,4 +1149,28 @@ func loadEnvFile() {
 		}
 		os.Setenv(k, strings.Trim(strings.TrimSpace(v), `"'`))
 	}
+}
+
+// braveCheck implements the -brave-check diagnostic mode. It prints only
+// the search results and the failure reason — never the key itself.
+func braveCheck(ctx context.Context, query string) int {
+	if query == "" {
+		query = "jarvis assistant"
+	}
+	key := hermes.BraveAPIKey()
+	if key == "" {
+		log.Printf("brave-check: no key found (BRAVE_API_KEY env or secret %q in the store)", hermes.BraveSecretName)
+		return 1
+	}
+	res, err := hermes.SearchBrave(ctx, query, key)
+	if err != nil {
+		log.Printf("brave-check: search failed: %v", err)
+		return 1
+	}
+	if res == "" {
+		log.Printf("brave-check: search ran but returned no results for %q", query)
+		return 1
+	}
+	fmt.Println(res)
+	return 0
 }

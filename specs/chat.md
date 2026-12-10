@@ -59,6 +59,11 @@ running round's inbox with a 👍 and is never answered by the chatbot.
 - Brain key file mounted at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
 - `env_file: ~/.config/jarvis/agent.env`; bot token in `discord.env`.
+- `BRAVE_API_KEY` (the `web_search` builtin, job chat-1796887801-645f):
+  resolved env-first (`agent.env` mirrors the dashboard secret), then from
+  the mounted secret store `~/.local/share/jarvis/secrets/Brave-API-key`.
+  No key → the builtin falls back to DuckDuckGo + Wikipedia. The key is
+  never logged, never printed by the daemon.
 - `pid: host` + procps in the image so the agent-run liveness check sees
   host processes.
 
@@ -84,6 +89,14 @@ double enqueues, 2026-10-28 PR #108).
 
 Then a real DM: a daemon command gets its confirmation, a plain question
 gets a reply.
+
+Brave web search (key + network path + parser from inside the container):
+
+    docker exec jarvis-chat /usr/local/bin/app -brave-check "test query"
+
+Exit 0 prints web results; exit 1 means no key (check `BRAVE_API_KEY` in
+the container env or the secret-store mount) or the API call failed. The
+diagnostic never prints the key.
 
 ## Failure modes
 
