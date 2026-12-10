@@ -1002,6 +1002,11 @@ func (d deps) handler(token, listen string) http.Handler {
 		// /v1/connections serves the graph the Connections and
 		// Plugins pages render.
 		Conns: connsFn,
+		// ConfigPath is the file loopd loaded its config from (card
+		// m9-6i): GET /v1/config serves it with a parse-and-validate
+		// verdict, POST /v1/config replaces it once the posted yaml
+		// validates.
+		ConfigPath: configPath(),
 		// Suspender adapts the loop to the API (card m6-2k); nil in
 		// fakeLoop-based deps answers 503 on the model routes.
 		Suspender: d.suspender,

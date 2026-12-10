@@ -100,6 +100,12 @@ type Deps struct {
 	// answers the hook's nodes and edges snapshot. cmd/loopd wires it
 	// (card m9-6e); nil answers just the loopd node.
 	Conns func() Conns
+	// ConfigPath is the loopd config file the API serves and replaces
+	// (card m9-6i): GET /v1/config answers its contents with a
+	// parse-and-validate verdict, POST /v1/config replaces it once the
+	// posted yaml parses and validates. cmd/loopd passes the path the
+	// config was loaded from; empty answers 503 on both routes.
+	ConfigPath string
 	// PublishEvent emits a loop event for a task the API created or
 	// touched (card m9-2a): handleCreateTask publishes
 	// "task.submitted" with the task's title, handleAddMessage
@@ -163,6 +169,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/queue", s.handleQueue)
 	mux.HandleFunc("GET /v1/history", s.handleHistory)
 	mux.HandleFunc("GET /v1/connections", s.handleConnections)
+	mux.HandleFunc("GET /v1/config", s.handleGetConfig)
+	mux.HandleFunc("POST /v1/config", s.handlePostConfig)
 	mux.HandleFunc("POST /v1/queue/order", s.handleQueueOrder)
 	mux.HandleFunc("DELETE /v1/queue/order", s.handleQueueClear)
 	mux.HandleFunc("POST /v1/chat", s.handleChat)
