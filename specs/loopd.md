@@ -7,7 +7,7 @@ kind: container
 status: active
 compose: [loopd]
 binaries: [cmd/loopd, cmd/loopctl]
-ports: ["9110 API (loopd.listen, default :9110; the LOOPD_ADDR env still overrides it; published on 127.0.0.1 only)"]
+ports: ["9110 API (loopd.listen, default :9110; the LOOPD_ADDR env still overrides it; published on 127.0.0.1 only)", "9111 UI TLS (loopd.ui_listen, card m9-6n; the /ui/ shell over HTTPS for the LAN; published on all interfaces)"]
 health: http://loopd:9110/healthz
 depends_on:
   - to: memory
@@ -547,6 +547,21 @@ reason.
   non-loopback, as does a hostname), so the default (`:9110`) cannot be
   the all-interfaces listener by accident. The login guard is unchanged
   either way.
+- The UI-only TLS listener (card m9-6n, LAN deployment): `loopd.ui_listen`
+  (e.g. `":9111"`) starts a SECOND listener that serves only the web shell
+  (`web.New`'s mux) wrapped in TLS with the `loopd.ui_tls_cert` /
+  `loopd.ui_tls_key` pair — the login page, the session cookie, the pages
+  and their server-side reads of the API listener over plain HTTP on
+  127.0.0.1. The main listener keeps serving `/v1`, `/mcp`, `/metrics` and
+  `/ui/` in plain HTTP, so the inter-container callers (jarvis-chat,
+  voice) and the shell's internal client are unaffected. `Validate`
+  requires the cert pair for a non-loopback `ui_listen`, exactly as for
+  `listen`. The startup log reads `loopd ui listening on <addr> (tls)`.
+  Cert: `scripts/gen_loopd_cert.sh` writes a self-signed pair into
+  `~/.config/jarvis/tls/loopd.{crt,key}` (re-run when the machine's IP
+  changes); the compose service mounts that dir read-only and publishes
+  `9111:9111`. Browsers warn on the self-signed cert once. The login
+  password is the loopd bearer token (`/run/loopd/token`).
 - The secrets store (cards m9-6k, m9-6l): `runtime/secrets.Store` keeps
   loopd's runtime secrets encrypted at rest — one file per secret under
   `secrets.dir` (default `~/.config/jarvis/loopd-secrets`, 0700), each
@@ -785,6 +800,14 @@ reason.
   - `loopd.tls_cert`, `loopd.tls_key` — the PEM certificate and key
     files loopd serves with (card m9-6n); both default empty (plain
     HTTP). See `loopd.listen` above for the non-loopback rule.
+  - `loopd.ui_listen`, `loopd.ui_tls_cert`, `loopd.ui_tls_key` — the
+    UI-only TLS listener (card m9-6n, LAN deployment): `ui_listen`
+    defaults empty (off); when set it serves only the `/ui/` shell over
+    HTTPS on its own port, and a non-loopback value requires the cert
+    pair ("non-loopback loopd.ui_listen requires TLS"). The deployed
+    `config/runtime.yaml` sets `:9111` with the
+    `~/.config/jarvis/tls/loopd.{crt,key}` pair from
+    `scripts/gen_loopd_cert.sh`.
   - `secrets.dir` — the directory holding loopd's encrypted secret
     files (cards m9-6k, m9-6l); default `~/.config/jarvis/loopd-secrets`
     (0700), must not be empty.
@@ -1178,6 +1201,10 @@ guard (ELR-99, M4.1g) runs first: it asks the running daemon
 `running_ops` is not empty, unless `--force` is given (which names the
 ops and goes ahead). When the daemon is not reachable — or the token
 file is missing, so it cannot be up — the install proceeds.
+Prerequisite for the UI TLS listener (card m9-6n): the cert pair
+`~/.config/jarvis/tls/loopd.{crt,key}` must exist (`scripts/gen_loopd_cert.sh`;
+re-run after an IP change) — startup fails with "ui tls key pair" without
+it, and the compose service mounts that directory read-only.
 On the box the compose service mounts `config/runtime.yaml` (slots
 `[0, 1]`, `chat_slot` 1, `engine.url` `http://jarvis-engine:11434`) at
 `/etc/jarvis/runtime.yaml` via `LOOPD_CONFIG`, and the repo's `.git`
@@ -1196,6 +1223,9 @@ bind source root-owned, which the container's uid 1001 cannot write.
     docker compose build loopd && docker compose up -d loopd
     curl http://127.0.0.1:9110/healthz          # → ok
     curl http://127.0.0.1:9110/metrics          # → 200, the loop's series
+    curl -sk https://111.1.2.27:9111/ui/login   # → 200, the login form
+                                              # (card m9-6n UI TLS listener;
+                                              # -k: self-signed cert)
     curl -s http://127.0.0.1:9110/metrics | grep '^loopd_snapshot'
                                               # → the tier series (present
                                                 # when snapshot.disk_dir is

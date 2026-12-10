@@ -135,6 +135,16 @@ type Config struct {
 		// HTTPS.
 		TLSCert string `yaml:"tls_cert"`
 		TLSKey  string `yaml:"tls_key"`
+		// UIListen is an optional second listener that serves only the
+		// /ui/ shell over TLS (card m9-6n, LAN deployment): empty keeps
+		// it off. The API listener (Listen, plus the LOOPD_ADDR override)
+		// stays plain HTTP for loopback and the inter-container callers,
+		// so a LAN browser reaches the UI over HTTPS here without the
+		// API's callers having to speak TLS. A non-loopback UIListen
+		// requires both UITLSCert and UITLSKey (Validate).
+		UIListen  string `yaml:"ui_listen"`
+		UITLSCert string `yaml:"ui_tls_cert"`
+		UITLSKey  string `yaml:"ui_tls_key"`
 	} `yaml:"loopd"`
 	// Permissions are the allow/deny rule lists the loop consults before a
 	// tool call (card ELR-102). Defaults empty: with no rules the loop
@@ -767,6 +777,13 @@ func (c Config) Validate() error {
 	// binds every interface and counts as non-loopback.
 	if !loopbackListen(c.Loopd.Listen) && (c.Loopd.TLSCert == "" || c.Loopd.TLSKey == "") {
 		return fmt.Errorf("non-loopback listen requires TLS")
+	}
+	// Card m9-6n (LAN deployment): the UI-only TLS listener follows the
+	// same rule — a non-loopback ui_listen serves the shell beyond this
+	// machine, so it needs its own certificate pair.
+	if c.Loopd.UIListen != "" && !loopbackListen(c.Loopd.UIListen) &&
+		(c.Loopd.UITLSCert == "" || c.Loopd.UITLSKey == "") {
+		return fmt.Errorf("non-loopback loopd.ui_listen requires TLS")
 	}
 	if c.Workspace.Root == "" {
 		return fmt.Errorf("workspace.root: empty")

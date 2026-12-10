@@ -19,6 +19,17 @@ review_enabled: true
 review_model: igpu
 review_max_rounds: 2
 fix_memory_enabled: true
+
+# loopd UI on the LAN (card m9-6n): a second, UI-only listener over TLS so
+# a browser on the LAN can sign in at https://<box>:9111/ui/. The main API
+# listener (127.0.0.1:9110) stays plain HTTP for loopback and the
+# inter-container callers. Cert: scripts/gen_loopd_cert.sh (re-run when the
+# machine's IP changes), mounted into the container read-only.
+loopd:
+  ui_listen: ":9111"
+  ui_tls_cert: /home/agent/.config/jarvis/tls/loopd.crt
+  ui_tls_key: /home/agent/.config/jarvis/tls/loopd.key
+
 engines:
   igpu:
     url: http://jarvis-engine-igpu:11435

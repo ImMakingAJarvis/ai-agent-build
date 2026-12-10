@@ -1012,6 +1012,32 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 		log.Printf("loopd listening on %s", listen)
 	}
 
+	// The UI-only TLS listener (card m9-6n, LAN deployment): when
+	// loopd.ui_listen is set, a second HTTPS listener serves the /ui/
+	// shell alone, so a browser on the LAN can sign in over TLS while
+	// the API listener stays plain HTTP for loopback and the
+	// inter-container callers (jarvis-chat, voice). Validate guarantees
+	// a non-loopback ui_listen carries its own certificate pair.
+	var uiSrv *http.Server
+	if cfg.Loopd.UIListen != "" {
+		pair, uerr := tls.LoadX509KeyPair(cfg.Loopd.UITLSCert, cfg.Loopd.UITLSKey)
+		if uerr != nil {
+			return fmt.Errorf("ui tls key pair: %w", uerr)
+		}
+		uiSrv = &http.Server{Addr: cfg.Loopd.UIListen, Handler: d.uiHandler(token, listen)}
+		uiLn, uerr := net.Listen("tcp", cfg.Loopd.UIListen)
+		if uerr != nil {
+			return fmt.Errorf("ui listen %s: %w", cfg.Loopd.UIListen, uerr)
+		}
+		go func() {
+			err := uiSrv.Serve(tls.NewListener(uiLn, &tls.Config{Certificates: []tls.Certificate{pair}}))
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("loopd: ui serve: %v", err)
+			}
+		}()
+		log.Printf("loopd ui listening on %s (tls)", cfg.Loopd.UIListen)
+	}
+
 	// The Discord approver (card ELR-115): when discord.approver is on,
 	// the daemon follows its own event stream and asks the owner to
 	// decide parked approvals with Approve and Deny buttons. The bot
@@ -1120,6 +1146,11 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 	if err := srv.Shutdown(sctx); err != nil {
 		log.Printf("loopd: server shutdown: %v", err)
 	}
+	if uiSrv != nil {
+		if err := uiSrv.Shutdown(sctx); err != nil {
+			log.Printf("loopd: ui server shutdown: %v", err)
+		}
+	}
 	scancel()
 	d.broker.Close()
 	return nil
@@ -1140,7 +1171,7 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 func (d deps) handler(token, listen string) http.Handler {
 	root := http.NewServeMux()
 	root.Handle("GET /metrics", promhttp.HandlerFor(d.metrics, promhttp.HandlerOpts{}))
-	root.Handle("/ui/", web.New(web.NewHTTPClient("http://127.0.0.1:"+listenPort(listen), token, nil), token, d.sessionTTL))
+	root.Handle("/ui/", d.uiHandler(token, listen))
 	var slotsFn func() map[int]string
 	if d.slots != nil {
 		slotsFn = d.slots.Warm
@@ -1430,6 +1461,16 @@ type discordSender struct {
 func (s discordSender) Ask(ctx context.Context, text string, buttons []string) (string, string, error) {
 	choice, err := s.discord.Ask(ctx, text, buttons)
 	return choice, s.owner, err
+}
+
+// uiHandler is the /ui/ shell alone (card m9-6n, LAN deployment): the
+// same web.New mux the root handler mounts at /ui/, so the UI-only TLS
+// listener serves exactly the pages and no API. Its Client still reads
+// the daemon's own /v1 over the plain-HTTP API listener (loopback),
+// which is why a LAN browser reaching the shell over HTTPS never needs
+// the API to speak TLS.
+func (d deps) uiHandler(token, listen string) http.Handler {
+	return web.New(web.NewHTTPClient("http://127.0.0.1:"+listenPort(listen), token, nil), token, d.sessionTTL)
 }
 
 // listenPort is the port the listen address serves on: the approver
