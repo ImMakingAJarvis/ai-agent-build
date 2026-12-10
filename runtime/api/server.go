@@ -96,6 +96,10 @@ type Deps struct {
 	// limit. cmd/loopd wires it to HistoryFromStore over the job store;
 	// nil answers 503.
 	History func(limit int) (History, error)
+	// Conns is the topology feed (card m9-6d): GET /v1/connections
+	// answers the hook's nodes and edges snapshot. cmd/loopd wires it
+	// (card m9-6e); nil answers just the loopd node.
+	Conns func() Conns
 	// PublishEvent emits a loop event for a task the API created or
 	// touched (card m9-2a): handleCreateTask publishes
 	// "task.submitted" with the task's title, handleAddMessage
@@ -158,6 +162,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/waiting", s.handleWaiting)
 	mux.HandleFunc("GET /v1/queue", s.handleQueue)
 	mux.HandleFunc("GET /v1/history", s.handleHistory)
+	mux.HandleFunc("GET /v1/connections", s.handleConnections)
 	mux.HandleFunc("POST /v1/queue/order", s.handleQueueOrder)
 	mux.HandleFunc("DELETE /v1/queue/order", s.handleQueueClear)
 	mux.HandleFunc("POST /v1/chat", s.handleChat)
