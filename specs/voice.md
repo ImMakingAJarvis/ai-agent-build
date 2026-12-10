@@ -50,7 +50,10 @@ the voice-call session state machine (docs/voice-call.md).
 
 ## Configuration
 
-- Compose env: `OLLAMA_URL`, `FALLBACK_OLLAMA_URL`, `FALLBACK_MODEL`,
+- Compose env: `OLLAMA_URL` (the Strata brain, `http://jarvis-engine:8080`;
+  voice_service.py sends its Bearer key on /v1/*), `ENGINE_AUTH_FILE`
+  (the key, mounted at `/opt/strata-key/strata-api-key` — host
+  `/var/lib/jarvis/engine`, ro), `FALLBACK_OLLAMA_URL`, `FALLBACK_MODEL`,
   `MEMORY_URL`, `WHISPER_MODEL`, `JARVIS_VOICE`, `LISTEN_PORT`.
 - `env_file`: `~/.config/jarvis/local.env`, then
   `/opt/jarvis-voice/auth-off.env` (auth is off because the HA integration

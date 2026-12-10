@@ -1,0 +1,57 @@
+# Request the owner's (Nathan219) review on every ready-for-review PR.
+#
+# Owner's call (2026-12-07, chat-1796672515-74de): reviewer request, not
+# assignee. The assign API is silently dropped for this repo (the app
+# token and the Actions token both lack the fine-grained "Assign"
+# permission; the reviewer API works), so this workflow requests his
+# review instead.
+#
+# Triggers:
+#   - a non-draft PR is opened or reopened
+#   - a draft PR is marked ready for review
+#   - manual dispatch (workflow_dispatch): catch-up for PRs that predate
+#     this workflow (drafts are skipped — GitHub rejects review requests
+#     on drafts)
+# Review requests are idempotent (201 again, no duplication).
+
+name: Request owner review
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, reopened]
+  workflow_dispatch:
+
+permissions:
+  pull-requests: write
+
+jobs:
+  request-review:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || github.event.action == 'ready_for_review'
+      || ((github.event.action == 'opened' || github.event.action == 'reopened')
+          && !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request owner's review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          request() {
+            curl -sS -o /dev/null -w "PR #$1: HTTP %{http_code}\n" \
+              -X POST -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              -d '{"reviewers":["Nathan219"]}' \
+              "https://api.github.com/repos/${{ github.repository }}/pulls/$1/requested_reviewers"
+          }
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            # for-loop, not `| while read` — a command inside the loop
+            # steals the pipe's stdin and drops the later PRs.
+            for n in $(gh api "repos/${{ github.repository }}/pulls?state=open" --paginate \
+                --jq '.[] | select(.draft | not) | .number'); do
+              request "$n"
+            done
+          else
+            request "${{ github.event.number }}"
+          fi

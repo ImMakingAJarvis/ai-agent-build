@@ -17,8 +17,8 @@ depends_on:
     why: "records results and wakes waiting jobs in the store"
   - to: discord
     why: "notify listeners"
-  - to: plane
-    why: "yield/wake comments on board-mapped jobs"
+  - to: plane-bridge
+    why: "yield/wake comments on board-mapped jobs, queued in the board outbox (ELR-69) that the bridge delivers"
 ---
 
 ## Purpose

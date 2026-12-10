@@ -25,6 +25,9 @@ func TestLiveYieldWakeComments(t *testing.T) {
 	if ref == "" {
 		ref = "EVB-17"
 	}
+	// Post directly: this demo checks the comments land on the card now,
+	// not after the plane-bridge outbox syncer delivers them.
+	t.Setenv("JARVIS_BOARD_SYNC", "1")
 	c, err := plane.FromEnv()
 	if err != nil {
 		t.Skipf("Plane not configured: %v", err)

@@ -40,7 +40,7 @@ import numpy as np
 import soundfile as sf
 
 BASE = os.getenv("VOICE_TEST_BASE", "http://127.0.0.1:8100")
-BRAIN_URL = os.getenv("VOICE_TEST_BRAIN", "http://engine:11434")
+BRAIN_URL = os.getenv("VOICE_TEST_BRAIN", "http://jarvis-engine:8080")
 USER = os.getenv("VOICE_USER", "")
 PASS = os.getenv("VOICE_PASS", "")
 TTS_VOICE = os.getenv("TTS_VOICE", "en-US-GuyNeural")

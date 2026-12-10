@@ -78,6 +78,37 @@ If we stick with f16 KV cache (no quantization), the 72K tokens need ~75 MB — 
 | Format | Q4_K_M GGUF (same blob Ollama uses) |
 | Source | Copied from `/usr/share/ollama/.ollama/models/blobs/` |
 
+## Strata evaluation (2026-12-08) — rejected, MoE-only
+
+> **Decision: keep llama.cpp.** Job `chat-1796747809-0f49` asked to "replace llama.cpp with Strata, and turn on MTP head." The Strata half is **infeasible for our brain model**; it was not deployed (deploying it would have failed to load the model and taken down the live engine).
+
+**Strata** (Niko1221/Strata, image `ghcr.io/niko1221/strata:0.2.29-cuda13`) is a GGUF-native inference engine with OpenAI/Anthropic-compatible APIs and an MTP drafter. It looks attractive, but its engine is a **closed set of model architectures**, and ours is not in it:
+
+| Fact | Value |
+|------|-------|
+| Our GGUF `general.architecture` | `qwen35` (**dense**), `general.name` = `Qwen3.8-27B`, 64 layers |
+| MTP tensors in the GGUF | `blk.64.nextn.{eh_proj,enorm,hnorm,shared_head_norm}.weight` (4) |
+| Strata `KNOWN_ARCHS` (`strata_control/model_scan.py:36`) | `{qwen4exp, qwen35moe, hy_v4_flash, inkling2, inkling2_loop, qwen3vl_moe, qwen3moe, bailing_moe_v3}` |
+| Strata `MODEL_FAMILIES_INSTALLABLE` (`strata_control/feed.py:155`) | `("qwen4exp", "qwen35moe")` |
+
+`qwen35` (dense) is in **neither** set. Every Qwen model Strata runs is a **Mixture-of-Experts**: Qwen4-35B-A3B (`qwen4exp`), Qwen3.8-Flash-Next (48 layers / 512 experts), Qwen3.6-35B-A3B (`qwen35moe`). The C++ `strata::qwen35` namespace is the Qwen3.6 **MoE** engine (`q36_engine.cu`, needs expert tensors) — the name collision with our dense `qwen35` arch is coincidental. Strata's own message for an arch it does not run (`strata_control/models.py`, `ISSUE_WORDS`) is: *"this model type is not supported by the Strata engine (add it as a Custom model API with llama-server instead)"* — i.e. keep llama.cpp.
+
+**Feasible follow-up (the "MTP head" half, on llama.cpp).** The MTP/nextn layer already ships inside our GGUF, and llama-server supports MTP speculative decoding (`--spec-type draft-mtp`, see the MTP row in the comparison table above). Turning it on is the achievable part of the job: it needs a post-round engine restart plus a live decode-speed verify, which cannot be done in-round because the engine *is* the model running this round. Flagged for a follow-up job; confirm the exact `--spec-type` wiring and measure tok/s before/after.
+
+**What was prototyped and reverted this round.** A full Strata integration was built then reverted (it cannot load this model): the compose `engine:` service (`ghcr.io/...strata:0.2.29-cuda13`, `DRAFTING=mtp`, `127.0.0.1:11434:8080`), Bearer-key auth wired into every engine client (`agent-local`, `jarvis-stack-status`, `health_check.sh`, `voice_service.py`, `benchmark_q6.py`, `ollama_client.go`, `slots.go`, `machine.go`, `bench-worker`, `token-ledger`), and a post-round cutover script. Design notes preserved in the conversation note in case a dense-capable Strata (or a MoE brain model) appears later.
+
+## Strata adopted as the brain (2026-12-08) — the MoE-brain decision
+
+> **Decision: the brain becomes a MoE, and Strata serves it.** The 2026-12-08 evaluation above rejected Strata *for the dense Qwen3.8-27B brain* — that conclusion stands. Two days later the owner chose the other half of the trade-off: swap the brain model to **Qwen4-35B-A3B** (35B MoE, ~3B active, Unsloth UD-IQ4_XS) and let Strata serve it with **MTP drafting** — exactly the architecture Strata runs natively and the dense GGUF it cannot. Job `chat-1796789476-a410`.
+
+The rejected-for-us engine is now the brain:
+
+- **Model**: Qwen4-35B-A3B `UD-IQ4_XS` (~19.9 GB trunk), 128K ctx, q4_0 KV, MTP drafter, no vision. Model store `/mnt/ssd1t/strata-brain` (SSD bind at `/data`), prepared pack `qwen4-35b-a3b-ud-iq4_xs`.
+- **Serve**: `ghcr.io/niko1221/strata:0.2.29-cuda13`, container `jarvis-engine`, `127.0.0.1:11434` → internal 8080. Bearer key for all `/v1/*` (`/var/lib/jarvis/engine/strata-api-key`, mounted read-only); `/health` and `/metrics` stay keyless so the watchdog and prometheus work unchanged. Anthropic-native `/v1/messages` means Claude Code talks to it with no proxy.
+- **Swap mechanics**: `scripts/engine_cutover` performs the swap *between rounds* (VRAM exclusivity — Strata needs ~20 GB free, the dense brain holds ~18.5 GB): it waits for the launching round to finish, the brain to be idle (no established connections to :11434) and no swap window, stops the old container, starts Strata, verifies `/v1/models` + `/v1/messages` live, and rolls back to the old llama.cpp spec on any failure. The pre-evaluation prototype (client auth, cutover skeleton) is the starting point of what shipped.
+- **What stays on llama.cpp** (the job's explicit carve-out — "other non-MOE models can still use llama or vllm"): the iGPU helper Qwen2.5-3B (:11435), the voice call engine (:11436), photo/bench models. Only the main brain moved.
+- **Costs**: no `/slots` (the dashboard's active-slots panel is empty), no slot save/restore (the S5.3 differentiator above is gone for the brain), and the dense 27B remains the rollback model until Strata is proven in service.
+
 ## Notes
 
 - Both engines require LiteLLM as an Anthropic API proxy. LiteLLM is a thin HTTP layer (~50 MB RAM) that translates `/v1/messages` ↔ `/v1/chat/completions`.

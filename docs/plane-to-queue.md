@@ -107,11 +107,15 @@ instead of being queued.
 ```
 plane-epic create "<title>" --identifier XXX [--description "..."]
 jarvis-board item <ref>            # one-line state of a card
-jarvis-board comment <ref> "..."   # model-prefixed comment
-jarvis-board state <ref> <State>   # move a card (flags before args)
-jarvis-board done <ref> "..."      # Done + comment
+jarvis-board comment <ref> "..."   # model-prefixed comment (queued)
+jarvis-board state <ref> <State>   # move a card (queued; flags before args)
+jarvis-board done <ref> "..."      # Done + comment (queued)
 jarvis-board link <ref>            # browse URL
+jarvis-board outbox [requeue]      # queued / dead-lettered board writes
 ```
+
+comment, state and done queue the write in the board outbox and return
+at once; plane-bridge delivers it (ELR-69). `--sync` waits for Plane.
 
 ## The current holdup (2026-11-06)
 

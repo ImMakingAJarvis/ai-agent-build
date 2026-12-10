@@ -49,6 +49,12 @@ type Config struct {
 	// HTTP is an optional transport; defaults to a 30 s client with a
 	// cookie jar (needed for session sign-in).
 	HTTP *http.Client
+	// MaxRateAttempts caps how many times one v1 call is tried while Plane
+	// answers 429 (0 = the default, 10). 1 means a 429 is returned at once
+	// as an *APIError carrying RetryAfter — for the board-outbox syncer,
+	// which does its own backoff, and for CLI reads that must not hang a
+	// round.
+	MaxRateAttempts int
 }
 
 // Client talks to one workspace of a Plane instance. It is safe for
@@ -61,6 +67,7 @@ type Client struct {
 	password  string
 	http      *http.Client
 	login     *http.Client
+	maxRate   int
 
 	mu       sync.Mutex
 	csrf     string
@@ -100,7 +107,12 @@ func New(cfg Config) (*Client, error) {
 			return http.ErrUseLastResponse
 		},
 	}
+	maxRate := cfg.MaxRateAttempts
+	if maxRate <= 0 {
+		maxRate = maxRateAttempts
+	}
 	return &Client{
+		maxRate:   maxRate,
 		baseURL:   strings.TrimRight(cfg.BaseURL, "/"),
 		apiKey:    cfg.APIKey,
 		workspace: cfg.Workspace,
@@ -147,6 +159,25 @@ func envValue(key string) string {
 	return ""
 }
 
+// EnvValue is envValue for other packages: the process env first, then the
+// daemon env file.
+func EnvValue(key string) string { return envValue(key) }
+
+// BrowseURL is the browser link for a prefixed display id ("ELR-69")
+// built from PLANE_URL and PLANE_WORKSPACE alone — no API call, so it
+// works while Plane is rate-limiting. "" when PLANE_URL is unknown.
+func BrowseURL(ref string) string {
+	base := strings.TrimRight(envValue("PLANE_URL"), "/")
+	if base == "" {
+		return ""
+	}
+	ws := envValue("PLANE_WORKSPACE")
+	if ws == "" {
+		ws = "jarvis"
+	}
+	return fmt.Sprintf("%s/%s/browse/%s", base, ws, strings.ToUpper(ref))
+}
+
 // FromEnv builds a Client from the process environment:
 //
 //	PLANE_URL       Plane instance, e.g. http://111.1.2.222:8088 (required)
@@ -177,7 +208,15 @@ type APIError struct {
 	Path   string
 	Status int
 	Body   string
+	// RetryAfter is the parsed Retry-After header of a 429/503 reply
+	// (0 when absent or unparseable).
+	RetryAfter time.Duration
 }
+
+// ErrNotFound marks a lookup that found nothing (project, work item or
+// state by name, or a ref that is neither a UUID nor a display id). It is
+// permanent: retrying the same write cannot succeed.
+var ErrNotFound = errors.New("plane: not found")
 
 func (e *APIError) Error() string {
 	body := e.Body
@@ -205,14 +244,53 @@ func isRateLimited(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.IsStatus(http.StatusTooManyRequests)
 }
 
-// waitRateLimit sleeps out one rate-limit window, honouring ctx.
-func waitRateLimit(ctx context.Context) error {
+// maxRetryAfter caps a server-sent Retry-After so a bogus header cannot
+// park a caller for hours.
+const maxRetryAfter = 10 * time.Minute
+
+// RateLimitWait is how long to wait after err: the server's Retry-After
+// when it sent one, else the flat rateLimitPause.
+func RateLimitWait(err error) time.Duration {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
+		return min(apiErr.RetryAfter, maxRetryAfter)
+	}
+	return rateLimitPause
+}
+
+// IsRateLimited reports whether err is a Plane 429 rate-limit response.
+func IsRateLimited(err error) bool { return isRateLimited(err) }
+
+// waitRateLimit sleeps out one rate-limit window (Retry-After when Plane
+// sent one), honouring ctx.
+func waitRateLimit(ctx context.Context, err error) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(rateLimitPause):
+	case <-time.After(RateLimitWait(err)):
 		return nil
 	}
+}
+
+// parseRetryAfter reads a Retry-After header: delta-seconds or an HTTP
+// date. 0 when absent or unparseable.
+func parseRetryAfter(h string, now time.Time) time.Duration {
+	h = strings.TrimSpace(h)
+	if h == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(h); err == nil {
+		if secs < 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(h); err == nil {
+		if d := t.Sub(now); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 // Project is a Plane project (a board).
@@ -406,7 +484,7 @@ func ProjectByRef(ctx context.Context, c *Client, ref string) (*Project, error) 
 			return &projects[i], nil
 		}
 	}
-	return nil, fmt.Errorf("plane: no project %q in workspace %s", ref, c.workspace)
+	return nil, fmt.Errorf("%w: no project %q in workspace %s", ErrNotFound, ref, c.workspace)
 }
 
 // ResolveItemRef resolves an item reference to (project, item ref) for
@@ -515,7 +593,7 @@ func (c *Client) StateByName(ctx context.Context, projectID, name string) (*Stat
 			return &states[i], nil
 		}
 	}
-	return nil, fmt.Errorf("plane: state %q not found in project %s", name, projectID)
+	return nil, fmt.Errorf("%w: state %q in project %s", ErrNotFound, name, projectID)
 }
 
 // --- labels -------------------------------------------------------------------
@@ -608,7 +686,7 @@ func WorkItemByRef(ctx context.Context, c *Client, projectID, ref string) (*Work
 	}
 	seq, err := strconv.Atoi(seqPart)
 	if err != nil {
-		return nil, fmt.Errorf("plane: %q is neither a UUID nor a display id like %q", ref, "AAB-43")
+		return nil, fmt.Errorf("%w: %q is neither a UUID nor a display id like %q", ErrNotFound, ref, "AAB-43")
 	}
 	var ident string
 	if prefix != "" {
@@ -627,7 +705,7 @@ func WorkItemByRef(ctx context.Context, c *Client, projectID, ref string) (*Work
 			return &items[i], nil
 		}
 	}
-	return nil, fmt.Errorf("plane: no work item %q in project %s", ref, projectID)
+	return nil, fmt.Errorf("%w: no work item %q in project %s", ErrNotFound, ref, projectID)
 }
 
 // ItemLink returns the browser URL of a work item on this instance. The
@@ -966,10 +1044,10 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 			return err
 		}
 		lastErr = c.execute(req, out)
-		if !isRateLimited(lastErr) || attempt >= maxRateAttempts-1 {
+		if !isRateLimited(lastErr) || attempt >= c.maxRate-1 {
 			return lastErr
 		}
-		if err := waitRateLimit(ctx); err != nil {
+		if err := waitRateLimit(ctx, lastErr); err != nil {
 			return err
 		}
 	}
@@ -1019,13 +1097,13 @@ func (c *Client) doListPage(ctx context.Context, path string, out any) (next str
 		}
 		var body []byte
 		body, lastErr = c.executeRaw(req)
-		if !isRateLimited(lastErr) || attempt >= maxRateAttempts-1 {
+		if !isRateLimited(lastErr) || attempt >= c.maxRate-1 {
 			if lastErr != nil {
 				return "", false, lastErr
 			}
 			return decodeListPage(body, out)
 		}
-		if err := waitRateLimit(ctx); err != nil {
+		if err := waitRateLimit(ctx, lastErr); err != nil {
 			return "", false, err
 		}
 	}
@@ -1065,10 +1143,10 @@ func (c *Client) doList(ctx context.Context, method, path string, out any) error
 			return err
 		}
 		lastErr = c.executeList(req, out)
-		if !isRateLimited(lastErr) || attempt >= maxRateAttempts-1 {
+		if !isRateLimited(lastErr) || attempt >= c.maxRate-1 {
 			return lastErr
 		}
-		if err := waitRateLimit(ctx); err != nil {
+		if err := waitRateLimit(ctx, lastErr); err != nil {
 			return err
 		}
 	}
@@ -1136,9 +1214,17 @@ func (c *Client) executeRaw(req *http.Request) ([]byte, error) {
 		return nil, fmt.Errorf("plane: reading %s %s: %w", req.Method, req.URL.Path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &APIError{Method: req.Method, Path: req.URL.Path, Status: resp.StatusCode, Body: string(b)}
+		return nil, apiError(req, resp, b)
 	}
 	return b, nil
+}
+
+// apiError builds the *APIError for a non-2xx reply, keeping Retry-After.
+func apiError(req *http.Request, resp *http.Response, body []byte) *APIError {
+	return &APIError{
+		Method: req.Method, Path: req.URL.Path, Status: resp.StatusCode, Body: string(body),
+		RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+	}
 }
 
 // executeList is execute for list endpoints, accepting both the
@@ -1154,7 +1240,7 @@ func (c *Client) executeList(req *http.Request, out any) error {
 		return fmt.Errorf("plane: reading %s %s: %w", req.Method, req.URL.Path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &APIError{Method: req.Method, Path: req.URL.Path, Status: resp.StatusCode, Body: string(b)}
+		return apiError(req, resp, b)
 	}
 	if err := json.Unmarshal(b, out); err != nil {
 		// not a bare array — try the paginated envelope
