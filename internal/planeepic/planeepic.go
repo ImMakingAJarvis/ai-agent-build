@@ -6,10 +6,15 @@ package planeepic
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
 )
@@ -187,6 +192,14 @@ func EnsureMembers(ctx context.Context, c *plane.Client, projectID string, email
 	if err != nil {
 		return nil, nil, fmt.Errorf("listing workspace members: %w", err)
 	}
+	return ensureMembers(ctx, c, wsMembers, projectID, emails)
+}
+
+// ensureMembers is EnsureMembers with the workspace member list already
+// fetched — a sweep calls it once per project and lists the workspace
+// once for all of them (EnsureMembers re-listed per call, which doubled
+// the sweep's API traffic).
+func ensureMembers(ctx context.Context, c *plane.Client, wsMembers []plane.WorkspaceMember, projectID string, emails []string) (added, skipped []string, err error) {
 	byEmail := make(map[string]string, len(wsMembers))
 	for _, m := range wsMembers {
 		byEmail[strings.ToLower(m.Email)] = m.ID
@@ -229,6 +242,9 @@ type MemberSync struct {
 	Projects     int
 	Added        []MemberAdd
 	Inaccessible []string
+	// Skipped is set when a MemberSyncer found the workspace unchanged
+	// since its last successful sweep: no per-project calls were made.
+	Skipped bool
 }
 
 // SyncMembers adds every workspace member to every project as an editor.
@@ -236,12 +252,27 @@ type MemberSync struct {
 // a user added to the workspace later, both end up with the full set.
 // Idempotent — someone already on the project is left alone, including
 // their role. A project this key cannot see is listed in Inaccessible
-// and does not fail the sync.
+// and does not fail the sync. This is the one-shot sweep (CLI use); a
+// long-running caller wants a MemberSyncer, which sweeps only when the
+// workspace changed.
 func SyncMembers(ctx context.Context, c *plane.Client) (MemberSync, error) {
 	wsMembers, err := c.ListWorkspaceMembers(ctx)
 	if err != nil {
 		return MemberSync{}, fmt.Errorf("listing workspace members: %w", err)
 	}
+	projects, err := c.ListProjects(ctx)
+	if err != nil {
+		return MemberSync{}, fmt.Errorf("listing projects: %w", err)
+	}
+	return sweepMembers(ctx, c, wsMembers, projects, 0)
+}
+
+// sweepMembers runs the full per-project sweep over an already-listed
+// workspace. pause is the gap between per-project member reads (0 for
+// the one-shot CLI path); a rate-limited or repeatedly failing project
+// aborts the rest of the pass so a 429 storm cannot stall it — the
+// caller retries on its next pass.
+func sweepMembers(ctx context.Context, c *plane.Client, wsMembers []plane.WorkspaceMember, projects []plane.Project, pause time.Duration) (MemberSync, error) {
 	var emails []string
 	for _, m := range wsMembers {
 		if strings.TrimSpace(m.Email) == "" {
@@ -249,29 +280,142 @@ func SyncMembers(ctx context.Context, c *plane.Client) (MemberSync, error) {
 		}
 		emails = append(emails, m.Email)
 	}
-	projects, err := c.ListProjects(ctx)
-	if err != nil {
-		return MemberSync{}, fmt.Errorf("listing projects: %w", err)
-	}
 	var sync MemberSync
 	sync.Projects = len(projects)
 	var errs []error
-	for _, p := range projects {
-		added, _, err := EnsureMembers(ctx, c, p.ID, emails)
+	consecutive := 0
+	for i, p := range projects {
+		if pause > 0 && i > 0 {
+			select {
+			case <-ctx.Done():
+				return sync, errors.Join(append(errs, ctx.Err())...)
+			case <-time.After(pause):
+			}
+		}
+		added, _, err := ensureMembers(ctx, c, wsMembers, p.ID, emails)
 		if err != nil {
 			var apiErr *plane.APIError
 			if errors.As(err, &apiErr) && (apiErr.Status == http.StatusForbidden || apiErr.Status == http.StatusNotFound) {
 				sync.Inaccessible = append(sync.Inaccessible, projectRef(p))
+				consecutive = 0
 				continue
 			}
 			errs = append(errs, fmt.Errorf("%s: %w", projectRef(p), err))
+			consecutive++
+			if plane.IsRateLimited(err) {
+				errs = append(errs, fmt.Errorf("member sweep aborted at %s: Plane rate limit; the remaining %d project(s) are deferred to the next pass", projectRef(p), len(projects)-i-1))
+				break
+			}
+			if consecutive >= sweepMaxConsecutiveErrors {
+				errs = append(errs, fmt.Errorf("member sweep aborted at %s: %d consecutive project failures; the rest are deferred to the next pass", projectRef(p), consecutive))
+				break
+			}
 			continue
 		}
+		consecutive = 0
 		for _, email := range added {
 			sync.Added = append(sync.Added, MemberAdd{Project: projectRef(p), Email: email})
 		}
 	}
 	return sync, errors.Join(errs...)
+}
+
+// sweepMaxConsecutiveErrors aborts a sweep after this many consecutive
+// project failures. A rate-limited project aborts it at once regardless.
+const sweepMaxConsecutiveErrors = 5
+
+// DefaultSyncPause is the gap between per-project member reads inside a
+// sweep. The workspace holds ~95 projects and one bot API key is shared
+// by every service, so a sweep spaces its reads out (~10 s over the
+// workspace) instead of firing them as a burst that trips Plane's rate
+// limiter.
+const DefaultSyncPause = 100 * time.Millisecond
+
+// MemberSyncer runs the member sweep incrementally: it sweeps only when
+// the workspace-member set or the project set changed since its last
+// successful sweep.
+//
+// It exists because the bridge used to sweep the whole workspace on
+// every start and every 5-minute catch-up tick (~95 projects → ~190 API
+// calls per pass), which slowed the bridge and tripped Plane's burst
+// limiter (m9-2g, 2026-12). An unchanged pass now costs two listing
+// calls; the sweep spaces its per-project reads, aborts the rest of a
+// pass on a rate limit, and only records the workspace state once the
+// sweep fully succeeded — a failed or aborted sweep retries next pass.
+// The state is in-memory: a bridge restart sweeps once, then skips.
+type MemberSyncer struct {
+	client *plane.Client
+	// Pause is the gap between per-project reads in a sweep; set it to 0
+	// in tests.
+	Pause time.Duration
+
+	mu sync.Mutex
+	fp string // fingerprint of the workspace state the last full sweep covered
+}
+
+// NewMemberSyncer builds a syncer over c with the default sweep pause.
+// Give it a client whose MaxRateAttempts is 1 so a 429 surfaces at once
+// and the sweep aborts instead of sleeping inside the call.
+func NewMemberSyncer(c *plane.Client) *MemberSyncer {
+	return &MemberSyncer{client: c, Pause: DefaultSyncPause}
+}
+
+// Sync puts every workspace member on every project as an editor, the
+// same rule SyncMembers enforces, but skips the per-project work when
+// neither the workspace members nor the projects changed since the last
+// successful sweep (Skipped in that case). Errors mean the state was
+// not recorded, so the next pass retries the sweep.
+func (s *MemberSyncer) Sync(ctx context.Context) (MemberSync, error) {
+	wsMembers, err := s.client.ListWorkspaceMembers(ctx)
+	if err != nil {
+		return MemberSync{}, fmt.Errorf("listing workspace members: %w", err)
+	}
+	projects, err := s.client.ListProjects(ctx)
+	if err != nil {
+		return MemberSync{}, fmt.Errorf("listing projects: %w", err)
+	}
+	fp := workspaceFingerprint(wsMembers, projects)
+	s.mu.Lock()
+	unchanged := s.fp != "" && s.fp == fp
+	s.mu.Unlock()
+	if unchanged {
+		return MemberSync{Projects: len(projects), Skipped: true}, nil
+	}
+	sync, err := sweepMembers(ctx, s.client, wsMembers, projects, s.Pause)
+	if err != nil {
+		return sync, err
+	}
+	s.mu.Lock()
+	s.fp = fp
+	s.mu.Unlock()
+	return sync, nil
+}
+
+// workspaceFingerprint hashes the workspace-member emails and the project
+// ids — the only inputs that decide whether a sweep could change
+// anything. Same hash → the last successful sweep already covered this
+// state.
+func workspaceFingerprint(wsMembers []plane.WorkspaceMember, projects []plane.Project) string {
+	h := sha256.New()
+	emails := make([]string, 0, len(wsMembers))
+	for _, m := range wsMembers {
+		if e := strings.ToLower(strings.TrimSpace(m.Email)); e != "" {
+			emails = append(emails, e)
+		}
+	}
+	sort.Strings(emails)
+	for _, e := range emails {
+		fmt.Fprintf(h, "m %s\n", e)
+	}
+	ids := make([]string, 0, len(projects))
+	for _, p := range projects {
+		ids = append(ids, p.ID)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		fmt.Fprintf(h, "p %s\n", id)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func projectRef(p plane.Project) string {
