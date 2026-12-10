@@ -254,6 +254,7 @@ type Server struct {
 	historyPath  string
 	amqpURL      string
 	rabbitConn   *queue.Conn // persistent connection for peeking at pending jobs
+	rabbitMu     sync.Mutex  // guards rabbitConn (lazy reconnect replaces it)
 	authUser     string
 	authPass     string
 	kanban       *kanbanState
@@ -461,15 +462,54 @@ func (s *Server) StartRabbitMQ() error {
 	if err != nil {
 		return fmt.Errorf("dashboard rabbitmq: %w", err)
 	}
+	s.rabbitMu.Lock()
 	s.rabbitConn = conn
+	s.rabbitMu.Unlock()
 	return nil
 }
 
 // CloseRabbitMQ shuts down the persistent RabbitMQ connection.
 func (s *Server) CloseRabbitMQ() {
+	s.rabbitMu.Lock()
+	defer s.rabbitMu.Unlock()
 	if s.rabbitConn != nil {
 		s.rabbitConn.Close()
 	}
+}
+
+// rabbit returns the persistent connection for a request path, or nil when
+// the broker is unreachable. It heals the two ways the connection goes bad:
+//
+//   - the underlying AMQP link died (broker restart, network drop). The
+//     wrapper's IsClosed only reports a close WE initiated, so every path
+//     guarded by it kept poking the dead channel: the site reported
+//     "RabbitMQ unreachable" forever after a blip, the queue depths came
+//     back null with no error (every QueueInspect silently skipped), and
+//     nothing ever reconnected — the dashboard had to be restarted (found
+//     2026-12-09: broker up 9 days, zero connections from the dashboard).
+//   - the broker was down when the dashboard started and StartRabbitMQ
+//     failed; the dial is retried lazily here instead of staying dead until
+//     the next dashboard restart.
+//
+// Reconnect is a no-op on a live connection and safe to call concurrently;
+// this Conn is dashboard-only, so no other caller's channels are dropped.
+func (s *Server) rabbit() *queue.Conn {
+	s.rabbitMu.Lock()
+	defer s.rabbitMu.Unlock()
+	if s.rabbitConn != nil {
+		if s.rabbitConn.Dead() {
+			if err := s.rabbitConn.Reconnect(); err != nil {
+				return nil
+			}
+		}
+		return s.rabbitConn
+	}
+	conn, err := queue.NewConn()
+	if err != nil {
+		return nil
+	}
+	s.rabbitConn = conn
+	return conn
 }
 
 // Serve starts the HTTP server.
@@ -803,10 +843,11 @@ func (s *Server) getCachedJobData() cachedJobData {
 }
 
 // checkRabbitMQ verifies the broker is reachable using the persistent connection.
-// Falls back to a dial-only check if the persistent connection is unavailable.
+// rabbit() reconnects a dead link first; if no connection could be made at
+// all, falls back to a dial-only check (the broker may have just come back).
 func (s *Server) checkRabbitMQ() bool {
-	if s.rabbitConn != nil && !s.rabbitConn.IsClosed() {
-		ch := s.rabbitConn.Channel()
+	if conn := s.rabbit(); conn != nil {
+		ch := conn.Channel()
 		if ch != nil {
 			// Try a lightweight operation to confirm the connection is alive.
 			_, err := ch.QueueInspect(queue.VoiceQueue)
@@ -963,18 +1004,21 @@ func buildSlotQueues(running map[string]SlotQueue) []SlotQueue {
 }
 
 func (s *Server) getQueueDepths() ([]QueueDepth, error) {
-	if s.rabbitConn == nil || s.rabbitConn.IsClosed() {
+	conn := s.rabbit()
+	if conn == nil {
 		return nil, fmt.Errorf("rabbitmq connection not available")
 	}
-	ch := s.rabbitConn.Channel()
+	ch := conn.Channel()
 	if ch == nil {
 		return nil, fmt.Errorf("rabbitmq channel not available")
 	}
 
 	var depths []QueueDepth
+	var lastErr error
 	for _, q := range queue.AllQueues {
 		getCh, err := ch.QueueInspect(q)
 		if err != nil {
+			lastErr = err // a queue may not exist yet; only fatal if none do
 			continue
 		}
 		depths = append(depths, QueueDepth{
@@ -982,16 +1026,22 @@ func (s *Server) getQueueDepths() ([]QueueDepth, error) {
 			Depth: getCh.Messages,
 		})
 	}
+	// Surface a total inspect failure: returning (nil, nil) here used to
+	// render as empty queues with no log line, hiding a dead connection.
+	if len(depths) == 0 && lastErr != nil {
+		return nil, fmt.Errorf("queue inspect: %w", lastErr)
+	}
 	return depths, nil
 }
 
 // getPendingQueues peeks at pending messages in each queue.
 // Uses a temporary consumer to read up to 50 messages per queue without acking.
 func (s *Server) getPendingQueues() []PendingQueue {
-	if s.rabbitConn == nil || s.rabbitConn.IsClosed() {
+	conn := s.rabbit()
+	if conn == nil {
 		return nil
 	}
-	ch := s.rabbitConn.Channel()
+	ch := conn.Channel()
 	if ch == nil {
 		return nil
 	}
@@ -1343,8 +1393,8 @@ func (s *Server) approveJob(id string) {
 		msg.Type = target.Queue // use the queue name as the type for routing
 	}
 	routingKey := target.Queue + ".default"
-	if s.rabbitConn != nil {
-		s.rabbitConn.Publish(msg, routingKey)
+	if conn := s.rabbit(); conn != nil {
+		conn.Publish(msg, routingKey)
 	}
 }
 

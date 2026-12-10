@@ -101,6 +101,7 @@ container runs.
 ## Verify live
 
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/
+    curl -s http://111.1.2.27:8080/api/state | grep -o '"rabbitmq_healthy":[a-z]*'
     curl -s http://111.1.2.27:8080/api/map | head -c 200
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
     curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200
@@ -116,6 +117,18 @@ Open the changed page from another device on the LAN.
   render (fixed 2026-11-05, PR #169).
 - RabbitMQ connection was never started, silently disabling queue views
   (fixed 2026-11-08, EVB-10).
+- A dead AMQP link was reported as "RabbitMQ unreachable" forever (fixed
+  2026-12-09): `queue.Conn.IsClosed` only reports a close *we* initiated,
+  so after a broker restart or network blip every path guarded by it kept
+  poking the dead channel — `getQueueDepths` skipped all failed inspects
+  and returned `(nil, nil)` (empty queues, no log line), and nothing ever
+  reconnected; only a dashboard restart helped. All rabbit paths now go
+  through `Server.rabbit()`, which reconnects a `Dead()` connection in
+  place, lazily starts one when `StartRabbitMQ` failed at boot, and
+  `getQueueDepths` surfaces a total inspect failure as an error. Live
+  check: `curl -s http://111.1.2.27:8080/api/state` →
+  `"rabbitmq_healthy": true`, and `rabbitmqctl list_connections` shows a
+  connection from the dashboard's IP.
 - `renderSection` swallowed the `ExecuteTemplate` error (bare 500, no
   log) and a handler once passed an un-called closure as the template
   data — "can't evaluate field At in type func() interface {}"

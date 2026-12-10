@@ -11,11 +11,12 @@ import (
 )
 
 func (s *Server) handleDeadLetters(w http.ResponseWriter, r *http.Request) {
-	if s.rabbitConn == nil || s.rabbitConn.IsClosed() {
+	conn := s.rabbit()
+	if conn == nil {
 		http.Error(w, "rabbitmq not connected", http.StatusBadGateway)
 		return
 	}
-	items, err := s.rabbitConn.ListDead(50)
+	items, err := conn.ListDead(50)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -24,7 +25,8 @@ func (s *Server) handleDeadLetters(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeadLetterAction(w http.ResponseWriter, r *http.Request, action string) {
-	if s.rabbitConn == nil || s.rabbitConn.IsClosed() {
+	conn := s.rabbit()
+	if conn == nil {
 		http.Error(w, "rabbitmq not connected", http.StatusBadGateway)
 		return
 	}
@@ -36,9 +38,9 @@ func (s *Server) handleDeadLetterAction(w http.ResponseWriter, r *http.Request, 
 	var err error
 	switch action {
 	case "requeue":
-		err = s.rabbitConn.RequeueDead(id)
+		err = conn.RequeueDead(id)
 	case "drop":
-		err = s.rabbitConn.DropDead(id)
+		err = conn.DropDead(id)
 	default:
 		http.Error(w, "unknown action "+action, http.StatusBadRequest)
 		return
