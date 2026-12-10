@@ -172,6 +172,15 @@ type History struct {
 	Jobs []HistoryJob `json:"jobs"`
 }
 
+// ConfigDoc mirrors the JSON of GET /v1/config (card m9-6i): the
+// config file's yaml, whether it parses and validates (Valid), and the
+// first error when it does not (Err, empty when Valid).
+type ConfigDoc struct {
+	Yaml  string `json:"yaml"`
+	Valid bool   `json:"valid"`
+	Err   string `json:"error"`
+}
+
 // ErrNotFound marks the answer of a read for an id the API does not
 // know (card m9-6f): GET /v1/tasks/{id} and friends answer 404, and the
 // Task page renders its not-found state for it instead of an error
@@ -284,6 +293,27 @@ func (c *httpClient) History(ctx context.Context, limit int) (History, error) {
 	var h History
 	err := c.get(ctx, fmt.Sprintf("/v1/history?limit=%d", limit), &h)
 	return h, err
+}
+
+// ConfigDoc reads GET /v1/config (card m9-6i, the Config page's read):
+// the config file's yaml with its parse-and-validate verdict. A file
+// that fails to parse or validate still answers 200 — Valid is false
+// and Err carries the error, so the editor shows what is wrong.
+func (c *httpClient) ConfigDoc(ctx context.Context) (ConfigDoc, error) {
+	var cd ConfigDoc
+	err := c.get(ctx, "/v1/config", &cd)
+	return cd, err
+}
+
+// SaveConfig posts the whole config file to POST /v1/config (card
+// m9-6i): the API parses and validates the text before it replaces the
+// file, and a non-2xx answer (a parse or validation failure) returns
+// the API's error the page shows as ?error=. A saved change applies on
+// restart — the running daemon keeps the config it loaded.
+func (c *httpClient) SaveConfig(ctx context.Context, yaml string) error {
+	return c.post(ctx, http.MethodPost, "/v1/config", struct {
+		YAML string `json:"yaml"`
+	}{YAML: yaml})
 }
 
 // Task reads GET /v1/tasks/{id} (card m9-6f): the job's spec and state
