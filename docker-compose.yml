@@ -902,6 +902,10 @@ services:
       MEMORY_URL: "http://memory:8101"
     ports:
       - "127.0.0.1:9110:9110"
+      # The UI-only TLS listener (card m9-6n): loopd.ui_listen ":9111"
+      # serves /ui/ over HTTPS for browsers on the LAN; the API stays on
+      # the loopback-only 9110 above. Cert from scripts/gen_loopd_cert.sh.
+      - "9111:9111"
     # Writable mounts (card ELR-105, M4.2e): the job store, the
     # task-worktree root (workspace.root, default /var/lib/jarvis/workspaces)
     # and the engine slot dir (engine.slot_dir, default /var/lib/jarvis/slots);
@@ -931,6 +935,9 @@ services:
       - /home/agent/.config/jarvis/discord.env:/home/agent/.config/jarvis/discord.env:ro
       # The runtime config (LOOPD_CONFIG above), from this repo.
       - ./config/runtime.yaml:/etc/jarvis/runtime.yaml:ro
+      # The UI TLS cert pair (card m9-6n, loopd.ui_tls_cert/key): written
+      # by scripts/gen_loopd_cert.sh, same dir the voice service uses.
+      - /home/agent/.config/jarvis/tls:/home/agent/.config/jarvis/tls:ro
       # The repo itself (card m9-3b, M9.3b): a worktree's .git file points
       # into <Repo>/.git/worktrees, so the whole repo must exist inside the
       # container at the same absolute path for git to run in the

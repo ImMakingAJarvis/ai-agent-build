@@ -153,6 +153,11 @@ func TestValidateRejects(t *testing.T) {
 		{"negative stall_minutes", func(c *Config) { c.Timeouts.StallMinutes = -1 }},
 		{"negative loopd.shutdown_grace_seconds", func(c *Config) { c.Loopd.ShutdownGraceSeconds = -1 }},
 		{"empty loopd.listen", func(c *Config) { c.Loopd.Listen = "" }},
+		{"non-loopback ui_listen without TLS", func(c *Config) { c.Loopd.UIListen = ":9111" }},
+		{"non-loopback ui_listen with only cert", func(c *Config) {
+			c.Loopd.UIListen = "0.0.0.0:9111"
+			c.Loopd.UITLSCert = "/etc/loopd/ui.pem"
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -236,6 +241,38 @@ func TestLoopdTLSRoundTrip(t *testing.T) {
 	// empty), which this card does not change.
 	if !reflect.DeepEqual(got.Loopd, c.Loopd) {
 		t.Errorf("loopd section after round trip = %+v, want %+v", got.Loopd, c.Loopd)
+	}
+}
+
+// TestLoopdUIListenTLS (card m9-6n, LAN deployment): the UI-only TLS
+// listener's keys round-trip through YAML, Validate accepts a loopback
+// ui_listen without a pair, and the default keeps the listener off.
+func TestLoopdUIListenTLS(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	yaml := "loopd:\n  ui_listen: \":9111\"\n" +
+		"  ui_tls_cert: /etc/loopd/ui.pem\n  ui_tls_key: /etc/loopd/ui.key\n"
+	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if c.Loopd.UIListen != ":9111" || c.Loopd.UITLSCert != "/etc/loopd/ui.pem" || c.Loopd.UITLSKey != "/etc/loopd/ui.key" {
+		t.Errorf("Load = %q/%q/%q, want :9111//etc/loopd/ui.pem//etc/loopd/ui.key",
+			c.Loopd.UIListen, c.Loopd.UITLSCert, c.Loopd.UITLSKey)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() with a ui_listen pair = %v, want nil", err)
+	}
+	// A loopback ui_listen needs no pair.
+	c.Loopd.UIListen = "127.0.0.1:9111"
+	c.Loopd.UITLSCert, c.Loopd.UITLSKey = "", ""
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() loopback ui_listen without a pair = %v, want nil", err)
+	}
+	if Default().Loopd.UIListen != "" {
+		t.Errorf("Default().Loopd.UIListen = %q, want empty", Default().Loopd.UIListen)
 	}
 }
 
