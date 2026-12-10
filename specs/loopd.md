@@ -889,11 +889,22 @@ reason.
     `<model>-vram` (Resident, no fallback — it lives in the engine, not
     the page cache) and `<model>-ram` (Resident, the model file on disk
     as fallback).
-  - `engine.vllm_url` — the base URL of an optional vLLM-served engine;
-    the vllm backend implements `engine.Engine` over vLLM's
-    OpenAI-compatible API. vLLM has no slot save/restore, so a model it
-    serves re-prefills every tick (`Caps().SlotSave` false). Empty by
-    default.
+  - `engine.vllm_url` — the base URL of an optional OpenAI-compatible
+    engine (vLLM itself, or Strata — the brain); when set, loopd builds
+    the vllm backend (`runtime/engine/vllm`) as the primary engine
+    instead of the llama.cpp client. The backend has no slot
+    save/restore, so a model it serves re-prefills every tick
+    (`Caps().SlotSave` false — the slot manager saves no snapshot on
+    eviction and drops any stale reference on Acquire). The selection
+    covers the primary engine only: the per-device registry and the
+    secondary engines stay on the llama.cpp client. A declared MoE split
+    beside this URL is warned about and ignored. Empty by default.
+  - `engine.vllm_api_key_file` — path to a file whose content (trimmed)
+    is the Bearer credential for `engine.vllm_url`: set on every engine
+    request and on the overview's `/v1/models` fetch (Strata's `/v1/*`
+    routes require it; vLLM and keyless servers ignore the header).
+    Read at wiring time, never committed; a missing file fails startup.
+    Set without `engine.vllm_url`, `Validate` rejects. Empty by default.
   - `default_tps` — the fallback tokens per second a cost estimate uses
     for a model the rate table has not measured yet; default 2, negative
     rejected by `Validate`.
@@ -1317,6 +1328,28 @@ verdict. Until that gate runs, the review loop is verified by the
 unit tests in `runtime/loop` (review.go, review_test.go) and
 `runtime/config`, not live.
 
+The vllm backend (card vllm-backend) is verified live against Strata
+from inside the loopd network, without touching either running
+container: build a throwaway probe that drives `runtime/engine/vllm`
+(Health, Info, SaveSlot, a small Chat) and run it in a one-shot
+container on the compose network with the key file mounted read-only:
+
+    CGO_ENABLED=0 go build -o /tmp/strata-probe <throwaway probe package>
+    docker run --rm --network ai-agent-build_default \
+      --entrypoint /probe -v /tmp/strata-probe:/probe:ro \
+      -v /var/lib/jarvis/engine/strata-api-key:/key:ro jarvis/loopd:local \
+      -url http://jarvis-engine:8080 -keyfile /key
+
+Strata listens on **8080** inside the container; the host's 127.0.0.1:11434
+is the published mapping (the URL the host-side tools use), so
+container-to-container the base URL is `http://jarvis-engine:8080` —
+`:11434` there is connection refused.
+
+Expect: Health ok (keyless), Info lists the served model, SaveSlot
+fails with `ErrNoSlotSave` (the degradation the slot manager now
+enforces), Chat streams a reply with `reasoning_content` deltas
+ignored. Never print the key.
+
 ## Failure modes
 
 - Reset agent-run's host rounds to ready mid-round (2026-11-29 to
@@ -1543,3 +1576,16 @@ unit tests in `runtime/loop` (review.go, review_test.go) and
   silently overwritten; it stays until it is repaired or deleted, and
   deleting it resets the memory to empty (a missing file is not an
   error).
+- The vllm backend (card vllm-backend): a 401 on any engine route means
+  the Bearer key is missing or wrong — check `engine.vllm_api_key_file`
+  points at a readable file with the server's current key (Strata's
+  lives at `/var/lib/jarvis/engine/strata-api-key`); the overview
+  reports it as the usual "engine unreachable" alert. A missing key
+  file fails the daemon at startup rather than serving anonymous
+  requests. A snapshot reference left by a llama.cpp run is not an
+  error on a vllm-backed engine: Acquire drops it and re-prefills
+  (`Caps().SlotSave` false), so a Strata-driven loopd never fails an
+  Acquire with `ErrNoSlotSave`. A very small `max_tokens` on a thinking
+  model can be consumed entirely by reasoning deltas: the reply parses
+  as empty (the chunk parser ignores `reasoning_content`) — not a
+  backend failure; give chat requests a realistic completion budget.
