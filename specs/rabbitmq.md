@@ -23,7 +23,10 @@ The message broker. Worker queues `voice`/`fix`/`image`/`coding`/
 finished, user message, approval decided, cancel; a consumer acks only
 after the effect is on disk), the plane-sync listener's own durable
 copy of that fan-out `plane.sync` (bound `loop.events.#`, dead-lettered
-like `loop.events`), cadence queues `sched.<cadence>`, the
+like `loop.events`), the inward `plane.inbound` (durable, dead-lettered;
+bound to the `events` exchange on `plane.#` — planetask events from
+plane-bridge and the plan pipeline, consumed by loopd's planein
+consumer), cadence queues `sched.<cadence>`, the
 `tasks` and `events` topic exchanges, and the `jarvis.dlx` → `dead`
 dead-letter path. The MQTT plugin on 1883 carries the Home Assistant
 sensors.

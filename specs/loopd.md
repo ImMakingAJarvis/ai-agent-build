@@ -12,6 +12,8 @@ health: http://loopd:9110/healthz
 depends_on:
   - to: memory
     why: "the memory_search tool POSTs /search (MEMORY_URL, default http://jarvis-memory:8101)"
+  - to: rabbitmq
+    why: "publishes the task lifecycle to the durable loop.events queue and consumes planetask events on plane.inbound (both gated on RABBITMQ_URL)"
 ---
 
 ## Purpose
@@ -25,7 +27,22 @@ the drain, waits up to `loopd.shutdown_grace_seconds` for the running
 tick and its ops, shuts the HTTP server down, and exits 0 (card ELR-98,
 M4.1f). Card ELR-6 (M1.1a) created the homes (`runtime/`, `cmd/loopd`,
 `cmd/loopctl`); since ELR-100 (M4.1h) it is a normal compose service —
-it starts with the stack, published on 127.0.0.1:9110 only. The loop
+it starts with the stack, published on 127.0.0.1:9110 only.
+
+Since ELR M9.2 the task lifecycle is also published as durable loop
+events: every published event fans out to the SSE stream and — when
+`RABBITMQ_URL` is set and the broker connection opened — to the durable
+`loop.events` queue (confirm-mode publish; the plane-sync listener
+consumes its own bound copy on `plane.sync`). loopd also runs the
+planein consumer (`internal/planein`, card m9-2h): a consumer on the
+durable `plane.inbound` queue (bound `plane.#`) applies the planetask
+events plane-bridge publishes — `create`/`schedule` ingest the plan/run
+job and publish it to the plan or location lane, `update` appends
+comments to the job's message log, `cancel` parks it — idempotently,
+deduped on the stable job id `plane-<trigger>-<item>`. With no
+`RABBITMQ_URL` both legs stay off and the loop runs unchanged.
+
+The loop
 carries the instruction-text mechanism (card ELR-130, M4.9a): when
 `Deps.Instructions` is set, every tick's prompt opens with its text —
 `runtime/instructions` reads the `instruction_files` in order, then the
@@ -109,6 +126,11 @@ reason.
 - External plugins talk to loopd only through the HTTP API and the
   event stream (M9.1); the contract is documented in
   docs/plugin-contract.md and pinned by the tests in runtime/plugin.
+- Durable loop-event publish and the planein consumer (ELR M9.2,
+  m9-2a/m9-2h): gated on `RABBITMQ_URL` — the durable `loop.events`
+  publish alongside the SSE fan-out, and a consumer on the durable
+  `plane.inbound` queue (bound `plane.#`, DLX) applying planetask
+  events from plane-bridge; see Purpose.
 - `GET /healthz` on `loopd.listen` (default `:9110`; the `LOOPD_ADDR`
   env, when set, still overrides it) — returns 200 and the text `ok`.
   Containers on the compose network reach it at
