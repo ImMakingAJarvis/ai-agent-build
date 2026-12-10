@@ -109,6 +109,15 @@ The rejected-for-us engine is now the brain:
 - **What stays on llama.cpp** (the job's explicit carve-out — "other non-MOE models can still use llama or vllm"): the iGPU helper Qwen2.5-3B (:11435), the voice call engine (:11436), photo/bench models. Only the main brain moved.
 - **Costs**: no `/slots` (the dashboard's active-slots panel is empty), no slot save/restore (the S5.3 differentiator above is gone for the brain), and the dense 27B remains the rollback model until Strata is proven in service.
 
+## ELR runtime vs Strata/vLLM (2026-12-10)
+
+Question (job `chat-1796889518-8a45`): the ELR tasks reference vLLM — is vLLM still possible with MoE like Strata, and will the ELR system work with Strata?
+
+- **vLLM + MoE**: vLLM serves MoE model classes natively (Mixtral, Qwen3-MoE, DeepSeek-V3…), so MoE is not the blocker. Our *brain* is: `qwen4-35b-a3b-ud-iq4_xs` is a Strata-format Unsloth UD-IQ4_XS quant (llama.cpp family); vLLM's GGUF path is experimental and `qwen4exp` is not a supported architecture, and no FP8/AWQ weights exist for this model. On top of that the 4090 has no room for a second server: Strata holds ~22.6 of 24.0 GB, so vLLM cannot run beside the brain.
+- **ELR on Strata**: not yet, but close. The ELR runtime (`epics/ELR-1`) already has an OpenAI-compatible engine client `runtime/engine/vllm` (L3 cards done: `/health`, `/v1/models`, streaming `/v1/chat/completions`, `SlotSave=false` → the loop degrades to re-prefill) and the config keys `engine.vllm_url` / `moe_vram_mb` / `moe_ram_mb`. The gaps: loopd only ever builds `llamacpp.New` (`cmd/loopd/main.go`, `cmd/loopd/devices.go`, `cmd/loopctl`), `vllm.New` is never called outside its package, and the client has no `Authorization` header — Strata requires a Bearer key on all `/v1/*` (key file `/var/lib/jarvis/engine/strata-api-key`; `/health` is keyless).
+- **Verified live 2026-12-10** (host → `127.0.0.1:11434`): Strata's `/health` answers keyless 200 JSON (`"service": "strata"`); `/v1/models` returns the OpenAI list shape; `/v1/chat/completions` streams OpenAI SSE chunks, including `reasoning_content` deltas that OpenAI clients ignore. As far as an OpenAI-compatible client is concerned, Strata is a drop-in vLLM stand-in.
+- **Getting both**: no vLLM deployment is needed. Pointing ELR's OpenAI-compatible backend at Strata *is* "both" — the loop runs on the Strata brain through the same client that would talk to vLLM. Follow-up job queued: `chat-1796892082-elrst` (auth header + `vllm_api_key_file` config + loopd wiring of `vllm_url`, on `epics/ELR-1`). vLLM stays available in principle for non-MoE experiments on other hardware; the iGPU helper and voice engine remain on llama.cpp as carved out above.
+
 ## Notes
 
 - Both engines require LiteLLM as an Anthropic API proxy. LiteLLM is a thin HTTP layer (~50 MB RAM) that translates `/v1/messages` ↔ `/v1/chat/completions`.
