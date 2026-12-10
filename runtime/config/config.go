@@ -43,9 +43,20 @@ type Config struct {
 		// no MoE split, one zero = a legal partial split.
 		MoEVramMB int `yaml:"moe_vram_mb"`
 		MoERamMB  int `yaml:"moe_ram_mb"`
-		// VLLMURL is the base URL of an optional second, vLLM-served
-		// engine (card l3-5-config); empty = none.
+		// VLLMURL is the base URL of the OpenAI-compatible engine the
+		// daemon drives (card l3-5-config; wired by the vllm-backend
+		// card): when set, cmd/loopd builds the vllm backend over it
+		// instead of the llama.cpp client — the Strata case, whose /v1/*
+		// routes sit behind a Bearer key (see VLLMAPIKeyFile). Empty =
+		// the llama.cpp path at URL.
 		VLLMURL string `yaml:"vllm_url"`
+		// VLLMAPIKeyFile is the path of a file holding the Bearer
+		// credential for VLLMURL's /v1/* routes (Strata: the engine's
+		// API key). loopd reads it at wiring time and sends
+		// "Authorization: Bearer <key>" on every engine request;
+		// servers that ignore auth (vLLM) are harmless. Empty (default)
+		// = no Authorization header. The key value is never committed.
+		VLLMAPIKeyFile string `yaml:"vllm_api_key_file"`
 	} `yaml:"engine"`
 	Slots []int `yaml:"slots"`
 	// The chat path keys (card M5.5a): ChatSlot is the slot a chat request
@@ -515,8 +526,8 @@ func Default() Config {
 	c.FixMemoryEnabled = true
 	// Rate keys (card l3-5-config): a 2 tok/s fallback estimate until a
 	// model has been measured, EMA weight 0.3 on the newest sample. The
-	// MoE split and VLLMURL additions on Engine stay zero (no split, no
-	// second engine).
+	// MoE split, VLLMURL and VLLMAPIKeyFile additions on Engine stay
+	// zero (no split, no OpenAI-compatible backend).
 	c.DefaultTPS = 2
 	c.RateAlpha = 0.3
 	return c
@@ -612,6 +623,14 @@ func (c Config) Validate() error {
 	}
 	if c.Engine.MoERamMB < 0 {
 		return fmt.Errorf("engine.moe_ram_mb: %d is negative", c.Engine.MoERamMB)
+	}
+	// vllm backend wiring: the key file only means something beside a
+	// URL — the credential of a backend that is not selected is dead
+	// config, rejected here rather than silently ignored. (A declared
+	// MoE split beside vllm_url is legal but meaningless — the split
+	// describes the llama.cpp backend — so the wiring warns instead.)
+	if c.Engine.VLLMAPIKeyFile != "" && c.Engine.VLLMURL == "" {
+		return fmt.Errorf("engine.vllm_api_key_file: set without engine.vllm_url")
 	}
 	// Rate keys (card l3-5-config): 0 on either is legal and means the
 	// default (2 tok/s, alpha 0.3); a negative default_tps or an alpha

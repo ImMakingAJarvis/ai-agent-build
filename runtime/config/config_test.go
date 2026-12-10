@@ -1966,6 +1966,40 @@ func TestMoEAndVLLMOverlay(t *testing.T) {
 	}
 }
 
+// TestVLLMAPIKeyFileOverlay (vllm-backend card): a file setting
+// engine.vllm_url and engine.vllm_api_key_file loads both; the key file
+// defaults to empty, and Validate rejects a key file set without a URL.
+func TestVLLMAPIKeyFileOverlay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte(
+		"engine:\n  vllm_url: \"http://jarvis-engine:11434\"\n  vllm_api_key_file: \"/var/lib/jarvis/engine/strata-api-key\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if got, want := c.Engine.VLLMURL, "http://jarvis-engine:11434"; got != want {
+		t.Errorf("Engine.VLLMURL = %q, want %q", got, want)
+	}
+	if got, want := c.Engine.VLLMAPIKeyFile, "/var/lib/jarvis/engine/strata-api-key"; got != want {
+		t.Errorf("Engine.VLLMAPIKeyFile = %q, want %q", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil", err)
+	}
+	if got := Default().Engine.VLLMAPIKeyFile; got != "" {
+		t.Errorf("Default().Engine.VLLMAPIKeyFile = %q, want empty", got)
+	}
+
+	c.Engine.VLLMURL = ""
+	if err := c.Validate(); err == nil {
+		t.Error("Validate with a key file and no vllm_url: want error, got nil")
+	} else if !strings.Contains(err.Error(), "vllm_api_key_file") {
+		t.Errorf("Validate error = %v, want it to name vllm_api_key_file", err)
+	}
+}
+
 // TestRateValidateRejects (card l3-5-config): a negative default_tps and
 // a rate_alpha outside (0,1] are rejected; a partial MoE split (one part
 // zero) is legal.
