@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1227,5 +1228,158 @@ func TestNewDepsSkipsDeadMCPServer(t *testing.T) {
 	}
 	if _, ok := d.runner.Registry.Get("ghost_echo"); ok {
 		t.Error("the dead server left tools in the registry")
+	}
+}
+
+// mcpCall POSTs one JSON-RPC request to /mcp with the bearer token and
+// returns the response body.
+func mcpCall(t *testing.T, base, body string) (int, string) {
+	t.Helper()
+	code, _, resp := doPost(t, base+"/mcp", "Bearer test-token", body)
+	return code, resp
+}
+
+// TestMCPHandler (card m9-5h): the MCP server role is mounted at POST
+// /mcp behind the same bearer-token guard as /v1. Without the token the
+// request is rejected exactly like a /v1 route; with it, initialize and
+// tools/list answer over HTTP, and tools/call on submit creates a task
+// that tools/call on status then reports.
+func TestMCPHandler(t *testing.T) {
+	t.Setenv("LOOPD_REPO", gitRepo(t))
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir()) // the task worktrees land in a temp dir
+	d, _, addr, _ := testDaemon(t, 10)
+
+	// The handler is served alone: run's scheduler would claim the job
+	// submit creates before status reads it back.
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: d.handler("test-token", addr)}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	waitServing(t, "http://"+addr)
+	base := "http://" + addr
+
+	// Without the token the route is guarded like /v1: 401, and the MCP
+	// handler never runs.
+	code, _, resp := doPost(t, base+"/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("POST /mcp without a token: got %d, want 401: %s", code, resp)
+	}
+
+	// initialize answers with the server info: the name and the version
+	// the /v1 endpoints report.
+	code, body := mcpCall(t, base, `{"jsonrpc":"2.0","id":"init","method":"initialize",`+
+		`"params":{"protocolVersion":"2025-06-18","capabilities":{},`+
+		`"clientInfo":{"name":"loopd-test","version":"1"}}}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST /mcp initialize: got %d, want 200: %s", code, body)
+	}
+	var init struct {
+		Result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+			ServerInfo      struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"serverInfo"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &init); err != nil {
+		t.Fatalf("initialize: bad JSON: %v: %s", err, body)
+	}
+	if init.Result.ServerInfo.Name != "loopd" {
+		t.Errorf("initialize: server name %q, want loopd", init.Result.ServerInfo.Name)
+	}
+	if init.Result.ServerInfo.Version != version {
+		t.Errorf("initialize: server version %q, want %q", init.Result.ServerInfo.Version, version)
+	}
+
+	// tools/list advertises exactly the three tools.
+	code, body = mcpCall(t, base, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST /mcp tools/list: got %d, want 200: %s", code, body)
+	}
+	var list struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatalf("tools/list: bad JSON: %v: %s", err, body)
+	}
+	var names []string
+	for _, tl := range list.Result.Tools {
+		names = append(names, tl.Name)
+	}
+	if strings.Join(names, ",") != "submit,status,approve" {
+		t.Fatalf("tools/list: got tools %v, want submit,status,approve", names)
+	}
+
+	// tools/call on submit creates a task and answers its id.
+	code, body = mcpCall(t, base, `{"jsonrpc":"2.0","id":3,"method":"tools/call",`+
+		`"params":{"name":"submit","arguments":{"title":"the mcp job",`+
+		`"instructions":"built over mcp"}}}`)
+	if code != http.StatusOK {
+		t.Fatalf("tools/call submit: got %d, want 200: %s", code, body)
+	}
+	var call struct {
+		Result struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &call); err != nil {
+		t.Fatalf("tools/call submit: bad JSON: %v: %s", err, body)
+	}
+	if call.Result.IsError {
+		t.Fatalf("tools/call submit: the tool answered isError: %s", body)
+	}
+	if len(call.Result.Content) != 1 || call.Result.Content[0].Type != "text" {
+		t.Fatalf("tools/call submit: want one text content, got %s", body)
+	}
+	id := call.Result.Content[0].Text
+	if id == "" {
+		t.Fatalf("tools/call submit: no task id in %q", body)
+	}
+
+	// tools/call on status reports the task submit just created.
+	code, body = mcpCall(t, base, `{"jsonrpc":"2.0","id":4,"method":"tools/call",`+
+		`"params":{"name":"status","arguments":{"id":`+strconv.Quote(id)+`}}}`)
+	if code != http.StatusOK {
+		t.Fatalf("tools/call status: got %d, want 200: %s", code, body)
+	}
+	var st struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &st); err != nil {
+		t.Fatalf("tools/call status: bad JSON: %v: %s", err, body)
+	}
+	if st.Result.IsError {
+		t.Fatalf("tools/call status: the tool answered isError: %s", body)
+	}
+	if len(st.Result.Content) == 0 {
+		t.Fatalf("tools/call status: no content: %s", body)
+	}
+	var job struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(st.Result.Content[0].Text), &job); err != nil {
+		t.Fatalf("status answer: bad JSON: %v: %s", err, st.Result.Content[0].Text)
+	}
+	if job.ID != id || job.Title != "the mcp job" {
+		t.Fatalf("status answered %q, want the submitted job %q", st.Result.Content[0].Text, id)
 	}
 }

@@ -898,7 +898,8 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 // /v1; /ui has its own loopback guard. The overview's hooks (card
 // ELR-125) are nil when the deps carry no slot manager or engine — a
 // test-built deps does — so the endpoints answer empty lists instead of
-// panicking.
+// panicking. The MCP server role (card m9-5h) is mounted at POST /mcp
+// under the same bearer-token guard as /v1.
 func (d deps) handler(token, listen string) http.Handler {
 	root := http.NewServeMux()
 	root.Handle("GET /metrics", promhttp.HandlerFor(d.metrics, promhttp.HandlerOpts{}))
@@ -925,13 +926,27 @@ func (d deps) handler(token, listen string) http.Handler {
 			return lp.Queue(d.freeSlots())
 		}
 	}
+	// submit is the function POST /v1/tasks runs; the MCP server's submit
+	// tool (card m9-5h) calls the same one, so a task submitted over MCP
+	// takes the same workspace and routing path as one over HTTP.
+	submit := api.NewSubmit(d.store, workspaceManager(), d.routes, d.loop.Submit)
+	// The MCP server role (card m9-5h): the three tools the server
+	// advertises at POST /mcp, wired to the same store, submit function
+	// and approval callback the API's Deps get. The Guard runs before the
+	// handler, so /mcp needs the bearer token exactly like /v1.
+	mcpTools := (&mcp.LoopdDeps{
+		Store:             d.store,
+		Submit:            submit,
+		OnApprovalDecided: d.loop.HandleApprovalDecided,
+	}).Tools()
+	root.Handle("POST /mcp", api.Guard(token, mcp.NewServer("loopd", version, mcpTools...)))
 	root.Handle("/", api.New(api.Deps{
 		Store:             d.store,
 		Runner:            d.runner,
 		Redactor:          d.redactor,
 		Token:             token,
 		Version:           version,
-		Submit:            api.NewSubmit(d.store, workspaceManager(), d.routes, d.loop.Submit),
+		Submit:            submit,
 		Submitter:         d.loop.Submit,
 		Broker:            d.broker,
 		Drainer:           d.drainer,
