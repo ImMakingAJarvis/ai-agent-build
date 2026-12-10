@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/fixmem"
 )
 
 // reviewEscalated is the loop event published when the round cap stops a
@@ -185,8 +186,10 @@ func (l *Loop) settleReview(reviewID string) error {
 // TagReviewFix, titled "fix: <reviewed title> (round N)", instructed
 // with the reviewed task's original instructions plus the reviewer's
 // reason (redacted) and the closing instruction, on the reviewed task's
-// worktree and branch, parented to the review's parent. It returns the
-// fix child's id once it is in the ready list.
+// worktree and branch, parented to the review's parent. When the loop
+// carries a fix-memory store (card l2-6-hints), the best matching
+// records append a hints section after the reviewer section. It returns
+// the fix child's id once it is in the ready list.
 func (l *Loop) queueFixChild(review agentjob.Job, root, reason string, round int) (string, error) {
 	reviewed, err := l.deps.Store.Get(review.ParentID)
 	if err != nil {
@@ -215,6 +218,21 @@ func (l *Loop) queueFixChild(review agentjob.Job, root, reason string, round int
 		Branch:     reviewed.Spec.Branch,
 		Acceptance: reviewed.Spec.Acceptance,
 		CreatedAt:  time.Now().UTC(),
+	}
+	// Card l2-6-hints (L2.6): the fix-memory records that match the
+	// reviewer's reason (the redacted one the reviewer section already
+	// carries) ride along in the fix child's instructions, after the
+	// reviewer section — as hints, never truth; the fix child verifies
+	// each before relying on it. At most three records, best matches
+	// first. No store, no records or no match: nothing is appended.
+	if l.deps.Memory != nil {
+		recs, err := l.deps.Memory.Load()
+		if err != nil {
+			return "", err
+		}
+		if hints := fixmem.Hints(fixmem.Match(recs, reason, 3)); hints != "" {
+			sp.Instructions += "\n" + hints
+		}
 	}
 	if _, err := l.deps.Store.Ingest(sp); err != nil {
 		return "", err

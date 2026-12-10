@@ -21,12 +21,19 @@
 // child's and a fix child's conversation opens with the reviewer's
 // instruction text instead of the builder's, cached once per job like
 // instrText; every other job is untouched.
+//
+// The l2-6 section covers card l2-6-hints (L2.6): a request_changes
+// verdict appends the fix-memory records matching the reviewer's reason
+// to the fix child's instructions as hints — never truth — after the
+// reviewer section; no store, no match or nil memory appends nothing,
+// and at most three records ride along.
 package loop
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -36,6 +43,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/fixmem"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
 )
@@ -957,5 +965,140 @@ func TestBuildPromptUnchanged(t *testing.T) {
 	}
 	if msgs2[0].Role != "system" || msgs2[0].Content != systemPrompt {
 		t.Errorf("build job's first message = %+v, want the fixed system prompt", msgs2[0])
+	}
+}
+
+// testHintsHeader is the first line of the hints section fixmem.Hints
+// builds; the l2-6 tests look for it verbatim (the constant itself is
+// unexported in runtime/fixmem).
+const testHintsHeader = "Hints from past fixes (they are hints, not truth - verify each before relying on it):"
+
+// hintsSetup builds the settle environment for a request_changes verdict
+// carrying reason, with a temp-file fixmem store (card l2-6-hints)
+// seeded with recs on the loop's deps.
+func hintsSetup(t *testing.T, reason string, recs ...fixmem.Record) (*Loop, *agentjob.Store) {
+	t.Helper()
+	l, store, _ := settleSetup(t, "VERDICT: request_changes\n"+reason)
+	l.deps.Config.ReviewMaxRounds = 2
+	fs, err := fixmem.Open(filepath.Join(t.TempDir(), "fixmem.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) > 0 {
+		if err := fs.Save(recs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.deps.Memory = fs
+	return l, store
+}
+
+// settleAndFixInstructions runs settleReview and returns the one fix
+// child's instructions.
+func settleAndFixInstructions(t *testing.T, l *Loop, store *agentjob.Store) string {
+	t.Helper()
+	if err := l.settleReview("review-1"); err != nil {
+		t.Fatalf("settleReview: %v", err)
+	}
+	fixes := fixChildren(t, store)
+	if len(fixes) != 1 {
+		t.Fatalf("fix children = %d, want 1", len(fixes))
+	}
+	return fixes[0].Instructions
+}
+
+// TestFixChildGetsMatchingHints: a record whose symptom overlaps the
+// reviewer's reason rides into the fix child's instructions as a hint
+// after the reviewer section — the header, the record's symptom line
+// and the fix that worked (card l2-6-hints).
+func TestFixChildGetsMatchingHints(t *testing.T) {
+	reason := "The widget test fails with a nil pointer dereference; fix the nil check."
+	rec := fixmem.Record{
+		Symptom:    "widget test fails: nil pointer dereference in the nil check",
+		Fix:        "guard the pointer before dereferencing in the widget loader",
+		Confidence: 0.7,
+		UpdatedAt:  time.Now().UTC(),
+	}
+	l, store := hintsSetup(t, reason, rec)
+	instructions := settleAndFixInstructions(t, l, store)
+	for _, want := range []string{
+		testHintsHeader,
+		"- widget test fails: nil pointer dereference in the nil check",
+		"  worked: guard the pointer before dereferencing in the widget loader",
+		"  confidence: 0.70",
+	} {
+		if !strings.Contains(instructions, want) {
+			t.Errorf("fix instructions missing %q:\n%s", want, instructions)
+		}
+	}
+	// The hints section comes after the reviewer section, not before.
+	i := strings.Index(instructions, "The reviewer requested changes:")
+	j := strings.Index(instructions, testHintsHeader)
+	if i < 0 || j <= i {
+		t.Errorf("hint header (%d) does not follow the reviewer section (%d)", j, i)
+	}
+}
+
+// TestFixChildNoHintsWhenNothingMatches: records that share no tokens
+// with the reviewer's reason stay out of the fix child's instructions —
+// an empty hints section is never appended (card l2-6-hints).
+func TestFixChildNoHintsWhenNothingMatches(t *testing.T) {
+	rec := fixmem.Record{
+		Symptom:    "database migration times out under heavy write load",
+		Fix:        "batch the migration writes",
+		Confidence: 0.5,
+	}
+	l, store := hintsSetup(t, "The widget test fails with a nil pointer; fix the nil check.", rec)
+	instructions := settleAndFixInstructions(t, l, store)
+	if strings.Contains(instructions, testHintsHeader) {
+		t.Errorf("instructions carry a hints section although nothing matches:\n%s", instructions)
+	}
+	if strings.Contains(instructions, "batch the migration writes") {
+		t.Errorf("instructions carry the unrelated record's fix:\n%s", instructions)
+	}
+}
+
+// TestFixChildNoHintsWhenMemoryNil: with no fix-memory store on the
+// loop, the fix child's instructions keep the L1.5 shape — no hints
+// section, whatever the reason reads (card l2-6-hints).
+func TestFixChildNoHintsWhenMemoryNil(t *testing.T) {
+	l, store, _ := settleSetup(t, "VERDICT: request_changes\n"+
+		"The widget test fails with a nil pointer; fix the nil check.")
+	l.deps.Config.ReviewMaxRounds = 2
+	if l.deps.Memory != nil {
+		t.Fatal("precondition: deps.Memory starts nil on a settleSetup loop")
+	}
+	instructions := settleAndFixInstructions(t, l, store)
+	if strings.Contains(instructions, testHintsHeader) {
+		t.Errorf("instructions carry a hints section although the loop has no memory:\n%s", instructions)
+	}
+}
+
+// TestFixChildHintsCappedAtThree: five matching records ride at most
+// three at a time — Match's n bound shows as exactly three '- ' symptom
+// lines in the hints section (card l2-6-hints).
+func TestFixChildHintsCappedAtThree(t *testing.T) {
+	var recs []fixmem.Record
+	for _, variant := range []string{"alpha", "beta", "gamma", "delta", "epsilon"} {
+		recs = append(recs, fixmem.Record{
+			Symptom:    "widget test fails nil pointer check variant " + variant,
+			Fix:        "fix variant " + variant,
+			Confidence: 0.5,
+		})
+	}
+	l, store := hintsSetup(t, "The widget test fails with a nil pointer; fix the nil check.", recs...)
+	instructions := settleAndFixInstructions(t, l, store)
+	if !strings.Contains(instructions, testHintsHeader) {
+		t.Fatalf("instructions lack the hints section:\n%s", instructions)
+	}
+	symptomLines := 0
+	for _, line := range strings.Split(instructions, "\n") {
+		if strings.HasPrefix(line, "- ") {
+			symptomLines++
+		}
+	}
+	if symptomLines != 3 {
+		t.Errorf("'- ' symptom lines = %d, want 3 (five records, capped at three):\n%s",
+			symptomLines, instructions)
 	}
 }
