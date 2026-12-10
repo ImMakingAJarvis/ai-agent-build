@@ -28,7 +28,7 @@ depends_on:
   - to: art
     why: "!photocheck runs the art service directly"
   - to: jarvis-jobs
-    why: "!build/!fix/!igpu/!photo enqueue into the agentjob store"
+    why: "!build/!fix/!igpu/!opus/!photo enqueue into the agentjob store"
   - to: agent-run
     why: "!restart/!fixnow signal files; liveness check via pgrep"
 ---
@@ -37,6 +37,7 @@ depends_on:
 
 The Discord daemon. Owner DMs are either daemon commands handled in code
 (`!build`, `!fix`, `!fixnow`, `!igpu` — a job pinned to the igpu driver —,
+`!opus`/`!opusfix` — a job pinned to the opus driver (cloud) —,
 `!photo*`, `!automode`/`!auto_mode`,
 `!fullauto`/`!full_auto`, `!keepgoing`, `!pause`, `!restart`,
 `!restart-service`) or plain language sent to the brain with Hermes

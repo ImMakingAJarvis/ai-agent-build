@@ -55,7 +55,12 @@ job must be finished or killed for runtime work to resume.
 - Drivers: `local` (brain), `igpu`, `sonnet`, `opus`, `superagent`.
   While `~/.config/jarvis/no-cloud` exists, the paid drivers are off:
   a sonnet/opus dispatch is remapped to `local` with a Discord note,
-  and the supervised "Who runs it?" question hides the Sonnet button.
+  and the supervised "Who runs it?" question hides the Sonnet/Opus
+  buttons.
+- Jobs tagged `igpu-direct` / `opus-direct` (queued by `!igpu` /
+  `!opus`/`!opusfix` in jarvis-chat) are dispatched on their spec
+  driver without the "Who runs it?" question; the tag check runs
+  before the question, and full auto validates every spec driver.
 - Hooks in `.claude/settings.json`: notes Stop hook, owner-message hook
   (PreToolUse + Stop), brain-guard hook (PreToolUse, Bash),
   context-window guard hook (PreToolUse, all tools — measures the prompt
