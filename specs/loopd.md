@@ -627,6 +627,16 @@ reason.
   mapper keeps its per-commit inventory cache — empty (the default)
   puts it under the job store root, `<store>/repo-map`, wired in
   `cmd/loopd` (Data).
+- `routes:` (M9.4, cards m9-4a, m9-4f) — the router's routing table:
+  a list of rules, each with a match side (`tags` — intersects the
+  job's tags, or `keywords` — occur in the job's title+instructions,
+  both case-insensitive; a rule needs at least one, `Validate`
+  rejects an empty pair) and an action side (`capability`, `model`,
+  `class`, `priority` — all optional; a `class` must be one of
+  `fix`, `build`, `background`). The first rule that matches wins and
+  only its non-empty action fields fill the decision. The default is
+  no routes, so work falls through to the fast classifier and the
+  default local model.
 - The `devices` section of the registry file (cards m6-5a, m6-5d) —
   one entry per device: `id`, `engine` (the engine type, e.g.
   `llama.cpp`), `endpoint` (e.g. `http://127.0.0.1:11435`) and `slots`
@@ -735,6 +745,14 @@ reason.
   the state (state.json; `Held bool`, `HeldReason string` — set by
   `Store.Hold`, ready → parked with the owner's trimmed reason, and
   cleared by `Store.Release`, parked-held → ready).
+- Router decision fields on the task spec (M9.4, cards m9-4f, m9-4g):
+  a task's `capability` and `want_model` are filled by the router —
+  at submit (`runtime/api/submit.go`, the routes table and the fast
+  classifier, steps 2-3; the submitter's own explicit fields, step 1,
+  win and are never overwritten) or at the first tick
+  (`runtime/loop/tick.go`, step 4, the brain classify, persisted
+  through `Store.SetRouting` — empty parts are no-ops). Empty means a
+  plain model round on the runtime's default local model.
 - Workspace root `/var/lib/jarvis/workspaces` (`workspace.root`,
   default): one of the three writable mounts (card ELR-105, M4.2e) —
   the bind mount that holds the task worktrees.
@@ -981,6 +999,17 @@ card ELR-100), hence the docker cp.
   `max_stop_blocks` consecutive blocks the task is finished as failed
   with the hook's last reason in its error — a hook that always blocks
   cannot loop a task forever.
+- An ambiguous work item costs one extra engine call (card m9-4g):
+  when steps 1-3 left capability and model empty, the first tick asks
+  the brain (the fixed classify prompt, the capability catalog and the
+  job's title+instructions) in the job's own slot, between mark-Running
+  and the task's ask; the slot is erased afterwards whatever the answer
+  returned — it holds the classify conversation, not the task's, and
+  the task round must start clean.
+- A failed or unparseable classify reply is not a failure (card
+  m9-4g): the spec stays untouched and the job runs on the default
+  local model, class build — the router is a hint, not a gate, and the
+  tick proceeds.
 - `jarvis-notes` run inside the container cannot reach the vector
   graph while loopd runs in a different compose project than
   `memory` (card ELR-133, live check 2026-11-29): `epic-elr-1` has its

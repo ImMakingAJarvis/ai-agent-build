@@ -290,6 +290,49 @@ compacted log. A failed summary round fails the tick (the status rolls
 back) and the next tick retries on the same log: compaction is
 idempotent, and the log is rewritten only after the summary succeeded.
 
+## Routing — where a task runs (M9.4)
+
+Every work item gets a Decision — capability (the capability-catalog
+item it is; empty = a plain model round), model (empty = the runtime's
+default local model), class and priority (its queue position). The
+router fills it in a fixed order; nothing matched means the default
+local model, class build:
+
+1. **Explicit spec fields** — a `Capability` or `WantModel` the
+   submitter set is final, and a `Class` or `Priority` they set is
+   kept. The router never overwrites these.
+2. **The routes table** — a `routes:` list in the loopd config; the
+   first rule whose `tags` intersect the job's tags or whose
+   `keywords` occur in the job's title+instructions (case-insensitive)
+   wins, and only its non-empty action fields fill the decision:
+
+       routes:
+         - tags: [photo]
+           capability: image.generate
+           class: background
+         - keywords: [transcribe, audio]
+           capability: audio.transcribe
+           class: fix
+
+3. **The fast classifier** — a pure keyword/regex pass (ported from
+   `internal/hermes/fast_classify.go`) that answers strong signals
+   only: image-generation and transcription patterns, and a title
+   starting with "fix" or a fix pattern. Ambiguous text is left
+   untouched.
+4. **The brain** — one engine call with a fixed prompt (catalog +
+   title + instructions, reply exactly one JSON object), run at the
+   **first tick**, in the job's own slot, after mark-Running and
+   before the task's ask — only when steps 1-3 left capability and
+   model empty. Its result is persisted on the spec
+   (`Store.SetRouting`).
+
+Steps 1-3 run at submit (`runtime/api/submit.go`); step 4 at the first
+tick (`runtime/loop/tick.go`). The classify round erases its slot
+afterwards whatever it returned: the slot holds the classify
+conversation, not the task's, and the task round must start clean. The
+router is a hint, not a gate — a failed or unparseable classify reply
+leaves the job on the default local model and the tick proceeds.
+
 ## Slots and the brain
 
 The brain is the one llama.cpp engine (`jarvis-engine`). A task's tick runs
