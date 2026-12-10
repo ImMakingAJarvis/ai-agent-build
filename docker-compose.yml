@@ -881,8 +881,8 @@ services:
       # The runtime config (config/runtime.yaml, mounted below): slots
       # [0,1] and chat_slot 1 for the engine's two parallel slots.
       LOOPD_CONFIG: /etc/jarvis/runtime.yaml
-      # The repo the task worktrees are cut from: only its .git is
-      # mounted (below), at the host path, so the worktree gitdir links
+      # The repo the task worktrees are cut from: mounted into the
+      # container at the host path (below), so the worktree gitdir links
       # resolve the same on both sides.
       LOOPD_REPO: /home/agent/ai-agent-build
       # Docker creates the mount's parent dir as root, so git sees the
@@ -907,7 +907,11 @@ services:
     # and the engine slot dir (engine.slot_dir, default /var/lib/jarvis/slots);
     # since card ELR-133 (M4.9d) also the repo's notes dir (jarvis-notes
     # and the hook scripts work inside the container) and the kanban data
-    # dir — already covered by the job-store mount (~/.local/share/jarvis).
+    # dir — already covered by the job-store mount (~/.local/share/jarvis);
+    # since card m9-3b (M9.3b) the repo itself at its host path — the
+    # task-runner's card worktrees live under <Repo>/.worktrees and their
+    # gitdirs in <Repo>/.git/worktrees, so loopd must see the worktree
+    # and its gitdir at the same absolute path for git to work.
     read_only: true
     tmpfs:
       - /tmp
@@ -927,7 +931,11 @@ services:
       - /home/agent/.config/jarvis/discord.env:/home/agent/.config/jarvis/discord.env:ro
       # The runtime config (LOOPD_CONFIG above), from this repo.
       - ./config/runtime.yaml:/etc/jarvis/runtime.yaml:ro
-      - /home/agent/ai-agent-build/.git:/home/agent/ai-agent-build/.git
+      # The repo itself (card m9-3b, M9.3b): a worktree's .git file points
+      # into <Repo>/.git/worktrees, so the whole repo must exist inside the
+      # container at the same absolute path for git to run in the
+      # task-runner's worktrees.
+      - /home/agent/ai-agent-build:/home/agent/ai-agent-build
     # loopd.shutdown_grace_seconds (default 60) + 10s headroom for the
     # HTTP shutdown and the lock release. Raise it with the config if
     # the grace is raised.
