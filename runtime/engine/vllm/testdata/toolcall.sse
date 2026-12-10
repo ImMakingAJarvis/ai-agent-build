@@ -1,0 +1,9 @@
+data: {"choices":[{"delta":{"content":"Let me check."}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_abc","type":"function","function":{"name":"get_weather","arguments":"{\"city\":"}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":" \"Tokyo\"}"}}]}}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8}}
+
+data: [DONE]
