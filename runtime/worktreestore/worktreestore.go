@@ -249,6 +249,30 @@ func (s *Store) ReleaseForce(ctx context.Context, slug, instanceID string) error
 	return err
 }
 
+// DeleteBranch removes refs/heads/<branch> from the store. It is the
+// cleanup half of a finished instance: after Release the tree is gone and
+// the branch has usually been pushed to origin, so the store copy only
+// gets in the way of the next run. The branch must not be checked out in
+// a worktree (release it first — git refuses); a missing branch is a
+// no-op, so cleanup paths can call it unconditionally.
+func (s *Store) DeleteBranch(ctx context.Context, slug, branch string) error {
+	if err := checkName(slug, "slug"); err != nil {
+		return err
+	}
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
+		return fmt.Errorf("worktreestore: branch %q is not allowed", branch)
+	}
+	mirror := s.MirrorPath(slug)
+	if _, err := os.Stat(mirror); err != nil {
+		return nil // store gone: nothing to delete
+	}
+	if _, err := gitRun(ctx, mirror, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err != nil {
+		return nil // no such branch
+	}
+	_, err := gitRun(ctx, mirror, "branch", "-D", branch)
+	return err
+}
+
 // Prune is the disk safety net for instances that were never released. It
 // removes trees whose last activity (newest mtime over the tree directory and
 // its git administration directory) is older than older, plus stale

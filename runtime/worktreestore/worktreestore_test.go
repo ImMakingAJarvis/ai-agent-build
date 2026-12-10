@@ -403,3 +403,40 @@ func ageAll(t *testing.T, root string, when time.Time) {
 		t.Fatalf("age %s: %v", root, err)
 	}
 }
+
+func TestDeleteBranch(t *testing.T) {
+	origin := newOrigin(t)
+	s, _ := newStore(t)
+	ctx := context.Background()
+	if err := s.Ensure(ctx, "demo", origin); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	mirror := s.MirrorPath("demo")
+
+	if _, err := s.Get(ctx, "demo", "inst1", "", ""); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if err := gitStatus(mirror, "rev-parse", "--verify", "refs/heads/jarvis/inst1"); err != nil {
+		t.Fatalf("branch missing before delete: %v", err)
+	}
+	if err := s.Release(ctx, "demo", "inst1"); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if err := s.DeleteBranch(ctx, "demo", "jarvis/inst1"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if err := gitStatus(mirror, "rev-parse", "--verify", "refs/heads/jarvis/inst1"); err == nil {
+		t.Fatal("branch survived delete")
+	}
+	// Missing branch: no-op.
+	if err := s.DeleteBranch(ctx, "demo", "jarvis/inst1"); err != nil {
+		t.Fatalf("delete missing branch: %v", err)
+	}
+	// A branch checked out in a worktree is refused (git) — release first.
+	if _, err := s.Get(ctx, "demo", "inst2", "", ""); err != nil {
+		t.Fatalf("get inst2: %v", err)
+	}
+	if err := s.DeleteBranch(ctx, "demo", "jarvis/inst2"); err == nil {
+		t.Fatal("delete accepted a checked-out branch")
+	}
+}
