@@ -160,6 +160,14 @@ type Config struct {
 	// routes at all, so work falls through to the classifier and the
 	// default local model.
 	Routes []Route `yaml:"routes"`
+	// MCP is the Model Context Protocol wiring (M9.5, card m9-5b):
+	// Servers is the list of local MCP servers loopd spawns as a client
+	// over stdio; every tool they advertise becomes one of the runtime's
+	// own ops tools. The HTTP server side (POST /mcp) needs no config.
+	// Default empty: no external servers are spawned.
+	MCP struct {
+		Servers []MCPServer `yaml:"servers"`
+	} `yaml:"mcp"`
 }
 
 // Route is one entry of Config.Routes (card m9-4a). Tags and Keywords are
@@ -184,6 +192,19 @@ type Route struct {
 // classes sched.priorities carries; an empty Class is legal and means the
 // rule does not touch the job's class.
 var RouteClasses = []string{"fix", "build", "background"}
+
+// MCPServer is one entry of Config.MCP.Servers (card m9-5b): Name is the
+// server's handle — loopd prefixes every tool it advertises with it
+// (Name_tool), so it may only carry ASCII letters, digits, '-' and '_' — and
+// Command is the program loopd spawns over stdio. Args are the command's
+// arguments and Env the extra environment variables in KEY=VALUE form;
+// both may be empty.
+type MCPServer struct {
+	Name    string   `yaml:"name"`
+	Command string   `yaml:"command"`
+	Args    []string `yaml:"args"`
+	Env     []string `yaml:"env"`
+}
 
 // Sched is the priority and ageing of queued work (card M5.1a; slot count
 // and reservations, card M5.2a; the anti-thrash preemption numbers,
@@ -620,6 +641,9 @@ func (c Config) Validate() error {
 	if err := validateRoutes(c.Routes); err != nil {
 		return err
 	}
+	if err := validateMCPServers(c.MCP.Servers); err != nil {
+		return err
+	}
 	for class, p := range c.Sched.Priorities {
 		if p < 0 {
 			return fmt.Errorf("sched.priorities.%s: %d is negative", class, p)
@@ -723,6 +747,49 @@ func validateRoutes(routes []Route) error {
 		}
 	}
 	return nil
+}
+
+// validateMCPServers checks the MCP client list (card m9-5b): every
+// server needs a non-empty Name and Command — a nameless or commandless
+// entry could never be spawned or named — a Name may only carry ASCII
+// letters, digits, '-' and '_' (it prefixes every tool the server
+// advertises, and tool names stay identifiers), and every Env entry must
+// be a KEY=VALUE pair (no '=' means it could never be passed to the
+// spawned process).
+func validateMCPServers(servers []MCPServer) error {
+	for i, s := range servers {
+		if s.Name == "" {
+			return fmt.Errorf("mcp.servers[%d]: name is empty", i)
+		}
+		if !validMCPServerName(s.Name) {
+			return fmt.Errorf("mcp.servers[%d].name: %q may only contain letters, digits, '-' and '_'", i, s.Name)
+		}
+		if s.Command == "" {
+			return fmt.Errorf("mcp.servers[%d]: command is empty", i)
+		}
+		for j, e := range s.Env {
+			if !strings.Contains(e, "=") {
+				return fmt.Errorf("mcp.servers[%d].env[%d]: %q has no '=' sign", i, j, e)
+			}
+		}
+	}
+	return nil
+}
+
+// validMCPServerName reports whether name may serve as an MCP server
+// handle: ASCII letters, digits, '-' and '_' only.
+func validMCPServerName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // validatePermRules checks one permission list: every rule must name a

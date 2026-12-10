@@ -1557,3 +1557,121 @@ func TestRoutesYAMLRoundTrip(t *testing.T) {
 		t.Errorf("Routes after a round trip = %#v, want tags [photo] and capability image.generate", r)
 	}
 }
+
+// TestMCPDefaultNoServers (card m9-5b): the default config has no mcp
+// servers, and a missing file keeps it that way.
+func TestMCPDefaultNoServers(t *testing.T) {
+	c := Default()
+	if c.MCP.Servers != nil {
+		t.Errorf("Default().MCP.Servers = %v, want nil", c.MCP.Servers)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() does not validate: %v", err)
+	}
+	got, err := Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+	if err != nil {
+		t.Fatalf("Load(missing) = %v", err)
+	}
+	if len(got.MCP.Servers) != 0 {
+		t.Errorf("MCP.Servers = %v, want empty", got.MCP.Servers)
+	}
+}
+
+// TestMCPFromYAML (card m9-5b): a file's mcp.servers list lands on the
+// fields — two servers, the second with args and env, in file order.
+func TestMCPFromYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	body := `mcp:
+  servers:
+    - name: files
+      command: mcp-server-files
+    - name: search_2
+      command: npx
+      args: ["-y", "@modelcontextprotocol/server-memory"]
+      env:
+        - MEM_PATH=/var/lib/jarvis/mem.db
+        - LOG_LEVEL=info
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	want := []MCPServer{
+		{Name: "files", Command: "mcp-server-files"},
+		{
+			Name:    "search_2",
+			Command: "npx",
+			Args:    []string{"-y", "@modelcontextprotocol/server-memory"},
+			Env:     []string{"MEM_PATH=/var/lib/jarvis/mem.db", "LOG_LEVEL=info"},
+		},
+	}
+	if !reflect.DeepEqual(c.MCP.Servers, want) {
+		t.Errorf("MCP.Servers = %#v,\n want %#v", c.MCP.Servers, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("a config with valid mcp servers does not validate: %v", err)
+	}
+}
+
+// TestMCPValidateRejects (card m9-5b): a server without a name or without
+// a command is rejected, an env entry with no '=' is rejected, and so is a
+// name carrying anything but letters, digits, '-' and '_'.
+func TestMCPValidateRejects(t *testing.T) {
+	base := Default
+	tests := []struct {
+		name    string
+		servers []MCPServer
+		want    string
+	}{
+		{
+			name:    "empty name",
+			servers: []MCPServer{{Command: "mcp-server"}},
+			want:    "mcp.servers[0]",
+		},
+		{
+			name:    "empty command",
+			servers: []MCPServer{{Name: "files"}},
+			want:    "mcp.servers[0]",
+		},
+		{
+			name:    "env entry without '='",
+			servers: []MCPServer{{Name: "files", Command: "mcp-server", Env: []string{"MEM_PATH"}}},
+			want:    "mcp.servers[0].env[0]",
+		},
+		{
+			name:    "name with a space",
+			servers: []MCPServer{{Name: "my server", Command: "mcp-server"}},
+			want:    "mcp.servers[0].name",
+		},
+		{
+			name:    "name with a dot",
+			servers: []MCPServer{{Name: "server.name", Command: "mcp-server"}},
+			want:    "mcp.servers[0].name",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := base()
+			c.MCP.Servers = tc.servers
+			err := c.Validate()
+			if err == nil {
+				t.Fatalf("Validate() = nil, want an error naming %s", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Validate() = %v, want it to name %s", err, tc.want)
+			}
+		})
+	}
+	// Legal: the full shape, plus names made only of the allowed characters.
+	c := base()
+	c.MCP.Servers = []MCPServer{
+		{Name: "files", Command: "mcp-server"},
+		{Name: "search-2_x9", Command: "npx", Args: []string{"-y"}, Env: []string{"K=V"}},
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil", err)
+	}
+}
