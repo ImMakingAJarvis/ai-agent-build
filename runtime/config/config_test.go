@@ -173,8 +173,11 @@ func TestLoopdDefaults(t *testing.T) {
 	if got, want := c.Loopd.ShutdownGraceSeconds, 60; got != want {
 		t.Errorf("Loopd.ShutdownGraceSeconds = %d, want %d", got, want)
 	}
-	if got, want := c.Loopd.Listen, ":9110"; got != want {
+	if got, want := c.Loopd.Listen, "127.0.0.1:9110"; got != want {
 		t.Errorf("Loopd.Listen = %q, want %q", got, want)
+	}
+	if c.Loopd.TLSCert != "" || c.Loopd.TLSKey != "" {
+		t.Errorf("Loopd TLS defaults = %q/%q, want both empty", c.Loopd.TLSCert, c.Loopd.TLSKey)
 	}
 	if err := c.Validate(); err != nil {
 		t.Errorf("Default() with loopd keys does not validate: %v", err)
@@ -196,6 +199,43 @@ func TestLoopdUnknownKeyRejected(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("Load(file with unknown loopd key) = nil error, want an error")
+	}
+}
+
+// TestLoopdTLSRoundTrip (card m9-6n): loopd.tls_cert and loopd.tls_key
+// round-trip through the YAML — a snippet Load reads them, and a full
+// Config.YAML write comes back unchanged.
+func TestLoopdTLSRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte("loopd:\n  tls_cert: /etc/loopd/cert.pem\n  tls_key: /etc/loopd/key.pem\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if c.Loopd.TLSCert != "/etc/loopd/cert.pem" || c.Loopd.TLSKey != "/etc/loopd/key.pem" {
+		t.Errorf("Load = %q/%q, want /etc/loopd/cert.pem//etc/loopd/key.pem", c.Loopd.TLSCert, c.Loopd.TLSKey)
+	}
+	if c.Loopd.Listen != Default().Loopd.Listen {
+		t.Errorf("Loopd.Listen = %q, want the default %q", c.Loopd.Listen, Default().Loopd.Listen)
+	}
+
+	c.Loopd.TLSCert = "/var/lib/loopd/tls/full.pem"
+	c.Loopd.TLSKey = "/var/lib/loopd/tls/full.key"
+	again := filepath.Join(t.TempDir(), "loopd2.yaml")
+	if err := os.WriteFile(again, []byte(c.YAML()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(again)
+	if err != nil {
+		t.Fatalf("Load(YAML()) = %v", err)
+	}
+	// Compare the loopd section: the whole-config round trip is not
+	// byte-exact (Default's nil slices marshal as [] and come back
+	// empty), which this card does not change.
+	if !reflect.DeepEqual(got.Loopd, c.Loopd) {
+		t.Errorf("loopd section after round trip = %+v, want %+v", got.Loopd, c.Loopd)
 	}
 }
 
@@ -1555,5 +1595,407 @@ func TestRoutesYAMLRoundTrip(t *testing.T) {
 	r := got.Routes[0]
 	if !reflect.DeepEqual(r.Tags, []string{"photo"}) || r.Capability != "image.generate" {
 		t.Errorf("Routes after a round trip = %#v, want tags [photo] and capability image.generate", r)
+	}
+}
+
+// TestMCPDefaultNoServers (card m9-5b): the default config has no mcp
+// servers, and a missing file keeps it that way.
+func TestMCPDefaultNoServers(t *testing.T) {
+	c := Default()
+	if c.MCP.Servers != nil {
+		t.Errorf("Default().MCP.Servers = %v, want nil", c.MCP.Servers)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() does not validate: %v", err)
+	}
+	got, err := Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+	if err != nil {
+		t.Fatalf("Load(missing) = %v", err)
+	}
+	if len(got.MCP.Servers) != 0 {
+		t.Errorf("MCP.Servers = %v, want empty", got.MCP.Servers)
+	}
+}
+
+// TestMCPFromYAML (card m9-5b): a file's mcp.servers list lands on the
+// fields — two servers, the second with args and env, in file order.
+func TestMCPFromYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	body := `mcp:
+  servers:
+    - name: files
+      command: mcp-server-files
+    - name: search_2
+      command: npx
+      args: ["-y", "@modelcontextprotocol/server-memory"]
+      env:
+        - MEM_PATH=/var/lib/jarvis/mem.db
+        - LOG_LEVEL=info
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	want := []MCPServer{
+		{Name: "files", Command: "mcp-server-files"},
+		{
+			Name:    "search_2",
+			Command: "npx",
+			Args:    []string{"-y", "@modelcontextprotocol/server-memory"},
+			Env:     []string{"MEM_PATH=/var/lib/jarvis/mem.db", "LOG_LEVEL=info"},
+		},
+	}
+	if !reflect.DeepEqual(c.MCP.Servers, want) {
+		t.Errorf("MCP.Servers = %#v,\n want %#v", c.MCP.Servers, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("a config with valid mcp servers does not validate: %v", err)
+	}
+}
+
+// TestMCPValidateRejects (card m9-5b): a server without a name or without
+// a command is rejected, an env entry with no '=' is rejected, and so is a
+// name carrying anything but letters, digits, '-' and '_'.
+func TestMCPValidateRejects(t *testing.T) {
+	base := Default
+	tests := []struct {
+		name    string
+		servers []MCPServer
+		want    string
+	}{
+		{
+			name:    "empty name",
+			servers: []MCPServer{{Command: "mcp-server"}},
+			want:    "mcp.servers[0]",
+		},
+		{
+			name:    "empty command",
+			servers: []MCPServer{{Name: "files"}},
+			want:    "mcp.servers[0]",
+		},
+		{
+			name:    "env entry without '='",
+			servers: []MCPServer{{Name: "files", Command: "mcp-server", Env: []string{"MEM_PATH"}}},
+			want:    "mcp.servers[0].env[0]",
+		},
+		{
+			name:    "name with a space",
+			servers: []MCPServer{{Name: "my server", Command: "mcp-server"}},
+			want:    "mcp.servers[0].name",
+		},
+		{
+			name:    "name with a dot",
+			servers: []MCPServer{{Name: "server.name", Command: "mcp-server"}},
+			want:    "mcp.servers[0].name",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := base()
+			c.MCP.Servers = tc.servers
+			err := c.Validate()
+			if err == nil {
+				t.Fatalf("Validate() = nil, want an error naming %s", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Validate() = %v, want it to name %s", err, tc.want)
+			}
+		})
+	}
+	// Legal: the full shape, plus names made only of the allowed characters.
+	c := base()
+	c.MCP.Servers = []MCPServer{
+		{Name: "files", Command: "mcp-server"},
+		{Name: "search-2_x9", Command: "npx", Args: []string{"-y"}, Env: []string{"K=V"}},
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil", err)
+	}
+}
+
+// TestReviewDefaults (card l1-1-config): the review loop is off by
+// default — no review model, two rounds, no secondary engines — and the
+// defaults validate.
+func TestReviewDefaults(t *testing.T) {
+	c, err := Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+	if err != nil {
+		t.Fatalf("Load(missing) = %v", err)
+	}
+	if c.ReviewEnabled {
+		t.Error("ReviewEnabled = true, want false by default")
+	}
+	if c.ReviewModel != "" {
+		t.Errorf("ReviewModel = %q, want empty by default", c.ReviewModel)
+	}
+	if got, want := c.ReviewMaxRounds, 2; got != want {
+		t.Errorf("ReviewMaxRounds = %d, want %d", got, want)
+	}
+	if len(c.Engines) != 0 {
+		t.Errorf("Engines = %v, want empty by default", c.Engines)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Default() with review keys does not validate: %v", err)
+	}
+}
+
+// TestEnginesAndReviewOverlay (card l1-1-config): a file that sets both
+// the engines map and the review keys lands on the fields, and the
+// primary engine keys stay untouched (backward compatible).
+func TestEnginesAndReviewOverlay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte(
+		"review_enabled: true\n"+
+			"review_model: igpu\n"+
+			"review_max_rounds: 3\n"+
+			"engines:\n"+
+			"  igpu:\n"+
+			"    url: http://127.0.0.1:11435\n"+
+			"    slots: [0]\n"+
+			"  backup:\n"+
+			"    url: http://10.0.0.9:11434\n"+
+			"    slots: [0, 1]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if !c.ReviewEnabled {
+		t.Error("ReviewEnabled = false, want true (the file's review_enabled)")
+	}
+	if got, want := c.ReviewModel, "igpu"; got != want {
+		t.Errorf("ReviewModel = %q, want %q (the file's review_model)", got, want)
+	}
+	if got, want := c.ReviewMaxRounds, 3; got != want {
+		t.Errorf("ReviewMaxRounds = %d, want %d (the file's review_max_rounds)", got, want)
+	}
+	if got, want := len(c.Engines), 2; got != want {
+		t.Fatalf("len(Engines) = %d, want %d", got, want)
+	}
+	igpu, ok := c.Engines["igpu"]
+	if !ok {
+		t.Fatal("Engines[\"igpu\"] missing")
+	}
+	if got, want := igpu.URL, "http://127.0.0.1:11435"; got != want {
+		t.Errorf("Engines[igpu].URL = %q, want %q", got, want)
+	}
+	if !reflect.DeepEqual(igpu.Slots, []int{0}) {
+		t.Errorf("Engines[igpu].Slots = %v, want [0]", igpu.Slots)
+	}
+	backup, ok := c.Engines["backup"]
+	if !ok {
+		t.Fatal("Engines[\"backup\"] missing")
+	}
+	if got, want := backup.URL, "http://10.0.0.9:11434"; got != want {
+		t.Errorf("Engines[backup].URL = %q, want %q", got, want)
+	}
+	if !reflect.DeepEqual(backup.Slots, []int{0, 1}) {
+		t.Errorf("Engines[backup].Slots = %v, want [0, 1]", backup.Slots)
+	}
+	// The primary engine keeps its defaults.
+	if got, want := c.Engine.URL, Default().Engine.URL; got != want {
+		t.Errorf("Engine.URL = %q, want the untouched default %q", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil", err)
+	}
+}
+
+// TestReviewModelUnknownRejected (card l1-1-config): review_model must
+// name an entry of engines — a model no engine carries could never be
+// placed, so Validate rejects it.
+func TestReviewModelUnknownRejected(t *testing.T) {
+	c := Default()
+	c.ReviewEnabled = true
+	c.ReviewModel = "nope"
+	c.Engines = map[string]EngineDef{
+		"igpu": {URL: "http://127.0.0.1:11435", Slots: []int{0}},
+	}
+	err := c.Validate()
+	if err == nil {
+		t.Fatal("Validate() = nil, want an error for an unknown review_model")
+	}
+	if !strings.Contains(err.Error(), "review_model") {
+		t.Errorf("Validate() = %v, want it to name review_model", err)
+	}
+	// Legal: review_model names an engines entry.
+	c.ReviewModel = "igpu"
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil when review_model names an engine", err)
+	}
+}
+
+// TestEngineDefValidation (card l1-1-config): every engines entry needs a
+// non-empty url and a non-empty slots list; review_max_rounds must be at
+// least 1.
+func TestEngineDefValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		engines map[string]EngineDef
+		want    string
+	}{
+		{
+			name:    "missing url",
+			engines: map[string]EngineDef{"igpu": {Slots: []int{0}}},
+			want:    "engines.igpu",
+		},
+		{
+			name:    "empty slots",
+			engines: map[string]EngineDef{"igpu": {URL: "http://127.0.0.1:11435"}},
+			want:    "engines.igpu",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			c.Engines = tc.engines
+			err := c.Validate()
+			if err == nil {
+				t.Fatalf("Validate() = nil, want an error naming %s", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Validate() = %v, want it to name %s", err, tc.want)
+			}
+		})
+	}
+	// review_max_rounds must be at least 1.
+	c := Default()
+	c.ReviewMaxRounds = 0
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "review_max_rounds") {
+		t.Errorf("Validate() = %v, want an error naming review_max_rounds", err)
+	}
+	c.ReviewMaxRounds = 1
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil at review_max_rounds 1", err)
+	}
+}
+
+// TestFixMemoryDefault (card l2-1-config): fix memory is on by default —
+// Default() carries it true, a file may switch it off, and a file that
+// does not mention the key keeps the true default.
+func TestFixMemoryDefault(t *testing.T) {
+	if c := Default(); !c.FixMemoryEnabled {
+		t.Error("Default().FixMemoryEnabled = false, want true")
+	}
+
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte(
+		"fix_memory_enabled: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if c.FixMemoryEnabled {
+		t.Error("FixMemoryEnabled = true, want false (the file's fix_memory_enabled)")
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil (no new fix-memory rules)", err)
+	}
+
+	absent := filepath.Join(t.TempDir(), "loopd2.yaml")
+	if err := os.WriteFile(absent, []byte(
+		"review_enabled: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Load(absent)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if !c2.FixMemoryEnabled {
+		t.Error("FixMemoryEnabled = false, want true (absent key keeps the default)")
+	}
+}
+
+// TestMoEAndVLLMDefaults (card l3-5-config): the MoE split keys and
+// vLLM URL default to zero (no split, no second engine), and the rate
+// keys default to 2 tok/s and alpha 0.3.
+func TestMoEAndVLLMDefaults(t *testing.T) {
+	c := Default()
+	if c.Engine.MoEVramMB != 0 || c.Engine.MoERamMB != 0 {
+		t.Errorf("Engine MoE split = (%d, %d), want (0, 0) by default", c.Engine.MoEVramMB, c.Engine.MoERamMB)
+	}
+	if c.Engine.VLLMURL != "" {
+		t.Errorf("Engine.VLLMURL = %q, want empty by default", c.Engine.VLLMURL)
+	}
+	if c.DefaultTPS != 2 {
+		t.Errorf("DefaultTPS = %v, want 2", c.DefaultTPS)
+	}
+	if c.RateAlpha != 0.3 {
+		t.Errorf("RateAlpha = %v, want 0.3", c.RateAlpha)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil (defaults are valid)", err)
+	}
+}
+
+// TestMoEAndVLLMOverlay (card l3-5-config): a file setting the engine
+// MoE split, the vLLM URL and both rate keys loads them, leaving the
+// other engine keys at their defaults.
+func TestMoEAndVLLMOverlay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte(
+		"engine:\n  moe_vram_mb: 12288\n  moe_ram_mb: 4096\n  vllm_url: \"http://127.0.0.1:8000\"\ndefault_tps: 4\nrate_alpha: 0.5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if c.Engine.MoEVramMB != 12288 || c.Engine.MoERamMB != 4096 {
+		t.Errorf("Engine MoE split = (%d, %d), want (12288, 4096)", c.Engine.MoEVramMB, c.Engine.MoERamMB)
+	}
+	if got, want := c.Engine.VLLMURL, "http://127.0.0.1:8000"; got != want {
+		t.Errorf("Engine.VLLMURL = %q, want %q", got, want)
+	}
+	if c.DefaultTPS != 4 {
+		t.Errorf("DefaultTPS = %v, want 4", c.DefaultTPS)
+	}
+	if c.RateAlpha != 0.5 {
+		t.Errorf("RateAlpha = %v, want 0.5", c.RateAlpha)
+	}
+	if got, want := c.Engine.URL, Default().Engine.URL; got != want {
+		t.Errorf("Engine.URL = %q, want the default %q", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil", err)
+	}
+}
+
+// TestRateValidateRejects (card l3-5-config): a negative default_tps and
+// a rate_alpha outside (0,1] are rejected; a partial MoE split (one part
+// zero) is legal.
+func TestRateValidateRejects(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+		key    string
+	}{
+		{"default_tps -1", func(c *Config) { c.DefaultTPS = -1 }, "default_tps"},
+		{"rate_alpha 1.5", func(c *Config) { c.RateAlpha = 1.5 }, "rate_alpha"},
+		{"rate_alpha -0.1", func(c *Config) { c.RateAlpha = -0.1 }, "rate_alpha"},
+		{"moe_vram_mb -1", func(c *Config) { c.Engine.MoEVramMB = -1 }, "moe_vram_mb"},
+		{"moe_ram_mb -1", func(c *Config) { c.Engine.MoERamMB = -1 }, "moe_ram_mb"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			tc.mutate(&c)
+			err := c.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("Validate() = %v, want an error naming %s", err, tc.key)
+			}
+		})
+	}
+	// One zero = a legal partial split.
+	c := Default()
+	c.Engine.MoEVramMB = 12288
+	c.Engine.MoERamMB = 0
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() with a partial MoE split = %v, want nil", err)
 	}
 }

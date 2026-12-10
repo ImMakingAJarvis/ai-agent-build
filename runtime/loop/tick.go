@@ -21,6 +21,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/router"
 )
 
 // ErrPreempted is the context cause a preempted tick's model round is
@@ -147,6 +148,23 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 		model = l.deps.Model
 	}
 	eng, slots := l.backendFor(model)
+	// Review children tick on the review backend when the loop has one
+	// and it is healthy (card l1-6-review-engine): a different model
+	// reviews the build it judges, on its own slots, with its own
+	// engine fingerprint — the slot manager compares that engine's own
+	// Info, so a review snapshot never restores into the primary's
+	// slots. The resolution happens once, before the first engine or
+	// slot call, and is threaded through every one below: Acquire, the
+	// classify rounds, compaction, ask, the snapshot erase and Release.
+	// Everything else — and a review job whose review engine is
+	// unhealthy or unconfigured — runs on the primary pair above: a dead
+	// review engine falls back per tick, the review still runs in a
+	// fresh context on the same model.
+	if job.IsReview() || job.IsReviewFix() {
+		if reng, rslots := l.reviewBackend(ctx); reng != nil {
+			eng, slots = reng, rslots
+		}
+	}
 	lease, err := slots.Acquire(ctx, jobID)
 	if err != nil {
 		return err // no slot, no tick: nothing to record
@@ -215,6 +233,36 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 	if err := l.deps.Store.SetStatus(jobID, st); err != nil {
 		giveBack()
 		return err
+	}
+
+	// The router's brain fallback (card m9-4g, M9.4g): when the loop is
+	// wired with a capability catalog (Deps.Catalog — loopd sets it; the
+	// tests and loopctl pass nil, so they never make the classify call)
+	// and the submit-time steps (explicit fields, routes, fast pass)
+	// left the work item without a capability and without a model, ask
+	// the brain what it is — once, here, in this tick's own slot, between
+	// mark-Running and the task's ask. The decision persists on the spec
+	// (SetRouting; empty parts are no-ops). Afterwards the slot is erased
+	// whatever Classify returned: it holds the classify conversation or a
+	// partial one, and ask must start clean. The router is a hint, not a
+	// gate — a failed or unparseable answer leaves the spec untouched and
+	// the tick proceeds on the default local model. The engine is the one
+	// that serves this tick's slot: with no want-model that is the
+	// backend of the loop's own model, the loop's Engine unless it names
+	// a device.
+	if l.deps.Catalog != nil && job.Spec.Capability == "" && job.Spec.WantModel == "" {
+		catalog := l.deps.Catalog()
+		if d, cerr := router.Classify(ctx, eng, lease.Slot, catalog, job); cerr == nil {
+			if serr := l.deps.Store.SetRouting(jobID, d.Capability, d.Model); serr != nil {
+				_ = eng.EraseSlot(ctx, lease.Slot)
+				giveBack()
+				return serr
+			}
+		}
+		if eerr := eng.EraseSlot(ctx, lease.Slot); eerr != nil {
+			giveBack()
+			return eerr
+		}
 	}
 
 	// Compaction of a long-lived conversation (card m8-3e): right after
@@ -391,6 +439,16 @@ func (l *Loop) tick(ctx context.Context, jobID string) error {
 	}); err != nil {
 		giveBack()
 		return err
+	}
+	if cs.Status == agentjob.Done {
+		// Card L1.4 (l1-4-queue-review): the task is done — the loop
+		// queues its review child here, after the Checkpoint that wrote
+		// Done. The dispatch is idempotent, and a queuing error fails the
+		// tick like any other step error: the job stays done, and Recover
+		// re-queues the missing review after a restart.
+		if err := l.onJobDone(jobID); err != nil {
+			return err
+		}
 	}
 	if cs.Status == agentjob.Ready {
 		// The job goes back to ready; a note tells the model why. The
@@ -652,6 +710,9 @@ func (l *Loop) ask(ctx context.Context, jobID string, eng engine.Engine, slotNum
 		tools = append(tools, engine.ToolSpec{Name: s.Name, Description: s.Description, Schema: s.Schema})
 	}
 
+	// start brackets the stream for the measured-rate table (card L3.6):
+	// output tokens over this duration is one model sample.
+	start := time.Now()
 	stream, err := eng.Chat(ctx, engine.ChatRequest{
 		Slot:        slotNum,
 		Messages:    msgs,
@@ -683,6 +744,9 @@ func (l *Loop) ask(ctx context.Context, jobID string, eng engine.Engine, slotNum
 			promptTok = ch.PromptTokens
 			outputTok = ch.OutputTokens
 			done = true
+			if l.deps.Rates != nil && outputTok > 0 {
+				l.recordStreamRate(outputTok, time.Since(start))
+			}
 		case errors.Is(rerr, io.EOF):
 			err = errors.New("engine: stream ended before the done chunk")
 		}
@@ -694,12 +758,14 @@ func (l *Loop) ask(ctx context.Context, jobID string, eng engine.Engine, slotNum
 }
 
 // prompt builds the messages of one tick: the instruction text (card
-// ELR-130, when Deps.Instructions is set), the fixed system message,
-// the job's instructions, then one engine.Message per saved
-// LoopMessage. The fixed prefix is byte-identical on every tick of the
-// same job (the engine's prompt cache depends on it): the instruction
-// text is computed once per job and kept, and nothing that changes —
-// no time, no status — goes in it.
+// ELR-130, when Deps.Instructions is set) — the reviewer's text instead
+// (card l1-7-review-instructions, when Deps.ReviewInstructions is set)
+// for a review or fix child — the fixed system message, the job's
+// instructions, then one engine.Message per saved LoopMessage. The
+// fixed prefix is byte-identical on every tick of the same job (the
+// engine's prompt cache depends on it): the instruction text is
+// computed once per job and kept, and nothing that changes — no time,
+// no status — goes in it.
 func (l *Loop) prompt(jobID string) ([]engine.Message, error) {
 	j, err := l.deps.Store.Get(jobID)
 	if err != nil {
@@ -709,7 +775,20 @@ func (l *Loop) prompt(jobID string) ([]engine.Message, error) {
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: j.Spec.Instructions},
 	}
-	if l.deps.Instructions != nil {
+	// A review child and a fix child open with the reviewer's
+	// instruction text instead of the builder's (card l1-7-review-
+	// instructions); every other job keeps the Instructions text (or
+	// none), and a review job of a loop without ReviewInstructions
+	// runs with the normal Instructions.
+	if l.deps.ReviewInstructions != nil && (j.IsReview() || j.IsReviewFix()) {
+		text, err := l.reviewInstructionsFor(jobID, j.Spec.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		if text != "" {
+			msgs = append([]engine.Message{{Role: "system", Content: text}}, msgs...)
+		}
+	} else if l.deps.Instructions != nil {
 		text, err := l.instructionsFor(jobID, j.Spec.Workspace)
 		if err != nil {
 			return nil, err
@@ -782,4 +861,44 @@ func (l *Loop) instructionsFor(jobID, workdir string) (string, error) {
 	}
 	l.instrText[jobID] = text
 	return text, nil
+}
+
+// reviewInstructionsFor returns the reviewer's instruction text (card
+// l1-7-review-instructions) for a review or fix child, calling
+// Deps.ReviewInstructions once and storing the result with the job —
+// the same cache rule as instructionsFor: a later edit of the reviewer's
+// instruction files does not change a running review's prefix, so its
+// prompt stays byte-identical tick to tick and the engine's prompt cache
+// holds.
+func (l *Loop) reviewInstructionsFor(jobID, workdir string) (string, error) {
+	l.instrMu.Lock()
+	defer l.instrMu.Unlock()
+	if l.reviewInstrText == nil {
+		l.reviewInstrText = map[string]string{}
+	}
+	if text, ok := l.reviewInstrText[jobID]; ok {
+		return text, nil
+	}
+	text, err := l.deps.ReviewInstructions(workdir)
+	if err != nil {
+		return "", err
+	}
+	l.reviewInstrText[jobID] = text
+	return text, nil
+}
+
+// recordStreamRate folds one finished chat stream into the measured-rate
+// table (card L3.6): the serving model's measured tokens per second are
+// noted in the table and mirrored into the gauge. The model ID is the
+// serving engine's, cached by servingModelID; an empty ID (Info has not
+// answered yet) skips the recording.
+func (l *Loop) recordStreamRate(outputTok int, d time.Duration) {
+	modelID := l.servingModelID()
+	if modelID == "" {
+		return
+	}
+	l.deps.Rates.Note(modelID, outputTok, d)
+	if rate, ok := l.deps.Rates.Get(modelID); ok {
+		l.deps.Metrics.setModelRate(modelID, rate)
+	}
 }

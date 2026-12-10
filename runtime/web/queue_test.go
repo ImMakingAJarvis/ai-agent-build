@@ -63,7 +63,7 @@ func queueBody(t *testing.T, c Client, target string) string {
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	req.RemoteAddr = "127.0.0.1:44444"
 	rec := httptest.NewRecorder()
-	New(c).ServeHTTP(rec, req)
+	testShell(c).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s: status = %d, want 200", target, rec.Code)
 	}
@@ -170,7 +170,7 @@ func TestQueuePageAPIError(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/ui/queue", nil)
 	req.RemoteAddr = "127.0.0.1:44444"
 	rec := httptest.NewRecorder()
-	New(queueClient{q: sampleQueue, err: errors.New("loopd is down")}).ServeHTTP(rec, req)
+	testShell(queueClient{q: sampleQueue, err: errors.New("loopd is down")}).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 with a banner", rec.Code)
 	}
@@ -217,11 +217,16 @@ func TestQueuePageNavLink(t *testing.T) {
 }
 
 func TestQueuePageLoopbackOnly(t *testing.T) {
+	// Card m9-6m: beyond loopback the guard no longer 403s — it 302s a
+	// request without a session cookie to the login page.
 	req := httptest.NewRequest(http.MethodGet, "/ui/queue", nil)
 	req.RemoteAddr = "10.0.0.5:55555"
 	rec := httptest.NewRecorder()
-	New(queueClient{q: sampleQueue}).ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403 for a non-loopback RemoteAddr", rec.Code)
+	testShell(queueClient{q: sampleQueue}).ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302 for a non-loopback RemoteAddr", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/ui/login" {
+		t.Fatalf("Location = %q, want /ui/login", loc)
 	}
 }

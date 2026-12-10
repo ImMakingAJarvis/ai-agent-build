@@ -174,6 +174,83 @@ task waits on the approval holding no slot.
 - An approval is the owner's call: do not retry a denied call
   with another spelling.
 
+## Review loop
+
+When `review_enabled: true` is set, every task the runtime finishes
+(driver `loop`, status done) is reviewed automatically: the loop queues
+a review child — a fresh conversation that never saw the task's work,
+opening with the reviewer's instructions instead of the builder's —
+which judges the finished branch in the task's own worktree. It runs
+on the model `review_model` names when that engine is configured and
+healthy; otherwise on the task's own engine.
+
+The reviewer's final message ends with one verdict line, and the loop
+acts on it:
+
+- **`VERDICT: approve`** — the task meets its instructions and the
+  acceptance output is green. It stays done; nothing else happens and
+  the owner is not disturbed.
+- **`VERDICT: request_changes`** — the reviewer names the concrete
+  changes. The loop queues a fix child on the same worktree and
+  branch, carrying the task's original instructions plus the
+  reviewer's reason; when the fix finishes, a new review round
+  follows. `review_max_rounds` (default 2) bounds the rounds — at the
+  cap the loop stops with an escalation instead of queueing another
+  review.
+- **`VERDICT: escalate`** — a reviewer that cannot judge the task
+  (or one whose final message carries no valid verdict line) stops the
+  loop for that task: no status changes, nothing re-queues, and the
+  owner hears about it.
+
+An escalation or a sent-back round is DM'd to the owner on Discord
+(the approver, when `discord.approver: true`): one line —
+`Review of <task> escalated: <reason> - branch <branch>` — plus the
+task's PR link when it has one; a sent-back round DMs
+`Review of <task> round <n> requested changes; fix <fix> queued.`
+An approval posts nothing.
+
+To turn it on, in the loopd config (`~/.config/jarvis/loopd.yaml`):
+
+    review_enabled: true       # off by default: nothing is reviewed
+    review_max_rounds: 2       # the round cap; must be at least 1
+    review_model: igpu         # names an engines entry; empty = the task's own engine
+    engines:
+      igpu:                    # a secondary engine the review can run on
+        url: http://jarvis-engine-igpu:11435   # as the loopd container reaches it
+        slots: [0]
+
+`review_model` must name an `engines` entry (the config is rejected
+otherwise), and each entry needs a non-empty `url` and `slots`. The
+primary engine keeps its own `engine.url` / slot keys — `engines`
+adds secondary engines on top. The review loop's live gate is card
+L1.11 (`specs/loopd.md`, Verify live): a real task reviewed end to
+end, recorded in `docs/runtime/measurements.md`.
+
+## Fix memory
+
+The review loop remembers its sent-back rounds. Every record ties one
+symptom — what the reviewer said was wrong — to the fix that worked,
+the attempts that did not, and a confidence between 0 and 1: when a
+later review approves the fix the record gains a success and the
+confidence rises; when the fix is sent back again or escalates, the
+attempt is recorded as not worked and the confidence falls.
+
+When a fix child is queued, the loop matches the reviewer's reason
+against those records and appends the best matches to the fix child's
+brief as a hints section — labelled as hints, never truth: the fix
+child verifies each one before relying on it.
+
+The records live in one file, `fix-memory.json`, in the loop's data
+directory (`~/.local/share/jarvis/fix-memory.json`, a sibling of the
+`jobs/` directory) — a plain JSON array you can read or delete at any
+time; deleting it just resets the memory. A corrupt file does not stop
+the loop: verdicts still settle, and the memory stays out of the way
+until the file is repaired or deleted.
+
+To turn it off, in the loopd config (`~/.config/jarvis/loopd.yaml`):
+
+    fix_memory_enabled: false   # default true: hints and records on
+
 ## Plugins
 
 A plugin is a separate process on the box; its only interface to loopd
@@ -290,6 +367,167 @@ compacted log. A failed summary round fails the tick (the status rolls
 back) and the next tick retries on the same log: compaction is
 idempotent, and the log is rewritten only after the summary succeeded.
 
+## Routing — where a task runs (M9.4)
+
+Every work item gets a Decision — capability (the capability-catalog
+item it is; empty = a plain model round), model (empty = the runtime's
+default local model), class and priority (its queue position). The
+router fills it in a fixed order; nothing matched means the default
+local model, class build:
+
+1. **Explicit spec fields** — a `Capability` or `WantModel` the
+   submitter set is final, and a `Class` or `Priority` they set is
+   kept. The router never overwrites these.
+2. **The routes table** — a `routes:` list in the loopd config; the
+   first rule whose `tags` intersect the job's tags or whose
+   `keywords` occur in the job's title+instructions (case-insensitive)
+   wins, and only its non-empty action fields fill the decision:
+
+       routes:
+         - tags: [photo]
+           capability: image.generate
+           class: background
+         - keywords: [transcribe, audio]
+           capability: audio.transcribe
+           class: fix
+
+3. **The fast classifier** — a pure keyword/regex pass (ported from
+   `internal/hermes/fast_classify.go`) that answers strong signals
+   only: image-generation and transcription patterns, and a title
+   starting with "fix" or a fix pattern. Ambiguous text is left
+   untouched.
+4. **The brain** — one engine call with a fixed prompt (catalog +
+   title + instructions, reply exactly one JSON object), run at the
+   **first tick**, in the job's own slot, after mark-Running and
+   before the task's ask — only when steps 1-3 left capability and
+   model empty. Its result is persisted on the spec
+   (`Store.SetRouting`).
+
+Steps 1-3 run at submit (`runtime/api/submit.go`); step 4 at the first
+tick (`runtime/loop/tick.go`). The classify round erases its slot
+afterwards whatever it returned: the slot holds the classify
+conversation, not the task's, and the task round must start clean. The
+router is a hint, not a gate — a failed or unparseable classify reply
+leaves the job on the default local model and the tick proceeds.
+
+## MCP — client and server (M9.5)
+
+loopd speaks the Model Context Protocol (JSON-RPC 2.0, protocol
+`2025-06-18`) in both directions, through one small stdlib-only codec
+in `runtime/mcp` (card m9-5a) — no external MCP dependency. The two
+roles:
+
+- **Client (stdio)** — every `mcp.servers` entry in the loopd config
+  names a local MCP server: a command to spawn. loopd spawns it over
+  stdio, completes the handshake (an `initialize` request, then the
+  `notifications/initialized` notification), calls `tools/list`, and
+  exposes every advertised tool as one of the runtime's own ops tools,
+  named `<server name>_<tool name>` (collision-safe across servers),
+  with the MCP tool's description and JSON Schema, class Normal.
+  Running the tool calls `tools/call` and maps the content text onto
+  the result — done with the text on success, failed when the tool
+  answers `isError` or the transport fails. A server that cannot be
+  spawned, fails the handshake or fails `tools/list` is logged and
+  skipped, never fatal — loopd starts with the tools it got.
+
+- **Server (HTTP)** — `POST /mcp`, behind the same bearer-token guard
+  as `/v1`, advertising exactly three tools, each reusing the same
+  calls the HTTP API makes:
+
+    1. **submit** — builds a `TaskRequest` and calls the same `Submit`
+       function `POST /v1/tasks` runs; answers the new task id.
+    2. **status** — reads the same store data the overview and task
+       pages use: with no id, the job counts and the running jobs;
+       with an id, the job's state plus its approvals, each with the
+       hash the approve tool needs.
+    3. **approve** — validates the decision hash and records it as
+       `mcp` through the store's `DecideApproval`, then acts on it
+       through the loop, exactly as
+       `POST /v1/tasks/{id}/approvals` does.
+
+  A worked call:
+
+      curl -s -X POST http://127.0.0.1:9110/mcp \
+        -H "Authorization: Bearer $(cat /run/loopd/token)" \
+        -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+             "params":{"name":"status","arguments":{}}}'
+
+  answers the counts and the running jobs as JSON text content. A
+  tool-level failure comes back inside a successful result with
+  `isError` set, not as a JSON-RPC error.
+
+## Web UI (M9.6)
+
+loopd serves its own web UI at `/ui/` on the same listener as the API
+(:9110 by default) — the runtime's pages, not the jarvis dashboard on
+:8080. The shell is `runtime/web`: embedded templates (`layout.html`
+carries the header and nav, each page redefines its "content" block),
+embedded static files under `/ui/static/` (`ui.css`, a vendored
+`moment.min.js`, no CDN), and an events proxy at `/ui/events`. Every
+page reads the API through `runtime/web.Client`, which adds the bearer
+token **server side** — the browser never holds it — and refreshes live
+after every event on the stream. Dates are rendered with moment in the
+viewer's local timezone, never raw UTC.
+
+**Reaching it.** From the box:
+
+    docker exec jarvis-loopd curl -s http://127.0.0.1:9110/ui/
+
+Through the published port, docker's proxy presents the host as the
+bridge IP, so the guard 302s to the login page for the box's own curl —
+check the pages from inside the container. A browser beyond localhost
+gets in over HTTPS: set `loopd.tls_cert` and `loopd.tls_key`, and a
+listen address that is not loopback is refused by `Validate` unless both
+are set. Any request carrying `X-Forwarded-For` is refused 403 — the
+shell is not behind a proxy, and there is no trusted-proxy rule yet.
+
+**Logging in.** `loopd.session_hours` (default 12) long, with the
+loopd bearer token as the password: sign in at `/ui/login`, which sets
+the `loopd_ui` cookie (`Path=/ui/`, `HttpOnly`, `SameSite=Lax`) and
+redirects. Requests from 127.0.0.1/::1 pass without a session. The
+token itself never travels to the browser. `POST /ui/logout` ends it.
+
+**The pages** (nav: Overview, Waiting, Queue, Connections, Plugins,
+Models, Config, Secrets, History):
+
+- **Overview** (`/ui/`) — a card per slot, the waiting counts by reason,
+  the next five ready tasks, the loaded models and the alerts, from
+  `GET /v1/overview`. Read only.
+- **Waiting** (`/ui/waiting`) — the parked jobs in the five wait-reason
+  groups, each with how long it has waited and where its snapshot sits
+  (file, tokens, bytes, tier). Read only.
+- **Queue** (`/ui/queue`) — the ready jobs, drag to reorder, hold,
+  release and reclass, through the `/v1/queue` writes.
+- **Connections** (`/ui/connections`) — the topology graph of
+  `GET /v1/connections` as server-side SVG: loopd in the centre, the
+  rest on a ring. Read only.
+- **Plugins** (`/ui/plugins`) — who is listening on `/v1/events`: the
+  subscribers' id, since, last event and delivered/dropped counts. Read
+  only.
+- **Models** (`/ui/models`) — what the engine serves and what the store
+  remembers: the models, the warm slots, the alerts, and the memory
+  panel (done/failed counts, the last ten finished jobs). Read only.
+- **History** (`/ui/history`) — the finished jobs (done and failed,
+  newest first) from `GET /v1/history`, every row linking to its task
+  page. Read only.
+- **Task** (`/ui/task/{id}`, no nav link — reached from a task id on
+  Waiting or Queue) — one job: its header, conversation log, ops table
+  and the Approve/Deny panel. This is where the owner decides a parked
+  approval.
+- **Config** (`/ui/config`) — loopd's YAML in a textarea with the
+  parse-and-validate verdict; Save replaces the file after it validates.
+  **A saved change applies on restart** — the running daemon keeps the
+  config it loaded.
+- **Secrets** (`/ui/secrets`) — loopd's own secrets (name, bytes,
+  updated), stored AES-GCM encrypted under `secrets.dir` and keyed by
+  `secrets.key_file`. **Write-only**: nothing returns a stored value, so
+  to change one, remove it and add it again under the same name. (The
+  dashboard's `/secrets` page is a separate store — see "Secrets —
+  write-only" below.)
+
+The UI's mock-ups live under `docs/runtime/mockups/` and are checked by
+`scripts/check-mockups.sh`; a page change starts there.
+
 ## Slots and the brain
 
 The brain is the one llama.cpp engine (`jarvis-engine`). A task's tick runs
@@ -310,6 +548,28 @@ runtime may use; the default is `[0]`.
   jobs whose driver is `loop`, and loopd takes its own with `NextLoop`.
 - A game still gets the GPU (standing rule above). Never stop, start or
   restart the brain engine from a task.
+
+## Model backends and the measured rate (L3)
+
+Two more model backends sit beside the llama.cpp one. The **MoE
+adapter** (`runtime/engine/moe`) wraps any engine serving a
+mixture-of-experts model: llama.cpp keeps part of the expert weights hot
+in VRAM and pins the rest in host RAM but exposes no API for the split,
+so the config declares it (`engine.moe_vram_mb` / `engine.moe_ram_mb`)
+and the adapter reports it to the unified memory budget as two separate
+ledger entries — the VRAM-hot part with no fallback (it lives in the
+engine, not the page cache) and the RAM-pinned part with the model file
+on disk as its fallback. The **vLLM backend** (`runtime/engine/vllm`)
+speaks vLLM's OpenAI-compatible HTTP API; vLLM has no slot
+save/restore, so a vLLM-served model has `SlotSave` false and the loop
+degrades to re-prefilling the conversation every tick (the existing
+behaviour for any engine without slot save). Beside the backends, the
+scheduler estimates cost from **measured tokens per second per model**:
+the loop records every chat stream it runs (output tokens over stream
+duration) into a per-model EMA table, and until a model has been
+measured an estimate falls back to the configured `default_tps` (2 by
+default). The overview's models list shows the measured rate as `tps`,
+omitted while a model is unmeasured.
 
 ## Hooks
 

@@ -338,3 +338,165 @@ func TestPromptStablePrefix(t *testing.T) {
 		t.Errorf("job is %q (summary %q), want done (summary %q)", j.Status, j.Summary, "done")
 	}
 }
+
+// opTracker wraps the fake engine and records the order of the Chat and
+// EraseSlot calls the tick makes, so a test can see the router's classify
+// round run in the job's slot, the slot get erased, and the task ask follow
+// (card m9-4g). The slot manager never calls Chat or EraseSlot on a cold
+// first lease, so the sequence holds only the tick's own calls.
+type opTracker struct {
+	*fake.Engine
+	mu  sync.Mutex
+	seq []string
+}
+
+func (o *opTracker) record(e string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.seq = append(o.seq, e)
+}
+
+func (o *opTracker) Seq() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.seq...)
+}
+
+func (o *opTracker) Chat(ctx context.Context, req engine.ChatRequest) (engine.Stream, error) {
+	o.record("chat")
+	return o.Engine.Chat(ctx, req)
+}
+
+func (o *opTracker) EraseSlot(ctx context.Context, slot int) error {
+	o.record("erase")
+	return o.Engine.EraseSlot(ctx, slot)
+}
+
+// classifyKey is the fake engine's script key for the router's classify
+// Chat: the first user message Classify sends — the catalog, then the work
+// item's title and instructions (runtime/router classifyUser).
+func classifyKey(catalog string) string {
+	return "Capabilities:\n" + catalog +
+		"\n\nWork item:\nTitle: tick job\nInstructions: " + tickInstructions
+}
+
+// TestTickBrainClassifyAtFirstTick: a job whose spec carries neither a
+// capability nor a model gets the router's brain fallback at the first tick
+// — exactly one extra Chat whose prompt holds the job title, then the slot
+// is erased, then the task ask runs in that clean slot (card m9-4g).
+func TestTickBrainClassifyAtFirstTick(t *testing.T) {
+	const catalog = "echo  where=cpu  cost=runs alongside you"
+	eng := &opTracker{Engine: fake.New(1)}
+	l, store, _ := newTickEnv(t, eng, captureTool{name: "shell"})
+	l.deps.Catalog = func() string { return catalog }
+
+	// The classify reply: a decision naming a capability, so SetRouting
+	// persists it on the spec.
+	eng.Script(classifyKey(catalog), fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: `{"capability":"echo","model":"","class":"","priority":0}`},
+		PromptTokens: 20, OutputTokens: 5,
+	})
+	// The task ask: the plain final answer.
+	eng.Script(tickInstructions, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "all done"},
+		PromptTokens: 100, OutputTokens: 10,
+	})
+
+	if err := l.tick(context.Background(), tickJobID); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+
+	// Order: classify chat, erase, task chat.
+	if got, want := eng.Seq(), []string{"chat", "erase", "chat"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("op sequence = %v, want %v", got, want)
+	}
+	// Two chats: the classify round and the task ask.
+	tl := eng.Timeline()
+	if len(tl) != 2 {
+		t.Fatalf("timeline = %+v, want two chats (classify, task)", tl)
+	}
+	if !strings.Contains(tl[0].Key, "Title: tick job") {
+		t.Errorf("first chat key = %q, want it to contain the job title", tl[0].Key)
+	}
+	if tl[1].Key != tickInstructions {
+		t.Errorf("second chat key = %q, want the task instructions", tl[1].Key)
+	}
+	// The decision persisted on the spec.
+	j, err := store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Done {
+		t.Errorf("job status = %q, want done", j.Status)
+	}
+	if j.Spec.Capability != "echo" || j.Spec.WantModel != "" {
+		t.Errorf("spec routing = capability %q model %q, want echo and empty",
+			j.Spec.Capability, j.Spec.WantModel)
+	}
+}
+
+// TestTickNoClassifyWhenWantModelSet: a job whose spec already names a model
+// skips the brain fallback entirely — no extra Chat, no erase, only the task
+// ask (card m9-4g).
+func TestTickNoClassifyWhenWantModelSet(t *testing.T) {
+	eng := &opTracker{Engine: fake.New(1)}
+	l, store, _ := newTickEnv(t, eng, captureTool{name: "shell"})
+	l.deps.Catalog = func() string { return "should never be read" }
+	if err := store.SetRouting(tickJobID, "", "m1"); err != nil {
+		t.Fatal(err)
+	}
+
+	eng.Script(tickInstructions, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "all done"},
+		PromptTokens: 100, OutputTokens: 10,
+	})
+
+	if err := l.tick(context.Background(), tickJobID); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	// Only the task ask: no classify chat, no erase.
+	if got, want := eng.Seq(), []string{"chat"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("op sequence = %v, want %v (no classify, no erase)", got, want)
+	}
+	if tl := eng.Timeline(); len(tl) != 1 || tl[0].Key != tickInstructions {
+		t.Errorf("timeline = %+v, want the task chat only", tl)
+	}
+}
+
+// TestTickClassifyErrorProceeds: a Classify stream error leaves the spec
+// untouched and the tick still asks — the router is a hint, not a gate. The
+// slot is still erased (the partial classify conversation must not leak into
+// the task ask), then the task runs (card m9-4g).
+func TestTickClassifyErrorProceeds(t *testing.T) {
+	const catalog = "echo  where=cpu"
+	eng := &opTracker{Engine: fake.New(1)}
+	l, store, _ := newTickEnv(t, eng, captureTool{name: "shell"})
+	l.deps.Catalog = func() string { return catalog }
+
+	// The classify Chat fails mid-stream.
+	eng.Script(classifyKey(catalog), fake.Step{Err: errors.New("classify stream down")})
+	// The task ask still runs.
+	eng.Script(tickInstructions, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "all done"},
+		PromptTokens: 100, OutputTokens: 10,
+	})
+
+	if err := l.tick(context.Background(), tickJobID); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	// classify chat, erase (still), task chat.
+	if got, want := eng.Seq(), []string{"chat", "erase", "chat"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("op sequence = %v, want %v", got, want)
+	}
+	j, err := store.Get(tickJobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != agentjob.Done {
+		t.Errorf("job status = %q, want done (the tick proceeded past the failed classify)", j.Status)
+	}
+	if j.Spec.Capability != "" || j.Spec.WantModel != "" {
+		t.Errorf("spec routing = capability %q model %q, want both empty (untouched on error)",
+			j.Spec.Capability, j.Spec.WantModel)
+	}
+}

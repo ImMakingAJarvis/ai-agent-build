@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/workspace"
 )
@@ -33,6 +34,13 @@ type submitHarness struct {
 
 func newSubmitHarness(t *testing.T) *submitHarness {
 	t.Helper()
+	return newSubmitHarnessRoutes(t, nil)
+}
+
+// newSubmitHarnessRoutes is newSubmitHarness with a routes table wired
+// into NewSubmit (card m9-4f): nil keeps the pre-router behaviour.
+func newSubmitHarnessRoutes(t *testing.T, routes []config.Route) *submitHarness {
+	t.Helper()
 	repo := newRepo(t)
 	store, err := agentjob.Open(t.TempDir())
 	if err != nil {
@@ -46,7 +54,7 @@ func newSubmitHarness(t *testing.T) *submitHarness {
 		Redactor: redact.New(nil),
 		Token:    testToken,
 		Version:  "test",
-		Submit: NewSubmit(store, ws, func(jobID string) error {
+		Submit: NewSubmit(store, ws, routes, func(jobID string) error {
 			h.submu.Lock()
 			h.submitted = append(h.submitted, jobID)
 			h.submu.Unlock()
@@ -307,4 +315,80 @@ func gitMust(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// Card m9-4f: a task whose title carries a route's keyword stores the
+// route's routing — the winning rule's non-empty action fields (here
+// capability, class and priority) go into the Spec before Ingest, so the
+// stored job already carries its routing.
+
+func TestSubmitRouteFillsSpec(t *testing.T) {
+	routes := []config.Route{{
+		Keywords:   []string{"nightly-report"},
+		Capability: "llm.small",
+		Class:      "fix",
+		Priority:   50,
+	}}
+	h := newSubmitHarnessRoutes(t, routes)
+	id := taskIDFrom201(t, postTask(t, h, `{"title":"nightly-report digest","instructions":"compile the digest","branch":"b-route"}`))
+	job, err := h.store.Get(id)
+	if err != nil {
+		t.Fatalf("job not in the store: %v", err)
+	}
+	if job.Capability != "llm.small" {
+		t.Errorf("job.Capability = %q, want llm.small", job.Capability)
+	}
+	if job.Class != "fix" {
+		t.Errorf("job.Class = %q, want fix", job.Class)
+	}
+	if job.Priority != 50 {
+		t.Errorf("job.Priority = %d, want 50", job.Priority)
+	}
+}
+
+// Card m9-4f: a plain task — nothing the routes or the fast pass match —
+// keeps the pre-router default: class build, no capability, no model pin,
+// priority 0.
+
+func TestSubmitPlainTaskKeepsDefault(t *testing.T) {
+	h := newSubmitHarness(t)
+	id := taskIDFrom201(t, postTask(t, h, `{"title":"t","instructions":"do it","branch":"b-plain"}`))
+	job, err := h.store.Get(id)
+	if err != nil {
+		t.Fatalf("job not in the store: %v", err)
+	}
+	if job.Class != agentjob.ClassBuild {
+		t.Errorf("job.Class = %q, want %q", job.Class, agentjob.ClassBuild)
+	}
+	if job.Capability != "" {
+		t.Errorf("job.Capability = %q, want empty", job.Capability)
+	}
+	if job.WantModel != "" {
+		t.Errorf("job.WantModel = %q, want empty", job.WantModel)
+	}
+	if job.Priority != 0 {
+		t.Errorf("job.Priority = %d, want 0", job.Priority)
+	}
+}
+
+// Card m9-4f: nil routes change nothing — a task whose title would fire
+// a rule when a table is configured still stores the plain default with
+// the harness wired without routes.
+
+func TestSubmitNilRoutesLeaveDefaults(t *testing.T) {
+	h := newSubmitHarness(t) // nil routes
+	id := taskIDFrom201(t, postTask(t, h, `{"title":"nightly-report digest","instructions":"compile the digest","branch":"b-noroute"}`))
+	job, err := h.store.Get(id)
+	if err != nil {
+		t.Fatalf("job not in the store: %v", err)
+	}
+	if job.Class != agentjob.ClassBuild {
+		t.Errorf("job.Class = %q, want %q", job.Class, agentjob.ClassBuild)
+	}
+	if job.Capability != "" {
+		t.Errorf("job.Capability = %q, want empty", job.Capability)
+	}
+	if job.Priority != 0 {
+		t.Errorf("job.Priority = %d, want 0", job.Priority)
+	}
 }

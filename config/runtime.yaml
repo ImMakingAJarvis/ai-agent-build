@@ -11,3 +11,15 @@ engine:
 # Durable copy of slot snapshots, written by loopd (engine saves to tmpfs).
 snapshot:
   disk_dir: /var/lib/jarvis/slots
+
+# Review loop (cards L1.x, gate L1.11/L2.9): every done driver:loop task
+# gets a review child; it runs on the iGPU helper engine below. Fix memory
+# (L2) on by default — stated explicitly for the gate record.
+review_enabled: true
+review_model: igpu
+review_max_rounds: 2
+fix_memory_enabled: true
+engines:
+  igpu:
+    url: http://jarvis-engine-igpu:11435
+    slots: [0]

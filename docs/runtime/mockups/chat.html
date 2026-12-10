@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Chat (mock-up)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="mock.css"></head><body>
+<header><h1>Chat</h1>
+<nav><a href="overview.html">Overview</a><a href="connections.html">Connections</a><a href="plugins.html">Plugins</a><a href="task.html">Task</a><a href="models.html">Models</a><a href="config.html">Config</a><a href="secrets.html">Secrets</a><a href="history.html">History</a><a href="waiting.html">Waiting</a><a href="chat.html">Chat</a></nav>
+<span class="stamp">MOCK-UP, sample data &middot; as of <time datetime="2026-12-09T10:26:41-08:00">Dec 9, 10:26 AM</time></span></header>
+<main>
+<section id="session"><h2>Session</h2>
+<div class="slot">
+<div>Session <span class="mono">chat-9f3a12</span> &middot; slot 0 &middot; chat &middot; <span class="tag ok">streaming</span></div>
+<div class="note">new sessions start without an id; the page takes one when the first message lands. The slot is the runtime's own &mdash; the reply is streamed server-side, the token never leaves this box.</div>
+</div></section>
+<section id="messages"><h2>Messages</h2>
+<section style="border-left:3px solid var(--acc);margin-bottom:8px">
+<div class="note">you &middot; <time datetime="2026-12-09T10:24:03-08:00">10:24:03 AM</time></div>
+<div>Split M9.7 into build cards: the page itself, the event stream wiring, and the submit_task tool on the runtime side. Small cards, one per concern.</div>
+</section>
+<section style="border-left:3px solid var(--ok);margin-bottom:8px">
+<div class="note">model &middot; <time datetime="2026-12-09T10:24:41-08:00">10:24:41 AM</time></div>
+<div>I split the plan into three cards and submitted each one through <span class="mono">submit_task</span>: <span class="mono">elr-m9-7b-chat-page</span> (the page), <span class="mono">elr-m9-7c-event-stream</span> (the streaming wiring) and <span class="mono">elr-m9-7d-submit-tool</span> (the tool). Each is now a real runtime task in the strip below, queued for the loop like any other job.</div>
+</section>
+<p class="note">The list streams as events land: your message, then the model's reply token by token, then each created task as a chip in the strip.</p></section>
+<section id="tasks"><h2>Tasks created</h2>
+<div style="display:flex;gap:8px;flex-wrap:wrap">
+<a class="tag" href="task.html" style="color:inherit;text-decoration:none">elr-m9-7b-chat-page &middot; build the /ui/chat page</a>
+<a class="tag" href="task.html" style="color:inherit;text-decoration:none">elr-m9-7c-event-stream &middot; wire the reply + task events</a>
+<a class="tag" href="task.html" style="color:inherit;text-decoration:none">elr-m9-7d-submit-tool &middot; submit_task on the runtime</a>
+</div>
+<p class="note">One chip per task the model submitted this session, each linking to its task page (conversation, ops, approvals).</p></section>
+<section id="input"><h2>Message</h2>
+<div style="display:flex;gap:8px;align-items:flex-start">
+<textarea rows="3" style="flex:1;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px;font:inherit" placeholder="Paste a plan, or point at a path in the repo &mdash; the model may create tasks while it replies"></textarea>
+<button type="button">Send</button>
+</div>
+<p class="note">The model may create tasks while it replies; each one lands in the &ldquo;Tasks created&rdquo; strip above and goes to the loop through the same path as any other task.</p></section>
+</main></body></html>

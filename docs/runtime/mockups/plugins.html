@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Plugins (mock-up)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="mock.css"></head><body>
+<header><h1>Plugins</h1>
+<nav><a href="overview.html">Overview</a><a href="connections.html">Connections</a><a href="plugins.html">Plugins</a><a href="task.html">Task</a><a href="models.html">Models</a><a href="config.html">Config</a><a href="secrets.html">Secrets</a><a href="history.html">History</a><a href="waiting.html">Waiting</a></nav>
+<span class="stamp">MOCK-UP, sample data &middot; as of <time datetime="2026-12-09T18:05:12-08:00">Dec 9, 6:05 PM</time></span></header>
+<main>
+<section id="plugins"><h2>Connected plugins</h2><table>
+<tr><th>Id</th><th>Since</th><th>Last event</th><th class="num">Events</th><th class="num">Dropped</th></tr>
+<tr><td class="mono">plg-discord</td><td><time datetime="2026-12-08T22:15:40-08:00">Dec 8, 10:15 PM</time></td><td><time datetime="2026-12-09T18:04:41-08:00">6:04:41 PM</time></td><td class="num">18,442</td><td class="num">0</td></tr>
+<tr><td class="mono">plg-voice</td><td><time datetime="2026-12-07T09:02:11-08:00">Dec 7, 9:02 AM</time></td><td><time datetime="2026-12-09T18:03:17-08:00">6:03 PM</time></td><td class="num">6,208</td><td class="num">3</td></tr>
+<tr><td class="mono">plg-board-sync</td><td><time datetime="2026-12-09T14:31:55-08:00">2:31 PM</time></td><td><time datetime="PT4M">4 min</time> ago</td><td class="num">311</td><td class="num">12</td></tr>
+</table>
+<div class="alert"><span class="mono">plg-board-sync</span> has 12 dropped events (subscriber slow); it is reconnecting &mdash; see <a href="connections.html" style="color:inherit">Connections</a></div>
+<p class="note">Events counts messages delivered to the subscriber over the events stream; dropped counts messages the stream discarded because the subscriber could not keep up. Identities come from the subscriber registration on <span class="mono">/ui/events</span>.</p></section>
+</main></body></html>

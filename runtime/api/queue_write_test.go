@@ -174,7 +174,7 @@ func TestOrderNonReady409(t *testing.T) {
 
 func TestOrderPublishesEvent(t *testing.T) {
 	broker := NewBroker(1)
-	ch, cancel := broker.Subscribe()
+	_, ch, cancel := broker.Subscribe()
 	defer cancel()
 	s, store := orderServer(t, broker)
 	ingestLoopJob(t, store, "j1")
@@ -208,7 +208,7 @@ func TestOrderNilBrokerOK(t *testing.T) {
 // natural order is back, and the clear publishes the same event.
 func TestOrderClear(t *testing.T) {
 	broker := NewBroker(1)
-	ch, cancel := broker.Subscribe()
+	_, ch, cancel := broker.Subscribe()
 	defer cancel()
 	s, store := orderServer(t, broker)
 	for _, id := range []string{"j1", "j2", "j3"} {
@@ -529,7 +529,7 @@ func TestPriorityRunning409(t *testing.T) {
 // "queue" event naming the job it changed; a 409 publishes nothing.
 func TestQueueEventsPublished(t *testing.T) {
 	broker := NewBroker(4)
-	ch, cancel := broker.Subscribe()
+	_, ch, cancel := broker.Subscribe()
 	defer cancel()
 	s, store := taskWriteServer(t, broker)
 	ingestLoopJob(t, store, "j1")

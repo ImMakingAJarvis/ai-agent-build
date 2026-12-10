@@ -187,7 +187,7 @@ func TestEventsProxyStreamsAndFlushes(t *testing.T) {
 	defer ts.Close()
 
 	c := NewHTTPClient(ts.URL, "t", &http.Client{Timeout: 10 * time.Second})
-	sh := httptest.NewServer(New(c))
+	sh := httptest.NewServer(testShell(c))
 	defer sh.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -240,7 +240,7 @@ func TestEventsProxyEndsWhenClientLeaves(t *testing.T) {
 	defer ts.Close()
 
 	c := NewHTTPClient(ts.URL, "t", &http.Client{Timeout: 10 * time.Second})
-	sh := httptest.NewServer(New(c))
+	sh := httptest.NewServer(testShell(c))
 	defer sh.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -267,7 +267,7 @@ func TestLoopdDownGives502(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	ts.Close() // loopd down: the connection is refused
 	c := NewHTTPClient(ts.URL, "t", &http.Client{Timeout: 2 * time.Second})
-	sh := httptest.NewServer(New(c))
+	sh := httptest.NewServer(testShell(c))
 	defer sh.Close()
 
 	resp, err := http.Get(sh.URL + "/ui/events")
@@ -285,7 +285,7 @@ func TestLoopdDownGives502(t *testing.T) {
 }
 
 func TestStaticServedFromEmbed(t *testing.T) {
-	h := New(fakeClient{})
+	h := testShell(fakeClient{})
 	for path, want := range map[string]string{
 		"/ui/static/ui.css":         "--bg:#0f1318",
 		"/ui/static/moment.min.js": "moment",

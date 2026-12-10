@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -34,6 +35,17 @@ type Config struct {
 		// m7-3h), and the ledger (M7.3) then treats resident weights as
 		// pinned.
 		MLock bool `yaml:"mlock"`
+		// MoE split (card l3-5-config): MoEVramMB is the VRAM-hot part of
+		// a MoE model's weights in MiB and MoERamMB the RAM-pinned part
+		// in MiB — the unified budget (M7.3's ledger) counts the two
+		// separately. llama.cpp exposes no API for the split (the same
+		// reason M7.3f declares MLock), so both are declared here; 0 =
+		// no MoE split, one zero = a legal partial split.
+		MoEVramMB int `yaml:"moe_vram_mb"`
+		MoERamMB  int `yaml:"moe_ram_mb"`
+		// VLLMURL is the base URL of an optional second, vLLM-served
+		// engine (card l3-5-config); empty = none.
+		VLLMURL string `yaml:"vllm_url"`
 	} `yaml:"engine"`
 	Slots []int `yaml:"slots"`
 	// The chat path keys (card M5.5a): ChatSlot is the slot a chat request
@@ -102,6 +114,16 @@ type Config struct {
 		TokenFile            string `yaml:"token_file"`
 		ShutdownGraceSeconds int    `yaml:"shutdown_grace_seconds"`
 		Listen               string `yaml:"listen"`
+		// SessionHours is how long a /ui/ login session cookie stays
+		// valid after POST /ui/login (card m9-6m); default 12.
+		SessionHours int `yaml:"session_hours"`
+		// TLSCert and TLSKey are the PEM certificate and key files
+		// loopd serves with (card m9-6n); both default empty (plain
+		// HTTP). A listen address that is not loopback requires both
+		// (Validate), so /ui/ is only reachable beyond localhost over
+		// HTTPS.
+		TLSCert string `yaml:"tls_cert"`
+		TLSKey  string `yaml:"tls_key"`
 	} `yaml:"loopd"`
 	// Permissions are the allow/deny rule lists the loop consults before a
 	// tool call (card ELR-102). Defaults empty: with no rules the loop
@@ -160,6 +182,64 @@ type Config struct {
 	// routes at all, so work falls through to the classifier and the
 	// default local model.
 	Routes []Route `yaml:"routes"`
+	// MCP is the Model Context Protocol wiring (M9.5, card m9-5b):
+	// Servers is the list of local MCP servers loopd spawns as a client
+	// over stdio; every tool they advertise becomes one of the runtime's
+	// own ops tools. The HTTP server side (POST /mcp) needs no config.
+	// Default empty: no external servers are spawned.
+	MCP struct {
+		Servers []MCPServer `yaml:"servers"`
+	} `yaml:"mcp"`
+	// Secrets is loopd's secrets store (cards m9-6k, m9-6l): Dir holds
+	// the encrypted secret files (one per secret, 0600) and KeyFile the
+	// 32-byte AES key that encrypts them. The API's /v1/secrets routes
+	// and the Secrets page list, add and remove through the store;
+	// nothing on that path ever carries a value.
+	Secrets struct {
+		Dir     string `yaml:"dir"`
+		KeyFile string `yaml:"key_file"`
+	} `yaml:"secrets"`
+	// Review loop (card l1-1-config, L1.1): when a driver:loop task
+	// finishes, the loop may queue a review child — a fresh task
+	// conversation on a different model when one is configured and
+	// healthy — whose verdict (approve, request_changes or escalate)
+	// decides what happens next. ReviewEnabled switches the loop on
+	// (false by default: nothing is reviewed), ReviewModel names the
+	// engines entry the review child runs on (empty = same engine as the
+	// task), and ReviewMaxRounds bounds the review rounds a task may go
+	// through (default 2).
+	ReviewEnabled   bool   `yaml:"review_enabled"`
+	ReviewModel     string `yaml:"review_model"`
+	ReviewMaxRounds int    `yaml:"review_max_rounds"`
+	// Fix memory (card l2-1-config, L2.1): FixMemoryEnabled switches on
+	// the fix-memory store the review loop consults — when a fix child is
+	// queued, past fixes that worked for the same reviewer reason are
+	// offered to it as hints (never truth; the fix child verifies each),
+	// and later verdicts raise or lower a record's confidence. On by
+	// default; a config file may turn it off with fix_memory_enabled.
+	FixMemoryEnabled bool `yaml:"fix_memory_enabled"`
+	// Rate keys (card l3-5-config): DefaultTPS is the fallback tokens
+	// per second the scheduler estimates with until a model has been
+	// measured (default 2); RateAlpha is the EMA weight of the newest
+	// sample in the per-model rate table (default 0.3). 0 on either means
+	// the default (Validate accepts it).
+	DefaultTPS float64 `yaml:"default_tps"`
+	RateAlpha  float64 `yaml:"rate_alpha"`
+	// Engines is the named map of secondary engines the review loop may
+	// run a review child on (card l1-1-config): each key names an engine
+	// and review_model must name one of them when set. The primary engine
+	// keeps its engine.url / slots keys — this map adds secondary engines
+	// on top, backward compatible.
+	Engines map[string]EngineDef `yaml:"engines"`
+}
+
+// EngineDef is one entry of Config.Engines (card l1-1-config): a secondary
+// engine the review loop can run a review child on. URL is the engine's
+// base URL and Slots the engine slots the child may take; both must be
+// non-empty (Validate).
+type EngineDef struct {
+	URL   string `yaml:"url"`
+	Slots []int  `yaml:"slots"`
 }
 
 // Route is one entry of Config.Routes (card m9-4a). Tags and Keywords are
@@ -184,6 +264,19 @@ type Route struct {
 // classes sched.priorities carries; an empty Class is legal and means the
 // rule does not touch the job's class.
 var RouteClasses = []string{"fix", "build", "background"}
+
+// MCPServer is one entry of Config.MCP.Servers (card m9-5b): Name is the
+// server's handle — loopd prefixes every tool it advertises with it
+// (Name_tool), so it may only carry ASCII letters, digits, '-' and '_' — and
+// Command is the program loopd spawns over stdio. Args are the command's
+// arguments and Env the extra environment variables in KEY=VALUE form;
+// both may be empty.
+type MCPServer struct {
+	Name    string   `yaml:"name"`
+	Command string   `yaml:"command"`
+	Args    []string `yaml:"args"`
+	Env     []string `yaml:"env"`
+}
 
 // Sched is the priority and ageing of queued work (card M5.1a; slot count
 // and reservations, card M5.2a; the anti-thrash preemption numbers,
@@ -348,7 +441,12 @@ func Default() Config {
 	c.Timeouts.StallMinutes = 10
 	c.Loopd.TokenFile = "/run/loopd/token"
 	c.Loopd.ShutdownGraceSeconds = 60
-	c.Loopd.Listen = ":9110"
+	// Loopback by default (card m9-6n): a listen beyond loopback must
+	// carry TLS (Validate), so the default cannot be the all-interfaces
+	// ":9110". The deployment still binds ":9110" inside its container
+	// through the LOOPD_ADDR env override, published on 127.0.0.1 only.
+	c.Loopd.Listen = "127.0.0.1:9110"
+	c.Loopd.SessionHours = 12
 	c.Workspace.Root = "/var/lib/jarvis/workspaces"
 	c.Workspace.Repo = "/home/agent/ai-agent-build"
 	c.Sched.Priorities = map[string]int{
@@ -399,6 +497,28 @@ func Default() Config {
 	// wires that).
 	c.RepoMap.Enabled = true
 	c.RepoMap.BriefTokens = 2000
+	// Secrets store (card m9-6l): under the owner's config dir, keyed by
+	// a 0600 key file beside it — ~/.config/jarvis/loopd-secrets and
+	// ~/.config/jarvis/loopd-secrets.key.
+	if home, err := os.UserHomeDir(); err == nil {
+		c.Secrets.Dir = filepath.Join(home, ".config", "jarvis", "loopd-secrets")
+		c.Secrets.KeyFile = filepath.Join(home, ".config", "jarvis", "loopd-secrets.key")
+	}
+	// Review loop (card l1-1-config): off by default, no review model
+	// (a review child runs on the task's own engine when unset), and two
+	// review rounds bound the loop. No secondary engines are configured
+	// until a config file names them.
+	c.ReviewEnabled = false
+	c.ReviewModel = ""
+	c.ReviewMaxRounds = 2
+	// Fix memory (card l2-1-config): on by default.
+	c.FixMemoryEnabled = true
+	// Rate keys (card l3-5-config): a 2 tok/s fallback estimate until a
+	// model has been measured, EMA weight 0.3 on the newest sample. The
+	// MoE split and VLLMURL additions on Engine stay zero (no split, no
+	// second engine).
+	c.DefaultTPS = 2
+	c.RateAlpha = 0.3
 	return c
 }
 
@@ -483,6 +603,24 @@ func (c Config) Validate() error {
 	}
 	if c.Engine.URL == "" {
 		return fmt.Errorf("engine.url: empty")
+	}
+	// MoE split (card l3-5-config): each part must be >= 0 — both zero
+	// means no MoE split, one zero a legal partial split. Negative is
+	// not a size.
+	if c.Engine.MoEVramMB < 0 {
+		return fmt.Errorf("engine.moe_vram_mb: %d is negative", c.Engine.MoEVramMB)
+	}
+	if c.Engine.MoERamMB < 0 {
+		return fmt.Errorf("engine.moe_ram_mb: %d is negative", c.Engine.MoERamMB)
+	}
+	// Rate keys (card l3-5-config): 0 on either is legal and means the
+	// default (2 tok/s, alpha 0.3); a negative default_tps or an alpha
+	// outside (0,1] is rejected.
+	if c.DefaultTPS < 0 {
+		return fmt.Errorf("default_tps: %v is negative", c.DefaultTPS)
+	}
+	if c.RateAlpha < 0 || c.RateAlpha > 1 {
+		return fmt.Errorf("rate_alpha: %v outside (0,1]", c.RateAlpha)
 	}
 	for i, f := range c.InstructionFiles {
 		if f == "" {
@@ -605,6 +743,12 @@ func (c Config) Validate() error {
 	if c.Loopd.Listen == "" {
 		return fmt.Errorf("loopd.listen: empty")
 	}
+	// Card m9-6n: a listen address that is not loopback exposes /ui/
+	// beyond this machine, so it must serve HTTPS. An empty host (":9110")
+	// binds every interface and counts as non-loopback.
+	if !loopbackListen(c.Loopd.Listen) && (c.Loopd.TLSCert == "" || c.Loopd.TLSKey == "") {
+		return fmt.Errorf("non-loopback listen requires TLS")
+	}
 	if c.Workspace.Root == "" {
 		return fmt.Errorf("workspace.root: empty")
 	}
@@ -618,6 +762,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := validateRoutes(c.Routes); err != nil {
+		return err
+	}
+	if err := validateMCPServers(c.MCP.Servers); err != nil {
 		return err
 	}
 	for class, p := range c.Sched.Priorities {
@@ -702,7 +849,50 @@ func (c Config) Validate() error {
 				class, p, floor-1)
 		}
 	}
+	// Secrets store keys (card m9-6l): both paths must be set — an empty
+	// dir or key file could never be opened, and the daemon should fail
+	// here with a named key rather than at secrets.New.
+	if c.Secrets.Dir == "" {
+		return fmt.Errorf("secrets.dir: empty")
+	}
+	if c.Secrets.KeyFile == "" {
+		return fmt.Errorf("secrets.key_file: empty")
+	}
+	// Review loop (card l1-1-config): review_max_rounds bounds the review
+	// rounds a task may go through, so it must be at least 1; every engines
+	// entry needs a non-empty url and a non-empty slots list — an entry the
+	// loop could never call; and when review_model is set it must name an
+	// entry of engines, or the review child could never be placed.
+	if c.ReviewMaxRounds < 1 {
+		return fmt.Errorf("review_max_rounds: %d must be at least 1", c.ReviewMaxRounds)
+	}
+	for name, e := range c.Engines {
+		if e.URL == "" {
+			return fmt.Errorf("engines.%s: url is empty", name)
+		}
+		if len(e.Slots) == 0 {
+			return fmt.Errorf("engines.%s: slots is empty", name)
+		}
+	}
+	if c.ReviewModel != "" {
+		if _, ok := c.Engines[c.ReviewModel]; !ok {
+			return fmt.Errorf("review_model: %q does not name an entry of engines", c.ReviewModel)
+		}
+	}
 	return nil
+}
+
+// loopbackListen reports whether a listen address binds the loopback
+// interface only: host 127.0.0.1 or ::1 (card m9-6n). Every other address
+// — an empty host (":9110" binds all interfaces), 0.0.0.0, a LAN address,
+// a hostname — is reachable beyond this machine and needs TLS. An address
+// without a port is taken whole as the host.
+func loopbackListen(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		host = strings.Trim(listen, "[]")
+	}
+	return host == "127.0.0.1" || host == "::1"
 }
 
 // validateRoutes checks the routing table (card m9-4a): a rule needs at
@@ -723,6 +913,49 @@ func validateRoutes(routes []Route) error {
 		}
 	}
 	return nil
+}
+
+// validateMCPServers checks the MCP client list (card m9-5b): every
+// server needs a non-empty Name and Command — a nameless or commandless
+// entry could never be spawned or named — a Name may only carry ASCII
+// letters, digits, '-' and '_' (it prefixes every tool the server
+// advertises, and tool names stay identifiers), and every Env entry must
+// be a KEY=VALUE pair (no '=' means it could never be passed to the
+// spawned process).
+func validateMCPServers(servers []MCPServer) error {
+	for i, s := range servers {
+		if s.Name == "" {
+			return fmt.Errorf("mcp.servers[%d]: name is empty", i)
+		}
+		if !validMCPServerName(s.Name) {
+			return fmt.Errorf("mcp.servers[%d].name: %q may only contain letters, digits, '-' and '_'", i, s.Name)
+		}
+		if s.Command == "" {
+			return fmt.Errorf("mcp.servers[%d]: command is empty", i)
+		}
+		for j, e := range s.Env {
+			if !strings.Contains(e, "=") {
+				return fmt.Errorf("mcp.servers[%d].env[%d]: %q has no '=' sign", i, j, e)
+			}
+		}
+	}
+	return nil
+}
+
+// validMCPServerName reports whether name may serve as an MCP server
+// handle: ASCII letters, digits, '-' and '_' only.
+func validMCPServerName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // validatePermRules checks one permission list: every rule must name a

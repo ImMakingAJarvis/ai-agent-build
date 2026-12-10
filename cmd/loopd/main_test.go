@@ -3,16 +3,26 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	crand "crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +33,8 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/moe"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/loop"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
@@ -324,6 +336,143 @@ func TestAPIServedWithToken(t *testing.T) {
 	cancel()
 	if err := <-errs; err != nil {
 		t.Fatalf("run: %v", err)
+	}
+}
+
+// writeSelfSignedPair mints a throwaway self-signed certificate and key
+// valid for the IP in addr (card m9-6n), writes them as PEM files in a
+// temp dir and returns their paths.
+func writeSelfSignedPair(t *testing.T, addr string) (string, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, err := crand.Int(crand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "loopd-test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			tmpl.IPAddresses = []net.IP{ip}
+		}
+	}
+	der, err := x509.CreateCertificate(crand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "cert.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath
+}
+
+// TestValidateNonLoopbackRequiresTLS (card m9-6n): a listen address that
+// is not loopback — anything other than 127.0.0.1 or ::1, including an
+// empty host (= all interfaces) — requires both tls_cert and tls_key; a
+// loopback listen validates without them.
+func TestValidateNonLoopbackRequiresTLS(t *testing.T) {
+	c := config.Default()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("Default().Validate() = %v, want nil", err)
+	}
+	for _, listen := range []string{"0.0.0.0:9110", ":9110", "10.0.0.5:9110", "192.168.1.10:9110", "localhost:9110"} {
+		c.Loopd.Listen = listen
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "non-loopback listen requires TLS") {
+			t.Errorf("Validate() with listen %q and no TLS = %v, want non-loopback listen requires TLS", listen, err)
+		}
+	}
+	c.Loopd.Listen = "0.0.0.0:9110"
+	c.Loopd.TLSCert = filepath.Join(t.TempDir(), "cert.pem")
+	if err := c.Validate(); err == nil {
+		t.Error("Validate() = nil with a cert but no key, want an error")
+	}
+	c.Loopd.TLSKey = filepath.Join(t.TempDir(), "key.pem")
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() with cert and key = %v, want nil", err)
+	}
+	for _, listen := range []string{"127.0.0.1:9110", "[::1]:9110"} {
+		c.Loopd.Listen = listen
+		c.Loopd.TLSCert, c.Loopd.TLSKey = "", ""
+		if err := c.Validate(); err != nil {
+			t.Errorf("Validate() with loopback listen %q and no TLS = %v, want nil", listen, err)
+		}
+	}
+}
+
+// TestTLSServesHealthz (card m9-6n): with a self-signed pair configured,
+// the daemon answers /healthz over HTTPS. The client skips verification —
+// the pair is minted for the test.
+func TestTLSServesHealthz(t *testing.T) {
+	d, cfg, addr, _ := testDaemon(t, 10)
+	certPath, keyPath := writeSelfSignedPair(t, addr)
+	cfg.Loopd.TLSCert = certPath
+	cfg.Loopd.TLSKey = keyPath
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	errs := make(chan error, 1)
+	go func() { errs <- run(ctx, cfg, d) }()
+
+	client := &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := client.Get("https://" + addr + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				cancel()
+				if err := <-errs; err != nil {
+					t.Fatalf("run: %v", err)
+				}
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-errs
+	t.Fatal("the daemon did not answer /healthz over TLS")
+}
+
+// TestTLSBadPairFailsStartup (card m9-6n): an unusable pair fails startup
+// with the pair's own error, before anything is served.
+func TestTLSBadPairFailsStartup(t *testing.T) {
+	d, cfg, _, _ := testDaemon(t, 1)
+	garbage := filepath.Join(t.TempDir(), "garbage.pem")
+	if err := os.WriteFile(garbage, []byte("not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Loopd.TLSCert = garbage
+	cfg.Loopd.TLSKey = garbage
+	err := run(context.Background(), cfg, d)
+	if err == nil {
+		t.Fatal("run started with an unusable TLS pair")
+	}
+	if !strings.Contains(err.Error(), "tls key pair") {
+		t.Errorf("run() error = %v, want it wrapped as a tls key pair error", err)
 	}
 }
 
@@ -1139,5 +1288,433 @@ func TestSpawnCarriesRepoMap(t *testing.T) {
 	}
 	if spawn2.Map != nil {
 		t.Error("spawn_task Map != nil, want nil with repo_map.enabled false")
+	}
+}
+
+// fakeMCPServer is the config entry for runtime/mcp/testdata/
+// fake-mcp-server.sh, run through bash so the test does not depend on
+// the executable bit (the same pattern runtime/mcp's own tests use).
+func fakeMCPServer(t *testing.T) config.MCPServer {
+	t.Helper()
+	_, thisFile, _, _ := runtime.Caller(0)
+	script := filepath.Join(filepath.Dir(thisFile), "..", "..", "runtime", "mcp", "testdata", "fake-mcp-server.sh")
+	return config.MCPServer{Name: "fake", Command: "bash", Args: []string{script}}
+}
+
+// TestNewDepsWiresMCPServers (card m9-5e): a config whose one MCP server
+// points at the fake server makes the built registry contain the
+// prefixed tools the server advertises — fake_echo and fake_failing,
+// each with the MCP tool's description and schema, class Normal — and
+// keeps the client on the deps so shutdown closes it.
+func TestNewDepsWiresMCPServers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake MCP server is a bash script")
+	}
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+	cfg := config.Default()
+	cfg.MCP.Servers = []config.MCPServer{fakeMCPServer(t)}
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	t.Cleanup(func() {
+		for _, c := range d.mcpClients {
+			c.Close()
+		}
+	})
+	if len(d.mcpClients) != 1 {
+		t.Fatalf("mcpClients = %d, want 1", len(d.mcpClients))
+	}
+	want := map[string]string{
+		"fake_echo":    "Echoes the arguments back as text",
+		"fake_failing": "Always answers with isError",
+	}
+	for name, desc := range want {
+		tool, ok := d.runner.Registry.Get(name)
+		if !ok {
+			t.Fatalf("the built registry has no %s tool", name)
+		}
+		spec := tool.Spec()
+		if spec.Description != desc {
+			t.Errorf("%s description = %q, want %q", name, spec.Description, desc)
+		}
+		if spec.Class != ops.Normal {
+			t.Errorf("%s Class = %v, want Normal", name, spec.Class)
+		}
+		if len(spec.Schema) == 0 {
+			t.Errorf("%s carries no schema", name)
+		}
+	}
+}
+
+// TestNewDepsSkipsDeadMCPServer (card m9-5e): a config whose server
+// command does not exist still builds the registry — with the built-in
+// tools and nothing from the dead server — and the skip is logged.
+func TestNewDepsSkipsDeadMCPServer(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+	cfg := config.Default()
+	cfg.MCP.Servers = []config.MCPServer{
+		{Name: "ghost", Command: "definitely-not-a-real-mcp-server"},
+	}
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	if len(d.mcpClients) != 0 {
+		t.Errorf("mcpClients = %d, want 0", len(d.mcpClients))
+	}
+	if !strings.Contains(buf.String(), "ghost") {
+		t.Errorf("the skip was not logged: %q", buf.String())
+	}
+	if _, ok := d.runner.Registry.Get("download"); !ok {
+		t.Error("the built registry lost its built-in tools")
+	}
+	if _, ok := d.runner.Registry.Get("ghost_echo"); ok {
+		t.Error("the dead server left tools in the registry")
+	}
+}
+
+// mcpCall POSTs one JSON-RPC request to /mcp with the bearer token and
+// returns the response body.
+func mcpCall(t *testing.T, base, body string) (int, string) {
+	t.Helper()
+	code, _, resp := doPost(t, base+"/mcp", "Bearer test-token", body)
+	return code, resp
+}
+
+// TestMCPHandler (card m9-5h): the MCP server role is mounted at POST
+// /mcp behind the same bearer-token guard as /v1. Without the token the
+// request is rejected exactly like a /v1 route; with it, initialize and
+// tools/list answer over HTTP, and tools/call on submit creates a task
+// that tools/call on status then reports.
+func TestMCPHandler(t *testing.T) {
+	t.Setenv("LOOPD_REPO", gitRepo(t))
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir()) // the task worktrees land in a temp dir
+	d, _, addr, _ := testDaemon(t, 10)
+
+	// The handler is served alone: run's scheduler would claim the job
+	// submit creates before status reads it back.
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: d.handler("test-token", addr)}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	waitServing(t, "http://"+addr)
+	base := "http://" + addr
+
+	// Without the token the route is guarded like /v1: 401, and the MCP
+	// handler never runs.
+	code, _, resp := doPost(t, base+"/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("POST /mcp without a token: got %d, want 401: %s", code, resp)
+	}
+
+	// initialize answers with the server info: the name and the version
+	// the /v1 endpoints report.
+	code, body := mcpCall(t, base, `{"jsonrpc":"2.0","id":"init","method":"initialize",`+
+		`"params":{"protocolVersion":"2025-06-18","capabilities":{},`+
+		`"clientInfo":{"name":"loopd-test","version":"1"}}}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST /mcp initialize: got %d, want 200: %s", code, body)
+	}
+	var init struct {
+		Result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+			ServerInfo      struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"serverInfo"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &init); err != nil {
+		t.Fatalf("initialize: bad JSON: %v: %s", err, body)
+	}
+	if init.Result.ServerInfo.Name != "loopd" {
+		t.Errorf("initialize: server name %q, want loopd", init.Result.ServerInfo.Name)
+	}
+	if init.Result.ServerInfo.Version != version {
+		t.Errorf("initialize: server version %q, want %q", init.Result.ServerInfo.Version, version)
+	}
+
+	// tools/list advertises exactly the three tools.
+	code, body = mcpCall(t, base, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST /mcp tools/list: got %d, want 200: %s", code, body)
+	}
+	var list struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatalf("tools/list: bad JSON: %v: %s", err, body)
+	}
+	var names []string
+	for _, tl := range list.Result.Tools {
+		names = append(names, tl.Name)
+	}
+	if strings.Join(names, ",") != "submit,status,approve" {
+		t.Fatalf("tools/list: got tools %v, want submit,status,approve", names)
+	}
+
+	// tools/call on submit creates a task and answers its id.
+	code, body = mcpCall(t, base, `{"jsonrpc":"2.0","id":3,"method":"tools/call",`+
+		`"params":{"name":"submit","arguments":{"title":"the mcp job",`+
+		`"instructions":"built over mcp"}}}`)
+	if code != http.StatusOK {
+		t.Fatalf("tools/call submit: got %d, want 200: %s", code, body)
+	}
+	var call struct {
+		Result struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &call); err != nil {
+		t.Fatalf("tools/call submit: bad JSON: %v: %s", err, body)
+	}
+	if call.Result.IsError {
+		t.Fatalf("tools/call submit: the tool answered isError: %s", body)
+	}
+	if len(call.Result.Content) != 1 || call.Result.Content[0].Type != "text" {
+		t.Fatalf("tools/call submit: want one text content, got %s", body)
+	}
+	id := call.Result.Content[0].Text
+	if id == "" {
+		t.Fatalf("tools/call submit: no task id in %q", body)
+	}
+
+	// tools/call on status reports the task submit just created.
+	code, body = mcpCall(t, base, `{"jsonrpc":"2.0","id":4,"method":"tools/call",`+
+		`"params":{"name":"status","arguments":{"id":`+strconv.Quote(id)+`}}}`)
+	if code != http.StatusOK {
+		t.Fatalf("tools/call status: got %d, want 200: %s", code, body)
+	}
+	var st struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &st); err != nil {
+		t.Fatalf("tools/call status: bad JSON: %v: %s", err, body)
+	}
+	if st.Result.IsError {
+		t.Fatalf("tools/call status: the tool answered isError: %s", body)
+	}
+	if len(st.Result.Content) == 0 {
+		t.Fatalf("tools/call status: no content: %s", body)
+	}
+	var job struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(st.Result.Content[0].Text), &job); err != nil {
+		t.Fatalf("status answer: bad JSON: %v: %s", err, st.Result.Content[0].Text)
+	}
+	if job.ID != id || job.Title != "the mcp job" {
+		t.Fatalf("status answered %q, want the submitted job %q", st.Result.Content[0].Text, id)
+	}
+}
+
+// TestDepsBuildReviewEngine (card L1.8): the engines map and the
+// review_model wiring — the deps carry the named entry's engine and
+// its slot list as the review pair, and an entry that is configured
+// but not named is still built (its startup log proves it) without
+// becoming the review backend.
+func TestDepsBuildReviewEngine(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	cfg := config.Default()
+	cfg.Engines = map[string]config.EngineDef{
+		"aux":      {URL: "http://127.0.0.1:11436", Slots: []int{0}},
+		"reviewer": {URL: "http://127.0.0.1:11440", Slots: []int{0, 1, 2}},
+	}
+	cfg.ReviewModel = "reviewer"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+
+	c, ok := d.reviewEngine.(*llamacpp.Client)
+	if !ok {
+		t.Fatalf("review engine is %T, want a *llamacpp.Client", d.reviewEngine)
+	}
+	if c.BaseURL != "http://127.0.0.1:11440" {
+		t.Errorf("review engine URL = %q, want the reviewer entry's", c.BaseURL)
+	}
+	if d.reviewSlots == nil {
+		t.Fatal("review slots are nil, want the reviewer entry's slot manager")
+	}
+	var got []int
+	for _, r := range d.reviewSlots.Resident() {
+		got = append(got, r.Slot)
+	}
+	if len(got) != 3 || got[0] != 0 || got[1] != 1 || got[2] != 2 {
+		t.Errorf("review slot list = %v, want [0 1 2]", got)
+	}
+	if !strings.Contains(buf.String(), "engine aux at http://127.0.0.1:11436") {
+		t.Errorf("no startup log for the aux engine: %q", buf.String())
+	}
+}
+
+// TestDepsNoReviewModelNil (card L1.8): an empty review_model leaves
+// both review pieces nil — the review children run on the primary
+// engine — even when secondary engines are configured.
+func TestDepsNoReviewModelNil(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	cfg := config.Default() // ReviewModel ""
+	cfg.Engines = map[string]config.EngineDef{
+		"aux": {URL: "http://127.0.0.1:11436", Slots: []int{0}},
+	}
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	if d.reviewEngine != nil || d.reviewSlots != nil {
+		t.Errorf("review pair = (%v, %v), want (nil, nil) with an empty review_model",
+			d.reviewEngine, d.reviewSlots)
+	}
+}
+
+// TestDepsUnknownReviewModelFails (card L1.8): a review_model that
+// names no engines entry is rejected by the config validation, so a
+// loaded config can never carry it into newDeps.
+func TestDepsUnknownReviewModelFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	data := "review_model: ghost\nengines:\n  aux:\n    url: http://127.0.0.1:11436\n    slots: [0]\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	err = cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "review_model") {
+		t.Fatalf("validate = %v, want a review_model rejection", err)
+	}
+}
+
+// TestMemoryWiring (card L2.5): the fix-memory store the loop carries —
+// newDeps opens fix-memory.json under the data dir when the config's
+// fix_memory_enabled is on (the default) and hands it to the loop as
+// Deps.Memory; with the flag off the store is nil and the loop keeps no
+// memory.
+func TestMemoryWiring(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("JARVIS_DATA_DIR", dataDir)
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+
+	// Enabled (the default): the deps carry the store, and its file is
+	// fix-memory.json under the data dir — proven by writing a record
+	// through the store and finding the file there.
+	cfg := config.Default()
+	if !cfg.FixMemoryEnabled {
+		t.Fatal("FixMemoryEnabled = false, want the default on")
+	}
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	if d.fixMemory == nil {
+		t.Fatal("deps.fixMemory = nil, want the store handed to the loop's Deps.Memory")
+	}
+	if err := d.fixMemory.NoteOutcome("reviewer said X", "fix Y", true, time.Now()); err != nil {
+		t.Fatalf("NoteOutcome: %v", err)
+	}
+	recs, err := d.fixMemory.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(recs) != 1 || recs[0].Symptom != "reviewer said X" {
+		t.Errorf("records = %+v, want the one NoteOutcome wrote", recs)
+	}
+	path := filepath.Join(dataDir, "fix-memory.json")
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the store's file is not fix-memory.json under the data dir: %v", err)
+	}
+
+	// Disabled: no store at all.
+	buf.Reset()
+	logSetOutput(t, &buf)
+	cfgOff := config.Default()
+	cfgOff.FixMemoryEnabled = false
+	d2, err := newDeps(cfgOff, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps (fix memory off): %v", err)
+	}
+	if d2.fixMemory != nil {
+		t.Errorf("deps.fixMemory = %v, want nil with fix_memory_enabled false", d2.fixMemory)
+	}
+}
+
+// TestMoEWrap (card l3-7-wire-docs): a config declaring the MoE split
+// builds the wrapped engine — ExpertOffload true on the adapter's caps
+// and both MiB parts converted to bytes exactly — while both parts zero
+// leaves the plain llamacpp client.
+func TestMoEWrap(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+
+	// Both parts set: the engine is the moe adapter over the client.
+	cfg := config.Default()
+	cfg.Engine.MoEVramMB = 12288
+	cfg.Engine.MoERamMB = 2048
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	a, ok := d.eng.(*moe.Adapter)
+	if !ok {
+		t.Fatalf("engine is %T, want *moe.Adapter", d.eng)
+	}
+	if caps := a.Caps(); !caps.ExpertOffload {
+		t.Error("Caps().ExpertOffload = false, want true on the wrapped engine")
+	}
+	if got, want := a.Split().VramBytes, int64(12288)<<20; got != want {
+		t.Errorf("Split().VramBytes = %d, want %d (12288 MiB in bytes)", got, want)
+	}
+	if got, want := a.Split().RamBytes, int64(2048)<<20; got != want {
+		t.Errorf("Split().RamBytes = %d, want %d (2048 MiB in bytes)", got, want)
+	}
+	if !strings.Contains(buf.String(), "moe split vram=12288MB ram=2048MB") {
+		t.Errorf("no startup log for the moe split: %q", buf.String())
+	}
+
+	// Both zero: the plain client, no adapter.
+	buf.Reset()
+	cfgOff := config.Default()
+	d2, err := newDeps(cfgOff, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps (no split): %v", err)
+	}
+	c, ok := d2.eng.(*llamacpp.Client)
+	if !ok {
+		t.Fatalf("engine is %T, want the plain *llamacpp.Client", d2.eng)
+	}
+	if c.BaseURL != cfgOff.Engine.URL {
+		t.Errorf("client URL = %q, want %q", c.BaseURL, cfgOff.Engine.URL)
 	}
 }

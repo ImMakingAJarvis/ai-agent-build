@@ -187,7 +187,7 @@ func TestApproveStartsOp(t *testing.T) {
 	gate := &gateTool{release: make(chan struct{})}
 	l := newApprovalLoop(t, store, gate)
 	broker := NewBroker(8)
-	ch, cancel := broker.Subscribe()
+	_, ch, cancel := broker.Subscribe()
 	defer cancel()
 	s := New(Deps{
 		Store:             store,

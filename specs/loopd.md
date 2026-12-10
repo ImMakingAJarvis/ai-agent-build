@@ -12,6 +12,8 @@ health: http://loopd:9110/healthz
 depends_on:
   - to: memory
     why: "the memory_search tool POSTs /search (MEMORY_URL, default http://jarvis-memory:8101)"
+  - to: rabbitmq
+    why: "publishes the task lifecycle to the durable loop.events queue and consumes planetask events on plane.inbound (both gated on RABBITMQ_URL)"
 ---
 
 ## Purpose
@@ -25,7 +27,22 @@ the drain, waits up to `loopd.shutdown_grace_seconds` for the running
 tick and its ops, shuts the HTTP server down, and exits 0 (card ELR-98,
 M4.1f). Card ELR-6 (M1.1a) created the homes (`runtime/`, `cmd/loopd`,
 `cmd/loopctl`); since ELR-100 (M4.1h) it is a normal compose service —
-it starts with the stack, published on 127.0.0.1:9110 only. The loop
+it starts with the stack, published on 127.0.0.1:9110 only.
+
+Since ELR M9.2 the task lifecycle is also published as durable loop
+events: every published event fans out to the SSE stream and — when
+`RABBITMQ_URL` is set and the broker connection opened — to the durable
+`loop.events` queue (confirm-mode publish; the plane-sync listener
+consumes its own bound copy on `plane.sync`). loopd also runs the
+planein consumer (`internal/planein`, card m9-2h): a consumer on the
+durable `plane.inbound` queue (bound `plane.#`) applies the planetask
+events plane-bridge publishes — `create`/`schedule` ingest the plan/run
+job and publish it to the plan or location lane, `update` appends
+comments to the job's message log, `cancel` parks it — idempotently,
+deduped on the stable job id `plane-<trigger>-<item>`. With no
+`RABBITMQ_URL` both legs stay off and the loop runs unchanged.
+
+The loop
 carries the instruction-text mechanism (card ELR-130, M4.9a): when
 `Deps.Instructions` is set, every tick's prompt opens with its text —
 `runtime/instructions` reads the `instruction_files` in order, then the
@@ -109,6 +126,86 @@ reason.
 - External plugins talk to loopd only through the HTTP API and the
   event stream (M9.1); the contract is documented in
   docs/plugin-contract.md and pinned by the tests in runtime/plugin.
+- Task runner as a submitter (cards m9-3a..e): the task runner
+  (`cmd/task-runner`) submits its card work as runtime tasks — a
+  `POST /v1/tasks` with the bearer token (`TASK_RUNNER_LOOPD_TOKEN`) and
+  an external `workspace` path (the card's worktree under
+  `<Repo>/.worktrees/`, used as-is: no worktree created, none removed on
+  rollback), then polls `GET /v1/tasks/<id>` until the job is done or
+  failed. The task spec carries no acceptance check, so the job settles
+  done when the model reports done.
+- Durable loop-event publish and the planein consumer (ELR M9.2,
+  m9-2a/m9-2h): gated on `RABBITMQ_URL` — the durable `loop.events`
+  publish alongside the SSE fan-out, and a consumer on the durable
+  `plane.inbound` queue (bound `plane.#`, DLX) applying planetask
+  events from plane-bridge; see Purpose.
+- The review loop (cards l1-1..l1-8, L1): when a driver-loop task is
+  marked done — the tick's finish, the acceptance pass, or Recover of
+  a job already Done after a restart — the loop idempotently queues
+  its review child (a no-op while `review_enabled` is false): a
+  fresh-context loop job tagged `review` (id `review-` plus 8 hex
+  chars), parented to the task with the task's root, working in the
+  task's own worktree and branch (no new worktree), on the engine
+  `review_model` names when one is configured and its `Health` reports
+  it serving, else on the primary engine and slots. The child opens
+  with the reviewer's instruction text (`runtime/instructions/
+  review.md`, card l1-7 — the fix child too) instead of the
+  builder's, and its brief names the reviewed task, its branch and
+  its acceptance commands. Its final message ends with the verdict
+  line: the LAST line starting `VERDICT:` (case-insensitive) carries
+  the kind `approve`, `request_changes` or `escalate`, and the lines
+  after it are the reason, redacted and clipped to 500 chars. When
+  the child finishes, `settleReview` acts on it: `approve` leaves the
+  task done and publishes `review.result` only; `request_changes`
+  below the round cap queues the fix child — id `fix-` plus 8 hex
+  chars, tagged `review-fix`, the reviewed task's original
+  instructions plus the reviewer's reason, on the same worktree,
+  branch and acceptance commands — and publishes `review.result`
+  with the fix id; when the fix later finishes, the done hook queues
+  the next review round. `escalate`, a missing or invalid VERDICT
+  line (the reason `no valid VERDICT line in the reviewer's final
+  message`), or the round cap — `review_max_rounds` counted as the
+  jobs tagged `review` whose root is the task's root — publishes
+  `review.escalated` and stops the loop for that root: no task status
+  changes and nothing re-queues. The queueing is idempotent — a job
+  tagged `review` already carrying the task as its parent stops a
+  second call, a redelivered done and a restart recovery alike
+  (Failure modes). The two events feed the Discord approver (card
+  l1-9): an escalation and a `request_changes` round are DM'd to the
+  owner, an approval posts nothing.
+- The fix memory (cards l2-1..l2-7, L2): the review loop's record of
+  past sent-back rounds, kept in `fix-memory.json` in the store
+  directory (Data) and opened by `cmd/loopd` only while
+  `fix_memory_enabled` is on (default true; Configuration) — off, the
+  loop's `Deps.Memory` is nil and neither hints nor records happen.
+  Each record ties one symptom (the reviewer's reason, normalized) to
+  the fix that worked, the attempts that did not (the newest five,
+  each with its time), the success and failure counts and a confidence
+  between 0 and 1 (a fresh record starts at 0.5; a success raises it
+  0.1 capped at 1, a failure lowers it 0.1 floored at 0). The review
+  loop touches it at two points:
+  - Hints (card l2-6): on a `request_changes` verdict the loop matches
+    the redacted reason against the records — Jaccard token overlap of
+    the normalized symptoms, kept at 0.2 and above, the best three by
+    score, then confidence, then recency — and appends them to the fix
+    child's instructions after the reviewer section as a
+    `Hints from past fixes (they are hints, not truth - verify each
+    before relying on it):` block: the symptom, the fix that worked
+    (or `(none yet)`), the last three failed attempts and the
+    confidence with two decimals. The matches are hints, never truth;
+    the fix child verifies each before relying on it. No store, no
+    records or no match appends nothing.
+  - Outcomes (card l2-7): when a settled review judged a fix child,
+    the loop records the outcome — `approve` counts a success and
+    raises the confidence (the fix becomes the one that worked);
+    `request_changes` or `escalate` records the attempt as not worked
+    (the newest five kept) and lowers the confidence; a failure never
+    erases a fix that previously worked. The symptom is read back out
+    of the fix child's instructions (`fixmem.SymptomOf` — empty means
+    there is nothing to record) and the fix is the reviewed job's
+    summary, redacted and clipped to 500 runes. Store errors on this
+    path are swallowed — the memory is a hint source, not a gate, and
+    the review settles either way.
 - `GET /healthz` on `loopd.listen` (default `:9110`; the `LOOPD_ADDR`
   env, when set, still overrides it) — returns 200 and the text `ok`.
   Containers on the compose network reach it at
@@ -151,13 +248,15 @@ reason.
   - `GET /v1/overview` answers the overview page in one object:
     `{"slots":[{"slot":n,"job":id}],"waiting":
     {"operation":n,"approval":n,"model":n,"child":n,"user":n},"next":
-    [{"id":..,"title":..,"priority":n}],"models":[{"name":..,"slot":n}],
-    "alerts":[{"level":..,"text":..,"since":..}]}`. `slots` comes from
+    [{"id":..,"title":..,"priority":n}],"models":[{"name":..,"slot":n,
+    "tps":n}],"alerts":[{"level":..,"text":..,"since":..}]}`. `slots` comes from
     `Deps.Slots` — `slot.Manager.Warm`, wired by `cmd/loopd` — sorted by
     slot id (an unwarmed slot is absent); `waiting` counts the waiting
     jobs by their `WaitReason` (one key per reason, zero when none);
     `next` is `ListReadyLoop(5)` — what the loop will run next, at most
-    five; `models` comes from `Deps.Models` (nil hook: the empty list);
+    five; `models` comes from `Deps.Models` (nil hook: the empty list),
+    each entry carrying `tps` — the model's measured tokens per second
+    from the rate table (card l3-7-wire-docs), omitted while unmeasured;
     `alerts` joins the built-ins — a started drain (warning), every op
     with status `lost` (error, `since` the op's start), every pending
     approval past its remind time (warning, `since` the remind time) —
@@ -308,13 +407,24 @@ reason.
   approval, and `approval.reminder` from the sweep — each carrying
   `job`, `approval_id`, the approval's `hash` and a one-line
   `summary` of the call in the data (the only text a watcher sees; the
-  Redactor passes it through like every other event).
+  Redactor passes it through like every other event). The review
+  loop's two events (cards l1-4-queue-review, l1-5-verdict) publish
+  through the same `Deps.Publish`: `review.result` when a review
+  child's verdict settles — data `parent` (the reviewed task),
+  `review` (the child), `verdict` (`approve` or `request_changes`),
+  `round`, and `fix` (the fix child's id) on a `request_changes`
+  round — and `review.escalated` when the round cap or an `escalate`
+  verdict stops the loop — data `root` (the task's root), `reason`
+  and, when a verdict settled it, `review` (the child's id).
 - Web shell (ELR-126, M4.8c): `runtime/web` — the skeleton every
   runtime page uses. `web.Client` (`web.NewHTTPClient(baseURL, token,
   hc)`, a nil `hc` uses `http.DefaultClient`) reads only the loopd API —
   `Overview`/`Waiting` (the M4.8b JSON, decoded into the client's
-  mirror types) and `Events` (the M4.1d stream body) — with the bearer
-  token added server side, so the browser never holds it.
+  mirror types), `Events` (the M4.1d stream body) and, since M9.6,
+  `Queue`, `Connections`, `History`, `ConfigDoc`, `SaveConfig`,
+  `SecretsList`, `SecretsAdd`, `SecretsRemove`, `Task`, `TaskMessages`,
+  `TaskApprovals`, `Decide` and the queue write methods — with the
+  bearer token added server side, so the browser never holds it.
   `web.New(c)` builds a loopback-only mux: `GET /ui/` (the Overview
   page, ELR-127, M4.8d — `templates/overview.html` redefines the
   layout's "content" block: a card per slot, the waiting counts by
@@ -344,22 +454,146 @@ reason.
   `GET /ui/events` (streams the M4.1d `/v1/events` body unchanged —
   `text/event-stream`, flushed per chunk — ending when the browser
   leaves; loopd down answers 502 with a one-line page, not a hang).
-  `web.LoopbackOnly(next)` answers 403 when the RemoteAddr is not
-  127.0.0.1 or ::1, or when an `X-Forwarded-For` header is present.
-  Every `<time datetime>` is rewritten client side with moment into the
+  `web.LoopbackOnly(next)` is the M4.8 rule (403 off 127.0.0.1/::1 or on
+  any `X-Forwarded-For`); the shell now mounts under the session guard
+  (card m9-6m) instead, and `LoopbackOnly` stays for tests. Every
+  `<time datetime>` is rewritten client side with moment into the
   viewer's local timezone. `cmd/loopd` mounts the shell at `/ui/` on the
   same listener as the API (card ELR-129, M4.8f): the root handler adds
-  `web.LoopbackOnly(web.New(web.NewHTTPClient("http://127.0.0.1:<listen
-  port>", token, nil)))` under `/ui/` — the pages read the API through
-  the daemon's own loopback address with the bearer token added server
-  side, so the browser never holds it. The API's Guard still protects
-  `/v1`; `/ui` has its own loopback guard (403 off-box or
-  `X-Forwarded-For`). Compose publishes 127.0.0.1:9110 only — there is
-  no LAN access. Through the published port, docker's proxy presents
-  the host as the bridge IP (172.17.0.1), so the guard answers 403 to
-  the box's own curl too: the pages answer from the container's own
-  netns only (`docker exec jarvis-loopd curl …`), until the guard gains
-  a trusted-proxy rule.
+  `web.New(web.NewHTTPClient("http://127.0.0.1:<listen port>", token,
+  nil), token, d.sessionTTL)` under `/ui/` — the pages read the API
+  through the daemon's own loopback address with the bearer token added
+  server side, so the browser never holds it. The API's Guard still
+  protects `/v1`; `/ui` has its own access rule (below). Compose
+  publishes 127.0.0.1:9110 only — there is no LAN access. Through the
+  published port, docker's proxy presents the host as the bridge IP
+  (172.17.0.1), so the guard answers 302/403 to the box's own curl too:
+  the pages answer from the container's own netns
+  (`docker exec jarvis-loopd curl …`), until the guard gains a
+  trusted-proxy rule.
+- M9.6 pages (cards m9-6a..o, one design): the same pattern as the two
+  M4.8 pages — a page struct, a template that redefines the layout's
+  "content" block, a route in `web.New`, a nav link in
+  `templates/layout.html`, and a mock-up checked by
+  `scripts/check-mockups.sh`. The nav is Overview, Waiting, Queue,
+  Connections, Plugins, Models, Config, Secrets, History (the Task page
+  has no nav link — it is reached from a task id on Waiting and Queue).
+  - `GET /ui/connections` (card m9-6e) — the topology graph of
+    `GET /v1/connections` as server-side SVG: loopd in the centre, the
+    other nodes on a ring, one edge line per `Edges` entry, every node
+    labelled with its name, detail and since/last-event. Reads
+    `Client.Connections`. Read only.
+  - `GET /ui/plugins` (card m9-6e) — the table of the plugin nodes of
+    the same answer (id, since, last event, events, dropped) — who is
+    listening on `/v1/events`. Reads `Client.Connections`. Read only.
+  - `GET /ui/task/{id}` (card m9-6f) — one runtime task: header (title,
+    state, class, priority, driver, created), the conversation log
+    (`GET /v1/tasks/{id}/messages`), the ops table and the approvals
+    panel with the Approve/Deny forms, carried by
+    `POST /ui/task/{id}/approvals` through `Client.Decide`. The only M9.6
+    page with a write form besides Config and Secrets.
+  - `GET /ui/history` (card m9-6g) — the finished-jobs feed of
+    `GET /v1/history?limit=n` (done and failed, newest first) as a table
+    (id, title, state, driver, finished as a `<time datetime>`), every
+    row linking to `/ui/task/{id}`, plus a limit input. Reads
+    `Client.History`. Read only.
+  - `GET /ui/models` (card m9-6h) — Models and memory: the models table
+    (name, slot), the warm slots table (slot, job), the current alerts,
+    and the memory panel (the done/failed counts plus the last ten
+    finished jobs, each linking to its task page). No new API — reads
+    `Client.Overview` (models, slots, alerts) and `Client.History`.
+    Read only.
+  - `GET /ui/config` + `POST /ui/config/save` (card m9-6j) — loopd's
+    YAML in a textarea, prefilled from `GET /v1/config` with the
+    parse-and-validate verdict line; Save posts the textarea through
+    `Client.SaveConfig` (`POST /v1/config`), which validates before it
+    replaces the file. A saved change applies on restart — the page
+    says so, because the running daemon keeps the config it loaded.
+  - `GET /ui/secrets` + `POST /ui/secrets/add` and
+    `POST /ui/secrets/remove` (card m9-6l) — loopd's stored secrets
+    (name, bytes, updated) with a remove button per row and an add form
+    (name + value). Values are write-only: the list carries metadata
+    only and loopd never returns a stored value, so the page says to
+    remove and re-add a secret to change it. Reads
+    `Client.SecretsList`/`SecretsAdd`/`SecretsRemove`.
+  - `GET /ui/login` + `POST /ui/login` + `POST /ui/logout`
+    (card m9-6m) — the sign-in form, reachable without a session. See
+    "Login and sessions" below.
+- Login and sessions (card m9-6m): `web.Sessions` is a mutex-guarded map
+  of a random 32-byte hex cookie value to its expiry. `POST /ui/login`
+  takes the loopd bearer token as the password (`token`), checks it
+  against the one the daemon passes to `web.New`, and on a match
+  `Issue()`s a session and sets the `loopd_ui` cookie — `Path=/ui/` (only
+  sent to the web shell), `HttpOnly` (no page script can read it),
+  `SameSite=Lax` (a cross-site form post does not carry it) — then
+  redirects to `/ui/`. The token itself never travels to the browser
+  again. The ttl is `loopd.session_hours` (default 12), handed to
+  `web.New`; `Valid` drops expired entries as it passes over them, so
+  the map cannot grow while browsers sit on the login page. `POST
+  /ui/logout` drops the cookie's session. `web.sessionGuard` is the
+  /ui/ access rule (it replaces the M4.8 `LoopbackOnly` wrap): any
+  `X-Forwarded-For` header is refused 403 — the shell is not behind a
+  proxy; `/ui/login`, `/ui/logout` and `/ui/static/` pass without a
+  session; a request from 127.0.0.1 or ::1 passes; anything else needs
+  a valid `loopd_ui` cookie and is 302'd to `/ui/login` without one.
+- TLS and the non-loopback rule (card m9-6n): when both
+  `loopd.tls_cert` and `loopd.tls_key` are set, `cmd/loopd` loads the
+  pair with `tls.LoadX509KeyPair` and wraps the listener
+  (`tls.NewListener`) before `Serve`, so `/ui/` — and the API — are
+  reachable beyond localhost over HTTPS; the startup log then reads
+  `loopd listening on <addr> (tls)`. A bad pair fails startup with the
+  pair's own error. `Validate` requires the pair for a listen address
+  that is not loopback (`0.0.0.0` binds every interface and counts as
+  non-loopback, as does a hostname), so the default (`:9110`) cannot be
+  the all-interfaces listener by accident. The login guard is unchanged
+  either way.
+- The secrets store (cards m9-6k, m9-6l): `runtime/secrets.Store` keeps
+  loopd's runtime secrets encrypted at rest — one file per secret under
+  `secrets.dir` (default `~/.config/jarvis/loopd-secrets`, 0700), each
+  file a 12-byte nonce followed by AES-256-GCM ciphertext of the value
+  (0600, atomic writes), keyed by `secrets.key_file` (default
+  `~/.config/jarvis/loopd-secrets.key`; created 0600 from `crypto/rand`
+  when missing, and an existing key file must be exactly 32 bytes or
+  `New` fails). A name is 1-128 chars of letters, digits, `.`, `_` and
+  `-`, starting with a letter or digit (`nameRe` — no separators, so no
+  path traversal; no leading dot). One value is capped at 1 MiB
+  (`MaxValueLen`). Write-only by policy: `Info` has no value field and
+  the API and UI paths never carry one; `Get` exists for the CLI and
+  the tests only. The routes are `GET /v1/secrets` (name, bytes,
+  updated — no value), `POST /v1/secrets` (`{"name","value"}`, answered
+  `{"ok": true}`, never echoing the value) and
+  `DELETE /v1/secrets/{name}`, all behind the bearer-token Guard. A
+  store that will not open is logged and does not kill the daemon — the
+  routes then answer 503 and the Secrets page shows its banner.
+- `GET /v1/history` (card m9-6c): `{"jobs":[HistoryJob...]}`, the
+  finished jobs, most recent first — each `id`, `title`, `status`,
+  `driver`, `pr_url`, `started`, `finished` (RFC3339).
+  `HistoryFromStore` keeps only the done and failed jobs, sorts by
+  `FinishedAt` descending (unparseable sorts last, ties by id ascending)
+  and takes at most `?limit=n` — default 50, capped at 200; `limit <= 0`
+  takes all. `Jobs` is always an array, never null.
+  Wired to `Deps.History`.
+- `GET /v1/connections` (card m9-6d): `{"nodes":[ConnNode...],
+  "edges":[Edge...]}` — the topology snapshot the Connections and
+  Plugins pages draw. A node is `id`, `type`, `name`, `detail`, `since`,
+  `last_event`; an edge is `from`/`to`. `Nodes` is always an array;
+  `Edges` may be empty. Built by `Deps.Conns`; a server without the hook
+  answers the loopd node alone. Every string passes the Redactor
+  (`writeJSON`), so `name` and `detail` never leak a secret.
+- `GET /v1/config` and `POST /v1/config` (card m9-6i): the GET answers
+  the file at `Deps.ConfigPath` with a parse-and-validate verdict (the
+  yaml plus `valid`/`error`); the POST takes `{"yaml": ...}`, parses and
+  validates it, and replaces the file only when it passes — the running
+  daemon keeps the config it loaded, so a saved change applies on
+  restart. Both behind the Guard; the Config page is the only UI that
+  writes the config.
+- Event subscriber identity (card m9-6b): `Broker.Subscribe` returns a
+  `SubInfo` — `id` (`s1`, `s2`, … in connect order), `Since` (RFC3339),
+  `LastEvent` (`<Type>/<id>`), and the `Events`/`Dropped` counters — and
+  `Broker.Subs()` snapshots the live subscribers sorted by id, which is
+  what the Plugins page shows. `Publish` bumps the delivered/dropped
+  counters under the broker lock. `sse.go` discards the identity, so
+  `/v1/events` itself is unchanged.
 - `memory_search` tool (card ELR-134, M4.9e): `runtime/tools.
   MemorySearch`, registered in `cmd/loopd`'s `ops.NewRegistry` — a
   loop task searches the vector graph the way a Claude Code round
@@ -476,6 +710,58 @@ reason.
   devices, the single-model gate holds (while the loop's model is
   suspended, Step starts no tick and parks every ready job).
   Operations keep running.
+- MCP client role (M9.5, cards m9-5b, m9-5c, m9-5d, m9-5e): every
+  `mcp.servers` entry (Configuration) names a local MCP server loopd
+  spawns over stdio as a client — the daemon completes the MCP
+  handshake (an `initialize` request, then the `notifications/
+  initialized` notification, protocol `2025-06-18`), calls
+  `tools/list`, and exposes every advertised tool as one of the
+  runtime's own ops tools through `runtime/mcp.Adapter`: the spec name
+  is the server's `name` + `'_'` + the MCP tool name
+  (collision-safe across servers), the description and JSON Schema
+  come from the MCP tool, class Normal. Run calls `tools/call` and
+  maps the content text onto an `ops.Result` — done with the joined
+  text on success, failed with the error text when the tool answers
+  `isError` or the transport fails. A server that cannot be spawned,
+  fails the handshake or fails `tools/list` is logged and skipped,
+  never fatal; the spawned processes are closed before the daemon
+  exits.
+- MCP server role (M9.5, cards m9-5f, m9-5g, m9-5h): `POST /mcp` on
+  `loopd.listen`, mounted under the same bearer-token Guard as `/v1`
+  (the Guard runs before the handler, so `/mcp` needs the token
+  exactly like `/v1`; a non-POST method is 405). It answers JSON-RPC
+  2.0 MCP requests — `initialize`, `tools/list`, `tools/call`;
+  notifications are accepted with no reply — from `runtime/mcp.Server`
+  (codec card m9-5a), advertising exactly three tools, each reusing
+  the calls the HTTP API makes:
+  - `submit` — builds an `api.TaskRequest` (title required;
+    instructions, branch, workspace optional) and calls the deps'
+    `Submit`, the same function `POST /v1/tasks` runs, so a task
+    submitted over MCP takes the same workspace and routing path;
+    answers the new task id.
+  - `status` — no id: the job counts by state and the running jobs
+    (the store data `GET /v1/overview` builds); with an id: that job's
+    title, instructions and state plus its approvals, each with its id
+    and hash (the data `GET /v1/tasks/{id}` and
+    `GET /v1/tasks/{id}/approvals` use) — the hash an `approve` call
+    needs.
+  - `approve` — arguments `id`, `approval_id`, `decision`
+    (`approve`|`deny`), `hash` (the approval's stored hash, from the
+    status tool) and optional `note`; validates the hash through
+    `Store.DecideApproval` as `decided_by` `mcp`, then acts on a new
+    decision through `OnApprovalDecided` (the loop's
+    `HandleApprovalDecided`, as `POST /v1/tasks/{id}/approvals`
+    does); a second decision changes nothing (`changed:false`). A
+    wrong hash or an unknown id is an error that changes nothing.
+  Tool-level failures come back inside a successful result with
+  `isError` set (the error text as content); only an unknown tool or
+  bad params is a JSON-RPC error. Worked `tools/call`:
+
+      {"jsonrpc":"2.0","id":1,"method":"tools/call",
+       "params":{"name":"status","arguments":{}}}
+
+  with the bearer header answers 200 with the counts and the running
+  jobs as text content.
 
 ## Configuration
 
@@ -490,7 +776,22 @@ reason.
   - `loopd.token_file` — bearer token file, default `/run/loopd/token`
     (must be owned and private, no group/other bits).
   - `loopd.shutdown_grace_seconds` — default 60, must not be negative.
-  - `loopd.listen` — default `:9110`, must not be empty.
+  - `loopd.listen` — default `:9110`, must not be empty. A listen
+    address that is not loopback requires TLS (card m9-6n): both
+    `loopd.tls_cert` and `loopd.tls_key` must be set or `Validate`
+    fails with "non-loopback listen requires TLS".
+  - `loopd.session_hours` — how long a `/ui/` login session cookie
+    stays valid after `POST /ui/login` (card m9-6m); default 12.
+  - `loopd.tls_cert`, `loopd.tls_key` — the PEM certificate and key
+    files loopd serves with (card m9-6n); both default empty (plain
+    HTTP). See `loopd.listen` above for the non-loopback rule.
+  - `secrets.dir` — the directory holding loopd's encrypted secret
+    files (cards m9-6k, m9-6l); default `~/.config/jarvis/loopd-secrets`
+    (0700), must not be empty.
+  - `secrets.key_file` — the 32-byte AES key that decrypts them
+    (card m9-6k); default `~/.config/jarvis/loopd-secrets.key` (0600,
+    created from `crypto/rand` when missing), must not be empty. Never
+    committed, never exposed by the API or the UI.
   - `workspace.root` — the task-worktree root, default
     `/var/lib/jarvis/workspaces`, must not be empty (card ELR-105,
     M4.2e); the container's worktree mount is this directory.
@@ -549,6 +850,56 @@ reason.
   `config/models.yaml`) of the model this runtime drives; default
   `brain`. Its suspend marker (Data) gates the loop's ticks, and it is
   the `{id}` the `/v1/models` routes accept.
+- The review-loop keys (card l1-1-config, L1.1) — the review loop
+  (Interfaces):
+  - `review_enabled` — bool, default false: nothing is reviewed until
+    the owner turns it on.
+  - `review_model` — default empty: a review child runs on the same
+    engine as its task. When set, it names an entry of `engines`
+    (`Validate` rejects a name that matches no entry) and the review
+    children tick on that engine while it is healthy, falling back to
+    the primary when it is not (Failure modes).
+  - `review_max_rounds` — how many review rounds a task may go
+    through; default 2, must be at least 1 (`Validate`). At the cap
+    the loop stops with an escalation (`review.escalated`, reason
+    `review_max_rounds reached`) instead of queueing another review.
+  - `engines` — the named map of secondary engines the review children
+    may run on: each entry is `url` (the engine's base URL) and
+    `slots` (the slots a review child may take); `Validate` rejects an
+    entry with an empty url or an empty slots list. `cmd/loopd` builds
+    one engine and one slot manager per entry, and the pair
+    `review_model` names becomes the loop's review backend; the
+    primary engine keeps its `engine.url` / slot keys — the map adds
+    secondary engines on top, backward compatible.
+- The fix-memory key (card l2-1-config, L2.1) — `fix_memory_enabled` —
+  bool, default true: the review loop's fix memory (Interfaces, Data)
+  is on unless the config turns it off. When false `cmd/loopd` does
+  not open the store and the loop's `Deps.Memory` is nil: fix children
+  get no hints section and no outcome is recorded. No `Validate` rule.
+- The L3 model-backend and rate keys (cards l3-5-config,
+  l3-7-wire-docs):
+  - `engine.moe_vram_mb` — the VRAM-hot part of a MoE model's weights in
+    MiB, 0 (default) and negatives rejected by `Validate`; with either
+    part > 0 `cmd/loopd` wraps the engine in the moe adapter
+    (`ExpertOffload` on the caps).
+  - `engine.moe_ram_mb` — the RAM-pinned part of the split in MiB, same
+    rules; a partial split (one part zero) is legal. The declared split
+    joins the unified memory budget (when `memory.cap_mb` is set) as two
+    `KindWeight` holders Put after the first successful engine Info:
+    `<model>-vram` (Resident, no fallback — it lives in the engine, not
+    the page cache) and `<model>-ram` (Resident, the model file on disk
+    as fallback).
+  - `engine.vllm_url` — the base URL of an optional vLLM-served engine;
+    the vllm backend implements `engine.Engine` over vLLM's
+    OpenAI-compatible API. vLLM has no slot save/restore, so a model it
+    serves re-prefills every tick (`Caps().SlotSave` false). Empty by
+    default.
+  - `default_tps` — the fallback tokens per second a cost estimate uses
+    for a model the rate table has not measured yet; default 2, negative
+    rejected by `Validate`.
+  - `rate_alpha` — the EMA weight of the newest measured stream in the
+    per-model rate table the loop records; default 0.3, outside (0,1]
+    rejected by `Validate`.
 - `snapshot.disk_dir`, `snapshot.write_behind_queue` and
   `snapshot.ram_cap_mb` (cards m7-1a, m7-1i, m7-2a) — the two-tier
   snapshot store: `disk_dir` is the durable copy of the slot
@@ -597,6 +948,28 @@ reason.
   mapper keeps its per-commit inventory cache — empty (the default)
   puts it under the job store root, `<store>/repo-map`, wired in
   `cmd/loopd` (Data).
+- `routes:` (M9.4, cards m9-4a, m9-4f) — the router's routing table:
+  a list of rules, each with a match side (`tags` — intersects the
+  job's tags, or `keywords` — occur in the job's title+instructions,
+  both case-insensitive; a rule needs at least one, `Validate`
+  rejects an empty pair) and an action side (`capability`, `model`,
+  `class`, `priority` — all optional; a `class` must be one of
+  `fix`, `build`, `background`). The first rule that matches wins and
+  only its non-empty action fields fill the decision. The default is
+  no routes, so work falls through to the fast classifier and the
+  default local model.
+- `mcp.servers` (M9.5, cards m9-5b, m9-5e) — the list of local MCP
+  servers loopd spawns as a client over stdio (Interfaces); each entry
+  is `name` (the handle every advertised tool is prefixed with —
+  non-empty, ASCII letters, digits, `-` and `_` only), `command` (the
+  program to spawn, non-empty), `args` (the command's arguments) and
+  `env` (extra environment variables in `KEY=VALUE` form; args and env
+  may be empty). `Validate` rejects an empty name, a name with a
+  character outside that set, an empty command and an `env` entry
+  without an `=`. Default empty: no external servers are spawned, and
+  a server that fails to spawn, handshake or `tools/list` is logged
+  and skipped, never fatal. The server side (`POST /mcp`, Interfaces)
+  needs no config.
 - The `devices` section of the registry file (cards m6-5a, m6-5d) —
   one entry per device: `id`, `engine` (the engine type, e.g.
   `llama.cpp`), `endpoint` (e.g. `http://127.0.0.1:11435`) and `slots`
@@ -650,6 +1023,17 @@ reason.
 - The job store (`~/.local/share/jarvis`), mounted into the container:
   the daemon reads and writes the job specs, states, ops, and message
   logs (ELR-8, ELR-9) through `agentjob.Open(agentjob.DataDir())`.
+- The fix-memory file (cards l2-2-store, l2-5-deps, L2):
+  `<store>/fix-memory.json` — a sibling of the `jobs/` directory — a
+  JSON array of records, one per symptom the review loop has seen:
+  `symptom` (the normalized reviewer reason), `fix` (the fix that
+  worked, empty until one lands), `attempts` (the fixes that did not
+  work, the newest five, each `{fix, at}`), `successes` / `fails`,
+  `confidence` (0..1; a fresh record starts at 0.5) and `updated_at`.
+  Written atomically (temp file plus rename, mode 0600) on every
+  recorded outcome; the first save creates it, and a missing or empty
+  file is an empty store, not an error. Opened only while
+  `fix_memory_enabled` is on (Configuration).
 - `loop.lock` in the store directory — the single-runtime flock
   (ELR-87) the daemon holds for its whole life; the kernel releases it
   when the process dies. The store's dead-claimer rule (card ELR-111,
@@ -705,6 +1089,14 @@ reason.
   the state (state.json; `Held bool`, `HeldReason string` — set by
   `Store.Hold`, ready → parked with the owner's trimmed reason, and
   cleared by `Store.Release`, parked-held → ready).
+- Router decision fields on the task spec (M9.4, cards m9-4f, m9-4g):
+  a task's `capability` and `want_model` are filled by the router —
+  at submit (`runtime/api/submit.go`, the routes table and the fast
+  classifier, steps 2-3; the submitter's own explicit fields, step 1,
+  win and are never overwritten) or at the first tick
+  (`runtime/loop/tick.go`, step 4, the brain classify, persisted
+  through `Store.SetRouting` — empty parts are no-ops). Empty means a
+  plain model round on the runtime's default local model.
 - Workspace root `/var/lib/jarvis/workspaces` (`workspace.root`,
   default): one of the three writable mounts (card ELR-105, M4.2e) —
   the bind mount that holds the task worktrees.
@@ -909,6 +1301,22 @@ commands run on the box itself; from other machines the port is not
 reachable. The image-check script is not in the image (the report on
 card ELR-100), hence the docker cp.
 
+The review loop's live gate is card **L1.11 (l1-11-live-gate)**: on
+the deployed loopd with `review_enabled: true` and an `engines` entry
+for the iGPU helper (`url http://127.0.0.1:11435`, `slots [0]`) named
+by `review_model` — or, when the iGPU engine is not healthy, no
+`review_model` and the review on the primary, said so in the record —
+POST a small real build task with an acceptance command and watch it
+go done → its `review` child appear in the store with the right parent
+and tags → the review tick on the review engine → the verdict land; a
+`request_changes` verdict is followed through its fix child to the
+next review round. The record lands in `docs/runtime/measurements.md`
+under `## L1 review loop gate`: the task id, each review id, the
+engine used per round, the verdict, and the seconds from task done to
+verdict. Until that gate runs, the review loop is verified by the
+unit tests in `runtime/loop` (review.go, review_test.go) and
+`runtime/config`, not live.
+
 ## Failure modes
 
 - Reset agent-run's host rounds to ready mid-round (2026-11-29 to
@@ -951,6 +1359,17 @@ card ELR-100), hence the docker cp.
   `max_stop_blocks` consecutive blocks the task is finished as failed
   with the hook's last reason in its error — a hook that always blocks
   cannot loop a task forever.
+- An ambiguous work item costs one extra engine call (card m9-4g):
+  when steps 1-3 left capability and model empty, the first tick asks
+  the brain (the fixed classify prompt, the capability catalog and the
+  job's title+instructions) in the job's own slot, between mark-Running
+  and the task's ask; the slot is erased afterwards whatever the answer
+  returned — it holds the classify conversation, not the task's, and
+  the task round must start clean.
+- A failed or unparseable classify reply is not a failure (card
+  m9-4g): the spec stays untouched and the job runs on the default
+  local model, class build — the router is a hint, not a gate, and the
+  tick proceeds.
 - `jarvis-notes` run inside the container cannot reach the vector
   graph while loopd runs in a different compose project than
   `memory` (card ELR-133, live check 2026-11-29): `epic-elr-1` has its
@@ -1093,3 +1512,34 @@ card ELR-100), hence the docker cp.
   brief alone, and the spawn goes on; a spawn never fails on the map
   (card m8-6e). The `repo_map` tool answers the same failure as its
   normal failed op result (one-line error, card m8-6d).
+- The review engine down (card l1-6-review-engine): a review child
+  ticks on the engine `review_model` names only while that engine's
+  `Health` reports it serving; down or unhealthy, the review child
+  ticks on the primary engine and slots instead — the review still
+  runs, just not on the model the owner named. A `review_model` that
+  names no `engines` entry never starts: `Validate` rejects it.
+- A reviewer with no valid VERDICT line (card l1-5-verdict): a missing
+  line, or one whose kind is not approve / request_changes / escalate,
+  settles as `escalate` with the reason `no valid VERDICT line in the
+  reviewer's final message` — the loop publishes `review.escalated`,
+  stops for the root (no task status changes, nothing re-queues) and
+  the owner is DM'd by the approver when it runs.
+- A loopd restart between a task's done and its review being queued
+  (card l1-4-queue-review): the startup Recover runs the done hook
+  over every recovered job whose status is Done, and the queueing is
+  idempotent — the review child is queued on the next start, and a
+  redelivered done while one is already queued changes nothing, so
+  the review is never lost and never doubled.
+- A corrupt or unreadable `fix-memory.json` (cards l2-2, l2-6, l2-7,
+  L2): `Load` errors and the two memory paths degrade differently. An
+  approve or escalate settlement swallows the outcome-note error — the
+  review settles as usual and the loop keeps running without memory.
+  A `request_changes` settlement fails the tick like any other step
+  error: the fix child is not queued, the job stays done, the daemon
+  logs the step error and keeps running, and the done hook is retried
+  by Recover after a restart — so the settlement goes through once the
+  file is repaired or deleted. A failed run never writes: a save
+  happens only after a successful load, so a corrupt file is never
+  silently overwritten; it stays until it is repaired or deleted, and
+  deleting it resets the memory to empty (a missing file is not an
+  error).

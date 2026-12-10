@@ -1,0 +1,76 @@
+{{define "content"}}
+<main>
+{{if .NotFound}}<section id="job"><h2>Task</h2><p class="note">No task <span class="mono">{{.ID}}</span> — the API answers 404 for it.</p></section>
+{{else}}
+{{if .APIError}}<div class="banner" id="api-error">Task data unavailable: {{.APIError}}</div>{{end}}
+{{if .ActionError}}<div class="banner" id="action-error">Action failed: {{.ActionError}}</div>{{end}}
+<section id="job"><h2>Job</h2><div class="slot">
+<div class="job"><span class="mono">{{.ID}}</span></div>
+<div>{{.Title}}</div>
+<div>State <span class="tag{{if .StateClass}} {{.StateClass}}{{end}}">{{.State}}</span> &middot; class <span class="tag">{{.Class}}</span> &middot; priority <b>{{.Priority}}</b></div>
+<div class="note">created <time datetime="{{.Created}}">{{.Created}}</time> &middot; driver {{.Driver}}{{if .Slot}} &middot; slot {{.Slot}}{{end}}</div>
+</div></section>
+<section id="conversation"><h2>Conversation</h2>
+<div class="mono" style="max-height:240px;overflow:auto">
+{{range .Messages}}<div><span class="note"><time datetime="{{.At}}">{{.At}}</time></span> {{.Role}}: {{.Content}}</div>
+{{else}}<p class="note">No messages yet.</p>{{end}}
+</div>
+</section>
+<section id="ops"><h2>Operations</h2>
+{{if .Ops}}<table>
+<tr><th>Op</th><th>State</th><th>Started</th></tr>
+{{range .Ops}}<tr><td class="mono">{{.Name}}</td><td><span class="tag{{if .StateClass}} {{.StateClass}}{{end}}">{{.State}}</span></td><td>{{if .Started}}<time datetime="{{.Started}}">{{.Started}}</time>{{else}}&mdash;{{end}}</td></tr>
+{{end}}</table>{{else}}<p class="note">none</p>{{end}}
+</section>
+<section id="approvals"><h2>Approvals</h2>
+{{if .Approvals}}
+<div class="alert">This job is waiting on approval{{if gt (len .Approvals) 1}}s{{end}} — decide below; the decision posts back with the approval's hash.</div>
+<table>
+<tr><th>Approval</th><th>Hash</th><th>Request</th><th>Action</th></tr>
+{{range .Approvals}}<tr>
+<td class="mono">{{.ID}}</td>
+<td class="mono">{{.Hash}}</td>
+<td class="mono">{{.Request}}</td>
+<td><form method="post" action="/ui/task/{{$.ID}}/approvals"><input type="hidden" name="approval_id" value="{{.ID}}"><input type="hidden" name="hash" value="{{.Hash}}"><input type="hidden" name="decision" value="approve"><button type="submit">Approve</button></form>
+<form method="post" action="/ui/task/{{$.ID}}/approvals"><input type="hidden" name="approval_id" value="{{.ID}}"><input type="hidden" name="hash" value="{{.Hash}}"><input type="hidden" name="decision" value="deny"><button type="submit">Deny</button></form></td>
+</tr>
+{{end}}</table>
+{{else}}<p class="note">No pending approvals.</p>{{end}}
+</section>
+<script>
+(function () {
+  // Card m9-6f: re-fetch the fragment on any event and swap <main> —
+  // the conversation, the ops and the approvals panel stay live.
+  // The page works without this script — it only refreshes.
+  if (!window.EventSource || window.__taskLive) return;
+  window.__taskLive = true;
+  function fmtTimes(root) {
+    root.querySelectorAll('time[datetime]').forEach(function (el) {
+      var m = window.moment(el.getAttribute('datetime'));
+      if (m.isValid()) el.textContent = m.format('MMM D, h:mm a');
+    });
+  }
+  function refresh() {
+    fetch('/ui/task/{{.ID}}?fragment=1')
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+      .then(function (html) {
+        var d = document.createElement('div');
+        d.innerHTML = html;
+        var m = d.querySelector('main');
+        if (!m || !document.querySelector('main')) return;
+        m.querySelectorAll('script').forEach(function (s) { s.remove(); });
+        document.querySelector('main').replaceWith(m);
+        fmtTimes(document);
+      })
+      .catch(function () {});
+  }
+  var es = new EventSource('/ui/events');
+  ['tick', 'op.progress', 'op.done', 'approval.requested', 'approval.reminder', 'approval.decided'].forEach(function (t) {
+    es.addEventListener(t, refresh);
+  });
+  es.onmessage = refresh;
+})();
+</script>
+{{end}}
+</main>
+{{end}}

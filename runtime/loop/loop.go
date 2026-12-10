@@ -31,6 +31,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/fixmem"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lifecycle"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
@@ -61,12 +62,30 @@ type Deps struct {
 	Devices  map[string]DeviceSet // device id -> set; empty = the legacy single Engine/Slots
 	Runner   *ops.Runner
 	Registry *ops.Registry
+	// ReviewEngine and ReviewSlots are the review backend (card
+	// l1-6-review-engine): a review child (Spec.IsReview) or a fix
+	// child (Spec.IsReviewFix) ticks on this engine and these slots
+	// when both are set and ReviewEngine.Health reports it serving, so
+	// a review runs on a different model than the build it judges.
+	// Both nil (the default) means review work runs on the primary
+	// Engine/Slots pair, as before; a review job whose review engine
+	// is unhealthy falls back to the primary for that tick — the
+	// review still runs, in a fresh context, on the same model. The
+	// two belong together: ReviewSlots is the slot manager built on
+	// ReviewEngine, so the snapshot fingerprints each manager compares
+	// are that engine's own Info and a review snapshot never restores
+	// into the primary's slots.
+	ReviewEngine engine.Engine
+	ReviewSlots  *slot.Manager
 	// Rules is the permission set the loop consults before every op
 	// (card ELR-107): perm.Decide runs the call, refuses it, or parks it
 	// for an approval. Empty rules leave the workspace and guard checks
 	// as the only gate.
-	Rules  perm.Rules
-	Store  *agentjob.Store
+	Rules perm.Rules
+	Store *agentjob.Store
+	// Memory is the fix-memory record store (card L2.2): nil = the loop
+	// keeps no memory and injects no hints.
+	Memory *fixmem.Store
 	Config config.Config
 	// Params carries the preemption rules chatPreempt consults to take a
 	// slot back from a running tick (card m5-5e). A zero value — in
@@ -78,7 +97,12 @@ type Deps struct {
 	// same inputs the loop orders by. A zero value — in particular a nil
 	// Priorities map — means no priorities: every class counts base 0,
 	// and the order is the ready age.
-	Sched   sched.Params
+	Sched sched.Params
+	// Rates is the measured-rate table the loop feeds (card L3.6): after
+	// every chat stream it runs, the serving model's measured tokens per
+	// second land here via Note. nil = no recording; callers that do not
+	// set it are unchanged.
+	Rates   *sched.Rates
 	Now     func() time.Time
 	Metrics *Metrics
 	// Redact scrubs secrets from a finished op's output and error
@@ -101,6 +125,26 @@ type Deps struct {
 	// of the files cannot change a running task's prefix. nil = the
 	// prompt starts with the fixed system message, as before.
 	Instructions func(workdir string) (string, error)
+
+	// ReviewInstructions builds the reviewer's instruction text (card
+	// l1-7-review-instructions) that opens a review child's (Spec.
+	// IsReview) or a fix child's (Spec.IsReviewFix) conversation as its
+	// first system message — the reviewer's own rules (the verdict
+	// protocol and the house rules of the worktree), instead of the
+	// builder's instruction text from Instructions. The loop calls it
+	// once per review job and keeps the result with it, so a later edit
+	// of the files cannot change a running review's prefix. nil = review
+	// work runs with the normal Instructions, as before.
+	ReviewInstructions func(workdir string) (string, error)
+
+	// Catalog returns the capability catalog text the router's brain
+	// classify (card m9-4g, M9.4g) puts in its prompt at the first tick
+	// of an ambiguous job — the `jarvis-mq caps` listing, one line per
+	// capability. cmd/loopd wires a default that runs the tool and
+	// returns "" when it fails; a nil Catalog means the classify step
+	// is not wired (tests, loopctl) and the tick never asks the brain
+	// to classify.
+	Catalog func() string
 
 	// Hooks runs the .claude/settings.json hook commands a tick
 	// triggers (card ELR-132, M4.9c): a PreToolUse hook may stop a tool
@@ -145,7 +189,13 @@ type Deps struct {
 // the job in that tick: set with inTick and cleared with it, so
 // TickJob reports who is ticking and WaitTickEnd can wait for it to end.
 type Loop struct {
-	deps Deps
+	// modelMu guards modelID: the cached ID of the model the serving
+	// engine reports (card L3.6). Resolved lazily via deps.Engine.Info
+	// on the first use; on an Info error the ID stays "" and recording
+	// is skipped until Info succeeds.
+	modelMu sync.Mutex
+	modelID string
+	deps    Deps
 
 	mu         sync.Mutex
 	ready      []string
@@ -178,13 +228,16 @@ type Loop struct {
 	// mu; consumed by afterEditCheck.
 	afterEdits map[string]bool
 
-	// instrMu guards instrText: the instruction text (card ELR-130)
-	// computed once per job and stored with it, so a later edit of an
-	// instruction file cannot change a running task's prefix — the
-	// prefix stays byte-identical and the engine's prompt cache holds.
-	// A job that has not been prompted yet is simply absent.
-	instrMu   sync.Mutex
-	instrText map[string]string
+	// instrMu guards instrText and reviewInstrText: the instruction text
+	// (card ELR-130) and the reviewer's instruction text (card
+	// l1-7-review-instructions), each computed once per job and stored
+	// with it, so a later edit of an instruction file cannot change a
+	// running task's prefix — the prefix stays byte-identical and the
+	// engine's prompt cache holds. A job that has not been prompted yet
+	// is simply absent.
+	instrMu         sync.Mutex
+	instrText       map[string]string
+	reviewInstrText map[string]string
 
 	// preemptMu guards preempt, ticking and swaps: the cancel function
 	// of each job whose tick is in its model round (card M5.3e). The
@@ -248,6 +301,23 @@ func (l *Loop) backendFor(model string) (engine.Engine, *slot.Manager) {
 		}
 	}
 	return l.deps.Engine, l.deps.Slots
+}
+
+// reviewBackend resolves the engine and slot manager pair a review child
+// ticks on (card l1-6-review-engine): the configured review backend when
+// the loop has one — ReviewEngine and ReviewSlots both set — and
+// ReviewEngine.Health reports it ready to serve. It returns nil, nil when
+// review work runs on the primary pair: no review backend configured, or
+// the review engine unhealthy. The health gate is per tick, so a review
+// engine that recovers serves the next review without a restart.
+func (l *Loop) reviewBackend(ctx context.Context) (engine.Engine, *slot.Manager) {
+	if l.deps.ReviewEngine == nil || l.deps.ReviewSlots == nil {
+		return nil, nil
+	}
+	if l.deps.ReviewEngine.Health(ctx) != nil {
+		return nil, nil
+	}
+	return l.deps.ReviewEngine, l.deps.ReviewSlots
 }
 
 // Preempt cancels jobID's running tick with cause ErrPreempted (card
@@ -736,7 +806,9 @@ func (l *Loop) acceptancePass(jobID string) error {
 		return err
 	}
 	l.emitTaskDone(jobID, j, agentjob.Done)
-	return nil
+	// Card L1.4 (l1-4-queue-review): the task is done — queue its review
+	// child (idempotent; a no-op while the review loop is disabled).
+	return l.onJobDone(jobID)
 }
 
 // emitTaskDone publishes the task.done loop event (card m9-2a) for a job
@@ -1203,4 +1275,28 @@ func (l *Loop) IdleWhileReady() time.Duration {
 		d += l.deps.Now().Sub(l.readySince)
 	}
 	return d
+}
+
+// servingModelID returns the cached ID of the model the serving engine
+// reports (card L3.6). The ID is resolved lazily — on the first call
+// that needs it — via deps.Engine.Info; while Info has not succeeded the
+// ID stays "", callers skip recording, and the next call retries.
+func (l *Loop) servingModelID() string {
+	l.modelMu.Lock()
+	id := l.modelID
+	l.modelMu.Unlock()
+	if id != "" {
+		return id
+	}
+	info, err := l.deps.Engine.Info(context.Background())
+	if err != nil || info.ID == "" {
+		return ""
+	}
+	l.modelMu.Lock()
+	if l.modelID == "" {
+		l.modelID = info.ID
+	}
+	id = l.modelID
+	l.modelMu.Unlock()
+	return id
 }

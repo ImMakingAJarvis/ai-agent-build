@@ -31,7 +31,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	ch, cancel := b.Subscribe()
+	// The subscriber's identity (card m9-6b) is not part of the stream;
+	// the broker tracks it for Subs() and the Connections page.
+	_, ch, cancel := b.Subscribe()
 	defer cancel()
 	for {
 		select {

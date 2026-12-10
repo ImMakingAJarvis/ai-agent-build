@@ -112,7 +112,8 @@ type Spec struct {
 
 	// Tags is an open set of job-level markers (job.json "tags"). Tags with
 	// built-in semantics: TagNightly (NoBrakes nightly gate), TagPhoto
-	// (brain-swap photo window), TagIGPUDirect (the owner's !igpu jobs).
+	// (brain-swap photo window), TagIGPUDirect (the owner's !igpu jobs),
+	// TagReview / TagReviewFix (review-loop children, L1).
 	Tags []string `json:"tags,omitempty"`
 
 	// WaitOn and WaitUntil describe the job's current wait, set by Store.
@@ -229,6 +230,17 @@ const TagNeedsBrain = "needs-brain"
 // one summary) instead of failing the job.
 const TagLongLived = "long-lived" // the job's conversation may outlive one context window
 
+// TagReview marks a job as a review child in the review loop (L1): when a
+// driver:loop task finishes, the loop queues a fresh-context review on
+// another model when one is configured and healthy; its verdict (approve /
+// request_changes / escalate) drives the loop.
+const TagReview = "review"
+
+// TagReviewFix marks a job as a fix child: queued on the same worktree and
+// branch after a request_changes verdict; when it finishes, a new review
+// round follows.
+const TagReviewFix = "review-fix"
+
 // HasTag reports whether the spec carries tag.
 func (sp Spec) HasTag(tag string) bool {
 	for _, t := range sp.Tags {
@@ -242,6 +254,19 @@ func (sp Spec) HasTag(tag string) bool {
 // IsLongLived reports whether the spec carries the long-lived tag.
 func (sp Spec) IsLongLived() bool {
 	return sp.HasTag(TagLongLived)
+}
+
+// IsReview reports whether the spec carries the review tag (a review-loop
+// child). A fix child (TagReviewFix) is not itself a review: the loop tells
+// review children and fix children apart by tag.
+func (sp Spec) IsReview() bool {
+	return sp.HasTag(TagReview)
+}
+
+// IsReviewFix reports whether the spec carries the review-fix tag (the fix
+// child queued after a request_changes verdict).
+func (sp Spec) IsReviewFix() bool {
+	return sp.HasTag(TagReviewFix)
 }
 
 // WaitReason values for State.WaitReason (ELR M1.2a): what a waiting job
@@ -600,6 +625,28 @@ func (s *Store) SetDriver(id, driver string) error {
 		return err
 	}
 	j.Driver = driver
+	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+}
+
+// SetRouting records the router's decision on the job's spec (capability
+// and want_model) - the persistence behind the brain's classify answer
+// (card m9-4e), so later steps see what the item is without asking again.
+// An empty argument leaves that field untouched. It rewrites the job's spec
+// (job.json) and leaves its state untouched.
+func (s *Store) SetRouting(id, capability, wantModel string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if capability != "" {
+		j.Capability = capability
+	}
+	if wantModel != "" {
+		j.WantModel = wantModel
+	}
 	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
 }
 

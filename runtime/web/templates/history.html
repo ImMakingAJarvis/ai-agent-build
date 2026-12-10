@@ -1,0 +1,56 @@
+{{define "content"}}
+<main>
+<section id="history"><h2>Finished jobs</h2>
+<form method="get" action="/ui/history"><label>show <input type="number" name="limit" min="1" max="200" step="1" value="{{.Limit}}" aria-label="limit"> jobs</label> <button type="submit">go</button></form>
+{{if .APIError}}<div class="banner" id="api-error">History data unavailable: {{.APIError}}</div>{{else}}
+{{if .Jobs}}<table>
+<thead><tr><th>Id</th><th>Title</th><th>State</th><th>Driver</th><th>Finished</th><th></th></tr></thead>
+<tbody>
+{{range .Jobs}}<tr>
+  <td class="mono"><a href="/ui/task/{{.ID}}">{{.ID}}</a></td>
+  <td>{{.Title}}</td>
+  <td><span class="tag {{if eq .Status "done"}}ok{{else if eq .Status "failed"}}bad{{end}}">{{.Status}}</span></td>
+  <td>{{if .Driver}}<span class="mono">{{.Driver}}</span>{{else}}—{{end}}</td>
+  <td>{{if .Finished}}<time datetime="{{.Finished}}">{{.Finished}}</time>{{else}}—{{end}}</td>
+  <td><a href="/ui/task/{{.ID}}">open</a></td>
+</tr>{{end}}
+</tbody>
+</table>{{else}}
+<p class="note" id="no-history">No finished jobs yet — done and failed jobs land here, newest first.</p>
+{{end}}
+<p class="note">Showing the {{.Limit}} most recent finished jobs; each row links to the task page for the full conversation, ops log and approvals.</p>
+{{end}}
+</section>
+</main>
+<script>
+(function () {
+  // Card m9-6g: re-fetch the fragment on any event and swap <main>.
+  // The page works without this script — it only refreshes. The fetch
+  // keeps the current ?limit= so a re-render shows the same window.
+  if (!window.EventSource || window.__historyLive) return;
+  window.__historyLive = true;
+  var qs = window.location.search.replace(/^\?/, '');
+  if (qs.indexOf('fragment') !== -1) qs = '';
+  function refresh() {
+    fetch('/ui/history?fragment=1' + (qs ? '&' + qs : ''))
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+      .then(function (html) {
+        var d = document.createElement('div');
+        d.innerHTML = html;
+        var m = d.querySelector('main');
+        if (!m || !document.querySelector('main')) return;
+        m.querySelectorAll('script').forEach(function (s) { s.remove(); });
+        document.querySelector('main').replaceWith(m);
+        m.querySelectorAll('time[datetime]').forEach(function (el) {
+          var tm = window.moment(el.getAttribute('datetime'));
+          if (tm.isValid()) el.textContent = tm.format('MMM D, h:mm a');
+        });
+      })
+      .catch(function () {});
+  }
+  var es = new EventSource('/ui/events');
+  es.addEventListener('tick', refresh);
+  es.onmessage = refresh;
+})();
+</script>
+{{end}}

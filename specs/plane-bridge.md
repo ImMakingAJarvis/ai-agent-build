@@ -14,24 +14,35 @@ depends_on:
   - to: plane
     why: "webhooks in, API calls out (bot session for webhook management)"
   - to: rabbitmq
-    why: "publishes planetask events (plane.<item>.<action>) to the events exchange; the runtime's planein consumer applies them"
+    why: "every board effect is published as a planetask event (events exchange → plane.inbound, consumed by loopd)"
 ---
 
 ## Purpose
 
-The board → queue path. Receives HMAC-verified Plane webhooks for every
-project in `PLANE_PROJECTS` and runs a catch-up sync on start. Since
-M9.2g the bridge holds no job store and never ingests directly: a board
-change becomes one planetask event on the events exchange
-(`plane.<item>.<action>`), which the runtime's planein consumer applies
-to the internal task. The bridge's effects: create (a Planning card
-whose assignee maps to a planner model, or an epic with a `plan:` label
-in Backlog), schedule (a sub-item in Ready; executor = assignee's model
-→ `model:` label → registry `default_split_executor`, else Blocked),
-cancel (a move to Cancelled), update (a human comment on a watched
-item). UI-side moves and courtesy comments still happen here.
+The board → events path (ELR M9.2: Plane is an event-synced UI, not the
+source of truth and not on the hot path). Receives HMAC-verified Plane
+webhooks for every project in `PLANE_PROJECTS`, runs a catch-up sync on
+start, and turns every board effect into one **planetask event** on the
+events exchange (`internal/planetask`): routing key
+`plane.<item-or-plan>.<action>`, action `create|schedule|update|cancel`.
+The bridge holds no job-store writer and no job queue — loopd's planein
+consumer (queue `plane.inbound`, bound `plane.#`) applies the events:
+`create`/`schedule` ingest the plan/run job and publish it to the plan
+or location lane (a run card with no `model:` label falls back to the
+registry's `default_split_executor`, owner knob, `config/models.yaml`),
+`update` appends comments to the job's message log, `cancel` parks it.
+UI-side moves — a card in Planning, approve to Ready, Blocked, comments
+— remain direct Plane writes (the outbox syncer below), not events.
 Keeps `plan:`/`model:`/`run:` labels in step with `config/models.yaml`
 and posts fit-check comments.
+
+Echo guard, three layers, so the loop's own writes never feed back: the
+bridge drops webhooks authored by the bot (`isBot`), skips comments
+carrying the shared `plane-sync: ` prefix (`planetask.CommentPrefix`),
+and the planein consumer dedupes on the stable job id
+`plane-<trigger>-<item>`. A broker outage is non-fatal: publishes
+retry, the connection is watched, and the catch-up sync republishes the
+board effects missed while the bridge was down.
 
 Workspace member sync runs on every start and every catch-up tick but
 is incremental (`planeepic.MemberSyncer`): it sweeps only when the
@@ -74,8 +85,9 @@ other way round).
   not scraped yet).
 - Board outbox `~/.local/share/jarvis/board-outbox/` (writers: the
   `jarvis-board` CLI, boardnote).
-- Publishes planetask events (`plane.<item>.<action>`) to the
-  RabbitMQ `events` topic exchange.
+- Publishes planetask events to the events exchange (topic), bound to
+  the durable `plane.inbound` queue consumed by loopd's planein
+  consumer; the bridge publishes no jobs and writes no store.
 
 ## Configuration
 

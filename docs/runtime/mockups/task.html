@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Task (mock-up)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="mock.css"></head><body>
+<header><h1>Task</h1>
+<nav><a href="overview.html">Overview</a><a href="connections.html">Connections</a><a href="plugins.html">Plugins</a><a href="task.html">Task</a><a href="models.html">Models</a><a href="config.html">Config</a><a href="secrets.html">Secrets</a><a href="history.html">History</a><a href="waiting.html">Waiting</a></nav>
+<span class="stamp">MOCK-UP, sample data &middot; as of <time datetime="2026-12-09T18:05:12-08:00">Dec 9, 6:05 PM</time></span></header>
+<main>
+<section id="job"><h2>Job</h2><div class="slot">
+<div class="job">elr-m9-5f-approval-flow</div>
+<div>Wire the approval gate to the MCP approve tool</div>
+<div>State <span class="tag warn">waiting</span> &middot; class <span class="tag">build</span> &middot; priority <b>60</b></div>
+<div class="note">created <time datetime="2026-12-09T17:12:40-08:00">Dec 9, 5:12 PM</time> &middot; driver local &middot; slot 0</div>
+</div></section>
+<section id="conversation"><h2>Conversation</h2>
+<div class="mono" style="max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:8px">
+<div><span class="note"><time datetime="2026-12-09T17:12:44-08:00">17:12:44</time></span> assistant: reading docs/event-driven.md, section "Reviewer flow" &hellip;</div>
+<div><span class="note"><time datetime="2026-12-09T17:13:02-08:00">17:13:02</time></span> tool: Read specs/loopd.md (412 lines)</div>
+<div><span class="note"><time datetime="2026-12-09T17:20:31-08:00">17:20:31</time></span> assistant: the approve tool needs a hash from the pending approval &mdash; checking cmd/loopd/mcp.go</div>
+<div><span class="note"><time datetime="2026-12-09T17:41:09-08:00">17:41:09</time></span> system: job parked &mdash; waiting on approval <span class="mono">apr-7f3a9c</span></div>
+</div>
+<p class="note">Live tail over <span class="mono">/ui/events</span>; the page scrolls as entries land.</p></section>
+<section id="ops"><h2>Operations</h2><table>
+<tr><th>Time</th><th>Op</th><th>Target</th><th>Result</th></tr>
+<tr><td><time datetime="2026-12-09T17:12:41-08:00">5:12:41 PM</time></td><td>claim</td><td class="mono">elr-m9-5f-approval-flow</td><td><span class="tag ok">ok</span></td></tr>
+<tr><td><time datetime="2026-12-09T17:12:43-08:00">5:12:43 PM</time></td><td>spawn</td><td class="mono">slot 0 &middot; chat</td><td><span class="tag ok">ok</span></td></tr>
+<tr><td><time datetime="2026-12-09T17:41:09-08:00">5:41:09 PM</time></td><td>park</td><td class="mono">approval apr-7f3a9c</td><td><span class="tag warn">waiting</span></td></tr>
+</table></section>
+<section id="approvals"><h2>Approvals</h2>
+<div class="alert">This job is waiting on approval <span class="mono">apr-7f3a9c</span> &mdash; asked <time datetime="PT24M">24 min</time> ago</div>
+<table>
+<tr><th>Hash</th><th>Request</th><th>Asked</th><th>Action</th></tr>
+<tr><td class="mono">apr-7f3a9c</td><td>add secret <span class="mono">Claude-API-Key-9152027</span> via MCP</td><td><time datetime="PT24M">24 min</time></td><td><button type="button">Approve</button> <button type="button">Deny</button></td></tr>
+</table>
+<p class="note">Buttons post the decision to loopd; the decision is also logged in the ops table above.</p></section>
+</main></body></html>

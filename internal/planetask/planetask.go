@@ -31,6 +31,15 @@ const (
 	ActionCancel   Action = "cancel"
 )
 
+// CommentPrefix marks every comment the plane-sync listener posts on
+// Plane (M9.2j, the echo guard). The listener writes as the bot, so the
+// bridge's isBot drops its write webhooks; the prefix is the second layer
+// — the bridge's comment-webhook filter and replanComments skip prefixed
+// comments — and the consumer's plane-<trigger>-<item> job-id dedupe is
+// the third. It lives here so the bridge (internal/bridge) and the
+// listener (internal/planesync) share one literal.
+const CommentPrefix = "plane-sync: "
+
 // Event is one planetask event: one Plane change, or one plan task.
 // ItemID names the Plane item the event is about; when it is empty the
 // event is a plan task (PlanID set) and publishes under the subject

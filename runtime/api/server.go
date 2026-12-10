@@ -19,6 +19,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/secrets"
 )
 
 // Deps is what the Server needs to serve the read side (M4.1b) and the
@@ -91,6 +92,21 @@ type Deps struct {
 	// runtime/loop — cmd/loopd adapts loop.Loop to it (card m6-2k).
 	// nil answers 503 on the suspend, resume and state routes.
 	Suspender Suspender
+	// History is the finished-jobs feed (card m9-6c): GET /v1/history
+	// answers the most recent done and failed jobs, at most the requested
+	// limit. cmd/loopd wires it to HistoryFromStore over the job store;
+	// nil answers 503.
+	History func(limit int) (History, error)
+	// Conns is the topology feed (card m9-6d): GET /v1/connections
+	// answers the hook's nodes and edges snapshot. cmd/loopd wires it
+	// (card m9-6e); nil answers just the loopd node.
+	Conns func() Conns
+	// ConfigPath is the loopd config file the API serves and replaces
+	// (card m9-6i): GET /v1/config answers its contents with a
+	// parse-and-validate verdict, POST /v1/config replaces it once the
+	// posted yaml parses and validates. cmd/loopd passes the path the
+	// config was loaded from; empty answers 503 on both routes.
+	ConfigPath string
 	// PublishEvent emits a loop event for a task the API created or
 	// touched (card m9-2a): handleCreateTask publishes
 	// "task.submitted" with the task's title, handleAddMessage
@@ -99,6 +115,11 @@ type Deps struct {
 	// when the broker is configured, the durable loop.events queue);
 	// nil emits nothing.
 	PublishEvent func(typ, jobID string, data map[string]string)
+
+	// Secrets is loopd's secrets store (card m9-6l): the /v1/secrets
+	// routes list, add and remove through it, and never return a value.
+	// Nil means the store is not wired — the routes then answer 503.
+	Secrets *secrets.Store
 }
 
 // Server is loopd's HTTP server: the read and write sides of the API
@@ -152,6 +173,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/overview", s.handleOverview)
 	mux.HandleFunc("GET /v1/waiting", s.handleWaiting)
 	mux.HandleFunc("GET /v1/queue", s.handleQueue)
+	mux.HandleFunc("GET /v1/history", s.handleHistory)
+	mux.HandleFunc("GET /v1/connections", s.handleConnections)
+	mux.HandleFunc("GET /v1/config", s.handleGetConfig)
+	mux.HandleFunc("POST /v1/config", s.handlePostConfig)
+	mux.HandleFunc("GET /v1/secrets", s.handleListSecrets)
+	mux.HandleFunc("POST /v1/secrets", s.handleAddSecret)
+	mux.HandleFunc("DELETE /v1/secrets/{name}", s.handleRemoveSecret)
 	mux.HandleFunc("POST /v1/queue/order", s.handleQueueOrder)
 	mux.HandleFunc("DELETE /v1/queue/order", s.handleQueueClear)
 	mux.HandleFunc("POST /v1/chat", s.handleChat)

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Config (mock-up)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="mock.css"></head><body>
+<header><h1>Config</h1>
+<nav><a href="overview.html">Overview</a><a href="connections.html">Connections</a><a href="plugins.html">Plugins</a><a href="task.html">Task</a><a href="models.html">Models</a><a href="config.html">Config</a><a href="secrets.html">Secrets</a><a href="history.html">History</a><a href="waiting.html">Waiting</a></nav>
+<span class="stamp">MOCK-UP, sample data &middot; as of <time datetime="2026-12-09T18:05:12-08:00">Dec 9, 6:05 PM</time></span></header>
+<main>
+<section id="config"><h2>loopd.yaml</h2>
+<form>
+<textarea rows="16" spellcheck="false" style="width:100%;font-family:monospace;font-size:13px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px">listen: 127.0.0.1:9110
+token_file: ~/.config/loopd/token
+engine:
+  url: 127.0.0.1:11434
+  slot: chat
+workspace:
+  dir: ~/ai-agent-build
+  branch: epics/ELR-1
+store:
+  path: state/loopd.db
+events:
+  keep: 500
+tls:
+  enabled: false
+  cert_file: ""
+  key_file: ""</textarea>
+<p><button type="submit">Save</button> <span class="note">Changes apply on restart &mdash; loopd re-reads this file at startup only.</span></p>
+</form>
+<p class="note">The token itself is not shown here; it lives in the token file (see <a href="secrets.html" style="color:inherit">Secrets</a> for the write-only store). Saving validates the YAML but does not hot-reload the running loopd.</p></section>
+</main></body></html>

@@ -36,7 +36,8 @@ temporary auto-delete ones the CLI creates to `tail` an exchange.
 | `dead` | dead letters from `flow.*`/`cap.*`: rejected (nack without requeue after the `MaxAttempts` budget) or expired (TTL), each carrying an `x-death` header (reason, queue, count, time) | nobody consumes it — the dashboard's Dead Letters section reads it and offers requeue / drop | — | — |
 | `loop.events` | runtime events for jobs with driver loop (tool finished, user message, approval decided, cancel); a consumer acks only after the effect is on disk | loopd (`internal/queue.ConsumeLoopEvents`); published by loopd and its operation runner | — | `jarvis.dlx` |
 | `plane.sync` | the plane-sync listener's own durable copy of the loop-event fan-out (bound `loop.events.#`): the outward syncer that writes the task lifecycle (task.submitted / task.ready / task.done / user.message) to Plane (ELR-1 M9.2) consumes its own queue, so it never steals deliveries from `loop.events` | plane-sync (`EnsurePlaneSyncQueue` / `ConsumePlaneSync`); published by loopd via the `tasks` exchange | — | `jarvis.dlx` |
-| `events` (topic) | lifecycle events: `job.<capability>.<started\|progress\|done\|failed>`, `agent.<job-id>.<yielded\|woken\|resumed>`, `window.<opened\|closed>`, `lease.<granted\|released\|denied>`, `stream.<started\|stopped>` | publishers: worker (the jobs it runs), task-runner (`job.run_task.*`), agent-run (`agent.*`), resourced (`window.*`, `lease.*`, `stream.*`); declared by `definitions.json` + `EventPublisher` | — | — |
+| `events` (topic) | lifecycle events: `job.<capability>.<started\|progress\|done\|failed>`, `agent.<job-id>.<yielded\|woken\|resumed>`, `window.<opened\|closed>`, `lease.<granted\|released\|denied>`, `stream.<started\|stopped>`, `plane.<item-or-plan>.<action>` (the planetask family: action `create\|schedule\|update\|cancel` — board effects from plane-bridge, plan events from the plan pipeline; ELR M9.2) | publishers: worker (the jobs it runs), task-runner (`job.run_task.*`), agent-run (`agent.*`), resourced (`window.*`, `lease.*`, `stream.*`), plane-bridge + planworker (`plane.*` via `internal/planetask`); declared by `definitions.json` + `EventPublisher` | — | — |
+| `plane.inbound` | the inward leg of M9.2: durable queue bound to the `events` exchange on `plane.#` — planetask events (`plane.<item-or-plan>.<action>`) published by plane-bridge (webhooks + catch-up) and the plan pipeline, applied by loopd's planein consumer (ingest/publish plan + run jobs, append comments, cancel), idempotent on the stable job id `plane-<trigger>-<item>` | loopd (`EnsurePlanetaskInboundQueue` / `ConsumePlanetaskInbound`); published via `internal/planetask` | — | `jarvis.dlx` |
 | `jarvis.dlx` (fanout) | the dead-letter exchange — fanout, so every dead letter lands on its single bound queue, `dead` | `EnsureDLX` (called from every `flow.*`/`cap.*` declare and dead-letter operation) | — | — |
 
 Notes:
@@ -59,7 +60,7 @@ Notes:
   queue declares without a binding (its Result arrives by name, through
   the request's `reply_to`). They carry the DLX argument
   (`x-dead-letter-exchange=jarvis.dlx`) — as do `loop.events`,
-  `plane.sync` and `sched.*` — while the worker- and location-owned
+  `plane.sync`, `plane.inbound` and `sched.*` — while the worker- and location-owned
   queues do not: a
   message the worker nacks there is dropped and logged, and the
   dead-letter guarantee (invariant 9) covers the DLX queues.

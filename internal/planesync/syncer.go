@@ -19,14 +19,16 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planetask"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
 // CommentPrefix marks every comment the listener posts on Plane, so the
 // plane-bridge inbound filter skips it (echo guard: the listener writes as
-// the bot, and its comments carry this prefix). m9-2j moves it to
-// internal/planetask.
-const CommentPrefix = "plane-sync: "
+// the bot, and its comments carry this prefix). The constant lives in
+// internal/planetask (m9-2j) so the bridge and the listener share one
+// literal; this alias keeps the package's existing references working.
+const CommentPrefix = planetask.CommentPrefix
 
 // Plane state names the listener moves items to (card m9-2c), and the
 // task.done payload status value that means the task failed (anything else

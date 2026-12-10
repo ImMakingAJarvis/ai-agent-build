@@ -660,21 +660,6 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
 
 ## C1 — run_task execution loop + task-runner service (2026-11-03)
 
-- **Harness choice: Aider** (not OpenHands). Aider is a single Python CLI
-  pointed at any OpenAI-compatible endpoint (`--openai-api-base`) that
-  edits files on disk; OpenHands is a full agent server (runtime, browser,
-  event loop) — more moving parts for a loop where the runner already owns
-  git, the acceptance check, retries and board state. Aider runs from a
-  venv at `~/.local/share/task-runner/venv` (CPython 3.12 — aider does not
-  install on the system's Python 3.14) and the runner execs its `aider`
-  binary directly (`internal/taskrunner/harness.go`).
-- **Endpoint/model resolution:** the local engines serve the GGUF file
-  path, not the registry id, as the model name, so the harness asks the
-  endpoint's `/v1/models` and requires exactly one model — the runner must
-  know which model it is paying the box's VRAM for. The default endpoint is
-  `http://localhost:11434/v1` (the brain — the registry's only executor at
-  C1 time; a second local executor with a different endpoint needs the
-  `Aider.Endpoint` field set per model).
 - **Host service, not a container:** `cmd/task-runner`
   (`systemd/task-runner.service`, `/usr/local/bin/task-runner`) is the
   only consumer of the location queues (`jobs.gpu`/`jobs.cpu`/`jobs.igpu`).

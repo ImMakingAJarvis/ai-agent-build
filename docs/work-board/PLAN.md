@@ -99,7 +99,7 @@ Each Ready sub-item becomes one queue job, and the Go worker runs it with a fres
 1. Pick the next card whose dependencies are all Done.
 2. Create branch `epic-<id>/task-<n>` from the epic branch.
 3. Build context: `PLAN.md`, `NOTES.md`, the task card, and only the files the card lists.
-4. Executor model edits files, using an existing harness (Aider or OpenHands pointed at the local endpoint) instead of a custom edit format.
+4. Executor model edits files, running as a loopd runtime task (POST /v1/tasks with the card's worktree as the workspace, polled to done) instead of a custom edit format.
 5. Run the card's acceptance check plus the build and lint.
 6. Pass: commit, merge into the epic branch, move the card to Done, append a one-line note to `NOTES.md`.
 7. Fail: feed the errors back and retry, up to 3 attempts. After that, escalate once to the planner or a cloud model. Still failing: move the card to Blocked and ask you on Discord.
@@ -150,7 +150,7 @@ Run these in order, one per fresh context, with each ending in a commit and its 
 
 ## Open decisions
 
-- [ ] Which harness for task edits: Aider, OpenHands, or a custom loop in the Go worker?
+- [x] Which harness for task edits? — Answered: a loopd runtime task (cards m9-3a..e); the old edit harness is gone.
 - [ ] Cloud spend cap per epic, and whether cloud escalation needs your OK each time.
 - [ ] Does the Flash Next MoE fit well enough with RAM offload to be worth the swap time, versus planning with the 27B and reviewing in the cloud? Phase D answers this with real numbers.
 - [ ] Should the planner be allowed to create sub-epics for very large work, or always stop at tasks?

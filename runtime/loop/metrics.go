@@ -89,6 +89,10 @@ type Metrics struct {
 	// summarized: the oldest messages replaced by one summary so a
 	// long-lived job continues in a smaller context (card m8-3e).
 	CompactionsTotal prometheus.Counter
+	// ModelTokensPerSecond is the measured tokens per second the sched
+	// rate table holds for each model, keyed by model ID; the loop sets
+	// it from the table after every recorded stream (card L3.6).
+	ModelTokensPerSecond *prometheus.GaugeVec
 }
 
 // NewMetrics builds and registers the loop's collectors on a fresh
@@ -171,6 +175,10 @@ func NewMetrics() (*Metrics, *prometheus.Registry) {
 			Name: "loopd_compactions_total",
 			Help: "Long-lived conversations the loop compacted: the oldest messages replaced by one summary.",
 		}),
+		ModelTokensPerSecond: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "runtime_model_tokens_per_second",
+			Help: "Measured tokens per second per model, from the sched rate table (card L3.6).",
+		}, []string{"model"}),
 	}
 	m.reg.MustRegister(
 		m.IdleWhileReadySeconds, m.TicksTotal, m.TickSeconds,
@@ -179,7 +187,7 @@ func NewMetrics() (*Metrics, *prometheus.Registry) {
 		m.ChatTotal, m.ChatWaitSeconds, m.ChatPreemptTotal,
 		m.ModelSuspended, m.SuspendSeconds,
 		m.SuspendPreemptionsTotal, m.SuspendSnapshotsTotal,
-		m.CompactionsTotal,
+		m.CompactionsTotal, m.ModelTokensPerSecond,
 	)
 	return m, m.reg
 }
@@ -293,4 +301,14 @@ func (m *Metrics) countCompaction() {
 		return
 	}
 	m.CompactionsTotal.Inc()
+}
+
+// setModelRate mirrors one model's measured tokens per second from the
+// sched rate table into the gauge (card L3.6), called after each
+// recorded stream. A nil receiver records nothing.
+func (m *Metrics) setModelRate(model string, tps float64) {
+	if m == nil {
+		return
+	}
+	m.ModelTokensPerSecond.WithLabelValues(model).Set(tps)
 }

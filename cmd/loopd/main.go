@@ -9,13 +9,16 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -30,21 +33,28 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/approver"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planein"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/moe"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/fixmem"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/hooks"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/instructions"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lease"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ledger"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lock"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/loop"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/mcp"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/repomap"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/sched"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/secrets"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/slot"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/snaptier"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/tools"
@@ -103,9 +113,31 @@ type deps struct {
 	// slots is the slot manager (card ELR-125): its Warm map feeds the
 	// overview's slots.
 	slots *slot.Manager
+	// reviewEngine and reviewSlots are the review backend newDeps built
+	// (card L1.8): the engine and slot manager for the cfg.Engines entry
+	// cfg.ReviewModel names. Both nil when ReviewModel is empty — review
+	// children then run on the primary engine and slots above.
+	reviewEngine engine.Engine
+	reviewSlots  *slot.Manager
+	// fixMemory is the fix-memory record store newDeps opened (card
+	// L2.5), handed to the loop as Deps.Memory: nil when the config
+	// leaves fix memory off (fix_memory_enabled false).
+	fixMemory *fixmem.Store
 	// engineURL is the engine's base URL (card ELR-125): the overview's
 	// models come from its /v1/models.
 	engineURL string
+	// eng is the engine newDeps built (card l3-7-wire-docs, L3.7): the
+	// llamacpp client, or the moe adapter wrapping it when the config
+	// declares a MoE split. The loop and the slot manager drive it; the
+	// field is what the daemon keeps the wrapped engine under (and what
+	// the card's test reads the split back from).
+	eng engine.Engine
+	// rates is the per-model measured-rate table (card L3.4, wired by
+	// L3.7): newDeps builds it from config.rate_alpha and hands it to
+	// the loop (Deps.Rates, card L3.6); the overview's models hook reads
+	// it to fill ModelInfo.TPS. Nil in a test-built deps — the models
+	// hook then answers the rate-less shapes as before.
+	rates *sched.Rates
 	// engineState remembers the last failed /v1/models fetch (card
 	// ELR-125): the overview's models hook records it and the alerts hook
 	// reports it as "engine unreachable".
@@ -126,6 +158,28 @@ type deps struct {
 	// and the broker connection opened — otherwise the events stay
 	// SSE-only, exactly as before the card.
 	publishDurable func(jobID, typ, opID string, data map[string]string)
+	// routes is the config's routing table (Config.Routes, card m9-4a):
+	// the submit-time router reads it (card m9-4f) so a stored spec
+	// already carries the routing its tags or keywords decide. Empty
+	// means no routes — every job falls through to the fast classifier
+	// and the defaults, exactly as before the table existed.
+	routes []config.Route
+	// mcpClients holds the external MCP stdio clients newDeps spawned
+	// (card m9-5e): run closes them on shutdown so no server process
+	// loopd started outlives the daemon. Empty when the config lists no
+	// servers or every configured one failed to start.
+	mcpClients []mcp.ToolCaller
+
+	// secrets is loopd's secrets store (card m9-6l): the /v1/secrets
+	// API routes and the Secrets page read, add and remove through it.
+	// Nil when the store could not be opened — the routes then answer
+	// 503 and the page shows its banner.
+	secrets *secrets.Store
+	// sessionTTL is how long a /ui/ login session stays valid (card
+	// m9-6m): the config's loopd.session_hours, handed to web.New with
+	// the bearer token. Zero in a test-built deps — those tests drive
+	// the loopback path, which passes the guard without a session.
+	sessionTTL time.Duration
 }
 
 // publishEvent fans one loop event out to both event streams (card
@@ -282,7 +336,40 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		return deps{}, fmt.Errorf("open store: %w", err)
 	}
 
-	eng := llamacpp.New(cfg.Engine.URL).WithMLock(cfg.Engine.MLock)
+	// The fix-memory store (card L2.5): the file the loop's Deps.Memory
+	// carries, opened beside the agentjob store. nil when the config
+	// turns fix memory off — the loop then keeps no memory and injects
+	// no hints. A store that will not open is fatal at start, like the
+	// agentjob store above.
+	var fixMem *fixmem.Store
+	if cfg.FixMemoryEnabled {
+		fixMem, err = fixmem.Open(filepath.Join(agentjob.DataDir(), "fix-memory.json"))
+		if err != nil {
+			return deps{}, fmt.Errorf("open fix memory: %w", err)
+		}
+	}
+
+	var eng engine.Engine = llamacpp.New(cfg.Engine.URL).WithMLock(cfg.Engine.MLock)
+
+	// The MoE adapter (card l3-1-moe-adapter, wired by L3.7): when the
+	// config declares a MoE split, the engine the daemon drives is the
+	// adapter over the llamacpp client — ExpertOffload on the caps and
+	// the declared split as two ledger entries (put below, once the
+	// unified budget exists). Both parts zero leaves the plain client.
+	// A split moe.New rejects is a config error: newDeps fails and
+	// loopd exits with the message.
+	var moeAdapter *moe.Adapter
+	if cfg.Engine.MoEVramMB > 0 || cfg.Engine.MoERamMB > 0 {
+		moeAdapter, err = moe.New(eng, moe.Split{
+			VramBytes: int64(cfg.Engine.MoEVramMB) << 20,
+			RamBytes:  int64(cfg.Engine.MoERamMB) << 20,
+		})
+		if err != nil {
+			return deps{}, fmt.Errorf("moe split: %w", err)
+		}
+		eng = moeAdapter
+		log.Printf("loopd: moe split vram=%dMB ram=%dMB", cfg.Engine.MoEVramMB, cfg.Engine.MoERamMB)
+	}
 
 	// The loop's private registry, served at /metrics — the same registry
 	// the skeleton already served (card ELR-33) — is built before the
@@ -309,7 +396,17 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	if tiers != nil {
 		ledgerStore = tiers.(*snaptier.Store)
 	}
-	buildLedger(cfg, eng, ledgerStore, metrics, time.Second)
+	memLedger := buildLedger(cfg, eng, ledgerStore, metrics, time.Second)
+	// The MoE split joins the unified budget (card l3-7-wire-docs): with
+	// the ledger wired (memory.cap_mb set) and a declared split, the
+	// adapter's two holders — the VRAM-hot part (Resident, no fallback)
+	// and the RAM-pinned part (Resident, the model file as fallback) —
+	// go in under the model ID the ledger already uses, after the first
+	// successful Info: the engine may still be loading, or in a swap
+	// window, so the wait retries until processCtx ends.
+	if moeAdapter != nil && memLedger != nil {
+		go putMoELedger(processCtx, memLedger, moeAdapter)
+	}
 	log.Printf("loopd: unified memory budget cap=%dMB mlock=%v", cfg.Memory.CapMB, eng.Caps().MLock)
 	if cfg.Memory.LockWeights && !eng.Caps().MLock {
 		log.Printf("loopd: warning: memory.lock_weights is set but the engine is not declared mlocked (engine.mlock): the resident weights are not locked and may page out")
@@ -320,6 +417,36 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		eng,
 		storeJobs{store: store},
 	)
+
+	// The secondary engines (card l1-1-config, wired by L1.8): one
+	// engine and one slot manager per entry of cfg.Engines, each over
+	// its own slots, with OnSave wired to the existing snapshot metric
+	// (SnapshotSaves, loopd_snapshot_saves_total). The pair
+	// cfg.ReviewModel names becomes the loop's review backend (below);
+	// an empty ReviewModel leaves the review pair nil and the review
+	// children run on the primary. cfg.Validate rejects a review_model
+	// that names no entry, so the loopd start path never reaches here
+	// with a mismatch; a config built without Validate simply leaves
+	// the review pair nil.
+	var reviewEng engine.Engine
+	var reviewSlots *slot.Manager
+	for name, def := range cfg.Engines {
+		e := llamacpp.New(def.URL)
+		em := slot.New(
+			slot.Config{
+				Slots:             def.Slots,
+				SnapshotMinTokens: cfg.SnapshotMinTokens,
+				OnSave:            func() { m.SnapshotSaves.Inc() },
+			},
+			e,
+			storeJobs{store: store},
+		)
+		log.Printf("loopd: engine %s at %s with %d slot(s)", name, def.URL, len(def.Slots))
+		if name == cfg.ReviewModel {
+			reviewEng = e
+			reviewSlots = em
+		}
+	}
 
 	// The model registry (card m6-1), loaded the way the worker loads it:
 	// LOOPD_MODELS_FILE, else config/models.yaml. Its devices section (card
@@ -409,6 +536,29 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		}
 	}
 
+	// The planein consumer (card m9-2h): planetask events from the
+	// bridge's webhooks and the plan pipeline land on plane.inbound, and
+	// this consumer applies them — plan and run job ingest + queue
+	// publish, comments into the job message log, cancel. Same gate as
+	// the durable publisher: only with RABBITMQ_URL set and the
+	// connection open; with no broker the runtime simply does not hear
+	// about board changes (the bridge catch-up re-triggers later).
+	if conn != nil && os.Getenv("RABBITMQ_URL") != "" {
+		consumer := planein.New(planein.Config{
+			Conn:          conn,
+			Store:         store,
+			Registry:      modelReg,
+			PlanQueue:     queue.NewPlanPublisher(conn, queue.BackgroundQueue),
+			LocationQueue: queue.NewLocationPublisher(conn),
+			Log:           slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		})
+		go func() {
+			if err := consumer.Run(processCtx); err != nil && processCtx.Err() == nil {
+				log.Printf("loopd: planein consumer stopped: %v", err)
+			}
+		}()
+	}
+
 	// The repo map (M8.6, card m8-6f): the mapper the repo_map tool
 	// serves and the child briefs carry. When repo_map.cache_dir is empty
 	// the per-commit inventory cache lives under the job store root, next
@@ -490,6 +640,30 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 			return l.AttachCapResult(jobID, opID, deadline)
 		},
 	})
+	// The external MCP servers (card m9-5e): every mcp.servers entry is
+	// spawned over stdio, its advertised tools become ops tools prefixed
+	// with the server name, and the clients ride on deps so shutdown
+	// closes them. A server that cannot be spawned, fails the handshake
+	// or fails tools/list is logged and skipped — a dead MCP server never
+	// stops loopd.
+	var mcpClients []mcp.ToolCaller
+	for _, srv := range cfg.MCP.Servers {
+		client, err := mcp.NewStdioClient(srv)
+		if err != nil {
+			log.Printf("loopd: mcp server %s: %v", srv.Name, err)
+			continue
+		}
+		mcpTools, err := mcp.NewAdapter(srv.Name, client).Tools(processCtx)
+		if err != nil {
+			client.Close()
+			log.Printf("loopd: mcp server %s: %v", srv.Name, err)
+			continue
+		}
+		toolList = append(toolList, mcpTools...)
+		mcpClients = append(mcpClients, client)
+		log.Printf("loopd: mcp server %s: %d tool(s) wired", srv.Name, len(mcpTools))
+	}
+
 	reg := ops.NewRegistry(toolList...)
 
 	// The hooks (card ELR-132, M4.9c): the .claude/settings.json of the
@@ -534,9 +708,32 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// would mean "never preempt", so this is what makes chat preemption
 	// possible at all.
 	params := sched.FromConfig(cfg)
+	// The reviewer's instruction text (card l1-7-review-instructions,
+	// wired by L1.8): the instructions.Load pattern over the review
+	// instruction file of the daemon's checkout plus the CLAUDE.md /
+	// AGENTS.md of the review child's own workdir, run through the same
+	// redactor as everything else. The loop calls it once per review job
+	// and keeps the result, so a later edit of the file cannot change a
+	// running review's prefix.
+	reviewFile := filepath.Join(workdir, "runtime", "instructions", "review.md")
+	reviewInstr := func(childWorkdir string) (string, error) {
+		return instructions.Load([]string{reviewFile}, childWorkdir, red)
+	}
+	// The measured-rate table (card L3.4, wired by L3.7): the loop
+	// records every chat stream it runs into it (Deps.Rates, card L3.6)
+	// and the overview's models hook reads it for ModelInfo.TPS. alpha
+	// is config.rate_alpha (default 0.3); NewRates normalizes it.
+	rates := sched.NewRates(cfg.RateAlpha)
 	l = loop.New(loop.Deps{
-		Engine:   eng,
-		Slots:    mgr,
+		Engine: eng,
+		Slots:  mgr,
+		Rates:  rates,
+		// The review backend (card l1-6-review-engine, wired by L1.8):
+		// the engines entry cfg.ReviewModel names, both nil when
+		// ReviewModel is empty — review children then tick on the
+		// primary Engine/Slots pair above.
+		ReviewEngine: reviewEng,
+		ReviewSlots:  reviewSlots,
 		// Devices and ModelReg (card m6-5d) let the loop run a task's model
 		// on the device its registry entry names; empty Devices means every
 		// tick uses the legacy Engine/Slots pair above.
@@ -545,7 +742,10 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		Runner:   runner,
 		Registry: reg,
 		Store:    store,
-		Config:   cfg,
+		// Memory is the fix-memory record store (card L2.5): nil when
+		// fix memory is off, so the loop injects no hints.
+		Memory: fixMem,
+		Config: cfg,
 		// Model is the registry id of the brain the daemon drives
 		// (card m6-2k): its suspend marker in the store gates the
 		// loop's ticks, and the API's /v1/models/{id} routes act on it.
@@ -578,6 +778,15 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 				publishDurable(jobID, typ, "", data)
 			}
 		},
+		// Catalog (card m9-4g, M9.4g): the capability catalog text the
+		// router's brain classify prompts with at the first tick of an
+		// ambiguous job. "" when the toolbox is missing or wedged, so a
+		// failed catalog never blocks a tick.
+		Catalog: defaultCatalog,
+		// ReviewInstructions (card l1-7-review-instructions, wired by
+		// L1.8): the reviewer's own instruction text opens a review or
+		// fix child's conversation instead of the builder's.
+		ReviewInstructions: reviewInstr,
 		// SnapshotWaiting (card m7-2f): the loop tells the tier store
 		// when a job parks on the owner's approval and when the approval
 		// is decided, so the budget evicts a waiting task's snapshot
@@ -615,6 +824,18 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		log.Printf("loopd: model %s is suspended; ticks are held", cfg.Engine.Model)
 	}
 
+	// The secrets store (card m9-6l): encrypted secret files under
+	// secrets.dir, keyed by the 0600 key file. A store that will not
+	// open does not kill the daemon — like the MCP clients above it is
+	// logged and the /v1/secrets routes answer 503.
+	var secStore *secrets.Store
+	opened, secErr := secrets.New(cfg.Secrets.Dir, cfg.Secrets.KeyFile)
+	if secErr != nil {
+		log.Printf("loopd: secrets store: %v", secErr)
+	} else {
+		secStore = opened
+	}
+
 	return deps{
 		store:          store,
 		runner:         runner,
@@ -627,12 +848,72 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		metrics:        metrics,
 		ownerDiscord:   cfg.OwnerDiscordID,
 		slots:          mgr,
+		reviewEngine:   reviewEng,
+		reviewSlots:    reviewSlots,
+		fixMemory:      fixMem,
+		eng:            eng,
+		rates:          rates,
 		engineURL:      cfg.Engine.URL,
 		engineState:    &engineState{http: &http.Client{Timeout: 10 * time.Second}},
 		suspender:      suspender,
 		tiersClose:     tiersClose,
 		publishDurable: publishDurable,
+		routes:         cfg.Routes,
+		mcpClients:     mcpClients,
+		secrets:        secStore,
+		sessionTTL:     time.Duration(cfg.Loopd.SessionHours) * time.Hour,
 	}, nil
+}
+
+// putMoELedger waits for the first successful engine Info and Puts the
+// MoE adapter's two ledger holders (card l3-7-wire-docs) under the model
+// ID the ledger already uses for the model — the model file the Info
+// reports. It returns once the holders are in, or when ctx ends first
+// (the daemon is going down, or the engine never came up).
+func putMoELedger(ctx context.Context, l *ledger.Ledger, a *moe.Adapter) {
+	for {
+		info, err := a.Info(ctx)
+		if err == nil {
+			for _, h := range a.LedgerEntries(info.ModelFile, time.Now()) {
+				l.Put(h)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(moeLedgerRetry):
+		}
+	}
+}
+
+// moeLedgerRetry is how long putMoELedger waits between Info attempts
+// while the engine is down or still loading.
+const moeLedgerRetry = 5 * time.Second
+
+// defaultCatalog returns the capability catalog text the loop's router
+// brain classify (card m9-4g) prompts with: the `jarvis-mq caps` listing,
+// one line per capability — where it runs, the cost, the queue depth, the
+// typical runtime. It mirrors internal/agentjob's defaultCapabilities: a
+// non-zero exit still yields output (the depths print as "-" when the
+// broker is down), so it returns "" only when the tool is missing or
+// prints no catalog, and never blocks a tick on a wedged toolbox.
+func defaultCatalog() string {
+	bin := "/usr/local/bin/jarvis-mq"
+	if _, err := os.Stat(bin); err != nil {
+		bin = "jarvis-mq"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "caps").CombinedOutput()
+	s := strings.TrimSpace(string(out))
+	if ctx.Err() == context.DeadlineExceeded {
+		return "" // never block a tick on a wedged catalog
+	}
+	if err != nil && !strings.Contains(s, "where=") {
+		return "" // missing tool or no catalog lines
+	}
+	return s
 }
 
 // run drives the daemon until ctx ends: it loads the token (failing to
@@ -671,17 +952,38 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 	// kills it. 0 means the rule is off — a Long op runs until cancelled.
 	d.runner.Stall = time.Duration(cfg.Timeouts.StallMinutes) * time.Minute
 
+	// TLS (card m9-6n): when both loopd.tls_cert and loopd.tls_key are
+	// set the listener is wrapped so /ui/ (and the API) are reachable
+	// beyond localhost over HTTPS — Validate requires the pair for a
+	// non-loopback listen. A bad pair fails startup with the pair's own
+	// error; the login guard is unchanged either way.
+	var tlsConf *tls.Config
+	if cfg.Loopd.TLSCert != "" && cfg.Loopd.TLSKey != "" {
+		pair, err := tls.LoadX509KeyPair(cfg.Loopd.TLSCert, cfg.Loopd.TLSKey)
+		if err != nil {
+			return fmt.Errorf("tls key pair: %w", err)
+		}
+		tlsConf = &tls.Config{Certificates: []tls.Certificate{pair}}
+	}
+
 	srv := &http.Server{Addr: listen, Handler: d.handler(token, listen)}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", listen, err)
+	}
+	if tlsConf != nil {
+		ln = tls.NewListener(ln, tlsConf)
 	}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("loopd: serve: %v", err)
 		}
 	}()
-	log.Printf("loopd listening on %s", listen)
+	if tlsConf != nil {
+		log.Printf("loopd listening on %s (tls)", listen)
+	} else {
+		log.Printf("loopd listening on %s", listen)
+	}
 
 	// The Discord approver (card ELR-115): when discord.approver is on,
 	// the daemon follows its own event stream and asks the owner to
@@ -779,6 +1081,14 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 		d.tiersClose()
 	}
 
+	// The external MCP servers loopd spawned are closed before exit, so
+	// no server process outlives the daemon (card m9-5e).
+	for _, c := range d.mcpClients {
+		if err := c.Close(); err != nil {
+			log.Printf("loopd: mcp client close: %v", err)
+		}
+	}
+
 	sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := srv.Shutdown(sctx); err != nil {
 		log.Printf("loopd: server shutdown: %v", err)
@@ -790,17 +1100,20 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 
 // handler is the daemon's root handler: the API's guarded mux, the
 // loop's private /metrics registry (the skeleton's route, kept), and the
-// web shell at /ui/ (card ELR-129, M4.8f) — the loopback-only pages,
-// reading the API through the daemon's own loopback listener, so the
-// browser never holds the bearer token. The API's Guard still protects
-// /v1; /ui has its own loopback guard. The overview's hooks (card
+// web shell at /ui/ (card ELR-129, M4.8f) — the pages, reading the API
+// through the daemon's own loopback listener, so the browser never holds
+// the bearer token. Access is web's session guard (card m9-6m): loopback
+// passes, a browser beyond loopback signs in at /ui/login with the token
+// and carries the session cookie, X-Forwarded-For is refused. The API's
+// Guard still protects /v1. The overview's hooks (card
 // ELR-125) are nil when the deps carry no slot manager or engine — a
 // test-built deps does — so the endpoints answer empty lists instead of
-// panicking.
+// panicking. The MCP server role (card m9-5h) is mounted at POST /mcp
+// under the same bearer-token guard as /v1.
 func (d deps) handler(token, listen string) http.Handler {
 	root := http.NewServeMux()
 	root.Handle("GET /metrics", promhttp.HandlerFor(d.metrics, promhttp.HandlerOpts{}))
-	root.Handle("/ui/", web.LoopbackOnly(web.New(web.NewHTTPClient("http://127.0.0.1:"+listenPort(listen), token, nil))))
+	root.Handle("/ui/", web.New(web.NewHTTPClient("http://127.0.0.1:"+listenPort(listen), token, nil), token, d.sessionTTL))
 	var slotsFn func() map[int]string
 	if d.slots != nil {
 		slotsFn = d.slots.Warm
@@ -823,13 +1136,64 @@ func (d deps) handler(token, listen string) http.Handler {
 			return lp.Queue(d.freeSlots())
 		}
 	}
+	// submit is the function POST /v1/tasks runs; the MCP server's submit
+	// tool (card m9-5h) calls the same one, so a task submitted over MCP
+	// takes the same workspace and routing path as one over HTTP.
+	submit := api.NewSubmit(d.store, workspaceManager(), d.routes, d.loop.Submit)
+	// The MCP server role (card m9-5h): the three tools the server
+	// advertises at POST /mcp, wired to the same store, submit function
+	// and approval callback the API's Deps get. The Guard runs before the
+	// handler, so /mcp needs the bearer token exactly like /v1.
+	mcpTools := (&mcp.LoopdDeps{
+		Store:             d.store,
+		Submit:            submit,
+		OnApprovalDecided: d.loop.HandleApprovalDecided,
+	}).Tools()
+	root.Handle("POST /mcp", api.Guard(token, mcp.NewServer("loopd", version, mcpTools...)))
+	// history is the finished-jobs feed GET /v1/history serves (card
+	// m9-6c): the store's done and failed jobs, most recent first.
+	historyFn := func(limit int) (api.History, error) {
+		return api.HistoryFromStore(d.store, limit)
+	}
+	// connsFn is the topology feed GET /v1/connections serves (card
+	// m9-6e): loopd itself, the configured engine, the workspace root,
+	// the job store and one node per broker subscriber, each linked back
+	// to loopd. The plugin node's Detail carries the broker SubInfo
+	// counters in the "<events> events, <dropped> dropped" shape the
+	// Plugins page (card m9-6e) parses back into its table.
+	connsFn := func() api.Conns {
+		var cc api.Conns
+		add := func(n api.ConnNode) {
+			cc.Nodes = append(cc.Nodes, n)
+			cc.Edges = append(cc.Edges, api.Edge{From: "loopd", To: n.ID})
+		}
+		add(api.ConnNode{ID: "loopd", Type: "loopd", Name: version})
+		if d.engineState != nil && d.engineURL != "" {
+			models := d.engineModels(context.Background())
+			add(api.ConnNode{ID: "engine", Type: "engine", Name: d.engineURL,
+				Detail: fmt.Sprintf("%d models", len(models))})
+		}
+		if d.broker != nil {
+			for _, s := range d.broker.Subs() {
+				add(api.ConnNode{ID: "plugin-" + s.ID, Type: "plugin", Name: s.ID,
+					Detail:    fmt.Sprintf("%d events, %d dropped", s.Events, s.Dropped),
+					Since:     s.Since,
+					LastEvent: s.LastEvent})
+			}
+		}
+		add(api.ConnNode{ID: "workspace", Type: "workspace", Name: workspaceManager().Root})
+		if d.store != nil {
+			add(api.ConnNode{ID: "store", Type: "store", Name: agentjob.DataDir()})
+		}
+		return cc
+	}
 	root.Handle("/", api.New(api.Deps{
 		Store:             d.store,
 		Runner:            d.runner,
 		Redactor:          d.redactor,
 		Token:             token,
 		Version:           version,
-		Submit:            api.NewSubmit(d.store, workspaceManager(), d.loop.Submit),
+		Submit:            submit,
 		Submitter:         d.loop.Submit,
 		Broker:            d.broker,
 		Drainer:           d.drainer,
@@ -841,6 +1205,22 @@ func (d deps) handler(token, listen string) http.Handler {
 		Chat:              d.chat,
 		ChatMaxBytes:      d.chatMaxBytes,
 		Queue:             queueFn,
+		// History is the finished-jobs feed (card m9-6c): GET
+		// /v1/history serves the store's done and failed jobs.
+		History: historyFn,
+		// Conns is the topology feed (card m9-6d/6e): GET
+		// /v1/connections serves the graph the Connections and
+		// Plugins pages render.
+		Conns: connsFn,
+		// ConfigPath is the file loopd loaded its config from (card
+		// m9-6i): GET /v1/config serves it with a parse-and-validate
+		// verdict, POST /v1/config replaces it once the posted yaml
+		// validates.
+		ConfigPath: configPath(),
+		// Secrets is loopd's secrets store (card m9-6l): the
+		// /v1/secrets routes list, add and remove through it and
+		// never return a value. Nil when the store did not open.
+		Secrets: d.secrets,
 		// Suspender adapts the loop to the API (card m6-2k); nil in
 		// fakeLoop-based deps answers 503 on the model routes.
 		Suspender: d.suspender,
@@ -878,7 +1258,9 @@ func (d deps) freeSlots() int {
 // engineModels is the overview's models hook (card ELR-125, M4.8b): it
 // reads GET <engine url>/v1/models — the OpenAI-compatible list llama.cpp
 // serves — and names each model with the slot it is loaded in (0: the
-// list carries no slot of its own). An unreachable engine, or an
+// list carries no slot of its own), filled with the model's measured
+// tokens per second from the rate table (card l3-7-wire-docs; 0 — the
+// field omits — when unmeasured). An unreachable engine, or an
 // unparseable reply, answers the empty list and records the error, which
 // engineAlerts then reports.
 func (d deps) engineModels(ctx context.Context) []api.ModelInfo {
@@ -905,7 +1287,17 @@ func (d deps) engineModels(ctx context.Context) []api.ModelInfo {
 	d.engineState.setErr(nil)
 	out := make([]api.ModelInfo, 0, len(raw.Data))
 	for _, m := range raw.Data {
-		out = append(out, api.ModelInfo{Name: m.ID, Slot: 0})
+		info := api.ModelInfo{Name: m.ID, Slot: 0}
+		// The measured rate (card l3-7-wire-docs): the per-model tokens
+		// per second the loop records (Deps.Rates), 0 — the field
+		// omits — while the model has no samples. The table is keyed by
+		// the model ID, the same /v1/models id this list reports.
+		if d.rates != nil {
+			if tps, ok := d.rates.Get(m.ID); ok {
+				info.TPS = tps
+			}
+		}
+		out = append(out, info)
 	}
 	return out
 }
