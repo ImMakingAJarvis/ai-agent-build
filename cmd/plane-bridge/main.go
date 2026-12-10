@@ -441,6 +441,14 @@ func writeMetrics(w http.ResponseWriter, s *boardoutbox.Syncer) {
 // already exist get users added to the workspace later. The catch-up
 // calls this on each pass so the set stays complete without a manual run.
 func syncProjectMembers(ctx context.Context, log *slog.Logger, client *plane.Client) {
+	// BRIDGE_SYNC_MEMBERS=0 skips the workspace-wide member sync. It is an
+	// escape hatch for the live bridge test (and ops): the sync sweeps every
+	// project in the workspace, which is slow and rate-limit-prone at scale,
+	// and the webhook-to-event behaviour it guards has nothing to do with it.
+	// Default is on, so production is unchanged.
+	if envOr("BRIDGE_SYNC_MEMBERS", "1") == "0" {
+		return
+	}
 	report, err := planeepic.SyncMembers(ctx, client)
 	if err != nil {
 		log.Warn("project member sync failed", "err", err, "added", len(report.Added))

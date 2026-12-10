@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
 )
 
@@ -331,11 +330,6 @@ func TestLiveWebhookAndCatchUp(t *testing.T) {
 		t.Fatalf("log file: %v", err)
 	}
 
-	store, err := agentjob.Open(dataDir)
-	if err != nil {
-		t.Fatalf("agentjob.Open: %v", err)
-	}
-
 	runBridge := func() *exec.Cmd {
 		cmd := exec.Command(bin)
 		cmd.Env = []string{
@@ -351,11 +345,18 @@ func TestLiveWebhookAndCatchUp(t *testing.T) {
 			"BRIDGE_EVENTS_FILE=" + eventsFile,
 			"BRIDGE_MODELS_FILE=" + modelsFile,
 			"JARVIS_DATA_DIR=" + dataDir,
-			// B1: the bridge also connects to RabbitMQ to publish plan
-			// jobs. Point it at a dead port so the test bridge can never
+			// The workspace-wide member sync sweeps every project in the
+			// workspace (95+ and growing) on every start; against production
+			// Plane that is slow and rate-limit-prone, and it is orthogonal to
+			// the webhook-to-event behaviour this test asserts. Skip it so the
+			// startup catch-up runs promptly.
+			"BRIDGE_SYNC_MEMBERS=0",
+			// B1/M9.2g: the bridge connects to RabbitMQ to publish planetask
+			// events. Point it at a dead port so the test bridge can never
 			// put real messages on the production queues — with the broker
-			// unreachable it degrades to store-only, which is what these
-			// assertions exercise.
+			// unreachable every publish fails and is logged, which is what
+			// these assertions exercise (catch-up republishes; the consumer
+			// dedupes on the stable plan reference).
 			"RABBITMQ_URL=amqp://jarvis:jarvis-local@localhost:5673",
 			"HOME=/home/agent",
 		}
@@ -411,7 +412,7 @@ func TestLiveWebhookAndCatchUp(t *testing.T) {
 	// Gate on the start catch-up pass finishing: the trigger checks it
 	// runs are actor-agnostic, so item 1 must not exist yet or the
 	// bot-ignore assertions below would be muddied.
-	waitFor(t, 90*time.Second, "first catch-up pass", func() bool {
+	waitFor(t, 180*time.Second, "first catch-up pass", func() bool {
 		return countLogLines(logFile, "catch-up sync done") >= 1
 	}, func() string { return readTail(logFile) })
 
@@ -443,8 +444,8 @@ func TestLiveWebhookAndCatchUp(t *testing.T) {
 	if n := countEventItems(t, eventsFile, item1.ID); n != 0 {
 		t.Errorf("bot events for item 1 were logged (%d lines), want 0", n)
 	}
-	if _, err := store.Get("plane-plan_epic-" + item1.ID); err == nil {
-		t.Errorf("a job exists for bot-made item 1; bot events must not queue jobs")
+	if n := countLogLinesWith(logFile, item1.ID, "publish"); n != 0 {
+		t.Errorf("bridge logged %d publish line(s) for bot-made item 1; bot events must not trigger publishes", n)
 	}
 
 	if adminID != "" {
@@ -461,18 +462,15 @@ func TestLiveWebhookAndCatchUp(t *testing.T) {
 		if err := v1Patch(ctx, planeURL, adminKey, patchPath, map[string]string{"name": "p4 live: epic (human edit)"}); err != nil {
 			t.Fatalf("admin rename: %v", err)
 		}
-		waitFor(t, 90*time.Second, "human edit to be logged and queued", func() bool {
+		waitFor(t, 90*time.Second, "human edit to be logged and publish attempted", func() bool {
 			if countEventItems(t, eventsFile, item1.ID) == 0 {
 				return false
 			}
-			_, err := store.Get("plane-plan_epic-" + item1.ID)
-			return err == nil
+			// The broker is dead by design: the create publish fails and is
+			// logged ("plan event publish failed; catch-up republishes").
+			return countLogLinesWith(logFile, item1.ID, "publish failed") >= 1
 		}, func() string { return readTail(logFile) })
-		job, err := store.Get("plane-plan_epic-" + item1.ID)
-		if err != nil {
-			t.Fatalf("plan job for human-edited item missing: %v (bridge log below)\n%s", err, readTail(logFile))
-		}
-		t.Logf("human edit logged and queued: %s", job.Title)
+		t.Log("human edit logged; plan create event publish attempted (failed against the dead broker, as designed)")
 		if actor := eventActor(t, eventsFile, item1.ID); actor != adminEmail {
 			t.Errorf("event actor = %q, want %q", actor, adminEmail)
 		}
@@ -507,16 +505,15 @@ func TestLiveWebhookAndCatchUp(t *testing.T) {
 	t.Log("item 2 put in a trigger state while the bridge is stopped")
 
 	cmd = runBridge()
-	waitFor(t, 120*time.Second, "catch-up to queue item 2", func() bool {
-		_, err := store.Get("plane-plan_epic-" + item2.ID)
-		return err == nil
+	waitFor(t, 180*time.Second, "catch-up to publish item 2", func() bool {
+		return countLogLinesWith(logFile, item2.ID, "publish failed") >= 1
 	}, func() string {
 		return "bridge log tail:\n" + readTail(logFile)
 	})
-	if _, err := store.Get("plane-plan_epic-" + item2.ID); err != nil {
-		t.Fatalf("catch-up did not queue the stopped-window item: %v (bridge log below)\n%s", err, readTail(logFile))
+	if countLogLinesWith(logFile, item2.ID, "publish failed") == 0 {
+		t.Fatalf("catch-up did not attempt to publish the stopped-window item (bridge log below)\n%s", readTail(logFile))
 	}
-	t.Log("catch-up on restart queued the item changed while stopped")
+	t.Log("catch-up on restart attempted the event for the item changed while stopped")
 
 	if adminID != "" {
 		// the human edit must still be exactly one logged event (no
@@ -601,4 +598,25 @@ func readTail(f *os.File) string {
 func countLogLines(f *os.File, needle string) int {
 	data, _ := os.ReadFile(f.Name())
 	return strings.Count(string(data), needle)
+}
+
+// countLogLinesWith counts the log lines containing ALL of the needles —
+// the bridge logs structured fields on one line, so an item id plus a
+// message substring identifies that item's log line.
+func countLogLinesWith(f *os.File, needles ...string) int {
+	data, _ := os.ReadFile(f.Name())
+	n := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		ok := true
+		for _, needle := range needles {
+			if !strings.Contains(line, needle) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			n++
+		}
+	}
+	return n
 }
