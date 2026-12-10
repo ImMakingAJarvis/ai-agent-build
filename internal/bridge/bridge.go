@@ -78,12 +78,11 @@ const (
 	cancelledState  = "Cancelled"
 )
 
-// syncCommentPrefix is the echo guard on comment webhooks: the listener
-// (internal/planesync) posts its progress and summaries on Plane with this
-// prefix (planesync.CommentPrefix — duplicated here as a literal so the
-// bridge keeps no import on the listener). A prefixed comment publishes
-// nothing.
-const syncCommentPrefix = "plane-sync: "
+// The echo-guard prefix on comment webhooks and re-plan comments is
+// planetask.CommentPrefix (m9-2j): the listener (internal/planesync)
+// posts its progress and summaries on Plane with that prefix, so a
+// prefixed comment is the listener's own write and publishes nothing and
+// rides into no re-plan.
 
 // Config configures a Bridge.
 type Config struct {
@@ -492,7 +491,7 @@ func (b *Bridge) publishCommentUpdate(ctx context.Context, projectID string, d *
 		return nil
 	}
 	text := stripHTML(d.commentText())
-	if strings.HasPrefix(text, syncCommentPrefix) {
+	if strings.HasPrefix(text, planetask.CommentPrefix) {
 		b.cfg.Log.Info("comment webhook skipped (plane-sync echo)", "item", itemID)
 		return nil
 	}
@@ -968,24 +967,29 @@ func (b *Bridge) publishReplan(ctx context.Context, projectID string, item *plan
 }
 
 // replanComments returns the epic's comments as plain text, oldest first,
-// with the bot's own comments dropped — the bot's machine notes (queue
-// position, fit verdict, "Plan ready") are not planning feedback. When
-// the bot's member id cannot be resolved everything is kept: dropping
-// human feedback is worse than carrying a line of machine noise.
+// with the bot's own comments and the listener's prefixed comments
+// (planetask.CommentPrefix, m9-2j) dropped — the bot's machine notes
+// (queue position, fit verdict, "Plan ready") and the listener's progress
+// lines are not planning feedback. When the bot's member id cannot be
+// resolved the prefix filter still applies: dropping human feedback is
+// worse than carrying a line of machine noise, but the listener's own
+// writes must never ride back into a re-plan.
 func (b *Bridge) replanComments(ctx context.Context, projectID, itemID string) ([]string, error) {
 	comments, err := b.cfg.Plane.ListComments(ctx, projectID, itemID)
 	if err != nil {
 		return nil, err
 	}
-	botID, _ := b.botMemberID(ctx) // "" = unresolvable: keep all
+	botID, _ := b.botMemberID(ctx) // "" = unresolvable: keep all but the prefixed
 	out := make([]string, 0, len(comments))
 	for _, c := range comments {
 		if botID != "" && c.CreatedBy == botID {
 			continue
 		}
-		if text := stripHTML(c.CommentHTML); text != "" {
-			out = append(out, text)
+		text := stripHTML(c.CommentHTML)
+		if text == "" || strings.HasPrefix(text, planetask.CommentPrefix) {
+			continue
 		}
+		out = append(out, text)
 	}
 	return out, nil
 }

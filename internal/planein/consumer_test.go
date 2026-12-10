@@ -337,3 +337,57 @@ func TestUnknownActionAcks(t *testing.T) {
 
 // Compile-time: the run job's CreatedAt stamps a sane time.
 var _ = time.Now
+
+// TestApplyCreateExistingJobIDIsNoop (m9-2j, the consumer's dedupe layer —
+// the third echo-guard layer): a create event for a job id that already
+// exists is a no-op. Nothing is republished and the stored entry is not
+// overwritten, so a re-published plan (catch-up, a repeat evaluation)
+// cannot duplicate or rewrite the job.
+func TestApplyCreateExistingJobIDIsNoop(t *testing.T) {
+	c, store, pq, _ := newTestConsumer(t)
+	id := "plane-plan_epic-item-5"
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: id, Title: "original", Instructions: "original body",
+		Class: agentjob.ClassBackground, Priority: 100,
+	}); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	e := planetask.Event{Action: planetask.ActionCreate, ItemID: "item-5", Title: "republished", Description: "new body"}
+	if err := c.Apply(e); err != nil {
+		t.Fatalf("Apply create for an existing job id: %v", err)
+	}
+	if len(pq.msgs) != 0 {
+		t.Errorf("plan publishes = %d, want 0 (a duplicate must not republish)", len(pq.msgs))
+	}
+	job, err := store.Get(id)
+	if err != nil {
+		t.Fatalf("get %s: %v", id, err)
+	}
+	if job.Title != "original" || job.Instructions != "original body" {
+		t.Errorf("stored job = %+v, want the original entry untouched", job)
+	}
+}
+
+// TestApplyScheduleRedeliveryIsNoop: the same schedule event delivered
+// twice (a queue redelivery of the stable job id plane-run_task-<item>)
+// publishes the lane exactly once; the in-flight entry stays as it is.
+func TestApplyScheduleRedeliveryIsNoop(t *testing.T) {
+	c, store, _, lq := newTestConsumer(t)
+	e := planetask.Event{Action: planetask.ActionSchedule, ItemID: "task-14", Title: "Do the task", Model: "split-model"}
+	if err := c.Apply(e); err != nil {
+		t.Fatalf("first schedule: %v", err)
+	}
+	if err := c.Apply(e); err != nil {
+		t.Fatalf("redelivered schedule: %v", err)
+	}
+	if len(lq.locs) != 1 {
+		t.Errorf("lane publishes = %v, want exactly [cpu] (a redelivery must not republish)", lq.locs)
+	}
+	job, err := store.Get("plane-run_task-task-14")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if job.Status != agentjob.Ready {
+		t.Errorf("status = %s, want ready", job.Status)
+	}
+}

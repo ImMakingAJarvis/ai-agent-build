@@ -1613,3 +1613,99 @@ func TestReplanWithoutPlanMarkerNoop(t *testing.T) {
 		t.Errorf("published %d events, want 0", pub.count())
 	}
 }
+
+// listenerWriteBody builds a webhook payload for an issue event with the
+// given action and activity field — the shape Plane posts when the
+// plane-sync listener writes as the bot (m9-2j echo guard).
+func listenerWriteBody(itemID, projectID, actorEmail, action, field string) []byte {
+	p := map[string]any{
+		"event": "issue", "action": action, "webhook_id": "wh-1",
+		"workspace_id": "ws-1", "workspace_slug": "testws",
+		"data": map[string]any{
+			"id": itemID, "name": "job item", "project": projectID,
+			"state":  map[string]any{"id": "st-inprogress", "name": "In Progress", "group": "started"},
+			"labels": []any{},
+		},
+		"activity": map[string]any{
+			"field": field,
+			"actor": map[string]string{"id": "u-bot", "email": actorEmail},
+		},
+	}
+	b, _ := json.Marshal(p)
+	return b
+}
+
+// TestListenerWriteShapesBotActorDropped is the bridge side of the m9-2j
+// echo guard: the three webhook shapes the plane-sync listener's writes
+// produce — item create (issue.created), state change (issue.updated with
+// activity.field "state") and comment (issue_comment.created) — all carry
+// the bot as actor, and isBot drops every one: no log line, no event, no
+// state move. The item is a Backlog epic-shaped target, so a missed drop
+// would publish a plan create and fail the assertions.
+func TestListenerWriteShapesBotActorDropped(t *testing.T) {
+	b, f, pub, dir := newBridge(t, "jarvis-bot@x")
+	f.setItem("proj-1", "wi-sync-1", "job item", "st-backlog", "", 1, "lbl-epic", "lbl-model")
+
+	shapes := []struct {
+		name string
+		body []byte
+	}{
+		{"item create", listenerWriteBody("wi-sync-1", "proj-1", "jarvis-bot@x", "created", "")},
+		{"state change", listenerWriteBody("wi-sync-1", "proj-1", "Jarvis-Bot@x", "updated", "state")},
+		{"comment", commentBody("wi-sync-1", "cm-sync-1", "proj-1", "jarvis-bot@x",
+			"<p>plane-sync: job started on igpu</p>", false)},
+	}
+	for _, s := range shapes {
+		if code := postWebhook(t, b, s.body, sign("s3cret", s.body)); code != http.StatusOK {
+			t.Fatalf("%s: status %d, want 200", s.name, code)
+		}
+	}
+	b.Wait()
+	if n := eventLines(t, dir); n != 0 {
+		t.Errorf("listener writes logged %d event lines, want 0 (isBot must drop them)", n)
+	}
+	if n := pub.count(); n != 0 {
+		t.Errorf("listener writes published %d events, want 0", n)
+	}
+	if moves := f.StateMoves(); len(moves) != 0 {
+		t.Errorf("state moves = %+v, want none", moves)
+	}
+}
+
+// TestReplanCommentsSkipPlaneSyncPrefix: the listener's prefixed comments
+// ("plane-sync: ", planetask.CommentPrefix) never ride into a re-plan's
+// feedback. They are posted here by a non-bot member, so the member-id
+// filter cannot be what drops them — only the prefix filter can.
+func TestReplanCommentsSkipPlaneSyncPrefix(t *testing.T) {
+	b, f, pub, _ := newBridge(t, "jarvis-bot@x")
+
+	f.setItem("proj-1", "epic-1", "Toy epic", "st-review", "", 1, "lbl-epic", "lbl-model")
+	f.setDesc("proj-1", "epic-1", "<p>Build a toy.</p>\n<p>plan-page: http://plane/p/1</p>")
+	f.addComment("proj-1", "epic-1", "<p>plane-sync: job started on igpu</p>", fakeAdminMemberID)
+	f.addComment("proj-1", "epic-1", "<p>plane-sync: done: shipped the thing</p>", fakeAdminMemberID)
+	f.addComment("proj-1", "epic-1", "<p>Split task one in two.</p>", fakeAdminMemberID)
+
+	f.setState("proj-1", "epic-1", "st-planning")
+	n, err := b.CheckItem(context.Background(), "proj-1", "epic-1")
+	if err != nil {
+		t.Fatalf("CheckItem: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("CheckItem published %d events, want 1 (the re-plan)", n)
+	}
+	e, ok := pub.firstOf(planetask.ActionCreate)
+	if !ok {
+		t.Fatal("no create event published")
+	}
+	var inst map[string]any
+	if err := json.Unmarshal([]byte(e.Description), &inst); err != nil {
+		t.Fatalf("instructions not JSON: %v", err)
+	}
+	comments, _ := inst["comments"].([]any)
+	if len(comments) != 1 {
+		t.Fatalf("instructions comments = %v, want only the human one", comments)
+	}
+	if comments[0] != "Split task one in two." {
+		t.Errorf("instructions comments = %v, want Nathan's feedback", comments)
+	}
+}
