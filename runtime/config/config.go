@@ -200,6 +200,13 @@ type Config struct {
 	ReviewEnabled   bool   `yaml:"review_enabled"`
 	ReviewModel     string `yaml:"review_model"`
 	ReviewMaxRounds int    `yaml:"review_max_rounds"`
+	// Fix memory (card l2-1-config, L2.1): FixMemoryEnabled switches on
+	// the fix-memory store the review loop consults — when a fix child is
+	// queued, past fixes that worked for the same reviewer reason are
+	// offered to it as hints (never truth; the fix child verifies each),
+	// and later verdicts raise or lower a record's confidence. On by
+	// default; a config file may turn it off with fix_memory_enabled.
+	FixMemoryEnabled bool `yaml:"fix_memory_enabled"`
 	// Engines is the named map of secondary engines the review loop may
 	// run a review child on (card l1-1-config): each key names an engine
 	// and review_model must name one of them when set. The primary engine
@@ -486,6 +493,8 @@ func Default() Config {
 	c.ReviewEnabled = false
 	c.ReviewModel = ""
 	c.ReviewMaxRounds = 2
+	// Fix memory (card l2-1-config): on by default.
+	c.FixMemoryEnabled = true
 	return c
 }
 

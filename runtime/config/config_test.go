@@ -1872,3 +1872,41 @@ func TestEngineDefValidation(t *testing.T) {
 		t.Errorf("Validate() = %v, want nil at review_max_rounds 1", err)
 	}
 }
+
+// TestFixMemoryDefault (card l2-1-config): fix memory is on by default —
+// Default() carries it true, a file may switch it off, and a file that
+// does not mention the key keeps the true default.
+func TestFixMemoryDefault(t *testing.T) {
+	if c := Default(); !c.FixMemoryEnabled {
+		t.Error("Default().FixMemoryEnabled = false, want true")
+	}
+
+	path := filepath.Join(t.TempDir(), "loopd.yaml")
+	if err := os.WriteFile(path, []byte(
+		"fix_memory_enabled: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if c.FixMemoryEnabled {
+		t.Error("FixMemoryEnabled = true, want false (the file's fix_memory_enabled)")
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil (no new fix-memory rules)", err)
+	}
+
+	absent := filepath.Join(t.TempDir(), "loopd2.yaml")
+	if err := os.WriteFile(absent, []byte(
+		"review_enabled: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := Load(absent)
+	if err != nil {
+		t.Fatalf("Load = %v", err)
+	}
+	if !c2.FixMemoryEnabled {
+		t.Error("FixMemoryEnabled = false, want true (absent key keeps the default)")
+	}
+}
