@@ -24,7 +24,17 @@ jobs:
         with:
           version: latest
           working-directory: reel
-      - run: go test ./...
+      - name: Test with coverage
+        run: go test -covermode=atomic -coverprofile=coverage.out ./...
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image (verifies Dockerfile)
+        run: docker build -t reeld:ci-check -f reel/Dockerfile reel
 
   spec:
     runs-on: ubuntu-latest
