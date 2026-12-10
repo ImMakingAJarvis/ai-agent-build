@@ -35,6 +35,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/llamacpp"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/moe"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/vllm"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/loop"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
@@ -1716,5 +1717,138 @@ func TestMoEWrap(t *testing.T) {
 	}
 	if c.BaseURL != cfgOff.Engine.URL {
 		t.Errorf("client URL = %q, want %q", c.BaseURL, cfgOff.Engine.URL)
+	}
+}
+
+// TestBuildPrimaryEngineSelectsVLLM (vllm-backend card): with
+// engine.vllm_url set, buildPrimaryEngine drives the injected
+// constructor — the vllm client over that URL, carrying the API key
+// read from engine.vllm_api_key_file.
+func TestBuildPrimaryEngineSelectsVLLM(t *testing.T) {
+	cfg := config.Default()
+	cfg.Engine.VLLMURL = "http://jarvis-engine:11434"
+	var gotURL, gotKey string
+	eng, err := buildPrimaryEngine(cfg, "test-key", func(url, apiKey string) *vllm.Client {
+		gotURL, gotKey = url, apiKey
+		return newVLLMClient(url, apiKey)
+	})
+	if err != nil {
+		t.Fatalf("buildPrimaryEngine: %v", err)
+	}
+	if gotURL != cfg.Engine.VLLMURL || gotKey != "test-key" {
+		t.Errorf("constructor got (%q, %q), want (%q, test-key)", gotURL, gotKey, cfg.Engine.VLLMURL)
+	}
+	c, ok := eng.(*vllm.Client)
+	if !ok {
+		t.Fatalf("engine is %T, want *vllm.Client", eng)
+	}
+	if c.BaseURL != cfg.Engine.VLLMURL || c.APIKey != "test-key" {
+		t.Errorf("client = (%q, %q), want (%q, test-key)", c.BaseURL, c.APIKey, cfg.Engine.VLLMURL)
+	}
+}
+
+// TestBuildPrimaryEngineLlamaCpp: without vllm_url the llama.cpp path
+// is unchanged — the injected constructor is not called and the client
+// is llamacpp.New(cfg.Engine.URL).WithMLock(cfg.Engine.MLock).
+func TestBuildPrimaryEngineLlamaCpp(t *testing.T) {
+	cfg := config.Default()
+	eng, err := buildPrimaryEngine(cfg, "", func(url, apiKey string) *vllm.Client {
+		t.Errorf("vllm constructor called (%q, %q) without engine.vllm_url", url, apiKey)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("buildPrimaryEngine: %v", err)
+	}
+	c, ok := eng.(*llamacpp.Client)
+	if !ok {
+		t.Fatalf("engine is %T, want *llamacpp.Client", eng)
+	}
+	if c.BaseURL != cfg.Engine.URL {
+		t.Errorf("client URL = %q, want %q", c.BaseURL, cfg.Engine.URL)
+	}
+}
+
+// TestReadEngineAPIKey: the key file content comes back trimmed; an
+// unset path yields "" with no error; an unreadable path fails (a
+// missing key file is a config error, not an anonymous request that
+// would 401 later).
+func TestReadEngineAPIKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "strata-api-key")
+	if err := os.WriteFile(path, []byte("test-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Engine.VLLMAPIKeyFile = path
+	got, err := readEngineAPIKey(cfg)
+	if err != nil {
+		t.Fatalf("readEngineAPIKey: %v", err)
+	}
+	if got != "test-key" {
+		t.Errorf("key = %q, want test-key (trimmed)", got)
+	}
+
+	cfg.Engine.VLLMAPIKeyFile = ""
+	got, err = readEngineAPIKey(cfg)
+	if err != nil || got != "" {
+		t.Errorf("unset path: got (%q, %v), want (\"\", nil)", got, err)
+	}
+
+	cfg.Engine.VLLMAPIKeyFile = filepath.Join(t.TempDir(), "missing")
+	if _, err := readEngineAPIKey(cfg); err == nil {
+		t.Error("missing key file: want error, got nil")
+	}
+}
+
+// TestEngineBaseURL: the overview probes the selected engine —
+// engine.vllm_url when the OpenAI-compatible backend is wired,
+// engine.url otherwise.
+func TestEngineBaseURL(t *testing.T) {
+	cfg := config.Default()
+	if got := engineBaseURL(cfg); got != cfg.Engine.URL {
+		t.Errorf("engineBaseURL = %q, want %q", got, cfg.Engine.URL)
+	}
+	cfg.Engine.VLLMURL = "http://jarvis-engine:11434"
+	if got := engineBaseURL(cfg); got != cfg.Engine.VLLMURL {
+		t.Errorf("engineBaseURL = %q, want %q", got, cfg.Engine.VLLMURL)
+	}
+}
+
+// TestNewDepsVLLMWiring (vllm-backend card): newDeps with
+// engine.vllm_url + engine.vllm_api_key_file set drives the vllm
+// client over the URL with the file's key, points the overview's
+// engineURL at the same URL, and warns instead of wrapping when a MoE
+// split is declared beside it (the split describes llama.cpp).
+func TestNewDepsVLLMWiring(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+
+	keyPath := filepath.Join(t.TempDir(), "strata-api-key")
+	if err := os.WriteFile(keyPath, []byte("test-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Engine.VLLMURL = "http://jarvis-engine:11434"
+	cfg.Engine.VLLMAPIKeyFile = keyPath
+	cfg.Engine.MoEVramMB = 12288 // warned, not wrapped
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	c, ok := d.eng.(*vllm.Client)
+	if !ok {
+		t.Fatalf("engine is %T, want *vllm.Client", d.eng)
+	}
+	if c.BaseURL != cfg.Engine.VLLMURL {
+		t.Errorf("client URL = %q, want %q", c.BaseURL, cfg.Engine.VLLMURL)
+	}
+	if c.APIKey != "test-key" {
+		t.Errorf("client APIKey = %q, want test-key (from the file, trimmed)", c.APIKey)
+	}
+	if d.engineURL != cfg.Engine.VLLMURL || d.engineAPIKey != "test-key" {
+		t.Errorf("deps = (%q, %q), want (%q, test-key)", d.engineURL, d.engineAPIKey, cfg.Engine.VLLMURL)
+	}
+	if !strings.Contains(buf.String(), "ignoring the MoE split") {
+		t.Errorf("no warning for the MoE split beside vllm_url: %q", buf.String())
 	}
 }
