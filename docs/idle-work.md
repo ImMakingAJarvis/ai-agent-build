@@ -14,15 +14,22 @@ What the 4090 does, in order of preference:
 2. **Render / GPU-share work** *(aspirational, not yet connected)* — a
    render network that pays for idle GPU hours. See
    [render-network.md](render-network.md). When it exists it slots in here:
-   real work first, then paid idle, then thinking.
-3. **The thought loop** — this document. Bounded thinking jobs (research
+   real work first, then paid idle, then improvement, then thinking.
+3. **Improve runs** *(2026-12-10, Nathan's call)* — inspect the system and
+   the UIs and make them better: [improve-loop.md](improve-loop.md). Tag
+   `improve`, priority -50. Bounded UI fixes ship as PRs; system
+   improvements become proposals Nathan approves, and an approval
+   auto-schedules the planning job. Idle hours go here first.
+4. **The thought loop** — this document. Bounded thinking jobs (research
    questions, project ideas, audits) that are always present at the bottom
    of the queue, so the loop has something to run whenever the real queue
    drains — which is what nights are.
 
-Thinking is the standing fallback: it costs only local inference (the kWh
-per job is already tracked, `docs/agent-jobs.md` "Power cost"), it produces
-notes Nathan can react to in the morning, and it keeps the machine warm.
+Thinking is de-prioritized (2026-12-10): it is the standing fallback for
+when even the improvement runs come up with nothing. It costs only local
+inference (the kWh per job is already tracked, `docs/agent-jobs.md`
+"Power cost"), it produces notes Nathan can react to in the morning, and
+it keeps the machine warm.
 
 ## The thought loop (built)
 
