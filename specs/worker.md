@@ -53,6 +53,14 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 - Mounts the repo's `config/`, `prompts/` and the repo itself read-only,
   plus the brain key file at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
+- Brave web search access (job chat-1796887801-645f): `BRAVE_API_KEY`
+  arrives via `env_file: agent.env` (a mirror of the dashboard secret
+  `Brave-API-key`, picked up on the next container recreate), and the
+  secret store is mounted at
+  `~/.local/share/jarvis/secrets/` (`HOME=/home/agent`), readable with
+  `internal/secrets.Store` — the same file `jarvis-secrets get` reads on
+  the host. Nothing in the worker uses it yet; this is access, not a
+  feature.
 
 ## Data
 
