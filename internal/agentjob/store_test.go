@@ -158,6 +158,48 @@ func TestIsLongLived(t *testing.T) {
 	}
 }
 
+// TestIsReview covers L1.2: the review tag marks a review-loop child; the
+// loop tells review children and fix children apart by tag.
+func TestIsReview(t *testing.T) {
+	rv := Spec{Tags: []string{TagReview}}
+	if !rv.IsReview() {
+		t.Error("spec with the tag: want true")
+	}
+	plain := Spec{}
+	if plain.IsReview() {
+		t.Error("spec without the tag: want false")
+	}
+	fix := Spec{Tags: []string{TagReviewFix}}
+	if fix.IsReview() {
+		t.Error("fix-tagged spec: want IsReview false")
+	}
+	mixed := Spec{Tags: []string{TagPhoto, TagReview, TagNightly}}
+	if !mixed.IsReview() {
+		t.Error("spec with the tag among other tags: want true")
+	}
+}
+
+// TestIsReviewFix covers L1.2: the fix tag marks the fix child queued after
+// a request_changes verdict.
+func TestIsReviewFix(t *testing.T) {
+	fx := Spec{Tags: []string{TagReviewFix}}
+	if !fx.IsReviewFix() {
+		t.Error("spec with the tag: want true")
+	}
+	plain := Spec{}
+	if plain.IsReviewFix() {
+		t.Error("spec without the tag: want false")
+	}
+	rv := Spec{Tags: []string{TagReview}}
+	if rv.IsReviewFix() {
+		t.Error("review-tagged spec: want IsReviewFix false")
+	}
+	mixed := Spec{Tags: []string{TagNightly, TagReviewFix}}
+	if !mixed.IsReviewFix() {
+		t.Error("spec with the tag among other tags: want true")
+	}
+}
+
 // TestSetRouting covers M9.4e: the router's decision persists on the spec -
 // both fields at once, and a single empty argument leaving the other
 // untouched.
