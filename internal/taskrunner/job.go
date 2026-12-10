@@ -1,7 +1,7 @@
 // Package taskrunner is the C1 execution loop (docs/work-board/PLAN.md,
 // "Execution loop"): it takes a run_task job, reads the card from the
 // board, waits for its dependencies, places the executor model, and drives
-// a harness (Aider) against the card's files until the acceptance check
+// a harness against the card's files until the acceptance check
 // passes — or the card is Blocked.
 //
 // The loop runs host-side, not in the worker container: the worker mounts
