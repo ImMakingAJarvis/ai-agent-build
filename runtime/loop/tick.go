@@ -710,6 +710,9 @@ func (l *Loop) ask(ctx context.Context, jobID string, eng engine.Engine, slotNum
 		tools = append(tools, engine.ToolSpec{Name: s.Name, Description: s.Description, Schema: s.Schema})
 	}
 
+	// start brackets the stream for the measured-rate table (card L3.6):
+	// output tokens over this duration is one model sample.
+	start := time.Now()
 	stream, err := eng.Chat(ctx, engine.ChatRequest{
 		Slot:        slotNum,
 		Messages:    msgs,
@@ -741,6 +744,9 @@ func (l *Loop) ask(ctx context.Context, jobID string, eng engine.Engine, slotNum
 			promptTok = ch.PromptTokens
 			outputTok = ch.OutputTokens
 			done = true
+			if l.deps.Rates != nil && outputTok > 0 {
+				l.recordStreamRate(outputTok, time.Since(start))
+			}
 		case errors.Is(rerr, io.EOF):
 			err = errors.New("engine: stream ended before the done chunk")
 		}
@@ -879,4 +885,20 @@ func (l *Loop) reviewInstructionsFor(jobID, workdir string) (string, error) {
 	}
 	l.reviewInstrText[jobID] = text
 	return text, nil
+}
+
+// recordStreamRate folds one finished chat stream into the measured-rate
+// table (card L3.6): the serving model's measured tokens per second are
+// noted in the table and mirrored into the gauge. The model ID is the
+// serving engine's, cached by servingModelID; an empty ID (Info has not
+// answered yet) skips the recording.
+func (l *Loop) recordStreamRate(outputTok int, d time.Duration) {
+	modelID := l.servingModelID()
+	if modelID == "" {
+		return
+	}
+	l.deps.Rates.Note(modelID, outputTok, d)
+	if rate, ok := l.deps.Rates.Get(modelID); ok {
+		l.deps.Metrics.setModelRate(modelID, rate)
+	}
 }

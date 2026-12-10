@@ -97,7 +97,12 @@ type Deps struct {
 	// same inputs the loop orders by. A zero value — in particular a nil
 	// Priorities map — means no priorities: every class counts base 0,
 	// and the order is the ready age.
-	Sched   sched.Params
+	Sched sched.Params
+	// Rates is the measured-rate table the loop feeds (card L3.6): after
+	// every chat stream it runs, the serving model's measured tokens per
+	// second land here via Note. nil = no recording; callers that do not
+	// set it are unchanged.
+	Rates   *sched.Rates
 	Now     func() time.Time
 	Metrics *Metrics
 	// Redact scrubs secrets from a finished op's output and error
@@ -184,7 +189,13 @@ type Deps struct {
 // the job in that tick: set with inTick and cleared with it, so
 // TickJob reports who is ticking and WaitTickEnd can wait for it to end.
 type Loop struct {
-	deps Deps
+	// modelMu guards modelID: the cached ID of the model the serving
+	// engine reports (card L3.6). Resolved lazily via deps.Engine.Info
+	// on the first use; on an Info error the ID stays "" and recording
+	// is skipped until Info succeeds.
+	modelMu sync.Mutex
+	modelID string
+	deps    Deps
 
 	mu         sync.Mutex
 	ready      []string
@@ -1264,4 +1275,28 @@ func (l *Loop) IdleWhileReady() time.Duration {
 		d += l.deps.Now().Sub(l.readySince)
 	}
 	return d
+}
+
+// servingModelID returns the cached ID of the model the serving engine
+// reports (card L3.6). The ID is resolved lazily — on the first call
+// that needs it — via deps.Engine.Info; while Info has not succeeded the
+// ID stays "", callers skip recording, and the next call retries.
+func (l *Loop) servingModelID() string {
+	l.modelMu.Lock()
+	id := l.modelID
+	l.modelMu.Unlock()
+	if id != "" {
+		return id
+	}
+	info, err := l.deps.Engine.Info(context.Background())
+	if err != nil || info.ID == "" {
+		return ""
+	}
+	l.modelMu.Lock()
+	if l.modelID == "" {
+		l.modelID = info.ID
+	}
+	id = l.modelID
+	l.modelMu.Unlock()
+	return id
 }
