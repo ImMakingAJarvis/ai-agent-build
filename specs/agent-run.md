@@ -127,15 +127,30 @@ policy, like the photo window: the voice service's call session opens it
 - Context window: `~/.local/state/jarvis/context-window.json` (last
   measurement by the context-guard hook; read by `jarvis-stack-status`)
   and `context-window.log` (throttled history, rotates at 500 KB).
+- Per-job worktrees (J5): `/var/lib/jarvis/trees/ai-agent-build/<job-id>`
+  (branch `jarvis/<job-id>`), from the bare mirror
+  `/var/lib/jarvis/repos/ai-agent-build.git` via the `jarvis-worktree`
+  CLI (`/usr/local/bin/jarvis-worktree get|release|prune`,
+  docs/shared-mainline-workers.md). Released when a job finishes done or
+  failed; notes are union-merged back into the live checkout first, then
+  restored/removed inside the tree so a notes-only tree releases without
+  `--force` (a tree with other uncommitted work stays for the pruner).
 
 ## Deploy
 
-    scripts/install_agent_run.sh      # installs agent-run, jarvis-swap, unit
-    agent-run-restart                 # the running loop keeps the OLD script until restarted
+    scripts/install_agent_run.sh      # installs agent-run, agent-local, agent-run-restart,
+                                      # jarvis-swap, the unit, and builds+installs jarvis-jobs
+    agent-run-restart                 # the running loop keeps the OLD script/binary until restarted
 
 A bash loop holds the old script's inode: installing a new script changes
-nothing until the service restarts (2026-11-06). Brief changes: re-write
-`~/.config/jarvis/stage3-*.txt` from `bootstrap.sh`.
+nothing until the service restarts (2026-11-06). The same holds for
+`jarvis-jobs`: the runner (J5 per-job worktrees, `internal/agentjob`) is
+built from the tree the installer runs in and installed atomically by
+`install_agent_run.sh`; it needs the Go toolchain on the install host.
+Brief changes: re-write `~/.config/jarvis/stage3-*.txt` from
+`bootstrap.sh`. To run rounds without trees (kill switch), export
+`JARVIS_NO_TREES=1` in a `systemd/agent-run.service.d/` drop-in and
+restart.
 
 ## Verify live
 
@@ -145,6 +160,11 @@ nothing until the service restarts (2026-11-06). Brief changes: re-write
 
 After a brief change, read the next round's `transcript.txt` head and
 confirm the new text is in the prompt.
+
+For a dispatched job: `ls /var/lib/jarvis/trees/ai-agent-build/` shows
+the running job's tree while it rounds; after it finishes, the tree is
+gone and `tail ~/.local/state/jarvis/agent.log | grep worktree` shows
+the release (or the fallback note if the CLI failed).
 
 ## Failure modes
 
@@ -185,3 +205,11 @@ confirm the new text is in the prompt.
   running-rounds check in `jarvis-swap` now take only the first line
   (`| head -1`): the resolved header `jarvis-jobs show` always prints
   before the body.
+- Tree cleanup is best effort by design: a failed `jarvis-worktree
+  release` (or a dirty tree) leaves the directory behind — the pruner
+  (`jarvis-worktree prune --older-than 48h`, J6) sweeps it; a failed
+  `jarvis-worktree get` logs `worktree:` to agent.log and the round runs
+  in the inherited cwd (the pre-J5 behaviour) rather than failing the
+  job. Notes written inside a tree are only safe because release copies
+  them back first — a `--force` release without copy-back would lose
+  them.

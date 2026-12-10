@@ -112,6 +112,19 @@ type Runner struct {
 	// returns a stop function reporting the accumulated watt-hours.
 	// The default (nil) disables sampling. See internal/power.
 	Power func(jobDir string) func() float64
+	// TreeSlug is the shared-mainline repo slug whose per-job worktree
+	// rounds run in (shared mainline J5). Empty — the zero value — disables
+	// trees and the round runs in the inherited cwd; the jarvis-jobs CLI
+	// sets it. See worktree.go.
+	TreeSlug string
+	// TreeCLI, TreeGet and TreeRelease override the jarvis-worktree CLI
+	// calls (tests, and callers that wire the store in-process).
+	TreeCLI     string
+	TreeGet     func(jobID string) (string, error)
+	TreeRelease func(jobID string) error
+	// MainlineDir is the live checkout tree notes are copied back into
+	// before release (default DefaultMainlineDir).
+	MainlineDir string
 
 	// restartSigMu guards rsig: the content of the restart-signal file that
 	// interrupted the current round (e.g. "!fixnow"), captured by
@@ -659,14 +672,21 @@ func claudeSessionFile(cwd, sid string) string {
 // continuation must record a session id (finish records it when a round
 // yields, plan tasks 16/18) and the session file must still be on disk.
 // The experiment behind the flag: docs/benchmarks/resume-vs-continuation.md.
-func (r *Runner) resumeSessionID(id string) string {
+func (r *Runner) resumeSessionID(id, treeDir string) string {
 	c, err := r.Store.ReadContinuation(id)
 	if err != nil || c.SessionID == "" {
 		return ""
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return ""
+	// The session file lives under the claude project dir of the cwd the
+	// round runs in: the per-job tree when trees are on (J5), the inherited
+	// cwd otherwise. claudeSessionFile slugifies it, so the lookup and the
+	// round's cwd must agree or a woken round silently starts fresh.
+	cwd := treeDir
+	if cwd == "" {
+		cwd, err = os.Getwd()
+		if err != nil {
+			return ""
+		}
 	}
 	if _, err := os.Stat(claudeSessionFile(cwd, c.SessionID)); err != nil {
 		return ""
@@ -787,6 +807,18 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		return j, fmt.Errorf("restore slot: %w", err)
 	}
 
+	// Per-job worktree (shared mainline J5): the round runs in its own tree
+	// under the shared store, never in the inherited checkout. Same job id =
+	// same tree across resume/continue rounds; released when the job finishes
+	// done or failed (finish). A tree failure is not fatal: log it and run in
+	// the inherited cwd, the pre-J5 behaviour.
+	treeDir := ""
+	if dir, err := r.treeGet(id); err != nil {
+		log.Printf("agentjob: %s: worktree: %v (round runs in the inherited cwd)", id, err)
+	} else {
+		treeDir = dir
+	}
+
 	var rec *queue.JobRecord
 	if r.History != nil {
 		rec = r.History.Start(queue.Message{ID: id, Type: queue.KindAgent, Source: "agent-run"}, j.Model, driver == "local", queue.BackgroundQueue)
@@ -794,12 +826,18 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	}
 
 	prompt := r.Prompt(j, driver, note)
+	if treeDir != "" {
+		prompt = withTreeNote(prompt, treeDir, id)
+	}
 	effort := queue.CanonicalEffort(j.ReasoningEffort, "coding")
 	cmdf := r.Command
 	if cmdf == nil {
 		cmdf = defaultCommand
 	}
 	cmd := cmdf(driver, prompt, effort)
+	if treeDir != "" {
+		cmd.Dir = treeDir
+	}
 	// A woken round re-attaches the session that yielded (EVB-18,
 	// docs/benchmarks/resume-vs-continuation.md): the measured win is
 	// 71-76% fewer fresh input tokens per round at equal correctness.
@@ -807,7 +845,7 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	// a missing session id or session file falls back to the fresh round,
 	// which is what every round did before this.
 	if driver != "superagent" {
-		if sid := r.resumeSessionID(id); sid != "" {
+		if sid := r.resumeSessionID(id, treeDir); sid != "" {
 			cmd.Args = append(cmd.Args[:1], append([]string{"--resume", sid}, cmd.Args[1:]...)...)
 		}
 	}
@@ -827,6 +865,9 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	base = stripEnv(base, "JARVIS_JOB_ID")
 	base = stripEnv(base, "JARVIS_REPLY_QUEUE")
 	cmd.Env = append(base, "JARVIS_JOB_ID="+id, "JARVIS_REPLY_QUEUE="+queue.FlowQueueName(id))
+	if treeDir != "" {
+		cmd.Env = append(cmd.Env, "JARVIS_WORKTREE="+treeDir)
+	}
 	var buf bytes.Buffer
 	var w io.Writer = &buf
 	if r.Tee != nil {
@@ -893,7 +934,7 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if stopPower != nil {
 		wh = stopPower()
 	}
-	return r.finish(j, rec, out, runErr, wh)
+	return r.finish(j, rec, out, runErr, wh, treeDir)
 }
 
 // defaultPhotoCommand is the code executor for a photo job.
@@ -979,7 +1020,7 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	if stopPower != nil {
 		wh = stopPower()
 	}
-	return r.finish(j, rec, buf.String(), runErr, wh)
+	return r.finish(j, rec, buf.String(), runErr, wh, "")
 }
 
 // signalWatcher polls SignalFile, RestartSignalFile and StopSignalFile
@@ -1067,10 +1108,10 @@ func (r *Runner) Finish(id string, exitCode int, output string) (Job, error) {
 		runErr = fmt.Errorf("agent exited with status %d", exitCode)
 	}
 	wh, _ := power.LoadPersisted(r.Store.JobDir(id))
-	return r.finish(j, nil, output, runErr, wh)
+	return r.finish(j, nil, output, runErr, wh, r.treePath(id))
 }
 
-func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, wh float64) (Job, error) {
+func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, wh float64, treeDir string) (Job, error) {
 	id := j.ID
 	r.Store.WriteFile(id, "transcript.txt", []byte(out))
 	// With stream-json the tail of out is a result event; keep summaries
@@ -1149,6 +1190,13 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	}
 	if err := r.Store.SetStatus(id, j.State); err != nil {
 		return j, err
+	}
+	// Terminal statuses release the per-job worktree (J5): notes the round
+	// wrote inside the tree are copied back to the live checkout first, then
+	// the tree goes. Waiting/Paused/Parked/Ready keep it — the job may come
+	// back to the same tree (same job id = same tree).
+	if j.Status == Done || j.Status == Failed {
+		r.releaseTree(id, treeDir)
 	}
 	if r.History != nil {
 		if rec == nil {
