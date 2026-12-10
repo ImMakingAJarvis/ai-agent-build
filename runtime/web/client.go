@@ -246,6 +246,35 @@ type Approval struct {
 	Hash    string          `json:"hash"`
 }
 
+// ChatMessage is one message of a chat session (card m9-7f): the role
+// ("user" or "assistant"), the text and when it was written (RFC3339).
+type ChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+	At      string `json:"at"`
+}
+
+// ChatTask is one task a chat session created through submit_task
+// (card m9-7c's TaskRef): the new task's id and title, so the Chat
+// page's strip links each one to its task page.
+type ChatTask struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// ChatSession is one entry of GET /v1/chat (card m9-7f, the chat API of
+// card m9-7d): the session id, the engine slot its lease holds, when it
+// was created, how many messages its history holds, the last messages
+// (the API sends the last ten) and the tasks it created.
+type ChatSession struct {
+	ID       string        `json:"id"`
+	Slot     int           `json:"slot"`
+	Created  string        `json:"created"`
+	Messages int           `json:"messages"`
+	Last     []ChatMessage `json:"last"`
+	Tasks    []ChatTask    `json:"tasks"`
+}
+
 // httpClient is the Client backed by loopd's HTTP API.
 type httpClient struct {
 	base   string
@@ -428,7 +457,76 @@ func (c *httpClient) SetClass(ctx context.Context, id, class string) error {
 // its body — the proxy streams it to the browser unchanged. The caller
 // closes the body; cancelling the context ends the upstream request.
 func (c *httpClient) Events(ctx context.Context) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v1/events", nil)
+	return c.stream(ctx, "/v1/events")
+}
+
+// ChatSessions reads GET /v1/chat (card m9-7f): the live chat sessions
+// with their last messages and created tasks — what the Chat page
+// renders and restores on load.
+func (c *httpClient) ChatSessions(ctx context.Context) ([]ChatSession, error) {
+	var ss []ChatSession
+	err := c.get(ctx, "/v1/chat", &ss)
+	return ss, err
+}
+
+// ChatSend posts one message to POST /v1/chat (card m9-7f, the chat API
+// of card m9-7d) and returns the session id: an empty session starts a
+// new one and the answer carries its id. The turn runs server side —
+// the answer comes at once and the reply and created tasks stream on
+// ChatEvents. The message never carries a token; the bearer stays here.
+func (c *httpClient) ChatSend(ctx context.Context, session, message string) (string, error) {
+	body, err := json.Marshal(struct {
+		Session string `json:"session"`
+		Message string `json:"message"`
+	}{Session: session, Message: message})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/chat", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		msg := strings.TrimSpace(string(raw))
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
+			msg = e.Error
+		}
+		return "", fmt.Errorf("POST /v1/chat: %s", msg)
+	}
+	var ans struct {
+		Session string `json:"session"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&ans); err != nil {
+		return "", err
+	}
+	return ans.Session, nil
+}
+
+// ChatEvents opens one chat session's event stream, GET
+// /v1/chat/{session}/events (card m9-7f): the reply chunks, each
+// task_created and the final chat_done of the session. The caller
+// closes the body; cancelling the context ends the upstream request.
+func (c *httpClient) ChatEvents(ctx context.Context, session string) (io.ReadCloser, error) {
+	return c.stream(ctx, "/v1/chat/"+url.PathEscape(session)+"/events")
+}
+
+// stream opens one GET of loopd that answers a stream and returns its
+// body unchanged (the Events and ChatEvents streams). The caller closes
+// the body; a non-200 answer is an error carrying the status and the
+// body's first bytes.
+func (c *httpClient) stream(ctx context.Context, path string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +538,7 @@ func (c *httpClient) Events(ctx context.Context) (io.ReadCloser, error) {
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		resp.Body.Close()
-		return nil, fmt.Errorf("events: %s: %s", resp.Status, body)
+		return nil, fmt.Errorf("%s: %s: %s", path, resp.Status, body)
 	}
 	return resp.Body, nil
 }

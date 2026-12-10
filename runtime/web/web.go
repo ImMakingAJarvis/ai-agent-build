@@ -64,7 +64,8 @@ func mustSub(fsys fs.FS, dir string) fs.FS {
 // m9-6f) back the Task page and its approvals panel; History (card
 // m9-6g) backs the History page; ConfigDoc and SaveConfig (card
 // m9-6i) back the Config page; SecretsList, SecretsAdd and
-// SecretsRemove (card m9-6l) back the Secrets page.
+// SecretsRemove (card m9-6l) back the Secrets page; ChatSessions,
+// ChatSend and ChatEvents (card m9-7f) back the Chat page.
 type Client interface {
 	Overview(ctx context.Context) (Overview, error)
 	Waiting(ctx context.Context) (Waiting, error)
@@ -85,6 +86,9 @@ type Client interface {
 	SecretsList(ctx context.Context) ([]SecretInfo, error)
 	SecretsAdd(ctx context.Context, name, value string) error
 	SecretsRemove(ctx context.Context, name string) error
+	ChatSessions(ctx context.Context) ([]ChatSession, error)
+	ChatSend(ctx context.Context, session, message string) (string, error)
+	ChatEvents(ctx context.Context, session string) (io.ReadCloser, error)
 }
 
 // PageData is what the shell templates receive: AsOf is the render time
@@ -105,7 +109,9 @@ type PageData struct {
 // card m9-6g), the Models and memory page (/ui/models, card m9-6h), the
 // Config page and its save form (/ui/config and /ui/config/save, card
 // m9-6j), the Secrets page and its add and remove forms (/ui/secrets,
-// /ui/secrets/add, /ui/secrets/remove, card m9-6l), the login and logout
+// /ui/secrets/add, /ui/secrets/remove, card m9-6l), the Chat page and
+// its send form and per-session event proxy (/ui/chat, /ui/chat/send,
+// /ui/chat/events, card m9-7f), the login and logout
 // routes (/ui/login, /ui/logout, card m9-6m), the embedded static files
 // (/ui/static/) and the event proxy (/ui/events). token is the loopd
 // bearer token POST /ui/login checks the password against; ttl is how
@@ -137,6 +143,9 @@ func New(c Client, token string, ttl time.Duration) http.Handler {
 	mux.Handle("GET /ui/secrets", secretsPage{client: c})
 	mux.Handle("POST /ui/secrets/add", secretsAddAction{client: c})
 	mux.Handle("POST /ui/secrets/remove", secretsRemoveAction{client: c})
+	mux.Handle("GET /ui/chat", chatPage{client: c})
+	mux.Handle("POST /ui/chat/send", chatSendAction{client: c})
+	mux.Handle("GET /ui/chat/events", chatEventsProxy{client: c})
 	mux.Handle("GET /ui/login", loginPage{})
 	mux.Handle("POST /ui/login", loginAction{token: token, sessions: sessions})
 	mux.Handle("POST /ui/logout", logoutAction{sessions: sessions})
