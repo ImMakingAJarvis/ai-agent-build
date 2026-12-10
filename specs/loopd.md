@@ -799,10 +799,23 @@ reason.
     default `/home/agent/ai-agent-build`, must not be empty (card
     ELR-105); the daemon still reads the `LOOPD_REPO` env for the repo
     path (card ELR-104).
+  - `workspace.base` — the ref store-claimed jobs' worktrees are cut
+    from (the cutover, 2026-12-10): the claim path (`ClaimNext`) creates
+    a worktree for a store-ingested loop job that arrives without one
+    (chat, queue — only the API submit path used to create worktrees)
+    and records it via `agentjob.Store.SetWorkspace`. Default `HEAD`;
+    the deploy sets `origin/main` so a job never runs against whatever
+    branch the shared LOOPD_REPO checkout sits on. A failed create
+    leaves the job claimed and unticked; the startup Recover adopts it.
   - `instruction_files` — the files the instruction text is assembled
     from, in order, before the task workdir's CLAUDE.md and AGENTS.md
     (card ELR-130, M4.9a); default empty, an empty-string entry is
-    rejected by `Validate`.
+    rejected by `Validate`. A repo-relative entry whose absolute path is
+    missing falls back to the task workdir's copy (cutover): the
+    checkout can sit on a branch without the file while every worktree
+    cut from `workspace.base` carries it. The deploy sets
+    `docs/agent-loop.md` (the loop-edition agent brief) and wires
+    `Deps.Instructions`, which was nil before the cutover.
   - `approval_expiry_hours` — how long a parked approval waits before
     the sweep (card ELR-110) denies it `expired`; default 24, must not
     be negative (card ELR-107, M4.3b).
@@ -1162,7 +1175,10 @@ reason.
 
     scripts/install_loopd.sh [--force]
 
-The script first installs the RAM tier's tmpfiles entry —
+The script first refreshes `origin/main` in the LOOPD_REPO checkout
+(best effort — a failed fetch warns; `workspace.base` cuts the
+claim-path worktrees from that ref), then installs the RAM tier's
+tmpfiles entry —
 `config/tmpfiles.d/jarvis-slots.conf` into `/etc/tmpfiles.d/`, then
 `systemd-tmpfiles --create` (card m7-1j) — and exits 1 unless
 `/dev/shm/jarvis-slots` is agent-owned after; it then builds the image
@@ -1179,8 +1195,13 @@ guard (ELR-99, M4.1g) runs first: it asks the running daemon
 ops and goes ahead). When the daemon is not reachable — or the token
 file is missing, so it cannot be up — the install proceeds.
 On the box the compose service mounts `config/runtime.yaml` (slots
-`[0, 1]`, `chat_slot` 1, `engine.url` `http://jarvis-engine:11434`) at
-`/etc/jarvis/runtime.yaml` via `LOOPD_CONFIG`, and the repo's `.git`
+`[0, 1]`, `chat_slot` 1; the cutover of 2026-12-10 sets
+`engine.vllm_url` `http://jarvis-engine:8080` — Strata listens on 8080
+inside the container, the host's 11434 mapping is loopback-only — with
+`engine.vllm_api_key_file` `/opt/strata-key/strata-api-key`, a read-only
+mount of `/var/lib/jarvis/engine`, the same source the chat service uses;
+`workspace.base` `origin/main`; `instruction_files` `docs/agent-loop.md`)
+at `/etc/jarvis/runtime.yaml` via `LOOPD_CONFIG`, and the repo's `.git`
 (`LOOPD_REPO`, plus a `safe.directory` through `GIT_CONFIG_*`) so task
 branches can be cut. Bring it up in the `ai-agent-build` compose project
 (`COMPOSE_PROJECT_NAME=ai-agent-build`), so it shares a network with
@@ -1222,6 +1243,15 @@ bind source root-owned, which the container's uid 1001 cannot write.
                                               #   choices[0].message, usage) —
                                               #   "chat is busy" + Retry-After: 2
                                               #   when no slot in chat_wait_ms
+    # Cutover (2026-12-10): the loop-jobs switch. With
+    # /home/agent/.config/jarvis/loop-jobs present (the chat container
+    # mounts ~/.config/jarvis), a Discord !build stores driver "loop"
+    # and loopd claims it: the job's spec carries a worktree under
+    # /var/lib/jarvis/workspaces cut from origin/main (workspace.base),
+    # and its tick prompt opens with docs/agent-loop.md (instruction_files).
+    # Removing the file rolls chat back to driver "local" — agent-run,
+    # the fallback path, stays up and takes it. The two runtimes never
+    # take the same job (Store.NextLoop vs NextExcluding).
     docker exec jarvis-loopd curl -s -o /dev/null -w '%{http_code}' \
          http://127.0.0.1:9110/ui/              # → 200, the Overview page
     docker exec jarvis-loopd curl -s http://127.0.0.1:9110/ui/ \
@@ -1438,6 +1468,17 @@ ignored. Never print the key.
   device fail at the engine error — the job gets the
   `[runtime] your last reply could not be used: ...` note and goes
   back to ready, where it parks and retries while the device is down.
+- A claim-path worktree that cannot be cut (cutover): the job stays
+  claimed and unticked — `ClaimNext` returns the error, the next claim
+  takes the following ready job, and the startup Recover adopts the
+  stranded one. A `loop/<id>` branch already checked out elsewhere
+  (workspace.ErrBranchInUse) fails the same way; finish or stop the
+  other holder, then restart loopd.
+- The loop-jobs switch left on while loopd is down: chat-queued jobs
+  store driver "loop" and no runtime takes them (agent-run skips loop
+  jobs, loopd is not running). Rollback is `rm
+  ~/.config/jarvis/loop-jobs` plus `jarvis-jobs requeue -driver local
+  <id>` for the stranded jobs — or bring loopd back up.
   The other devices are unaffected: they have their own engines and
   slots, so their tasks keep ticking.
 - A model whose device is unknown (card m6-5b): the model's registry

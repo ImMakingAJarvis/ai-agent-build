@@ -948,6 +948,10 @@ services:
       - /var/lib/jarvis/slots:/var/lib/jarvis/slots
       - /dev/shm/jarvis-slots:/var/lib/jarvis/slots-ram
       - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/loopd/token:ro
+      # Strata brain's Bearer key (cutover): engine.vllm_api_key_file in
+      # config/runtime.yaml names /opt/strata-key/strata-api-key. Same
+      # source file and :ro mechanism as the chat service's mount.
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
       # The repo's notes dir (card ELR-133): jarvis-notes writes
       # notes/agent/*.md and the hooks read notes/conversations, all
       # under the image workdir /opt/jarvis.

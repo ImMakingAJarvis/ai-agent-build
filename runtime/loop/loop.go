@@ -83,6 +83,16 @@ type Deps struct {
 	// as the only gate.
 	Rules perm.Rules
 	Store *agentjob.Store
+	// NewWorkspace creates the worktree for a store-claimed loop job
+	// that arrived without one (the cutover: only the API submit path
+	// used to create worktrees, so a chat-ingested loop job would run
+	// its ops in the daemon's cwd). It is called with the job ID, the
+	// branch (the spec's, or loop/<id>) and the base ref; nil leaves
+	// claim-path jobs without a worktree, as before.
+	NewWorkspace func(ctx context.Context, jobID, branch, base string) (string, error)
+	// WorkspaceBase is the ref store-claimed worktrees are cut from;
+	// empty means HEAD.
+	WorkspaceBase string
 	// Memory is the fix-memory record store (card L2.2): nil = the loop
 	// keeps no memory and injects no hints.
 	Memory *fixmem.Store

@@ -616,7 +616,7 @@ func (s *Store) SetDriver(id, driver string) error {
 		return fmt.Errorf("agentjob: bad job id %q", id)
 	}
 	switch driver {
-	case "local", "igpu", "sonnet", "opus", "superagent":
+	case "local", "igpu", "sonnet", "opus", "superagent", DriverLoop:
 	default:
 		return fmt.Errorf("agentjob: unknown driver %q", driver)
 	}
@@ -625,6 +625,26 @@ func (s *Store) SetDriver(id, driver string) error {
 		return err
 	}
 	j.Driver = driver
+	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+}
+
+// SetWorkspace records the path of a job's worktree on its spec. The
+// cutover uses it on the claim path: loopd creates the worktree when it
+// claims a store-ingested loop job (which arrives without one — only
+// the API submit path creates worktrees), and records the path so the
+// job's ops run in the checkout and a restart adopts it.
+func (s *Store) SetWorkspace(id, path string) error {
+	if !ValidID(id) {
+		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	if path == "" {
+		return fmt.Errorf("agentjob: empty workspace for %q", id)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	j.Spec.Workspace = path
 	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
 }
 

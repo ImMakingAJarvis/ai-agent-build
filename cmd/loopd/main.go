@@ -768,6 +768,14 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		Runner:   runner,
 		Registry: reg,
 		Store:    store,
+		// Cutover: the claim path creates worktrees for store-ingested
+		// loop jobs (chat, queue), which arrive without one — the API
+		// submit path had the only creation before. Base is the ref the
+		// deploy sets (workspace.base, default HEAD).
+		NewWorkspace: func(ctx context.Context, jobID, branch, base string) (string, error) {
+			return workspaceManager().Create(ctx, jobID, branch, base)
+		},
+		WorkspaceBase: cfg.Workspace.Base,
 		// Memory is the fix-memory record store (card L2.5): nil when
 		// fix memory is off, so the loop injects no hints.
 		Memory: fixMem,
@@ -809,6 +817,15 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		// ambiguous job. "" when the toolbox is missing or wedged, so a
 		// failed catalog never blocks a tick.
 		Catalog: defaultCatalog,
+		// Instructions (card ELR-130, wired for the cutover): the
+		// configured instruction files — instruction_files, e.g.
+		// docs/agent-loop.md, the loop-edition agent brief — plus the
+		// task worktree's CLAUDE.md / AGENTS.md open every root task's
+		// prompt. nil before the cutover left every prompt at the fixed
+		// system message.
+		Instructions: func(workdir string) (string, error) {
+			return instructions.Load(cfg.InstructionFiles, workdir, red)
+		},
 		// ReviewInstructions (card l1-7-review-instructions, wired by
 		// L1.8): the reviewer's own instruction text opens a review or
 		// fix child's conversation instead of the builder's.

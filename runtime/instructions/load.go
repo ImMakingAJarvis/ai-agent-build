@@ -25,7 +25,10 @@ const cutMarker = "[cut: file larger than 64 KiB]"
 // Load reads the instruction files and assembles their text.
 //
 // The files in files are read in order; a listed file that cannot be
-// read is an error naming it. After them, CLAUDE.md and AGENTS.md in
+// read is an error naming it — unless it is repo-relative and the task's
+// working directory has it, in which case the workdir copy is read (the
+// cutover: the deploy's repo checkout may sit on a branch without the
+// file, the task worktrees do not). After them, CLAUDE.md and AGENTS.md in
 // workdir are read if present (absence is not an error). A file that
 // was already read is skipped — the comparison runs on the path after
 // filepath.EvalSymlinks, so a symlinked duplicate loads once. Each file
@@ -66,6 +69,19 @@ func Load(files []string, workdir string, r *redact.Redactor) (string, error) {
 	}
 	for _, f := range files {
 		if err := add(f, true); err != nil {
+			// Cutover fallback: a listed file may be repo-relative
+			// (docs/agent-loop.md). The LOOPD_REPO checkout the deploy
+			// points at can sit on a feature branch that lacks it, while
+			// every task's worktree — cut from the base ref — has it.
+			// Try the path relative to the task's working directory
+			// before failing; an absolute path that is not there stays
+			// an error.
+			if !filepath.IsAbs(f) {
+				if err2 := add(filepath.Join(workdir, f), true); err2 != nil {
+					return "", err
+				}
+				continue
+			}
 			return "", err
 		}
 	}

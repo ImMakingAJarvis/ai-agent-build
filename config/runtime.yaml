@@ -4,13 +4,37 @@
 # the reserved chat slot (docs/runtime/chat.md, gate: docs/runtime/gate-chat.md).
 slots: [0, 1]
 chat_slot: 1
-# The engine is a sibling container on the compose network, not loopback.
+# Engine (cutover, 2026-12-10): the Strata brain listens on 8080 inside
+# the jarvis-engine container — the host's 11434 mapping is loopback-only
+# and does not resolve in-network. vllm_url selects the OpenAI-compatible
+# backend as the primary engine; /v1/* is Bearer-gated (key file mounted
+# read-only at /opt/strata-key/strata-api-key, same source as the chat
+# service's ENGINE_AUTH_FILE). No slot save on this backend: a tick
+# re-prefills instead of restoring a snapshot.
 engine:
-  url: http://jarvis-engine:11434
+  url: http://jarvis-engine:8080
+  vllm_url: http://jarvis-engine:8080
+  vllm_api_key_file: /opt/strata-key/strata-api-key
   slot_dir: /var/lib/jarvis/slots-ram
 # Durable copy of slot snapshots, written by loopd (engine saves to tmpfs).
 snapshot:
   disk_dir: /var/lib/jarvis/slots
+
+# Instruction text for every root task (card ELR-130): the loop-edition
+# agent brief first, then the task worktree's CLAUDE.md / AGENTS.md.
+# Repo-relative: a job's worktree (cut from workspace.base = origin/main)
+# carries docs/agent-loop.md even when the LOOPD_REPO checkout sits on a
+# feature branch without it (instructions.Load falls back to the
+# workdir copy for relative paths).
+instruction_files:
+  - docs/agent-loop.md
+# Task worktrees: store-claimed loop jobs (chat, queue) get a worktree at
+# claim, cut from workspace.base. The deploy sets origin/main so a job
+# never runs against whatever branch the LOOPD_REPO checkout sits on
+# (the main checkout is shared with other work and may be on a feature
+# branch); install_loopd.sh refreshes origin/main before restarting.
+workspace:
+  base: origin/main
 
 # Review loop (cards L1.x, gate L1.11/L2.9): every done driver:loop task
 # gets a review child; it runs on the iGPU helper engine below. Fix memory

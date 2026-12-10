@@ -68,6 +68,13 @@ running round's inbox with a 👍 and is never answered by the chatbot.
   `POST /v1/chat` first at chat priority; any failure falls back to the
   engine through the `id_slot` pin (`CHAT_SLOT_ID`, default 1)
   unchanged (cards m5-5j, m5-5l). Unset, the bot is engine-only.
+- The loop-jobs switch (cutover, 2026-12-10): the marker file
+  `$JARVIS_CONF/loop-jobs` (host `~/.config/jarvis/loop-jobs`, mounted
+  into the container) flips `enqueueFromChat` from driver "local"
+  (agent-run) to driver "loop" (loopd claims it via `Store.NextLoop`,
+  cuts its worktree at claim, agent-run skips it). A switch, not a job:
+  remove the file to roll back; agent-run stays up as the fallback.
+  `enqueueConfirm` says which runtime takes the job.
 - `BRAVE_API_KEY` (the `web_search` builtin, job chat-1796887801-645f):
   resolved env-first (`agent.env` mirrors the dashboard secret), then from
   the mounted secret store `~/.local/share/jarvis/secrets/Brave-API-key`.

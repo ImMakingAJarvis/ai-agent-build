@@ -146,10 +146,14 @@ type Config struct {
 	// Workspace is the task-worktree home (card ELR-105, M4.2e): Root is
 	// the directory holding one worktree per job — the container's only
 	// writable mount besides the job store and the slot dir — and Repo is
-	// the git repo the worktrees are cut from.
+	// the git repo the worktrees are cut from. Base is the ref the
+	// store-claimed jobs' worktrees are cut from (cutover; empty defaults
+	// to HEAD — the deploy sets origin/main so a job never runs against
+	// whatever branch the checkout happens to sit on).
 	Workspace struct {
 		Root string `yaml:"root"`
 		Repo string `yaml:"repo"`
+		Base string `yaml:"base"`
 	} `yaml:"workspace"`
 	// Discord is the Discord-facing behaviour (card ELR-115, M4.4e):
 	// Approver starts the approver goroutine in loopd, which follows the
@@ -460,6 +464,7 @@ func Default() Config {
 	c.Loopd.SessionHours = 12
 	c.Workspace.Root = "/var/lib/jarvis/workspaces"
 	c.Workspace.Repo = "/home/agent/ai-agent-build"
+	c.Workspace.Base = "HEAD"
 	c.Sched.Priorities = map[string]int{
 		"voice":      100,
 		"chat":       90,
