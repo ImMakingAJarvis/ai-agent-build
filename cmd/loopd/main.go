@@ -43,6 +43,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lease"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lock"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/loop"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/mcp"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/ops"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
@@ -135,6 +136,11 @@ type deps struct {
 	// means no routes — every job falls through to the fast classifier
 	// and the defaults, exactly as before the table existed.
 	routes []config.Route
+	// mcpClients holds the external MCP stdio clients newDeps spawned
+	// (card m9-5e): run closes them on shutdown so no server process
+	// loopd started outlives the daemon. Empty when the config lists no
+	// servers or every configured one failed to start.
+	mcpClients []mcp.ToolCaller
 }
 
 // publishEvent fans one loop event out to both event streams (card
@@ -522,6 +528,30 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 			return l.AttachCapResult(jobID, opID, deadline)
 		},
 	})
+	// The external MCP servers (card m9-5e): every mcp.servers entry is
+	// spawned over stdio, its advertised tools become ops tools prefixed
+	// with the server name, and the clients ride on deps so shutdown
+	// closes them. A server that cannot be spawned, fails the handshake
+	// or fails tools/list is logged and skipped — a dead MCP server never
+	// stops loopd.
+	var mcpClients []mcp.ToolCaller
+	for _, srv := range cfg.MCP.Servers {
+		client, err := mcp.NewStdioClient(srv)
+		if err != nil {
+			log.Printf("loopd: mcp server %s: %v", srv.Name, err)
+			continue
+		}
+		mcpTools, err := mcp.NewAdapter(srv.Name, client).Tools(processCtx)
+		if err != nil {
+			client.Close()
+			log.Printf("loopd: mcp server %s: %v", srv.Name, err)
+			continue
+		}
+		toolList = append(toolList, mcpTools...)
+		mcpClients = append(mcpClients, client)
+		log.Printf("loopd: mcp server %s: %d tool(s) wired", srv.Name, len(mcpTools))
+	}
+
 	reg := ops.NewRegistry(toolList...)
 
 	// The hooks (card ELR-132, M4.9c): the .claude/settings.json of the
@@ -670,6 +700,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		tiersClose:     tiersClose,
 		publishDurable: publishDurable,
 		routes:         cfg.Routes,
+		mcpClients:     mcpClients,
 	}, nil
 }
 
@@ -840,6 +871,14 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 	// exit (card m7-1i).
 	if d.tiersClose != nil {
 		d.tiersClose()
+	}
+
+	// The external MCP servers loopd spawned are closed before exit, so
+	// no server process outlives the daemon (card m9-5e).
+	for _, c := range d.mcpClients {
+		if err := c.Close(); err != nil {
+			log.Printf("loopd: mcp client close: %v", err)
+		}
 	}
 
 	sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)

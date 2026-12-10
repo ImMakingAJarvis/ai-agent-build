@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1139,5 +1140,92 @@ func TestSpawnCarriesRepoMap(t *testing.T) {
 	}
 	if spawn2.Map != nil {
 		t.Error("spawn_task Map != nil, want nil with repo_map.enabled false")
+	}
+}
+
+// fakeMCPServer is the config entry for runtime/mcp/testdata/
+// fake-mcp-server.sh, run through bash so the test does not depend on
+// the executable bit (the same pattern runtime/mcp's own tests use).
+func fakeMCPServer(t *testing.T) config.MCPServer {
+	t.Helper()
+	_, thisFile, _, _ := runtime.Caller(0)
+	script := filepath.Join(filepath.Dir(thisFile), "..", "..", "runtime", "mcp", "testdata", "fake-mcp-server.sh")
+	return config.MCPServer{Name: "fake", Command: "bash", Args: []string{script}}
+}
+
+// TestNewDepsWiresMCPServers (card m9-5e): a config whose one MCP server
+// points at the fake server makes the built registry contain the
+// prefixed tools the server advertises — fake_echo and fake_failing,
+// each with the MCP tool's description and schema, class Normal — and
+// keeps the client on the deps so shutdown closes it.
+func TestNewDepsWiresMCPServers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake MCP server is a bash script")
+	}
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+	cfg := config.Default()
+	cfg.MCP.Servers = []config.MCPServer{fakeMCPServer(t)}
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	t.Cleanup(func() {
+		for _, c := range d.mcpClients {
+			c.Close()
+		}
+	})
+	if len(d.mcpClients) != 1 {
+		t.Fatalf("mcpClients = %d, want 1", len(d.mcpClients))
+	}
+	want := map[string]string{
+		"fake_echo":    "Echoes the arguments back as text",
+		"fake_failing": "Always answers with isError",
+	}
+	for name, desc := range want {
+		tool, ok := d.runner.Registry.Get(name)
+		if !ok {
+			t.Fatalf("the built registry has no %s tool", name)
+		}
+		spec := tool.Spec()
+		if spec.Description != desc {
+			t.Errorf("%s description = %q, want %q", name, spec.Description, desc)
+		}
+		if spec.Class != ops.Normal {
+			t.Errorf("%s Class = %v, want Normal", name, spec.Class)
+		}
+		if len(spec.Schema) == 0 {
+			t.Errorf("%s carries no schema", name)
+		}
+	}
+}
+
+// TestNewDepsSkipsDeadMCPServer (card m9-5e): a config whose server
+// command does not exist still builds the registry — with the built-in
+// tools and nothing from the dead server — and the skip is logged.
+func TestNewDepsSkipsDeadMCPServer(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	var buf bytes.Buffer
+	logSetOutput(t, &buf)
+	cfg := config.Default()
+	cfg.MCP.Servers = []config.MCPServer{
+		{Name: "ghost", Command: "definitely-not-a-real-mcp-server"},
+	}
+	d, err := newDeps(cfg, context.Background())
+	if err != nil {
+		t.Fatalf("newDeps: %v", err)
+	}
+	if len(d.mcpClients) != 0 {
+		t.Errorf("mcpClients = %d, want 0", len(d.mcpClients))
+	}
+	if !strings.Contains(buf.String(), "ghost") {
+		t.Errorf("the skip was not logged: %q", buf.String())
+	}
+	if _, ok := d.runner.Registry.Get("download"); !ok {
+		t.Error("the built registry lost its built-in tools")
+	}
+	if _, ok := d.runner.Registry.Get("ghost_echo"); ok {
+		t.Error("the dead server left tools in the registry")
 	}
 }
