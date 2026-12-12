@@ -1225,8 +1225,18 @@ On the box the compose service mounts `config/runtime.yaml` (slots
 inside the container, the host's 11434 mapping is loopback-only — with
 `engine.vllm_api_key_file` `/opt/strata-key/strata-api-key`, a read-only
 mount of `/var/lib/jarvis/engine`, the same source the chat service uses;
-`workspace.base` `origin/main`; `instruction_files` `docs/agent-loop.md`)
-at `/etc/jarvis/runtime.yaml` via `LOOPD_CONFIG`, and the shared
+`workspace.base` `origin/main`; `instruction_files` `docs/agent-loop.md`,
+resolved against the image workdir where `./docs` is mounted read-only at
+`/opt/jarvis/docs`; `memory.lock_weights` false, since Strata is not
+declared `engine.mlock`; `secrets.dir`/`key_file` under the writable
+job-store mount `~/.local/share/jarvis`, not the read-only rootfs)
+at `/etc/jarvis/runtime.yaml` via `LOOPD_CONFIG`, the model registry
+`config/models.yaml` at `/etc/jarvis/models.yaml` via `LOOPD_MODELS_FILE`,
+`RABBITMQ_URL=amqp://jarvis:jarvis-local@rabbitmq:5672` (the capability
+client's only broker setting; unset it dials localhost and the tool is
+off), and the line `loopd: primary engine (openai-compatible) at
+http://jarvis-engine:8080 with 2 slot(s), chat slot 1` at start (the
+`engine igpu at ...` line is only the review engine), and the shared
 mainline store `/var/lib/jarvis/repos` read-write at the same absolute
 path `LOOPD_REPO` names (`/var/lib/jarvis/repos/ai-agent-build.git`,
 shared-mainline J3) so task branches can be cut from the store; the

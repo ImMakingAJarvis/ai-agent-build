@@ -16,6 +16,16 @@ engine:
   vllm_url: http://jarvis-engine:8080
   vllm_api_key_file: /opt/strata-key/strata-api-key
   slot_dir: /var/lib/jarvis/slots-ram
+# Strata is a container, not a llama.cpp server with --mlock: do not claim
+# locked weights (the ledger would treat them as pinned, and loopd warns
+# at start when lock_weights is set without engine.mlock).
+memory:
+  lock_weights: false
+# Writable: the job-store mount (~/.local/share/jarvis) — the default under
+# ~/.config/jarvis sits on the read-only rootfs/unmounted path.
+secrets:
+  dir: /home/agent/.local/share/jarvis/loopd-secrets
+  key_file: /home/agent/.local/share/jarvis/loopd-secrets.key
 # Durable copy of slot snapshots, written by loopd (engine saves to tmpfs).
 snapshot:
   disk_dir: /var/lib/jarvis/slots

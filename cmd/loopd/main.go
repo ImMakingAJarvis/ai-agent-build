@@ -373,6 +373,11 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	if err != nil {
 		return deps{}, fmt.Errorf("primary engine: %w", err)
 	}
+	if cfg.Engine.VLLMURL != "" {
+		log.Printf("loopd: primary engine (openai-compatible) at %s with %d slot(s), chat slot %d", cfg.Engine.VLLMURL, len(cfg.Slots), cfg.ChatSlot)
+	} else {
+		log.Printf("loopd: primary engine (llama.cpp) at %s with %d slot(s), chat slot %d", cfg.Engine.URL, len(cfg.Slots), cfg.ChatSlot)
+	}
 
 	// The MoE adapter (card l3-1-moe-adapter, wired by L3.7): when the
 	// config declares a MoE split, the engine the daemon drives is the
