@@ -113,7 +113,7 @@ start_strata() {
     -e NVIDIA_VISIBLE_DEVICES=all \
     -e FAMILY=qwen4-35b-a3b \
     -e MODEL=UD-IQ4_XS \
-    -e CONTEXT=128k \
+    -e CONTEXT=256k \
     -e KV=q4_0 \
     -e DRAFTING=mtp \
     -e VISION=off \

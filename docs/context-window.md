@@ -1,7 +1,7 @@
 # Context window guard
 
-A local-brain round runs inside a **fixed** engine window: 128K tokens
-(`--ctx-size 131072`) on the brain, 32K on the iGPU helper. The harness
+A local-brain round runs inside a **fixed** engine window: 256K tokens
+(`--max-context 262144`) on the brain, 32K on the iGPU helper. The harness
 estimates tokens with its own tokenizer; the engine counts with the
 model's. When the estimate runs hot, one long turn can push the *real*
 prompt past `--ctx-size` and the API call dies mid-round — the round is

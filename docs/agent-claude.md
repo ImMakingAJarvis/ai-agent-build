@@ -116,7 +116,7 @@ contradicts the snapshot, or while debugging a specific failure.
 
 Stable facts (trust them; re-verify only when a job says otherwise):
 - **Brain**: Qwen3.8-27B Q4_K_M (27.3B, 15.3 GiB), llama.cpp in the
-  `jarvis-engine` container, port **11434**, 128K ctx. Holds ~18.5 GB of
+  `jarvis-engine` container, port **11434**, 256K ctx. Holds ~18.5 GB of
   the 4090's 24.5 GB at idle → ~6 GB free; 1.5–2.7 GB free while it is
   in a conversation. This engine is serving this conversation — never
   stop or kill it (the round brief explains why and what to do when a
@@ -431,7 +431,7 @@ CONFLICTING and had to be reworked.)
 
 ## Context window guard — what the block means
 
-Local-brain rounds run inside the engine's fixed window (128K brain,
+Local-brain rounds run inside the engine's fixed window (256K brain,
 32K iGPU). A PreToolUse hook
 (`scripts/context-guard-hook.sh`, `docs/context-window.md`) measures
 the real prompt size before every tool call. At ≥65% and ≥75% of the

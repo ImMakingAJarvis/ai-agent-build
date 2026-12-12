@@ -174,7 +174,7 @@ services:
       NVIDIA_VISIBLE_DEVICES: "all"
       FAMILY: qwen4-35b-a3b
       MODEL: UD-IQ4_XS
-      CONTEXT: 128k
+      CONTEXT: 256k
       KV: q4_0
       DRAFTING: mtp
       VISION: off
