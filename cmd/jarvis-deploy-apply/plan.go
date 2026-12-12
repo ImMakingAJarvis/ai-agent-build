@@ -1,0 +1,578 @@
+package main
+
+import (
+	"fmt"
+	"net/url"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/specs"
+	yaml "go.yaml.in/yaml/v3"
+)
+
+// Svc is one compose service as the planner sees it.
+type Svc struct {
+	Name       string
+	Image      string
+	Dockerfile string // repo-relative path, "" when the service has no build
+	Bin        string // build arg BIN (cmd/<x>), "" when absent
+	HasBuild   bool
+	Profiles   bool   // started only on demand: never touched by a deploy
+	Block      string // canonical YAML of the whole service block
+}
+
+// ParseCompose reads docker-compose.yml into per-service facts.
+func ParseCompose(b []byte) (map[string]Svc, error) {
+	var d struct {
+		Services map[string]map[string]any `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(b, &d); err != nil {
+		return nil, err
+	}
+	out := map[string]Svc{}
+	for name, blk := range d.Services {
+		s := Svc{Name: name}
+		s.Image, _ = blk["image"].(string)
+		_, s.Profiles = blk["profiles"]
+		switch bd := blk["build"].(type) {
+		case string:
+			s.HasBuild = true
+			s.Dockerfile = path.Join(bd, "Dockerfile")
+		case map[string]any:
+			s.HasBuild = true
+			ctx, _ := bd["context"].(string)
+			df, _ := bd["dockerfile"].(string)
+			if df == "" {
+				df = "Dockerfile"
+			}
+			s.Dockerfile = path.Join(ctx, df)
+			switch a := bd["args"].(type) {
+			case map[string]any:
+				s.Bin, _ = a["BIN"].(string)
+			}
+		}
+		raw, err := yaml.Marshal(blk)
+		if err != nil {
+			return nil, err
+		}
+		s.Block = string(raw)
+		out[name] = s
+	}
+	return out, nil
+}
+
+// Input is everything the planner needs; main gathers it, tests fake it.
+type Input struct {
+	Old, New    string
+	Files       []string            // git diff --name-only old new
+	Specs       []specs.Spec        // the specs of the new commit
+	Compose     map[string]Svc      // new docker-compose.yml
+	OldCompose  map[string]Svc      // docker-compose.yml at old
+	Deps        map[string][]string // cmd name -> package dirs it builds from (itself included)
+	Dockerfiles map[string]string   // Dockerfile path -> text
+}
+
+// Target is one thing to (re)start.
+type Target struct {
+	Kind   string // "host" (a systemd unit) or "container" (a compose service)
+	Name   string // unit file name or compose service
+	Spec   string // owning spec id
+	Build  bool   // container: rebuild the image first
+	Bins   []string
+	Gate   bool   // wait for chat to be idle first
+	Health string // http probe the host can reach, "" if none
+	Why    []string
+}
+
+// Manual is something a merge touched that must not be restarted by a script.
+type Manual struct{ Name, Why string }
+
+// Plan is the deterministic answer to "what does this merge touch".
+type Plan struct {
+	Old, New string
+	Files    []string
+	Bins     []string // host binaries to build and install
+	Units    []string // unit files to (re)install
+	Targets  []Target
+	Manual   []Manual
+	Notes    []string
+}
+
+// Empty reports that the merge needs no action at all.
+func (p Plan) Empty() bool {
+	return len(p.Bins) == 0 && len(p.Units) == 0 && len(p.Targets) == 0 && len(p.Manual) == 0
+}
+
+// never names are not auto-restarted, whatever a spec says: the Strata
+// brain serves the running round, voice owns the GPU, Kafka work is halted.
+func never(name, specID string) bool {
+	for _, n := range []string{name, specID} {
+		// jarvis-stack: its ExecStop is `compose stop` for every container.
+		if n == "engine" || n == "engine-voice" || n == "jarvis-stack" || n == "jarvis-stack.service" ||
+			strings.HasPrefix(n, "kafka") {
+			return true
+		}
+	}
+	return false
+}
+
+// gated services restart only when no chat reply is in flight.
+func gated(name, specID string) bool {
+	return name == "chat" || name == "loopd" || specID == "chat" || specID == "loopd"
+}
+
+var cmdRef = regexp.MustCompile(`cmd/[A-Za-z0-9._-]+`)
+
+// dockerfileWatch returns the repo paths a compose service's image is built
+// from: its Dockerfile directory, the cmd packages it builds and the files
+// it COPYs (a bare "." copies everything and is ignored).
+func dockerfileWatch(s Svc, text string) (paths, cmds []string) {
+	if s.Dockerfile != "" {
+		paths = append(paths, s.Dockerfile, path.Dir(s.Dockerfile)+"/")
+	}
+	if s.Bin != "" {
+		cmds = append(cmds, strings.TrimPrefix(s.Bin, "cmd/"))
+	}
+	for _, m := range cmdRef.FindAllString(text, -1) {
+		cmds = append(cmds, strings.TrimPrefix(m, "cmd/"))
+	}
+	for _, line := range strings.Split(text, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || !strings.EqualFold(f[0], "COPY") {
+			continue
+		}
+		args := f[1:]
+		skip := false
+		for len(args) > 0 && strings.HasPrefix(args[0], "--") {
+			if strings.HasPrefix(args[0], "--from") {
+				skip = true
+			}
+			args = args[1:]
+		}
+		if skip || len(args) < 2 {
+			continue
+		}
+		for _, src := range args[:len(args)-1] {
+			src = strings.TrimPrefix(src, "./")
+			if src == "." || src == "" || strings.ContainsAny(src, "*?") {
+				continue
+			}
+			paths = append(paths, src)
+		}
+	}
+	return paths, cmds
+}
+
+func hit(file string, watch string) bool {
+	if strings.HasSuffix(watch, "/") {
+		return strings.HasPrefix(file, watch)
+	}
+	return file == watch || strings.HasPrefix(file, watch+"/")
+}
+
+func ignored(f string) bool {
+	return strings.HasPrefix(f, "docs/") || strings.HasPrefix(f, "specs/") ||
+		strings.HasPrefix(f, "notes/") || strings.HasSuffix(f, "_test.go") ||
+		strings.HasSuffix(f, ".md")
+}
+
+func hostKind(k string) bool { return k == "host-service" || k == "cli" || k == "timer" }
+
+// healthURL returns spec health as an address the host can probe, or "".
+func healthURL(h string) string {
+	if !strings.HasPrefix(h, "http://") {
+		return ""
+	}
+	u, err := url.Parse(h)
+	if err != nil {
+		return ""
+	}
+	switch u.Hostname() {
+	case "host.docker.internal", "localhost", "127.0.0.1":
+		u.Host = "127.0.0.1:" + u.Port()
+		return u.String()
+	}
+	return ""
+}
+
+type planner struct {
+	in      Input
+	byID    map[string]specs.Spec
+	targets map[string]*Target
+	bins    map[string][]string
+	units   map[string]bool
+	notes   []string
+}
+
+func (p *planner) addTarget(t Target, why string) {
+	key := t.Kind + ":" + t.Name
+	cur, ok := p.targets[key]
+	if !ok {
+		t.Why = nil
+		cur = &t
+		p.targets[key] = cur
+	}
+	cur.Build = cur.Build || t.Build
+	for _, b := range t.Bins {
+		if !has(cur.Bins, b) {
+			cur.Bins = append(cur.Bins, b)
+		}
+	}
+	if !has(cur.Why, why) {
+		cur.Why = append(cur.Why, why)
+	}
+}
+
+func has(l []string, v string) bool {
+	for _, x := range l {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// specTargets adds a restart for everything the spec runs: its service
+// units (a timer spec: the timers, since its oneshots pick up a new binary
+// on their next run) or its compose services.
+func (p *planner) specTargets(s specs.Spec, build bool, bins []string, why string) {
+	if s.Status != "active" {
+		return
+	}
+	switch s.Kind {
+	case "host-service":
+		for _, u := range s.Units {
+			if strings.HasSuffix(u, ".service") {
+				p.addTarget(Target{Kind: "host", Name: u, Spec: s.ID, Bins: bins, Health: healthURL(s.Health)}, why)
+			}
+		}
+	case "timer":
+		for _, u := range s.Units {
+			if strings.HasSuffix(u, ".timer") && len(bins) == 0 {
+				p.addTarget(Target{Kind: "host", Name: u, Spec: s.ID}, why)
+			}
+		}
+	case "container":
+		for _, c := range s.Compose {
+			sv, ok := p.in.Compose[c]
+			if !ok || sv.Profiles {
+				continue
+			}
+			p.addTarget(Target{Kind: "container", Name: c, Spec: s.ID, Build: build && sv.HasBuild}, why)
+		}
+	}
+}
+
+func (p *planner) owner(cmd string) (specs.Spec, bool) {
+	for _, s := range p.in.Specs {
+		if has(s.Binaries, "cmd/"+cmd) {
+			return s, true
+		}
+	}
+	return specs.Spec{}, false
+}
+
+func (p *planner) specOfUnit(u string) (specs.Spec, bool) {
+	for _, s := range p.in.Specs {
+		if has(s.Units, u) {
+			return s, true
+		}
+	}
+	return specs.Spec{}, false
+}
+
+// BuildPlan maps the changed files to actions. Deterministic, no side effects.
+func BuildPlan(in Input) Plan {
+	p := &planner{in: in, byID: map[string]specs.Spec{}, targets: map[string]*Target{},
+		bins: map[string][]string{}, units: map[string]bool{}}
+	for _, s := range in.Specs {
+		p.byID[s.ID] = s
+	}
+	var manual []Manual
+
+	// 1. cmd/** and internal/** (any Go package): which commands changed.
+	changedDirs := map[string]bool{}
+	allCmds := false
+	var live []string
+	for _, f := range in.Files {
+		if ignored(f) {
+			continue
+		}
+		live = append(live, f)
+		if f == "go.mod" || f == "go.sum" {
+			allCmds = true
+			continue
+		}
+		changedDirs[path.Dir(f)+"|"+boolStr(strings.HasSuffix(f, ".go"))] = true
+	}
+	affected := map[string]string{}
+	var cmds []string
+	for c := range in.Deps {
+		cmds = append(cmds, c)
+	}
+	sort.Strings(cmds)
+	for _, c := range cmds {
+		if allCmds {
+			affected[c] = "go.mod/go.sum changed"
+			continue
+		}
+		for _, dep := range in.Deps[c] {
+			for k := range changedDirs {
+				dir, isGo, _ := strings.Cut(k, "|")
+				if dir == dep || (isGo == "false" && strings.HasPrefix(dir, dep+"/")) {
+					if dep == "cmd/"+c {
+						affected[c] = dep + " changed"
+					} else {
+						affected[c] = dep + " changed (dependency)"
+					}
+				}
+			}
+			if _, ok := affected[c]; ok {
+				break
+			}
+		}
+	}
+
+	// 2. affected cmds -> host binaries + unit restarts, container rebuilds.
+	for _, c := range cmds {
+		_, ok := affected[c]
+		if !ok {
+			continue
+		}
+		s, owned := p.owner(c)
+		if owned && hostKind(s.Kind) {
+			if !has(p.bins[s.ID], c) {
+				p.bins[s.ID] = append(p.bins[s.ID], c)
+			}
+		} else if !owned {
+			p.notes = append(p.notes, fmt.Sprintf("cmd/%s changed but no spec claims it", c))
+		}
+	}
+	for _, s := range in.Specs {
+		if len(p.bins[s.ID]) > 0 {
+			p.specTargets(s, false, p.bins[s.ID], strings.Join(whys(affected, p.bins[s.ID]), "; "))
+		}
+	}
+	var svcNames []string
+	for n := range in.Compose {
+		svcNames = append(svcNames, n)
+	}
+	sort.Strings(svcNames)
+	for _, n := range svcNames {
+		sv := in.Compose[n]
+		if !sv.HasBuild || sv.Profiles {
+			continue
+		}
+		spec, hasSpec := p.specForCompose(n)
+		if !hasSpec || spec.Status != "active" {
+			continue
+		}
+		paths, refs := dockerfileWatch(sv, in.Dockerfiles[sv.Dockerfile])
+		var why string
+		for _, c := range refs {
+			if w, ok := affected[c]; ok {
+				why = w
+				break
+			}
+		}
+		if why == "" {
+			for _, f := range live {
+				for _, w := range paths {
+					if hit(f, w) {
+						why = f + " changed (image input)"
+					}
+				}
+			}
+		}
+		if why != "" {
+			p.addTarget(Target{Kind: "container", Name: n, Spec: spec.ID, Build: true}, why)
+		}
+	}
+
+	// 3. docker-compose.yml: services whose block changed or is new.
+	if hasFile(in.Files, "docker-compose.yml") && in.OldCompose != nil {
+		for _, n := range svcNames {
+			sv := in.Compose[n]
+			if sv.Profiles {
+				continue
+			}
+			if old, ok := in.OldCompose[n]; ok && old.Block == sv.Block {
+				continue
+			}
+			spec, ok := p.specForCompose(n)
+			if !ok || spec.Status != "active" {
+				continue
+			}
+			p.addTarget(Target{Kind: "container", Name: n, Spec: spec.ID, Build: sv.HasBuild}, "docker-compose.yml block changed")
+		}
+	}
+
+	// 4. systemd/<unit>: install, restart.
+	for _, f := range in.Files {
+		if !strings.HasPrefix(f, "systemd/") {
+			continue
+		}
+		rest := strings.TrimPrefix(f, "systemd/")
+		if strings.Contains(rest, "/") {
+			manual = append(manual, Manual{rest, "systemd drop-in changed; install it by hand"})
+			continue
+		}
+		p.units[rest] = true
+		if s, ok := p.specOfUnit(rest); ok {
+			switch {
+			case s.Kind == "host-service" && strings.HasSuffix(rest, ".service"):
+				p.addTarget(Target{Kind: "host", Name: rest, Spec: s.ID, Health: healthURL(s.Health)}, f+" changed")
+			case strings.HasSuffix(rest, ".timer"):
+				p.addTarget(Target{Kind: "host", Name: rest, Spec: s.ID}, f+" changed")
+			}
+		}
+	}
+
+	// 5. config files with no spec-visible link, then spec hints and scripts.
+	for _, f := range in.Files {
+		switch f {
+		case "config/runtime.yaml":
+			p.specByID("loopd", f+" changed")
+		case "config/models.yaml":
+			p.specByID("plane-bridge", f+" changed")
+			p.specByID("task-runner", f+" changed")
+		}
+	}
+	for _, s := range in.Specs {
+		for _, f := range in.Files {
+			for _, w := range s.RestartOn {
+				if ok, _ := path.Match(w, f); ok || hit(f, w) {
+					p.specTargets(s, false, nil, f+" changed (restart_on)")
+				}
+			}
+			if hostKind(s.Kind) && s.Kind == "host-service" && has(s.Binaries, f) &&
+				strings.HasPrefix(f, "scripts/") && !strings.Contains(path.Base(f), "install_") &&
+				!strings.Contains(path.Base(f), "test_") {
+				p.specTargets(s, false, nil, f+" changed (script)")
+			}
+		}
+	}
+
+	// 6. safety: manual / never.
+	var keys []string
+	for k := range p.targets {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var out []Target
+	for _, k := range keys {
+		t := *p.targets[k]
+		s := p.byID[t.Spec]
+		switch {
+		case never(t.Name, t.Spec) || s.Restart == "manual":
+			manual = append(manual, Manual{t.Name, strings.Join(t.Why, "; ")})
+		case s.Restart == "never":
+			p.notes = append(p.notes, fmt.Sprintf("%s: %s, spec says restart: never", t.Name, strings.Join(t.Why, "; ")))
+		default:
+			t.Gate = gated(t.Name, t.Spec)
+			out = append(out, t)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Gate != out[j].Gate {
+			return !out[i].Gate
+		}
+		return out[i].Kind+out[i].Name < out[j].Kind+out[j].Name
+	})
+
+	// binaries of specs that are neither manual nor never.
+	var bins []string
+	for id, l := range p.bins {
+		if s := p.byID[id]; ownedManual(s) || never("", id) {
+			continue
+		}
+		bins = append(bins, l...)
+	}
+	sort.Strings(bins)
+	var units []string
+	for u := range p.units {
+		units = append(units, u)
+	}
+	sort.Strings(units)
+	sort.Slice(manual, func(i, j int) bool { return manual[i].Name < manual[j].Name })
+	sort.Strings(p.notes)
+	return Plan{Old: in.Old, New: in.New, Files: in.Files, Bins: bins, Units: units,
+		Targets: out, Manual: manual, Notes: p.notes}
+}
+
+// ownedManual: the spec keeps its binary out of automatic deploys.
+func ownedManual(s specs.Spec) bool { return s.Restart == "manual" || s.Restart == "never" }
+
+func (p *planner) specForCompose(name string) (specs.Spec, bool) {
+	for _, s := range p.in.Specs {
+		if has(s.Compose, name) {
+			return s, true
+		}
+	}
+	return specs.Spec{}, false
+}
+
+func (p *planner) specByID(id, why string) {
+	if s, ok := p.byID[id]; ok {
+		p.specTargets(s, false, nil, why)
+	}
+}
+
+func whys(m map[string]string, cmds []string) []string {
+	var out []string
+	for _, c := range cmds {
+		out = append(out, m[c])
+	}
+	return out
+}
+
+func hasFile(files []string, f string) bool { return has(files, f) }
+
+func boolStr(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+// String renders the plan for the journal and dry-run.
+func (p Plan) String() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "plan %s..%s (%d files)\n", short(p.Old), short(p.New), len(p.Files))
+	for _, x := range p.Bins {
+		fmt.Fprintf(&b, "  build binary   %s\n", x)
+	}
+	for _, x := range p.Units {
+		fmt.Fprintf(&b, "  install unit   %s\n", x)
+	}
+	for _, t := range p.Targets {
+		verb := "restart"
+		if t.Build {
+			verb = "rebuild+up"
+		}
+		gate := ""
+		if t.Gate {
+			gate = " (when chat idle)"
+		}
+		fmt.Fprintf(&b, "  %-11s %-9s %s%s — %s\n", verb, t.Kind, t.Name, gate, strings.Join(t.Why, "; "))
+	}
+	for _, m := range p.Manual {
+		fmt.Fprintf(&b, "  MANUAL         %s — %s\n", m.Name, m.Why)
+	}
+	for _, n := range p.Notes {
+		fmt.Fprintf(&b, "  note           %s\n", n)
+	}
+	if p.Empty() {
+		b.WriteString("  nothing to do\n")
+	}
+	return b.String()
+}
+
+func short(s string) string {
+	if len(s) > 7 {
+		return s[:7]
+	}
+	return s
+}

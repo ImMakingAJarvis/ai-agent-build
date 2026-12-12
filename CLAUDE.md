@@ -37,6 +37,9 @@ agent's own CLAUDE.md.
 ## Service specs (required)
 
 Every service has a spec in `specs/<id>.md` (standard: `specs/README.md`).
+When a service reads files outside its own dirs (config, scripts, mounted
+data), list them as `restart_on:` in its spec front matter so
+`jarvis-deploy-apply` restarts it on a merge (`restart: manual` to opt out).
 Read it before you change the service; update it in the same PR when you
 change anything it states; add one in the same PR when you add a compose
 service, a `systemd/` unit or a `cmd/` package. `go test ./specs/` (part

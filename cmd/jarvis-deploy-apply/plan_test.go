@@ -1,0 +1,174 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/specs"
+)
+
+func fixture() Input {
+	sp := []specs.Spec{
+		{ID: "svc", Kind: "host-service", Status: "active", Units: []string{"svc.service"}, Binaries: []string{"cmd/svc"}, Health: "http://host.docker.internal:9000/healthz"},
+		{ID: "tool", Kind: "cli", Status: "active", Binaries: []string{"cmd/tool"}},
+		{ID: "tick", Kind: "timer", Status: "active", Units: []string{"tick.service", "tick.timer"}, Binaries: []string{"cmd/tick"}},
+		{ID: "web", Kind: "container", Status: "active", Compose: []string{"web"}, Binaries: []string{"cmd/web"}},
+		{ID: "chat", Kind: "container", Status: "active", Compose: []string{"chat"}, Binaries: []string{"cmd/jarvis-chat"}},
+		{ID: "engine", Kind: "container", Status: "active", Compose: []string{"engine"}},
+		{ID: "kafka", Kind: "container", Status: "active", Compose: []string{"kafka"}},
+		{ID: "loopd", Kind: "container", Status: "active", Compose: []string{"loopd"}, Binaries: []string{"cmd/loopd"}},
+		{ID: "plane-bridge", Kind: "host-service", Status: "active", Units: []string{"plane-bridge.service"}, Binaries: []string{"cmd/plane-bridge"}},
+		{ID: "task-runner", Kind: "host-service", Status: "active", Units: []string{"task-runner.service"}, Binaries: []string{"cmd/task-runner"}},
+		{ID: "hinted", Kind: "host-service", Status: "active", Units: []string{"hinted.service"}, RestartOn: []string{"data/hint/", "conf/*.yaml"}},
+		{ID: "held", Kind: "host-service", Status: "active", Units: []string{"held.service"}, Restart: "manual", Binaries: []string{"cmd/held"}},
+	}
+	mk := func(n string) Svc {
+		return Svc{Name: n, Image: "jarvis/" + n + ":local", HasBuild: true, Dockerfile: "docker/go/Dockerfile", Bin: "cmd/" + n, Block: n + "-v1"}
+	}
+	compose := map[string]Svc{"web": mk("web"), "chat": mk("jarvis-chat"), "engine": mk("engine"), "kafka": mk("kafka"), "loopd": {Name: "loopd", Image: "jarvis/loopd:local", HasBuild: true, Dockerfile: "docker/loopd/Dockerfile", Block: "l1"}}
+	compose["chat"] = Svc{Name: "chat", Image: "jarvis/chat:local", HasBuild: true, Dockerfile: "docker/go/Dockerfile", Bin: "cmd/jarvis-chat", Block: "c1"}
+	old := map[string]Svc{}
+	for k, v := range compose {
+		old[k] = v
+	}
+	return Input{Old: "aaaaaaa1", New: "bbbbbbb2", Specs: sp, Compose: compose, OldCompose: old,
+		Deps: map[string][]string{
+			"svc": {"cmd/svc", "internal/shared"}, "tool": {"cmd/tool", "internal/shared"},
+			"tick": {"cmd/tick"}, "web": {"cmd/web", "internal/web"}, "jarvis-chat": {"cmd/jarvis-chat", "internal/shared"},
+			"loopd": {"cmd/loopd", "runtime"}, "plane-bridge": {"cmd/plane-bridge"}, "task-runner": {"cmd/task-runner"},
+			"held": {"cmd/held"}, "engine": {"cmd/engine"}, "kafka": {"cmd/kafka"},
+		},
+		Dockerfiles: map[string]string{
+			"docker/go/Dockerfile":    "ARG BIN\nCOPY go.mod go.sum ./\nCOPY . .\nRUN go build ./${BIN}\n",
+			"docker/loopd/Dockerfile": "RUN go build ./cmd/loopd && go build ./cmd/jarvis-board\nCOPY scripts/jarvis-notes /usr/local/bin/\n",
+		}}
+}
+
+func plan(files ...string) Plan {
+	in := fixture()
+	in.Files = files
+	return BuildPlan(in)
+}
+
+func names(ts []Target) string {
+	var o []string
+	for _, t := range ts {
+		o = append(o, t.Kind[:1]+":"+t.Name)
+	}
+	return strings.Join(o, ",")
+}
+
+func TestMappingTable(t *testing.T) {
+	cases := []struct {
+		name  string
+		files []string
+		bins  string
+		units string
+		tgts  string
+		man   string
+	}{
+		{"host cmd", []string{"cmd/svc/main.go"}, "svc", "", "h:svc.service", ""},
+		{"cli cmd: binary only", []string{"cmd/tool/x.go"}, "tool", "", "", ""},
+		{"timer cmd: binary, no restart", []string{"cmd/tick/x.go"}, "tick", "", "", ""},
+		{"internal dep fans out", []string{"internal/shared/a.go"}, "svc,tool", "", "h:svc.service,c:chat", ""},
+		{"container cmd", []string{"cmd/web/a.go"}, "", "", "c:web", ""},
+		{"container dep", []string{"internal/web/a.go"}, "", "", "c:web", ""},
+		{"package not imported", []string{"internal/other/a.go"}, "", "", "", ""},
+		{"runtime subpkg is not runtime", []string{"runtime/other/a.go"}, "", "", "", ""},
+		{"runtime", []string{"runtime/a.go"}, "", "", "c:loopd", ""},
+		{"dockerfile only cmd", []string{"cmd/jarvis-board/a.go"}, "", "", "", ""},
+		{"copy source", []string{"scripts/jarvis-notes"}, "", "", "c:loopd", ""},
+		{"unit", []string{"systemd/svc.service"}, "", "svc.service", "h:svc.service", ""},
+		{"timer unit", []string{"systemd/tick.timer"}, "", "tick.timer", "h:tick.timer", ""},
+		{"oneshot unit installs only", []string{"systemd/tick.service"}, "", "tick.service", "", ""},
+		{"runtime.yaml", []string{"config/runtime.yaml"}, "", "", "c:loopd", ""},
+		{"models.yaml", []string{"config/models.yaml"}, "", "", "h:plane-bridge.service,h:task-runner.service", ""},
+		{"docs only", []string{"docs/a.md", "specs/svc.md", "notes/x.md", "cmd/svc/main_test.go", "README.md"}, "", "", "", ""},
+		{"restart_on dir", []string{"data/hint/a.json"}, "", "", "h:hinted.service", ""},
+		{"restart_on glob", []string{"conf/a.yaml"}, "", "", "h:hinted.service", ""},
+		{"restart manual hint", []string{"cmd/held/a.go"}, "", "", "", "held.service"},
+		{"never engine cmd path", []string{"cmd/engine/a.go"}, "", "", "", "engine"},
+	}
+	for _, c := range cases {
+		p := plan(c.files...)
+		var man []string
+		for _, m := range p.Manual {
+			man = append(man, m.Name)
+		}
+		if g := strings.Join(p.Bins, ","); g != c.bins {
+			t.Errorf("%s: bins %q want %q", c.name, g, c.bins)
+		}
+		if g := strings.Join(p.Units, ","); g != c.units {
+			t.Errorf("%s: units %q want %q", c.name, g, c.units)
+		}
+		if g := names(p.Targets); g != c.tgts {
+			t.Errorf("%s: targets %q want %q", c.name, g, c.tgts)
+		}
+		if g := strings.Join(man, ","); g != c.man {
+			t.Errorf("%s: manual %q want %q", c.name, g, c.man)
+		}
+	}
+}
+
+func TestGoModRebuildsEverythingButNeverList(t *testing.T) {
+	p := plan("go.mod")
+	for _, m := range p.Manual {
+		if m.Name != "engine" && m.Name != "kafka" && m.Name != "held.service" && m.Name != "held" {
+			t.Errorf("unexpected manual %s", m.Name)
+		}
+	}
+	for _, tg := range p.Targets {
+		if never(tg.Name, tg.Spec) {
+			t.Errorf("never-list target planned: %s", tg.Name)
+		}
+	}
+	if !strings.Contains(names(p.Targets), "c:loopd") {
+		t.Errorf("loopd missing: %s", names(p.Targets))
+	}
+}
+
+func TestNeverList(t *testing.T) {
+	for _, n := range []string{"engine", "engine-voice", "kafka", "kafka-exporter", "kafka-init", "jarvis-stack.service"} {
+		if !never(n, "x") {
+			t.Errorf("%s must never auto-restart", n)
+		}
+	}
+	for _, n := range []string{"chat", "loopd", "dashboard", "engine-lan", "engine-igpu"} {
+		if never(n, n) {
+			t.Errorf("%s wrongly on the never-list", n)
+		}
+	}
+}
+
+func TestComposeBlockChange(t *testing.T) {
+	in := fixture()
+	in.Files = []string{"docker-compose.yml"}
+	s := in.Compose["web"]
+	s.Block = "web-v2"
+	in.Compose["web"] = s
+	e := in.Compose["engine"]
+	e.Block = "engine-v2"
+	in.Compose["engine"] = e
+	p := BuildPlan(in)
+	if names(p.Targets) != "c:web" || len(p.Manual) != 1 || p.Manual[0].Name != "engine" {
+		t.Fatalf("targets %q manual %v", names(p.Targets), p.Manual)
+	}
+}
+
+func TestGatedLast(t *testing.T) {
+	p := plan("internal/shared/a.go", "runtime/a.go")
+	last := p.Targets[len(p.Targets)-1]
+	if !last.Gate || p.Targets[0].Gate {
+		t.Fatalf("gated targets must come last: %s", names(p.Targets))
+	}
+}
+
+func TestParseCompose(t *testing.T) {
+	m, err := ParseCompose([]byte("services:\n  a:\n    build:\n      context: .\n      dockerfile: docker/x/Dockerfile\n      args: { BIN: cmd/a }\n    image: i/a\n  b:\n    image: x\n    profiles: [p]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m["a"].Bin != "cmd/a" || m["a"].Dockerfile != "docker/x/Dockerfile" || !m["b"].Profiles || m["b"].HasBuild {
+		t.Fatalf("%+v", m)
+	}
+}
