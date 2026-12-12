@@ -110,6 +110,13 @@ old spec (the cutover's `start_old_engine` is the reference).
 
 ## Failure modes
 
+- **Newer Unsloth file revisions are not picked up**: Strata pins
+  `GGUF_REVISION` + shard sha in `qwen4_family.py`. The upstream Dec 7 "Official
+  MTP" re-upload (shard 1 sha `9ac1d6d2…`) prepares a byte-identical trunk, so
+  there is nothing to gain (BOX-15, `docs/benchmarks/qwen4-unsloth-revision.md`).
+  `MODEL_PATH=/data/<folder>` does switch files, and the saved run settings keep
+  `own_gguf_dir` — roll back by restoring `/data/install` and `/data/state`.
+
 - **VRAM exclusivity**: Strata needs ~20 GB free and cannot coexist with
   the old brain or photo generation — the swap happens between rounds via
   the cutover script, never mid-round; photo swap windows are unchanged.
