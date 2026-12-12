@@ -48,7 +48,10 @@ Hermes on the Mac was the first ask (job chat-1797065343-2a2c,
   Ollama convention) emits NDJSON chunks; `options.num_predict` →
   `max_tokens`, `temperature`, `top_p`, `stop` mapped; `format: "json"` →
   `response_format`. Any model name resolves to the loaded model
-  (single-model gateway).
+  (single-model gateway). The model's hidden reasoning streams as
+  `delta.reasoning_content` upstream and is NOT surfaced in the ollama
+  translation (content only) — a small `num_predict` budget can be
+  consumed entirely by reasoning, leaving empty content.
 - `POST /api/embed`, `/api/embeddings` — 501 (the engine serves no
   embeddings). `/api/pull|push|copy|delete` — 404 (no model management).
 - `GET /` — small JSON index.
@@ -93,8 +96,13 @@ From the host, on the LAN address the owner's clients use:
     curl -s http://111.1.2.27:11440/api/chat -H 'Content-Type: application/json' \
       -d '{"model":"qwen4","messages":[{"role":"user","content":"say ok"}],"stream":false,"options":{"num_predict":8}}'
 
-Also from inside the container: `docker exec jarvis-engine-lan
-wget -qO- http://127.0.0.1:11440/health`.
+Also from inside the container (the image is distroless-slim, no curl —
+use bash's /dev/tcp): `docker exec jarvis-engine-lan bash -c 'exec 3<>/dev/tcp/127.0.0.1/11440 && echo -e "GET /health HTTP/1.0\r\n\r" >&3 && head -1 <&3'`.
+
+The gateway must join the LIVE stack's compose network: deploy it with
+the running stack's project name (`docker compose -p ai-agent-build up
+-d engine-lan` from the checkout that owns the stack), or DNS for
+`jarvis-engine` will not resolve and every proxied call 502s.
 
 ## Failure modes
 
