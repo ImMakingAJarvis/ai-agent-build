@@ -968,6 +968,12 @@ services:
       JARVIS_REPO_DIR: /opt/jarvis
       JARVIS_AGENT_NOTES_DIR: /opt/jarvis/notes/agent
       MEMORY_URL: "http://memory:8101"
+      # The broker for the capability tool and the loop.events / plane.inbound
+      # legs: the rabbitmq service, not the localhost default.
+      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
+      # The model registry, mounted below (the default config/models.yaml
+      # is relative to a cwd that has no config/).
+      LOOPD_MODELS_FILE: /etc/jarvis/models.yaml
     ports:
       - "127.0.0.1:9110:9110"
     # Writable mounts (card ELR-105, M4.2e): the job store, the
@@ -1003,6 +1009,10 @@ services:
       - /home/agent/.config/jarvis/discord.env:/home/agent/.config/jarvis/discord.env:ro
       # The runtime config (LOOPD_CONFIG above), from this repo.
       - ./config/runtime.yaml:/etc/jarvis/runtime.yaml:ro
+      - ./config/models.yaml:/etc/jarvis/models.yaml:ro
+      # instruction_files (docs/agent-loop.md) resolve against the image
+      # workdir /opt/jarvis, which has no docs/.
+      - ./docs:/opt/jarvis/docs:ro
       # The shared mainline store (plan J3), at the same absolute path
       # LOOPD_REPO names: the task worktrees are cut from it, so git
       # worktree add writes the worktree registrations into the store
