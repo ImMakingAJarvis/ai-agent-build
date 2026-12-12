@@ -9,4 +9,4 @@ Group=agent
 Environment=HOME=/home/agent
 # A missing backlog (before the PR that ships this file is merged) is a
 # logged no-op inside the script, never a failed unit.
-ExecStart=/usr/bin/python3 /home/agent/ai-agent-build/scripts/improve_topup.py
+ExecStart=/usr/bin/python3 /home/agent/deploy/ai-agent-build/scripts/improve_topup.py
