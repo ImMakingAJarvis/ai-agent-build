@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -118,6 +119,11 @@ func TestMapHealthUsesProbe(t *testing.T) {
 	if _, ok := h.Results["discord"]; ok {
 		t.Error("an external spec without a health target was probed")
 	}
+	// kshadow has no port and no probeable target (the management API
+	// needs credentials); it must not be probed into a permanent red dot.
+	if _, ok := h.Results["kshadow"]; ok {
+		t.Error("kshadow has no health target but was probed")
+	}
 	if len(probed) == 0 {
 		t.Fatal("probe never called")
 	}
@@ -150,6 +156,19 @@ func TestProbeTarget(t *testing.T) {
 	ln.Close()
 	if r := probeTarget(ctx, "tcp://"+addr); r.State != "down" {
 		t.Errorf("tcp closed → %+v", r)
+	}
+}
+
+func TestProbeErrDetail(t *testing.T) {
+	// Docker's embedded DNS answers a stopped container's name with
+	// SERVFAIL; the raw text reads like a dashboard bug, so the detail
+	// must say what it means.
+	dns := &net.DNSError{Name: "loopd", Err: "server misbehaving"}
+	if got := probeErrDetail(fmt.Errorf(`Get "http://loopd:9110/healthz": %w`, dns)); got != "loopd does not resolve — is the container running?" {
+		t.Errorf("dns error → %q", got)
+	}
+	if got := probeErrDetail(fmt.Errorf("dial tcp: lookup redis on 127.0.0.11:53: %s", "no such host")); !strings.Contains(got, "no such host") {
+		t.Errorf("non-dns error → %q", got)
 	}
 }
 

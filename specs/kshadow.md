@@ -9,7 +9,6 @@ compose: [kshadow]
 units: []
 binaries: [cmd/kshadow]
 ports: []
-health: "http://127.0.0.1:15672/api/queues/%2F/kq.mirror"
 docs: [docs/kafka-migration-plan.md]
 depends_on:
   - to: rabbitmq
@@ -80,8 +79,12 @@ still covers its fidelity).
   offsets, per-family counters, pending/stale would-do entries, seen-id
   set (idempotence, §7.2); read by `jarvis-kq parity` and the dashboard
   tile's dry-run gate line.
-- No port of its own; the health probe targets the tap queue via the
-  RabbitMQ management API (the queue exists once kshadow has started).
+- No port of its own, and no map health probe: the only liveness signal
+  was the RabbitMQ management API, which needs credentials (a spec never
+  carries them) and is not reachable at 127.0.0.1 from the dashboard
+  container — a target there could only ever read red on a healthy
+  mirror. The map shows the "no probe" dot; check liveness with
+  `jarvis-kq parity` and `docker logs jarvis-kshadow` (Verify live).
 
 ## Configuration
 
@@ -117,6 +120,7 @@ within a couple of minutes of the first tasks/events traffic.
 
 ## Verify live
 
+    docker inspect -f '{{.State.Status}} started={{.State.StartedAt}}' jarvis-kshadow   # running = up (no map probe)
     jarvis-kq parity                      # exit 0 = zero mismatch (parity + dry-run), events lag < 5m
     jarvis-kq parity --json | head -c 400
     curl -s http://111.1.2.27:8080/html/kafka-shadow | head -c 300
