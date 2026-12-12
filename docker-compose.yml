@@ -177,7 +177,7 @@ services:
       CONTEXT: 256k
       KV: q4_0
       DRAFTING: mtp
-      VISION: off
+      VISION: gpu   # BOX-13: picture reader (mmproj-BF16) on the 4090; ~free in VRAM, see specs/engine.md
       TUNE: skip
       PORT: "8080"
       API_KEY_FILE: /opt/strata-key/strata-api-key
