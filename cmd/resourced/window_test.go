@@ -27,22 +27,22 @@ import (
 
 // fakeSwap records the controller's swap actions and serves a state.
 type fakeSwap struct {
-	mu            sync.Mutex
-	open          bool
-	forCaps       []string
-	openedAt      time.Time
-	openCalls     int
-	closeCalls    int
-	openGameCalls int
+	mu             sync.Mutex
+	open           bool
+	forCaps        []string
+	openedAt       time.Time
+	openCalls      int
+	closeCalls     int
+	openGameCalls  int
 	openVoiceCalls int
-	lastOpen      string // "caps | reason"
-	lastClose     string
-	lastOpenGame  string
-	lastOpenVoice string
-	failOpen      error
-	failClose     error
-	failOpenGame  error
-	failOpenVoice error
+	lastOpen       string // "caps | reason"
+	lastClose      string
+	lastOpenGame   string
+	lastOpenVoice  string
+	failOpen       error
+	failClose      error
+	failOpenGame   error
+	failOpenVoice  error
 }
 
 func (f *fakeSwap) Open(ctx context.Context, forCaps []string, reason string) error {
@@ -158,7 +158,8 @@ type world struct {
 	jobsErr  error
 	running  int
 	ready    []resources.ReadyJob
-	revoked  [][]string // every revoke call's cap set, in order
+	revoked  [][]string        // every revoke call's cap set, in order
+	ledger   *resources.Ledger // the voice window's GPU lease lands here (ELR-138)
 }
 
 func (w *world) setDepth(m map[string]int) {
@@ -179,6 +180,11 @@ func (w *world) setUnacked(m map[string]int) {
 // catalog capability, EVB-30).
 func newTestWindowController(t *testing.T, swap SwapRunner, w *world, pub Publisher) *windowController {
 	t.Helper()
+	// The voice window's GPU lease is backed by a real (in-memory)
+	// ledger, as in production — the tests assert on its contents.
+	if w.ledger == nil {
+		w.ledger = resources.New(resources.Device{Name: resources.DeviceGPU, Present: true, VRAMTotalMB: 24576})
+	}
 	wc := newWindowController(
 		resources.DefaultWindowConfig(),
 		swap,
@@ -218,6 +224,8 @@ func newTestWindowController(t *testing.T, swap SwapRunner, w *world, pub Publis
 			w.revoked = append(w.revoked, append([]string{}, caps...))
 			return nil
 		},
+		func(mb int64) (resources.Lease, bool) { return w.ledger.SetVoiceLease(mb) },
+		func() (resources.Lease, bool) { return w.ledger.ClearVoiceLease() },
 		pub,
 		prometheus.NewRegistry(),
 		slog.New(slog.DiscardHandler),
@@ -680,7 +688,8 @@ func TestAcquireForVoice(t *testing.T) {
 
 	swap := &fakeSwap{}
 	pub := &fakePub{}
-	wc := newTestWindowController(t, swap, &world{}, pub)
+	w := &world{}
+	wc := newTestWindowController(t, swap, w, pub)
 	if err := wc.AcquireForVoice(ctx, "voice call session"); err != nil {
 		t.Fatalf("AcquireForVoice: %v", err)
 	}
@@ -691,16 +700,23 @@ func TestAcquireForVoice(t *testing.T) {
 	if swap.lastOpenVoice != "voice call session" {
 		t.Fatalf("open reason = %q", swap.lastOpenVoice)
 	}
-	if got := pub.keys(); !lastIs(got, "window.opened") {
-		t.Fatalf("events = %v, want last window.opened", got)
+	if got := pub.keys(); !lastIs(got, "lease.granted") {
+		t.Fatalf("events = %v, want last lease.granted (the window's GPU lease, ELR-138)", got)
+	}
+	// The window's GPU lease is in the ledger: moshi's footprint, held by voice.
+	if leases := w.ledger.ActiveLeases(); len(leases) != 1 ||
+		leases[0].Holder != resources.VoiceHolder || leases[0].Device != resources.DeviceGPU ||
+		leases[0].VRAMMB != 17500 {
+		t.Fatalf("voice lease = %+v, want one 17500 MB gpu lease held by voice", leases)
 	}
 
-	// Steady state: open for voice, brain down → no new call, no event.
+	// Steady state: open for voice, brain down → no new call, no new event
+	// (the lease is already in the ledger — the re-assert is a no-op).
 	wc.brainUp = func(context.Context) bool { return false }
 	if err := wc.AcquireForVoice(ctx, "voice call session (re-check)"); err != nil {
 		t.Fatalf("steady state: %v", err)
 	}
-	if swap.openVoiceCalls != 1 || len(pub.keys()) != 1 {
+	if swap.openVoiceCalls != 1 || len(pub.keys()) != 2 {
 		t.Fatalf("steady state: openVoice=%d events=%v, want no new call or event", swap.openVoiceCalls, pub.keys())
 	}
 
@@ -773,6 +789,211 @@ func TestReleaseFromVoice(t *testing.T) {
 	}
 	if got := pub3.keys(); !lastIs(got, "window.closed") {
 		t.Fatalf("events = %v, want last window.closed", got)
+	}
+
+	// Acquire, then release: the window's GPU lease (ELR-138) goes with
+	// the window — the ledger is empty when the brain comes home.
+	swap4 := &fakeSwap{}
+	pub4 := &fakePub{}
+	w4 := &world{}
+	wc4 := newTestWindowController(t, swap4, w4, pub4)
+	if err := wc4.AcquireForVoice(ctx, "voice call session"); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := wc4.ReleaseFromVoice(ctx, "voice call ended (lease)"); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if leases := w4.ledger.ActiveLeases(); len(leases) != 0 {
+		t.Fatalf("after release: active leases = %+v, want none", leases)
+	}
+	if got := pub4.keys(); !lastIs(got, "lease.released") {
+		t.Fatalf("events = %v, want last lease.released", got)
+	}
+}
+
+// TestCloseWindowDropsVoiceLease: the generic close path (the tick
+// policy's drained/idle/max close of a voice window, ELR-139) drops the
+// window's GPU lease with the window, before the brain comes home.
+func TestCloseWindowDropsVoiceLease(t *testing.T) {
+	ctx := context.Background()
+	swap := &fakeSwap{}
+	pub := &fakePub{}
+	w := &world{}
+	wc := newTestWindowController(t, swap, w, pub)
+	if err := wc.AcquireForVoice(ctx, "voice call session"); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := wc.closeWindow(ctx, "drained", "voice"); err != nil {
+		t.Fatalf("closeWindow: %v", err)
+	}
+	if swap.open {
+		t.Fatal("closeWindow must close the window")
+	}
+	if leases := w.ledger.ActiveLeases(); len(leases) != 0 {
+		t.Fatalf("after close: active leases = %+v, want none", leases)
+	}
+	// The lease is dropped BEFORE the brain comes home (EVB-30 ordering):
+	// lease.released first, window.closed last.
+	if got := pub.keys(); len(got) != 4 || got[2] != "lease.released" || !lastIs(got, "window.closed") {
+		t.Fatalf("events = %v, want lease.released before window.closed", got)
+	}
+}
+
+// TestCloseRecordsBrainBack: a successful close (the tick policy's
+// drained close) records when the brain came back (M6.3b) — the
+// min_residency hold is measured from it.
+func TestCloseRecordsBrainBack(t *testing.T) {
+	swap := &fakeSwap{}
+	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
+	wc := newTestWindowController(t, swap, w, &fakePub{})
+	ctx := context.Background()
+
+	wc.tick(ctx) // open
+	if !swap.open {
+		t.Fatalf("setup: the window should open")
+	}
+	if !wc.brainBackAt.IsZero() {
+		t.Fatalf("brainBackAt = %v before any close, want zero", wc.brainBackAt)
+	}
+	w.setDepth(map[string]int{})
+	swap.backdate(10 * time.Minute) // past min_window
+	wc.tick(ctx) // drained + old → close
+	if swap.open || swap.closeCalls != 1 {
+		t.Fatalf("close: open=%v closes=%d, want closed", swap.open, swap.closeCalls)
+	}
+	if wc.brainBackAt.IsZero() {
+		t.Fatal("a successful close must record brainBackAt")
+	}
+	if since := time.Since(wc.brainBackAt); since < 0 || since > 10*time.Second {
+		t.Fatalf("brainBackAt = %v, want ~now", wc.brainBackAt)
+	}
+}
+
+// TestCloseFailureDoesNotRecord: a failed close must not record
+// brainBackAt (the brain is not back) — and the retried close that
+// succeeds records it then.
+func TestCloseFailureDoesNotRecord(t *testing.T) {
+	swap := &fakeSwap{}
+	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
+	wc := newTestWindowController(t, swap, w, &fakePub{})
+	ctx := context.Background()
+
+	wc.tick(ctx) // open
+	if !swap.open {
+		t.Fatalf("setup: the window should open")
+	}
+	w.setDepth(map[string]int{})
+	swap.backdate(10 * time.Minute)
+	swap.mu.Lock()
+	swap.failClose = errors.New("brain start hung")
+	swap.mu.Unlock()
+	wc.tick(ctx) // close attempted, fails
+	if swap.closeCalls != 1 || !swap.open {
+		t.Fatalf("failed close: calls=%d open=%v, want one failed attempt, still open", swap.closeCalls, swap.open)
+	}
+	if !wc.brainBackAt.IsZero() {
+		t.Fatalf("a failed close must not record brainBackAt (got %v)", wc.brainBackAt)
+	}
+	swap.mu.Lock()
+	swap.failClose = nil
+	swap.mu.Unlock()
+	wc.tick(ctx) // retry → closes for real
+	if swap.open || swap.closeCalls != 2 {
+		t.Fatalf("close retry: open=%v calls=%d, want closed", swap.open, swap.closeCalls)
+	}
+	if wc.brainBackAt.IsZero() {
+		t.Fatal("the successful retry must record brainBackAt")
+	}
+}
+
+// TestTickHoldsInsideMinResidency: a window that just closed (the brain
+// came back moments ago) must not open again for queued capability work
+// inside min_residency — a stream of photo jobs must not thrash the
+// 4090 (M6.3b).
+func TestTickHoldsInsideMinResidency(t *testing.T) {
+	swap := &fakeSwap{}
+	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
+	wc := newTestWindowController(t, swap, w, &fakePub{})
+	ctx := context.Background()
+
+	wc.brainBackAt = time.Now() // the window just closed
+	wc.tick(ctx)
+	if swap.openCalls != 0 || swap.open {
+		t.Fatalf("inside min_residency: openCalls=%d open=%v, want no open", swap.openCalls, swap.open)
+	}
+	st := wc.State()
+	if st.Open {
+		t.Fatalf("state = %+v, want closed", st)
+	}
+	if !strings.Contains(st.Reason, "min_residency") {
+		t.Fatalf("hold reason = %q, want the min_residency reason", st.Reason)
+	}
+}
+
+// TestTickOpensAfterMinResidency: past min_residency the queued work
+// opens the window again. The controller has no clock hook (it uses the
+// wall clock), so advancing the clock past it means backdating
+// brainBackAt.
+func TestTickOpensAfterMinResidency(t *testing.T) {
+	swap := &fakeSwap{}
+	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
+	wc := newTestWindowController(t, swap, w, &fakePub{})
+	ctx := context.Background()
+
+	// The brain came back past min_residency (default 3m).
+	wc.brainBackAt = time.Now().Add(-4 * time.Minute)
+	wc.tick(ctx)
+	if swap.openCalls != 1 || !swap.open {
+		t.Fatalf("past min_residency: openCalls=%d open=%v, want the window open", swap.openCalls, swap.open)
+	}
+	if len(swap.forCaps) != 1 || swap.forCaps[0] != "image.generate" {
+		t.Fatalf("opened for %v, want [image.generate]", swap.forCaps)
+	}
+}
+
+// TestStateShowsBrainBackAt: GET /state's window field carries
+// brain_back_at after a close (M6.3b) and omits it before one
+// (omitempty).
+func TestStateShowsBrainBackAt(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	swap := &fakeSwap{}
+	w := &world{depth: map[string]int{queue.CapQueueName("image.generate"): 1}}
+	svc.window = newTestWindowController(t, swap, w, &fakePub{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /state", svc.handleState)
+
+	// Before any close: brain_back_at is the zero time (zero = unknown,
+	// no hold). Go's omitempty does not omit a time.Time struct, so the
+	// field is always present in the JSON.
+	code, st := doWith(t, mux, "GET", "/state", "")
+	if code != http.StatusOK {
+		t.Fatalf("state: %d", code)
+	}
+	winfo := st["window"].(map[string]any)
+	if v, _ := winfo["brain_back_at"].(string); v != "0001-01-01T00:00:00Z" {
+		t.Fatalf("brain_back_at = %v before any close, want the zero time", winfo["brain_back_at"])
+	}
+
+	// Open → drain → close.
+	ctx := context.Background()
+	svc.window.tick(ctx)
+	if !swap.open {
+		t.Fatalf("setup: the window should open")
+	}
+	w.setDepth(map[string]int{})
+	swap.backdate(10 * time.Minute)
+	svc.window.tick(ctx)
+	if swap.open || swap.closeCalls != 1 {
+		t.Fatalf("close: open=%v closes=%d, want closed", swap.open, swap.closeCalls)
+	}
+
+	code, st = doWith(t, mux, "GET", "/state", "")
+	if code != http.StatusOK {
+		t.Fatalf("state: %d", code)
+	}
+	winfo = st["window"].(map[string]any)
+	if v, ok := winfo["brain_back_at"].(string); !ok || v == "" {
+		t.Fatalf("brain_back_at = %v (%T) after a close, want an RFC3339 string", winfo["brain_back_at"], winfo["brain_back_at"])
 	}
 }
 

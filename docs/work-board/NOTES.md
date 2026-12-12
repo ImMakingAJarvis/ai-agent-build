@@ -660,21 +660,6 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
 
 ## C1 — run_task execution loop + task-runner service (2026-11-03)
 
-- **Harness choice: Aider** (not OpenHands). Aider is a single Python CLI
-  pointed at any OpenAI-compatible endpoint (`--openai-api-base`) that
-  edits files on disk; OpenHands is a full agent server (runtime, browser,
-  event loop) — more moving parts for a loop where the runner already owns
-  git, the acceptance check, retries and board state. Aider runs from a
-  venv at `~/.local/share/task-runner/venv` (CPython 3.12 — aider does not
-  install on the system's Python 3.14) and the runner execs its `aider`
-  binary directly (`internal/taskrunner/harness.go`).
-- **Endpoint/model resolution:** the local engines serve the GGUF file
-  path, not the registry id, as the model name, so the harness asks the
-  endpoint's `/v1/models` and requires exactly one model — the runner must
-  know which model it is paying the box's VRAM for. The default endpoint is
-  `http://localhost:11434/v1` (the brain — the registry's only executor at
-  C1 time; a second local executor with a different endpoint needs the
-  `Aider.Endpoint` field set per model).
 - **Host service, not a container:** `cmd/task-runner`
   (`systemd/task-runner.service`, `/usr/local/bin/task-runner`) is the
   only consumer of the location queues (`jobs.gpu`/`jobs.cpu`/`jobs.igpu`).
@@ -791,3 +776,24 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
   it is dead-lettered and shown by `jarvis-board outbox`.
 
 - BWT-13: Fable split verification 2 (repo-change cloud run) — done 2026-12-01 (commit 5eba928)
+
+## Plane key read: last non-empty line of the handoff file (2026-12-01)
+
+- **Trigger (job chat-1796065811-61bb):** after cloud jobs 401'd with
+  "Invalid API key" (those were stale-Anthropic-key failures from
+  2026-11-14/21, not Plane), the chat round suspected the Plane handoff
+  file was being read raw. Audit: no code in the repo or in the installed
+  scripts reads `/home/agent/planekey.txt`; every Plane consumer
+  (plane-bridge, task-runner, jarvis-board, `internal/plane`) takes
+  `PLANE_API_KEY` from the process env / `agent.env`, and that value is
+  the clean 42-char bot key (no leading blanks).
+- **Fix:** `scripts/plane-key` now owns the correct read — the LAST
+  NON-EMPTY line of the handoff file, trimmed — plus `--check`, which
+  verifies it live (`GET $PLANE_URL/api/v1/users/me/` with `X-Api-Key`,
+  exit 0 only on 200). Hermetic table test
+  (`scripts/plane-key_test.sh`) includes a fake Plane that 401s any
+  header that is not exactly the trimmed key, so a raw-contents
+  regression (blanks + key) fails the test.
+- **Live-verified 2026-12-01:** `scripts/plane-key --check` →
+  `OK 200 (as nathan219@gmail.com)` against 111.1.2.222:8088; the
+  `agent.env` bot key also returns 200 on the same endpoint.

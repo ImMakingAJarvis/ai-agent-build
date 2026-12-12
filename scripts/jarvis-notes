@@ -24,11 +24,20 @@ Usage:
   jarvis-notes list [bucket] [--tail N]
   jarvis-notes sync                                          # push all files now
   jarvis-notes stats                                         # memory /stats
+  jarvis-notes link                                          # the notes index URL
+  jarvis-notes link agent-2026-12-12.md                      # one note
+  jarvis-notes link agent-2026-12-12.md "00:55 ELR-80"       # one section
+
+`link` is how a job points at its notes: a Discord or board message that says
+"see notes" without one of these URLs is a dead end for the owner.
 
 Env:
   JARVIS_REPO_DIR        repo root (default /home/agent/ai-agent-build)
   JARVIS_AGENT_NOTES_DIR notes dir (default <repo>/notes/agent)
   MEMORY_URL             memory service (default http://127.0.0.1:8101)
+  JARVIS_DASHBOARD_URL   the notes page (default http://111.1.2.27:8080)
+  JARVIS_NOTES_DIR       the notes tree the dashboard serves
+                         (default <JARVIS_REPO_DIR>/notes)
 """
 
 from __future__ import annotations
@@ -44,6 +53,62 @@ from datetime import datetime, timezone
 REPO_DIR = os.environ.get("JARVIS_REPO_DIR") or "/home/agent/ai-agent-build"
 NOTES_DIR = os.environ.get("JARVIS_AGENT_NOTES_DIR") or os.path.join(REPO_DIR, "notes", "agent")
 MEMORY_URL = os.environ.get("MEMORY_URL") or "http://127.0.0.1:8101"
+
+# The dashboard that serves the notes pages, and the notes tree it serves.
+# The LAN address, never localhost — a link the owner clicks has to work from
+# his phone (standing rule).
+DASHBOARD_URL = os.environ.get("JARVIS_DASHBOARD_URL") or "http://111.1.2.27:8080"
+SERVED_NOTES_DIR = os.environ.get("JARVIS_NOTES_DIR") or os.path.join(REPO_DIR, "notes")
+
+
+def checkout_notes_dir(start: str):
+    """The notes/ of the git checkout containing `start`, or None."""
+    d = os.path.abspath(start)
+    while True:
+        if os.path.isdir(os.path.join(d, "notes")) and os.path.exists(os.path.join(d, ".git")):
+            return os.path.join(d, "notes")
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def note_anchor(heading: str) -> str:
+    """The fragment a heading gets on the notes page.
+
+    Mirrors noteAnchor() in internal/dashboard/notes.go: lowercase, then every
+    run of characters outside [a-z0-9] collapses to a single '-', trimmed. The
+    page builds the same ids, so a link can be written without reading the
+    file. Change one and change the other.
+    """
+    out, dash = [], False
+    for ch in heading.lower():
+        if ("a" <= ch <= "z") or ("0" <= ch <= "9"):
+            out.append(ch)
+            dash = False
+        elif not dash:
+            out.append("-")
+            dash = True
+    return "".join(out).strip("-")
+
+
+def resolve_note(name: str, root: str):
+    """Find `name` under the notes root; a bare file name is searched one level
+    down (conversations/, agent/, audits/, ...). Returns a relative path."""
+    name = name.strip().lstrip("/")
+    if os.path.isfile(os.path.join(root, name)):
+        return name
+    base = os.path.basename(name)
+    if base != name or "/" not in name:
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            return None
+        for entry in entries:
+            cand = os.path.join(root, entry, base)
+            if os.path.isfile(cand):
+                return f"{entry}/{base}"
+    return None
 
 # The three buckets the agent keeps, in the order they show in `list`.
 BUCKETS = {
@@ -187,6 +252,81 @@ def cmd_stats(_args) -> int:
     return 0
 
 
+def headings_of(path: str):
+    """The (line, anchor) pairs of every markdown heading in `path`."""
+    out = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                stripped = line.lstrip()
+                level = len(stripped) - len(stripped.lstrip("#"))
+                if level == 0 or level > 6 or not stripped[level : level + 1].isspace():
+                    continue
+                text = stripped[level:].strip()
+                if text:
+                    out.append((text, note_anchor(text)))
+    except OSError:
+        pass
+    return out
+
+
+def cmd_link(args) -> int:
+    """Print the URL of a note (or one of its sections).
+
+    A job that reports "see notes" is expected to paste one of these, so the
+    owner can click straight to the text instead of going looking for it.
+    """
+    root = SERVED_NOTES_DIR
+    if not os.path.isdir(root):
+        print(f"notes root {root} does not exist", file=sys.stderr)
+        return 1
+
+    if not args.file:
+        print(DASHBOARD_URL.rstrip("/") + "/notes")
+        return 0
+
+    rel = resolve_note(args.file, root)
+    if rel is None:
+        # Fall back to the checkout this round is running in: a per-job
+        # worktree holds the note until the job's notes are copied back to
+        # the live checkout the dashboard serves.
+        local = checkout_notes_dir(os.getcwd())
+        if local and os.path.abspath(local) != os.path.abspath(root):
+            local_rel = resolve_note(args.file, local)
+            if local_rel is not None:
+                print(DASHBOARD_URL.rstrip("/") + "/notes/" + local_rel, file=sys.stderr)
+                print(
+                    f"note: '{args.file}' is only in {local} — the link resolves once "
+                    "this job's notes are copied back to the live checkout",
+                    file=sys.stderr,
+                )
+                return 0
+        print(f"no note named '{args.file}' under {root}", file=sys.stderr)
+        return 1
+
+    url = DASHBOARD_URL.rstrip("/") + "/notes/" + rel
+    if not args.section:
+        print(url)
+        return 0
+
+    wanted = args.section.strip()
+    # An explicit anchor is already lowercase alphanumerics and dashes, so
+    # note_anchor() leaves it alone; a heading title is slugged. Repeat
+    # headings get -2, -3, ... on the page — the bare id is the first one,
+    # which is what a link should mean.
+    anchor = note_anchor(wanted)
+    heads = headings_of(os.path.join(root, rel))
+    if not any(a == anchor for _, a in heads):
+        print(
+            f"no heading '{wanted}' in {rel} — headings on the page: "
+            + ", ".join(a for _, a in heads[:12]),
+            file=sys.stderr,
+        )
+        return 1
+    print(url + "#" + anchor)
+    return 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -211,6 +351,11 @@ def main() -> int:
 
     st = sub.add_parser("stats", help="show memory-service /stats")
     st.set_defaults(fn=cmd_stats)
+
+    lk = sub.add_parser("link", help="print the URL of a note, or one of its sections")
+    lk.add_argument("file", nargs="?", help="note file (a bare name is searched one level down); omit for the index")
+    lk.add_argument("section", nargs="?", help="a heading title (or an anchor) to link straight to")
+    lk.set_defaults(fn=cmd_link)
 
     args = p.parse_args()
     return args.fn(args)

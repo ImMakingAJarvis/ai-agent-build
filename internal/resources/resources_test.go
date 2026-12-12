@@ -281,6 +281,71 @@ func TestBrainStandingLease(t *testing.T) {
 	}
 }
 
+// TestVoiceLease is the voice window's GPU lease (ELR-138): moshi's
+// footprint while the brain is out. Set resizes in place; the game's
+// revocation (RevokeGPULeases) drops it; a close by capability name
+// does; a foreign cap set does not; the brain's standing lease stays
+// exempt from every one of these paths.
+func TestVoiceLease(t *testing.T) {
+	l := testLedger()
+	lease, created := l.SetVoiceLease(17500)
+	if !created {
+		t.Fatal("first set should create the voice lease")
+	}
+	if lease.Holder != VoiceHolder || lease.Device != DeviceGPU || lease.VRAMMB != 17500 || lease.Preemptible {
+		t.Errorf("voice lease = %+v", lease)
+	}
+	// A second set resizes in place, like the brain's standing lease.
+	resized, created := l.SetVoiceLease(17000)
+	if created || resized.ID != lease.ID {
+		t.Fatalf("second set: created=%v id %s -> %s, want in-place resize", created, lease.ID, resized.ID)
+	}
+	if resized.VRAMMB != 17000 {
+		t.Errorf("resize = %d MB, want 17000", resized.VRAMMB)
+	}
+	// It counts against the free remainder like any other GPU lease
+	// (the probe request is withdrawn — a revocation takes queued too).
+	if got := l.Request(req("w", DeviceGPU, 24576, 0)); got.Status != Queued {
+		t.Errorf("full-GPU request with the voice window open = %q, want queued", got.Status)
+	}
+	q := l.Queued()
+	if len(q) != 1 {
+		t.Fatalf("queued = %+v, want the one probe request", q)
+	}
+	l.Release(q[0].ID)
+	// The game's revocation drops it (rule 2: every non-brain GPU lease).
+	revoked := l.RevokeGPULeases()
+	if len(revoked) != 1 || revoked[0].ID != lease.ID {
+		t.Fatalf("RevokeGPULeases = %+v, want the voice lease", revoked)
+	}
+	if leases := l.ActiveLeases(); len(leases) != 0 {
+		t.Fatalf("after the game's revocation: active = %+v, want none", leases)
+	}
+	// A close by capability name revokes it; a foreign cap set does not.
+	l.SetVoiceLease(17500)
+	if got := l.RevokeGPULeasesFor([]string{"image.generate"}); len(got) != 0 {
+		t.Fatalf("foreign cap set revoked %+v, want nothing", got)
+	}
+	if got := l.RevokeGPULeasesFor([]string{VoiceHolder}); len(got) != 1 {
+		t.Fatalf("cap-set revocation = %+v, want the voice lease", got)
+	}
+	// ClearVoiceLease: (lease, true) once, (zero, false) on a double close.
+	l.SetVoiceLease(17500)
+	le, removed := l.ClearVoiceLease()
+	if !removed || le.Holder != VoiceHolder {
+		t.Fatalf("clear = (%+v, %v), want the voice lease", le, removed)
+	}
+	if le, removed = l.ClearVoiceLease(); removed {
+		t.Fatalf("double clear removed %+v, want (zero, false)", le)
+	}
+	// The brain's standing lease survives the game's revocation.
+	l.RefreshBrainLease(19456)
+	l.RevokeGPULeases()
+	if leases := l.ActiveLeases(); len(leases) != 1 || leases[0].Holder != BrainHolder {
+		t.Fatalf("after the game's revocation: active = %+v, want only the brain's standing lease", leases)
+	}
+}
+
 // TestReevaluateDeniesShrunkDevice: a capacity refresh that shrinks the
 // device below a queued request denies it with a reason.
 func TestReevaluateDeniesShrunkDevice(t *testing.T) {

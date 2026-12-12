@@ -1,0 +1,220 @@
+{{ define "improvements.html" }}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS Improvements</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --fg: #c9d1d9;
+    --muted: #8b949e;
+    --border: #30363d;
+    --green: #3fb950;
+    --red: #f85149;
+    --yellow: #d29922;
+    --blue: #58a6ff;
+    --purple: #c9a0ff;
+    --card: #161b22;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  .topbar {
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    position: sticky;
+    top: 0;
+    z-index: 100;
+  }
+  .topbar h1 { font-size: 1.1rem; font-weight: 600; }
+  .topbar a { color: var(--muted); text-decoration: none; font-size: 0.85rem; }
+  .topbar a:hover { color: var(--fg); }
+  .topbar .spacer { flex: 1; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 24px; }
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
+  .filters a {
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 0.85rem;
+    padding: 6px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--card);
+  }
+  .filters a:hover { color: var(--fg); }
+  .filters a.active { color: var(--fg); border-color: var(--blue); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .card h2 { font-size: 1rem; font-weight: 600; margin-bottom: 6px; }
+  .meta { color: var(--muted); font-size: 0.8rem; margin-bottom: 10px; }
+  .meta a { color: var(--blue); text-decoration: none; }
+  .pill {
+    display: inline-block;
+    font-size: 0.7rem;
+    padding: 2px 8px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-right: 8px;
+    vertical-align: middle;
+  }
+  .pill.proposed { color: var(--yellow); border-color: var(--yellow); }
+  .pill.approved { color: var(--blue); border-color: var(--blue); }
+  .pill.scheduled { color: var(--purple); border-color: var(--purple); }
+  .pill.rejected { color: var(--red); border-color: var(--red); }
+  .block { margin: 10px 0; }
+  .block h3 {
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .block pre {
+    white-space: pre-wrap;
+    font-family: inherit;
+    font-size: 0.9rem;
+    line-height: 1.45;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+  }
+  .decided {
+    border-left: 3px solid var(--green);
+    padding-left: 10px;
+    font-size: 0.85rem;
+    color: var(--muted);
+    margin: 10px 0;
+  }
+  .decided.rejected { border-left-color: var(--red); }
+  .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .actions input[type=text] {
+    flex: 1;
+    min-width: 200px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--fg);
+    padding: 8px 10px;
+    font-size: 0.85rem;
+  }
+  .btn {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 14px;
+    font-size: 0.85rem;
+    cursor: pointer;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  .btn-approve { border-color: var(--green); color: var(--green); }
+  .btn-approve:hover { background: rgba(63, 185, 80, 0.12); }
+  .btn-reject { border-color: var(--red); color: var(--red); }
+  .btn-reject:hover { background: rgba(248, 81, 73, 0.12); }
+  .empty { color: var(--muted); font-size: 0.9rem; padding: 24px; text-align: center; }
+  .msg { font-size: 0.85rem; margin-top: 8px; }
+  .msg.err { color: var(--red); }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <h1>Improvements</h1>
+  <div class="spacer"></div>
+  <a href="/">&larr; Dashboard</a>
+  <a href="/map">System map</a>
+</div>
+<div class="wrap">
+  <div class="filters">
+    <a href="/improvements" class="{{ if eq .Status "" }}active{{ end }}">All</a>
+    {{ range .Filters }}
+    <a href="/improvements?status={{ . }}" class="{{ if eq $.Status . }}active{{ end }}">{{ . }} ({{ index $.Counts . }})</a>
+    {{ end }}
+  </div>
+  {{ if not .Proposals }}
+  <div class="card"><div class="empty">No proposals{{ if .Status }} with status "{{ .Status }}"{{ end }}. Improve runs post them here when idle work finds something worth the owner's decision.</div></div>
+  {{ else }}
+  {{ range .Proposals }}
+  <div class="card" data-id="{{ .ID }}">
+    <h2><span class="pill {{ .Status }}">{{ .Status }}</span>{{ .Title }}</h2>
+    <div class="meta">
+      {{ .ID }}
+      {{ if .Area }} &middot; {{ .Area }}{{ end }}
+      &middot; created <span class="ts" data-ts="{{ .CreatedAt }}"></span>
+      {{ if .JobID }} &middot; <a href="/jobs/{{ .JobID }}">job {{ .JobID }}</a>{{ end }}
+    </div>
+    {{ if .Why }}
+    <div class="block"><h3>Why</h3><pre>{{ .Why }}</pre></div>
+    {{ end }}
+    <div class="block"><h3>Proposal</h3><pre>{{ .Proposal }}</pre></div>
+    {{ if eq .Status "proposed" }}
+    <div class="actions">
+      <input type="text" class="note" placeholder="note (optional, recorded with the decision)">
+      <button class="btn btn-approve" data-approve="true">Approve</button>
+      <button class="btn btn-reject" data-approve="false">Reject</button>
+    </div>
+    {{ else }}
+    <div class="decided {{ .Status }}">
+      {{ if eq .Status "rejected" }}Rejected{{ else }}Approved{{ end }}
+      {{ if .DecidedAt }}<span class="ts" data-ts="{{ .DecidedAt }}"></span>{{ end }}
+      {{ if .DecidedBy }} by {{ .DecidedBy }}{{ end }}
+      {{ if .Note }} &middot; {{ .Note }}{{ end }}
+    </div>
+    {{ end }}
+    <div class="msg"></div>
+  </div>
+  {{ end }}
+  {{ end }}
+</div>
+<script>
+// Times render in the viewer's local timezone (the stored value is UTC
+// RFC3339); the page never shows raw UTC.
+document.querySelectorAll(".ts").forEach((el) => {
+  const at = el.getAttribute("data-ts");
+  if (at) el.textContent = new Date(at).toLocaleString();
+});
+
+const esc = (s) => s.replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function decide(card, approve) {
+  const id = card.getAttribute("data-id");
+  const note = card.querySelector(".note") ? card.querySelector(".note").value.trim() : "";
+  const msg = card.querySelector(".msg");
+  const res = await fetch("/api/improvements/" + encodeURIComponent(id) + "/decide", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ approve, by: "nathan", note }),
+  });
+  if (res.ok) {
+    location.reload();
+    return;
+  }
+  let detail = res.statusText;
+  try { detail = (await res.text()) || detail; } catch (e) {}
+  msg.textContent = "Failed: " + detail;
+  msg.className = "msg err";
+}
+
+document.querySelectorAll(".card .btn-approve, .card .btn-reject").forEach((btn) => {
+  btn.addEventListener("click", () => decide(btn.closest(".card"), btn.getAttribute("data-approve") === "true"));
+});
+</script>
+</body>
+</html>
+{{ end }}

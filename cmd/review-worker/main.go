@@ -12,8 +12,27 @@
 // container must never load the host's 27B); local reviews run in the existing
 // agent-run loop. Optional flags:
 //
-//	-repo <dir>       the git repo the worktrees are created from (default .)
-//	-base <dir>       where worktrees are created (default under os.TempDir)
+//	-repo <dir>       the git repo the worktrees are created from —
+//	                  default $REVIEW_REPO, else the shared mainline
+//	                  store's bare mirror for this repo (J4,
+//	                  docs/shared-mainline-workers.md):
+//	                  /var/lib/jarvis/repos/ai-agent-build.git. The live
+//	                  checkout is no longer the worktree source; the
+//	                  mirror is kept fresh by jarvis-repo-refresh.timer,
+//	                  and `git worktree add <path> <branch>` creates the
+//	                  local tracking branch from the mirror's
+//	                  refs/remotes/origin/<branch> (DWIM) when the PR
+//	                  branch is not checked out anywhere yet.
+//	-base <dir>       where worktrees are created (default under
+//	                  os.TempDir, or $REVIEW_WORKTREE_BASE). Review
+//	                  worktrees deliberately stay on their own base
+//	                  (/worktrees <- /var/lib/jarvis/review-worktrees)
+//	                  and NOT under the store's trees root: they are
+//	                  throwaways named pr-<n>, keyed by PR number rather
+//	                  than instance-id, and worktreestore.Prune sweeps
+//	                  TreesDir by age — a review in flight would be at
+//	                  the mercy of that timer. The two lifecycles do not
+//	                  mix; only the mirror is shared.
 //	-state-dir <dir>  the reviewstate dir (default reviewstate.DefaultDir)
 package main
 
@@ -32,7 +51,17 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewstate"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/worktreestore"
 )
+
+// defaultRepo is where -repo points when neither the flag nor $REVIEW_REPO
+// names it (J4): the shared mainline store's bare mirror for this repo.
+func defaultRepo() string {
+	if d := os.Getenv("REVIEW_REPO"); d != "" {
+		return d
+	}
+	return filepath.Join(worktreestore.DefaultReposRoot, "ai-agent-build.git")
+}
 
 // defaultBaseDir is where worktrees are created when -base is not given: a
 // per-process temp dir so worktrees never touch the live checkout.
@@ -46,7 +75,7 @@ func defaultBaseDir() string {
 func main() {
 	queueName := flag.String("queue", "", "the review queue to consume (required)")
 	model := flag.String("model", "", "the reviewer: sonnet, opus, or fable (required)")
-	repo := flag.String("repo", os.Getenv("REVIEW_REPO"), "the git repo to create worktrees from (default .)")
+	repo := flag.String("repo", defaultRepo(), "the git repo to create worktrees from (default $REVIEW_REPO, else the store mirror)")
 	base := flag.String("base", os.Getenv("REVIEW_WORKTREE_BASE"), "where worktrees are created (default a temp dir)")
 	stateDir := flag.String("state-dir", reviewstate.DefaultDir(), "the reviewstate dir (held check)")
 	flag.Parse()

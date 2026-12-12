@@ -60,7 +60,8 @@ reaches Ready (by approval or by hand).
 5. **Execution.** `task-runner` (the host service) consumes the location
    queues (`jobs.gpu` / `jobs.cpu` / `jobs.igpu`). Per card: worktree +
    branch `epic-<code>/task-<n>`, context build (plan page, NOTES.md,
-   the card), the executor model edits via the Aider harness, then the
+   the card), the executor model edits via a loopd runtime task (the old
+   edit harness is gone), then the
    card's acceptance check plus `go build` / `go vet`. Up to 3 attempts
    with the errors fed back.
    - **Pass** → commit, merge into the epic branch, card → **Done**, a

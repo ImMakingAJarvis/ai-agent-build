@@ -147,6 +147,9 @@ func TestEnqueueIGPUJobRejectsEmpty(t *testing.T) {
 func TestIGPUJobRunsBeforeQueuedWork(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("JARVIS_DATA_DIR", dir)
+	// Hermetic against the loop-jobs cutover switch: no marker in the
+	// conf dir, so the queued jobs store driver "local".
+	t.Setenv("JARVIS_CONF", t.TempDir())
 	in := chat.Incoming{ChannelID: "c1", MessageID: "m1"}
 	if _, err := enqueueFromChat(in, agentjob.ClassFix, "an ordinary fix", "body", chatJobPriority); err != nil {
 		t.Fatal(err)

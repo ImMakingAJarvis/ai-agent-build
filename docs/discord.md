@@ -32,6 +32,19 @@ several questions open at once, use Discord's **Reply** on the question you
 are answering; a plain message goes to the oldest open question. A ✅
 reaction means your reply was received.
 
+## Sending images to the bot
+
+Attach a picture to a DM (png / jpeg / webp) and ask about it — the daemon
+saves it under `~/.local/share/jarvis/chat-images/<date>/` and describes it
+with the `image.describe` vision worker (the brain itself runs VISION=off
+and cannot see images), then answers in one message. A `!build` or `!fix`
+with an attachment gets the saved path in the job body, so the coding round
+can analyze the picture itself (`jarvis-mq call image.describe --input-ref
+<path>`) and build off it. If the describe step times out (90 s) you get an
+apology and the message is answered text-only; the saved file stays for a
+later round. Direct vision on the brain (an mmproj on Strata) is a possible
+future change — it needs an engine restart window.
+
 ## Commands
 
 The `jarvis-chat` daemon handles a few DM commands directly (no brain
@@ -60,6 +73,10 @@ involved):
 - `!igpu <task…>` — queue a task straight onto the **iGPU worker** (the
   small always-on model). The recovery command for when the 4090 brain is
   down or held for a game. See "`!igpu`" below.
+- `!opus <task…>` / `!opusfix <task…>` — queue a task straight onto the
+  **Opus worker** (the claude binary pinned to the Opus model, cloud).
+  `!opusfix` goes to the top of the fix band, level with `!fixnow`.
+  See "`!opus`" below.
 - `!automode on` / `!automode off` — NoBrakes nightly switch (auto-enqueue
   of nightly jobs). If the loop is stopped when you turn it on, the reply
   says so. See docs/nobrakes/redis.md.
@@ -72,6 +89,38 @@ involved):
 
 The full reference — daemon commands, plain-language (Hermes) actions,
 checkpoint buttons, access levels — is in docs/system-frame.md §3.
+
+## `!opus` / `!opusfix` — a task for the Opus worker
+
+```
+!opusfix the dashboard /logs page 500s after a swap window; find the cause and fix it
+!opus refactor the reel ingest into its own package
+```
+
+`!opus <task>` queues the task as an agent job with the **opus** spec
+driver: a round run by the `claude` binary pinned to the Opus model
+(`internal/agentjob/run.go`, `ModelFor("opus")`). It needs
+`ANTHROPIC_API_KEY` in the daemon environment — the reply warns when it
+is missing (the queue does not gate cloud jobs on the key; the round
+would just fail).
+
+What happens:
+
+1. Owner-only, no model call to parse it, straight into the agentjob
+   store — like `!igpu` it is handled even while a checkpoint question
+   is open, and `agent-run` recognizes `!opus…` typed at its question
+   as a command, not instructions (docs/agent-run.md).
+2. `!opus` stores class `build`, priority 80 (ordinary chat band);
+   `!opusfix` stores class `fix`, priority 1000 — the top of the fix
+   band, level with `!fixnow`, no queue of its own. Both carry the tag
+   `opus-direct`, so the supervised loop dispatches them on Opus
+   without asking "Who runs it?"; full auto honors the spec driver on
+   its own.
+3. It does not interrupt a running round — it runs after it. While
+   `~/.config/jarvis/no-cloud` exists, an opus dispatch is remapped to
+   local with a Discord note, like every cloud driver.
+4. The result reports the way every job does: the round's DM summary
+   and the loop's end-of-round note.
 
 ## `!igpu` — a task for the iGPU worker
 

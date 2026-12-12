@@ -1,7 +1,7 @@
 ---
 id: task-runner
 name: Task runner (run_task loop)
-summary: Executes Ready Plane cards from the location queues — worktree, Aider or capability call, acceptance check, merge, push, epic draft PR, board update.
+summary: Executes Ready Plane cards from the location queues — worktree, loopd runtime task or capability call, acceptance check, merge, push, epic draft PR, board update.
 group: board
 kind: host-service
 status: active
@@ -14,18 +14,22 @@ depends_on:
     why: "consumes jobs.gpu, jobs.cpu, jobs.igpu; submits cap.* for capability cards"
   - to: plane
     why: "card states and comments (bot)"
-  - to: engine
-    why: "executor model for LLM cards"
+  - to: loopd
+    why: "LLM cards run as loopd runtime tasks (POST /v1/tasks with the card's worktree as the workspace)"
   - to: github
     why: "pushes the epic branch; opens its draft PR and marks it ready (gh + ghapp-token)"
+  - to: jarvis-worktree
+    why: "epic/task trees are its worktrees: cut from the bare mirror in /var/lib/jarvis/repos, kept under /var/lib/jarvis/trees/<slug> (J4)"
 ---
 
 ## Purpose
 
 Phase C of the work-board plan. Consumes the location queues and drives
-each card to Done or Blocked: branch + worktree, an Aider round with the
-card's model, the acceptance check, commit, `--no-ff` merge into the epic
-branch, a NOTES.md line, a push of the epic branch, board comments. After
+each card to Done or Blocked: branch + worktree, a runtime task on loopd
+with the card's model (`POST /v1/tasks` with the card's worktree as the
+workspace, polled until done), the acceptance check, commit, `--no-ff`
+merge into the epic branch, a NOTES.md line, a push of the epic branch,
+board comments. After
 the first pushed task it opens a draft PR `epics/<code>` → `main` (linked
 on the epic); every later task is one more pushed commit on it, and when
 the last task is Done the PR is marked ready for review. A failed push is
@@ -38,28 +42,46 @@ runs it pauses `jobs.gpu`.
 
 ## Interfaces
 
+- Owns `plane-run_task-*` store entries: agent-run and loopd never claim them (BOX-14).
+
 - Consumes `jobs.gpu`, `jobs.cpu`, `jobs.igpu`; emits `job.run_task.*`
   events.
 
 ## Configuration
 
 - `EnvironmentFile: ~/.config/jarvis/agent.env` — `RABBITMQ_URL`, Plane
-  bot credentials, `TASK_RUNNER_REPO`, `TASK_RUNNER_MODELS_FILE`,
-  `JARVIS_DATA_DIR`, `STEAM_GAME_EXCLUDES`, `TASK_RUNNER_PRS` (`off`
+  bot credentials, `TASK_RUNNER_REPO` (the deploy tree
+  `/home/agent/deploy/ai-agent-build`, BOX-11 — never the agent's working checkout: `gh` for the
+  epic's draft PR and the models-file default — the card worktrees no
+  longer live under it since J4), `TASK_RUNNER_MODELS_FILE` (set to the deploy tree's `config/models.yaml`), `TASK_RUNNER_SLUG` (store slug of the
+  repo the cards drive; default `ai-agent-build`),
+  `TASK_RUNNER_REPOS_ROOT` / `TASK_RUNNER_TREES_ROOT` (shared store
+  roots; defaults `/var/lib/jarvis/repos` and `/var/lib/jarvis/trees`),
+  `TASK_RUNNER_MODELS_FILE`, `JARVIS_DATA_DIR`, `STEAM_GAME_EXCLUDES`,
+  `TASK_RUNNER_PRS` (`off`
   disables the epic PR; default on), `TASK_RUNNER_CLOUD` (`off` disables
   the cloud lane; default on), `TASK_RUNNER_CLAUDE_BIN` (default
-  `claude`).
+  `claude`), `TASK_RUNNER_LOOPD` (loopd base URL for the LLM lane's
+  runtime tasks; default `http://127.0.0.1:9110`) and
+  `TASK_RUNNER_LOOPD_TOKEN` (bearer token file; default
+  `/home/agent/.local/share/jarvis/secrets/loopd-token`).
 - The cloud lane (one-shot Claude Code sessions for `location: cloud`
   cards) needs the claude binary on the `agent` user's PATH and
   `ANTHROPIC_API_KEY` set in agent.env; either missing disables the lane
   and cloud cards wait in Ready.
 - Needs `gh` and `ghapp-token` on the PATH of the `agent` user.
-- Runs on the host on purpose: it needs git, the Aider venv and the Go
-  toolchain.
+- Runs on the host on purpose: it needs git and the Go toolchain.
 
 ## Data
 
-- Worktrees under the repo checkout; job store entries.
+- Epic and task trees under `/var/lib/jarvis/trees/<slug>/`
+  (`epic-<CODE>`, `epic-<CODE>--task-<n>`), cut from the bare mirror in
+  `/var/lib/jarvis/repos/<slug>.git` via `runtime/worktreestore` (J4):
+  the epic tree persists across tasks (re-attached on each run), task
+  trees are released and their branch deleted on success, and a blocked
+  run leaves tree + branch for inspection. The per-epic flock lives at
+  `<repos-root>/locks/<epicWtID>.lock` (not under the trees root —
+  `worktreestore.Prune` sweeps that by age). Job store entries.
 
 ## Deploy
 

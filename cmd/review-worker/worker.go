@@ -257,7 +257,10 @@ func (w *Worker) prompt(pr int, branch, planeItem string) string {
 }
 
 // makeWorktree is the default Worktree: it runs `git worktree add` from the
-// repo, creating the worktree under BaseDir (never the live checkout).
+// repo (in production the store's bare mirror, J4), creating the worktree
+// under BaseDir (never the live checkout). When the branch exists only as
+// the mirror's refs/remotes/origin/<branch>, git creates the local tracking
+// branch itself (DWIM) — the mirror carries no checkout of its own.
 func (w *Worker) makeWorktree(pr int, branch string) (string, error) {
 	path := filepath.Join(w.BaseDir, fmt.Sprintf("pr-%d", pr))
 	cmd := exec.Command("git", "worktree", "add", path, branch)

@@ -91,8 +91,9 @@ part is now only:
 
 Then the window controller carries it (no brain required):
 
-5. The window opens: `jarvis-swap out` opens the watchdog window
-   FIRST, stops the brain container, waits for the VRAM to clear,
+5. The window opens: `jarvis-swap out` suspends the loop's model
+   FIRST (below), then opens the watchdog window, stops the brain
+   container, waits for the VRAM to clear,
    `docker compose up -d art bench` (no-ops if already up), waits for
    the art model to load, then flips the whole ready batch to `igpu`
    at priority 1000 (band bookkeeping — the driver label is vestigial
@@ -106,7 +107,8 @@ Then the window controller carries it (no brain required):
    for `/health`, runs the API check (a real completion must come back,
    not just a 200; it sends the Strata Bearer key from
    `/var/lib/jarvis/engine/strata-api-key` when that file exists — the
-   old llama.cpp engine ignores it), notifies Discord.
+   old llama.cpp engine ignores it), resumes the loop's model (below),
+   notifies Discord.
 8. Next brain round: read `notes/brain-handoff.md`, and for each job in
    the window read its continuation (`jobs/<id>/continuation.md`) — the
    durable record; do "First thing on return", verify the photo results,
@@ -129,6 +131,36 @@ with a failure. Do nothing else.") and **swap-in** (same but
 that has a photo batch is adopted by the window controller — the next
 tick re-flips it and takes over the close — so a manual open is never a
 dead end. A manual window with no photo jobs is left to the owner.
+
+## Loop tasks: suspend and resume
+
+The brain's own loop tasks (loopd, :9110 — docs/runtime/suspend.md)
+are parked across the window, so the bracket carries them:
+
+1. `jarvis-swap out` calls loopd's `POST /v1/models/brain/suspend`
+   FIRST — the ready jobs park, the warm slots are snapshotted and
+   erased, and a running tick is cut if it does not finish in the
+   grace — and only then the window opens and the brain stops. A
+   failed suspend (the 504: a tick would not stop) aborts before
+   anything stops: the brain is left running, nothing is marked.
+2. The window runs (steps 5–7 above) while the loop sits parked —
+   ticks are held, operations keep running.
+3. `jarvis-swap in` starts the container, waits for `/health` to
+   answer 200, runs the API check (a real completion, not just a
+   200), and only then `POST /v1/models/brain/resume` — the parked
+   jobs go ready and their snapshots restore against a live engine.
+   A resume that fails retries 3x, 5 s apart; a total failure leaves
+   the window open for the next close (every step is idempotent).
+
+- **Game path**: `out --game` suspends with grace 0 — the running
+  tick is cut at once, so the VRAM goes to the game immediately.
+- **min_residency**: after the brain comes back, resourced holds the
+  next *capability* window for `MIN_RESIDENCY` (default 3m) so a
+  stream of photo jobs cannot thrash the 4090 — the game and voice
+  windows ignore it.
+- The round guard still covers agent-job rounds until the agent-job
+  queue moves onto loopd: `out` aborts while a local round is in
+  flight, whatever loopd is doing.
 
 ## Failure modes — all bounded, none lose the brain
 
@@ -177,6 +209,11 @@ dead end. A manual window with no photo jobs is left to the owner.
 - The maintain window is opened BEFORE the brain stops, and its expiry
   is the last-resort re-arm — the only reason a mid-swap death cannot
   strand the brain.
+- **The brain is never stopped before suspend has returned 200 or
+  loopd is confirmed unreachable** (a connection failure, a missing
+  token file, or a 404 — no loop tasks to park): `out` suspends
+  first and aborts on any other answer, so a tick is never cut by a
+  dead engine.
 - `jarvis-swap status` = one screen of everything (brain container, VRAM,
   art, bench, maintenance, handoff age, running jobs). Log:
   `~/.local/state/jarvis/swap.log`.

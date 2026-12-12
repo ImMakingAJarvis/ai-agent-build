@@ -200,16 +200,6 @@ func TestSectionsHaveLogLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf strings.Builder
-	agentPage := AgentJobsPage{
-		Items: []agentjob.Job{{
-			Spec:  agentjob.Spec{ID: "d0", Title: "Fix poll"},
-			State: agentjob.State{Status: agentjob.Done},
-		}},
-		ListPage: ListPage{Total: 1, Shown: 1},
-	}
-	if err := tmpl.ExecuteTemplate(&buf, "agent-jobs-section", agentPage); err != nil {
-		t.Fatal(err)
-	}
 	jobsPage := RecentJobsPage{
 		Items:    []JobRecord{{ID: "cli-1", Status: "completed"}},
 		ListPage: ListPage{Total: 1, Shown: 1},
@@ -218,7 +208,7 @@ func TestSectionsHaveLogLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := buf.String()
-	for _, w := range []string{`href="/jobs/d0"`, `href="/jobs/cli-1"`, ">Log<"} {
+	for _, w := range []string{`href="/jobs/cli-1"`, ">Log<"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("content lacks %q", w)
 		}
@@ -321,7 +311,7 @@ func TestIndexIsStaticShell(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.handleIndex(rec, httptest.NewRequest("GET", "/", nil))
 	body := rec.Body.String()
-	for _, w := range []string{`hx-get="/html/lightweight"`, `hx-get="/html/jobs-section"`, `hx-get="/html/agent-jobs-section"`} {
+	for _, w := range []string{`hx-get="/html/lightweight"`, `hx-get="/html/jobs-section"`} {
 		if !strings.Contains(body, w) {
 			t.Errorf("index lacks %q", w)
 		}

@@ -56,6 +56,7 @@ type Input struct {
 // Next decides what the five-minute check does for in. The table (Job 10a
 // of docs/pr-review-build-plan.md), in priority order:
 //
+//	settled (the PR merged)                          none
 //	job queued                                              none
 //	job running                                             none
 //	waiting 1 minute, nothing queued                        none
@@ -82,6 +83,11 @@ func Next(in Input) Action {
 		return ActionNone
 	}
 	rec := in.Record
+	// A settled record (the PR merged — a merge counts as the approval,
+	// internal/reviewmerge) is never revived and never asked about.
+	if rec.SettledAt != "" {
+		return ActionNone
+	}
 	switch {
 	case rec.Held:
 		if in.AlreadyAsked {

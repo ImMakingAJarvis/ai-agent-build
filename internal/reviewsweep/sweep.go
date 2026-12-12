@@ -76,6 +76,12 @@ func (s *Sweep) Once(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		// A settled record (the PR merged — a merge counts as the
+		// approval, internal/reviewmerge) gets no action: no revival,
+		// no ask. It stays on disk as the audit trail.
+		if rec.SettledAt != "" {
+			continue
+		}
 		st := s.Status(pr)
 		act := Next(Input{
 			Record:       rec,

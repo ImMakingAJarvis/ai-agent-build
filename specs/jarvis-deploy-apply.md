@@ -1,0 +1,65 @@
+---
+id: jarvis-deploy-apply
+name: jarvis-deploy-apply
+summary: After a merge reaches the deploy tree, rebuild and restart exactly the services the change touches.
+group: plumbing
+kind: cli
+status: active
+compose: []
+units: []
+binaries: [cmd/jarvis-deploy-apply]
+ports: []
+health: ""
+docs: []
+depends_on:
+  - to: repo-refresh-listener
+    why: "jarvis-repo-refresh, which the listener triggers on a merge, calls it with the old and new commit"
+---
+
+## Purpose
+
+Deterministic deploy step (BOX-16, no AI). Given the old and new commit of
+the deploy tree it runs `git diff --name-only`, maps files to actions with
+the specs package and `go list -deps`, builds everything first, then
+restarts only what changed and verifies each.
+
+## Interfaces
+
+    jarvis-deploy-apply -old <sha> -new <sha> [-tree DIR] [-dry-run] [-no-notify] [-lock-wait D]
+
+- `cmd/<x>` rebuilds `/usr/local/bin/<x>` (host-service, cli, timer specs) and restarts its units; `internal/<pkg>` does the same for every cmd whose deps include it.
+- Container specs: `docker compose -p ai-agent-build build <svc>` then `up -d --no-deps <svc>`.
+- `systemd/<unit>` is installed (paths rewritten to the deploy tree), daemon-reload, restart.
+- `config/runtime.yaml` restarts loopd; `config/models.yaml` plane-bridge and task-runner; `docker-compose.yml` the services whose block changed.
+- `docs/**`, `specs/**`, `notes/**`, `*_test.go` do nothing.
+- Spec hints: `restart_on: [paths]` adds triggers; `restart: never|manual` opts out.
+- Never auto-restarted: engine, engine-voice, kafka*, jarvis-stack; Discord gets "merge X needs a manual restart of <svc>".
+- chat and loopd wait until no reply is in flight (up to 2 min), one at a time.
+
+## Configuration
+
+- Flags above; state under `~/.local/state/jarvis/deploy-apply.{lock,state}`.
+- Discord via `jarvis-discord notify`.
+
+## Data
+
+- Lock and state file (a failed range is kept as `pending_old` so the next run covers it).
+- Binary backups `<bin>.bak-<ts>`; previous image ids for rollback.
+
+## Deploy
+
+    go build -o /tmp/jda ./cmd/jarvis-deploy-apply && sudo install -m 755 /tmp/jda /usr/local/bin/jarvis-deploy-apply
+
+Called from `scripts/jarvis-repo-refresh` after it moves the deploy tree.
+
+## Verify live
+
+    jarvis-deploy-apply -dry-run -old <sha> -new <sha>
+
+prints the plan. A real run on a no-op change to one host service must rebuild and restart only that service; the journal shows the plan and result.
+
+## Failure modes
+
+- Any build fails: nothing is installed or restarted, Discord alert.
+- Verify fails after a restart: binary restored from `.bak-<ts>` / previous image retagged, service restarted, Discord alert, non-zero exit.
+- Another deploy holds the lock: waits `-lock-wait`, then exits non-zero.
