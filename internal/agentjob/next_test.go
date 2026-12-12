@@ -110,3 +110,22 @@ func TestNextLoopSkipsClaimed(t *testing.T) {
 		t.Fatalf("NextLoop returned %+v, want b (claimed a is skipped)", j)
 	}
 }
+
+// TestPickersSkipTaskRunnerEntries (BOX-14): a ready plane-run_task-* entry
+// belongs to task-runner; neither NextExcluding nor NextLoop offers it, even
+// as a loop-driver job, and it stays ready.
+func TestPickersSkipTaskRunnerEntries(t *testing.T) {
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "plane-run_task-abc", Driver: "local", Priority: 100})
+	ingest(t, s, Spec{ID: "plane-run_task-loop", Driver: DriverLoop, Priority: 100})
+
+	if j, err := s.NextExcluding(nil); err != nil || j != nil {
+		t.Fatalf("NextExcluding = %+v, %v; want nil", j, err)
+	}
+	if j, err := s.NextLoop(); err != nil || j != nil {
+		t.Fatalf("NextLoop = %+v, %v; want nil", j, err)
+	}
+	if j, _ := s.Get("plane-run_task-abc"); j.Status != Ready {
+		t.Fatalf("entry must stay ready, got %s", j.Status)
+	}
+}

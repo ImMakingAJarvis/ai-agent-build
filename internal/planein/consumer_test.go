@@ -391,3 +391,32 @@ func TestApplyScheduleRedeliveryIsNoop(t *testing.T) {
 		t.Errorf("status = %s, want ready", job.Status)
 	}
 }
+
+type failFit struct{}
+
+func (failFit) Readings(ctx context.Context) (fit.Readings, error) {
+	return fit.Readings{}, io.ErrUnexpectedEOF
+}
+
+// TestShouldLogOncePerMinute (BOX-14): the limiter lets one line per key
+// through per minute.
+func TestShouldLogOncePerMinute(t *testing.T) {
+	c := New(Config{Log: testLog()})
+	if !c.shouldLog("a") || c.shouldLog("a") || !c.shouldLog("b") {
+		t.Fatal("limiter: want first a, no second a, first b")
+	}
+	c.lastLogged["a"] = time.Now().Add(-2 * logEvery)
+	if !c.shouldLog("a") {
+		t.Fatal("limiter: a should log again after a minute")
+	}
+}
+
+// TestPlaceUnreadableMemoryIsNotBlocked (BOX-14): a failed live reading is
+// "unknown" — the card is placed, not blocked with the error.
+func TestPlaceUnreadableMemoryIsNotBlocked(t *testing.T) {
+	c := New(Config{Log: testLog(), Registry: testRegistry(), Fit: failFit{}})
+	loc, reason := c.place(agentjob.Spec{WantModel: "split-model"})
+	if reason != "" || loc == "" {
+		t.Fatalf("place = %q, %q; want a location and no reason", loc, reason)
+	}
+}
