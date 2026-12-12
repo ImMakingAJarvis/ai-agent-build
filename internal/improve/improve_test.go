@@ -4,7 +4,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 )
 
 func writeFile(dir, name, content string) error {
@@ -174,3 +177,56 @@ func TestJobIDPrefix(t *testing.T) {
 	}
 }
 
+// TestScheduleEnqueuesAndMarks: Schedule queues the planning job (class
+// build, tags improve+plan, driver local) and marks the proposal
+// scheduled; a second call is idempotent on the job and refuses to
+// re-schedule.
+func TestScheduleEnqueuesAndMarks(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	jobs, err := agentjob.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := add(t, s, "Fix the map legend")
+	if _, err := s.Decide(p.ID, "nathan", "", true); err != nil {
+		t.Fatal(err)
+	}
+
+	jid, err := Schedule(jobs, s, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jid != JobID(p.ID) {
+		t.Fatalf("jid = %q", jid)
+	}
+	got, err := jobs.Get(jid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Class != agentjob.ClassBuild || got.Driver != "local" || got.Source != "improve-approval" {
+		t.Fatalf("job = class %q driver %q source %q", got.Class, got.Driver, got.Source)
+	}
+	if len(got.Tags) != 2 || got.Tags[0] != "improve" || got.Tags[1] != "plan" {
+		t.Fatalf("tags = %v", got.Tags)
+	}
+	if !strings.Contains(got.Instructions, "do the thing") || !strings.Contains(got.Instructions, p.ID) {
+		t.Fatal("instructions missing the proposal")
+	}
+	p2, err := s.Get(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.Status != StatusScheduled || p2.JobID != jid {
+		t.Fatalf("proposal = %+v", p2)
+	}
+
+	// The job store is idempotent: a retry does not duplicate, and the
+	// proposal is already scheduled so MarkScheduled refuses.
+	if _, err := Schedule(jobs, s, p2); err == nil {
+		t.Fatal("re-scheduling a scheduled proposal should fail")
+	}
+	if _, err := jobs.Get(jid); err != nil {
+		t.Fatal(err)
+	}
+}
