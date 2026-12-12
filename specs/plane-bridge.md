@@ -90,6 +90,7 @@ other way round).
   label sync only sees a merged executor once that tree is fresh).
 - `JARVIS_BOARD_OUTBOX` (default `$JARVIS_DATA_DIR/board-outbox`);
   `BRIDGE_OUTBOX_SYNC=0` turns the syncer off.
+- Board-label sync starts after the startup catch-up or after 2 min, whichever comes first (BOX-11: the catch-up can sit in Plane rate-limit backoff for hours and starved the sync). The sync itself is rate-limited across ~26 projects and takes minutes, not 15 s.
 - `plane-epic create` adds a project to `PLANE_PROJECTS` and restarts it.
 
 ## Data
