@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -145,14 +146,14 @@ func probeTarget(ctx context.Context, target string) probeResult {
 		var d net.Dialer
 		c, err := d.DialContext(ctx, "tcp", hostport)
 		if err != nil {
-			return probeResult{State: "down", Detail: shortErr(err), Ms: ms()}
+			return probeResult{State: "down", Detail: probeErrDetail(err), Ms: ms()}
 		}
 		c.Close()
 		return probeResult{State: "up", Detail: "tcp connect ok", Ms: ms()}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return probeResult{State: "down", Detail: shortErr(err), Ms: ms()}
+		return probeResult{State: "down", Detail: probeErrDetail(err), Ms: ms()}
 	}
 	client := &http.Client{
 		// A redirect is an answer: do not follow it off-box.
@@ -160,7 +161,7 @@ func probeTarget(ctx context.Context, target string) probeResult {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return probeResult{State: "down", Detail: shortErr(err), Ms: ms()}
+		return probeResult{State: "down", Detail: probeErrDetail(err), Ms: ms()}
 	}
 	resp.Body.Close()
 	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
@@ -176,6 +177,19 @@ func shortErr(err error) string {
 		msg = msg[i+2:]
 	}
 	return msg
+}
+
+// probeErrDetail explains a failed probe. A name that does not resolve on
+// Docker's embedded DNS means the container is not running — the raw
+// resolver text ("server misbehaving" for a SERVFAIL) reads like a
+// dashboard bug, so say what it actually means. Everything else keeps
+// shortErr's last-specific-part trim.
+func probeErrDetail(err error) string {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.Name != "" {
+		return dnsErr.Name + " does not resolve — is the container running?"
+	}
+	return shortErr(err)
 }
 
 // handleMapHealth probes every spec that names a health target, in
