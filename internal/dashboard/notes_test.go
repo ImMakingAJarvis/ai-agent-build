@@ -107,12 +107,16 @@ func TestNotesRefusesEscapesAndNonMarkdown(t *testing.T) {
 	} {
 		res := getNotes(t, s, url)
 		// A path that walks out is cleaned by the mux or refused by the
-		// sandbox; either way the body must not contain the target file.
+		// sandbox; either way the body must not contain the target file,
+		// and the answer must not be a 200.
 		if strings.Contains(res.Body.String(), "root:") {
 			t.Errorf("%s leaked a file outside the notes root", url)
 		}
-		if res.Code == http.StatusOK && strings.Contains(res.Body.String(), "not markdown") {
+		if strings.Contains(res.Body.String(), "not markdown") {
 			t.Errorf("%s served a non-markdown file", url)
+		}
+		if res.Code == http.StatusOK {
+			t.Errorf("%s answered 200, want an error status", url)
 		}
 	}
 }

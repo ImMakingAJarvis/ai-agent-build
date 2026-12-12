@@ -198,20 +198,25 @@ func (ns *notesState) handleNotesFile(s *Server) http.HandlerFunc {
 			RelPath:  rel,
 			Absolute: ns.linkB + ns.notesRelURL(rel),
 		}
-		if ns.root == nil {
-			page.Err = "the notes root " + ns.dir + " is not readable here: " + ns.unavail
+		// fail writes the status and the page in one step: a bad path is a
+		// 404, not a 200 with an error paragraph in it.
+		fail := func(status int, msg string) {
+			page.Err = msg
+			w.WriteHeader(status)
 			renderNotesPage(w, s, page)
+		}
+		if ns.root == nil {
+			fail(http.StatusInternalServerError,
+				"the notes root "+ns.dir+" is not readable here: "+ns.unavail)
 			return
 		}
 		if rel == "" || !strings.HasSuffix(strings.ToLower(rel), ".md") {
-			page.Err = "not a markdown note: " + rel
-			renderNotesPage(w, s, page)
+			fail(http.StatusBadRequest, "not a markdown note: "+rel)
 			return
 		}
 		f, err := ns.root.Open(rel)
 		if err != nil {
-			page.Err = "no note at " + rel
-			renderNotesPage(w, s, page)
+			fail(http.StatusNotFound, "no note at "+rel)
 			return
 		}
 		defer f.Close()
@@ -222,8 +227,7 @@ func (ns *notesState) handleNotesFile(s *Server) http.HandlerFunc {
 		}
 		body, err := io.ReadAll(io.LimitReader(f, 2<<20))
 		if err != nil {
-			page.Err = "read failed: " + err.Error()
-			renderNotesPage(w, s, page)
+			fail(http.StatusInternalServerError, "read failed: "+err.Error())
 			return
 		}
 		page.Body = template.HTML(renderNotesMarkdown(string(body)))
