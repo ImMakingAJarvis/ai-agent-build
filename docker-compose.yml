@@ -974,6 +974,10 @@ services:
       # The model registry, mounted below (the default config/models.yaml
       # is relative to a cwd that has no config/).
       LOOPD_MODELS_FILE: /etc/jarvis/models.yaml
+      # Placement of Plane run cards reads memory from resourced (a host
+      # service, via host-gateway): the container has no nvidia-smi.
+      RESOURCED_URL: http://host.docker.internal:9104
+    extra_hosts: ["host.docker.internal:host-gateway"]
     ports:
       - "127.0.0.1:9110:9110"
     # Writable mounts (card ELR-105, M4.2e): the job store, the
