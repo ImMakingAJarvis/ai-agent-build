@@ -16,6 +16,7 @@
     --yellow: #d29922;
     --blue: #58a6ff;
     --purple: #bc8cff;
+    --orange: #db6d28;
     --card: #161b22;
     --card-hover: #1c2129;
   }
@@ -189,6 +190,38 @@
     font-size: 0.75rem;
     margin-top: 4px;
   }
+  /* Job counts: the store's live tally above the recent-jobs table. */
+  .jobcounts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: baseline;
+    margin-bottom: 12px;
+  }
+  .jobcount {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 0.8rem;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .jobcount b {
+    font-size: 1rem;
+    font-family: ui-monospace, SFMono-Regular, monospace;
+    margin-right: 2px;
+  }
+  .jobcount-ready b { color: var(--purple); }
+  .jobcount-running b { color: var(--yellow); }
+  .jobcount-waiting b { color: var(--blue); }
+  .jobcount-held b { color: var(--orange); }
+  .jobcount-failed { border-color: var(--red); }
+  .jobcount-failed b { color: var(--red); }
+  .jobcount-done b { color: var(--green); }
+  .jobcount-idle b { color: var(--muted); }
+  .jobcount-total { margin-left: auto; border: none; background: none; }
+
   .cost-total { color: var(--purple); }
   .cost-api { color: var(--blue); }
   .cost-local { color: var(--green); }
@@ -223,9 +256,16 @@
   }
   tr:hover td { background: var(--card-hover); }
   .kshadow-bad { color: var(--red); font-weight: 600; }
+  /* One class per job status (StatusClass in dashboard.go). The agent job
+     store's vocabulary is wider than jobs.jsonl's — done, ready, waiting,
+     parked/paused and skipped all appear in these tables, and an uncoloured
+     status cell is unreadable at a glance. */
   .status-completed { color: var(--green); }
   .status-failed { color: var(--red); }
   .status-running { color: var(--yellow); }
+  .status-waiting { color: var(--blue); }
+  .status-held { color: var(--orange); }
+  .status-ready { color: var(--purple); }
   .status-denied { color: var(--purple); }
   .status-idle { color: var(--muted); }
   .model-badge {
@@ -759,6 +799,23 @@
   </div>
   <div class="refresh-info">Status refreshes every 5s. Lists load a page of 25; older rows stay on disk.</div>
 </div>
+
+<!-- Timestamps are shown in the viewer's timezone, never raw UTC: the server
+     writes the RFC3339 value into data-utc and this formats it for the reader's
+     locale — on load and after every HTMX swap, so a paged-in row is local too.
+     The absolute value stays in the tooltip and in the <time datetime>. -->
+<script>
+  function renderLocalTimes(root) {
+    (root || document).querySelectorAll('time[data-utc]').forEach(function (el) {
+      var d = new Date(el.getAttribute('data-utc'));
+      if (isNaN(d.getTime())) return;
+      el.textContent = d.toLocaleString();
+      el.title = el.getAttribute('data-utc');
+    });
+  }
+  document.addEventListener('DOMContentLoaded', function () { renderLocalTimes(document); });
+  document.body.addEventListener('htmx:afterSwap', function (e) { renderLocalTimes(e.detail.target); });
+</script>
 
 </body>
 </html>
