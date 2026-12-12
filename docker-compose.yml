@@ -499,6 +499,10 @@ services:
       # ChatSlot tries the runtime, then falls back to the engine.
       LOOPD_URL: http://jarvis-loopd:9110
       LOOPD_TOKEN_FILE: /run/secrets/loopd-token
+      # HERMES-2 camera look/watch: Home Assistant snapshots (token = the
+      # ha-token secret, mounted below; the brain reads the frames).
+      HA_URL: http://111.1.2.200
+      HA_TOKEN_FILE: /run/secrets/ha-token
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
@@ -519,6 +523,7 @@ services:
       # loopd bearer token for runtime chat (LOOPD_TOKEN_FILE): same
       # source file and :ro mechanism as the loopd service's own mount.
       - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/secrets/loopd-token:ro
+      - /home/agent/.local/share/jarvis/secrets/ha-token:/run/secrets/ha-token:ro
       # Strata brain's Bearer key (2026-12-08 swap) for brain /v1/* calls;
       # the llama.cpp rollback engine ignores it.
       - /var/lib/jarvis/engine:/opt/strata-key:ro

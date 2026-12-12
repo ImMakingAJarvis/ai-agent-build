@@ -115,6 +115,12 @@ func main() {
 		os.Exit(braveCheck(context.Background(), strings.Join(os.Args[2:], " ")))
 	}
 
+	// -camera-check <message...>: one-shot run of the camera handler path
+	// (specs/chat.md "Verify live"); prints the reply to stdout.
+	if len(os.Args) > 1 && os.Args[1] == "-camera-check" {
+		os.Exit(cameraCheck(strings.Join(os.Args[2:], " ")))
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Printf("jarvis-chat: config load warning: %v", err)
@@ -182,6 +188,13 @@ func main() {
 	// client fails open when the service is down.
 	memClient := memory.NewClient(os.Getenv("MEMORY_URL"))
 	hermesAgent.Register(hermes.MemoryAction(memClient))
+
+	// HERMES-2: look at / watch a house camera with the brain's own vision.
+	// Watch messages go out on the primary bot (set below, once it exists).
+	cameraSvc := newCameraService(modelName)
+	for _, a := range hermes.CameraActions(cameraSvc) {
+		hermesAgent.Register(a)
+	}
 
 	// Art service: local photo generation for the !photo command.
 	// ART_URL is set by docker-compose (http://art:8120).
@@ -371,6 +384,10 @@ func main() {
 					return
 				}
 
+				if handleCameraCmd(d, cameraSvc, content) {
+					return
+				}
+
 				handleMessage(d, hermesAgent, voice, memClient, in, &history)
 			})
 		} else {
@@ -385,6 +402,14 @@ func main() {
 
 	if len(bots) == 0 {
 		log.Fatal("jarvis-chat: no bots could be started")
+	}
+
+	cameraSvc.Notify = func(text string) {
+		nctx, ncancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer ncancel()
+		if err := bots[0].Notify(nctx, text); err != nil {
+			log.Printf("jarvis-chat: camera watch notify: %v", err)
+		}
 	}
 
 	// Capability replies (EVB-32): submit_capability Results land on the
