@@ -678,6 +678,10 @@ services:
       # Live job streams (see the redis service above); unset means the
       # dashboard falls back to tailing transcript files.
       JARVIS_REDIS: redis://redis:6379
+      # The notes pages (/notes): the agent's own notes tree, read-only, and
+      # the address links in notifications are built from.
+      NOTES_DIR: /home/agent/ai-agent-build/notes
+      JARVIS_DASHBOARD_URL: http://111.1.2.27:8080
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
@@ -685,6 +689,10 @@ services:
       # Strata brain's Bearer key (2026-12-08 swap), read by the machine
       # panel's engine probe (ENGINE_AUTH_FILE).
       - /var/lib/jarvis/engine:/opt/strata-key:ro
+      # The agent's notes (conversation log, agent/ buckets, audits) so a job
+      # can link them instead of saying "see notes". Read-only: nothing here
+      # writes, and the notes stay out of job PRs by staying uncommitted.
+      - /home/agent/ai-agent-build/notes:/home/agent/ai-agent-build/notes:ro
 
   ha:
     build:
