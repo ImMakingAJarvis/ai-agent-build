@@ -21,17 +21,21 @@ depends_on:
 Nathan (2026-12-10): idle time should inspect the system and the UIs and
 make them better, not think about random stuff. Improve jobs (tag
 `improve`, class background, priority -50 — above the think jobs' -100,
-below every real job) do one inspection target per round from
-`config/improve-backlog.md`. Bounded UI fixes are applied directly (PR);
-system improvements are posted as proposals for the owner's approval;
-nothing concrete found is a fast no-op. Thinking work is the fallback
-underneath (docs/idle-work.md).
+below every real job) do one inspection target per round from the backlog.
+Bounded UI fixes are applied directly (PR); system improvements are posted
+as proposals for the owner's approval; nothing concrete found is a fast
+no-op. Since 2026-12-12 (Nathan) the loop repeats forever while there is
+no real work: refills are no longer capped per day, refills must seed
+targets around completed projects (recent PRs, done jobs, shipped epics),
+and the think fallback is paused (`think-paused` flag).
 
 ## Interfaces
 
 - `jarvis-improve-topup.timer` (15 min) runs `scripts/improve_topup.py`,
-  which keeps `IMPROVE_FLOOR` (default 2) improve jobs ready and enqueues a
-  daily `improve-refill-<YYYYMMDD>` job when the backlog runs out.
+  which keeps `IMPROVE_FLOOR` (default 2) improve jobs ready from the repo
+  backlog plus the live backlog. When the backlog is exhausted it enqueues
+  an `improve-refill-<YYYYMMDD>-<n>` job — repeatable, gated only on no
+  `improve-refill-*` job being active (not one per day any more).
 - `jarvis-improve` CLI: `add`, `list`, `show`, `approve`, `reject`,
   `schedule`. Approve records the decision and queues the planning job
   `improveplan-<proposal-id>` (class build, tags improve,plan); the first
@@ -47,7 +51,10 @@ underneath (docs/idle-work.md).
 - Env for the top-up: `JARVIS_REPO_DIR`, `JARVIS_DATA_DIR`,
   `IMPROVE_FLOOR` (2), `IMPROVE_PRIORITY` (-50).
 - Env for the CLI: `JARVIS_DATA_DIR` (default `~/.local/share/jarvis`).
-- Backlog: `config/improve-backlog.md`, one `- <slug>: <target>` line per
+- Backlog, two sources merged (repo first): the curated seed
+  `config/improve-backlog.md` and the LIVE file
+  `<JARVIS_DATA_DIR>/improve/backlog.md`, appended by refill runs
+  (operational data — never PR'd). One `- <slug>: <target>` line per
   entry; the slug becomes the job id `improve-<slug>`.
 
 ## Data

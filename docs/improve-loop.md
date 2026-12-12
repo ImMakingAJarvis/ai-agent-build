@@ -21,10 +21,10 @@ What the 4090 does, in order of preference:
    `driver=local`, `effort=medium`. Returned by `jarvis-jobs next` only
    when nothing else is ready, and always ahead of think jobs.
 3. **Think jobs** — tag `think`, `priority=-100`. The standing last resort,
-   kept by the think top-up. They only run when the improve queue is also
-   empty — which is the "even the improvement runs came up with nothing"
-   case: improve runs that find nothing close fast (a no-op finish), the
-   improve backlog refills daily, and think jobs sit underneath until then.
+   kept by the think top-up — **paused since 2026-12-12** (Nathan): improve
+   runs carry the idle time; the ladder rung exists but the think top-up
+   queues nothing while `~/.local/share/jarvis/think-paused` is set. When
+   resumed, they run only when the improve queue is also empty.
 
 Render / GPU-share work (aspirational, docs/render-network.md) slots between
 1 and 2 when it exists.
@@ -33,11 +33,25 @@ Render / GPU-share work (aspirational, docs/render-network.md) slots between
 
 `scripts/improve_topup.py` (timer `jarvis-improve-topup.timer`, every
 15 min, same pattern as the think top-up) keeps `IMPROVE_FLOOR` (default 2)
-improve jobs ready, sourced from `config/improve-backlog.md` — one line per
-inspection target (`- <slug>: <what to inspect>`). The slug becomes the job
-id `improve-<slug>`; the job store is the claim ledger (a done job's id is
-never re-queued). When the backlog runs out, one `improve-refill-<YYYYMMDD>`
-job per UTC day inspects the stack broadly and appends fresh targets.
+improve jobs ready, sourced from **two** backlog files — the curated repo
+seed `config/improve-backlog.md` and the LIVE backlog
+`~/.local/share/jarvis/improve/backlog.md`, which refill runs append to
+directly (no PR, no merge wait). The slug becomes the job id
+`improve-<slug>`; the job store is the claim ledger (a done job's id is
+never re-queued).
+
+**Refills repeat forever** (Nathan, 2026-12-12: "as long as there is no
+actual work", improve runs repeat again and again). When the backlog is
+exhausted the top-up queues a new refill job — `improve-refill-
+<YYYYMMDD>-<n>` — whenever no `improve-refill-*` job is still active; the
+old one-per-UTC-day cap is gone. A refill inspects the stack broadly and
+**must include targets around completed projects** (recently merged PRs,
+finished jobs, shipped epics: regressions, missing test coverage, stale
+docs/specs, deploy gaps, polish), appending them to the live backlog file
+as operational data.
+
+The think loop is **paused** for now (Nathan, 2026-12-12) — improve runs
+carry the idle time; see the pause switch below.
 
 Each round does ONE target and classifies what it found:
 
@@ -114,6 +128,14 @@ automation there.
   unchanged, covers improve runs too.
 - `sudo systemctl disable --now jarvis-improve-topup.timer` stops new
   improve jobs; queued ones can be skipped with `jarvis-jobs skip <id>`.
+- **Think pause** (Nathan, 2026-12-12: "don't do thinking tasks anymore,
+  I think at least not right now"): `touch
+  ~/.local/share/jarvis/think-paused` (or `THINK_PAUSED=1` in the unit
+  env) makes `scripts/think_topup.py` a no-op, and the
+  `jarvis-think-topup.timer` is disabled on the host. Resume:
+  `rm ~/.local/share/jarvis/think-paused && sudo systemctl
+  enable --now jarvis-think-topup.timer`. The 08:00 think **digest** is
+  untouched — it only surfaces existing notes.
 - Improve UI PRs follow every existing rule: build green before PR, no
   notes/** commits, `gh-pr-wait` exit 0 before "done", Discord notify with
   the LAN-address link.

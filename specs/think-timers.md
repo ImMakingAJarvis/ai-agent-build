@@ -21,7 +21,9 @@ depends_on:
 When the queue is empty the agent does "think" work (docs/idle-work.md).
 `jarvis-think-topup` (every 15 min) keeps that backlog queued;
 `jarvis-think-digest` (08:00) summarises the overnight think notes for
-Nathan. Added 2026-11-18.
+Nathan. Added 2026-11-18. The top-up is PAUSED since 2026-12-12
+(Nathan): improve runs carry the idle time; see Configuration for the
+switch and how to resume.
 
 ## Interfaces
 
@@ -29,8 +31,16 @@ Nathan. Added 2026-11-18.
 
 ## Configuration
 
-- Unit files in `systemd/`; scripts run with `/usr/bin/python3` from the
-  repo checkout.
+- Unit files in `systemd/`; the top-up and digest run with
+  `/usr/bin/python3` from the deploy checkout
+  (`/home/agent/deploy/ai-agent-build`).
+- Env for the top-up: `JARVIS_REPO_DIR`, `JARVIS_DATA_DIR`, `THINK_FLOOR`
+  (3), `THINK_PRIORITY` (-100).
+- Pause switch (Nathan, 2026-12-12): `touch
+  ~/.local/share/jarvis/think-paused` or `THINK_PAUSED=1` makes the top-up
+  a no-op; the timer is also disabled on the host while paused. Resume:
+  remove the flag and `systemctl enable --now jarvis-think-topup.timer`.
+  The 08:00 digest is unaffected.
 
 ## Data
 
