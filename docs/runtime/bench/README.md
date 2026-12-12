@@ -33,7 +33,10 @@ the same moment · **S3** S2 plus five chat messages sent 60 s apart while it ru
     scripts/bench_runtime.sh local S2 /tmp/local-S2-a.json
     scripts/bench_runtime.sh local S3 /tmp/local-S3-a.json
 
-Drivers: `local` (brain), `igpu`, `sonnet`, `opus`, and `fake` (no model).
+Drivers: `local` (brain), `igpu`, `sonnet`, `opus`, `crush` and `fake` (no model).
+`crush` runs each job directly with Crush v1.0.0 in a temp workspace (no job
+queue, sequential, S1/S2 only; setup in `crush/crushrc`, result in
+`baseline-crush.md`).
 The jobs are created in the real job store with `jarvis-jobs add -tags bench
 -class background -driver <driver>` and run by the normal `agent-run` loop, so
 **`agent-run` must be running in full-auto** (`jarvis-jobs fullauto on`) or the

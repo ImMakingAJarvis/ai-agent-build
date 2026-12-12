@@ -1,0 +1,113 @@
+{
+ "suite_version": 1,
+ "driver": "crush",
+ "scenario": "S1",
+ "fake": false,
+ "harness": {
+  "name": "crush",
+  "version": "crush version v1.0.0",
+  "model": "strata/qwen4-35b-a3b-ud-iq4_xs",
+  "timeout_s_per_job": 1800,
+  "note": "no job queue: jobs ran one after another, each in a fresh temp workspace"
+ },
+ "sampling": {
+  "temperature": 0.7,
+  "seed": 42,
+  "model_file": "/data/Strata-data/models/qwen4-35b-a3b/trunk40-UD-IQ4_XS.gguf",
+  "note": "Crush v1.0.0 has no temperature or seed setting: the harness default is used and the seed is not applied; the temperature/seed fields below belong to the chat messages only. temperature/seed are applied to the chat messages (direct engine calls). Job rounds use the driver's own sampling; the seed is requested only. Repeat each setup and compare against the spread (README: noise rule)."
+ },
+ "run": {
+  "wall_s": 203.63,
+  "jobs_total": 6,
+  "jobs_passed": 4,
+  "gpu": {
+   "util_avg_pct": 4.88,
+   "vram_peak_mb": 22624.0,
+   "idle_while_unfinished_s": 190,
+   "source": "http://localhost:9090 (nvidia_gpu_utilization, nvidia_gpu_mem_used_mb)"
+  },
+  "tokens": {
+   "prompt": 34917,
+   "generated": 4531,
+   "source": "http://127.0.0.1:11434/metrics"
+  },
+  "total_kwh": 0.00215,
+  "kwh_source": "prometheus nvidia_gpu_power_w mean x wall (GPU only)",
+  "contaminated_by": []
+ },
+ "jobs": [
+  {
+   "id": "edit-small",
+   "status": "done",
+   "check_passed": true,
+   "wall_s": 3.38,
+   "kwh": null,
+   "model": null,
+   "tokens": {
+    "prompt": 5833,
+    "generated": 519
+   }
+  },
+  {
+   "id": "slow-test",
+   "status": "done",
+   "check_passed": true,
+   "wall_s": 64.14,
+   "kwh": null,
+   "model": null,
+   "tokens": {
+    "prompt": 6106,
+    "generated": 831
+   }
+  },
+  {
+   "id": "slow-command",
+   "status": "done",
+   "check_passed": true,
+   "wall_s": 123.54,
+   "kwh": null,
+   "model": null,
+   "tokens": {
+    "prompt": 5432,
+    "generated": 651
+   }
+  },
+  {
+   "id": "multi-file",
+   "status": "done",
+   "check_passed": false,
+   "wall_s": 5.27,
+   "kwh": null,
+   "model": null,
+   "tokens": {
+    "prompt": 6394,
+    "generated": 1318
+   }
+  },
+  {
+   "id": "big-log",
+   "status": "done",
+   "check_passed": true,
+   "wall_s": 4.93,
+   "kwh": null,
+   "model": null,
+   "tokens": {
+    "prompt": 5876,
+    "generated": 1028
+   }
+  },
+  {
+   "id": "docs",
+   "status": "done",
+   "check_passed": false,
+   "wall_s": 1.81,
+   "kwh": null,
+   "model": null,
+   "tokens": {
+    "prompt": 5276,
+    "generated": 184
+   }
+  }
+ ],
+ "chat": null
+}
