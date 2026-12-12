@@ -463,16 +463,21 @@ func (f *fakePlane) routeWorkItem(w http.ResponseWriter, r *http.Request, pid, r
 				sj, _ := all[j]["sequence_id"].(int)
 				return si < sj
 			})
+			// Like the real v1 API: per_page + cursor "<per_page>:<page>:0",
+			// a {"results", "next_cursor", "next_page_results"} envelope;
+			// a page= parameter is ignored.
 			q := r.URL.Query()
-			limit, _ := strconv.Atoi(q.Get("limit"))
+			limit, _ := strconv.Atoi(q.Get("per_page"))
 			if limit <= 0 {
-				limit = 25
+				limit = 100
 			}
-			page, _ := strconv.Atoi(q.Get("page"))
-			if page <= 0 {
-				page = 1
+			page := 0
+			if cur := q.Get("cursor"); cur != "" {
+				if parts := strings.Split(cur, ":"); len(parts) == 3 {
+					page, _ = strconv.Atoi(parts[1])
+				}
 			}
-			start := (page - 1) * limit
+			start := page * limit
 			if start > len(all) {
 				start = len(all)
 			}
@@ -480,7 +485,12 @@ func (f *fakePlane) routeWorkItem(w http.ResponseWriter, r *http.Request, pid, r
 			if end > len(all) {
 				end = len(all)
 			}
-			json.NewEncoder(w).Encode(all[start:end])
+			json.NewEncoder(w).Encode(map[string]any{
+				"results":           all[start:end],
+				"next_cursor":       fmt.Sprintf("%d:%d:0", limit, page+1),
+				"next_page_results": end < len(all),
+				"total_results":     len(all),
+			})
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -1211,6 +1221,46 @@ func TestFromEnv(t *testing.T) {
 	}
 	if c2.baseURL != "http://proc.example:2" {
 		t.Errorf("baseURL = %q, want the process-env value", c2.baseURL)
+	}
+}
+
+// TestListWorkItemsIgnoresPageParam is the 2026-12-12 regression: the
+// real API ignores ?page=, so a client that pages by number gets the same
+// 100 items forever. ListWorkItems must follow the cursor and stop when
+// next_page_results is false.
+func TestListWorkItemsIgnoresPageParam(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls > 10 {
+			http.Error(w, "too many calls: pagination loop", http.StatusTeapot)
+			return
+		}
+		items := make([]map[string]any, 100)
+		off := 0
+		if r.URL.Query().Get("cursor") == "100:1:0" {
+			off = 100
+		}
+		for i := range items {
+			items[i] = map[string]any{"id": fmt.Sprintf("wi-%d", off+i), "name": "x"}
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"results":           items,
+			"next_cursor":       "100:1:0",
+			"next_page_results": off == 0,
+		})
+	}))
+	defer srv.Close()
+	c, err := New(Config{BaseURL: srv.URL, APIKey: "k", Workspace: "jarvis"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.ListWorkItems(context.Background(), "p1")
+	if err != nil {
+		t.Fatalf("ListWorkItems: %v", err)
+	}
+	if len(got) != 200 || calls != 2 {
+		t.Fatalf("got %d items in %d calls, want 200 in 2", len(got), calls)
 	}
 }
 
