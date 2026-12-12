@@ -56,3 +56,17 @@ then `jarvis-mq results flow.<that id>`.
   (2026-11-10).
 - Idle-unload of the VLM coprocess shows as "VLM unreachable" in the
   snapshot — by design.
+- A cpu placement declaring `vram_mb > 0` denies its own lease forever —
+  the ledger rejects any VRAM request on a RAM-only device (fixed
+  2026-12-12, chat-1797063672-9eb1; guard:
+  `internal/catalog/real_catalog_test.go`).
+- With the brain fully resident (2026-12-12: 587 MiB free of 24 GiB) the
+  cpu placement cannot run either: llama-server inits the CUDA backend
+  even at `--n-gpu-layers 0` and fails context creation below the bench's
+  ~580 MiB floor. Hiding the GPU (`NVIDIA_VISIBLE_DEVICES=void`) does not
+  help — the nvidia runtime then stops injecting `libcuda.so.1` and the
+  binary will not load (exit 127). So `image.describe` only answers while
+  the GPU has free VRAM (gpu placement ~3.2 GiB → swap window or idle
+  brain); a chat DM image degrades to "couldn't analyze" + text-only.
+  True always-on vision is the brain mmproj (future option,
+  `config/capabilities.yaml` comment) — needs an engine restart window.
