@@ -19,6 +19,9 @@ import (
 // tests in internal/plane, it skips without board credentials and leaves
 // the board exactly as found.
 func TestLiveStateCommand(t *testing.T) {
+	if !plane.LiveEnabled() {
+		t.Skipf("live Plane tests are opt-in: set %s=1 to run them against the real board", plane.LiveTestEnv)
+	}
 	c, err := plane.FromEnv()
 	if err != nil {
 		t.Skipf("PLANE env unavailable: %v", err)
@@ -33,7 +36,17 @@ func TestLiveStateCommand(t *testing.T) {
 		t.Fatalf("CreateProject: %v", err)
 	}
 	t.Logf("scratch project %s (%s)", proj.Name, proj.Identifier)
-	defer c.DeleteProject(ctx, proj.ID)
+	// Detached from ctx: that context is cancelled when the test returns,
+	// and a delete issued against a cancelled context fails — leaving the
+	// scratch project on the board. Give the cleanup its own budget.
+	t.Cleanup(func() {
+		dctx, dcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer dcancel()
+		if err := c.DeleteProject(dctx, proj.ID); err != nil {
+			t.Errorf("cleanup: delete scratch project %s (%s): %v — recover with plane-sweep",
+				proj.Name, proj.Identifier, err)
+		}
+	})
 
 	wi, err := c.CreateWorkItem(ctx, proj.ID, plane.WorkItemCreate{Name: "state command test"})
 	if err != nil {

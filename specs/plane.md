@@ -15,7 +15,11 @@ depends_on:
 ## Purpose
 
 The work board (workspace `jarvis`). Standard since 2026-10-31: one
-project per epic, created only with `plane-epic create`.
+project per epic, created only with `plane-epic create`. The only other
+writer of projects is the repo's live test suite, which makes a throwaway
+project and deletes it; those tests are opt-in (`JARVIS_PLANE_LIVE=1`) so
+a normal `go test ./...` leaves the board alone. Leftovers are removed
+with `plane-sweep` (see specs/board-cli.md).
 
 ## Interfaces
 

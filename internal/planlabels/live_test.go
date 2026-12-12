@@ -36,6 +36,9 @@ func liveClient(t *testing.T) (*plane.Client, bool) {
 }
 
 func TestLiveSyncScratchProject(t *testing.T) {
+	if !plane.LiveEnabled() {
+		t.Skipf("live Plane tests are opt-in: set %s=1 to run them against the real board", plane.LiveTestEnv)
+	}
 	c, ok := liveClient(t)
 	if !ok {
 		t.Skip("PLANE_URL/PLANE_API_KEY unavailable or board unreachable (process env or ~/.config/jarvis/agent.env)")
