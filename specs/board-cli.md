@@ -5,7 +5,7 @@ summary: CLIs the agent uses on the boards — Plane item comment/state/done (qu
 group: board
 kind: cli
 status: active
-binaries: [cmd/jarvis-board, cmd/plane-epic, cmd/jarvis-kanban, cmd/board-migrate, cmd/plane-migrate-projects, scripts/plane-setup.sh, scripts/install_kanban_cli.sh]
+binaries: [cmd/jarvis-board, cmd/plane-epic, cmd/plane-sweep, cmd/jarvis-kanban, cmd/board-migrate, cmd/plane-migrate-projects, scripts/plane-setup.sh, scripts/install_kanban_cli.sh]
 ports: ["— (CLI)"]
 docs: [docs/work-board/NOTES.md, docs/plane-to-queue.md]
 depends_on:
@@ -45,6 +45,9 @@ depends_on:
 - `jarvis-kanban show|comment|comments <id>` — the local kanban.
 - `board-migrate`, `plane-migrate-projects` — one-time migrations
   (2026-10-31); `scripts/plane-setup.sh` — idempotent board setup.
+- `plane-sweep` — deletes the scratch projects the live Plane tests leave
+  behind (`p3_test_*`, `p4_live_*`, `p6b_test_*`, `planlabels_test_*`).
+  Dry run by default; `-yes` deletes. See "Failure modes".
 
 ## Interfaces
 
@@ -61,6 +64,10 @@ depends_on:
   `PLANE_PROJECTS` from `agent.env`. Queued writes need none of them.
 - `JARVIS_BOARD_OUTBOX`, `JARVIS_DATA_DIR` — outbox location.
 - `JARVIS_BOARD_SYNC=1` — write to Plane directly (same as `--sync`).
+- `JARVIS_PLANE_LIVE=1` — opts a test run into the live-board tests
+  (`internal/plane`, `internal/bridge`, `internal/planlabels`,
+  `cmd/jarvis-board`), which create a scratch project on the real board.
+  Unset, they skip, so `go test ./...` never writes to Plane.
 
 ## Data
 
@@ -72,6 +79,7 @@ depends_on:
 ## Deploy
 
     go build -o /tmp/jarvis-board ./cmd/jarvis-board && sudo install -m 755 /tmp/jarvis-board /usr/local/bin/jarvis-board
+    go build -o /tmp/plane-sweep ./cmd/plane-sweep && sudo install -m 755 /tmp/plane-sweep /usr/local/bin/plane-sweep
     scripts/install_kanban_cli.sh
 
 ## Verify live
@@ -79,6 +87,7 @@ depends_on:
     jarvis-board item <REF>
     jarvis-board outbox              # pending should drain within seconds
     jarvis-kanban show <id>
+    plane-sweep                      # dry run: lists scratch projects, writes nothing
 
 ## Failure modes
 
@@ -87,6 +96,21 @@ depends_on:
   marked Done and finished jobs re-ran. Writes now go through the
   outbox (ELR-69). An unknown state name is no longer an error at the
   CLI: the syncer dead-letters it, and `jarvis-board outbox` shows it.
+
+- **Scratch projects piling up on the board** (found 2026-12-12, job
+  chat-1796941674-cff3): 70 of the workspace's 102 projects were
+  `p4_live_*` (56), `p3_test_*` (7) and `p6b_test_*` (7) — the throwaway
+  projects the live tests create. The tests only skipped when credentials
+  were missing, and `FromEnv` falls back to `agent.env`, which has them
+  here, so *every* `go test ./...` wrote to the real board; each run whose
+  process died before its `t.Cleanup` (a `go test` timeout, a round that
+  ended mid-test) left its project behind. `cmd/jarvis-board`'s live test
+  made it worse by deleting with the test's own context, already cancelled
+  when the test returned. Fixed by gating the live tests behind
+  `JARVIS_PLANE_LIVE=1` (`internal/plane.LiveEnabled`) and giving the
+  cleanup its own context. `plane-sweep` removes what is left; it matches
+  on the anchored scratch name shapes, so the epic projects are never
+  candidates.
 
 - Flags after positional args are ignored by Go flag parsing — flags go
   first (polluted AAB-61, 2026-10-31; `plane-epic` usage line, 2026-11-09).
