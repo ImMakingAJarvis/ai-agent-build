@@ -121,7 +121,7 @@ double enqueues, 2026-10-28 PR #108).
 Then a real DM: a daemon command gets its confirmation, a plain question
 gets a reply.
 
-Camera (from inside the container, via the daemon's handler): DM
+Camera (from inside the container): `docker exec jarvis-chat /usr/local/bin/app -camera-check "!look front door"` runs the daemon handler and prints the reply. In Discord, DM
 `!cameras`, then `!look front door` — an answer from the brain, and the
 engine log shows an image request. A `!watch` must not slow a short chat
 reply.

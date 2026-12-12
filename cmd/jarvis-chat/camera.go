@@ -11,7 +11,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"os"
 	"strings"
 	"time"
 
@@ -126,4 +128,24 @@ func handleCameraCmd(d sender, cam *hermes.Camera, content string) bool {
 	}
 	work(func(ctx context.Context) (string, error) { return cam.Look(ctx, c.Entity, q) })
 	return true
+}
+
+// stdoutSender prints replies instead of sending them to Discord.
+type stdoutSender struct{}
+
+func (stdoutSender) Notify(_ context.Context, t string) error { fmt.Println(t); return nil }
+func (stdoutSender) Typing() error                            { return nil }
+
+// cameraCheck implements -camera-check: the daemon's camera handler with a
+// stdout sender. Exit 0 = the message was handled, 1 = it was not.
+func cameraCheck(msg string) int {
+	model := os.Getenv("LOCAL_MODEL")
+	if model == "" {
+		model = defaultModel
+	}
+	if !handleCameraCmd(stdoutSender{}, newCameraService(model), msg) {
+		log.Printf("camera-check: %q is not a camera command", msg)
+		return 1
+	}
+	return 0
 }

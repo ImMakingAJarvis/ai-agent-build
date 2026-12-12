@@ -115,6 +115,12 @@ func main() {
 		os.Exit(braveCheck(context.Background(), strings.Join(os.Args[2:], " ")))
 	}
 
+	// -camera-check <message...>: one-shot run of the camera handler path
+	// (specs/chat.md "Verify live"); prints the reply to stdout.
+	if len(os.Args) > 1 && os.Args[1] == "-camera-check" {
+		os.Exit(cameraCheck(strings.Join(os.Args[2:], " ")))
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Printf("jarvis-chat: config load warning: %v", err)
