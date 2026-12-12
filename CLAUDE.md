@@ -28,6 +28,12 @@ A Stop hook (`scripts/notes-stop-hook.sh`, wired in `.claude/settings.json`)
 blocks the first stop of a session when no note was written yet. If you
 get that reminder, write the section and end the run again.
 
+When you refer to notes — in a PR, a Discord note or a board comment —
+link them: `jarvis-notes link <file> "<heading>"` prints the URL of the
+section on the dashboard's `/notes` page (Nathan, 2026-12-12: a bare
+"See notes." is a dead end). A file with no section is `jarvis-notes link
+<file>`; the whole index is `jarvis-notes link`.
+
 Do NOT commit this note (or any `notes/**` file) into a job's feature PR —
 the shared note files are the usual cause of PR merge conflicts. Write it
 to the working tree (that satisfies the hook and the vector graph) and

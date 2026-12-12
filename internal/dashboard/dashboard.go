@@ -255,6 +255,7 @@ type Server struct {
 	plans        *plansState
 	secrets      *secretsState
 	improvements *improvementsState
+	notes        *notesState
 
 	// Machine panel (machine.go): the endpoints the panel probes for the
 	// loaded models, VRAM and the swap-window state file.
@@ -407,6 +408,7 @@ func New() *Server {
 		plans:         initPlans(historyDir),
 		secrets:       initSecrets(historyDir),
 		improvements:  initImprovements(historyDir),
+		notes:          initNotes(),
 		engineURL:     engineURL,
 		engineAuthKey: engineAuthKey,
 		igpuURL:       igpuURL,
@@ -584,6 +586,10 @@ func (s *Server) routes() http.Handler {
 
 	// Improve loop (phase 2): the owner's proposal-approval page.
 	mux.HandleFunc("GET /improvements", s.improvements.handleImprovementsPage(s))
+	// The notes viewer: the agent's notes tree, readable and linkable, so a
+	// job can link its notes instead of saying "see notes".
+	mux.HandleFunc("GET /notes", s.notes.handleNotesIndex(s))
+	mux.HandleFunc("GET /notes/{path...}", s.notes.handleNotesFile(s))
 	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))
 	mux.HandleFunc("GET /kanban", s.kanban.handleKanbanBoardPage(s))
 	mux.HandleFunc("POST /api/kanban/epics", s.kanban.apiCreateEpic)
