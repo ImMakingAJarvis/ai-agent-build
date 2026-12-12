@@ -1,0 +1,58 @@
+{{define "content"}}
+<main>
+<section id="topology"><h2>Topology</h2>
+{{if .APIError}}<div class="banner" id="api-error">Connections data unavailable: {{.APIError}}</div>{{end}}
+<!-- No xmlns on the svg or the foreignObject div: inline SVG in HTML5
+     needs none, and no template may carry an external URL (the shell
+     ships its assets itself — TestNoExternalUrlsInTemplates). -->
+<svg viewBox="0 0 800 720" role="img" aria-label="Topology graph"
+     style="width:100%;max-width:800px;height:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px">
+  {{range .Edges}}<line x1="{{.X1}}" y1="{{.Y1}}" x2="{{.X2}}" y2="{{.Y2}}"
+        stroke="var(--line)" stroke-width="2"></line>{{end}}
+  {{range .Nodes}}<g transform="translate({{.X}},{{.Y}})">
+    <circle r="26" fill="var(--card)" stroke="{{if eq .Type "loopd"}}var(--acc){{else}}var(--line){{end}}" stroke-width="2"></circle>
+    <foreignObject x="-100" y="34" width="200" height="106">
+      <div style="text-align:center;font-size:12px;line-height:1.35">
+        <div style="color:var(--dim)">{{.Type}}</div>
+        <div class="mono" style="color:var(--fg);word-break:break-all">{{.Name}}</div>
+        {{if .Detail}}<div style="color:var(--dim)">{{.Detail}}</div>{{end}}
+        {{if .Since}}<div style="color:var(--dim)">since <time datetime="{{.Since}}">{{.Since}}</time></div>{{end}}
+        {{if .LastEvent}}<div style="color:var(--dim)">last event <time datetime="{{.LastEvent}}">{{.LastEvent}}</time></div>{{end}}
+      </div>
+    </foreignObject>
+  </g>{{end}}
+</svg>
+<p class="note">loopd sits in the centre; every other node links to it. Plugin nodes are the subscribers on the event stream — see the <a href="/ui/plugins">Plugins</a> page.</p>
+</section>
+</main>
+<script>
+(function () {
+  // Card m9-6e: re-fetch the fragment on any event and swap <main>.
+  // The page works without this script — it only refreshes.
+  if (!window.EventSource || window.__connectionsLive) return;
+  window.__connectionsLive = true;
+  function refresh() {
+    fetch('/ui/connections?fragment=1')
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+      .then(function (html) {
+        var d = document.createElement('div');
+        d.innerHTML = html;
+        var m = d.querySelector('main');
+        if (!m || !document.querySelector('main')) return;
+        m.querySelectorAll('script').forEach(function (s) { s.remove(); });
+        document.querySelector('main').replaceWith(m);
+        m.querySelectorAll('time[datetime]').forEach(function (el) {
+          var tm = window.moment(el.getAttribute('datetime'));
+          if (tm.isValid()) el.textContent = tm.format('MMM D, h:mm a');
+        });
+      })
+      .catch(function () {});
+  }
+  var es = new EventSource('/ui/events');
+  ['tick', 'op.progress', 'op.done', 'approval.requested', 'approval.reminder', 'approval.decided'].forEach(function (t) {
+    es.addEventListener(t, refresh);
+  });
+  es.onmessage = refresh;
+})();
+</script>
+{{end}}

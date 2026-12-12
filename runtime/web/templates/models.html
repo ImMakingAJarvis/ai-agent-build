@@ -1,0 +1,83 @@
+{{define "content"}}
+<main>
+{{if .OverviewError}}<div class="banner" id="api-error">Overview data unavailable: {{.OverviewError}}</div>{{end}}
+<section id="models"><h2>Models</h2>
+{{if .Models}}<table>
+<thead><tr><th>Model</th><th class="num">Slot</th></tr></thead>
+<tbody>
+{{range .Models}}<tr>
+  <td>{{.Name}}</td>
+  <td class="num">{{.Slot}}</td>
+</tr>{{end}}
+</tbody>
+</table>{{else}}
+<p class="note" id="no-models">No models loaded — the engine serves none.</p>
+{{end}}
+</section>
+<section id="warm"><h2>Warm slots</h2>
+{{if .Slots}}<table>
+<thead><tr><th class="num">Slot</th><th>Job</th></tr></thead>
+<tbody>
+{{range .Slots}}<tr>
+  <td class="num">{{.Slot}}</td>
+  <td>{{if .Job}}<span class="mono">{{.Job}}</span>{{else}}<span class="note">idle</span>{{end}}</td>
+</tr>{{end}}
+</tbody>
+</table>{{else}}
+<p class="note" id="no-slots">No warm slots — the engine holds none.</p>
+{{end}}
+</section>
+<section id="alerts"><h2>Alerts</h2>
+{{range .Alerts}}<div class="alert{{if eq .Level "error"}} bad{{end}}">{{.Text}}{{if .Since}} &middot; since <time datetime="{{.Since}}">{{.Since}}</time>{{end}}</div>
+{{else}}<p class="note" id="no-alerts">No alerts — the engine and the loop are healthy.</p>
+{{end}}</section>
+<section id="memory"><h2>Memory</h2>
+{{if .HistoryError}}<div class="banner" id="memory-error">Memory data unavailable: {{.HistoryError}}</div>{{else}}
+<div class="counts"><div><b>{{.Done}}</b>done jobs</div><div><b>{{.Failed}}</b>failed jobs</div></div>
+{{if .Recent}}<table style="margin-top:10px">
+<thead><tr><th>Job</th><th>Title</th><th>State</th><th>Finished</th><th></th></tr></thead>
+<tbody>
+{{range .Recent}}<tr>
+  <td class="mono"><a href="/ui/task/{{.ID}}">{{.ID}}</a></td>
+  <td>{{.Title}}</td>
+  <td><span class="tag {{if eq .Status "done"}}ok{{else if eq .Status "failed"}}bad{{end}}">{{.Status}}</span></td>
+  <td>{{if .Finished}}<time datetime="{{.Finished}}">{{.Finished}}</time>{{else}}—{{end}}</td>
+  <td><a href="/ui/task/{{.ID}}">open</a></td>
+</tr>{{end}}
+</tbody>
+</table>{{else}}
+<p class="note" id="no-memory">No finished jobs yet — done and failed jobs land here.</p>
+{{end}}
+<p class="note">The counts cover the finished jobs loopd's history reports (at most 200); the table lists the ten most recent, each linking to its task page.</p>
+{{end}}
+</section>
+</main>
+<script>
+(function () {
+  // Card m9-6h: re-fetch the fragment on any event and swap <main>.
+  // The page works without this script — it only refreshes.
+  if (!window.EventSource || window.__modelsLive) return;
+  window.__modelsLive = true;
+  function refresh() {
+    fetch('/ui/models?fragment=1')
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+      .then(function (html) {
+        var d = document.createElement('div');
+        d.innerHTML = html;
+        var m = d.querySelector('main');
+        if (!m || !document.querySelector('main')) return;
+        m.querySelectorAll('script').forEach(function (s) { s.remove(); });
+        document.querySelector('main').replaceWith(m);
+        m.querySelectorAll('time[datetime]').forEach(function (el) {
+          var tm = window.moment(el.getAttribute('datetime'));
+          if (tm.isValid()) el.textContent = tm.format('MMM D, h:mm a');
+        });
+      })
+      .catch(function () {});
+  }
+  var es = new EventSource('/ui/events');
+  es.addEventListener('tick', refresh);
+  es.onmessage = refresh;
+})();
+</script>
+{{end}}

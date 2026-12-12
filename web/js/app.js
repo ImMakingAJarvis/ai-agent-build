@@ -247,6 +247,13 @@
   }
 
   async function renderDashboard(container) {
+    // Use the new overview-kpi module for the KPI strip, today band, and feed
+    if (ODO.overviewKPI && typeof ODO.overviewKPI.renderOverview === "function") {
+      await ODO.overviewKPI.renderOverview(container);
+      return;
+    }
+    
+    // Fallback to old implementation if module not loaded
     const u = utils();
     clear(container);
 

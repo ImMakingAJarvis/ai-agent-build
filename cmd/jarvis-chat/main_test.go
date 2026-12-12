@@ -1051,3 +1051,61 @@ func TestHandlePhotoNowPreempts(t *testing.T) {
 		t.Errorf("now reply = %q", got)
 	}
 }
+
+// TestWithRuntimeSetsFields (m5-5l): with LOOPD_URL / LOOPD_TOKEN_FILE set,
+// withRuntime fills the runtime routing fields (card m5-5j) and returns the
+// same client.
+func TestWithRuntimeSetsFields(t *testing.T) {
+	tf := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tf, []byte("tok-abc\n"), 0o600); err != nil {
+		t.Fatalf("write token file: %v", err)
+	}
+	t.Setenv("LOOPD_URL", "http://jarvis-loopd:9110")
+	t.Setenv("LOOPD_TOKEN_FILE", tf)
+
+	got := withRuntime(models.NewClient())
+	if got.RuntimeURL != "http://jarvis-loopd:9110" {
+		t.Errorf("RuntimeURL = %q, want the LOOPD_URL value", got.RuntimeURL)
+	}
+	if got.RuntimeToken != "tok-abc" {
+		t.Errorf("RuntimeToken = %q, want %q (trimmed file contents)", got.RuntimeToken, "tok-abc")
+	}
+	if got.RuntimeClass != "chat" {
+		t.Errorf("RuntimeClass = %q, want %q", got.RuntimeClass, "chat")
+	}
+}
+
+// TestWithRuntimeEnvUnset (m5-5l): with the env unset the runtime fields
+// stay empty (ChatSlot then takes today's engine-only path) and the client
+// is returned untouched.
+func TestWithRuntimeEnvUnset(t *testing.T) {
+	t.Setenv("LOOPD_URL", "")
+	t.Setenv("LOOPD_TOKEN_FILE", "")
+
+	c := models.NewClient()
+	got := withRuntime(c)
+	if got != c {
+		t.Fatal("withRuntime must return the same client")
+	}
+	if got.RuntimeURL != "" {
+		t.Errorf("RuntimeURL = %q, want empty with env unset", got.RuntimeURL)
+	}
+	if got.RuntimeToken != "" {
+		t.Errorf("RuntimeToken = %q, want empty with env unset", got.RuntimeToken)
+	}
+}
+
+// TestBothSitesUseWithRuntime (m5-5l): a source check that both
+// model-client construction sites in the package (main, newHermesRunner)
+// route through withRuntime, so a third site cannot forget the fields.
+func TestBothSitesUseWithRuntime(t *testing.T) {
+	for _, f := range []string{"main.go", "hermes_runner.go"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		if n := strings.Count(string(b), "withRuntime(models.NewClient())"); n < 1 {
+			t.Errorf("%s: construction site does not call withRuntime(models.NewClient())", f)
+		}
+	}
+}

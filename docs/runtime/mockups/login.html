@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Login (mock-up)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="mock.css"></head><body>
+<header><h1>loopd login</h1>
+<span class="stamp">MOCK-UP, sample data &middot; as of <time datetime="2026-12-09T18:05:12-08:00">Dec 9, 6:05 PM</time></span></header>
+<main style="max-width:420px;margin:0 auto">
+<section id="login"><h2>Sign in</h2>
+<form>
+<p><label>Password <input type="password" name="password" autocomplete="current-password" style="width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:6px 8px"></label></p>
+<p><button type="submit">Sign in</button></p>
+</form>
+<p class="note">The password is the loopd bearer token. loopd checks it server-side and sets a session cookie; the token itself never appears in the page or in the browser's storage. Beyond localhost the login is only reachable over TLS.</p></section>
+</main></body></html>

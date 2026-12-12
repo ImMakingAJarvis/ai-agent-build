@@ -1,0 +1,14 @@
+{{define "content"}}
+<main>
+<section id="config"><h2>loopd.yaml</h2>
+{{if .APIError}}<div class="banner" id="api-error">Config data unavailable: {{.APIError}}</div>{{end}}
+{{if .ActionError}}<div class="banner" id="action-error">Save failed: {{.ActionError}}</div>{{end}}
+{{if not .APIError}}{{if .Valid}}<p class="note" id="config-valid">The current file parses and validates.</p>{{else}}<div class="alert bad" id="config-invalid">The current file does not validate: {{.Err}}</div>{{end}}{{end}}
+<form method="post" action="/ui/config/save">
+<textarea name="yaml" rows="16" spellcheck="false" aria-label="loopd.yaml" style="width:100%;font-family:monospace;font-size:13px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px">{{.Yaml}}</textarea>
+<p><button type="submit">Save</button> <span class="note">Changes apply on restart &mdash; loopd re-reads this file at startup only.</span></p>
+</form>
+<p class="note">Saving validates the YAML but does not hot-reload the running loopd. The token itself is not shown here; it lives in the token file.</p>
+</section>
+</main>
+{{end}}

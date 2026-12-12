@@ -15,7 +15,7 @@ depends_on: []
 ## Purpose
 
 Belt and braces over the containers' restart policies: at boot it runs
-`docker compose -p ai-agent-build -f /home/agent/ai-agent-build/docker-compose.yml up -d`
+`docker compose -p ai-agent-build -f /home/agent/deploy/ai-agent-build/docker-compose.yml up -d`
 as a oneshot with `RemainAfterExit=yes`.
 
 ## Interfaces
@@ -25,7 +25,7 @@ as a oneshot with `RemainAfterExit=yes`.
 
 ## Configuration
 
-- The compose file at the canonical repo path; project name
+- The compose file in the deploy tree `/home/agent/deploy/ai-agent-build` (BOX-11; refreshed on every merge by `jarvis-repo-refresh`, never the agent's working checkout); project name
   `ai-agent-build`.
 
 ## Data

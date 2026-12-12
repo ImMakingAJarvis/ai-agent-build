@@ -1,0 +1,55 @@
+{{define "content"}}
+<main>
+{{if .APIError}}<div class="banner" id="api-error">Overview data unavailable: {{.APIError}}</div>{{end}}
+<section id="slots"><h2>Slots</h2><div class="slots">
+{{range .Slots}}<div class="slot{{if not .Job}} idle{{end}}"><div class="n">Slot {{.Slot}}</div><div class="job">{{if .Job}}{{.Job}}{{else}}idle{{end}}</div></div>
+{{end}}</div></section>
+<section id="waiting"><h2>Waiting, by reason</h2><div class="counts">
+{{range .WaitingCounts}}<div><b>{{.Count}}</b>{{.Reason}}</div>
+{{end}}</div>
+<p class="note"><a href="/ui/waiting" style="color:inherit">See each task on the waiting page</a></p></section>
+<div class="cols">
+<section id="next"><h2>Next five ready</h2><table>
+<tr><th>#</th><th>Task</th><th class="num">Priority</th></tr>
+{{range .NextRows}}<tr><td>{{.Num}}</td><td>{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}</td><td class="num">{{.Priority}}</td></tr>
+{{end}}</table></section>
+<section id="models"><h2>Loaded models</h2><table>
+<tr><th>Model</th><th class="num">Slot</th></tr>
+{{range .Models}}<tr><td>{{.Name}}</td><td class="num">{{.Slot}}</td></tr>
+{{end}}</table></section>
+</div>
+<section id="alerts"><h2>Alerts</h2>
+{{range .Alerts}}<div class="alert{{if eq .Level "error"}} bad{{end}}">{{.Text}}{{if .Since}} &middot; since <time datetime="{{.Since}}">{{.Since}}</time>{{end}}</div>
+{{end}}</section>
+<script>
+(function () {
+  // Card ELR-127: re-fetch the fragment on any event and swap <main>.
+  // The page works without this script — it only refreshes.
+  if (!window.EventSource || window.__overviewLive) return;
+  window.__overviewLive = true;
+  function refresh() {
+    fetch('/ui/?fragment=1')
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+      .then(function (html) {
+        var d = document.createElement('div');
+        d.innerHTML = html;
+        var m = d.querySelector('main');
+        if (!m || !document.querySelector('main')) return;
+        m.querySelectorAll('script').forEach(function (s) { s.remove(); });
+        document.querySelector('main').replaceWith(m);
+        m.querySelectorAll('time[datetime]').forEach(function (el) {
+          var tm = window.moment(el.getAttribute('datetime'));
+          if (tm.isValid()) el.textContent = tm.format('MMM D, h:mm a');
+        });
+      })
+      .catch(function () {});
+  }
+  var es = new EventSource('/ui/events');
+  ['tick', 'op.progress', 'op.done', 'approval.requested', 'approval.reminder', 'approval.decided'].forEach(function (t) {
+    es.addEventListener(t, refresh);
+  });
+  es.onmessage = refresh;
+})();
+</script>
+</main>
+{{end}}

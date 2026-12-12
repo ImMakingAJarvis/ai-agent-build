@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 )
 
 // TestReplyToEngineSendsIDSlot is the acceptance test for s5.1: the reply
@@ -138,6 +142,39 @@ func TestSlotFlag(t *testing.T) {
 	})
 }
 
+// TestJarvisReplyStillPinned (ELR-120): after the CHAT_SLOT_ID reader
+// moved to models.ChatSlotFromEnv, the reply must still be pinned to the
+// slot CHAT_SLOT_ID names.
+func TestJarvisReplyStillPinned(t *testing.T) {
+	var gotIDSlot any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		gotIDSlot = body["id_slot"]
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"still pinned"}}]}`)
+	}))
+	defer srv.Close()
+
+	t.Setenv("CHAT_SLOT_ID", "4")
+	slotID := slotFlag("") // --slot unset: the env reader
+	if slotID != 4 {
+		t.Fatalf("slotFlag = %d, want 4 (CHAT_SLOT_ID)", slotID)
+	}
+	out, err := replyToEngine(srv.URL, "jarvis-brain", slotID,
+		[]chatMessage{{Role: "user", Content: "hello"}}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("replyToEngine: %v", err)
+	}
+	if out != "still pinned" {
+		t.Errorf("reply = %q, want %q", out, "still pinned")
+	}
+	if gotIDSlot != float64(4) {
+		t.Errorf("id_slot = %v, want 4 (CHAT_SLOT_ID)", gotIDSlot)
+	}
+}
+
 func TestReadLocalEnv(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "local.env"),
@@ -167,6 +204,217 @@ func TestReadLocalEnvMissingFile(t *testing.T) {
 	}
 	if got := envOr("ENGINE_URL", "def", env); got != "def" {
 		t.Errorf("envOr = %q", got)
+	}
+}
+
+// captureStderr runs fn with os.Stderr pointed at a pipe and returns what
+// fn wrote to it.
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	os.Stderr = w
+	fn()
+	w.Close()
+	os.Stderr = old
+	b, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read captured stderr: %v", err)
+	}
+	return string(b)
+}
+
+// TestReplyUsesRuntime (m5-5k): with a runtime configured, the reply goes
+// to the runtime's /v1/chat and the engine sees no request.
+func TestReplyUsesRuntime(t *testing.T) {
+	var engineCalls int
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		engineCalls++
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"engine reply"}}]}`)
+	}))
+	defer eng.Close()
+	var body map[string]any
+	rt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat" {
+			t.Errorf("path = %q, want /v1/chat", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		fmt.Fprint(w, `{"id":"1","object":"chat.completion",
+			"choices":[{"index":0,"message":{"role":"assistant","content":"runtime reply"},
+			"finish_reason":"stop"}]}`)
+	}))
+	defer rt.Close()
+
+	stderr := captureStderr(t, func() {
+		out, err := reply([]chatMessage{{Role: "user", Content: "hello"}},
+			rt.URL, "tok", eng.URL, "jarvis-brain", 1, 5*time.Second)
+		if err != nil {
+			t.Fatalf("reply: %v", err)
+		}
+		if out != "runtime reply" {
+			t.Errorf("reply = %q, want the runtime's reply", out)
+		}
+	})
+	if engineCalls != 0 {
+		t.Errorf("engine called %d times, want 0", engineCalls)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty (no fallback)", stderr)
+	}
+	if body["class"] != "chat" {
+		t.Errorf("class = %v, want chat", body["class"])
+	}
+	if body["stream"] != false {
+		t.Errorf("stream = %v, want false", body["stream"])
+	}
+	if body["max_tokens"] != float64(replyMaxTokens) {
+		t.Errorf("max_tokens = %v, want %d", body["max_tokens"], replyMaxTokens)
+	}
+}
+
+// TestReplyFallsBackToEngine (m5-5k): a runtime that answers 503 falls
+// back to the engine, with one fallback line on stderr.
+func TestReplyFallsBackToEngine(t *testing.T) {
+	var engineCalls int
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		engineCalls++
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"engine reply"}}]}`)
+	}))
+	defer eng.Close()
+	rt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "chat is busy", http.StatusServiceUnavailable)
+	}))
+	defer rt.Close()
+
+	var out string
+	stderr := captureStderr(t, func() {
+		var cerr error
+		out, cerr = reply([]chatMessage{{Role: "user", Content: "hello"}},
+			rt.URL, "tok", eng.URL, "jarvis-brain", 1, 5*time.Second)
+		if cerr != nil {
+			t.Fatalf("reply: %v", cerr)
+		}
+	})
+	if out != "engine reply" {
+		t.Errorf("reply = %q, want the engine's reply (fallback)", out)
+	}
+	if engineCalls != 1 {
+		t.Errorf("engine called %d times, want 1", engineCalls)
+	}
+	if !strings.Contains(stderr, "jarvis-reply: runtime unavailable") ||
+		!strings.Contains(stderr, "using the engine") {
+		t.Errorf("stderr missing the fallback line: %q", stderr)
+	}
+}
+
+// TestReplyNoRuntimeConfigured (m5-5k): LOOPD_URL unset means the runtime
+// is not used at all — the engine answers and no new stderr line appears.
+func TestReplyNoRuntimeConfigured(t *testing.T) {
+	t.Setenv("LOOPD_URL", "")
+	var engineCalls int
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		engineCalls++
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"engine reply"}}]}`)
+	}))
+	defer eng.Close()
+
+	runtimeURL, runtimeToken := models.RuntimeFromEnv()
+	if runtimeURL != "" || runtimeToken != "" {
+		t.Fatalf("RuntimeFromEnv = %q, %q; want both empty", runtimeURL, runtimeToken)
+	}
+	stderr := captureStderr(t, func() {
+		out, err := reply([]chatMessage{{Role: "user", Content: "hello"}},
+			runtimeURL, runtimeToken, eng.URL, "jarvis-brain", 1, 5*time.Second)
+		if err != nil {
+			t.Fatalf("reply: %v", err)
+		}
+		if out != "engine reply" {
+			t.Errorf("reply = %q, want the engine's reply", out)
+		}
+	})
+	if engineCalls != 1 {
+		t.Errorf("engine called %d times, want 1", engineCalls)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty (no runtime configured)", stderr)
+	}
+}
+
+// TestAskRuntimeBearer (m5-5k): a configured token is sent as the
+// Authorization bearer header; an empty token sends no header.
+func TestAskRuntimeBearer(t *testing.T) {
+	var gotAuth string
+	rt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer rt.Close()
+
+	out, err := askRuntime(rt.URL, "tok-123",
+		[]chatMessage{{Role: "user", Content: "hi"}}, replyMaxTokens)
+	if err != nil {
+		t.Fatalf("askRuntime: %v", err)
+	}
+	if out != "ok" {
+		t.Errorf("reply = %q, want ok", out)
+	}
+	if gotAuth != "Bearer tok-123" {
+		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer tok-123")
+	}
+
+	gotAuth = "unset"
+	rt2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer rt2.Close()
+	if _, err := askRuntime(rt2.URL, "",
+		[]chatMessage{{Role: "user", Content: "hi"}}, replyMaxTokens); err != nil {
+		t.Fatalf("askRuntime (no token): %v", err)
+	}
+	if gotAuth != "" {
+		t.Errorf("Authorization = %q, want absent when the token is empty", gotAuth)
+	}
+}
+
+// TestReplyRuntimeEmptyFallsBack (m5-5k): a runtime reply with empty
+// content is treated as a failure — the engine answers and the fallback
+// line lands on stderr.
+func TestReplyRuntimeEmptyFallsBack(t *testing.T) {
+	var engineCalls int
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		engineCalls++
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"engine reply"}}]}`)
+	}))
+	defer eng.Close()
+	rt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"message":{"content":""}}]}`)
+	}))
+	defer rt.Close()
+
+	var out string
+	stderr := captureStderr(t, func() {
+		var cerr error
+		out, cerr = reply([]chatMessage{{Role: "user", Content: "hello"}},
+			rt.URL, "tok", eng.URL, "jarvis-brain", 1, 5*time.Second)
+		if cerr != nil {
+			t.Fatalf("reply: %v", cerr)
+		}
+	})
+	if out != "engine reply" {
+		t.Errorf("reply = %q, want the engine's reply (fallback)", out)
+	}
+	if engineCalls != 1 {
+		t.Errorf("engine called %d times, want 1", engineCalls)
+	}
+	if !strings.Contains(stderr, "jarvis-reply: runtime unavailable") ||
+		!strings.Contains(stderr, "empty reply") {
+		t.Errorf("stderr missing the fallback line: %q", stderr)
 	}
 }
 

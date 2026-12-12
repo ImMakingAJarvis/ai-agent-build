@@ -187,13 +187,6 @@ type ApprovalPage struct {
 	ListPage
 }
 
-// AgentJobsPage is one window of the agent job store, ordered for display.
-type AgentJobsPage struct {
-	Items          []agentjob.Job
-	WorkerMessages int
-	ListPage
-}
-
 // RecentJobsPage is the cost cards plus one window of jobs.jsonl.
 type RecentJobsPage struct {
 	Items          []JobRecord
@@ -202,6 +195,9 @@ type RecentJobsPage struct {
 	TotalKwh       float64
 	APICount       int
 	LocalCount     int
+	// Counts is the agent job store's status tally (the live queue state);
+	// Items is jobs.jsonl, which records finished work only.
+	Counts JobCounts
 	ListPage
 }
 
@@ -254,12 +250,15 @@ type Server struct {
 	historyPath  string
 	amqpURL      string
 	rabbitConn   *queue.Conn // persistent connection for peeking at pending jobs
+	rabbitMu     sync.Mutex  // guards rabbitConn (lazy reconnect replaces it)
 	authUser     string
 	authPass     string
 	kanban       *kanbanState
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
 	secrets      *secretsState
+	improvements *improvementsState
+	notes        *notesState
 
 	// Machine panel (machine.go): the endpoints the panel probes for the
 	// loaded models, VRAM and the swap-window state file.
@@ -411,6 +410,8 @@ func New() *Server {
 		redis:         redisClient,
 		plans:         initPlans(historyDir),
 		secrets:       initSecrets(historyDir),
+		improvements:  initImprovements(historyDir),
+		notes:          initNotes(),
 		engineURL:     engineURL,
 		engineAuthKey: engineAuthKey,
 		igpuURL:       igpuURL,
@@ -461,15 +462,54 @@ func (s *Server) StartRabbitMQ() error {
 	if err != nil {
 		return fmt.Errorf("dashboard rabbitmq: %w", err)
 	}
+	s.rabbitMu.Lock()
 	s.rabbitConn = conn
+	s.rabbitMu.Unlock()
 	return nil
 }
 
 // CloseRabbitMQ shuts down the persistent RabbitMQ connection.
 func (s *Server) CloseRabbitMQ() {
+	s.rabbitMu.Lock()
+	defer s.rabbitMu.Unlock()
 	if s.rabbitConn != nil {
 		s.rabbitConn.Close()
 	}
+}
+
+// rabbit returns the persistent connection for a request path, or nil when
+// the broker is unreachable. It heals the two ways the connection goes bad:
+//
+//   - the underlying AMQP link died (broker restart, network drop). The
+//     wrapper's IsClosed only reports a close WE initiated, so every path
+//     guarded by it kept poking the dead channel: the site reported
+//     "RabbitMQ unreachable" forever after a blip, the queue depths came
+//     back null with no error (every QueueInspect silently skipped), and
+//     nothing ever reconnected — the dashboard had to be restarted (found
+//     2026-12-09: broker up 9 days, zero connections from the dashboard).
+//   - the broker was down when the dashboard started and StartRabbitMQ
+//     failed; the dial is retried lazily here instead of staying dead until
+//     the next dashboard restart.
+//
+// Reconnect is a no-op on a live connection and safe to call concurrently;
+// this Conn is dashboard-only, so no other caller's channels are dropped.
+func (s *Server) rabbit() *queue.Conn {
+	s.rabbitMu.Lock()
+	defer s.rabbitMu.Unlock()
+	if s.rabbitConn != nil {
+		if s.rabbitConn.Dead() {
+			if err := s.rabbitConn.Reconnect(); err != nil {
+				return nil
+			}
+		}
+		return s.rabbitConn
+	}
+	conn, err := queue.NewConn()
+	if err != nil {
+		return nil
+	}
+	s.rabbitConn = conn
+	return conn
 }
 
 // Serve starts the HTTP server.
@@ -501,7 +541,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /html/kafka-shadow", s.handleKafkaShadowHTML)
 	mux.HandleFunc("GET /html/jobs-section", s.handleJobsSectionHTML)
 	mux.HandleFunc("GET /html/recent-jobs", s.handleRecentJobsMore)
-	mux.HandleFunc("GET /html/agent-jobs-section", s.handleAgentJobsSectionHTML)
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("GET /api/jobs", s.handleJobs)
 	mux.HandleFunc("GET /api/queues", s.handleQueues)
@@ -547,6 +586,14 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/secrets", s.secrets.handleSecretsList)
 	mux.HandleFunc("POST /api/secrets", s.secrets.handleSecretsAdd)
 	mux.HandleFunc("DELETE /api/secrets/{name}", s.secrets.handleSecretsRemove)
+
+	// Improve loop (phase 2): the owner's proposal-approval page.
+	mux.HandleFunc("GET /improvements", s.improvements.handleImprovementsPage(s))
+	// The notes viewer: the agent's notes tree, readable and linkable, so a
+	// job can link its notes instead of saying "see notes".
+	mux.HandleFunc("GET /notes", s.notes.handleNotesIndex(s))
+	mux.HandleFunc("GET /notes/{path...}", s.notes.handleNotesFile(s))
+	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))
 	mux.HandleFunc("GET /kanban", s.kanban.handleKanbanBoardPage(s))
 	mux.HandleFunc("POST /api/kanban/epics", s.kanban.apiCreateEpic)
 	mux.HandleFunc("GET /api/kanban/epics", s.kanban.apiListEpics)
@@ -651,15 +698,6 @@ func (s *Server) handleJobsSectionHTML(w http.ResponseWriter, r *http.Request) {
 // handleRecentJobsMore appends the next window of recent jobs.
 func (s *Server) handleRecentJobsMore(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, "recent-jobs-more", s.recentJobsPage(parseOffset(r)))
-}
-
-func (s *Server) handleAgentJobsSectionHTML(w http.ResponseWriter, r *http.Request) {
-	off := parseOffset(r)
-	name := "agent-jobs-section"
-	if off > 0 {
-		name = "agent-jobs-more"
-	}
-	s.renderPage(w, name, s.agentJobsPage(off))
 }
 
 // renderPage renders one paginated section from the pre-compiled templates.
@@ -803,10 +841,11 @@ func (s *Server) getCachedJobData() cachedJobData {
 }
 
 // checkRabbitMQ verifies the broker is reachable using the persistent connection.
-// Falls back to a dial-only check if the persistent connection is unavailable.
+// rabbit() reconnects a dead link first; if no connection could be made at
+// all, falls back to a dial-only check (the broker may have just come back).
 func (s *Server) checkRabbitMQ() bool {
-	if s.rabbitConn != nil && !s.rabbitConn.IsClosed() {
-		ch := s.rabbitConn.Channel()
+	if conn := s.rabbit(); conn != nil {
+		ch := conn.Channel()
 		if ch != nil {
 			// Try a lightweight operation to confirm the connection is alive.
 			_, err := ch.QueueInspect(queue.VoiceQueue)
@@ -963,18 +1002,21 @@ func buildSlotQueues(running map[string]SlotQueue) []SlotQueue {
 }
 
 func (s *Server) getQueueDepths() ([]QueueDepth, error) {
-	if s.rabbitConn == nil || s.rabbitConn.IsClosed() {
+	conn := s.rabbit()
+	if conn == nil {
 		return nil, fmt.Errorf("rabbitmq connection not available")
 	}
-	ch := s.rabbitConn.Channel()
+	ch := conn.Channel()
 	if ch == nil {
 		return nil, fmt.Errorf("rabbitmq channel not available")
 	}
 
 	var depths []QueueDepth
+	var lastErr error
 	for _, q := range queue.AllQueues {
 		getCh, err := ch.QueueInspect(q)
 		if err != nil {
+			lastErr = err // a queue may not exist yet; only fatal if none do
 			continue
 		}
 		depths = append(depths, QueueDepth{
@@ -982,16 +1024,22 @@ func (s *Server) getQueueDepths() ([]QueueDepth, error) {
 			Depth: getCh.Messages,
 		})
 	}
+	// Surface a total inspect failure: returning (nil, nil) here used to
+	// render as empty queues with no log line, hiding a dead connection.
+	if len(depths) == 0 && lastErr != nil {
+		return nil, fmt.Errorf("queue inspect: %w", lastErr)
+	}
 	return depths, nil
 }
 
 // getPendingQueues peeks at pending messages in each queue.
 // Uses a temporary consumer to read up to 50 messages per queue without acking.
 func (s *Server) getPendingQueues() []PendingQueue {
-	if s.rabbitConn == nil || s.rabbitConn.IsClosed() {
+	conn := s.rabbit()
+	if conn == nil {
 		return nil
 	}
-	ch := s.rabbitConn.Channel()
+	ch := conn.Channel()
 	if ch == nil {
 		return nil
 	}
@@ -1293,14 +1341,15 @@ func (s *Server) recentJobsPage(offset int) RecentJobsPage {
 		totalKwh += rec.Kwh
 	}
 	items, info := window(all, offset, listPageSize)
-	return RecentJobsPage{Items: items, TotalCost: totalCost, TotalPowerCost: totalPowerCost, TotalKwh: totalKwh, APICount: apiCount, LocalCount: localCount, ListPage: info}
-}
-
-// agentJobsPage is one window of the agent job store, ordered for display.
-func (s *Server) agentJobsPage(offset int) AgentJobsPage {
-	cached := s.getCachedJobData()
-	items, info := window(orderAgentJobs(cached.agentJobs), offset, listPageSize)
-	return AgentJobsPage{Items: items, WorkerMessages: inbox.Count(), ListPage: info}
+	// The store tally is a directory scan; recentJobsPage runs on page load
+	// and on "Load more" only, never on a timer, so it is not cached here.
+	counts := JobCounts{}
+	if st, err := s.openAgentJobStore(); err == nil {
+		if jobs, err := st.List(); err == nil {
+			counts = countAgentJobs(jobs)
+		}
+	}
+	return RecentJobsPage{Items: items, TotalCost: totalCost, TotalPowerCost: totalPowerCost, TotalKwh: totalKwh, APICount: apiCount, LocalCount: localCount, Counts: counts, ListPage: info}
 }
 
 // approveJob re-enqueues a denied job with auto_approve set, so the worker
@@ -1343,8 +1392,8 @@ func (s *Server) approveJob(id string) {
 		msg.Type = target.Queue // use the queue name as the type for routing
 	}
 	routingKey := target.Queue + ".default"
-	if s.rabbitConn != nil {
-		s.rabbitConn.Publish(msg, routingKey)
+	if conn := s.rabbit(); conn != nil {
+		conn.Publish(msg, routingKey)
 	}
 }
 
@@ -1450,17 +1499,31 @@ func FormatKwh(kwh float64) string {
 	return fmt.Sprintf("%.2f kWh", kwh)
 }
 
-// StatusClass returns a CSS class for a job status.
+// StatusClass returns a CSS class for a job status. The vocabulary is the
+// union of the two stores the jobs tables read: jobs.jsonl writes
+// completed/failed/denied, while the agent job store writes
+// ready/claimed/running/waiting/parked/paused/done/failed/skipped
+// (internal/agentjob/store.go). Anything unlisted renders uncoloured.
 func StatusClass(status string) string {
 	switch status {
-	case "completed":
+	case "completed", agentjob.Done:
 		return "status-completed"
 	case "failed":
 		return "status-failed"
-	case "running":
+	case "running", agentjob.Claimed:
 		return "status-running"
+	case agentjob.Waiting:
+		// Parked on external work (a capability result, a review): it is
+		// not an error and not yet started, so it gets its own colour.
+		return "status-waiting"
+	case agentjob.Parked, agentjob.Paused:
+		return "status-held"
+	case agentjob.Ready:
+		return "status-ready"
 	case "denied":
 		return "status-denied"
+	case agentjob.Skipped:
+		return "status-idle"
 	default:
 		return ""
 	}

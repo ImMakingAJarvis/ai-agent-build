@@ -15,7 +15,11 @@ depends_on:
 ## Purpose
 
 The work board (workspace `jarvis`). Standard since 2026-10-31: one
-project per epic, created only with `plane-epic create`.
+project per epic, created only with `plane-epic create`. The only other
+writer of projects is the repo's live test suite, which makes a throwaway
+project and deletes it; those tests are opt-in (`JARVIS_PLANE_LIVE=1`) so
+a normal `go test ./...` leaves the board alone. Leftovers are removed
+with `plane-sweep` (see specs/board-cli.md).
 
 ## Interfaces
 
@@ -25,6 +29,11 @@ project per epic, created only with `plane-epic create`.
 ## Configuration
 
 - `PLANE_URL`, `PLANE_API_KEY`, bot credentials in `agent.env`.
+- The handoff file `/home/agent/planekey.txt` (Nathan's admin key) is 5
+  blank lines + the key on the last line — read it with
+  `scripts/plane-key` (last non-empty line, trimmed); never `cat` the raw
+  contents. `scripts/plane-key --check` verifies a key live via
+  `GET $PLANE_URL/api/v1/users/me/`.
 
 ## Data
 

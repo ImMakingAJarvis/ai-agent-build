@@ -81,6 +81,10 @@ func (s *Service) RequestReview(ctx context.Context, pr int, branch, reviewer, p
 	rec.Token = reviewer
 	rec.PlaneItem = planeItem
 	rec.TurnPushed = false
+	// A fresh request reactivates the record: if it had been settled by a
+	// merge, the new review turn clears the settlement.
+	rec.SettledAt = ""
+	rec.SettledBy = ""
 	if s.Cfg.Reviewers[reviewer].NeedsRelease {
 		rec.Held = true
 		if err := reviewstate.Save(s.Dir, rec); err != nil {

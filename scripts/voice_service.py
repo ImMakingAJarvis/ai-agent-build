@@ -44,6 +44,12 @@ Environment:
                   deep in a job (default http://host.docker.internal:11435,
                   the iGPU helper engine; point at a CPU engine to use one)
   FALLBACK_MODEL  model id on that engine (default jarvis-igpu)
+  RUNTIME_URL     loop runtime (loopd) for brain-route turns (default
+                  empty = off): when set, the turn goes first to its
+                  POST /v1/chat at class 'voice' and falls back to the
+                  engine on any failure (card m5-5m)
+  RUNTIME_TOKEN_FILE  bearer token file for the runtime (read at call
+                  time, never logged)
   JOBS_DIR        job store scanned for the "worker busy" signal
                   (default ~/.local/share/jarvis/jobs)
   VOICE_PROMPT    override: path to system prompt file
@@ -113,6 +119,13 @@ FALLBACK_OLLAMA_URL = os.getenv(
     "FALLBACK_OLLAMA_URL", "http://host.docker.internal:11435"
 )
 FALLBACK_MODEL = os.getenv("FALLBACK_MODEL", "jarvis-igpu")
+# Loop-runtime routing (card m5-5m): when RUNTIME_URL is set, brain-route
+# turns go first to the loop runtime's POST /v1/chat at voice priority
+# (class 'voice'); on any failure the same turn reaches the engine, and
+# the iGPU fallback route stays direct. The runtime's bearer token is
+# read from RUNTIME_TOKEN_FILE at call time and never logged.
+RUNTIME_URL = os.getenv("RUNTIME_URL", "")
+RUNTIME_TOKEN_FILE = os.getenv("RUNTIME_TOKEN_FILE", "")
 
 
 def _load_engine_auth():
@@ -168,6 +181,17 @@ VOICE_SESSION_MAX_S = int(os.getenv("VOICE_SESSION_MAX_S", "3600"))
 # background conversation, not Nathan — no reply, no idle-timer reset.
 # The HA text path is already wake-gated, so it always counts as addressed.
 VOICE_LEVEL_MIN_DB = float(os.getenv("VOICE_LEVEL_MIN_DB", "-40"))
+
+# The call's conversational engine (docs/voice-call.md, "Moshi mode"):
+# "moshi" (default) — Kyutai's full-duplex speech-to-speech model in its
+# own container (compose service `moshi`); the brain is out and Moshi has
+# the 4090. Audio turns stream straight into it (MoshiBridge) and its 24
+# kHz output streams straight back — no STT/LLM/TTS per turn. "brain" —
+# the legacy engine-voice 27B on :11436 (the usual STT -> LLM -> TTS
+# turn path). jarvis-swap reads the same value from local.env, so one
+# file switches both sides of the window.
+VOICE_CALL_ENGINE = os.getenv("VOICE_CALL_ENGINE", "moshi").strip().lower()
+MOSHI_URL = os.getenv("MOSHI_URL", "http://moshi:8998")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [voice] %(message)s")
 logger = logging.getLogger("voice")
@@ -799,6 +823,76 @@ async def _stream_chat_round(client, base_url, payload, on_sentence):
         for i, slot in sorted(tool_calls.items())
     ]
     return {"content": "".join(content_parts) or None, "tool_calls": tcs}
+def chat_payload(messages):
+    """The /v1/chat/completions body for one brain turn: the messages,
+    pinned to a slot. id_slot = CHAT_SLOT_ID read at call time (default
+    0 — the container sets no CHAT_SLOT_ID), so a deploy can point the
+    voice turns at another slot without a code change. Every brain call
+    in this file builds its body from here, so the slot pin has one
+    place (docs/runtime/engine-callers.md, ELR-122)."""
+    return {
+        "messages": messages,
+        "id_slot": int(os.environ.get("CHAT_SLOT_ID", "0")),
+    }
+
+
+async def runtime_chat(client, payload) -> dict | None:
+    """Try one turn on the loop runtime first (card m5-5m).
+
+    POSTs the turn — the messages, tools, max-token cap, thinking off —
+    to RUNTIME_URL + /v1/chat as class 'voice', stream off, with the
+    bearer token from RUNTIME_TOKEN_FILE (read at call time, never
+    logged) and a 15 s timeout. Returns the decoded chat.completion dict
+    on a 200 with choices, or None on any failure — connection error,
+    timeout, a non-200 status, or no choices — after one logger.warning
+    line that carries no token. The caller then sends the same turn to
+    the engine, unchanged.
+    """
+    body = {
+        "messages": payload.get("messages"),
+        "max_tokens": payload.get("max_tokens"),
+        "stream": False,
+        "class": "voice",
+        "chat_template_kwargs": {
+            "enable_thinking": (
+                payload.get("chat_template_kwargs") or {}
+            ).get("enable_thinking", False),
+        },
+    }
+    if payload.get("tools"):
+        body["tools"] = payload["tools"]
+    headers = {}
+    if RUNTIME_TOKEN_FILE:
+        try:
+            with open(RUNTIME_TOKEN_FILE) as f:
+                token = f.read().strip()
+        except OSError:
+            token = ""
+        if token:
+            headers["Authorization"] = "Bearer " + token
+    try:
+        resp = await client.post(
+            RUNTIME_URL + "/v1/chat", json=body,
+            headers=headers, timeout=15.0,
+        )
+        resp.raise_for_status()
+        result = resp.json()
+    except httpx.HTTPStatusError as e:
+        logger.warning(
+            "runtime chat returned %d: %s; using the engine",
+            e.response.status_code, e.response.text[:200],
+        )
+        return None
+    except Exception as e:
+        logger.warning(
+            "runtime chat failed (%s: %s); using the engine",
+            type(e).__name__, e,
+        )
+        return None
+    if not (result.get("choices") or []):
+        logger.warning("runtime chat returned no choices; using the engine")
+        return None
+    return result
 
 
 async def run_tool_loop(client, messages, on_action=None, model=None,
@@ -815,19 +909,26 @@ async def run_tool_loop(client, messages, on_action=None, model=None,
     letting resolve_llm() route the turn. on_sentence, when given, makes the
     final answer stream (stream: true) and is awaited with each completed
     sentence as it forms — the voice WebSocket uses it to start TTS before
-    the reply is finished.
+    the reply is finished. When RUNTIME_URL is set and resolve_llm()
+    chose the brain route, the LLM call goes first to the loop runtime
+    at voice priority and falls back to the engine (card m5-5m).
     """
     reply = "(no reply)"
     scheduled = False
     tools_supported = True
     if base_url:
         base_url, model_id = base_url, (model or LOCAL_MODEL)
+        use_runtime = False
     else:
         base_url, model_id = await resolve_llm(model)
+        # Card m5-5m: brain-route turns go through the loop runtime
+        # first, at voice priority. The iGPU fallback route and a
+        # pinned engine (a voice call) stay direct on the engine.
+        use_runtime = bool(RUNTIME_URL) and base_url == OLLAMA_URL
     for rnd in range(MAX_TOOL_ROUNDS + 1):
         payload = {
+            **chat_payload(messages),
             "model": model_id,
-            "messages": messages,
             # Stream only when a caller wants the sentences early (voice);
             # a plain reply is cheaper to fetch in one shot.
             "stream": on_sentence is not None,
@@ -842,7 +943,21 @@ async def run_tool_loop(client, messages, on_action=None, model=None,
         if tools_supported and rnd < MAX_TOOL_ROUNDS:
             payload["tools"] = VOICE_TOOLS
         try:
-            if on_sentence is not None:
+            result = (
+                await runtime_chat(client, payload) if use_runtime else None
+            )
+            if result is not None:
+                # The runtime answers in the OpenAI chat.completion shape
+                # (tool calls included), unstreamed — feed its finished
+                # sentences to the TTS pump like the streaming path does.
+                msg = (result.get("choices") or [{}])[0].get("message") or {}
+                if on_sentence is not None:
+                    for sent in _SENTENCE_BOUNDARY_RE.split(
+                        msg.get("content") or ""
+                    ):
+                        if sent.strip():
+                            await on_sentence(sent.strip())
+            elif on_sentence is not None:
                 msg = await _stream_chat_round(
                     client, base_url, payload, on_sentence
                 )
@@ -1147,6 +1262,175 @@ def wav_rms_dbfs(wav_bytes: bytes) -> float:
     return float(20.0 * np.log10(rms / 32768.0))
 
 
+# ---------------------------------------------------------------------------
+# MoshiBridge — the live audio link to the moshi container (Moshi mode)
+# ---------------------------------------------------------------------------
+# Protocol (moshi.server /api/chat, docs/moshi-voice-plan.md): the server
+# sends b"\x00" first; then binary frames both ways — b"\x01" + raw opus
+# (24 kHz mono, the sphn codec, the same path as Moshi's own clients) — and,
+# server -> client only, b"\x02" + UTF-8 (the model's inner-monologue
+# tokens). One conversation at a time (a server-side lock), so the bridge
+# holds at most one connection: a second would sit behind the lock. Audio in
+# is the /voice/ws client's PCM (whatever rate it declared) linearly
+# resampled to 24 kHz per frame; audio out is decoded opus, handed to every
+# registered sink as 24 kHz int16 PCM (sinks wrap it in the same small WAV
+# as the TTS worker).
+
+def resample_linear(pcm: np.ndarray, from_sr: int, to_sr: int) -> np.ndarray:
+    """Linear resample of 1-D float32 audio between rates (per frame — the
+    /voice/ws live path: 16 kHz client PCM -> 24 kHz Moshi audio)."""
+    if from_sr == to_sr or pcm.size == 0:
+        return pcm
+    n_out = int(len(pcm) * to_sr / from_sr)
+    if n_out <= 0:
+        return np.zeros(0, dtype=np.float32)
+    x = np.linspace(0.0, len(pcm) - 1, n_out, dtype=np.float64)
+    return np.interp(x, np.arange(len(pcm)), pcm).astype(np.float32)
+
+
+class MoshiBridge:
+    """One live conversation with the Moshi server (see the header above).
+
+    Sinks are async callbacks taking an event dict: {"audio": int16 24 kHz
+    PCM} or {"status": {...}} (pushed to every client, e.g. on a mid-call
+    death). The bridge is owned by the CallSession and connects only while
+    the window is open.
+    """
+
+    RATE = 24000  # moshi's native audio rate (the Mimi codec)
+
+    def __init__(self, on_death=None):
+        self._ws = None
+        self._writer = None
+        self._reader = None
+        self._sinks: set = set()
+        self._on_death = on_death
+        self._lock = asyncio.Lock()
+        self.connected = False
+        # Throttle for the surfaced inner-monologue tokens (see _read_loop).
+        self._last_token_push = 0.0
+        self._last_token_text = ""
+
+    def add_sink(self, cb):
+        self._sinks.add(cb)
+
+    def remove_sink(self, cb):
+        self._sinks.discard(cb)
+
+    async def connect(self) -> None:
+        """Open /api/chat, wait for the b"\x00" handshake, start the reader.
+        Raises on failure — the caller (CallSession) degrades."""
+        async with self._lock:
+            if self.connected:
+                return
+            import websockets
+            uri = (MOSHI_URL.replace("http://", "ws://")
+                   .replace("https://", "wss://") + "/api/chat")
+            ws = await asyncio.wait_for(
+                websockets.connect(uri, max_size=None, open_timeout=10),
+                timeout=15,
+            )
+            try:
+                hello = await asyncio.wait_for(ws.recv(), timeout=10)
+            except Exception:
+                await ws.close()
+                raise
+            if hello != b"\x00":
+                await ws.close()
+                raise RuntimeError(
+                    f"moshi handshake: expected 0x00, got {hello!r}"
+                )
+            import sphn
+            self._ws = ws
+            self._writer = sphn.OpusStreamWriter(self.RATE)
+            self.connected = True
+            self._reader = asyncio.create_task(self._read_loop())
+
+    async def send_pcm(self, pcm24: np.ndarray) -> None:
+        """Push 24 kHz float32 PCM to moshi (dropped if not connected)."""
+        ws, writer = self._ws, self._writer
+        if not self.connected or ws is None:
+            return
+        try:
+            packet = writer.append_pcm(pcm24)
+            if packet:
+                await ws.send(b"\x01" + packet)
+        except Exception as e:
+            logger.warning("MoshiBridge: send failed (%s)", e)
+
+    async def push_status(self, status: dict) -> None:
+        for sink in list(self._sinks):
+            try:
+                await sink({"status": status})
+            except Exception:
+                pass
+
+    async def close(self) -> None:
+        async with self._lock:
+            reader, self._reader = self._reader, None
+            ws, self._ws = self._ws, None
+            self._writer = None
+            self.connected = False
+        if reader is not None:
+            reader.cancel()
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    async def _read_loop(self):
+        import sphn
+        ws = self._ws
+        opus_reader = sphn.OpusStreamReader(self.RATE)
+        try:
+            while True:
+                msg = await ws.recv()
+                if not isinstance(msg, (bytes, bytearray)) or not msg:
+                    continue
+                if msg[0] == 1:
+                    pcm = opus_reader.append_bytes(bytes(msg[1:]))
+                    if pcm.size:
+                        int16 = (np.clip(pcm, -1.0, 1.0)
+                                 * 32767.0).astype(np.int16)
+                        for sink in list(self._sinks):
+                            try:
+                                await sink({"audio": int16})
+                            except Exception:
+                                pass
+                elif msg[0] == 2:
+                    text = bytes(msg[1:]).decode("utf-8", "replace")
+                    logger.info("Moshi: %s", text)
+                    # Surface the inner monologue to the clients, throttled:
+                    # tokens arrive every ~120 ms and a per-token status
+                    # would flood the browser (card: "log + surface as
+                    # 'Moshi is saying'").
+                    now = time.monotonic()
+                    if (text and text != self._last_token_text
+                            and now - self._last_token_push >= 2.0):
+                        self._last_token_push = now
+                        self._last_token_text = text
+                        await self.push_status(
+                            {"type": "status", "state": "listening",
+                             "text": f"Moshi is saying: {text}"})
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.connected = False
+            self._ws = None
+            self._writer = None
+            if self._on_death is not None:
+                try:
+                    await self._on_death(str(e))
+                except Exception:
+                    pass
+        finally:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+
 class CallSession:
     """State machine for the voice call (see the section header above)."""
 
@@ -1163,6 +1447,11 @@ class CallSession:
         self._window_lock = asyncio.Lock()
         self._window_open = False      # we own the voice swap window
         self._watchdog_task = None
+        # MoshiBridge (VOICE_CALL_ENGINE=moshi only): the live audio link to
+        # the moshi container while the window is open (Moshi mode).
+        self.moshi = MoshiBridge(on_death=self._on_moshi_death) \
+            if VOICE_CALL_ENGINE == "moshi" else None
+        self.moshi_live = False
 
     # -- state -------------------------------------------------------------
 
@@ -1176,6 +1465,7 @@ class CallSession:
             "state": self.state,
             "window": self.window,
             "turns": self.turns,
+            "live": self.is_live(),
         }
         if self.since is not None:
             snap["running_s"] = int(now - self.since)
@@ -1187,7 +1477,8 @@ class CallSession:
     # -- entry point: one transcribed utterance ----------------------------
 
     async def on_utterance(self, text: str, level_db: float | None,
-                           on_action=None) -> tuple[str, str | None]:
+                           on_action=None, live: bool = False
+                           ) -> tuple[str, str | None]:
         """Route one transcribed utterance through the call state machine.
 
         level_db is the utterance's loudness (RMS dBFS); None means the path
@@ -1195,10 +1486,17 @@ class CallSession:
         addressed. Trigger and goodbye phrases count as addressed whatever
         their level — a quiet "talk to me" should still start a call.
 
+        live: the utterance's audio was already streaming into Moshi in real
+        time (the /voice/ws path while the bridge is live) — Moshi heard it
+        and answered itself, so an in-call non-goodbye turn needs no
+        STT/LLM/TTS pass. The satellite/file paths (POST /voice,
+        /voice/json) are never live: their audio is not in the stream.
+
         Returns (kind, reply):
           ("ignored", None)   background noise — no reply
           ("normal", None)    not a call — the caller runs its usual path
           ("session", reply)  the call answered (canned or call-engine LLM)
+          ("live", None)      Moshi already answered — back to listening
         """
         addressed = (
             level_db is None
@@ -1226,6 +1524,11 @@ class CallSession:
             return "session", CALL_GOODBYE_REPLY
 
         self.turns += 1
+        if live and self.moshi_live:
+            # The audio is already in Moshi's stream and Moshi is answering
+            # in real time — whisper was only the supervisor (trigger /
+            # goodbye / gating). No STT/LLM/TTS turn.
+            return "live", None
         reply = await self.ask(text, on_action=on_action)
         return "session", reply
 
@@ -1252,6 +1555,9 @@ class CallSession:
         self.last_addressed = None
         self.turns = 0
         self.history = []
+        self.moshi_live = False
+        if self.moshi is not None:
+            await self.moshi.close()
         if not self._window_open:
             # No window to release (a degraded call, or the release already
             # ran): clear the stale window state. An in-flight acquire sets
@@ -1297,6 +1603,8 @@ class CallSession:
                 self._window_open = True
                 self.window = "open"
                 logger.info("Call: voice window open — turns go to the call engine")
+                if self.moshi is not None:
+                    await self._moshi_live()
             else:
                 # 409: another tenant owns the window (a game or the photo
                 # queue) — voice does not steal a window it does not own.
@@ -1346,6 +1654,39 @@ class CallSession:
                     "Call: %s — the watchdog maintain window re-arms the "
                     "brain at the deadline", self.window_error,
                 )
+
+    # -- the live bridge (Moshi mode) ----------------------------------------
+
+    def is_live(self) -> bool:
+        """True while the bridge is connected and the call is active —
+        /voice/ws frames stream to moshi and back (no per-turn LLM/TTS)."""
+        return self.state == self.ACTIVE and bool(self.moshi and self.moshi_live)
+
+    async def _moshi_live(self):
+        """Open the live bridge now that the window is open. jarvis-swap
+        already waited for moshi readiness before reporting the window open,
+        so this is a fast connect; a failure degrades the call to normal
+        routing (engine-voice is down in a moshi window, so turns fall to
+        the iGPU — the call keeps working)."""
+        try:
+            await self.moshi.connect()
+            self.moshi_live = True
+            logger.info("Call: MoshiBridge live — /voice/ws streams both ways")
+        except Exception as e:
+            self.moshi_live = False
+            logger.warning("Call: moshi bridge not live (%s) — degrading to "
+                           "normal routing", e)
+
+    async def _on_moshi_death(self, err: str):
+        """The bridge dropped mid-call (moshi crashed / network). Degrade:
+        whisper still supervises and the next turn takes the normal route."""
+        self.moshi_live = False
+        logger.warning("Call: moshi died mid-call (%s) — degrading to normal "
+                       "routing; turns fall back to the iGPU", err)
+        await self.moshi.push_status({
+            "type": "status", "state": "listening",
+            "text": "Moshi went quiet — the backup brain answers for now.",
+        })
 
     # -- turns --------------------------------------------------------------
 
@@ -1857,6 +2198,19 @@ async def voice_websocket(ws: WebSocket):
     processing = False
     declared_rate = 16000  # set from the client's "start" message
 
+    # Moshi mode (docs/voice-call.md): while the session is live, this
+    # client's binary frames are forwarded to the bridge in real time, and
+    # moshi's reply streams back through this sink — the same small WAV
+    # chunks the TTS worker sends.
+    async def _moshi_sink(event: dict):
+        if "audio" in event:
+            await ws.send_bytes(pcm16_to_wav(event["audio"].tobytes(), 24000))
+        elif "status" in event:
+            await ws.send_json(event["status"])
+
+    if session.moshi is not None:
+        session.moshi.add_sink(_moshi_sink)
+
     try:
         while True:
             data = await ws.receive()
@@ -1921,8 +2275,17 @@ async def voice_websocket(ws: WebSocket):
                         # background noise — no reply, no idle-timer reset.
                         kind, reply = await session.on_utterance(
                             text, level_db=wav_rms_dbfs(utterance_wav),
-                            on_action=_action,
+                            on_action=_action, live=session.is_live(),
                         )
+                        if kind == "live":
+                            # Moshi already answered this turn in real time —
+                            # no STT/LLM/TTS pass. Back to listening; the
+                            # bridge keeps streaming both ways.
+                            await ws.send_json({
+                                "type": "status", "state": "listening",
+                                "text": text, "session": session.state,
+                            })
+                            continue
                         if kind == "ignored":
                             await ws.send_json({
                                 "type": "status", "state": "idle",
@@ -1997,11 +2360,28 @@ async def voice_websocket(ws: WebSocket):
             # Handle binary audio frames
             elif data.get("type") == "websocket.receive" and isinstance(data.get("bytes"), bytes):
                 audio_buffer.extend(data["bytes"])
+                # Live mode (Moshi): forward the frame to the bridge in real
+                # time — Moshi hears the room as it happens. whisper still
+                # supervises the buffered segment (trigger/goodbye/gating)
+                # on "end". The buffer keeps filling: the STT path is
+                # unchanged.
+                if session.is_live():
+                    pcm = np.frombuffer(data["bytes"], dtype=np.int16)
+                    if pcm.size:
+                        pcm24 = resample_linear(
+                            pcm.astype(np.float32) / 32768.0,
+                            declared_rate, MoshiBridge.RATE,
+                        )
+                        if pcm24.size:
+                            await session.moshi.send_pcm(pcm24)
 
     except WebSocketDisconnect:
         logger.info("WebSocket client disconnected")
     except Exception as e:
         logger.exception("WebSocket error")
+    finally:
+        if session.moshi is not None:
+            session.moshi.remove_sink(_moshi_sink)
 
 app.websocket("/voice/ws")(voice_websocket)
 

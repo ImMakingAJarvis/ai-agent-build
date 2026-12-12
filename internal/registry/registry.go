@@ -13,10 +13,13 @@ import (
 
 // Known values from the PLAN.md field table.
 var (
-	Locations  = []string{"local", "cloud"}
-	Engines    = []string{"ollama", "llama.cpp", "vllm", "anthropic", "openai-compatible", "whisper"}
-	Roles      = []string{"planner", "executor", "reviewer"}
-	Placements = []string{"gpu", "cpu", "igpu", "cloud", "none"}
+	Locations     = []string{"local", "cloud"}
+	Engines       = []string{"ollama", "llama.cpp", "vllm", "anthropic", "openai-compatible", "whisper"}
+	Roles         = []string{"planner", "executor", "reviewer"}
+	Placements    = []string{"gpu", "cpu", "igpu", "cloud", "none"}
+	Archs         = []string{"dense", "moe", "looped"}
+	KVTypes       = []string{"f16", "q8_0", "q4_0"}
+	ToolProtocols = []string{"openai", "anthropic", "none"}
 )
 
 // Required lists the fields every entry must declare.
@@ -42,11 +45,31 @@ type Model struct {
 	Enabled          bool     `yaml:"enabled"`
 	HomeLocation     string   `yaml:"home_location"`
 	FallbackLocation string   `yaml:"fallback_location"`
+	LoadSeconds      float64  `yaml:"load_seconds"`     // seconds from start until the engine is healthy, weights in page cache; 0 = unknown
+	Capabilities     []string `yaml:"capabilities"`     // capability names (config/capabilities.yaml) the model serves, plus "chat"
+	Arch             string   `yaml:"arch"`             // dense | moe | looped
+	KVType           string   `yaml:"kv_type"`          // KV cache quantisation: f16 | q8_0 | q4_0
+	ToolProtocol     string   `yaml:"tool_protocol"`    // openai | anthropic | none
+	Start            string   `yaml:"start"`            // command that brings the engine up ("" = always on or not ours to start)
+	Stop             string   `yaml:"stop"`             // command that stops it
+	Device           string   `yaml:"device,omitempty"` // a device id; empty for cloud models and for files that have no devices section
+}
+
+// Device is a registered device: one engine endpoint with its own slot set
+// (milestone M6.5). A task's model runs on the device the model's registry
+// entry names; models on different devices run at the same time, each on
+// its own engine with its own slots.
+type Device struct {
+	ID       string `yaml:"id"`
+	Engine   string `yaml:"engine"`   // the engine type, e.g. "llama.cpp"
+	Endpoint string `yaml:"endpoint"` // e.g. "http://127.0.0.1:11435"
+	Slots    int    `yaml:"slots"`    // the device's slot count
 }
 
 // File is the root of config/models.yaml.
 type File struct {
-	Models []Model `yaml:"models"`
+	Models  []Model  `yaml:"models"`
+	Devices []Device `yaml:"devices,omitempty"`
 	// DefaultSplitExecutor is the model id that Plane split work
 	// (run_task cards) without a model: label runs on. Owner-settable:
 	// flip it to a local model id when one is deep enough for split
@@ -116,10 +139,67 @@ func (f *File) ByRole(role string) ([]Model, error) {
 	return out, nil
 }
 
+// Get returns the entry with the given id, enabled or not. The boolean is
+// false when no entry has that id.
+func (f *File) Get(id string) (Model, bool) {
+	for _, m := range f.Models {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return Model{}, false
+}
+
+// DeviceByID returns the device with the given id.
+func (f *File) DeviceByID(id string) (*Device, bool) {
+	for i := range f.Devices {
+		if f.Devices[i].ID == id {
+			return &f.Devices[i], true
+		}
+	}
+	return nil, false
+}
+
+// Serves reports whether the model declares capability among its
+// Capabilities.
+func (m Model) Serves(capability string) bool {
+	return contains(m.Capabilities, capability)
+}
+
+// ByCapability returns the enabled models that serve capability, in file
+// order. The catalog owns the list of capability names, so an unknown
+// capability simply yields an empty slice, not an error.
+func (f *File) ByCapability(capability string) []Model {
+	out := []Model{}
+	for _, m := range f.Models {
+		if m.Enabled && m.Serves(capability) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // Validate checks known values and entry semantics.
 func (f *File) Validate() error {
 	if len(f.Models) == 0 {
 		return fmt.Errorf("registry has no models")
+	}
+	devSeen := make(map[string]int, len(f.Devices))
+	for i, d := range f.Devices {
+		var problems []string
+		if d.Endpoint == "" {
+			problems = append(problems, "endpoint is empty")
+		}
+		if d.Slots < 1 {
+			problems = append(problems, "slots must be >= 1")
+		}
+		if len(problems) > 0 {
+			return fmt.Errorf("device %s: %s", label(d.ID, i), strings.Join(problems, "; "))
+		}
+		if prev, dup := devSeen[d.ID]; dup {
+			return fmt.Errorf("duplicate device id %q (entries %d and %d)", d.ID, prev+1, i+1)
+		}
+		devSeen[d.ID] = i
 	}
 	seen := make(map[string]int, len(f.Models))
 	for i, m := range f.Models {
@@ -161,6 +241,48 @@ func (f *File) Validate() error {
 		}
 		if !contains(Placements, m.FallbackLocation) {
 			problems = append(problems, fmt.Sprintf("unknown fallback_location %q", m.FallbackLocation))
+		}
+		if m.Arch != "" && !contains(Archs, m.Arch) {
+			problems = append(problems, fmt.Sprintf("unknown arch %q", m.Arch))
+		}
+		if m.KVType != "" && !contains(KVTypes, m.KVType) {
+			problems = append(problems, fmt.Sprintf("unknown kv_type %q", m.KVType))
+		}
+		if m.ToolProtocol != "" && !contains(ToolProtocols, m.ToolProtocol) {
+			problems = append(problems, fmt.Sprintf("unknown tool_protocol %q", m.ToolProtocol))
+		}
+		if m.LoadSeconds < 0 {
+			problems = append(problems, "load_seconds must be >= 0")
+		}
+		// Capability names are not checked against config/capabilities.yaml
+		// here (internal/catalog imports this package; card m6-1g checks the
+		// pairing).
+		for _, c := range m.Capabilities {
+			if c == "" || strings.Contains(c, " ") {
+				problems = append(problems, fmt.Sprintf("bad capability %q", c))
+			}
+		}
+		if (m.Start == "") != (m.Stop == "") {
+			problems = append(problems, "start and stop must be set together")
+		}
+		if m.Location == "cloud" && (m.Start != "" || m.Stop != "") {
+			problems = append(problems, "cloud model cannot have start/stop")
+		}
+		// M6.5: a local model names the device it runs on.
+		if m.Location == "cloud" {
+			if m.Device != "" {
+				problems = append(problems, "cloud model cannot name a device")
+			}
+		} else if m.Device == "" {
+			if len(f.Devices) > 0 {
+				problems = append(problems, "device is empty")
+			}
+		} else if _, ok := devSeen[m.Device]; !ok {
+			if len(f.Devices) == 0 {
+				problems = append(problems, fmt.Sprintf("device %q but the file has no devices section", m.Device))
+			} else {
+				problems = append(problems, fmt.Sprintf("device %q is not in the registry", m.Device))
+			}
 		}
 		if len(problems) > 0 {
 			return fmt.Errorf("model %s: %s", label(m.ID, i), strings.Join(problems, "; "))

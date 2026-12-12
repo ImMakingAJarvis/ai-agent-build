@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# plane-key — load the Plane API key from the handoff file, the right way.
+#
+# /home/agent/planekey.txt is Nathan's handoff file: 5 leading blank lines
+# and the 42-char plane_api_ key on the last line. Reading the raw file
+# contents (a plain `cat`) ships the blank lines with the key and Plane
+# rejects the request; the key is the LAST NON-EMPTY LINE, trimmed.
+#
+# Usage:
+#   plane-key [FILE]           print the key to stdout
+#                              (default /home/agent/planekey.txt)
+#   plane-key --check [FILE]   verify the key live: GET $PLANE_URL/api/v1/users/me/
+#                              with X-Api-Key; "OK 200 [as <email>]" and exit 0
+#                              only on a 200, "FAIL <status>" otherwise
+#
+# --check takes PLANE_URL from the process env, else from $PLANE_ENV_FILE
+# (default ~/.config/jarvis/agent.env). The key is never printed in
+# --check mode.
+#
+# Exit codes: 0 ok · 1 no non-empty line / verification failed ·
+#             2 key file missing · 3 PLANE_URL unavailable
+set -euo pipefail
+
+KEY_FILE_DEFAULT="/home/agent/planekey.txt"
+ENV_FILE="${PLANE_ENV_FILE:-${HOME}/.config/jarvis/agent.env}"
+
+mode=print
+if [[ "${1:-}" == "--check" ]]; then
+  mode=check
+  shift
+fi
+file="${1:-$KEY_FILE_DEFAULT}"
+
+# --- extract: last non-empty line, trailing whitespace trimmed --------------
+if [[ ! -f "$file" ]]; then
+  echo "plane-key: no such file: $file" >&2
+  exit 2
+fi
+key="$(awk 'NF { l = $0 }
+  END { sub(/[ \t\r]+$/, "", l); if (l != "") print l; exit (l == "" ? 1 : 0) }' \
+  "$file")" || {
+  echo "plane-key: no non-empty line in $file" >&2
+  exit 1
+}
+
+if [[ "$mode" == "print" ]]; then
+  printf '%s\n' "$key"
+  exit 0
+fi
+
+# --- --check: verify against the live instance ------------------------------
+plane_url="${PLANE_URL:-}"
+if [[ -z "$plane_url" && -f "$ENV_FILE" ]]; then
+  plane_url="$(sed -n "s/^PLANE_URL=//p" "$ENV_FILE" | tail -n1)"
+fi
+if [[ -z "$plane_url" ]]; then
+  echo "plane-key: PLANE_URL unset (process env or $ENV_FILE)" >&2
+  exit 3
+fi
+
+bodyfile="$(mktemp)"
+trap 'rm -f "$bodyfile"' EXIT
+code="$(curl -sS --max-time 20 -o "$bodyfile" -w '%{http_code}' \
+  -H "X-Api-Key: $key" "$plane_url/api/v1/users/me/")" || {
+  echo "plane-key: FAIL request error ($plane_url unreachable)" >&2
+  exit 1
+}
+
+if [[ "$code" == "200" ]]; then
+  email="$(python3 -I -c '
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("email", ""))
+except Exception:
+    pass' "$bodyfile" 2>/dev/null || true)"
+  if [[ -n "$email" ]]; then
+    echo "OK 200 (as $email)"
+  else
+    echo "OK 200"
+  fi
+  exit 0
+fi
+echo "plane-key: FAIL $code" >&2
+head -c 200 "$bodyfile" >&2 2>/dev/null || true
+echo >&2
+exit 1

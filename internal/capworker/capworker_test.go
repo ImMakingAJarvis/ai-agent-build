@@ -1,12 +1,18 @@
 package capworker
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
@@ -93,4 +99,151 @@ func svrGet(t *testing.T, url string) io.ReadCloser {
 		t.Fatalf("get %s: %v", url, err)
 	}
 	return resp.Body
+}
+
+// fakeHandler returns a fixed Result and runs an optional side effect
+// (e.g. writing the main step's artifact into OutDir).
+type fakeHandler struct {
+	res  queue.Result
+	err  error
+	side func(req queue.Message)
+}
+
+func (f fakeHandler) Handle(_ context.Context, req queue.Message) (queue.Result, error) {
+	if f.side != nil {
+		f.side(req)
+	}
+	return f.res, f.err
+}
+
+// fakeAck is the delivery's Acknowledger (no broker): it records what the
+// SDK decided with the delivery.
+type fakeAck struct {
+	acked    bool
+	nacked   bool
+	rejected bool
+}
+
+func (f *fakeAck) Ack(uint64, bool) error { f.acked = true; return nil }
+func (f *fakeAck) Nack(uint64, bool, bool) error {
+	f.nacked = true
+	return nil
+}
+func (f *fakeAck) Reject(uint64, bool) error { f.rejected = true; return nil }
+
+// deliverPostStep drives one delivery of req through Worker.handle with no
+// broker: req.ReplyTo stays empty, so finish takes the marker+ack path
+// (no publish). It returns the Result the SDK stored in the DoneMarker —
+// the one that would have been published.
+func deliverPostStep(t *testing.T, w *Worker, req queue.Message) queue.Result {
+	t.Helper()
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal request: %v", err)
+	}
+	fa := &fakeAck{}
+	del := amqp.Delivery{Body: body, Acknowledger: fa}
+	w.handle(context.Background(), del)
+	if !fa.acked {
+		t.Fatalf("delivery not acked (nacked=%v rejected=%v)", fa.nacked, fa.rejected)
+	}
+	b, err := os.ReadFile(queue.DoneMarker(req.OutDir, req.CorrelationID))
+	if err != nil {
+		t.Fatalf("read done marker: %v", err)
+	}
+	res, err := queue.DecodeResult(b)
+	if err != nil {
+		t.Fatalf("decode stored result: %v", err)
+	}
+	return res
+}
+
+// TestPostStepOK: a zero-exit post step leaves the Result ok and records
+// the step and its trimmed stdout in Data.
+func TestPostStepOK(t *testing.T) {
+	outDir := t.TempDir()
+	w := New(Config{Cap: "echo", Name: "echo@cpu", Model: "echo",
+		Handler: fakeHandler{res: queue.Result{Status: queue.ResultOK}}})
+	req := queue.Message{
+		ID: "m1", CorrelationID: "ps-ok", Capability: "echo",
+		OutDir: outDir, PostStep: "echo hi",
+	}
+	res := deliverPostStep(t, w, req)
+	if res.Status != queue.ResultOK {
+		t.Errorf("status = %q, want ok", res.Status)
+	}
+	if res.Data["post_step"] != "ok" {
+		t.Errorf("Data[post_step] = %v, want ok", res.Data["post_step"])
+	}
+	if res.Data["post_step_output"] != "hi" {
+		t.Errorf("Data[post_step_output] = %v, want hi", res.Data["post_step_output"])
+	}
+}
+
+// TestPostStepFailure: a non-zero exit marks the Result an error carrying
+// the exit code, and the main step's artifacts are left untouched.
+func TestPostStepFailure(t *testing.T) {
+	outDir := t.TempDir()
+	art := filepath.Join(outDir, "out.txt")
+	w := New(Config{Cap: "echo", Name: "echo@cpu", Model: "echo",
+		Handler: fakeHandler{
+			res: queue.Result{Status: queue.ResultOK, Artifacts: []string{art}},
+			side: func(req queue.Message) {
+				if err := os.WriteFile(art, []byte("main step output"), 0o644); err != nil {
+					t.Errorf("write artifact: %v", err)
+				}
+			},
+		}})
+	req := queue.Message{
+		ID: "m2", CorrelationID: "ps-fail", Capability: "echo",
+		OutDir: outDir, PostStep: "echo bad && exit 3",
+	}
+	res := deliverPostStep(t, w, req)
+	if res.Status != queue.ResultError {
+		t.Errorf("status = %q, want error", res.Status)
+	}
+	if !strings.Contains(res.Error, "exit 3") {
+		t.Errorf("error = %q, want it to contain %q", res.Error, "exit 3")
+	}
+	if _, err := os.Stat(art); err != nil {
+		t.Errorf("main step's artifact missing after a failed post step: %v", err)
+	}
+}
+
+// TestPostStepTimeout: a post step that outlives the (shortened) timeout
+// marks the Result an error carrying the timeout.
+func TestPostStepTimeout(t *testing.T) {
+	outDir := t.TempDir()
+	w := New(Config{Cap: "echo", Name: "echo@cpu", Model: "echo",
+		Handler: fakeHandler{res: queue.Result{Status: queue.ResultOK}}})
+	w.postStepTimeout = 200 * time.Millisecond
+	req := queue.Message{
+		ID: "m3", CorrelationID: "ps-timeout", Capability: "echo",
+		OutDir: outDir, PostStep: "sleep 10",
+	}
+	res := deliverPostStep(t, w, req)
+	if res.Status != queue.ResultError {
+		t.Errorf("status = %q, want error", res.Status)
+	}
+	if !strings.Contains(res.Error, "timeout") {
+		t.Errorf("error = %q, want it to contain %q", res.Error, "timeout")
+	}
+}
+
+// TestNoPostStep: an empty PostStep runs nothing and adds no Data key.
+func TestNoPostStep(t *testing.T) {
+	outDir := t.TempDir()
+	w := New(Config{Cap: "echo", Name: "echo@cpu", Model: "echo",
+		Handler: fakeHandler{res: queue.Result{Status: queue.ResultOK}}})
+	req := queue.Message{
+		ID: "m4", CorrelationID: "ps-none", Capability: "echo",
+		OutDir: outDir,
+	}
+	res := deliverPostStep(t, w, req)
+	if res.Status != queue.ResultOK {
+		t.Errorf("status = %q, want ok", res.Status)
+	}
+	if _, ok := res.Data["post_step"]; ok {
+		t.Errorf("Data[post_step] = %v without a post step", res.Data)
+	}
 }

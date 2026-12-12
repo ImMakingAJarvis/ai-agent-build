@@ -35,7 +35,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"sync"
@@ -92,8 +91,29 @@ type photoSender interface {
 	SendImage(context.Context, string, string) error
 }
 
+// withRuntime points a model client at the loop runtime (card m5-5j):
+// ChatSlot tries the runtime first, then falls back to the engine.
+// LOOPD_URL / LOOPD_TOKEN_FILE come from docker-compose; with them unset
+// the client is returned untouched and behaviour is exactly as before.
+// Both construction sites (main, newHermesRunner) go through this so a
+// third site cannot forget the routing.
+func withRuntime(c *models.Client) *models.Client {
+	c.RuntimeURL, c.RuntimeToken = models.RuntimeFromEnv()
+	c.RuntimeClass = "chat"
+	return c
+}
+
 func main() {
 	loadEnvFile()
+
+	// -brave-check [query]: one-shot Brave search diagnostic (specs/chat.md
+	// "Verify live"). Resolves the key exactly like the web_search builtin
+	// (BRAVE_API_KEY env, else the dashboard secret store) and runs one
+	// search, proving key + network path + parser from inside the container
+	// without starting the daemon. Exit 0 = results, 1 = no key or failure.
+	if len(os.Args) > 1 && os.Args[1] == "-brave-check" {
+		os.Exit(braveCheck(context.Background(), strings.Join(os.Args[2:], " ")))
+	}
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -129,7 +149,7 @@ func main() {
 	// classify/chat calls route to the small fallback engine
 	// (FALLBACK_ENGINE_URL, the iGPU helper); NewFallbackClient is a
 	// pass-through when that is unset.
-	ollamaClient := NewFallbackClient(models.NewClient())
+	ollamaClient := NewFallbackClient(withRuntime(models.NewClient()))
 	modelName := os.Getenv("LOCAL_MODEL")
 	if modelName == "" {
 		modelName = defaultModel
@@ -148,7 +168,7 @@ func main() {
 		Model:       modelName,
 		MaxHistory:  20,
 		AccessLevel: config.AccessFull,
-		ChatSlot:    chatSlotID(),
+		ChatSlot:    models.ChatSlotFromEnv(),
 	})
 	hermesAgent.SetOllamaClient(ollamaClient)
 
@@ -204,14 +224,24 @@ func main() {
 					return
 				}
 
+				// !opus / !opusfix queue a job for the Opus worker (opus.go):
+				// the owner picked the model when they sent it, so the job
+				// goes straight into the store, tagged opus-direct. Like
+				// !igpu it needs no local engine and no model call, so it is
+				// handled even while a checkpoint question is open; agent-run
+				// dispatches the tagged job on Opus without asking again.
+				if handleOpus(d, in) {
+					return
+				}
+
 				// Skip while a checkpoint question is open.
 				if _, err := os.Stat(confDir + "/ask-open"); err == nil {
 					return
 				}
 
 				content := strings.TrimSpace(in.Content)
-				if content == "" {
-					return
+				if content == "" && in.AttachmentURL == "" {
+					return // nothing to do: no text and no image
 				}
 				in.Content = content
 
@@ -313,6 +343,17 @@ func main() {
 					if title == "" {
 						_ = d.Notify(ctx, "Need a title after !build / !fix.")
 						return
+					}
+					// An attached screenshot/picture rides along with the
+					// job: save it where the round (and the vision workers)
+					// can read it, and tell the round how to see it — the
+					// brain itself has no vision.
+					if in.AttachmentURL != "" {
+						if p, aerr := saveImageAttachment(in.AttachmentURL, in.MessageID); aerr != nil {
+							log.Printf("jarvis-chat: %s image attachment: %v", kind, aerr)
+						} else {
+							body += fmt.Sprintf("\n\nThe owner attached an image on Discord, saved at %s. The brain has no vision (engine VISION=off): analyze it with `jarvis-mq call image.describe --input-ref %s` before acting on this job.", p, p)
+						}
 					}
 					if kind == "fixnow" {
 						// Stop whatever is running and do this fix first: queue
@@ -422,18 +463,6 @@ func main() {
 // pickOwnerID returns the owner ID for a bot. For the primary bot, it uses
 // DISCORD_OWNER_ID. For additional bots, it uses the first allowed user.
 // Falls back to reading from the signal file config.
-// chatSlotID returns the llama.cpp slot reserved for chat traffic. Slot 0
-// is the work slot (build rounds); chat replies run on slot 1 so both
-// happen at once. Override with CHAT_SLOT_ID.
-func chatSlotID() int {
-	if v := os.Getenv("CHAT_SLOT_ID"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 1
-}
-
 func pickOwnerID(bCfg config.BotConfig, confDir string) string {
 	// Try the first allowed user.
 	if len(bCfg.AllowedUsers) > 0 {
@@ -465,6 +494,30 @@ func handleMessage(d sender, hAgent *hermes.Agent, voice *voices.Voice, mem *mem
 	typingCtx, typingCancel := context.WithCancel(context.Background())
 	defer typingCancel()
 	go typingLoop(typingCtx, d)
+
+	// A DM image (not !photo* — those are cut earlier and use the
+	// attachment as a generation reference): the engine runs VISION=off,
+	// so the image cannot reach the chat model — the vision worker
+	// describes it (image.describe, synchronous) and the caption travels
+	// to Hermes as text, with the saved path so a round can re-analyze or
+	// build on it. Best effort: on failure the owner is told and the turn
+	// continues with their words alone (an image-only DM ends there).
+	if in.AttachmentURL != "" {
+		caption, path, aerr := analyzeImageAttachment(in.AttachmentURL, in.MessageID)
+		if aerr != nil {
+			log.Printf("jarvis-chat: image analyze: %v", aerr)
+			ictx, icancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_ = d.Notify(ictx, "I couldn't analyze the image you attached ("+aerr.Error()+").")
+			icancel()
+			if strings.TrimSpace(in.Content) == "" {
+				return
+			}
+		} else {
+			aug := imageContextLine(path, caption, in.Content)
+			in.Content = aug
+			content = aug
+		}
+	}
 
 	// Busy notice state.
 	busySent := false
@@ -1140,4 +1193,28 @@ func loadEnvFile() {
 		}
 		os.Setenv(k, strings.Trim(strings.TrimSpace(v), `"'`))
 	}
+}
+
+// braveCheck implements the -brave-check diagnostic mode. It prints only
+// the search results and the failure reason — never the key itself.
+func braveCheck(ctx context.Context, query string) int {
+	if query == "" {
+		query = "jarvis assistant"
+	}
+	key := hermes.BraveAPIKey()
+	if key == "" {
+		log.Printf("brave-check: no key found (BRAVE_API_KEY env or secret %q in the store)", hermes.BraveSecretName)
+		return 1
+	}
+	res, err := hermes.SearchBrave(ctx, query, key)
+	if err != nil {
+		log.Printf("brave-check: search failed: %v", err)
+		return 1
+	}
+	if res == "" {
+		log.Printf("brave-check: search ran but returned no results for %q", query)
+		return 1
+	}
+	fmt.Println(res)
+	return 0
 }

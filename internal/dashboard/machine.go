@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"sort"
@@ -67,12 +68,29 @@ type machineHold struct {
 }
 
 // machineLease is one active ledger lease (resourced GET /state): who
-// holds which device's memory, and since when.
+// holds which device's memory, and since when. Since is the instant — the
+// template renders it as data-at and the page localises it for the viewer
+// (the container runs UTC; a bare "15:04" in container local read 8 h off
+// for the owner).
 type machineLease struct {
-	Holder     string `json:"holder"`
-	Capability string `json:"capability,omitempty"`
-	VRAMMB     int64  `json:"vram_mb"`
-	Since      string `json:"since"` // time of day, container local
+	Holder     string    `json:"holder"`
+	Capability string    `json:"capability,omitempty"`
+	VRAMMB     int64     `json:"vram_mb"`
+	Since      time.Time `json:"since"`
+}
+
+// machineHost is the host machine's own stats — RAM, load average and the
+// disk the jarvis data lives on. /proc is not namespaced, so the dashboard
+// container reads the host's values; the disk is statfs'd on the job
+// store's directory (a bind mount of the host filesystem).
+type machineHost struct {
+	RAMTotalGB  float64 `json:"ram_total_gb"`
+	RAMAvailGB  float64 `json:"ram_avail_gb"`
+	Load1       float64 `json:"load1"`
+	Load5       float64 `json:"load5"`
+	Load15      float64 `json:"load15"`
+	DiskTotalGB float64 `json:"disk_total_gb"`
+	DiskFreeGB  float64 `json:"disk_free_gb"`
 }
 
 // machineDeviceLeases is the lease card's one device row (EVB-30: the
@@ -118,6 +136,7 @@ type MachineState struct {
 	SwapTone   string            `json:"swap_tone"` // ok | warn | bad
 	SwapDetail string            `json:"swap_detail,omitempty"`
 	Engines    []machineEngine   `json:"engines"`
+	Host       *machineHost      `json:"host,omitempty"`
 	VRAM       *machineVRAM      `json:"vram,omitempty"`
 	Measured   []machineMeasured `json:"measured,omitempty"` // resourced's VRAM overlay (EVB-28)
 	Hold       machineHold       `json:"hold"`
@@ -302,7 +321,10 @@ func swapWindowState(path string) (open bool, detail string) {
 		return true, ""
 	}
 	if t, err := time.Parse(time.RFC3339, st.OpenedAt); err == nil {
-		detail = t.Format("2006-01-02 15:04")
+		// opened_at is a UTC instant written by the controller (date -u).
+		// Label it — this degraded-path string has no data-at hook, and an
+		// unlabeled UTC time read 8 h off for the owner (host is PST).
+		detail = t.UTC().Format("2006-01-02 15:04") + " UTC"
 	}
 	if len(st.For) > 0 {
 		if detail != "" {
@@ -532,7 +554,7 @@ func (s *Server) probeResourced() *resourcedProbe {
 		}
 		d.Leases = append(d.Leases, machineLease{
 			Holder: l.Holder, Capability: l.Capability, VRAMMB: l.VRAMMB,
-			Since: l.Since.Local().Format("15:04"),
+			Since: l.Since,
 		})
 	}
 	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
@@ -579,12 +601,94 @@ func waitingBrainJobs(jobs []agentjob.Job, now time.Time) []machineWaiting {
 			WaitAge:       agentjob.WaitAge(j, now),
 			WaitRemaining: agentjob.WaitRemaining(j, now),
 		}
+		if w.WaitAge == "?" {
+			// The store carries no WaitingSince for this job (parked before
+			// the field existed, or by a path that does not set it): drop the
+			// placeholder and let the row's deadline carry the timing.
+			w.WaitAge = ""
+		}
 		if len(w.WaitOn) == 0 {
 			w.WaitOn = []string{"—"}
 		}
 		out = append(out, w)
 	}
 	return out
+}
+
+// parseMemInfoKB pulls MemTotal and MemAvailable (kB) out of /proc/meminfo.
+func parseMemInfoKB(content string) (total, avail int64, ok bool) {
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[0] {
+		case "MemTotal:":
+			if v, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+				total = v
+			}
+		case "MemAvailable:":
+			if v, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+				avail = v
+			}
+		}
+	}
+	return total, avail, total > 0 && avail > 0
+}
+
+// parseLoadAvg pulls the 1/5/15-minute load averages out of /proc/loadavg.
+func parseLoadAvg(content string) (l1, l5, l15 float64, ok bool) {
+	fields := strings.Fields(content)
+	if len(fields) < 3 {
+		return 0, 0, 0, false
+	}
+	v1, e1 := strconv.ParseFloat(fields[0], 64)
+	v5, e5 := strconv.ParseFloat(fields[1], 64)
+	v15, e15 := strconv.ParseFloat(fields[2], 64)
+	if e1 != nil || e5 != nil || e15 != nil {
+		return 0, 0, 0, false
+	}
+	return v1, v5, v15, true
+}
+
+// probeHost reads the host's RAM, load and disk stats. Nil when /proc is
+// unreadable (the card then does not render); a statfs failure only drops
+// the disk numbers. The container's view is the host's: /proc is not
+// namespaced, and the store dir is a bind mount of the host filesystem.
+func (s *Server) probeHost() *machineHost {
+	memRaw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return nil
+	}
+	loadRaw, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return nil
+	}
+	total, avail, memOK := parseMemInfoKB(string(memRaw))
+	l1, l5, l15, loadOK := parseLoadAvg(string(loadRaw))
+	if !memOK && !loadOK {
+		return nil
+	}
+	h := &machineHost{}
+	if memOK {
+		h.RAMTotalGB = float64(total) / (1024 * 1024) // kB -> GiB
+		h.RAMAvailGB = float64(avail) / (1024 * 1024)
+	}
+	if loadOK {
+		h.Load1, h.Load5, h.Load15 = l1, l5, l15
+	}
+	if s.historyPath != "" {
+		var st syscall.Statfs_t
+		if err := syscall.Statfs(filepath.Dir(s.historyPath), &st); err == nil {
+			bs := st.Frsize
+			if bs == 0 {
+				bs = st.Bsize
+			}
+			h.DiskTotalGB = float64(st.Blocks) * float64(bs) / (1 << 30)
+			h.DiskFreeGB = float64(st.Bavail) * float64(bs) / (1 << 30)
+		}
+	}
+	return h
 }
 
 // gatherMachine collects the machine panel. Every probe runs in parallel
@@ -596,13 +700,14 @@ func (s *Server) gatherMachine() MachineState {
 	var brainModel, igpuModel, artModel string
 	var rsProbe *resourcedProbe
 	var wg sync.WaitGroup
-	wg.Add(6)
+	wg.Add(7)
 	go func() { defer wg.Done(); brainUp, brainModel = s.probeEngine(s.engineURL) }()
 	go func() { defer wg.Done(); igpuUp, igpuModel = s.probeEngine(s.igpuURL) }()
 	go func() { defer wg.Done(); artUp, artModel = s.probeArt() }()
 	go func() { defer wg.Done(); st.VRAM = s.probeVRAM() }()
 	go func() { defer wg.Done(); st.Measured = s.probeMeasured() }()
 	go func() { defer wg.Done(); rsProbe = s.probeResourced() }()
+	go func() { defer wg.Done(); st.Host = s.probeHost() }()
 	wg.Wait()
 
 	// The window is open when jarvis-swap's state file exists; art being up

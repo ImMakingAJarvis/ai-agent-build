@@ -1,15 +1,17 @@
 // task-runner is the C1 execution loop host service (Phase C of
 // docs/work-board/PLAN.md): it consumes the location queues
 // (jobs.gpu/jobs.cpu/jobs.igpu) that plane-bridge publishes run_task jobs
-// onto and drives each card to Done or Blocked — branch, worktree, Aider,
-// acceptance check, commit, merge, NOTES.md line, board comments.
+// onto and drives each card to Done or Blocked — branch, worktree, the
+// loopd round (LLM lane), acceptance check, commit, merge, NOTES.md line,
+// board comments.
 //
 // It runs on the host, not in the worker container: the worker mounts the
-// repo read-only and carries no git, no Python, no Go toolchain, while the
-// loop needs a writable worktree, the aider venv, and the Go toolchain for
-// the build/lint gate. The worker's placeholder location consumers (which
-// would have been competing consumers for these queues) were removed with
-// C1.
+// repo read-only and carries no git, no Go toolchain, while the loop needs
+// a writable worktree and the Go toolchain for the build/lint gate. The
+// model round itself runs in loopd (m9-3): the repo is mounted into the
+// loopd container at its host path, so the worktree is visible there. The
+// worker's placeholder location consumers (which would have been competing
+// consumers for these queues) were removed with C1.
 //
 // Environment (from ~/.config/jarvis/agent.env):
 //
@@ -17,9 +19,22 @@
 //	                      is the host port 127.0.0.1:5672, like the bridge)
 //	PLANE_URL / PLANE_API_KEY / PLANE_WORKSPACE / PLANE_BOT_EMAIL /
 //	PLANE_BOT_PASSWORD    board access (cards, states, comments — the bot)
-//	TASK_RUNNER_REPO      repo root the worktrees live under
-//	                      (default /home/agent/ai-agent-build)
+//	TASK_RUNNER_REPO      main checkout — used by the gh CLI for the
+//	                      epic's draft PR and as the models-file default
+//	                      (default /home/agent/ai-agent-build). The card
+//	                      worktrees no longer live under it (J4).
+//	TASK_RUNNER_SLUG      store slug of the repo the cards drive
+//	                      (default ai-agent-build)
+//	TASK_RUNNER_REPOS_ROOT  shared store's mirrors root
+//	                      (default /var/lib/jarvis/repos)
+//	TASK_RUNNER_TREES_ROOT  shared store's worktree trees root
+//	                      (default /var/lib/jarvis/trees)
 //	TASK_RUNNER_MODELS_FILE  model registry (default <repo>/config/models.yaml)
+//	TASK_RUNNER_LOOPD     loopd base URL for the LLM lane's runtime tasks
+//	                      (default http://127.0.0.1:9110)
+//	TASK_RUNNER_LOOPD_TOKEN
+//	                      loopd bearer token file
+//	                      (default ~/.local/share/jarvis/secrets/loopd-token)
 //	TASK_RUNNER_PRS       "off" stops the runner opening the epic's draft PR
 //	                      (default on: gh + ghapp-token, docs/github-access.md)
 //	JARVIS_DATA_DIR       agent job store dir (default ~/.local/share/jarvis —
@@ -52,6 +67,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/streamwatcher"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/taskrunner"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/worktreestore"
 )
 
 func envOr(key, def string) string {
@@ -74,6 +90,14 @@ func main() {
 func run(log *slog.Logger) error {
 	repo := envOr("TASK_RUNNER_REPO", "/home/agent/ai-agent-build")
 	modelsFile := envOr("TASK_RUNNER_MODELS_FILE", filepath.Join(repo, "config", "models.yaml"))
+	// The shared mainline store (J1/J4): epic and task trees are its
+	// worktrees under TreesRoot/<slug>, cut from the bare mirror in
+	// ReposRoot. The checkout above stays for gh and the models file.
+	wtStore := &worktreestore.Store{
+		ReposRoot: envOr("TASK_RUNNER_REPOS_ROOT", worktreestore.DefaultReposRoot),
+		TreesRoot: envOr("TASK_RUNNER_TREES_ROOT", worktreestore.DefaultTreesRoot),
+	}
+	slug := envOr("TASK_RUNNER_SLUG", "ai-agent-build")
 
 	client, err := plane.FromEnv()
 	if err != nil {
@@ -142,10 +166,17 @@ func run(log *slog.Logger) error {
 	}
 
 	runner := &taskrunner.Runner{
-		Board:       client,
-		Registry:    reg,
-		Repo:        repo,
-		Harness:     taskrunner.Aider{Log: log},
+		Board:    client,
+		Registry: reg,
+		Repo:     repo,
+		Store:    wtStore,
+		Slug:     slug,
+		Harness: taskrunner.LoopdHarness{
+			BaseURL:   envOr("TASK_RUNNER_LOOPD", "http://127.0.0.1:9110"),
+			TokenFile: envOr("TASK_RUNNER_LOOPD_TOKEN", "/home/agent/.local/share/jarvis/secrets/loopd-token"),
+			Poll:      5 * time.Second,
+			Log:       log,
+		},
 		Checks:      taskrunner.ShellChecker{},
 		Live:        live,
 		MaxAttempts: 3,
@@ -307,7 +338,8 @@ func run(log *slog.Logger) error {
 		}
 	}()
 
-	log.Info("task-runner listening", "queues", queue.LocationQueues, "repo", repo)
+	log.Info("task-runner listening", "queues", queue.LocationQueues, "repo", repo,
+		"store", wtStore.ReposRoot, "trees", wtStore.TreesRoot, "slug", slug)
 	<-ctx.Done()
 	log.Info("task-runner stopping")
 	return nil

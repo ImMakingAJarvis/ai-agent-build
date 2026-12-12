@@ -14,6 +14,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/worktreestore"
 )
 
 // fakeBoard is an in-memory BoardAPI: states, work items, comments, pages.
@@ -200,12 +201,35 @@ func newRepo(t *testing.T) string {
 	return dir
 }
 
+// newTestStore builds a store whose slug "test" maps, through the store's
+// config file (the same file production uses), to repo — Run's Ensure
+// clones and fetches from it, and the mirror's origin remote lands on it.
+func newTestStore(t *testing.T, repo string) *worktreestore.Store {
+	t.Helper()
+	dir := t.TempDir()
+	s := &worktreestore.Store{
+		ReposRoot: filepath.Join(dir, "repos"),
+		TreesRoot: filepath.Join(dir, "trees"),
+	}
+	if err := os.MkdirAll(s.ReposRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.ReposRoot, worktreestore.ConfigName),
+		[]byte("test "+repo+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func testRunner(t *testing.T, board *fakeBoard, harness Harness, checks Checker) *Runner {
 	t.Helper()
+	repo := newRepo(t)
 	return &Runner{
 		Board:       board,
 		Registry:    testRegistry(),
-		Repo:        newRepo(t),
+		Repo:        repo,
+		Store:       newTestStore(t, repo),
+		Slug:        "test",
 		Harness:     harness,
 		Checks:      checks,
 		Live:        testLive,
@@ -258,7 +282,7 @@ func TestRunPasses(t *testing.T) {
 		}
 	}
 
-	repo := r.Repo
+	repo := r.Store.MirrorPath("test")
 	gitOut := func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
@@ -283,10 +307,10 @@ func TestRunPasses(t *testing.T) {
 	if gitOut("branch", "--list", "epic-TST-2/task-3") != "" {
 		t.Error("task branch not cleaned up")
 	}
-	if _, err := os.Stat(filepath.Join(repo, ".worktrees", "epic-TST-2--task-3")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(r.Store.TreesRoot, "test", "epic-TST-2--task-3")); !os.IsNotExist(err) {
 		t.Error("task worktree not cleaned up")
 	}
-	if _, err := os.Stat(filepath.Join(repo, ".worktrees", "epic-TST-2")); err != nil {
+	if _, err := os.Stat(filepath.Join(r.Store.TreesRoot, "test", "epic-TST-2")); err != nil {
 		t.Errorf("epic worktree should stay for the next task: %v", err)
 	}
 }
@@ -384,7 +408,7 @@ func TestRunBlocksAfterMaxAttempts(t *testing.T) {
 	if got := board.items["card1"].State; got != "s-blocked" {
 		t.Errorf("card state = %s, want s-blocked", got)
 	}
-	out, _ := exec.Command("git", "-C", r.Repo, "branch", "--list", "epic-TST-2/task-3").CombinedOutput()
+	out, _ := exec.Command("git", "-C", r.Store.MirrorPath("test"), "branch", "--list", "epic-TST-2/task-3").CombinedOutput()
 	if strings.TrimSpace(string(out)) == "" {
 		t.Error("task branch should be left for inspection after three failures")
 	}
@@ -420,7 +444,7 @@ func TestRerunBlockedEpicReusesWorktree(t *testing.T) {
 	if !res.Blocked {
 		t.Fatalf("first run = %+v, want Blocked", res)
 	}
-	if _, err := os.Stat(filepath.Join(r.Repo, ".worktrees", "epic-TST-2")); err != nil {
+	if _, err := os.Stat(filepath.Join(r.Store.TreesRoot, "test", "epic-TST-2")); err != nil {
 		t.Fatalf("epic worktree missing after blocked run: %v", err)
 	}
 
@@ -699,10 +723,13 @@ func (f *fakeCaps) snapshot() (int, string, string, map[string]any) {
 // git repo, so those are placeholders.
 func newCapabilityRunner(t *testing.T, board *fakeBoard, caps CapabilityClient) *Runner {
 	t.Helper()
+	repo := newRepo(t)
 	return &Runner{
 		Board:       board,
 		Registry:    testRegistry(),
-		Repo:        t.TempDir(),
+		Repo:        repo,
+		Store:       newTestStore(t, repo),
+		Slug:        "test",
 		Harness:     &fakeHarness{passAfter: 1, good: "ok", file: "x"},
 		Checks:      contentChecker{file: "x", want: "ok"},
 		Live:        testLive,
@@ -882,8 +909,10 @@ func TestRunNormalCardUnaffected(t *testing.T) {
 		DescriptionHTML: cardHTML("health", "add a /health endpoint", "health.py", "", "test -f health.py", "S", "local-27b"),
 	})
 	harness := &fakeHarness{passAfter: 1, good: "print('ok')", bad: "bad", file: "health.py"}
+	repo := newRepo(t)
 	r := &Runner{
-		Board: board, Registry: testRegistry(), Repo: newRepo(t),
+		Board: board, Registry: testRegistry(), Repo: repo,
+		Store: newTestStore(t, repo), Slug: "test",
 		Harness: harness, Checks: contentChecker{file: "health.py", want: "ok"},
 		Live: testLive, MaxAttempts: 3,
 		Caps: &fakeCaps{result: queue.Result{Status: queue.ResultOK}}, // wired, but must be ignored

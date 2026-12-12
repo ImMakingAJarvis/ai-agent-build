@@ -5,9 +5,6 @@ import (
 	"html/template"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 )
 
 // parseTemplates parses all dashboard templates with the server's function map.
@@ -17,8 +14,10 @@ func parseTemplates(t *testing.T) (*template.Template, error) {
 }
 
 // TestIndexIsALightShell ensures the page is a static shell that loads every
-// data section lazily — the paginated lists (approvals, agent jobs, recent
-// jobs) load once and page in via "Load more", so they must not poll.
+// data section lazily — the paginated lists (approvals, recent jobs) load
+// once and page in via "Load more", so they must not poll. The Agent Jobs
+// section is retired (card m9-6f): the runtime's Task page
+// (/ui/task/{id} on the loopd shell) replaced it.
 func TestIndexIsALightShell(t *testing.T) {
 	tmpl, err := template.New("index.html").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
@@ -29,12 +28,12 @@ func TestIndexIsALightShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := buf.String()
-	for _, w := range []string{"Loading queue status", "/api/approvals", "/html/agent-jobs-section", "/html/jobs-section", "page of 25"} {
+	for _, w := range []string{"Loading queue status", "/api/approvals", "/html/jobs-section", "page of 25"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("shell lacks %q", w)
 		}
 	}
-	for _, id := range []string{`id="jobs-section"`, `id="agent-jobs-section"`, `id="approvals"`} {
+	for _, id := range []string{`id="jobs-section"`, `id="approvals"`} {
 		i := strings.Index(out, id)
 		if i < 0 {
 			t.Errorf("shell lacks %q", id)
@@ -45,66 +44,8 @@ func TestIndexIsALightShell(t *testing.T) {
 			t.Errorf("%q still polls; paginated sections must load once", id)
 		}
 	}
-}
-
-// TestAgentJobsSectionPaginates checks the paginated agent-job list: rows
-// with log links and power, the store meta line, and the "Load more" row.
-func TestAgentJobsSectionPaginates(t *testing.T) {
-	tmpl, err := template.New("agent-jobs-section").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := AgentJobsPage{
-		Items: []agentjob.Job{{
-			Spec:  agentjob.Spec{ID: "d0", Title: "Fix poll", DependsOn: []string{"j0"}, Driver: "local"},
-			State: agentjob.State{Status: agentjob.Done, RanWith: "sonnet", PRURL: "https://github.com/o/r/pull/9", Kwh: 0.5, PowerCost: 0.01},
-		}},
-		WorkerMessages: 1,
-		ListPage:       ListPage{Total: 80, Shown: 25, HasMore: true, Hidden: 55, NextOffset: 25},
-	}
-	var buf bytes.Buffer
-	if err := tmpl.ExecuteTemplate(&buf, "agent-jobs-section", page); err != nil {
-		t.Fatal(err)
-	}
-	out := buf.String()
-	for _, w := range []string{"d0 — Fix poll", "done", "sonnet", "pull/9", `href="/jobs/d0"`, ">Log<", "80 jobs", "Load 25 more", "1 message(s)", "?offset=25"} {
-		if !strings.Contains(out, w) {
-			t.Errorf("section lacks %q", w)
-		}
-	}
-}
-
-// TestAgentJobsSectionWaitingRow: a waiting job renders as "waiting on
-// <corrs> (<age>)" instead of the bare status, and a ready job next to it
-// keeps its plain status.
-func TestAgentJobsSectionWaitingRow(t *testing.T) {
-	tmpl, err := template.New("agent-jobs-section").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := AgentJobsPage{
-		Items: []agentjob.Job{
-			{
-				Spec:  agentjob.Spec{ID: "w0", Title: "Make photo", WaitOn: []string{"J-img-1", "J-img-2"}, Driver: "local"},
-				State: agentjob.State{Status: agentjob.Waiting, RanWith: "jarvis-brain", WaitingSince: time.Now().UTC().Format(time.RFC3339)},
-			},
-			{
-				Spec:  agentjob.Spec{ID: "r0", Title: "Next up", Driver: "local"},
-				State: agentjob.State{Status: agentjob.Ready},
-			},
-		},
-		ListPage: ListPage{Total: 2, Shown: 2},
-	}
-	var buf bytes.Buffer
-	if err := tmpl.ExecuteTemplate(&buf, "agent-jobs-section", page); err != nil {
-		t.Fatal(err)
-	}
-	out := buf.String()
-	if !strings.Contains(out, "waiting on J-img-1, J-img-2 (") {
-		t.Errorf("waiting row lacks the wait-on text: %s", out)
-	}
-	if !strings.Contains(out, ">ready<") {
-		t.Errorf("ready row lost its plain status: %s", out)
+	if strings.Contains(out, "agent-jobs-section") {
+		t.Errorf("shell still has the retired agent-jobs section")
 	}
 }
 

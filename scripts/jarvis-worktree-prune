@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# jarvis-worktree-prune — weekly sweep over /var/lib/jarvis/trees (shared
+# mainline J6, plan docs/shared-mainline-workers.md §4).
+#
+# Releases ONLY trees that pass all three gates:
+#   1. the tree is a per-job tree (instance-id matches a job in the agent
+#      job store, ~/.local/share/jarvis/jobs/<id>/state.json),
+#   2. that job is finished (status done or failed),
+#   3. the tree has been idle longer than OLDER_THAN_H (default 48h) —
+#      no file inside the tree (or its git admin dir) newer than the cutoff.
+# Trees with no job state (loopd/task-runner trees), jobs still parked,
+# waiting, running or ready, and finished jobs whose tree is DIRTY are all
+# kept and logged — a dirty tree may hold uncommitted work and is left for
+# a human. Nothing outside /var/lib/jarvis/trees is ever touched.
+#
+# Env overrides: REPOS_ROOT, TREES_ROOT, JOBS_DIR, OLDER_THAN_H,
+#                DRY=1 (log what would be released, release nothing).
+# Log: stdout (the systemd unit sends it to the journal). Every decision —
+# released, kept-and-why — is one line.
+set -uo pipefail
+
+REPOS_ROOT=${REPOS_ROOT:-/var/lib/jarvis/repos}
+TREES_ROOT=${TREES_ROOT:-/var/lib/jarvis/trees}
+JOBS_DIR=${JOBS_DIR:-$HOME/.local/share/jarvis/jobs}
+OLDER_H=${OLDER_H:-48}
+DRY=${DRY:-0}
+
+log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
+
+released=0 kept=0 nojob=0 dirty=0 errs=0
+
+for mirror in "$REPOS_ROOT"/*.git; do
+  [ -d "$mirror" ] || continue
+  slug=$(basename "$mirror" .git)
+  root="$TREES_ROOT/$slug"
+  [ -d "$root" ] || continue
+  cutoff="-${OLDER_H} hours"
+  for tree in "$root"/*/; do
+    [ -d "$tree" ] || continue
+    id=$(basename "$tree")
+    tree=${tree%/}
+
+    # Gate 3 first (cheap): any activity inside the cutoff -> keep.
+    recent=$(find "$tree" -newermt "$cutoff" -print -quit 2>/dev/null)
+    gd=$(sed -n 's|^gitdir: ||p' "$tree/.git" 2>/dev/null | head -1)
+    if [ -n "$gd" ] && [ -d "$gd" ]; then
+      r2=$(find "$gd" -newermt "$cutoff" -print -quit 2>/dev/null)
+      [ -n "$r2" ] && recent=$r2
+    fi
+    if [ -n "$recent" ]; then
+      kept=$((kept + 1))
+      continue
+    fi
+
+    # Gate 1: is this a per-job tree?
+    state_file="$JOBS_DIR/$id/state.json"
+    if [ ! -f "$state_file" ]; then
+      nojob=$((nojob + 1))
+      log "KEEP $slug/$id: no job state — not an agent-job tree (loopd/task-runner?), left alone"
+      continue
+    fi
+
+    # Gate 2: job finished?
+    status=$(python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("status",""))
+except Exception: print("")' "$state_file" 2>/dev/null)
+    if [ "$status" != "done" ] && [ "$status" != "failed" ]; then
+      kept=$((kept + 1))
+      log "KEEP $slug/$id: job status '$status' — not finished"
+      continue
+    fi
+
+    # Never release uncommitted work automatically. --no-optional-locks:
+    # a plain `git status` may refresh (and rewrite) the index in the
+    # tree's git admin dir, which would make this idle tree look active
+    # and shield it from every later sweep.
+    if [ -n "$(git --no-optional-locks -C "$tree" status --porcelain 2>/dev/null | head -1)" ]; then
+      dirty=$((dirty + 1))
+      log "KEEP $slug/$id: job $status but tree is DIRTY — left for manual review (jarvis-worktree release --force if you really mean it)"
+      continue
+    fi
+
+    if [ "$DRY" = "1" ]; then
+      released=$((released + 1))
+      log "DRY-RUN would release $slug/$id (job $status, idle >${OLDER_H}h, clean)"
+    elif jarvis-worktree release "$slug" "$id" \
+         --repos-root "$REPOS_ROOT" --trees-root "$TREES_ROOT"; then
+      released=$((released + 1))
+      log "RELEASED $slug/$id (job $status, idle >${OLDER_H}h, clean)"
+    else
+      errs=$((errs + 1))
+      log "ERROR releasing $slug/$id — kept"
+    fi
+  done
+done
+
+log "sweep done: released=$released kept=$kept no-job-state=$nojob dirty-kept=$dirty errors=$errs (older-than=${OLDER_H}h dry=$DRY)"
+[ "$errs" -eq 0 ] || exit 1

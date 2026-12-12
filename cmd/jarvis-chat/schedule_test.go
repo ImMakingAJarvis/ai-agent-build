@@ -93,9 +93,61 @@ func TestEnqueueFromChatAndConfirm(t *testing.T) {
 	}
 }
 
+// TestLoopJobsSwitchRoutesToLoopDriver: the cutover switch — with
+// $JARVIS_CONF/loop-jobs present, chat-queued jobs store driver "loop"
+// (loopd claims them) and the confirm says so; without it, driver
+// "local" as before (agent-run's fallback path).
+func TestLoopJobsSwitchRoutesToLoopDriver(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JARVIS_DATA_DIR", dir)
+	t.Setenv("JARVIS_CONF", dir)
+	in := chat.Incoming{ChannelID: "c1", MessageID: "m1"}
+	title, body := titleAndBody("add /health\nsmall job")
+
+	id, err := enqueueFromChat(in, agentjob.ClassBuild, title, body, chatJobPriority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := agentjob.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Driver != "local" {
+		t.Fatalf("switch off: driver = %q, want local", j.Driver)
+	}
+	if strings.Contains(enqueueConfirm(id), "loopd") {
+		t.Fatal("switch off: confirm must not mention loopd")
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "loop-jobs"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id2, err := enqueueFromChat(in, agentjob.ClassBuild, title, body, chatJobPriority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j2, err := s.Get(id2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j2.Driver != agentjob.DriverLoop {
+		t.Fatalf("switch on: driver = %q, want loop", j2.Driver)
+	}
+	if !strings.Contains(enqueueConfirm(id2), "loopd") {
+		t.Fatalf("switch on: confirm %q must mention loopd", enqueueConfirm(id2))
+	}
+}
+
 func TestEnqueueFromChatFixClass(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("JARVIS_DATA_DIR", dir)
+	// Hermetic against the loop-jobs cutover switch: no marker in the
+	// conf dir, so the job stores driver "local" wherever the test runs.
+	t.Setenv("JARVIS_CONF", t.TempDir())
 	in := chat.Incoming{ChannelID: "c1", MessageID: "m1"}
 	id, err := enqueueFromChat(in, agentjob.ClassFix, "fix the fan curve", "body", chatJobPriority)
 	if err != nil {

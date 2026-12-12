@@ -32,6 +32,13 @@ type Record struct {
 	PlaneItem     string `json:"plane_item"` // a display id like "REV-4"
 	Held          bool   `json:"held"`       // Fable not released
 	TurnPushed    bool   `json:"turn_pushed"`
+	// SettledAt is when the PR merged: a merged PR counts as the review
+	// approval (Nathan, 2026-12-12), so the record is settled — the
+	// five-minute check skips it and nothing is ever revived for it.
+	// Empty means the review is still live.
+	SettledAt string `json:"settled_at,omitempty"`
+	// SettledBy names what settled the record ("merge").
+	SettledBy string `json:"settled_by,omitempty"`
 }
 
 // DefaultDir is where review records live on this machine.

@@ -1,5 +1,19 @@
 # RabbitMQ → Kafka: investigation and plan
 
+> **HALTED — 2026-12-12, Nathan's decision** (job
+> chat-1796941581-0c28). The migration is not to be worked on. RabbitMQ
+> is the broker going forward; the condition Nathan set — a reliable way
+> to see inside the queues — is met by the dashboard (:8080, queue depths
+> + pending-message peeks + dead letters, self-healing broker connection)
+> and the management API (127.0.0.1:15672). Phases 0–1 shipped
+> (PRs #290, #291, #292, #332); the cutover job was skipped and the
+> phase-4 job (kafka-mqtt) is parked dep-blocked — do not requeue either,
+> and do not open new Kafka migration work, without an explicit decision
+> from Nathan. The kafka/kshadow/kafka-exporter containers stay up as an
+> inert shadow (kshadow is a pure tap downstream of the live AMQP path;
+> nothing on the live path reads Kafka). This document is kept as the
+> record of what was investigated and built.
+
 Status: **plan, not started** — 2026-11-21 (job chat-1795252621-71aa).
 The switch runs in shadow mode first; nothing on the live AMQP path
 changes until a queue family is deliberately cut over, one at a time.

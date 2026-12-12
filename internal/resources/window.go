@@ -37,19 +37,24 @@ const (
 
 // WindowConfig is the controller's knobs (plan §7.2). The plan left the
 // values open for Nathan and he did not answer in the Discord logs, so
-// the plan defaults stand: 2h / 20m / 2m.
+// the plan defaults stand: 2h / 20m / 2m. MinResidency is M6.3a: after
+// the brain comes back from a window it stays loaded this long before
+// the next capability window may open.
 type WindowConfig struct {
 	MaxWindow    time.Duration // hard cap on a window's lifetime
 	MaxBrainWait time.Duration // close when a ready local job has waited this long
 	MinWindow    time.Duration // a drained window younger than this holds
+	MinResidency time.Duration // the brain stays loaded this long after a window closes before the next capability window opens
 }
 
-// DefaultWindowConfig returns the plan defaults (2h / 20m / 2m).
+// DefaultWindowConfig returns the plan defaults (2h / 20m / 2m) plus
+// min_residency 3m (M6.3a).
 func DefaultWindowConfig() WindowConfig {
 	return WindowConfig{
 		MaxWindow:    2 * time.Hour,
 		MaxBrainWait: 20 * time.Minute,
 		MinWindow:    2 * time.Minute,
+		MinResidency: 3 * time.Minute,
 	}
 }
 
@@ -76,6 +81,7 @@ type WindowInput struct {
 	// ReadyLocal are the local jobs in the ready state — rule 4's close
 	// condition — with their ready times.
 	ReadyLocal []ReadyJob
+	BrainBackAt time.Time // when the last window closed and the brain came back; zero = unknown, no hold
 }
 
 // WindowDecision is the controller's answer for one tick.
@@ -100,6 +106,17 @@ func DecideWindow(cfg WindowConfig, in WindowInput) WindowDecision {
 
 	if !in.WindowOpen {
 		if len(caps) > 0 && in.RunningLocal == 0 {
+			// M6.3a: min_residency. A stream of photo jobs must not
+			// thrash the 4090 (each swap costs about two minutes of
+			// model load): after the brain comes back it stays loaded
+			// for MinResidency before the next capability window opens.
+			if !in.BrainBackAt.IsZero() && in.Now.Sub(in.BrainBackAt) < cfg.MinResidency {
+				return WindowDecision{
+					Action: WindowHold,
+					Reason: fmt.Sprintf("queued GPU work: %s (depth %d), but the brain came back %s ago (< min_residency %s)",
+						joined, total, in.Now.Sub(in.BrainBackAt).Round(time.Second), cfg.MinResidency),
+				}
+			}
 			return WindowDecision{
 				Action: WindowOpen,
 				For:    caps,
