@@ -14,9 +14,17 @@ Steps:
   1. Say "Okay, talk to me." (synthesized) via POST /voice. Expect the
      canned opening reply and state=opening.
   2. Poll GET /voice/session until state=active + window=open (the swap
-     window: brain out, call engine up) — up to 6 minutes.
-  3. One normal turn via POST /voice -> expect a WAV reply (the call
-     engine answered, not the brain).
+     window: brain out, call engine up) — up to 6 minutes. When
+     VOICE_CALL_ENGINE=moshi (the default), also confirm moshi itself is
+     ready — any 2xx on GET moshi:8998/ (it has no /health endpoint) —
+     before the first turn; the "brain" engine adds no extra check.
+  2.5 (engine=moshi only) Live round-trip over /voice/ws: the synthesized
+     turn is streamed as 16 kHz PCM16 frames; the MoshiBridge forwards it
+     to moshi in real time and moshi's reply streams back as 24 kHz WAV
+     chunks (no STT/LLM/TTS turn — kind "live").
+  3. One normal turn via POST /voice -> expect a WAV reply. With engine=
+     moshi this answers via the iGPU fallback (engine-voice is down in a
+     moshi window) — the text-satellite path stays on the LLM.
   4. One quiet turn (attenuated to ~-45 dBFS, below the -40 gate) ->
      expect {"status": "ignored"} (background noise, no reply).
   5. Say "Okay, thanks, bye." -> expect the canned goodbye and state=idle.
@@ -28,11 +36,13 @@ Prints one line per step with timestamps; the last line is "PASS ..." or
 """
 
 import asyncio
+import contextlib
 import io
 import json
 import os
 import sys
 import time
+import urllib.parse
 
 import edge_tts
 import httpx
@@ -44,6 +54,15 @@ BRAIN_URL = os.getenv("VOICE_TEST_BRAIN", "http://jarvis-engine:8080")
 USER = os.getenv("VOICE_USER", "")
 PASS = os.getenv("VOICE_PASS", "")
 TTS_VOICE = os.getenv("TTS_VOICE", "en-US-GuyNeural")
+
+# The call's conversational engine — the same value the voice service and
+# jarvis-swap read (VOICE_CALL_ENGINE in the container's env, from
+# ~/.config/jarvis/local.env). "moshi": the full-duplex model in its own
+# container (compose name moshi:8998 from here); "brain": the legacy
+# engine-voice on :11436 (the turn path is unchanged, no extra check).
+CALL_ENGINE = os.getenv("VOICE_CALL_ENGINE", "moshi").strip().lower()
+MOSHI_URL = os.getenv("MOSHI_URL", "http://moshi:8998")
+MOSHI_READY_TIMEOUT_S = int(os.getenv("VOICE_TEST_MOSHI_READY_TIMEOUT_S", "60"))
 
 OPEN_TIMEOUT_S = int(os.getenv("VOICE_TEST_OPEN_TIMEOUT_S", "360"))
 CLOSE_TIMEOUT_S = int(os.getenv("VOICE_TEST_CLOSE_TIMEOUT_S", "360"))
@@ -99,6 +118,78 @@ async def get_session(client):
 
 def is_audio(r) -> bool:
     return r.headers.get("content-type", "").startswith("audio")
+
+
+async def moshi_round_trip() -> str:
+    """Moshi-mode live round trip over /voice/ws (docs/voice-call.md,
+    "Moshi mode"). Streams the synthesized turn to the service as 16 kHz
+    PCM16 frames; while the session is live the MoshiBridge forwards every
+    frame to moshi and moshi's reply streams back as small 24 kHz WAV
+    binary frames (no STT/LLM/TTS turn — the "end" gets kind "live").
+
+    Returns "ok (...)" on success, else an error string. Needs the session
+    active + the window open + moshi ready (the caller checks all three).
+    """
+    import websockets  # in the voice image (uvicorn[standard] dependency)
+    ws_url = BASE.replace("http://", "ws://") + "/voice/ws"
+    if USER:
+        ws_url += f"?token={urllib.parse.quote(PASS)}"
+    try:
+        async with websockets.connect(ws_url, max_size=None, open_timeout=10) as ws:
+            init = json.loads(await ws.recv())
+            if init.get("type") != "status":
+                return f"ws init: {init}"
+            await ws.send(json.dumps({"type": "start", "sampleRate": 16000}))
+
+            # The turn as 16 kHz PCM16 (edge-tts is 24 kHz — resample).
+            wav = await synth_wav(TURN_TEXT)
+            data, sr = sf.read(io.BytesIO(wav), dtype="float64")
+            if sr != 16000:
+                n = int(len(data) * 16000 / sr)
+                data = np.interp(
+                    np.linspace(0, len(data) - 1, n), np.arange(len(data)), data
+                ).astype(np.float32)
+            pcm16 = (np.clip(data, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+
+            got_audio = 0
+            read_err = ""
+
+            async def drain():
+                nonlocal got_audio, read_err
+                while True:
+                    try:
+                        msg = await ws.recv()
+                    except websockets.ConnectionClosed:
+                        return
+                    if isinstance(msg, (bytes, bytearray)):
+                        got_audio += len(msg)
+                    else:
+                        d = json.loads(msg)
+                        if d.get("type") == "error":
+                            read_err = str(d.get("message", d))
+                            return
+
+            drain_task = asyncio.create_task(drain())
+            try:
+                # Stream at real-time pace: 100 ms of audio per 100 ms.
+                for i in range(0, len(pcm16), 3200):
+                    await ws.send(pcm16[i:i + 3200])
+                    await asyncio.sleep(0.1)
+                await ws.send(json.dumps({"type": "end"}))
+                # Moshi answers in a couple of seconds and speaks a few more;
+                # give it time while the drain collects the reply.
+                await asyncio.sleep(12)
+            finally:
+                drain_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await drain_task
+    except Exception as e:
+        return f"ws: {e}"
+    if read_err:
+        return f"ws error: {read_err}"
+    if got_audio < 2000:
+        return f"only {got_audio} bytes of audio back (want a spoken reply)"
+    return f"ok ({got_audio} bytes of 24 kHz WAV audio back from moshi)"
 
 
 async def main() -> int:
@@ -157,8 +248,44 @@ async def main() -> int:
                 )
             else:
                 log(f"Window open, call active: {json.dumps(s)}")
+                if CALL_ENGINE == "moshi":
+                    # moshi readiness: any 2xx on / (it has no /health
+                    # endpoint — same signal jarvis-swap's wait_http uses).
+                    # jarvis-swap already waited for this before the window
+                    # reported open, so this is a fast confirmation: if moshi
+                    # is not up here, the turns would silently route around
+                    # it, which is exactly what this check exists to catch.
+                    log(f"Checking moshi ready at {MOSHI_URL}/ ...")
+                    mcode, merr = 0, ""
+                    deadline = time.monotonic() + MOSHI_READY_TIMEOUT_S
+                    while time.monotonic() < deadline:
+                        try:
+                            mr = await client.get(MOSHI_URL + "/", timeout=10.0)
+                            if mr.status_code < 400:
+                                mcode = mr.status_code
+                                break
+                            merr = f"HTTP {mr.status_code}"
+                        except Exception as e:
+                            merr = str(e)
+                        await asyncio.sleep(2)
+                    if mcode:
+                        log(f"moshi ready (HTTP {mcode} on {MOSHI_URL}/)")
+                    else:
+                        failures.append(
+                            f"moshi: not ready within {MOSHI_READY_TIMEOUT_S}s "
+                            f"({merr})"
+                        )
 
             if not failures:
+                if CALL_ENGINE == "moshi":
+                    # -- 2.5 live round-trip over /voice/ws -------------------
+                    log("Moshi live round-trip over /voice/ws: " + TURN_TEXT)
+                    rt = await moshi_round_trip()
+                    if rt.startswith("ok"):
+                        log("Moshi live round-trip: " + rt)
+                    else:
+                        failures.append(f"moshi live round-trip: {rt}")
+
                 # -- 3. one normal turn --------------------------------------
                 log("Turn: " + TURN_TEXT)
                 r = await post_voice(client, await synth_wav(TURN_TEXT))

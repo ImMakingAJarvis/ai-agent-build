@@ -28,6 +28,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewcfg"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewmerge"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewstate"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewturn"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewsweep"
@@ -94,6 +95,20 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// The merge listener: when a PR merges into main the merge counts as
+	// the review approval — settle the record and wake the parked author
+	// (internal/reviewmerge). It runs beside the five-minute loop; a dial
+	// failure is fatal (the container restarts), the same contract as
+	// cmd/repo-refresh-listener.
+	settler := reviewmerge.Settler{Dir: *dir, Store: store, Now: time.Now}
+	if !*once {
+		go func() {
+			if err := runMergeListener(ctx, settler); err != nil && ctx.Err() == nil {
+				log.Fatalf("review-sweep: merge listener: %v", err)
+			}
+		}()
+	}
 
 	if *once {
 		if err := sweep.Once(ctx); err != nil {

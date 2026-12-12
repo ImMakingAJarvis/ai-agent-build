@@ -31,6 +31,10 @@ background (the highest non-empty queue is always unpaused). Text jobs
 run on the model `pickModel` chooses; `image` messages become photo-tagged
 agent jobs; `plan_epic`/`replan_epic` jobs run the Plan → Decompose →
 Review pipeline (`prompts/`, `config/models.yaml`) and deliver to Plane.
+Planning chat on a local engine is pinned to the reserved chat slot
+(`CHAT_SLOT_ID`, default 1) via `planworker.ClientEngine` →
+`models.Client.ChatSlot` — the work slot stays clear for the build
+round (docs/runtime/engine-callers.md).
 A decompose (or review) reply whose task descriptions are under 200
 characters or only point at the plan ("Job 2a of the plan") is rejected
 and retried (`planworker.CheckDescriptions`): every task card carries its
@@ -53,6 +57,13 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 - Mounts the repo's `config/`, `prompts/` and the repo itself read-only,
   plus the brain key file at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
+- The registry may also carry the optional M6.1 fields `load_seconds`,
+  `capabilities`, `arch`, `kv_type`, `tool_protocol` and `start`/`stop`;
+  start/stop are the commands the runtime's suspend/resume (M6.2) will run.
+- The v2 capability envelope carries an optional `post_step` field
+  (card m6-5f): a shell command the worker runs in the request's
+  `out_dir` after the main step succeeds — the semantics live in
+  docs/event-driven.md, "Capability envelope (v2)".
 - Brave web search access (job chat-1796887801-645f): `BRAVE_API_KEY`
   arrives via `env_file: agent.env` (a mirror of the dashboard secret
   `Brave-API-key`, picked up on the next container recreate), and the

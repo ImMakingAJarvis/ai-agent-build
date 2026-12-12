@@ -1,0 +1,14 @@
+[Unit]
+Description=Jarvis worktree sweep — release finished jobs' per-job trees (shared mainline J6)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=agent
+Group=agent
+Environment=HOME=/home/agent
+# DRY=1 here to log without releasing; the timer runs the real sweep.
+# Environment=DRY=1
+ExecStart=/usr/local/bin/jarvis-worktree-prune
+TimeoutStartSec=30min

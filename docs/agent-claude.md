@@ -116,7 +116,7 @@ contradicts the snapshot, or while debugging a specific failure.
 
 Stable facts (trust them; re-verify only when a job says otherwise):
 - **Brain**: Qwen3.8-27B Q4_K_M (27.3B, 15.3 GiB), llama.cpp in the
-  `jarvis-engine` container, port **11434**, 128K ctx. Holds ~18.5 GB of
+  `jarvis-engine` container, port **11434**, 256K ctx. Holds ~18.5 GB of
   the 4090's 24.5 GB at idle → ~6 GB free; 1.5–2.7 GB free while it is
   in a conversation. This engine is serving this conversation — never
   stop or kill it (the round brief explains why and what to do when a
@@ -348,6 +348,21 @@ a note is searchable this session rather than after the 15-minute reindex.
 Search the graph (above) before grepping the filesystem for prior work.
 See `docs/agent-notes.md` for the full how-it-works.
 
+### Point at notes with a link, never a bare "see notes"
+
+When a job's outcome, a Discord note or a board comment refers to notes,
+paste the URL:
+
+    jarvis-notes link agent-2026-12-12.md "00:55 ELR-80 B3 after Gate A"
+    # -> http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md#00-55-...
+
+The dashboard serves the notes tree at `/notes` (read-only mount of the
+live checkout), every heading carries an `id`, and `jarvis-notes link`
+prints the matching URL — for a file, for a section, or for the index
+with no argument. Nathan reads these on his phone; "See notes." sends him
+looking through directories. (Nathan, 2026-12-12, on the ELR-80 blocked
+message.)
+
 ### Never commit note files in a job's PR (prevents merge conflicts)
 
 The note files — `notes/agent/done.md`, `notes/agent/system.md`,
@@ -431,7 +446,7 @@ CONFLICTING and had to be reworked.)
 
 ## Context window guard — what the block means
 
-Local-brain rounds run inside the engine's fixed window (128K brain,
+Local-brain rounds run inside the engine's fixed window (256K brain,
 32K iGPU). A PreToolUse hook
 (`scripts/context-guard-hook.sh`, `docs/context-window.md`) measures
 the real prompt size before every tool call. At ≥65% and ≥75% of the

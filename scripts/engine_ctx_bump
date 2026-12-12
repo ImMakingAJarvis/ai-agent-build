@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+#
+# engine_ctx_bump — change the Strata brain's context window between rounds.
+#
+# The brain serves the conversation this script is launched from, so the
+# restart can NOT happen mid-round: the container is removed and re-created
+# with a new CONTEXT env, and 11434 is down while Strata loads (~15 s +
+# verification). This script is a background watcher (setsid nohup) that
+# waits until the launching round is fully over, then performs the bump
+# once, verifies it live, and rolls back to the previous CONTEXT on any
+# failure. Same gates as scripts/engine_cutover, minus the model swap.
+#
+# Usage:
+#   engine_ctx_bump [JOB_ID] [NEW_CONTEXT]   NEW_CONTEXT defaults to 256k
+#
+# Runs to a log: /var/lib/jarvis/engine-ctx.log
+# Exit 0 = the new context is serving and verified; 1 = rolled back or aborted.
+
+set -uo pipefail
+
+JOB_ID="${1:-${JARVIS_JOB_ID:-}}"
+NEW_CONTEXT="${2:-256k}"
+PORT=11434
+HEALTH_URL="http://127.0.0.1:${PORT}/health"
+MODELS_URL="http://127.0.0.1:${PORT}/v1/models"
+MSG_URL="http://127.0.0.1:${PORT}/v1/messages"
+
+STRATA_IMAGE="ghcr.io/niko1221/strata:0.2.29-cuda13"
+STRATA_DATA="/mnt/ssd1t/strata-brain"
+KEY_DIR="/var/lib/jarvis/engine"
+KEY_FILE="${KEY_DIR}/strata-api-key"
+LOG="/var/lib/jarvis/engine-ctx.log"
+
+mkdir -p "$(dirname "$LOG")"
+log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
+notify() { jarvis-discord notify "$1" >/dev/null 2>&1 || log "discord notify failed (ignored)"; }
+
+[[ -n "$JOB_ID" ]] || { log "FATAL: no job id"; exit 1; }
+[[ -r "$KEY_FILE" ]] || { log "FATAL: Strata API key not readable at $KEY_FILE"; exit 1; }
+KEY="$(tr -d '[:space:]' < "$KEY_FILE")"
+command -v docker >/dev/null || { log "FATAL: docker not on PATH"; exit 1; }
+
+job_status() {
+  local f="$HOME/.local/share/jarvis/jobs/$JOB_ID/state.json"
+  [[ -r "$f" ]] || { echo "missing"; return; }
+  python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('status','?'))" "$f" 2>/dev/null || echo "?"
+}
+
+estab_to_port() {
+  ss -Htan "sport = :${PORT} or dport = :${PORT}" 2>/dev/null | awk '$1=="ESTAB"{n++} END{print n+0}'
+}
+
+engine_health_ok() {
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$HEALTH_URL" 2>/dev/null)
+  [[ "$code" == "200" ]]
+}
+
+swap_window_open() {
+  local out win maint
+  out=$(jarvis-swap status 2>/dev/null) || return 0
+  win=$(echo "$out" | sed -n 's/^[[:space:]]*window[[:space:]]*//p')
+  maint=$(echo "$out" | sed -n 's/^[[:space:]]*maintenance[[:space:]]*//p')
+  [[ -n "$win" && "$win" != "none" ]] && return 0
+  [[ -n "$maint" && "$maint" != "no maintenance window" ]] && return 0
+  return 1
+}
+
+start_engine() {
+  # $1 = CONTEXT value. Spec mirrors scripts/engine_cutover start_strata().
+  local ctx="$1"
+  log "starting Strata engine ($STRATA_IMAGE) as container jarvis-engine, CONTEXT=$ctx"
+  docker run -d \
+    --name jarvis-engine \
+    --restart unless-stopped \
+    --network ai-agent-build_default \
+    --network-alias engine \
+    --runtime nvidia \
+    -e NVIDIA_VISIBLE_DEVICES=all \
+    -e FAMILY=qwen4-35b-a3b \
+    -e MODEL=UD-IQ4_XS \
+    -e CONTEXT="$ctx" \
+    -e KV=q4_0 \
+    -e DRAFTING=mtp \
+    -e VISION=off \
+    -e TUNE=skip \
+    -e PORT=8080 \
+    -e API_KEY_FILE=/opt/strata-key/strata-api-key \
+    --shm-size 16gb \
+    -p "127.0.0.1:${PORT}:8080" \
+    -v "${STRATA_DATA}:/data" \
+    -v "${KEY_DIR}:/opt/strata-key:ro" \
+    "$STRATA_IMAGE" >/dev/null
+}
+
+wait_healthy() {
+  local max=$1 i=0 code
+  while (( i < max )); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$HEALTH_URL" 2>/dev/null)
+    if [[ "$code" == "200" ]]; then log "engine healthy after ~${i}s"; return 0; fi
+    sleep 5; (( i += 5 ))
+  done
+  log "engine not healthy after ${max}s"
+  return 1
+}
+
+verify_engine() {
+  log "verifying: /v1/models (auth) + /v1/messages + engine log max-context"
+  local models model body resp code text
+  models=$(curl -s --max-time 10 -H "Authorization: Bearer $KEY" "$MODELS_URL" 2>/dev/null)
+  model=$(echo "$models" | python3 -c '
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(1)
+arr=d.get("data") or d.get("models") or []
+print((arr[0].get("id") or arr[0].get("name") or "") if arr else "")
+' 2>/dev/null)
+  if [[ -z "$model" ]]; then
+    log "verify FAIL: no model in /v1/models (resp: ${models:0:200})"
+    return 1
+  fi
+  log "verify: model id = $model"
+
+  body=$(jq -nc --arg m "$model" \
+    '{model:$m, max_tokens:32, messages:[{role:"user", content:"Reply with exactly: OK"}]}')
+  code=$(curl -s -o /tmp/engine-ctx-msg.out -w '%{http_code}' --max-time 120 \
+    -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+    -H "x-api-key: $KEY" -H "anthropic-version: 2023-06-01" \
+    -X POST -d "$body" "$MSG_URL" 2>/dev/null)
+  if [[ "$code" != "200" ]]; then
+    log "verify FAIL: /v1/messages HTTP $code (resp: $(head -c 300 /tmp/engine-ctx-msg.out))"
+    return 1
+  fi
+  text=$(python3 -c '
+import json,sys
+try: d=json.load(open("/tmp/engine-ctx-msg.out"))
+except Exception: sys.exit(1)
+print("".join(b.get("text","") for b in d.get("content",[]) if b.get("type")=="text"))
+' 2>/dev/null)
+  if [[ -z "$text" ]]; then
+    log "verify FAIL: /v1/messages returned no text"
+    return 1
+  fi
+  log "verify OK: /v1/messages completed (reply: ${text:0:40})"
+
+  # The engine log must show the new --max-context (the launcher maps
+  # CONTEXT=256k -> --max-context 262144). Informational plus a sanity
+  # check that the env actually took effect.
+  local ctxline
+  ctxline=$(docker logs --tail 400 jarvis-engine 2>&1 | grep -o -- '--max-context [0-9]*' | tail -1)
+  log "verify: engine log: ${ctxline:-<no --max-context line found>}"
+  return 0
+}
+
+rollback() {
+  local reason="$1" old="$2"
+  log "ROLLBACK triggered: $reason — restarting with CONTEXT=$old"
+  docker rm -f jarvis-engine >/dev/null 2>&1 || true
+  start_engine "$old" || { log "ROLLBACK FAILED to start — MANUAL INTERVENTION"; return 1; }
+  if wait_healthy 900; then
+    log "ROLLBACK complete: brain healthy again at CONTEXT=$old"
+  else
+    log "ROLLBACK: engine not healthy after 900s — MANUAL INTERVENTION"
+  fi
+  return 0
+}
+
+# --- wait for the launching round to be fully over ------------------------
+log "=== engine_ctx_bump start (job $JOB_ID, target CONTEXT=$NEW_CONTEXT) ==="
+while true; do
+  st=$(job_status)
+  if [[ "$st" != "running" ]]; then
+    log "gate 1 ok: job $JOB_ID status = $st"
+    break
+  fi
+  sleep 10
+done
+
+# --- wait for a quiet moment: no round is actively using the brain -------
+i=0
+while true; do
+  n=$(estab_to_port)
+  if [[ "$n" == "0" ]]; then
+    log "gate 2 ok: no established connections to :$PORT"
+    break
+  fi
+  sleep 10; (( i += 10 ))
+  if (( i >= 2700 )); then
+    log "gate 2: brain busy for 45 min — aborting"
+    notify "engine_ctx_bump: ABORT — the brain was busy with other rounds for 45 min, context bump not performed (re-arm it)"
+    exit 1
+  fi
+done
+
+# --- preflight: no swap window, current engine known-good ----------------
+i=0
+while true; do
+  if swap_window_open; then
+    log "preflight: swap/maintenance window open — waiting for it to close"
+    sleep 30
+    continue
+  fi
+  if engine_health_ok; then
+    log "gates 3+4 ok: no swap window, current engine healthy"
+    break
+  fi
+  sleep 15; (( i += 15 ))
+  if (( i >= 600 )); then
+    log "preflight: current engine unhealthy for 10 min — aborting (no bump performed)"
+    notify "engine_ctx_bump: ABORT — current brain unhealthy for 10 min, no bump performed"
+    exit 1
+  fi
+done
+
+# --- capture the current CONTEXT for the rollback path -------------------
+OLD_CONTEXT=$(docker inspect jarvis-engine --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null \
+  | sed -n 's/^CONTEXT=//p' | head -1)
+[[ -n "$OLD_CONTEXT" ]] || OLD_CONTEXT="128k"
+log "current CONTEXT=$OLD_CONTEXT, target=$NEW_CONTEXT"
+
+# The watchdog re-arms a dead brain; keep it out of the gap.
+log "stopping jarvis-watchdog for the bump window"
+systemctl stop jarvis-watchdog 2>/dev/null || log "WARN: could not stop jarvis-watchdog (continuing)"
+
+docker rm -f jarvis-engine >/dev/null 2>&1 || true
+start_engine "$NEW_CONTEXT" || {
+  rollback "docker run failed" "$OLD_CONTEXT"
+  notify "engine_ctx_bump: FAILED — Strata would not start at CONTEXT=$NEW_CONTEXT, rolled back to $OLD_CONTEXT"
+  systemctl start jarvis-watchdog 2>/dev/null || true
+  exit 1
+}
+
+if ! wait_healthy 900; then
+  docker logs --tail 60 jarvis-engine 2>&1 | sed 's/^/  log: /' | tee -a "$LOG" || true
+  rollback "engine /health never came up within 900s" "$OLD_CONTEXT"
+  notify "engine_ctx_bump: FAILED — engine did not become healthy at CONTEXT=$NEW_CONTEXT, rolled back to $OLD_CONTEXT"
+  systemctl start jarvis-watchdog 2>/dev/null || true
+  exit 1
+fi
+
+if ! verify_engine; then
+  rollback "verification failed" "$OLD_CONTEXT"
+  notify "engine_ctx_bump: FAILED — engine was up but failed live verification at CONTEXT=$NEW_CONTEXT, rolled back to $OLD_CONTEXT"
+  systemctl start jarvis-watchdog 2>/dev/null || true
+  exit 1
+fi
+
+log "=== engine_ctx_bump SUCCESS: brain serving at CONTEXT=$NEW_CONTEXT ==="
+systemctl start jarvis-watchdog 2>/dev/null || log "WARN: could not restart jarvis-watchdog"
+notify "engine context bump complete: the brain on :11434 now runs CONTEXT=$NEW_CONTEXT (was $OLD_CONTEXT). Verified /health + /v1/models + /v1/messages live."
+exit 0

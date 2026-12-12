@@ -6,13 +6,19 @@
 # prepare_audio()/resample_with_ffmpeg() resamples WAVs that are not already
 # 16 kHz mono (2026-11-18: voice 500'd with "No such file or directory:
 # 'ffmpeg'" because the slim image shipped without it).
+# sphn + websockets are the MoshiBridge's stack (docs/voice-call.md,
+# "Moshi mode"): opus encode/decode of the /api/chat stream (sphn — the same
+# codec path as Moshi's own clients; a cp314 manylinux wheel, so plain pip
+# works) and the WebSocket client to moshi:8998. websockets is also an
+# uvicorn[standard] dependency; it is named here so the bridge does not
+# depend on an extra's internals.
 FROM python:3.14-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir \
     fastapi "uvicorn[standard]" faster-whisper edge-tts \
-    soundfile numpy httpx pydantic python-multipart
+    soundfile numpy httpx pydantic python-multipart sphn websockets
 USER 1001:1001
 WORKDIR /opt/jarvis-voice
 # No ENTRYPOINT: docker-compose.yml passes the full command, so an entrypoint

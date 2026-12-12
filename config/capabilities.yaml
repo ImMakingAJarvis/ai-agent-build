@@ -58,8 +58,13 @@ capabilities:
         idle_s: 300      # the coprocess is unloaded after 5 min idle
       - location: cpu
         model: qwen3-vl-8b
-        vram_mb: 580     # measured residual CUDA-context floor (--n-gpu-layers 0
-                         # --no-mmproj-offload; the 2B's was 488 — bench)
+        vram_mb: 0       # the ledger DENIES any VRAM request on a RAM-only
+                         # device (internal/resources) — a nonzero floor here
+                         # denied the worker's lease forever (observed
+                         # 2026-12-12 while the gpu placement waited for free
+                         # VRAM). The bench's residual CUDA-context floor
+                         # (580 MB, --n-gpu-layers 0 --no-mmproj-offload) is
+                         # accounted in ram_mb instead.
         ram_mb: 6144     # 8B Q4 + F16 mmproj + KV, host-resident
         needs_brain_out: false
         start: ""
@@ -136,8 +141,10 @@ capabilities:
         idle_s: 300      # the coprocess is unloaded after 5 min idle
       - location: cpu
         model: qwen2.5-7b-instruct
-        vram_mb: 658    # measured residual CUDA-context floor
-                        # (--n-gpu-layers 0; the 2B VLM's was 488)
+        vram_mb: 0       # same ledger contract as image.describe@cpu: any
+                         # VRAM request on a RAM-only device is denied, so the
+                         # residual CUDA-context floor (658 MB bench,
+                         # --n-gpu-layers 0) belongs in ram_mb.
         ram_mb: 5120    # 7B Q4 weights (mmap-backed) + 8K KV + buffers
         needs_brain_out: false
         start: ""

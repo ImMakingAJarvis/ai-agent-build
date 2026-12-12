@@ -30,7 +30,9 @@ Where every change lands as a PR. The agent authenticates as a GitHub App
 ## Deploy
 
 Not deployed from this repo. CI: only `.github/workflows/reel-ci.yml`
-(for `reel/**`) — the root module has no CI.
+(for `reel/**`) — build, vet, lint, tests with a coverage profile,
+OpenAPI spec validation, a contract test against the running server,
+and a Docker image build (ODO-43); the root module has no CI.
 
 ## Verify live
 

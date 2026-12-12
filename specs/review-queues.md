@@ -19,7 +19,9 @@ depends_on:
   - to: discord
     why: "the sweep's end of day digest (review-sweep only)"
   - to: github
-    why: "worktrees, commits and pushes on the PR branch (reviewers only)"
+    why: "pushes the PR branch from the review worktree (reviewers only)"
+  - to: jarvis-worktree
+    why: "review worktrees are cut from its bare mirror /var/lib/jarvis/repos/ai-agent-build.git (J4), mounted rw into the reviewer containers"
 ---
 
 ## Purpose
@@ -30,15 +32,28 @@ review pull requests off `review.sonnet`, `review.opus`, `review.fable`
 (prefetch 1, manual ack, nack without requeue on error). `review-sweep`
 runs the five-minute check: it walks the review records, revives a
 missing review or author job, and at 18:00 Los Angeles sends the end of
-day digest. CPU-only on purpose — a reviewer must never load the 27B
+day digest. `review-sweep` also runs the **merge listener**
+(`cmd/review-sweep/mergelistener.go`, queue `review-merge-github` bound
+to `github.pull_request` on the `events` exchange): when a PR merges
+into main, the merge counts as the review approval (Nathan,
+2026-12-12) — `internal/reviewmerge` settles the PR's review record
+(`settled_at`/`settled_by` on `pr-<n>.json`, so the five-minute check
+never revives a merged PR) and records the PR's review corr
+(`rev-<pr>-…`) as a merge-as-approval result on any waiting author job,
+waking it exactly as a reviewer answer would. CPU-only on purpose — a reviewer must never load the 27B
 onto the 4090; `TestComposeReviewNoGPU` in cmd/review-worker fails if a
 review service block in docker-compose.yml gains a GPU.
 
 ## Interfaces
 
-- No listeners. Reviewers consume their queue; the sweep publishes jobs
-  (same publisher as the review request path) and appends revival log
-  lines.
+- Reviewers consume their queue; the sweep publishes jobs (same
+  publisher as the review request path) and appends revival log lines.
+- The sweep's merge listener consumes `github.pull_request`
+  (action=closed, merged=true, base=main) from the `events` exchange —
+  the stream `cmd/github-bridge` publishes and
+  `cmd/repo-refresh-listener` consumes for refreshes. It settles review
+  records and wakes parked authors (`internal/reviewmerge`); it never
+  runs a model.
 - `rev-seed` is the one-shot seeder for the REV Plane board; re-runs
   match the `plan-task: <id>` marker in a card's description and do not
   create second cards.
@@ -50,8 +65,13 @@ review service block in docker-compose.yml gains a GPU.
 - `agent.env` (env_file): `ANTHROPIC_API_KEY`, the `PLANE_*` set.
   `review-sweep` also loads `discord.env` (`DISCORD_BOT_TOKEN`,
   `DISCORD_OWNER_ID`) — it reads the token from the environment.
-- `RABBITMQ_URL`, `REVIEW_REPO=/repo`, `REVIEW_WORKTREE_BASE=/worktrees`
-  (reviewers); `JARVIS_REVIEW_CFG=/config/review.yaml` (sweep).
+- `RABBITMQ_URL`, `REVIEW_WORKTREE_BASE=/worktrees` (reviewers);
+  `REVIEW_REPO=/var/lib/jarvis/repos/ai-agent-build.git` — the shared
+  mainline store's bare mirror (J4); the binary defaults to the same
+  path even without the env var. The checkout is no longer mounted into
+  the reviewer containers; `/var/lib/jarvis/repos` is (rw: `git worktree
+  add` writes the registration and the local branch into the mirror).
+  `JARVIS_REVIEW_CFG=/config/review.yaml` (sweep).
 - Per-model Plane keys live in the local secrets store
   (`reviewplane.KeyName`, `~/.local/share/jarvis/secrets`).
 - The fable model id defaults to claude-fable-5-1; `AGENT_FABLE_MODEL`
@@ -63,9 +83,20 @@ review service block in docker-compose.yml gains a GPU.
   (`pr-<n>.json`); a revival line in the log is a bug, not noise to
   delete.
 - Worktrees: `/var/lib/jarvis/review-worktrees` (host dir, safe to clean
-  between reviews) plus git worktree metadata under the repo's
-  `.git/worktrees`.
-- The sweep reads the agent job store `~/.local/share/jarvis/jobs`.
+  between reviews) plus git worktree metadata under the store mirror
+  (`/var/lib/jarvis/repos/ai-agent-build.git/worktrees`). Deliberately
+  NOT under the store's trees root `/var/lib/jarvis/trees`: review
+  worktrees are throwaways keyed by PR number (`pr-<n>`), while that
+  root belongs to worktreestore's instance-id lifecycle — including an
+  age-based `Prune` that could sweep a review mid-flight. Only the
+  mirror is shared.
+- The sweep reads the agent job store `~/.local/share/jarvis/jobs` and
+  the merge listener writes to it: `RecordResult` (results sidecar +
+  continuation refs) and `Wake` for jobs parked on a merged PR's review
+  corr.
+- A settled review record (`settled_at` non-empty) is the audit trail of
+  a merge-without-review; the sweep skips it entirely — no revival, no
+  ask. A new review request for the same PR clears the settlement.
 
 ## Deploy
 
@@ -83,10 +114,21 @@ shows an empty `HostConfig.DeviceRequests` on all four containers.
     docker inspect jarvis-review-sonnet jarvis-review-opus jarvis-review-fable jarvis-review-sweep \
       --format '{{.Name}} {{json .HostConfig.DeviceRequests}}'   # all []
 
-A quiet `review-sweep` logs nothing; a `review-sweep: pass:` line is an
-error, and the 18:00 digest on Discord is the pass it was waiting for.
+A quiet `review-sweep` logs nothing beyond the startup line
+`review-sweep: merge listener ready (queue review-merge-github)`; a
+`review-sweep: pass:` line is an error, and the 18:00 digest on Discord
+is the pass it was waiting for. Merge handling is verified by watching
+`docker logs jarvis-review-sweep` for a
+`merge listener: PR <n> merged — review settled` line after a real
+merge, and by the record's `settled_at` field.
 
 ## Failure modes
 
+- Merge listener: a RabbitMQ dial failure at startup is fatal — the
+  container restarts (`restart: always`) and retries; unparseable event
+  bodies are rejected without requeue; a settle failure requeues the
+  event. A missed event leaves the record live and the author parked on
+  its 2h deadline — the five-minute check still revives per the old
+  table, so a missed merge is visible as revivals for a merged PR.
 - None yet: the services are defined but not brought up as of
   2026-11-19 (plan job 12 defers `docker compose up` to the merge).

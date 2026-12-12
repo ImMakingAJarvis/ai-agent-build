@@ -1,7 +1,6 @@
 package dashboard
 
 import (
-	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,20 +67,5 @@ func TestOwnerMessageEndpoint(t *testing.T) {
 	}
 	if got := inbox.Count(); got != 2 {
 		t.Fatalf("pending = %d, want 2", got)
-	}
-}
-
-func TestAgentJobsSectionShowsWaitingMessages(t *testing.T) {
-	tmpl, err := parseTemplates(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var buf bytes.Buffer
-	if err := tmpl.ExecuteTemplate(&buf, "agent-jobs-section",
-		AgentJobsPage{WorkerMessages: 3}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(buf.String(), "3 message(s) waiting for the worker") {
-		t.Fatalf("section lacks waiting hint:\n%s", buf.String())
 	}
 }

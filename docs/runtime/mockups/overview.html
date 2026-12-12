@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Runtime overview (mock-up)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="mock.css"></head><body>
+<header><h1>Runtime overview</h1>
+<nav><a href="overview.html">Overview</a><a href="waiting.html">Waiting for Nathan</a></nav>
+<span class="stamp">MOCK-UP, sample data &middot; as of <time datetime="2026-11-28T22:46:22-08:00">Nov 28, 10:46 PM</time></span></header>
+<main>
+<section id="slot"><h2>Slots</h2><div class="slots">
+<div class="slot"><div class="n">Slot 0 &middot; chat</div><div class="job">chat-1793154320-3d8d</div><div>41.2K / 64K tokens</div><div class="bar"><i style="width:64%"></i></div><div class="note">running since <time datetime="2026-11-28T22:31:05-08:00">10:31 PM</time></div></div>
+<div class="slot"><div class="n">Slot 1 &middot; work</div><div class="job">elr-m4-7a-gate-b-check</div><div>48.8K / 64K tokens</div><div class="bar"><i style="width:76%"></i></div><div class="note">running since <time datetime="2026-11-28T22:40:12-08:00">10:40 PM</time></div></div>
+<div class="slot idle"><div class="n">Slot 2 &middot; work</div><div class="job">idle</div><div>0 / 64K tokens</div><div class="bar"><i style="width:0"></i></div></div>
+</div></section>
+<section id="waiting"><h2>Waiting, by reason</h2><div class="counts">
+<div><b>3</b>operation</div><div><b>2</b>approval</div><div><b>1</b>model</div><div><b>4</b>child</div><div><b>1</b>user</div>
+</div><p class="note"><a href="waiting.html" style="color:inherit">See each task on the waiting page</a></p></section>
+<div class="cols">
+<section id="next"><h2>Next five ready</h2><table>
+<tr><th>#</th><th>Task</th><th>Class</th><th class="num">Priority</th></tr>
+<tr><td>1</td><td class="mono">elr-m4-8b-overview-page</td><td>build</td><td class="num">60</td></tr>
+<tr><td>2</td><td class="mono">elr-m4-8c-waiting-page</td><td>build</td><td class="num">60</td></tr>
+<tr><td>3</td><td class="mono">rac-gates-3</td><td>fix</td><td class="num">50</td></tr>
+<tr><td>4</td><td class="mono">think-gate-2</td><td>think</td><td class="num">30</td></tr>
+<tr><td>5</td><td class="mono">voice-stream-4</td><td>build</td><td class="num">30</td></tr>
+</table></section>
+<section id="models"><h2>Loaded models</h2><table>
+<tr><th>Engine</th><th>Model</th><th class="num">Ctx</th><th>Health</th></tr>
+<tr><td>brain :11434</td><td>Qwen3.8-27B Q4_K_M</td><td class="num">128K</td><td><span class="tag ok">ok</span></td></tr>
+<tr><td>iGPU :11435</td><td>Qwen2.5-3B Q4_K_M</td><td class="num">32K</td><td><span class="tag ok">ok</span></td></tr>
+</table><p class="note">GPU 19.6 / 24.0 GB</p></section>
+</div>
+<section id="alerts"><h2>Alerts</h2>
+<div class="alert bad">Job <span class="mono">rac-camera-2</span> failed 3 times; parked <time datetime="2026-11-28T21:10:00-08:00">9:10 PM</time></div>
+<div class="alert">Disk budget: 212 GiB free of 915 GiB</div>
+</section>
+</main></body></html>

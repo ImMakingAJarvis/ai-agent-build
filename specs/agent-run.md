@@ -6,6 +6,7 @@ group: agent
 kind: host-service
 status: active
 units: [agent-run.service]
+restart: manual
 binaries: [scripts/agent-run, scripts/agent-local, scripts/agent-resume, scripts/agent-reboot, scripts/agent-run-restart, scripts/install_agent_run.sh, scripts/notes-stop-hook.sh, scripts/owner-message-hook.sh, scripts/brain-guard-hook.sh, scripts/context-guard-hook.sh, scripts/gh-pr-wait, scripts/jarvis-stack-status, scripts/install_claude_md.sh]
 ports: ["— (no listener)"]
 docs: [docs/agent-run.md, docs/agent-claude.md, docs/context-window.md, docs/nobrakes/safety.md]
@@ -36,6 +37,16 @@ uses the job spec's driver), and runs one Claude Code round through
 `jarvis-jobs run`. Each round prompt = the stage-3 brief for the driver +
 MACHINE SNAPSHOT + CAPABILITIES + MAILBOX + the job (plus CONTINUATION or
 RESUME blocks when the job was parked or preempted).
+Slot 0 is shared with the loop runtime until M5 (card ELR-118, M4.5c):
+while a local job this loop started is claimed or running with a live
+PID, loopd's scheduler idles over it — it claims nothing and starts no
+tick (`Store.LocalRunning` gates `Step`) — and the runtime hold marker
+(`specs/loopd.md`) is what marks the runtime's own unfinished work on
+the other side of the same slot. A dead-PID local job does not hold the
+slot, so a crashed round releases it. Failure mode from this side: a
+local job stuck running with a live PID starves the loop runtime —
+loopd idles forever rather than taking the engine away, so the stuck
+job must be finished or killed for runtime work to resume.
 
 ## Interfaces
 
@@ -45,7 +56,12 @@ RESUME blocks when the job was parked or preempted).
 - Drivers: `local` (brain), `igpu`, `sonnet`, `opus`, `superagent`.
   While `~/.config/jarvis/no-cloud` exists, the paid drivers are off:
   a sonnet/opus dispatch is remapped to `local` with a Discord note,
-  and the supervised "Who runs it?" question hides the Sonnet button.
+  and the supervised "Who runs it?" question hides the Sonnet/Opus
+  buttons.
+- Jobs tagged `igpu-direct` / `opus-direct` (queued by `!igpu` /
+  `!opus`/`!opusfix` in jarvis-chat) are dispatched on their spec
+  driver without the "Who runs it?" question; the tag check runs
+  before the question, and full auto validates every spec driver.
 - Hooks in `.claude/settings.json`: notes Stop hook, owner-message hook
   (PreToolUse + Stop), brain-guard hook (PreToolUse, Bash),
   context-window guard hook (PreToolUse, all tools — measures the prompt
@@ -80,6 +96,30 @@ RESUME blocks when the job was parked or preempted).
   the paid drivers on the next iteration — no rebuild, and an
   `agent-run-restart` only matters for a question already on Discord.
 
+## Voice window
+
+The voice-call swap window (`for:["voice"]`) is owned by resourced's tick
+policy, like the photo window: the voice service's call session opens it
+(`POST /window/voice`) and closes it (goodbye / 5-min idle / 60-min max,
+`DELETE /window/voice`) — never from a round, never by hand
+(`specs/voice.md`, "Voice call window"). Consequences for the loop:
+
+- A local (brain) round may never open the window: `jarvis-swap` aborts a
+  swap while a local job is running (round guard), so the end-to-end
+  voice test (`scripts/voice_session_test.py`) runs as an **igpu**-driver
+  job — igpu rounds run on the iGPU helper and do not use the brain, so
+  the window may open while one is in flight.
+- While the window is open, the brain is down: `jarvis-jobs next` skips
+  local jobs through it (photo jobs are exempt, local jobs wait), and
+  resourced's tick holds the voice window (the queue/drain policy never
+  closes it) and keeps its ~17.5 GB GPU lease until the session
+  releases it.
+- `jarvis-stack-status` reports a `Voice:` line — the moshi container's
+  state and readiness (host :8124, any 2xx on /) plus the selected
+  engine (`VOICE_CALL_ENGINE` in `~/.config/jarvis/local.env`, the same
+  file jarvis-swap and the voice service read: moshi = the full-duplex
+  model, brain = the legacy engine-voice 27B).
+
 ## Data
 
 - Log: `~/.local/state/jarvis/agent.log`.
@@ -88,15 +128,30 @@ RESUME blocks when the job was parked or preempted).
 - Context window: `~/.local/state/jarvis/context-window.json` (last
   measurement by the context-guard hook; read by `jarvis-stack-status`)
   and `context-window.log` (throttled history, rotates at 500 KB).
+- Per-job worktrees (J5): `/var/lib/jarvis/trees/ai-agent-build/<job-id>`
+  (branch `jarvis/<job-id>`), from the bare mirror
+  `/var/lib/jarvis/repos/ai-agent-build.git` via the `jarvis-worktree`
+  CLI (`/usr/local/bin/jarvis-worktree get|release|prune`,
+  docs/shared-mainline-workers.md). Released when a job finishes done or
+  failed; notes are union-merged back into the live checkout first, then
+  restored/removed inside the tree so a notes-only tree releases without
+  `--force` (a tree with other uncommitted work stays for the pruner).
 
 ## Deploy
 
-    scripts/install_agent_run.sh      # installs agent-run, jarvis-swap, unit
-    agent-run-restart                 # the running loop keeps the OLD script until restarted
+    scripts/install_agent_run.sh      # installs agent-run, agent-local, agent-run-restart,
+                                      # jarvis-swap, the unit, and builds+installs jarvis-jobs
+    agent-run-restart                 # the running loop keeps the OLD script/binary until restarted
 
 A bash loop holds the old script's inode: installing a new script changes
-nothing until the service restarts (2026-11-06). Brief changes: re-write
-`~/.config/jarvis/stage3-*.txt` from `bootstrap.sh`.
+nothing until the service restarts (2026-11-06). The same holds for
+`jarvis-jobs`: the runner (J5 per-job worktrees, `internal/agentjob`) is
+built from the tree the installer runs in and installed atomically by
+`install_agent_run.sh`; it needs the Go toolchain on the install host.
+Brief changes: re-write `~/.config/jarvis/stage3-*.txt` from
+`bootstrap.sh`. To run rounds without trees (kill switch), export
+`JARVIS_NO_TREES=1` in a `systemd/agent-run.service.d/` drop-in and
+restart.
 
 ## Verify live
 
@@ -106,6 +161,11 @@ nothing until the service restarts (2026-11-06). Brief changes: re-write
 
 After a brief change, read the next round's `transcript.txt` head and
 confirm the new text is in the prompt.
+
+For a dispatched job: `ls /var/lib/jarvis/trees/ai-agent-build/` shows
+the running job's tree while it rounds; after it finishes, the tree is
+gone and `tail ~/.local/state/jarvis/agent.log | grep worktree` shows
+the release (or the fallback note if the CLI failed).
 
 ## Failure modes
 
@@ -146,3 +206,11 @@ confirm the new text is in the prompt.
   running-rounds check in `jarvis-swap` now take only the first line
   (`| head -1`): the resolved header `jarvis-jobs show` always prints
   before the body.
+- Tree cleanup is best effort by design: a failed `jarvis-worktree
+  release` (or a dirty tree) leaves the directory behind — the pruner
+  (`jarvis-worktree prune --older-than 48h`, J6) sweeps it; a failed
+  `jarvis-worktree get` logs `worktree:` to agent.log and the round runs
+  in the inherited cwd (the pre-J5 behaviour) rather than failing the
+  job. Notes written inside a tree are only safe because release copies
+  them back first — a `--force` release without copy-back would lose
+  them.

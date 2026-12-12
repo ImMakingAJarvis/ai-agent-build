@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Connections (mock-up)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="mock.css"></head><body>
+<header><h1>Connections</h1>
+<nav><a href="overview.html">Overview</a><a href="connections.html">Connections</a><a href="plugins.html">Plugins</a><a href="task.html">Task</a><a href="models.html">Models</a><a href="config.html">Config</a><a href="secrets.html">Secrets</a><a href="history.html">History</a><a href="waiting.html">Waiting</a></nav>
+<span class="stamp">MOCK-UP, sample data &middot; as of <time datetime="2026-12-09T18:05:12-08:00">Dec 9, 6:05 PM</time></span></header>
+<main>
+<section id="topology"><h2>Topology</h2>
+<div style="display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:center">
+<div style="display:grid;gap:8px">
+<div class="slot"><div class="n">engine</div><div class="job">brain 127.0.0.1:11434</div><div class="note"><span class="tag ok">connected</span> since <time datetime="2026-12-08T22:14:03-08:00">Dec 8, 10:14 PM</time></div></div>
+<div class="slot"><div class="n">workspace</div><div class="job">~/ai-agent-build</div><div class="note"><span class="tag ok">connected</span> branch epics/ELR-1</div></div>
+<div class="slot"><div class="n">job store</div><div class="job">state/loopd.db</div><div class="note"><span class="tag ok">connected</span> 1,026 finished jobs</div></div>
+</div>
+<div class="slot" style="text-align:center;min-width:140px"><div class="n">hub</div><div class="job">loopd</div><div class="note">127.0.0.1:9110</div></div>
+<div style="display:grid;gap:8px">
+<div class="slot"><div class="n">plugin</div><div class="job">discord</div><div class="note"><span class="tag ok">subscribed</span> subscriber <span class="mono">plg-discord</span></div></div>
+<div class="slot"><div class="n">plugin</div><div class="job">voice</div><div class="note"><span class="tag ok">subscribed</span> subscriber <span class="mono">plg-voice</span></div></div>
+<div class="slot"><div class="n">plugin</div><div class="job">board-sync</div><div class="note"><span class="tag warn">reconnecting</span> last event <time datetime="PT4M">4 min</time> ago</div></div>
+</div>
+</div>
+</section>
+<section id="edges"><h2>Edges</h2><table>
+<tr><th>From</th><th>To</th><th>Kind</th><th>Status</th><th>Last event</th></tr>
+<tr><td class="mono">loopd</td><td class="mono">engine</td><td>chat stream</td><td><span class="tag ok">ok</span></td><td><time datetime="2026-12-09T18:04:58-08:00">6:04:58 PM</time></td></tr>
+<tr><td class="mono">loopd</td><td class="mono">workspace</td><td>git</td><td><span class="tag ok">ok</span></td><td><time datetime="2026-12-09T17:52:10-08:00">5:52 PM</time></td></tr>
+<tr><td class="mono">loopd</td><td class="mono">job store</td><td>read/write</td><td><span class="tag ok">ok</span></td><td><time datetime="2026-12-09T18:05:02-08:00">6:05:02 PM</time></td></tr>
+<tr><td class="mono">plg-discord</td><td class="mono">loopd</td><td>sse subscriber</td><td><span class="tag ok">ok</span></td><td><time datetime="2026-12-09T18:04:41-08:00">6:04:41 PM</time></td></tr>
+<tr><td class="mono">plg-voice</td><td class="mono">loopd</td><td>sse subscriber</td><td><span class="tag ok">ok</span></td><td><time datetime="2026-12-09T18:03:17-08:00">6:03 PM</time></td></tr>
+<tr><td class="mono">plg-board-sync</td><td class="mono">loopd</td><td>sse subscriber</td><td><span class="tag warn">down</span></td><td><time datetime="PT4M">4 min</time> ago</td></tr>
+</table></section>
+</main></body></html>
