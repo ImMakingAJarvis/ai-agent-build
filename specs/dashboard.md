@@ -38,7 +38,8 @@ The queue site Nathan uses. Static shell + async sections: queue (bands,
 drag to reorder, edit, photo band), **Workers** (per-driver: what each model
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
-Talk box and Stop, machine panel (loaded models, swap window, VRAM), the
+Talk box and Stop, machine panel (loaded models, host RAM/load/disk, swap
+window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
 (`/improvements`), MoE benchmarks, and the **System map**
