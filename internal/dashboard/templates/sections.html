@@ -65,6 +65,13 @@
       <div class="model">{{ if .VRAM }}{{ divGB .VRAM.FreeMB }} / {{ divGB .VRAM.TotalMB }}{{ else }}—{{ end }}</div>
       <div class="label">{{ if .VRAM }}free / total GB · {{ printf "%.0f" .VRAM.PowerW }} W{{ else }}exporter down{{ end }}</div>
     </div>
+    {{- if .Host }}
+    <div class="machine-card">
+      <div class="name">Host</div>
+      <div class="model">{{ if .Host.RAMTotalGB }}{{ printf "%.1f" .Host.RAMAvailGB }} / {{ printf "%.1f" .Host.RAMTotalGB }}{{ else }}—{{ end }}</div>
+      <div class="label">{{ if .Host.RAMTotalGB }}GiB RAM avail / total · {{ end }}load {{ printf "%.2f" .Host.Load1 }} {{ printf "%.2f" .Host.Load5 }} {{ printf "%.2f" .Host.Load15 }}{{ if .Host.DiskTotalGB }} · disk {{ printf "%.0f" .Host.DiskFreeGB }} / {{ printf "%.0f" .Host.DiskTotalGB }} GiB free{{ end }}</div>
+    </div>
+    {{- end }}
     {{- if .Window }}
     <div class="machine-card machine-window{{ if .Window.Open }} machine-window-open{{ end }}">
       <div class="name">Swap window</div>
@@ -83,7 +90,7 @@
       <div class="meas-list">
         {{- range .Leases }}
         <div class="meas"><b>{{ .Device }}</b>:
-          {{- range $i, $l := .Leases }}{{ if $i }}<br>&nbsp;&nbsp;{{ end }}{{ $l.Holder }}{{ if $l.Capability }} ({{ $l.Capability }}){{ end }} · {{ divGB $l.VRAMMB }} GB · since {{ $l.Since }}{{ end }}
+          {{- range $i, $l := .Leases }}{{ if $i }}<br>&nbsp;&nbsp;{{ end }}{{ $l.Holder }}{{ if $l.Capability }} ({{ $l.Capability }}){{ end }} · {{ divGB $l.VRAMMB }} GB · since <span class="js-local-time" data-at="{{ $l.Since.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.Since.UTC.Format "15:04" }}</span>{{ end }}
         </div>
         {{- end }}
       </div>
@@ -106,10 +113,10 @@
       <div class="name">Waiting brain jobs</div>
       <div class="meas-list">
         {{- range .Waiting }}
-        <div class="meas">{{ .ID }} · waited {{ .WaitAge }} — for {{ range $i, $c := .WaitOn }}{{ if $i }}, {{ end }}{{ $c }}{{ end }}</div>
+        <div class="meas">{{ .ID }} · {{ if .WaitAge }}waited {{ .WaitAge }} · {{ end }}{{ if .WaitRemaining }}{{ .WaitRemaining }} · {{ end }}for {{ range $i, $c := .WaitOn }}{{ if $i }}, {{ end }}{{ $c }}{{ end }}</div>
         {{- end }}
       </div>
-      <div class="label">job · wait age · waiting on (corr id)</div>
+      <div class="label">job · waited / wakes in · waiting on (corr id)</div>
     </div>
     {{- end }}
     <div class="machine-card">
@@ -135,6 +142,27 @@
   {{- if .LastSwap }}
   <div class="machine-lastswap">last change: {{ .LastSwap }}</div>
   {{- end }}
+  <script>
+    // Localise every data-at instant for the viewer (the container runs
+    // UTC; the owner reads local time). Same pattern as the kafka queues
+    // section — HTMX re-executes this script on each 5 s refresh.
+    (function () {
+      var sec = document.getElementById('machine-section');
+      if (!sec) return;
+      var today = new Date().toDateString();
+      var els = sec.querySelectorAll('[data-at]');
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        var d = new Date(el.getAttribute('data-at'));
+        if (isNaN(d.getTime())) continue;
+        var txt = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        if (d.toDateString() !== today) {
+          txt = d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + txt;
+        }
+        el.textContent = txt;
+      }
+    })();
+  </script>
 </div>
 {{end}}
 
