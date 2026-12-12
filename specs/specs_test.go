@@ -193,6 +193,7 @@ func TestCheckRejects(t *testing.T) {
 		"edge without why": strings.Replace(goodSpec, "why: it calls it", "why: \"\"", 1),
 		"bad health":       strings.Replace(goodSpec, "status: active\n", "status: active\nhealth: ftp://x\n", 1),
 		"no summary":       strings.Replace(goodSpec, "summary: a demo service\n", "", 1),
+		"bad restart":      strings.Replace(goodSpec, "status: active\n", "status: active\nrestart: sometimes\n", 1),
 	}
 	for name, src := range cases {
 		s, err := Parse("demo.md", []byte(src))
@@ -208,6 +209,20 @@ func TestCheckRejects(t *testing.T) {
 	}
 	if _, err := Parse("demo.md", []byte(strings.Replace(goodSpec, "name: Demo", "name: Demo\nbogus: 1", 1))); err == nil {
 		t.Error("Parse accepted an unknown front matter field")
+	}
+}
+
+func TestDeployHintsParse(t *testing.T) {
+	src := strings.Replace(goodSpec, "status: active\n", "status: active\nrestart: manual\nrestart_on: [config/x.yaml, scripts/]\n", 1)
+	s, err := Parse("demo.md", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := Check(s); len(errs) != 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+	if s.Restart != "manual" || len(s.RestartOn) != 2 {
+		t.Fatalf("hints not parsed: %+v", s)
 	}
 }
 

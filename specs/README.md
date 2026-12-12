@@ -49,11 +49,22 @@ health: http://dashboard:8080/   # probed FROM the dashboard container;
                               # http:// (2xx/3xx = up) or tcp://host:port;
                               # leave it out when there is no probe
 docs: [docs/dashboard.md]     # repo-relative, must exist
+restart_on: [config/x.yaml]   # optional: extra paths (file, dir/ or glob) whose
+                              # change makes jarvis-deploy-apply restart it
+restart: manual               # optional: manual = a merge only posts a Discord
+                              # note, never = silently skipped
 depends_on:                   # what THIS service calls / reads / needs
   - to: redis
     why: "live job streams"
 ---
 ```
+
+`restart_on` and `restart` are deploy hints for `jarvis-deploy-apply`
+(BOX-16), which maps a merge to rebuilds and restarts from `cmd/`, the Go
+import graph, the compose file and `systemd/`. Set `restart_on` when the
+service reads files outside its own dirs (a config file, a script, a data
+file mounted in) so a change to them restarts it. `engine`, `engine-voice`
+and `kafka*` are never auto-restarted whatever the spec says.
 
 Write each `depends_on` entry in the block form above with `why` in
 double quotes — a comma or colon inside an unquoted one-line
