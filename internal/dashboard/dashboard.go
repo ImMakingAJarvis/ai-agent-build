@@ -534,6 +534,7 @@ func (s *Server) Serve() error {
 // a port or applying auth.
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /", s.handleIndex)
 	mux.HandleFunc("GET /html/lightweight", s.handleLightweightHTML)
 	mux.HandleFunc("GET /html/machine", s.handleMachineHTML)
@@ -623,9 +624,16 @@ func (s *Server) routes() http.Handler {
 }
 
 // basicAuth returns a middleware that requires HTTP Basic Authentication.
-// When enabled, every request must include valid credentials.
+// When enabled, every request must include valid credentials — except
+// /healthz, which the System map and stack probes hit without credentials
+// (specs/dashboard.md `health:`); a gated health target would paint the
+// dashboard's own map node "down".
 func (s *Server) basicAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		user, pass, ok := r.BasicAuth()
 		if !ok || user != s.authUser || pass != s.authPass {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Jarvis Dashboard"`)
@@ -634,6 +642,13 @@ func (s *Server) basicAuth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// handleHealthz reports liveness without credentials (see basicAuth). It
+// answers 200 as long as the process is up; it touches no backend.
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fmt.Fprintln(w, "ok")
 }
 
 // handleIndex serves the static shell. It touches no backend so the first

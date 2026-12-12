@@ -9,7 +9,7 @@ compose: [dashboard]
 units: [jarvis-dashboard.service]
 binaries: [cmd/dashboard, scripts/install_dashboard.sh]
 ports: ["8080 (LAN)"]
-health: http://127.0.0.1:8080/
+health: http://127.0.0.1:8080/healthz
 docs: [docs/dashboard.md]
 depends_on:
   - to: jarvis-jobs
@@ -101,7 +101,20 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
   `RESOURCED_URL`, `JARVIS_CONF`;
-  `env_file: agent.env`; `extra_hosts: host.docker.internal:host-gateway`.
+  `env_file: agent.env` **and `dashboard.env`**;
+  `extra_hosts: host.docker.internal:host-gateway`.
+- **Login (HTTP Basic auth).** `DASHBOARD_USER` + `DASHBOARD_PASS` come
+  from `~/.config/jarvis/dashboard.env` (agent-only, 0600, never
+  committed) — not from `agent.env`, which is why the LAN dashboard
+  answered 200 with no login until 2026-12-12. The middleware
+  (`basicAuth`, internal/dashboard) activates only when **both** are
+  non-empty; every page and `/api/*` then needs credentials and the
+  browser prompts (`WWW-Authenticate: Basic realm="Jarvis Dashboard"`).
+  `/healthz` is the one open path — the System map and stack probes GET
+  it without credentials, so a gated health target would paint the
+  dashboard's own map node "down". To change the password: edit
+  `dashboard.env`, then `docker compose build dashboard && docker compose
+  up -d dashboard` (env is read at container start).
 - Brain key file mounted at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
 - Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
@@ -145,17 +158,27 @@ container runs.
 
 ## Verify live
 
-    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/
-    curl -s http://111.1.2.27:8080/api/state | grep -o '"rabbitmq_healthy":[a-z]*'
-    curl -s http://111.1.2.27:8080/api/map | head -c 200
-    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
-    # the notes pages, and that a section anchor exists in the rendered file
-    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
-    curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
-        | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
-    curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200
+The login gates every page, so credential-less curls answer 401 — read
+the password from the env file into a variable first (never print it):
 
-Open the changed page from another device on the LAN.
+    PASS=$(grep '^DASHBOARD_PASS=' ~/.config/jarvis/dashboard.env | cut -d= -f2-)
+    # the login itself: 401 without creds, 200 with, 401 with a wrong one
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/
+    curl -s -o /dev/null -w '%{http_code}\n' -u "jarvis:$PASS" http://111.1.2.27:8080/
+    curl -s -o /dev/null -w '%{http_code}\n' -u jarvis:wrong http://111.1.2.27:8080/
+    # the open health path (what the System map probes)
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/healthz
+    curl -s http://111.1.2.27:8080/api/state -u "jarvis:$PASS" | grep -o '"rabbitmq_healthy":[a-z]*'
+    curl -s http://111.1.2.27:8080/api/map -u "jarvis:$PASS" | head -c 200
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues -u "jarvis:$PASS"
+    # the notes pages, and that a section anchor exists in the rendered file
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes -u "jarvis:$PASS"
+    curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md -u "jarvis:$PASS" \
+        | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
+    curl -s http://111.1.2.27:8080/api/kafka/topics -u "jarvis:$PASS" | head -c 200
+
+Open the changed page from another device on the LAN — the browser must
+prompt for the login and accept it.
 
 ## Failure modes
 
@@ -193,3 +216,11 @@ Open the changed page from another device on the LAN.
   health-probe based (model/context/loaded parsed from the engine's
   `/health`). Do not re-add container-state probing without mounting the
   socket (root-equivalent; not planned).
+- The Phase-6 basicAuth middleware (2026-10-22) sat dead for ~7 weeks:
+  `DASHBOARD_USER/PASS` were written to `~/.config/jarvis/local.env`,
+  which no compose service loads — the LAN dashboard answered 200 with no
+  login (found 2026-12-12, fixed by wiring `dashboard.env` into the
+  dashboard's `env_file`). A middleware that activates on env presence is
+  only as good as its wiring: check the env actually reaches the
+  container (`docker exec jarvis-dashboard env | grep DASHBOARD_`), not
+  just that the code exists.
