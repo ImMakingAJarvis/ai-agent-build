@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly jarvis-worktree-prune sweep (Sun 04:30)
+
+[Timer]
+OnCalendar=Sun *-*-* 04:30:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
