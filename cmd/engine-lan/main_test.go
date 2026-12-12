@@ -93,6 +93,29 @@ func TestProxyInjectsKey(t *testing.T) {
 	}
 }
 
+// TestProxyReplacesClientAuth: Ollama-compatible clients often send a
+// placeholder bearer ("Authorization: Bearer ollama"). The gateway is the
+// auth boundary, so it swaps the engine key in rather than passing a token
+// the engine would reject with 401 before the model is ever reached.
+func TestProxyReplacesClientAuth(t *testing.T) {
+	var auth string
+	up := strataStub(t, &auth, nil)
+	defer up.Close()
+	gw := testGateway(t, up.URL)
+
+	req := httptest.NewRequest("GET", "/v1/models", strings.NewReader(""))
+	req.Header.Set("Authorization", "Bearer ollama")
+	rec := httptest.NewRecorder()
+	gw.routes().ServeHTTP(rec, req)
+
+	if rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if auth != "Bearer testkey" {
+		t.Errorf("upstream auth = %q, want Bearer testkey", auth)
+	}
+}
+
 func TestOllamaTags(t *testing.T) {
 	up := strataStub(t, nil, nil)
 	defer up.Close()

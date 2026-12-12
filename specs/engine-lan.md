@@ -26,9 +26,12 @@ Hermes on the Mac was the first ask (job chat-1797065343-2a2c,
 2026-12-12):
 
 - **OpenAI shape** — `/v1/*` is proxied to the engine verbatim. The Bearer
-  key is injected server-side when the client sends none; a
-  client-supplied `Authorization` passes through and the engine validates
-  it. Streaming SSE goes straight through.
+  key is injected server-side and **replaces** any client-supplied
+  `Authorization` (the gateway is the auth boundary, and it has exactly one
+  upstream, so a client token can only be wrong — the engine 401s — or
+  identical). This is what makes clients that send a placeholder bearer
+  work; Ollama-compatible clients commonly send `Bearer ollama`. Streaming
+  SSE goes straight through.
 - **Ollama shape** — `/api/*` is translated onto the engine's OpenAI API
   so Ollama-protocol clients work too: `version`, `tags`, `ps`, `show`,
   `chat`, `generate` (streaming: SSE upstream, NDJSON to the client).
@@ -107,10 +110,13 @@ the running stack's project name (`docker compose -p ai-agent-build up
 ## Failure modes
 
 - **Open on the LAN, no client auth.** Anyone reachable at
-  `111.1.2.27:11440` can use the brain (the gateway injects its key when
-  the client sends none) and queue behind/ahead of agent rounds — the
-  engine serves one request at a time. Deliberate for the owner's direct
-  access; tighten by requiring a client Bearer key if that ever hurts.
+  `111.1.2.27:11440` can use the brain (the gateway injects its key for
+  every caller) and queue behind/ahead of agent rounds — the engine
+  serves one request at a time. Deliberate for the owner's direct access;
+  tighten by requiring a client Bearer key if that ever hurts. Note the
+  corollary: because the gateway overwrites `Authorization`, a *wrong*
+  client key is not rejected — it is ignored. There is no per-client auth
+  to enforce today.
 - **Brain down (swap windows, crash):** translated `/api/*` calls answer
   502 `engine unreachable`; `/v1/*` passthrough answers 502 via the
   proxy's error handler; `/health` stays 200 with

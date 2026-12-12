@@ -6,9 +6,9 @@
 // (111.1.2.27:11440) for direct clients (e.g. Hermes on the Mac):
 //
 //   - /v1/*      proxied to the engine verbatim; the Bearer key is
-//                injected server-side when the client sends none (a
-//                client-supplied Authorization is passed through and
-//                validated by the engine).
+//                injected server-side, replacing any client-supplied
+//                Authorization header (the gateway is the auth
+//                boundary — see proxy()).
 //   - /api/*     an Ollama-shaped surface translated onto the engine's
 //                OpenAI API: version, tags, ps, show, chat, generate.
 //                Streaming works in both dialects (SSE upstream,
@@ -205,14 +205,22 @@ func (g *gateway) gwHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// proxy passes /v1/* through to the engine, injecting the Bearer key
-// only when the client did not send its own.
+// proxy passes /v1/* through to the engine, always replacing the
+// Authorization header with the engine's key.
+//
+// The gateway is the auth boundary — it is deliberately open on the LAN
+// and has exactly one upstream — so a client-supplied token can only
+// ever be wrong (the engine answers 401) or identical to the key we hold.
+// Overwriting unconditionally is what makes ordinary clients work: plenty
+// of them send a placeholder bearer (Ollama-compatible clients commonly
+// send "Authorization: Bearer ollama") and would otherwise be rejected
+// before reaching the model.
 func (g *gateway) proxy() http.Handler {
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(g.upstream)
 			pr.Out.Host = g.upstream.Host
-			if pr.In.Header.Get("Authorization") == "" && g.apiKey != "" {
+			if g.apiKey != "" {
 				pr.Out.Header.Set("Authorization", "Bearer "+g.apiKey)
 			}
 		},
