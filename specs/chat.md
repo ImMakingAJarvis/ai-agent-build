@@ -31,6 +31,8 @@ depends_on:
     why: "!build/!fix/!igpu/!opus/!photo enqueue into the agentjob store"
   - to: agent-run
     why: "!restart/!fixnow signal files; liveness check via pgrep"
+  - to: home-assistant
+    why: "!look/!watch fetch camera snapshots from HA's camera_proxy (HA_URL, ha-token secret)"
 ---
 
 ## Purpose
@@ -50,6 +52,13 @@ running round's inbox with a 👍 and is never answered by the chatbot.
 - Discord gateway (one bot token, owner DMs only).
 - Writes jobs into the agentjob store; writes
   `~/.config/jarvis/restart-signal` for `!restart`/`!fixnow`/`!photonow`.
+- Camera (HERMES-2): `!cameras`, `!look <camera> [question]`,
+  `!watch <camera> [every N s] <question>`, `!watch stop`, and plain
+  "what do you see on camera front door". A snapshot comes from HA
+  (`/api/camera_proxy/camera.*`), is downscaled, and goes to the Strata
+  brain (Qwen4, vision) as an `image_url` on the chat slot. One watch at a
+  time; it DMs only when the answer changes. Spec of the code:
+  docs/hermes-camera.md.
 - Logs every conversation to `notes/conversations/discord-<date>.md`.
 
 ## Configuration
@@ -84,6 +93,11 @@ running round's inbox with a 👍 and is never answered by the chatbot.
 - `pid: host` + procps in the image so the agent-run liveness check sees
   host processes.
 
+Camera env: `HA_URL` (default `http://111.1.2.200`), `HA_TOKEN_FILE`
+(`/run/secrets/ha-token`, the `ha-token` secret mounted read-only; else
+`HA_TOKEN`), `CAMERA_WATCH_INTERVAL` (default 30 s, floor 5 s).
+Add the token with `jarvis-secrets add ha-token`.
+
 ## Data
 
 - Reads/writes the agentjob store and photo sidecars under
@@ -106,6 +120,11 @@ double enqueues, 2026-10-28 PR #108).
 
 Then a real DM: a daemon command gets its confirmation, a plain question
 gets a reply.
+
+Camera (from inside the container, via the daemon's handler): DM
+`!cameras`, then `!look front door` — an answer from the brain, and the
+engine log shows an image request. A `!watch` must not slow a short chat
+reply.
 
 Brave web search (key + network path + parser from inside the container):
 
@@ -136,3 +155,8 @@ container:
   redeploy (`docker compose build chat && docker compose up -d chat`)
   from a compose that sets `ENGINE_URL=http://jarvis-engine:8080` +
   `ENGINE_AUTH_FILE`; `docker restart` keeps the old env.
+- Camera look/watch (HERMES-2): no `ha-token` secret or HA unreachable →
+  "Home Assistant is not configured" / snapshot error reply; an
+  `unavailable` camera is listed but cannot be read. Images only go to the
+  Strata brain (the iGPU helper has no vision), so with the brain down a
+  look fails rather than falling back.
