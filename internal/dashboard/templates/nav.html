@@ -1,0 +1,50 @@
+{{- /* Shared top navigation strip, included at the top of <body> on every
+     full page (index, kanban, kafka, logs, benchmarks, map, secrets,
+     improvements, job log). One nav, same links everywhere, so every page
+     is one click from every other; the active link is marked by the small
+     script below (exact path match — detail pages keep no active link).
+     Self-contained styling: every dashboard page uses the same dark
+     GitHub-style palette, but each declares its own CSS variables, so the
+     values are repeated here rather than relying on the host page. */ -}}
+{{define "topnav"}}
+<style>
+  .sitenav {
+    display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
+    background: #161b22; border-bottom: 1px solid #30363d;
+    padding: 7px 16px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  }
+  .sitenav .sitenav-brand {
+    color: #c9d1d9; font-weight: 700; text-decoration: none;
+    font-size: 0.9rem; letter-spacing: 0.4px; margin-right: 12px;
+  }
+  .sitenav a {
+    color: #8b949e; text-decoration: none; font-size: 0.82rem;
+    padding: 3px 9px; border-radius: 6px;
+  }
+  .sitenav a:hover { color: #c9d1d9; background: #1c2129; }
+  .sitenav a.sitenav-active { color: #58a6ff; background: #1c2129; }
+</style>
+<nav class="sitenav" aria-label="Dashboard sections">
+  <a class="sitenav-brand" href="/">JARVIS</a>
+  <a href="/">Queue</a>
+  <a href="/kanban">Kanban</a>
+  <a href="/logs">Logs</a>
+  <a href="/benchmarks">Benchmarks</a>
+  <a href="/map">Map</a>
+  <a href="/secrets">Secrets</a>
+  <a href="/improvements">Improvements</a>
+  <a href="/kafka">Kafka</a>
+</nav>
+<script>
+  // Mark the link for the page we are on. Exact match on the pathname, so
+  // /jobs/<id> detail pages simply show no active link.
+  (function () {
+    var p = location.pathname;
+    var links = document.querySelectorAll('.sitenav a[href^="/"]');
+    for (var i = 0; i < links.length; i++) {
+      if (links[i].getAttribute('href') === p) links[i].className += ' sitenav-active';
+    }
+  })();
+</script>
+{{end}}

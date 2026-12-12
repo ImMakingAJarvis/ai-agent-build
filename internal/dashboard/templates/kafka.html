@@ -26,8 +26,8 @@
 </style>
 </head>
 <body>
+{{template "topnav"}}
 <div class="wrap">
-  <p><a class="back" href="/">&larr; Queue dashboard</a> &nbsp;&middot;&nbsp; Kafka shadow</p>
   <h1>Kafka shadow</h1>
   <p class="sub">Mirror parity, queue depths and history for the Kafka shadow (phase-1 dual-write, AMQP tap &rarr; Kafka). These lists moved here from the main dashboard page (owner ask, 2026-12-09).</p>
   <div id="kafka-shadow-section" hx-get="/html/kafka-shadow" hx-trigger="load, every 60s" hx-swap="innerHTML">

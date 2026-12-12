@@ -224,7 +224,7 @@
 </style>
 </head>
 <body>
-  <a class="back" href="/">← Dashboard</a>
+  {{template "topnav"}}
   {{ if .Missing }}
   <h1>Job not found</h1>
   <p class="subtitle">ID <strong>{{ .ID }}</strong></p>

@@ -52,7 +52,14 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/benchmarks`, `/map`, `/kafka`, `/improvements` (the improve-loop
   proposal approval page — phase 2), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
-  2026-12-09; the main page keeps a "Kafka queues" nav link).
+  2026-12-09).
+- **Shared navigation**: every full page renders the same top nav strip
+  (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
+  Benchmarks, Map, Secrets, Improvements, Kafka; relative hrefs, active
+  link marked client-side), so every page is one click from every other
+  (improve job dashboard-shell, 2026-12-12). htmx section fragments do
+  not carry it. The `/logs` page moved from a Go string const to
+  `templates/logs.html` for this. `nav_test.go` locks both in.
 - **Retired (card m9-6f): the "Agent Jobs" section.** loopd's web UI at
   `/ui/` replaced it — the running and parked jobs, their logs and their
   approvals live at `http://<loopd>/ui/` and `http://<loopd>/ui/task/{id}`

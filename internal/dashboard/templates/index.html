@@ -662,17 +662,12 @@
 </style>
 </head>
 <body>
+{{template "topnav"}}
 
 <!-- The page is a static shell: every section loads asynchronously so the
      first paint never waits on RabbitMQ, the engine, or the job store. -->
 <div id="dashboard">
   <h1>JARVIS Queue Dashboard</h1>
-  <p><a href="/map" style="color:#c9a0ff;font-weight:600">System map</a>
-     &nbsp;&middot;&nbsp; <a href="/logs" style="color:#8cf">Engine status &amp; logs</a>
-     &nbsp;&middot;&nbsp; <a href="/secrets" style="color:#8cf">Secrets</a>
-     &nbsp;&middot;&nbsp; <a href="/improvements" style="color:#8cf">Improvements</a>
-     &nbsp;&middot;&nbsp; <a href="/benchmarks" style="color:#8cf">MoE benchmarks</a>
-     &nbsp;&middot;&nbsp; <a href="/kafka" style="color:#c9a0ff;font-weight:600">Kafka queues</a></p>
   <div id="status" hx-get="/html/lightweight" hx-trigger="load, every 5s" hx-swap="innerHTML">
     <div class="empty-state">Loading queue status&hellip;</div>
   </div>
