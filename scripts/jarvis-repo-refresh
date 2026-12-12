@@ -39,6 +39,24 @@ deploy_refresh() {
     git -C "$DEPLOY_TREE" fetch -q "$mirror" "$sha" || return 1
   git -C "$DEPLOY_TREE" checkout -q --detach "$sha" || return 1
   echo "jarvis-repo-refresh: deploy tree ${cur:0:7} -> ${sha:0:7}"
+  deploy_apply "$cur" "$sha"
+}
+
+# deploy_apply hands the old..new range to jarvis-deploy-apply (BOX-16), which
+# rebuilds and restarts what the merge touched. It runs in its own transient
+# unit: a deploy can outlast this oneshot's timeout and may restart the
+# listener that started us. A failure here never fails the refresh.
+deploy_apply() {
+  [[ "$1" == none || "${JARVIS_DEPLOY_APPLY:-1}" == 0 ]] && return 0
+  command -v jarvis-deploy-apply >/dev/null 2>&1 || return 0
+  if command -v systemd-run >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    sudo -n systemd-run -q --no-block --uid=agent --unit "jarvis-deploy-apply-${2:0:7}-$(date +%s)" \
+      "$(command -v jarvis-deploy-apply)" -tree "$DEPLOY_TREE" -old "$1" -new "$2" ||
+      echo "jarvis-repo-refresh: deploy-apply launch failed" >&2
+  else
+    jarvis-deploy-apply -tree "$DEPLOY_TREE" -old "$1" -new "$2" ||
+      echo "jarvis-repo-refresh: deploy-apply failed" >&2
+  fi
 }
 
 rc=0

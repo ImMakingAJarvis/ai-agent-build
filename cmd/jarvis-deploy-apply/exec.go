@@ -1,0 +1,354 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Runner runs one command (in dir when non-empty) and returns its combined
+// output. Tests replace it; main uses exec.
+type Runner func(dir, name string, args ...string) (string, error)
+
+// Exec carries out a Plan: build everything, then install and restart one
+// target at a time, verify each, roll a failed one back.
+type Exec struct {
+	Tree     string // deploy tree
+	Project  string // compose project
+	BinDir   string // /usr/local/bin
+	UnitDir  string // /etc/systemd/system
+	TmpDir   string
+	Sudo     bool
+	Run      Runner
+	Compose  map[string]Svc
+	Notify   func(msg string)
+	Log      func(format string, a ...any)
+	Now      func() time.Time
+	Sleep    func(time.Duration)
+	Idle     func() bool // no chat reply in flight
+	GateWait time.Duration
+	Settle   time.Duration
+	Timeout  time.Duration // verify budget per target
+	Probe    func(url string) error
+
+	commit string
+}
+
+// Result is what happened; Failed non-empty means the deploy is a failure.
+type Result struct {
+	Built, Restarted, RolledBack, Failed []string
+}
+
+func (e *Exec) sudo(name string, args ...string) (string, error) {
+	if e.Sudo {
+		return e.Run("", "sudo", append([]string{name}, args...)...)
+	}
+	return e.Run("", name, args...)
+}
+
+func (e *Exec) compose(args ...string) (string, error) {
+	return e.Run(e.Tree, "docker", append([]string{"compose", "-p", e.Project, "-f", filepath.Join(e.Tree, "docker-compose.yml")}, args...)...)
+}
+
+func (e *Exec) fail(res *Result, name, format string, a ...any) {
+	msg := fmt.Sprintf(format, a...)
+	e.Log("FAILED %s: %s", name, msg)
+	res.Failed = append(res.Failed, name)
+	e.Notify(fmt.Sprintf("deploy %s: %s FAILED — %s", short(e.commit), name, msg))
+}
+
+// Apply runs the plan. It returns an error when anything failed.
+func (e *Exec) Apply(p Plan) (Result, error) {
+	var res Result
+	e.commit = p.New
+	ts := e.Now().UTC().Format("20060102-150405")
+	for _, m := range p.Manual {
+		e.Notify(fmt.Sprintf("merge %s needs a manual restart of %s (%s)", short(p.New), m.Name, m.Why))
+	}
+	if len(p.Bins)+len(p.Units)+len(p.Targets) == 0 {
+		return res, nil
+	}
+
+	// 1. build everything first; nothing is touched when a build fails.
+	var buildFail []string
+	for _, b := range p.Bins {
+		out := filepath.Join(e.TmpDir, b)
+		if o, err := e.Run(e.Tree, "go", "build", "-o", out, "./cmd/"+b); err != nil {
+			e.Log("build %s failed: %v\n%s", b, err, tail(o))
+			buildFail = append(buildFail, b)
+			continue
+		}
+		res.Built = append(res.Built, b)
+	}
+	oldImage := map[string]string{}
+	for _, t := range p.Targets {
+		if t.Kind != "container" || !t.Build {
+			continue
+		}
+		if img := e.Compose[t.Name].Image; img != "" {
+			if id, err := e.Run("", "docker", "image", "inspect", "-f", "{{.Id}}", img); err == nil {
+				oldImage[t.Name] = strings.TrimSpace(id)
+			}
+		}
+		if o, err := e.compose("build", t.Name); err != nil {
+			e.Log("image %s build failed: %v\n%s", t.Name, err, tail(o))
+			buildFail = append(buildFail, t.Name)
+			continue
+		}
+		res.Built = append(res.Built, t.Name)
+	}
+	if len(buildFail) > 0 {
+		res.Failed = buildFail
+		e.Notify(fmt.Sprintf("deploy %s aborted, nothing restarted: build failed for %s", short(p.New), strings.Join(buildFail, ", ")))
+		return res, fmt.Errorf("build failed: %s", strings.Join(buildFail, ", "))
+	}
+
+	// 2. unit files, then binaries.
+	unitBak := map[string]string{}
+	reload := false
+	for _, u := range p.Units {
+		installed := filepath.Join(e.UnitDir, u)
+		cur, err := os.ReadFile(installed)
+		if err != nil {
+			e.Notify(fmt.Sprintf("merge %s adds unit %s: not installed (enable it by hand)", short(p.New), u))
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(e.Tree, "systemd", u))
+		if err != nil {
+			e.fail(&res, u, "read unit: %v", err)
+			continue
+		}
+		want := strings.ReplaceAll(string(src), "/home/agent/ai-agent-build", e.Tree)
+		if string(cur) == want {
+			continue
+		}
+		tmp := filepath.Join(e.TmpDir, u)
+		if err := os.WriteFile(tmp, []byte(want), 0o644); err != nil {
+			e.fail(&res, u, "write unit: %v", err)
+			continue
+		}
+		bak := installed + ".bak-" + ts
+		if _, err := e.sudo("cp", "-p", installed, bak); err != nil {
+			e.fail(&res, u, "backup unit: %v", err)
+			continue
+		}
+		if o, err := e.sudo("install", "-m", "644", tmp, installed); err != nil {
+			e.fail(&res, u, "install unit: %v %s", err, tail(o))
+			continue
+		}
+		unitBak[u] = bak
+		reload = true
+	}
+	binBak := map[string]string{}
+	for _, b := range p.Bins {
+		dst := filepath.Join(e.BinDir, b)
+		if _, err := os.Stat(dst); err == nil {
+			bak := dst + ".bak-" + ts
+			if _, err := e.sudo("cp", "-p", dst, bak); err != nil {
+				e.fail(&res, b, "backup binary: %v", err)
+				continue
+			}
+			binBak[b] = bak
+		}
+		if o, err := e.sudo("install", "-m", "755", filepath.Join(e.TmpDir, b), dst); err != nil {
+			e.fail(&res, b, "install binary: %v %s", err, tail(o))
+		}
+	}
+	if reload {
+		e.sudo("systemctl", "daemon-reload")
+	}
+
+	// 3. restart one target at a time, verify, roll back on failure.
+	for _, t := range p.Targets {
+		if t.Gate {
+			e.waitIdle(t.Name)
+		}
+		var err error
+		switch t.Kind {
+		case "host":
+			err = e.restartHost(t)
+		default:
+			err = e.restartContainer(t)
+		}
+		if err == nil {
+			err = e.verify(t)
+		}
+		if err == nil {
+			res.Restarted = append(res.Restarted, t.Name)
+			e.Log("restarted %s ok", t.Name)
+			continue
+		}
+		e.fail(&res, t.Name, "%v; rolling back", err)
+		if rerr := e.rollback(t, binBak, unitBak, oldImage[t.Name]); rerr != nil {
+			e.Notify(fmt.Sprintf("deploy %s: rollback of %s FAILED (%v) — needs a hand", short(p.New), t.Name, rerr))
+		} else {
+			res.RolledBack = append(res.RolledBack, t.Name)
+			e.Notify(fmt.Sprintf("deploy %s: %s rolled back to the previous version", short(p.New), t.Name))
+		}
+	}
+
+	e.Notify(summary(p, res))
+	if len(res.Failed) > 0 {
+		return res, fmt.Errorf("failed: %s", strings.Join(res.Failed, ", "))
+	}
+	return res, nil
+}
+
+func summary(p Plan, r Result) string {
+	var parts []string
+	if len(r.Built) > 0 {
+		parts = append(parts, "rebuilt "+strings.Join(r.Built, ", "))
+	}
+	if len(r.Restarted) > 0 {
+		parts = append(parts, "restarted "+strings.Join(r.Restarted, ", "))
+	}
+	if len(r.Failed) > 0 {
+		parts = append(parts, "FAILED "+strings.Join(r.Failed, ", "))
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "no changes applied")
+	}
+	return fmt.Sprintf("deployed %s: %s", short(p.New), strings.Join(parts, "; "))
+}
+
+func (e *Exec) waitIdle(name string) {
+	if e.Idle == nil {
+		return
+	}
+	deadline := e.Now().Add(e.GateWait)
+	for !e.Idle() {
+		if !e.Now().Before(deadline) {
+			e.Log("%s: chat still busy after %s, restarting anyway", name, e.GateWait)
+			return
+		}
+		e.Sleep(5 * time.Second)
+	}
+}
+
+func (e *Exec) restartHost(t Target) error {
+	o, err := e.sudo("systemctl", "restart", t.Name)
+	if err != nil {
+		return fmt.Errorf("systemctl restart: %v %s", err, tail(o))
+	}
+	return nil
+}
+
+func (e *Exec) restartContainer(t Target) error {
+	var o string
+	var err error
+	if t.Build {
+		o, err = e.compose("up", "-d", "--no-deps", t.Name)
+	} else {
+		o, err = e.compose("restart", t.Name)
+	}
+	if err != nil {
+		return fmt.Errorf("compose: %v %s", err, tail(o))
+	}
+	return nil
+}
+
+// verify polls until the target is up and stays up for Settle, or Timeout.
+func (e *Exec) verify(t Target) error {
+	deadline := e.Now().Add(e.Timeout)
+	var last error
+	for {
+		last = e.check(t)
+		if last == nil {
+			e.Sleep(e.Settle)
+			if last = e.check(t); last == nil {
+				return nil
+			}
+		}
+		if !e.Now().Before(deadline) {
+			return fmt.Errorf("verify: %v", last)
+		}
+		e.Sleep(2 * time.Second)
+	}
+}
+
+func (e *Exec) check(t Target) error {
+	if t.Kind == "host" {
+		o, _ := e.Run("", "systemctl", "is-active", t.Name)
+		if st := strings.TrimSpace(o); st != "active" {
+			return fmt.Errorf("%s is %q", t.Name, st)
+		}
+		if t.Health != "" && e.Probe != nil {
+			return e.Probe(t.Health)
+		}
+		return nil
+	}
+	id, err := e.compose("ps", "-q", t.Name)
+	id = strings.TrimSpace(id)
+	if err != nil || id == "" {
+		return fmt.Errorf("no container for %s", t.Name)
+	}
+	o, err := e.Run("", "docker", "inspect", "-f", "{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}", id)
+	if err != nil {
+		return err
+	}
+	st, health, _ := strings.Cut(strings.TrimSpace(o), "|")
+	if st != "running" || (health != "" && health != "healthy") {
+		return fmt.Errorf("%s is %s/%s", t.Name, st, health)
+	}
+	return nil
+}
+
+func (e *Exec) rollback(t Target, binBak, unitBak map[string]string, oldImage string) error {
+	if t.Kind == "container" {
+		if oldImage == "" || e.Compose[t.Name].Image == "" {
+			return fmt.Errorf("no previous image recorded")
+		}
+		if o, err := e.Run("", "docker", "tag", oldImage, e.Compose[t.Name].Image); err != nil {
+			return fmt.Errorf("retag: %v %s", err, tail(o))
+		}
+		if o, err := e.compose("up", "-d", "--no-deps", "--force-recreate", t.Name); err != nil {
+			return fmt.Errorf("up: %v %s", err, tail(o))
+		}
+		return e.verify(t)
+	}
+	for _, b := range t.Bins {
+		if bak, ok := binBak[b]; ok {
+			if o, err := e.sudo("install", "-m", "755", bak, filepath.Join(e.BinDir, b)); err != nil {
+				return fmt.Errorf("restore %s: %v %s", b, err, tail(o))
+			}
+		}
+	}
+	if bak, ok := unitBak[t.Name]; ok {
+		if o, err := e.sudo("install", "-m", "644", bak, filepath.Join(e.UnitDir, t.Name)); err != nil {
+			return fmt.Errorf("restore unit: %v %s", err, tail(o))
+		}
+		e.sudo("systemctl", "daemon-reload")
+	}
+	if err := e.restartHost(t); err != nil {
+		return err
+	}
+	return e.verify(t)
+}
+
+func tail(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 400 {
+		return "…" + s[len(s)-400:]
+	}
+	return s
+}
+
+// httpProbe is the real Probe: 2xx/3xx = up.
+func httpProbe(url string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("%s -> %d", url, resp.StatusCode)
+	}
+	return nil
+}
