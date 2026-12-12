@@ -953,6 +953,16 @@ func (s *Store) SweepDeps() ([]Job, error) {
 // Next returns the next runnable job: ready, dependencies done.
 func (s *Store) Next() (*Job, error) { return s.NextExcluding(nil) }
 
+// RunTaskPrefix starts the id of every Plane run_task entry (the planein
+// consumer's ingest). task-runner executes those cards from the location
+// lanes and settles the entry itself; the store entry is its record, not
+// work for a picker.
+const RunTaskPrefix = "plane-run_task-"
+
+// TaskRunnerOwned reports whether the job id is a Plane run_task entry:
+// neither agent-run (NextExcluding) nor loopd (NextLoop) may claim it.
+func TaskRunnerOwned(id string) bool { return strings.HasPrefix(id, RunTaskPrefix) }
+
 // NextExcluding is Next, but never returns a job whose id is in exclude.
 // The CLI uses it to skip jobs whose driver's engine is down (docs/brain-
 // swap.md): while the brain is off for a photo window, local jobs stay
@@ -980,7 +990,7 @@ func (s *Store) NextExcluding(exclude map[string]bool) (*Job, error) {
 		status[j.ID] = j.Status
 	}
 	for _, j := range jobs {
-		if j.Status != Ready || exclude[j.ID] || j.Driver == DriverLoop {
+		if j.Status != Ready || exclude[j.ID] || j.Driver == DriverLoop || TaskRunnerOwned(j.ID) {
 			continue
 		}
 		ok := true
@@ -1024,7 +1034,7 @@ func (s *Store) NextLoop() (*Job, error) {
 		status[j.ID] = j.Status
 	}
 	for _, j := range jobs {
-		if j.Status != Ready || j.Driver != DriverLoop {
+		if j.Status != Ready || j.Driver != DriverLoop || TaskRunnerOwned(j.ID) {
 			continue
 		}
 		ok := true

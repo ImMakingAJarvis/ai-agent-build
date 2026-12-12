@@ -76,6 +76,10 @@ bridge and the listener together.
   3. The refresher script runs (check `/var/lib/jarvis/repos/` mtimes or
      `journalctl -u jarvis-repo-refresh.service`).
 
+## Deploy hook
+
+After moving the deploy tree `jarvis-repo-refresh` runs `jarvis-deploy-apply -old <cur> -new <sha>` in a transient systemd unit (`JARVIS_DEPLOY_APPLY=0` disables); see `specs/jarvis-deploy-apply.md`.
+
 ## Failure modes
 
 - **Refresh script fails**: the message is requeued (nack with requeue=true);

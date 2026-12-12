@@ -179,6 +179,7 @@
     <span><i style="background:var(--red)"></i>down</span>
     <span><i style="border:1.5px solid #6e7681"></i>no probe</span>
     <span><i style="border:1.5px solid var(--amber)"></i>optional</span>
+    <span><i style="border:1.5px dashed #6e7681"></i>disabled</span>
     <span><i style="border:1.5px solid var(--blue)"></i>external</span>
     <span><span class="ln" style="border-color:var(--accent)"></span>depends on</span>
     <span><span class="ln" style="border-color:var(--used);border-top-style:dashed"></span>used by</span>
@@ -278,7 +279,15 @@
   // --- status ---
   function statusOf(n) {
     var h = state.health[n.id];
-    if (h) return h.state === "up" ? "up" : "down";
+    if (h) {
+      if (h.state === "up") return "up";
+      // A service that is optional or disabled on purpose is in its
+      // normal state when it is not running — its dot stays neutral,
+      // matching the stats bar (only active nodes count as down).
+      if (n.status === "optional") return "optional";
+      if (n.status === "disabled") return "disabled";
+      return "down";
+    }
     if (n.status === "external") return "external";
     if (n.status === "optional") return "optional";
     if (n.status === "disabled") return "disabled";
@@ -287,14 +296,16 @@
   function statusText(n) {
     var s = statusOf(n), h = state.health[n.id];
     if (s === "up") return "up — " + h.detail + " (" + h.ms + " ms)";
-    if (s === "down") {
-      var t = "down — " + h.detail;
-      if (n.status === "optional") t += " (optional: only runs on demand)";
-      return t;
+    if (s === "down") return "down — " + h.detail;
+    if (s === "optional") {
+      if (h) return "optional — not running (" + h.detail + "); started on demand";
+      return "optional — started on demand";
+    }
+    if (s === "disabled") {
+      if (h) return "disabled on purpose — not running (" + h.detail + ")";
+      return "disabled on purpose";
     }
     if (s === "external") return "external system — not probed";
-    if (s === "optional") return "optional — started on demand";
-    if (s === "disabled") return "disabled on purpose";
     return "no health probe in its spec";
   }
 

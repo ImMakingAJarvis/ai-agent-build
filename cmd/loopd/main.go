@@ -34,6 +34,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/approver"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planein"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/fit"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
@@ -580,7 +581,14 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// connection open; with no broker the runtime simply does not hear
 	// about board changes (the bridge catch-up re-triggers later).
 	if conn != nil && os.Getenv("RABBITMQ_URL") != "" {
+		// Placement reads memory from resourced (the one ledger): the
+		// container has no nvidia-smi. Unset = the old live read.
+		var fitSrc fit.Source
+		if u := os.Getenv("RESOURCED_URL"); u != "" {
+			fitSrc = fit.Resourced{URL: u}
+		}
 		consumer := planein.New(planein.Config{
+			Fit:           fitSrc,
 			Conn:          conn,
 			Store:         store,
 			Registry:      modelReg,

@@ -227,6 +227,7 @@ app = FastAPI(title="jarvis-art", lifespan=lifespan)
 # a new photo appears without reloading. Timestamps render in the VIEWER'S
 # local timezone (moment from a CDN, with a plain-Date fallback when the
 # CDN is unreachable) — never raw UTC, which is not the owner's time.
+# Clicking a photo opens it full size (lightbox); Esc or a click closes.
 GALLERY_PAGE = """<!doctype html>
 <html>
 <head>
@@ -266,6 +267,14 @@ GALLERY_PAGE = """<!doctype html>
                  padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer; }
   #form button:disabled { opacity: 0.5; cursor: default; }
   #status { color: #8b93a7; font-size: 13px; }
+  #lightbox { position: fixed; inset: 0; z-index: 10; display: none;
+              background: rgba(8, 10, 14, 0.92); cursor: zoom-out;
+              flex-direction: column; align-items: center; justify-content: center;
+              gap: 10px; padding: 2vh 2vw; box-sizing: border-box; }
+  #lightbox img { max-width: 96vw; max-height: 86vh; object-fit: contain;
+                  border-radius: 6px; }
+  #lightbox .lb-cap { color: #c6cbd6; font-size: 13px; max-width: 80vw;
+                      text-align: center; }
 </style>
 </head>
 <body>
@@ -287,6 +296,7 @@ GALLERY_PAGE = """<!doctype html>
 <div id="grid"></div>
 <div id="empty" hidden>No photos yet — send one above, or ask Jarvis on Discord:
 <code>!photo a photo of ...</code></div>
+<div id="lightbox" role="dialog" aria-label="photo, full size"><img alt=""><div class="lb-cap"></div></div>
 <script src="https://cdn.jsdelivr.net/npm/moment@2.30.1/moment.min.js"></script>
 <script>
 const DASH = location.protocol + '//' + location.hostname + ':8080';
@@ -363,6 +373,20 @@ async function send() {
 $('assist').onclick = assist;
 $('send').onclick = send;
 
+// Zoom: the grid's cursor promises zoom-in, so a click delivers — the
+// photo full size with its prompt; click anywhere or press Esc to close.
+const lb = $('lightbox');
+function openLightbox(src, cap) {
+  const im = lb.querySelector('img');
+  im.src = src;
+  im.alt = cap || 'generated photo';
+  lb.querySelector('.lb-cap').textContent = cap || '';
+  lb.style.display = 'flex';
+}
+function closeLightbox() { lb.style.display = 'none'; }
+lb.addEventListener('click', closeLightbox);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeLightbox(); });
+
 // Timestamps: moment in the viewer's local zone (e.g. "2026-11-08 05:36 PST");
 // if the CDN never loaded, fall back to the browser's own local formatting.
 function fmtWhen(iso) {
@@ -386,6 +410,7 @@ async function refresh() {
       img.loading = 'lazy';
       img.src = '/img/' + encodeURIComponent(it.name);
       img.alt = it.prompt || 'generated photo';
+      img.onclick = () => openLightbox(img.src, it.prompt);
       const cap = document.createElement('div'); cap.className = 'cap';
       const p = document.createElement('div'); p.className = 'p';
       p.textContent = it.prompt || '(no prompt saved)';

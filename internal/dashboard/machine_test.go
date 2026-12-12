@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,8 +26,8 @@ func TestSwapState(t *testing.T) {
 	}{
 		{"brain up", true, false, "", "", "brain running", "ok", ""},
 		{"brain up wins over stale state file", true, true, "for image.generate", "z-image-turbo", "brain running", "ok", ""},
-		{"window with state file and art", false, true, "2026-11-07 22:15 — for image.generate", "z-image-turbo",
-			"swap window open", "warn", "2026-11-07 22:15 — for image.generate — z-image-turbo on the 4090"},
+		{"window with state file and art", false, true, "2026-11-07 22:15 UTC — for image.generate", "z-image-turbo",
+			"swap window open", "warn", "2026-11-07 22:15 UTC — for image.generate — z-image-turbo on the 4090"},
 		{"window, no state file (art closing)", false, true, "", "z-image-turbo",
 			"swap window open", "warn", "brain paused for GPU work — z-image-turbo on the 4090"},
 		{"window, no art yet", false, true, "", "",
@@ -131,8 +132,8 @@ func TestSwapWindowState(t *testing.T) {
 		t.Fatal(err)
 	}
 	open, detail := swapWindowState(path)
-	if !open || detail != "2026-11-07 22:15 — for image.generate" {
-		t.Errorf("swapWindowState = (%v, %q), want (true, %q)", open, detail, "2026-11-07 22:15 — for image.generate")
+	if !open || detail != "2026-11-07 22:15 UTC — for image.generate" {
+		t.Errorf("swapWindowState = (%v, %q), want (true, %q)", open, detail, "2026-11-07 22:15 UTC — for image.generate")
 	}
 	// A file that exists but does not parse still counts as open (written
 	// early by `out`; a truncated read should read "window", not "down").
@@ -259,7 +260,7 @@ func TestGatherMachinePhotoWindow(t *testing.T) {
 	if st.Swap != "swap window open" || st.SwapTone != "warn" {
 		t.Errorf("Swap = %q (%s), want swap window open/warn", st.Swap, st.SwapTone)
 	}
-	if st.SwapDetail != "2026-11-07 22:15 — for image.generate — z-image-turbo on the 4090" {
+	if st.SwapDetail != "2026-11-07 22:15 UTC — for image.generate — z-image-turbo on the 4090" {
 		t.Errorf("SwapDetail = %q", st.SwapDetail)
 	}
 	if st.Engines[0].State != "swapped" {
@@ -373,6 +374,19 @@ func TestWaitingBrainJobs(t *testing.T) {
 	if len(blank) != 1 || len(blank[0].WaitOn) != 1 || blank[0].WaitOn[0] != "—" {
 		t.Errorf("no-wait_on job = %+v, want the — placeholder", blank)
 	}
+	if blank[0].WaitAge != "" {
+		t.Errorf("no-WaitingSince job = %+v, want an empty WaitAge (the row falls back to the deadline)", blank[0])
+	}
+	// A job parked without a WaitingSince but with a deadline: the age is
+	// empty and the remaining time carries the timing ("in 6d20h").
+	dl := now.Add(7 * 24 * time.Hour)
+	parked := waitingBrainJobs([]agentjob.Job{
+		{Spec: agentjob.Spec{ID: "j8", WaitOn: []string{"c1"}, WaitUntil: &dl},
+			State: agentjob.State{Status: agentjob.Waiting}},
+	}, now)
+	if len(parked) != 1 || parked[0].WaitAge != "" || !strings.HasPrefix(parked[0].WaitRemaining, "in ") {
+		t.Errorf("parked job = %+v, want empty age and a remaining time", parked)
+	}
 }
 
 // TestGatherMachineWithResourced: the broker's window view wins over the
@@ -431,5 +445,49 @@ func TestShortDur(t *testing.T) {
 		if got := shortDur(in); got != want {
 			t.Errorf("shortDur(%v) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestParseMemInfoKB(t *testing.T) {
+	content := "MemTotal:       264547308 kB\nMemFree:         1024 kB\nMemAvailable:   42312140 kB\n"
+	total, avail, ok := parseMemInfoKB(content)
+	if !ok || total != 264547308 || avail != 42312140 {
+		t.Errorf("parseMemInfoKB = (%d, %d, %v)", total, avail, ok)
+	}
+	if _, _, ok := parseMemInfoKB("MemTotal:       264547308 kB\n"); ok {
+		t.Error("missing MemAvailable must not be ok")
+	}
+	if _, _, ok := parseMemInfoKB(""); ok {
+		t.Error("empty content must not be ok")
+	}
+}
+
+func TestParseLoadAvg(t *testing.T) {
+	l1, l5, l15, ok := parseLoadAvg("1.07 2.31 3.02 1/1234 5678\n")
+	if !ok || l1 != 1.07 || l5 != 2.31 || l15 != 3.02 {
+		t.Errorf("parseLoadAvg = (%v, %v, %v, %v)", l1, l5, l15, ok)
+	}
+	if _, _, _, ok := parseLoadAvg("1.07 2.31"); ok {
+		t.Error("short content must not be ok")
+	}
+	if _, _, _, ok := parseLoadAvg("x y z"); ok {
+		t.Error("non-numeric must not be ok")
+	}
+}
+
+func TestProbeHost(t *testing.T) {
+	s := &Server{historyPath: filepath.Join(t.TempDir(), "jobs.jsonl")}
+	h := s.probeHost()
+	if h == nil {
+		t.Skip("no /proc — not running on Linux")
+	}
+	if h.RAMTotalGB <= 0 || h.RAMAvailGB <= 0 {
+		t.Errorf("RAM = %+v, want positive totals", h)
+	}
+	if h.Load1 < 0 || h.Load15 < 0 {
+		t.Errorf("load = %+v", h)
+	}
+	if h.DiskTotalGB <= 0 || h.DiskFreeGB <= 0 || h.DiskFreeGB > h.DiskTotalGB {
+		t.Errorf("disk = %+v, want free/total in (0, total]", h)
 	}
 }

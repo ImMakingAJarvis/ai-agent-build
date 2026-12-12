@@ -61,8 +61,10 @@ it keeps the machine warm.
   follow-up jobs are Nathan's call, not the agent's.
 - **Morning digest** — `scripts/think_digest.py` at 08:00 local
   (`jarvis-think-digest.timer`, Persistent) DMs the notes written since the
-  last digest plus done/failed counts, ending with "which of these should
-  become real work?" No notes, no message.
+  last digest plus done/failed counts. The notes are numbered links to the
+  dashboard's `/notes` page (LAN address), and the message ends with
+  "which should become real work? reply with the number(s)". No notes, no
+  message. `--dry-run` prints the message instead of DMing it.
 - **Install** — `sudo bash scripts/install_think.sh` (units in `systemd/`,
   same pattern as `install_agent_run.sh`).
 
@@ -115,5 +117,6 @@ jarvis-jobs list ready | grep '^.*think'       # active think depth  (via store)
 jarvis-jobs skip think-<slug>                  # drop one
 THINK_FLOOR=1 ...                              # env overrides on the unit, if ever needed
 python3 scripts/think_topup.py                 # run one pass by hand
+python3 scripts/think_digest.py --dry-run      # preview the digest, no DM
 python3 scripts/think_digest.py                # run the digest by hand (DMs!)
 ```

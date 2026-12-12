@@ -46,6 +46,13 @@ The Discord daemon. Owner DMs are either daemon commands handled in code
 actions (enqueue_job, set_automode, set_fullauto, submit_capability,
 search_memory, check_status). A Discord reply to a bot message goes to the
 running round's inbox with a 👍 and is never answered by the chatbot.
+A DM carrying an image attachment (chat-1797063672-9eb1) is downloaded to
+`~/.local/share/jarvis/chat-images/`, described synchronously through the
+`image.describe` capability (`hermes.CallCapability` — the brain runs
+VISION=off and cannot see the image itself), and the caption is injected
+into the message before classification, so the owner waits for one answer.
+`!build`/`!fix` with an attachment get the saved path appended to the job
+body (the round re-analyzes it with `jarvis-mq call image.describe`).
 
 ## Interfaces
 
@@ -59,6 +66,9 @@ running round's inbox with a 👍 and is never answered by the chatbot.
   brain (Qwen4, vision) as an `image_url` on the chat slot. One watch at a
   time; it DMs only when the answer changes. Spec of the code:
   docs/hermes-camera.md.
+- Publishes `image.describe` capability requests on `cap.image.describe`
+  and waits for the Result on RabbitMQ's direct reply queue
+  (`internal/hermes.CallCapability`, 90 s budget per DM).
 - Logs every conversation to `notes/conversations/discord-<date>.md`.
 
 ## Configuration
@@ -102,6 +112,11 @@ Add the token with `jarvis-secrets add ha-token`.
 
 - Reads/writes the agentjob store and photo sidecars under
   `~/.local/share/jarvis`; reads PNGs from `/var/lib/jarvis/art` (ro).
+- Saves DM image attachments to
+  `~/.local/share/jarvis/chat-images/<UTC date>/<messageID>.<png|jpg|webp>`
+  (extension sniffed from the bytes); the share dir is mounted in the
+  image-describe workers and every agent round, so the path resolves
+  everywhere.
 - Conversation logs under `notes/conversations/` (mounted).
 
 ## Deploy
@@ -134,6 +149,13 @@ Exit 0 prints web results; exit 1 means no key (check `BRAVE_API_KEY` in
 the container env or the secret-store mount) or the API call failed. The
 diagnostic never prints the key.
 
+Image DM (owner sends a picture to the bot): the reply describes the
+image, and the file exists under
+`docker exec jarvis-chat ls ~/.local/share/jarvis/chat-images/<date>/`.
+The describe leg alone, from the host:
+
+    jarvis-mq call image.describe --input-ref <path> --timeout 180s
+
 ## Failure modes
 
 Most of its breakages were host assumptions that do not hold in the
@@ -147,6 +169,11 @@ container:
   unknown" (2026-11-17, PR #256). Hermes `enqueue_job` still reports
   success without a queue connection (noted in PR #256).
 - Stale image turned `!fullauto on` into a job (2026-11-04).
+- An image DM the brain "sees" itself → engine 500 "image input is not
+  supported" (VISION=off, chat-1797063672-9eb1): the caption must come
+  from the `image.describe` worker. A describe timeout (90 s) or a broker
+  failure is announced on Discord and the message is still answered
+  text-only; the saved file survives for a later round.
 - Stale container after the Strata cutover (2026-12-09): a chat container
   created before ea3abf7 kept `ENGINE_URL=http://engine:11434`, and the
   `engine` DNS name stopped existing when engine_cutover started Strata
