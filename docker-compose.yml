@@ -196,6 +196,37 @@ services:
     # loopback mapping above) keeps working — metric names are strata:*,
     # not llamacpp:* (token-ledger folds whatever it finds).
 
+  # ---------------- engine-lan (LAN gateway, port 11440) --------------------
+  # Opens the brain to the LAN so off-box clients (e.g. Hermes on the Mac)
+  # can talk to the current local model directly: 111.1.2.27:11440 serves
+  # the OpenAI-shaped /v1/* (proxied, Bearer key injected server-side when
+  # the client sends none) AND an Ollama-shaped /api/* translated onto the
+  # engine's OpenAI API (chat, generate, tags, ps, show, version; SSE in,
+  # NDJSON out). The engine itself stays loopback-only (127.0.0.1:11434)
+  # and is never restarted by this service — it tolerates the brain being
+  # down (swap windows) and reports that on /health. Spec: specs/engine-lan.md.
+  engine-lan:
+    build:
+      context: .
+      dockerfile: docker/jarvis-go/Dockerfile
+      args: { BIN: cmd/engine-lan }
+    image: jarvis/engine-lan:local
+    container_name: jarvis-engine-lan
+    restart: always
+    environment:
+      HOME: /home/agent
+      LISTEN_ADDR: ":11440"
+      ENGINE_URL: "http://jarvis-engine:8080"
+      API_KEY_FILE: "/opt/strata-key/strata-api-key"
+      GATEWAY_VERSION: "strata-0.2.29"
+      MODEL_FAMILY: "qwen4"
+      MODEL_QUANT: "IQ4_XS"
+      MODEL_PARAM_SIZE: "35B-A3B"
+    ports:
+      - "11440:11440"
+    volumes:
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
+
   # ---------------- the call engine (port 11436) ---------------------------
   # The voice-call takeover: the SAME 27B GGUF as the brain in its own
   # container, profile-gated so it NEVER starts on its own — only
