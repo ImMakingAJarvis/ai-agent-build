@@ -18,7 +18,7 @@ depends_on: []
 The brain: Strata (`ghcr.io/niko1221/strata:0.2.29-cuda13`) serving
 Qwen4-35B-A3B — a 35B MoE with ~3B active parameters — as the Unsloth
 UD-IQ4_XS GGUF, 256K context, q4_0 KV cache, MTP (multi-token-prediction)
-drafting, no vision. It is the model behind `agent-run` local rounds
+drafting, vision on the GPU (the brain reads images). It is the model behind `agent-run` local rounds
 (Claude Code talks to it through `ANTHROPIC_BASE_URL` + Bearer key), the
 Discord bot and voice.
 
@@ -49,7 +49,7 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
   `docker run` in `scripts/engine_cutover`): `FAMILY=qwen4-35b-a3b`,
   `MODEL=UD-IQ4_XS` (the launcher matches build names case-insensitively
   and normalizes to the catalog spelling), `CONTEXT=256k`, `KV=q4_0`,
-  `DRAFTING=mtp`, `VISION=off`, `TUNE=skip`, `PORT=8080`,
+  `DRAFTING=mtp`, `VISION=gpu`, `TUNE=skip`, `PORT=8080`,
   `API_KEY_FILE=/opt/strata-key/strata-api-key`.
 - API key: host file `/var/lib/jarvis/engine/strata-api-key` (0600),
   bind-mounted read-only at `/opt/strata-key` into the engine and voice
@@ -125,8 +125,17 @@ old spec (the cutover's `start_old_engine` is the reference).
   drives whichever engine holds the name); only when the container is
   *missing* does it fall to `docker compose start engine`, which starts
   whatever the main-tree compose says (the old engine pre-merge).
-- No image input: `VISION=off`, so a round that tries to Read an image
-  fails ("image input is not supported") — same as the dense brain.
+- **Vision (BOX-13, 2026-12-12)**: `VISION=gpu` loads
+  `models/qwen4-35b-a3b/mmproj-BF16.gguf` (already in the store) on the
+  4090. Measured on the 256K / q4_0 / MTP brain: ready 25 s after
+  `docker run`; GPU 23.4-23.5 GB of 24.56 GB used (≈1.07 GB free; no
+  measurable change vs `VISION=off`, 23.49 GB); text decode ≈236 tok/s
+  (300 tokens in 1.27 s); short text chat answers in 20-65 ms; a 1024x1024
+  PNG with a prompt answers in 0.5-1.8 s on both `/v1/chat/completions`
+  (`image_url` data URI) and `/v1/messages` (`image` block). Rollback:
+  `VISION=off` (`VISION=off scripts/engine_cutover` or edit compose) and
+  recreate the container; if free VRAM ever drops under ~300 MB use
+  `VISION=cpu`.
 - **No `engine` DNS alias (pre-2026-12-09)**: `engine_cutover` starts the
   container with plain `docker run --name jarvis-engine`, which registers
   only that name — compose services configured with `http://engine:11434`

@@ -39,6 +39,7 @@ MODELS_URL="http://127.0.0.1:${PORT}/v1/models"
 MSG_URL="http://127.0.0.1:${PORT}/v1/messages"
 
 STRATA_IMAGE="ghcr.io/niko1221/strata:0.2.29-cuda13"
+VISION="${VISION:-gpu}"                        # off|on|gpu|cpu; gpu = brain reads images (BOX-13)
 STRATA_DATA="/mnt/ssd1t/strata-brain"          # host dir mounted at /data
 KEY_DIR="/var/lib/jarvis/engine"               # host dir with the API key
 KEY_FILE="${KEY_DIR}/strata-api-key"
@@ -116,7 +117,7 @@ start_strata() {
     -e CONTEXT=256k \
     -e KV=q4_0 \
     -e DRAFTING=mtp \
-    -e VISION=off \
+    -e VISION="$VISION" \
     -e TUNE=skip \
     -e PORT=8080 \
     -e API_KEY_FILE=/opt/strata-key/strata-api-key \
