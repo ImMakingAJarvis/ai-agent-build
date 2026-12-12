@@ -68,6 +68,17 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   (per-topic record table, click-through to the payload), `/html/workers`
   (the Workers panel — one row per driver, refreshed every 15 s), the
   job sections.
+- Job pages (2026-12-12, backlog `jobs-page`): the Recent Jobs section
+  carries a counts strip — the agent job store's live tally (`JobCounts`,
+  `internal/dashboard/pages.go`: ready / running / waiting / held / failed /
+  done / skipped) above the `jobs.jsonl` table, so the queue's state does not
+  need the Workers panel or the CLI. Status cells are coloured by
+  `StatusClass`, which covers both stores' vocabulary (the agent store's
+  `done`/`ready`/`waiting`/`parked`/`paused`/`skipped` used to render
+  uncoloured); `/jobs/{id}` defines the same classes for its status chip.
+  Timestamps render in the viewer's timezone — the server writes
+  `<time data-utc>` and the page's script formats it (the shell re-runs it on
+  every `htmx:afterSwap`, so paged-in rows are local too).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
   grouped by effective driver), `/api/queue*`, `/api/jobs*`,
   `/api/owner-message`,

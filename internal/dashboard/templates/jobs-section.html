@@ -32,6 +32,21 @@
 </div>
 <div class="section">
   <div class="section-title">Recent Jobs</div>
+  {{ if .Counts.Total }}
+  <!-- The live tally of the agent job store: the counts the owner reads first
+       (what is waiting, what broke, what is held out). jobs.jsonl below
+       records finished work; this is the queue's current state. -->
+  <div class="jobcounts">
+    <span class="jobcount jobcount-ready"><b>{{ .Counts.Ready }}</b> ready</span>
+    <span class="jobcount jobcount-running"><b>{{ .Counts.Running }}</b> running</span>
+    <span class="jobcount jobcount-waiting"><b>{{ .Counts.Waiting }}</b> waiting</span>
+    <span class="jobcount jobcount-held" title="Parked or paused — out of the active queue"><b>{{ .Counts.Held }}</b> held</span>
+    <span class="jobcount jobcount-failed" title="Failed rounds — the error is on the job's log page"><b>{{ .Counts.Failed }}</b> failed</span>
+    <span class="jobcount jobcount-done"><b>{{ .Counts.Done }}</b> done</span>
+    {{ if .Counts.Skipped }}<span class="jobcount jobcount-idle"><b>{{ .Counts.Skipped }}</b> skipped</span>{{ end }}
+    <span class="jobcount jobcount-total">{{ .Counts.Total }} jobs in the store</span>
+  </div>
+  {{ end }}
   {{ if eq .Total 0 }}
   <div class="empty-state">No jobs recorded yet.</div>
   {{ else }}
@@ -81,7 +96,7 @@
     {{ formatCost .EstimatedCost }}
     {{ if .PowerCost }}<span class="power-cost"> ⚡ {{ formatCost .PowerCost }} &middot; {{ formatKwh .Kwh }}</span>{{ end }}
   </td>
-  <td class="timestamp">{{ .StartedAt }}</td>
+  <td class="timestamp"><time datetime="{{ .StartedAt }}" data-utc="{{ .StartedAt }}">{{ .StartedAt }}</time></td>
   <td>{{ .Duration }}</td>
   <td><a class="log-link" href="{{ jobPath .ID }}">Log</a></td>
   <td class="error-text" title="{{ .Error }}">{{ .Error }}</td>

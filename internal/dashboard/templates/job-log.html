@@ -15,6 +15,7 @@
     --yellow: #d29922;
     --blue: #58a6ff;
     --purple: #bc8cff;
+    --orange: #db6d28;
     --card: #161b22;
     --card-hover: #1c2129;
   }
@@ -40,6 +41,17 @@
     color: var(--muted);
   }
   .meta strong { color: var(--fg); font-weight: 600; }
+  /* The status chip. These mirror StatusClass (dashboard.go) and the
+     dashboard's own palette; without them the meta line's status was
+     plain text whatever the class said. */
+  .meta .status-completed { color: var(--green); }
+  .meta .status-failed { color: var(--red); }
+  .meta .status-running { color: var(--yellow); }
+  .meta .status-waiting { color: var(--blue); }
+  .meta .status-held { color: var(--orange); }
+  .meta .status-ready { color: var(--purple); }
+  .meta .status-denied { color: var(--purple); }
+  .meta .status-idle { color: var(--muted); }
   a { color: var(--blue); }
   .empty-state, .error-state, .loading-state {
     color: var(--muted);
@@ -240,7 +252,7 @@
     {{ if .Driver }}<span>Driver <strong>{{ .Driver }}</strong></span>{{ end }}
     {{ if .Model }}<span>Model <strong>{{ .Model }}</strong></span>{{ end }}
     {{ if .Duration }}<span>Duration <strong>{{ .Duration}}</strong></span>{{ end }}
-    {{ if .StartedAt }}<span>Started <strong>{{ .StartedAt }}</strong></span>{{ end }}
+    {{ if .StartedAt }}<span>Started <strong><time datetime="{{ .StartedAt }}" data-utc="{{ .StartedAt }}">{{ .StartedAt }}</time></strong></span>{{ end }}
     {{ if .PRURL }}<span><a href="{{ .PRURL }}">Pull request</a></span>{{ end }}
   </div>
   {{ if .Error }}<p class="subtitle" style="color: var(--red);">{{ .Error }}</p>{{ end }}
@@ -301,12 +313,22 @@
       statusEl.textContent = text;
       statusEl.style.color = live ? 'var(--yellow)' : 'var(--muted)';
     }
+    // Mirrors StatusClass (dashboard.go): the class a status renders with
+    // when the page is drawn server-side, so a live status change does not
+    // repaint the chip in a different colour from the others.
     function statusCSS(status) {
       switch (status) {
-        case 'running': return 'status-running';
+        case 'running':
+        case 'claimed': return 'status-running';
         case 'failed': return 'status-failed';
         case 'done':
         case 'completed': return 'status-completed';
+        case 'waiting': return 'status-waiting';
+        case 'parked':
+        case 'paused': return 'status-held';
+        case 'ready': return 'status-ready';
+        case 'denied': return 'status-denied';
+        case 'skipped': return 'status-idle';
         default: return '';
       }
     }
@@ -493,5 +515,15 @@
     connect();
   </script>
   {{ end }}
+  <!-- Local-time rendering, same as the dashboard shell: data-utc holds the
+       RFC3339 value the server wrote; the reader sees it in their own timezone. -->
+  <script>
+    document.querySelectorAll('time[data-utc]').forEach(function (el) {
+      var d = new Date(el.getAttribute('data-utc'));
+      if (isNaN(d.getTime())) return;
+      el.textContent = d.toLocaleString();
+      el.title = el.getAttribute('data-utc');
+    });
+  </script>
 </body>
 </html>

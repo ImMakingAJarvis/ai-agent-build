@@ -195,6 +195,9 @@ type RecentJobsPage struct {
 	TotalKwh       float64
 	APICount       int
 	LocalCount     int
+	// Counts is the agent job store's status tally (the live queue state);
+	// Items is jobs.jsonl, which records finished work only.
+	Counts JobCounts
 	ListPage
 }
 
@@ -1332,7 +1335,15 @@ func (s *Server) recentJobsPage(offset int) RecentJobsPage {
 		totalKwh += rec.Kwh
 	}
 	items, info := window(all, offset, listPageSize)
-	return RecentJobsPage{Items: items, TotalCost: totalCost, TotalPowerCost: totalPowerCost, TotalKwh: totalKwh, APICount: apiCount, LocalCount: localCount, ListPage: info}
+	// The store tally is a directory scan; recentJobsPage runs on page load
+	// and on "Load more" only, never on a timer, so it is not cached here.
+	counts := JobCounts{}
+	if st, err := s.openAgentJobStore(); err == nil {
+		if jobs, err := st.List(); err == nil {
+			counts = countAgentJobs(jobs)
+		}
+	}
+	return RecentJobsPage{Items: items, TotalCost: totalCost, TotalPowerCost: totalPowerCost, TotalKwh: totalKwh, APICount: apiCount, LocalCount: localCount, Counts: counts, ListPage: info}
 }
 
 // approveJob re-enqueues a denied job with auto_approve set, so the worker
@@ -1482,17 +1493,31 @@ func FormatKwh(kwh float64) string {
 	return fmt.Sprintf("%.2f kWh", kwh)
 }
 
-// StatusClass returns a CSS class for a job status.
+// StatusClass returns a CSS class for a job status. The vocabulary is the
+// union of the two stores the jobs tables read: jobs.jsonl writes
+// completed/failed/denied, while the agent job store writes
+// ready/claimed/running/waiting/parked/paused/done/failed/skipped
+// (internal/agentjob/store.go). Anything unlisted renders uncoloured.
 func StatusClass(status string) string {
 	switch status {
-	case "completed":
+	case "completed", agentjob.Done:
 		return "status-completed"
 	case "failed":
 		return "status-failed"
-	case "running":
+	case "running", agentjob.Claimed:
 		return "status-running"
+	case agentjob.Waiting:
+		// Parked on external work (a capability result, a review): it is
+		// not an error and not yet started, so it gets its own colour.
+		return "status-waiting"
+	case agentjob.Parked, agentjob.Paused:
+		return "status-held"
+	case agentjob.Ready:
+		return "status-ready"
 	case "denied":
 		return "status-denied"
+	case agentjob.Skipped:
+		return "status-idle"
 	default:
 		return ""
 	}
