@@ -53,6 +53,11 @@ prune) and `runtime/lock` for the flock.
   `#` comments and blanks skipped. Consulted by `ensure` when the mirror is
   missing and `--origin` was not given.
 - No environment variables, no ports, no systemd/compose units in J1.
+- Deploy tree (BOX-11): `/home/agent/deploy/ai-agent-build`, a detached
+  checkout of origin/main that `jarvis-repo-refresh` moves after every
+  fetch (`git fetch` from the bare mirror, `checkout --detach`; it never
+  touches `/home/agent/ai-agent-build`). plane-bridge, task-runner and
+  `jarvis-stack.service` read config only from it.
 
 ## Data
 
