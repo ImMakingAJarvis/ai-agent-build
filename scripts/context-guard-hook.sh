@@ -3,7 +3,7 @@
 # context window before each turn and keeps it from overflowing the
 # engine's hard --ctx-size.
 #
-# Why: the local engines have a fixed context (brain 128K, iGPU 32K). The
+# Why: the local engines have a fixed context (brain 256K, iGPU 32K). The
 # harness estimates tokens with its own tokenizer; the engine counts with
 # the model's. When the estimate runs hot, one long turn can push the real
 # prompt past --ctx-size and the API call dies mid-round with a context

@@ -103,7 +103,7 @@ If we stick with f16 KV cache (no quantization), the 72K tokens need ~75 MB — 
 
 The rejected-for-us engine is now the brain:
 
-- **Model**: Qwen4-35B-A3B `UD-IQ4_XS` (~19.9 GB trunk), 128K ctx, q4_0 KV, MTP drafter, no vision. Model store `/mnt/ssd1t/strata-brain` (SSD bind at `/data`), prepared pack `qwen4-35b-a3b-ud-iq4_xs`.
+- **Model**: Qwen4-35B-A3B `UD-IQ4_XS` (~19.9 GB trunk), 256K ctx, q4_0 KV, MTP drafter, no vision. Model store `/mnt/ssd1t/strata-brain` (SSD bind at `/data`), prepared pack `qwen4-35b-a3b-ud-iq4_xs`.
 - **Serve**: `ghcr.io/niko1221/strata:0.2.29-cuda13`, container `jarvis-engine`, `127.0.0.1:11434` → internal 8080. Bearer key for all `/v1/*` (`/var/lib/jarvis/engine/strata-api-key`, mounted read-only); `/health` and `/metrics` stay keyless so the watchdog and prometheus work unchanged. Anthropic-native `/v1/messages` means Claude Code talks to it with no proxy.
 - **Swap mechanics**: `scripts/engine_cutover` performs the swap *between rounds* (VRAM exclusivity — Strata needs ~20 GB free, the dense brain holds ~18.5 GB): it waits for the launching round to finish, the brain to be idle (no established connections to :11434) and no swap window, stops the old container, starts Strata, verifies `/v1/models` + `/v1/messages` live, and rolls back to the old llama.cpp spec on any failure. The pre-evaluation prototype (client auth, cutover skeleton) is the starting point of what shipped.
 - **What stays on llama.cpp** (the job's explicit carve-out — "other non-MOE models can still use llama or vllm"): the iGPU helper Qwen2.5-3B (:11435), the voice call engine (:11436), photo/bench models. Only the main brain moved.

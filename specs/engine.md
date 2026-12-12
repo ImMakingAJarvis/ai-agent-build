@@ -17,7 +17,7 @@ depends_on: []
 
 The brain: Strata (`ghcr.io/niko1221/strata:0.2.29-cuda13`) serving
 Qwen4-35B-A3B — a 35B MoE with ~3B active parameters — as the Unsloth
-UD-IQ4_XS GGUF, 128K context, q4_0 KV cache, MTP (multi-token-prediction)
+UD-IQ4_XS GGUF, 256K context, q4_0 KV cache, MTP (multi-token-prediction)
 drafting, no vision. It is the model behind `agent-run` local rounds
 (Claude Code talks to it through `ANTHROPIC_BASE_URL` + Bearer key), the
 Discord bot and voice.
@@ -48,7 +48,7 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
 - Engine settings are the container env (compose `engine` block or the
   `docker run` in `scripts/engine_cutover`): `FAMILY=qwen4-35b-a3b`,
   `MODEL=UD-IQ4_XS` (the launcher matches build names case-insensitively
-  and normalizes to the catalog spelling), `CONTEXT=128k`, `KV=q4_0`,
+  and normalizes to the catalog spelling), `CONTEXT=256k`, `KV=q4_0`,
   `DRAFTING=mtp`, `VISION=off`, `TUNE=skip`, `PORT=8080`,
   `API_KEY_FILE=/opt/strata-key/strata-api-key`.
 - API key: host file `/var/lib/jarvis/engine/strata-api-key` (0600),
