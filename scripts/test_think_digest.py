@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Tests for the 08:00 digest message format (scripts/think_digest.py).
+
+    python3 scripts/test_think_digest.py
+
+The digest DMs Nathan once a day and nothing else exercises it, so these
+pin down its format contract — numbered LAN links to the dashboard's
+/notes page, correct pluralisation, a reply prompt, a retired-page-free
+failure line, and never more than Discord's 2,000-character limit —
+without sending anything. The module reads its paths from the environment
+at import time (THINK_DIGEST_STATE exists for tests), so the scratch
+repo/state must be set before the import.
+"""
+
+import os
+import sys
+import tempfile
+
+_TMP = tempfile.mkdtemp(prefix="think-digest-test-")
+os.environ["JARVIS_REPO_DIR"] = _TMP
+os.environ["JARVIS_DATA_DIR"] = os.path.join(_TMP, "data")
+os.environ["THINK_DIGEST_STATE"] = os.path.join(_TMP, "state", "think-digest.last")
+
+import think_digest as td  # noqa: E402
+
+IDEAS = os.path.join(_TMP, "notes", "ideas")
+
+
+def _note(name, heading):
+    os.makedirs(IDEAS, exist_ok=True)
+    p = os.path.join(IDEAS, name)
+    with open(p, "w") as f:
+        f.write(f"# {heading}\n\nbody\n")
+    return p
+
+
+def test_clip_title_short_unchanged():
+    assert td.clip_title("a short takeaway") == "a short takeaway"
+
+
+def test_clip_title_long_cut_on_word_boundary():
+    long = "alpha beta gamma " * 12  # 216 chars
+    c = td.clip_title(long)
+    assert len(c) <= td.MAX_TITLE + 1  # +1 for the ellipsis
+    assert c.endswith("…")
+    assert not c[:-1].endswith(" ")
+
+
+def test_clip_title_no_dangling_punctuation():
+    t = "a" * 95 + " — a very long tail indeed"
+    c = td.clip_title(t)
+    assert c.endswith("…")
+    assert not c.rstrip("…").endswith(("—", "-", ",", ":", ";"))
+
+
+def test_headline_pluralisation():
+    m = td.build_message([], 1, 0)
+    assert "1 think job done" in m
+    assert "job(s)" not in m
+    m = td.build_message([], 14, 0)
+    assert "14 think jobs done" in m
+
+
+def test_failed_line_links_queue_dashboard_not_retired_panel():
+    m = td.build_message([], 0, 3)
+    assert "3 FAILED" in m
+    assert "Agent Jobs" not in m  # the panel this used to name was retired
+    assert f"(queue dashboard: {td.DASHBOARD}/)" in m
+
+
+def test_note_lines_are_numbered_lan_links():
+    p = _note("my-note.md", "My note title")
+    m = td.build_message([p], 2, 0)
+    assert f"1. [My note title]({td.DASHBOARD}/notes/ideas/my-note.md)" in m
+    assert "localhost" not in m and "127.0.0.1" not in m
+
+
+def test_ask_invites_a_numbered_reply():
+    m = td.build_message([], 0, 0)
+    assert "Which should become real work?" in m
+    assert "Reply with the number(s)" in m
+
+
+def test_heading_falls_back_to_filename():
+    os.makedirs(IDEAS, exist_ok=True)
+    p = os.path.join(IDEAS, "no-heading.md")
+    with open(p, "w") as f:
+        f.write("just a body\n")
+    m = td.build_message([p], 0, 0)
+    assert "[no-heading]" in m
+
+
+def test_overflow_line_counts_hidden_notes():
+    notes = [_note(f"n{i}.md", f"Note {i}") for i in range(10)]
+    m = td.build_message(notes, 0, 0)
+    assert "…and 2 more in the notes:" in m
+    assert f"{td.DASHBOARD}/notes" in m
+    assert m.count("](http") == td.MAX_NOTES  # overflow line is a bare URL
+
+
+def test_realistic_eight_notes_stay_under_discord_limit():
+    # p90-length titles (144 chars) and the longest filename in use today
+    notes = [_note(f"slug-name-of-{'x' * 14}.md", "y" * 144) for _ in range(8)]
+    m = td.build_message(notes, 24, 2)
+    assert len(m) <= 2000, f"message is {len(m)} chars"
+
+
+def test_budget_valve_drops_lines_instead_of_overflowing():
+    notes = [_note(f"long-{i}.md", "word " * 60) for i in range(8)]
+    old = td.MSG_BUDGET
+    try:
+        td.MSG_BUDGET = 400
+        m = td.build_message(notes, 0, 0)
+        assert len(m) <= 400, f"message is {len(m)} chars over a 400 budget"
+        assert "…and 7 more in the notes:" in m  # 8 notes, 1 line kept
+    finally:
+        td.MSG_BUDGET = old
+
+
+def test_read_marker_missing_file_falls_back_to_24h():
+    now = 1_000_000.0
+    assert td.read_marker(now) == now - 86400
+
+
+def main():
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    failed = 0
+    for fn in fns:
+        try:
+            fn()
+            print(f"ok   {fn.__name__}")
+        except Exception as e:  # noqa: BLE001 - report and continue
+            failed += 1
+            print(f"FAIL {fn.__name__}: {e!r}")
+    print(f"\n{len(fns) - failed}/{len(fns)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
