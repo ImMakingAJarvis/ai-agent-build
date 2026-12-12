@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
@@ -38,6 +39,9 @@ const (
 	triggerRun         = "run_task"
 	sourcePlane        = "plane-bridge"
 	priorityBackground = 100
+
+	// unknownFreeGB stands in for free memory when no reading is possible.
+	unknownFreeGB = 1 << 20
 )
 
 // PlanQueuePublisher publishes a plan job onto the plan queue (the old
@@ -72,6 +76,30 @@ type Consumer struct {
 	// ctx is the Run context; Apply called directly (tests) uses a
 	// background context for the publish calls.
 	ctx context.Context
+
+	// logMu guards lastLogged: the once-per-job-per-minute log limiter
+	// (BOX-14) — the bridge catch-up re-triggers a blocked card, and an
+	// unthrottled line per trigger filled the log twice a second.
+	logMu      sync.Mutex
+	lastLogged map[string]time.Time
+}
+
+// logEvery is the minimum gap between two limited log lines for one key.
+const logEvery = time.Minute
+
+// shouldLog reports whether a limited line for key may be written now.
+func (c *Consumer) shouldLog(key string) bool {
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	if c.lastLogged == nil {
+		c.lastLogged = map[string]time.Time{}
+	}
+	now := time.Now()
+	if t, ok := c.lastLogged[key]; ok && now.Sub(t) < logEvery {
+		return false
+	}
+	c.lastLogged[key] = now
+	return true
 }
 
 // New builds a consumer from cfg.
@@ -236,7 +264,9 @@ func (c *Consumer) applySchedule(e planetask.Event) error {
 		}); err != nil {
 			c.cfg.Log.Error("settling blocked run job failed", "job", id, "err", err)
 		}
-		c.cfg.Log.Info("run job blocked by placement", "job", id, "reason", reason)
+		if c.shouldLog("blocked:" + id) {
+			c.cfg.Log.Info("run job blocked by placement", "job", id, "reason", reason)
+		}
 		return nil
 	}
 	if exists {
@@ -311,7 +341,13 @@ func (c *Consumer) place(spec agentjob.Spec) (placement.Location, string) {
 	}
 	readings, err := src.Readings(c.eventCtx())
 	if err != nil {
-		return "", fmt.Sprintf("live memory readings: %v", err)
+		// An unreadable ledger is "unknown", not "full": placing as if
+		// the memory were free keeps the card moving, and the worker
+		// re-checks placement at run time (BOX-14).
+		if c.shouldLog("readings") {
+			c.cfg.Log.Warn("live memory readings failed; placing without them", "err", err)
+		}
+		readings = fit.Readings{FreeVRAMGB: unknownFreeGB, FreeRAMGB: unknownFreeGB}
 	}
 	res := placement.Decide(*m, "", placement.State{
 		FreeVRAMGB: readings.FreeVRAMGB,

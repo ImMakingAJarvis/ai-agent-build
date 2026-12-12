@@ -201,6 +201,9 @@ func v1Post(ctx context.Context, base, key, path string, body any) error {
 }
 
 func TestLiveWebhookAndCatchUp(t *testing.T) {
+	if !plane.LiveEnabled() {
+		t.Skipf("live Plane tests are opt-in: set %s=1 to run them against the real board", plane.LiveTestEnv)
+	}
 	planeURL := liveGet("PLANE_URL")
 	botKey := liveGet("PLANE_API_KEY")
 	adminKey := liveGet("PLANE_ADMIN_API_KEY")

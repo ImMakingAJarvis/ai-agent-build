@@ -298,11 +298,11 @@ func TestResumeSessionID(t *testing.T) {
 	ingest(t, s, Spec{ID: "w2", Title: "w", Instructions: "x", Priority: 5, CreatedAt: time.Now().UTC()})
 
 	// Never yielded (no continuation): fresh round.
-	if got := r.resumeSessionID("w2"); got != "" {
+	if got := r.resumeSessionID("w2", ""); got != "" {
 		t.Errorf("w2: resumeSessionID %q, want empty", got)
 	}
 	// Yielded, but the session id was never recorded: fresh round.
-	if got := r.resumeSessionID("w1"); got != "" {
+	if got := r.resumeSessionID("w1", ""); got != "" {
 		t.Errorf("w1 no-sid: got %q, want empty", got)
 	}
 	// Session id recorded, but the session file is gone: fresh round.
@@ -315,7 +315,7 @@ func TestResumeSessionID(t *testing.T) {
 	if err := s.WriteContinuation(c); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.resumeSessionID("w1"); got != "" {
+	if got := r.resumeSessionID("w1", ""); got != "" {
 		t.Errorf("w1 no-file: got %q, want empty", got)
 	}
 	// Session file present: resume.
@@ -326,7 +326,7 @@ func TestResumeSessionID(t *testing.T) {
 	if err := os.WriteFile(sf, []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.resumeSessionID("w1"); got != sid {
+	if got := r.resumeSessionID("w1", ""); got != sid {
 		t.Errorf("w1: resumeSessionID %q, want %q", got, sid)
 	}
 }

@@ -1,0 +1,62 @@
+{{ define "notesfile.html" }}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS Notes — {{ .RelPath }}</title>
+<style>
+  :root {
+    --bg: #0d1117; --fg: #c9d1d9; --muted: #8b949e; --border: #30363d;
+    --red: #f85149; --blue: #58a6ff; --card: #161b22;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+         background: var(--bg); color: var(--fg); }
+  .topbar { background: var(--card); border-bottom: 1px solid var(--border);
+            padding: 12px 24px; display: flex; align-items: center; gap: 16px;
+            position: sticky; top: 0; z-index: 100; }
+  .topbar h1 { font-size: 1.1rem; font-weight: 600; }
+  .topbar a { color: var(--muted); text-decoration: none; font-size: 0.85rem; }
+  .topbar a:hover { color: var(--fg); }
+  .spacer { flex: 1; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 20px 24px 60px; }
+  a { color: var(--blue); }
+  .meta { color: var(--muted); font-size: 0.8rem; margin-bottom: 18px; }
+  .err { color: var(--red); background: var(--card); border: 1px solid var(--red);
+         border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; font-size: 0.88rem; }
+  .doc { line-height: 1.6; font-size: 0.92rem; }
+  .doc h1, .doc h2, .doc h3, .doc h4 { margin: 22px 0 8px; line-height: 1.3; scroll-margin-top: 70px; }
+  .doc h1 { font-size: 1.4rem; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+  .doc h2 { font-size: 1.15rem; }
+  .doc h3 { font-size: 1rem; }
+  .doc p { margin: 8px 0; }
+  .doc ul, .doc ol { margin: 8px 0 8px 22px; }
+  .doc li { margin: 3px 0; }
+  .doc code { background: var(--card); border: 1px solid var(--border);
+              border-radius: 4px; padding: 1px 5px; font-size: 0.86em; }
+  .doc pre { background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+             padding: 10px 12px; overflow-x: auto; margin: 10px 0; }
+  .doc pre code { background: none; border: none; padding: 0; }
+  .doc blockquote { border-left: 3px solid var(--border); padding-left: 12px;
+                    color: var(--muted); margin: 10px 0; }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <h1>Notes</h1>
+  <div class="spacer"></div>
+  <a href="/notes">All notes</a>
+  <a href="/">Dashboard</a>
+</div>
+<div class="wrap">
+  <div class="meta">{{ .RelPath }}
+    {{ if .Mod }} &middot; {{ .Mod }}{{ end }}
+    {{ if .Size }} &middot; {{ .Size }} bytes{{ end }}
+    &middot; <a href="{{ .Absolute }}">this link</a></div>
+  {{ if .Err }}<div class="err">{{ .Err }}</div>{{ end }}
+  <div class="doc">{{ .Body }}</div>
+</div>
+</body>
+</html>
+{{ end }}

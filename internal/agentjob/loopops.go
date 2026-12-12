@@ -146,8 +146,9 @@ func (s *Store) GetOp(jobID, opID string) (LoopOp, error) {
 
 // Ops returns every op of the job sorted by ID. A job whose ops directory
 // does not exist yet returns nil, nil; files ending in .tmp (an in-flight
-// writeJSON), .log (an operation's stream) or .exit (the shell wrapper's
-// exit code, card ELR-90) are not ops and are skipped.
+// writeJSON), .log (an operation's stream), .exit (the shell wrapper's
+// exit code, card ELR-90) or .full (the spilled full text of an op result,
+// runtime/loop spillSave) are not ops and are skipped.
 func (s *Store) Ops(jobID string) ([]LoopOp, error) {
 	if !ValidID(jobID) {
 		return nil, fmt.Errorf("agentjob: bad job id %q", jobID)
@@ -165,7 +166,7 @@ func (s *Store) Ops(jobID string) ([]LoopOp, error) {
 			continue
 		}
 		name := e.Name()
-		if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".exit") {
+		if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".exit") || strings.HasSuffix(name, ".full") {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(s.JobDir(jobID), "ops", name))

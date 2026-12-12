@@ -20,8 +20,12 @@ starts from a fresh mainline without fetching from scratch. A oneshot
 service runs every 5 minutes; each run does `jarvis-worktree ensure <slug>`
 for every slug in the store config. `ensure` is flock'd and idempotent, so
 the timer and on-demand ensures from workers serialize per slug and never
-collide. Plan: `docs/shared-mainline-workers.md` §1 (job J2); the store
-itself is spec'd in `specs/jarvis-worktree.md` (J1).
+collide. After the fetches the same run moves the deploy tree
+(`DEPLOY_TREE`, default `/home/agent/deploy/ai-agent-build`) to the new
+`origin/main` (detached checkout, BOX-11) so running services read config
+only from there, and hands the old..new range to `jarvis-deploy-apply`
+(BOX-16) when it is installed. Plan: `docs/shared-mainline-workers.md` §1
+(job J2); the store itself is spec'd in `specs/jarvis-worktree.md` (J1).
 
 ## Interfaces
 
@@ -31,9 +35,15 @@ itself is spec'd in `specs/jarvis-worktree.md` (J1).
   `TimeoutStartSec=10min`, runs `/usr/local/bin/jarvis-repo-refresh`.
 - `/usr/local/bin/jarvis-repo-refresh` — reads the config, loops the slugs,
   prints `jarvis-repo-refresh: <slug> ok (origin/main <sha>)` per success and
-  `... FAILED (exit n)` to stderr; exits non-zero if any slug failed (a
-  failed run shows in the journal and `systemctl --failed`, the timer still
-  fires next tick).
+  `... FAILED (exit n)` to stderr; then refreshes the deploy tree
+  (`deploy tree <old> -> <new>`, or `already at <sha>`); exits non-zero if
+  any slug failed or the deploy tree refresh failed (a failed run shows in
+  the journal and `systemctl --failed`, the timer still fires next tick).
+- `jarvis-deploy-apply` (BOX-16, `cmd/jarvis-deploy-apply`, spec'd in
+  `specs/jarvis-deploy-apply.md`) — launched in a transient
+  `systemd-run` unit when the deploy tree moved and the binary is on PATH;
+  rebuilds and restarts what the merge touched. Its failure never fails the
+  refresh run.
 
 ## Configuration
 
@@ -43,6 +53,11 @@ itself is spec'd in `specs/jarvis-worktree.md` (J1).
   Default slugs: `ai-agent-build`, `odo`.
 - `JARVIS_REPOS_ROOT` — overrides the store root for the refresh script
   (default `/var/lib/jarvis/repos`); passed to `jarvis-worktree --repos-root`.
+- `DEPLOY_TREE` — the deploy tree the script moves to `origin/main` after
+  the fetches (default `/home/agent/deploy/ai-agent-build`; BOX-11).
+  `DEPLOY_SLUG` names its mirror in the store (default `ai-agent-build`).
+- `JARVIS_DEPLOY_APPLY=0` — skip the `jarvis-deploy-apply` handoff after a
+  deploy tree move (default: run it when the binary is on PATH).
 - Fetch auth: the mirror remote is HTTPS; `git` picks up the agent user's
   credential helper (`ghapp-token`) when the repo needs it — both default
   slugs are readable anonymously today.
@@ -79,6 +94,7 @@ and mirrors stay; workers can still `ensure` on demand).
     git -C /var/lib/jarvis/repos/ai-agent-build.git rev-parse origin/main
     git -C /var/lib/jarvis/repos/ai-agent-build.git ls-remote origin main  # same SHA
     stat -c %y /var/lib/jarvis/repos/ai-agent-build.git/FETCH_HEAD
+    git -C /home/agent/deploy/ai-agent-build rev-parse HEAD               # deploy tree at the same SHA
 
 Across two ticks (≥10 min) `FETCH_HEAD`'s mtime advances and `origin/main`
 matches `git ls-remote origin main` on GitHub; the service exits 0.
@@ -93,6 +109,13 @@ matches `git ls-remote origin main` on GitHub; the service exits 0.
   and a killed service releases the flock (kernel).
 - **Config missing/unreadable** — the script exits 0 with a warning (a
   fresh box with no store must not alarm); the installer creates the config.
+- **Deploy tree missing** (`DEPLOY_TREE/.git` absent) — the deploy step
+  logs `deploy tree ... missing`, the run exits non-zero; mirrors still
+  refreshed. Create the tree (a detached clone of the store) or set
+  `DEPLOY_TREE` to where services read config from.
+- **Deploy-apply fails or is absent** — logged (`deploy-apply launch
+  failed` / `deploy-apply failed`) but never fails the refresh run; the
+  deploy tree still moved. Absent binary = handoff skipped silently.
 - **Store grows unbounded** — mirrors only append fetched objects; git auto-gc
   runs on fetch. If `/` (97% used at deploy time) gets tight, the J6 sweeper
   reports tree/store usage; do not delete mirrors by hand — they are the

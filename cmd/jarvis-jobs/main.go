@@ -809,6 +809,10 @@ func runnerFor(store *agentjob.Store, lane string) *agentjob.Runner {
 		die("history: %v", err)
 	}
 	r := &agentjob.Runner{Store: store, History: h, Lane: lane}
+	// Per-job worktrees (shared mainline J5, docs/shared-mainline-workers.md):
+	// rounds run in /var/lib/jarvis/trees/<slug>/<job-id> instead of the live
+	// checkout. JARVIS_NO_TREES=1 in an agent-run drop-in is the kill switch.
+	r.TreeSlug = agentjob.DefaultTreeSlug
 	if conf := laneSignalDir(lane); conf != "" {
 		_ = os.MkdirAll(conf, 0o755)
 		r.SignalFile = conf + "/pause-signal"

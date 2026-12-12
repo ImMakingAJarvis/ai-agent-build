@@ -184,6 +184,11 @@
     gap: 8px;
     flex-wrap: wrap;
   }
+  .task-time {
+    margin-top: 6px;
+    font-size: 0.7rem;
+    color: var(--muted);
+  }
   .badge {
     font-size: 0.7rem;
     padding: 2px 6px;
@@ -341,6 +346,10 @@
   }
   .detail-row select option {
     background: var(--card);
+  }
+  .detail-row .detail-value {
+    font-size: 0.8rem;
+    color: var(--muted);
   }
 
   /* Subtask checklist */
@@ -578,6 +587,18 @@
           <span style="font-size:0.8rem;color:var(--muted)">eligible for NoBrakes auto-execution</span>
         </label>
       </div>
+      <div class="detail-row">
+        <label>Task ID</label>
+        <span id="detail-id" class="detail-value" style="font-family:ui-monospace,SFMono-Regular,monospace"></span>
+      </div>
+      <div class="detail-row">
+        <label>Created</label>
+        <span id="detail-created" class="detail-value"></span>
+      </div>
+      <div class="detail-row">
+        <label>Updated</label>
+        <span id="detail-updated" class="detail-value"></span>
+      </div>
     </div>
 
     <div class="detail-section">
@@ -701,7 +722,7 @@ function renderTabs(epics, tasksByEpic) {
     const tasks = tasksByEpic[ep.id] || [];
     const tab = document.createElement('button');
     tab.className = 'epic-tab' + (ep.id === currentEpicId ? ' active' : '');
-    tab.innerHTML = ep.title + '<span class="count">(' + tasks.length + ')</span>';
+    tab.innerHTML = escapeHtml(ep.title) + '<span class="count">(' + tasks.length + ')</span>';
     tab.onclick = () => {
       currentEpicId = ep.id;
       renderTabs(epics, tasksByEpic);
@@ -770,6 +791,12 @@ function renderTaskCard(t) {
   }
 
   html += '</div>';
+
+  const stamp = t.updated_at || t.created_at;
+  if (stamp) {
+    html += '<div class="task-time" title="' + fmtLocal(stamp) + '">Updated ' + fmtRel(stamp) + '</div>';
+  }
+
   html += '</div>';
   return html;
 }
@@ -779,6 +806,31 @@ function escapeHtml(s) {
   const div = document.createElement('div');
   div.textContent = s;
   return div.innerHTML;
+}
+
+// Local-time rendering (viewer's timezone, never raw UTC) and a
+// compact "3d ago" form used on task cards.
+function fmtLocal(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? '' : d.toLocaleString();
+}
+
+function fmtRel(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const s = Math.floor((Date.now() - d.getTime()) / 1000);
+  if (s < 60) return 'just now';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + 'm ago';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + 'h ago';
+  const days = Math.floor(h / 24);
+  if (days < 30) return days + 'd ago';
+  const mo = Math.floor(days / 30.44);
+  if (mo < 12) return mo + 'mo ago';
+  return Math.floor(days / 365.25) + 'y ago';
 }
 
 // --- Modals ---
@@ -860,6 +912,9 @@ async function openTaskDetail(taskId) {
   document.getElementById('detail-model').value = task.model || '';
   document.getElementById('detail-nightly').checked = !!task.nightly;
   document.getElementById('detail-content').textContent = task.content || '(no description)';
+  document.getElementById('detail-id').textContent = task.id;
+  document.getElementById('detail-created').textContent = fmtLocal(task.created_at);
+  document.getElementById('detail-updated').textContent = fmtLocal(task.updated_at);
 
   // Load subtasks
   await loadSubTasks(taskId);
@@ -900,7 +955,7 @@ async function loadComments(taskId) {
   }
   for (const c of comments) {
     const li = document.createElement('li');
-    const date = new Date(c.created_at).toLocaleString();
+    const date = fmtLocal(c.created_at);
     li.innerHTML = '<span class="comment-date">' + date + '</span>' +
       '<span class="comment-author">' + escapeHtml(c.author) + '</span>' +
       '<div class="comment-body">' + escapeHtml(c.body) + '</div>';

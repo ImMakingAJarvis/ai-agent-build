@@ -51,6 +51,13 @@ type Spec struct {
 	Docs      []string `yaml:"docs" json:"docs,omitempty"`
 	DependsOn []Edge   `yaml:"depends_on" json:"depends_on,omitempty"`
 
+	// Deploy hints read by jarvis-deploy-apply (BOX-16). RestartOn lists
+	// repo paths (file, dir/ prefix or glob) whose change restarts this
+	// service although no cmd/ or compose rule sees it; Restart is "manual"
+	// (a merge only posts a Discord note) or "never" (silent skip).
+	RestartOn []string `yaml:"restart_on" json:"restart_on,omitempty"`
+	Restart   string   `yaml:"restart" json:"restart,omitempty"`
+
 	// Path is the spec's file name inside specs/; Body is the Markdown after
 	// the front matter.
 	Path string `yaml:"-" json:"path"`
@@ -203,6 +210,9 @@ func Check(s Spec) []error {
 	}
 	if h := s.Health; h != "" && !strings.HasPrefix(h, "http://") && !strings.HasPrefix(h, "tcp://") {
 		bad("health %q must be an http:// URL or tcp://host:port", h)
+	}
+	if s.Restart != "" && s.Restart != "never" && s.Restart != "manual" {
+		bad("restart %q must be never or manual", s.Restart)
 	}
 	for _, e := range s.DependsOn {
 		if strings.TrimSpace(e.Why) == "" {

@@ -77,6 +77,14 @@ func TestOpsSortedAndSkipsLogs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(opsDir, "c-op.json.tmp"), []byte(`{"partial"`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// A spilled result (runtime/loop spillSave) lives next to the op as
+	// plain text and must not be parsed as an op.
+	if err := os.WriteFile(filepath.Join(opsDir, "a-op.full"), []byte("ERROR: spill"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opsDir, "b-op.exit"), []byte("0"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ops, err := s.Ops("job2")
 	if err != nil {
 		t.Fatal(err)

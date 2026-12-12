@@ -32,6 +32,19 @@ several questions open at once, use Discord's **Reply** on the question you
 are answering; a plain message goes to the oldest open question. A ✅
 reaction means your reply was received.
 
+## Sending images to the bot
+
+Attach a picture to a DM (png / jpeg / webp) and ask about it — the daemon
+saves it under `~/.local/share/jarvis/chat-images/<date>/` and describes it
+with the `image.describe` vision worker (the brain itself runs VISION=off
+and cannot see images), then answers in one message. A `!build` or `!fix`
+with an attachment gets the saved path in the job body, so the coding round
+can analyze the picture itself (`jarvis-mq call image.describe --input-ref
+<path>`) and build off it. If the describe step times out (90 s) you get an
+apology and the message is answered text-only; the saved file stays for a
+later round. Direct vision on the brain (an mmproj on Strata) is a possible
+future change — it needs an engine restart window.
+
 ## Commands
 
 The `jarvis-chat` daemon handles a few DM commands directly (no brain

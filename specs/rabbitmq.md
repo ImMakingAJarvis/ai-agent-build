@@ -14,6 +14,14 @@ depends_on: []
 
 ## Purpose
 
+**The broker going forward** — the RabbitMQ→Kafka migration was halted
+2026-12-12 (Nathan's decision); RabbitMQ is permanent unless he says
+otherwise. Seeing inside the queues (his condition for keeping it):
+the dashboard at :8080 shows every queue's depth and pending messages
+with dead-letter requeue (`/api/queues`, the queue page), over a
+persistent broker connection that reconnects after a dead link, and the
+management API/UI on 127.0.0.1:15672 is the raw path.
+
 The message broker. Worker queues `voice`/`fix`/`image`/`coding`/
 `background` (priority via `x-max-priority`), location queues
 `jobs.gpu|cpu|igpu`, capability queues `cap.<cap>`, reply queues

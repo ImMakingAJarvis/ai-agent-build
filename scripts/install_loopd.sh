@@ -30,18 +30,10 @@ done
 
 cd "$REPO_ROOT"
 
-echo "==> Refreshing origin/main (the claim-path worktree base)"
-# runtime.yaml's workspace.base cuts store-claimed jobs' worktrees from
-# origin/main in the LOOPD_REPO checkout (/home/agent/ai-agent-build),
-# which may sit on a feature branch — fetch so the base is current.
-# Best effort: a failed fetch warns and the install continues on the
-# existing ref.
-LOOPD_REPO_DIR="${LOOPD_REPO:-/home/agent/ai-agent-build}"
-if git -C "$LOOPD_REPO_DIR" fetch --quiet origin main 2>/dev/null; then
-  echo "==> origin/main refreshed in $LOOPD_REPO_DIR"
-else
-  echo "==> WARNING: git fetch origin main failed; worktrees will be cut from the current origin/main ref"
-fi
+# No repo refresh here (shared-mainline J3): the task worktrees are cut
+# from the bare store at LOOPD_REPO (/var/lib/jarvis/repos/ai-agent-build.git),
+# and jarvis-repo-refresh.timer on the host owns its freshness — the
+# script no longer hand-refreshes the working checkout's origin/main.
 
 echo "==> Checking the running daemon for ops in flight (deploy guard)"
 if [[ ! -r "$TOKEN_FILE" ]]; then

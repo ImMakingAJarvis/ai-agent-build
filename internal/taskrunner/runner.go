@@ -19,6 +19,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/worktreestore"
 )
 
 // The card states the runner moves (the project's standard state names).
@@ -72,8 +73,18 @@ type Runner struct {
 	Board BoardAPI
 	// Registry is the loaded models file (executor lookup).
 	Registry *registry.File
-	// Repo is the git repository the epic/task branches live in.
+	// Repo is the main checkout of the repository. The epic/task trees
+	// no longer live under it (J4: they come from the shared store);
+	// it stays for the gh CLI (GHPRClient) and the models-file default
+	// in cmd. Empty is fine when PRs are off.
 	Repo string
+	// Store is the shared mainline store (J1, runtime/worktreestore):
+	// the epic and task trees are its worktrees under TreesRoot/Slug,
+	// cut from the bare mirror in ReposRoot. Required.
+	Store *worktreestore.Store
+	// Slug names the repository in the store (mirror
+	// <ReposRoot>/<Slug>.git, trees under <TreesRoot>/<Slug>).
+	Slug string
 	// NotesFile is appended with one line per Done card, relative to
 	// Repo. Empty means DefaultNotesFile.
 	NotesFile string
@@ -123,6 +134,9 @@ const DefaultCapabilityTimeout = 30 * time.Minute
 // the card was settled — see Result.
 func (r *Runner) Run(ctx context.Context, job *Job) (Result, error) {
 	r.defaults()
+	if r.Store == nil || r.Slug == "" {
+		return Result{}, fmt.Errorf("runner: Store and Slug are required (shared mainline store, J4)")
+	}
 	projectID := job.Board.ProjectID
 
 	card, err := r.Board.GetWorkItem(ctx, projectID, job.Item.ID)
@@ -246,23 +260,31 @@ func (r *Runner) Run(ctx context.Context, job *Job) (Result, error) {
 	epicCode := fmt.Sprintf("%s-%d", job.Board.Project, epic.SequenceID)
 	epicBranch := "epics/" + epicCode
 	taskBranch := "epic-" + epicCode + "/task-" + fmt.Sprint(card.SequenceID)
-	// Worktree directory names (not refs — no prefix rules apply).
-	epicWtName := "epic-" + epicCode
-	epicWt := filepath.Join(r.Repo, ".worktrees", epicWtName)
-	taskWt := filepath.Join(r.Repo, ".worktrees", epicWtName+"--task-"+fmt.Sprint(card.SequenceID))
+	// Tree instance ids under the store (store ids are slash-free, so
+	// the task id keeps the epic's dash form).
+	epicWtID := "epic-" + epicCode
+	taskWtID := epicWtID + "--task-" + fmt.Sprint(card.SequenceID)
 
 	// One run at a time per epic: two tasks of the same epic (a re-plan
-	// that mixes locations) must not touch the epic worktree in
-	// parallel. Different epics run in parallel — that is what the
-	// location queues are for.
-	lock, err := r.epicLock(r.Repo, epicWtName)
+	// that mixes locations) must not touch the epic tree in parallel.
+	// Different epics run in parallel — that is what the location queues
+	// are for. The lock lives under ReposRoot/locks — never under the
+	// trees dir, which Prune sweeps by age.
+	lock, err := r.epicLock(r.Store.ReposRoot, epicWtID)
 	if err != nil {
 		return Result{}, fmt.Errorf("epic lock: %w", err)
 	}
 	defer lock.Close()
 
-	if err := r.ensureEpicWorktree(ctx, epicBranch, epicWt); err != nil {
-		return Result{}, err
+	// Keep the store current before cutting trees (idempotent, flock'd;
+	// the J2 refresher also fetches every 5 min — this makes a run's
+	// freshness independent of the timer).
+	if err := r.Store.Ensure(ctx, r.Slug, ""); err != nil {
+		return Result{}, fmt.Errorf("store ensure: %w", err)
+	}
+	epicWt, err := r.Store.Get(ctx, r.Slug, epicWtID, "", epicBranch)
+	if err != nil {
+		return Result{}, fmt.Errorf("epic tree: %w", err)
 	}
 	plan := r.planPage(ctx, projectID, epic)
 	notes := r.notesTail(filepath.Join(epicWt, r.NotesFile))
@@ -271,17 +293,19 @@ func (r *Runner) Run(ctx context.Context, job *Job) (Result, error) {
 	for attempt := 1; attempt <= r.MaxAttempts; attempt++ {
 		r.comment(ctx, projectID, card.ID, fmt.Sprintf("%s: running on %s — branch %s, attempt %d/%d",
 			modelID, dec.Location, taskBranch, attempt, r.MaxAttempts))
-		// Attempt 1 starts clean (a leftover branch from a crashed run
-		// is dropped); later attempts keep the harness's partial edits
-		// and build on them with the error fed back.
-		if err := r.setupTaskWorktree(ctx, taskBranch, taskWt, epicBranch, attempt == 1); err != nil {
+		// Attempt 1 starts clean (a leftover tree or branch from a
+		// crashed or blocked run is dropped); later attempts keep the
+		// harness's partial edits and build on them with the error fed
+		// back.
+		taskWt, err := r.setupTaskTree(ctx, taskWtID, taskBranch, epicBranch, attempt == 1)
+		if err != nil {
 			return Result{}, err
 		}
 		prompt := r.prompt(epic, card, task, plan, notes, attempt, prev)
 		herr := harness.Run(ctx, taskWt, prompt, task.Files)
 		passed, output := r.Checks.Check(ctx, taskWt, task.AcceptanceCheck)
 		if herr == nil && passed {
-			return r.finish(ctx, job, card, epic, epicCode, epicBranch, epicWt, taskWt, taskBranch, modelID, doneID, attempt)
+			return r.finish(ctx, job, card, epic, epicCode, epicBranch, epicWt, taskWt, taskWtID, taskBranch, modelID, doneID, attempt)
 		}
 		if herr != nil {
 			output = fmt.Sprintf("harness: %v\n%s", herr, output)
@@ -410,7 +434,7 @@ func (r *Runner) moveToDone(ctx context.Context, projectID, itemID, doneID strin
 // records NOTES.md, pushes, cleans up, moves the card to Done, and keeps
 // the epic's draft PR up to date (publishEpic).
 func (r *Runner) finish(ctx context.Context, job *Job, card, epic *plane.WorkItem,
-	epicCode, epicBranch, epicWt, taskWt, taskBranch, modelID, doneID string, attempt int) (Result, error) {
+	epicCode, epicBranch, epicWt, taskWt, taskWtID, taskBranch, modelID, doneID string, attempt int) (Result, error) {
 	sha, err := r.commitTask(ctx, taskWt, card.SequenceID, card.Name)
 	if err != nil {
 		return Result{}, fmt.Errorf("commit: %w", err)
@@ -420,8 +444,8 @@ func (r *Runner) finish(ctx context.Context, job *Job, card, epic *plane.WorkIte
 		return Result{}, fmt.Errorf("merge into %s: %v (%s)", epicBranch, err, out)
 	}
 	r.appendNote(epicWt, job, card, sha)
-	pushErr := r.pushEpic(epicBranch)
-	if err := r.cleanupTask(ctx, taskWt, taskBranch); err != nil {
+	pushErr := r.pushEpic(ctx, epicWt, epicBranch)
+	if err := r.cleanupTask(ctx, taskWtID, taskBranch); err != nil {
 		r.logf("cleanup task worktree: %v (the merge already landed)", err)
 	}
 	// The work is merged; a flaky state move must not mark the run
@@ -482,14 +506,16 @@ func (r *Runner) appendNote(epicWt string, job *Job, card *plane.WorkItem, sha s
 // repos in the live test have no remote), but there is no PR either.
 var errNoRemote = errors.New("no origin remote")
 
-// pushEpic pushes the epic branch to origin. A repo without an origin
+// pushEpic pushes the epic branch to origin from the epic tree — the
+// store mirror carries the origin remote (and the host's credential
+// helper), so the push needs no setup here. A repo without an origin
 // returns errNoRemote; a failed push returns the git error, which finish
 // reports on the card.
-func (r *Runner) pushEpic(epicBranch string) error {
-	if _, err := gitRun(context.Background(), r.Repo, "remote", "get-url", "origin"); err != nil {
+func (r *Runner) pushEpic(ctx context.Context, epicWt, epicBranch string) error {
+	if _, err := gitRun(ctx, epicWt, "remote", "get-url", "origin"); err != nil {
 		return errNoRemote
 	}
-	if out, err := gitRun(context.Background(), r.Repo, "push", "origin", epicBranch); err != nil {
+	if out, err := gitRun(ctx, epicWt, "push", "origin", epicBranch); err != nil {
 		r.logf("push %s: %v (%s)", epicBranch, err, out)
 		return fmt.Errorf("%v (%s)", err, tail(out, 500))
 	}
@@ -514,17 +540,14 @@ func (r *Runner) commitTask(ctx context.Context, taskWt string, seq int, title s
 	return strings.TrimSpace(sha), nil
 }
 
-func (r *Runner) cleanupTask(ctx context.Context, taskWt, taskBranch string) error {
-	if err := os.RemoveAll(taskWt); err != nil {
+// cleanupTask releases the task tree and drops its branch from the
+// store: the merge already landed on the epic branch (and was pushed),
+// so the tree and the branch copy are only in the way of the next run.
+func (r *Runner) cleanupTask(ctx context.Context, taskWtID, taskBranch string) error {
+	if err := r.Store.ReleaseForce(ctx, r.Slug, taskWtID); err != nil {
 		return err
 	}
-	if _, err := gitRun(ctx, r.Repo, "worktree", "prune"); err != nil {
-		return err
-	}
-	if _, err := gitRun(ctx, r.Repo, "branch", "-D", taskBranch); err != nil {
-		return fmt.Errorf("delete %s: %v", taskBranch, err)
-	}
-	return nil
+	return r.Store.DeleteBranch(ctx, r.Slug, taskBranch)
 }
 
 // depState is one unmet dependency: its card id plus a detail string
@@ -653,135 +676,35 @@ func (r *Runner) prompt(epic, card *plane.WorkItem, task *planworker.Task,
 	return b.String()
 }
 
-// ensureEpicWorktree makes sure the epic branch exists and has a
-// worktree, creating the branch from origin/main (or main) on first use.
-func (r *Runner) ensureEpicWorktree(ctx context.Context, epicBranch, epicWt string) error {
-	if _, err := gitRun(ctx, r.Repo, "rev-parse", "--is-inside-work-tree"); err != nil {
-		return fmt.Errorf("%s is not a git repository: %v", r.Repo, err)
-	}
-	r.excludeWorktrees()
-	if _, err := gitRun(ctx, r.Repo, "worktree", "prune"); err != nil {
-		return err
-	}
-	if !refExists(ctx, r.Repo, "refs/heads/"+epicBranch) {
-		base := "origin/main"
-		if !refExists(ctx, r.Repo, "refs/remotes/origin/main") {
-			base = "main"
-		}
-		if out, err := gitRun(ctx, r.Repo, "worktree", "add", "-b", epicBranch, epicWt, base); err != nil {
-			return fmt.Errorf("create %s from %s: %v (%s)", epicBranch, base, err, out)
-		}
-		return nil
-	}
-	// The epic branch exists. A previous run of this epic (blocked or
-	// crashed) leaves its worktree attached for inspection, and re-runs
-	// of a blocked card are the designed recovery path (Blocked →
-	// Ready → the bridge re-triggers). git worktree add on an existing
-	// path is fatal (exit 128), so keep the worktree that is already on
-	// the right branch instead of failing.
-	if branch, attached, err := worktreeBranchAt(ctx, r.Repo, epicWt); err != nil {
-		return fmt.Errorf("worktree list: %v", err)
-	} else if attached && branch != epicBranch {
-		return fmt.Errorf("attach %s: the path is a worktree of %s, want %s", epicWt, branch, epicBranch)
-	} else if !attached {
-		if out, err := gitRun(ctx, r.Repo, "worktree", "add", epicWt, epicBranch); err != nil {
-			return fmt.Errorf("attach %s: %v (%s)", epicWt, err, out)
-		}
-	}
-	return nil
-}
-
-// worktreeBranchAt reports the branch checked out in the worktree at
-// path (attached=false when path is not a registered worktree).
-func worktreeBranchAt(ctx context.Context, repo, path string) (branch string, attached bool, err error) {
-	out, err := gitRun(ctx, repo, "worktree", "list", "--porcelain")
-	if err != nil {
-		return "", false, err
-	}
-	inTarget := false
-	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(line, "worktree ") {
-			inTarget = strings.TrimPrefix(line, "worktree ") == path
-			continue
-		}
-		if inTarget && strings.HasPrefix(line, "branch ") {
-			b := strings.TrimPrefix(line, "branch ")
-			return strings.TrimPrefix(b, "refs/heads/"), true, nil
-		}
-	}
-	return "", false, nil
-}
-
-// setupTaskWorktree points taskWt at taskBranch. fresh (attempt one, and
-// the recovery case for a crashed run) drops any leftover branch/worktree
-// and starts from the epic branch; fresh=false reuses what an earlier
-// attempt left, so the harness builds on its partial edits.
-func (r *Runner) setupTaskWorktree(ctx context.Context, taskBranch, taskWt, epicBranch string, fresh bool) error {
+// setupTaskTree returns the task tree path for the attempt. fresh
+// (attempt one — also the recovery path for a crashed or blocked run)
+// releases any leftover tree and drops its branch, so the attempt starts
+// clean from the epic branch; later attempts keep the tree the harness
+// left its partial edits in (Get is idempotent, and re-attaches the
+// branch after a crash between attempts).
+func (r *Runner) setupTaskTree(ctx context.Context, taskWtID, taskBranch, epicBranch string, fresh bool) (string, error) {
 	if fresh {
-		// A blocked or crashed run leaves the task worktree registered
-		// and its branch checked out there. RemoveAll drops the
-		// directory but not the registration, so prune before dropping
-		// the branch — branch -D refuses a branch that git still
-		// considers checked out.
-		if _, err := gitRun(ctx, r.Repo, "worktree", "prune"); err != nil {
-			return err
+		// ReleaseForce prunes the registration first, so the branch is
+		// no longer considered checked out and DeleteBranch succeeds.
+		if err := r.Store.ReleaseForce(ctx, r.Slug, taskWtID); err != nil {
+			return "", err
 		}
-		if _, err := os.Stat(taskWt); err == nil {
-			if err := os.RemoveAll(taskWt); err != nil {
-				return fmt.Errorf("remove stale %s: %v", taskWt, err)
-			}
-			if _, err := gitRun(ctx, r.Repo, "worktree", "prune"); err != nil {
-				return err
-			}
-		}
-		if refExists(ctx, r.Repo, "refs/heads/"+taskBranch) {
-			if _, err := gitRun(ctx, r.Repo, "branch", "-D", taskBranch); err != nil {
-				return fmt.Errorf("delete stale %s: %v", taskBranch, err)
-			}
-		}
-	} else if _, err := os.Stat(taskWt); err != nil {
-		// A crashed run between attempts (the process died) leaves the
-		// branch without its worktree: prune the stale registration,
-		// then re-attach.
-		if _, err := gitRun(ctx, r.Repo, "worktree", "prune"); err != nil {
-			return err
-		}
-		if out, err := gitRun(ctx, r.Repo, "worktree", "add", taskWt, taskBranch); err != nil {
-			return fmt.Errorf("re-attach %s: %v (%s)", taskWt, err, out)
+		if err := r.Store.DeleteBranch(ctx, r.Slug, taskBranch); err != nil {
+			return "", err
 		}
 	}
-	if refExists(ctx, r.Repo, "refs/heads/"+taskBranch) && !fresh {
-		return nil // the worktree is attached to the branch
-	}
-	if out, err := gitRun(ctx, r.Repo, "worktree", "add", "-b", taskBranch, taskWt, epicBranch); err != nil {
-		return fmt.Errorf("create %s from %s: %v (%s)", taskBranch, epicBranch, err, out)
-	}
-	return nil
+	return r.Store.Get(ctx, r.Slug, taskWtID, epicBranch, taskBranch)
 }
 
-// excludeWorktrees keeps .worktrees/ out of the repo's git status (the
-// runner's scratch space is not part of any card).
-func (r *Runner) excludeWorktrees() {
-	excl := filepath.Join(r.Repo, ".git", "info", "exclude")
-	b, err := os.ReadFile(excl)
-	if err == nil && strings.Contains(string(b), ".worktrees/") {
-		return
-	}
-	f, err := os.OpenFile(excl, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	fmt.Fprintln(f, ".worktrees/")
-	f.Close()
-}
-
-// epicLock blocks until the per-epic run lock is held.
-func (r *Runner) epicLock(repo, epicWtName string) (*os.File, error) {
-	dir := filepath.Join(repo, ".worktrees", "locks")
+// epicLock blocks until the per-epic run lock is held. The lock file
+// lives under <ReposRoot>/locks — outside the trees dir, which Prune
+// sweeps by age (a pruned lock file would let two runs share an epic).
+func (r *Runner) epicLock(reposRoot, epicWtID string) (*os.File, error) {
+	dir := filepath.Join(reposRoot, "locks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, epicWtName+".lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(filepath.Join(dir, epicWtID+".lock"), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -887,8 +810,3 @@ func gitRun(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// refExists reports whether the git ref (e.g. "refs/heads/main") exists.
-func refExists(ctx context.Context, repo, ref string) bool {
-	_, err := gitRun(ctx, repo, "rev-parse", "--verify", ref)
-	return err == nil
-}

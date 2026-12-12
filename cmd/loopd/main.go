@@ -34,6 +34,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/approver"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planein"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/fit"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
@@ -171,6 +172,11 @@ type deps struct {
 	// means no routes — every job falls through to the fast classifier
 	// and the defaults, exactly as before the table existed.
 	routes []config.Route
+	// workspaceBase is the config's workspace.base (Config.Workspace.Base):
+	// the ref the submit path cuts a task's worktree from (shared-mainline
+	// J3 — the deploy sets origin/main, which resolves in the bare store
+	// at LOOPD_REPO; empty falls back to HEAD inside api.NewSubmit).
+	workspaceBase string
 	// mcpClients holds the external MCP stdio clients newDeps spawned
 	// (card m9-5e): run closes them on shutdown so no server process
 	// loopd started outlives the daemon. Empty when the config lists no
@@ -367,6 +373,11 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	eng, err := buildPrimaryEngine(cfg, vllmKey, newVLLMClient)
 	if err != nil {
 		return deps{}, fmt.Errorf("primary engine: %w", err)
+	}
+	if cfg.Engine.VLLMURL != "" {
+		log.Printf("loopd: primary engine (openai-compatible) at %s with %d slot(s), chat slot %d", cfg.Engine.VLLMURL, len(cfg.Slots), cfg.ChatSlot)
+	} else {
+		log.Printf("loopd: primary engine (llama.cpp) at %s with %d slot(s), chat slot %d", cfg.Engine.URL, len(cfg.Slots), cfg.ChatSlot)
 	}
 
 	// The MoE adapter (card l3-1-moe-adapter, wired by L3.7): when the
@@ -570,7 +581,14 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// connection open; with no broker the runtime simply does not hear
 	// about board changes (the bridge catch-up re-triggers later).
 	if conn != nil && os.Getenv("RABBITMQ_URL") != "" {
+		// Placement reads memory from resourced (the one ledger): the
+		// container has no nvidia-smi. Unset = the old live read.
+		var fitSrc fit.Source
+		if u := os.Getenv("RESOURCED_URL"); u != "" {
+			fitSrc = fit.Resourced{URL: u}
+		}
 		consumer := planein.New(planein.Config{
+			Fit:           fitSrc,
 			Conn:          conn,
 			Store:         store,
 			Registry:      modelReg,
@@ -903,6 +921,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		tiersClose:     tiersClose,
 		publishDurable: publishDurable,
 		routes:         cfg.Routes,
+		workspaceBase:  cfg.Workspace.Base,
 		mcpClients:     mcpClients,
 		secrets:        secStore,
 		sessionTTL:     time.Duration(cfg.Loopd.SessionHours) * time.Hour,
@@ -1183,7 +1202,7 @@ func (d deps) handler(token, listen string) http.Handler {
 	// submit is the function POST /v1/tasks runs; the MCP server's submit
 	// tool (card m9-5h) calls the same one, so a task submitted over MCP
 	// takes the same workspace and routing path as one over HTTP.
-	submit := api.NewSubmit(d.store, workspaceManager(), d.routes, d.loop.Submit)
+	submit := api.NewSubmit(d.store, workspaceManager(), d.routes, d.workspaceBase, d.loop.Submit)
 	// The MCP server role (card m9-5h): the three tools the server
 	// advertises at POST /mcp, wired to the same store, submit function
 	// and approval callback the API's Deps get. The Guard runs before the
@@ -1425,7 +1444,11 @@ func (e *engineState) getErr() error {
 // workspaceManager builds the task worktree manager (card ELR-104,
 // M4.2d): the worktrees live under the job store — the one directory
 // the container mounts, so they survive a restart — and are cut from
-// the repo at $LOOPD_REPO.
+// the repo at $LOOPD_REPO. Since the shared-mainline J3 that is the
+// bare store /var/lib/jarvis/repos/ai-agent-build.git (kept fresh by
+// jarvis-repo-refresh.timer), not the working checkout, and the
+// worktrees are cut from workspace.base (origin/main), which resolves
+// in the store; the checkout's HEAD would not.
 func workspaceManager() *workspace.Manager {
 	return &workspace.Manager{
 		Repo: os.Getenv("LOOPD_REPO"),

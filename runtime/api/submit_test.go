@@ -54,7 +54,7 @@ func newSubmitHarnessRoutes(t *testing.T, routes []config.Route) *submitHarness 
 		Redactor: redact.New(nil),
 		Token:    testToken,
 		Version:  "test",
-		Submit: NewSubmit(store, ws, routes, func(jobID string) error {
+		Submit: NewSubmit(store, ws, routes, "", func(jobID string) error {
 			h.submu.Lock()
 			h.submitted = append(h.submitted, jobID)
 			h.submu.Unlock()
@@ -390,5 +390,52 @@ func TestSubmitNilRoutesLeaveDefaults(t *testing.T) {
 	}
 	if job.Priority != 0 {
 		t.Errorf("job.Priority = %d, want 0", job.Priority)
+	}
+}
+
+// Shared-mainline J3: the submit path cuts the worktree from the base
+// ref the caller passes (the deploy's workspace.base = origin/main),
+// not from the repo's HEAD — the bare store's HEAD names no branch, so
+// a hardcoded HEAD would fail there, and a base other than HEAD must be
+// honoured.
+func TestSubmitCutsWorktreeFromBase(t *testing.T) {
+	repo := newRepo(t)
+	def := gitMust(t, repo, "rev-parse", "--abbrev-ref", "HEAD")
+	gitMust(t, repo, "checkout", "-b", "stable")
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("stable\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitMust(t, repo, "add", "b.txt")
+	gitMust(t, repo, "commit", "-m", "stable")
+	stable := gitMust(t, repo, "rev-parse", "HEAD")
+	gitMust(t, repo, "checkout", def)
+
+	store, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	root := t.TempDir()
+	ws := &workspace.Manager{Repo: repo, Root: root}
+	h := &submitHarness{store: store, ws: ws, repo: repo, root: root}
+	h.srv = New(Deps{
+		Store:    store,
+		Redactor: redact.New(nil),
+		Token:    testToken,
+		Version:  "test",
+		Submit: NewSubmit(store, ws, nil, "stable", func(jobID string) error {
+			h.submu.Lock()
+			h.submitted = append(h.submitted, jobID)
+			h.submu.Unlock()
+			return nil
+		}),
+	})
+
+	id := taskIDFrom201(t, postTask(t, h, `{"title":"t","instructions":"do it"}`))
+	tree := filepath.Join(root, id)
+	if head := gitMust(t, tree, "rev-parse", "HEAD"); head != stable {
+		t.Errorf("worktree HEAD = %s, want the base branch tip %s", head, stable)
+	}
+	if _, err := os.Stat(filepath.Join(tree, "b.txt")); err != nil {
+		t.Errorf("worktree lacks b.txt — cut from HEAD, not the base: %v", err)
 	}
 }

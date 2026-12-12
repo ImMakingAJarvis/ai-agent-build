@@ -44,6 +44,9 @@ func randomIdentifier(t *testing.T) string {
 }
 
 func TestLiveScratchProject(t *testing.T) {
+	if !LiveEnabled() {
+		t.Skipf("live Plane tests are opt-in: set %s=1 to run them against the real board", LiveTestEnv)
+	}
 	c, ok := liveClient()
 	if !ok {
 		t.Skip("PLANE_URL/PLANE_API_KEY unavailable (process env or ~/.config/jarvis/agent.env)")

@@ -7,6 +7,11 @@
 # idempotent, so an on-demand ensure from a worker never collides with
 # this, and a failed slug does not stop the others.
 #
+# After the fetches it moves the deploy tree (DEPLOY_TREE, default
+# /home/agent/deploy/ai-agent-build) to the new origin/main (detached;
+# BOX-11) so services read config only from there. It never touches
+# /home/agent/ai-agent-build.
+#
 # See specs/jarvis-repo-refresh.md.
 set -uo pipefail
 
@@ -17,6 +22,42 @@ if [[ ! -r "$CONFIG" ]]; then
   echo "jarvis-repo-refresh: no readable config at $CONFIG — nothing to do" >&2
   exit 0
 fi
+
+DEPLOY_TREE="${DEPLOY_TREE:-/home/agent/deploy/ai-agent-build}"
+DEPLOY_SLUG="${DEPLOY_SLUG:-ai-agent-build}"
+
+deploy_refresh() {
+  local mirror="$REPOS_ROOT/$DEPLOY_SLUG.git" sha cur
+  [[ -e "$DEPLOY_TREE/.git" ]] || { echo "jarvis-repo-refresh: deploy tree $DEPLOY_TREE missing" >&2; return 1; }
+  sha=$(git -C "$mirror" rev-parse origin/main 2>/dev/null) || return 1
+  cur=$(git -C "$DEPLOY_TREE" rev-parse HEAD 2>/dev/null || echo none)
+  if [[ "$cur" == "$sha" ]]; then
+    echo "jarvis-repo-refresh: deploy tree already at ${sha:0:7}"
+    return 0
+  fi
+  git -C "$DEPLOY_TREE" cat-file -e "$sha^{commit}" 2>/dev/null ||
+    git -C "$DEPLOY_TREE" fetch -q "$mirror" "$sha" || return 1
+  git -C "$DEPLOY_TREE" checkout -q --detach "$sha" || return 1
+  echo "jarvis-repo-refresh: deploy tree ${cur:0:7} -> ${sha:0:7}"
+  deploy_apply "$cur" "$sha"
+}
+
+# deploy_apply hands the old..new range to jarvis-deploy-apply (BOX-16), which
+# rebuilds and restarts what the merge touched. It runs in its own transient
+# unit: a deploy can outlast this oneshot's timeout and may restart the
+# listener that started us. A failure here never fails the refresh.
+deploy_apply() {
+  [[ "$1" == none || "${JARVIS_DEPLOY_APPLY:-1}" == 0 ]] && return 0
+  command -v jarvis-deploy-apply >/dev/null 2>&1 || return 0
+  if command -v systemd-run >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    sudo -n systemd-run -q --no-block --uid=agent --unit "jarvis-deploy-apply-${2:0:7}-$(date +%s)" \
+      "$(command -v jarvis-deploy-apply)" -tree "$DEPLOY_TREE" -old "$1" -new "$2" ||
+      echo "jarvis-repo-refresh: deploy-apply launch failed" >&2
+  else
+    jarvis-deploy-apply -tree "$DEPLOY_TREE" -old "$1" -new "$2" ||
+      echo "jarvis-repo-refresh: deploy-apply failed" >&2
+  fi
+}
 
 rc=0
 while read -r slug _url; do
@@ -30,5 +71,10 @@ while read -r slug _url; do
     rc=1
   fi
 done < "$CONFIG"
+
+if ! deploy_refresh; then
+  echo "jarvis-repo-refresh: deploy tree refresh FAILED" >&2
+  rc=1
+fi
 
 exit "$rc"
