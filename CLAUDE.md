@@ -155,3 +155,13 @@ there.
   A failed or stuck job goes to `Blocked` with the reason
   (`jarvis-board state T2I-3 Blocked "..."`) instead of being left
   where it is.
+
+## Services read config only from the deploy tree
+
+Running services (plane-bridge, task-runner, `jarvis-stack.service`'s
+`docker compose up`) read their config — `config/models.yaml`, the compose
+file — only from `/home/agent/deploy/ai-agent-build`, a detached checkout
+of origin/main that `jarvis-repo-refresh` (every 5 min) moves forward after
+each fetch. Never point a service at `/home/agent/ai-agent-build` (the
+agent's working checkout, on whatever feature branch). A merge reaches the
+services within ~5 minutes; no hand deploy of config.

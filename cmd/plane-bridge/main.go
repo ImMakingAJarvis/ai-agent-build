@@ -101,6 +101,10 @@ func main() {
 	}
 }
 
+// labelSyncMaxWait bounds how long the board-label sync waits for the
+// startup catch-up.
+const labelSyncMaxWait = 2 * time.Minute
+
 func run(log *slog.Logger) error {
 	planeURL := strings.TrimSpace(os.Getenv("PLANE_URL"))
 	apiKey := strings.TrimSpace(os.Getenv("PLANE_API_KEY"))
@@ -306,6 +310,12 @@ func run(log *slog.Logger) error {
 		case <-ctx.Done():
 			return
 		case <-catchUpDone:
+		case <-time.After(labelSyncMaxWait):
+			// BOX-11: the first catch-up walks every project and can sit
+			// in Plane's rate-limit backoff for hours (it never logged
+			// "startup catch-up complete" for days), which starved the
+			// label sync. Start it anyway after a bounded wait.
+			log.Warn("startup catch-up still running; starting board-label sync anyway", "after", labelSyncMaxWait.String())
 		}
 		w := planlabels.NewWatcher(modelsFile, 15*time.Second, log,
 			func(ctx context.Context, f *registry.File) error {
