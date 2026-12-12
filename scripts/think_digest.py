@@ -7,6 +7,13 @@ marker) plus the count of think jobs that finished or failed in the window,
 and DMs Nathan one short message. With nothing new it says nothing — an
 idle night is not an event.
 
+The message lists up to MAX_NOTES notes as numbered links to the dashboard's
+/notes page (LAN address only — never localhost), ends with a reply prompt
+("Reply with the number(s) …") and stays under Discord's 2,000-character
+limit: titles are clipped to MAX_TITLE and, if the message still exceeds
+MSG_BUDGET, note lines are dropped from the end. `--dry-run` prints the
+message instead of DMing it (the marker is not moved).
+
 The marker is ~/.local/state/jarvis/think-digest.last (epoch seconds); a
 missing marker means "since 24 h ago". Env: JARVIS_REPO_DIR (where
 notes/ideas/ lives), JARVIS_DATA_DIR (job store), THINK_DIGEST_STATE
@@ -26,7 +33,11 @@ DATA_DIR = os.environ.get("JARVIS_DATA_DIR",
                           os.path.expanduser("~/.local/share/jarvis"))
 MARKER = os.environ.get("THINK_DIGEST_STATE",
                         os.path.expanduser("~/.local/state/jarvis/think-digest.last"))
+# User-visible links use the box's LAN address, never localhost (standing rule).
+DASHBOARD = "http://111.1.2.27:8080"
 MAX_NOTES = 8
+MAX_TITLE = 100    # clip each note title so the links fit Discord's limit
+MSG_BUDGET = 1900  # Discord hard-rejects > 2,000 chars; keep a margin
 
 
 def read_marker(now):
@@ -85,7 +96,49 @@ def think_results_since(marker):
     return done, failed
 
 
+def clip_title(title, limit=MAX_TITLE):
+    """Shorten a note heading to `limit` chars, cutting on a word boundary."""
+    if len(title) <= limit:
+        return title
+    cut = title[:limit]
+    sp = cut.rfind(" ")
+    if sp > limit // 2:
+        cut = cut[:sp]
+    return cut.rstrip(" —-,;:") + "…"
+
+
+def build_message(notes, done, failed):
+    """Render the digest DM: head, numbered note links, overflow, ask.
+
+    `notes` are paths (already filtered to the window, sorted). Never
+    returns a message over MSG_BUDGET: if the rendered text is still too
+    long, note lines are dropped from the end (counted as hidden).
+    """
+    head = f"Overnight thinking: {done} think job" + ("s" if done != 1 else "") + " done"
+    if failed:
+        head += f", {failed} FAILED (queue dashboard: {DASHBOARD}/)"
+    lines = []
+    for i, f in enumerate(notes[:MAX_NOTES], 1):
+        title = first_heading(f) or os.path.basename(f)[:-3]
+        url = f"{DASHBOARD}/notes/ideas/{os.path.basename(f)}"
+        lines.append(f"{i}. [{clip_title(title)}]({url})")
+    ask = ('Which should become real work? Reply with the number(s), '
+           'e.g. "1, 4" — or "none".')
+    while True:
+        hidden = len(notes) - len(lines)
+        msg = head
+        if lines:
+            msg += "\n" + "\n".join(lines)
+        if hidden > 0:
+            msg += f"\n…and {hidden} more in the notes: {DASHBOARD}/notes"
+        msg += "\n" + ask
+        if len(msg) <= MSG_BUDGET or not lines:
+            return msg
+        lines.pop()
+
+
 def main():
+    dry = "--dry-run" in sys.argv[1:]
     now = time.time()
     marker = read_marker(now)
     notes = notes_since(marker)
@@ -94,20 +147,10 @@ def main():
         print("think-digest: nothing new; no message", flush=True)
         return 0
 
-    lines = []
-    for f in notes[:MAX_NOTES]:
-        title = first_heading(f) or os.path.basename(f)[:-3]
-        lines.append(f"- {title}  (notes/ideas/{os.path.basename(f)})")
-    if len(notes) > MAX_NOTES:
-        lines.append(f"- …and {len(notes) - MAX_NOTES} more in notes/ideas/")
-
-    head = f"Overnight thinking: {done} think job(s) done"
-    if failed:
-        head += f", {failed} FAILED (check the Agent Jobs page)"
-    msg = head
-    if lines:
-        msg += "\n" + "\n".join(lines)
-    msg += "\nWhich of these should become real work?"
+    msg = build_message(notes, done, failed)
+    if dry:
+        print(msg, flush=True)
+        return 0
 
     r = subprocess.run(["jarvis-discord", "notify", msg],
                        capture_output=True, text=True)

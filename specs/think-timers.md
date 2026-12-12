@@ -35,6 +35,13 @@ Nathan. Added 2026-11-18.
 ## Data
 
 - Think notes and backlog as described in docs/idle-work.md.
+- The 08:00 digest DM: a done/failed head (the failed line links the queue
+  dashboard), up to 8 notes as numbered markdown links to
+  `http://111.1.2.27:8080/notes/ideas/<file>` (LAN address only), an
+  overflow line linking `/notes`, and a "reply with the number(s)" ask.
+  Titles clip at 100 chars; the message is kept under Discord's 2,000-char
+  limit by dropping note lines if needed. `--dry-run` prints it without
+  sending (marker untouched).
 
 ## Deploy
 
