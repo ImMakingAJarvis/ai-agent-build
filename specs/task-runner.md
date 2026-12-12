@@ -42,6 +42,8 @@ runs it pauses `jobs.gpu`.
 
 ## Interfaces
 
+- Owns `plane-run_task-*` store entries: agent-run and loopd never claim them (BOX-14).
+
 - Consumes `jobs.gpu`, `jobs.cpu`, `jobs.igpu`; emits `job.run_task.*`
   events.
 

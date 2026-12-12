@@ -146,6 +146,14 @@ func TestSecretsPageRenders(t *testing.T) {
 	if !strings.Contains(body, "/api/secrets") {
 		t.Fatal("page does not reference the API")
 	}
+	// Remove feedback lives in its own status line on the Stored secrets
+	// card, not in the add form (improve-secrets-page, 2026-12-12).
+	if !strings.Contains(body, `id="list-msg"`) {
+		t.Fatal("page has no status line for remove feedback")
+	}
+	if !strings.Contains(body, "fmtWhen") {
+		t.Fatal("page does not render local times with a relative age")
+	}
 }
 
 func TestNoEndpointReturnsValue(t *testing.T) {

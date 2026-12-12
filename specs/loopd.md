@@ -42,6 +42,18 @@ comments to the job's message log, `cancel` parks it — idempotently,
 deduped on the stable job id `plane-<trigger>-<item>`. With no
 `RABBITMQ_URL` both legs stay off and the loop runs unchanged.
 
+Ownership of Plane run cards (BOX-14): task-runner executes `run_task`
+cards. The planein consumer only turns the schedule event into a location
+lane message plus a store entry `plane-run_task-<item>`; that entry is
+task-runner's record, and neither picker claims it
+(`agentjob.TaskRunnerOwned` is skipped by `NextLoop` and `NextExcluding`).
+Placement reads free memory from resourced (`GET /state` on
+`RESOURCED_URL`, free VRAM = gpu total minus active gpu leases) — the
+container has no nvidia-smi. An unreadable ledger is "unknown", not
+"full": the card is placed and the worker re-checks at run time. The
+"run job blocked by placement" line is logged at most once per job per
+minute.
+
 The loop
 carries the instruction-text mechanism (card ELR-130, M4.9a): when
 `Deps.Instructions` is set, every tick's prompt opens with its text —
@@ -768,6 +780,10 @@ reason.
   jobs as text content.
 
 ## Configuration
+
+- `RESOURCED_URL` (compose: `http://host.docker.internal:9104`, with the
+  `host.docker.internal:host-gateway` extra host) — the lease ledger the
+  planein placement reads free memory from; unset falls back to nvidia-smi.
 
 - `LOOPD_ADDR` — the old env override (ELR-6): when set, it wins over
   `loopd.listen`.

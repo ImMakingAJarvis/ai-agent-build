@@ -1,0 +1,175 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fake struct {
+	cmds   []string
+	failOn string // substring of a command line that fails
+	active string // systemctl is-active answer
+	notes  []string
+}
+
+func (f *fake) run(dir, name string, args ...string) (string, error) {
+	line := name + " " + strings.Join(args, " ")
+	f.cmds = append(f.cmds, line)
+	if f.failOn != "" && strings.Contains(line, f.failOn) {
+		return "boom", fmt.Errorf("exit 1")
+	}
+	switch {
+	case strings.Contains(line, "is-active"):
+		return f.active + "\n", nil
+	case strings.Contains(line, "image inspect"):
+		return "sha256:old\n", nil
+	case strings.Contains(line, " ps -q"):
+		return "cid\n", nil
+	case strings.Contains(line, "docker inspect"):
+		return "running|\n", nil
+	}
+	return "", nil
+}
+
+func (f *fake) ran(sub string) bool {
+	for _, c := range f.cmds {
+		if strings.Contains(c, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func newExec(t *testing.T, f *fake) *Exec {
+	tree := t.TempDir()
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "svc"), []byte("old"), 0o755)
+	now := time.Unix(1_000_000, 0)
+	return &Exec{Tree: tree, Project: "p", BinDir: bin, UnitDir: t.TempDir(), TmpDir: t.TempDir(),
+		Run: f.run, Compose: map[string]Svc{"web": {Image: "jarvis/web:local"}},
+		Notify: func(m string) { f.notes = append(f.notes, m) }, Log: func(string, ...any) {},
+		Now: func() time.Time { return now }, Sleep: func(d time.Duration) { now = now.Add(d) },
+		GateWait: time.Minute, Settle: time.Second, Timeout: 10 * time.Second}
+}
+
+func hostPlan() Plan {
+	return Plan{New: "bbbbbbb2", Bins: []string{"svc"},
+		Targets: []Target{{Kind: "host", Name: "svc.service", Bins: []string{"svc"}}}}
+}
+
+func TestApplyHostOK(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	res, err := e.Apply(hostPlan())
+	if err != nil || len(res.Restarted) != 1 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if !f.ran("cp -p") || !f.ran("install -m 755") || !f.ran("systemctl restart svc.service") {
+		t.Fatalf("missing steps: %v", f.cmds)
+	}
+	if !strings.Contains(f.notes[len(f.notes)-1], "deployed bbbbbbb: rebuilt svc; restarted svc.service") {
+		t.Fatalf("summary: %v", f.notes)
+	}
+}
+
+func TestBuildFailureRestartsNothing(t *testing.T) {
+	f := &fake{active: "active", failOn: "go build"}
+	e := newExec(t, f)
+	p := hostPlan()
+	p.Targets = append(p.Targets, Target{Kind: "container", Name: "web", Build: true})
+	_, err := e.Apply(p)
+	if err == nil {
+		t.Fatal("want error")
+	}
+	for _, bad := range []string{"systemctl restart", "install -m", "up -d", " restart web"} {
+		if f.ran(bad) {
+			t.Errorf("ran %q after a failed build: %v", bad, f.cmds)
+		}
+	}
+}
+
+func TestImageBuildFailureRestartsNothing(t *testing.T) {
+	f := &fake{active: "active", failOn: "compose -p p -f "}
+	_ = f
+	f = &fake{active: "active", failOn: " build web"}
+	e := newExec(t, f)
+	p := hostPlan()
+	p.Targets = append(p.Targets, Target{Kind: "container", Name: "web", Build: true})
+	if _, err := e.Apply(p); err == nil {
+		t.Fatal("want error")
+	}
+	if f.ran("systemctl restart") || f.ran("install -m 755") {
+		t.Fatalf("restarted after failed image build: %v", f.cmds)
+	}
+}
+
+func TestRollbackOnFailedVerify(t *testing.T) {
+	f := &fake{active: "failed"}
+	e := newExec(t, f)
+	res, err := e.Apply(hostPlan())
+	if err == nil || len(res.Failed) == 0 {
+		t.Fatalf("want failure: %v %+v", err, res)
+	}
+	// installed the new binary, then restored the .bak copy.
+	var installs []string
+	for _, c := range f.cmds {
+		if strings.Contains(c, "install -m 755") {
+			installs = append(installs, c)
+		}
+	}
+	if len(installs) != 2 || !strings.Contains(installs[1], ".bak-") {
+		t.Fatalf("no restore from backup: %v", installs)
+	}
+	restarts := 0
+	for _, c := range f.cmds {
+		if strings.Contains(c, "systemctl restart svc.service") {
+			restarts++
+		}
+	}
+	if restarts != 2 {
+		t.Fatalf("restart count %d: %v", restarts, f.cmds)
+	}
+	var alert bool
+	for _, n := range f.notes {
+		alert = alert || strings.Contains(n, "FAILED")
+	}
+	if !alert {
+		t.Fatalf("no alert: %v", f.notes)
+	}
+}
+
+func TestContainerRollbackRetagsPreviousImage(t *testing.T) {
+	f := &fake{active: "active", failOn: "docker inspect -f {{.State"}
+	e := newExec(t, f)
+	_, err := e.Apply(Plan{New: "bbbbbbb2", Targets: []Target{{Kind: "container", Name: "web", Build: true}}})
+	if err == nil {
+		t.Fatal("want failure")
+	}
+	if !f.ran("docker tag sha256:old jarvis/web:local") || !f.ran("--force-recreate web") {
+		t.Fatalf("no image rollback: %v", f.cmds)
+	}
+}
+
+func TestGateWaitsThenProceeds(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	polls := 0
+	e.Idle = func() bool { polls++; return false }
+	_, err := e.Apply(Plan{New: "bbbbbbb2", Targets: []Target{{Kind: "container", Name: "web", Gate: true}}})
+	if err != nil || polls < 5 || !f.ran(" restart web") {
+		t.Fatalf("err %v polls %d cmds %v", err, polls, f.cmds)
+	}
+}
+
+func TestManualPostsNote(t *testing.T) {
+	f := &fake{}
+	e := newExec(t, f)
+	res, err := e.Apply(Plan{New: "bbbbbbb2", Manual: []Manual{{"engine", "x"}}})
+	if err != nil || len(f.cmds) != 0 || len(f.notes) != 1 || !strings.Contains(f.notes[0], "manual restart of engine") {
+		t.Fatalf("%v %+v %v %v", err, res, f.cmds, f.notes)
+	}
+}

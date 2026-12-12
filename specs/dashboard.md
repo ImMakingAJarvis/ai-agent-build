@@ -38,7 +38,8 @@ The queue site Nathan uses. Static shell + async sections: queue (bands,
 drag to reorder, edit, photo band), **Workers** (per-driver: what each model
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
-Talk box and Stop, machine panel (loaded models, swap window, VRAM), the
+Talk box and Stop, machine panel (loaded models, host RAM/load/disk, swap
+window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
 (`/improvements`), MoE benchmarks, and the **System map**
@@ -50,7 +51,8 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 
 - Pages: `/`, `/jobs/{id}`, `/logs`, `/kanban`, `/secrets`,
   `/benchmarks`, `/map`, `/kafka`, `/improvements` (the improve-loop
-  proposal approval page — phase 2), (the Kafka lists — shadow parity,
+  proposal approval page — phase 2), `/notes` and `/notes/{path...}`
+  (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
   2026-12-09).
 - **Shared navigation**: every full page renders the same top nav strip
@@ -75,6 +77,17 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   (per-topic record table, click-through to the payload), `/html/workers`
   (the Workers panel — one row per driver, refreshed every 15 s), the
   job sections.
+- Job pages (2026-12-12, backlog `jobs-page`): the Recent Jobs section
+  carries a counts strip — the agent job store's live tally (`JobCounts`,
+  `internal/dashboard/pages.go`: ready / running / waiting / held / failed /
+  done / skipped) above the `jobs.jsonl` table, so the queue's state does not
+  need the Workers panel or the CLI. Status cells are coloured by
+  `StatusClass`, which covers both stores' vocabulary (the agent store's
+  `done`/`ready`/`waiting`/`parked`/`paused`/`skipped` used to render
+  uncoloured); `/jobs/{id}` defines the same classes for its status chip.
+  Timestamps render in the viewer's timezone — the server writes
+  `<time data-utc>` and the page's script formats it (the shell re-runs it on
+  every `htmx:afterSwap`, so paged-in rows are local too).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
   grouped by effective driver), `/api/queue*`, `/api/jobs*`,
   `/api/owner-message`,
@@ -100,13 +113,33 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/var/lib/jarvis/engine`, ro).
 - Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
   (kshadow's bind-mounted `/data`); `KSHADOW_STATE` overrides.
+- `NOTES_DIR` (default `/home/agent/ai-agent-build/notes`) — the notes
+  tree `/notes` serves; `JARVIS_DASHBOARD_URL` (default
+  `http://111.1.2.27:8080`) — the base the page's copy-link uses. The
+  notes tree is bind-mounted **read-only** from the live checkout; a
+  missing mount degrades to a page that says so, it does not fail.
 - Templates and specs are embedded at build time — a template or spec
   change needs an image rebuild.
+
+### The notes pages
+
+`/notes` lists every `.md` under the notes root, newest first;
+`/notes/<path>` renders one with an `id` on every heading, so a section
+can be linked. It exists so a job can **link** its notes instead of
+saying "see notes" — Nathan reads the message on his phone and clicks
+through to the text. `jarvis-notes link <file> ["<heading>"]`
+(`scripts/jarvis-notes`) prints the matching URL; the anchor rule is
+lowercase with every run of non-`[a-z0-9]` collapsed to `-`, and is
+implemented twice — `noteAnchor()` here and `note_anchor()` in the CLI —
+so change both together. Notes are never committed in a job PR, so a
+GitHub link is not an option; this is the only URL that resolves while a
+job is still running.
 
 ## Data
 
 - Reads `~/.local/share/jarvis` (job store, kanban, plans, secrets, photo
-  sidecars) and `~/.local/state/jarvis` (swap-window state, logs).
+  sidecars), `~/.local/state/jarvis` (swap-window state, logs) and,
+  read-only, the notes tree at `NOTES_DIR`.
 
 ## Deploy
 
@@ -123,6 +156,10 @@ container runs.
     curl -s http://111.1.2.27:8080/api/state | grep -o '"rabbitmq_healthy":[a-z]*'
     curl -s http://111.1.2.27:8080/api/map | head -c 200
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
+    # the notes pages, and that a section anchor exists in the rendered file
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
+    curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
+        | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200
 
 Open the changed page from another device on the LAN.
@@ -153,6 +190,10 @@ Open the changed page from another device on the LAN.
   data — "can't evaluate field At in type func() interface {}"
   (2026-11-22). The render error now goes to stderr; pass the data map
   itself, never a closure.
+- A link that says "see notes" without a URL is a dead end for the owner
+  (2026-12-12, ELR-80): the notes were not reachable from anywhere
+  outside the box, because they are deliberately never committed. Hence
+  `/notes` and `jarvis-notes link`.
 - The dashboard container has no docker CLI and no docker socket, so
   `docker inspect`-based status can never work in it — the `/logs` page
   status bar was permanently "unknown" until 2026-12-09, when it became

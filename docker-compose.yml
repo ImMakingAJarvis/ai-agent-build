@@ -177,7 +177,7 @@ services:
       CONTEXT: 256k
       KV: q4_0
       DRAFTING: mtp
-      VISION: off
+      VISION: gpu   # BOX-13: picture reader (mmproj-BF16) on the 4090; ~free in VRAM, see specs/engine.md
       TUNE: skip
       PORT: "8080"
       API_KEY_FILE: /opt/strata-key/strata-api-key
@@ -678,6 +678,10 @@ services:
       # Live job streams (see the redis service above); unset means the
       # dashboard falls back to tailing transcript files.
       JARVIS_REDIS: redis://redis:6379
+      # The notes pages (/notes): the agent's own notes tree, read-only, and
+      # the address links in notifications are built from.
+      NOTES_DIR: /home/agent/ai-agent-build/notes
+      JARVIS_DASHBOARD_URL: http://111.1.2.27:8080
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
@@ -685,6 +689,10 @@ services:
       # Strata brain's Bearer key (2026-12-08 swap), read by the machine
       # panel's engine probe (ENGINE_AUTH_FILE).
       - /var/lib/jarvis/engine:/opt/strata-key:ro
+      # The agent's notes (conversation log, agent/ buckets, audits) so a job
+      # can link them instead of saying "see notes". Read-only: nothing here
+      # writes, and the notes stay out of job PRs by staying uncommitted.
+      - /home/agent/ai-agent-build/notes:/home/agent/ai-agent-build/notes:ro
 
   ha:
     build:
@@ -974,6 +982,10 @@ services:
       # The model registry, mounted below (the default config/models.yaml
       # is relative to a cwd that has no config/).
       LOOPD_MODELS_FILE: /etc/jarvis/models.yaml
+      # Placement of Plane run cards reads memory from resourced (a host
+      # service, via host-gateway): the container has no nvidia-smi.
+      RESOURCED_URL: http://host.docker.internal:9104
+    extra_hosts: ["host.docker.internal:host-gateway"]
     ports:
       - "127.0.0.1:9110:9110"
     # Writable mounts (card ELR-105, M4.2e): the job store, the
