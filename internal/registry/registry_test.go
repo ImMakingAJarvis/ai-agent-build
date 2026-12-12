@@ -149,8 +149,8 @@ func TestLoadRealRegistry(t *testing.T) {
 		if !ok {
 			t.Fatal("missing claude-sonnet-5-5 entry")
 		}
-		if !hasRole(m, "planner") || !hasRole(m, "reviewer") {
-			t.Errorf("roles = %v, want planner and reviewer", m.Roles)
+		if !hasRole(m, "planner") || !hasRole(m, "executor") || !hasRole(m, "reviewer") {
+			t.Errorf("roles = %v, want planner, executor and reviewer", m.Roles)
 		}
 		if m.Location != "cloud" || m.HomeLocation != "cloud" {
 			t.Errorf("location/home = %s/%s, want cloud/cloud", m.Location, m.HomeLocation)
@@ -407,7 +407,7 @@ func TestByRoleRealRegistry(t *testing.T) {
 		// planner (opt-in cloud planner, chat-1794348211-f033) and the
 		// default split executor (default_split_executor).
 		{"planner", []string{"qwen3.8-27b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
-		{"executor", []string{"qwen3.8-27b", "claude-fable-5-1"}},
+		{"executor", []string{"qwen3.8-27b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
 		{"reviewer", []string{"claude-sonnet-5-5"}},
 	}
 	for _, tc := range cases {

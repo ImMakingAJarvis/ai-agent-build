@@ -269,13 +269,17 @@ models:
     start: ""   # copied from config/capabilities.yaml (worker-managed coprocess)
     stop: ""
 
-  # Cloud planner and reviewer for big or stuck epics.
+  # Cloud planner and reviewer for big or stuck epics, and a cloud
+  # executor (Nathan, 2026-12-12): task cards labelled
+  # model:claude-sonnet-5-5 run on it as one-shot Claude Code sessions
+  # (task-runner's cloud lane), at a third of Fable's input price. It is
+  # NOT the default split executor (default_split_executor stays Fable).
   - id: claude-sonnet-5-5
     display_name: Claude Sonnet (cloud)
     location: cloud
     engine: anthropic
     endpoint: https://api.anthropic.com/v1
-    roles: [planner, reviewer]
+    roles: [planner, executor, reviewer]
     context_tokens: 200000
     vram_gb: 0
     ram_gb: 0
@@ -315,14 +319,16 @@ models:
 
   # Claude Haiku and Opus. Plane assignees haiku-bot and opus-bot map to
   # these ids (internal/planeassign). Same Anthropic key as Sonnet and
-  # Fable. Planner-only: finished tasks are assigned to jarvis-bot2
-  # (qwen3.8-27b), not to these users.
+  # Fable. Finished tasks are assigned to jarvis-bot2 (qwen3.8-27b), not
+  # to these users. Haiku is also a cloud executor (Nathan, 2026-12-12):
+  # the cheapest one, for small, fully spelled-out cards labelled
+  # model:claude-haiku-5-5. Opus stays planner-only.
   - id: claude-haiku-5-5
     display_name: Claude Haiku (cloud)
     location: cloud
     engine: anthropic
     endpoint: https://api.anthropic.com/v1
-    roles: [planner]
+    roles: [planner, executor]
     context_tokens: 200000
     vram_gb: 0
     ram_gb: 0
