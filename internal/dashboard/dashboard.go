@@ -254,6 +254,7 @@ type Server struct {
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
 	secrets      *secretsState
+	improvements *improvementsState
 
 	// Machine panel (machine.go): the endpoints the panel probes for the
 	// loaded models, VRAM and the swap-window state file.
@@ -405,6 +406,7 @@ func New() *Server {
 		redis:         redisClient,
 		plans:         initPlans(historyDir),
 		secrets:       initSecrets(historyDir),
+		improvements:  initImprovements(historyDir),
 		engineURL:     engineURL,
 		engineAuthKey: engineAuthKey,
 		igpuURL:       igpuURL,
@@ -579,6 +581,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/secrets", s.secrets.handleSecretsList)
 	mux.HandleFunc("POST /api/secrets", s.secrets.handleSecretsAdd)
 	mux.HandleFunc("DELETE /api/secrets/{name}", s.secrets.handleSecretsRemove)
+
+	// Improve loop (phase 2): the owner's proposal-approval page.
+	mux.HandleFunc("GET /improvements", s.improvements.handleImprovementsPage(s))
+	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))
 	mux.HandleFunc("GET /kanban", s.kanban.handleKanbanBoardPage(s))
 	mux.HandleFunc("POST /api/kanban/epics", s.kanban.apiCreateEpic)
 	mux.HandleFunc("GET /api/kanban/epics", s.kanban.apiListEpics)

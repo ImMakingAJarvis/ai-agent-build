@@ -36,8 +36,11 @@ underneath (docs/idle-work.md).
   `schedule`. Approve records the decision and queues the planning job
   `improveplan-<proposal-id>` (class build, tags improve,plan); the first
   decision wins and a scheduled proposal is never re-queued.
-- Phase 2 (scheduled): dashboard `/improvements` page with Approve/Reject
-  hitting the same store.
+- Dashboard (phase 2, live): `/improvements` page — proposals with a
+  status filter, the why/proposal text and Approve/Reject buttons — and
+  `POST /api/improvements/{id}/decide {approve, by, note}`. Both the CLI
+  and the page go through `internal/improve.Schedule`, so the queued job
+  and its instructions cannot drift between the two entry points.
 
 ## Configuration
 
@@ -67,6 +70,7 @@ the dashboard page in phase 2 ships with the dashboard image rebuild.)
     systemctl list-timers 'jarvis-improve*' --no-pager
     jarvis-jobs list | grep improve        # floor of improve jobs ready
     jarvis-improve list                   # proposals (empty until a run posts one)
+    curl -s http://111.1.2.27:8080/improvements | head -c 300   # the page
     journalctl -u jarvis-improve-topup -n 20 --no-pager
 
 ## Failure modes

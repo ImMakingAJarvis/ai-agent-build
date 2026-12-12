@@ -23,11 +23,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/improve"
 )
 
@@ -93,6 +93,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "jarvis-improve:", err)
 		os.Exit(1)
 	}
+}
+
+// jobStore opens the agent job store the planning jobs are queued into —
+// the same store jarvis-jobs writes to, so the CLI and the dashboard
+// schedule identically.
+func jobStore() (*agentjob.Store, error) {
+	return agentjob.Open(agentjob.DataDir())
 }
 
 func cmdAdd(s *improve.Store, args []string) error {
@@ -209,41 +216,21 @@ func cmdDecide(s *improve.Store, args []string, approve bool) error {
 		return nil
 	}
 	fmt.Printf("approved %s — %s\n", p.ID, p.Title)
-	if err := schedule(s, p); err != nil {
-		fmt.Fprintf(os.Stderr,
-			"jarvis-improve: approval recorded but scheduling failed: %v\nretry with: jarvis-improve schedule %s\n",
-			err, id)
-		return err
+	jobs, err := jobStore()
+	if err != nil {
+		return fmt.Errorf("job store: %w", err)
 	}
+	jid, err := improve.Schedule(jobs, s, p)
+	if err != nil {
+		return fmt.Errorf("approval recorded but scheduling failed: %w\nretry with: jarvis-improve schedule %s", err, id)
+	}
+	fmt.Printf("scheduled %s as job %s\n", p.ID, jid)
 	return nil
 }
 
 // schedule queues the planning job for an approved proposal and marks it
 // scheduled. The approval is already recorded when this runs, so a failed
 // enqueue is recoverable with `jarvis-improve schedule <id>`.
-func schedule(s *improve.Store, p improve.Proposal) error {
-	jid := improve.JobID(p.ID)
-	instructions := planInstructions(p, jid)
-	cmd := exec.Command("jarvis-jobs", "add",
-		"-id", jid,
-		"-title", "improve: plan "+p.Title,
-		"-instructions", instructions,
-		"-class", "build",
-		"-tags", "improve,plan",
-		"-driver", "local",
-		"-effort", "medium",
-		"-source", "improve-approval")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("jarvis-jobs add: %v: %s", err, strings.TrimSpace(string(out)))
-	}
-	if _, err := s.MarkScheduled(p.ID, jid); err != nil {
-		return err
-	}
-	fmt.Printf("scheduled %s as job %s\n", p.ID, jid)
-	return nil
-}
-
 func cmdSchedule(s *improve.Store, args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("schedule takes one proposal id")
@@ -259,36 +246,14 @@ func cmdSchedule(s *improve.Store, args []string) error {
 	if p.Status != improve.StatusApproved {
 		return fmt.Errorf("%w: %s is %s, not approved", improve.ErrBadStatus, p.ID, p.Status)
 	}
-	return schedule(s, p)
-}
-
-func planInstructions(p improve.Proposal, jid string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, `This job comes from an approved improvement proposal
-(docs/improve-loop.md). Nathan approved it — plan the work it describes
-and drive it toward done.
-
-Proposal %s — %s (area: %s)
-
-Why:
-%s
-
-What to change:
-%s
-
-Do:
-1. jarvis-improve show %s for the full record (note included).
-2. Read the specs/docs for the affected services; verify the problem
-   still exists on the live system before building anything.
-3. Plan it: if it spans rounds, break it into phases and schedule the
-   follow-up jobs (jarvis-jobs add) — the approval covers this work,
-   do not re-ask.
-4. Implement what fits this round under normal PR rules: branch,
-   build/vet/test green, no notes/** commits, gh-pr-wait exit 0,
-   Discord notify with the PR link.
-5. jarvis-notes add done "improve plan %s: <outcome>" and write the
-   conversation note.
-6. jarvis-jobs finish %s 0
-`, p.ID, p.Title, orDash(p.Area), p.Why, p.Proposal, p.ID, p.ID, jid)
-	return b.String()
+	jobs, err := jobStore()
+	if err != nil {
+		return fmt.Errorf("job store: %w", err)
+	}
+	jid, err := improve.Schedule(jobs, s, p)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("scheduled %s as job %s\n", p.ID, jid)
+	return nil
 }

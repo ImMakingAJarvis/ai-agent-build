@@ -40,7 +40,8 @@ worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 Talk box and Stop, machine panel (loaded models, swap window, VRAM), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
-letters, secrets (write-only), MoE benchmarks, and the **System map**
+letters, secrets (write-only), the improve-loop approval page
+(`/improvements`), MoE benchmarks, and the **System map**
 (`/map`), drawn from `specs/`. The agent-jobs panel with live
 human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 `/ui/task/{id}` serve the runtime's jobs now.
@@ -48,7 +49,8 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 ## Interfaces
 
 - Pages: `/`, `/jobs/{id}`, `/logs`, `/kanban`, `/secrets`,
-  `/benchmarks`, `/map`, `/kafka` (the Kafka lists — shadow parity,
+  `/benchmarks`, `/map`, `/kafka`, `/improvements` (the improve-loop
+  proposal approval page — phase 2), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
   2026-12-09; the main page keeps a "Kafka queues" nav link).
 - **Retired (card m9-6f): the "Agent Jobs" section.** loopd's web UI at
@@ -75,7 +77,8 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/api/kafka/record?topic=&offset=`, `/api/kafka/dead` and
   `POST /api/kafka/dead/{offset}/requeue|drop` (the `dead` topic joins
   the AMQP dead letters in the Dead Letters section, with requeue/drop
-  buttons).
+  buttons), `/api/improvements/{id}/decide` (the improve-loop approval
+  decision; approve auto-schedules the planning job).
 
 ## Configuration
 
