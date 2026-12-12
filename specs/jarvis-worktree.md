@@ -5,7 +5,8 @@ summary: Shared mainline store — one bare mirror per repo plus a git worktree 
 group: agent
 kind: cli
 status: active
-binaries: [cmd/jarvis-worktree]
+binaries: [cmd/jarvis-worktree, scripts/jarvis-worktree-prune, scripts/legacy-worktree-report, scripts/install_worktree_prune.sh, scripts/test_worktree_prune.sh]
+units: [jarvis-worktree-prune.service, jarvis-worktree-prune.timer]
 docs: []
 ---
 
@@ -20,7 +21,10 @@ out, workers push their branches to origin (never to the store), and release
 deletes just that instance's tree — the branch keeps its commits in the store.
 Plan: `docs/shared-mainline-workers.md` (PR #347). The refresher timer and
 install script are J2; the component wiring (agent-run, loopd, workers) is
-J3–J5 and is deliberately absent here.
+J3–J5 and is deliberately absent here. J6 adds the weekly sweep
+(`scripts/jarvis-worktree-prune` on `jarvis-worktree-prune.timer`) that
+releases finished jobs' trees, and a read-only report of the legacy
+pre-store worktrees.
 
 ## Interfaces
 
@@ -39,6 +43,25 @@ CLI (`/usr/local/bin/jarvis-worktree`):
   longer than DUR (default 48h), print removed paths.
 - Global: `--repos-root DIR` (default `/var/lib/jarvis/repos`),
   `--trees-root DIR` (default `/var/lib/jarvis/trees`).
+
+Weekly sweep (`/usr/local/bin/jarvis-worktree-prune`, unit
+`jarvis-worktree-prune.service` on `jarvis-worktree-prune.timer`,
+Sun 04:30, Persistent): releases a tree only when **all** gates pass —
+the instance-id matches a job in `~/.local/share/jarvis/jobs/<id>/state.json`,
+that job's status is `done` or `failed`, the tree (and its git admin dir)
+is idle longer than `OLDER_THAN_H` (default 48h), and the tree is clean.
+Everything else is kept, one log line per decision to the journal, plus a
+`sweep done: released=… kept=… no-job-state=… dirty-kept=… errors=…`
+summary. Env overrides: `REPOS_ROOT`, `TREES_ROOT`, `JOBS_DIR`,
+`OLDER_THAN_H`, `DRY=1` (name what would go, delete nothing). Sandboxed
+test: `bash scripts/test_worktree_prune.sh` (builds a throwaway store
+under mktemp; never touches /var/lib/jarvis).
+
+`scripts/legacy-worktree-report` (J6, read-only): inventories the
+pre-store ad-hoc worktrees — `<repo>/.wt-*`, `~/.wt-*`, `~/wt-*`, and the
+kanban `~/.local/share/jarvis/workspaces/task-*` — with branch, last
+commit date, uncommitted-change count and size, plus the count of dangling
+registrations on the checkout. Markdown on stdout; deletes nothing.
 
 Go API: `worktreestore.Store{ReposRoot, TreesRoot}` with `Ensure`, `Get`,
 `Release`, `ReleaseForce`, `DeleteBranch` (remove `refs/heads/<branch>`
@@ -74,6 +97,10 @@ No install script yet (J2 formalizes it). From a checkout of main:
 
 Host bootstrap (once, or J2's installer): `sudo mkdir -p /var/lib/jarvis/repos
 /var/lib/jarvis/trees` and a `/var/lib/jarvis/repos/config` line per repo.
+
+Weekly sweep (J6): `bash scripts/install_worktree_prune.sh` — installs the
+script and both units, `daemon-reload`, `enable --now` the timer. Undo:
+`sudo systemctl disable --now jarvis-worktree-prune.timer`.
 Confirm: `jarvis-worktree help` exits 0 and `jarvis-worktree ensure <slug>`
 leaves `<repos-root>/<slug>.git/HEAD` present.
 
@@ -89,6 +116,18 @@ leaves `<repos-root>/<slug>.git/HEAD` present.
 
 The tree is gone after release, the mirror is still bare, and
 `git -C <mirror> worktree list` shows no j1-test entry.
+
+Sweep (J6):
+
+    systemctl list-timers 'jarvis-worktree-prune*'      # next fire listed
+    sudo systemctl start jarvis-worktree-prune.service
+    journalctl -u jarvis-worktree-prune.service -n 10 --no-pager
+    # one line per kept tree + "sweep done: released=… kept=… errors=0"
+    DRY=1 /usr/local/bin/jarvis-worktree-prune          # names, deletes nothing
+    bash scripts/test_worktree_prune.sh                 # sandboxed, 13 asserts
+
+The legacy report regenerates with `bash scripts/legacy-worktree-report`
+(read-only; the 2026-12-12 run is `docs/legacy-worktrees-2026-12-12.md`).
 
 ## Failure modes
 
@@ -110,5 +149,13 @@ The tree is gone after release, the mirror is still bare, and
 - `prune` is destructive by design: a tree idle past `--older-than` loses
   uncommitted work (`worktree remove --force`). Fresh trees are never
   touched; activity = newest mtime over the tree and its git admin dir.
+  It is **not** wired to any timer — the weekly sweep is the job-state-aware
+  one (J6); raw `prune` stays a manual safety net.
+- The sweep's dirty check runs `git --no-optional-locks status`: a plain
+  `git status` may rewrite the index in the tree's admin dir, making an
+  idle tree look active and shielding it from every later sweep (found in
+  testing 2026-12-12). A finished job's DIRTY tree is never auto-released
+  — logged, left for a human. Trees with no job state (loopd/task-runner)
+  are kept: the sweep only knows agent-job trees.
 - `get` before `ensure` fails with a clear "run ensure first" error; a
   missing slug in `<repos-root>/config` fails `ensure` with the file path.
