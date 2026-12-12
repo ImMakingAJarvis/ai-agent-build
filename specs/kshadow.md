@@ -1,7 +1,7 @@
 ---
 id: kshadow
 name: Kafka shadow mirror
-summary: Phase-1 dual-write mirror — binds "#" on the tasks and events exchanges and writes every AMQP delivery to the same-named Kafka topic (header source=amqp) with a per-queue watermark on kq.watermark; phase-2 dry-run consumer per family that logs what the Kafka side would do and gates on a 7-day match against the real AMQP events.
+summary: Phase-1 dual-write mirror — binds "#" on the tasks and events exchanges and writes every AMQP delivery to the same-named Kafka topic (header source=amqp) with a per-queue watermark on kq.watermark. Halted 2026-12-12 with the migration (Nathan's decision) — it stays up as a pure tap, inert; the phase-2 dry-run consumer is not to be built.
 group: plumbing
 kind: container
 status: active

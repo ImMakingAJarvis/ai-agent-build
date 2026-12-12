@@ -1,7 +1,7 @@
 ---
 id: kafka
 name: Kafka broker
-summary: KRaft single-node Kafka for the RabbitMQ→Kafka shadow migration — the topic set that mirrors the AMQP queues, plus the in-repo Prometheus exporter and the jarvis-kq CLI.
+summary: KRaft single-node Kafka for the (halted 2026-12-12) RabbitMQ→Kafka shadow migration — the topic set that mirrors the AMQP queues, plus the in-repo Prometheus exporter and the jarvis-kq CLI. Running as an inert shadow; no migration work without an explicit decision from Nathan.
 group: plumbing
 kind: container
 status: active
@@ -14,6 +14,12 @@ depends_on: []
 ---
 
 ## Purpose
+
+**Migration halted 2026-12-12 (Nathan's decision):** RabbitMQ is the
+broker going forward; this container stays up as an inert shadow only.
+No migration work (cutover, phase 4 teardown included) without an
+explicit decision from Nathan — see the HALTED banner in
+docs/kafka-migration-plan.md.
 
 The target broker of the RabbitMQ→Kafka migration
 (docs/kafka-migration-plan.md). Phase 0 runs it alongside RabbitMQ with the
