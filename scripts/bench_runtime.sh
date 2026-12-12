@@ -5,7 +5,10 @@
 # and one scenario (S1, S2, S3) and writes a result file. Read
 # docs/runtime/bench/README.md for what each number means.
 #
-#   driver    local | igpu | sonnet | opus | fake
+#   driver    local | igpu | sonnet | opus | crush | fake
+#             crush = Crush (charmbracelet/crush) on the brain, no job queue: each job
+#             runs in a fresh temp workspace, one after another (S2 wall = the sum),
+#             30 min limit per job. S3 is not run for crush.
 #             fake = no model: jobs are created in a throwaway job store
 #             and marked done at once (proves collection + JSON shape).
 #   scenario  S1 each job alone, one after another
@@ -23,6 +26,13 @@
 #   BENCH_CHAT_INTERVAL  seconds between chat messages (suite.json value)
 #   BENCH_KEEP        1 = keep the temp workspace
 #   BENCH_CHECK_TIMEOUT  seconds a check may run (900); a timeout counts as failed
+#   BENCH_ENGINE_KEY  bearer key for the engine /metrics (default: /var/lib/jarvis/engine/strata-api-key)
+#   crush driver only:
+#   BENCH_CRUSH_BIN      crush binary                    (~/.local/bin/crush)
+#   BENCH_CRUSH_MODEL    provider/model for -m           (strata/<id the brain reports at /v1/models>)
+#   BENCH_CRUSH_TIMEOUT  seconds per job                 (1800)
+#   BENCH_MY_JOB         job id of the caller; any OTHER running job (dashboard :8080/api/jobs)
+#                        seen during a run is recorded as run.contaminated_by
 set -euo pipefail
 
 driver=${1:?usage: bench_runtime.sh <driver> <scenario> <out.json>}
@@ -44,8 +54,9 @@ JJ=${JARVIS_JOBS_BIN:-jarvis-jobs}
 case $driver in
   local) engine=${BENCH_ENGINE_URL:-http://127.0.0.1:11434} ;;
   igpu) engine=${BENCH_ENGINE_URL:-http://127.0.0.1:11435} ;;
+  crush) engine=${BENCH_ENGINE_URL:-http://127.0.0.1:11434} ;;
   sonnet | opus | fake) engine=${BENCH_ENGINE_URL:-} ;;
-  *) echo "unknown driver $driver (local|igpu|sonnet|opus|fake)" >&2; exit 2 ;;
+  *) echo "unknown driver $driver (local|igpu|sonnet|opus|crush|fake)" >&2; exit 2 ;;
 esac
 
 # scenario field lookup: sfield <field> <default>
@@ -61,6 +72,10 @@ job_ids=$(sfield jobs "") || { echo "unknown scenario $scenario" >&2; exit 2; }
 chat_n=$(sfield chat_messages 0)
 chat_gap=${BENCH_CHAT_INTERVAL:-$(sfield chat_interval_s 60)}
 mode=$(sfield mode parallel)
+if [ "$driver" = crush ]; then
+  [ "$chat_n" -eq 0 ] || { echo "scenario $scenario sends chat messages; not run for crush" >&2; exit 2; }
+  mode=sequential # Crush has no queue: its S2 wall time is the sum of the six jobs
+fi
 
 jobfield() { # jobfield <id> <field>
   python3 -I -c "
@@ -92,12 +107,25 @@ for id in $job_ids; do
 done
 
 # --- engine counters ---------------------------------------------------
-counter() { # counter <metric>  (empty when no engine)
+ENGINE_KEY=${BENCH_ENGINE_KEY:-$(cat /var/lib/jarvis/engine/strata-api-key 2>/dev/null || true)}
+counter() { # counter <prompt|generated>  (empty when no engine)
   [ -n "$engine" ] || return 0
-  curl -fsS --max-time 5 "$engine/metrics" 2>/dev/null | awk -v m="$1" '$1==m {print $2}' | head -1
+  curl -fsS --max-time 5 ${ENGINE_KEY:+-H "Authorization: Bearer $ENGINE_KEY"} "$engine/metrics" 2>/dev/null | python3 -I -c "
+import json,re,sys
+t=sys.stdin.read(); w=sys.argv[1]
+try:
+    # Strata: JSON, totals.prompt_tokens counts reused (cached) tokens too, so subtract them
+    d=json.loads(t)['totals']
+    print(int(d['prompt_tokens']-d.get('reused',0)) if w=='prompt' else int(d['output_tokens']))
+except Exception:
+    # llama.cpp: Prometheus text
+    m={'prompt':'llamacpp:prompt_tokens_total','generated':'llamacpp:tokens_predicted_total'}[w]
+    for l in t.splitlines():
+        p=l.split()
+        if len(p)>1 and p[0]==m: print(p[1]); break" "$1"
 }
-tok_before_p=$(counter 'llamacpp:prompt_tokens_total' || true)
-tok_before_g=$(counter 'llamacpp:tokens_predicted_total' || true)
+tok_before_p=$(counter prompt || true)
+tok_before_g=$(counter generated || true)
 
 # --- jobs --------------------------------------------------------------
 now() { date +%s.%N; }
@@ -135,6 +163,40 @@ fake_finish() { # model-free completion
   "$JJ" finish "$(jid "$1")" 0 >/dev/null 2>&1
 }
 
+# --- other running jobs (they share the brain; a run they overlap is void) ---
+note_others() { # records any running job that is not the caller's
+  curl -fsS --max-time 5 http://localhost:8080/api/jobs 2>/dev/null | python3 -I -c "
+import json,sys
+try:
+    for j in json.load(sys.stdin):
+        if j.get('status')=='running' and j.get('id')!=sys.argv[1]: print(j['id'])
+except Exception: pass" "${BENCH_MY_JOB:-}" >>"$state/others.log" || true
+}
+
+# --- crush: no queue, one job at a time in its own workspace --------------
+CRUSH_BIN=${BENCH_CRUSH_BIN:-$HOME/.local/bin/crush}
+CRUSH_TIMEOUT=${BENCH_CRUSH_TIMEOUT:-1800}
+crush_model=${BENCH_CRUSH_MODEL:-}
+if [ "$driver" = crush ] && [ -z "$crush_model" ]; then
+  crush_model=strata/$(curl -fsS --max-time 5 ${ENGINE_KEY:+-H "Authorization: Bearer $ENGINE_KEY"} "$engine/v1/models" | python3 -I -c "import json,sys;print(json.load(sys.stdin)['data'][0]['id'])")
+fi
+
+run_crush() { # run_crush <id>  (records .start .end .status and per-job tokens)
+  local id=$1 instr rc=0 p0 g0
+  instr=$(jobfield "$id" instructions)
+  instr=${instr//\{dir\}/$ws/$id}
+  note_others
+  p0=$(counter prompt || true); g0=$(counter generated || true)
+  now >"$state/$id.start"
+  (cd "$ws/$id" && env CRUSH_GLOBAL_CONFIG="$(cd "$bench/crush" && pwd)" CRUSH_GLOBAL_DATA="$state/crush-data" \
+      STRATA_API_KEY="$ENGINE_KEY" timeout -k 10 "$CRUSH_TIMEOUT" "$CRUSH_BIN" run -q -m "$crush_model" "$instr") \
+    >"$state/$id.crush.log" 2>&1 </dev/null || rc=$?
+  now >"$state/$id.end"
+  case $rc in 0) echo done ;; 124) echo timeout ;; *) echo failed ;; esac >"$state/$id.status"
+  echo "$(( $(counter prompt || echo 0) - ${p0:-0} )) $(( $(counter generated || echo 0) - ${g0:-0} ))" >"$state/$id.tokens"
+  note_others
+}
+
 # --- chat messages (S3) ------------------------------------------------
 chat_loop() {
   local i=0 text start end code body slept
@@ -168,7 +230,9 @@ t_start=$(now)
 chat_pid=
 if [ "$chat_n" -gt 0 ]; then chat_loop & chat_pid=$!; fi
 
-if [ "$mode" = sequential ]; then
+if [ "$driver" = crush ]; then
+  for id in $job_ids; do run_crush "$id"; done
+elif [ "$mode" = sequential ]; then
   for id in $job_ids; do
     submit "$id"
     [ "$driver" != fake ] || fake_finish "$id"
@@ -183,8 +247,8 @@ t_end=$(now)
 touch "$state/jobs.finished"
 [ -z "$chat_pid" ] || wait "$chat_pid" 2>/dev/null || true
 
-tok_after_p=$(counter 'llamacpp:prompt_tokens_total' || true)
-tok_after_g=$(counter 'llamacpp:tokens_predicted_total' || true)
+tok_after_p=$(counter prompt || true)
+tok_after_g=$(counter generated || true)
 
 # --- checks + per-job store data --------------------------------------
 data_dir=${JARVIS_DATA_DIR:-$HOME/.local/share/jarvis}
@@ -197,7 +261,7 @@ done
 
 model_file=
 if [ -n "$engine" ]; then
-  model_file=$(curl -fsS --max-time 5 "$engine/props" 2>/dev/null | python3 -I -c "
+  model_file=$(curl -fsS --max-time 5 ${ENGINE_KEY:+-H "Authorization: Bearer $ENGINE_KEY"} "$engine/props" 2>/dev/null | python3 -I -c "
 import json,sys
 try:
     d=json.load(sys.stdin); print(d.get('model_path') or d.get('model_alias') or '')
@@ -207,11 +271,11 @@ fi
 # --- assemble ----------------------------------------------------------
 python3 -I - "$suite" "$scenario" "$driver" "$out" "$state" "$PROM" "$t_start" "$t_end" "$job_ids" \
   "${tok_before_p:-}" "${tok_after_p:-}" "${tok_before_g:-}" "${tok_after_g:-}" \
-  "$TEMP" "$SEED" "$model_file" "${engine:-}" "$chat_n" <<'EOF'
+  "$TEMP" "$SEED" "$model_file" "${engine:-}" "$chat_n" "${crush_model:-}" "$("$CRUSH_BIN" --version 2>/dev/null | head -1 || true)" <<'EOF'
 import json, os, sys, urllib.parse, urllib.request
 
 (suite, scenario, driver, out, state, prom, t0, t1, ids,
- bp, ap, bg, ag, temp, seed, model_file, engine, chat_n) = sys.argv[1:19]
+ bp, ap, bg, ag, temp, seed, model_file, engine, chat_n, crush_model, crush_ver) = sys.argv[1:21]
 t0, t1 = float(t0), float(t1)
 ids = ids.split()
 suite_d = json.load(open(suite))
@@ -238,14 +302,18 @@ for i in ids:
         sj = json.load(open(os.path.join(state, i + ".state.json")))
     except Exception:
         sj = {}
-    jobs.append({
+    job = {
         "id": i,
         "status": rd(i + ".status", "unknown"),
         "check_passed": rd(i + ".check") == "true",
         "wall_s": round(e - s, 2) if s is not None and e is not None else None,
         "kwh": sj.get("kwh"),
         "model": sj.get("model"),
-    })
+    }
+    tk = rd(i + ".tokens").split()
+    if len(tk) == 2:
+        job["tokens"] = {"prompt": int(tk[0]), "generated": int(tk[1])}
+    jobs.append(job)
     if s is not None and e is not None:
         intervals.append((s, e))
 
@@ -291,16 +359,33 @@ except OSError:
     pass
 
 kwhs = [j["kwh"] for j in jobs if j["kwh"]]
+kwh_source = "job store (per-job samples)" if kwhs else None
+if not kwhs and driver == "crush":
+    # no job store entry: GPU energy only, mean nvidia_gpu_power_w over the run x run seconds
+    pw = prom_range("nvidia_gpu_power_w")
+    if pw:
+        kwhs = [sum(v for _, v in pw) / len(pw) * (t1 - t0) / 3.6e6]
+        kwh_source = "prometheus nvidia_gpu_power_w mean x wall (GPU only)"
+try:
+    others = sorted({l.strip() for l in open(os.path.join(state, "others.log")) if l.strip()})
+except OSError:
+    others = []
 res = {
     "suite_version": suite_d.get("version"),
     "driver": driver,
     "scenario": scenario,
     "fake": driver == "fake",
+    "harness": ({"name": "crush", "version": crush_ver, "model": crush_model,
+                 "timeout_s_per_job": int(os.environ.get("BENCH_CRUSH_TIMEOUT", "1800")),
+                 "note": "no job queue: jobs ran one after another, each in a fresh temp workspace"}
+                if driver == "crush" else None),
     "sampling": {
         "temperature": float(temp),
         "seed": int(seed),
         "model_file": model_file or None,
-        "note": "temperature/seed are applied to the chat messages (direct engine calls). "
+        "note": ("Crush v1.0.0 has no temperature or seed setting: the harness default is used and "
+                 "the seed is not applied; the temperature/seed fields below belong to the chat "
+                 "messages only. " if driver == "crush" else "") + "temperature/seed are applied to the chat messages (direct engine calls). "
                 "Job rounds use the driver's own sampling; the seed is requested only. "
                 "Repeat each setup and compare against the spread (README: noise rule).",
     },
@@ -311,6 +396,8 @@ res = {
         "gpu": gpu,
         "tokens": tokens,
         "total_kwh": round(sum(kwhs), 6) if kwhs else None,
+        "kwh_source": kwh_source,
+        "contaminated_by": others,
     },
     "jobs": jobs,
     "chat": chat if int(chat_n) > 0 else None,

@@ -1,0 +1,20 @@
+# Crush config for the ELR-92 baseline (Crush v1.0.0). Used only through
+# CRUSH_GLOBAL_CONFIG=docs/runtime/bench/crush, never the agent user's own config.
+# The brain's API key is read from the environment (STRATA_API_KEY), not stored here.
+# Sampling: model add has no temperature or seed flag in v1.0.0, so Crush uses its own defaults.
+provider add strata --type completions \
+  --base-url "http://127.0.0.1:11434/v1" \
+  --api-key "$STRATA_API_KEY"
+model add strata/qwen4-35b-a3b-ud-iq4_xs \
+  --name "qwen4 35B-A3B (brain)" \
+  --context-window 131072 \
+  --default-max-tokens 8192
+
+# Pre-allowed ONLY because every bench job runs in a throwaway temp workspace.
+option default-mode yolo
+option default-providers false
+option metrics false
+option provider-auto-update false
+option auto-lsp false
+option progress false
+option attribution-generated-with false
