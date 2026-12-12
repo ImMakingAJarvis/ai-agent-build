@@ -1,0 +1,17 @@
+[Unit]
+Description=Jarvis GitHub Bridge (GitHub webhooks → RabbitMQ events)
+After=network-online.target rabbitmq.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+EnvironmentFile=/home/agent/.config/jarvis/agent.env
+ExecStart=/usr/local/bin/github-bridge
+Restart=on-failure
+RestartSec=5
+SyslogIdentifier=github-bridge
+
+[Install]
+WantedBy=multi-user.target
