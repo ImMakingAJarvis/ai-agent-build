@@ -45,11 +45,16 @@ How to use this file:
   slot 1 is reserved for chat, and a chat preempts a build tick when no slot
   is free (`runtime/loop/chat.go`). The M5.5 gate passed on 2026-12-07
   (chat ttfb 0.3–1.5 s during a build).
-- On 2026-12-08 the brain moved to **Strata**, which serves **one request at
-  a time** (compose comment: `--parallel` deliberately not set). But
-  `config/runtime.yaml` still says `slots: [0, 1]`, `chat_slot: 1`. So loopd
-  thinks slot 1 is free, sends the chat, and Strata queues it behind the
-  build's generation. Preemption never fires. **Chat waits for the build.**
+- On 2026-12-08 the brain moved to **Strata**. The compose comment says it
+  serves **one request at a time** (`--parallel` deliberately not set), but
+  that is wrong: with `PARALLEL` empty Strata fits the count to the card, and
+  its live metrics show `parallel 2`, `batch_slots 2`, two slots. Measured
+  2026-12-12 01:00: chat ttfb **0.31–0.48 s** (6 tries) while an agent-run
+  local round had a request running (`running=1`, nothing queued). So
+  `config/runtime.yaml` (`slots: [0, 1]`, `chat_slot: 1`) is right, and chat
+  does not wait for a single build request. Still open: chat beside **two**
+  busy requests (a loopd tick and a local round at once) would queue; that
+  is what B1 and B4 cover. Fix the compose comment (B0 step 5).
 - `agent-run` local rounds (Claude Code against the engine) do not go
   through loopd at all, so nothing can preempt them. While one runs, loopd
   also claims no work (`Store.LocalRunning` gate).
@@ -197,14 +202,15 @@ job it must hand it back as a sonnet job, not run it). Depends: A1, and the
 box healthy (`docker ps` shows no restarting containers).
 Why: Strata can answer several requests at once (`strata launch --parallel N`,
 up to 16 for the Qwen engine on this card). The 2026-12-08 cutover left it
-at 1 with no reason written down. With 2, chat runs beside a build again and
-the current `config/runtime.yaml` (`slots: [0, 1]`) is right as it is.
+unset, which turned out to mean "fit to the card": it runs **2** today
+(measured 2026-12-12, see section 1). The benchmark is now about whether 3,
+or 256k, fits and what each costs.
 Do:
 1. Points, one engine restart each (compose env `CONTEXT`; find how the
    entrypoint maps a parallel count — `docker exec jarvis-engine cat` the
    entrypoint — and add a `PARALLEL` env if it has none):
-   `--parallel 1 --context 128k` (today, the baseline),
-   `--parallel 2 --context 128k`, `--parallel 2 --context 256k`,
+   `--parallel 2 --context 128k` (today, the baseline: `PARALLEL` unset),
+   `--parallel 1 --context 128k`, `--parallel 2 --context 256k`,
    `--parallel 1 --context 256k`, `--parallel 3 --context 128k`.
 2. At each point record: whether it starts at all; GPU memory
    (`nvidia-smi`); decode tok/s with one request and with two at once;
@@ -217,6 +223,11 @@ Do:
    bigger context than another.
 4. Put the engine back to the best point that fits (or the baseline) and
    check `docker ps`, `/health`, and that a Discord chat answers.
+5. Set `PARALLEL` explicitly in the `engine` service of
+   `docker-compose.yml` and in `scripts/engine_cutover`, and replace the
+   wrong "ONE request at a time" comment; update `specs/engine.md`.
+   The engine was started by `scripts/engine_cutover` with `docker run`, not
+   compose; recreate it the same way or move it to compose, not both.
 Write it all into `docs/benchmarks/strata-parallel-context.md` with a
 table per point and a recommendation (which point, and whether B2 is still
 needed).
@@ -236,8 +247,8 @@ new heading "Strata, 2026-12".
 Done when the doc has the numbers and a yes/no for each question.
 
 #### B2 · tell loopd the engine has one slot `[local]`
-Depends: B1, and only if B0 found no `--parallel 2` point that fits (with
-parallel 2 the current config is already right).
+Likely not needed: the engine already runs 2 slots (section 1). Only if
+B0 ends on `--parallel 1`.
 Files: `config/runtime.yaml`, `specs/loopd.md`.
 Do: set `slots: [0]` and `chat_slot: 0`, and fix the comment above them
 ("Strata serves one request at a time; chat preempts the build tick").
@@ -461,8 +472,9 @@ disk with sizes. Blocks animate when they move between tiers.
 
 ## 3. Order
 
-1. A1 (Nathan, tonight) → B0 (sonnet benchmark) → B1 → B2 only if B0
-   says parallel does not fit. That is the chat fix.
+1. A1 (done 2026-12-12) → B1 → B0 (sonnet benchmark) → B4. The engine
+   already runs 2 slots, so chat beside one build is fine today; B2 only if
+   B0 ends on parallel 1.
 2. C1 → C2 → C3/C4 → C5 → C7. That is "wait for Nathan".
 3. E1–E3, then F1 → F2 → F3–F6. That is the UI.
 4. A2–A8 alongside; D after B4; G1 any time.
