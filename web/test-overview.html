@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ODO Overview KPI Test</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div style="max-width: 1200px; margin: 0 auto; padding: 2rem;">
+    <h1>Overview KPI Strip Test (ODO-20)</h1>
+    <p>This page tests the KPI strip, today band, and activity feed components.</p>
+
+    <div id="test-container"></div>
+  </div>
+
+  <script src="js/utils.js"></script>
+  <script src="js/overview-kpi.js"></script>
+  <script>
+    // Mock data for testing
+    const mockSummary = {
+      miles: 142.5,
+      drives: 8,
+      kwh_used: 45.2,
+      kwh_added: 52.1,
+      cost: 12.45,
+      efficiency: 317,
+      vehicles: {
+        'rivian': {
+          miles: 142.5,
+          drives: 8,
+          kwh_used: 45.2,
+          kwh_added: 52.1,
+          cost: 12.45,
+          efficiency: 317
+        },
+        'tesla': {
+          miles: 89.3,
+          drives: 5,
+          kwh_used: 28.7,
+          kwh_added: 31.2,
+          cost: 8.92,
+          efficiency: 321
+        }
+      }
+    };
+
+    const mockPreviousSummary = {
+      miles: 128.2,
+      drives: 7,
+      kwh_used: 41.8,
+      kwh_added: 48.5,
+      cost: 11.23,
+      efficiency: 326,
+      vehicles: {
+        'rivian': {
+          miles: 128.2,
+          drives: 7,
+          kwh_used: 41.8,
+          kwh_added: 48.5,
+          cost: 11.23,
+          efficiency: 326
+        },
+        'tesla': {
+          miles: 76.5,
+          drives: 4,
+          kwh_used: 24.3,
+          kwh_added: 27.8,
+          cost: 7.15,
+          efficiency: 318
+        }
+      }
+    };
+
+    const mockVehicles = [
+      { id: 'rivian', name: 'Rivian', accent_color: '#fbbf24' },
+      { id: 'tesla', name: 'Tesla', accent_color: '#fb7185' }
+    ];
+
+    const mockEvents = [
+      {
+        id: 'drive-1',
+        type: 'drive',
+        vehicle_id: 'rivian',
+        started_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+        ended_at: new Date(Date.now() - 1 * 60 * 60 * 1000).toISOString(),
+        from_place: 'Home',
+        to_place: 'Rockridge',
+        distance_mi: 24.5,
+        efficiency_wh_mi: 312,
+        accent_color: '#fbbf24',
+        route: [
+          { lat: 37.7749, lon: -122.4194 },
+          { lat: 37.7849, lon: -122.4094 },
+          { lat: 37.7949, lon: -122.3994 }
+        ]
+      },
+      {
+        id: 'charge-1',
+        type: 'charge',
+        vehicle_id: 'rivian',
+        started_at: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
+        ended_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+        place: 'Supercharger',
+        kwh_added: 42.5,
+        soc_start: 52,
+        soc_end: 80,
+        cost: 10.20
+      },
+      {
+        id: 'drive-2',
+        type: 'drive',
+        vehicle_id: 'tesla',
+        started_at: new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString(),
+        ended_at: new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString(),
+        from_place: 'Work',
+        to_place: 'Home',
+        distance_mi: 12.3,
+        efficiency_wh_mi: 325,
+        accent_color: '#fb7185',
+        route: [
+          { lat: 37.8049, lon: -122.4294 },
+          { lat: 37.7949, lon: -122.4194 },
+          { lat: 37.7849, lon: -122.4094 }
+        ]
+      }
+    ];
+
+    // Test the components
+    async function runTests() {
+      const container = document.getElementById('test-container');
+
+      console.log('Testing KPI strip...');
+      ODO.overviewKPI.renderKPIStrip(container, mockSummary, mockPreviousSummary, mockVehicles);
+
+      console.log('Testing today band...');
+      const bandContainer = document.createElement('div');
+      ODO.overviewKPI.renderTodayBand(bandContainer, 'Rivian', mockEvents.filter(e => e.vehicle_id === 'rivian'), '#fbbf24');
+      container.appendChild(bandContainer);
+
+      console.log('Testing feed...');
+      const feedContainer = document.createElement('div');
+      ODO.overviewKPI.renderFeed(feedContainer, mockEvents);
+      container.appendChild(feedContainer);
+
+      console.log('Tests completed!');
+    }
+
+    // Run tests when page loads
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', runTests);
+    } else {
+      runTests();
+    }
+  </script>
+</body>
+</html>
