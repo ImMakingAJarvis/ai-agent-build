@@ -190,6 +190,39 @@ on the NAS at `/volume3/Backups/windows-2tb-image`). Then move
 
 ### Epic B — chat always answers first
 
+#### B0 · benchmark Strata `--parallel` and context sizes `[sonnet]` — run first
+Driver: **sonnet only**, tag `needs-brain` (each point restarts the engine,
+which stops the brain, so the brain cannot run this; if it is offered this
+job it must hand it back as a sonnet job, not run it). Depends: A1, and the
+box healthy (`docker ps` shows no restarting containers).
+Why: Strata can answer several requests at once (`strata launch --parallel N`,
+up to 16 for the Qwen engine on this card). The 2026-12-08 cutover left it
+at 1 with no reason written down. With 2, chat runs beside a build again and
+the current `config/runtime.yaml` (`slots: [0, 1]`) is right as it is.
+Do:
+1. Points, one engine restart each (compose env `CONTEXT`; find how the
+   entrypoint maps a parallel count — `docker exec jarvis-engine cat` the
+   entrypoint — and add a `PARALLEL` env if it has none):
+   `--parallel 1 --context 128k` (today, the baseline),
+   `--parallel 2 --context 128k`, `--parallel 2 --context 256k`,
+   `--parallel 1 --context 256k`, `--parallel 3 --context 128k`.
+2. At each point record: whether it starts at all; GPU memory
+   (`nvidia-smi`); decode tok/s with one request and with two at once;
+   prefill tok/s on a 50k-token prompt; and chat time to first token while
+   a long build request (>2k tokens of output) runs.
+3. Find out how `--context` splits across `--parallel`: is it one pool the
+   requests share (a build can use 120k while a chat uses 4k), or a fixed
+   share per request? Test by sending a 100k prompt on one request while a
+   short chat runs on the other. This answers whether one job can have a
+   bigger context than another.
+4. Put the engine back to the best point that fits (or the baseline) and
+   check `docker ps`, `/health`, and that a Discord chat answers.
+Write it all into `docs/benchmarks/strata-parallel-context.md` with a
+table per point and a recommendation (which point, and whether B2 is still
+needed).
+Done when the doc exists with real numbers and the engine runs the
+recommended point (or the baseline, if nothing better fits).
+
 #### B1 · measure chat latency during a build, on Strata `[sonnet]`
 Depends: A1.
 Do: run `scripts/gate-chat-check.sh` as in `docs/runtime/gate-chat.md`. Then
@@ -203,7 +236,8 @@ new heading "Strata, 2026-12".
 Done when the doc has the numbers and a yes/no for each question.
 
 #### B2 · tell loopd the engine has one slot `[local]`
-Depends: B1 (only if B1 shows chat waits behind the build).
+Depends: B1, and only if B0 found no `--parallel 2` point that fits (with
+parallel 2 the current config is already right).
 Files: `config/runtime.yaml`, `specs/loopd.md`.
 Do: set `slots: [0]` and `chat_slot: 0`, and fix the comment above them
 ("Strata serves one request at a time; chat preempts the build tick").
@@ -427,7 +461,8 @@ disk with sizes. Blocks animate when they move between tiers.
 
 ## 3. Order
 
-1. A1 (Nathan, tonight) → B1 → B2. That is the chat fix.
+1. A1 (Nathan, tonight) → B0 (sonnet benchmark) → B1 → B2 only if B0
+   says parallel does not fit. That is the chat fix.
 2. C1 → C2 → C3/C4 → C5 → C7. That is "wait for Nathan".
 3. E1–E3, then F1 → F2 → F3–F6. That is the UI.
 4. A2–A8 alongside; D after B4; G1 any time.
