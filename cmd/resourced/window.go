@@ -53,6 +53,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/catalog"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/resources"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 )
 
 // ---------------- the swap runner ----------------
@@ -666,53 +667,262 @@ func (wc *windowController) closeWindow(ctx context.Context, reason, cls string)
 	return nil
 }
 
-// ---------------- tenant priority (card vc-4) ----------------
+// ---------------- tenant priority (cards vc-4, pf-8) ----------------
 
 // The 4090 has tenants and they are not equal (Nathan, 2026-12-12):
 //
-//	game  >  voice call  >  photo / capability window  >  local agent round
+//	game  >  voice call  >  photo  >  capability  >  local agent round  >  chat
 //
 // A lower rank wins. A senior tenant preempting a junior one takes its
-// lease, its window and — for a round — its turn at the brain. The order
-// lives in tenantRank and nowhere else, so pf-8's settings page (a
-// drag-to-reorder list with a "locked" mark per tenant) replaces the
-// constants with the configured order without touching a call site.
+// lease, its window and — for a round — its turn at the brain. Since
+// pf-8 the order is not a constant: it is the dashboard's GPU priority
+// list (settings.GPUPriority, the drag-to-reorder list with a "locked"
+// mark per tenant), read from the settings file and re-read when the
+// file's mtime changes. A missing or invalid file falls back to the
+// vc-4 default order (settings.Default(): game and voice locked) and
+// says so in the log.
 const (
-	TenantGame  = "game"  // a Steam game: the VRAM is the game's
-	TenantVoice = "voice" // a VoiceChat call in progress
-	TenantPhoto = "photo" // a photo / capability swap window
-	TenantRound = "round" // a local agent round holding the brain
+	TenantGame       = "game"       // a Steam game: the VRAM is the game's
+	TenantVoice      = "voice"      // a VoiceChat call in progress
+	TenantPhoto      = "photo"      // a photo / capability swap window
+	TenantCapability = "capability" // a capability worker's window
+	TenantRound      = "round"      // a local agent round holding the brain
+	TenantChat       = "chat"       // a chat turn on the brain
 )
 
-// tenantRank returns a tenant's priority: lower wins, so
-// tenantRank(game) < tenantRank(voice) < tenantRank(photo) <
-// tenantRank(round). An unrecognised tenant ranks with the capability
-// workers — the safe middle: a call and a game may both preempt it, and
-// it never preempts a call.
-func tenantRank(tenant string) int {
-	switch strings.ToLower(strings.TrimSpace(tenant)) {
-	case TenantGame:
-		return 0
-	case TenantVoice:
-		return 1
-	case TenantRound:
-		return 3
-	default:
-		return 2 // TenantPhoto, and anything unrecognised
+// gpuPriority is the configured tenant order, refreshed when the
+// settings file changes. The zero value is unusable; build one with
+// newGPUPriority. All access goes through the mutex — rank lookups
+// happen on the tick and on request paths.
+type gpuPriority struct {
+	mu          sync.Mutex
+	path        string // the settings file ("" = never reload: default order)
+	log         *slog.Logger
+	mtime       time.Time            // the file's mtime at the last load
+	size        int64                // the file's size at the last load
+	loaded      bool                 // a valid file load backs the current order
+	order       []settings.GPUTenant // the active order (validated)
+	fallbackFor string               // reason of the current fallback ("" = on the file)
+}
+
+// newGPUPriority builds the policy over the settings file at path. An
+// empty path pins the vc-4 default order (no file to watch).
+func newGPUPriority(path string, log *slog.Logger) *gpuPriority {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &gpuPriority{path: path, log: log, order: defaultGPUPriority()}
+}
+
+// defaultGPUPriority is the vc-4 default order: the settings package's
+// default (game and voice locked), which keeps vc-4's relative order
+// game > voice > photo/capability > round and adds chat below.
+func defaultGPUPriority() []settings.GPUTenant {
+	return settings.Default().GPUPriority
+}
+
+// refresh reloads the settings file when its mtime or size changed
+// since the last load; the caller holds mu. A missing or invalid file
+// falls back to the default order and logs the transition (once per
+// reason, not per lookup); a file that becomes valid again is logged
+// too.
+func (p *gpuPriority) refresh() {
+	if p.path == "" {
+		return
+	}
+	st, err := os.Stat(p.path)
+	if err != nil {
+		p.useFallback("settings file unreadable: " + err.Error())
+		return
+	}
+	if p.loaded && st.ModTime().Equal(p.mtime) && st.Size() == p.size {
+		return // unchanged since the last load
+	}
+	p.mtime, p.size = st.ModTime(), st.Size()
+	s, err := settings.Load(p.path)
+	if err != nil {
+		p.useFallback(err.Error())
+		return
+	}
+	order, err := validateGPUPriority(s.GPUPriority)
+	if err != nil {
+		p.useFallback(err.Error())
+		return
+	}
+	p.order, p.loaded = order, true
+	if p.fallbackFor != "" {
+		p.log.Info("gpu priority: settings file valid again — back on the configured order", "path", p.path)
+		p.fallbackFor = ""
 	}
 }
 
-// windowTenantRank ranks the tenant an open window marker belongs to.
-// jarvis-swap writes one tenant per marker; the minimum over the entries
-// is taken so a marker that ever lists two ranks by its most senior one.
-func windowTenantRank(forCaps []string) int {
-	rank := tenantRank(TenantPhoto)
-	for _, f := range forCaps {
-		if r := tenantRank(f); r < rank {
-			rank = r
+// useFallback switches to the default order and logs the reason once.
+// The caller holds mu.
+func (p *gpuPriority) useFallback(reason string) {
+	p.order, p.loaded = defaultGPUPriority(), false
+	if p.fallbackFor != reason {
+		p.log.Warn("gpu priority: falling back to the vc-4 default order",
+			"path", p.path, "reason", reason)
+		p.fallbackFor = reason
+	}
+}
+
+// validateGPUPriority checks the configured order: the six tenants once
+// each, game first (the dashboard's settings page refuses anything else;
+// a file that got here another way falls back to the default). Names are
+// normalised (trimmed, lower-cased) into the returned copy.
+func validateGPUPriority(list []settings.GPUTenant) ([]settings.GPUTenant, error) {
+	if len(list) != len(settings.GPUTenants) {
+		return nil, fmt.Errorf("gpu_priority wants the %d tenants once each, got %d rows",
+			len(settings.GPUTenants), len(list))
+	}
+	out := make([]settings.GPUTenant, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, t := range list {
+		name := strings.ToLower(strings.TrimSpace(t.Name))
+		if name == "" {
+			return nil, fmt.Errorf("gpu_priority has a row with an empty name")
+		}
+		known := false
+		for _, g := range settings.GPUTenants {
+			if name == g {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return nil, fmt.Errorf("gpu_priority has an unknown tenant %q (want one of %v)", name, settings.GPUTenants)
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("gpu_priority lists %q twice", name)
+		}
+		seen[name] = true
+		out = append(out, settings.GPUTenant{Name: name, Locked: t.Locked})
+	}
+	for _, g := range settings.GPUTenants {
+		if !seen[g] {
+			return nil, fmt.Errorf("gpu_priority is missing %q", g)
 		}
 	}
+	if out[0].Name != TenantGame {
+		return nil, fmt.Errorf("gpu_priority must keep game first (the game always owns the 4090); got %q", out[0].Name)
+	}
+	return out, nil
+}
+
+// gpuPri is the process-wide priority list; main points it at the
+// dashboard's settings file (SETTINGS_FILE), tests replace it.
+var gpuPri = newGPUPriority("", nil)
+
+// setGPUPriority swaps the process-wide list (main wires it once at
+// startup, before the server serves; tests swap and restore around a
+// case). The old list is returned so a test can restore it. No mutex:
+// the swap itself happens single-threaded — the per-policy mutex guards
+// concurrent rank lookups inside it.
+func setGPUPriority(p *gpuPriority) *gpuPriority {
+	old := gpuPri
+	gpuPri = p
+	return old
+}
+
+// rank returns tenant's priority: lower wins. An unrecognised tenant
+// ranks with the capability workers — the safe middle (vc-4): the
+// lowest of the photo/capability ranks, so game and voice may preempt
+// it and it never preempts them.
+func (p *gpuPriority) rank(tenant string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refresh()
+	name := strings.ToLower(strings.TrimSpace(tenant))
+	for i, t := range p.order {
+		if t.Name == name {
+			return i
+		}
+	}
+	best := len(p.order) - 1
+	for _, n := range []string{TenantPhoto, TenantCapability} {
+		for i, t := range p.order {
+			if t.Name == n && i < best {
+				best = i
+			}
+		}
+	}
+	return best
+}
+
+// locked reports whether the tenant is marked locked in the active
+// order: a locked holder is never preempted by a lower-or-equal tenant
+// (pf-8). An unrecognised tenant is never locked.
+func (p *gpuPriority) locked(tenant string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refresh()
+	name := strings.ToLower(strings.TrimSpace(tenant))
+	for _, t := range p.order {
+		if t.Name == name {
+			return t.Locked
+		}
+	}
+	return false
+}
+
+// tenantRank returns a tenant's priority in the active order (lower
+// wins). It reads the dashboard's settings file and re-reads it when
+// the file's mtime changes; the vc-4 default order stands when the file
+// is missing or invalid (logged).
+func tenantRank(tenant string) int { return gpuPri.rank(tenant) }
+
+// tenantLocked reports whether the tenant is locked in the active order.
+func tenantLocked(tenant string) bool { return gpuPri.locked(tenant) }
+
+// windowTopTenant returns the highest-priority tenant an open window
+// marker belongs to, and its rank. jarvis-swap writes one tenant per
+// marker; the minimum over the entries is taken so a marker that ever
+// lists two is judged by its most senior one. An empty marker ranks as
+// the photo tier (the window's default tenant).
+func windowTopTenant(forCaps []string) (string, int) {
+	top, rank := TenantPhoto, gpuPri.rank(TenantPhoto)
+	for _, f := range forCaps {
+		if r := gpuPri.rank(f); r < rank {
+			top, rank = strings.ToLower(strings.TrimSpace(f)), r
+		}
+	}
+	return top, rank
+}
+
+// windowTenantRank ranks the tenant an open window marker belongs to.
+func windowTenantRank(forCaps []string) int {
+	_, rank := windowTopTenant(forCaps)
 	return rank
+}
+
+// canPreemptWindow reports whether tenant `by` may take the window held
+// for `holder` (pf-8):
+//
+//   - the holder's own tenant re-acquiring is not a preemption — it is
+//     the stale-marker recovery path (a voice window with the brain
+//     somehow up is cleared by the call that owns it);
+//   - a strictly higher priority (lower rank) always wins, a LOCKED
+//     holder included — the game is always first;
+//   - an equal rank preempts an unlocked holder only;
+//   - a locked holder is never preempted by a lower-or-equal tenant,
+//     and a lower rank never preempts anyone.
+func canPreemptWindow(holderCaps []string, by string) bool {
+	challenger := strings.ToLower(strings.TrimSpace(by))
+	for _, f := range holderCaps {
+		if strings.ToLower(strings.TrimSpace(f)) == challenger {
+			return true // the holder's own tenant: recovery, not preemption
+		}
+	}
+	top, holderRank := windowTopTenant(holderCaps)
+	switch r := gpuPri.rank(by); {
+	case r < holderRank:
+		return true // strictly higher: always, locked or not
+	case r == holderRank:
+		return !gpuPri.locked(top) // equal: only an unlocked holder yields
+	default:
+		return false // lower never preempts
+	}
 }
 
 // AcquireForGame is the game watchdog's window path (plan §3.6 rule 2):
@@ -840,13 +1050,15 @@ func (wc *windowController) dropVoiceLease(ctx context.Context, reason string) {
 // (window open for voice, brain down) is a no-op with no event, so the
 // voice service's periodic re-check stays quiet.
 //
-// The call outranks a photo/capability window (rank 1 over 2, vc-4), so
-// it PREEMPTS one: the displaced workers' GPU leases are revoked the way
-// the game path does (they stop and requeue), the window is closed, and
-// the voice window opens on the clean slate. A GAME (rank 0) is never
-// preempted — that one still refuses, and the call degrades to the
-// normal LLM path. A local agent round (rank 3) is asked to yield rather
-// than waited for (see openVoiceWindow).
+// The call PREEMPTS a window it outranks in the configured order (pf-8:
+// settings.GPUPriority, vc-4's default is photo/capability below the
+// call): the displaced workers' GPU leases are revoked the way the game
+// path does (they stop and requeue), the window is closed, and the voice
+// window opens on the clean slate. A window that refuses the call — a
+// GAME (always first), or a LOCKED holder the order puts above or equal
+// to the call — leaves it degrading to the normal LLM path. A local
+// agent round below the call is asked to yield rather than waited for
+// (see openVoiceWindow); one the order puts above keeps the brain.
 func (wc *windowController) AcquireForVoice(ctx context.Context, reason string) error {
 	wc.swapMu.Lock()
 	defer wc.swapMu.Unlock()
@@ -867,8 +1079,14 @@ func (wc *windowController) AcquireForVoice(ctx context.Context, reason string) 
 			wc.ensureVoiceLease(ctx) // re-assert after a resourced restart
 			return nil               // steady state: the call already has its engine
 		default:
-			// A window the call outranks (photo/capability, or a stale
-			// voice window with the brain somehow up): clear it.
+			// A window the call outranks in the configured order
+			// (pf-8): clear it. A LOCKED holder above or equal to the
+			// call refuses — the call degrades to the normal LLM path
+			// instead of stealing the 4090.
+			if !canPreemptWindow(forCaps, TenantVoice) {
+				return fmt.Errorf("the window for %v refuses the call (locked, or outranks it) — the call degrades to the normal LLM path",
+					forCaps)
+			}
 			if err := wc.preemptWindow(ctx, forCaps, TenantVoice, reason); err != nil {
 				return err
 			}
@@ -931,6 +1149,11 @@ func (wc *windowController) openVoiceWindow(ctx context.Context, reason string) 
 	rounds := wc.runningRounds()
 	if len(rounds) == 0 {
 		return err // not a round: the failure is the caller's to handle
+	}
+	// pf-8: a round yields to a call only when the configured order puts
+	// the round below it — a round reordered above voice keeps the brain.
+	if !canPreemptWindow([]string{TenantRound}, TenantVoice) {
+		return fmt.Errorf("%w — a local round outranks the call in the GPU priority list", err)
 	}
 	wc.log.Info("voice: a local round holds the brain — asking it to yield for the call", "rounds", rounds)
 	wc.publish(ctx, queue.WindowEvent("preempted", map[string]any{
