@@ -11,7 +11,7 @@ func TestLocalRunningTrueForLiveLocalJob(t *testing.T) {
 	s := newStore(t)
 	ingest(t, s, Spec{ID: "l1", Title: "l1", Instructions: "work"})
 	// Claim the way agent-run does: claimed, RanWith local, this process.
-	if _, err := s.Claim("l1", "r1", "local"); err != nil {
+	if _, err := s.Claim("l1", "r1", "local", 0); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 	if !s.LocalRunning() {

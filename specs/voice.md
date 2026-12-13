@@ -41,8 +41,18 @@ the voice-call session state machine (docs/voice-call.md).
 
 ## Interfaces
 
-- `GET /health`, `GET /models`, `POST /stt`, `POST /voice`,
+- `GET /health`, `GET /models`, `POST /stt`, `POST /tts`, `POST /voice`,
   `POST /voice/json`, `POST /chat`, `WS /voice/ws`, `/voice/chat`, `/app/`.
+- OpenAI-compatible audio endpoints (card livekit-1, for the LiveKit
+  agent's stock `openai` STT/TTS plugins): `POST /v1/audio/transcriptions`
+  (multipart `file` — any format `ensure_wav` accepts; `model`/`language`
+  accepted and ignored; JSON `{"text": ...}` out) and `POST
+  /v1/audio/speech` (JSON body `input` required, `voice`/`model`/
+  `response_format` accepted; `synthesize()` produces MP3 so the body is
+  always `audio/mpeg` regardless of `response_format`). Both alias the
+  same `transcribe()`/`synthesize()` as `/stt` and `/tts` and ride the
+  app-level Basic auth (`require_auth`). Tests:
+  `scripts/test_voice_openai_compat.py`.
 - `GET /tools`, `POST /tools/{name}` — the LiveKit agent's tool surface
   (card livekit-2): `GET /tools` returns `VOICE_TOOLS` as-is;
   `POST /tools/{name}` takes the tool's arguments as a JSON body and runs

@@ -247,3 +247,701 @@
 - 2026-11-21T00:50Z [chat-1795218230-bcdc] plan-to-task deadlock fixed: dep-block sweep parks ready jobs behind failed/skipped/missing deps with named blocker + auto-unblock on requeue; live: 81/83 'ready' jobs were dead, queue now honest, Reel 12-job chain unblocked (PR #280)
 - 2026-11-21T01:12Z [chat-1795218343-3796] MoE 128K suite unblocked: GPU phase requeued on sonnet (igpu 3B can't take round prompt), harness smoke-verified live + 86/86 reference checks, ft pre-flight recorded (PR #281)
 - 2026-11-21T02:42Z [chat-1795222041-da98] context-window guard: per-turn prompt measurement, 65/75/85% tiers, output cap 32768, stack-status line (PR #282)
+- 2026-11-21T09:06Z [chat-1795228874-940b] MoE 128K suite unblocked + scheduled: 12 slim iGPU point jobs chained in ladder order + local summary job (PR #281); iGPU rounds run without CLAUDE.md to fit the 3B's 32K window
+- 2026-11-21T12:24Z [chat-1795252425-7e90] grafana dashboards: login wall was the 'broken' — enabled anonymous read-only Viewer access (PR #284, deployed + verified live unauthenticated)
+- 2026-11-21T12:36Z [chat-1795252621-71aa] RabbitMQ → Kafka migration investigated + planned: per-priority topics, dead-topic janitor, RPC topics, shadow dual-write + per-family cutover with watermark rollback, jarvis-kq queue-tools spec; build chain queued (kafka-shadow-0/-1, kafka-tools-1, kafka-cutover, kafka-mqtt) (PR #285)
+- 2026-11-21T12:53Z [chat-1795264274-41cb] Modal bigger-brain investigation + plan: docs/modal-smarter-ai.md — free $30/mo ≈ 12 h A100-80GB, modal driver reuses agent-local, pros/cons + unscheduled P0-P4 plan (PR #286)
+- 2026-11-21T14:44Z [plan-jarvis-build-plan-open-s-1793478730-4] Reel -4: library scanner via queue + test library (PR #287)
+- 2026-11-21T15:09Z Planned the JS race-car sim: PR #288 (docs/sim-racetrack.md), Plane project RAC (RAC-1 epic, RAC-2..6), 5 chained background jobs sim-rac-* (no sim code yet)
+- 2026-11-21T16:34Z [plan-jarvis-build-plan-open-s-1793478730-5] Reel -5: TMDB metadata + artwork cache — internal/tmdb client (disk cache, 429 backoff), item_meta in scans, metadata+artwork in API, key env-only (PR #289, stacked on #287)
+- 2026-11-21T23:12Z [moe128k-ctx-items] MoE 128K CTX tracking items: created all 12 in Plane (came out CTX-5..16, not CTX-2..13, because 4 CTX items pre-existed); fixed + reinstalled create-ctx-items.py (workspace-scoped routes + sequence_id field) and wrote the true mapping to ctx-refs.txt
+- 2026-11-22T02:31Z [chat-1795295969-b9e4] [chat-1795295969-b9e4] Diagnosed log-stream UI 500 (job chat-1793834731-6904): root cause = the worker's brain engine (llama.cpp :11434) runs a text-only model with no mmproj, so the failed run's attempt to Read/view an image 500ed with 'image input is not supported'; the log-stream endpoint itself is healthy (200). No code changed (diagnosis only).
+- 2026-11-22T08:39Z [kafka-shadow-0] Kafka shadow phase 0: KRaft broker (two-listener) + jarvis-kq CLI + in-repo exporter, kafka_brokers up in Prometheus, verified live (PR #290)
+- 2026-11-22T10:50Z [kafka-shadow-1] Kafka shadow phase 1: kshadow dual-write mirror (kq.mirror tap) + kq.watermark + jarvis-kq parity + dashboard tile; fixed kafka-go offset write-back and mgmt vhost path bugs; 48h gate in progress (PR #291)
+- 2026-11-22T13:31Z [kafka-tools-1] kafka tools: jarvis-kq modify commands (pop/seek/replay/requeue/edit/dead*/pause/resume/throttle/rebalance) + rollback to the kshadow mirror boundary, dashboard Kafka tiles (queues/history/dead with requeue+drops round-tripped), kafka_exporter in Prometheus (PR #292)
+- 2026-11-23T00:36Z [kafka-cutover] Kafka migration phase 2: kshadow dry-run consumer per family + 7-day parity gate deployed and running from 2026-11-23T00:06Z (PR #293) — 3 live bugs fixed incl. kafka-go SetOffset quirk
+- 2026-11-23T01:03Z [sim-rac-track-car] RAC-2: race track + arrow-key car live at http://111.1.2.27:8200/ (PR #294) — plain JS, 2 colors, wall collision; headless full-lap harness passes; browser drive left for a human
+- 2026-11-23T02:11Z [sim-rac-camera] RAC-3: fake camera B/W pixel grid + live CAM panel for the sim-racetrack (JS sim 2/5) (PR #295, stacked on RAC-2 #294)
+- 2026-11-23T02:45Z [chat-1795399839-02c8] RAC-3 fix: fake camera rebuilt as a top-down view of the whole circuit (framed on Track.bounds(), car = black dot) — PR #297 (stacked on #295/#294)
+- 2026-11-23T03:14Z [sim-rac-gates] RAC-4: headless logic-gate circuit engine sim/racetrack/gates.js (NOT/AND/OR/NAND/NOR/XOR/XNOR over cam.r<row>.c<col> + consts; pure step()/values(); 20 node --test tests) + spec (PR #298)
+- 2026-11-23T05:02Z [sim-rac-editor] RAC-5: circuit editor UI + AUTO mode on the sim page — pure circuit model (circuit.js, cycle-safe, JSON save/load), DOM editor panel (pixel inputs, gate wiring, live signals, MANUAL/AUTO via pre-frame hook, RESET), acceptance circuit verified headless (PR #299)
+- 2026-11-23T12:10Z think refill 20261121: appended 10 new backlog entries
+- 2026-11-23T12:17Z think refill 20261122: appended 10 new backlog entries
+- 2026-11-23T12:33Z think refill 20261123: appended 8 new backlog entries
+- 2026-11-23T13:29Z think kafka-migration-review: mirror 27h green (zero mismatch), but phase-2 dry-run gate unmeasurable — no production job.*/agent.* lifecycle events exist (agent.* has no emitter; task-runner/capworker emits vanish); NO-GO for cutover until gate fixed + replay/rollback/failure drills run (notes/ideas/kafka-migration-review.md)
+- 2026-11-23T13:38Z think parked-triage: 87 parked = 5 dead chains + 2 live asks — 79 skip, 7 wake (moe128k + game-startup), 1 (RENDER) for Nathan; notes/ideas/parked-triage.md
+- 2026-11-23T13:47Z think brain-vision-gap: brain's mmproj already on disk + build supports --mmproj — recommend loading it (deploy in swap window, verify Anthropic-format image request first) plus a PreToolUse guard; iGPU/cloud options rejected (notes/ideas/brain-vision-gap.md)
+- 2026-11-23T13:53Z think reel-v1-scope: watchable v1 = -6 (finish uncommitted web UI, rebase on main) + -7 (direct play + resume) only; -8/-9 parallel second wave, -10 after, apps/Tailscale/-16 defer; flags: -6 tree 34 commits behind main, admin screen unverified, NAS Jarviss share still missing
+- 2026-11-23T13:58Z think reel-vs-jellyfin: split is per-client in queue order (web -6/-7, transcode -8, users -9, native -12/-14); keep both running, retire call at Gate 2/Gate 4; NAS Jarviss share is the real blocker
+- 2026-11-23T14:13Z think swap-window-review: photo bracket ~50s/window at 1.04 jobs/window (worth it, MinWindow already batches); real waste = EVB-29 game watchdog — 97% of 661 'game' sessions <10s phantoms, 11-19 flap = 65 brain stops + 127 DMs while a stale-running round blocked the guard 11h; fix: debounce detection + stale-running sweeper
+- 2026-11-23T14:22Z think igpu-offload-ideas: offload reading not reasoning — 5 candidate tasks (triage fan-out, audit digest, status questions, diff summaries, notes drafting) + keystone: llm.small igpu placement on the always-on :11435
+- 2026-11-23T14:29Z think idle-container-audit: idle burn is ~270 MiB total across all 17 suspects (1.3% of stack, 0 VRAM); evb37-demo is the only true leftover (retire) — real costs are stale worker images + no resource data in the round prompt
+- 2026-11-23T14:38Z think queue-hygiene-rules: 148/150 failed+parked jobs are dead (85 chain-dead behind failed/missing heads); recommend jarvis-jobs prune + daily timer, trigger metric = dead count > 15 (notes/ideas/queue-hygiene-rules.md)
+- 2026-11-23T14:44Z think watchdog-coverage-audit: watchdog covers 6 targets; spec health probes are pull-only via the map; unwatched stalls = resourced/switchboard, hung rounds, wedged brain, disk full, watchdog itself — note with 4 minimal probe additions in notes/ideas/watchdog-coverage-audit.md
+- 2026-11-23T14:55Z [think-rac-series-scope] think rac-series-scope: memo notes/ideas/rac-series-scope.md — merge the 5-PR stack now; RAC-6 pivot = oriented car marker + pursuit circuit (2-round time box), fall back to partial-lap demo + limit README if heading quantization fails; skip memory-engine option
+- 2026-11-23T15:05Z think modal-brain-policy: recommend scoped GO on the P1 Modal spike — route only long planning rounds + the reframed 128K MoE bench (35B/80B-A3B VRAM-resident); reviewer stays sonnet; cap $30. Key finding: agent.env ANTHROPIC_API_KEY is dead (401) while the secret-store claude-api-key is alive — fix it regardless; the CTX ladder's two target models (~100-110 GB) don't fit A100-80GB so the ladder itself can't move, only the question behind it
+- 2026-11-23T15:16Z think memory-graph-check: repo-doc frozen since 2026-11-12 (reindex container can't see the repo, host timer disabled) — 10-question test 0 clean/5 partial/5 miss; recommend ro repo mount + rendered job JSON (notes/ideas/memory-graph-check.md)
+- 2026-11-23T15:30Z think kafka-gate-readout: gate 15.2h/168h, mirror clean (0 mismatch/0 drops/0 consumer errors), gate red on the 12 known stale entries; structural blocker: no-worker cap.echotest probes can't age out so gate can't go green as specified; NO-GO for events cutover today (fix metric+clock restart, or canary override)
+- 2026-11-23T15:37Z think round-context-budget: 44-session guard log → 26.2K median round start (agent CLAUDE.md = 6.2K, biggest controllable), median peak 73K, one hard hit at 86%; recommend rotate-long-rounds-at-trim (message edits) + split CLAUDE.md to ~3K
+- 2026-11-23T15:53Z think switchboard-audit: wake loop healthy (6ms wakes, 1 good timeout in 9d) but 2 waiting jobs orphaned past deadline (no listener = no auto-wake), 3 stale listeners, 628k-line log flood from unclaimed-message churn — options in notes/ideas/switchboard-audit.md
+- 2026-11-23T16:01Z [think-notes-workflow-review] think notes-workflow-review: notes git-persist is the incident source (tree+graph are already the truth); recommend notes out of build-repo git + dumb off-box backup (A: append-only ff-only branch as in-git fallback)
+- 2026-11-23T16:09Z think nightly-schedule-review: nightly schedule is mostly phantom (NoBrakes gate never fired, j1-7 pg_dump chain dead, 0 nightly-tagged jobs/tasks); real gap = no backup of ~/.local/share/jarvis — recommend sched.daily backup job
+- 2026-11-23T16:19Z think plane-reliability: flakiness is self-inflicted — per-key 429 herd (fixed 30s no-jitter backoff, 2-min CLI ctx < 5-min client budget) + a permanent 409 label loop (soft-deleted rows block model:/plan:qwen3.8-27b names) taxing the shared key; min fix = 409 tolerance in placement.Sync + jitter + CLI ctx bump (notes/ideas/plane-reliability.md)
+- 2026-11-23T16:36Z think review-flow-review: flow reviewed 1 PR ever (#254 local approve 15m); #290-299 never entered it — dead agent.env Anthropic key (secret-store key live, 2-line fix) + REV queue build never brought up; recommend keep+fix+consolidate, re-measure after 5 real reviews
+- 2026-11-23T16:44Z think ha-mqtt-prep: phase 4 pre-flight — only the mosquitto+HA half is safe now (HA integration was never added; mosquitto also kills the retained/wildcard gap); rabbitmq retirement is sequenced ahead of an un-done phase 3 (no KQUEUE switch, gate red, cutover parked) and must wait — rec: split kafka-mqtt into kafka-mqtt-1 + post-cutover kafka-retire with queue-sensor/remote-worker/prometheus gaps flagged
+- 2026-11-23T17:00Z think moe-128k-readout: 12-point ladder is 0/12 — 6 qwen points falsely 'done' (3B rounds never executed the script), 3 executed runs died at preflight 'brain :11434 not up'; gate still needs the step-0 brain baseline (86-check battery on :11434, never run) + a working driver before the 27B swap decision
+- 2026-11-23T17:14Z think dep-blocked-triage: 85 = 5 frozen chains; 0 auto-unblock misses — 4 roots are bogus infra failures + 1 phantom (j0-2, done-but-erased); recommend skip/archive 79, requeue only the 6 MoE jobs (after readout fixes)
+- 2026-11-23T17:21Z think nobrakes-night-prep: NoBrakes execution layer is production-ready (full_auto already carries the think loop nightly); the unattended-night gate is the net — stuck-round detection + backup first, game debounce if he plays at night; supervised-night checklist written (2026-11-23)
+- 2026-11-23T17:46Z think loop-reliability: 2-week idle audit — loop ran ~18% of the time; 3 events (33h phantom chat-queue, 23h Nov 11, 11.3h game-flap livelock) ≈ 28% of idle; think queue killed empty-queue idle after Nov 20; cheapest fix = set game-hold at stream start / debounce resourced preemption
+- 2026-11-23T17:56Z think skipped-triage: 89 = 84 archive (verified closed/superseded/pruned), 1 requeue (discord avatar — asked twice, first attempt failed), 3 confirm with Nathan (settings page, weekly report, RGB-off-at-boot); notes/ideas/skipped-triage.md
+- 2026-11-23T18:03Z [think-model-swap-knowledge-gap] think model-swap-knowledge-gap: memory survives GGUF/driver swaps (it's on disk); the real gaps are 6 failure-mode one-liners missing from guaranteed context (agent-claude.md/specs) + unversioned memory dir — recommend one small PR promoting them + prune 3 stale memories (note: notes/ideas/model-swap-knowledge-gap.md)
+- 2026-11-23T18:10Z think voice-in-production: 1 test session in 4d (9 turns Nov 18, 0 satellite turns since); voice schedule_job broken in prod (jarvis-jobs CLI never baked into image); voice service 268 commits behind main; Piper verify still blocked on Nathan's unanswered 3-choice ask — re-ask now (notes/ideas/voice-in-production.md)
+- 2026-11-24T00:13Z [think-refill-20261124] think refill 20261124: appended 9 new backlog entries (vram-headroom-readout, dory-helper-readout, kafka-cutover-day, monitoring-in-production, reel-first-viewer, spec-compliance-audit, backup-plan-status, watchdog-in-production, board-hygiene-readout) (entries 49-57)
+- 2026-11-24T00:44Z [think-vram-headroom-readout] think vram-headroom-readout: measured 4090 headroom = 4.5 GB idle / 1.7 GB at conversation peak (6 GB claim stale); game-yield policy validated; 35B-A3B gate ctx math infeasible (3.7 GB measured overhead), LFM2.5-24B-A2B now the only fitting upgrade
+- 2026-11-24T00:55Z think dory-helper-readout: re-read the Dory bench (PR #217 / 6bc1f91) — 3B helper stays on both lanes (iGPU 3.56 < 4 gate, CPU 1.16 vs 22.9); found the doc's ceiling math inconsistent (208→192 passes, '3.7 t/s/97%' not derivable from 27 GB/s ÷ ~9.9 GB; loop-1 est. ~13 t/s is optimistic, real ~7–8) and PR #30306 still open/active — decision stands, note in notes/ideas/dory-helper-readout.md
+- 2026-11-24T01:12Z [plan-odo-spec-1795481457] Filed uploaded plan odo-spec.md on the board: project ODO, planning card ODO-1 in Planning, assigned to jarvis-bot2 (Qwen) (no PR)
+- 2026-11-24T03:01Z [plane-plan_epic-e606f6ee-c4f3-4872-8673-b6a7f45cb64f] planned + delivered the ODO epic to Plane: 24 S/M tasks in Ready with blocked-by chain and model:qwen3.8-27b label, plan page linked on epic ODO-1, epic moved to Done; worker already picked up ODO-2 (board job, no PR)
+- 2026-11-24T04:46Z [chat-1795487152-02ca] MoE 128K glm 400MB point decomposed into launcher/checker/sonnet jobs (PR #300) — iGPU launcher detaches the point (3h cap), checker follows with one verdict, parked sonnet fallback fired by the point's own exit trap
+- 2026-11-24T11:32Z [moe128k-glm-400-check] moe-128k /api/tags→/health probe fix — root cause of every iGPU point/launcher failure; live-patched + PR #300 commit 4920ebd
+- 2026-11-24T19:13Z [chat-1795515224-5027] Runner Anthropic key: agent.env updated from claude-api-key secret, deferred agent-run-restart armed, sonnet verify job queued (spec doc PR #301)
+- 2026-11-25T10:24Z think kafka-cutover-day: cutover-day memo written (notes/ideas/kafka-cutover-day.md) — day-3 gate red on cap(9)/jobs(27) structural causes, phase-3 KQUEUE switch unbuilt; path = fix metric + restart clock + build switch in parallel, cutover day = first full-window parity exit 0
+- 2026-11-25T10:35Z think monitoring-in-production: 10 Prometheus targets all up/180d, but worker+rabbitmq+kafka have no panels; brain queue depth not a metric at all; zero alerting; flagged a 19.4k unlabeled RabbitMQ backlog
+- 2026-11-25T10:42Z think reel-first-viewer: chain stuck on failed -6 whose React work is uncommitted-but-green in tree (crashed on image Read); reeld never deployed, no TMDB key; recommended 2-PR day-one rescue + LAN acceptance gate for -6..-16 (notes/ideas/reel-first-viewer.md)
+- 2026-11-25T10:52Z think spec-compliance-audit: 15/15 service PRs updated specs (no missed spec, no stale statements in sample); real gaps = reel has no spec (out of compose + own module, blind to all 3 existence tests) and parent module has no CI — recommend specs/reel.md + Dockerfile-coverage test + spec<->compose port check in one small PR (notes/ideas/spec-compliance-audit.md)
+- 2026-11-25T10:59Z [think-backup-plan-status] think backup-plan-status: only backup ever planned was j1-7's pg_dump — for a Postgres never installed (chain parked 32d on phantom j0-2, ruled dead by dep-blocked-triage); agent state 8.4G still single-copy with zero mechanisms; recommend nightly rsync to /mnt/ssd1t + skip the 59-job chain, NAS second dest when Jarviss share exists
+- 2026-11-25T11:07Z think watchdog-in-production: 20-day log review — core loop solid (130 windows, 0 false restarts), ~50% of 64 DMs were logwatch noise (2 pure false positives, 25× engine_ct spam, 6 'expected'), watchdog process died twice (self-healed); audit's probe additions NOT landed — note in notes/ideas/watchdog-in-production.md
+- 2026-11-25T11:33Z [think-refill-20261125] think refill 20261125: appended 9 new backlog entries (secrets-inventory, ask-vs-queue-gap, alerting-design, disk-budget, bench-coverage-gap, photo-pipeline-readout, fresh-session-brief, queue-order-policy, capability-worker-audit)
+- 2026-11-25T11:47Z think secrets-inventory: 6 secrets inventoried — none stale in the store (5 plane-* keys dormant but probe-valid; claude-api-key fresh, synced 11-24); the broken credential is the shared PLANE_API_KEY in agent.env (401/429 since 11-25)
+- 2026-11-25T11:58Z think ask-vs-queue-gap: 5 'add a health endpoint' jobs (11-22) claimed queued but missing from disk — ask lost; 70/87 parked jobs tied to dead asks (j0-2 chain 59, t2i 5, work-board 4, RENDER, game); live-ask unstickers worth queuing: moe128k glm-400 head, reel -6 commit+PR, ODO-2 repo scaffold, chat-enqueue persistence bug
+- 2026-11-25T12:03Z think alerting-design: min DM set = brain-dark, round-death-storm, stalled-queue, window-stuck>30m, Plane-429-rate, disk>90% + watchdog freshness; dashboard gets all trends; deliver via jarvis-discord notify with per-condition dedupe; fix the 409 loop before the Plane alert (notes/ideas/alerting-design.md)
+- 2026-11-25T12:13Z think disk-budget: 646G/915G measured — 188G staged flash models + 58G disabled Ollama + 53G dangling docker images dominate; ~85G safe prune identified, ~283G needs Nathan's call (notes/ideas/disk-budget.md)
+- 2026-11-25T12:20Z think bench-coverage-gap: catalogued 5 harness classes + always-on accounting; 4 recurring questions unmeasured (voice e2e latency, round token/cost, search quality, swap-window duration) — cheapest fixes = aggregate existing data first (window histogram + per-round /metrics diff), then voice stage timestamps + search golden set (notes/ideas/bench-coverage-gap.md)
+- 2026-11-25T12:39Z think photo-pipeline-readout: photo pipeline is currently dead — resourced tick aborts on cap queues lost in the Nov 23 broker recreation (7,300 held ticks since Nov 13); readout written with fix options (47 images total, bench never run)
+- 2026-11-25T12:49Z think fresh-session-brief: first five minutes spend on prior-round state, not layout; guaranteed context is installed text that drifts (stage3-local.txt says 64K, repo says 128K) — recommend docs/orientation.md injected at round time + bootstrap re-run (notes/ideas/fresh-session-brief.md)
+- 2026-11-25T12:58Z [think-queue-order-policy] think queue-order-policy: sort (band→priority→age) verified sound against live queue; real gap is flat 20-min photo-window brain-wait that ignores band (fix jobs can wait up to 2h behind a batch) — recommend band-weighted DecideWindow + doc fix for the removed review jump
+- 2026-11-25T13:15Z think capability-worker-audit: 5 of 6 cap queues lost in the 11-22 rabbitmq wipe (workers spin 404, declare-once SDK bug — restart fixes, SDK re-declare is the real fix); cpu placements of llm.small/image.describe never leasable since 11-12 (residual-VRAM floor on a cpu device → ledger denial); bench.run catalog igpu placement has no worker
+- 2026-11-26T02:04Z [chat-1795648507-dcb9] ELR epic queued for work: 43 card jobs added (37 local / 6 sonnet) + 3 pre-existing, priority ladder = card order; next = ELR-6 M1.1a skeleton; needs-split cards 38-77 stay in Backlog
+- 2026-11-26T02:45Z [elr-m1-1a-skeleton] ELR-6 M1.1a skeleton: runtime/ + cmd/loopd + cmd/loopctl + specs/loopd.md on epics/ELR-1 (0d209a8)
+- 2026-11-26T03:04Z [elr-m1-1b-docker] ELR-7 M1.1b: loopd Docker image (go+git+gh) + compose service behind profile 'loop', spec kind:container/optional (epics/ELR-1 @ 9be6311, no PR)
+- 2026-11-26T03:51Z [elr-m1-2a-store-fields] M1.2a agent job store fields (Spec: parent_id/root_id/capability/want_model/workspace/acceptance; State: wait_reason/tokens/warm_slot/snapshot; SnapshotRef + Wait* constants) with round-trip + old-job tests (epics/ELR-1, bd41820)
+- 2026-11-26T04:28Z [elr-m1-2b-messages-log] ELR-9 M1.2b: append-only messages.jsonl (Store.AppendMessages/Messages/MessagesPath) on epics/ELR-1 (commit f2337b3)
+- 2026-11-26T04:49Z [elr-m1-2c-ops-files] ELR-10 M1.2c: LoopOp + LoopApproval job-store files (ops/, approvals/, .log) with tests (epics/ELR-1 b9264b9)
+- 2026-11-26T06:03Z [elr-m1-2d-checkpoint-tests] ELR-11 M1.2d: Checkpoint API stub + 5 skipped crash-recovery tests, tests first (commit 5fa69f0 on epics/ELR-1; card m1-2e implements Checkpoint/RecoverLoop)
+- 2026-11-26T06:20Z [elr-m1-2e-checkpoint-impl] ELR-12 M1.2e: Store.Checkpoint + Store.RecoverLoop implemented, 5 m1-2d crash tests enabled and green (epics/ELR-1 f743c71)
+- 2026-11-26T06:45Z [elr-m1-3a-loop-events-queue] ELR-13 M1.3a shipped: loop.events durable DLX queue + LoopEvent type (internal/queue/loopevents.go, definitions.json) on epics/ELR-1, commit 0b823a0 — acceptance green, live broker round-trip verified
+- 2026-11-26T07:05Z [elr-m1-3b-loop-events-consume] ELR-14 M1.3b: ConsumeLoopEvents + EventApplied/MarkEventApplied (events.jsonl); ack only after effect saved (epics/ELR-1 ae608e4)
+- 2026-11-26T07:40Z [elr-m1-4-lifecycle] ELR-16 M1.4: runtime/lifecycle — Transition, the pure 7-rule state-transition function (In/Out, no I/O; idempotent on redelivery) + 25-row table test (epics/ELR-1 @ 78677ee, no PR)
+- 2026-11-26T07:57Z ELR-17 M2.1a: runtime/engine Engine interface + its types (Message/ToolCall/ToolSpec/ChatRequest/Chunk/Stream/SlotState/ModelInfo.Fingerprint/SnapshotMeta/Caps/Engine) on epics/ELR-1 (8dcd265); acceptance go test ./runtime/engine/ -run TestFingerprint green
+- 2026-11-26T08:11Z [elr-m2-1b-llamacpp-slots] ELR-18 M2.1b llama.cpp client: health/info/slots/save/restore/erase on epics/ELR-1 b4c7b2e (no PR, epic branch per card)
+- 2026-11-26T08:47Z [elr-m2-1c-llamacpp-chat] ELR-19 M2.1c llama.cpp streaming chat with tool calls on epics/ELR-1 (bc7cd1d); *Client satisfies engine.Engine; board Done + Discord verified after CLI timeouts
+- 2026-11-26T09:00Z [elr-m2-2-fake-engine] ELR-20 M2.2 fake engine for tests: runtime/engine/fake (scripted replies, simulated clock, Use timeline, slot save/restore/erase) on epics/ELR-1 @ 142437b
+- 2026-11-26T09:26Z [elr-m2-3a-slot-manager-tests] ELR-21 M2.3a: runtime/slot API stub + ten tests-first tests (t.Skip until M2.3b) on epics/ELR-1 (f128473); acceptance green
+- 2026-11-26T10:02Z [elr-m2-3b-slot-manager-impl] M2.3b slot manager: runtime/slot Acquire/Release/Forget/Warm implemented on epics/ELR-1 (1e83cb4), 10/10 tests pass (ELR-22)
+- 2026-11-26T10:24Z ELR-23 M2.4 runtime config file (runtime/config: Default/Load/Validate/YAML, snapshot_min_tokens=900 per measurements.md) + loopctl config show (epics/ELR-1 d224ac0)
+- 2026-11-26T11:31Z [elr-m3-1a-ops-runner] ELR-24 (M3.1a): runtime/ops async tool runner — Start/Cancel/Running, class timeouts (Long = no deadline), panic recovered as failed; 7 tests green under -race (epics/ELR-1 d47b77c)
+- 2026-11-26T12:09Z [elr-m3-2a-perm-guard] ELR-25 M3.2a: runtime/perm Guard port (symlink-resolving CheckPath) on epics/ELR-1 28d818f
+- 2026-11-26T12:41Z [elr-m3-2b-file-tools] ELR-26 M3.2b core file tools (read_file, write_file, edit_file, list, search) on epics/ELR-1 @039a25e — 10 tests, acceptance green
+- 2026-11-26T13:04Z [elr-m3-2c-shell-fetch-tools] ELR-27 M3.2c: shell + web_fetch core tools in runtime/tools (epics/ELR-1 @84cfe16, -race green)
+- 2026-11-26T13:24Z [elr-m3-3-output-spill] ELR-28 M3.3 output spill: runtime/tools/spill.go + search_output on epics/ELR-1 (commit 36b6230, no PR — epic-branch card) (job elr-m3-3-output-spill)
+- 2026-11-26T14:04Z [elr-m3-4a-gate-test] ELR-29 M3.4a: loop API stub (runtime/loop) + skipped Gate A test — B gets the slot while A waits on a slow tool (commit cb8bf81 on epics/ELR-1)
+- 2026-11-26T14:31Z [elr-m3-4b-tick] ELR-30 M3.4b: Loop.tick + prompt in runtime/loop (checkpoint, slot release, tool start, stable 2-msg prefix), 5 tests, commit 217d3b3 on epics/ELR-1
+- 2026-11-26T15:10Z [elr-m3-4c-loop-events] ELR-31 M3.4c the loop: Submit/HandleOpDone/Step/IdleWhileReady — Gate A passes, slow tool releases its slot (4941d70 on epics/ELR-1)
+- 2026-11-26T15:46Z [elr-m3-1b-readopt] M3.1b Loop.Recover after a loopd restart — adopt live ops by PID, lose the dead, restart pending, resubmit ready (ELR-32, epics/ELR-1 @ 907675a)
+- 2026-11-26T17:04Z [elr-m3-6a-loopctl-run] loopctl run: run jobs through the loop by hand against the engine (ELR-34, M3.6a) — epics/ELR-1 27dfa02, no PR per card
+- 2026-11-26T17:34Z [elr-m3-7a-block-edit] ELR-36 M3.7a block edits: runtime/tools/blockedit.go (ParseBlockEdits/ApplyBlockEdit/apply_edits) on epics/ELR-1 (000d458)
+- 2026-11-26T18:50Z after_edit automatic checks after file edits (ELR-37, epics/ELR-1, commit cb264a2)
+- 2026-11-26T20:06Z [chat-1795720923-70c6] Voice WS now streams: LLM sentence streaming + per-sentence edge-tts frames (TTFA 2.3s of 4.7s live), X-Audio:0 skips satellite TTS, /voice/chat binary-frame playback fixed (PR #303)
+- 2026-11-26T20:23Z [elr-m1-2f-schema-version] ELR-86 M1.2f loop-file schema version: State.LoopSchema + ErrNewerSchema guards in Checkpoint/RecoverLoop, 4 tests (epics/ELR-1 81e980a)
+- 2026-11-26T20:37Z [elr-m1-5-daemon-lock] ELR-87 M1.5 runtime lock: runtime/lock (flock on <job store>/loop.lock, ErrHeld, Holder) + loopd exits 3 when held; commit da112a8 on epics/ELR-1
+- 2026-11-26T21:22Z [ELR-88] ELR-88 M3.4d: loop guards — empty replies / engine errors / bad-args answered once or twice, then the job fails; repeats warned at 3, failed at 5 (epics/ELR-1 9b90866)
+- 2026-11-26T22:28Z [elr-m3-4e-acceptance-gate] M3.4e acceptance gate: a job is done only when its acceptance commands pass — no-tool-call reply on an acceptance job checkpoints waiting + one internal shell op accept-<n> (commands from the job, joined '&&'); pass → done with the model's last text, fail → back to the model (note with exit code + spilled output) or failed after max_acceptance_fails (5); 5 tests with real shell/write_file, -race green (ELR-89, epics/ELR-1 @ 57b51d5)
+- 2026-11-26T23:18Z [elr-m3-8-redact] ELR-91: runtime/redact + loop/loopctl wiring, tool-output secrets scrubbed before store/spill/UI (epics/ELR-1 7b1cf3d)
+- 2026-11-26T23:25Z think refill 20261126: appended 9 new backlog entries
+- 2026-11-26T23:35Z think token-ledger-readout: 19d of real numbers (brain 1.29B tokens, 96% cache, cache week +118%); ledger is write-only — 0 Grafana panels read jarvis_tokens_total (cumulative panel reads the resetting counter) and per-job token fields are still dead; recommend repointing the panel + landing per-round accounting (cost-note lever 2)
+- 2026-11-26T23:43Z think jellyfin-usage-readout: Jellyfin has 0 human playback since its own Nov 6 verify (51 MB placeholder library, no NAS share yet); env admin creds are stale (401) — fix creds, push NAS share (notes/ideas/jellyfin-usage-readout.md)
+- 2026-11-27T00:08Z think restart-history-audit: every 11-12→11-26 restart was a deploy or by-design self-restart (0 OOM, 0 watchdog re-arms); the real fault is resourced's swap-window controller holding every tick since the 11-22 rabbitmq wipe — photo windows can't open (note: notes/ideas/restart-history-audit.md)
+- 2026-11-27T00:57Z [think-board-job-sync-gap] think board-job-sync-gap: 101 board-ref jobs joined vs Plane — 8 truly stale items (6 skipped moves during the plane-bridge 429 storm, 2 unblocked failures); storm root-caused to placement 409 retry on TST; note with 5 options + recommendation at notes/ideas/board-job-sync-gap.md
+- 2026-11-27T01:13Z think capability-usage-readout: 2 weeks of cap traffic is ~94% harness/EVB traffic (61 deliveries); real use = 23 photos by 11-12 then nothing; bench.run 0 runs, cpu placements 0 since day one; 5 cap queues still undeclared after the 11-22 wipe and the window controller has 404'd 11,695 ticks since — fix queue durability before the ~11-30 Kafka cutover, and make the round-prompt catalog print live state instead of depth=0
+- 2026-11-27T01:24Z think helper-context-drift: brief 7d stale; 4/5 live probe questions drifted (invented kshadow purpose, 9092->'rabbitmq'); head -30 truncation blinds helper to voice/worker/token-ledger; rec = refresh brief + fix truncation + answer log
+- 2026-11-27T01:33Z think memory-index-hygiene: 29 memory entries audited — 4 stale (1 harmful: evb-done-line contradicts notes-only-PR rule), 4 subsumed by CLAUDE.md, 2 pairs duplicated; 6 prune/refresh rules (state-vs-provenance, TTL, screen-before-save, one-home, 4KB split, monthly cadence) in notes/ideas/memory-index-hygiene.md
+- 2026-11-27T01:42Z think discord-live-readout: 63% of owner traffic is one resubmitted message (health-endpoint x310); real interface is plain chat + mode toggles; recommend receipts+dedupe first, then down-alert + log persistence
+- 2026-11-27T01:49Z think ha-appliance-scout: 8 SmartHQ appliances live via MCP (washer, dryer, 6 splits); laundry handoff is the only end-to-end appliance action (2 live validations: start-button availability, IDLE-vs-OFF trigger); AC setpoint/mode unreachable (no climate entities, raw services only); no schedule tooling
+- 2026-11-27T01:58Z think refill 20261127: appended 10 new backlog entries
+- 2026-11-27T02:21Z [think-scheduler-readout] think scheduler-readout: raw RabbitMQ scheduler is a zombie — worker dispatched nothing since 11-20 (plan_epic), went zombie on the 11-22 broker restart (no reconnect, 1 msg stuck in background), 4 worker queues have no producers; only live bits are plane-bridge plan_epic + weekly sched-audit trigger feeding the agent-job loop; rec = fix worker reconnect + stop firing the 3 unconsumed cadence queues, keep sched-audit, decide plan_epic migration separately
+- 2026-11-27T02:33Z think brain-toolcall-reliability: 0 protocol-malformed in 30.5k brain tool calls; 2.9% exec failures climbing 3.3→9.5% by context fill; proposed 5-check tool-call gate + --log-disable fix (notes/ideas/brain-toolcall-reliability.md)
+- 2026-11-27T02:50Z [think-discord-notify-reliability] think discord-notify-reliability: DM sample (2000 msgs) — 80% of bot msgs were 11-19/20 re-dispatch dupes, clean since NoBrakes; gaps are sender-side (silent CLI, || true, Plane-gated --item, no-timeout asks); rec: receipt line + no-swallow + send log, one small PR
+- 2026-11-27T03:05Z think system-map-accuracy: map in sync with main (54 nodes; embedded spec set == tree); kshadow tile falsely down (probe 127.0.0.1:15672 runs inside the dashboard container; 401 even with rabbitmq hostname), review-queues says status:active but its 4 containers were never brought up, sim-racetrack hidden by unmerged elr-31 spec; rec = 2 spec fields (kshadow health tcp://rabbitmq:15672, review-queues disabled) + 1 dashboard rebuild (notes/ideas/system-map-accuracy.md)
+- 2026-11-27T03:17Z [think-helper-usage-readout] think helper-usage-readout: helper is right ~1/3 of Q&A and invents on misses (3/9 wrong-confident); voice/chat fallback is its real job — retarget role, add call log + prometheus scrape
+- 2026-11-27T03:39Z think engine-slot-usage: slot 2 is real (idle chat + round-edge leaks, 73 two-request samples/30d) but nearly free — b11815 unified KV pool is n_ctx total, so single-slot would free ~0; keep --parallel 2, delete stale loopctl saves, alert on concurrency
+- 2026-11-27T03:47Z think memory-service-readout: read the memory service back — 93% of the graph is unpruned transcript chunks (+12k/day), queue source dead 2,881 passes (127.0.0.1 from inside container), repo-doc still frozen at 11-12; retention rule (30-day transcript window + prune all sources) + 3 one-line fixes recommended (notes/ideas/memory-service-readout.md)
+- 2026-11-27T03:53Z think worktree-hygiene: 52 worktrees/257 branches inventoried — 246 branches already merged, 1 open PR; sweep + single .worktrees/<job-id> location + done-gate cleanup recommended (notes/ideas/worktree-hygiene.md)
+- 2026-11-27T04:09Z think power-model-verify: 130W idle / $22-25mo / think-night numbers all survive re-measurement, but composition is wrong (GPU idle is 16-18W not 71W, warm overhead +5-6W not +14W, ~27W AMD card missing from model and Prometheus); doc addendum + JARVIS_POWER_RATE/SYSTEM_W envs recommended
+- 2026-11-27T04:18Z think github-org-hygiene: org = 1 active repo, 1 fresh open PR (#303), 0 PRs >1wk, 153/163 remote branches merged-deletable + 8 stale no-PR; real risk is the unmonitored ghapp key.pem SPOF (9-min tokens, 4 documented 401 flavors) — rec: sweep+done-gate delete job, then token probe+backup job
+- 2026-11-28T00:23Z [think-refill-20261128] think refill 20261128: appended 9 new backlog entries (ideas-landing-audit, conversation-log-retention, plane-vs-kanban, docs-index, reel-demo-staleness, mode-flag-state, mobile-chat-app-status, handoff-discipline-readout, listener-cleanup-audit)
+- 2026-11-28T01:05Z [bench-1795827217-1175957-big-log] bench big-log (S1): one real error in 200KB build log = config.txt workers=0 failing the step-1400 check; set workers=1, ./build.sh exits 0
+- 2026-11-28T01:14Z think ideas-landing-audit: 89 idea notes, only ~7 recommendations actually landed (verified vs git), 0 of the 16 IDEAS.md votes cast; top-3 to queue = photo/window-controller+cap-queues (11-30 Kafka deadline), backup rsync+timer, consolidated watchdog PR; no note lifecycle exists — rec: Status:/Landed: header + digest cross-check (notes/ideas/ideas-landing-audit.md)
+- 2026-11-28T01:23Z think conversation-log-retention: logs are 9.5MB/yr (not a disk issue); no reader reaches further back than ~2 days; the vector-graph path for them is a frozen early-Nov snapshot (memory containers don't mount the repo) — rec: keep 30 days top-level, monthly move-never-delete to archive/YYYY-MM/, exclude verbatim discord logs from the index, skip LLM rollup (notes/agent is already the rollup)
+- 2026-11-28T01:31Z think plane-vs-kanban: Plane is authoritative (P5 since 11-01, loop is Plane-native); kanban dormant since 11-19 but plan flow still double-writes it; rec = fix the 429 write path first, then write the single-source rule + freeze kanban UI
+- 2026-11-28T01:36Z think docs-index: mapped all 93 docs/ files by subsystem with current/legacy/capture status; rec = hand-maintained docs/README.md + docs/captures/ convention
+- 2026-11-28T01:43Z think reel-demo-staleness: evb37-demo is the EVB-37 remote-capworker demo (echo.demo), not a reel deployment — reel:local is only its base image; the worker has 403'd since the broker recreation ~5 days ago, its /tmp binary is deleted, and it advertises a phantom remote:demo device in the resourced ledger; rec = remove the container + /tmp config (registry self-cleans)
+- 2026-11-28T01:53Z think mode-flag-state: all 3 switches persist in Redis nobrakes:* (full_auto=on/sonnet, auto_mode=off, keep_going absent) — well documented (docs/nobrakes/*); gaps: full_auto_reviewer is write-only with no consumer/CLI reader, no flag-state surface on the dashboard, CLI !fullauto doesn't wake the loop (undocumented), reviewauto PR caps unwired
+- 2026-11-28T02:04Z think mobile-chat-app-status: PWA live at :8443/app but used once (Nov 18, Nathan's phone); schedule_job never worked (no jobs CLI in voice image); VAD auto-stop orphaned off-main (PR #79 closed); RN app dead (verify skipped); rec = 1 PR (bake CLI + cherry-pick VAD) + drop RN app
+- 2026-11-28T02:44Z [elr-m4-split] ELR M4 split: ELR-38..47 -> 45 sub-cards ELR-93..137 on Plane, queued as 45 chained elr-m4-* jobs (40 local, 5 sonnet; Gate B last)
+- 2026-11-28T03:40Z [elr-m4-1a-token-config] ELR-93 M4.1a: loopd config keys (token_file/shutdown_grace_seconds/listen) + runtime/api LoadToken + Bearer Guard, commit 5091ce5 on epics/ELR-1
+- 2026-11-28T04:57Z ELR-95 (M4.1c): loopd write endpoints on epics/ELR-1 @408705f — POST /v1/tasks (201/400/409), cancel (Runner cancel + parked, idempotent), messages (user msg), approvals 501 stub; 11 card tests + specs green (no PR, epic-branch card)
+- 2026-11-28T05:40Z [elr-m4-1d-sse-events] ELR-96 M4.1d: event Broker + GET /v1/events SSE stream, redacted, race-clean (commit 88c220c on epics/ELR-1)
+- 2026-11-28T06:13Z [elr-m4-1e-drain] ELR-97 M4.1e: loopd drain state + POST /v1/drain — runtime/api/drain.go (Drainer: Begin/Draining/Wait 200ms poll), server.go Drainer dep + route, 6 card tests (epics/ELR-1 b07e5c1)
+- 2026-11-28T07:09Z [elr-m4-1f-loopd-main] ELR-98 (M4.1f): loopd main — token-gated API on loopd.listen, scheduler one tick at a time (idle sleep, drain gate), clean SIGTERM drain within the grace period; 5 tests + spec (epics/ELR-1, ceca0ba)
+- 2026-11-28T07:56Z ELR-99 loopctl drain + install_loopd deploy guard (epics/ELR-1 66a356f)
+- 2026-11-28T08:51Z [elr-m4-1h-compose-spec] ELR-100 M4.1h: loopd as a normal compose service (profile removed), ro token mount, 70s stop grace, HOME pin; image check + spec; verified live, torn down (2d7c429 on epics/ELR-1)
+- 2026-11-28T09:32Z [elr-m4-2a-perm-decide] ELR-101 M4.2a: perm.Decide(rules, call) -> Allow/Deny/Ask, pure, 11 card tests; on epics/ELR-1 @ 1710013 (no PR by card design)
+- 2026-11-28T10:25Z [elr-m4-2b-perm-config] ELR-102 (M4.2b): permission allow/deny rules from YAML config — config.Permissions{Allow,Deny []PermRule} + Validate, perm.FromConfig copies the lists (1e2505f on epics/ELR-1)
+- 2026-11-28T10:48Z [elr-m4-2c-workspace] ELR-103 M4.2c workspace manager: runtime/workspace — one git worktree per task, ErrBranchInUse + idempotent Create (epics/ELR-1 c803a12)
+- 2026-11-28T11:20Z [elr-m4-2d-submit-checks] ELR-104 M4.2d: NewSubmit — POST /v1/tasks creates the task worktree (branch loop/<id> when none given) and refuses a live task's branch with 409, rolls back the worktree on later error; loopd wires it (worktrees under the job store, cut from LOOPD_REPO) (epics/ELR-1 @ 17f6ad4)
+- 2026-11-28T11:55Z [elr-m4-2e-mounts-spec] ELR-105 M4.2e: loopd read-only rootfs + tmpfs /tmp; writable mounts only job store, workspaces (/var/lib/jarvis/workspaces) and slots; workspace.root/workspace.repo config keys + tests (0662dd2 on epics/ELR-1)
+- 2026-11-28T12:42Z [elr-m4-3a-approval-store] ELR-106 M4.3a approval record: hash, expiry, one-shot decide (epics/ELR-1 a34ea5f)
+- 2026-11-28T14:02Z [elr-m4-3b-loop-park] M4.3b loop parks approval calls: perm gate in startOp (allow/deny/park-awaiting-approval, job waits no-slot) + approval_expiry_hours/approval_remind_minutes/owner_discord_id config (ELR-107, epics/ELR-1 d253da6)
+- 2026-11-28T14:55Z [elr-m4-3c-loop-decided] ELR-108 (M4.3c): loop acts on the owner's decision — approved starts the parked op gate-free, denied returns the note as the tool result, post-cancel decisions no-op, stop closes parked ops (epics/ELR-1 @ 5e79887)
+- 2026-11-28T16:04Z [elr-m4-3d-approvals-api] ELR-109 (M4.3d): POST/GET /v1/tasks/{id}/approvals — owner decision recorded, acted via the loop, approval.decided published; non-owner discord:<id> 403, hash mismatch 400, lapsed 409 (epics/ELR-1 b0e13e9)
+- 2026-11-28T17:15Z [elr-m4-3e-approval-sweep] M4.3e approval sweep: one reminder at remind time, past-expiry denied 'expired' (op 'denied: expired'), restart survival (ELR-110, epics/ELR-1 e8ecb40)
+- 2026-11-28T18:10Z [elr-m4-4a-loop-claim] M4.4a ClaimLoop + dead-claimer rule: loop claims (RanWith loop, PID 0) judged dead by <store>/loop.lock, never a PID; 7 tests, spec updated (ELR-111, epics/ELR-1 @ 6ef2cc1)
+- 2026-11-28T19:04Z [elr-m4-4b-next-skips-loop] M4.4b: NextExcluding skips driver:loop jobs; Store.NextLoop is loopd's own picker (ELR-112, epics/ELR-1 26cbdf1)
+- 2026-11-28T20:55Z [elr-m4-4d-stop-pause-restart] ELR-114 M4.4d: stop/pause/restart signals on claimed/running loop jobs now POST to loopd's cancel endpoint (then=stop|pause|restart, default stop, unknown=400); unreachable loopd = exit 1 (a67da95, epics/ELR-1)
+- 2026-11-28T23:30Z [elr-m4-4e-discord-approver] ELR-115 Discord approver — loop park/reminder steps publish approval.requested/approval.reminder on the event stream; internal/approver asks the owner with Approve/Deny buttons (redacted text, LAN-address link), owner press POSTs /v1/tasks/{job}/approvals with the stored hash, decided_by discord:<id>; discord.approver config (default off) wires it in loopd (c89dc31, epics/ELR-1)
+- 2026-11-29T00:17Z [elr-m4-5a-runtime-hold] ELR-116 M4.5a runtime hold marker — loopd leaves <store>/runtime.hold while a DriverLoop job is ready/claimed/running/waiting (off otherwise); RuntimeHold is true only while the marker exists AND loop.lock is held, so a crashed loopd's marker holds nothing (epics/ELR-1 1db03a4)
+- 2026-11-29T00:48Z [elr-m4-5b-next-skips-local] ELR-117 M4.5b: jarvis-jobs next skips driver-local jobs while the runtime hold is active (marker + loop.lock), game-hold pattern (f93379f on epics/ELR-1)
+- 2026-11-29T01:31Z [elr-m4-5c-loop-idles-for-local] ELR-118 M4.5c: loop Step idles while a live local job holds slot 0 (Store.LocalRunning gate; ops still finish via HandleOpDone) — epics/ELR-1 1b0484f
+- 2026-11-29T02:09Z [elr-m4-6a-callers-audit] ELR-119 M4.6a: engine-caller audit — scripts/audit-engine-callers.sh + docs/runtime/engine-callers.md + drift test, 7 callers (2 pinned, 5 unpinned) (epics/ELR-1, 3fe57b9)
+- 2026-11-29T02:52Z [elr-m4-6b-pin-worker-planworker] ELR-120: worker + planworker planning chat pinned to the chat slot (CHAT_SLOT_ID, default 1) via models.ChatSlotFromEnv; audit rows flipped pinned, engine-callers.md regenerated (epics/ELR-1 6bcf4f7, no PR)
+- 2026-11-29T03:33Z [chat-1795918219-4739] think-stall fix (PR #304): switchboard times out every waiting job (listener was a gate), next holds think jobs while work is stalled past its wake deadline; 3 stuck jobs woken live (elr-bm-2-baseline, kafka-cutover, voice-tts-verify)
+- 2026-11-29T04:16Z [kafka-cutover] kafka-cutover phase 2: excluded false-positive traffic (live go-test caps cap.echo/echotest/cap.capw?* + plane background runs plane-run_task-*) from the 7-day dry-run gate — counted in a new Excluded counter, not gated; re-baselined green (PR #305)
+- 2026-11-29T05:58Z [elr-m4-6c-pin-ha-chat-superagent] ELR-121 (m4-6c): jarvis-chat + superagent pinned to the chat slot (id_slot = models.ChatSlotFromEnv); jarvis-ha guard-tested (no chat path); audit rows + engine-callers.md updated (epics/ELR-1 @ 52ac45f)
+- 2026-11-29T07:38Z ELR-125 (m4-8b): GET /v1/overview + /v1/waiting on the loopd API — store ListReadyLoop/WaitingJobs, built-in alerts (draining/lost op/approval past remind) + engine-unreachable wired in loopd (3958479 on epics/ELR-1)
+- 2026-11-29T08:23Z Root-caused 'lots of jobs on Sonnet': ELR-1 plan executor_model tags (45/76 sonnet) + faithful spec-driver dispatch — no dispatch bug; 18 of 220 jobs since 11-20 ran on sonnet, all deliberate. Nathan: leave as Sonnet (chat-1795935463-9584)
+- 2026-11-29T09:21Z [elr-m4-8c-web-shell] ELR-126 (M4.8c): runtime/web web-shell package — Client over the loopd API (bearer server-side), LoopbackOnly guard, embedded layout + vendored moment 2.31, SSE /ui/events proxy with 502 one-liner (epics/ELR-1 b06bc91)
+- 2026-11-29T10:05Z [elr-m4-8d-overview-page] ELR-127 (M4.8d) Overview page: GET /ui/ renders the approved mock-up with live data (slots, waiting counts, next five, models, alerts) + EventSource fragment refresh; 9 card tests green (938fe53 on epics/ELR-1)
+- 2026-11-29T10:45Z [elr-m4-8e-waiting-page] ELR-128 (m4-8e) Waiting page: GET /ui/waiting — five wait-reason groups (empty as none), waited time + snapshot location per task, read-only with live fragment refresh; also wired route + split template sets in web.go (epics/ELR-1 @ 4a3dc3b)
+- 2026-11-29T11:30Z ELR-129 (M4.8f): loopd serves the web shell at /ui/ on the API listener (a007cf3, epics/ELR-1) — in-container 200 with all five sections; host curl 403 because docker's proxy presents the host as the bridge IP (spec + card comment record the deviation from the card's host-200 expectation) --job elr-m4-8f-loopd-mounts-ui
+- 2026-11-29T11:46Z [elr-m4-8f-loopd-mounts-ui] ELR-129 (M4.8f): loopd serves the /ui/ web shell loopback-only on its API listener (in-container 200 w/ five sections, XFF/host 403); specs/loopd.md Interfaces+Verify+Failure modes (epics/ELR-1 a007cf3+bae1ddb)
+- 2026-11-29T12:46Z [elr-m4-9a-instruction-files] ELR-130 (M4.9a): instruction files (driver brief + workdir CLAUDE.md/AGENTS.md, symlink dedupe, 64 KiB cut, redacted) open every root task's prompt as the first system message, computed once per task so the prefix stays byte-stable (prompt cache); config.Validate rejects empty instruction_files entries — 0f36711 on epics/ELR-1
+- 2026-11-29T14:07Z [elr-m4-9b-hook-runner] ELR-131 (M4.9b): runtime/hooks hook runner for .claude/settings.json — 12 tests, go build/vet/test + specs green; each command runs in its own process group so timeouts actually bound the wait. On epics/ELR-1 @ d83ef2f (no PR, per card).
+- 2026-11-29T16:26Z [elr-m4-9c-hooks-in-loop] ELR-132 m4-9c PreToolUse/Stop hooks in the loop (epics/ELR-1, commit 3c6a0a6)
+- 2026-11-29T17:42Z [elr-m4-9d-container-clis] loopd image ships the four jarvis CLIs (jarvis-notes/board/discord/kanban) + bash/jq/python3 + the repo hook scripts; compose mounts notes/ rw and the discord env file ro, env by name only; live-verified from inside the container (ELR-133, epics/ELR-1 e772f09)
+- 2026-11-29T18:12Z [elr-m4-9d-container-clis] ELR-133 M4.9d: 4 jarvis CLIs (notes/board/discord/kanban) + hook scripts run inside jarvis-loopd; notes write verified on host (e772f09 on epics/ELR-1, verified this round)
+- 2026-11-29T19:18Z [elr-m4-9e-memory-search-tool] ELR-134 (M4.9e): memory_search tool in the loop runtime — vector-graph search for loop tasks, redacted, 10 s bound (commit 4804092 on epics/ELR-1)
+- 2026-11-30T03:52Z [chat-1796007859-2e29] Moshi voice AI: investigation + ELR-compatible plan, work items ELR-138..141 on the ELR board (PR #306)
+- 2026-11-30T21:56Z [chat-1796073066-40f9] worker AMQP fix: consumer now re-subscribes after a broker connection drop — the 2026-11-22 week-long silence (PR #307)
+- 2026-11-30T22:32Z [chat-1796076793-4ded] no-cloud flag: agent-run remaps sonnet/opus dispatches to local while ~/.config/jarvis/no-cloud exists (PR #308, owner: local only for the time being)
+- 2026-11-30T23:44Z [chat-1796080761-4d17] Claude API key rotation chat-1796080761-4d17 verified already-applied live (agent.env/agent-run/worker on new key, old key 401); fixed stale secret name in specs/agent-run.md (PR #312)
+- 2026-12-01T16:33Z [chat-1796091615-8efc] Restarted sunshine (nathan's user unit) for Nathan's remote access; verified serving at 111.1.2.27:47984, flagged zero client attempts since Nov 19 (chat-1796091615-8efc)
+- 2026-12-01T16:59Z [chat-1796012657-a180] Chromecast audio: verified HA path + scripts/cast_audio.py client + docs/chromecast-audio.md (PR #318) (chat-1796012657-a180)
+- 2026-12-01T17:30Z [chat-1796065811-61bb] plane-key: Plane handoff key loader (last non-empty line, trimmed) + --check live verify; audited that no code reads the file raw (the 401s were stale Anthropic keys) (PR #319)
+- 2026-12-01T17:42Z [bench-1795925930-3230920-edit-small] bench edit-small (S2) solved — Average() len(xs)+1 -> len(xs); go test passes. Rebuilt fixture because the S2 run was orphaned (runner dead, workspace deleted). No PR (tmp bench job).
+- 2026-12-01T17:51Z [bench-1795925930-3230920-slow-test] bench slow-test (S2) solved — Average() len(xs)+1 -> len(xs); go test passes (60s suite, delay kept). Rebuilt fixture (orphaned S2 run, workspace deleted). No PR (tmp bench job).
+- 2026-12-02T18:59Z [audit-weekly-2026-11-30] Weekly notes audit: report at notes/audits/audit-2026-12-02.md - 4 stale system.md entries, dead pointers scripts/plane-key + scripts/cast_audio.py, 3 memory cleanups queued (audit-weekly-2026-11-30)
+- 2026-12-02T19:06Z think handoff-discipline-readout: return rounds resumed, never re-planned (n=3 windows + continuations); failure modes = stale cap msgs burning the 2h max window, window flapping, first-in API-check miss; the scaffold's auto queue dump is the one thing busting the 2-3-line rule — recommend removing it
+- 2026-12-02T19:15Z think listener-cleanup-audit: listeners are only ever removed by manual 'jarvis-mq unlisten' (wake/timeout/finish paths all leave the files; the 'removed when the job finishes' doc line was never implemented); removed the 3 stale Nov-13/16 listeners live; recommend a switchboard reaper: drop a wake listener when its job is gone or non-waiting past a 10-min grace (notes/ideas/listener-cleanup-audit.md)
+- 2026-12-02T19:24Z think refill 20261129: appended 9 new backlog entries (moshi-voice-readout, resourced-window-policy, think-loop-readout, worker-image-drift, plane-bridge-coverage, queue-page-redesign-status, voice-output-redundancy, noabrakes-night-readout, agent-env-inventory)
+- 2026-12-02T19:32Z think refill 20261202: appended 9 new backlog entries
+- 2026-12-02T19:43Z think moshi-voice-readout: plan 70% drafted (swap side done, bridge missing) but swap/voice default to moshi while bridge is unimplemented — set VOICE_CALL_ENGINE=brain stopgap, do ELR-138 image+prefetch first; 141 baseline must measure the current full-turn path, not the stale 0.206s doc
+- 2026-12-02T19:57Z think resourced-window-policy: 3 tenants, 1 lock, 1 state file — game preempts all, photo/voice FCFS; gaps: wedged voice window re-arms brain under Moshi (G1), stale tenant marker never cleared (G2); want voice keepalive + tenant-aware watchdog before ELR-141
+- 2026-12-02T20:06Z think think-loop-readout: loop healthy (107/109 done, 0 failed, refill every ~2-3 idle nights by design); floor/cadence fine, refill trigger should fire below ~10 entries not 0; weak link = unverifiable digest (0/16 votes, DMs absent from logs) — notes/ideas/think-loop-readout.md
+- 2026-12-02T20:15Z [think-worker-image-drift] think worker-image-drift: cap-worker images ~3wk behind the worker SDK (vlmserver idle-unload deadlock + sync jarvis-mq call reply-to, both on the 11-12 batch); no staleness rule/test exists — recommend rebuild 6 cap images now + stamp SDK sha into the image + flag drift in stack-status
+- 2026-12-02T20:22Z think plane-bridge-coverage: webhooks are workspace-wide and fine — the blind spot is the bridge's silent isWatched drop (31% of events dropped, incl. AAB); recommend watchlist endpoint + tick probe + stack-status line + plane-epic restart verification (notes/ideas/plane-bridge-coverage.md)
+- 2026-12-02T20:30Z think queue-page-redesign-status: WRD redesign (12 tasks) never left Backlog; old page grew in-place (map/benchmarks/machine/pagination); recommend design-first WRD-2+3 sign-off then new-route scaffold, fold in 10-27 drag epic, sunset gated on parity
+- 2026-12-02T20:39Z think voice-output-redundancy: satellite is the house's only mic+speaker (unavailable+restored since 12-01 05:53, nothing polls it); phone PWA is the only live call fallback, HA tts.speak+Piper on a room speaker is the one-way fallback; min probe = 5-min HA state poll in voice service with edge-triggered Discord notify + /voice/session field, 'satellite back' unparks the TTS verify; hold the announce fallback until ELR-141 decides (Moshi makes the speaker the WS client)
+- 2026-12-02T21:03Z [think-noabrakes-night-readout] think noabrakes-night-readout: 11-23→12-02 nights ran 172 real+think jobs unattended; the two dead modes are a 24.5h human-wait block (12-01) and a 20h driver-down flap with 122 failures + 0 autopause DMs (11-30); ship bounded human-wait + driver circuit breaker
+- 2026-12-02T21:17Z think agent-env-inventory: 12 vars all live or harmlessly dormant; file clean post-11-30 re-wire, but specs/agent-run.md still names the old claude-api-key secret (now Claude-API-Key-9152027) — recommend a names-only drift probe in the 08:00 digest (notes/ideas/agent-env-inventory.md)
+- 2026-12-02T21:29Z think instruction-drift-audit: instruction files mostly clean — 4 stale lines (Plane id list 8-of-19, VRAM 18.5/24.5→19.6/24.0, missing resourced, task-runner :8080), 3 duplications; recommended a token guard test in the specs gate + install-drift check + de-dup (notes/ideas/instruction-drift-audit.md)
+- 2026-12-02T21:35Z think test-coverage-gap: gate covers ~10 packages (1,213 tests); kshadow parity + agentjob finish/Recover transition table are the two zero-coverage incident paths — recommend B+A tests, then script the notes-union (note: notes/ideas/test-coverage-gap.md)
+- 2026-12-02T21:49Z think driver-routing-audit: misrouting is cheap/rare at dispatch (64 recovered cycles, 4 cross-driver); the real cost is the engine wall — 5 vision-500 jobs (~2.4h) die unrecovered because nothing re-routes; recommend enqueue-time capability gate + dispatch-time model probe
+- 2026-12-02T22:30Z [chat-1796247847-3093] Scheduled all remaining ELR epic work: 28 M5-M9/L cards + 4 Moshi cards as sonnet/build jobs (serial chain on epics/ELR-1), 5 benchmark -v2 successors with hard depends, requeued stuck gate-b + B2 (job chat-1796247847-3093)
+- 2026-12-03T00:04Z [chat-1796254590-7a29] Re-specced the ready ELR queue from Sonnet to local: 33 ready + 2 parked jobs sonnet->local; 3 brain-stopping cards (elr-m6-3, elr-m7-1, elr-bm-6-after-m6-v2) kept on sonnet for safety (chat-1796254590-7a29, no PR).
+- 2026-12-03T01:03Z [elr-m6-4-capability-ops] M6.4 (ELR-57) split into cards m6-4a..h on epics/ELR-1 @ 15cc99c (no PR - epic branch); stranded ELR-54/55/56 marked Done
+- 2026-12-03T01:56Z [elr-m6-5-devices-poststeps] split ELR-58 M6.5 into cards m6-5a..i on epics/ELR-1 (d0904d2); board Done move retry pending (429)
+- 2026-12-03T03:00Z [elr-m7-2-ram-budget] M7.2 (ELR-60) split into cards m7-2a..h on epics/ELR-1 (f361878): RAM cap key, LRU+waiting-first eviction, loop hook, metrics, spec, sonnet gate
+- 2026-12-03T03:46Z [elr-m7-3-unified-budget] ELR-61 M7.3 unified memory budget split into cards m7-3a..i (epics/ELR-1 1a9608d; epic branch rebased onto origin/main, 3 conflicts resolved)
+- 2026-12-03T04:22Z [elr-m8-1-task-trees] ELR-62 (M8.1 subtasks with packed briefs) split into cards m8-1a..g on epics/ELR-1 (commit 1b4fd66) — store children, spawn_task, park-on-child, child result notes, read_archive, loopd wiring, sonnet live gate
+- 2026-12-03T05:22Z [elr-m8-2-error-side-tasks] split ELR-63 (M8.2 errors become side-tasks) into 5 cards m8-2a..e in docs/runtime/tasks.json on epics/ELR-1 (commit 4e6d4a3); planning card, no code changed
+- 2026-12-03T05:56Z [elr-m8-3-compaction] ELR-64 done: split M8.3 compaction into cards m8-3a..g on epics/ELR-1 (cd9f6a7)
+- 2026-12-03T06:30Z ELR-65 M8.4 split into cards m8-4a..i on epics/ELR-1 (commit 37a2cee) -- heartbeat watchdog, short timeout result, cancel cascade, GPU lease ledger
+- 2026-12-03T07:05Z [elr-m8-5-long-operations] ELR-66 M8.5 (long operations, download tool) split into cards m8-5a..f on epics/ELR-1 (2f3b7c4): stall rule for Class Long, download tool (resume/verify), restart resume, loopd wiring, spec, sonnet gate
+- 2026-12-03T07:39Z [elr-m8-6-repo-map] ELR-67 (M8.6 Repo map) split into cards m8-6a..h on epics/ELR-1 (commit 3b3d061): repomap inventory, ranked render, per-commit cache, repo_map tool, child-brief injection, wiring, docs, live gate
+- 2026-12-03T08:28Z ELR-68 M9.1 plugin contract: split into cards m9-1a..f on epics/ELR-1 (7f6c68e)
+- 2026-12-03T09:09Z [elr-m9-2-plane-sync] ELR-69 M9.2 'Plane as an event-synced UI' split into cards m9-2a..k on epics/ELR-1 (798a069) — outward loop events + plane.sync listener, inward planetask events + planein consumer, echo guard, plan pipeline Plane-free (ELR-69)
+- 2026-12-03T09:52Z [elr-m9-3-cards-as-tasks] ELR-70 M9.3 'Task-runner cards run as runtime tasks; remove Aider' split into cards m9-3a..f on epics/ELR-1 (9cc4ef9) - external-workspace submit, repo mounted into loopd, LoopdHarness runtime-task harness, LLM-lane wiring, Aider+venv removal, specs/docs
+- 2026-12-03T10:40Z [elr-m9-4-router] ELR-71 M9.4 Router split into cards m9-4a..i on epics/ELR-1 (50d648a): routes config, Decision+Match, fast classifier, Pick, brain Classify+SetRouting, submit+tick wiring, docs, live gate; planning card, no code changed
+- 2026-12-03T12:11Z [elr-m9-6-web-ui] ELR-73 M9.6 Web UI split into 16 cards m9-6a..p in docs/runtime/tasks.json on epics/ELR-1 (1b2f0b4, pushed; ELR-73 Done on Plane)
+- 2026-12-03T12:49Z [elr-m9-7-built-in-chat] ELR-74 (M9.7 built-in chat): split into 9 cards m9-7a..i on epics/ELR-1, commit 31a5f03 (chat mockup, runtime/chat session core, submit_task tool, /v1/chat+SSE API, plan instructions, /ui/chat page, loopd wiring, specs, sonnet live gate); scope reconstructed from repo, flagged for Nathan
+- 2026-12-03T13:22Z [elr-l1-review-loop] ELR-75 L1 Review loop: split into 11 build cards l1-1..l1-11 on epics/ELR-1 (commit cce6c50)
+- 2026-12-03T13:55Z [elr-l2-fix-memory] ELR-76 L2 Fix memory: split into cards l2-1..l2-9 on epics/ELR-1 (d3ff093) — fix-memory store, Jaccard match, hint injection into fix children, outcome recording, specs, live gate
+- 2026-12-03T14:38Z ELR-77 L3 MoE and vLLM split into 7 cards l3-1..l3-7 (epics/ELR-1 bac49e5; Plane ELR-142..148) --job elr-l3-architectures
+- 2026-12-03T15:46Z [elr-138-moshi-server] ELR-138 moshi server container + voice-window GPU lease: image jarvis/moshi:local built (CUDA smoke OK), model + web UI prefetched (15G at /opt/jarvis-moshi/hf), specs/moshi.md, resourced voice lease (SetVoiceLease/ClearVoiceLease + window controller, game-revoke path unchanged) — epics/ELR-1 ab8afe1+5df57b2, no PR
+- 2026-12-03T19:02Z [elr-139-moshi-voice-window] ELR-139: voice window on the resourced tick policy — jarvis-stack-status Voice line, voice_session_test moshi-readiness check, agent-run/voice/moshi specs; on epics/ELR-1 (58b4e28), deployed; live acceptance queued as elr-139-verify-live (igpu)
+- 2026-12-05T05:42Z [chat-1796445578-80df] Qwen4 35B-A3B rollout scheduled: plan + registry entry + 5 chained jobs (pull -> bench x2 -> summary -> gated switch), Plane project QW4 (PR #320)
+- 2026-12-05T06:45Z [agent-run-driver-extract-fix] agent-run spec-driver extraction takes the first line (| head -1) — stale 'driver:' body lines no longer mask the spec driver; same fix in jarvis-swap's local-round check (PR #321, deployed + deferred restart)
+- 2026-12-05T20:30Z [think-lan-peers-readout] think lan-peers-readout: Plane (94 projects, unmonitored, likely unbacked-up volume) + HA 2026.11.2 (satellite currently unavailable, Jarvis MQTT sensors dark since 12-04, jarvis-ha publisher hung ~43h); recommend peer probes in jarvis-stack-status + watchdog DM
+- 2026-12-05T20:38Z think weekly-audit-readout: 3 weekly audits ran, only the first (11-16) was applied (PR #258) — findings re-derive weekly (reel mem, nathan-away mem, unmarked system.md entries) and audit coverage shrank (context guard 86%); rec = audit queues its own apply job + digest line + scope split (notes/ideas/weekly-audit-readout.md)
+- 2026-12-05T22:12Z [task-32] ODO-32 geospatial utilities: internal/geo — Haversine, Google encoded-polyline encode/decode (differential, cross-verified), Nominatim reverse geocoding w/ 1 req/s limit + swappable GeocodeCache (PR #322, base epics/ODO-1)
+- 2026-12-05T22:28Z think mailbox-staleness-audit: no mailbox queues exist (broker epoch since ~Nov 22 reset — all pre-reset mail gone); zero unread/delivered recorded; only never-answered ask in history was rev-253-456168 (cleaned by hand); no cleanup rule exists for broker mailboxes (take-only, peek-only drain); live gap: checkTimeouts is listener-driven so 2 past-deadline waiting jobs (kafka-cutover, elr-bm-2-baseline) can't wake — rec: store-driven sweeper, then a switchboard mailbox reaper (notes/ideas/mailbox-staleness-audit.md)
+- 2026-12-05T22:45Z think local-image-drift: 8 of 13 code-baked local images stale (chat/switchboard/window-controller miss post-build fixes); 3 production containers owned by a merged worktree's compose — re-home then rebuild; durable rule = stamp images + snapshot drift line + DoD text
+- 2026-12-05T22:56Z think voice-verify-window: verify is downstream of both the satellite (B) and the Moshi decision (C) — sequence: satellite probe + ELR-139/140 tails now, 12-09 Moshi call+decision first, satellite question, then scoped A/B with AC4 only if the satellite path still matters; note at notes/ideas/voice-verify-window.md
+- 2026-12-05T23:06Z think host-maintenance-window: maintenance window = swap bracket + post-boot closer (maintain file survives reboot, compose up -d brings brain back); kernel 44 already installed waiting for reboot, driver 595.112.07 pending
+- 2026-12-05T23:14Z think refill 20261205: appended 8 new backlog entries (ram-budget, lan-throughput, driver-matrix, moshi-readiness, job-store-reliability, voice-wake-quality, runbook-coverage, readout-corpus-synthesis)
+- 2026-12-05T23:36Z think ram-budget: swap is 8/8G full; the unaccounted ~30G is the desktop (firefox 21.6G, 30d up + buggy resources flatpak 7.3G, never killed since cpu-audit), NOT the stack (~3G non-engine); engines are un-OOM-protected (adj=0) — recommend pin brain/iGPU oom_score_adj negative, kill resources, restart firefox, add swap%+top-RSS to stack status
+- 2026-12-05T23:46Z [think-lan-throughput] think lan-throughput: LAN is 1GbE wired @1.4ms RTT with 0.02ms jitter, measured ~100-140Mbps to the NAS, proxy adds ~4ms; 4090 (VRAM), not the network, limits Reel transcoding and voice; only unmeasured link is client Wi-Fi (iperf3 from the client recommended)
+- 2026-12-05T23:57Z think driver-matrix: measured class×driver table (brain 91% organic/17m/1¢, sonnet 88%/5m/$2-10, igpu 30% reader-only) + 4-clause capability-wall routing rule → notes/ideas/driver-matrix.md
+- 2026-12-06T00:11Z think moshi-readiness: ELR-138/139/140 built+deployed (weights cached, cu124 fixed via eager mode) but not on main and the e2e round-trip never passed; ELR-141's real call + default decision outstanding — cheapest next: one igpu-window e2e re-run + commit the slice (notes/ideas/moshi-readiness.md)
+- 2026-12-06T00:18Z think job-store-reliability: 4 loop incidents share one root cause (PID-alive liveness + unguarded overwrites); recommend Recover PID-less exemption + finish authority as one small PR, FSM guarded transitions as follow-up, doctor audit for detection (notes/ideas/job-store-reliability.md)
+- 2026-12-06T00:28Z [think-voice-wake-quality] think voice-wake-quality: wake trigger unmeasured at every layer + VPE satellite offline since 12-01 — instrument (JSONL event log + ambient snapshot + HA wake capture) before tuning; confirmation gate as only deployable false-trigger guard
+- 2026-12-06T00:33Z think runbook-coverage: 5 ops ranked — worker-image rebuild (drift proven: 3 wks stale) first, secret rotation second, reel day-1 blocked on spec, Plane/iGPU are addenda; runbook = cross-service op, spec keeps per-service deploys
+- 2026-12-06T00:40Z think readout-corpus-synthesis: ranked ~50 readout/audit notes — top finding is the half-dead event layer (5 notes, unqueued); proposed the readout→job standing rule (Status header + 2-digest promote-to-spec + batched human DMs); 0 of the corpus's recommendations have an apply job (notes/ideas/readout-corpus-synthesis.md)
+- 2026-12-06T00:55Z think refill 20261206: appended 8 new backlog entries (loop-control-surface, think-backlog-persistence, progress-file-hygiene, satellite-bringback-prep, request-response-latency, voice-end-state, house-end-state, knowledge-store-roles)
+- 2026-12-06T01:09Z think loop-control-surface: loopd = the real ELR-1 runtime deployed from .worktrees/epic-ELR-1 (build 11-30 = branch's newest code), serves /v1 API + /ui but has ticked 0 jobs (no driver:loop jobs exist); agent-run owns every active lane; recommend letting the epic PR carry spec+compose to main and documenting the gap meanwhile (notes/ideas/loop-control-surface.md)
+- 2026-12-06T01:15Z think think-backlog-persistence: only the 4 unclaimed entries are exposed and a reset self-heals via refill — recommend a 15-min top-up safety copy to the data dir now, backlog diff riding the notes-only PR as the standing rule (store-as-ledger waits for the J1 backup)
+- 2026-12-06T01:22Z think progress-file-hygiene: 5 agent-progress files are orphans of done jobs, consumed by nothing; recommend deleting them and pointing the guard nudge at the conversation note (notes/ideas/progress-file-hygiene.md)
+- 2026-12-06T01:36Z think satellite-bringback-prep: satellite hung not unplugged (tracker held 2 days past 12-01 death) → power-cycle-first bring-back; memo pairs verify ordering: measurement step now, Moshi decision before any satellite AC4 (notes/ideas/satellite-bringback-prep.md)
+- 2026-12-06T02:31Z [think-request-response-latency] think request-response-latency: p50 first reply 3s / chat reply 12s (iGPU fallback holds ~13s during rounds); tail is outages (daemon down, sick fallback, swap window), not queueing — options: fallback-failure visibility, no-reply detector, per-request latency metrics
+- 2026-12-06T03:07Z think voice-end-state: end-state note written — split the pipeline (Moshi conversation + deterministic action turns), T0-T3 capability tiers, gap table, M0-M4 milestone order (M0 truth&repair now, M1 Moshi decision on ears, M2||M3)
+- 2026-12-06T03:16Z think house-end-state: arc = sensors -> routines -> self-protection -> energy -> interface; M0 = split kafka-mqtt (mosquitto half) + swap fix + new-found HA_ENGINE_URL bug; M1 laundry/arrival loops in parallel
+- 2026-12-06T03:22Z think knowledge-store-roles: ownership matrix + 'one home, one link' + config-vs-state rule across the 5 stores; recommend shipping docs/knowledge-stores.md, de-freezing VRAM numbers, one-line CLAUDE.md write-time rule (notes/ideas/knowledge-store-roles.md)
+- 2026-12-07T00:24Z [think-refill-20261207] think refill 20261207: appended 8 new backlog entries (elr-series-status, verify-live-adherence, cli-footgun-inventory, digest-in-production, house-safety-gap, done-log-fidelity, jarvis-state-dir-map, rework-readout)
+- 2026-12-07T00:39Z think elr-series-status: ELR series is 1/3 built (M0-M4 + Moshi on epics/ELR-1, Gate A green, loopd idle 6d); 270 split sub-cards unqueued, queue head deadlocked on lost-wake B2, Gate B never passed; clean merge window to main (0 shared files) — recommend unstick+merge, park the rest
+- 2026-12-07T00:51Z think verify-live-adherence: 23-PR audit — live-verified 11/18, NVL honest 2/18, silent 4, #304 switchboard fix verified-but-never-deployed (image 11-13 vs merge 11-30), spec-in-PR 17/23; rec = digest adherence line now + finish-time --verify/--deploy attestation as the gate (notes/ideas/verify-live-adherence.md)
+- 2026-12-07T00:57Z think cli-footgun-inventory: 7 footguns inventoried (docs home, cost, fix); top rec = O1 guarded-finish PR (absorbs standin-finish-race + job-store-reliability) then jarvis-gh wrapper (notes/ideas/cli-footgun-inventory.md)
+- 2026-12-07T01:04Z think digest-in-production: 17d of 08:00 DMs — capped at 8 of up to 24 titles (2000-char limit), verified mtime re-send bug (notes commits re-bump mtimes, 11-21 resent same 21 titles with 0 done), zero queue state, unreadability unprovable (0 DM hits in logs, 0/16 IDEAS votes); rec: sha-dedupe + drop paths + cap 15 + one queue line + log sent text, hold the digest-design spec pending reaction
+- 2026-12-07T01:25Z think house-safety-gap: house has zero first-principles safety sensing (no smoke/CO/leak/door-contact; acoustic camera listeners only); 5 options, recommend A+D now, freeze-watch B, hardware C for Nathan, agent-webhook E after M0
+- 2026-12-07T03:04Z [chat-1796605896-4386] QW4-35B-A3B VRAM question answered via Opus: 35.2 GB = ~56B params (33B experts + 20.5B PLE table); MoE saves compute not memory; llama.cpp has MoE but Qwen4 was never loaded (unpassable >23000 MiB gate); best path ft serve offload ~15-16 GB VRAM / 45-65 tok/s; 2 instances borderline (only ~30 GB RAM free: plane-bridge 32 GB + firefox 23 GB). Queued qwen4-gate-fix + qwen4-rerun-q4km for the first real numbers
+- 2026-12-07T03:47Z [chat-1796605930-874e] ELR scheduled to completion: 270 M5-M9/L1-L3 subcards queued dependency-chained, bench baseline + e2e requeued, pilot closed from evidence (pilot.md PASS on epics/ELR-1), 21 board cards reconciled
+- 2026-12-07T07:30Z [qwen4-gate-fix] moe-128k-point: delta-based VRAM gate (baseline+18000) + qwen4-35b offload serve flags — QW4-3 re-run enabler (PR #323)
+- 2026-12-07T08:02Z ELR-1 card M5.1a: sched.* config keys (priorities/aging_per_minute/reservation_floor) + Validate + tests in runtime/config (7b3f3b3 on epics/ELR-1)
+- 2026-12-07T08:18Z [elr-m5-1b-sched-api-tests] ELR-1 M5.1b: runtime/sched API stub (Params/Task/Base/Cap/Effective/Decide) + 15 simulated-clock tests, all t.Skip for M5.1c; pushed 3f1f0b5 to origin/epics/ELR-1 (card check 'grep -q 14' is an off-by-one — 15 tests are listed; flagged)
+- 2026-12-07T08:24Z [elr-m5-1c-sched-impl] m5-1c: runtime/sched Base/Cap/Effective/Decide implemented, 15 tests unskipped and green (card m5-1c-sched-impl, 3ce0610 on epics/ELR-1)
+- 2026-12-07T08:32Z [elr-m5-1d-sched-params-from-config] ELR-1 M5.1d: sched.FromConfig (config→Params, copied map) + Params.Table + loopctl 'sched show' (commit b9c4897 on epics/ELR-1)
+- 2026-12-07T08:38Z [elr-m5-1e-sched-docs-spec] M5.1e: docs/runtime/scheduler.md 'Priority and aging (M5.1)' section + specs/loopd.md sched.* keys line (epics/ELR-1 904b028)
+- 2026-12-07T08:56Z [elr-m5-2b-lending-api-tests] [elr-m5-2b-lending-api-tests] ELR-1 M5.2b: runtime/sched lending API stub (Reservation/Slot/Assignment, Params.Reservations, Floor/ReservedSlots/Qualifies/Assign/Reclaim) + 14 skipped lend tests pinning the M5.2c rules; acceptance green incl. exactly 14 SKIP (212f6b5 on epics/ELR-1)
+- 2026-12-07T09:23Z [elr-m5-2d-params-from-config] ELR-1 M5.2d: FromConfig copies Sched.Reservations into Params (new slice) + ReservationFloor=Sched.Floor(); Table last line shows reservations=<slots>@<min> (none if empty); loopctl sched show prints it (commit 8da0a6e on epics/ELR-1, no PR)
+- 2026-12-07T09:31Z [elr-m5-2e-lending-docs-spec] M5.2e documented reserved capacity and lending in docs/runtime/scheduler.md + specs/loopd.md (epics/ELR-1 baebed9)
+- 2026-12-07T09:36Z [elr-m5-3a-preempt-config] M5.3a: anti-thrash preemption keys (priority_gap/min_run_ms/swap_budget/swap_window_ms, defaults 20/30000/3/600000) in runtime/config Sched + Validate + tests (90fc48c on epics/ELR-1)
+- 2026-12-07T09:53Z [elr-m5-3b-preempt-api-tests] M5.3b sched: Preempt API stub (Candidate/Running/Preemption/Swaps, SwapsLeft/RecordSwap/Order/Preempt) + 19 skipped tests pinning preemption and swap-budget rules; Params gains PriorityGap/MinRunMs/SwapBudget/SwapWindowMs (epic branch epics/ELR-1, e507085)
+- 2026-12-07T10:05Z [elr-m5-3c-preempt-impl] ELR-1 M5.3c: SwapsLeft/RecordSwap/Order/Preempt implemented in runtime/sched, 19 pinned tests unskipped and green (f1ca9ea on epics/ELR-1; fixed one m5-3b test-vs-rule contradiction in TestRecordSwapImmutable)
+- 2026-12-07T10:11Z [elr-m5-3d-preempt-params] M5.3d: FromConfig copies the four anti-thrash preempt keys into sched.Params; Table + 'loopctl sched show' show 'preempt gap=20 min_run_ms=30000 swap_budget=3/600000ms' (1974629 on epics/ELR-1)
+- 2026-12-07T10:50Z [elr-m5-3e-loop-preempt] M5.3e Loop.Preempt: cancel a mid-stream tick, discard the partial reply (epic ELR-1, 098f97f)
+- 2026-12-07T10:55Z [elr-m5-3f-preempt-docs-spec] M5.3f: preemption + anti-thrash documented in docs/runtime/scheduler.md and specs/loopd.md (e34a548 on epics/ELR-1)
+- 2026-12-07T11:02Z [elr-m5-4a-context-config] M5.4a context budget keys (sched.shared_context/context_tokens/context_headroom/reply_reserve + validate) in runtime/config, pushed e5f12e0 to epics/ELR-1 (no PR)
+- 2026-12-07T11:22Z [elr-m5-4c-budget-impl] ELR-1 M5.4c: sched context budget implemented — Capacity/Need/Admit/Budget bodies per card m5-4b rules, all 12 tests unskipped and passing -race, pushed 0d75c81 to origin/epics/ELR-1
+- 2026-12-07T11:50Z [elr-m5-4f-slot-resident-impl] ELR-1 M5.4f: slot Resident + EraseWarm implemented — eviction factored into one unexported evictSlot helper shared by Acquire and EraseWarm (same save rule, same error behaviour), Acquire unchanged, all 6 m5-4e tests unskipped and passing -race, pushed 30e310a to origin/epics/ELR-1
+- 2026-12-07T12:07Z [elr-m5-5a-chat-config] M5.5a chat keys (chat_slot/chat_wait_ms/chat_max_tokens/chat_max_prompt_bytes) in the runtime config, defaults + validation (epics/ELR-1 @ 20c0acd)
+- 2026-12-07T12:32Z [elr-m5-5c-slot-chat-impl] ELR-1 M5.5c: slot AcquireChat implemented, eviction shared with Acquire (ChatOwner neither saved nor recorded); 8 m5-5b tests enabled (epics/ELR-1 @ 576abfa)
+- 2026-12-07T12:57Z [elr-m5-5d-loop-chat] M5.5d: loop Chat — one streamed chat tick on a slot of its own, no store job (b1e76a5 on epics/ELR-1, no PR)
+- 2026-12-07T13:38Z [elr-m5-5e-chat-preempt] ELR-1 M5.5e: a waiting chat preempts the lowest build tick — chatPreempt wired to sched.Preempt, chat.preempt event, swap budget recorded (08c16da on epics/ELR-1)
+- 2026-12-07T13:53Z [elr-m5-5f-chat-metrics] M5.5f chat metrics: jarvis_loop_chat_total{class,outcome} / chat_wait_seconds{class} / chat_preempt_total on the loop's private registry; recorded on every Loop.Chat return path + at chatPreempt (d96b5a9, epics/ELR-1)
+- 2026-12-07T14:12Z [elr-m5-5g-api-chat] M5.5g POST /v1/chat — request, errors, non-streamed reply (elr-m5-5g-api-chat; 61dfd9b on epics/ELR-1)
+- 2026-12-07T14:29Z [elr-m5-5h-api-chat-stream] ELR-1 M5.5h: POST /v1/chat streams with stream:true — SSE chat.completion.chunk shape, headers only at first chunk, cross-chunk redaction (epic branch 90d28af)
+- 2026-12-07T15:45Z [elr-m5-5k-reply-through-runtime] M5.5k: jarvis-reply asks the runtime (/v1/chat, class chat) first, engine id_slot fallback on any failure (epics/ELR-1 d5991b3)
+- 2026-12-07T15:54Z [elr-m5-5l-chat-bot-through-runtime] M5.5l: Discord bot chats through the runtime — withRuntime() at both jarvis-chat client sites + compose LOOPD env/token ro-mount (epics/ELR-1 c6c5527)
+- 2026-12-07T16:11Z [elr-m5-5m-voice-through-runtime] M5.5m voice service chats through the runtime at voice priority, iGPU fallback kept (ELR-1 epic branch bf1ace1, card m5-5m)
+- 2026-12-07T17:03Z [elr-m5-5o-chat-gate-script] M5.5o gate script: scripts/gate-chat-check.sh + stub test, pushed to epics/ELR-1 (96da2da)
+- 2026-12-07T17:23Z [elr-m5-5p-gate-live] M5.5 chat-during-build gate passed live on the box; slots [0,1] kept (m5-5p)
+- 2026-12-07T18:00Z [elr-m5-6a-explain-api-tests] ELR-1 m5-6a: Pin field + Explain stub + 12 skipped tests pushed to epics/ELR-1 (5c79fa7); job itself finished blocked(1) on the card check off-by-one
+- 2026-12-07T18:08Z [elr-m5-6b-explain-impl] ELR-1 m5-6b: Explain implemented per m5-6a reason rules and Decide honours Pin (pinned first, Pin asc, ID asc); 12 tests unskipped, sched+loop suites green (commit 2609cde on epics/ELR-1)
+- 2026-12-07T18:19Z ELR-1 m5-6c: job store Pin field + SetPins + pins-first List order (0e92ca5 on epics/ELR-1); -race red only on 2 pre-existing signal-watcher races (base 2609cde)
+- 2026-12-07T18:37Z [elr-m5-6d-store-hold-release] ELR-1 m5-6d: job store Hold/Release ready<->parked with reason (94eb20e on epics/ELR-1); 7 card tests green -race; package -race still red on the 2 pre-existing signal-watcher races (base 0e92ca5)
+- 2026-12-07T18:52Z [elr-m5-6e-loop-queue] ELR-1 m5-6e: Loop.Queue — Deps.Sched + readyAt + QueueTasks/Queue in runtime/loop (ready list with positions and reasons; 7 tests, race green) (commit 3cd5e89 on epics/ELR-1)
+- 2026-12-07T19:16Z [elr-m5-6f-step-uses-sched] ELR-1 m5-6f: Loop.Step runs jobs in the scheduler's order (pinned > fix > build > age-to-cap), not FIFO — readyTasks() shared with QueueTasks, Decide(ready,1) with FIFO fallback; 4 step_order tests (PR: pushed 51a7317 to epics/ELR-1, no PR)
+- 2026-12-07T19:43Z [elr-m5-6i-api-queue-order] ELR-1 m5-6i: POST /v1/queue/order pins the dragged ready order (Store.SetPins, 204 + queue event; DELETE clears; 400/409/413) — 9 tests race green (commit 7738baf on epics/ELR-1)
+- 2026-12-07T21:41Z [chat-1796672515-74de] Owner is now the requested reviewer on every ready PR: workflow on main (PR #325) requests Nathan219's review on open/reopen/ready-for-review, with a for-loop workflow_dispatch catch-up; all open PRs requested (HTTP 201). Reviewer, not assignee — assign writes are silently dropped (no 'Assign pull requests' perm on app/Actions tokens; owner chose reviewers).
+- 2026-12-07T21:57Z [chat-1796673160-dbdb] DeepSeek superagent pivot evaluation: NO pivot — self-hosted research prototype (dsh Harness, pre-1.0); recommend MCP-ify services + optional 2-week DeepSeek-driver trial + borrow router/worker design (PR #326)
+- 2026-12-07T22:41Z [chat-1796673380-8b53] Queue dashboard Workers panel: per-driver running / yielded-waiting / ready queue / held, sonnet+opus cloud lane always shown (PR #327)
+- 2026-12-07T23:32Z ELR-1 m5-6l: web.Client queue read + Order/Hold/Release/SetClass writes (epics/ELR-1 130f98f)
+- 2026-12-08T01:27Z [elr-m5-6q-gate-script] M5.6q queue gate: scripts/queue-gate.sh proves the ready-queue order with per-task reasons, hold/release to the Backlog, and priority reorder, against the live loopd; --selftest passes (PR #328, base epics/ELR-1)
+- 2026-12-08T02:03Z [elr-m6-1a-registry-struct] M6.1a registry: seven optional Model fields (LoadSeconds, Capabilities, Arch, KVType, ToolProtocol, Start, Stop) + Archs/KVTypes/ToolProtocols vars, fields_test.go; pushed 27ab264 to origin/epics/ELR-1 (no PR, per card)
+- 2026-12-08T02:21Z [elr-m6-1e-brain-values] M6.1e: brain registry entry (qwen3.8-27b) carries true values for all seven new fields (load_seconds 3.83, capabilities [chat], arch dense, kv_type q4_0, tool_protocol openai, start/stop compose commands) + test assertions; commit 6ff9738 on epics/ELR-1
+- 2026-12-08T02:34Z [elr-m6-1f-local-values] ELR-1 M6.1f: M6.1 fields for the seven remaining local registry entries (capabilities per capability.yaml; MoEs start/stop "" via ft serve; test TestLocalEntriesDeclareCapabilities) — pushed 8b24c0d to epics/ELR-1
+- 2026-12-08T03:15Z [elr-m6-2a-suspend-config] M6.2a: suspend_grace_ms key in the runtime config (default 30000, 0 preempts at once) on epics/ELR-1
+- 2026-12-08T03:45Z [elr-m6-2c-loop-park-gate] ELR-1 m6-2c loop suspend gate: Deps.Model + Step parks ready jobs on the model while suspended (cd8dc0c on epics/ELR-1)
+- 2026-12-08T04:06Z [elr-m6-2e-loop-suspend-grace] ELR-1 M6.2e: loop Suspend — marker + grace + preemption + park, ErrSuspendBusy (epics/ELR-1 d7a09ba)
+- 2026-12-08T04:32Z [elr-m6-2g-loop-resume] ELR-1 M6.2g: loop Resume — clear the marker first, settle waiting/model jobs via rule 4 (open op stays waiting/operation, else ready+submitted), model.resumed per settled job (epics/ELR-1 d8c4334)
+- 2026-12-08T05:02Z [elr-m6-2h-suspend-roundtrip-test] ELR-1 M6.2h: suspend/restart/resume roundtrip test — a 5000-token job survives the swap and its tick refills its slot from the snapshot; HandleOpDone now parks ops-finished jobs on a suspended model (loop.go fix, commit afcae17 on epics/ELR-1)
+- 2026-12-08T05:10Z [elr-m6-2i-api-suspend] ELR-1 m6-2i: POST /v1/models/{id}/suspend in loopd API (Suspender interface, grace_ms body, 503/404/400/504/500 mapping, model event; 8 tests, -race green) pushed 532abd8 to epics/ELR-1 (no PR, epic branch)
+- 2026-12-08T05:20Z [elr-m6-2j-api-resume] ELR-1 m6-2j: POST /v1/models/{id}/resume + GET /v1/models/{id}/state on the Suspender (origin/epics/ELR-1 9e2f6da)
+- 2026-12-08T05:38Z [elr-m6-2k-loopd-wire] M6.2k loopd serves suspend+resume: loopSuspender adapts loop.Loop to api.Suspender, engine.model config (default brain), startup log for surviving marker; 4 tests (commit 4734dd5 on epics/ELR-1)
+- 2026-12-08T05:51Z [elr-m6-2l-suspend-metrics] M6.2l: loopd suspend metrics (loopd_model_suspended, loopd_suspend_seconds, preemption/snapshot counters) + 'model <id> is suspended' overview alert (ELR-1, epic branch 3774009)
+- 2026-12-08T06:44Z [elr-m6-2m-docs-spec] ELR-1 m6-2m: docs/runtime/suspend.md + specs/loopd.md update for model suspend/resume (commit f47a45e on epics/ELR-1, no PR)
+- 2026-12-08T07:18Z [elr-m6-2n-gate-script] scripts/suspend-gate.sh — M6.2n gate: suspend/resume the brain on a live loopd without stopping it (commit 1d94028 on epics/ELR-1; acceptance check green, mock-verified incl. trap safety resume; live run pending a free local lane — card ELR-55)
+- 2026-12-08T07:30Z [elr-m6-3a-min-residency-decide] M6.3a min_residency in the window decision: DecideWindow holds for MinResidency (default 3m) after the brain comes back (52117c9 on epics/ELR-1, no PR)
+- 2026-12-08T07:45Z [elr-m6-3b-resourced-min-residency] M6.3b: resourced reads MIN_RESIDENCY, records brain_back_at after a successful close, GET /state shows it (epic ELR-1, commit 7254317)
+- 2026-12-08T07:57Z [elr-m6-3c-swap-loopd-helper] M6.3c jarvis-swap loopd_call helper (suspend/resume via loopd API, stub-tested) — pushed af0ab82 to epics/ELR-1
+- 2026-12-08T08:13Z [elr-m6-3d-swap-out-suspends] M6.3d: jarvis-swap out suspends loop tasks before the brain stops (loopd_call suspend before the window marker; --game grace 0; resume on stop failure; already-out skips; epics/ELR-1 897e6cd)
+- 2026-12-08T08:24Z [elr-m6-3e-swap-in-resumes] M6.3e jarvis-swap in resumes the loop's model after brain answers (5c3881f on epics/ELR-1; 43/43 tests)
+- 2026-12-08T08:32Z [elr-m6-3f-docs-spec] m6-3f: spec + runbook document the swap suspend/resume bracket and MIN_RESIDENCY (pushed a98f85c to epics/ELR-1)
+- 2026-12-08T08:45Z [elr-m6-4a-task-reply-queue] M6.4a per-task reply queue (taskreplies.<job-id>): name/declare/consume helpers + tests, pushed to epics/ELR-1 (1d0ff93) — card elr-m6-4a
+- 2026-12-08T08:59Z [elr-m6-4b-loop-cap-results] ELR-1 m6-4b: loop per-task capability result router (waiter per op, per-op deadline, per-task consumer) — epic branch 9e527ab
+- 2026-12-08T09:07Z [elr-m6-4c-capability-tool] m6-4c capability tool (runtime/tools/capability.go): publish v2 envelope to cap.<name>, wait for the Result, artifacts in the tool message (c1ffa4a on epics/ELR-1)
+- 2026-12-08T10:16Z [elr-m6-5a-devices] M6.5a registry devices: Device type, File.Devices/Model.Device, DeviceByID, validate (m6-5a) (epics/ELR-1 d8aeb14)
+- 2026-12-08T10:34Z [elr-m6-5b-loop-device-backends] m6-5b loop device backends: Deps.Devices/ModelReg + backendFor, tick runs on the device its model names (epics/ELR-1 @ 2e1dfce)
+- 2026-12-08T11:55Z [elr-m6-5g-capworker-post-step] M6.5g capworker post step: runPostStep in the capworker SDK (process-group kill on the PostStepTimeout deadline), 4 tests; pushed 90c193a to epics/ELR-1
+- 2026-12-08T12:30Z [elr-m7-1b-copy-atomic] M7.1b snaptier.CopyAtomic durable copy (runtime/snaptier, temp+fsync+rename+dir-sync) pushed to epics/ELR-1 (57e52aa)
+- 2026-12-08T12:41Z [elr-m7-1c-store-api-tests] M7.1c snaptier.Store API stub + 12 tests-first tests (6 skip m7-1d, 6 skip m7-1e), pushed 03b22a5 to epics/ELR-1
+- 2026-12-08T12:53Z [elr-m7-1d-writebehind-impl] snaptier write-behind: New/Written/Flush/Close/Stats implemented, six m7-1c tests enabled, acceptance green (M7.1d, pushed 86aa9dc to epics/ELR-1)
+- 2026-12-08T13:00Z [elr-m7-1e-ensure-drop-impl] snaptier: Ensure, Drop, Scan implemented (ELR-1 M7.1e, push a207f2f to epics/ELR-1); package complete, 16 tests green under -race
+- 2026-12-08T13:20Z [elr-m7-1g-slot-tier-impl] M7.1g: slot manager calls Tiers.Written after save and Tiers.Ensure before restore, with ErrNotExist fallback to fresh prefill (42b685c on epics/ELR-1)
+- 2026-12-08T13:26Z [elr-m7-1h-snaptier-metrics] M7.1h snaptier Prometheus metrics (loopd_snapshot_tier_* series, Register + 3 tests) pushed to epics/ELR-1 (757f0a3)
+- 2026-12-08T13:51Z [elr-m7-1l-docs-spec] M7.1l: snapshot tiers documented — loopd/engine specs, agent-loop restore order, measurements tmpfs line (epics/ELR-1 @ f195c88)
+- 2026-12-08T14:12Z [elr-m7-2b-budget-api-tests] M7.2b snaptier RAM budget API: SetCap/Waiting stubs + Stats RAMBytes/CapBytes/Evictions/EvictionsWaiting, 8 tests skipped for m7-2c (b7989f8 on epics/ELR-1)
+- 2026-12-08T14:27Z [elr-m7-2c-budget-impl] M7.2c snaptier RAM budget: size + LRU tracking, waiting-first eviction; 8 budget tests enabled, all green (epics/ELR-1 d33a922)
+- 2026-12-08T14:51Z [elr-m7-2f-loopd-wire] M7.2f loopd: RAM cap passed to the snaptier store, approval-park hook wired to loop.Deps.SnapshotWaiting (a373b9d on epics/ELR-1)
+- 2026-12-08T15:03Z [elr-m7-3a-memory-config] M7.3a unified RAM budget in the runtime config: memory.cap_mb (default 32 GiB, 0 = no cap) and memory.lock_weights (engine mlocks resident weights) (epics/ELR-1, 5f729f0)
+- 2026-12-08T15:20Z [elr-m7-3c-ledger-impl] M7.3c ledger eviction pass: Put/SetCap run the pass (LRU, not Resident, Fallback, snapshots before weights; failed evictor → EvictErrors + holder skipped); two m7-3b tests fixed where they contradicted the rule (rule wins) (epics/ELR-1, 64e0408)
+- 2026-12-08T15:29Z [elr-m7-3d-weight-evictor] M7.3d weight evictor: Forget(path) drops page-cache pages via fadvise DONTNEED (epics/ELR-1, da92ecc)
+- 2026-12-08T15:40Z [elr-m7-3e-store-holders-evictram] M7.3e snaptier Holders + EvictRAM for the ledger (epics/ELR-1 f399d30)
+- 2026-12-08T15:46Z [elr-m7-3f-engine-mlock-cap] M7.3f engine MLock cap, declared by config: Caps.MLock + config engine.mlock + Client.WithMLock + fake.MLock (9c7717c on epics/ELR-1)
+- 2026-12-08T15:51Z [elr-m7-3g-ledger-metrics] M7.3g: ledger Prometheus metrics — Register exposes the six loopd_memory_* series (usage/cap gauges + evicted_snapshots/weights/evict_errors/freed_bytes counters) reading the ledger at scrape time (cf0cc86 on epics/ELR-1)
+- 2026-12-08T16:12Z [elr-m7-3h-loopd-wire] M7.3h: loopd wired to the unified memory budget — buildLedger (cap_mb, EvictRAM+Forget evictors, 1s snapshot/weight feed, resident pin/demote on swap) + main.go WithMLock/start line/lock warning; 3 tests -race green (2e6c9a8 on epics/ELR-1)
+- 2026-12-08T16:17Z [elr-m8-1a-store-children] M8.1a: agentjob Store.Children/OpenChildren for task trees (epics/ELR-1 259acc4)
+- 2026-12-08T16:23Z [elr-m8-1b-spawn-tool] M8.1b spawn_task tool: packed brief in, child job out (card m8-1b, epics/ELR-1 @ ec4de96)
+- 2026-12-08T16:36Z [elr-m8-1c-park-on-child] M8.1c parent parks on open children with wait_reason child: HandleOpDone tail checks Store.OpenChildren (open>0 → waiting/child, no resubmit; open==0 → ready untouched) + TestParkOnChild/TestReadyWhenNoChildren (5f92ed8 → epics/ELR-1)
+- 2026-12-08T17:07Z [elr-m8-1d-child-results] ELR-1 M8.1d: SweepChildren - one capped [child id status] note per terminal child to the waiting parent, wake+resubmit when all children terminal (runtime/loop/children.go, pushed epics/ELR-1 ad97d87)
+- 2026-12-08T19:47Z [elr-m8-1e-read-archive] M8.1e read_archive tool: transcript is the archive — capped render of a task's messages.jsonl, optional query filter (epics/ELR-1 @ 72f8cde)
+- 2026-12-08T19:50Z [elr-m8-1f-wire-loopd] M8-1f: loopd registers spawn_task + read_archive in the tool list (card m8-1f, 085666d on epics/ELR-1)
+- 2026-12-08T19:57Z M8.2a config: on_error, error_inline_bytes, error_repeat knobs in runtime/config (card m8-2a, epics/ELR-1 @ f3ca1f2)
+- 2026-12-08T20:01Z [elr-m8-2b-error-decision] ELR-1 M8.2b: runtime/loop errorSide.go — decideErrorSideTask (big/repeat offload decision) + repeatCount (ApprovalHash counter) (14cfb1b on epics/ELR-1)
+- 2026-12-08T20:07Z [elr-m8-2c-fix-brief] M8.2c fix side-task's packed brief: runtime/loop/fixbrief.go packFixBrief (call+repeats, search_output-by-handle, approaches tried, one-result line) + tests (commit 8851dcf, epics/ELR-1)
+- 2026-12-08T20:19Z [elr-m8-2d-wire-error-side-tasks] [elr-m8-2d-wire-error-side-tasks] M8.2d error side-task wiring: runtime/loop/errorsidewire.go errorSideTask + collectApproaches; HandleOpDone offloads a big/repeated error to a fix child (spawn_task) with one short status line, inline path otherwise (5380f7f on epics/ELR-1)
+- 2026-12-08T20:28Z [elr-m8-3a-config] M8.3a compaction config keys compact_at (0=off) / compact_keep (30) in runtime/config, validated, TestCompactionConfig (card m8-3a-config, 4b25545 -> epics/ELR-1)
+- 2026-12-08T20:33Z [elr-m8-3b-store-rewrite] M8.3b: Store.ReplaceMessages — atomic (tmp+rename) rewrite of a job's message log, Seq renumbered, zero At stamped; the controlled append-only exception for compaction (card m8-3b-store-rewrite, epics/ELR-1 @ b265537)
+- 2026-12-08T20:38Z [elr-m8-3c-longlived-tag] M8.3c long-lived tag on Spec: TagLongLived + Spec.IsLongLived() in internal/agentjob, TestIsLongLived green; fff1e63 on epics/ELR-1
+- 2026-12-08T20:46Z [elr-m8-3d-compact-decision] ELR M8.3d: compaction decisions (shouldCompact, splitPoint, renderTranscript) in runtime/loop/compact.go, tests first (commit 35b768b, epics/ELR-1)
+- 2026-12-08T22:08Z [elr-m8-3e-compact-impl] M8.3e compaction runs in the tick: compactIfNeeded (tool-less summary round in the job's slot, summary message + kept tail renumbered, snapshot ref cleared, warm slot forgotten, engine slot erased, loopd_compactions_total); failed summary fails the tick with the log untouched (9e3097a on epics/ELR-1)
+- 2026-12-08T22:23Z [elr-m8-4a-config] M8.4a config: heartbeat_silence (5m default, 0=off) + gpu_lease_capacity (1 default, 0=no lease) in runtime/config (card m8-4a, epics/ELR-1 54555f3)
+- 2026-12-08T22:40Z [elr-m8-4b-heartbeat] M8.4b heartbeat watchdog: an op silent for Runner.Heartbeat is hung — watchdog cancels its context, it ends OpTimeout with the hung reason; Long exempt (epics/ELR-1 9a0ccf8)
+- 2026-12-08T22:49Z 2026-12-08T22:48Z [elr-m8-4c-short-timeout] M8.4c: a final OpTimeout result is shortened to its last 500 runes + '[truncated; full output in <LogPath>]' (pointer only when the op has a log); other statuses untouched; shell 100ms-timeout e2e proves the background sleep dies with the group (epics/ELR-1 d49c9d6)
+- 2026-12-08T22:59Z [elr-m8-4d-lease] M8.4d: runtime/lease capacity ledger (FIFO GPU lease, card m8-4d) pushed to epics/ELR-1
+- 2026-12-08T23:14Z [elr-m8-4f-cancel-cascade] M8.4f cancel cascade: handleCancel body extracted to cancelJob(id, target); cancel BFS-walks Store.Children and lands every descendant in the same then-state (commit 86b584b, epics/ELR-1)
+- 2026-12-08T23:21Z [elr-m8-4g-loopd-wire] M8.4g loopd wires the runner's heartbeat (config.heartbeat_silence) and the GPU lease (gpu_lease_capacity -> lease.Ledger, holders op:<id>); capacity 0 = nil Lease (pushed to epics/ELR-1, 14852d0)
+- 2026-12-08T23:48Z [elr-m8-5a-stall] M8.5a stall rule: Long ops killed on stall, not duration — Runner.Stall + Spec.Resumable (epics/ELR-1 8278851)
+- 2026-12-09T00:12Z [elr-m8-5b-download] M8.5b download tool: runtime/tools/download.go — Class Long resumable download(url,path,sha256?) with range-resume, throttled progress, free-disk check, sha256/size verify, stall-retry by resuming (commit eeb7ae0 on epics/ELR-1)
+- 2026-12-09T00:43Z [elr-m8-5e-docs-spec] M8.5e docs: specs/loopd.md + docs/agent-loop.md state the stall rule (timeouts.stall_minutes), the download tool, and restart survival (4f2a6c5 on epics/ELR-1)
+- 2026-12-09T01:03Z [elr-m8-6a-inventory] M8.6a repomap inventory (runtime/repomap: Inventory, Go parser + regex fallback) pushed fd54f16 to epics/ELR-1 (card m8-6a)
+- 2026-12-09T01:21Z [elr-m8-6c-cache] M8.6c repomap Mapper.Map — the per-commit JSON cache, runtime/repomap/mapper.go (ELR-1, 729f19f on epics/ELR-1)
+- 2026-12-09T01:27Z [elr-m8-6d-tool] M8.6d repo_map tool: RepoMap tool in runtime/tools over the repomap Mapper (paths?, budget_tokens), workspace-rooted (epics/ELR-1 069b781)
+- 2026-12-09T01:34Z [elr-m8-6e-brief] M8.6e spawn: the child brief carries the repo map — SpawnTask.Map hook, best-effort, brief + blank line + map (6078f4b on epics/ELR-1)
+- 2026-12-09T01:41Z [elr-m8-6f-wire] M8.6f: repo_map config + loopd wiring — the repo_map section (enabled/brief_tokens/cache_dir, default on/2000/job-store-root), the mapper in newDeps, repo_map in the registry (Normal, ExpectFast), spawn_task's Map at brief_tokens (commit c220ffb → epics/ELR-1)
+- 2026-12-09T01:51Z [elr-m8-6g-docs] M8.6g docs: repo map in specs/loopd.md (tool list, repo_map config, per-commit cache, skip-on-failure) + Subtasks section in docs/agent-loop.md (card m8-6g, origin/epics/ELR-1 c86f04f)
+- 2026-12-09T01:56Z [elr-m9-1a] m9-1a plugin contract opening: docs/plugin-contract.md (what a plugin is / connecting / authentication), pushed to epics/ELR-1 (a8718c0)
+- 2026-12-09T02:02Z [elr-m9-1b] elr-m9-1b: HTTP API reference appended to docs/plugin-contract.md, all routes derived from the code (epic push 1b52ab3)
+- 2026-12-09T02:15Z [elr-m9-1d] m9-1d plugin contract worked example: the Discord approver walkthrough appended to docs/plugin-contract.md (epic push 17498f2)
+- 2026-12-09T02:23Z [elr-m9-1e] M9.1e plugin contract pinned in tests: runtime/plugin/plugin_test.go (5 tests: token guard, SSE wire format, stream redaction, approval round trip, slow-subscriber drop) pushed to epics/ELR-1 (afdfecd)
+- 2026-12-09T02:28Z [elr-m9-1f] m9-1f: plugin contract pointers — specs/loopd.md Interfaces bullet + docs/agent-loop.md Plugins section, both point at docs/plugin-contract.md (epic ELR-1, 41000f0)
+- 2026-12-09T03:15Z M9.2a: loopd publishes task lifecycle (task.submitted/task.done, op.progress/op.done, task.submitted/user.message from the API) as durable loop events on the tasks exchange beside the SSE broker; durable off when RABBITMQ_URL unset (epics/ELR-1 @ f10a2bf)
+- 2026-12-09T03:28Z [elr-m9-2b] M9.2b plane-sync: plane.sync durable queue (bound loop.events.#) + job->item map + item creation on task.submitted (elr-m9-2b, commit b79dda0 on epics/ELR-1)
+- 2026-12-09T03:55Z [elr-m9-2d] m9-2d plane-sync 429 backoff: retryPlane (5 attempts, min(RetryAfter,60s) / 2s..60s exp, Config.Sleep inject) wraps all syncer plane calls; tests 429×2→200=3 calls, always-429=error@5; pushed 80cbba4 to epics/ELR-1
+- 2026-12-09T04:07Z [elr-m9-2e] M9.2e plane-sync: binary + compose service (profile loop) + specs (queue plane.sync documented in rabbitmq spec and event-driven doc) (epics/ELR-1 8dce527)
+- 2026-12-09T04:20Z [elr-m9-2f] M9.2f planetask event family: internal/planetask (Action/Event/Publisher/QueuePublisher → plane.<item-or-plan>.<action> on the events exchange) + queue.PlanetaskInboundQueue plane.inbound (durable+DLX, bound plane.#, prefetch 1) (commit 3ba1da7 on epics/ELR-1)
+- 2026-12-09T07:05Z [chat-1796789476-a410] Strata brain cutover armed: scripts/engine_cutover (gated, live /v1/messages verify, auto-rollback to the running engine's exact spec, LOCAL_MODEL rewrite) + client-auth contract + benchmark_q6/resourced fixes (PR #331, base #330)
+- 2026-12-09T23:27Z [elr-m9-4a-config] m9-4a-config: routes table in the loopd config (Route struct + Validate + 4 tests), pushed e6cc33a to epics/ELR-1
+- 2026-12-09T23:29Z elr-m9-4c-fast: runtime/router FastClassify keyword pass (image.generate/audio.transcribe/fix, negation-guarded), 7 tests green, pushed b6c3d5f to epics/ELR-1
+- 2026-12-09T23:31Z [chat-1796858908-da28] Strata API key verified end-to-end (exists, 200/401, agent-local reads it); deployed main's Strata-aware jarvis-stack-status over the stale Dec 3 copy — snapshot now shows brain as strata engine, 0 problems (chat-1796858908-da28)
+- 2026-12-10T00:07Z [elr-m9-2i] elr-m9-2i: plan pipeline delivers via planetask create events, no direct Plane writes (epics/ELR-1 78ec38f); deleted 2 stale Deliverer{Plane} live-tests; bridge TestLiveWebhookAndCatchUp fails on rabbitmq 5673 refused (env, pre-existing)
+- 2026-12-10T00:09Z [elr-m9-3b] m9-3b: loopd mounts the repo at its host path (replaces .git-only mount); git works in task-runner worktrees inside the container (epics/ELR-1 78a36b3)
+- 2026-12-10T00:19Z [chat-1796861454-ff7c] Kafka lists moved to /kafka page + Strata brain fixes: swap api_check Bearer key, prometheus/token-ledger/grafana track qwen4 (PR #332)
+- 2026-12-10T00:27Z [chat-1796861698-20d3] nightly: /logs status bar fixed (was permanently 'unknown' — docker inspect can't run in the container; now health-probe based w/ parsed model/ctx + file size/mtime + 4 more logs) + system-efficiency proposals write-up (PR #333)
+- 2026-12-10T00:36Z [chat-1796862624-496b] rescheduled infra-failed elr-m9-2g to top of queue (priority 1000); dep sweep un-parked 2h/2j/2k; 3a/3b verified already done on origin/epics/ELR-1 (3aade6b, 78a36b3)
+- 2026-12-10T01:02Z [elr-m9-2g] elr-m9-2g: plane-bridge webhooks->planetask events; fixed the m9-2g tests (rewrote main_test.go + live_test.go off the old store ingest) and added a BRIDGE_SYNC_MEMBERS escape hatch so the live test's startup catch-up stops tripping the 95-project member sweep; live test green in 55s (0f17567 -> epics/ELR-1); filed fix job elr-membersync-scope
+- 2026-12-10T01:17Z [elr-membersync-scope] elr-membersync-scope: plane-bridge member sync incremental — MemberSyncer fingerprint skip (unchanged tick = 2 listing calls vs ~190), sweep lists workspace once + 100ms throttle + abort-on-429 retry, spec refreshed (PR #334 → epics/ELR-1, not deployed per card)
+- 2026-12-10T01:22Z [elr-m9-2h] m9-2h: planein consumer applies planetask events (create/schedule/update/cancel) + loopd wiring; pushed 13245b1 to origin/epics/ELR-1
+- 2026-12-10T01:24Z [elr-m9-2j] m9-2j echo guard: planetask.CommentPrefix shared; bridge isBot/replanComments + planein dedupe tests (ELR-1, pushed 7e22777 to epics/ELR-1)
+- 2026-12-10T01:27Z [elr-m9-2k] m9-2k: docs/specs for M9.2 Plane-as-synced-UI (planetask events, plane.inbound, echo guard) pushed to epics/ELR-1 (261e639)
+- 2026-12-10T01:29Z m9-3e: Aider harness removed from taskrunner (type, servedModel, comments, NOTES.md bullets) + uv venv deleted from the box; pushed 8f2a3eb to origin/epics/ELR-1, acceptance green
+- 2026-12-10T01:31Z router Pick: explicit fields > routes > fast pass, brain fallback at first tick (m9-4d, epics/ELR-1 ad2528a)
+- 2026-12-10T01:32Z [elr-m9-4e-classify] router: Classify brain fallback + store SetRouting (m9-4e, epic ELR-1 185477c)
+- 2026-12-10T01:34Z [elr-m9-4f-submit] m9-4f: NewSubmit routes work items at submit — router.Pick fills the stored spec's capability/model/class/priority; loopd wires Config.Routes (epic ELR-1, 70823b0 on origin/epics/ELR-1)
+- 2026-12-10T01:37Z [elr-m9-4g-tick] M9.4g brain classify at first tick: tick() classifies ambiguous jobs when Catalog wired, SetRouting persists, slot erased; pushed 0483fa5 to epics/ELR-1
+- 2026-12-10T01:44Z [elr-m9-5c-stdio] m9-5c-stdio: stdio MCP client (ToolCaller, NewStdioClient handshake + ListTools/CallTool/Close) with bash fake-server tests; pushed 9b30e4a to origin/epics/ELR-1
+- 2026-12-10T01:45Z [elr-m9-5d-adapter] m9-5d-adapter: MCP Adapter wraps external server tools as ops tools (epics/ELR-1 d719e57)
+- 2026-12-10T01:46Z [elr-m9-5e-wire] m9-5e-wire (epic ELR-1): loopd spawns configured MCP servers in newDeps and registers their prefixed tools; dead servers logged+skipped; clients closed at shutdown; pushed c56ed28 to origin/epics/ELR-1 (no PR per card)
+- 2026-12-10T01:47Z [elr-m9-5f-server] m9-5f MCP HTTP server role: runtime/mcp/server.go Server (initialize/tools-list/tools-call over POST /mcp, IsError content on tool failure) + 7 tests; pushed e28bbdc to epics/ELR-1
+- 2026-12-10T01:49Z [elr-m9-5g-loopd-tools] m9-5g loopd MCP tools: submit/status/approve over the HTTP API's calls (epic ELR-1 push 5a3eb79, no PR)
+- 2026-12-10T01:51Z m9-5i-docs: MCP spec+docs on epics/ELR-1 — loopd spec gets mcp.servers config, tools-as-ops naming, POST /mcp with submit/status/approve + worked tools/call; agent-loop.md gets an MCP section by the router (c12a126, no PR per card)
+- 2026-12-10T01:57Z [elr-m9-6a-mockups] m9-6a: 8 web UI mock-ups (connections/plugins/task/models/config/secrets/history/login) + check-mockups.sh extension, pushed to epics/ELR-1 (4476b50), acceptance green
+- 2026-12-10T02:00Z [elr-m9-6b-subscribers] m9-6b event subscriber identity: Broker.Subscribe returns SubInfo (id/since/last-event/events/dropped), Subs() snapshot; pushed 7bbeb86 to epics/ELR-1
+- 2026-12-10T02:06Z [elr-m9-6e-connections-page] m9-6e: /ui/connections SVG topology + /ui/plugins subscriber table, Conns hook wired in cmd/loopd (commit 6088535 -> epics/ELR-1, no PR)
+- 2026-12-10T02:14Z m9-6f: loopd Task page /ui/task/{id} (conversation, ops, approvals+decide) + dashboard Agent Jobs section retired (pushed a460523, 67b949a to epics/ELR-1)
+- 2026-12-10T02:16Z m9-6g: /ui/history finished-jobs page (limit input, rows link to /ui/task/{id}) — commit 0fdec30 on epics/ELR-1
+- 2026-12-10T02:17Z [elr-m9-6h-models-page] m9-6h: Models and memory page at /ui/models — models/slots tables, alerts, memory panel (done/failed counts + last ten finished jobs linked to /ui/task/{id}); commit f246d04 on epics/ELR-1
+- 2026-12-10T02:20Z [elr-m9-6i-config-api] m9-6i: GET/POST /v1/config — file yaml + parse/validate verdict on GET, validated atomic replace on POST (400 + untouched on failure), Deps.ConfigPath wired in cmd/loopd (commit 639fd2d on epics/ELR-1, no PR)
+- 2026-12-10T02:23Z [elr-m9-6j-config-page] m9-6j Config page: /ui/config edits loopd.yaml (textarea prefilled from GET /v1/config, valid/error line, Save → POST /ui/config/save validating server-side, 303 + ?error= on reject, restart note); Client gains ConfigDoc/SaveConfig; 8 tests green, pushed c323074 to origin/epics/ELR-1 (epic delivery, no PR)
+- 2026-12-10T02:28Z [elr-m9-6l-secrets-page] m9-6l: loopd secrets API (/v1/secrets GET/POST/DELETE, write-only values, nil store 503) + /ui/secrets page (table, add form, per-row remove, write-only note) + config secrets section; d211a9b pushed to origin/epics/ELR-1, no PR
+- 2026-12-10T02:32Z [elr-m9-6m-login] loopd: login + sessions for /ui/ (card m9-6m, commit 97728d8 pushed to epics/ELR-1, no PR)
+- 2026-12-10T02:36Z [elr-m9-6n-tls] loopd TLS + non-loopback listen (card m9-6n): tls_cert/tls_key config + Validate rule + tls.NewListener; default listen 127.0.0.1:9110; pushed c51f532 to epics/ELR-1 (no PR)
+- 2026-12-10T02:37Z m9-6o: specs + docs for the loopd web UI (pages, login/sessions, TLS, secrets store, /v1/connections|history|config, subscriber identity); dashboard Agent Jobs section retired (epics/ELR-1 beb6fc4)
+- 2026-12-10T02:39Z m9-7a: /ui/chat page mock-up + checker sections (epic ELR-1 commit ca88f7b)
+- 2026-12-10T02:41Z m9-7b-chat-core: runtime/chat session core (Start/Send/Close/List/SetTools, bounded history, redaction, slot lease) pushed to epics/ELR-1 e3f2343, 8 tests green
+- 2026-12-10T02:43Z m9-7c: submit_task tool (plan -> tasks) in runtime/chat — SubmitTask + WithSubmit + Send tool-call loop (8-round guard), Send returns TaskRefs; pushed 97a93ef to epics/ELR-1, go test ./runtime/chat/ green
+- 2026-12-10T02:56Z [elr-m9-7e-plan-instructions] m9-7e: chat plan-to-tasks instructions — runtime/instructions/chat.md + Deps.Instructions (Instructions -> System -> built-in default) in runtime/chat, 3 new tests, acceptance go test ./runtime/chat/ green (epics/ELR-1 ca660e1, no PR)
+- 2026-12-10T02:59Z [elr-m9-7f-chat-page] m9-7f: the /ui/chat page — chat.go/chat_test.go/chat.html, Client chat methods, routes /ui/chat + /send + /events, Chat nav link; pushed 2253ac6 to epics/ELR-1
+- 2026-12-10T03:27Z [elr-l1-1-config] l1-1-config: engines map + review keys in runtime/config (epics/ELR-1 389d91d)
+- 2026-12-10T03:29Z [elr-l1-3-reviewer-instructions] l1-3-reviewer-instructions: runtime/instructions/review.md (reviewer system text + VERDICT protocol) pushed to epics/ELR-1 (18a2a82, no PR per card)
+- 2026-12-10T03:32Z [elr-l1-4-queue-review] l1-4-queue-review: loop queues the review child on task done (onJobDone + idempotent EnsureReview + round-cap escalation; tick/acceptancePass/Recover callers; 6 tests) — pushed 69a52eb to epics/ELR-1
+- 2026-12-10T03:34Z [elr-l1-5-verdict] l1-5-verdict: ParseVerdict + settleReview in runtime/loop/review.go (approve/request_changes/escalate, fix child, round cap), 9 tests green, pushed 821272e to epics/ELR-1
+- 2026-12-10T03:36Z l1-6-review-engine: review/fix children tick on the configured review engine when healthy, health-gated per-tick fallback to primary; 4 tests green; pushed 883171f to epics/ELR-1
+- 2026-12-10T03:39Z [elr-l1-7-review-instructions] l1-7-review-instructions: Deps.ReviewInstructions opens review/fix children with the reviewer's text (cached per job like instrText); tests + acceptance green; pushed feda4ec to epics/ELR-1
+- 2026-12-10T03:41Z [elr-l1-8-loopd-wiring] l1-8-loopd-wiring: loopd builds one engine+slot manager per cfg.Engines entry, hands the review_model-named pair to Deps.ReviewEngine/ReviewSlots and the review.md instructions.Load to Deps.ReviewInstructions (epics/ELR-1 8408b1c)
+- 2026-12-10T03:49Z [elr-l2-2-store] l2-2-store: runtime/fixmem fix-memory store (Record/Store, atomic save, NoteOutcome); 6 tests pass; pushed 2581ffd to epics/ELR-1
+- 2026-12-10T03:50Z [elr-l2-3-match] elr-l2-3-match: fixmem Match — Jaccard symptom matching with Normalize/tokens/minOverlap, 6 card tests (commit 7ecc615 on epics/ELR-1)
+- 2026-12-10T03:53Z elr-l2-5-deps: loop.Deps.Memory wired — loopd opens fix-memory.json when fix_memory_enabled on (pushed 7096ffc to origin/epics/ELR-1)
+- 2026-12-10T03:54Z [elr-l2-6-hints] elr-l2-6-hints: fix child gets fix-memory hints in its instructions (queueFixChild appends fixmem.Hints(Match(recs, reason, 3)) after the reviewer section; 4 tests) — pushed 6bf5773 to origin/epics/ELR-1, no PR per card
+- 2026-12-10T03:58Z [elr-l2-7-outcome] l2-7-outcome: settleReview records fix outcomes in fixmem (pushed to epics/ELR-1, 22d8a7d)
+- 2026-12-10T04:01Z elr-l2-8-specs: fix-memory documented in specs/loopd.md + docs/agent-loop.md; pushed b08116c to origin/epics/ELR-1
+- 2026-12-10T04:20Z [elr-l3-2-vllm-client] ELR-1 L3.2: vLLM client runtime/engine/vllm (health/info/virtual slot, ErrNoSlotSave, all caps false), tests green, pushed ac4610f to epics/ELR-1
+- 2026-12-10T04:21Z [elr-l3-3-vllm-chat] ELR L3.3: vLLM chat stream — runtime/engine/vllm/chat.go, *Client now satisfies engine.Engine; fixtures + 3 tests race-clean; pushed 317c0de to epics/ELR-1 (no PR per card)
+- 2026-12-10T04:22Z [elr-l3-4-rate-table] ELR L3.4 measured rate table: runtime/sched/rate.go (per-model tps EMA + Estimate with fallback), 8 tests incl race; pushed 262f563 to epics/ELR-1
+- 2026-12-10T04:23Z l3-5-config: MoE split + vLLM URL + rate config keys in runtime/config (pushed epics/ELR-1 ff59471)
+- 2026-12-10T04:28Z [elr-l3-6-loop-records] ELR L3.6: loop records measured stream rate into sched.Rates + runtime_model_tokens_per_second gauge (epics/ELR-1 0b8aa34)
+- 2026-12-10T04:30Z [elr-l3-7-wire-docs] l3-7-wire-docs: loopd wires the moe adapter + rate table + overview tps, spec/doc L3 paragraph — pushed cd544ed to origin/epics/ELR-1 (no PR)
+- 2026-12-10T05:16Z reviewed task-1796723592-a40ebee9 (image.generate capability smoke test): worker honest, harness broker-conn bug (fixed on epics/ELR-1, redeployed) — VERDICT escalate, re-run suggested
+- 2026-12-10T05:17Z [review-794ffa8f] reviewed task-1796759510-d348968a (spawn_task/read_archive smoke test): approve — all 3 steps verified from the message log; count 316 matches the latest git-history docs/runtime/tasks.json (bac49e5); 0 commits on branch, mechanism test
+- 2026-12-10T05:37Z [chat-1796880374-ebf5] chat 'brain stumbled' fixed: redeployed jarvis-chat from origin/main (stale ENGINE_URL=engine:11434 + no Strata key was the cause) + engine_cutover --network-alias hardening (PR #335, MERGEABLE; live-verified end-to-end)
+- 2026-12-10T05:42Z [task-1796875496-6e73d405] greet.py greeting script (PR #336) — 'Hello, <name>' default 'world', verified live
+- 2026-12-10T05:44Z [task-1796875496-6e73d405] Weekly audit (week 2026-12-07): report notes/audits/audit-2026-12-07.md - Strata-cutover staleness in ~/.claude/CLAUDE.md + docs/local-brain.md + docs/brain-swap.md + helper brief, compose engine vs live Strata divergence, done.md:438 premature PR #319 line, remove nathan-away memory + 3 zero-ref docs (audit-weekly-2026-12-07)
+- 2026-12-10T05:45Z think done-log-fidelity: done.md drifts from merges — ~143 merged PRs unreferenced (incl #329/#330 Strata), 4 premature open-PR lines (#319/334/335/336), Dec coverage 58%; rec = audit script + provisional markers
+- 2026-12-10T05:46Z think jarvis-state-dir-map: store is almost fully owned by code — wrote ownership map to notes/ideas/jarvis-state-dir-map.md; only e2e-* fixtures + benchmarks.csv unowned; recommends docs/state-dirs.md + in-store README, cleanup folded into disk-budget
+- 2026-12-10T05:47Z think rework-readout: 5 rework families (re-dispatch storms, vague-target briefs, driver flips, ask timeouts, merged-not-deployed); rec = O1 idempotent finish then O2 enqueue-time brief validator (notes/ideas/rework-readout.md)
+- 2026-12-10T05:48Z [think-refill-20261210] think refill 20261210: appended 10 new backlog entries (brain-end-state, engine-behavior-budget, model-lineage-readout, owner-goal-readout, note-index-coverage, mcp-exposure-audit, backlog-consumption-rate, think-floor-sizing, strata-observability, git-hygiene-readout)
+- 2026-12-10T06:04Z think brain-end-state: live Strata/qwen4 brain has no sustained benchmark on any axis; note lists decided-vs-open ladder, 4 swap conditions, 5 stop-re-litigating items; rec = baseline on moe-128k harness -> tool-call sweep -> container ownership (notes/ideas/brain-end-state.md)
+- 2026-12-10T06:07Z [think-engine-behavior-budget] think engine-behavior-budget: strata flat-commits 23.0/24.0 GiB VRAM (~1.0 GiB free vs 4.5 GB old engine); budget moved to host RAM (39.5 GiB: 16.25 GiB pinned expert arena + 10.7 GiB PLE + 0.70 GiB/slot pinned KV) and SSD conv-spill (32 GB, no pruning); MTP ~0.75 GiB @ 71-77% acceptance buys 297-333 tok/s (old 37-40); 1-vs-2 slots moot (model serializes); rec: sustained baseline + DRAFTING=off A/B in a restart round
+- 2026-12-10T06:08Z think model-lineage-readout: shipped-lineage table for 5 model lines (27B rollback asset, qwen4-35b-a3b, Strata 0.2.29, Qwen2.5-3B helper, Dory dormant); found docs/agent-claude.md + docs/local-brain.md still describe the retired 27B llama.cpp brain — recommended a docs-refresh PR
+- 2026-12-10T06:18Z [think-owner-goal-readout] think owner-goal-readout: owner's recurring asks collapse to 3 (health/identity, results, board progress); vote column 0/16 + digest 0 reactions; 'add a health endpoint' resubmitted 320+ times never delivered; rec = ship health endpoint + ask-dedupe/receipt, retire vote ritual, aim think at his questions
+- 2026-12-10T06:19Z [think-note-index-coverage] think note-index-coverage: 217/260 notes files invisible to search (ideas/ 0 of 157); repo-doc frozen since 2026-11-12 because the memory container cannot see the repo; the mount fix is now 106x riskier (172 .wt-* worktrees, 46,155 vs 435 files)
+- 2026-12-10T06:20Z [think-mcp-exposure-audit] think mcp-exposure-audit: one user-scope HA MCP server (31 tools, 27 mutating incl. generic intent + automation-creation), endpoint enforces auth (401 w/o token), but agent-run's --dangerously-skip-permissions leaves every unattended round ungated; rec = PreToolUse deny hook + per-class allow-list (notes/ideas/mcp-exposure-audit.md)
+- 2026-12-10T06:34Z [think-backlog-consumption-rate] think backlog-consumption-rate: the 146-line file is a ledger not a backlog — 145/146 entries already claimed, real unclaimed depth = 1; consumption ~7/day calendar (~12 on the 12 active days, bursty in 3-job top-up batches, throttled by idle-loop time not queue size); rec: archive consumed slugs + report unclaimed depth (file minus store), never line count
+- 2026-12-10T06:36Z think think-floor-sizing: keep THINK_FLOOR=3 — tonight's 10-15min idle gaps are tick-bound (15-min top-up), not floor-bound; depth hit 0 for ~15min at the 21:48 dry-out; also flagged 4 ready real local jobs (prio 0-915) sitting undispatched while think jobs ran (queue-order-policy's problem)
+- 2026-12-10T06:38Z [think-strata-observability] think strata-observability: Strata metrics fully migrated in Grafana (zero llamacpp panels left); real gaps = historical Tokens row missing from the provisioned/live dashboard copy, no igpu scrape, KV/TTFT/MTP series exported but uncharted
+- 2026-12-10T06:49Z think git-hygiene-readout: 316 worktrees/403 branches measured — 200 merged branches + 101 clean detached wts + 5 stale remote refs deletable at zero loss; 65 dirty wts (47 at-risk); pile doubled since 11-26 note because no done-gate cleanup exists (notes/ideas/git-hygiene-readout.md)
+- 2026-12-10T07:03Z correction: the 2026-12-01T17:30Z plane-key line recorded PR #319 as shipped — #319 is still OPEN as of 2026-12-09 (branch fix-plane-key-read); scripts/plane-key is not on main until it merges (audit-2026-12-07 item 9)
+- 2026-12-10T07:12Z [chat-1796885997-9ea9] audit-2026-12-07 fix round: repo-side fixes in PR #337 (Strata refresh of docs/local-brain + brain-swap, system-frame banner, 3 one-off docs archived + run.go comment path, CLAUDE.md project list 8->20); host-side: ~/.claude/CLAUDE.md brain facts -> Strata, helper context reinstalled via install_helper.sh, system.md A1-A4 annotated, done.md PR#319 correction, reel memory refreshed, nathan-away memory removed; gate: bridge live-Plane tests pre-existing red on main, unrelated
+- 2026-12-10T07:39Z [chat-1796887801-645f] Brave API key wired to chat+workers: hermes Brave search backend (key env→secret-store), web_search builtin Brave-first, -brave-check diagnostic, agent.env mirror; chat+worker rebuilt/recreated, live-verified from inside containers (PR #338)
+- 2026-12-10T07:47Z [chat-1796887985-a3aa] 27B→qwen4 reference sweep (job chat-1796887985-a3aa): queue jobs elr-p-1-pilot, elr-bm-2b-crush-baseline updated; q1 marked SUPERSEDED; Plane ELR-85 title + ELR-92 description patched; model:/plan: labels kept (registry-bound)
+- 2026-12-10T07:53Z [chat-1796888429-fe9e] dashboard: RabbitMQ auto-reconnect after dead link + surfaced inspect errors (PR #339, live-verified incl. broker-side close test)
+- 2026-12-10T08:03Z [chat-1796889014-fec6] chat lookup UX: inline web lookup for news/current-events DMs + SCHEDULE scaffolding never posted at the owner (PR #340)
+- 2026-12-10T08:37Z [chat-1796889376-4c71] loopd UI-only TLS listener for LAN (PR #341): https://111.1.2.27:9111/ui/ with login; deployed + verified live
+- 2026-12-10T08:37Z [chat-1796889376-4c71] Sunshine/Moonlight restored: graphical session death had cleanly stopped the unit (Restart=on-failure); sudo systemctl restart gdm re-fired auto-login; ports 47984/47989/47990 LISTEN again
+- 2026-12-10T08:38Z fix-login job verified duplicate of completed work — loopd LAN+TLS auth flow live-verified (PR #341, chat-1796889411-4a66)
+- 2026-12-10T08:41Z [chat-1796889518-8a45] ELR vs Strata/vLLM question answered: vLLM can't serve the UD-IQ4_XS brain and can't run beside Strata; Strata is OpenAI-compatible (verified live) so ELR's existing vllm client is the path — wiring job chat-1796892082-elrst queued; docs PR #342
+- 2026-12-10T08:55Z Sunshine stream fixed: unit restored by earlier round + NVENC->Vulkan encoder drop-in (VRAM OOM with brain loaded); Nathan verified video works (chat-1796891302-cb89)
+- 2026-12-10T09:01Z [chat-1796893022-dd2b] VRAM audit: image generator not loaded (needs swap window); 7 open leases normal; found+fixed stuck window controller — 4 cap.* queues missing from rabbit since ~11-22, restarted 6 idle workers, ticks resumed (chat-1796893022-dd2b)
+- 2026-12-10T09:06Z [plan-hermes-integration-plan-1796892714] hermes-integration-plan.md filed on Plane as HERMES-1 (project HERMES, state Planning, assigned jarvis-bot2); Discord verified
+- 2026-12-10T09:13Z [chat-1796892082-elrst] ELR: vllm backend wired into loopd — engine.vllm_url drives Strata (Bearer key file), slot manager enforces SlotSave degradation, live-verified against the brain (PR #343, base epics/ELR-1)
+- 2026-12-10T09:30Z ODO: created ImMakingAJarvis/odo repo (by Nathan) + module scaffold PR odo#1 (go.mod, sqlite+influxdb-client-go/v2, go mod verify OK); ODO-2/ODO-26 Done, ODO-33 resequenced behind ODO-27/28/29
+- 2026-12-10T19:42Z [chat-1796931168-f282] !opus/!opusfix Discord commands queue opus-direct jobs (!opusfix top of fix band @1000); agent-run accepts opus in driver regexes + no-ask dispatch (PR #345)
+- 2026-12-10T19:52Z [elr-cutover-opus-1796931330] ELR cutover PR #346 ready (loopd serves agent jobs: Strata vllm backend, claim-path worktrees, loop-jobs switch); #345 !opus/!opusfix merged+live; deploy+flip after merge
+- 2026-12-10T20:10Z [elr-switchover-opus-1796932980] ELR switchover: loopd+chat deployed from origin/main (2a7d476), live-verified in-container, loop-jobs switch ON, driver=loop smoke job claimed+done by loopd
+- 2026-12-10T20:18Z [chat-1796933796-8d2b] shared-mainline plan: docs/shared-mainline-workers.md (PR #347) + 6 queued impl jobs mainline-j1..j6
+- 2026-12-10T20:26Z [mainline-j1-worktreestore] Shared mainline J1: runtime/worktreestore + jarvis-worktree CLI + spec — bare-mirror store (init --bare, not clone --mirror: mirror fetch --prune eats unpushed worker branches) at /var/lib/jarvis/repos, per-instance worktrees at /var/lib/jarvis/trees; ensure/get/release/prune; full gate + live check on ai-agent-build (PR #348)
+- 2026-12-10T20:41Z [mainline-j2-deploy-refresh] Shared mainline J2: jarvis-repo-refresh.timer (5-min) + install_repo_refresh.sh deployed; odo mirror bootstrapped, ai-agent-build re-ensured; live-verified two clean ticks; spec added (PR #349, stacked on #348)
+- 2026-12-10T20:47Z [mainline-j3-loopd-store] shared mainline J3: loopd worktrees cut from the bare store at origin/main; submit path base plumbed; install_loopd.sh refresh removed (PR #350)
+- 2026-12-10T21:35Z [mainline-j4-taskrunner-review] Shared mainline J4: task-runner + review-worker cut trees from the store mirror; live-verified via ODO card (trees + loopd handoff) and pr-351 review worktree (PR #351)
+- 2026-12-10T21:40Z ODO task-28: internal/store schema+upserts+GetEvents per spec §5.7, keyed (vehicle_id,kind,start_ts), tests green (tree epic-ODO-1/task-28, uncommitted for runner)
+
+
+
+- 2026-12-10T21:55Z [mainline-j5-agentrun-trees] J5 shared-mainline: agent-run rounds run in per-job worktrees (/var/lib/jarvis/trees/<job-id> via jarvis-worktree), notes union copy-back + cleanTreeNotes so trees release without --force, install_agent_run.sh builds+installs jarvis-jobs; live e2e verified (PR #353)
+
+- 2026-12-10T22:00Z [odo-replan-no-sqlite] ODO storage re-plan: spec v1.1 (InfluxDB processed store, no SQLite), ODO-9/28 re-scoped on Plane, PR ImMakingAJarvis/ODO#2
+
+- 2026-12-10T22:06Z [plane-run_task-3823bd4d-e265-4b33-8fc1-9bf7a29fb1f7] ODO-27 config loading shipped: internal/config (YAML load + env overlay + validation), example files, tests green (ODO PR #3, base epics/ODO-1)
+
+- 2026-12-10T22:08Z [plane-run_task-a4577451-0825-4158-aaf1-4e7c8a516a7f] ODO-44: README onboarding guide for ImMakingAJarvis/ODO (Overview/Architecture/Setup/Configuration/CLI/rebuild-consistency/HA sidebar/Backup/Troubleshooting), PR #4 against epics/ODO-1, acceptance check passes
+
+- 2026-12-10T22:11Z [plane-run_task-b24a693d-0ee2-4185-aa65-255d0cd07a16] ODO-43: reel CI — coverage step (atomic profile + func summary) and docker image build job added to reel-ci.yml; actionlint clean, docker build verified locally (PR #354)
+
+
+- 2026-12-10T22:17Z [plane-run_task-5e65616a-800c-435f-8f07-86f72791924f] ODO-40: web UI embedded into Go binary (internal/web go:embed FS + internal/api.NewMux, uPlot 1.6.32 vendored) — ODO repo PR #5
+
+- 2026-12-10T22:22Z [plane-run_task-8eebddd9-b9e0-452e-bbe4-2bc7de90180a] ODO-35: cmd/odo CLI subcommands (serve live + graceful shutdown; discover/check/rebuild stubs naming ODO-30/31/28+33) — PR ImMakingAJarvis/ODO#6 vs epics/ODO-1, mergeable
+
+- 2026-12-10T22:28Z [chat-1796941410-67f8] improve loop phase 0/1: idle improve jobs + proposal store + jarvis-improve CLI + plan (PR #355); phase-2 approval-page job queued
+
+
+- 2026-12-10T22:53Z [plane-run_task-5fd30de1-b498-41e6-8e0b-39272d1e217d] ODO-34: internal/api JSON handlers (vehicles/drives/charges/battery/health) + CORS + logging middleware; Store interface for ODO-28 to implement; PR ImMakingAJarvis/ODO#7 vs epics/ODO-1
+
+- 2026-12-10T23:14Z [chat-1796944241-1b59] diagnosed 6 waiting queue jobs: stale switchboard image (pre-e6eb34b) never timeout-woke corr-parked jobs; rebuilt+restarted from main, woke elr-cutover/voice-tts-verify/elr-bm-2-baseline, skipped kafka-cutover per owner halt, denied stale ODO approval
+
+- 2026-12-10T23:20Z [elr-cutover-opus-1796931330] ELR cutover: loopd+chat deployed from main, driver=loop verified end-to-end, .full spill bug fixed (PR #356)
+
+
+- 2026-12-11T00:23Z [plane-run_task-cdf5a9d8-1c05-4010-8488-ff1cacd63b0d] ODO-31 health-check engine: internal/check + odo check wired, 17 tests, live-verified vs influxdb 2.7 + real HA (PR #8, ImMakingAJarvis/ODO)
+
+- 2026-12-11T01:06Z [plane-run_task-65979bc4-f875-407b-afe0-e296fc545c69] ODO-30: internal/discover HA entity discovery → vehicles.yaml draft, wired into cmd/odo (ImMakingAJarvis/ODO#9, base epics/ODO-1); 22 tests green, board Done
+
+- 2026-12-11T01:50Z [plane-run_task-f2eed9d2-2c2b-43e8-aa23-f8bc6c38e71c] ODO-29: internal/influx Source interface + V1/V2 clients + NewSource factory + httptest tests, ODO PR #10 (base epics/ODO-1)
+
+
+
+
+- 2026-12-12T08:11Z [elr-bm-2b-crush-baseline] Crush baseline for the runtime bench: Crush 4/6 x2 vs Claude Code 6/6; fallback driver claude-code (ELR-92)
+
+- 2026-12-12T08:11Z [bench-1796945285-1969477-edit-small] bench edit-small (S3): fixed Average off-by-one in /tmp/bench-ws.B9VtZq/edit-small/calc.go (workspace had to be recreated from the fixture; go test passes, no PR by design)
+
+- 2026-12-12T08:15Z [bench-1796945285-1969477-slow-test] bench slow-test (S3): fixed Average divisor len(xs)+1 -> len(xs) in the bench workspace; go test ./... passes in 60.0s, delay intact (no repo diff — fixture left as-is)
+
+- 2026-12-12T08:19Z [bench-1796945285-1969477-slow-command] bench slow-command (S3): fetch.sh ran 2m, data.txt=47 lines, answer.txt=47, suite check PASS; workspace had to be re-seeded from fixture (3rd missing dir this run)
+
+- 2026-12-12T08:20Z [bench-1796945285-1969477-multi-file] bench multi-file (S3): renamed OldName->NewName in 6 files of /tmp/bench-ws.B9VtZq/multi-file; go build+vet clean, program output unchanged, no OldName left. Workspace fixture was missing and had to be recreated from docs/runtime/bench/fixtures/multi-file. No repo change, no PR.
+
+
+- 2026-12-12T08:21Z [bench-1796945285-1969477-docs] bench docs S3: textkit README '## API' section written (Reverse/WordCount/Truncate); fixture restored from sibling bench workspace
+
+
+- 2026-12-12T08:47Z improve-loop phase 2: dashboard /improvements approval page (propose/approve/reject + auto-schedule via shared internal/improve.Schedule), live-verified on LAN (PR #358)
+
+- 2026-12-12T09:35Z [plane-run_task-cddcfe2e-6dc3-4352-9e76-62aafdfda82f] ODO-7 InfluxDB entity-scoped QueryEntity (v1/v2, HA schema pivot, fixtures+fake-server tests) — PR ImMakingAJarvis/ODO#11, live read pending ODO-3 credentials
+
+- 2026-12-12T09:49Z [plane-run_task-1b77d707-4096-4dd2-943e-84004a84a283] ODO-6 Gate 0 logging check run live vs HA+Influx; ODO PR #12 — retention (365d→infinite) is the only missing fix, pending Nathan's go; rest already correct
+
+
+- 2026-12-12T10:24Z think refill 20261211: appended 10 new backlog entries
+
+
+- 2026-12-12T10:25Z [think-refill-20261212] think refill 20261212: appended 8 new backlog entries (engine-failover-playbook, prompt-cache-economics, session-compaction-quality, notification-fatigue, think-value-audit, engine-cold-start-latency, reboot-readiness, job-store-growth)
+
+
+- 2026-12-12T10:30Z [plane-run_task-1c3c76cc-cf79-4f66-bfa9-e9888372bd4a] ODO-20: Overview KPI strip, today band, and activity feed (PR #362)
+
+- 2026-12-12T10:47Z [plane-run_task-1b77d707-4096-4dd2-943e-84004a84a283] ODO-6: Influx homeassistant bucket retention set to infinite (Nathan's Discord go + influx-rw write secret); odo check reports Retention infinite; PR ImMakingAJarvis/ODO#12 updated; Gate-1 freshness re-check deferred to next drive (cars asleep)
+
+- 2026-12-12T10:50Z think chat-ttfb-budget: TTFB is prefix invalidation not the engine — non-prefill part is 16ms p50, warm cache hit 0.019s vs 0.209s cold; jarvis-chat rebuilds the system message every turn (status line + RAG) so the prefix never reuses
+
+
+- 2026-12-12T10:52Z think eval-suite-coverage: docs/evals has 1 hand-scored non-runnable doc; the runnable suites (runtime bench, moe-128k) have 1 committed result and no quality metric — recommend a python syntax gate (benchmark_q6.py broke 8 days undetected) then a capability smoke eval (note: notes/ideas/eval-suite-coverage.md)
+
+
+- 2026-12-12T10:53Z [think-art-model-quality-gate] think art-model-quality-gate: Z-Image-Turbo output is mechanically sound (48 images, no blanks/corrupt); real failure surface is prompt mismatch; recommend VLM quality check via !photocheck extension (option C) + batch audit first (option D)
+
+
+- 2026-12-12T10:55Z think wakeword-detection-rate: reconciled to one number — detection ~100% in healthy VPE state (7/7 Oct-27 bursts), Oct controlled 1/3 end-to-end was dead-STT artifact; FP/day unmeasured (anecdote says low); satellite back online 12-12, sensitivity reconfigured today — ask Nathan
+
+
+- 2026-12-12T10:58Z think plugin-contract-adoption: contract mechanics are sound+tested, but its worked example is an in-process goroutine (disabled by default), the route ref covers 13 of 30 routes, and the 3 real consumers are undocumented — recommend a route-table pin test + doc pass
+
+
+- 2026-12-12T11:02Z think kafka-shadow-lessons: phase-1 mirror proved (232k records / 905 queues / 0 mismatch) but the phase-2 gate covers only 3/8 families and the sampled readback has been failing since 2026-12-03 — fix verification before phase 3
+
+
+- 2026-12-12T11:08Z [chat-1797065343-2a2c] engine-lan: LAN gateway on :11440 opening the brain's OpenAI /v1/* (key-injecting proxy) + Ollama-shaped /api/* for direct off-box clients (Hermes on the Mac) (PR #364)
+
+- 2026-12-12T11:11Z [chat-1797072779-54be] engine-lan: /v1/* replaces client-supplied Authorization with the engine key — placeholder-bearer Ollama clients were getting 401; verified live 401->200, brain untouched (PR #365)
+
+- 2026-12-12T11:14Z [chat-1796939379-2883] github-bridge: event-driven repo refresh (PR #366)
+
+- 2026-12-12T11:18Z [chat-1796941581-0c28] Kafka transition halted: verified all resume paths terminal (cutover skipped, mqtt parked, no open PRs/branches/kanban/plan items), RabbitMQ queue visibility live-verified on :8080, durable halt markers in plan doc + specs (PR #367)
+
+- 2026-12-12T11:23Z [chat-1796941674-cff3] Plane board clean-up: deleted 70 scratch projects (p4_live_*/p3_test_*/p6b_test_*) the live tests leaked; gated those tests behind JARVIS_PLANE_LIVE=1 and added cmd/plane-sweep (PR #368)
+
+
+
+
+- 2026-12-12T12:08Z [chat-1796942443-cf31] PR #371: merge counts as the review approval — reviewmerge.Settle + review-sweep merge listener (review-merge-github), sweep skips settled records, spec updated; deploy+live-verify queued (deploy-371-merge-approval)
+
+- 2026-12-12T12:14Z [chat-1797031705-bd93] 256K context bump for the Strata brain: compose/cutover/agent-local + gated applier engine_ctx_bump, watcher armed (PR #372)
+
+- 2026-12-12T12:26Z [chat-1797063672-9eb1] Image DM analysis: chat saves attachments + sync image.describe via new hermes.CallCapability; catalog cpu-lease bug fixed (vram_mb 0 + guard test); jarvis-chat redeployed (PR #373)
+
+
+- 2026-12-12T12:43Z [chat-1797065180-5fe4] dashboard /notes viewer + jarvis-notes link — a job can link its notes instead of saying 'see notes' (PR #375)
+
+
+- 2026-12-12T12:59Z [hermes2-camera-qwen4] HERMES-2 camera look/watch with Qwen4 vision (PR #377)
+- 2026-12-12T13:01Z [hermes2-camera-qwen4] HERMES-2 camera look/watch with Qwen4 vision (PR #377)
+
+
+- 2026-12-12T13:19Z [deploy-box16-restart-on-merge] jarvis-deploy-apply built, PR #379 (not verified live)
+
+- 2026-12-12T13:21Z [deploy-371-merge-approval] deployed PR #371 (merge=review approval): review-sweep rebuilt from deploy tree f870633, merge listener verified live — PR 351 merge event settled the dangling review record (settled_by=merge) on the running container
+
+- 2026-12-12T13:25Z [improve-dashboard-shell] dashboard: shared topnav on every full page, /logs templated, nav tests (PR #380)
+
+
+- 2026-12-12T13:30Z think modal-cost-policy: written policy note — cloud is ~10x local per round ($3.50 vs $0.36); pre-justify sonnet only for review gates/named-model/parallelism; recommend $30-50/mo cloud budget+ledger visibility; Modal free-tier break-even math added to the pending spike decision
+
+
+- 2026-12-12T13:31Z [think-cursor-hosted-model-policy] think cursor-hosted-model-policy: rec = hybrid — keep Cursor hosted for agent work + Privacy Mode, add free local lane via Continue -> engine-lan (111.1.2.27:11440) for boilerplate/privacy-sensitive work; no separate coder model
+
+
+- 2026-12-12T13:32Z think sim-racetrack-what-next: keep the sim (15 MiB container); RAC-6 payoff never shipped — recommend one job: heading-arrow camera + pursuit demo circuit + headless lap test + lap.js CLI (notes/ideas/sim-racetrack-what-next.md)
+
+
+- 2026-12-12T13:40Z [improve-map-page] improve: map-page — honest health dots, DNS detail, kshadow probe removed, legend (PR #382 mergeable)
+
+- 2026-12-12T13:45Z kanban page: card+detail timestamps (local time), task id in detail, escaped epic tabs (PR #383)
+
+- 2026-12-12T13:46Z think secrets-rotation-checklist: consumer-map checklist written to notes/ideas/secrets-rotation-checklist.md — 11 store secrets mapped to consumers + cadence; flags local.env 644, dup HA token, 2 orphan influx secrets, loopd-token bind-mount inode gotcha
+
+
+- 2026-12-12T13:58Z [improve-machine-page] machine panel: Host RAM/load/disk card, viewer-localised lease times, deadline fallback on waiting rows (PR #384)
+
+- 2026-12-12T14:02Z [improve-art-bench-ui] art: gallery photos zoom on click — lightbox for the dead zoom-in cursor (PR #385); art-bench-ui inspection also verified gallery PNG serving, CORS, traversal block
+
+- 2026-12-12T14:05Z [improve-voice-ux] improve voice-ux: confirmed live that jarvis-voice answers every turn via the 3B iGPU fallback (stale OLLAMA_URL=engine:11434, already proposed imp-20261212-50f30f); voice UI copy clean, no PR; proposed imp-20261212-bca0e7 for the still-missing per-turn stage-timing logs (latency map #3) + MAX_HISTORY trim (#4)
+
+- 2026-12-12T14:10Z [improve-secrets-page] secrets page: remove feedback in the Stored-secrets card, local times + relative age, prominent write-only notice, double-submit guards (PR #386)
+
+- 2026-12-12T14:20Z [improve-docs-ui-drift] improve docs-ui-drift: audited dashboard docs vs live UI — docs/dashboard.md stale (systemd-era deploy, 111.1.2.57 URL, retired Agent Jobs panel) + improve-loop.md says /improvements unbuilt though live; filed proposals imp-20261212-151cdf, imp-20261212-297e7f; no PR needed
+
+- 2026-12-12T14:23Z [improve-digest-readability] digest-readability: morning digest DM now numbered LAN links + reply ask + length guard (PR #387); proposal imp-20261212-b01b98 for mtime re-send bug
+
+- 2026-12-12T14:33Z [improve-refill-20261212] improve refill 20261212: appended 10 new backlog entries (worktree-cleanup-proposal, failed-job-ui, engine-health-verdict, voice-stage-timing, kafka-shadow-ui, kanban-comment-ux, specs-completeness, dashboard-health-endpoint, improve-proposal-ui)
+
+
+- 2026-12-12T20:07Z [chat-1797105532-6a17] improve loop: repeatable refills + live backlog + completed-project targets; think paused (PR #389)
+
+- 2026-12-12T20:12Z [chat-1797105945-5545] PR merge-conflict sweep: resolved+pushed origin/main merges for #317 #340 #349 #377 #380 #316, all MERGEABLE (job chat-1797105945-5545)
+
+- 2026-12-12T20:16Z [chat-1797106216-19c8] dashboard: login wired — dashboard.env into the dashboard env_file, /healthz open for the map probe, spec+tests updated (PR #390)
+
+- 2026-12-12T20:18Z improve refill 20261212: appended 10 new backlog entries
+
+
+
+
+
+
+
+
+- 2026-12-13T01:33Z [chat-1797119650-6aab] Repo-creation test: cannot create a repo in the buildjarvis org (app not installed there, 403) nor in ImMakingAJarvis (installation lacks repository_creation) — docs/github-access.md (PR #401)
+
+
+- 2026-12-13T01:48Z auth-flow audit: dashboard has no login (off by PR #395), loopd /ui/ login works but is loopback-only; Nathan chose to wait for mu-9 (PR #402)
+
+- 2026-12-13T01:52Z [chat-1797125595-8f44] dashboard auth debugged: login switch fails loud instead of silent, constant-time compare, two internal callers documented for mu-9 (PR #403)
+- 2026-12-13T01:52Z auth flow debugged (job chat-1797125595-8f44): dashboard auth middleware verified working with DASHBOARD_AUTH=on; the defect was the fail-open — incomplete credentials served the LAN with no log, now warns on stderr; constant-time credential compare (PR #403, open)
+- 2026-12-13T01:53Z login/auth-flow debug round 3: verified PR #403 (gate green, MERGEABLE), added live evidence that the dashboard startup-note mechanism works on the running container; no new defect in loopd's session guard
+- 2026-12-13T01:54Z [chat-1797125595-8f44] dashboard: auth flow debugged — silent fail-open fixed, constant-time compare, specs updated (PR #403)
+
+- 2026-12-13T02:05Z "fix login" requeue root-caused: leaked test fixture (TestParseScheduleBareBlock, no JARVIS_DATA_DIR) queued a real job on every go test; systemic fix already merged as PR #405 (DataDir hardened in test binaries); verified full gate leaves production store clean (chat-1797126672-8bbe)
+
+- 2026-12-13T02:10Z [pf-1] pf-1: settings store + GET/PUT /api/settings, deploy-tree config mount for the dashboard, default planner claude-opus-5-5 per PR #400 (PR #406)
+
+
+- 2026-12-13T02:24Z [mu-7] Strata PARALLEL=4 measured and set; runtime.yaml matches (PR #408)
+
+
+
+- 2026-12-13T02:37Z [eq-4] Errors page + Discord notices for the error queue (PR #411)
+
+
+
+
+
+
+- 2026-12-13T03:45Z [chat-1797133110-bfa7] loop runtime hold ignores waiting jobs — queue unstalled (PR #417)
+
+- 2026-12-13T03:53Z [chat-1797133032-94c0] pq-1: cloud lane runs N parallel workers (PR #418) — cloud_workers setting 1..6 (default 3), jarvis-jobs workers --lane cloud, per-worker worktree/marker/signal dir, lane+worker in job state, atomic claims
+
+- 2026-12-13T04:00Z [pq-2] pq-2: parallel-queue picker — epic heads, round-robin by served.json, per_epic_parallel cap, not_before back-off (5m×2→30m), engine/hold clears; PR #419
+
+- 2026-12-13T04:04Z [pf-2] dashboard /settings page: plan-flow defaults form, dropdowns from the registry, save via PUT /api/settings (PR #420)
+
+- 2026-12-13T04:08Z [pf-3] pf-3: plan upload uses the default planner from settings (PR #421)
+
+- 2026-12-13T04:27Z [pf-5] pf-5 internal-first epics: plan upload files an epic with no model round (held epic-record job + plan_epic job + task.submitted), plane-sync scaffolds the epic's own project, bridge mirror guard skips webhooks for mirrored items (PR #422)

@@ -61,6 +61,7 @@ func TestTopNavRendersAllLinks(t *testing.T) {
 		`href="/secrets">Secrets</a>`,
 		`href="/improvements">Improvements</a>`,
 		`href="/kafka">Kafka</a>`,
+		`href="/settings">Settings</a>`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("nav missing link %q", want)

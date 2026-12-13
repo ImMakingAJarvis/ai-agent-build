@@ -43,3 +43,17 @@ func ModelForEmail(email string) (string, bool) {
 	}
 	return "", false
 }
+
+// EmailForModel returns the Plane member email for a registry model id
+// (pf-3: the dashboard's plan-flow settings name the planner by registry
+// id; the recipe needs the member to assign). Case- and space-insensitive;
+// ok is false when the model has no Plane member.
+func EmailForModel(modelID string) (string, bool) {
+	modelID = strings.ToLower(strings.TrimSpace(modelID))
+	for _, u := range users {
+		if u.modelID == modelID {
+			return u.email, true
+		}
+	}
+	return "", false
+}

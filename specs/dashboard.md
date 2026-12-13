@@ -1,7 +1,7 @@
 ---
 id: dashboard
 name: Dashboard (queue site)
-summary: The JARVIS UI on :8080 — queue, jobs and live logs, machine panel, kanban, plans, secrets, benchmarks, the system map.
+summary: The JARVIS UI on :8080 — queue, jobs and live logs, machine panel, kanban, plans, plan-flow settings, secrets, benchmarks, the system map.
 group: face
 kind: container
 status: active
@@ -50,14 +50,22 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 ## Interfaces
 
 - Pages: `/`, `/jobs/{id}`, `/logs`, `/kanban`, `/secrets`,
-  `/benchmarks`, `/map`, `/kafka`, `/improvements` (the improve-loop
+  `/benchmarks`, `/map`, `/kafka`, `/settings` (pf-2, the plan-flow
+  defaults form — dropdowns for planner / executor / cloud executor
+  built from the enabled registry models with that role, a comma box
+  for the cloud tags, an effort select, and the GPU priority list (pf-7: one draggable row per
+  tenant — game, voice, photo, capability, round, chat — with a "locked"
+  checkbox; game is pinned first); Save PUTs `/api/settings` and
+  shows "Saved" or the error; an unreadable registry or settings file
+  renders a banner instead of failing), `/improvements` (the improve-loop
   proposal approval page — phase 2), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
   2026-12-09).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Secrets, Improvements, Kafka; relative hrefs, active
+  Benchmarks, Map, Secrets, Improvements, Notes, Kafka, Settings;
+  relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
   not carry it. The `/logs` page moved from a Go string const to
@@ -103,12 +111,18 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   plan-flow defaults `<dataDir>/settings.json` — the `internal/settings`
   package defaults when the file is missing; `PUT` validates the body
   against the model registry, saves and returns the saved document, 400
-  with the validation error otherwise). The defaults the upload recipe
-  (pf-3) and the executor policy (pf-4) read later live here; the job
-  store is the truth, Plane is never consulted. The error queue keys
+  with the validation error otherwise). The upload recipe reads these
+  defaults (pf-3): `default_planner` maps to the planner's Plane member
+  (`planeassign.EmailForModel`; an id with no member falls back to
+  `jarvis-bot2@nathan.homes`) and the recipe's assign and notify lines,
+  and `planner_effort` becomes the plan job's `ReasoningEffort`; the
+  executor policy (pf-4) reads them later. The job store is the truth,
+  Plane is never consulted. The error queue keys
   (eq-1) are `error_fixer` (default `claude-opus-5-5`),
   `error_wait_minutes` (default 120, 5-1440) and `error_queue_enabled`
-  (default true); keys a `PUT` omits keep their defaults.
+  (default true); keys a `PUT` omits keep their defaults. `gpu_priority` (pf-7) is the
+  ordered tenant list `[{name, locked}]`, index 0 highest; `Validate`
+  requires each of the six names once and `game` first (400 otherwise).
 
 ## Configuration
 
@@ -199,6 +213,11 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/api/settings
     curl -s -o /dev/null -w '%{http_code}\n' -X PUT \
         -d '{"default_planner":"no-such-model"}' http://111.1.2.27:8080/api/settings
+    # the settings page (pf-2): 200, the form, and the enabled planner
+    # models offered as options (their registry ids in the markup)
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/settings
+    curl -s http://111.1.2.27:8080/settings | grep -c 'id="settings-form"'
+    curl -s http://111.1.2.27:8080/settings | grep -o 'claude-opus-5-5' | head -1
 
 Open the changed page from another device on the LAN — the browser must
 prompt for the login and accept it.

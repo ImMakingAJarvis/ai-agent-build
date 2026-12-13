@@ -220,7 +220,7 @@ func TestRunYield(t *testing.T) {
 	if _, err := st.Ingest(agentjob.Spec{ID: jobID, Title: "evb32 yield"}); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
-	if _, err := st.Claim(jobID, "r1", "test"); err != nil {
+	if _, err := st.Claim(jobID, "r1", "test", 0); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
 	if err := st.SetStatus(jobID, agentjob.State{Status: agentjob.Running, RanWith: "test", Round: "r1"}); err != nil {

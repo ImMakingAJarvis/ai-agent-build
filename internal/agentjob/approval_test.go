@@ -61,7 +61,7 @@ func decideSetup(t *testing.T, s *Store, jobID, apID, tool string, args json.Raw
 	if added, err := s.Ingest(Spec{ID: jobID, Title: "t", Instructions: "i"}); err != nil || !added {
 		t.Fatalf("Ingest = %v, %v", added, err)
 	}
-	if _, err := s.Claim(jobID, "r1", "local"); err != nil {
+	if _, err := s.Claim(jobID, "r1", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetStatus(jobID, State{Status: Running}); err != nil {

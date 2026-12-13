@@ -11,7 +11,7 @@ import (
 // Runner.Run does, so Yield has a running round to yield.
 func setRunning(t *testing.T, s *Store, id string) {
 	t.Helper()
-	if _, err := s.Claim(id, "r1", "local"); err != nil {
+	if _, err := s.Claim(id, "r1", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetStatus(id, State{Status: Running}); err != nil {
@@ -246,7 +246,7 @@ func TestNextNeverReturnsWaiting(t *testing.T) {
 		t.Fatalf("next = %+v err=%v, want n2", j, err)
 	}
 	// Claim the ready job: what remains is a queue of ONLY waiting jobs.
-	if _, err := s.Claim("n2", "r2", "local"); err != nil {
+	if _, err := s.Claim("n2", "r2", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	if j2, err := s.Next(); err != nil || j2 != nil {

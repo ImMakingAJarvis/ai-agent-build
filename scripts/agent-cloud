@@ -14,17 +14,24 @@
 # (`jarvis-jobs next -lane cloud`). Without the setting this loop idles
 # and agent-run takes every job, exactly as before.
 #
+# Multi-worker: agent-cloud runs up to cloud_workers parallel loops
+# (setting, default 3, range 1..6; `jarvis-jobs workers [N]`). Each worker
+# has its own worktree (`~/ai-agent-build-cloud-<n>`), its own NoBrakes
+# marker (`nobrakes:running:cloud:<n>`), and its own signal dir
+# (`~/.config/jarvis/lanes/cloud-<n>/`). Lowering cloud_workers stops
+# nothing: a worker above N exits after its current round.
+#
 # Full auto only: the cloud lane never asks "who runs it?" — the job's
 # spec driver decides. It runs when the full_auto flag is on and the
 # no-cloud file is absent. Each round:
-#   - runs under its own NoBrakes marker (nobrakes:running:cloud), so one
-#     cloud round and one local round can be in flight at once;
-#   - polls its own signal files ($JARVIS_CONF/lanes/cloud/); the
+#   - runs under its own NoBrakes marker (nobrakes:running:cloud:<n>), so
+#     one cloud round and one local round can be in flight at once;
+#   - polls its own signal files ($JARVIS_CONF/lanes/cloud-<n>/); the
 #     dashboard Stop button finds the lane from the job state;
-#   - runs in its own checkout (AGENT_CLOUD_CHECKOUT, a detached worktree
-#     of the agent's repo at origin/main), so it never edits the files a
-#     local round is editing. Anything a previous round left uncommitted
-#     is stashed, never deleted.
+#   - runs in its own checkout (~/ai-agent-build-cloud-<n>, a detached
+#     worktree of the agent's repo at origin/main), so it never edits the
+#     files a local round is editing. Anything a previous round left
+#     uncommitted is stashed, never deleted.
 # A job tagged needs-brain (benches, gates, pilots that drive the brain)
 # runs only while no local round runs, and holds the local lane off until
 # it ends (`jarvis-jobs run -lane cloud` takes the brain-hold marker).
@@ -32,38 +39,59 @@
 # "Credit balance is too low" turns the paid drivers off (touches
 # $JARVIS_CONF/no-cloud), puts the job back in the queue and tells the
 # owner once — instead of failing every queued sonnet job in turn (118
-# instant failures on 2026-11-30).
+# instant failures on 2026-11-30). Credit-low handling is per lane, not
+# per worker: one worker hitting it turns paid drivers off for all.
 #
 # Env: AGENT_LANES (split to enable), AGENT_CLOUD_REPO (default
-# ~/ai-agent-build), AGENT_CLOUD_CHECKOUT (default ~/ai-agent-build-cloud),
-# AGENT_CLOUD_POLL (idle poll seconds, default 30).
+# ~/ai-agent-build), AGENT_CLOUD_POLL (idle poll seconds, default 30).
 
 set -uo pipefail
 
 CONF="${JARVIS_CONF:-$HOME/.config/jarvis}"
 DATA="${JARVIS_DATA_DIR:-$HOME/.local/share/jarvis}"
 REPO="${AGENT_CLOUD_REPO:-$HOME/ai-agent-build}"
-WT="${AGENT_CLOUD_CHECKOUT:-$HOME/ai-agent-build-cloud}"
 POLL="${AGENT_CLOUD_POLL:-30}"
-LANE_DIR="$CONF/lanes/cloud"
+
+# Track background worker PIDs
+declare -A worker_pids
 
 notify() { jarvis-discord notify "$1" || true; }
 log() { echo "==> $(date '+%F %T') cloud: $*"; }
 
-mkdir -p "$LANE_DIR"
+# get_cloud_workers reads the current cloud_workers setting (default 3).
+get_cloud_workers() {
+  local n
+  n=$(jarvis-jobs workers 2>/dev/null | sed -n 's/cloud_workers: //p')
+  [[ -z "$n" ]] && n=3
+  echo "$n"
+}
 
-# prepare_checkout puts the lane's checkout at a fresh origin/main.
+# worker_worktree returns the worktree path for worker index n.
+worker_worktree() {
+  echo "${AGENT_CLOUD_CHECKOUT_BASE:-$HOME/ai-agent-build-cloud}-$1"
+}
+
+# worker_lane_dir returns the signal directory for worker index n.
+worker_lane_dir() {
+  echo "$CONF/lanes/cloud-$1"
+}
+
+# prepare_checkout puts worker n's checkout at a fresh origin/main.
 prepare_checkout() {
-  if [[ ! -e "$WT/.git" ]]; then
+  local n="$1"
+  local wt
+  wt=$(worker_worktree "$n")
+
+  if [[ ! -e "$wt/.git" ]]; then
     git -C "$REPO" fetch -q origin || return 1
-    git -C "$REPO" worktree add -q --detach "$WT" origin/main || return 1
+    git -C "$REPO" worktree add -q --detach "$wt" origin/main || return 1
   fi
-  git -C "$WT" fetch -q origin || return 1
-  if [[ -n "$(git -C "$WT" status --porcelain)" ]]; then
-    git -C "$WT" stash push -u -q -m "agent-cloud: left by a previous round $(date -u +%FT%TZ)" || return 1
-    log "stashed leftovers of a previous round in $WT (git stash list)"
+  git -C "$wt" fetch -q origin || return 1
+  if [[ -n "$(git -C "$wt" status --porcelain)" ]]; then
+    git -C "$wt" stash push -u -q -m "agent-cloud: left by worker $n $(date -u +%FT%TZ)" || return 1
+    log "worker $n: stashed leftovers in $wt (git stash list)"
   fi
-  git -C "$WT" checkout -q --detach origin/main
+  git -C "$wt" checkout -q --detach origin/main
 }
 
 job_status() { jarvis-jobs list 2>/dev/null | awk -v id="$1" '$2 == id {print $1}'; }
@@ -72,59 +100,137 @@ credits_out() {
   grep -qi "credit balance is too low" "$DATA/jobs/$1/output.txt" 2>/dev/null
 }
 
-idle_note=""
-idle() {  # $1 = reason; logged once per change, then sleep
-  if [[ "$1" != "$idle_note" ]]; then log "idle: $1"; idle_note="$1"; fi
-  sleep "${2:-$POLL}"
+# worker_loop runs the dispatch loop for worker index n.
+# It exits when cloud_workers < n (the worker is above the limit).
+worker_loop() {
+  local n="$1"
+  local wt lane_dir
+  wt=$(worker_worktree "$n")
+  lane_dir=$(worker_lane_dir "$n")
+
+  mkdir -p "$lane_dir"
+  log "worker $n started (worktree $wt, signals $lane_dir)"
+
+  local idle_note=""
+  idle() {  # $1 = reason; logged once per change, then sleep
+    if [[ "$1" != "$idle_note" ]]; then log "worker $n idle: $1"; idle_note="$1"; fi
+    sleep "${2:-$POLL}"
+  }
+
+  local start_fail_n=0
+  while :; do
+    # Check if this worker is still allowed (cloud_workers >= n)
+    local max_workers
+    max_workers=$(get_cloud_workers)
+    if (( n > max_workers )); then
+      log "worker $n exiting (cloud_workers=$max_workers, this worker is #$n)"
+      return 0
+    fi
+
+    if [[ "${AGENT_LANES:-}" != split ]]; then idle "AGENT_LANES is not split (agent-run takes cloud jobs)" 300; continue; fi
+    if [[ -f "$CONF/no-cloud" ]]; then idle "paid drivers are off ($CONF/no-cloud)" 60; continue; fi
+    if [[ "$(jarvis-jobs fullauto 2>/dev/null || echo off)" != on ]]; then idle "full auto is off" 60; continue; fi
+
+    local next job_id job_title d
+    next=$(jarvis-jobs next -lane cloud 2>/dev/null) || { idle "no ready cloud job"; continue; }
+    job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
+    d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p')
+    [[ "$d" =~ ^(sonnet|opus)$ ]] || d=sonnet
+
+    if ! prepare_checkout "$n"; then idle "worker $n could not prepare $wt" 60; continue; fi
+    idle_note=""
+
+    log "worker $n: job $job_id on $d"
+    rm -f "$lane_dir/restart-signal" "$lane_dir/stop-signal" "$lane_dir/pause-signal"
+    local t0
+    t0=$(date +%s)
+
+    # Run the job with worker index recorded
+    (cd "$wt" && jarvis-jobs run "$job_id" -driver "$d" -round "cloud-$n-$t0" -lane cloud -worker "$n" -auto)
+    local status=$?
+
+    if (( status == 3 )); then
+      # Another cloud round holds the lane marker, or the job needs the
+      # brain and a local round is running: it stays ready.
+      idle "worker $n: job $job_id held (lane busy or brain in use)"
+      continue
+    fi
+
+    local st
+    st=$(job_status "$job_id")
+    log "worker $n: job $job_id $st (exit $status, $(( $(date +%s) - t0 ))s)"
+
+    if (( status != 0 )) && [[ "$st" == claimed || "$st" == running ]]; then
+      # Another worker claimed this job between our pick and our claim:
+      # the store lock made the claim atomic, so we lost the race and the
+      # job is running elsewhere. Re-pick, no backoff, no failure note.
+      log "worker $n: job $job_id taken by another worker; re-picking"
+      continue
+    fi
+
+    if [[ "$st" == failed ]] && credits_out "$job_id"; then
+      touch "$CONF/no-cloud"
+      jarvis-jobs requeue "$job_id" >/dev/null 2>&1 || true
+      notify "Cloud lane: the Anthropic credit balance is too low. Paid drivers are off (touched no-cloud) and ${job_title} is back in the queue. Top up, then: rm $CONF/no-cloud"
+      continue
+    fi
+    if [[ "$st" == failed ]]; then
+      if [[ "$(jarvis-jobs keepgoing 2>/dev/null || echo off)" == on ]]; then
+        jarvis-jobs failnote "$job_id" || true
+      else
+        jarvis-jobs autopause "$job_id" || true
+      fi
+    fi
+
+    # A round that ends within 30 s and leaves the job ready never really
+    # started: back off 30 s, 60 s, ... up to 10 min (as agent-run does).
+    if (( $(date +%s) - t0 < 30 )) && [[ "$st" == ready ]]; then
+      start_fail_n=$((start_fail_n + 1))
+      local backoff=$((30 * start_fail_n))
+      (( backoff > 600 )) && backoff=600
+      log "worker $n: $job_id did not start; retry in ${backoff}s"
+      sleep "$backoff"
+    else
+      start_fail_n=0
+    fi
+  done
 }
 
-start_fail_n=0
+# cleanup_workers kills all background worker processes.
+cleanup_workers() {
+  log "shutting down workers"
+  for pid in "${worker_pids[@]}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+  exit 0
+}
+
+trap cleanup_workers SIGTERM SIGINT
+
+log "agent-cloud starting (multi-worker mode)"
+
+# Supervisor loop: start and monitor workers
 while :; do
-  if [[ "${AGENT_LANES:-}" != split ]]; then idle "AGENT_LANES is not split (agent-run takes cloud jobs)" 300; continue; fi
-  if [[ -f "$CONF/no-cloud" ]]; then idle "paid drivers are off ($CONF/no-cloud)" 60; continue; fi
-  if [[ "$(jarvis-jobs fullauto 2>/dev/null || echo off)" != on ]]; then idle "full auto is off" 60; continue; fi
+  max_workers=$(get_cloud_workers)
+  log "supervisor: cloud_workers=$max_workers"
 
-  next=$(jarvis-jobs next -lane cloud 2>/dev/null) || { idle "no ready cloud job"; continue; }
-  job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
-  d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p')
-  [[ "$d" =~ ^(sonnet|opus)$ ]] || d=sonnet
-  if ! prepare_checkout; then idle "could not prepare $WT" 60; continue; fi
-  idle_note=""
-
-  log "job $job_id on $d"
-  rm -f "$LANE_DIR/restart-signal" "$LANE_DIR/stop-signal" "$LANE_DIR/pause-signal"
-  t0=$(date +%s)
-  (cd "$WT" && jarvis-jobs run "$job_id" -driver "$d" -round "cloud-$t0" -lane cloud -auto); status=$?
-  if (( status == 3 )); then
-    # Another cloud round holds the lane marker, or the job needs the
-    # brain and a local round is running: it stays ready.
-    idle "$job_id held (lane busy or brain in use)"
-    continue
-  fi
-  st=$(job_status "$job_id")
-  log "job $job_id $st (exit $status, $(( $(date +%s) - t0 ))s)"
-
-  if [[ "$st" == failed ]] && credits_out "$job_id"; then
-    touch "$CONF/no-cloud"
-    jarvis-jobs requeue "$job_id" >/dev/null 2>&1 || true
-    notify "Cloud lane: the Anthropic credit balance is too low. Paid drivers are off (touched no-cloud) and ${job_title} is back in the queue. Top up, then: rm $CONF/no-cloud"
-    continue
-  fi
-  if [[ "$st" == failed ]]; then
-    if [[ "$(jarvis-jobs keepgoing 2>/dev/null || echo off)" == on ]]; then
-      jarvis-jobs failnote "$job_id" || true
-    else
-      jarvis-jobs autopause "$job_id" || true
+  # Start workers 1..max_workers that aren't already running
+  for i in $(seq 1 "$max_workers"); do
+    if [[ -z "${worker_pids[$i]:-}" ]] || ! kill -0 "${worker_pids[$i]}" 2>/dev/null; then
+      log "supervisor: starting worker $i"
+      worker_loop "$i" &
+      worker_pids[$i]=$!
     fi
-  fi
-  # A round that ends within 30 s and leaves the job ready never really
-  # started: back off 30 s, 60 s, ... up to 10 min (as agent-run does).
-  if (( $(date +%s) - t0 < 30 )) && [[ "$st" == ready ]]; then
-    start_fail_n=$((start_fail_n + 1))
-    backoff=$((30 * start_fail_n)); (( backoff > 600 )) && backoff=600
-    log "$job_id did not start; retry in ${backoff}s"
-    sleep "$backoff"
-  else
-    start_fail_n=0
-  fi
+  done
+
+  # Check for workers that are running but above max_workers
+  # (they'll exit after their current round)
+  for i in "${!worker_pids[@]}"; do
+    if (( i > max_workers )); then
+      log "supervisor: worker $i is above cloud_workers=$max_workers; it will exit after its current round"
+    fi
+  done
+
+  # Monitor workers and restart if they die unexpectedly
+  sleep 10
 done

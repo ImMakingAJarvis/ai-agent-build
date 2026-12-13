@@ -137,3 +137,52 @@ at once; plane-bridge delivers it (ELR-69). `--sync` waits for Plane.
 - Several **WBD** cards were left in Backlog although the work merged
   long ago (state write-back predates C1); they are being tidied to
   Done by hand.
+
+## pf-6 end-to-end check (2026-12-12)
+
+Ran on the live box against the deployed (main-era) code. The box's
+dashboard/plane-sync images predate pf-3 (#421) and pf-5 (#422), so the
+upload-side criteria could only be checked against the code, not the
+upgraded flow; the Plane → queue side was checked live.
+
+### Verified live (Plane → queue, on main)
+
+- **Hand-made card → Ready → exactly one job.** A card made by hand on
+  Plane and moved to **Ready** produced exactly one job,
+  `plane-run_task-<item-id>` (deterministic id; `jarvis-jobs` store count
+  = 1). The card needs the default split executor when it carries no
+  `model:` label — the bridge logs "run card uses the default split
+  executor" and queues it anyway.
+- **A Ready card is only queued if it has a parent.** A standalone
+  top-level Ready card is *not* queued — `bridge.go evaluate()` gates the
+  schedule on `item.Parent != ""`. The hand-made-card recipe is a
+  **sub-item under an epic**, not a top-level item. (First attempt used a
+  top-level card and correctly produced no job; re-parenting it under an
+  existing item queued it on the next catch-up.)
+- **No duplicate after a `plane-bridge` restart.** Restarted the bridge
+  (new PID, start-up catch-up ran); the job was **not** duplicated — the
+  deterministic id makes the re-trigger a no-op. Store count stayed 1.
+- **Loop guard (bot actor).** A card created with the bot API key is
+  ignored by the bridge (`isBot()` drops events whose actor is the bot),
+  so it never queues. The hand-made card must be created by a non-bot
+  (admin) identity.
+- **Cadence.** Catch-up runs every 5 min (`X9:55`); Plane webhooks are
+  also live (real-time `published schedule event` lines observed). Both
+  paths converge on the same deterministic job id, so neither double-books.
+
+### Blocked on #421 + #422 (upload side, not deployed yet)
+
+These are the pf-3 / pf-5 behaviours and cannot pass on the current box:
+
+- *Upload creates the epic + plan job internally* (pf-5) — on main the
+  upload only ingests the plan job; an LLM round files the epic on Plane.
+- *Planner runs with the default planner* (pf-3) — on main the recipe
+  hard-codes `jarvis-bot2`.
+- *Tasks internal first, then on Plane with the policy's executor*
+  (pf-5 + pf-4) — on main planworker creates Plane sub-items directly.
+- *Live planner execution + task creation* additionally needs the plan
+  job to run in a brain round; with "skip the test jobs" that is left to
+  a follow-up round once the above are deployed.
+
+Nathan was asked (Discord) whether to merge #421+#422 and run the full
+check, or document on main; the check above is the main-side result.

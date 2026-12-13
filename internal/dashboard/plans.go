@@ -24,7 +24,9 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planeassign"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 )
 
 const (
@@ -144,6 +146,19 @@ func (ps *plansState) handlePlanUpload(s *Server, w http.ResponseWriter, r *http
 		priority = n
 	}
 
+	// The plan job's planner and effort come from the plan-flow settings
+	// (pf-3): the default planner's registry id maps to its Plane member;
+	// an id with no member falls back to the local bot.
+	cfg, err := settings.Load(s.settingsPath)
+	if err != nil {
+		http.Error(w, "plan-flow settings unavailable: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	plannerEmail, ok := planeassign.EmailForModel(cfg.DefaultPlanner)
+	if !ok {
+		plannerEmail = planeassign.QwenEmail
+	}
+
 	planID := fmt.Sprintf("plan-%s-%d", planSlug(name), time.Now().Unix())
 
 	st, err := s.openAgentJobStore()
@@ -182,7 +197,7 @@ func (ps *plansState) handlePlanUpload(s *Server, w http.ResponseWriter, r *http
 		return
 	}
 
-	instructions := planJobInstructions(planID, title, path, name, n)
+	instructions := planJobInstructions(planID, title, path, name, n, plannerEmail)
 	added, err := st.Ingest(agentjob.Spec{
 		ID:              planID,
 		Title:           "Plan: " + title,
@@ -191,7 +206,7 @@ func (ps *plansState) handlePlanUpload(s *Server, w http.ResponseWriter, r *http
 		Source:          "plan",
 		Class:           class,
 		Priority:        priority,
-		ReasoningEffort: queue.CanonicalEffort("high", "coding"),
+		ReasoningEffort: queue.CanonicalEffort(cfg.PlannerEffort, "coding"),
 	})
 	if err != nil {
 		os.RemoveAll(planDir)
@@ -306,8 +321,14 @@ func (ps *plansState) list(s *Server) ([]planInfo, error) {
 }
 
 // planJobInstructions is the body of a plan job: the recipe for the worker's
-// round, which turns the uploaded plan into jobs on the queue.
-func planJobInstructions(planID, title, path, name string, size int64) string {
+// round, which turns the uploaded plan into jobs on the queue. plannerEmail
+// is the Plane member the planning card is assigned to (the plan-flow
+// settings' default planner, pf-3).
+func planJobInstructions(planID, title, path, name string, size int64, plannerEmail string) string {
+	plannerBot := plannerEmail
+	if i := strings.Index(plannerEmail, "@"); i > 0 {
+		plannerBot = plannerEmail[:i]
+	}
 	return fmt.Sprintf(`A plan file was uploaded from the dashboard. File it on the Plane board and stop. Do not break it into jobs yourself. A second planning pass, run by whoever the card is assigned to, does that.
 
 Plan: %s
@@ -326,29 +347,29 @@ Plan file: %s
 2. Create the Plane project and its planning card. Flags go before the title.
    Pick a short identifier (letters and digits, e.g. the first letters of the title):
 
-       plane-epic create "<title>" --identifier <IDENT> 
+       plane-epic create "<title>" --identifier <IDENT>
 
    plane-epic prints the planning card's display id (<IDENT>-1) and adds
    every workspace member to the project.
 3. Put the whole plan into that card, assign the planner, and move the
    card to Planning. Planning plus that assignee is what schedules the
-   planning job. The default planner is Opus (opus-bot, claude-opus-5-5 —
-   Nathan, 2026-12-12); do not assign jarvis-bot2 to plan.
+   planning job. The planner is %s — the dashboard's plan-flow default
+   (Settings, default planner).
 
        jarvis-board describe <IDENT>-1 < %s
-       jarvis-board assign <IDENT>-1 opus-bot@nathan.homes
+       jarvis-board assign <IDENT>-1 %s
        jarvis-board state <IDENT>-1 Planning "filed the uploaded plan"
 
    Only if Nathan's plan asks for another planner, assign that user
    instead: fable-bot@nathan.homes, sonnet-bot@nathan.homes or
    haiku-bot@nathan.homes.
 4. Notify Nathan with the board link from plane-epic's output:
-       jarvis-discord notify "Plan %s: filed as <IDENT>-1, state Planning, assigned to opus-bot"
+       jarvis-discord notify "Plan %s: filed as <IDENT>-1, state Planning, assigned to %s"
 5. This job makes no code change and opens no PR. Do not create queue
    jobs and do not create the task cards. The planning job does that:
-   it assigns those tasks to jarvis-bot2 (the local model, qwen4-35b-a3b),
+   it assigns those tasks to the default executor (the local model),
    sets them Ready, and marks this planning card Done.`,
-		title, planID, path, name, size, path, title)
+		title, planID, path, name, size, plannerEmail, path, plannerEmail, title, plannerBot)
 }
 
 // planSlug turns a file name into a short lowercase slug for the plan job
