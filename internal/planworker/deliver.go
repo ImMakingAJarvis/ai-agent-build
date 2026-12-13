@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"log"
 	"strings"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/placement"
@@ -32,6 +33,10 @@ type Deliverer struct {
 	// Registry is the loaded model registry: a task's executor model must
 	// be an enabled executor for delivery to accept it.
 	Registry *registry.File
+	// Policy, when set, decides each task's executor: a task without a
+	// cloud tag gets DefaultExecutor and a tagged one CloudExecutor,
+	// whatever the model wrote. Nil leaves the model's choice as is.
+	Policy *ExecutorPolicy
 }
 
 // Deliver publishes one create event per task in res's plan for job's
@@ -53,14 +58,25 @@ func (d *Deliverer) Deliver(ctx context.Context, job *Job, res *Result) error {
 	if len(res.Tasks.Tasks) == 0 {
 		return fmt.Errorf("plan job %s: plan has no tasks to deliver", msgID(job))
 	}
-	for _, t := range res.Tasks.Tasks {
+	tasks := append([]Task(nil), res.Tasks.Tasks...)
+	for i := range tasks {
+		t := &tasks[i]
+		if d.Policy == nil || t.Capability != "" {
+			continue
+		}
+		if want := d.Policy.Resolve(*t); want != t.ExecutorModel {
+			log.Printf("planworker: task %q executor %q overridden to %q by policy", t.ID, t.ExecutorModel, want)
+			t.ExecutorModel = want
+		}
+	}
+	for _, t := range tasks {
 		if !d.enabledExecutor(t.ExecutorModel) {
 			return fmt.Errorf("task %q: executor model %s is not an enabled executor in the registry", t.ID, t.ExecutorModel)
 		}
 	}
 	planID := "plane-" + job.Trigger + "-" + job.Item.ID
 	epicID := job.Item.ID
-	for _, t := range res.Tasks.Tasks {
+	for _, t := range tasks {
 		err := d.Events.PublishPlaneTask(ctx, planetask.Event{
 			Action:      planetask.ActionCreate,
 			PlanID:      planID,

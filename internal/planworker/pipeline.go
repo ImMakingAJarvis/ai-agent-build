@@ -48,6 +48,8 @@ type Pipeline struct {
 	registry *registry.File
 	catalog  *catalog.File
 	repoRoot string
+	// Policy decides which executor the decompose prompt names.
+	Policy ExecutorPolicy
 
 	// Reviewer is the "different model" for the review step, if one is
 	// available (PLAN.md: "a different model if available, e.g. cloud
@@ -68,6 +70,7 @@ func NewPipeline(dir, repoRoot string, reg *registry.File, cat *catalog.File) (*
 		registry: reg,
 		catalog:  cat,
 		repoRoot: repoRoot,
+		Policy:   DefaultExecutorPolicy(),
 	}
 	for _, name := range []string{"plan.md", "decompose.md", "review.md"} {
 		data, err := os.ReadFile(filepath.Join(dir, name))
@@ -135,7 +138,7 @@ func (p *Pipeline) decompose(ctx context.Context, model Model, job *Job, planDoc
 		"EPIC_TITLE":      job.Item.Name,
 		"EPIC_ID":         job.Item.ID,
 		"PLAN":            planDoc,
-		"EXECUTOR_MODELS": p.executorModels(),
+		"EXECUTOR_MODELS": p.Policy.Text(),
 		"CAPABILITIES":    p.catalogCapabilities(),
 	})
 
@@ -212,23 +215,6 @@ func (p *Pipeline) chat(ctx context.Context, m Model, prompt string) (string, er
 		return "", err
 	}
 	return out, nil
-}
-
-// executorModels lists the enabled executor model ids for the decompose
-// prompt, so the suggested executor_model is a real registry id.
-func (p *Pipeline) executorModels() string {
-	if p.registry == nil {
-		return "(none configured)"
-	}
-	exec, err := p.registry.ByRole("executor")
-	if err != nil || len(exec) == 0 {
-		return "(none configured)"
-	}
-	ids := make([]string, 0, len(exec))
-	for _, m := range exec {
-		ids = append(ids, m.ID)
-	}
-	return strings.Join(ids, ", ")
 }
 
 // catalogCapabilities renders the capability catalog for the decompose
