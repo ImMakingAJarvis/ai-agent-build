@@ -32,7 +32,7 @@ func TestRefresh(t *testing.T) {
 	}
 
 	// Same for a claimed job.
-	if _, err := s.Claim("j1", "r1", "driver"); err != nil {
+	if _, err := s.Claim("j1", "r1", "driver", 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Refresh(spec); err == nil {
@@ -129,7 +129,7 @@ func TestEdit(t *testing.T) {
 		t.Fatal("empty edit: want error")
 	}
 	// A not-ready job is refused.
-	if _, err := s.Claim("e1", "r1", "driver"); err != nil {
+	if _, err := s.Claim("e1", "r1", "driver", 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Edit("e1", "x", "y"); err == nil || !strings.Contains(err.Error(), "not ready") {

@@ -43,7 +43,7 @@ func addRunning(t *testing.T, s *agentjob.Store, id string) {
 	if _, err := s.Ingest(agentjob.Spec{ID: id, Title: id}); err != nil {
 		t.Fatalf("ingest %s: %v", id, err)
 	}
-	if _, err := s.Claim(id, "r1", "local"); err != nil {
+	if _, err := s.Claim(id, "r1", "local", 0); err != nil {
 		t.Fatalf("claim %s: %v", id, err)
 	}
 	if err := s.SetStatus(id, agentjob.State{Status: agentjob.Running}); err != nil {
