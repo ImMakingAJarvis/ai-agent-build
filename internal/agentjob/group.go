@@ -37,12 +37,11 @@ func (sp Spec) Group() string {
 	return sp.ID
 }
 
-// settingsDir is where the queue's own settings live, next to the jobs
-// (plan pq-2): served.json (last claim time per group) and
+// The queue's own pq-2 settings live in settingsDir (settings.go, card
+// pq-1), next to the jobs: served.json (last claim time per group) and
 // per_epic_parallel.json (the group cap). Separate from the dashboard's
 // <dataDir>/settings.json (internal/settings): the store stays
 // self-contained per the card.
-func (s *Store) settingsDir() string { return filepath.Join(s.dir, "settings") }
 func (s *Store) servedPath() string  { return filepath.Join(s.settingsDir(), "served.json") }
 func (s *Store) perEpicPath() string { return filepath.Join(s.settingsDir(), "per_epic_parallel.json") }
 

@@ -352,6 +352,12 @@ type State struct {
 	// the default agent-run lane, "cloud" for scripts/agent-cloud). Stop
 	// signals for a running job go to its lane's signal directory.
 	Lane string `json:"lane,omitempty"`
+	// Worker is the worker index (1..N) within a multi-worker lane. The
+	// cloud lane runs up to cloud_workers parallel loops; each records its
+	// index here so the dashboard Stop button and the NoBrakes marker can
+	// target one worker without affecting the others. 0 = single-worker
+	// lane (agent-run, or cloud with cloud_workers=1).
+	Worker int `json:"worker,omitempty"`
 
 	// ELR M1.2a — runtime fields. All optional: a state file written before
 	// they existed loads with them zero.
@@ -1105,7 +1111,7 @@ func (s *Store) PhotoReady() ([]Job, error) {
 
 // Claim marks a ready job as claimed by this process. It fails if the job
 // is not ready, which is what stops two runners taking the same job.
-func (s *Store) Claim(id, round, driver string) (Job, error) {
+func (s *Store) Claim(id, round, driver string, worker int) (Job, error) {
 	lock, err := os.OpenFile(filepath.Join(s.JobDir(id), "lock"), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return Job{}, err
@@ -1127,7 +1133,7 @@ func (s *Store) Claim(id, round, driver string) (Job, error) {
 		return j, fmt.Errorf("job %s is %s, not ready", id, j.Status)
 	}
 	j.State = State{Status: Claimed, RanWith: driver, Round: round, PID: os.Getpid(),
-		ClaimedAt: time.Now().UTC().Format(time.RFC3339)}
+		ClaimedAt: time.Now().UTC().Format(time.RFC3339), Worker: worker}
 	if err := s.setState(id, j.State); err != nil {
 		return j, err
 	}

@@ -15,7 +15,7 @@ import (
 // so yield has a running round to park.
 func setRunningJob(t *testing.T, s *agentjob.Store, id string) {
 	t.Helper()
-	j, err := s.Claim(id, "r1", "local")
+	j, err := s.Claim(id, "r1", "local", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

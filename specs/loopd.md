@@ -1110,8 +1110,10 @@ reason.
 - Runtime hold marker (card ELR-116, M4.5a): while the daemon has
   unfinished work it leaves `<store>/runtime.hold` (or the file at
   `$JARVIS_RUNTIME_HOLD_FILE`, when set) — `Loop.syncHold` writes it
-  after every pass, on while any loop job is ready, claimed, running or
-  waiting (not paused, not terminal), off otherwise. The marker holds
+  after every pass, on while any loop job is ready, claimed or running,
+  off otherwise. A waiting job (parked on a child, an operation or an
+  approval) does not hold — it does not touch slot 0 until it wakes to
+  ready, and the next pass turns the marker back on. The marker holds
   only together with `loop.lock`: `agentjob.RuntimeHold` is true exactly
   when the marker exists AND the non-blocking probe finds `loop.lock`
   held, so a marker a crashed daemon left behind is no hold (the kernel
@@ -1467,6 +1469,15 @@ ignored. Never print the key.
 
 ## Failure modes
 
+- agent-run starved behind parked loop jobs (2026-12-12, ~18:47 to
+  the fix). Two loopctl benchmark jobs from that morning each had a fix
+  side-task parked `waiting` on a `read_file` op stuck in
+  `awaiting_approval` (no one approves); the hold counted waiting jobs,
+  so `runtime.hold` stayed on and `jarvis-jobs next` skipped every local
+  job ("the loop runtime has unfinished tasks") while agent-run logged
+  "queue empty, idle-polling". Fixed: only ready, claimed and running
+  loop jobs hold. Check: `jarvis-jobs next` prints no such skip while
+  loop jobs are only waiting.
 - Every loop job stuck and agent-run starved (2026-12-12, ~13:10 to the
   fix). The iGPU engine (`review_model: igpu`) runs without
   `--slot-save-path`, so `POST /slots/0` answered 501 while the

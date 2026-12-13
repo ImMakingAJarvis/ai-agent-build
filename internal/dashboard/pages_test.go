@@ -111,3 +111,98 @@ func TestWaitStatusText(t *testing.T) {
 	}
 }
 
+// TestSettingsPage renders GET /settings (pf-2, the plan-flow upgrades):
+// 200, one dropdown option per enabled planner model, no option for a
+// disabled one, and the save form posting to the pf-1 API.
+func TestSettingsPage(t *testing.T) {
+	s := newTestServer(t)
+	doc := `models:
+  - id: planner-one
+    display_name: Planner One
+    location: cloud
+    engine: anthropic
+    endpoint: https://example.test/v1
+    roles: [planner]
+    context_tokens: 1024
+    vram_gb: 0
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: cloud
+    fallback_location: none
+  - id: planner-two
+    display_name: Planner Two
+    location: cloud
+    engine: openai-compatible
+    endpoint: https://example.test/v1
+    roles: [planner, executor]
+    context_tokens: 1024
+    vram_gb: 0
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: cloud
+    fallback_location: none
+  - id: planner-off
+    display_name: Planner Off
+    location: local
+    engine: ollama
+    endpoint: http://localhost:11434/v1
+    roles: [planner, executor]
+    context_tokens: 1024
+    vram_gb: 4
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: false
+    home_location: gpu
+    fallback_location: cpu
+`
+	path := filepath.Join(t.TempDir(), "models.yaml")
+	if err := os.WriteFile(path, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.modelsPath = path
+
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, httptest.NewRequest("GET", "/settings", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %.300s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	for _, id := range []string{"planner-one", "planner-two"} {
+		if !strings.Contains(body, `value="`+id+`"`) {
+			t.Errorf("page has no option for enabled planner %q", id)
+		}
+	}
+	if strings.Contains(body, "planner-off") {
+		t.Error("page offers the disabled planner planner-off")
+	}
+	// The form and its save target, plus the shared nav like every page.
+	for _, want := range []string{
+		`id="settings-form"`, `id="f-planner"`, `id="f-executor"`,
+		`id="f-cloud"`, `id="f-tags"`, `id="f-effort"`,
+		`fetch("/api/settings"`, `method: "PUT"`, `class="sitenav"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing %q", want)
+		}
+	}
+}
+
+// TestSettingsPageUnreadableRegistry: a registry that cannot be read
+// does not take the page down — it answers 200 with a banner saying so.
+func TestSettingsPageUnreadableRegistry(t *testing.T) {
+	s := newTestServer(t)
+	s.modelsPath = filepath.Join(t.TempDir(), "missing", "models.yaml")
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, httptest.NewRequest("GET", "/settings", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %.300s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "Model registry unavailable") {
+		t.Errorf("page lacks the registry banner: %.300s", w.Body.String())
+	}
+}

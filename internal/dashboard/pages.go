@@ -1,10 +1,14 @@
 package dashboard
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 )
 
 // First-paint page size for unbounded dashboard lists.
@@ -151,4 +155,106 @@ func agentLess(a, b agentjob.Job) bool {
 		return a.StartedAt > b.StartedAt
 	}
 	return a.ID < b.ID
+}
+
+// settingsPageData is the template data for GET /settings (pf-2, the
+// plan-flow upgrades): the plan-flow defaults form. The dropdown
+// options are the enabled registry models with each field's role, read
+// per request; Current is the saved document the form preselects.
+type settingsPageData struct {
+	Planners    []modelOption // enabled registry models, planner role
+	Executors   []modelOption // enabled registry models, executor role
+	Clouds      []modelOption // enabled cloud models, executor role
+	Efforts     []string      // settings.Efforts, in order
+	Current     settings.Settings
+	TagsText    string // Current.CloudTags joined with ", " for the text box
+	RegistryErr string // non-empty when the registry could not be read
+	LoadErr     string // non-empty when the settings file could not be parsed
+}
+
+// handleSettingsPage renders GET /settings: the plan-flow defaults form
+// (pf-2). Saving posts the form to PUT /api/settings (pf-1), which
+// validates the document against the same registry. A broken registry or
+// a corrupt settings file does not take the page down: it renders with
+// a banner and whatever the other store still offers.
+func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
+	data := settingsPageData{Efforts: settings.Efforts}
+	st, err := settings.Load(s.settingsPath)
+	if err != nil {
+		data.LoadErr = err.Error()
+		st = settings.Default()
+	}
+	data.Current = st
+	data.TagsText = strings.Join(st.CloudTags, ", ")
+
+	reg, err := registry.Load(s.modelsPath)
+	if err != nil {
+		data.RegistryErr = err.Error()
+	} else {
+		data.Planners = roleOptions(reg, "planner", st.DefaultPlanner)
+		data.Executors = roleOptions(reg, "executor", st.DefaultExecutor)
+		data.Clouds = cloudExecutorOptions(reg, st.CloudExecutor)
+	}
+	s.renderPage(w, "settings.html", data)
+}
+
+// roleOptions lists the enabled registry models with role as dropdown
+// options, in file order. The saved value is appended when it is no
+// longer offered (disabled or removed since it was saved) so re-saving
+// the untouched form round-trips the current document — and the PUT's
+// 400 names the problem — instead of silently switching to the first
+// option.
+func roleOptions(reg *registry.File, role, current string) []modelOption {
+	models, err := reg.ByRole(role)
+	if err != nil {
+		return nil // ByRole only errors on an unknown role; both callers pass constants
+	}
+	opts := make([]modelOption, 0, len(models)+1)
+	for _, m := range models {
+		opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
+	}
+	return withCurrent(opts, reg, current)
+}
+
+// cloudExecutorOptions is roleOptions narrowed to location cloud: the
+// cloud executor is what the task policy (pf-4) falls back to when a
+// task must not run on a local model, so a local model is not offered.
+func cloudExecutorOptions(reg *registry.File, current string) []modelOption {
+	models, err := reg.ByRole("executor")
+	if err != nil {
+		return nil
+	}
+	var opts []modelOption
+	for _, m := range models {
+		if m.Location == "cloud" {
+			opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
+		}
+	}
+	return withCurrent(opts, reg, current)
+}
+
+// withCurrent appends current to opts when no option carries it, so a
+// saved value the registry no longer offers stays visible (and
+// round-trippable) on the form.
+func withCurrent(opts []modelOption, reg *registry.File, current string) []modelOption {
+	if current == "" {
+		return opts
+	}
+	for _, o := range opts {
+		if o.Value == current {
+			return opts
+		}
+	}
+	label := current + " — currently set, not offered"
+	if m, ok := reg.Get(current); ok {
+		label = modelLabel(m) + " — currently set, not offered"
+	}
+	return append(opts, modelOption{Value: current, Label: label})
+}
+
+// modelLabel renders one registry model for a dropdown: the display
+// name first, the id next to it — the owner cross-references ids from
+// job specs and logs.
+func modelLabel(m registry.Model) string {
+	return fmt.Sprintf("%s (%s)", m.DisplayName, m.ID)
 }

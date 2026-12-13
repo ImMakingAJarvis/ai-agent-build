@@ -646,6 +646,9 @@ func (s *Server) routes() http.Handler {
 	// the body against the model registry, saves and returns it.
 	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
 	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
+	// The settings page (pf-2): the plan-flow defaults form, whose Save
+	// posts to PUT /api/settings above.
+	mux.HandleFunc("GET /settings", s.handleSettingsPage)
 
 	// Photo pipeline for the gallery page (the art service's page, on its
 	// own origin): expand a basic prompt with the thinking mind, and queue

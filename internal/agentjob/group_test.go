@@ -62,7 +62,7 @@ func TestPickAlternatesTwoGroups(t *testing.T) {
 		if j == nil || j.ID != w {
 			t.Fatalf("pick %d: want %s, got %v", i, w, j)
 		}
-		if _, err := s.Claim(j.ID, "r", "local"); err != nil {
+		if _, err := s.Claim(j.ID, "r", "local", 0); err != nil {
 			t.Fatal(err)
 		}
 		// Stamp the clock by hand: after each claim, the just-claimed
@@ -225,7 +225,7 @@ func TestNotBeforeHonouredAndCleared(t *testing.T) {
 		t.Fatalf("want a-1 after clear, got %v (err %v)", pick, err)
 	}
 	// MarkBackoff on a non-ready job is a no-op.
-	if _, err := s.Claim("b-1", "r", "local"); err != nil {
+	if _, err := s.Claim("b-1", "r", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.MarkBackoff("b-1", "game-hold", now); err != nil {
@@ -250,7 +250,7 @@ func TestOneOffsEachOwnGroup(t *testing.T) {
 	if err != nil || j == nil || j.ID != "fix-login" {
 		t.Fatalf("want fix-login, got %v (err %v)", j, err)
 	}
-	if _, err := s.Claim(j.ID, "r", "local"); err != nil {
+	if _, err := s.Claim(j.ID, "r", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	// fix-login's group is served; manual-task (never served) is next —
@@ -277,7 +277,7 @@ func TestClaimRecordsServed(t *testing.T) {
 	s := newStore(t)
 	ingest(t, s, Spec{ID: "livekit-1"})
 	before := time.Now().UTC()
-	if _, err := s.Claim("livekit-1", "r", "local"); err != nil {
+	if _, err := s.Claim("livekit-1", "r", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	served, err := s.ServedTimes()
