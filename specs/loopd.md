@@ -256,8 +256,9 @@ reason.
 - Overview and waiting pages (ELR-125, M4.8b), behind the same Guard,
   served from `runtime/api.overview.go` and the store's
   `internal/agentjob.waiting.go` (`Store.ListReadyLoop(limit)`: the
-  ready DriverLoop jobs in NextLoop order — Recover + SweepDeps + the
-  List band/priority walk, dependencies done — at most `limit`;
+  ready DriverLoop jobs in NextLoop order — Recover + SweepDeps, then
+  the grouped pick's order (plan pq-2: band, priority, then
+  least-recently-served epic), dependencies done — at most `limit`;
   `Store.WaitingJobs()`: the jobs with status waiting):
   - `GET /v1/overview` answers the overview page in one object:
     `{"slots":[{"slot":n,"job":id}],"waiting":
@@ -1134,8 +1135,10 @@ reason.
   a consumer that dies is restarted by the next call, so a broker
   hiccup cannot leave a task without its results.
 - Picker split (card ELR-112, M4.4b): the daemon picks its own jobs with
-  `Store.NextLoop` — the same Recover + SweepDeps + ready/dependencies-done
-  walk as `NextExcluding`, restricted to jobs whose spec driver is
+  `Store.NextLoop` — the same Recover + SweepDeps + grouped ready walk as
+  `NextExcluding` (plan pq-2: epic heads, round-robin by
+  least-recently-served group, per-epic cap, `not_before` back-off),
+  restricted to jobs whose spec driver is
   `loop`. `NextExcluding` (what `jarvis-jobs next` / agent-run poll)
   skips exactly those jobs, so one job can never be offered to both
   runtimes; a skipped loop job stays `ready` for the daemon.
