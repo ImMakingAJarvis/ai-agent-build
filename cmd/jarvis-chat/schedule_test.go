@@ -487,3 +487,28 @@ func TestParseScheduleLeavesProseAlone(t *testing.T) {
 		t.Fatalf("prose was read as a schedule block: %q", text)
 	}
 }
+
+// TestNoTestTouchesRealStoreOrLog: with JARVIS_DATA_DIR and
+// JARVIS_NOTES_DIR unset (as TestParseScheduleBareBlock ran), scheduling
+// and logging must leave $HOME alone. On 2026-12-12 they did not, and
+// every `go test ./...` on the box queued a real "fix login" job.
+func TestNoTestTouchesRealStoreOrLog(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("JARVIS_DATA_DIR", "") // registers the restore
+	t.Setenv("JARVIS_NOTES_DIR", "")
+	os.Unsetenv("JARVIS_DATA_DIR")
+	os.Unsetenv("JARVIS_NOTES_DIR")
+	applySchedule("Sure.\ntitle: leak probe\ninstructions: nothing\n", chat.Incoming{ChannelID: "c", MessageID: "m"})
+	logConversation("leak probe", "ok")
+	var hits []string
+	filepath.Walk(home, func(p string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() {
+			hits = append(hits, p)
+		}
+		return nil
+	})
+	if len(hits) != 0 {
+		t.Fatalf("test wrote into $HOME: %v", hits)
+	}
+}

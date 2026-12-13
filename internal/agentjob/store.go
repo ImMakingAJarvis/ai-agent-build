@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
@@ -367,15 +369,41 @@ type Job struct {
 type Store struct{ dir string }
 
 // DataDir returns JARVIS_DATA_DIR or ~/.local/share/jarvis.
+//
+// Inside a test binary with JARVIS_DATA_DIR unset it returns a private
+// temp dir instead, never the real store: on 2026-12-12 a jarvis-chat
+// test enqueued a real "fix login" job on every `go test ./...` run on
+// the box, and each worker that picked it up ran the tests again — an
+// endless loop of login jobs.
 func DataDir() string {
 	if d := os.Getenv("JARVIS_DATA_DIR"); d != "" {
 		return d
+	}
+	if testing.Testing() {
+		return testDataDir()
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = "/home/agent"
 	}
 	return filepath.Join(home, ".local", "share", "jarvis")
+}
+
+var (
+	testDirOnce sync.Once
+	testDir     string
+)
+
+// testDataDir is the per-process stand-in for the store in test binaries.
+func testDataDir() string {
+	testDirOnce.Do(func() {
+		d, err := os.MkdirTemp("", "agentjob-test-*")
+		if err != nil {
+			d = filepath.Join(os.TempDir(), fmt.Sprintf("agentjob-test-%d", os.Getpid()))
+		}
+		testDir = d
+	})
+	return testDir
 }
 
 // Open creates the store under dir.
