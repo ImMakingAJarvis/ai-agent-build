@@ -1,7 +1,7 @@
 # system — durable facts about this machine / stack
 # One fact per line: `- <UTC ts> <fact>`. Update when a fact changes.
 
-- 2026-10-28T03:23Z Machine: Ubuntu 26.04.1 LTS, glibc 2.43, kernel 7.0.0-38-generic; RTX 4090 (24 GB), 128 GB RAM. Runs as user `agent` (passwordless sudo for system changes).
+- 2026-10-28T03:23Z Machine: Ubuntu 26.04.1 LTS, glibc 2.43, kernel 7.0.0-38-generic; RTX 4090 (24 GB), 128 GB RAM. Runs as user `agent` (passwordless sudo for system changes). (updated 2026-12: kernel is now 7.0.0-42-generic)
 - 2026-10-28T03:23Z The stack is containerized with docker compose (PR #83): one `docker-compose.yml` at the repo root, started by a boot unit. Full service list + health checks in `docs/services.md`.
 - 2026-10-28T03:23Z Local brain = llama.cpp server in the `jarvis-engine` container on `127.0.0.1:11434` (serves the `jarvis-brain` model). Model is Qwen3.8 27B Q4_K_M, 128K context, ~48 tok/s, ~18.5/24.5 GB VRAM (details: `docs/local-brain.md`). No separate coder model for now.
 - 2026-10-28T03:23Z Jarvis Memory Service = `jarvis-memory` container on `127.0.0.1:8101`. Local vector DB (SQLite + all-MiniLM-L6-v2 ONNX). DB at `~/.local/share/jarvis/memory/memory.db`. Re-scan every 15 min (compose container `jarvis-memory-reindex`; was the `jarvis-memory-reindex.timer` unit). Sources: `job`, `jobs`, `kanban`, `queue`, `repo-doc`.
@@ -75,7 +75,7 @@
 - 2026-11-05T16:33Z brain engine (llama.cpp :11434) has NO image support (no mmproj): any job whose agent Reads/views a .png/.jpg 500s with 'image input is not supported' — recurring, ~5 jobs hit it (e.g. chat-1793834731-6904, chat-1793743290-cc0a, chat-1793507525-fb6d, plan-jarvis-model-downloader-2/3). Fix = load an mmproj on the engine.
 - 2026-11-05T21:53Z jarvis-watchdog.service (User=agent) is live: probes brain :11434 / iGPU :11435 / engine+rabbitmq+worker containers / agent-run 'failed' state; restarts dead ones, 3/hour cap then Discord escalation; 'jarvis-watchdog maintain <dur>' opens a TTL window that suppresses brain restarts (bench jobs must call it before stopping the engine); log: ~/.local/state/jarvis/watchdog.log; state: ~/.local/state/jarvis/watchdog/ (agent.log byte offset). Gotcha: llama.cpp brain needs minutes to load — an active-but-not-serving unit gets a 10-min grace before restart.
 - 2026-11-05T21:53Z Known corruption case: 0-byte mqtt_retained_*.dets in the rabbitmq_data volume makes RabbitMQ crash-loop with 'not_a_dets_file' (took down jarvis-worker/jarvis-ha 28h on 2026-11-04). Fix: back up + remove the 0-byte dets, docker restart jarvis-rabbitmq (backup from that incident: /var/lib/jarvis/backups/rabbitmq-dets-20261105/). Watchdog escalates persistent rabbitmq crash loops with this pointer.
-- 2026-11-05T21:53Z DUAL BRAIN DEPLOYMENT (unresolved, needs Nathan's call, doc §4): host 127.0.0.1:11434 is served by the systemd jarvis-engine unit since 23:18 Nov 4, while the compose jarvis-engine container is a zombie (Up, no network, ~3GB VRAM) so engine:11434 is unresolvable in-stack — worker model-info polls fail, chat/ha/voice LLM calls to engine:11434 fail (chat's iGPU fallback only triggers while a job is running, so Discord chat LLM is dark when the queue is idle). Options: A) compose container canonical (stop+mask unit, compose up -d engine when no round runs), or B) unit canonical (retire compose engine, containers use host.docker.internal:11434, unit binds 0.0.0.0). Watchdog escalates this state, never auto-heals it.
+- 2026-11-05T21:53Z DUAL BRAIN DEPLOYMENT (unresolved, needs Nathan's call, doc §4): host 127.0.0.1:11434 is served by the systemd jarvis-engine unit since 23:18 Nov 4, while the compose jarvis-engine container is a zombie (Up, no network, ~3GB VRAM) so engine:11434 is unresolvable in-stack — worker model-info polls fail, chat/ha/voice LLM calls to engine:11434 fail (chat's iGPU fallback only triggers while a job is running, so Discord chat LLM is dark when the queue is idle). Options: A) compose container canonical (stop+mask unit, compose up -d engine when no round runs), or B) unit canonical (retire compose engine, containers use host.docker.internal:11434, unit binds 0.0.0.0). Watchdog escalates this state, never auto-heals it. RESOLVED 2026-11-08: option A — compose container canonical, host systemd unit removed (PR #184), zombie cleared; see the 2026-11-08T22:02Z entry. (Marked 2026-12-09, audit-2026-12-02 A1.)
 - 2026-11-05T22:38Z docs/system-frame.md is the single frame doc for the whole stack (2026-11-05): check it first for 'what is connected to what'; it flags the live deviations (zombie engine container, wake-queue off, voice auth off) — keep it current when the stack changes
 - 2026-11-06T02:20Z jarvis-swap installed at /usr/local/bin/jarvis-swap (status/out/in/handoff, log ~/.local/state/jarvis/swap.log); /usr/local/bin/jarvis-jobs rebuilt — 'next' is driver-aware (skips jobs whose engine's /health isn't 200, leaves them ready) and requeue takes -driver/-class/-priority (flags BEFORE the id). Photo swap window = two igpu-driver fix jobs (out/in) around the photo jobs; maintain deadline is the hard re-arm. Docs: docs/brain-swap.md + 'Brain swap' section of the agent CLAUDE.md (installed).
 - 2026-11-06T03:30Z RabbitMQ image queue is live on the broker (durable, x-max-priority 10, bound image.#); worker+dashboard must be rebuilt from the branch to consume it — until then messages just accumulate
@@ -150,7 +150,7 @@
 - 2026-11-13T23:14Z task-runner capability path (plan §3.7): a Ready card with capability: is submitted to cap.<capability> and awaited on flow.<card-id> via a CapabilityClient (no placement, no harness); ok → Done with the Result as a comment (summary + artifact refs, not the bytes — invariant 7), error/timeout/cancelled → Blocked with the reason; a re-triggered card purges its flow queue BEFORE publishing so a stale Result from a prior run can't be misread. NewPipeline now takes the capability catalog (config/capabilities.yaml; nil = the planner emits no capability cards)
 - 2026-11-14T03:37Z Production dead queue holds a real backlog (~52 letters); ListDead default peeks 50 (the dashboard window) — DLX live tests now peek 500 (test-only, EVB-35). Plane CLI (jarvis-board) can hang for >2 min on a comment — the raw API (X-Api-Key header, workspace-scoped routes, comment_html body, Python+urllib for the key) responds in ms; use prefixed display ids with jarvis-board.
 - 2026-11-14T05:53Z jarvis-jobs + jarvis-mq + jarvis-review rebuilt and installed from phase-event-driven-brain (2026-11-13, backups *.bak-20261113-evb36): the installed binaries predated EVB-35's tell --wake and EVB-36's MAILBOX prompt section. agent-run is a bash script that invokes jarvis-jobs from PATH per round, so new rounds pick up new binaries with no restart.
-- 2026-11-16T01:35Z ANTHROPIC_API_KEY (agent.env line 1) is INVALID as of 2026-11-15: direct probe 401 invalid x-api-key. Every API-driver job (sonnet/opus) dies in ~3s on authentication_failed; ~60 had accumulated in the failed queue. Fix: rotate the key in agent.env + restart agent-run. Interim: jarvis-review --reviewer local (PR #254) runs the reviewer loop on a fresh local brain session.
+- 2026-11-16T01:35Z ANTHROPIC_API_KEY (agent.env line 1) is INVALID as of 2026-11-15: direct probe 401 invalid x-api-key. Every API-driver job (sonnet/opus) dies in ~3s on authentication_failed; ~60 had accumulated in the failed queue. Fix: rotate the key in agent.env + restart agent-run. Interim: jarvis-review --reviewer local (PR #254) runs the reviewer loop on a fresh local brain session. RESOLVED 2026-11-30: key rotated in agent.env, API drivers re-verified (done.md 2026-11-30; memory no-cloud-flag-sonnet-off). (Marked 2026-12-09, audit-2026-12-02 A2.)
 - 2026-11-16T02:03Z jarvis-mq answer has no --body flag — the reviewer job template assumes one; long findings currently land in the subject line. Fix the template or the CLI before relying on the reviewer flow for long findings.
 - 2026-11-16T08:02Z RabbitMQ permissions gotcha (EVB-37): a basic.publish through the default exchange checks write on 'amq.default' itself (not just the target queue); declaring a queue that does not exist yet checks read on it (re-declaring an existing one does not — masks the gap in probes against pre-existing queues). Live test: internal/queue TestRemoteUserPermissionsSuffice.
 - 2026-11-16T10:55Z RabbitMQ direct reply-to (amq.rabbitmq.reply-to) is PER CHANNEL: the request must be published on the very channel that consumed the pseudo-queue (auto-ack). A publish from another channel on the same connection is rejected 'precondition_failed: fast reply consumer does not exist' asynchronously — Publish returns nil and the request silently never leaves (only visible in the broker log). Verified 2026-11-16 while fixing jarvis-mq call (EVB-38). Also: cap-echo image + /usr/local/bin/jarvis-mq rebuilt/reinstalled for that round's SDK/CLI change.
@@ -166,3 +166,403 @@
 - 2026-11-20T14:43Z plane-bridge: PR #277's 409 tolerance only covers planlabels.syncProject; placement.Sync (model:/run: labels) still hard-fails on 409 — after the #277 deploy (11-20 06:14) the plan: loop stopped but a second loop appeared: 'placement: creating label model:qwen3.8-27b' 409 (existing id 1a56a09e) on project TST (d3dd1700-af6d-4c8f-9f55-20776d373752) every 15s, so 'plan label sync done' never prints and no project gets model:/run: labels. placement.Sync lists via the paginated ListLabels, so a name case/whitespace drift (409 check is case-insensitive, Go map is exact) is the leading suspect — full TST label dump pending.
 - 2026-11-21T01:12Z GPU swap-window bench rounds must run -driver sonnet: the igpu driver's 3B model (32K ctx) fails round prompts with 'Prompt is too long' (moe-bench-200 2026-11-19, chat-1795017563-20e9 2026-11-19); all completed VRAM-sweep points ran on sonnet
 - 2026-11-21T02:42Z context-guard hook (scripts/context-guard-hook.sh) measures the real prompt size before every tool call in job rounds; state ~/.local/state/jarvis/context-window.json read by jarvis-stack-status; CLAUDE_CODE_MAX_OUTPUT_TOKENS capped at 32768 (was 262144, the overflow vector); hard tier (85%) blocks Read/large Bash, never jarvis-*/Write/Edit; hook live for rounds from the first checkout after PR #282 merges
+- 2026-11-21T12:24Z Grafana :3000 is now anonymous read-only (compose env GF_AUTH_ANONYMOUS_ENABLED=true, ORG_ROLE=Viewer, ORG_NAME='Main Org.'); editing still needs the admin login (admin/admin). Deployed 2026-11-21, PR #284.
+- 2026-11-21T14:44Z reel CI: golangci-lint-action version latest = v1.64.8 (go1.24 build, not the v2.x GitHub release); its version check compares the binary's Go against the module's go directive, so reel/go.mod must stay at a <=1.24 directive (currently 1.24.0, the true minimum) or the lint step fails
+- 2026-11-21T23:12Z Plane on 111.1.2.222: the work-item LIST returns the ref number as sequence_id (not sequence), and the bare /api/v1/projects/<id>/ route 404s — project sub-resources must be workspace-scoped /api/v1/workspaces/jarvis/projects/<id>/... . Gotcha cost a full retry-budget spin in create-ctx-items.py (fixed 2026-11-21, backup at create-ctx-items.py.bak-20261121)
+- 2026-11-22T10:50Z kafka-go v0.4.51 WriteMessages fills the produced offset only on its internal batch copy, never the caller's Message — kq.Writer.Send reads the offset back as the partition's log end -1 (sole-producer invariant); guarded by TestLiveWriterSendOffsets
+- 2026-11-22T10:50Z RabbitMQ mgmt API queue paths need the vhost URL-encoded (path.Join swallows the '/' vhost segment -> 404); kshadow admin uses url.PathEscape; the logical 'events' aggregate has no AMQP queue so parity shows CONSUMED '-' for it by design (60s backoff on the 404)
+- 2026-11-23T00:36Z kshadow phase-2 dry-run gate window: 2026-11-23T00:06:54Z to ~2026-11-30; check with 'jarvis-kq parity' (exit 0 = green; dry-run section at the bottom); do NOT run full 'go test ./...' during the gate — the live tests publish to the live stack and contaminate it
+- 2026-11-23T17:00Z iGPU 3B point jobs can close 'done' without executing their blocking script: the round narrates the command, ends end_turn (exit 0) and the loop records done — verify artifacts on disk (point dirs, JSONs, docs) before trusting any igpu-driver done (moe128k 6/6 false, 2026-11-23)
+- 2026-11-24T01:12Z Plane shared bot key 429 window stays hot minutes after a burst (plane-epic create + bridge catch-up on the new project); multi-call jarvis-board commands (assign=6 v1 calls) can out-run the 2-min CLI context mid-30s-backoff — poll GET /api/v1/.../projects/ until 200, then fire the command
+- 2026-11-24T11:32Z agent-run is a SERIAL loop (one round at a time): a ready iGPU/sonnet job cannot dispatch while a brain round holds the loop; with fullauto=off each next job gets a 'Who runs it?' Discord prompt before running
+- 2026-11-24T12:07Z Discord from this box (2026-11-24): every REST PUT to discord.com 405s at the edge (no x-ratelimit headers; GET/POST pass; DNS clean) and the bot's DM channel is gone (existed 2026-11-22) — so ALL jarvis-discord commands die in NewDiscord and agent-run (fullauto=off) spins 5-min 'couldn't reach Discord' retries with nothing dispatching. Workaround: owner DMs the bot (recreates the channel user-side), bot can then reply via raw POST. Also: Plane 111.1.2.222:8088 TCP intermittently blackholes (worked 03:47, dead by 04:00) → jarvis-board hangs to context deadline.
+- 2026-11-24T19:13Z Discord edge quirk: GET /users/@me/channels returns [] even though the bot's DM channel exists and accepts messages — verify jarvis-discord delivery via the channel's message list (GET /channels/<id>/messages), not the channel list (hit 2026-11-24 while fixing the sonnet key)
+- 2026-11-25T03:15Z Basalt (jesdga95/basalt) is a Blackwell-only LLM inference engine: sm_120 (RTX 50 series) required as MAIN GPU; no AMD/iGPU, no Vulkan, no CPU-only mode (CPU is only the RAM expert tier under a Blackwell primary); Ada sm_89 only as peer in -DPEER_ADA builds (as of v0.5.7, 2026-11-23). Cannot run on this box (4090 sm_89 + Ryzen iGPU). Checkpoints are .basalt files (e.g. jesdga/Inkling-2-Mini-Basalt on HF).
+- 2026-11-25T09:16Z ODO epic (Plane ODO): stalled at ODO-2 repo-scaffold (card Blocked; ImMakingAJarvis/odo does not exist) — all 24 ODO run_tasks dep-gate until the scaffold lands. Mechanics: the task-runner dep gate settles a dep-waiting run_task as Skipped (summary 'waiting on <deps>') while the Plane card stays Ready, so the dep finishing re-triggers it via webhook/catch-up.
+- 2026-11-25T11:28Z Plane v1 API keys in agent.env now 401 (verified 2026-11-25) — drive Plane via the session API: GET /auth/get-csrf-token/, POST /auth/sign-in/ (form + X-CSRFToken), then /api/workspaces/jarvis/projects|…/issues; issues list has parent_id but no labels (workspace-scoped /labels/?project_id=), state_id filter is ignored, follow next_cursor while len<total_count
+- 2026-11-26T03:51Z plane-bridge label-sync 409 retry loop (placement.go:262/275 unhandled 409) starves the Plane v1 API with RATE_LIMIT_EXCEEDED: jarvis-board state/done and jarvis-discord notify --item time out; workaround = direct v1 curl (X-Api-Key) in retry gaps, board link inlined in the Discord message
+- 2026-11-26T12:18Z Discord bot DM sends 403 Forbidden as of 2026-11-26 ~04:20 (channel exists, send refused — bot likely lost its shared guild with the owner around 03:45); jarvis-discord notify silently no-ops (rc=0, nothing delivered); needs bot re-invite SUPERSEDED 2026-12-01: notify delivery confirmed working (Bot header; verified via raw DM API — 2026-11-29T09:21Z entry + memory discord-notify-delivery-verification). (Marked 2026-12-09, audit-2026-12-02 A3.)
+- 2026-11-26T20:23Z jarvis-board and jarvis-discord --item hang (2-min ctx) while Plane 429-storms PLANE_API_KEY; raw v1 API with PLANE_ADMIN_API_KEY answers <1s — use it for board ops and verify by re-reading
+- 2026-11-26T21:22Z jarvis-board / jarvis-discord CLIs have an internal deadline of ~120 s; on 2026-11-26 the Plane API was slow and both timed out even though the services answered curl — retry in the background with a long outer timeout before declaring a notify failed
+- 2026-11-28T00:52Z A parked job's --wait-until wake can be lost: elr-bm-2-baseline sat in waiting 2 days (parked 11-25, timer 45m) until a local round requeued it — periodically check waiting jobs whose wait_until has passed (2026-11-27)
+- 2026-11-28T02:44Z A P1 PASS moves every Backlog model:qwen3.8-27b ELR card to Ready; cards that already have a queued driver-local job (M4 sub-cards ELR-93..137, jobs elr-m4-*) must be skipped or they build twice. jarvis-discord notify --item hangs at 2 min during a Plane 429 storm; send without --item (link in text) and verify via the DM history.
+- 2026-11-28T10:25Z jarvis-discord is a discordgo WS client (v0.29.0); bot ABotToBuildAJarvis's REST /users/@me/channels returns [] so API spot-checks of DM notifies are inconclusive — notify exit 0 + silence remains the delivery signal (ELR-102 round, 2026-11-28)
+- 2026-11-28T23:31Z Plane on this box: comment POSTs need comment_html (this fork ignores comment → empty comment), route /api/v1/workspaces/jarvis/projects/{pid}/work-items/{id}/comments/; during 429 storms the jarvis-board/jarvis-discord Go CLIs hang while the admin-key v1 raw API answers; jarvis-discord notify --item also hangs (boardItemLink before send) — send via REST with a dedup check instead
+- 2026-11-29T02:09Z Plane 429 storm workaround: jarvis-board / jarvis-jobs CLIs hang (context deadline exceeded); drive Plane via raw v1 API with X-Api-Key header (PLANE_ADMIN_API_KEY), list endpoints return a dict with results key, work-item path uses work-items/ (hyphen); jarvis-discord notify --item also hangs — send without --item and put the browse link in the body
+- 2026-11-29T03:33Z jarvis-jobs yield always sets a wait deadline (default 2h) but the switchboard's timeout pass only fired it when a listener file existed (PR #304 fixed: scans all waiting jobs); a plain yield with no jarvis-mq listen parks until manually woken — wake stuck jobs with 'jarvis-jobs wake <id>'
+- 2026-11-29T05:58Z Plane (111.1.2.222:8088) v1 API is a FastAPI app (uvicorn): auth is the X-Api-Key header with PLANE_API_KEY — Authorization: Token/Bearer 401s with 'Authentication credentials were not provided'. Documented in internal/plane/plane.go; rate limiter returns 429 (honor Retry-After) after bursts.
+- 2026-11-29T08:23Z ELR-1 plan (docs/runtime/tasks.json on epics/ELR-1 + docs-elr-task-cards) tags 45/76 cards executor_model=claude-sonnet-5-5; card→job enqueues map that to driver:sonnet; the dispatch loop never chooses a driver itself (spec driver authoritative). 2026-11-29: Nathan confirmed deliberate tags stay sonnet
+- 2026-11-29T09:21Z jarvis-discord notify delivery check: raw Discord API needs a User-Agent header (403 without); POST /users/@me/channels {recipients:[owner]} (idempotent) + GET /channels/<dm>/messages shows the sent message. GET /users/@me/channels can return an empty list; the jarvis-chat discord-<date>.md log lags 30+ min
+- 2026-11-29T12:59Z The loop can re-dispatch a job whose round already finished (ELR-129 and ELR-130, 2026-11-29): the re-dispatched round re-verifies (fresh acceptance check + build/vet) and restores the card with jarvis-board done — the card procedure's step-1 'state In Progress' regresses a card that is already Done, so check the work before moving state.
+- 2026-11-29T18:12Z loopd runs from the epic worktree so its compose network (epic-elr-1_default) is isolated from the main checkout: memory (MEMORY_URL=http://memory:8101) does not name-resolve from the container until epics/ELR-1 merges to main; notes writes still land on disk and the next reindex picks them up
+- 2026-11-29T19:18Z jarvis-discord notify can hang (discordgo gateway stall; --item also hits Plane) and exit 1 'context deadline exceeded' — fallback: raw Discord REST with DISCORD_BOT_TOKEN/DISCORD_OWNER_ID from ~/.config/jarvis/discord.env (POST /users/@me/channels {recipient_id}, then POST /channels/{id}/messages), verify by re-read
+- 2026-11-30T03:52Z Moshi (Kyutai) per plan docs/moshi-voice-plan.md: full-duplex S2S, 7B+Mimi, bf16 16-18 GB → voice swap window (brain out); /api/chat WS = \x00 handshake, \x01+opus(24kHz) both ways, \x02 monologue; readiness = GET / 200 (no /health); port 8124 host/8998 container; VOICE_CALL_ENGINE moshi|brain in ~/.config/jarvis/local.env; PyPI moshi==0.2.13 needs torch cu124 index
+- 2026-11-30T21:56Z RabbitMQ mgmt API single-queue URL needs the vhost encoded: /api/queues/%2F/<name> (bare /api/queues/<name> 404s); worker consumer resubscribes on its own after a broker restart since PR #307
+- 2026-12-01T16:33Z Sunshine = nathan's user systemd unit app-dev.lizardbyte.app.Sunshine.service (alias sunshine.service), ExecStart=/usr/bin/sunshine, WantedBy=graphical-session.target, Restart=on-failure. Restart: sudo systemctl --user -M nathan@ restart sunshine. Log: /home/nathan/.config/sunshine/sunshine.log. No system unit, no flatpak on host.
+- 2026-12-01T17:30Z Plane key read owned by scripts/plane-key (last non-empty line of /home/agent/planekey.txt, trimmed; --check = GET /api/v1/users/me/ → 200). agent.env PLANE_API_KEY = 42-char bot key; planekey.txt = Nathan's admin key; both verified 200 on 2026-12-01. No repo/installed code reads planekey.txt directly. UPDATE 2026-12-09: PR #319 is still OPEN (branch fix-plane-key-read, mergedAt null) — scripts/plane-key is not on main yet; this pointer goes live when #319 merges.
+- 2026-12-01T17:42Z [bench-1795925930-3230920-edit-small] S2 bench run bench-1795925930 is ORPHANED: its runner (started Nov 28 8:18 PM) died and the bench_runtime.sh EXIT trap deleted the workspace /tmp/bench-ws.5YDpQ3, so its results were never collected. Its 5 sibling jobs (slow-test, slow-command, multi-file, big-log, docs) are still 'ready' and point at that gone workspace — they will fail when dispatched. edit-small was solved by rebuilding the fixture at the exact path (Average: len(xs)+1 -> len(xs)). Owner should clear the stale siblings or re-run S2 fresh. RESOLVED 2026-12-09: all six S2 jobs (edit-small, slow-test, slow-command, multi-file, big-log, docs) show done in jarvis-jobs; no stale siblings remain. (audit-2026-12-02 A4.)
+- 2026-12-01T17:55Z Discord API: bot token must be sent as 'Authorization: Bot <token>' — curl -u '<token>:' (Basic auth) gets 401 even with a valid token. jarvis-discord notify works (uses the Bot header); verify delivery via raw GET /users/@me/channels then /channels/{id}/messages (POST /users/@me/channels first if the list is empty).
+- 2026-12-03T00:04Z Driver routing: the agent-run loop (full-auto) resolves a round's driver as job spec driver -> last-round driver ($CONF/driver) -> local. 'jarvis-jobs add' already defaults to local, so jobs run on Sonnet only when explicitly specced driver=sonnet. Re-spec a queued job with 'jarvis-jobs requeue -driver <d> <id>' (driver-only, no reorder; requeue forces status->ready, so for a PARKED job edit job.json's driver field directly to preserve the parked state). Cards whose body says 'stops the brain' / 'sonnet only' MUST stay on a non-local driver (local brain would self-kill mid-round, 2026-11-04 incident).
+- 2026-12-03T15:46Z raw Discord API: Basic auth (-u token:) now 401s; use the 'Authorization: Bot <token>' header (2026-12-03, ELR-138 delivery check)
+- 2026-12-03T15:46Z TestLiveB5ApprovalAndReplan (internal/bridge live test) fails in the Plane 429 storm: 'approval CheckItem queued 0 jobs, want 2' (twice on 2026-12-03); diff-independent — bridge never imports internal/resources; re-check once the storm settles
+- 2026-12-05T03:12Z ELR-81 B4 (elr-bm-4-after-gate-b-v2) is sonnet-only — local round requeued it + orphaned B2 baseline (elr-bm-2-baseline) to sonnet, set ELR-81 Blocked; gate-b.md missing from all branches though gate-b job is 'done'; bench_runtime.sh lacks the 'loop' driver the card invokes (2026-12-04)
+- 2026-12-05T05:42Z plane-epic create: flags BEFORE the title (Go flag parser stops at first positional); the epic item takes sequence 1 so tasks start at <ID>-2; jarvis-jobs add needs explicit -id (no positional id); job.json keys are reasoning_effort / depends_on
+- 2026-12-05T06:06Z ELR epic: M5-M9 'parent' jobs are split-only (subcards in tasks.json, unbuilt); job-store 'done' != card done (v1 bm-6/bm-7 marked done while cards Blocked). B4/B5/B6/B7 (ELR-81..84) blocked until m6-5a..i etc. land on epics/ELR-1; bm-4/bm-5 result files on no ref. Verified 2026-12-04
+- 2026-12-05T06:32Z agent-run dispatch bug (2026-12-04): the spec-driver extraction 'jarvis-jobs show <id> | sed -n s/^driver: //p' prints one line per driver: line in the show output; a job body embedding a stale header block (v2 jobs created by copying a prior show output) prints two, the regex falls through to $CONF/driver, and sonnet/opus-gated jobs silently run on the local brain. Workaround: strip the stale header from job.json (see elr-bm-6-after-m6-v2/job.json.stalehdr.bak). Permanent fix queued as job agent-run-driver-extract-fix (head -1 + agent-run-restart).
+- 2026-12-05T20:56Z 2026-12-05: long-download/heavy-context jobs fail on the igpu driver (qwen4-pull died at 'prompt too long', 50K>32K); use the sonnet driver for 95GB-class pulls. QW4 chain (pull->bench q4km->bench q8->summary->switch) all sonnet; QW4-2..6 items created on the QW4 Plane project (project cf3bd20e-237c-4619-8b1e-a57f814e1a17, epic 58d92112-5c58-4edd-aa09-ffbac97ac74a)
+- 2026-12-06T02:51Z qwen4-35b-a3b GGUFs now at /home/agent/models/qwen4-35b-a3b/{UD-Q4_K_M,Q8_0}/ (flat, verified byte-exact vs HF, arch qwen4exp); bench chain requeued 12-05, dep-gated q4km->q8->summary->switch
+- 2026-12-07T07:30Z GNOME+Sunshine desktop holds ~2 GB of the 4090 permanently (sunshine ~394 MiB, gnome-remote-desktop ~463 MiB, nautilus/portal misc) — max free VRAM ~22.5 GB; VRAM gates must be delta-based, never absolute >23000 MiB
+- 2026-12-07T17:23Z loopd runs in compose project ai-agent-build with config/runtime.yaml + repo .git mounted; /opt/jarvis-voice is a bind mount, copy code there to deploy voice
+- 2026-12-07T21:25Z GitHub App (thisappismakingajarvis) can request PR reviewers (POST /pulls/{n}/requested_reviewers works, HTTP 201) but assignee writes are SILENTLY DROPPED (200/201, assignees:[]) for both the app token and the Actions token — missing fine-grained 'Assign pull requests' permission; owner chose reviewer requests over granting it (2026-12-07). Org member lists also look empty via the app token (no members:read) — owner IS a member.
+- 2026-12-08T01:56Z loopd container runs in a private PID namespace (no pid:host in its compose service; chat has it) — Store.LocalRunning() (ELR-118 gate in Loop.Step) never sees agent-run's host PID and is always false, so the live loop claims ready loop jobs even during a live local round (found card m5-6r, 2026-12-08; gate FAIL 409). Fix candidate: pid:host for loopd. Also: docker cp into jarvis-loopd fails (read_only rootfs) — pipe scripts via docker exec -i bash < script.
+- 2026-12-08T03:03Z ELR-1 m6-1g BLOCKED (2026-12-07): config/capabilities.yaml names worker models 'echo' (test cap) and 'zimage-turbo' (deferred to EVB-20..24 per repo comment) that have no config/models.yaml entries, so the registry/catalog pairing test TestCatalogModelsAreRegistryIDs (internal/catalog/registry_pairing_test.go) is red. Cloud-entry edits + the test are committed locally on branch elr-m6-1g (50b8f5b), NOT pushed (a red test would break the shared epic branch). Resolve by adding the two registry entries or scoping the test to exclude reserved/test ids. Card m6-1h (docs) depends on m6-1g.
+- 2026-12-08T06:26Z /opt/jarvis-engine/bin/llama-server (the brain's pinned engine) registers qwen4exp — verified by strings 2026-12-07 (load_arch_tensors/graph/kpool/build_qkvz/build_hc_mix). Qwen4 35B-A3B can be loaded into the brain without a llama.cpp rebuild; the qwen4-35b-a3b-plan.md risk #1 (2026-12-04) is stale (PR #329).
+- 2026-12-08T08:35Z jarvis-swap LOOPD_TOKEN_FILE default /run/loopd/token does not exist on the host (token: ~/.local/share/jarvis/secrets/loopd-token) — loopd_call soft-fails 'loopd not reachable', the brain stops without suspending the loop (M6.3 gate 2026-12-08)
+- 2026-12-08T11:34Z [elr-m6-5e-box-devices] M6.5e (box devices) is blocked, not done: origin/epics/ELR-1 models.yaml has no qwen2.5-3b entry (the card's 'helper' device assignment has nothing to attach to) and m6-5a Validate requires a device on EVERY local entry once a devices section exists, but the card names devices only for the brain (the other 8 local entries run on :11436/:11510/:11520/CPU/tool paths). Gap + fix suggestion are commented on Plane ELR-58; an owner/planner call is needed before m6-5e can be built (and m6-5i-gate-live is dep-parked on it).
+- 2026-12-08T15:29Z Go 1.26 toolchain: syscall package no longer defines Fadvise/POSIX_FADV_*; x/sys v0.49.0 has unix.Fadvise but no FADV constants (cgo inputs only) — define the advice constant locally per uapi/linux/fadvise.h
+- 2026-12-08T17:07Z brain (jarvis-engine) recreated 2026-12-08 with /dev/shm/jarvis-slots -> /var/lib/jarvis/slots-ram (tmpfs) + --slot-save-path /var/lib/jarvis/slots-ram; main-checkout compose engine service updated to match epics/ELR-1; the durable disk copy of snapshots is loopd's job (/var/lib/jarvis/slots)
+- 2026-12-08T19:09Z Strata (Niko1221) engine is a closed MoE arch set (KNOWN_ARCHS: qwen4exp, qwen35moe, inkling2, inkling2_loop, qwen3vl_moe, qwen3moe, bailing_moe_v3, hy_v4_flash); it CANNOT run our dense qwen35 Qwen3.8-27B brain GGUF (evaluated 2026-12-08, PR #330). The C++ strata::qwen35 engine is the Qwen3.6 MoE engine. Feasible speed follow-up: MTP speculative decoding on llama.cpp (--spec-type draft-mtp; nextn layer is in the GGUF) — needs a post-round engine restart + live tok/s verify.
+- 2026-12-08T23:41Z agentjob Store.Ops breaks on a stray .full file in a job's ops/ dir (stalls the loopd loop)
+- 2026-12-09T07:05Z Brain rounds send LOCAL_MODEL (~/.config/jarvis/local.env) as the model name in /v1/messages; engine_cutover rewrites it to Strata's model id on swap (old value kept in the marker .env) and rollback restores it — an engine swap that skips this breaks every round
+- 2026-12-10T00:19Z Strata /metrics is Bearer-key gated (not keyless) and prints labelled vllm:* samples; containers reading the key need uid 1001 or the 0600 mount
+- 2026-12-10T00:34Z qwen4-35b-a3b native context is 1M tokens (GGUF qwen4exp.context_length=1048576); the Strata brain serves 128K (CONTEXT=128k, --max-context 131072, kv-resident 32768 with KV streamed to pinned host RAM). Live jarvis-engine container is standalone (scripts/engine_cutover), not compose-managed yet — context changes need its recreation.
+- 2026-12-10T01:17Z plane-bridge member sync is incremental (MemberSyncer, in-memory fingerprint): restart = one sweep then skips; BRIDGE_SYNC_MEMBERS=0 escape hatch; 55 leftover p4_live_* scratch projects in Plane workspace from TestLiveWebhookAndCatchUp cleanup failures (flake, unfixed)
+- 2026-12-10T02:32Z loopd /ui/ is now session-gated: POST /ui/login with the loopd bearer token sets loopd_ui cookie (HttpOnly, Lax, Path=/ui/, ttl = loopd.session_hours default 12); X-Forwarded-For still 403; loopback and valid cookie pass; else 302 /ui/login (commit 97728d8)
+- 2026-12-10T03:24Z M9.7 built-in chat (ELR-74): only m9-7a..f are on origin/epics/ELR-1 (session core runtime/chat, submit_task tool, instructions, /ui/chat page calling not-yet-served endpoints). m9-7d (session /v1/chat API), m9-7g (loopd wiring) and m9-7h (spec docs) are blocked on Nathan's route decision: POST /v1/chat is the m5-5g single-turn endpoint used by voice_service.py + jarvis-reply; options are replace it, add /v1/sessions, or revise the cards.
+- 2026-12-10T06:07Z strata brain budget (2026-12-09): GPU flat-committed 23.0/24.0 GiB (~1.0 GiB free); host RAM: engine loads 39.5 GiB (expert arena 16.25 GiB cudaHostRegister-pinned, PLE table 10.7 GiB unlocked, K/V 0.70 GiB pinned per slot, --batch 2 sessions = 0.60 GiB VRAM); conversation spill ~1.2-1.3 GB/session on /mnt/ssd1t (no retention); MTP head 398 MiB + HC verify 0.34 GiB, acceptance 71-77%, decode 297-333 tok/s, prefill reads 2.5-7.1k tok/s with >93% prefix reuse; serves one request at a time (banner: --parallel 2 not used); specs/engine.md + CLAUDE.md stable facts stale for strata
+- 2026-12-10T07:03Z Weekly-audit fix round: the main checkout (phase-reel-web) is 123 commits behind origin/main with uncommitted multi-round diffs; its docker-compose.yml engine service is the pre-cutover llama.cpp definition — 'docker compose up -d engine' from that tree would clobber the live Strata jarvis-engine container. origin/main's compose engine service matches live Strata (ghcr.io/niko1221/strata:0.2.29-cuda13). Until the checkout is refreshed safely, run compose ops and audit greps from a worktree at origin/main
+- 2026-12-10T07:03Z Review-round conversation-note sections ran far past the ~30-line rule (agent-2026-12-05: 275 lines, -12-08: 302, -12-09: 456); history is not rewritten — tighten the practice: one short ## section per session, detail lives in the Plane item / job state
+- 2026-12-10T07:47Z config/models.yaml brain entry (id qwen3.8-27b, ollama engine) is stale vs the live Strata qwen4-35b-a3b brain; Plane model:/plan: labels and Executor metadata resolve against that registry id — do not rename labels without a registry update
+- 2026-12-10T07:53Z jarvis-engine container is manual (engine_cutover): no compose service alias, so 'engine' does not resolve from any container; reach it at http://jarvis-engine:8080 (internal 8080, host maps 11434->8080). Compose WIP lines with http://engine:11434 (worker/ha) are stale.
+- 2026-12-10T08:03Z jarvis-chat deploy from a .wt-* worktree: bare 'docker compose up -d chat' makes project wt-chat-lookup and fails on the container-name clash with the live jarvis-chat (project ai-agent-build). Use 'docker compose -p ai-agent-build up -d --no-deps chat' (--no-deps is a subcommand flag of up, not of compose).
+- 2026-12-10T08:37Z sunshine dies with nathan's graphical session (unit WantedBy=graphical-session.target, Restart=on-failure); auto-login only re-fires on gdm restart or reboot — sudo systemctl restart gdm restores streaming
+- 2026-12-10T08:55Z Sunshine video fix (2026-12-10): NVENC can never initialize while the brain holds ~22.4GB (cuCtxCreate OOM at <1GB free VRAM); Sunshine session then loops 'InitializeEncoder failed: out of memory' and video dies. Fix: drop-in /home/nathan/.config/systemd/user/app-dev.lizardbyte.app.Sunshine.service.d/no-nvenc.conf with Environment=CUDA_VISIBLE_DEVICES= -> Sunshine skips nvenc, uses h264_vulkan encoder; verified streaming works from Nathan's Moonlight client.
+- 2026-12-10T09:01Z cap.* queues can vanish from rabbitmq (4 were missing ~2026-11-22..12-10); capworker does NOT re-declare on its reconnect path — docker restart of the worker containers re-declares them; resourced's window tick holds on ANY missing cap queue, so one vanished queue blocks all photo/voice windows
+- 2026-12-10T09:13Z Strata (jarvis-engine) listens on port 8080 INSIDE the compose network; the host's 127.0.0.1:11434 is the published mapping — container-to-container the brain URL is http://jarvis-engine:8080, :11434 there is connection refused (found 2026-12-10, specs/loopd.md Verify live)
+- 2026-12-10T09:31Z ODO is built in its own repo ImMakingAJarvis/odo (2026-12-10); the GitHub App token cannot create org repos (403 Administration:org) — Nathan creates them via Discord ask; ai-agent-build's internal/config (Jarvis secrets) collides with the ODO plan's internal/config package
+- 2026-12-10T09:41Z [chat-1796895496-92a6] ELR epic lives on epics/ELR-1 (400 commits ahead of main as of 2026-12-10); build cards M0-M9/L1-L3 all merged there; epic->main needs a reconcile round (conflicts: docker-compose.yml, docs/brain-swap.md, internal/models/ollama_client.go, internal/taskrunner/harness.go, scripts/jarvis-stack-status, scripts/voice_service.py, specs/chat.md). Remaining ELR work is verification (B2/B2b/B3) + Moshi (ELR-140/141).
+- 2026-12-10T19:42Z jarvis-chat container deploys from a worktree need docker compose -p ai-agent-build (compose project defaults to the worktree dir name; container_name jarvis-chat is pinned → conflict without -p)
+- 2026-12-10T20:10Z loopd image lacks jarvis-jobs/jarvis-mq/jarvis-secrets CLIs and git push; claim worktrees land in ~/.local/share/jarvis/workspaces (not /var/lib/jarvis/workspaces as spec says); loopd container: broker dials localhost (capability tools off), models.yaml not in image
+- 2026-12-10T20:18Z shared-mainline design: bare mirror store /var/lib/jarvis/repos/<slug>.git + per-instance worktrees /var/lib/jarvis/trees/<slug>/<id> via jarvis-worktree (extends loopd runtime/workspace); refresher timer keeps mainlines current; root fs at 97% (34G free) — budget in docs/shared-mainline-workers.md
+- 2026-12-10T20:27Z Verified 2026-12-10: only two models live — brain strata qwen4-35b-a3b-ud-iq4_xs (:11434) and iGPU Qwen2.5-3B jarvis-igpu.gguf (:11435); no qwen3-coder-next anywhere (ollama host daemon inactive)
+- 2026-10-28T03:23Z Machine: Ubuntu 26.04.1 LTS, glibc 2.43, kernel 7.0.0-38-generic; RTX 4090 (24 GB), 128 GB RAM. Runs as user `agent` (passwordless sudo for system changes).
+- 2026-11-05T21:53Z DUAL BRAIN DEPLOYMENT (unresolved, needs Nathan's call, doc §4): host 127.0.0.1:11434 is served by the systemd jarvis-engine unit since 23:18 Nov 4, while the compose jarvis-engine container is a zombie (Up, no network, ~3GB VRAM) so engine:11434 is unresolvable in-stack — worker model-info polls fail, chat/ha/voice LLM calls to engine:11434 fail (chat's iGPU fallback only triggers while a job is running, so Discord chat LLM is dark when the queue is idle). Options: A) compose container canonical (stop+mask unit, compose up -d engine when no round runs), or B) unit canonical (retire compose engine, containers use host.docker.internal:11434, unit binds 0.0.0.0). Watchdog escalates this state, never auto-heals it.
+
+- 2026-11-16T01:35Z ANTHROPIC_API_KEY (agent.env line 1) is INVALID as of 2026-11-15: direct probe 401 invalid x-api-key. Every API-driver job (sonnet/opus) dies in ~3s on authentication_failed; ~60 had accumulated in the failed queue. Fix: rotate the key in agent.env + restart agent-run. Interim: jarvis-review --reviewer local (PR #254) runs the reviewer loop on a fresh local brain session.
+
+
+
+
+
+- 2026-12-10T21:55Z agent-run rounds now run in per-job worktrees /var/lib/jarvis/trees/ai-agent-build/<job-id> (branch jarvis/<job-id>); kill switch JARVIS_NO_TREES=1; install_agent_run.sh now builds+installs jarvis-jobs atomically (needs go on install host); tree released on job finish after notes copy-back
+
+
+- 2026-12-10T22:00Z ODO processed store = InfluxDB database/bucket 'odo' (odo_* measurements), owner decision 2026-12-10 'Everything should be in an actual database'; no SQLite for ODO; spec v1.1 §5.7 in the Plane ODO epic description (the epic text IS the plan doc)
+
+
+- 2026-12-10T22:06Z ODO lives in its own repo ImMakingAJarvis/odo (module github.com/ImMakingAJarvis/odo); epic integration branch epics/ODO-1, task branches epic-ODO-1/task-N, PRs base the epic branch; local checkout /home/agent/odo
+
+
+- 2026-12-10T22:08Z Plane API: work-item routes are /api/v1/workspaces/<slug>/projects/<pid>/work-items/ (x-api-key); the legacy /api/projects/<pid>/issues/ returns 'Page not found' on this Plane build. Rate limit hits quickly — space calls ~5s apart.
+
+
+
+
+
+
+- 2026-12-10T22:17Z ODO repo (ImMakingAJarvis/ODO): epic work branches are epic-ODO-1/task-N, PRs target epics/ODO-1; local clone store /var/lib/jarvis/repos/odo.git, worktrees under /var/lib/jarvis/trees/odo/. Board says ODO-36/37/39 Done but no web code exists in the repo.
+
+
+
+
+- 2026-12-10T22:28Z improve loop (docs/improve-loop.md): idle jobs tag=improve priority=-50 class=background run above think jobs (-100); proposals live in ~/.local/share/jarvis/improve/proposals; jarvis-improve approve auto-queues improveplan-<id>; timer jarvis-improve-topup (install: scripts/install_improve.sh)
+
+
+
+
+
+
+- 2026-12-10T23:14Z switchboard timeout sweep (e6eb34b, 2026-11-28) wakes ALL waiting jobs past deadline; container was stale until 2026-12-10 — if a waiting job sits overdue, check the image predates the fix. loopd discord.approver is OFF by default: tool approvals route to the API only and stall until expiry (approval_expiry_hours) unless decided via POST /v1/tasks/{id}/approvals (body: approval_id, hash, decision approve|deny, note, decided_by).
+
+
+- 2026-12-10T23:20Z loopd ops/ dir holds .full spill files (plain text) alongside op JSON; Ops() must skip them or /v1/state 500s (fixed dad8c86, PR #356)
+
+
+
+
+- 2026-12-11T00:23Z InfluxDB 2.x /api/v2/query needs a JSON envelope {query,type:flux} (raw Flux body = 400); Flux range(start:<positive>) is in the FUTURE — use negative offsets; HA InfluxDB entity_id tag = entity id without domain.
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-12T08:11Z Crush v1.0.0 at ~/.local/bin/crush; bench driver 'crush' in scripts/bench_runtime.sh; Strata /metrics is JSON and needs the Bearer key
+
+
+- 2026-12-12T08:11Z bench_runtime.sh workspaces are mktemp -d /tmp/bench-ws.XXXXXX and removed by its EXIT trap unless BENCH_KEEP=1, so a queued bench job can outlive the dir it names; recreate it from docs/runtime/bench/fixtures/<id>
+
+
+- 2026-12-12T08:15Z bench_runtime.sh workspace /tmp/bench-ws.B9VtZq lost its slow-test dir and .state/ mid-run (edit-small survived, no bench process running, prior run ZTwz3p intact) — per-job fixture dirs can vanish; recreate with cp -a from docs/runtime/bench/fixtures/<id>
+
+
+
+
+- 2026-12-12T08:20Z bench fixture gap: bench-1796945285-* (S3) dispatched a multi-file job pointing at /tmp/bench-ws.B9VtZq/multi-file, but that workspace only held edit-small/slow-test/slow-command and had no .state dir — the fixture copy step never created it. Fixtures live in docs/runtime/bench/fixtures/<id>; recreate with cp -a fixtures/<id>/. $ws/<id>/.
+
+
+
+
+
+
+- 2026-12-12T08:28Z loopctl run (cmd/loopctl/run.go:80-88) refuses to start with exit 2 while ANY job in the agentjob store is Running with driver '' or 'local' — so ELR cards that measure through loopctl must be dispatched on a non-local driver (sonnet/opus). A local (Claude Code) round can never run them, by design: the box's agent owns the work slot.
+
+
+
+
+
+
+- 2026-12-12T09:49Z ODO: InfluxDB 'homeassistant' bucket on Synology 111.1.2.222:8086 (org homeassistant, id da9ff399ff5fff4e) has 365d retention, not infinite. Car entities SolCamper(Rivian)+Silver Monkey(Tesla) are written to it; odo reads via entity_id tag WITHOUT domain prefix (solcamper_odometer). odo discover car-regex does not match these nicknames — vehicles.yaml hand-written.
+
+
+- 2026-12-12T10:23Z [mainline-j6-prune-report] J6 (2026-12-12): weekly sweep jarvis-worktree-prune.timer (Sun 04:30, Persistent) releases only per-job trees whose job is done/failed, idle >48h AND clean — deployed, verified via systemd run (exit 0) + sandboxed test scripts/test_worktree_prune.sh (13/13). Raw 'jarvis-worktree prune' stays manual (time-only, force).
+- 2026-12-12T10:23Z [mainline-j6-prune-report] J6 legacy worktree report (2026-12-12): 296 ad-hoc worktrees, ~16.1 GiB — 187 repo .wt-*, 49 ~/.wt-*, 23 ~/wt-*, 37 kanban task-*; 57 have uncommitted changes; 10 dangling registrations on the checkout. Full table: docs/legacy-worktrees-2026-12-12.md (regenerate: scripts/legacy-worktree-report). Nothing deleted — awaiting Nathan's hand-clear.
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-12T10:48Z InfluxDB (2.9.1, Synology 111.1.2.222:8086) credentials: jarvis-secrets odo-influx-token is READ-ONLY; influx-rw (added by Nathan 2026-12-12) has write on org/bucket homeassistant — use it for bucket/admin API calls (e.g. PATCH /api/v2/buckets/{id})
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-12T11:08Z Compose services deployed from a job worktree must use the live stack's project name (docker compose -p ai-agent-build ...) or they join a separate network and service-name DNS (jarvis-engine etc) fails. engine-lan gateway: 111.1.2.27:11440, open on LAN, injects the strata Bearer key.
+
+
+- 2026-12-12T11:11Z engine-lan (compose svc, cmd/engine-lan, jarvis-engine-lan) publishes the brain's OpenAI+Ollama compat API on 0.0.0.0:11440 = http://111.1.2.27:11440 for off-box clients; no client auth, it injects the strata key server-side and overwrites any client Authorization; never touches the engine container
+
+
+- 2026-12-12T11:14Z github-bridge + repo-refresh-listener: event-driven mainline refresh via GitHub webhooks → RabbitMQ → merge listener (PR #366)
+
+
+- 2026-12-12T11:18Z RabbitMQ is the permanent job broker (Nathan, 2026-12-12) — Kafka migration halted; kafka/kshadow/kafka-exporter containers stay up inert (kshadow is a pure tap, live AMQP path never reads Kafka); queue visibility = dashboard :8080 /api/queues + /api/pending + dead-letter requeue, mgmt API 127.0.0.1:15672
+
+
+- 2026-12-12T11:24Z Plane live tests (internal/plane, internal/bridge, internal/planlabels, cmd/jarvis-board) are opt-in via JARVIS_PLANE_LIVE=1 — plain go test ./... no longer writes to the board; leftovers are removed with plane-sweep
+
+
+
+
+
+
+
+
+- 2026-12-12T12:09Z review-sweep now consumes github.pull_request on queue review-merge-github: a merged PR settles its review record (settled_at) and wakes jobs parked on rev-<pr>-… corrs; settled records are never revived
+
+
+- 2026-12-12T12:14Z Strata brain context bumped 128K->256K via scripts/engine_ctx_bump (detached watcher, log /var/lib/jarvis/engine-ctx.log); GGUF native ctx = 1M, so 256K is within native support
+
+
+- 2026-12-12T12:26Z image.describe can only run when the GPU has free VRAM: brain resident = ~587MB free (gpu placement needs 3.2GB, cpu placement can't create its CUDA context; NVIDIA_VISIBLE_DEVICES=void breaks libcuda.so.1 injection). Always-on vision = brain mmproj follow-up (engine restart window).
+
+
+
+
+- 2026-12-12T12:43Z [chat-1797065180-5fe4] the agent's notes are readable at http://111.1.2.27:8080/notes (dashboard container, NOTES_DIR mount); 'jarvis-notes link <file> ["heading"]' prints the URL — never write a bare 'see notes' in a notification
+
+
+
+
+- 2026-12-12T12:59Z chat container: HA camera snapshots via HA_URL + ha-token secret mounted at /run/secrets/ha-token; verify with app -camera-check
+- 2026-12-12T13:01Z chat container reads HA camera snapshots via HA_URL + ha-token secret at /run/secrets/ha-token; verify with app -camera-check
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-12T13:46Z secrets-rotation checklist at notes/ideas/secrets-rotation-checklist.md: consumer map for all 11 store secrets; loopd-token rotation needs container recreate (atomic rename breaks bind-mount inode); influx-rw/odo-influx-token have no in-repo consumer
+
+
+- 2026-12-12T13:58Z jarvis-discord notify --item none hangs (boardItemLink resolves 'none' as a Plane item, then context deadline exceeded) — use plain notify with the link in the text
+
+
+- 2026-12-12T14:02Z /opt/jarvis-art and /opt/jarvis-bench are manual pinned deploy points — merged fixes (gallery local-timezone, bench 20-prompt set) never reached them; both stale as of 2026-12-12, proposal imp-20261212-e702a8
+
+
+
+
+
+
+
+
+
+
+- 2026-12-12T14:33Z 187 legacy worktrees (10.5 GiB, 51 uncommitted) at /home/agent/ai-agent-build/.wt-* per today's legacy-worktree-report; cleanup needs Nathan's go-ahead
+
+
+- 2026-12-12T14:34Z [improve-refill-20261212] jarvis-jobs finish marks a job done even when its deliverable is uncommitted: the worktree release then fails with exit 128 ('contains modified or untracked files') and the job store still says done — a round that edits files must commit+push BEFORE calling finish, or the work is stranded in the worktree
+
+
+- 2026-12-12T20:07Z think top-up pause switch: ~/.local/share/jarvis/think-paused flag or THINK_PAUSED=1 (timer also disabled); improve live backlog: ~/.local/share/jarvis/improve/backlog.md appended by refill runs, no PR
+
+
+
+
+- 2026-12-12T20:16Z Dashboard login: DASHBOARD_USER/PASS live in ~/.config/jarvis/dashboard.env (0600), loaded by the dashboard compose service; /healthz is the only credential-less path (System map probe). local.env is 600 and NOT loaded by any container.
+
+
+
+
+
+
+- 2026-12-13T00:57Z Loop runtime hold: while loopd has any ready/claimed/running/waiting job, ~/.local/share/jarvis/runtime.hold + loop.lock make jarvis-jobs next skip every driver-local job (ELR-116). Stale loopctl-* jobs (from loopctl run) keep the hold forever; check with: jarvis-jobs next 2>&1 | grep -c 'loop runtime has unfinished'. Bench on Strata: /metrics is JSON and needs the Bearer key (scripts/bench_runtime.sh handles it since ELR-92).
+
+
+
+
+
+
+- 2026-12-13T01:06Z loopd holds the local lane (runtime.hold + loop.lock) while it has any unfinished task; if jarvis-jobs next says 'the loop runtime has unfinished tasks' for hours, check curl -s 127.0.0.1:9110/metrics | grep -E 'loopd_(ops_running|idle_while_ready)' — ops_running 0 with idle_while_ready climbing means loopd is stuck on ready tasks (seen 2026-12-12 after engine-down DNS failures, no retry)
+
+
+
+
+
+
+- 2026-12-13T01:33Z GitHub: the only credential on the box is ghapp-token (installation token for GHAPP_ORG=ImMakingAJarvis, installation 173893356). The app thisappismakingajarvis is NOT installed on the buildjarvis org (id 269479892), and repo creation is 403 in ImMakingAJarvis too — the installation was granted only actions/contents/metadata/workflows/agent_secrets/pull_requests, no repository_creation. See docs/github-access.md.
+
+
+
+
+- 2026-12-13T01:48Z dashboard :8080 has no login: DASHBOARD_AUTH unset, every page 200 on the LAN, every request is nathan/owner; container carries an unrotated placeholder DASHBOARD_PASS that must be dropped before auth is switched on
+
+
+- 2026-12-13T01:52Z dashboard login switch is fail-open: DASHBOARD_AUTH=on with incomplete creds serves the LAN open (now logged, PR #403); memory_service /api/pending and notifier /api/approvals both 401 once the gate closes
+- 2026-12-13T01:56Z agent-run round death and the queue: internal/agentjob/checkpoint.go:174 sets a job back to Ready when its round ends without every tool call answered. A round cut off mid-stream (transcript ends inside a streamed input_json_delta) therefore re-queues for resume by design — it is not broken result recording. Symptom: the same job re-dispatched repeatedly while its PR is already open and MERGEABLE.
+
+
+- 2026-12-13T02:05Z agentjob.DataDir() returns a private temp dir inside test binaries when JARVIS_DATA_DIR is unset (PR #405) — tests can no longer write to ~/.local/share/jarvis; jarvis-chat logConversation likewise no-ops in tests
+
+
+
+
+
+
+- 2026-12-13T02:24Z Strata KV is per slot (full ctx each, 0.62 GiB VRAM/slot); runtime.yaml slots/sched.slots must equal compose PARALLEL, shared_context false
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-13T03:45Z loopd runtime.hold: only ready/claimed/running DriverLoop jobs hold slot 0; if agent-run idle-polls with ready jobs, check ~/.local/share/jarvis/runtime.hold and the loop jobs' states
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-13T05:45Z [pf-6] plane-bridge queues a Ready card as a run_task job ONLY if the card has a parent (a sub-item under an epic); standalone top-level Ready cards are ignored by design (internal/bridge/bridge.go evaluate(), 'item.Parent != ""'). Hand-made-card tests must create a sub-item, not a top-level item. A Ready sub-item without a model: label still queues, using the default split executor.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-13T20:33Z ~/.config/jarvis/local.env is BOTH bash-sourced (agent-local) and a compose env_file: values with spaces must be double-quoted or every local round dies with exit 127
+
+
+- 2026-12-13T20:39Z livekit-agent container jarvis-livekit-agent: outbound-only WS client of livekit:7880; turn-detector weights baked into the image (HF_HOME, local_files_only at runtime); LLM route http://jarvis-engine:8080/v1 (container-internal, not host 11434)
+
+
+- 2026-12-13T20:58Z No local planner is enabled since 2026-12-12: qwen3.8-27b/qwen3.8-flash-next/glm5.3-flash are all enabled:false, and the live brain qwen4-35b-a3b is tagged [executor] only — so epic planning 404s/401s and the bridge logs 'not planning — model qwen4-35b-a3b is not a planner'. Strata does accept the bare registry id qwen4-35b-a3b (routes to qwen4-35b-a3b-ud-iq4_xs), so the D1 naming gap does not block a planner role there.
+
+
+- 2026-12-13T21:58Z resourced preemption knobs: JARVIS_CONF, VOICE_SERVICE_URL (default 127.0.0.1:8100), VOICE_PREEMPT_GRACE 10s, VOICE_PREEMPT_POLL 1s, VOICE_YIELD_TRIES 3, VOICE_YIELD_WAIT 5s

@@ -1,5 +1,5 @@
 # LiveKit server config (card livekit-3). Keys are NOT here: the server
-# reads LIVEKIT_KEYS="key:secret" from the environment (~/.config/jarvis/
+# reads LIVEKIT_KEYS="key: secret" (quoted, with the space) from the environment (~/.config/jarvis/
 # local.env, mounted as the service's env_file) — compose interpolates
 # ${VARS} from the shell/.env only, never from env_file.
 port: 7880

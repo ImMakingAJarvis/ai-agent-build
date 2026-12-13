@@ -9,7 +9,7 @@ compose: [voice]
 binaries: [scripts/voice_service.py, scripts/gen_voice_cert.sh]
 ports: ["8100 (LAN, HTTP — HA integration)", "8443 (LAN, HTTPS — browser mic, PWA /app/)"]
 health: http://voice:8100/health
-docs: [docs/mobile-chat-app.md, docs/voice-call.md, docs/services.md]
+docs: [docs/mobile-chat-app.md, docs/voice-call.md, docs/livekit-voice.md, docs/services.md]
 depends_on:
   - to: engine
     why: "conversation replies (OLLAMA_URL)"
@@ -43,6 +43,11 @@ the voice-call session state machine (docs/voice-call.md).
 
 - `GET /health`, `GET /models`, `POST /stt`, `POST /tts`, `POST /voice`,
   `POST /voice/json`, `POST /chat`, `WS /voice/ws`, `/voice/chat`, `/app/`.
+- Call-mode session (docs/voice-call.md): `GET /voice/session`,
+  `POST /voice/session/force-end`, and `POST /voice/session/preempt`
+  (card vc-4 — resourced calls it when a game takes the call's window; it
+  speaks `CALL_PREEMPTED_REPLY` into the live call through the bridge's
+  sinks (`Bridge.push_audio`) and ends the session).
 - Call control (card vc-6, same Basic auth as `/chat`, off in production):
   `POST /voice/session/start` `{"minutes": N, "engine": "voicechat"}` —
   starts a call as the trigger phrase does, with the time limit (clamped
@@ -156,6 +161,11 @@ frame must land well before the final idle status), and the sentence
 streaming of run_tool_loop against a local fake SSE server.
 
 ## Failure modes
+
+- `POST /voice/session/preempt` is best-effort by design: no live bridge
+  or a failed synthesis skips the goodbye and hangs up anyway, because
+  resourced waits only `VOICE_PREEMPT_GRACE` (10s) and takes the 4090 for
+  the game regardless.
 
 - Stale `/opt/jarvis-voice` (found 2026-12-07, m5-5p): the code is
   bind-mounted from the host, so a merged change does nothing until it is
