@@ -103,9 +103,13 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   plan-flow defaults `<dataDir>/settings.json` — the `internal/settings`
   package defaults when the file is missing; `PUT` validates the body
   against the model registry, saves and returns the saved document, 400
-  with the validation error otherwise). The defaults the upload recipe
-  (pf-3) and the executor policy (pf-4) read later live here; the job
-  store is the truth, Plane is never consulted. The error queue keys
+  with the validation error otherwise). The upload recipe reads these
+  defaults (pf-3): `default_planner` maps to the planner's Plane member
+  (`planeassign.EmailForModel`; an id with no member falls back to
+  `jarvis-bot2@nathan.homes`) and the recipe's assign and notify lines,
+  and `planner_effort` becomes the plan job's `ReasoningEffort`; the
+  executor policy (pf-4) reads them later. The job store is the truth,
+  Plane is never consulted. The error queue keys
   (eq-1) are `error_fixer` (default `claude-opus-5-5`),
   `error_wait_minutes` (default 120, 5-1440) and `error_queue_enabled`
   (default true); keys a `PUT` omits keep their defaults.
