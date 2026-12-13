@@ -878,6 +878,10 @@ reason.
     floor, slot count, reservations, the anti-thrash preemption keys and
     the context budget keys of the scheduler (cards M5.1a, M5.2a, M5.3a,
     M5.4a); documented in docs/runtime/scheduler.md.
+  - `slots` / `sched.slots` / `sched.shared_context` — the shipped
+    `config/runtime.yaml` is 4 slots (`[0,1,2,3]`, `sched.slots: 4`) to match the
+    engine's `PARALLEL=4` (card mu-7), with `shared_context: false` because
+    Strata's KV is per slot, not one pool (docs/engine-choice.md).
   - `chat_slot` — default 1; the reserved slot a chat takes first,
     must be in `sched.slots` (the chat path, cards m5-5d through
     m5-5h).

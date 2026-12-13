@@ -40,6 +40,7 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
   one giant JSON blob); metric names are `vllm:*`/`strata:*`. Prometheus
   scrapes `jarvis-engine:8080` with the key and token-ledger folds the
   counters.
+- `strata status --json` (inside the container) shows `work.slots_effective` and per-slot `held_tokens`; the startup banner's "answers one request at a time, --parallel N is not used" is stale.
 - No `/slots` (llama.cpp-specific): the dashboard's active-slots panel
   is empty under Strata (its client swallows the error).
 
@@ -49,7 +50,7 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
   `docker run` in `scripts/engine_cutover`): `FAMILY=qwen4-35b-a3b`,
   `MODEL=UD-IQ4_XS` (the launcher matches build names case-insensitively
   and normalizes to the catalog spelling), `CONTEXT=256k`, `KV=q4_0`,
-  `DRAFTING=mtp`, `VISION=gpu`, `TUNE=skip`, `PORT=8080`,
+  `DRAFTING=mtp`, `VISION=gpu`, `TUNE=skip`, `PARALLEL=4` (mu-7: 4 slots, each with the full 256K — KV is per slot; 0.62 GiB VRAM + 1.41 GiB pinned RAM per slot; `docs/engine-choice.md` "Strata parallelism"; `config/runtime.yaml` `slots`/`sched.slots` must match), `PORT=8080`,
   `API_KEY_FILE=/opt/strata-key/strata-api-key`.
 - API key: host file `/var/lib/jarvis/engine/strata-api-key` (0600),
   bind-mounted read-only at `/opt/strata-key` into the engine and voice
@@ -87,7 +88,7 @@ stops the old container, starts Strata (`docker run`, container name
 back to the old llama.cpp spec on any failure. Log:
 `/var/lib/jarvis/engine-cutover.log`.
 
-The running deployment is a **standalone container, not compose-managed**
+Since mu-7 (2026-12-13) the live container is compose-managed (recreated with `PARALLEL=4`); before that it was a **standalone container, not compose-managed**
 (on purpose — the swap must not depend on the PR being merged). Once the
 swap PR is merged, formalize it between rounds with
 `docker rm -f jarvis-engine && docker compose up -d engine` (same image

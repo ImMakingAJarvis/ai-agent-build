@@ -109,6 +109,24 @@ The rejected-for-us engine is now the brain:
 - **What stays on llama.cpp** (the job's explicit carve-out — "other non-MOE models can still use llama or vllm"): the iGPU helper Qwen2.5-3B (:11435), the voice call engine (:11436), photo/bench models. Only the main brain moved.
 - **Costs**: no `/slots` (the dashboard's active-slots panel is empty), no slot save/restore (the S5.3 differentiator above is gone for the brain), and the dense 27B remains the rollback model until Strata is proven in service.
 
+## Strata parallelism (2026-12-13, card mu-7)
+
+> **Decision: `PARALLEL=4`.** Measured live on the 4090 (Strata 0.2.29, engine 0.1.79, Qwen4-35B-A3B UD-IQ4_XS, 256K ctx, q4_0 KV, MTP, vision on) by recreating the `engine` service with `PARALLEL` 2, 3 and 4. Every value starts in 55-63 s. Note the startup banner "answers one request at a time here, so --parallel N is not used" is stale text — `strata status` reports `slots_requested = slots_effective = N` and N requests really decode together.
+
+| PARALLEL | slot session VRAM | expert cache | GPU used idle / after load | 1 stream tok/s | all-slots-busy, aggregate tok/s (per stream) | TTFT, all busy |
+|---|---|---|---|---|---|---|
+| 2 | 2 x 0.62 GiB | 10183 slots, 16.16 GiB | 23.43 / 23.53 GB | 233-248 | ~270 (140-149) | 0.11-0.26 s |
+| 3 | 3 x 0.62 GiB | 9789 slots, 15.53 GiB | 23.43 / 23.58 GB | 192-222 | ~270-293 (95-108) | 0.12-0.58 s |
+| 4 | 4 x 0.62 GiB | 9393 slots, 14.91 GiB | 23.43 / 23.67 GB | 246-247 | ~400 (103-114) | 0.10-0.47 s |
+
+(GB = MiB/1024 from `nvidia-smi`, of 24564 MiB. Single-stream TTFT 0.11-0.23 s; `strata bench run --suite parallel-mixed-v1 --concurrency N` agrees: 1 stream 270-290 tok/s, N streams 190-200 tok/s at P=2 and 245-290 at P=4 on its short requests. The P=3 run measured lower than P=2/4 in both its single and its multi stream rows, so treat it as noise, not a trend. Load script: 400-token essays, thinking off, streamed through :11434.)
+
+- **KV is per slot, not one shared pool.** The startup log reserves "the slots' K/V takes 1.41 GiB of pinned RAM each" (K/V streamed: 32768 of 262144 cells per layer stay in VRAM, the rest in host RAM) and `strata status` reports `context 262144` per slot. Proof: at P=4, four ~150K-token prompts sent at once were all accepted and held side by side (`held_tokens` 150396 / 149178 / 150968 / 14824 afterwards, 600K total, far over 256K); at P=2 two 150K prompts did the same. Nothing was evicted.
+- **A 67K-token round does not shrink the others.** With a 67K prompt in one slot, the other slots keep their full context and keep decoding. Their prefill-time cost is speed, not capacity: a short request started 4 s into the 67K prefill got TTFT 0.7-1.0 s and decoded 31-45 tok/s (vs 100-250 idle) until the prefill ended (~8.5-9.7 s for 67K, ~7-8K prompt tok/s). Prefills are serialised: 4 x 150K arrived with TTFT 31 / 41 / 62 / 80 s (~18-20 s each).
+- **The cost of a slot is ~0.62 GiB of VRAM taken from the expert cache** (host RAM +1.41 GiB pinned per slot; 108 GiB free). 2 -> 4 slots shrinks the cache ~8% (10183 -> 9393 slots) with no measurable loss of single-stream speed. 4 slots leave ~0.9 GB of VRAM free — the same headroom as before; do not go past 4 without re-measuring (an 8th slot would take ~5 GB, the engine would shrink the cache a lot, or not fit).
+- **Throughput curve:** aggregate decode goes ~245 (1) -> ~270 (2) -> ~400 (4) tok/s while per-stream drops from ~245 to ~105-145: batching an MoE is cheap because each step reads shared expert weights once. Four slots buy +50% total throughput for the price of ~55% of the per-stream speed when all four are busy; a lone stream is unaffected.
+- **Repo consequence:** `config/runtime.yaml` is now `slots: [0, 1, 2, 3]`, `chat_slot: 1` (every `CHAT_SLOT_ID` default is still 1, so no caller changed), `sched.slots: 4`, and `sched.shared_context: false` — the scheduler's budget assumed one 128K pool shared by all slots (llama.cpp `--kv-unified`), which is not how Strata works.
+
 ## ELR runtime vs Strata/vLLM (2026-12-10)
 
 Question (job `chat-1796889518-8a45`): the ELR tasks reference vLLM — is vLLM still possible with MoE like Strata, and will the ELR system work with Strata?
