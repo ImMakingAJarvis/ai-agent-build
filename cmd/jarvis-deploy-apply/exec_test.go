@@ -14,6 +14,7 @@ type fake struct {
 	failOn string // substring of a command line that fails
 	active string // systemctl is-active answer
 	notes  []string
+	noCtr  bool // ps -q answers nothing until an up -d has run
 }
 
 func (f *fake) run(dir, name string, args ...string) (string, error) {
@@ -27,7 +28,12 @@ func (f *fake) run(dir, name string, args ...string) (string, error) {
 		return f.active + "\n", nil
 	case strings.Contains(line, "image inspect"):
 		return "sha256:old\n", nil
-	case strings.Contains(line, " ps -q"):
+	case strings.Contains(line, " up -d"):
+		f.noCtr = false
+	case strings.Contains(line, " ps ") && strings.Contains(line, " -q "):
+		if f.noCtr {
+			return "", nil
+		}
 		return "cid\n", nil
 	case strings.Contains(line, "docker inspect"):
 		return "running|\n", nil
@@ -151,6 +157,30 @@ func TestContainerRollbackRetagsPreviousImage(t *testing.T) {
 	}
 	if !f.ran("docker tag sha256:old jarvis/web:local") || !f.ran("--force-recreate web") {
 		t.Fatalf("no image rollback: %v", f.cmds)
+	}
+}
+
+// A new image-only service (no build:, no container yet) is created
+// with up -d, not a no-op compose restart (livekit, deploy ec755e6).
+func TestNewImageOnlyServiceIsCreated(t *testing.T) {
+	f := &fake{active: "active", noCtr: true}
+	e := newExec(t, f)
+	if _, err := e.Apply(Plan{New: "bbbbbbb2", Targets: []Target{{Kind: "container", Name: "web"}}}); err != nil {
+		t.Fatalf("apply: %v %v", err, f.cmds)
+	}
+	if !f.ran("up -d --no-deps web") || f.ran("restart web") {
+		t.Fatalf("want up -d, not restart: %v", f.cmds)
+	}
+}
+
+func TestExistingImageOnlyServiceIsRestarted(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	if _, err := e.Apply(Plan{New: "bbbbbbb2", Targets: []Target{{Kind: "container", Name: "web"}}}); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if !f.ran("restart web") || f.ran("up -d") {
+		t.Fatalf("want restart: %v", f.cmds)
 	}
 }
 

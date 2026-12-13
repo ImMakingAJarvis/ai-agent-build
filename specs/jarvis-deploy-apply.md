@@ -69,5 +69,5 @@ prints the plan. A real run on a no-op change to one host service must rebuild a
 - Any build fails: nothing is installed or restarted, Discord alert.
 - Verify fails after a restart: binary restored from `.bak-<ts>` / previous image retagged, service restarted, Discord alert, non-zero exit.
 - Another deploy holds the lock: waits `-lock-wait`, then exits non-zero.
-
+- A compose service with no container yet (new in the merge, image-only, no `build:`) is created with `up -d --no-deps`; `compose restart` on it is a silent no-op. Before this, deploy ec755e6 left livekit uncreated ("verify: no container for livekit") and the rollback failed with "no previous image recorded" — a new service has nothing to roll back to.
 - **Error queue (eq-3).** A failed deploy range (Apply returned an error) is reported to `internal/errq` (source `deploy-apply`, anchor entry `deploy-<old>-<new>`, tail = the apply log). The pending range is still retried on the next merge. A job store that will not open is logged, never fatal.
