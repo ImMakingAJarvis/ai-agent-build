@@ -1,6 +1,7 @@
 // jarvis-jobs is how the agent-run loop works with queued agent jobs.
 //
-//	jarvis-jobs list [status]              all jobs, or only one status (e.g. failed)
+//	jarvis-jobs list [-owner ID] [status]  all jobs, or only one status (e.g. failed);
+//	                                       -owner filters to one user's jobs
 //	jarvis-jobs tag <id> <tag>             add a tag to a job (e.g. needs-brain)
 //	jarvis-jobs next [-lane local|cloud]   print "<id>\t<title>" of the next
 //	                                       ready job whose engine is up; a
@@ -51,7 +52,7 @@
 //	                               are all in or its deadline has passed;
 //	                               otherwise it stays waiting and says what
 //	                               is still missing
-//	jarvis-jobs add -id ID -title T [-driver local|igpu|sonnet|opus|superagent] [-source S]
+//	jarvis-jobs add -id ID -title T [-driver local|igpu|sonnet|opus|superagent] [-source S] [-owner ID]
 //	                   [-class fix|build|background] [-priority N] [-depends a,b]
 //	                   [-tags a,b] [-kanban-task TASKID] [-prompt P] [-followup F]
 //	                   (photo jobs: -prompt is the image prompt stored in the
@@ -1251,10 +1252,18 @@ func stopJob(store *agentjob.Store, id string) error {
 }
 
 // cmdList prints all jobs in queue order, optionally filtered to one status
-// (e.g. `jarvis-jobs list failed`). The trailing "# ..." line reports the
+// (e.g. `jarvis-jobs list failed`) and/or one owner (`-owner nathan`, mu-3).
+// Rows are "<status> <id> <owner> <title> <pr-url>" — scripts that read the
+// first two fields (jarvis-stack-status, agent-run, jarvis-swap) are
+// unaffected by the owner column. The trailing "# ..." line reports the
 // per-status totals for the *unfiltered* set, so a view truncated by head or
 // a pager still reveals how many jobs exist beyond what was shown.
 func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
+	fs := flag.NewFlagSet("list", flag.ContinueOnError)
+	ownerFilter := fs.String("owner", "", "only jobs owned by this user")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	// Recover first (as before: list also reaped dead owners), then sweep.
 	if err := store.Recover(); err != nil {
 		return err
@@ -1267,8 +1276,8 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 		return err
 	}
 	var filter string
-	if len(args) > 0 {
-		filter = args[0]
+	if rest := fs.Args(); len(rest) > 0 {
+		filter = rest[0]
 	}
 	counts := map[string]int{}
 	depBlocked := 0
@@ -1282,7 +1291,10 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 		if filter != "" && j.Status != filter {
 			continue
 		}
-		line := fmt.Sprintf("%-10s %-40s %s %s", j.Status, j.ID, j.Title, j.PRURL)
+		if *ownerFilter != "" && j.Owner != *ownerFilter {
+			continue
+		}
+		line := fmt.Sprintf("%-10s %-40s %-10s %s %s", j.Status, j.ID, j.Owner, j.Title, j.PRURL)
 		if j.Status == agentjob.Parked && j.DepBlock != "" {
 			line += "  [dep-blocked: " + j.DepBlock + "]"
 		}
@@ -1312,6 +1324,7 @@ func cmdAdd(store *agentjob.Store, args []string, stdin io.Reader) error {
 	title := fs.String("title", "", "job title")
 	driver := fs.String("driver", "local", "local, igpu, sonnet, opus or superagent")
 	source := fs.String("source", "", "origin (discord, migrate, …)")
+	owner := fs.String("owner", defaultOwner(), "job owner (default $JARVIS_USER, else nathan)")
 	class := fs.String("class", agentjob.ClassBuild, "fix, build or background (fix runs before build, build before background)")
 	priority := fs.Int("priority", 0, "higher runs first within the class")
 	instructions := fs.String("instructions", "", "job body (default: stdin)")
@@ -1400,6 +1413,7 @@ func cmdAdd(store *agentjob.Store, args []string, stdin io.Reader) error {
 		DependsOn:       deps,
 		Driver:          *driver,
 		Source:          *source,
+		Owner:           *owner,
 		Class:           *class,
 		Priority:        *priority,
 		ReasoningEffort: queue.CanonicalEffort(*effort, "coding"),
@@ -1429,4 +1443,15 @@ func hasTag(tags []string, tag string) bool {
 		}
 	}
 	return false
+}
+
+// defaultOwner is the owner a job gets when `add -owner` is not passed:
+// the identity this CLI runs as ($JARVIS_USER, mu-3 docs/multi-user.md),
+// else Nathan. Owner validation against the users store lands with the
+// users card; until then the owner is a free-form string.
+func defaultOwner() string {
+	if u := os.Getenv("JARVIS_USER"); u != "" {
+		return u
+	}
+	return agentjob.DefaultOwner
 }

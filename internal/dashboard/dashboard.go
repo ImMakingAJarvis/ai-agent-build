@@ -68,6 +68,7 @@ type JobRecord struct {
 	Driver        string  `json:"driver,omitempty"`
 	PRURL         string  `json:"pr_url,omitempty"`
 	Summary       string  `json:"summary,omitempty"`
+	Owner         string  `json:"owner,omitempty"` // mu-3: whose job this was; empty reads as nathan
 }
 
 // QueueDepth holds the pending message count for one queue.
@@ -1022,6 +1023,11 @@ func (s *Server) readRecentJobs(limit int) []JobRecord {
 		var rec JobRecord
 		if err := json.Unmarshal(line, &rec); err != nil {
 			continue
+		}
+		// mu-3: records written before the owner field existed read as
+		// owned by the default owner, same rule as the job store's Get.
+		if rec.Owner == "" {
+			rec.Owner = agentjob.DefaultOwner
 		}
 		byID[rec.ID] = rec
 	}
