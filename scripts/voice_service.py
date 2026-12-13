@@ -10,6 +10,9 @@ Endpoints:
                       {"reply", "scheduled", "actions"} (the mobile app's text/planning
                       path; runs the same schedule_job / search_jobs tools)
   GET  /models       List the conversation models the brain can use (model picker)
+  GET  /tools        The tool catalog (VOICE_TOOLS) for the LiveKit agent
+  POST /tools/{name} Run one tool: JSON body = its arguments → {"result": ...}
+                     (unknown name → 404; same auth as /chat)
   GET  /voice/chat   Real-time 2-way voice chat web interface (WebSocket)
   GET  /app/         Mobile PWA (iOS/Android) — text + voice + planning, LAN/VPN only
   POST /stt          Speech-to-Text only: audio file in → {"text": "..."}
@@ -99,7 +102,7 @@ import numpy as np
 import soundfile as sf
 import uvicorn
 
-from fastapi import FastAPI, Depends, File, UploadFile, Request, Form, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import FastAPI, Depends, File, UploadFile, Request, Form, HTTPException, WebSocket, WebSocketDisconnect, Body, status
 from starlette.requests import HTTPConnection
 from fastapi.responses import Response, JSONResponse, HTMLResponse
 from fastapi.security import HTTPBasic
@@ -2255,6 +2258,36 @@ async def chat_endpoint(req: ChatRequest):
         logger.exception("Chat error")
         return JSONResponse(status_code=500, content={"error": str(e)})
     return JSONResponse({"reply": reply, "scheduled": scheduled, "actions": actions})
+
+
+@app.get("/tools")
+async def list_tools():
+    """The tool catalog (VOICE_TOOLS, as-is) the agent may call.
+
+    Card livekit-2: the LiveKit agent reads its function list from here
+    instead of embedding one; auth is the app-level dependency, same as
+    /chat.
+    """
+    return VOICE_TOOLS
+
+
+@app.post("/tools/{name}")
+async def call_tool(name: str, args: dict | None = Body(default=None)):
+    """Run one voice tool by name: JSON body = the tool's arguments.
+
+    Looks the name up in TOOL_RUNNERS (schedule_job / search_jobs) and
+    awaits the handler; unknown names 404 with {"error": "unknown tool"}.
+    Same auth as /chat (app-level dependency).
+    """
+    handler = TOOL_RUNNERS.get(name)
+    if handler is None:
+        return JSONResponse(status_code=404, content={"error": "unknown tool"})
+    try:
+        result = await handler(args or {})
+    except Exception as e:
+        logger.exception("Tool %s error", name)
+        return JSONResponse(status_code=500, content={"error": str(e)})
+    return JSONResponse({"result": result})
 
 
 @app.post("/stt")

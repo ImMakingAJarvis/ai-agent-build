@@ -43,6 +43,12 @@ the voice-call session state machine (docs/voice-call.md).
 
 - `GET /health`, `GET /models`, `POST /stt`, `POST /voice`,
   `POST /voice/json`, `POST /chat`, `WS /voice/ws`, `/voice/chat`, `/app/`.
+- `GET /tools`, `POST /tools/{name}` — the LiveKit agent's tool surface
+  (card livekit-2): `GET /tools` returns `VOICE_TOOLS` as-is;
+  `POST /tools/{name}` takes the tool's arguments as a JSON body and runs
+  the `TOOL_RUNNERS` handler (`schedule_job` / `search_jobs`) →
+  `{"result": ...}`; unknown name → 404 `{"error": "unknown tool"}`.
+  Same Basic auth as `/chat` (app-level dependency).
 - The reply text also rides in the `X-Reply` header (control characters
   collapsed — a newline there once aborted every response, 2026-10-27).
 - `WS /voice/ws` streams: the reply's LLM round runs with `stream: true`
