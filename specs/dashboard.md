@@ -53,7 +53,9 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/benchmarks`, `/map`, `/kafka`, `/settings` (pf-2, the plan-flow
   defaults form — dropdowns for planner / executor / cloud executor
   built from the enabled registry models with that role, a comma box
-  for the cloud tags, an effort select; plus an **Errors** section
+  for the cloud tags, an effort select, and the GPU priority list (pf-7: one draggable row per
+  tenant — game, voice, photo, capability, round, chat — with a "locked"
+  checkbox; game is pinned first); plus an **Errors** section
   (eq-2) with an `error_fixer` dropdown — enabled executor-role models
   plus the cloud drivers (a fixer may be planner-only, e.g. the default
   `claude-opus-5-5`) — a bounded `error_wait_minutes` box (5–1440) and
@@ -122,7 +124,9 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   Plane is never consulted. The error queue keys
   (eq-1) are `error_fixer` (default `claude-opus-5-5`),
   `error_wait_minutes` (default 120, 5-1440) and `error_queue_enabled`
-  (default true); keys a `PUT` omits keep their defaults.
+  (default true); keys a `PUT` omits keep their defaults. `gpu_priority` (pf-7) is the
+  ordered tenant list `[{name, locked}]`, index 0 highest; `Validate`
+  requires each of the six names once and `game` first (400 otherwise).
 
 ## Configuration
 

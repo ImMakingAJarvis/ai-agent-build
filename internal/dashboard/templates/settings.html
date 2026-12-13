@@ -112,6 +112,18 @@
   .btn:disabled { opacity: 0.5; cursor: default; }
   .btn-primary { border-color: var(--green); color: var(--green); }
   .btn-primary:hover { background: rgba(63,184,80,0.1); }
+  .prio { list-style: none; }
+  .prio li {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px 10px; margin-bottom: 6px; font-size: 0.9rem;
+  }
+  .prio li.dragging { opacity: 0.4; }
+  .prio li.pinned .handle { opacity: 0.3; cursor: not-allowed; }
+  .prio .handle { cursor: grab; color: var(--muted); user-select: none; }
+  .prio .rank { color: var(--muted); width: 1.4em; }
+  .prio .name { flex: 1; }
+  .prio label { display: inline; margin: 0; color: var(--fg); }
   .msg { margin-top: 10px; font-size: 0.85rem; min-height: 1.2em; white-space: pre-wrap; word-break: break-word; }
   .msg.ok { color: var(--green); }
   .msg.err { color: var(--red); }
@@ -176,6 +188,19 @@
         {{range .Efforts}}<option value="{{.}}"{{if eq $.Current.PlannerEffort .}} selected{{end}}>{{.}}</option>{{end}}
       </select>
       <span class="hint">Reasoning effort for the planner's thinking budget.</span>
+
+      <label>GPU priority</label>
+      <ul class="prio" id="gpu-prio">
+        {{range .Current.GPUPriority}}<li draggable="true" data-name="{{.Name}}"{{if eq .Name "game"}} class="pinned" draggable="false"{{end}}>
+          <span class="handle" title="drag to reorder">&#x2630;</span>
+          <span class="rank"></span>
+          <span class="name">{{.Name}}</span>
+          <label><input type="checkbox" class="locked"{{if .Locked}} checked{{end}}> locked</label>
+        </li>{{end}}
+      </ul>
+      <span class="hint">Highest first; drag to reorder. Game stays first. Locked: once
+      running, nothing below or equal may preempt it.</span>
+
   </div>
 
   <div class="card">
@@ -218,6 +243,38 @@
     msg.className = "msg" + (state ? " " + state : "");
   }
 
+  // GPU priority: HTML5 drag and drop; game (pinned) never moves and
+  // nothing may be dropped above it.
+  var prio = $("gpu-prio");
+  var dragged = null;
+  function renumber() {
+    Array.prototype.forEach.call(prio.children, function (li, i) {
+      li.querySelector(".rank").textContent = (i + 1) + ".";
+    });
+  }
+  Array.prototype.forEach.call(prio.children, function (li) {
+    if (li.dataset.name === "game") { li.draggable = false; return; }
+    li.addEventListener("dragstart", function (e) {
+      dragged = li; li.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", li.dataset.name);
+    });
+    li.addEventListener("dragend", function () {
+      li.classList.remove("dragging"); dragged = null; renumber();
+    });
+  });
+  prio.addEventListener("dragover", function (e) {
+    if (!dragged) { return; }
+    e.preventDefault();
+    var over = e.target.closest("li");
+    if (!over || over === dragged || over.dataset.name === "game") { return; }
+    var r = over.getBoundingClientRect();
+    var after = (e.clientY - r.top) > r.height / 2;
+    prio.insertBefore(dragged, after ? over.nextSibling : over);
+    renumber();
+  });
+  renumber();
+
   form.addEventListener("submit", async function (e) {
     e.preventDefault();
     var waitMin = parseInt($("f-wait").value, 10);
@@ -238,7 +295,10 @@
         planner_effort: $("f-effort").value,
         error_fixer: $("f-fixer").value,
         error_wait_minutes: waitMin,
-        error_queue_enabled: $("f-enabled").checked
+        error_queue_enabled: $("f-enabled").checked,
+        gpu_priority: Array.prototype.map.call(prio.children, function (li) {
+          return { name: li.dataset.name, locked: li.querySelector(".locked").checked };
+        })
       };
       var res = await fetch("/api/settings", {
         method: "PUT",

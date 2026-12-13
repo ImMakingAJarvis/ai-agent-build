@@ -85,7 +85,16 @@ func (c *Client) ChatSlot(model string, messages []ChatMessage, idSlot int) (str
 		return "", fmt.Errorf("marshal slot chat request: %w", err)
 	}
 
-	resp, err := c.http.Post(c.baseURL+"/v1/chat/completions", "application/json", bytes.NewReader(body))
+	// Strata (the brain since 2026-12-08) guards every /v1/* path with its
+	// Bearer check, so the engine path carries the key like Client.Chat
+	// does — without it the call comes back 401 "missing or wrong API key".
+	httpReq, err := http.NewRequest(http.MethodPost, c.baseURL+"/v1/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("build slot chat request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	c.authorize(httpReq)
+	resp, err := c.http.Do(httpReq)
 	if err != nil {
 		return "", fmt.Errorf("POST /v1/chat/completions: %w", err)
 	}
