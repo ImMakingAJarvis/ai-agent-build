@@ -1,0 +1,84 @@
+{{ define "errors.html" }}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS Errors</title>
+<style>
+  :root { --bg:#0d1117; --fg:#c9d1d9; --muted:#8b949e; --border:#30363d; --green:#3fb950; --red:#f85149; --yellow:#d29922; --blue:#58a6ff; --card:#161b22; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; background: var(--bg); color: var(--fg); }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 1.2rem; margin-bottom: 4px; }
+  h2 { font-size: 1rem; margin: 22px 0 8px; }
+  .sub { color: var(--muted); font-size: 0.85rem; margin-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 8px; font-size: 0.82rem; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  a { color: var(--blue); text-decoration: none; }
+  code { font-size: 0.78rem; color: var(--muted); }
+  .pill { display: inline-block; font-size: 0.7rem; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--border); }
+  .pill.resumed, .pill.done { color: var(--green); border-color: var(--green); }
+  .pill.failed, .pill.skipped, .pill.timedout { color: var(--red); border-color: var(--red); }
+  .pill.running, .pill.claimed, .pill.ready { color: var(--yellow); border-color: var(--yellow); }
+  .empty { color: var(--muted); padding: 14px 0; font-size: 0.9rem; }
+  .err { color: var(--red); margin: 10px 0; }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<div class="wrap">
+  <h1>Errors</h1>
+  <p class="sub">A failed job files a report, a fixer job works on it, and the failed job waits (then resumes, or fails for real at the deadline).</p>
+  {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+
+  <h2>Open ({{len .Open}})</h2>
+  {{if .Open}}
+  <table id="open">
+    <tr><th>Error</th><th>Fingerprint</th><th>Source job</th><th>First seen</th><th>Count</th><th>Fix job</th><th>Waiting</th><th>Deadline</th></tr>
+    {{range .Open}}
+    <tr>
+      <td>{{.FixTitle}}</td>
+      <td><code>{{printf "%.10s" .Fingerprint}}</code></td>
+      <td><a href="/jobs/{{.SourceJob}}">{{.SourceJob}}</a></td>
+      <td><time data-at="{{.FirstSeen.Format "2006-01-02T15:04:05Z07:00"}}">{{.FirstSeen.Format "2006-01-02 15:04"}} UTC</time></td>
+      <td>{{.Count}}</td>
+      <td><a href="/jobs/{{.FixID}}">{{.FixID}}</a> <span class="pill {{.FixStatus}}">{{if .FixStatus}}{{.FixStatus}}{{else}}gone{{end}}</span></td>
+      <td>{{range .Waiters}}<a href="/jobs/{{.Job}}">{{.Job}}</a><br>{{else}}—{{end}}</td>
+      <td>{{if not .Deadline.IsZero}}<time data-at="{{.Deadline.Format "2006-01-02T15:04:05Z07:00"}}">{{.Deadline.Format "2006-01-02 15:04"}} UTC</time>{{else}}—{{end}}</td>
+    </tr>
+    {{end}}
+  </table>
+  {{else}}<p class="empty" id="open-empty">No open error reports.</p>{{end}}
+
+  <h2>Resolved (last {{len .Resolved}})</h2>
+  {{if .Resolved}}
+  <table id="resolved">
+    <tr><th>Error</th><th>Fingerprint</th><th>Source job</th><th>First seen</th><th>Count</th><th>Fix job</th><th>Outcome</th><th>Resolved</th></tr>
+    {{range .Resolved}}
+    <tr>
+      <td>{{.FixTitle}}{{if .FixSummary}}<br><span class="sub">{{.FixSummary}}</span>{{end}}</td>
+      <td><code>{{printf "%.10s" .Fingerprint}}</code></td>
+      <td><a href="/jobs/{{.SourceJob}}">{{.SourceJob}}</a></td>
+      <td><time data-at="{{.FirstSeen.Format "2006-01-02T15:04:05Z07:00"}}">{{.FirstSeen.Format "2006-01-02 15:04"}} UTC</time></td>
+      <td>{{.Count}}</td>
+      <td><a href="/jobs/{{.FixID}}">{{.FixID}}</a> <span class="pill {{.FixStatus}}">{{if .FixStatus}}{{.FixStatus}}{{else}}gone{{end}}</span></td>
+      <td>{{range .Outcomes}}<a href="/jobs/{{.Job}}">{{.Job}}</a> <span class="pill {{if eq .Result "timed out"}}timedout{{else}}{{.Result}}{{end}}">{{.Result}}</span><br>{{else}}—{{end}}</td>
+      <td><time data-at="{{.ResolvedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.ResolvedAt.Format "2006-01-02 15:04"}} UTC</time></td>
+    </tr>
+    {{end}}
+  </table>
+  {{else}}<p class="empty" id="resolved-empty">Nothing resolved yet.</p>{{end}}
+</div>
+<script>
+  // Instants arrive in UTC; show them in the viewer's timezone.
+  document.querySelectorAll('time[data-at]').forEach(function (el) {
+    var d = new Date(el.getAttribute('data-at'));
+    if (!isNaN(d)) el.textContent = d.toLocaleString();
+  });
+</script>
+</body>
+</html>
+{{ end }}
