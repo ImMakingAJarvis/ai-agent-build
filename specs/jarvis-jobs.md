@@ -24,9 +24,13 @@ depends_on:
 `internal/agentjob` is the agent's job queue: one directory per job with
 `job.json` (spec) and `state.json` (status). `jarvis-jobs` is its CLI and
 the round runner: it builds the round prompt and runs the driver. Run
-order is class (fix → build → background, re-orderable) then priority
-then age; photo-tagged jobs run as code (`jarvis-photo`), not as a model
-round. `next` holds think-tagged jobs while any job is stalled in
+order is grouped by epic (plan pq-2): the picker serves the group
+served least recently first, keeps at most `per_epic_parallel` (default
+2) of a group's jobs in flight, and within a group runs band
+(fix → build → background, re-orderable) → priority → age; priority
+still wins across groups. Jobs skipped for a down resource back off
+(`not_before`, 5m doubling to 30m). Photo-tagged jobs run as code
+(`jarvis-photo`), not as a model round. `next` holds think-tagged jobs while any job is stalled in
 `waiting` past its wake deadline (`Store.StalledWaiting`) — the loop
 idles and the stall is surfaced instead of burning hours on idle filler
 while real work sits parked (chat-1795918219-4739). `jarvis-notes` keeps the done/system/asked notes and pushes them
@@ -106,6 +110,12 @@ into memory.
   (the resourced lease id), `slot` (the build slot number),
   `rounds_at_start` (concurrent local rounds when the round started,
   for lw-5's panel).
+- `settings/served.json` — last claim time per epic group (the
+  round-robin clock, written by `Claim`/`ClaimLoop`; missing = every
+  group never served). `settings/per_epic_parallel.json` — the per-group
+  parallel cap (default 2; a missing or invalid file answers the
+  default). Both are store-owned (plan pq-2), separate from the
+  dashboard's `<dataDir>/settings.json`.
 - `errq/<fix id>.json` — the error queue's record per fix job
   (fingerprint, every source that reported it, sources still waiting).
 
@@ -119,8 +129,12 @@ from PATH every round, so the next round uses the new binary.
 ## Verify live
 
     jarvis-jobs list | head
-    jarvis-jobs next          # what runs next, in band order
+    jarvis-jobs next          # what runs next, in grouped order
     jarvis-jobs show <id>
+    cat ~/.local/share/jarvis/settings/served.json   # round-robin clock per epic
+
+Error queue live check (throwaway failing job, fix, resume, deadline,
+transient retry): the runbook in `docs/error-queue.md`.
 
 ## Dependency sweep
 
@@ -171,10 +185,48 @@ note; `Sweep` fails waiters past the deadline. Loop guards: an
 `error-fix` job never reports; one fix per source job and fingerprint; a
 fingerprint seen again within 1 h attaches to the open fix. Report text
 is redacted (Authorization, bearer tokens, key/token/password values).
+Owner notices (eq-4): `Submit` sends `jarvis-discord notify` "error in
+<job>: <first line> — Opus is on it (fix-…), <job> waits up to 2 h" (or
+"same error already being fixed" when it attaches); `Resolve`/`Sweep` send
+one notice per waiter — resumed, fix failed, or timed out. `Record.Outcomes`
+keeps how each waiter ended, for the dashboard `/errors` page. The notice
+is the `errq.Notify` func (a no-op under `go test`); a caller in a
+container without `jarvis-discord` on PATH loses the DM silently, the
+report itself is unaffected.
 Settings keys: `error_fixer`, `error_wait_minutes` (5-1440),
 `error_queue_enabled` (see specs/dashboard.md). Note: the switchboard
 timeout pass also wakes a waiting job at its deadline; `Sweep` must run
 before it or the failed job is retried instead of failed.
+
+## Group picking and back-off (plan pq-2)
+
+A job's **group**: the spec's `epic` field; else the id prefix before the
+first `-<digit>` (`T2I-3` → `T2I`, `livekit-3` → `livekit`, `pf-2` → `pf` —
+the Plane project prefix for Plane-referencing ids); else the job id
+itself, so a one-off is its own group. The picker (`NextExcluding`,
+`NextLoop`, and the `ListReadyLoop` view) groups the runnable set —
+ready, deps done, lane/driver filter, `not_before` passed — skips groups
+already running `per_epic_parallel` jobs (claimed or running), and
+chooses the group served least recently (`settings/served.json`;
+never-served goes first). Across groups the better band wins, then
+priority ("urgent fix > build" even when round-robin favours the other
+group), then last-served time; within the group, List order (band →
+priority → age). A claim stamps the group's clock.
+
+**Back-off**: a job `next` skips because its *resource* is down —
+`engine-down:<driver>` (engine health probe failed), `game-hold`, or
+`runtime-hold` — gets `not_before` = now + 5m, doubling per skip to a
+30m cap, with the reason and step on `state.json`
+(`MarkBackoff`). The next `next` poll clears the reasons whose resource
+is back (engine `/health` 200, game-hold marker gone, runtime hold
+inactive — `ClearBackoffs`), so a recovered engine is picked up at once
+instead of after the timer. Brain-hold / needs-brain-busy / think-stall
+are *not* back-off reasons: they clear the moment the holder ends and
+the poll re-probes, so a timer would only add latency. The back-off
+fields live on `state.json` and are cleared by the claim (a run replaces
+the whole State) and by any status change that replaces it (`requeue`,
+`wake`). An unparseable `not_before` is treated as passed — it never
+wedges the queue.
 
 ## Failure modes
 
@@ -197,3 +249,4 @@ before it or the failed job is retried instead of failed.
   via resourced, clear the record). resourced down or no brain-slot
   pool: the cap still applies but the round runs without a lease
   (fail-open — the queue never wedges on the broker).
+- **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.

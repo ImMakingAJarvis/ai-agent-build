@@ -6,7 +6,7 @@ group: face
 kind: container
 status: active
 compose: [voice]
-binaries: [scripts/voice_service.py, scripts/gen_voice_cert.sh]
+binaries: [scripts/voice_service.py, scripts/gen_voice_cert.sh, scripts/livekit.html]
 ports: ["8100 (LAN, HTTP — HA integration)", "8443 (LAN, HTTPS — browser mic, PWA /app/)"]
 health: http://voice:8100/health
 docs: [docs/mobile-chat-app.md, docs/voice-call.md, docs/livekit-voice.md, docs/services.md]
@@ -29,6 +29,8 @@ depends_on:
     why: "live audio bridge (MoshiBridge) during a voice call window (VOICE_CALL_ENGINE=moshi)"
   - to: resourced
     why: "voice-call window open/close (POST/DELETE /window/voice)"
+  - to: livekit
+    why: "the /livekit/ page's room server: this service mints its room-join tokens with the shared LIVEKIT_API_KEY/LIVEKIT_API_SECRET, and the browser connects to livekit over the wss proxy"
 ---
 
 ## Purpose
@@ -43,6 +45,19 @@ the voice-call session state machine (docs/voice-call.md).
 
 - `GET /health`, `GET /models`, `POST /stt`, `POST /tts`, `POST /voice`,
   `POST /voice/json`, `POST /chat`, `WS /voice/ws`, `/voice/chat`, `/app/`.
+- LiveKit browser voice (card livekit-6): `GET /livekit/` (also `/livekit`)
+  serves `scripts/livekit.html` — a "Talk to Jarvis" page that fetches a
+  token, connects to the LiveKit server over WebRTC (`wss` via the
+  livekit-proxy terminator), enables the mic, attaches remote audio tracks
+  to hidden `<audio autoplay>` elements, shows connected / agent-speaking
+  state and renders transcript data messages if the room sends any; "Hang
+  up" disconnects. `GET /livekit/token?identity=<id>` mints the room-join
+  JWT (`livekit-api` `AccessToken`, grants `room="jarvis", room_join=True`,
+  1 h TTL, default publish/subscribe) and returns
+  `{"token": <jwt>, "url": LIVEKIT_PUBLIC_URL}`. The page is auth-exempt
+  (like `/voice/chat`); the token endpoint rides the app-level Basic auth
+  exactly like `/chat`. Missing `LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET` (or
+  the `livekit-api` package) → 503.
 - Call-mode session (docs/voice-call.md): `GET /voice/session`,
   `POST /voice/session/force-end`, and `POST /voice/session/preempt`
   (card vc-4 — resourced calls it when a game takes the call's window; it
@@ -72,6 +87,12 @@ the voice-call session state machine (docs/voice-call.md).
   same `transcribe()`/`synthesize()` as `/stt` and `/tts` and ride the
   app-level Basic auth (`require_auth`). Tests:
   `scripts/test_voice_openai_compat.py`.
+- `GET /tools`, `POST /tools/{name}` — the LiveKit agent's tool surface
+  (card livekit-2): `GET /tools` returns `VOICE_TOOLS` as-is;
+  `POST /tools/{name}` takes the tool's arguments as a JSON body and runs
+  the `TOOL_RUNNERS` handler (`schedule_job` / `search_jobs`) →
+  `{"result": ...}`; unknown name → 404 `{"error": "unknown tool"}`.
+  Same Basic auth as `/chat` (app-level dependency).
 - The reply text also rides in the `X-Reply` header (control characters
   collapsed — a newline there once aborted every response, 2026-10-27).
 - `WS /voice/ws` streams: the reply's LLM round runs with `stream: true`
@@ -108,6 +129,13 @@ the voice-call session state machine (docs/voice-call.md).
   to the engine's `id_slot` call unchanged (card m5-5m). The iGPU
   fallback route (`resolve_llm`) stays direct on the engine. Unset,
   voice is engine-only.
+- LiveKit (card livekit-6, all from `local.env`): `LIVEKIT_API_KEY` /
+  `LIVEKIT_API_SECRET` — the token-minting pair the livekit server
+  validates against (`LIVEKIT_KEYS` there is the same pair); `LIVEKIT_PUBLIC_URL`
+  — the `wss://` URL handed to the browser (the livekit-proxy TLS
+  terminator, e.g. `wss://111.1.2.222:7443`, card livekit-5). Missing keys
+  → `/livekit/token` 503s; unset URL → the response carries `"url": ""`
+  and the page reports the misconfiguration.
 - `env_file`: `~/.config/jarvis/local.env`, then
   `/opt/jarvis-voice/auth-off.env` (auth is off because the HA integration
   sends no credentials).
@@ -126,12 +154,16 @@ Copy the service code to `/opt/jarvis-voice`, update `DEPLOYED_FROM`, then
     docker compose build voice && docker compose up -d voice
 
 The image needs ffmpeg (webm/opus decode and resampling), sphn (the Moshi
-bridge's opus codec) and websockets (the /api/chat client).
+bridge's opus codec), websockets (the /api/chat client) and livekit-api
+(minting the `/livekit/token` JWTs, card livekit-6 — imported lazily, so a
+missing package 503s the endpoint instead of killing the service).
 
 ## Verify live
 
     curl -s 127.0.0.1:8100/health
     curl -sk https://127.0.0.1:8443/app/ -o /dev/null -w '%{http_code}\n'
+    curl -sk "https://127.0.0.1:8443/livekit/token?identity=t"   # {"token": "...", "url": "..."}
+    curl -sk https://127.0.0.1:8443/livekit/ -o /dev/null -w '%{http_code}\n'   # 200
 
 Then a real turn: POST a short WAV and a webm/opus clip to `/voice/json`
 and check transcript + reply + audio.

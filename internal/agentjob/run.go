@@ -55,6 +55,12 @@ type Runner struct {
 	// PRLookup finds a PR URL for a branch when the output has none. The
 	// default asks gh. Return "" if there is none.
 	PRLookup func(branch string) string
+	// OnEnd, if set, is called once a round has settled a job in a
+	// terminal status (done or failed) with the tail of the round's
+	// output. The error queue hangs here (internal/errq: a failed job
+	// files a report; an error-fix job resolves its waiters). It runs
+	// after the status is stored, so it may park the job again.
+	OnEnd func(j Job, out string)
 	// Brief returns the stage-3 rules for a driver. The default reads
 	// $JARVIS_CONF/stage3-<driver>.txt.
 	Brief func(driver string) string
@@ -1220,6 +1226,9 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	// back to the same tree (same job id = same tree).
 	if j.Status == Done || j.Status == Failed {
 		r.releaseTree(id, treeDir)
+		if r.OnEnd != nil {
+			r.OnEnd(j, out)
+		}
 	}
 	if r.History != nil {
 		if rec == nil {

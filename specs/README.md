@@ -53,6 +53,8 @@ restart_on: [config/x.yaml]   # optional: extra paths (file, dir/ or glob) whose
                               # change makes jarvis-deploy-apply restart it
 restart: manual               # optional: manual = a merge only posts a Discord
                               # note, never = silently skipped
+assumes: [brain.model]        # optional: shared facts (keys of config/facts.yaml)
+                              # this service repeats or relies on
 depends_on:                   # what THIS service calls / reads / needs
   - to: redis
     why: "live job streams"
@@ -65,6 +67,13 @@ import graph, the compose file and `systemd/`. Set `restart_on` when the
 service reads files outside its own dirs (a config file, a script, a data
 file mounted in) so a change to them restarts it. `engine`, `engine-voice`
 and `kafka*` are never auto-restarted whatever the spec says.
+
+`assumes` names the shared facts (`config/facts.yaml`, see
+`specs/facts.md`) the service repeats or relies on — the brain model, slot
+counts, planner and executor identities. Keys are fact names, never values;
+`go test ./specs/` fails on a key facts.yaml does not define. The map draws
+each fact as a node in its own lane with an edge from every spec that
+assumes it; clicking a fact lists its value and those specs.
 
 Write each `depends_on` entry in the block form above with `why` in
 double quotes — a comma or colon inside an unquoted one-line
