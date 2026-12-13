@@ -43,6 +43,12 @@ Planning chat on a local engine is pinned to the reserved chat slot
 (`CHAT_SLOT_ID`, default 1) via `planworker.ClientEngine` →
 `models.Client.ChatSlot` — the work slot stays clear for the build
 round (docs/runtime/engine-callers.md).
+Decompose defaults to no dependencies (pq-4): a `dependencies` edge is
+added only when a card needs something another card produces (a file, an
+API, a measured number), and a card that benchmarks or measures the brain,
+or needs the queue empty, gets tag `needs-brain`. The review step removes
+dependency edges (and chains) the cards' contents do not justify, so
+independent cards of an epic run in parallel.
 A decompose (or review) reply whose task descriptions are under 200
 characters or only point at the plan ("Job 2a of the plan") is rejected
 and retried (`planworker.CheckDescriptions`): every task card carries its
