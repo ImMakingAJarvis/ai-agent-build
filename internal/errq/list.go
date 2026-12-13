@@ -1,0 +1,75 @@
+package errq
+
+import (
+	"sort"
+	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+)
+
+// Entry is one error report for the dashboard: the record joined with its
+// fix job.
+type Entry struct {
+	Fingerprint string
+	FixID       string
+	FixTitle    string
+	FixStatus   string // the fix job's status ("" when the job is gone)
+	FixSummary  string
+	FixDriver   string
+	SourceJob   string // the first job that reported it
+	FirstSeen   time.Time
+	Count       int       // jobs that reported this fingerprint to this fix
+	Waiters     []Waiter  // still waiting
+	Deadline    time.Time // latest waiter deadline (zero when none)
+	Outcomes    []Outcome
+	ResolvedAt  time.Time // zero while open
+}
+
+// Open reports whether the entry still needs attention: its fix job has
+// not ended, or jobs are still waiting on it.
+func (e Entry) Open() bool { return len(e.Waiters) > 0 || !e.resolved() }
+
+func (e Entry) resolved() bool { return e.FixStatus == "" || ended(e.FixStatus) }
+
+// List returns the open entries (oldest first) and the last `resolved`
+// resolved ones (newest first).
+func List(store *agentjob.Store, resolved int) (open, done []Entry, err error) {
+	recs, err := records(store)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, rec := range recs {
+		e := Entry{
+			Fingerprint: rec.Fingerprint, FixID: rec.FixID, FirstSeen: rec.CreatedAt,
+			Count: len(rec.Sources), Waiters: rec.Waiters, Outcomes: rec.Outcomes,
+		}
+		if len(rec.Sources) > 0 {
+			e.SourceJob = rec.Sources[0]
+		}
+		if fj, err := store.Get(rec.FixID); err == nil {
+			e.FixTitle, e.FixStatus, e.FixSummary, e.FixDriver = fj.Title, fj.Status, fj.Summary, fj.Driver
+		}
+		for _, w := range rec.Waiters {
+			if w.Deadline.After(e.Deadline) {
+				e.Deadline = w.Deadline
+			}
+		}
+		if e.Open() {
+			open = append(open, e)
+			continue
+		}
+		e.ResolvedAt = e.FirstSeen
+		for _, o := range rec.Outcomes {
+			if o.At.After(e.ResolvedAt) {
+				e.ResolvedAt = o.At
+			}
+		}
+		done = append(done, e)
+	}
+	sort.Slice(open, func(i, j int) bool { return open[i].FirstSeen.Before(open[j].FirstSeen) })
+	sort.Slice(done, func(i, j int) bool { return done[i].ResolvedAt.After(done[j].ResolvedAt) })
+	if resolved > 0 && len(done) > resolved {
+		done = done[:resolved]
+	}
+	return open, done, nil
+}

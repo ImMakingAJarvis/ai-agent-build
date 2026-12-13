@@ -70,3 +70,5 @@ Resubscribes after a broker restart.
   The pass now scans all waiting jobs; the picker additionally holds
   think jobs while any job is stalled past its wake deadline
   (Store.StalledWaiting, cmd/jarvis-jobs nextRunnable).
+
+- **Error queue sweep (eq-3).** The timeout pass first runs `errq.Sweep`: a job parked on `error-fix:<id>` whose fix deadline passed is failed ("error fix timed out after N min") before the generic stalled-wake runs. Needs the job store (already mounted).

@@ -55,14 +55,19 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   built from the enabled registry models with that role, a comma box
   for the cloud tags, an effort select; Save PUTs `/api/settings` and
   shows "Saved" or the error; an unreadable registry or settings file
-  renders a banner instead of failing), `/improvements` (the improve-loop
+  renders a banner instead of failing), `/errors` (the error queue: open
+  reports — fingerprint, source job, first seen, count, fix job + status,
+  waiters, deadline — and the last 50 resolved with each waiter's outcome
+  resumed / failed / timed out; read-only, from the job store and
+  `<store>/errq/*.json` via `errq.List`; times rendered in the viewer's
+  timezone; eq-4), `/improvements` (the improve-loop
   proposal approval page — phase 2), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
   2026-12-09).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Secrets, Improvements, Notes, Kafka, Settings;
+  Benchmarks, Map, Secrets, Improvements, Notes, Errors, Kafka, Settings;
   relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
@@ -201,6 +206,8 @@ The login is off, so pages answer without credentials (200):
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
     # the notes pages, and that a section anchor exists in the rendered file
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
+    # the Errors page (eq-4): 200, "Open (N)" heading, nav link present
+    curl -s http://111.1.2.27:8080/errors | grep -o 'Open ([0-9]*)'
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200

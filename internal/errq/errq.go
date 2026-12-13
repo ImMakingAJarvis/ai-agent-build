@@ -40,6 +40,12 @@ type Report struct {
 	LogTail   string // last ~4 KB of output (redacted)
 	Owner     string // "nathan" until multi-user
 	At        time.Time
+	// Anchor marks a source job that is only a store entry for a failure
+	// with no round to resume (a task-runner card, a failed deploy, a
+	// dead-lettered write): when its fix is done it is settled done, not
+	// put back in the ready queue where agent-run would run it as a build
+	// round. A failed or timed-out fix fails it either way.
+	Anchor bool
 }
 
 // Waiter is a source job parked on a fix job.
@@ -47,6 +53,7 @@ type Waiter struct {
 	Job      string    `json:"job"`
 	Deadline time.Time `json:"deadline"`
 	Minutes  int       `json:"minutes"` // the wait that was granted
+	Anchor   bool      `json:"anchor,omitempty"`
 }
 
 // Record is <store>/errq/<fix id>.json.
@@ -54,8 +61,9 @@ type Record struct {
 	FixID       string    `json:"fix_id"`
 	Fingerprint string    `json:"fingerprint"`
 	CreatedAt   time.Time `json:"created_at"`
-	Sources     []string  `json:"sources"` // every job that reported this fingerprint to this fix
-	Waiters     []Waiter  `json:"waiters"` // still waiting
+	Sources     []string  `json:"sources"`            // every job that reported this fingerprint to this fix
+	Waiters     []Waiter  `json:"waiters"`            // still waiting
+	Outcomes    []Outcome `json:"outcomes,omitempty"` // how each waiter ended (the Errors page)
 }
 
 var mu sync.Mutex // serialises record read-modify-write within a process
@@ -311,10 +319,11 @@ func Submit(store *agentjob.Store, set settings.Settings, r Report) (fixID strin
 		return "", false, err
 	}
 	rec.Sources = append(rec.Sources, r.SourceJob)
-	rec.Waiters = append(rec.Waiters, Waiter{Job: r.SourceJob, Deadline: deadline, Minutes: minutes})
+	rec.Waiters = append(rec.Waiters, Waiter{Job: r.SourceJob, Deadline: deadline, Minutes: minutes, Anchor: r.Anchor})
 	if err := writeRecord(store, rec); err != nil {
 		return "", false, err
 	}
+	noticeReported(r.SourceJob, r.Error, rec.FixID, FixerDriver(set.ErrorFixer), minutes, attached)
 	return rec.FixID, attached, nil
 }
 
@@ -335,6 +344,20 @@ func failWaiter(store *agentjob.Store, job, fixID, summary string) error {
 	st.WaitReason = ""
 	st.Summary = summary
 	st.Error = summary
+	st.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	return store.SetStatus(job, st)
+}
+
+func settleAnchor(store *agentjob.Store, job, summary string) error {
+	j, err := store.Get(job)
+	if err != nil {
+		return err
+	}
+	st := j.State
+	st.Status = agentjob.Done
+	st.WaitReason = ""
+	st.Error = ""
+	st.Summary = summary
 	st.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 	return store.SetStatus(job, st)
 }
@@ -362,8 +385,13 @@ func Resolve(store *agentjob.Store, fixID string) error {
 		if !stillWaiting(store, w.Job, fixID) {
 			continue
 		}
-		if fj.Status == agentjob.Done {
+		if fj.Status == agentjob.Done && w.Anchor {
+			err = settleAnchor(store, w.Job, fmt.Sprintf("error fix %s done: %s", fixID, firstLine(fj.Summary)))
+		} else if fj.Status == agentjob.Done {
 			_, err = store.Unpark(w.Job)
+			if err == nil {
+				rec.addOutcome(w.Job, OutcomeResumed, "")
+			}
 		} else {
 			note := fj.Summary
 			if note == "" {
@@ -373,6 +401,9 @@ func Resolve(store *agentjob.Store, fixID string) error {
 				note = fj.Status
 			}
 			err = failWaiter(store, w.Job, fixID, fmt.Sprintf("error fix %s failed: %s", fixID, note))
+			if err == nil {
+				rec.addOutcome(w.Job, OutcomeFailed, note)
+			}
 		}
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -411,6 +442,8 @@ func Sweep(store *agentjob.Store, now time.Time) error {
 				if firstErr == nil {
 					firstErr = err
 				}
+			} else {
+				rec.addOutcome(w.Job, OutcomeTimedOut, fmt.Sprintf("after %d min", w.Minutes))
 			}
 		}
 		if len(keep) != len(rec.Waiters) {
