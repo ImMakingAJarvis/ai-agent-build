@@ -632,7 +632,7 @@ func (b *Bridge) evaluate(ctx context.Context, projectID string, item *plane.Wor
 			b.cfg.Log.Info("planning card has no planner", "item", item.ID,
 				"reason", "no assignee is a model bot", "assignees", len(item.Assignees))
 			b.noteOnce(ctx, projectID, item, "bridge: not planning — no assignee is a model bot. "+
-				"Assign the planner (e.g. "+planeassign.QwenEmail+") to start planning.")
+				"Assign the planner (e.g. "+planeassign.DefaultPlannerEmail+") to start planning.")
 		}
 		if id != "" {
 			if reason := b.plannerBlock(id); reason != "" {

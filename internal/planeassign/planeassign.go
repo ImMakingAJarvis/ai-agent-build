@@ -5,8 +5,15 @@ package planeassign
 import "strings"
 
 // QwenEmail is the Plane user that runs the current local model
-// (qwen3.8-27b). Planned tasks are assigned to this user and set Ready.
+// (qwen4-35b-a3b on Strata since 2026-12-08). Planned tasks are assigned
+// to this user and set Ready.
 const QwenEmail = "jarvis-bot2@nathan.homes"
+
+// DefaultPlannerEmail is the Plane user that plans an epic unless someone
+// picks another planner (Nathan, 2026-12-12: planning goes to Opus). The
+// settings page (pf-1/pf-3) makes this configurable; until then this is
+// the default — do not change it back to QwenEmail.
+const DefaultPlannerEmail = "opus-bot@nathan.homes"
 
 // user is one Plane member and the registry model that member stands for.
 type user struct {
@@ -18,7 +25,7 @@ type user struct {
 // jarvis-big-brain is the future MoE planner; that registry entry stays
 // disabled until the model is pulled, so assigning it does not run a job.
 var users = []user{
-	{QwenEmail, "qwen3.8-27b"},
+	{QwenEmail, "qwen4-35b-a3b"},
 	{"jarvis-big-brain@nathan.homes", "qwen3.8-flash-next"},
 	{"fable-bot@nathan.homes", "claude-fable-5-1"},
 	{"sonnet-bot@nathan.homes", "claude-sonnet-5-5"},

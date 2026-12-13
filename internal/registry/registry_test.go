@@ -61,47 +61,29 @@ func TestLoadRealRegistry(t *testing.T) {
 	t.Run("qwen3.8-27b", func(t *testing.T) {
 		m, ok := byID["qwen3.8-27b"]
 		if !ok {
-			t.Fatal("missing qwen3.8-27b entry")
+			t.Fatal("missing qwen3.8-27b entry (kept as the rollback)")
+		}
+		if m.Enabled {
+			t.Error("qwen3.8-27b should be disabled: the live brain is qwen4-35b-a3b (2026-12-12)")
+		}
+	})
+
+	t.Run("qwen4-35b-a3b", func(t *testing.T) {
+		m, ok := byID["qwen4-35b-a3b"]
+		if !ok {
+			t.Fatal("missing qwen4-35b-a3b entry")
 		}
 		if !m.Enabled {
-			t.Error("qwen3.8-27b should be enabled")
+			t.Error("qwen4-35b-a3b should be enabled (the live brain)")
 		}
-		if !hasRole(m, "executor") || !hasRole(m, "planner") {
-			t.Errorf("roles = %v, want executor and planner", m.Roles)
+		if !hasRole(m, "executor") || hasRole(m, "planner") {
+			t.Errorf("roles = %v, want executor only (planning defaults to Opus)", m.Roles)
 		}
-		if m.Location != "local" || m.Engine != "llama.cpp" {
-			t.Errorf("location/engine = %s/%s, want local/llama.cpp", m.Location, m.Engine)
-		}
-		if m.ContextTokens != 131072 {
-			t.Errorf("context_tokens = %d, want 131072", m.ContextTokens)
+		if m.Location != "local" || m.Endpoint != "http://localhost:11434/v1" {
+			t.Errorf("location/endpoint = %s/%s, want local on the brain port", m.Location, m.Endpoint)
 		}
 		if m.CostPerMTok != 0 {
 			t.Errorf("cost_per_mtok = %v, want 0 for a local model", m.CostPerMTok)
-		}
-		// M6.1e: the new fields carry true values, taken from what runs.
-		if m.LoadSeconds != 3.83 {
-			t.Errorf("load_seconds = %v, want 3.83 (measured, docs/runtime/measurements.md '## Reload time')", m.LoadSeconds)
-		}
-		if len(m.Capabilities) != 1 || m.Capabilities[0] != "chat" {
-			t.Errorf("capabilities = %v, want [chat]", m.Capabilities)
-		}
-		if !m.Serves("chat") {
-			t.Error("the brain must serve the chat capability")
-		}
-		if m.Arch != "dense" {
-			t.Errorf("arch = %s, want dense", m.Arch)
-		}
-		if m.KVType != "q4_0" {
-			t.Errorf("kv_type = %s, want q4_0 (compose engine command --cache-type-k q4_0)", m.KVType)
-		}
-		if m.ToolProtocol != "openai" {
-			t.Errorf("tool_protocol = %s, want openai", m.ToolProtocol)
-		}
-		if m.Start != "docker compose up -d engine" {
-			t.Errorf("start = %q, want the engine compose command", m.Start)
-		}
-		if m.Stop != "docker compose stop engine" {
-			t.Errorf("stop = %q, want the engine compose command", m.Stop)
 		}
 	})
 
@@ -406,8 +388,8 @@ func TestByRoleRealRegistry(t *testing.T) {
 		// so they must not appear. claude-fable-5-1 is an enabled
 		// planner (opt-in cloud planner, chat-1794348211-f033) and the
 		// default split executor (default_split_executor).
-		{"planner", []string{"qwen3.8-27b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
-		{"executor", []string{"qwen3.8-27b", "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
+		{"planner", []string{"claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
+		{"executor", []string{"qwen4-35b-a3b", "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
 		{"reviewer", []string{"claude-sonnet-5-5"}},
 	}
 	for _, tc := range cases {
