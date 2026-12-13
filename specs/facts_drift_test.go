@@ -3,7 +3,9 @@ package specs
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,9 +70,16 @@ func readText(path string) ([]byte, bool) {
 	return b, true
 }
 
+// driftAllow reads the per-hit allowlist. The file is gone once fc-5 emptied
+// it — every exemption now lives in config/facts.yaml (`allow:` globs and
+// `literal: false`) — so an absent file means an empty allowlist, not an
+// error. A file that comes back is a regression the test reports.
 func driftAllow(t *testing.T) map[string]bool {
 	t.Helper()
 	f, err := os.Open(filepath.Join(repoRoot, driftAllowFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]bool{}
+	}
 	if err != nil {
 		t.Fatalf("read %s: %v", driftAllowFile, err)
 	}
@@ -84,13 +93,18 @@ func driftAllow(t *testing.T) map[string]bool {
 		}
 		allow[l] = true
 	}
+	t.Errorf("%s is back: exemptions belong in config/facts.yaml (`allow:` globs, `literal: false`), not in a per-hit list", driftAllowFile)
 	return allow
 }
 
 // factValues returns key -> literal values (≥ minLiteral chars) of each fact.
+// Facts marked `literal: false` are skipped: their value is not grep-worthy.
 func factValues(f *facts.File) map[string][]string {
 	m := map[string][]string{}
-	for k := range f.Facts {
+	for k, fact := range f.Facts {
+		if !fact.ChecksLiteral() {
+			continue
+		}
 		for _, v := range f.List(k) {
 			if len(v) >= minLiteral {
 				m[k] = append(m[k], v)

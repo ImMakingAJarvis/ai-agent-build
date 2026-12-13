@@ -119,7 +119,8 @@ other way round).
   (ELR-69).
 
 - Kept the bot key over Plane's rate limit (2026-11-30): Plane answered
-  409 to creating `model:qwen3.8-27b` in one project whose label list did
+  409 to creating a local model's `model:` label (the id from
+  `config/facts.yaml` `brain.model`) in one project whose label list did
   not return it; executor-label sync treated the 409 as fatal, so the
   watcher re-ran the full label sync across every project each tick
   (~50/h, plus ~700 plan-label create attempts/h). Every other Plane

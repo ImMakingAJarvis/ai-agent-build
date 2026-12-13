@@ -219,9 +219,9 @@ written in the `data` line; the set grows with later milestones.
 | `op.done` | a job's op finished | `{"status":"ok"}` |
 | `tick` | a scheduler tick finished after doing work | `null` |
 | `queue` | a queue write changed the ready order (`POST /v1/queue/order`, `DELETE /v1/queue/order`) or one job's place (a task hold, release or priority write) | `null` |
-| `model` | a model was suspended through the API (`POST /v1/models/{id}/suspend`) | `"qwen3.8-27b"` (the model id) |
-| `model.suspended` | the loop suspended its model for a swap window | `{"model":"qwen3.8-27b"}` |
-| `model.resumed` | the loop resumed its model | `{"model":"qwen3.8-27b"}` |
+| `model` | a model was suspended through the API (`POST /v1/models/{id}/suspend`) | `"<model id>"` |
+| `model.suspended` | the loop suspended its model for a swap window | `{"model":"<model id>"}` |
+| `model.resumed` | the loop resumed its model | `{"model":"<model id>"}` |
 | `chat.preempt` | a chat job preempted a running job | `{"job":"...","slot":"1","class":"..."}` |
 | `approval.requested` | the loop parked a job on the owner's approval | `{"job":"...","approval_id":"...","hash":"...","summary":"shell: curl ..."}` |
 | `approval.reminder` | a parked approval's reminder deadline came due | as `approval.requested` |

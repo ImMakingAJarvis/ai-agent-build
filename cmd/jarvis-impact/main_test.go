@@ -32,11 +32,11 @@ func put(t *testing.T, dir, name, body string) {
 func TestImpact(t *testing.T) {
 	dir := t.TempDir()
 	sh(t, dir, "init", "-q", "-b", "main")
-	put(t, dir, "config/facts.yaml", "facts:\n  brain.model: {value: qwen4-35b-a3b}\n")
+	put(t, dir, "config/facts.yaml", "facts:\n  brain.model: {value: test-model-1}\n")
 	put(t, dir, "specs/engine.md", "---\nid: engine\nbinaries: [cmd/engine]\nassumes: [brain.model]\n---\n\nbody\n")
 	put(t, dir, "specs/other.md", "---\nid: other\nbinaries: [cmd/other]\n---\n\nbody\n")
 	put(t, dir, "cmd/engine/main.go", "package main\n\nfunc OldHelper() string { return \"legacy-literal\" }\n")
-	put(t, dir, "docs/readme.md", "mentions qwen4-35b-a3b and legacy-literal here\n")
+	put(t, dir, "docs/readme.md", "mentions test-model-1 and legacy-literal here\n")
 	sh(t, dir, "add", "-A")
 	sh(t, dir, "commit", "-q", "-m", "base")
 	sh(t, dir, "checkout", "-q", "-b", "work")
@@ -52,7 +52,7 @@ func TestImpact(t *testing.T) {
 	got := buf.String()
 	for _, want := range []string{
 		"- engine (specs/engine.md): cmd/engine/main.go",
-		"brain.model: [qwen4-35b-a3b] -> [qwen5-big-model]",
+		"brain.model: [test-model-1] -> [qwen5-big-model]",
 		"assumed by: engine",
 		"docs/readme.md:1  [",
 	} {

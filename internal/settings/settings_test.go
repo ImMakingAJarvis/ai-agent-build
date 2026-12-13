@@ -7,8 +7,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 )
+
+// fact reads one value of the shared facts (config/facts.yaml), so a test
+// that needs a model id the settings defaults are built from follows the
+// fact instead of repeating a value that can go stale (specs/facts.md).
+func fact(t *testing.T, key string) string {
+	t.Helper()
+	v, ok := facts.Default().Get(key)
+	if !ok || v == "" {
+		t.Fatalf("fact %s is missing from config/facts.yaml", key)
+	}
+	return v
+}
 
 // testReg is a small registry covering the validation cases: an enabled
 // planner+executor, an enabled executor-only model, a disabled model and
@@ -76,7 +89,7 @@ func TestLoadMissingFileReturnsDefault(t *testing.T) {
 	if !reflect.DeepEqual(s, want) {
 		t.Fatalf("Load = %+v, want Default %+v", s, want)
 	}
-	if s.DefaultExecutor != "qwen4-35b-a3b" || s.CloudExecutor != "claude-sonnet-5-5" ||
+	if s.DefaultExecutor != fact(t, "executor.local") || s.CloudExecutor != "claude-sonnet-5-5" ||
 		s.PlannerEffort != "high" || len(s.CloudTags) != 3 {
 		t.Fatalf("Default() = %+v", s)
 	}
@@ -141,10 +154,12 @@ func TestLoadCorruptFileErrors(t *testing.T) {
 
 func TestValidateAcceptsDefaultAgainstMatchingRegistry(t *testing.T) {
 	// The shipped defaults name registry ids; this registry mirrors them
-	// so the check is about the mechanics, not the live models.yaml.
+	// so the check is about the mechanics, not the live models.yaml. The
+	// default planner and executor are facts (config/facts.yaml), read
+	// here rather than spelled out (specs/facts.md).
 	reg := &registry.File{Models: []registry.Model{
-		{ID: "claude-opus-5-5", Enabled: true, Roles: []string{"planner"}},
-		{ID: "qwen4-35b-a3b", Enabled: true, Roles: []string{"executor"}},
+		{ID: fact(t, "planner.default"), Enabled: true, Roles: []string{"planner"}},
+		{ID: fact(t, "executor.local"), Enabled: true, Roles: []string{"executor"}},
 		{ID: "claude-sonnet-5-5", Enabled: true, Roles: []string{"planner", "executor"}},
 	}}
 	if err := Default().Validate(reg); err != nil {
@@ -187,7 +202,9 @@ func TestValidateRejectsWrongRole(t *testing.T) {
 		CloudExecutor:   "plan-full",
 		PlannerEffort:   "high",
 
-		ErrorFixer:        "claude-opus-5-5",
+		// Validate only requires a non-empty error fixer here; the
+		// default is the planner model (fact planner.default).
+		ErrorFixer:        fact(t, "planner.default"),
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 	}
@@ -226,7 +243,9 @@ func TestValidateNilRegistry(t *testing.T) {
 
 func TestErrorQueueDefaultsAndRange(t *testing.T) {
 	d := Default()
-	if d.ErrorFixer != "claude-opus-5-5" || d.ErrorWaitMinutes != 120 || !d.ErrorQueueEnabled {
+	// The error fixer defaults to the planner model (fact
+	// planner.default), read here instead of spelled out.
+	if d.ErrorFixer != fact(t, "planner.default") || d.ErrorWaitMinutes != 120 || !d.ErrorQueueEnabled {
 		t.Fatalf("defaults: %+v", d)
 	}
 	for _, m := range []int{4, 1441, 0} {

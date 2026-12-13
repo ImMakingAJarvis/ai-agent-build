@@ -10,8 +10,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 )
+
+// plannerDefault reads the planner model the settings defaults are built
+// from (fact planner.default), so the test follows config/facts.yaml
+// instead of repeating a value that can go stale (specs/facts.md).
+func plannerDefault(t *testing.T) string {
+	t.Helper()
+	v, ok := facts.Default().Get("planner.default")
+	if !ok {
+		t.Fatal("fact planner.default is missing from config/facts.yaml")
+	}
+	return v
+}
 
 // settingsRegistry writes a small model registry to a temp file and
 // returns its path: an enabled planner+executor model, an enabled
@@ -119,8 +132,10 @@ func TestSettingsPutSavesAndReturns(t *testing.T) {
 		CloudExecutor:   "plan-full",
 		CloudTags:       []string{"benchmark"},
 		PlannerEffort:   "low",
-		// Omitted from the body: the error-queue keys keep their defaults.
-		ErrorFixer:        "claude-opus-5-5",
+		// Omitted from the body: the error-queue keys keep their
+		// defaults — the error fixer defaults to the planner model
+		// (fact planner.default), read here instead of spelled out.
+		ErrorFixer:        plannerDefault(t),
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 	}

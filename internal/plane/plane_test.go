@@ -1317,7 +1317,7 @@ func TestListLabelsAndStatesFollowCursor(t *testing.T) {
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{
-			"results":           []map[string]string{{"id": kind + "2", "name": "plan:qwen3.8-27b"}},
+			"results":           []map[string]string{{"id": kind + "2", "name": "plan:test-model-1"}},
 			"next_cursor":       "c3",
 			"next_page_results": false,
 		})
@@ -1331,10 +1331,10 @@ func TestListLabelsAndStatesFollowCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(labels) != 2 || labels[1].Name != "plan:qwen3.8-27b" {
+	if len(labels) != 2 || labels[1].Name != "plan:test-model-1" {
 		t.Fatalf("labels = %+v, want both pages", labels)
 	}
-	if l, err := c.LabelByName(context.Background(), "p", "PLAN:qwen3.8-27b"); err != nil || l.ID != "label2" {
+	if l, err := c.LabelByName(context.Background(), "p", "PLAN:test-model-1"); err != nil || l.ID != "label2" {
 		t.Fatalf("LabelByName on page 2 = %+v, %v", l, err)
 	}
 	states, err := c.ListStates(context.Background(), "p")

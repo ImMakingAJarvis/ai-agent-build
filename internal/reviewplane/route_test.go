@@ -9,12 +9,14 @@ import (
 // body that names the author itself is still a guess. No Plane calls.
 func TestRoute(t *testing.T) {
 	// The map from Plane user id to model id. user-nathan is on purpose
-	// not in it: Nathan is not a model.
+	// not in it: Nathan is not a model. The local model's id follows the
+	// fact (config/facts.yaml executor.local), not a literal.
+	local := localModelID(t)
 	userModels := map[string]string{
 		"user-sonnet": "sonnet",
 		"user-opus":   "opus",
 		"user-fable":  "fable",
-		"user-local":  "qwen3.8-27b",
+		"user-local":  local,
 	}
 	rows := []struct {
 		name        string
@@ -27,36 +29,36 @@ func TestRoute(t *testing.T) {
 		{
 			name:        "reply to Opus's user id",
 			comment:     Comment{AuthorID: "user-local", ParentAuthorID: "user-opus", Body: "fixed the gate"},
-			authorModel: "qwen3.8-27b",
+			authorModel: local,
 			wantTarget:  "opus",
 		},
 		{
 			name:        "body names sonnet, not the author model",
 			comment:     Comment{AuthorID: "user-nathan", Body: "sonnet please look"},
-			authorModel: "qwen3.8-27b",
+			authorModel: local,
 			namedModel:  "sonnet",
 			wantTarget:  "sonnet",
 		},
 		{
 			name:        "no reply parent, body names nothing",
 			comment:     Comment{AuthorID: "user-nathan", Body: "looks fine"},
-			authorModel: "qwen3.8-27b",
-			wantTarget:  "qwen3.8-27b",
+			authorModel: local,
+			wantTarget:  local,
 			wantGuess:   true,
 		},
 		{
 			name:        "reply to Nathan's user id, body empty",
 			comment:     Comment{AuthorID: "user-local", ParentAuthorID: "user-nathan", Body: ""},
-			authorModel: "qwen3.8-27b",
-			wantTarget:  "qwen3.8-27b",
+			authorModel: local,
+			wantTarget:  local,
 			wantGuess:   true,
 		},
 		{
 			name:        "body names the author model itself",
-			comment:     Comment{AuthorID: "user-nathan", Body: "qwen3.8-27b what do you think"},
-			authorModel: "qwen3.8-27b",
-			namedModel:  "qwen3.8-27b",
-			wantTarget:  "qwen3.8-27b",
+			comment:     Comment{AuthorID: "user-nathan", Body: local + " what do you think"},
+			authorModel: local,
+			namedModel:  local,
+			wantTarget:  local,
 			wantGuess:   true,
 		},
 	}

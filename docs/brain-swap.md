@@ -1,6 +1,6 @@
 # Brain swap — the photo-window runbook
 
-How the Jarvis brain (Strata, qwen4-35b-a3b MoE, `127.0.0.1:11434`) gets out of the
+How the Jarvis brain (Strata MoE, `127.0.0.1:11434`) gets out of the
 way of photo generation, and comes back picking up right where it left
 off. Tooling: `scripts/jarvis-swap` (installed at `/usr/local/bin/
 jarvis-swap`). A short version of the protocol lives in the agent's

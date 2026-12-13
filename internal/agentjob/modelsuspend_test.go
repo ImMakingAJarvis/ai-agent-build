@@ -14,27 +14,27 @@ func TestSetModelSuspendedRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	if s.ModelSuspended("qwen3.8-27b") {
+	if s.ModelSuspended("test-model-1") {
 		t.Fatal("no model is suspended before SetModelSuspended(true)")
 	}
-	if err := s.SetModelSuspended("qwen3.8-27b", true); err != nil {
+	if err := s.SetModelSuspended("test-model-1", true); err != nil {
 		t.Fatalf("set on: %v", err)
 	}
-	if !s.ModelSuspended("qwen3.8-27b") {
+	if !s.ModelSuspended("test-model-1") {
 		t.Fatal("model must be suspended after set on")
 	}
 	// The marker is the RFC3339 UTC time it was set.
-	b, err := os.ReadFile(filepath.Join(s.Dir(), "suspended-models", "qwen3.8-27b"))
+	b, err := os.ReadFile(filepath.Join(s.Dir(), "suspended-models", "test-model-1"))
 	if err != nil {
 		t.Fatalf("read marker: %v", err)
 	}
 	if got := string(b); got == "" {
 		t.Fatal("marker content is empty; want the RFC3339 UTC time")
 	}
-	if err := s.SetModelSuspended("qwen3.8-27b", false); err != nil {
+	if err := s.SetModelSuspended("test-model-1", false); err != nil {
 		t.Fatalf("set off: %v", err)
 	}
-	if s.ModelSuspended("qwen3.8-27b") {
+	if s.ModelSuspended("test-model-1") {
 		t.Fatal("model must not be suspended after set off")
 	}
 }
@@ -101,17 +101,17 @@ func TestModelSuspendedSurvivesNewStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	if err := s.SetModelSuspended("qwen3.8-27b", true); err != nil {
+	if err := s.SetModelSuspended("test-model-1", true); err != nil {
 		t.Fatalf("set on: %v", err)
 	}
 	s2, err := Open(dir)
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}
-	if !s2.ModelSuspended("qwen3.8-27b") {
+	if !s2.ModelSuspended("test-model-1") {
 		t.Fatal("a new Store on the same dir must still see the model suspended")
 	}
-	if got := s2.SuspendedModels(); !reflect.DeepEqual(got, []string{"qwen3.8-27b"}) {
+	if got := s2.SuspendedModels(); !reflect.DeepEqual(got, []string{"test-model-1"}) {
 		t.Fatalf("SuspendedModels on the new store = %v", got)
 	}
 }

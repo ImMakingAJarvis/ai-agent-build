@@ -9,7 +9,7 @@
       "dependencies": [],
       "acceptance_check": "go test ./internal/planworker/ -run TestSchemaValidation",
       "size": "M",
-      "executor_model": "qwen3.8-27b"
+      "executor_model": "test-model-1"
     },
     {
       "id": "wire-pipeline",
@@ -19,7 +19,7 @@
       "dependencies": ["add-schema"],
       "acceptance_check": "go build ./...",
       "size": "S",
-      "executor_model": "qwen3.8-27b"
+      "executor_model": "test-model-1"
     }
   ]
 }

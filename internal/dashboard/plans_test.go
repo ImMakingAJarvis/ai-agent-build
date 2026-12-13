@@ -104,7 +104,10 @@ func TestPlanUploadCreatesFileAndJob(t *testing.T) {
 	if j.Class != agentjob.ClassBuild || j.Priority != planDefaultPriority || j.Source != "plan" {
 		t.Fatalf("class/priority/source = %q/%d/%q", j.Class, j.Priority, j.Source)
 	}
-	for _, want := range []string{resp.Path, "plane-epic create", "jarvis-board assign", "opus-bot@nathan.homes", "Planning"} {
+	// The recipe names the planner: read from the facts the map is built
+	// from, not spelled here (specs/facts.md).
+	plannerEmail := planeassign.PlannerEmail()
+	for _, want := range []string{resp.Path, "plane-epic create", "jarvis-board assign", plannerEmail, "Planning"} {
 		if !strings.Contains(j.Instructions, want) {
 			t.Errorf("instructions lack %q:\n%s", want, j.Instructions)
 		}
@@ -175,7 +178,7 @@ func TestPlanUploadPlannerFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(j.Instructions, "jarvis-board assign <IDENT>-1 "+planeassign.QwenEmail) {
+	if !strings.Contains(j.Instructions, "jarvis-board assign <IDENT>-1 "+planeassign.LocalEmail()) {
 		t.Errorf("recipe lacks the fallback planner:\n%s", j.Instructions)
 	}
 }

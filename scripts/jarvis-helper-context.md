@@ -22,7 +22,7 @@ Be brief: the direct answer, then the command(s) if any. Max ~10 lines.
 
 | service | port(s) | what it is |
 |---|---|---|
-| engine | 11434 (127.0.0.1) | the brain: Strata serving qwen4-35b-a3b (UD-IQ4_XS, MTP drafting) since the 2026-12-08 swap; `/v1/*` needs a Bearer key (see Key paths), `/health`+`/metrics` are keyless. Before the swap it was llama.cpp serving jarvis-brain (qwen3.8 27B GGUF, no key) |
+| engine | 11434 (127.0.0.1) | the brain: Strata serving the model in fact `brain.model` (UD-IQ4_XS, MTP drafting) since the 2026-12-08 swap; `/v1/*` needs a Bearer key (see Key paths), `/health`+`/metrics` are keyless. Before the swap it was llama.cpp serving jarvis-brain (qwen3.8 27B GGUF, no key) |
 | engine-igpu | 11435 (127.0.0.1) | you: Vulkan llama.cpp serving jarvis-igpu (Qwen2.5-3B GGUF) on the Ryzen iGPU — always on, never stopped by photo swap windows |
 | art | 8120 | photo generation (Z-Image-Turbo 6B + FLUX.2 [klein] 4B reference model) + gallery site |
 | bench | 8121 (127.0.0.1) | T2I model benchmark: candidate models, blind swipe voting |

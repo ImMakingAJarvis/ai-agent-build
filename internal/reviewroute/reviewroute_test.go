@@ -8,7 +8,9 @@ import (
 )
 
 // fixtureConfig is the config behind the Job 3 routing table: the three
-// cloud reviewers, the local fallback, and the three local model ids.
+// cloud reviewers, the local fallback, and the local model ids. The local
+// ids are neutral placeholders — routing keys on the configured id, not on
+// any one brain model.
 func fixtureConfig() reviewcfg.Config {
 	return reviewcfg.Config{
 		Reviewers: map[string]reviewcfg.Reviewer{
@@ -16,7 +18,7 @@ func fixtureConfig() reviewcfg.Config {
 			"opus":               {Queue: "review.opus", Kind: "cloud"},
 			"fable":              {Queue: "review.fable", Kind: "cloud", NeedsRelease: true},
 			"local":              {Queue: "review.local", Kind: "local"},
-			"qwen3.8-27b":        {Queue: "review.local", Kind: "local"},
+			"test-model-1":       {Queue: "review.local", Kind: "local"},
 			"qwen3.8-flash-next": {Queue: "review.local", Kind: "local"},
 			"glm5.3-flash":       {Queue: "review.local", Kind: "local"},
 		},
@@ -38,7 +40,7 @@ func TestQueue(t *testing.T) {
 		{reviewer: "planner", want: "review.opus"},
 		{reviewer: "fable", want: "review.fable"},
 		{reviewer: "local", want: "review.local"},
-		{reviewer: "qwen3.8-27b", want: "review.local"},
+		{reviewer: "test-model-1", want: "review.local"},
 		{reviewer: "qwen3.8-flash-next", want: "review.local"},
 		{reviewer: "glm5.3-flash", want: "review.local"},
 		{reviewer: "gpt-5.2", wantErr: true},     // anything else

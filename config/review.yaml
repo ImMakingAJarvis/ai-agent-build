@@ -26,7 +26,10 @@ reviewers:
     queue: review.fable
     kind: cloud
     needs_release: true
-  qwen3.8-27b:
+  # The local reviewer is named by role, not by model id: the brain model
+  # is a shared fact (config/facts.yaml `brain.model`) and has changed once
+  # already. reviewroute also accepts the live model's registry id.
+  local:
     queue: review.local
     kind: local
     needs_release: false

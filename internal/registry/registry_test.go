@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 )
 
 // registryPath is config/models.yaml at the repo root, relative to this package.
@@ -26,6 +28,39 @@ func hasRole(m Model, role string) bool {
 		}
 	}
 	return false
+}
+
+// fact reads one value of the shared facts (config/facts.yaml), so a test
+// that needs a model id the facts name follows the fact instead of
+// repeating a value that can go stale (specs/facts.md).
+func fact(t *testing.T, key string) string {
+	t.Helper()
+	v, ok := facts.Default().Get(key)
+	if !ok || v == "" {
+		t.Fatalf("fact %s is missing from config/facts.yaml", key)
+	}
+	return v
+}
+
+// localExecutors is the set of enabled local models that can run a round:
+// the fact executor.local plus every enabled local entry carrying the
+// executor role. The set — not any one model id — is what the registry has
+// to keep straight, so a retired brain model must not sit in it.
+func localExecutors(t *testing.T, f *File) map[string]bool {
+	t.Helper()
+	out := map[string]bool{}
+	if id, ok := facts.Default().Get("executor.local"); ok && id != "" {
+		out[id] = true
+	}
+	for _, m := range f.Models {
+		if m.Location == "local" && m.Enabled && hasRole(m, "executor") {
+			out[m.ID] = true
+		}
+	}
+	if len(out) == 0 {
+		t.Fatal("no enabled local executor model in the registry")
+	}
+	return out
 }
 
 func TestLoadRealRegistry(t *testing.T) {
@@ -58,23 +93,44 @@ func TestLoadRealRegistry(t *testing.T) {
 		}
 	}
 
-	t.Run("qwen3.8-27b", func(t *testing.T) {
-		m, ok := byID["qwen3.8-27b"]
-		if !ok {
-			t.Fatal("missing qwen3.8-27b entry (kept as the rollback)")
+	// A retired model id (config/facts.yaml `retired:`) stays in the file
+	// as the rollback entry but must be disabled and out of the local
+	// executor set. Which ids are retired is read from the facts, so this
+	// test names no model.
+	for _, r := range facts.Default().Retired() {
+		if r.Value == "" {
+			continue
 		}
-		if m.Enabled {
-			t.Error("qwen3.8-27b should be disabled: the live brain is qwen4-35b-a3b (2026-12-12)")
-		}
-	})
+		id := r.Value
+		t.Run("retired "+id, func(t *testing.T) {
+			m, ok := byID[id]
+			if !ok {
+				t.Errorf("retired id %s (was %s) is missing from the registry; the rollback entry should stay until it is really gone", id, r.Was)
+			} else {
+				if m.Enabled {
+					t.Errorf("%s is retired (was %s) but enabled: only the live brain may be", id, r.Was)
+				}
+			}
+			if localExecutors(t, f)[id] {
+				t.Errorf("retired id %s is still an enabled local executor", id)
+			}
+		})
+	}
 
-	t.Run("qwen4-35b-a3b", func(t *testing.T) {
-		m, ok := byID["qwen4-35b-a3b"]
+	// The live brain is fact executor.local (config/facts.yaml), read
+	// here so the test follows the fact instead of spelling its value
+	// (specs/facts.md).
+	liveModel, ok := facts.Default().Get("executor.local")
+	if !ok || liveModel == "" {
+		t.Fatal("fact executor.local is missing from config/facts.yaml")
+	}
+	t.Run("live brain", func(t *testing.T) {
+		m, ok := byID[liveModel]
 		if !ok {
-			t.Fatal("missing qwen4-35b-a3b entry")
+			t.Fatalf("missing %s entry", liveModel)
 		}
 		if !m.Enabled {
-			t.Error("qwen4-35b-a3b should be enabled (the live brain)")
+			t.Errorf("%s should be enabled (the live brain)", liveModel)
 		}
 		if !hasRole(m, "executor") || hasRole(m, "planner") {
 			t.Errorf("roles = %v, want executor only (planning defaults to Opus)", m.Roles)
@@ -387,9 +443,11 @@ func TestByRoleRealRegistry(t *testing.T) {
 		// qwen3.8-flash-next and glm5.3-flash are planners but disabled,
 		// so they must not appear. claude-fable-5-1 is an enabled
 		// planner (opt-in cloud planner, chat-1794348211-f033) and the
-		// default split executor (default_split_executor).
-		{"planner", []string{"claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
-		{"executor", []string{"qwen4-35b-a3b", "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
+		// default split executor (default_split_executor). The default
+		// planner and executor models are facts (config/facts.yaml),
+		// read here in file order rather than spelled out (specs/facts.md).
+		{"planner", []string{"claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", fact(t, "planner.default")}},
+		{"executor", []string{fact(t, "executor.local"), "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
 		{"reviewer", []string{"claude-sonnet-5-5"}},
 	}
 	for _, tc := range cases {

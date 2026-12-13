@@ -17,7 +17,7 @@ import (
 // model the toy tasks are planned onto.
 func deliverRegistry() *registry.File {
 	return &registry.File{Models: []registry.Model{{
-		ID: "qwen3.8-27b", Roles: []string{"executor"}, Enabled: true,
+		ID: "test-model-1", Roles: []string{"executor"}, Enabled: true,
 	}}}
 }
 
@@ -26,21 +26,21 @@ func toyJob() *Job {
 		Trigger: "plan_epic",
 		Board:   Board{URL: "http://plane.test", Workspace: "testws", Project: "B4T", ProjectID: "proj-1"},
 		Item:    Item{ID: "epic-1", Name: "Toy epic", Description: "Build a toy.", SequenceID: 7},
-		ModelID: "qwen3.8-27b",
+		ModelID: "test-model-1",
 		Effort:  "high",
 	}
 }
 
 func toyTasks() TaskList {
 	return TaskList{Epic: "epic-1", Tasks: []Task{
-		{ID: "t1", Title: "Base", Description: "Build the base", AcceptanceCheck: "go test ./...", Size: "S", ExecutorModel: "qwen3.8-27b"},
-		{ID: "t2", Title: "Top", Description: "Build the top", Files: []string{"a.go"}, Dependencies: []string{"t1"}, AcceptanceCheck: "go test ./...", Size: "M", ExecutorModel: "qwen3.8-27b"},
-		{ID: "t3", Title: "Glue", Description: "Glue it together", Dependencies: []string{"t1", "t2"}, AcceptanceCheck: "make check", Size: "S", ExecutorModel: "qwen3.8-27b"},
+		{ID: "t1", Title: "Base", Description: "Build the base", AcceptanceCheck: "go test ./...", Size: "S", ExecutorModel: "test-model-1"},
+		{ID: "t2", Title: "Top", Description: "Build the top", Files: []string{"a.go"}, Dependencies: []string{"t1"}, AcceptanceCheck: "go test ./...", Size: "M", ExecutorModel: "test-model-1"},
+		{ID: "t3", Title: "Glue", Description: "Glue it together", Dependencies: []string{"t1", "t2"}, AcceptanceCheck: "make check", Size: "S", ExecutorModel: "test-model-1"},
 	}}
 }
 
 func toyResult() *Result {
-	return &Result{Plan: "# Plan\n\nSome plan.", Tasks: toyTasks(), Model: registry.Model{ID: "qwen3.8-27b"}}
+	return &Result{Plan: "# Plan\n\nSome plan.", Tasks: toyTasks(), Model: registry.Model{ID: "test-model-1"}}
 }
 
 // --- stub publisher ------------------------------------------------------------
@@ -207,6 +207,7 @@ func TestDeliverGoHasNoPlaneImport(t *testing.T) {
 		t.Error("deliver.go still references plane.Client")
 	}
 }
+
 // TestDeliverEnforcesExecutorPolicy: an untagged task gets the default
 // executor whatever the model wrote; a tagged one gets the cloud executor.
 func TestDeliverEnforcesExecutorPolicy(t *testing.T) {

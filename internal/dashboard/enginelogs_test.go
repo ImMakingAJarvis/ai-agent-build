@@ -37,7 +37,7 @@ func TestEngineLogsHealthParse(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("JARVIS_STATE_DIR", dir)
 	os.WriteFile(filepath.Join(dir, "watchdog.log"), []byte("tick\n"), 0o600)
-	health := `{"status":"ok","max_context":131072,"model":"qwen4-35b-a3b-ud-iq4_xs",` +
+	health := `{"status":"ok","max_context":131072,"model":"test-model-1",` +
 		`"images":false,"loaded":true,"service":"strata"}`
 	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(health))
@@ -49,7 +49,7 @@ func TestEngineLogsHealthParse(t *testing.T) {
 	s.handleEngineLogs(rec, httptest.NewRequest("GET", "/api/engine/logs?file=watchdog", nil))
 	body := rec.Body.String()
 	for _, want := range []string{
-		`"healthy":true`, `"model":"qwen4-35b-a3b-ud-iq4_xs"`, `"max_context":131072`,
+		`"healthy":true`, `"model":"test-model-1"`, `"max_context":131072`,
 		`"loaded":true`, `"service":"strata"`, "tick", `"file_size":5`, `"file_modified"`,
 	} {
 		if !strings.Contains(body, want) {

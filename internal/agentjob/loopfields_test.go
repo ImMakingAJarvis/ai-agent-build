@@ -13,16 +13,16 @@ import (
 func TestLoopFieldsRoundTrip(t *testing.T) {
 	s := newStore(t)
 	spec := Spec{
-		ID:         "lf1",
-		Title:      "loop fields",
+		ID:           "lf1",
+		Title:        "loop fields",
 		Instructions: "round trip the runtime fields",
-		CreatedAt:  time.Now().UTC(),
-		ParentID:   "root-job",
-		RootID:     "root-job",
-		Capability: "image.generate",
-		WantModel:  "qwen3.8-27b",
-		Workspace:  "/work/lf1",
-		Acceptance: []string{"tests pass", "docs updated"},
+		CreatedAt:    time.Now().UTC(),
+		ParentID:     "root-job",
+		RootID:       "root-job",
+		Capability:   "image.generate",
+		WantModel:    "test-model-1",
+		Workspace:    "/work/lf1",
+		Acceptance:   []string{"tests pass", "docs updated"},
 	}
 	if added, err := s.Ingest(spec); err != nil || !added {
 		t.Fatalf("ingest: added=%v err=%v", added, err)
@@ -55,8 +55,8 @@ func TestLoopFieldsRoundTrip(t *testing.T) {
 	if j.Capability != "image.generate" {
 		t.Errorf("capability = %q, want image.generate", j.Capability)
 	}
-	if j.WantModel != "qwen3.8-27b" {
-		t.Errorf("want_model = %q, want qwen3.8-27b", j.WantModel)
+	if j.WantModel != "test-model-1" {
+		t.Errorf("want_model = %q, want test-model-1", j.WantModel)
 	}
 	if j.Workspace != "/work/lf1" {
 		t.Errorf("workspace = %q, want /work/lf1", j.Workspace)
