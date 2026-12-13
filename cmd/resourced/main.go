@@ -573,6 +573,26 @@ func envOr(key, def string) string {
 	return def
 }
 
+// settingsFilePath is the dashboard's settings file (pf-8) — the GPU
+// priority list resourced reads, mounted read-only by nothing: resourced
+// is a host service and the file is already on disk where the dashboard
+// writes it. Resolution mirrors the dashboard's data dir: SETTINGS_FILE,
+// else JARVIS_DATA_DIR/settings.json, else ~/.local/share/jarvis/
+// settings.json. An empty result (no home) pins the default order.
+func settingsFilePath() string {
+	if v := os.Getenv("SETTINGS_FILE"); v != "" {
+		return v
+	}
+	if d := os.Getenv("JARVIS_DATA_DIR"); d != "" {
+		return filepath.Join(d, "settings.json")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "jarvis", "settings.json")
+}
+
 // buildWindowController wires the production window controller (EVB-27,
 // revocation EVB-30): the catalog's brain-out capabilities, the queue
 // depths (AMQP ready + management API unacked), the local jobs from the
@@ -611,6 +631,12 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 		MinWindow:    durEnv("MIN_WINDOW", def.MinWindow, log),
 		MinResidency: durEnv("MIN_RESIDENCY", def.MinResidency, log),
 	}
+	// pf-8: the tenant order comes from the dashboard's settings file
+	// (settings.GPUPriority), re-read on mtime change; the vc-4 default
+	// order stands when the file is missing or invalid (logged).
+	settingFile := settingsFilePath()
+	setGPUPriority(newGPUPriority(settingFile, log))
+	log.Info("gpu priority list source", "file", settingFile)
 	log.Info("swap window controller wired", "caps", caps,
 		"max_window", cfg.MaxWindow.String(),
 		"max_brain_wait", cfg.MaxBrainWait.String(),

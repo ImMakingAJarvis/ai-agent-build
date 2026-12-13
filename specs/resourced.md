@@ -46,12 +46,27 @@ depends_on:
   closes it (brain back) on drain / `MAX_WINDOW` / `MAX_BRAIN_WAIT`.
 - **Game watchdog**: a Steam game revokes GPU leases and swaps the brain
   out; a Sunshine desktop stream does not.
-- **Tenant priority** (card vc-4, 2026-12-12): the 4090's tenants are
-  ordered `game (0) > voice call (1) > photo/capability (2) > local agent
-  round (3)` — lower wins — and the order lives in one function,
-  `tenantRank(tenant string) int` (`cmd/resourced/window.go`), so pf-8's
-  settings page can replace the constants with a configured order without
-  touching a call site. Consequences:
+- **Tenant priority** (cards vc-4 + pf-8): the 4090's tenants are ordered
+  by a **priority list**, lower rank wins. Since pf-8 the order is not a
+  constant — it is the dashboard's GPU priority list
+  (`settings.GPUPriority`, the drag-to-reorder list with a `locked` mark
+  per tenant), read from the settings file (`SETTINGS_FILE`, default
+  `~/.local/share/jarvis/settings.json`) and **re-read when the file's
+  mtime changes**. A missing or invalid file (unparseable, a tenant twice
+  or missing, game not first) falls back to the vc-4 default order
+  (`game (0) > voice (1) > photo (2) > capability (3) > round (4) > chat
+  (5)`, game and voice locked) and logs the fallback. The order and the
+  lock flags live in `tenantRank` / `tenantLocked` / `canPreemptWindow`
+  (`cmd/resourced/window.go`); preemption follows them:
+  - A tenant **preempts** a window only when the order puts it strictly
+    above the holder. A **locked** holder is never preempted by a
+    lower-or-equal tenant; a higher one still is (the game is always
+    first, so a game always takes a locked call's window).
+  - A call refused by a window the order puts above it (or a locked
+    window at or above its rank) **degrades to the normal LLM path**
+    instead of stealing the 4090; a local round the order puts above the
+    call keeps the brain (no yield ask).
+  Consequences (vc-4, under the default order):
   - A call **preempts** a photo/capability window (`AcquireForVoice`):
     the window's GPU leases are revoked (`lease.released` per lease, the
     game path's EVB-30 event — the capability workers stop and requeue),
@@ -114,7 +129,10 @@ depends_on:
 ## Configuration
 
 - Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`,
-  `CAPABILITIES_FILE`, `REFRESH_INTERVAL`, `WINDOW_INTERVAL`,
+  `CAPABILITIES_FILE`, `SETTINGS_FILE` (pf-8: the dashboard's settings
+  file — the GPU priority list source; re-read on mtime change, default
+  `~/.local/share/jarvis/settings.json` when unset via `JARVIS_DATA_DIR`
+  or home), `REFRESH_INTERVAL`, `WINDOW_INTERVAL`,
   `MAX_WINDOW`/`MAX_BRAIN_WAIT`/`MIN_WINDOW` (2h/20m/2m),
   `MIN_RESIDENCY` (default 3m: the brain stays up this long after a
   window closes before the next capability window opens; the game and
@@ -134,6 +152,9 @@ depends_on:
 
 - `~/.local/state/jarvis/swap-window.json` (window state; the dashboard
   reads it), `cap-measurements.json`, `resourced.log`.
+- Reads (pf-8): the dashboard's `~/.local/share/jarvis/settings.json`
+  (`SETTINGS_FILE`) — `gpu_priority` only; the file belongs to the
+  dashboard, resourced never writes it.
 
 ## Deploy
 
@@ -161,6 +182,11 @@ The installer covers the binary only; `jarvis-swap` deploys separately
     # wired-up state below:
     systemctl show resourced -p Environment | tr ' ' '\n' | grep VOICE
     curl -s 172.17.0.1:9104/metrics | grep resourced_window_closes_total
+    # pf-8: the priority list source is wired and read (one log line at
+    # startup; a reorder on the dashboard's settings page shows up in the
+    # next tick, no restart):
+    systemctl show resourced -p Environment | tr ' ' '\n' | grep SETTINGS_FILE
+    grep "gpu priority list source" ~/.local/state/jarvis/resourced.log | tail -n 1
 
 ## Failure modes
 
