@@ -253,6 +253,7 @@ type Server struct {
 	rabbitMu     sync.Mutex  // guards rabbitConn (lazy reconnect replaces it)
 	authUser     string
 	authPass     string
+	authOn       bool // DASHBOARD_AUTH=on; see authActive
 	kanban       *kanbanState
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
@@ -405,13 +406,14 @@ func New() *Server {
 		amqpURL:       amqpURL,
 		authUser:      os.Getenv("DASHBOARD_USER"),
 		authPass:      os.Getenv("DASHBOARD_PASS"),
+		authOn:        os.Getenv("DASHBOARD_AUTH") == "on",
 		tmpl:          tmpl,
 		kanban:        initKanban(historyDir),
 		redis:         redisClient,
 		plans:         initPlans(historyDir),
 		secrets:       initSecrets(historyDir),
 		improvements:  initImprovements(historyDir),
-		notes:          initNotes(),
+		notes:         initNotes(),
 		engineURL:     engineURL,
 		engineAuthKey: engineAuthKey,
 		igpuURL:       igpuURL,
@@ -514,10 +516,11 @@ func (s *Server) rabbit() *queue.Conn {
 
 // Serve starts the HTTP server.
 func (s *Server) Serve() error {
-	handler := s.routes()
-	if s.authUser != "" && s.authPass != "" {
-		handler = s.basicAuth(handler)
-		fmt.Printf("dashboard: basic auth enabled (user: %s)", s.authUser)
+	handler := s.handler()
+	if s.authActive() {
+		fmt.Printf("dashboard: basic auth enabled (user: %s)\n", s.authUser)
+	} else if s.authUser != "" && s.authPass != "" {
+		fmt.Println("dashboard: credentials present but login is off (DASHBOARD_AUTH != on) — waiting for the multi-user login (mu-9)")
 	}
 
 	server := &http.Server{
@@ -621,6 +624,26 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("OPTIONS /api/photo/assist", s.handlePhotoAssist)
 	mux.HandleFunc("OPTIONS /api/photo/jobs", s.handlePhotoJobs)
 	return mux
+}
+
+// authActive reports whether the login gates the dashboard. It is OFF by
+// default (Nathan, 2026-12-12): a shared username/password is not the
+// user story — the multi-user plan's login (mu-9, Discord OAuth + roles,
+// docs/work-board/multi-user-plan.md) replaces it. Until then the
+// middleware runs only when DASHBOARD_AUTH=on AND both credentials are
+// set, so credentials sitting in dashboard.env no longer switch it on.
+func (s *Server) authActive() bool {
+	return s.authOn && s.authUser != "" && s.authPass != ""
+}
+
+// handler is the dashboard's full HTTP handler: the routes, wrapped in
+// basicAuth only when authActive.
+func (s *Server) handler() http.Handler {
+	h := s.routes()
+	if s.authActive() {
+		h = s.basicAuth(h)
+	}
+	return h
 }
 
 // basicAuth returns a middleware that requires HTTP Basic Authentication.
