@@ -172,3 +172,20 @@ func TestParseCompose(t *testing.T) {
 		t.Fatalf("%+v", m)
 	}
 }
+
+// TestHealthURLHostMapping: host.docker.internal is probed on the docker
+// gateway (resourced listens only on 172.17.0.1), loopback names stay on
+// 127.0.0.1, anything else is not probed.
+func TestHealthURLHostMapping(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://host.docker.internal:9104/healthz": "http://172.17.0.1:9104/healthz",
+		"http://localhost:8102/healthz":            "http://127.0.0.1:8102/healthz",
+		"http://127.0.0.1:8103/healthz":            "http://127.0.0.1:8103/healthz",
+		"http://jarvis-chat:8080/healthz":          "",
+		"https://example.com/healthz":              "",
+	} {
+		if got := healthURL(in); got != want {
+			t.Errorf("healthURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

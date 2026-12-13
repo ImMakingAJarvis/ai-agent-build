@@ -43,6 +43,7 @@ func main() {
 	quiet := flag.Bool("no-notify", false, "do not post to Discord")
 	lockWait := flag.Duration("lock-wait", 30*time.Minute, "how long to wait for another deploy")
 	flag.Parse()
+	ensureGoOnPath()
 
 	if err := mainErr(*tree, *oldC, *newC, *dry, *quiet, *lockWait); err != nil {
 		log.Printf("%v", err)
@@ -54,6 +55,26 @@ func stateDir() string {
 	d := filepath.Join(os.Getenv("HOME"), ".local", "state", "jarvis")
 	os.MkdirAll(d, 0o755)
 	return d
+}
+
+// goDirs are where the box keeps a Go toolchain. jarvis-repo-refresh
+// starts deploy-apply through systemd-run, whose PATH is the bare system
+// one, so `go` was not found and every unattended deploy failed
+// (2026-12-12: "go list -m: exec: \"go\": executable file not found").
+var goDirs = []string{"/usr/local/go/bin", "/usr/lib/go/bin"}
+
+// ensureGoOnPath appends the first goDirs entry holding a go binary to
+// PATH when go is not already found there.
+func ensureGoOnPath() {
+	if _, err := exec.LookPath("go"); err == nil {
+		return
+	}
+	for _, d := range goDirs {
+		if fi, err := os.Stat(filepath.Join(d, "go")); err == nil && !fi.IsDir() {
+			os.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+d)
+			return
+		}
+	}
 }
 
 func mainErr(tree, oldC, newC string, dry, quiet bool, lockWait time.Duration) error {
