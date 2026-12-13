@@ -127,3 +127,170 @@
 - 2026-11-18T18:12Z Nathan, home 2026-11-18: wants to test the voice chat (sent him PWA + /voice/chat URLs after the ffmpeg fix)
 - 2026-11-20T22:29Z Nathan: is the 48" LG OLED TV (111.1.2.167) spying? Wanted an RE plan ('Reverse Engineering Anything'); plan delivered (PR #278), execution queued on his go
 - 2026-11-21T02:42Z Nathan: check the prompt/context window continuously before each turn; add compressing and trimming unneeded context so work goes on for longer
+- 2026-11-21T12:24Z Nathan: 'the grafana dashboards are broken' (2026-11-21) → chose anonymous viewer access; confirmed he'd been using the admin/admin login
+- 2026-11-21T12:53Z Modal: Nathan wants to read ALL pros/cons before any decision; explicitly no auto-scheduling of follow-up work (2026-11-21, PR #286 §9 decision points)
+- 2026-11-21T15:09Z JS race-car sim: arrow-key toy car on a B/W track + a fake camera feeding a logic-gate circuit that drives the car (Nathan's idea, planned 2026-11-21; RAC series)
+- 2026-11-23T02:45Z Nathan: the RAC camera was meant to be a top-down view of everything — the circuit determines where the camera is (not the car's forward view)
+- 2026-11-24T11:32Z owner 2026-11-24: fix the moe-128k iGPU runs — figure out what's going on and fix it so the iGPU can take over
+- 2026-11-26T02:04Z ELR cards become queue jobs: driver from the card's runs-on tag (local brain vs sonnet), all set ready, scheduled strictly in card order
+- 2026-11-28T02:24Z [chat-1795830917-bc0e] ELR epic progress check: 'there's more ELR jobs on Plane' — wants the backlog (M4+) moving; M4 needs sonnet split first
+- 2026-11-28T02:44Z Nathan asked for the ELR M4 cards to be split and queued (via Discord, 2026-11-27): small cards, local model builds where it can, sonnet only for Gate B, the mock-up and docs.
+- 2026-11-29T08:23Z Why so many jobs on Sonnet? (ELR-1 plan tags 45/76 cards executor_model=sonnet; dispatch runs spec driver faithfully) — decision 2026-11-29: deliberately tagged, so leave them on Sonnet
+- 2026-11-30T03:52Z Nathan 2026-11-29: for this job 'implement' = build a plan + make jobs on Plane; the plan must be ELR-compatible and added into the ELR project (not a new project/epic)
+- 2026-12-02T18:44Z [voice-tts-verify] Satellite TTS verify (voice-tts-verify) deferred by Nathan 2026-12-02: 'Work on that later, I'm gone for a week' — parked until ~12-09; the HA satellite is offline since 12-01 05:53 UTC
+- 2026-12-03T00:04Z Nathan: the queued ELR jobs should run on LOCAL, not Sonnet (2026-12-02) — the Sonnet spec was a bulk over-spec at queue creation, not a per-card decision.
+- 2026-12-05T20:56Z Nathan (2026-12-05): Qwen 4 bench chain — run ALL tasks on Sonnet, not igpu/local; the igpu 32K context can't hold a long download round
+- 2026-12-07T18:00Z ELR-1 m5-6a card check off-by-one: check demands 13 SKIPs but the card lists exactly 12 tests - needs a one-digit card fix (13->12) or the 13th test named
+- 2026-12-07T21:25Z Nathan219 wants himself added as requested reviewer on all current and future ready PRs (not assignee — assign is permission-blocked); workflow ships in PR #325, supersedes #324's assign approach.
+- 2026-12-07T21:57Z DeepSeek superagent: pivot our harness to theirs and build plugins instead? (2026-12-07 — evaluated: no full pivot; it's an MIT research prototype)
+- 2026-12-08T19:09Z Strata/llama.cpp brain swap (job chat-1796747809-0f49), decided INFEASIBLE 2026-12-08: Strata is MoE-only and cannot run our dense qwen35 brain. Nathan to choose (a) close-as-infeasible + queue 'MTP head on llama.cpp', or (b) re-scope brain to a MoE model. (docs-only PR #330; job parked)
+- 2026-12-09T04:20Z owner (2026-12-08, on the Strata job chat-1796747809-0f49): use Strata with MTP enabled for all MoE models — dense Qwen3.8-27B brain stays on llama.cpp (MTP head via --spec-type draft-mtp is the near-term speed work); Strata+MTP is the path only if the brain becomes MoE
+- 2026-12-10T00:24Z Nathan (2026-12-09): make sure the tokens/s metrics work on the new Strata brain — dashboard throughput panels + gauge fixed (strata:last_decode_tok_s) in PR #332
+- 2026-12-10T00:34Z [chat-1796862284-10f9] Nathan decided (2026-12-09) the qwen4 brain stays at 128K context — asked whether to bump to 256K after finding native support is 1M; he chose to keep the tuned 128K default.
+- 2026-12-10T07:03Z voice-tts-verify due (deadline was 2026-12-09T18:00Z): satellite assist_satellite.home_assistant_voice_09897c still unavailable since 12-01T05:53Z (re-checked 2026-12-10); the job is still waiting and its wake continuation re-parks; the Piper length_scale fix on the HA box still needs Nathan's 11-12 option (SSH / he fixes in UI / leave queued) — no re-queue while the speaker is offline
+- 2026-12-10T20:18Z Nathan (12-10): all workers should spin up with a current mainline of their repo, non-destructively, multiple instances with own trees, minimal fetching from one shared mainline — plan PR #347, impl scheduled J1-J6; J5 (agent-run off live checkout) awaits his call
+- 2026-12-10T20:27Z Nathan: chatbot must stay on qwen4 35B; qwen3-coder-next not needed unless a task explicitly names it as target model
+- 2026-12-10T21:46Z Nathan (2026-12-10, queue-site reply to the ODO task-28 worker message): 'Why are we using SQLite?! We should have an actual database' — ODO store. Plan context: InfluxDB is the telemetry SOURCE (HA writes it, internal/influx reads it); SQLite is the local store for processed drives/charges/idles per spec 5.7 + task-28 card. Answered via Discord: nothing deviated; asked whether he wants the processed store server-side (InfluxDB write-back or Postgres) — that would re-plan the ODO epic store tasks.
+- 2026-12-10T21:50Z ODO store decision (2026-12-10, owner via Discord, replying to the SQLite question): 'Everything should be in an actual database' — no SQLite in ODO; processed results (drives/charges/idles) re-planned onto InfluxDB (the stack's real DB, raw telemetry source) unless the owner names another (Postgres). Replan job queued: odo-replan-no-sqlite.
+
+
+
+- 2026-12-10T21:53Z ODO database decision (2026-12-10, owner follow-up): processed data fits Influx — keep InfluxDB for drives/charges/idles (time-window aggregation, same-timestamp rewrite = upsert); Postgres only if ODO later needs SQL-grade analytics. Told the owner the caveats (no partial updates/transactions; joins clunkier).
+
+
+
+
+
+
+
+
+- 2026-12-10T22:28Z Nathan 2026-12-10: idle time should inspect/improve the system and UIs instead of random thinking; system improvements need an approval page + auto-scheduling; thinking de-prioritized to last resort
+
+
+
+- 2026-12-10T23:14Z Nathan: ELR benchmark must run now, not nightly (declined the nightly-schedule proposal); kafka transition work halted — rabbitmq stays if queue introspection is reliable.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-12T09:49Z Nathan to approve InfluxDB homeassistant retention 365d→infinite (ODO Gate 0, needs go per spec §0). Unavailable Rivian charging/TPMS entities = gen2 hardware limit, report-only.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-12T11:18Z Nathan: stop all Kafka transition work; RabbitMQ stays unless queue inspection is unreliable
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-13T00:57Z [plane-run_task-03149c48-ad6e-4bed-965d-8bec4f162049] ELR-79 B2 baseline could not run 2026-12-12: brain swapped out by vc-1's voice spike loop, local lane held by 13 stale loopctl-* loop jobs (ELR-82 leftovers), 57 real jobs ready. Needs a quiet machine; procedure in docs/runtime/bench/baseline-local.md
+
+
+
+
+
+- 2026-12-13T01:30Z [chat-1797122834-cdf4] Nathan: none of the jarvis websites should be password protected (stated 2026-12-12, job chat-1797122834-cdf4) — he then cancelled that run ('nevermind, cancel this run'), so nothing was changed; re-queue if he still wants it
+
+
+
+- 2026-12-13T01:48Z 2026-12-13 Nathan: fix the login — on being shown the three auth surfaces he chose to wait for mu-9 (Discord OAuth) rather than build an interim password login
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
