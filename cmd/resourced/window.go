@@ -369,6 +369,8 @@ type windowInfo struct {
 	// BrainBackAt is when the last closeWindow brought the brain back
 	// (M6.3b); zero = unknown, no min_residency hold.
 	BrainBackAt time.Time `json:"brain_back_at,omitempty"`
+	// Owner tracks who opened the window (multi-user Jarvis).
+	Owner string `json:"owner,omitempty"`
 }
 
 // windowController owns one window's lifecycle: it ticks on its own
@@ -387,7 +389,7 @@ type windowController struct {
 	revoke  func(caps []string) []resources.Lease                        // GPU-lease revocation (nil = none)
 	// The voice window's GPU lease (ELR-138): set when the window
 	// opens, cleared when it closes. Nil = none (tests without a ledger).
-	setVoiceLease   func(vramMB int64) (resources.Lease, bool)
+	setVoiceLease   func(vramMB int64, owner string) (resources.Lease, bool)
 	clearVoiceLease func() (resources.Lease, bool)
 	pub             Publisher
 	log             *slog.Logger
@@ -432,7 +434,7 @@ func newWindowController(
 	unacked func(ctx context.Context) (map[string]int, error),
 	jobs func(ctx context.Context) (int, []resources.ReadyJob, error),
 	revoke func(caps []string) []resources.Lease,
-	setVoiceLease func(vramMB int64) (resources.Lease, bool),
+	setVoiceLease func(vramMB int64, owner string) (resources.Lease, bool),
 	clearVoiceLease func() (resources.Lease, bool),
 	pub Publisher,
 	reg *prometheus.Registry,
@@ -804,11 +806,11 @@ const voiceLeaseVRAMMB = 17500
 // a game starts. The steady-state branch calls it too: after a
 // resourced restart the in-memory ledger is empty while the window —
 // and moshi's VRAM — survive.
-func (wc *windowController) ensureVoiceLease(ctx context.Context) {
+func (wc *windowController) ensureVoiceLease(ctx context.Context, owner string) {
 	if wc.setVoiceLease == nil {
 		return
 	}
-	lease, created := wc.setVoiceLease(voiceLeaseVRAMMB)
+	lease, created := wc.setVoiceLease(voiceLeaseVRAMMB, owner)
 	if created {
 		wc.publish(ctx, queue.LeaseEvent("granted", map[string]any{
 			"lease":  lease,
@@ -847,7 +849,7 @@ func (wc *windowController) dropVoiceLease(ctx context.Context, reason string) {
 // preempted — that one still refuses, and the call degrades to the
 // normal LLM path. A local agent round (rank 3) is asked to yield rather
 // than waited for (see openVoiceWindow).
-func (wc *windowController) AcquireForVoice(ctx context.Context, reason string) error {
+func (wc *windowController) AcquireForVoice(ctx context.Context, reason, owner string) error {
 	wc.swapMu.Lock()
 	defer wc.swapMu.Unlock()
 	open, forCaps, _, err := wc.swap.State()
@@ -864,8 +866,8 @@ func (wc *windowController) AcquireForVoice(ctx context.Context, reason string) 
 			return fmt.Errorf("a game owns the 4090 (rank %d beats the call's %d) — the call degrades to the normal LLM path",
 				tenantRank(TenantGame), tenantRank(TenantVoice))
 		case forContainsVoice(forCaps) && !wc.brainUp(ctx):
-			wc.ensureVoiceLease(ctx) // re-assert after a resourced restart
-			return nil               // steady state: the call already has its engine
+			wc.ensureVoiceLease(ctx, owner) // re-assert after a resourced restart
+			return nil                      // steady state: the call already has its engine
 		default:
 			// A window the call outranks (photo/capability, or a stale
 			// voice window with the brain somehow up): clear it.
@@ -874,7 +876,7 @@ func (wc *windowController) AcquireForVoice(ctx context.Context, reason string) 
 			}
 		}
 	}
-	return wc.openVoiceWindow(ctx, reason)
+	return wc.openVoiceWindow(ctx, reason, owner)
 }
 
 // preemptWindow clears a window the caller outranks (vc-4). The lease
@@ -922,10 +924,10 @@ func (wc *windowController) preemptWindow(ctx context.Context, forCaps []string,
 // finish on its own (vc-4). The cut round is back in the ready queue in a
 // second and `jarvis-jobs next` skips driver-local jobs while the brain
 // is out, so it resumes after the call.
-func (wc *windowController) openVoiceWindow(ctx context.Context, reason string) error {
+func (wc *windowController) openVoiceWindow(ctx context.Context, reason, owner string) error {
 	err := wc.swap.OpenVoice(ctx, reason)
 	if err == nil {
-		wc.recordVoiceOpen(ctx, reason)
+		wc.recordVoiceOpen(ctx, reason, owner)
 		return nil
 	}
 	rounds := wc.runningRounds()
@@ -955,20 +957,22 @@ func (wc *windowController) openVoiceWindow(ctx context.Context, reason string) 
 		return fmt.Errorf("%w — local round(s) %v still in flight after %d yield ask(s)",
 			err2, rounds, wc.yieldTries)
 	}
-	wc.recordVoiceOpen(ctx, reason)
+	wc.recordVoiceOpen(ctx, reason, owner)
 	return nil
 }
 
 // recordVoiceOpen is the open's bookkeeping: the metric, the event and
-// the window's GPU lease in the ledger (ELR-138).
-func (wc *windowController) recordVoiceOpen(ctx context.Context, reason string) {
+// the window's GPU lease in the ledger (ELR-138), stamped with the call's
+// owner (mu-4).
+func (wc *windowController) recordVoiceOpen(ctx context.Context, reason, owner string) {
 	wc.opensTotal.WithLabelValues("voice").Inc()
 	wc.publish(ctx, queue.WindowEvent("opened", map[string]any{
 		"for":     []string{TenantVoice},
 		"reason":  reason,
 		"trigger": "voice",
+		"owner":   owner,
 	}))
-	wc.ensureVoiceLease(ctx) // the window's GPU goes in the ledger with it
+	wc.ensureVoiceLease(ctx, owner) // the window's GPU goes in the ledger with it
 }
 
 // preemptVoiceCall is the game taking a call's window (vc-4): the call is

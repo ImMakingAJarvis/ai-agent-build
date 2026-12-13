@@ -396,7 +396,11 @@ func (s *service) handleWindowVoicePost(w http.ResponseWriter, r *http.Request) 
 	if reason == "" {
 		reason = "voice call session"
 	}
-	if err := s.window.AcquireForVoice(r.Context(), reason); err != nil {
+	owner := r.Header.Get("X-Owner")
+	if owner == "" {
+		owner = "nathan" // default owner for voice windows
+	}
+	if err := s.window.AcquireForVoice(r.Context(), reason, owner); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
@@ -568,7 +572,7 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 			return localJobs(store, log)
 		},
 		func(caps []string) []resources.Lease { return ledger.RevokeGPULeasesFor(caps) },
-		func(mb int64) (resources.Lease, bool) { return ledger.SetVoiceLease(mb) },
+		func(mb int64, owner string) (resources.Lease, bool) { return ledger.SetVoiceLease(mb, owner) },
 		func() (resources.Lease, bool) { return ledger.ClearVoiceLease() },
 		pub,
 		reg,
