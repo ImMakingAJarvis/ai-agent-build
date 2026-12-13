@@ -224,16 +224,67 @@ func TestValidateNilRegistry(t *testing.T) {
 	}
 }
 
+// errqBase is a Settings whose plan-flow fields validate against testReg,
+// so a test that varies only the error-queue fields is rejected (or
+// accepted) for that field alone — not for a default id the tiny registry
+// does not carry.
+func errqBase() Settings {
+	s := Default()
+	s.DefaultPlanner = "plan-full"
+	s.DefaultExecutor = "exec-only"
+	s.CloudExecutor = "plan-full"
+	return s
+}
+
 func TestErrorQueueDefaultsAndRange(t *testing.T) {
 	d := Default()
 	if d.ErrorFixer != "claude-opus-5-5" || d.ErrorWaitMinutes != 120 || !d.ErrorQueueEnabled {
 		t.Fatalf("defaults: %+v", d)
 	}
-	for _, m := range []int{4, 1441, 0} {
-		s := Default()
+	reg := testReg(t)
+	// The bounds are inclusive: 5 and 1440 are accepted, everything
+	// outside is rejected — and rejected *for the wait minutes*, which a
+	// base that validates the plan-flow fields guarantees is the only
+	// thing under test.
+	for _, m := range []int{MinErrorWaitMinutes, MaxErrorWaitMinutes} {
+		s := errqBase()
 		s.ErrorWaitMinutes = m
-		if err := s.Validate(testReg(t)); err == nil {
-			t.Errorf("error_wait_minutes %d accepted", m)
+		if err := s.Validate(reg); err != nil {
+			t.Errorf("error_wait_minutes %d rejected: %v", m, err)
 		}
+	}
+	for _, m := range []int{MinErrorWaitMinutes - 1, MaxErrorWaitMinutes + 1, 0, -5} {
+		s := errqBase()
+		s.ErrorWaitMinutes = m
+		err := s.Validate(reg)
+		if err == nil {
+			t.Errorf("error_wait_minutes %d accepted", m)
+			continue
+		}
+		if !strings.Contains(err.Error(), "error_wait_minutes") {
+			t.Errorf("error_wait_minutes %d rejected for the wrong reason: %v", m, err)
+		}
+	}
+}
+
+// TestErrorQueueFixerRequired checks the fixer id is mandatory and that a
+// fixer is not held to the executor role (the default claude-opus-5-5 is
+// planner-only; errq.FixerDriver maps it to a driver, not a role).
+func TestErrorQueueFixerRequired(t *testing.T) {
+	reg := testReg(t)
+	s := errqBase()
+	s.ErrorFixer = ""
+	err := s.Validate(reg)
+	if err == nil {
+		t.Fatal("Validate accepted an empty error_fixer")
+	}
+	if !strings.Contains(err.Error(), "error_fixer") {
+		t.Errorf("error = %q, want it to name error_fixer", err)
+	}
+	// A non-empty fixer validates regardless of the registry (it may be a
+	// bare driver like "opus" that is not a registry id).
+	s.ErrorFixer = "opus"
+	if err := s.Validate(reg); err != nil {
+		t.Errorf("driver-valued error_fixer %q rejected: %v", s.ErrorFixer, err)
 	}
 }
