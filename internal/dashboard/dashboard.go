@@ -675,7 +675,7 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 // is loaded per request so a registry merge is picked up without a
 // restart; an unreadable registry is a 500, a rejected document a 400.
 func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
-	var st settings.Settings
+	st := settings.Default() // keys the client omits keep their defaults
 	if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
 		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
 		return

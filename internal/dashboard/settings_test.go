@@ -119,6 +119,10 @@ func TestSettingsPutSavesAndReturns(t *testing.T) {
 		CloudExecutor:   "plan-full",
 		CloudTags:       []string{"benchmark"},
 		PlannerEffort:   "low",
+		// Omitted from the body: the error-queue keys keep their defaults.
+		ErrorFixer:        "claude-opus-5-5",
+		ErrorWaitMinutes:  120,
+		ErrorQueueEnabled: true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("PUT response = %+v, want %+v", got, want)

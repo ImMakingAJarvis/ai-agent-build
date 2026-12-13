@@ -105,7 +105,10 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   against the model registry, saves and returns the saved document, 400
   with the validation error otherwise). The defaults the upload recipe
   (pf-3) and the executor policy (pf-4) read later live here; the job
-  store is the truth, Plane is never consulted.
+  store is the truth, Plane is never consulted. The error queue keys
+  (eq-1) are `error_fixer` (default `claude-opus-5-5`),
+  `error_wait_minutes` (default 120, 5-1440) and `error_queue_enabled`
+  (default true); keys a `PUT` omits keep their defaults.
 
 ## Configuration
 

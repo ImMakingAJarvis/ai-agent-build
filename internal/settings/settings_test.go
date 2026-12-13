@@ -186,6 +186,10 @@ func TestValidateRejectsWrongRole(t *testing.T) {
 		DefaultExecutor: "plan-full",
 		CloudExecutor:   "plan-full",
 		PlannerEffort:   "high",
+
+		ErrorFixer:        "claude-opus-5-5",
+		ErrorWaitMinutes:  120,
+		ErrorQueueEnabled: true,
 	}
 	if err := s2.Validate(reg); err != nil {
 		t.Fatalf("planner+executor model as all three: %v", err)
@@ -217,5 +221,19 @@ func TestValidateRejectsDisabledAndBadEffort(t *testing.T) {
 func TestValidateNilRegistry(t *testing.T) {
 	if err := Default().Validate(nil); err == nil {
 		t.Fatal("Validate accepted a nil registry")
+	}
+}
+
+func TestErrorQueueDefaultsAndRange(t *testing.T) {
+	d := Default()
+	if d.ErrorFixer != "claude-opus-5-5" || d.ErrorWaitMinutes != 120 || !d.ErrorQueueEnabled {
+		t.Fatalf("defaults: %+v", d)
+	}
+	for _, m := range []int{4, 1441, 0} {
+		s := Default()
+		s.ErrorWaitMinutes = m
+		if err := s.Validate(testReg(t)); err == nil {
+			t.Errorf("error_wait_minutes %d accepted", m)
+		}
 	}
 }

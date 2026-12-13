@@ -71,6 +71,8 @@ into memory.
 - `~/.local/share/jarvis/jobs/<id>/` — job.json, state.json,
   transcript.txt, continuation.md/json, results.json, wake.json.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
+- `errq/<fix id>.json` — the error queue's record per fix job
+  (fingerprint, every source that reported it, sources still waiting).
 
 ## Deploy
 
@@ -119,6 +121,24 @@ unfinished tasks (it stays ready)` to stderr; the job stays `ready`.
 A marker left by a crashed loopd holds nothing (the kernel dropped its
 flock). Only the local driver is held: sonnet, opus, igpu and
 superagent jobs are unaffected (card ELR-117, M4.5b).
+
+## Error queue (internal/errq, card eq-1)
+
+A library over this store; no process of its own yet (the callers that
+file reports and run `Resolve`/`Sweep` are later cards). `errq.Submit`
+ingests `fix-<source>-<n>` (class fix, driver from the `error_fixer`
+setting, tag `error-fix`) and parks the failed job with
+`Store.ParkWaiting` (WaitReason `error-fix:<fix id>`, deadline
+`error_wait_minutes`). `Resolve` returns waiters to ready
+(`Store.Unpark`) when the fix is done, or fails them with the fixer's
+note; `Sweep` fails waiters past the deadline. Loop guards: an
+`error-fix` job never reports; one fix per source job and fingerprint; a
+fingerprint seen again within 1 h attaches to the open fix. Report text
+is redacted (Authorization, bearer tokens, key/token/password values).
+Settings keys: `error_fixer`, `error_wait_minutes` (5-1440),
+`error_queue_enabled` (see specs/dashboard.md). Note: the switchboard
+timeout pass also wakes a waiting job at its deadline; `Sweep` must run
+before it or the failed job is retried instead of failed.
 
 ## Failure modes
 
