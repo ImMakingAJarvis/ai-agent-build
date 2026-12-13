@@ -36,8 +36,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"sync"
+	"syscall"
+	"testing"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
@@ -1013,6 +1014,11 @@ var conversationLogMu sync.Mutex
 
 func logConversation(content, answer string) {
 	dir, ok := os.LookupEnv("JARVIS_NOTES_DIR")
+	if !ok && testing.Testing() {
+		// A test that forgets JARVIS_NOTES_DIR must not append fake
+		// "Nathan: ..." lines to the real Discord log (2026-12-12).
+		return
+	}
 	if !ok {
 		if home, err := os.UserHomeDir(); err == nil {
 			dir = filepath.Join(home, "ai-agent-build", "notes", "conversations")
