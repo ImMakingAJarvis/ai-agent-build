@@ -30,6 +30,16 @@ docs: [docs/multi-user.md]
 - Go package `internal/users`: `User`/`Bot` structs with the JSON tags of
   the design doc; `Load`, `Save`, `Get`, `ByDiscordID`, `Add`, `Update`,
   `Owner`, `DefaultPath`, `Resolve`, `DefaultUser`, `DefaultOwner`.
+- Scheduling resolution (mu-8): `UserOverride{Priority *int;
+  CanPreemptGPU *bool}` (JSON `priority`, `can_preempt_gpu`; stored in
+  `settings.json` under `users.<id>`, owned by `internal/settings`) and
+  `Effective(id, us, overrides) (priority int, canPreempt bool)` — base
+  priority is the record's `priority` (0 → role default), an override
+  replaces it; `can_preempt_gpu` defaults by role (owner yes, member
+  no) and an override replaces it. An id absent from the records
+  resolves to `NeutralPriority` (50) and no preempt right, so a corrupt
+  or missing store degrades to uniform behavior. Exported constants
+  `PriorityOwner` (100) / `PriorityMember` (50).
 - CLI subcommands as above; `set` accepts `display_name`,
   `discord_user_id`, `priority`, `role`, `bot.name`, `bot.secret`,
   `disabled`, and refuses `role=owner` for a second person.

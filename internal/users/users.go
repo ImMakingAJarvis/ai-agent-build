@@ -29,9 +29,15 @@ const (
 	RoleOwner  = "owner"
 	RoleMember = "member"
 
-	// Priority defaults by role (docs/multi-user.md §1).
-	priorityOwner  = 100
-	priorityMember = 50
+	// Priority defaults by role (docs/multi-user.md §1). Exported: the
+	// scheduler's neutral point and the settings page compare against them.
+	PriorityOwner  = 100
+	PriorityMember = 50
+
+	// NeutralPriority is the fair scheduler's neutral point (mu-8,
+	// docs/multi-user.md §5): the member default, so a member's jobs get
+	// a bump of 0 and the owner's (100) get +50.
+	NeutralPriority = PriorityMember
 )
 
 // idRe is the id rule from the design doc: a short slug, unique and
@@ -85,7 +91,7 @@ func DefaultUser() User {
 		Kind:        KindHuman,
 		Role:        RoleOwner,
 		Bot:         &Bot{},
-		Priority:    priorityOwner,
+		Priority:    PriorityOwner,
 		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 	}
 }
@@ -226,9 +232,9 @@ func Add(us []User, u User) ([]User, error) {
 	}
 	if u.Priority == 0 {
 		if u.Role == RoleOwner {
-			u.Priority = priorityOwner
+			u.Priority = PriorityOwner
 		} else {
-			u.Priority = priorityMember
+			u.Priority = PriorityMember
 		}
 	}
 	if u.CreatedAt == "" {
@@ -257,4 +263,45 @@ func Update(us []User, id string, fn func(*User)) ([]User, error) {
 		return out, nil
 	}
 	return nil, fmt.Errorf("users: no user %q", id)
+}
+
+// UserOverride is a deployment-level override (mu-8, docs/multi-user.md
+// §5), stored under users.<id> in settings.json (internal/settings). A
+// nil field keeps the role default; a set one replaces it. Override ids
+// need not exist in users.json — the two files are independent.
+type UserOverride struct {
+	Priority      *int  `json:"priority,omitempty"`
+	CanPreemptGPU *bool `json:"can_preempt_gpu,omitempty"`
+}
+
+// Effective resolves a user id to its effective priority and GPU-preempt
+// right (mu-8). Base = the record's priority (0 → the role default:
+// owner 100, member 50); a settings override replaces the base.
+// canPreempt defaults by role (owner true, member false) and an override
+// replaces it. An unknown id resolves to (NeutralPriority, false) — it
+// never preempts and carries no bump — so a corrupt or missing users
+// file degrades to uniform behavior instead of failing the caller.
+func Effective(id string, us []User, overrides map[string]UserOverride) (priority int, canPreempt bool) {
+	u, ok := Get(us, id)
+	if !ok {
+		return NeutralPriority, false
+	}
+	priority = u.Priority
+	if priority == 0 {
+		if u.Role == RoleOwner {
+			priority = PriorityOwner
+		} else {
+			priority = PriorityMember
+		}
+	}
+	canPreempt = u.Role == RoleOwner
+	if ov, has := overrides[id]; has {
+		if ov.Priority != nil {
+			priority = *ov.Priority
+		}
+		if ov.CanPreemptGPU != nil {
+			canPreempt = *ov.CanPreemptGPU
+		}
+	}
+	return priority, canPreempt
 }

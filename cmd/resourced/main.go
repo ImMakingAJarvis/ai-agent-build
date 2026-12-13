@@ -637,8 +637,17 @@ func wireVoicePreemption(wc *windowController, log *slog.Logger) {
 	if d, err := time.ParseDuration(os.Getenv("VOICE_YIELD_WAIT")); err == nil && d > 0 {
 		wc.yieldWait = d
 	}
-	wc.endCall = func(ctx context.Context, reason string) error {
-		body, err := json.Marshal(map[string]string{"reason": reason})
+	// mu-8: the cross-user preemption gate and the notice's display name,
+	// both over users.json + settings.json (cmd/resourced/users.go).
+	wc.userPreempt = userPreemptGate()
+	wc.userDisplay = func(id string) string {
+		if _, _, display, err := resolveUser(id); err == nil && display != "" {
+			return display
+		}
+		return id
+	}
+	wc.endCall = func(ctx context.Context, reason, notice string) error {
+		body, err := json.Marshal(map[string]string{"reason": reason, "notice": notice})
 		if err != nil {
 			return err
 		}

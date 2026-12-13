@@ -22,9 +22,10 @@ depends_on:
 `internal/agentjob` is the agent's job queue: one directory per job with
 `job.json` (spec) and `state.json` (status). `jarvis-jobs` is its CLI and
 the round runner: it builds the round prompt and runs the driver. Run
-order is class (fix → build → background, re-orderable) then priority
-then age; photo-tagged jobs run as code (`jarvis-photo`), not as a model
-round. `next` holds think-tagged jobs while any job is stalled in
+order is class (fix → build → background, re-orderable) then owner
+round-robin (mu-8) then effective priority (job priority + the owner's
+per-user bump) then age; photo-tagged jobs run as code (`jarvis-photo`),
+not as a model round. `next` holds think-tagged jobs while any job is stalled in
 `waiting` past its wake deadline (`Store.StalledWaiting`) — the loop
 idles and the stall is surfaced instead of burning hours on idle filler
 while real work sits parked (chat-1795918219-4739). `jarvis-notes` keeps the done/system/asked notes and pushes them
@@ -65,6 +66,11 @@ into memory.
 
 - `JARVIS_DATA_DIR` (default `~/.local/share/jarvis`), `JARVIS_CONF`,
   `JARVIS_REDIS`, `RABBITMQ_URL`.
+- `JARVIS_USERS_FILE` and `SETTINGS_FILE` (mu-8) — the users store and
+  the settings document the fair-order lookup reads; defaults
+  `<data dir>/users.json` and `<data dir>/settings.json`. A load failure
+  of either never fails `List`: the order falls back to a uniform bump of
+  0 (the pre-mu-8 order).
 - `JARVIS_USER` — the identity this CLI runs as (mu-3); the owner a job
   added without `-owner` gets. Empty/unset: owner is `nathan`.
 - `LOOPD_URL` (default `http://127.0.0.1:9110`), `LOOPD_TOKEN_FILE` —
@@ -90,6 +96,11 @@ into memory.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
   (1..6, default 3) is the parallel-loop count for the cloud lane.
+- `settings.json` (the dashboard's settings document, mu-8) — a `users`
+  map: per-user overrides `users.<id>.priority` (int) and
+  `users.<id>.can_preempt_gpu` (bool), edited from the dashboard's
+  /settings page (specs/dashboard.md). Override ids need not exist in
+  users.json — the two stores are independent.
 - `errq/<fix id>.json` — the error queue's record per fix job
   (fingerprint, every source that reported it, sources still waiting).
 
@@ -159,6 +170,22 @@ Settings keys: `error_fixer`, `error_wait_minutes` (5-1440),
 `error_queue_enabled` (see specs/dashboard.md). Note: the switchboard
 timeout pass also wakes a waiting job at its deadline; `Sweep` must run
 before it or the failed job is retried instead of failed.
+
+## Fair scheduling (mu-8)
+
+`Store.List` order (docs/multi-user.md §5): ready pinned jobs first (Pin
+ascending), then class band, then **owner round-robin** — within a band
+the owner whose most recent *started* job is oldest goes first; a
+never-started owner (zero time) sorts before every started one. The
+round-robin state is derived, not stored: `last_started` per owner is the
+max `state.json` `started_at` over ALL of that owner's jobs, any class or
+status, so it survives restarts with no migration. Then **effective
+priority** desc — the job's priority plus the owner's bump
+(`users.Effective − 50`; a member at the default changes nothing, the
+owner at 100 gets +50) — then age, then ID. A bump never crosses the
+band: the class rank is decided before any of this. The facts are
+recomputed per `List()` call (two tiny JSON files); a load failure falls
+back to no overrides and a uniform bump of 0, never an error.
 
 ## Failure modes
 

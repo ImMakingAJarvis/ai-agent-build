@@ -53,11 +53,14 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/benchmarks`, `/map`, `/kafka`, `/settings` (pf-2, the plan-flow
   defaults form — dropdowns for planner / executor / cloud executor
   built from the enabled registry models with that role, a comma box
-  for the cloud tags, an effort select, and the GPU priority list (pf-7: one draggable row per
+  for the cloud tags, an effort select, the GPU priority list (pf-7: one draggable row per
   tenant — game, voice, photo, capability, round, chat — with a "locked"
-  checkbox; game is pinned first); Save PUTs `/api/settings` and
-  shows "Saved" or the error; an unreadable registry or settings file
-  renders a banner instead of failing), `/improvements` (the improve-loop
+  checkbox; game is pinned first), and the per-user table (mu-8: one row
+  per users.json record — role, a priority-override number input whose
+  placeholder is the user's effective value, and a can-preempt-GPU
+  checkbox at the effective right); Save PUTs `/api/settings` and
+  shows "Saved" or the error; an unreadable registry, settings file or
+  users.json renders a banner instead of failing), `/improvements` (the improve-loop
   proposal approval page — phase 2), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
@@ -127,6 +130,14 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   (default true); keys a `PUT` omits keep their defaults. `gpu_priority` (pf-7) is the
   ordered tenant list `[{name, locked}]`, index 0 highest; `Validate`
   requires each of the six names once and `game` first (400 otherwise).
+  `users` (mu-8) is the per-user override map
+  `{<id>: {priority?, can_preempt_gpu?}}` (`internal/users.UserOverride`);
+  override ids need not exist in users.json — the two stores are
+  independent, and only an empty id is rejected. The /settings form posts
+  the map for every rendered row: `priority` only when its input is
+  non-empty (empty = no override), `can_preempt_gpu` always (an unchecked
+  box is a deliberate "no"; clearing it again needs a hand edit of
+  settings.json).
 
 ## Configuration
 
@@ -163,6 +174,11 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   tree, whose `config/` is bind-mounted read-only into the container at
   the same path). Reloaded per request, so a registry merge needs no
   restart; an unreadable registry makes PUT answer 500, never saves.
+- `JARVIS_USERS_FILE` (mu-8) — the users store the /settings per-user
+  section reads; default `<data dir>/users.json`
+  (`~/.local/share/jarvis/users.json`, bind-mounted like the rest of the
+  data dir). A missing file renders the default owner; a corrupt one
+  renders a banner.
 - Templates and specs are embedded at build time — a template or spec
   change needs an image rebuild.
 
@@ -183,7 +199,9 @@ job is still running.
 ## Data
 
 - Reads `~/.local/share/jarvis` (job store, kanban, plans, secrets, photo
-  sidecars, `settings.json` — the plan-flow defaults, pf-1),
+  sidecars, `settings.json` — the plan-flow defaults, pf-1, plus its
+  `users` override map, mu-8, and `users.json` — the users store the
+  /settings per-user section reads, mu-8),
   `~/.local/state/jarvis` (swap-window state, logs), read-only the notes
   tree at `NOTES_DIR` and the deploy tree's `config/` (the model registry
   for settings validation).
@@ -222,6 +240,8 @@ The login is off, so pages answer without credentials (200):
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/settings
     curl -s http://111.1.2.27:8080/settings | grep -c 'id="settings-form"'
     curl -s http://111.1.2.27:8080/settings | grep -o 'claude-opus-5-5' | head -1
+    # the per-user section (mu-8): one row per users.json record
+    curl -s http://111.1.2.27:8080/settings | grep -c 'data-uid='
 
 Open the changed page from another device on the LAN — the browser must
 prompt for the login and accept it.

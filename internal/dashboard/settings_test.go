@@ -148,6 +148,50 @@ func TestSettingsPutSavesAndReturns(t *testing.T) {
 	}
 }
 
+// TestSettingsPutUsersRoundTrip: the /settings per-user form posts a
+// "users" map (mu-8); the PUT stores it verbatim and a later GET returns
+// it. Override ids need not exist in users.json — the two stores are
+// independent.
+func TestSettingsPutUsersRoundTrip(t *testing.T) {
+	s := newTestServer(t)
+	settingsRegistry(t, s)
+
+	body := `{"default_planner":"plan-full","default_executor":"exec-only",` +
+		`"cloud_executor":"plan-full","planner_effort":"high",` +
+		`"users":{"partner":{"priority":200,"can_preempt_gpu":true},` +
+		`"ghost":{"can_preempt_gpu":false}}}`
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, settingsRequest("PUT", body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	st, err := settings.Load(s.settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ov, ok := st.Users["partner"]
+	if !ok || ov.Priority == nil || *ov.Priority != 200 || ov.CanPreemptGPU == nil || !*ov.CanPreemptGPU {
+		t.Fatalf("stored users[partner] = %+v, want priority 200 + can_preempt_gpu", ov)
+	}
+	ov, ok = st.Users["ghost"]
+	if !ok || ov.Priority != nil || ov.CanPreemptGPU == nil || *ov.CanPreemptGPU {
+		t.Fatalf("stored users[ghost] = %+v, want only can_preempt_gpu=false", ov)
+	}
+	if len(st.Users) != 2 {
+		t.Fatalf("stored users = %+v, want exactly the two posted ids", st.Users)
+	}
+
+	w2 := httptest.NewRecorder()
+	s.routes().ServeHTTP(w2, settingsRequest("GET", ""))
+	var got settings.Settings
+	if err := json.Unmarshal(w2.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Users, st.Users) {
+		t.Fatalf("GET after PUT = %+v, want %+v", got.Users, st.Users)
+	}
+}
+
 func TestSettingsPutValidationRejections(t *testing.T) {
 	cases := []struct {
 		name string

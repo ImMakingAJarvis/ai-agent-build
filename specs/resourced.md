@@ -81,12 +81,22 @@ depends_on:
     the game path writes) and retries `out --voice`. The cut round is
     requeued in a second and `jarvis-jobs next` skips driver-local jobs
     while the brain is out, so it resumes after the call.
-  - A **game ends a call**: `AcquireForGame` publishes
-    `window.preempted{tenant: voice, by: game}`, drops the voice GPU
-    lease, POSTs `/voice/session/preempt` to the voice service (it says
-    "a game started — I have to hang up" and hangs up), waits up to
-    `VOICE_PREEMPT_GRACE` for the window to stop being voice's, then takes
-    the window whatever happens — a game always wins.
+  - A **game ends a call**: `AcquireForGame` (mu-8: takes the game
+    owner's id) checks the **per-user gate** first — same owner always
+    preempts (the vc-4 behavior stands); cross-user, the game owner
+    preempts only when they carry `can_preempt_gpu` and their effective
+    priority (`users.Effective`: record priority + settings override) is
+    strictly above the call owner's — **equal never preempts** (FIFO: the
+    game waits, the keepalive retries). When the gate allows:
+    `AcquireForGame` publishes `window.preempted{tenant: voice, by:
+    game}`, drops the voice GPU lease, POSTs `/voice/session/preempt`
+    with a `notice` ("<display name> started a game; your call ended" —
+    the call says it and hangs up), waits up to `VOICE_PREEMPT_GRACE`
+    for the window to stop being voice's, then takes it. When it refuses,
+    the window is untouched (no lease drop, no goodbye) and the error
+    names the owners ("equal or lower priority — game waits"). The gate
+    is injectable (`userPreempt`/`userDisplay` hooks, nil = the game
+    always preempts) and reads `users.json` + `settings.json` per call.
   - Nothing closes a voice window except the call ending, its time limit
     (vc-3), the watchdog maintain window, or a game.
 
@@ -110,7 +120,15 @@ depends_on:
   the `brain_up` check when it is already serving.
 - `POST /voice/session/preempt` on the voice service (outbound, vc-4):
   resourced calls it when a game takes a call's window, so the call says
-  its goodbye before the swap.
+  its goodbye before the swap. Body `{"reason", "notice"}` (mu-8): the
+  notice names the game owner's display name; the voice service speaks
+  it in place of its canned line.
+- Game-owner attribution (mu-8): the stream watchdog resolves the game's
+  owner from the users store's owner record (`users.Owner`, default
+  `nathan`) and passes it to `AcquireForGame`; the call's owner is the
+  one recorded when its window opened (mu-4, `X-Owner`). Both sides go
+  through the per-user preempt gate (`canUserPreempt` in
+  `cmd/resourced/users.go`).
 - Events: `lease.*`, `window.*` (`window.preempted{tenant, by, reason}`
   since vc-4), `stream.*`.
 
@@ -118,9 +136,13 @@ depends_on:
 
 - Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`,
   `CAPABILITIES_FILE`, `SETTINGS_FILE` (pf-8: the dashboard's settings
-  file — the GPU priority list source; re-read on mtime change, default
-  `~/.local/share/jarvis/settings.json` when unset via `JARVIS_DATA_DIR`
-  or home), `REFRESH_INTERVAL`, `WINDOW_INTERVAL`,
+  file — the GPU priority list source, and since mu-8 the per-user
+  overrides (`users.<id>`) the preempt gate reads; re-read on mtime
+  change, default `~/.local/share/jarvis/settings.json` when unset via
+  `JARVIS_DATA_DIR` or home), `JARVIS_USERS_FILE` (mu-8: the users store
+  — game/call owner resolution and the per-user preempt gate; default
+  `~/.local/share/jarvis/users.json`), `REFRESH_INTERVAL`,
+  `WINDOW_INTERVAL`,
   `MAX_WINDOW`/`MAX_BRAIN_WAIT`/`MIN_WINDOW` (2h/20m/2m),
   `MIN_RESIDENCY` (default 3m: the brain stays up this long after a
   window closes before the next capability window opens; the game and
@@ -141,8 +163,15 @@ depends_on:
 - `~/.local/state/jarvis/swap-window.json` (window state; the dashboard
   reads it), `cap-measurements.json`, `resourced.log`.
 - Reads (pf-8): the dashboard's `~/.local/share/jarvis/settings.json`
-  (`SETTINGS_FILE`) — `gpu_priority` only; the file belongs to the
-  dashboard, resourced never writes it.
+  (`SETTINGS_FILE`) — `gpu_priority`, and since mu-8 the `users` override
+  map; the file belongs to the dashboard, resourced never writes it.
+- Reads (mu-8): the users store `~/.local/share/jarvis/users.json`
+  (`JARVIS_USERS_FILE`, else `$JARVIS_DATA_DIR/users.json`) — owner
+  records and per-user effective priority for the game-preempts-call
+  gate; resourced never writes it. A corrupt file is an error the gate
+  degrades on: the lookup falls back to neutral priority and no preempt
+  right, so cross-user preemption is refused (the game waits) — same
+  owner still preempts, and nothing fails the game.
 
 ## Deploy
 
@@ -175,6 +204,12 @@ The installer covers the binary only; `jarvis-swap` deploys separately
     # next tick, no restart):
     systemctl show resourced -p Environment | tr ' ' '\n' | grep SETTINGS_FILE
     grep "gpu priority list source" ~/.local/state/jarvis/resourced.log | tail -n 1
+    # mu-8: the cross-user preempt gate reads the users store fresh on
+    # every check (no restart needed). A live check needs two users and a
+    # real game/call; until then it is covered by the unit tests
+    # (TestCanUserPreempt, TestWindowGamePreemptsPartnerCall,
+    # TestWindowEqualPriorityNotPreempted):
+    jarvis-users list
 
 ## Failure modes
 

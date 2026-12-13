@@ -270,6 +270,9 @@ type Server struct {
 	// validates the submitted settings against ($DASHBOARD_MODELS_FILE).
 	settingsPath string
 	modelsPath   string
+	// usersPath (mu-8): the users store the /settings per-user section
+	// reads — $JARVIS_USERS_FILE, else <dataDir>/users.json.
+	usersPath string
 
 	// Machine panel (machine.go): the endpoints the panel probes for the
 	// loaded models, VRAM and the swap-window state file.
@@ -339,6 +342,13 @@ func New() *Server {
 	modelsPath := os.Getenv("DASHBOARD_MODELS_FILE")
 	if modelsPath == "" {
 		modelsPath = "/home/agent/deploy/ai-agent-build/config/models.yaml"
+	}
+
+	// The users store the /settings per-user section (mu-8) reads:
+	// $JARVIS_USERS_FILE, else the data dir's users.json.
+	usersPath := os.Getenv("JARVIS_USERS_FILE")
+	if usersPath == "" {
+		usersPath = filepath.Join(historyDir, "users.json")
 	}
 
 	amqpURL := os.Getenv("RABBITMQ_URL")
@@ -435,6 +445,7 @@ func New() *Server {
 		notes:         initNotes(),
 		settingsPath:  filepath.Join(historyDir, "settings.json"),
 		modelsPath:    modelsPath,
+		usersPath:     usersPath,
 		engineURL:     engineURL,
 		engineAuthKey: engineAuthKey,
 		igpuURL:       igpuURL,
