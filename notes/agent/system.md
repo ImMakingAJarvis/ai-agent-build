@@ -565,3 +565,4 @@
 - 2026-12-13T20:58Z No local planner is enabled since 2026-12-12: qwen3.8-27b/qwen3.8-flash-next/glm5.3-flash are all enabled:false, and the live brain qwen4-35b-a3b is tagged [executor] only — so epic planning 404s/401s and the bridge logs 'not planning — model qwen4-35b-a3b is not a planner'. Strata does accept the bare registry id qwen4-35b-a3b (routes to qwen4-35b-a3b-ud-iq4_xs), so the D1 naming gap does not block a planner role there.
 
 
+- 2026-12-13T21:58Z resourced preemption knobs: JARVIS_CONF, VOICE_SERVICE_URL (default 127.0.0.1:8100), VOICE_PREEMPT_GRACE 10s, VOICE_PREEMPT_POLL 1s, VOICE_YIELD_TRIES 3, VOICE_YIELD_WAIT 5s

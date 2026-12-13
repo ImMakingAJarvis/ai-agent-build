@@ -958,3 +958,4 @@
 - 2026-12-13T20:33Z [chat-1797193682-3963] Fixed local rounds exit 127 (unquoted LIVEKIT_KEYS in local.env) + deploy-apply creating new image-only services (PR #429)
 - 2026-12-13T20:38Z [livekit-4] livekit-4: livekit-agent service — thin livekit-agents 1.6.10 worker, verified registered with the LiveKit server (PR #430)
 - 2026-12-13T20:58Z [chat-1797194119-a30a] Triaged the past day's job failures; fixed ChatSlot's missing Bearer key on the /v1/chat/completions engine path (PR #431)
+- 2026-12-13T21:58Z [vc-4] vc-4: voice call preempts lower-ranked tenants (tenantRank in resourced; lease revocation + restart-signal yield ask + game goodbye over POST /voice/session/preempt) (PR #437)
