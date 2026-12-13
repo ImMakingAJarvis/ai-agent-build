@@ -33,6 +33,14 @@ into memory.
 ## Interfaces
 
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
+- Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
+  sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
+  [status]` filters by owner and prints OWNER as the row's third field
+  (status, id, owner, title, PR URL — scripts that read only the first
+  two fields are unaffected). Jobs written before the field existed read
+  as owner `nathan` (lazy fallback in `Store.Get`, no data migration);
+  callers that pass no owner (voice, chat, plan upload, plane-bridge)
+  read as `nathan` until mu-5 gives chat per-user bots.
 - `next -lane local|cloud`, `run -lane cloud`: split dispatch lanes
   (docs/agent-lanes.md); a lane has its own NoBrakes marker
   (`nobrakes:running:<lane>`) and signal dir; tag `needs-brain` keeps a
@@ -57,6 +65,8 @@ into memory.
 
 - `JARVIS_DATA_DIR` (default `~/.local/share/jarvis`), `JARVIS_CONF`,
   `JARVIS_REDIS`, `RABBITMQ_URL`.
+- `JARVIS_USER` — the identity this CLI runs as (mu-3); the owner a job
+  added without `-owner` gets. Empty/unset: owner is `nathan`.
 - `LOOPD_URL` (default `http://127.0.0.1:9110`), `LOOPD_TOKEN_FILE` —
   the stop/pause/restart signal for a claimed or running loop job goes
   to loopd's cancel endpoint, with the bearer token read from that file
@@ -73,7 +83,9 @@ into memory.
 
 ## Data
 
-- `~/.local/share/jarvis/jobs/<id>/` — job.json, state.json,
+- `~/.local/share/jarvis/jobs/<id>/` — job.json (includes `owner`,
+  mu-3; absent on pre-mu-3 jobs, read as `nathan`, persisted by the
+  first mutation), state.json,
   transcript.txt, continuation.md/json, results.json, wake.json.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`

@@ -834,6 +834,7 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if r.History != nil {
 		rec = r.History.Start(queue.Message{ID: id, Type: queue.KindAgent, Source: "agent-run"}, j.Model, driver == "local", queue.BackgroundQueue)
 		rec.Kind, rec.Title, rec.Driver = queue.KindAgent, j.Title, driver
+		rec.Owner = j.Owner // mu-3: the round's owner rides into jobs.jsonl
 	}
 
 	prompt := r.Prompt(j, driver, note)
@@ -979,6 +980,7 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	if r.History != nil {
 		rec = r.History.Start(queue.Message{ID: id, Type: queue.KindAgent, Source: "agent-run"}, j.Model, false, queue.BackgroundQueue)
 		rec.Kind, rec.Title, rec.Driver = queue.KindAgent, j.Title, "photo"
+		rec.Owner = j.Owner // mu-3: the round's owner rides into jobs.jsonl
 	}
 
 	cmdf := r.PhotoCommand
