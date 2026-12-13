@@ -239,3 +239,33 @@ func homeForTest(t *testing.T) string {
 	}
 	return h
 }
+
+// CanSee is the §6 privacy helper (docs/multi-user.md), added with mu-9:
+// the owner role sees every record; a member sees only their own; an
+// empty owner resolves to Nathan's.
+func TestCanSeeTable(t *testing.T) {
+	owner := User{ID: "nathan", Role: RoleOwner}
+	member := User{ID: "partner", Role: RoleMember}
+	other := User{ID: "friend", Role: RoleMember}
+	cases := []struct {
+		name   string
+		viewer User
+		owner  string
+		want   bool
+	}{
+		{"owner sees nathan's", owner, "nathan", true},
+		{"owner sees others'", owner, "partner", true},
+		{"owner sees ownerless", owner, "", true},
+		{"member sees own", member, "partner", true},
+		{"member sees ownerless as nathan's only", member, "", false},
+		{"member sees nathan's", member, "nathan", false},
+		{"member never sees nathan.s records", member, "nathan", false},
+		{"other member blocked", other, "partner", false},
+		{"other member sees own", other, "friend", true},
+	}
+	for _, c := range cases {
+		if got := CanSee(c.viewer, c.owner); got != c.want {
+			t.Errorf("%s: CanSee(%q, %q) = %t, want %t", c.name, c.viewer.ID, c.owner, got, c.want)
+		}
+	}
+}
