@@ -83,7 +83,7 @@
   }
   label { display: block; font-size: 0.8rem; color: var(--muted); margin: 12px 0 4px; }
   label:first-of-type { margin-top: 0; }
-  select, input[type=text] {
+  select, input[type=text], input[type=number] {
     width: 100%;
     background: var(--bg);
     border: 1px solid var(--border);
@@ -93,7 +93,9 @@
     font-size: 0.9rem;
     font-family: inherit;
   }
-  select:focus, input[type=text]:focus { outline: none; border-color: var(--blue); }
+  select:focus, input[type=text]:focus, input[type=number]:focus { outline: none; border-color: var(--blue); }
+  label.check { display: flex; align-items: center; gap: 8px; color: var(--fg); font-size: 0.9rem; }
+  label.check input { width: 16px; height: 16px; margin: 0; }
   .hint { display: block; color: var(--muted); font-size: 0.75rem; margin-top: 4px; }
   .btn {
     margin-top: 16px;
@@ -131,7 +133,7 @@
 {{template "topnav"}}
 <div class="topbar">
   <h1>Settings</h1>
-  <span class="sub">plan-flow defaults</span>
+  <span class="sub">plan-flow defaults &amp; error queue</span>
 </div>
 <div class="wrap">
   <div class="note">
@@ -140,7 +142,9 @@
     reasoning effort. Saved on this machine in the dashboard's data
     directory (<code>settings.json</code>) — the job store is the truth,
     Plane is never consulted. Plan uploads and the executor policy read
-    these.
+    these. The <b>Errors</b> section holds the error-queue settings: the
+    fixer a failed job is sent to, how long it waits for that fix, and
+    the master switch.
   </div>
   {{if .RegistryErr}}
   <div class="banner"><b>Model registry unavailable:</b> {{.RegistryErr}} —
@@ -152,9 +156,9 @@
   the form shows the package defaults; saving replaces the file.</div>
   {{end}}
 
+  <form id="settings-form" autocomplete="off">
   <div class="card">
     <h2>Plan-flow defaults</h2>
-    <form id="settings-form" autocomplete="off">
       <label for="f-planner">Default planner</label>
       <select id="f-planner" name="default_planner">
         {{range .Planners}}<option value="{{.Value}}"{{if eq $.Current.DefaultPlanner .Value}} selected{{end}}>{{.Label}}</option>{{end}}
@@ -197,10 +201,35 @@
       <span class="hint">Highest first; drag to reorder. Game stays first. Locked: once
       running, nothing below or equal may preempt it.</span>
 
-      <button type="submit" class="btn btn-primary" id="save-btn">Save</button>
-      <div class="msg" id="msg"></div>
-    </form>
   </div>
+
+  <div class="card">
+    <h2>Errors</h2>
+      <label for="f-fixer">Error fixer</label>
+      <select id="f-fixer" name="error_fixer">
+        {{range .Fixers}}<option value="{{.Value}}"{{if eq $.Current.ErrorFixer .Value}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+      <span class="hint">The model a failed job's fix runs on while the failed job
+      waits (the error queue). A registry model or a cloud driver.</span>
+
+      <label for="f-wait">Error wait minutes</label>
+      <input type="number" id="f-wait" name="error_wait_minutes"
+             value="{{.Current.ErrorWaitMinutes}}" min="5" max="1440" step="1">
+      <span class="hint">How long a failed job waits for its fix before it fails
+      for real (5–1440 minutes).</span>
+
+      <label class="check" for="f-enabled">
+        <input type="checkbox" id="f-enabled" name="error_queue_enabled"
+               {{if .Current.ErrorQueueEnabled}}checked{{end}}>
+        Error queue enabled
+      </label>
+      <span class="hint">Master switch. When off, failures go no fix job and no
+      job waits for one.</span>
+  </div>
+
+    <button type="submit" class="btn btn-primary" id="save-btn">Save</button>
+    <div class="msg" id="msg"></div>
+  </form>
 </div>
 <script>
 (function () {
@@ -248,17 +277,14 @@
 
   form.addEventListener("submit", async function (e) {
     e.preventDefault();
+    var waitMin = parseInt($("f-wait").value, 10);
+    if (isNaN(waitMin)) {
+      show("Error: error wait minutes must be a number", "err");
+      return;
+    }
     show("Saving…");
     saveBtn.disabled = true;
     try {
-      // Read the stored document first: the error-queue keys are not on
-      // this form, and a PUT that omits them would reset them to the
-      // defaults — send them back unchanged instead.
-      var curRes = await fetch("/api/settings");
-      if (!curRes.ok) {
-        throw new Error("GET /api/settings: " + curRes.status + " " + (await curRes.text()));
-      }
-      var cur = await curRes.json();
       var body = {
         default_planner: $("f-planner").value,
         default_executor: $("f-executor").value,
@@ -267,9 +293,9 @@
           .map(function (s) { return s.trim(); })
           .filter(Boolean),
         planner_effort: $("f-effort").value,
-        error_fixer: cur.error_fixer,
-        error_wait_minutes: cur.error_wait_minutes,
-        error_queue_enabled: cur.error_queue_enabled,
+        error_fixer: $("f-fixer").value,
+        error_wait_minutes: waitMin,
+        error_queue_enabled: $("f-enabled").checked,
         gpu_priority: Array.prototype.map.call(prio.children, function (li) {
           return { name: li.dataset.name, locked: li.querySelector(".locked").checked };
         })
