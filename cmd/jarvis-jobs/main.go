@@ -944,6 +944,28 @@ func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
 // round is running — it stays ready and runs once the brain is free.
 func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error) {
 	exclude := map[string]bool{}
+	// Back-off clears (plan pq-2): a resource that is available again
+	// releases the jobs waiting on it (not_before cleared) instead of
+	// making them run out their timer, up to 30m. Engine-down reasons
+	// carry the driver, so only that engine's jobs are cleared.
+	if lane != laneCloud {
+		var reasons []string
+		if driverUp("local") {
+			reasons = append(reasons, agentjob.BackoffEngineDown+":local")
+		}
+		if driverUp("igpu") {
+			reasons = append(reasons, agentjob.BackoffEngineDown+":igpu")
+		}
+		if !gameHoldActive() {
+			reasons = append(reasons, agentjob.BackoffGameHold)
+		}
+		if !agentjob.RuntimeHold(store.Dir()) {
+			reasons = append(reasons, agentjob.BackoffRuntimeHold)
+		}
+		if n, err := store.ClearBackoffs(reasons...); err == nil && n > 0 {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: resource back — cleared %d backed-off job(s)\n", n)
+		}
+	}
 	for {
 		j, err := store.NextExcluding(exclude)
 		if err != nil || j == nil {
@@ -1002,6 +1024,7 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 		}
 		if d == "local" && gameHoldActive() {
 			fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — a game holds the 4090 (it stays ready)\n", j.ID)
+			backoff(store, j.ID, agentjob.BackoffGameHold)
 			exclude[j.ID] = true
 			continue
 		}
@@ -1012,6 +1035,7 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 		// slot 0, so they are unaffected.
 		if d == "local" && agentjob.RuntimeHold(store.Dir()) {
 			fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — the loop runtime has unfinished tasks (it stays ready)\n", j.ID)
+			backoff(store, j.ID, agentjob.BackoffRuntimeHold)
 			exclude[j.ID] = true
 			continue
 		}
@@ -1019,7 +1043,18 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 			return j, nil
 		}
 		fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — driver %s engine is down (it stays ready)\n", j.ID, d)
+		backoff(store, j.ID, agentjob.BackoffEngineDown+":"+d)
 		exclude[j.ID] = true
+	}
+}
+
+// backoff marks a resource skip on the job (plan pq-2): not_before = now +
+// 5m doubling to a 30m cap, the reason on the state — the picker skips the
+// job until then instead of re-probing the resource on every poll. A write
+// failure is logged, not fatal: the job stays ready and is skipped again.
+func backoff(store *agentjob.Store, id, reason string) {
+	if err := store.MarkBackoff(id, reason, time.Now().UTC()); err != nil {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs: backing off %s: %v\n", id, err)
 	}
 }
 

@@ -35,10 +35,12 @@ depends_on:
 
 ## Purpose
 
-The queue site Nathan uses. Static shell + async sections: queue (bands,
-drag to reorder, edit, photo band), **Workers** (per-driver: what each model
+The queue site Nathan uses. Static shell + async sections: queue (plan
+panel — Running / Runnable now / Waiting with reasons, pq-3 — above the
+bands: drag to reorder, edit, photo band), **Workers** (per-driver: what each model
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
+**Cloud workers** (pq-1 setting switch, 1..6 parallel cloud-lane rounds),
 Talk box and Stop, machine panel (loaded models, host RAM/load/disk, swap
 window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
@@ -116,7 +118,19 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   has an Owner column (mu-3): the job's user, `nathan` when the record
   carries no owner (read-time fallback, same rule as the job store).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
-  grouped by effective driver), `/api/queue*`, `/api/jobs*` (records carry
+  grouped by effective driver), `/api/queue*`, `/api/queue/plan` (pq-3,
+  read-only: `running` = every claimed/running job with lane, worker,
+  driver and start time, oldest first; `runnable` = `agentjob.Store.
+  PlanReady` in picker order, minus needs-brain jobs (the brain hold and
+  swap window are stack-managed, the page does not track them);
+  `waiting` = the other ready jobs, each with structured `reasons` —
+  `deps` ("after <ids>"), `backoff` ("retry HH:MM: <reason>", RFC3339
+  `at` so the page renders the viewer's timezone), `brain` ("waits for
+  the brain"), `external` ("not offered to the picker", task-runner
+  owned) — plus a server-rendered `reason` text joined with " · "),
+  `/api/cloud-workers` (`GET` returns the pq-1 cloud-lane worker count
+  with `min`/`max`/`default`; `POST {"workers": N}` sets it, 1..6,
+  400 otherwise; lowering never stops a running round), `/api/jobs*` (records carry
   `owner`, mu-3 — the user the job belonged to; written into `jobs.jsonl`
   by the job runner, `nathan` for records that predate the field),
   `/api/owner-message`,
@@ -229,6 +243,9 @@ The login is off, so pages answer without credentials (200):
     # the open health path (what the System map probes)
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/healthz
     curl -s http://111.1.2.27:8080/api/state | grep -o '"rabbitmq_healthy":[a-z]*'
+    # the queue plan (pq-3) and the cloud-workers setting
+    curl -s http://111.1.2.27:8080/api/queue/plan | head -c 300
+    curl -s http://111.1.2.27:8080/api/cloud-workers
     curl -s http://111.1.2.27:8080/api/map | head -c 200
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
     # the notes pages, and that a section anchor exists in the rendered file

@@ -151,6 +151,12 @@ type Spec struct {
 	// not ready. A job that leaves ready keeps the field; the next SetPins
 	// clears it.
 	Pin int `json:"pin,omitempty"`
+
+	// Epic names the job's round-robin group (plan pq-2): the picker
+	// serves groups least-recently-served first and keeps at most
+	// PerEpicParallel of a group's jobs in flight. Empty falls back to
+	// the id prefix (Spec.Group).
+	Epic string `json:"epic,omitempty"`
 }
 
 // DefaultOwner is the owner of every job that carries none (mu-3,
@@ -377,6 +383,15 @@ type State struct {
 	// this state was last written with. 0 = written before the field
 	// existed (no loop files yet); always accepted.
 	LoopSchema int `json:"loop_schema,omitempty"`
+
+	// NotBefore (plan pq-2): the earliest time the picker may offer this
+	// job again after a resource skip (RFC3339 UTC). NotBeforeReason is
+	// the skip's reason; BackoffStep counts the skips so the wait doubles
+	// (5m, 10m, 20m, 30m cap — Store.MarkBackoff). An engine-healthy
+	// check clears the engine-down ones (Store.ClearBackoffs).
+	NotBefore       string `json:"not_before,omitempty"`
+	NotBeforeReason string `json:"not_before_reason,omitempty"`
+	BackoffStep     int    `json:"backoff_step,omitempty"`
 }
 
 // Job is a spec plus its state.
@@ -1045,27 +1060,11 @@ func (s *Store) NextExcluding(exclude map[string]bool) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	status := map[string]string{}
-	for _, j := range jobs {
-		status[j.ID] = j.Status
-	}
-	for _, j := range jobs {
-		if j.Status != Ready || exclude[j.ID] || j.Driver == DriverLoop || TaskRunnerOwned(j.ID) {
-			continue
-		}
-		ok := true
-		for _, d := range j.DependsOn {
-			if status[d] != Done {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			j := j
-			return &j, nil
-		}
-	}
-	return nil, nil
+	// Grouped pick (plan pq-2): epics round-robin by least-recently-served,
+	// a group at PerEpicParallel in flight is skipped, priority still wins
+	// across groups; backed-off jobs (not_before) wait their turn.
+	cands := s.readyCandidates(jobs, exclude, func(j Job) bool { return j.Driver != DriverLoop }, time.Now().UTC())
+	return s.pickGrouped(cands, jobs, time.Now().UTC())
 }
 
 // NextLoop is loopd's picker (card ELR-112, M4.4b): the same Recover +
@@ -1089,27 +1088,10 @@ func (s *Store) NextLoop() (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	status := map[string]string{}
-	for _, j := range jobs {
-		status[j.ID] = j.Status
-	}
-	for _, j := range jobs {
-		if j.Status != Ready || j.Driver != DriverLoop || TaskRunnerOwned(j.ID) {
-			continue
-		}
-		ok := true
-		for _, d := range j.DependsOn {
-			if status[d] != Done {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			j := j
-			return &j, nil
-		}
-	}
-	return nil, nil
+	// Same grouped pick as NextExcluding (plan pq-2) so loopd's jobs
+	// round-robin by epic too, and ListReadyLoop can mirror the order.
+	cands := s.readyCandidates(jobs, nil, func(j Job) bool { return j.Driver == DriverLoop }, time.Now().UTC())
+	return s.pickGrouped(cands, jobs, time.Now().UTC())
 }
 
 // PhotoReady returns every ready photo-tagged job whose dependencies are all
@@ -1178,7 +1160,14 @@ func (s *Store) Claim(id, round, driver string, worker int) (Job, error) {
 	}
 	j.State = State{Status: Claimed, RanWith: driver, Round: round, PID: os.Getpid(),
 		ClaimedAt: time.Now().UTC().Format(time.RFC3339), Worker: worker}
-	return j, s.setState(id, j.State)
+	if err := s.setState(id, j.State); err != nil {
+		return j, err
+	}
+	// Round-robin clock (plan pq-2): record the group's last claim time.
+	// A failure is not fatal — the claim stands, the group's turn simply
+	// stays where it was.
+	_ = s.markServed(j.Group(), time.Now().UTC())
+	return j, nil
 }
 
 // SetStatus overwrites a job's state (skip, requeue, results). The

@@ -43,7 +43,6 @@ internal/dashboard/improvements_test.go:users
 internal/dashboard/kanban.go:users
 internal/dashboard/kanban_test.go:users
 internal/dashboard/plans.go:brain.model
-internal/dashboard/plans.go:executor.local
 internal/dashboard/plans.go:planner.default
 internal/dashboard/plans.go:planner.default_email
 internal/dashboard/plans.go:users
