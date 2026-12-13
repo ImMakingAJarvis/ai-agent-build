@@ -135,6 +135,14 @@ note; `Sweep` fails waiters past the deadline. Loop guards: an
 `error-fix` job never reports; one fix per source job and fingerprint; a
 fingerprint seen again within 1 h attaches to the open fix. Report text
 is redacted (Authorization, bearer tokens, key/token/password values).
+Owner notices (eq-4): `Submit` sends `jarvis-discord notify` "error in
+<job>: <first line> — Opus is on it (fix-…), <job> waits up to 2 h" (or
+"same error already being fixed" when it attaches); `Resolve`/`Sweep` send
+one notice per waiter — resumed, fix failed, or timed out. `Record.Outcomes`
+keeps how each waiter ended, for the dashboard `/errors` page. The notice
+is the `errq.Notify` func (a no-op under `go test`); a caller in a
+container without `jarvis-discord` on PATH loses the DM silently, the
+report itself is unaffected.
 Settings keys: `error_fixer`, `error_wait_minutes` (5-1440),
 `error_queue_enabled` (see specs/dashboard.md). Note: the switchboard
 timeout pass also wakes a waiting job at its deadline; `Sweep` must run

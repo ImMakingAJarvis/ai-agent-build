@@ -54,8 +54,9 @@ type Record struct {
 	FixID       string    `json:"fix_id"`
 	Fingerprint string    `json:"fingerprint"`
 	CreatedAt   time.Time `json:"created_at"`
-	Sources     []string  `json:"sources"` // every job that reported this fingerprint to this fix
-	Waiters     []Waiter  `json:"waiters"` // still waiting
+	Sources     []string  `json:"sources"`            // every job that reported this fingerprint to this fix
+	Waiters     []Waiter  `json:"waiters"`            // still waiting
+	Outcomes    []Outcome `json:"outcomes,omitempty"` // how each waiter ended (the Errors page)
 }
 
 var mu sync.Mutex // serialises record read-modify-write within a process
@@ -315,6 +316,7 @@ func Submit(store *agentjob.Store, set settings.Settings, r Report) (fixID strin
 	if err := writeRecord(store, rec); err != nil {
 		return "", false, err
 	}
+	noticeReported(r.SourceJob, r.Error, rec.FixID, FixerDriver(set.ErrorFixer), minutes, attached)
 	return rec.FixID, attached, nil
 }
 
@@ -364,6 +366,9 @@ func Resolve(store *agentjob.Store, fixID string) error {
 		}
 		if fj.Status == agentjob.Done {
 			_, err = store.Unpark(w.Job)
+			if err == nil {
+				rec.addOutcome(w.Job, OutcomeResumed, "")
+			}
 		} else {
 			note := fj.Summary
 			if note == "" {
@@ -373,6 +378,9 @@ func Resolve(store *agentjob.Store, fixID string) error {
 				note = fj.Status
 			}
 			err = failWaiter(store, w.Job, fixID, fmt.Sprintf("error fix %s failed: %s", fixID, note))
+			if err == nil {
+				rec.addOutcome(w.Job, OutcomeFailed, note)
+			}
 		}
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -411,6 +419,8 @@ func Sweep(store *agentjob.Store, now time.Time) error {
 				if firstErr == nil {
 					firstErr = err
 				}
+			} else {
+				rec.addOutcome(w.Job, OutcomeTimedOut, fmt.Sprintf("after %d min", w.Minutes))
 			}
 		}
 		if len(keep) != len(rec.Waiters) {

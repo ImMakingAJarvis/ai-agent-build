@@ -18,6 +18,7 @@ var fullPages = []string{
 	"map.html",
 	"secrets.html",
 	"improvements.html",
+	"errors.html",
 	"job-log.html",
 }
 
@@ -60,6 +61,7 @@ func TestTopNavRendersAllLinks(t *testing.T) {
 		`href="/map">Map</a>`,
 		`href="/secrets">Secrets</a>`,
 		`href="/improvements">Improvements</a>`,
+		`href="/errors">Errors</a>`,
 		`href="/kafka">Kafka</a>`,
 	} {
 		if !strings.Contains(out, want) {
