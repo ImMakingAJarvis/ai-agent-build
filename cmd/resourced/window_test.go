@@ -44,6 +44,9 @@ type fakeSwap struct {
 	failClose             error
 	failOpenGame          error
 	failOpenVoice         error
+	// openVoiceGuard models jarvis-swap's round guard: while it reports
+	// true, `out --voice` refuses (a driver-local round is in flight).
+	openVoiceGuard func() bool
 }
 
 func (f *fakeSwap) Open(ctx context.Context, forCaps []string, reason string) error {
@@ -92,6 +95,9 @@ func (f *fakeSwap) OpenVoice(ctx context.Context, reason string, maintain time.D
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.openVoiceCalls++
+	if f.openVoiceGuard != nil && f.openVoiceGuard() {
+		return errors.New("a local round is in flight")
+	}
 	if f.failOpenVoice != nil {
 		return f.failOpenVoice
 	}
@@ -145,6 +151,17 @@ func (f *fakeSwap) openAsVoice() {
 	f.open = true
 	f.forCaps = []string{"voice"}
 	f.openedAt = time.Now()
+}
+
+// hangUpVoice is the voice service releasing a call's window from under
+// the caller (its goodbye + DELETE /window/voice): the window stops
+// being voice's without a jarvis-swap close call.
+func (f *fakeSwap) hangUpVoice() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.open = false
+	f.forCaps = nil
+	f.openedAt = time.Time{}
 }
 
 // world is the tick's external facts: queue depths, the management
@@ -722,17 +739,21 @@ func TestAcquireForVoice(t *testing.T) {
 		t.Fatalf("steady state: openVoice=%d events=%v, want no new call or event", swap.openVoiceCalls, pub.keys())
 	}
 
-	// A photo window open → left alone (no conversion), error back.
-	swap2 := &fakeSwap{}
-	swap2.openAsPhoto()
-	pub2 := &fakePub{}
-	wc2 := newTestWindowController(t, swap2, &world{}, pub2)
-	if err := wc2.AcquireForVoice(ctx, "voice call session", 0); err == nil {
-		t.Fatal("a window open for another tenant must be an error (the call degrades)")
+	// A GAME window open → never preempted (rank 0 beats the call's 1):
+	// left untouched, error back, the call degrades to the LLM path.
+	swapGame := &fakeSwap{}
+	swapGame.openAsGame()
+	pubGame := &fakePub{}
+	wGame := &world{}
+	wcGame := newTestWindowController(t, swapGame, wGame, pubGame)
+	if err := wcGame.AcquireForVoice(ctx, "voice call session", 0); err == nil {
+		t.Fatal("a game owns the 4090 — the call must be refused, not converted")
 	}
-	if !swap2.open || swap2.openVoiceCalls != 0 || len(pub2.keys()) != 0 {
-		t.Fatalf("photo window: open=%v openVoice=%d events=%v, want untouched (no conversion), no event",
-			swap2.open, swap2.openVoiceCalls, pub2.keys())
+	if !swapGame.open || swapGame.forCaps[0] != "game" || swapGame.openVoiceCalls != 0 ||
+		swapGame.closeCalls != 0 || len(wGame.revoked) != 0 || len(pubGame.keys()) != 0 {
+		t.Fatalf("game window: open=%v for=%v openVoice=%d closes=%d revoked=%v events=%v — want untouched",
+			swapGame.open, swapGame.forCaps, swapGame.openVoiceCalls, swapGame.closeCalls,
+			wGame.revoked, pubGame.keys())
 	}
 
 	// A failed swap: the error comes back, nothing is published.
@@ -745,6 +766,178 @@ func TestAcquireForVoice(t *testing.T) {
 	if got := pub3.keys(); len(got) != 0 {
 		t.Fatalf("a failed acquire must not publish: %v", got)
 	}
+}
+
+// TestVoicePreemptsCapabilityWindow is card vc-4's first acceptance
+// case: a photo/capability window in flight (its GPU leases held) does
+// NOT hold the 4090 against a call. The leases are revoked the way the
+// game path does it — a lease.released event per displaced worker so the
+// capability workers stop and requeue — the window is closed, and the
+// voice window opens.
+func TestVoicePreemptsCapabilityWindow(t *testing.T) {
+	ctx := context.Background()
+
+	swap := &fakeSwap{}
+	swap.openAsPhoto() // image.generate is inside a brain-out window
+	pub := &fakePub{}
+	w := &world{}
+	wc := newTestWindowController(t, swap, w, pub)
+	// The ledger hands back the leases it revokes (as production does),
+	// so the revocation events are observable here.
+	wc.revoke = func(caps []string) []resources.Lease {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.revoked = append(w.revoked, append([]string{}, caps...))
+		ls := make([]resources.Lease, 0, len(caps))
+		for _, c := range caps {
+			ls = append(ls, resources.Lease{ID: "lease-" + c, Capability: c,
+				Device: resources.DeviceGPU, VRAMMB: 20000})
+		}
+		return ls
+	}
+
+	if err := wc.AcquireForVoice(ctx, "voice call session", 0); err != nil {
+		t.Fatalf("preempting a photo window must succeed: %v", err)
+	}
+	if got := w.lastRevoked(); len(got) != 1 || got[0] != "image.generate" {
+		t.Fatalf("revoked = %v, want the photo capability's leases revoked", got)
+	}
+	if got := pub.keys(); !containsAll(got, "lease.released", "window.preempted", "window.closed", "window.opened") {
+		t.Fatalf("events = %v, want lease.released → window.preempted/closed → window.opened", got)
+	}
+	if swap.openVoiceCalls != 1 || !swap.open || len(swap.forCaps) != 1 || swap.forCaps[0] != "voice" {
+		t.Fatalf("after preemption: openVoice=%d open=%v for=%v, want the voice window",
+			swap.openVoiceCalls, swap.open, swap.forCaps)
+	}
+	if leases := w.ledger.ActiveLeases(); len(leases) != 1 || leases[0].Holder != resources.VoiceHolder {
+		t.Fatalf("leases = %+v, want only the voice lease after the swap", leases)
+	}
+}
+
+// TestGameStartEndsCall is card vc-4's third acceptance case: a game
+// takes a call's window. The call is told to say goodbye and hang up
+// (endCall), its GPU lease leaves the ledger, and the game's open goes
+// through — the game always wins, and a call that never hangs up must
+// not strand the 4090.
+func TestGameStartEndsCall(t *testing.T) {
+	ctx := context.Background()
+
+	newCase := func(callHangsUp bool) (*fakeSwap, *windowController, *world, *fakePub, *[]string) {
+		swap := &fakeSwap{}
+		swap.openAsVoice()
+		pub := &fakePub{}
+		w := &world{}
+		var asked []string
+		wc := newTestWindowController(t, swap, w, pub) // wires the in-memory ledger
+		_, _ = w.ledger.SetVoiceLease(17500)           // the call's GPU lease
+		wc.callEndGrace = 3 * time.Second
+		wc.callEndPoll = 10 * time.Millisecond
+		wc.endCall = func(context.Context, string) error {
+			asked = append(asked, "goodbye")
+			if callHangsUp {
+				// The voice service says its goodbye, hangs up, and
+				// releases the window (DELETE /window/voice).
+				swap.hangUpVoice()
+			}
+			return nil
+		}
+		return swap, wc, w, pub, &asked
+	}
+
+	// A call that answers the handoff: goodbye first, window gone, game in.
+	swap, wc, w, _, asked := newCase(true)
+	if err := wc.AcquireForGame(ctx, "steam game started"); err != nil {
+		t.Fatalf("AcquireForGame during a call: %v", err)
+	}
+	if len(*asked) != 1 {
+		t.Fatalf("endCall called %d times, want 1 (the goodbye handoff)", len(*asked))
+	}
+	if leases := w.ledger.ActiveLeases(); len(leases) != 0 {
+		t.Fatalf("leases = %+v, want the call's GPU lease gone", leases)
+	}
+	if !swap.open || len(swap.forCaps) != 1 || swap.forCaps[0] != "game" {
+		t.Fatalf("after the game: open=%v for=%v, want the game's window", swap.open, swap.forCaps)
+	}
+
+	// A call that does not hang up in time: the game takes the 4090 anyway.
+	swap2 := &fakeSwap{}
+	swap2.openAsVoice()
+	pub2 := &fakePub{}
+	w2 := &world{}
+	wc2 := newTestWindowController(t, swap2, w2, pub2)
+	wc2.callEndGrace = 50 * time.Millisecond
+	wc2.callEndPoll = 10 * time.Millisecond
+	if err := wc2.AcquireForGame(ctx, "steam game started"); err != nil {
+		t.Fatalf("a stubborn call must not stop the game: %v", err)
+	}
+	if swap2.openGameCalls != 1 || !swap2.open || swap2.forCaps[0] != "game" {
+		t.Fatalf("stubborn call: openGame=%d open=%v for=%v, want the game's window anyway",
+			swap2.openGameCalls, swap2.open, swap2.forCaps)
+	}
+}
+
+// TestVoicePreemptsRoundByYieldAsk is card vc-4's round case: a driver-
+// local round holding the brain is ASKED to yield (the agent-run
+// restart-signal file) instead of the swap waiting for it to finish. The
+// ask writes the signal; the open then succeeds because the round is
+// gone.
+func TestVoicePreemptsRoundByYieldAsk(t *testing.T) {
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	rounds := []string{"chat-123"}
+	swap := &fakeSwap{}
+	swap.openVoiceGuard = func() bool { return len(rounds) > 0 }
+	pub := &fakePub{}
+	w := &world{}
+	wc := newTestWindowController(t, swap, w, pub)
+	wc.signalDir = dir
+	wc.yieldTries = 3
+	wc.yieldWait = time.Millisecond
+	var asks []string
+	wc.localRounds = func() []string { return append([]string(nil), rounds...) }
+	// The ask is the agent-run restart-signal file; once it lands the
+	// runner kills the round and requeues the job, so the guard clears.
+	wc.requestYield = func(rs []string, reason string) error {
+		if err := wc.writeYieldSignal(rs, reason); err != nil {
+			return err
+		}
+		asks = append(asks, strings.Join(rs, ","))
+		rounds = nil
+		return nil
+	}
+
+	if err := wc.AcquireForVoice(ctx, "voice call session", 0); err != nil {
+		t.Fatalf("the round is cut and the window opens: %v", err)
+	}
+	if len(asks) != 1 || asks[0] != "chat-123" {
+		t.Fatalf("yield asks = %v, want one for the running round", asks)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "restart-signal"))
+	if err != nil || string(body) != "voice-call" {
+		t.Fatalf("restart-signal = %q, %v — want the voice-call ask", string(body), err)
+	}
+	if swap.openVoiceCalls != 2 || !swap.open || swap.forCaps[0] != "voice" {
+		t.Fatalf("openVoice=%d open=%v for=%v, want the retry to open the voice window",
+			swap.openVoiceCalls, swap.open, swap.forCaps)
+	}
+	if got := pub.keys(); !containsAll(got, "window.preempted", "window.opened") {
+		t.Fatalf("events = %v, want a window.preempted for the round then window.opened", got)
+	}
+}
+
+// containsAll reports whether every want key appears in got.
+func containsAll(got []string, want ...string) bool {
+	have := map[string]bool{}
+	for _, k := range got {
+		have[k] = true
+	}
+	for _, w := range want {
+		if !have[w] {
+			return false
+		}
+	}
+	return true
 }
 
 // TestReleaseFromVoice: the call-end path.

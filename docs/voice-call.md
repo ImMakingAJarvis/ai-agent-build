@@ -12,6 +12,9 @@ This doc is the design. The mechanics live in `scripts/voice_service.py`
 `cmd/resourced` (`POST/DELETE /window/voice`, `POST /window/voice/extend`); the runbook for a live
 test is at the bottom.
 
+The LiveKit Agents voice loop (real-time VAD/turn detection + tools, no
+GPU swap) is a separate path: docs/livekit-voice.md.
+
 ## The pieces
 
 - **Session owner** = the `jarvis-voice` container. It hears every
@@ -185,6 +188,41 @@ did not hear its input yet, so the tool round trip is not verified live.
   holds an open voice window exactly like game — the queue policy never
   closes a window the voice service owns — but releases it when the
   call's own deadline passes (reason "call time limit reached", vc-3).
+
+### The call preempts (card vc-4)
+
+The 4090's tenants are ranked `game (0) > voice call (1) >
+photo/capability (2) > local agent round (3)`, and the order lives in one
+function — `tenantRank()` in `cmd/resourced/window.go` — so pf-8's
+settings page can replace the constants with a configured list.
+
+- **A call takes the window from photo/capability work.**
+  `AcquireForVoice` no longer refuses when the window belongs to a lower
+  rank: it revokes that window's GPU leases (a `lease.released` event per
+  lease — the capability workers stop and requeue their work, EVB-30),
+  publishes `window.preempted` / `window.closed`, closes the window and
+  opens the voice one. Two brackets, not a conversion.
+- **A game always wins.** `AcquireForVoice` still refuses against a game
+  window (the call degrades to the normal LLM path), and
+  `AcquireForGame` over a live call publishes `window.preempted
+  {tenant: voice, by: game}`, drops the call's GPU lease, and POSTs
+  `/voice/session/preempt` to the voice service.
+- **The goodbye.** That POST makes `CallSession.preempted()` synthesize
+  `CALL_PREEMPTED_REPLY` ("A game started — I have to hang up.") and push
+  it through the live bridge's sinks (`Bridge.push_audio`, the same path
+  the engine's own audio takes), then end the call. Canned, no LLM turn:
+  the GPU is going away. resourced waits `VOICE_PREEMPT_GRACE` (default
+  10s) for the window to stop being voice's and takes it regardless — the
+  goodbye must not be able to strand the 4090.
+- **A local round is asked to yield, not waited for.** When the round
+  guard is what fails the open, resourced writes agent-run's
+  `restart-signal` (`$JARVIS_CONF/restart-signal`, content `voice-call`)
+  and retries. The cut round is requeued and re-runs in a fresh
+  conversation; `jarvis-jobs next` skips driver-local jobs while the
+  brain is out, so it resumes after the call. `VOICE_YIELD_TRIES` (3)
+  asks, `VOICE_YIELD_WAIT` (5s) between them.
+- **Nothing else closes a voice window**: the call ending, its time limit
+  (vc-3), the watchdog maintain window, or a game.
 - **Round guard narrowing** (this PR): the guard previously counted
   *any* running job as "a round is using the brain". That is only true
   for `driver: local` jobs — igpu rounds run on the iGPU and are
@@ -219,10 +257,11 @@ did not hear its input yet, so the tool round trip is not verified live.
   re-arms the brain; the maintain (duration + 30) is the outer bound
   either way, so nothing else could have re-armed it first.
 - **Trigger while a game window is open** (or vice versa): the swap
-  is serialized by resourced's `swapMu`; the second requester finds
-  the window open *for a different purpose*, reports it as not
-  available, and its session degrades (normal path) — no double-stop,
-  no window stealing.
+  is serialized by resourced's `swapMu`. A game is never preempted — the
+  call's request reports not available and the session degrades (normal
+  path). A capability window is the other way round: the call preempts
+  it (vc-4, above), the displaced workers requeue. No double-stop either
+  way.
 
 ## Endpoints
 
@@ -231,6 +270,10 @@ did not hear its input yet, so the tool round trip is not verified live.
   active). Used by the test and the dashboard.
 - `POST /voice/session/force-end` — kill switch: end the session and
   release the window, no goodbye phrase needed.
+- `POST /voice/session/preempt` `{"reason": "..."}` (optional body) —
+  called by resourced when a game takes the window (card vc-4): says
+  `CALL_PREEMPTED_REPLY` into the live call, then ends it. No active call
+  → `{"status": "no active call"}`.
 
 ## Test run (the "maybe we could do a test run")
 

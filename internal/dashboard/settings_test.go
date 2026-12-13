@@ -123,6 +123,7 @@ func TestSettingsPutSavesAndReturns(t *testing.T) {
 		ErrorFixer:        "claude-opus-5-5",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
+		GPUPriority:       settings.Default().GPUPriority,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("PUT response = %+v, want %+v", got, want)
