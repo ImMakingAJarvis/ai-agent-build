@@ -70,11 +70,9 @@ persistent; a restart empties rooms.
    `APIError: no audio frames were pushed` (tts.py:405) — the agent thinks,
    calls its tools, but never speaks. Fix: `model="tts-1"` in
    `openai.TTS(...)` (tts-1 ∈ `AUDIO_STREAM_MODELS` → raw audio stream
-   format). Applied in the **running** agent container
-   (`/opt/livekit-agent/scripts/livekit_agent.py`, container writable
-   layer — lost on recreate; original at host `/tmp/lk7-agent-orig.py`);
-   `scripts/livekit_agent.py` is not on main yet (PR #430 open), so the
-   one-liner must land with livekit-4.
+   format). Now in `scripts/livekit_agent.py` on main (the e2e used an
+   in-place patch in the running container, lost when the agent was
+   recreated from main).
 2. **`schedule_job` cannot work from the voice container today.** The tool
    endpoint works (the agent's POST arrives and the handler runs), but
    `tool_schedule_job` shells out to `jarvis-jobs`, which is not in the
