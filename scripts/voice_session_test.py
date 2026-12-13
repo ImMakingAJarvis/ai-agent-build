@@ -62,6 +62,9 @@ TTS_VOICE = os.getenv("TTS_VOICE", "en-US-GuyNeural")
 # engine-voice on :11436 (the turn path is unchanged, no extra check).
 CALL_ENGINE = os.getenv("VOICE_CALL_ENGINE", "moshi").strip().lower()
 MOSHI_URL = os.getenv("MOSHI_URL", "http://moshi:8998")
+VOICECHAT_URL = os.getenv("VOICECHAT_URL", "http://voicechat:8125")
+# Live-bridge engines: the round trip over /voice/ws applies to both.
+LIVE_ENGINES = ("moshi", "voicechat")
 MOSHI_READY_TIMEOUT_S = int(os.getenv("VOICE_TEST_MOSHI_READY_TIMEOUT_S", "60"))
 
 OPEN_TIMEOUT_S = int(os.getenv("VOICE_TEST_OPEN_TIMEOUT_S", "360"))
@@ -189,7 +192,7 @@ async def moshi_round_trip() -> str:
         return f"ws error: {read_err}"
     if got_audio < 2000:
         return f"only {got_audio} bytes of audio back (want a spoken reply)"
-    return f"ok ({got_audio} bytes of 24 kHz WAV audio back from moshi)"
+    return f"ok ({got_audio} bytes of 24 kHz WAV audio back from {CALL_ENGINE})"
 
 
 async def main() -> int:
@@ -248,6 +251,30 @@ async def main() -> int:
                 )
             else:
                 log(f"Window open, call active: {json.dumps(s)}")
+                if CALL_ENGINE == "voicechat":
+                    # voicechat readiness: 2xx on /v1/realtime/health once the
+                    # bundle is loaded (jarvis-swap waited for it already).
+                    log(f"Checking voicechat ready at {VOICECHAT_URL}/v1/realtime/health ...")
+                    vcode, verr = 0, ""
+                    deadline = time.monotonic() + MOSHI_READY_TIMEOUT_S
+                    while time.monotonic() < deadline:
+                        try:
+                            vr = await client.get(
+                                VOICECHAT_URL + "/v1/realtime/health",
+                                timeout=10.0)
+                            if vr.status_code < 300:
+                                vcode = vr.status_code
+                                break
+                            verr = f"HTTP {vr.status_code}"
+                        except Exception as e:
+                            verr = str(e)
+                        await asyncio.sleep(2)
+                    if vcode:
+                        log(f"voicechat ready (HTTP {vcode})")
+                    else:
+                        failures.append(
+                            f"voicechat: not ready within "
+                            f"{MOSHI_READY_TIMEOUT_S}s ({verr})")
                 if CALL_ENGINE == "moshi":
                     # moshi readiness: any 2xx on / (it has no /health
                     # endpoint — same signal jarvis-swap's wait_http uses).
@@ -277,14 +304,14 @@ async def main() -> int:
                         )
 
             if not failures:
-                if CALL_ENGINE == "moshi":
+                if CALL_ENGINE in LIVE_ENGINES:
                     # -- 2.5 live round-trip over /voice/ws -------------------
-                    log("Moshi live round-trip over /voice/ws: " + TURN_TEXT)
+                    log(f"{CALL_ENGINE} live round-trip over /voice/ws: " + TURN_TEXT)
                     rt = await moshi_round_trip()
                     if rt.startswith("ok"):
-                        log("Moshi live round-trip: " + rt)
+                        log(f"{CALL_ENGINE} live round-trip: " + rt)
                     else:
-                        failures.append(f"moshi live round-trip: {rt}")
+                        failures.append(f"{CALL_ENGINE} live round-trip: {rt}")
 
                 # -- 3. one normal turn --------------------------------------
                 log("Turn: " + TURN_TEXT)

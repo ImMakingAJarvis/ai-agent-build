@@ -61,9 +61,12 @@ the voice-call session state machine (docs/voice-call.md).
   (the key, mounted at `/opt/strata-key/strata-api-key` — host
   `/var/lib/jarvis/engine`, ro), `FALLBACK_OLLAMA_URL`, `FALLBACK_MODEL`,
   `MEMORY_URL`, `WHISPER_MODEL`, `JARVIS_VOICE`, `LISTEN_PORT`.
-- `VOICE_CALL_ENGINE` (moshi|brain, default moshi) and `MOSHI_URL`
-  (default `http://moshi:8998`) — the voice-call engine and the MoshiBridge
-  target; both from `local.env` (shared with `scripts/jarvis-swap`).
+- `VOICE_CALL_ENGINE` (moshi|voicechat|brain, default moshi), `MOSHI_URL`
+  (default `http://moshi:8998`), `VOICECHAT_URL` (default
+  `http://voicechat:8125`), `VOICECHAT_API_KEY` (optional bearer, name
+  only) and `VOICECHAT_INSTRUCTIONS` (persona override) — the voice-call
+  engine and the bridge targets; from `local.env` (shared with
+  `scripts/jarvis-swap`).
 - `CHAT_SLOT_ID` (optional, unset in the container): the llama.cpp slot
   every brain chat body is pinned to — `chat_payload` sends it as
   `id_slot`, default 0 (ELR-122).
@@ -141,12 +144,13 @@ docs/voice-call.md) is the source of truth for the window: trigger →
 → `end()` → `DELETE /window/voice` → brain back. The window is opened and
 closed on resourced's tick policy only — never from a round, never by hand.
 
-- `VOICE_CALL_ENGINE` (moshi|brain, default moshi) — the conversational
+- `VOICE_CALL_ENGINE` (moshi|voicechat|brain, default moshi) — the conversational
   engine during the window. Read from `local.env` by BOTH this service
   and `scripts/jarvis-swap`, so one file switches both sides. `moshi` =
   the full-duplex model in the `moshi` container (`MOSHI_URL`, compose
   name `moshi:8998` from inside the network); `brain` = the legacy
-  `engine-voice` on :11436 with the STT → LLM → TTS turn path.
+  `engine-voice` on :11436 with the STT → LLM → TTS turn path;
+  `voicechat` = NVIDIA VoiceChat in the `voicechat` container (the `voicechat` container, PR #397 / vc-2 — add it to `depends_on` once its spec is on main).
 - Turns route to the call engine only while `state == active` and
   `window == "open"` and `call_engine_up()` probes the engine — otherwise
   normal routing (iGPU fallback while the brain is out). A failed window
@@ -161,9 +165,22 @@ closed on resourced's tick policy only — never from a round, never by hand.
   and `/voice/json` are never live — in a moshi window they answer via the
   iGPU fallback. A connect failure or a mid-call moshi death degrades the
   call to that same normal routing; `/voice/session` shows `live`.
+- **VoiceChatBridge** (engine=voicechat, docs/voice-call.md "VoiceChat
+  mode"): same interface as MoshiBridge, held in the same `session.moshi`
+  slot. One WebSocket to `VOICECHAT_URL/v1/realtime`; `session.update`
+  carries the persona and exactly one tool, `send_to_brain(text)`.
+  `/voice/ws` PCM goes in as 16 kHz PCM16 (no resample; silence is fed
+  when the client is quiet, the server needs real-time input) and the
+  24 kHz base64 deltas come back as the usual WAV chunks. A
+  `response.function_call_arguments.done` runs `send_to_brain` as a
+  background task (never blocks the audio) through `ask_chat` — the normal
+  tool loop, iGPU while the brain is out — and answers with a
+  `function_call_output` short result line ("Done — Scheduled job …").
+  Whisper supervises as for moshi; a connect failure or mid-call death
+  degrades to normal routing.
 - End-to-end test: `scripts/voice_session_test.py`, run as an **igpu**-
   driver job (it stops the brain — a local round may never open the
-  window): trigger, window open, moshi ready (when engine=moshi), one
+  window): trigger, window open, engine ready (moshi: `/`, voicechat: `/v1/realtime/health`) and a live round trip over `/voice/ws` (live engines), one
   turn, quiet-turn gate, goodbye, window closed, brain back.
 - `/voice/chat` never played the audio: the WS client checked
   `instanceof Blob` while binary frames arrive as ArrayBuffer
