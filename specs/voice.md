@@ -136,10 +136,12 @@ is refused while a local round is in flight (jarvis-swap's round guard),
 so the call degrades instead of stopping the brain:
 
     curl -sk -XPOST https://127.0.0.1:8443/voice/session/start \
-      -d '{"minutes":5}'          # → {"status":"opening", until, ...}
+      -H 'Content-Type: application/json' -d '{"minutes":5}'
+    # → {"status":"opening", call_minutes, until, minutes_left, ...}
     curl -sk https://127.0.0.1:8443/voice/session   # until, minutes_left
     curl -sk -XPOST https://127.0.0.1:8443/voice/session/extend \
-      -d '{"minutes":15}'        # minutes_added, until moves
+      -H 'Content-Type: application/json' -d '{"minutes":15}'
+    # minutes_added, until moves (a resourced without vc-3 404s — logged)
     curl -sk -XPOST https://127.0.0.1:8443/voice/session/end
 
 A call that must really open the window (engine up, brain out) is an

@@ -1930,8 +1930,9 @@ class CallSession:
         self.until_wall = (
             self.until_wall or datetime.now(timezone.utc)
         ) + timedelta(minutes=added)
-        logger.info("Call: extended +%d min (%d min total, %s left)",
-                    added, self.call_minutes, self.snapshot()["until"])
+        logger.info("Call: extended +%d min (%d min total, until %s)",
+                    added, self.call_minutes,
+                    self.snapshot().get("until", "?"))
         await self._resourced_extend(minutes)
         return added
 
