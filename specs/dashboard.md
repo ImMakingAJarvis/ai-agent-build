@@ -50,6 +50,12 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 ## Interfaces
 
 - Pages: `/`, `/jobs/{id}`, `/logs`, `/kanban`, `/secrets`,
+  `/users` (mu-6, the "Add user" flow: the user list plus a four-step
+  wizard — name/kind, a Discord Developer Portal checklist (bot scope,
+  MESSAGE CONTENT INTENT), the bot token in a password field that goes
+  straight to the secrets store as `discord-bot-<id>` (never logged,
+  never echoed), and the generated invite URL with a Test button that
+  probes the token against the Discord API and shows online/offline),
   `/benchmarks`, `/map`, `/kafka`, `/settings` (pf-2, the plan-flow
   defaults form — dropdowns for planner / executor / cloud executor
   built from the enabled registry models with that role, a comma box
@@ -100,6 +106,13 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   grouped by effective driver), `/api/queue*`, `/api/jobs*`,
   `/api/owner-message`,
   `/api/kanban/*`, `/api/plans`, `/api/dead-letters*`, `/api/secrets*`,
+  `/api/users` (mu-6: `GET` lists the `internal/users` records with each
+  bot's invite URL — secret *names* only; `POST` stores the submitted
+  token under `discord-bot-<id>` and appends the record via
+  `users.Add`/`users.Save`, a rejected record writes nothing and a
+  failed save rolls the secret back; `POST /api/users/{id}/test` reads
+  the stored token and probes `https://discord.com/api/v10/users/@me`
+  with it, answering `{online, username, reason}` — never the token),
   `/api/photo/*`, `/api/map`, `/api/map/health`, `/api/map/spec/{id}`,
   `/api/kafka/topics`, `/api/kafka/history?topic=&n=`,
   `/api/kafka/record?topic=&offset=`, `/api/kafka/dead` and
@@ -218,6 +231,12 @@ The login is off, so pages answer without credentials (200):
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/settings
     curl -s http://111.1.2.27:8080/settings | grep -c 'id="settings-form"'
     curl -s http://111.1.2.27:8080/settings | grep -o 'claude-opus-5-5' | head -1
+    # the users page (mu-6): 200, the wizard's password field and the
+    # portal checklist; the API lists the records without token values
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/users
+    curl -s http://111.1.2.27:8080/users | grep -c 'type="password"'
+    curl -s http://111.1.2.27:8080/users | grep -c 'discord.com/developers/applications'
+    curl -s http://111.1.2.27:8080/api/users | head -c 200
 
 Open the changed page from another device on the LAN — the browser must
 prompt for the login and accept it.
@@ -296,3 +315,15 @@ binary on a spare port with the switch on (measured 2026-12-12):
   only as good as its wiring: check the env actually reaches the
   container (`docker exec jarvis-dashboard env | grep DASHBOARD_`), not
   just that the code exists.
+- **The /users Test button probes Discord from the container.** The
+  dashboard image (debian:trixie-slim) has no curl/wget, so egress to
+  `discord.com` cannot be checked from inside it before merging; a
+  blocked egress shows up only as "● offline — Discord API unreachable:
+  dial tcp …" on every test. The probe is server-side and carries the
+  token in the `Authorization` header only — the token never travels in
+  a URL the probe could leak (mu-6).
+- **A corrupt `users.json` shows a banner, never a 500.** GET /users
+  renders the warning and an empty list; POST /api/users refuses with
+  "users store unreadable, not touching it" and writes neither the
+  secret nor the record. The file is never overwritten until it parses
+  (mu-6).
