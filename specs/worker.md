@@ -9,6 +9,7 @@ compose: [worker]
 binaries: [cmd/worker, cmd/enqueue, scripts/jarvis-worker.service]
 ports: ["9101 metrics (compose network)"]
 docs: [docs/agent-jobs.md, docs/work-board/PLAN.md]
+assumes: [planner.default, executor.local]
 depends_on:
   - to: rabbitmq
     why: "consumes the worker queues, emits job.* events"
