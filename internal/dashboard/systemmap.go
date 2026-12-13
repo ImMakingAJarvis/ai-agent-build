@@ -14,10 +14,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 	"github.com/ImMakingAJarvis/ai-agent-build/specs"
 )
 
@@ -28,6 +30,15 @@ type mapEdge struct {
 	Why  string `json:"why"`
 }
 
+// mapFact is one shared fact (config/facts.yaml) drawn in the facts lane;
+// Specs lists the spec ids that assume it.
+type mapFact struct {
+	Key    string   `json:"key"`
+	Values []string `json:"values"`
+	Why    string   `json:"why"`
+	Specs  []string `json:"specs"`
+}
+
 // mapData is the /api/map payload.
 type mapData struct {
 	Groups   []string     `json:"groups"`
@@ -35,6 +46,7 @@ type mapData struct {
 	Statuses []string     `json:"statuses"`
 	Nodes    []specs.Spec `json:"nodes"`
 	Edges    []mapEdge    `json:"edges"`
+	Facts    []mapFact    `json:"facts"`
 	Repo     string       `json:"repo"`
 	Problems []string     `json:"problems,omitempty"`
 }
@@ -77,12 +89,33 @@ func buildMapData() mapData {
 				}
 			}
 		}
+		d.Facts = buildMapFacts(all, facts.Default())
 		if d.Nodes == nil {
 			d.Nodes = []specs.Spec{}
 		}
 		mapCached = d
 	})
 	return mapCached
+}
+
+// buildMapFacts lists every fact with the specs that assume it, sorted by
+// key. A fact nobody assumes still appears (its Specs is empty).
+func buildMapFacts(all []specs.Spec, f *facts.File) []mapFact {
+	out := []mapFact{}
+	for key, fact := range f.Facts {
+		mf := mapFact{Key: key, Values: f.List(key), Why: fact.Why, Specs: []string{}}
+		for _, sp := range all {
+			for _, k := range sp.Assumes {
+				if k == key {
+					mf.Specs = append(mf.Specs, sp.ID)
+					break
+				}
+			}
+		}
+		out = append(out, mf)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
 }
 
 func (s *Server) handleMapPage(w http.ResponseWriter, r *http.Request) {

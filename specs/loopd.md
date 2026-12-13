@@ -9,6 +9,7 @@ compose: [loopd]
 binaries: [cmd/loopd, cmd/loopctl]
 ports: ["9110 API (loopd.listen, default :9110; the LOOPD_ADDR env still overrides it; published on 127.0.0.1 only)"]
 health: http://loopd:9110/healthz
+assumes: [brain.slots, brain.chat_slot]
 depends_on:
   - to: memory
     why: "the memory_search tool POSTs /search (MEMORY_URL, default http://jarvis-memory:8101)"
