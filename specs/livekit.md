@@ -20,9 +20,9 @@ depends_on: []
 The LiveKit server (SFU) for the LiveKit voice plan
 (docs/work-board/livekit-voice-plan.md, card livekit-3): the room server
 the browser page (via the TLS proxy, a later card) and the Python
-livekit-agent (a later card) connect to — room `jarvis`, WebRTC media.
-This card only adds the server itself; the agent, the proxy and the
-voice-service endpoints are separate cards.
+livekit-agent (specs/livekit-agent.md, card livekit-4) connect to — room
+`jarvis`, WebRTC media. This card only adds the server itself; the agent,
+the proxy and the voice-service endpoints are separate cards.
 
 ## Interfaces
 
@@ -31,7 +31,7 @@ voice-service endpoints are separate cards.
 - :7881/tcp — RTC/ICE TCP fallback; :50000-50100/udp — media (RTP),
   per `config/livekit/livekit.yaml`.
 - No dependencies of its own (`depends_on` empty): it serves whoever
-  connects; the agent (later card) will be the only client for now.
+  connects; the livekit-agent (card livekit-4) is the only client for now.
 
 ## Configuration
 
@@ -46,8 +46,8 @@ voice-service endpoints are separate cards.
   colon** — the server rejects `key:secret` ("Could not parse keys, it
   needs to be exactly, \"key: secret\", including the space") and
   crash-loops. `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` in the same file
-  are for token minting by the agent (a later card); this service does
-  not read them.
+  are used by the livekit-agent (card livekit-4) to authenticate its
+  worker connection; this service does not read them.
 - No `node_ip` in the config: livekit-server does NOT expand `${VAR}`
   inside the yaml (it parses the literal as an IP and refuses to start —
   tested 2026-12-12), and the box IP must not be hardcoded into a repo
