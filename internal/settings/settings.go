@@ -28,7 +28,19 @@ type Settings struct {
 	CloudExecutor   string   `json:"cloud_executor"`   // used when policy says not local
 	CloudTags       []string `json:"cloud_tags"`       // e.g. ["benchmark","self-test","timing"]
 	PlannerEffort   string   `json:"planner_effort"`   // off|low|medium|high
+
+	// Error queue (eq-1, docs/plans errq): failed jobs go to a fixer
+	// while the failed job waits, up to ErrorWaitMinutes.
+	ErrorFixer        string `json:"error_fixer"`         // registry id or driver (opus, sonnet)
+	ErrorWaitMinutes  int    `json:"error_wait_minutes"`  // 5-1440
+	ErrorQueueEnabled bool   `json:"error_queue_enabled"` // master switch
 }
+
+// Error-queue wait bounds, in minutes.
+const (
+	MinErrorWaitMinutes = 5
+	MaxErrorWaitMinutes = 1440
+)
 
 // Efforts are the accepted planner reasoning efforts.
 var Efforts = []string{"off", "low", "medium", "high"}
@@ -48,6 +60,10 @@ func Default() Settings {
 		CloudExecutor:   "claude-sonnet-5-5",
 		CloudTags:       []string{"benchmark", "self-test", "timing"},
 		PlannerEffort:   "high",
+
+		ErrorFixer:        "claude-opus-5-5",
+		ErrorWaitMinutes:  120,
+		ErrorQueueEnabled: true,
 	}
 }
 
@@ -135,6 +151,13 @@ func (s Settings) Validate(reg *registry.File) error {
 	if !slices.Contains(Efforts, s.PlannerEffort) {
 		return fmt.Errorf("settings: planner_effort %q (want one of %s)",
 			s.PlannerEffort, strings.Join(Efforts, ", "))
+	}
+	if s.ErrorWaitMinutes < MinErrorWaitMinutes || s.ErrorWaitMinutes > MaxErrorWaitMinutes {
+		return fmt.Errorf("settings: error_wait_minutes %d (want %d-%d)",
+			s.ErrorWaitMinutes, MinErrorWaitMinutes, MaxErrorWaitMinutes)
+	}
+	if s.ErrorFixer == "" {
+		return fmt.Errorf("settings: error_fixer must be set")
 	}
 	return nil
 }
