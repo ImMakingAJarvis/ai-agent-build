@@ -546,6 +546,20 @@
     margin-top: 8px;
   }
   .msg-status { font-size: 0.8rem; color: var(--green); }
+  /* Local workers switch (lw-5) + Local throughput panel (lw-5). */
+  .lw-buttons { display: flex; gap: 6px; margin: 6px 0; }
+  .lw-btn { min-width: 2.2rem; }
+  .lw-btn.lw-on { background: var(--green); color: #08120c; border-color: var(--green); font-weight: 600; }
+  .lw-now { font-size: 0.8rem; color: var(--muted); }
+  .tp-summary { width: 100%; border-collapse: collapse; font-size: 0.8rem; margin: 6px 0; }
+  .tp-summary th, .tp-summary td { text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--border); }
+  .tp-summary th { color: var(--muted); font-weight: 500; }
+  .tp-cols { display: flex; gap: 16px; flex-wrap: wrap; }
+  .tp-cols > div { flex: 1 1 280px; }
+  .tp-head { font-size: 0.75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 8px 0 2px; }
+  .tp-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+  .tp-table th, .tp-table td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--border); }
+  .tp-table th { color: var(--muted); font-weight: 500; }
   .muted { color: var(--muted); }
   .msg-waiting { color: var(--yellow); font-size: 0.8rem; margin-bottom: 8px; }
 
@@ -734,6 +748,74 @@
   <div id="workers-section" hx-get="/html/workers" hx-trigger="load, every 15s" hx-swap="innerHTML">
     <div class="section"><div class="section-title">Workers</div><div class="empty-state">Loading&hellip;</div></div>
   </div>
+  <!-- Local workers (card lw-5): the local_workers setting as a switch, and
+       the Local throughput panel that says whether raising it pays. The
+       switch drives itself (it POSTs /api/local-workers) and lives in the
+       static shell, so no refresh wipes a click; the panel below refreshes
+       on its own timer. -->
+  <div class="section" id="local-workers">
+    <div class="section-title">Local workers</div>
+    <p class="subtitle">How many local (brain) rounds run at once. Lowering it never stops a running round &mdash; nothing new starts until the count is under the cap. The auto guard (<code>local_workers_guard</code>) puts it back to 1 when two rounds together do no more work than one; it never raises it &mdash; that is this switch.</p>
+    <div id="lw-switch"><div class="empty-state">Loading&hellip;</div></div>
+    <div id="lw-status" class="msg-status"></div>
+  </div>
+  <div id="local-throughput-section" hx-get="/html/local-throughput" hx-trigger="load, every 30s" hx-swap="innerHTML">
+    <div class="section"><div class="section-title">Local throughput</div><div class="empty-state">Loading&hellip;</div></div>
+  </div>
+  <script>
+  (function () {
+    var box = document.getElementById('lw-switch');
+    var status = document.getElementById('lw-status');
+    function load() {
+      fetch('/api/local-workers').then(function (r) {
+        if (!r.ok) { throw new Error('HTTP ' + r.status); }
+        return r.json();
+      }).then(render).catch(function (e) {
+        box.innerHTML = '<div class="empty-state">unavailable: ' + e.message + '</div>';
+      });
+    }
+    function render(d) {
+      var max = d.max_slots > 0 ? d.max_slots : 8;
+      var html = '<div class="lw-buttons">';
+      for (var i = 1; ; i++) {
+        if (i > max) { break; }
+        var on = (i === d.workers);
+        html += '<button class="btn lw-btn' + (on ? ' lw-on' : '') + '" data-n="' + i + '"' +
+          (on ? ' disabled title="current"' : '') + '>' + i + '</button>';
+        if (i === max) { break; }
+      }
+      html += '</div><div class="lw-now">' + d.running + ' running now &middot; ' +
+        d.workers + ' allowed';
+      if (d.pool_ok) {
+        html += ' &middot; ' + d.free + ' of ' + d.max_slots + ' build slots free';
+      } else {
+        html += ' &middot; build-slot count unknown (resourced not answering)';
+      }
+      html += '</div>';
+      box.innerHTML = html;
+      var btns = box.querySelectorAll('button[data-n]');
+      for (var k = 0; k < btns.length; k++) {
+        btns[k].onclick = function () { set(this.getAttribute('data-n')); };
+      }
+    }
+    function set(n) {
+      status.textContent = 'setting ' + n + '\u2026';
+      fetch('/api/local-workers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workers: parseInt(n, 10) })
+      }).then(function (r) {
+        if (!r.ok) { return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); }); }
+        return r.json();
+      }).then(function (d) {
+        status.textContent = 'local_workers = ' + d.workers;
+        render(d);
+      }).catch(function (e) { status.textContent = 'failed: ' + e.message; });
+    }
+    load();
+    setInterval(load, 15000);
+  })();
+  </script>
   <!-- Plans: upload a plan file (md or anything else). The dashboard saves it
        and enqueues a ready plan job; the worker's round for that job reads the
        plan and creates all the jobs around it. Lives in the static shell so a

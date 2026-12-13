@@ -55,6 +55,9 @@ func jobLogFuncs() template.FuncMap {
 		"jobPath":        JobPath,
 		"divGB":          DivGB,
 		"minus":          minusInt,
+		// wallText renders a wall time (the Local throughput panel); it lives in
+		// the shared map so every page that parses the whole template set has it.
+		"wallText": wallText,
 	}
 }
 

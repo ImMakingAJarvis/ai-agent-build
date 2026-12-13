@@ -94,12 +94,21 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   Timestamps render in the viewer's timezone — the server writes
   `<time data-utc>` and the page's script formats it (the shell re-runs it on
   every `htmx:afterSwap`, so paged-in rows are local too).
+- The queue page carries the **Local workers** switch (card lw-5): one
+  button per worker count up to the build-slot count, the running-round
+  count and the free build slots, `POST /api/local-workers` on click,
+  and below it the **Local throughput** panel
+  (`/html/local-throughput`, refreshed every 30 s).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
   grouped by effective driver),
   `/api/local-workers` `GET|POST` (card lw-4: the `local_workers`
   setting, the engine's build slots, running local rounds, free/leased
   build slots from resourced; `POST {"workers": N}` sets the setting —
-  clamped 1..build slots, never stops a running round), `/api/queue*`, `/api/jobs*`,
+  clamped 1..build slots, never stops a running round),
+  `/api/local-throughput` + `/html/local-throughput` (card lw-5: the last
+  24 h of local rounds — wall time, tokens, decode tok/s from the brain's
+  `/metrics`, slot, concurrency — the hourly buckets, and the 1-worker vs
+  2-worker summary row; read-only), `/api/queue*`, `/api/jobs*`,
   `/api/owner-message`,
   `/api/kanban/*`, `/api/plans`, `/api/dead-letters*`, `/api/secrets*`,
   `/api/photo/*`, `/api/map`, `/api/map/health`, `/api/map/spec/{id}`,
