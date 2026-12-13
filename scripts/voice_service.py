@@ -2027,6 +2027,16 @@ class ChatRequest(BaseModel):
     messages: list[dict]
     model: str | None = None
 
+
+class SpeechRequest(BaseModel):
+    # OpenAI-compatible TTS body (card livekit-1). `input` is the text to
+    # speak; `voice`, `model` and `response_format` are accepted and ignored
+    # (or defaulted) — the persona voice is fixed by tts_settings().
+    input: str
+    voice: str | None = None
+    model: str | None = None
+    response_format: str = "mp3"
+
 # ---------------------------------------------------------------------------
 # FastAPI app
 # ---------------------------------------------------------------------------
@@ -2278,6 +2288,53 @@ async def tts_endpoint(req: TextRequest):
         logger.exception("TTS error")
         return JSONResponse(status_code=500, content={"error": str(e)})
     return Response(content=audio, media_type="audio/wav")
+
+# ---------------------------------------------------------------------------
+# OpenAI-compatible audio endpoints (card livekit-1)
+#
+# The LiveKit agent (docs/livekit-voice.md plan) uses LiveKit's stock
+# `openai` STT/TTS plugins, so it needs the standard /v1/audio/* shapes.
+# These are thin aliases over the same transcribe()/synthesize() the
+# /stt and /tts endpoints call — no new audio code. Auth comes from the
+# app-level require_auth dependency, exactly like /stt and /tts.
+# ---------------------------------------------------------------------------
+
+@app.post("/v1/audio/transcriptions")
+async def openai_transcriptions_endpoint(
+    file: UploadFile = File(...),
+    model: str | None = Form(None),
+    language: str | None = Form(None),
+):
+    """OpenAI-compatible speech-to-text: multipart `file` in, {"text": ...} out.
+
+    `model` and `language` are accepted and ignored (faster-whisper runs
+    with its own fixed language/VAD settings). Any format ensure_wav()
+    accepts is fine.
+    """
+    audio = await file.read()
+    try:
+        audio = ensure_wav(audio)
+        text = await transcribe(audio)
+    except Exception as e:
+        logger.exception("OpenAI STT error")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+    return JSONResponse(content={"text": text})
+
+@app.post("/v1/audio/speech")
+async def openai_speech_endpoint(req: SpeechRequest):
+    """OpenAI-compatible text-to-speech: {"input": "..."} in, audio bytes out.
+
+    synthesize() produces MP3 (edge-tts), so the response is always
+    `audio/mpeg` whatever `response_format` asks for — the persona voice
+    and codec are fixed by tts_settings(). `voice` and `model` are
+    accepted and ignored.
+    """
+    try:
+        audio = await synthesize(req.input)
+    except Exception as e:
+        logger.exception("OpenAI TTS error")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+    return Response(content=audio, media_type="audio/mpeg")
 
 @app.post("/voice")
 async def voice_endpoint(file: UploadFile = File(...), model: str | None = Form(None)):
