@@ -275,7 +275,7 @@ func TestAcquireForVoiceRefusedByReorderedWindow(t *testing.T) {
 	swap.mu.Unlock()
 	wc := newTestWindowController(t, swap, &world{}, &fakePub{})
 
-	err := wc.AcquireForVoice(ctx, "voice call session")
+	err := wc.AcquireForVoice(ctx, "voice call session", "nathan")
 	if err == nil {
 		t.Fatal("a photo window reordered above the call must refuse it")
 	}
@@ -316,7 +316,7 @@ func TestVoiceDoesNotYieldToAnOutrankingRound(t *testing.T) {
 		return nil
 	}
 
-	err := wc.AcquireForVoice(ctx, "voice call session")
+	err := wc.AcquireForVoice(ctx, "voice call session", "nathan")
 	if err == nil {
 		t.Fatal("a round reordered above the call keeps the brain — the open must fail")
 	}

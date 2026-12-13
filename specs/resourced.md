@@ -94,6 +94,12 @@ depends_on:
 
 - `POST /lease`, `DELETE /lease/<id>`, `GET /state`, `GET /healthz`,
   `GET /metrics`, `POST /measure`, `POST/DELETE /window/voice`.
+- Lease requests and voice windows carry an `owner` field (multi-user
+  Jarvis, card mu-4): `POST /lease` accepts `{holder, owner, ...}`,
+  `POST /window/voice` reads the owner from the `X-Owner` header
+  (default `nathan`). The ledger records the owner on each lease;
+  `GET /state` returns leases with their owner, and the window state
+  includes the owner of the active window.
 - `jarvis-swap out --for <caps> | --game | --voice`, `in`, `status`,
   `handoff`. Only resourced calls `out` between rounds. The bracket
   parks the loop's model through loopd (docs/runtime/suspend.md):
