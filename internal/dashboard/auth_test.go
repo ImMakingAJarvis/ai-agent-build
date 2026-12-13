@@ -3,6 +3,7 @@ package dashboard
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -106,6 +107,69 @@ func TestLoginOffUnlessSwitchedOn(t *testing.T) {
 		}
 		if got := c.s.authActive(); got != (c.want == http.StatusUnauthorized) {
 			t.Errorf("%s: authActive = %v", c.name, got)
+		}
+	}
+}
+
+// The login switch is fail-open by design (see authStartupNote), so the
+// one combination where an operator believes the dashboard is protected
+// and it is not — DASHBOARD_AUTH=on with the credentials incomplete —
+// must at least say so. It used to start in total silence.
+func TestAuthStartupNoteNeverSilentOnBrokenSwitch(t *testing.T) {
+	cases := []struct {
+		name     string
+		s        *Server
+		wantNote string // "" when nothing should be said
+		warns    bool   // the note must name the open-to-LAN state
+	}{
+		{
+			name:     "switch on, both creds",
+			s:        &Server{authOn: true, authUser: "jarvis", authPass: "test-pass"},
+			wantNote: "basic auth enabled",
+		},
+		{
+			name:     "switch on, no creds at all",
+			s:        &Server{authOn: true},
+			wantNote: "NOT active",
+			warns:    true,
+		},
+		{
+			name:     "switch on, user only",
+			s:        &Server{authOn: true, authUser: "jarvis"},
+			wantNote: "NOT active",
+			warns:    true,
+		},
+		{
+			name:     "switch on, pass only",
+			s:        &Server{authOn: true, authPass: "test-pass"},
+			wantNote: "NOT active",
+			warns:    true,
+		},
+		{
+			name:     "creds, switch off",
+			s:        &Server{authUser: "jarvis", authPass: "test-pass"},
+			wantNote: "login is off",
+		},
+		{
+			name:     "nothing configured",
+			s:        &Server{},
+			wantNote: "",
+		},
+	}
+	for _, c := range cases {
+		note := c.s.authStartupNote()
+		if note == "" && c.wantNote == "" {
+			continue
+		}
+		if !strings.Contains(note, c.wantNote) {
+			t.Errorf("%s: note %q does not mention %q", c.name, note, c.wantNote)
+		}
+		if c.warns && !strings.Contains(note, "open to the LAN") {
+			t.Errorf("%s: broken switch must say the dashboard is open, got %q", c.name, note)
+		}
+		// Every note case must agree with what the middleware actually does.
+		if got := c.s.authActive(); got != (c.wantNote == "basic auth enabled") {
+			t.Errorf("%s: authActive = %v but note = %q", c.name, got, note)
 		}
 	}
 }

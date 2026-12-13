@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -517,10 +518,15 @@ func (s *Server) rabbit() *queue.Conn {
 // Serve starts the HTTP server.
 func (s *Server) Serve() error {
 	handler := s.handler()
-	if s.authActive() {
-		fmt.Printf("dashboard: basic auth enabled (user: %s)\n", s.authUser)
-	} else if s.authUser != "" && s.authPass != "" {
-		fmt.Println("dashboard: credentials present but login is off (DASHBOARD_AUTH != on) — waiting for the multi-user login (mu-9)")
+	if note := s.authStartupNote(); note != "" {
+		// The incomplete-credentials warning goes to stderr: it is the
+		// one case where an operator believes the dashboard is protected
+		// and it is not.
+		if s.authOn && !s.authActive() {
+			fmt.Fprint(os.Stderr, note)
+		} else {
+			fmt.Print(note)
+		}
 	}
 
 	server := &http.Server{
@@ -636,6 +642,33 @@ func (s *Server) authActive() bool {
 	return s.authOn && s.authUser != "" && s.authPass != ""
 }
 
+// authStartupNote is what the dashboard says about the login state as it
+// starts, or "" when there is nothing worth saying. Split out of Serve so
+// the three states are testable without binding a port.
+//
+// The DASHBOARD_AUTH=on case with incomplete credentials is the one that
+// matters: the middleware stays off (authActive is false), so every page
+// answers the LAN, but the operator just asked for a login. It used to be
+// silent — the only log line fired when credentials were *present* — so
+// the dangerous combination was the one that said nothing. It stays open
+// rather than refusing to start, because the System map, the queue site
+// and the stack probes read this port and a mistyped login switch must
+// not take them down; but it is never silent now.
+func (s *Server) authStartupNote() string {
+	switch {
+	case s.authActive():
+		return fmt.Sprintf("dashboard: basic auth enabled (user: %s)\n", s.authUser)
+	case s.authOn:
+		return fmt.Sprintf("dashboard: DASHBOARD_AUTH=on but credentials are incomplete "+
+			"(DASHBOARD_USER=%q, DASHBOARD_PASS set=%t) — login is NOT active and the "+
+			"dashboard is open to the LAN\n", s.authUser, s.authPass != "")
+	case s.authUser != "" && s.authPass != "":
+		return "dashboard: credentials present but login is off (DASHBOARD_AUTH != on) " +
+			"— waiting for the multi-user login (mu-9)\n"
+	}
+	return ""
+}
+
 // handler is the dashboard's full HTTP handler: the routes, wrapped in
 // basicAuth only when authActive.
 func (s *Server) handler() http.Handler {
@@ -658,7 +691,13 @@ func (s *Server) basicAuth(next http.Handler) http.Handler {
 			return
 		}
 		user, pass, ok := r.BasicAuth()
-		if !ok || user != s.authUser || pass != s.authPass {
+		// Both halves are compared in constant time, like the API's
+		// Guard and loopd's /ui/login: a plain != on the password
+		// returns on the first differing byte, which leaks the prefix
+		// of a correct guess through response timing.
+		if !ok ||
+			subtle.ConstantTimeCompare([]byte(user), []byte(s.authUser)) != 1 ||
+			subtle.ConstantTimeCompare([]byte(pass), []byte(s.authPass)) != 1 {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Jarvis Dashboard"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return

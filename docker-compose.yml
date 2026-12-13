@@ -679,11 +679,15 @@ services:
       - "8080:8080"
     env_file:
       - /home/agent/.config/jarvis/agent.env
-      # Dashboard login (Phase-6 basicAuth, internal/dashboard): the
-      # middleware activates only when DASHBOARD_USER and DASHBOARD_PASS
-      # are both set. They live here — agent-only, 0600, never committed —
-      # not in agent.env, which is why the LAN dashboard answered 200 with
-      # no login until 2026-12-12. /healthz stays open for the map probe.
+      # Dashboard login (Phase-6 basicAuth, internal/dashboard). Two
+      # switches, not one: the middleware runs only when DASHBOARD_AUTH=on
+      # AND both DASHBOARD_USER and DASHBOARD_PASS are set. PR #395 added
+      # the switch after credentials alone started turning the gate on;
+      # flipping DASHBOARD_AUTH=on with the credentials incomplete leaves
+      # the dashboard open and now logs a warning naming that. They live
+      # here — agent-only, 0600, never committed — not in agent.env, which
+      # is why the LAN dashboard answered 200 with no login until
+      # 2026-12-12. /healthz stays open for the map probe.
       - /home/agent/.config/jarvis/dashboard.env
     environment:
       HOME: /home/agent
