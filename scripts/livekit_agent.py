@@ -184,8 +184,12 @@ async def entrypoint(ctx: JobContext):
         llm=openai.LLM(
             base_url=AGENT_LLM_URL, model=AGENT_LLM_MODEL,
             api_key=_load_engine_key()),
+        # model="tts-1": the plugin's default gpt-4o-mini-tts expects an SSE
+        # stream, but jarvis-voice /v1/audio/speech returns raw MP3, so every
+        # turn failed with "no audio frames were pushed" (docs/livekit-voice.md).
         tts=openai.TTS(
-            base_url=f"{VOICE_URL}/v1", api_key="unused", voice="jarvis"),
+            base_url=f"{VOICE_URL}/v1", api_key="unused", voice="jarvis",
+            model="tts-1"),
     )
 
     agent = Agent(
