@@ -681,19 +681,21 @@ services:
       - "8080:8080"
     env_file:
       - /home/agent/.config/jarvis/agent.env
-      # Dashboard login (Phase-6 basicAuth, internal/dashboard). Two
-      # switches, not one: the middleware runs only when DASHBOARD_AUTH=on
-      # AND both DASHBOARD_USER and DASHBOARD_PASS are set. PR #395 added
-      # the switch after credentials alone started turning the gate on;
-      # flipping DASHBOARD_AUTH=on with the credentials incomplete leaves
-      # the dashboard open and now logs a warning naming that. They live
-      # here — agent-only, 0600, never committed — not in agent.env, which
-      # is why the LAN dashboard answered 200 with no login until
-      # 2026-12-12. /healthz stays open for the map probe.
+      # Dashboard login (mu-9, internal/dashboard): DASHBOARD_AUTH=on
+      # switches the Discord OAuth login on; the client id/secret live in
+      # the secrets store (discord-oauth-client-id / -secret) and the
+      # session key is generated there too. The old basicAuth
+      # DASHBOARD_USER/DASHBOARD_PASS are gone (docs/multi-user.md §7.1).
+      # Off (the default) is the LAN bypass: every request runs as the
+      # owner. /healthz stays open for the map probe either way.
       - /home/agent/.config/jarvis/dashboard.env
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
+      # OAuth redirect base (mu-9): the box's LAN address, never
+      # localhost — must match the redirect URI registered on the
+      # Discord application.
+      DASHBOARD_PUBLIC_URL: http://111.1.2.27:8080
       # Strata brain (2026-12-08): container name + internal port 8080
       # (see the chat service); ENGINE_AUTH_FILE names the Bearer key the
       # machine panel's /v1/models probe sends.
