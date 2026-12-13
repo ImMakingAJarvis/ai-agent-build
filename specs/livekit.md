@@ -43,7 +43,8 @@ voice-service endpoints are separate cards.
   never from `env_file` — so `LIVEKIT_KEYS` is set directly in
   `~/.config/jarvis/local.env` (the service's env_file, not committed).
   The format must be exactly `key: secret` **with the space after the
-  colon** — the server rejects `key:secret` ("Could not parse keys, it
+  colon**, double-quoted in the file (`LIVEKIT_KEYS="key: secret"`) because
+  bash also sources it — the server rejects `key:secret` ("Could not parse keys, it
   needs to be exactly, \"key: secret\", including the space") and
   crash-loops. `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` in the same file
   are for token minting by the agent (a later card); this service does
@@ -91,6 +92,12 @@ localhost:7880` → `OK`) passed on 2026-12-12: server log shows
   the yaml). Removed; see Configuration.
 - `LIVEKIT_KEYS` without the space after the colon → "Could not parse
   keys" crash loop. The format is `key: secret`, exactly.
+- `LIVEKIT_KEYS=key: secret` **unquoted** in `local.env` → every local
+  brain round fails in 1 s with exit 127 (`agent-local` sources
+  `local.env` in bash, which runs the secret as a command). Quote it:
+  `LIVEKIT_KEYS="key: secret"` — compose's env_file and systemd strip the
+  quotes, so the server still gets the space. (2026-12-13: livekit-4/5
+  failed this way and the local queue stalled ~14 h.)
 - env_file changes need `docker compose up -d --force-recreate livekit`
   (or down/up) — a plain `restart` keeps the old environment.
 - Node advertises the container IP until `node_ip` is set: LAN browsers
