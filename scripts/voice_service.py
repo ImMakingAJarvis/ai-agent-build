@@ -1240,6 +1240,11 @@ CALL_OPENING_REPLY = (
 )
 CALL_GOODBYE_REPLY = "Talk soon. I'm handing the machine back."
 
+# A higher-ranking tenant is taking the 4090 (card vc-4: a game beats the
+# call). Spoken into the live call before the hang-up, canned like the two
+# above — the call has no time for an LLM turn while the GPU goes away.
+CALL_PREEMPTED_REPLY = "A game started — I have to hang up."
+
 CALL_SYSTEM_PROMPT = (
     "You are Jarvis, on a voice call with Nathan. Keep replies to one or "
     "two spoken sentences — conversational, direct, no lists, no markdown, "
@@ -1390,6 +1395,16 @@ class MoshiBridge:
         for sink in list(self._sinks):
             try:
                 await sink({"status": status})
+            except Exception:
+                pass
+
+    async def push_audio(self, pcm) -> None:
+        """Push PCM the call's sinks, the way the engine's own replies do
+        (card vc-4): a line spoken without an engine round — the
+        preemption goodbye. `pcm` is int16 numpy, as the readers pass it."""
+        for sink in list(self._sinks):
+            try:
+                await sink({"audio": pcm})
             except Exception:
                 pass
 
@@ -1621,6 +1636,16 @@ class VoiceChatBridge:
             except Exception:
                 pass
 
+    async def push_audio(self, pcm) -> None:
+        """Push PCM the call's sinks, the way the engine's own replies do
+        (card vc-4): a line spoken without an engine round — the
+        preemption goodbye. `pcm` is int16 numpy, as the readers pass it."""
+        for sink in list(self._sinks):
+            try:
+                await sink({"audio": pcm})
+            except Exception:
+                pass
+
     async def close(self) -> None:
         async with self._lock:
             reader, self._reader = self._reader, None
@@ -1832,6 +1857,36 @@ class CallSession:
         self.window_error = ""
         logger.info("Call: started (window requested)")
         asyncio.create_task(self._acquire_window())
+
+    async def say(self, text: str) -> None:
+        """Speak a line into the live call without an engine round
+        (card vc-4): synthesize and push it through the bridge's sinks,
+        the way the engine's own replies get there. Best-effort — no live
+        bridge or a failed synthesis is logged and skipped, because the
+        caller is about to hang up anyway."""
+        bridge = self.moshi
+        if bridge is None or not self.in_call():
+            return
+        try:
+            pcm_bytes = await synthesize_pcm(text)
+            pcm = np.frombuffer(pcm_bytes, dtype=np.int16)
+        except Exception as e:
+            logger.warning("say: synthesis failed (%s) — hanging up silently", e)
+            return
+        await bridge.push_audio(pcm)
+        logger.info("Call: said %r", text)
+
+    async def preempted(self, reason: str) -> None:
+        """A higher-ranking tenant is taking the 4090 (card vc-4): say the
+        short goodbye, then end the call (which releases the voice window
+        in the background). Nothing here blocks the taker — a game always
+        wins, and resourced waits a bounded grace for the window."""
+        if not self.in_call():
+            logger.info("Preempted (%s): no call in progress", reason)
+            return
+        logger.info("Call: preempted (%s) — saying goodbye", reason)
+        await self.say(CALL_PREEMPTED_REPLY)
+        await self.end()
 
     async def end(self):
         """End the call and release the window (in the background — the
@@ -2476,6 +2531,26 @@ async def session_status():
     snap = session.snapshot()
     snap["engine_up"] = await call_engine_up()
     return JSONResponse(content=snap)
+
+
+@app.post("/voice/session/preempt")
+async def session_preempt(request: Request):
+    """A higher-ranking tenant is taking the 4090 (card vc-4: a game
+    beats the call). Says the short goodbye into the live call, then ends
+    it — the window release runs in the background, as it does for any
+    hang-up. Body is optional: {"reason": "..."}. Called by resourced
+    (VOICE_SERVICE_URL); no auth beyond the service's own."""
+    reason = ""
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            reason = str(body.get("reason", ""))[:200]
+    except Exception:
+        pass
+    if not session.in_call():
+        return JSONResponse(content={"status": "no active call", "reason": reason})
+    await session.preempted(reason or "preempted")
+    return JSONResponse(content={"status": "call ended", "reason": reason})
 
 
 @app.post("/voice/session/force-end")
