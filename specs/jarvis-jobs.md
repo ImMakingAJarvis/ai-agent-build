@@ -94,6 +94,9 @@ from PATH every round, so the next round uses the new binary.
     jarvis-jobs next          # what runs next, in band order
     jarvis-jobs show <id>
 
+Error queue live check (throwaway failing job, fix, resume, deadline,
+transient retry): the runbook in `docs/error-queue.md`.
+
 ## Dependency sweep
 
 A ready job whose dependency is terminally broken — `failed`, `skipped`,
