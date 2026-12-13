@@ -54,6 +54,12 @@ type Runner struct {
 	// PRLookup finds a PR URL for a branch when the output has none. The
 	// default asks gh. Return "" if there is none.
 	PRLookup func(branch string) string
+	// OnEnd, if set, is called once a round has settled a job in a
+	// terminal status (done or failed) with the tail of the round's
+	// output. The error queue hangs here (internal/errq: a failed job
+	// files a report; an error-fix job resolves its waiters). It runs
+	// after the status is stored, so it may park the job again.
+	OnEnd func(j Job, out string)
 	// Brief returns the stage-3 rules for a driver. The default reads
 	// $JARVIS_CONF/stage3-<driver>.txt.
 	Brief func(driver string) string
@@ -828,6 +834,7 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if r.History != nil {
 		rec = r.History.Start(queue.Message{ID: id, Type: queue.KindAgent, Source: "agent-run"}, j.Model, driver == "local", queue.BackgroundQueue)
 		rec.Kind, rec.Title, rec.Driver = queue.KindAgent, j.Title, driver
+		rec.Owner = j.Owner // mu-3: the round's owner rides into jobs.jsonl
 	}
 
 	prompt := r.Prompt(j, driver, note)
@@ -973,6 +980,7 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	if r.History != nil {
 		rec = r.History.Start(queue.Message{ID: id, Type: queue.KindAgent, Source: "agent-run"}, j.Model, false, queue.BackgroundQueue)
 		rec.Kind, rec.Title, rec.Driver = queue.KindAgent, j.Title, "photo"
+		rec.Owner = j.Owner // mu-3: the round's owner rides into jobs.jsonl
 	}
 
 	cmdf := r.PhotoCommand
@@ -1202,6 +1210,9 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	// back to the same tree (same job id = same tree).
 	if j.Status == Done || j.Status == Failed {
 		r.releaseTree(id, treeDir)
+		if r.OnEnd != nil {
+			r.OnEnd(j, out)
+		}
 	}
 	if r.History != nil {
 		if rec == nil {

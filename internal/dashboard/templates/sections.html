@@ -516,6 +516,11 @@ async function kafkaDeadAction(offset, action) {
     <a class="btn" href="/map" style="text-decoration:none" title="Every service, what it talks to, and its live status">System map</a>
   </div>
   <p class="subtitle">Photo jobs are listed first &mdash; one generating in the brain-swap window shows at the top of the photo band with its live log; the rest wait for the window. Drag a job&rsquo;s handle to reorder its band, or drop it in another band to reclassify it; press <em>Edit</em> on a ready job to change its text (title and instructions, or the prompt for a photo job); <em>Log</em> opens a job&rsquo;s log. Band priority (highest first): <span id="q-band-order-label">fix &rarr; build &rarr; background</span>. A job shown as &ldquo;blocked&rdquo; waits on its dependencies and still runs later in the band.</p>
+  <!-- Queue plan (card pq-3): what is running now, what the picker can
+       take next (in its order), and what waits and why — rendered from
+       GET /api/queue/plan. The band view below stays for reordering and
+       editing. -->
+  <div id="queue-plan"><div class="empty-state">Loading plan&hellip;</div></div>
   <div id="queue-content">
     <div class="empty-state">Loading queue&hellip;</div>
   </div>
@@ -562,6 +567,7 @@ function qLoad(showLoading) {
   var el = document.getElementById('queue-content');
   if (!el) return;
   if (showLoading) el.innerHTML = '<div class="empty-state">Loading queue&hellip;</div>';
+  qLoadPlan();
   fetch('/api/queue').then(function (resp) {
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     return resp.json();
@@ -571,6 +577,88 @@ function qLoad(showLoading) {
   }).catch(function (e) {
     if (showLoading) el.innerHTML = '<div class="empty-state">Could not load the queue: ' + qEsc(e.message) + '</div>';
   });
+}
+
+// ---- Queue plan (card pq-3): Running / Runnable now / Waiting ----
+
+// qLoadPlan renders the three plan sections from /api/queue/plan. A
+// failed fetch keeps the previous rendering (the plan is a view; the
+// bands below still answer).
+function qLoadPlan() {
+  fetch('/api/queue/plan').then(function (resp) {
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    return resp.json();
+  }).then(function (plan) {
+    qRenderPlan(plan);
+  }).catch(function () { /* keep the previous plan */ });
+}
+
+// qpReasonText words one structured reason the way the card does:
+// deps → "after <ids>", backoff → "retry HH:MM: <reason>" (the
+// viewer's timezone, per the standing rule), brain → "waits for the
+// brain", external → "not offered to the picker".
+function qpReasonText(r) {
+  if (r.kind === 'deps') return 'after ' + (r.ids || []).join(', ');
+  if (r.kind === 'backoff') {
+    var txt = 'retry ';
+    if (r.at) {
+      var d = new Date(r.at);
+      txt += isNaN(d.getTime()) ? r.at
+        : d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+    } else { txt += '?'; }
+    if (r.why) txt += ': ' + r.why;
+    return txt;
+  }
+  if (r.kind === 'brain') return 'waits for the brain';
+  return 'not offered to the picker';
+}
+
+function qpChip(j) {
+  return j.group ? '<span class="qp-chip" title="Epic / round-robin group">' + qEsc(j.group) + '</span>' : '';
+}
+
+function qpRow(j, metaHtml) {
+  return '<div class="qp-row">'
+    + qpChip(j)
+    + '<span class="qp-id">' + qEsc(j.id) + '</span>'
+    + '<span class="qp-title" title="' + qEsc(j.title) + '">' + qEsc(j.title) + '</span>'
+    + '<span class="qp-meta">' + metaHtml + '</span>'
+    + '</div>';
+}
+
+function qpSection(name, label, jobs, rowFn, emptyText) {
+  var html = '<div class="qp-sec ' + name + '"><div class="qp-head">' + label
+    + ' <span class="qp-count">(' + jobs.length + ')</span></div>';
+  if (!jobs.length) return html + '<div class="qp-empty">' + emptyText + '</div></div>';
+  for (var i = 0; i < jobs.length; i++) html += rowFn(jobs[i]);
+  return html + '</div>';
+}
+
+function qRenderPlan(plan) {
+  var el = document.getElementById('queue-plan');
+  if (!el) return;
+  var html = '';
+  html += qpSection('qp-running', '&#9654; Running', plan.running || [], function (j) {
+    var meta = [];
+    meta.push(qEsc(j.lane === 'cloud' ? 'cloud lane' : 'local lane'));
+    if (j.worker) meta.push('worker ' + j.worker);
+    if (j.driver) meta.push(qEsc(j.driver));
+    if (j.started_at) {
+      var d = new Date(j.started_at);
+      meta.push('since ' + (isNaN(d.getTime()) ? qEsc(j.started_at)
+        : d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })));
+    }
+    return qpRow(j, meta.join(' &middot; ') + ' &middot; <a href="/jobs/' + qEsc(j.id) + '">Log</a>');
+  }, 'Nothing is running right now.');
+  html += qpSection('qp-runnable', 'Runnable now', plan.runnable || [], function (j) {
+    return qpRow(j, qEsc(qBandLabel(j.class)) + ' &middot; prio ' + j.priority
+      + (j.driver ? ' &middot; ' + qEsc(j.driver) : ''));
+  }, 'Nothing is runnable &mdash; every ready job is waiting.');
+  html += qpSection('qp-waiting', 'Waiting', plan.waiting || [], function (j) {
+    var reasons = (j.reasons || []).map(qpReasonText).join(' &middot; ');
+    return qpRow(j, '<span class="qp-reason">' + reasons + '</span>');
+  }, 'Nothing is waiting.');
+  el.innerHTML = html;
 }
 
 function qJobCard(j, draggable) {

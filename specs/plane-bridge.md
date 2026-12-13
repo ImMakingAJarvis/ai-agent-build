@@ -10,6 +10,7 @@ binaries: [cmd/plane-bridge]
 ports: ["8102 (webhook receiver, /healthz, /metrics)"]
 health: http://host.docker.internal:8102/healthz
 docs: [docs/plane-to-queue.md, docs/work-board/NOTES.md, docs/work-board/PLAN.md]
+assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
   - to: plane
     why: "webhooks in, API calls out (bot session for webhook management)"

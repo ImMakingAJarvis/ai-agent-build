@@ -288,7 +288,7 @@ func TestBrainStandingLease(t *testing.T) {
 // exempt from every one of these paths.
 func TestVoiceLease(t *testing.T) {
 	l := testLedger()
-	lease, created := l.SetVoiceLease(17500)
+	lease, created := l.SetVoiceLease(17500, "nathan")
 	if !created {
 		t.Fatal("first set should create the voice lease")
 	}
@@ -296,7 +296,7 @@ func TestVoiceLease(t *testing.T) {
 		t.Errorf("voice lease = %+v", lease)
 	}
 	// A second set resizes in place, like the brain's standing lease.
-	resized, created := l.SetVoiceLease(17000)
+	resized, created := l.SetVoiceLease(17000, "nathan")
 	if created || resized.ID != lease.ID {
 		t.Fatalf("second set: created=%v id %s -> %s, want in-place resize", created, lease.ID, resized.ID)
 	}
@@ -322,7 +322,7 @@ func TestVoiceLease(t *testing.T) {
 		t.Fatalf("after the game's revocation: active = %+v, want none", leases)
 	}
 	// A close by capability name revokes it; a foreign cap set does not.
-	l.SetVoiceLease(17500)
+	l.SetVoiceLease(17500, "nathan")
 	if got := l.RevokeGPULeasesFor([]string{"image.generate"}); len(got) != 0 {
 		t.Fatalf("foreign cap set revoked %+v, want nothing", got)
 	}
@@ -330,7 +330,7 @@ func TestVoiceLease(t *testing.T) {
 		t.Fatalf("cap-set revocation = %+v, want the voice lease", got)
 	}
 	// ClearVoiceLease: (lease, true) once, (zero, false) on a double close.
-	l.SetVoiceLease(17500)
+	l.SetVoiceLease(17500, "nathan")
 	le, removed := l.ClearVoiceLease()
 	if !removed || le.Holder != VoiceHolder {
 		t.Fatalf("clear = (%+v, %v), want the voice lease", le, removed)

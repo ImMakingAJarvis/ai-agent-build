@@ -24,6 +24,8 @@ import (
 	"strings"
 
 	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 )
 
 //go:embed *.md
@@ -50,6 +52,9 @@ type Spec struct {
 	Health    string   `yaml:"health" json:"health,omitempty"`
 	Docs      []string `yaml:"docs" json:"docs,omitempty"`
 	DependsOn []Edge   `yaml:"depends_on" json:"depends_on,omitempty"`
+	// Assumes lists the shared facts (config/facts.yaml keys) this service
+	// repeats or relies on; Validate fails on a key facts.yaml lacks.
+	Assumes []string `yaml:"assumes" json:"assumes,omitempty"`
 
 	// Deploy hints read by jarvis-deploy-apply (BOX-16). RestartOn lists
 	// repo paths (file, dir/ prefix or glob) whose change restarts this
@@ -219,6 +224,13 @@ func Check(s Spec) []error {
 			bad("depends_on %q has no why", e.To)
 		}
 	}
+	seen := map[string]bool{}
+	for _, k := range s.Assumes {
+		if seen[k] {
+			bad("assumes %q is listed twice", k)
+		}
+		seen[k] = true
+	}
 	for _, sec := range missingSections(s.Body) {
 		bad("missing or empty section %q", "## "+sec)
 	}
@@ -255,7 +267,20 @@ func missingSections(body string) []string {
 // compose service / unit / binary claimed twice, every depends_on target is
 // a spec.
 func Validate(all []Spec) []error {
+	return ValidateWith(all, facts.Default())
+}
+
+// ValidateWith is Validate against a given facts file: every assumes key
+// must be a fact in it.
+func ValidateWith(all []Spec, f *facts.File) []error {
 	var errs []error
+	for _, s := range all {
+		for _, k := range s.Assumes {
+			if _, ok := f.Facts[k]; !ok {
+				errs = append(errs, fmt.Errorf("%s: assumes %q, which is not in config/facts.yaml", s.Path, k))
+			}
+		}
+	}
 	ids := map[string]string{}
 	for _, s := range all {
 		errs = append(errs, Check(s)...)

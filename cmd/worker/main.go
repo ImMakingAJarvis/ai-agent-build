@@ -17,11 +17,13 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/errq"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/catalog"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/metrics"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
@@ -183,6 +185,8 @@ func run() error {
 		return fmt.Errorf("job store: %w", err)
 	}
 
+	errReporter := errq.NewReporter(jobStore)
+
 	// Plan worker (B2): plan_epic jobs are dispatched here to the planner
 	// model named in them — a local planner is swapped in and restored, a
 	// cloud planner runs on its API (internal/planworker). Without a
@@ -231,7 +235,16 @@ func run() error {
 		emitEvent(queue.JobEvent(msg, "started", map[string]any{"model": job.ModelID}))
 
 		jobStart := time.Now()
-		res, err := planHandler.Run(context.Background(), job)
+		// Transient rule (error queue, eq-3): a 401/403 from a local engine,
+		// a 5xx or a connection error waits for the engine's /health and
+		// retries the plan once; only the second failure is reported.
+		var res *planworker.Result
+		err := errq.RetryTransient(context.Background(), local,
+			errq.HealthProbe(planEngineBase(planHandler, job.ModelID)+"/health"), 0, 0,
+			func() (rerr error) {
+				res, rerr = planHandler.Run(context.Background(), job)
+				return rerr
+			})
 		if err != nil {
 			log.Printf("worker: plan job %s failed: %v", msg.ID, err)
 			history.Fail(rec, err)
@@ -239,6 +252,7 @@ func run() error {
 			ntf.OnFail(rec, err)
 			jobMetrics.ObserveFailed(msg.Type, job.ModelID)
 			resolvePlanJobStore(jobStore, msg, job.ModelID, "", err.Error())
+			reportWorkerFailure(errReporter, msg, "plan", err, false)
 			return nil // recorded as failed; ack so it is not redelivered
 		}
 
@@ -412,11 +426,21 @@ func run() error {
 			idleUnload.MarkUsed()
 		}
 		log.Printf("worker: job %s → %s (prompt: %s)", msg.ID, modelName, prompt)
-		resp, err := ollama.Generate(modelName, prompt)
+		// Transient rule (error queue, eq-3): wait for the engine's /health
+		// and retry the call once before treating the failure as real.
+		var resp *models.GenerateResponse
+		err := errq.RetryTransient(context.Background(), true, ollama.Healthcheck, 0, 0,
+			func() (gerr error) {
+				resp, gerr = ollama.Generate(modelName, prompt)
+				return gerr
+			})
 		if err != nil {
 			history.Fail(rec, err)
 			emitEvent(queue.JobEvent(msg, "failed", map[string]any{"error": err.Error()}))
 			jobMetrics.ObserveFailed(msg.Type, modelName)
+			if reportWorkerFailure(errReporter, msg, "text", err, true) {
+				return nil // filed with the error queue; acked, the entry waits for the fix
+			}
 			return fmt.Errorf("generate: %w", err)
 		}
 		// Record model run metrics: request count, token counts, and eval times.
@@ -691,4 +715,36 @@ func parseParamCount(s string) float64 {
 		return 0
 	}
 	return n * multiplier
+}
+
+// planEngineBase is the engine base URL a plan job's model is served from
+// (the address the planner actually calls), for its /health probe.
+func planEngineBase(h *planworker.Handler, modelID string) string {
+	engineBase := os.Getenv("ENGINE_URL")
+	if engineBase == "" {
+		engineBase = os.Getenv("OLLAMA_URL")
+	}
+	igpuBase := os.Getenv("IGPU_URL")
+	if igpuBase == "" {
+		igpuBase = defaultIGPUURL
+	}
+	for _, m := range h.Models.Models {
+		if m.ID == modelID {
+			return strings.TrimRight(mapEngineEndpoint(m.Endpoint, engineBase, igpuBase), "/")
+		}
+	}
+	return strings.TrimRight(engineBase, "/")
+}
+
+// reportWorkerFailure files a failed queue job with the error queue
+// (source "worker"); a text job has no agentjob entry of its own, so
+// ReportNew makes one. Text jobs are anchors (nothing resumes them); a plan job is
+// put back in the ready queue when its fix is done. It reports true when
+// the job now waits for a fix.
+func reportWorkerFailure(rp *errq.Reporter, msg queue.Message, kind string, err error, anchor bool) bool {
+	return rp.ReportNew(errq.Report{
+		SourceJob: msg.ID, Source: "worker", Anchor: anchor,
+		Error:   kind + " job failed: " + err.Error(),
+		LogTail: err.Error(),
+	}, msg.Title, msg.Instructions) != ""
 }
