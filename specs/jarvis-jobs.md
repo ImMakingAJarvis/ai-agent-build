@@ -112,7 +112,8 @@ nor requeued by a `next` poll.
 
 ## Runtime hold (local driver)
 
-While loopd has unfinished tasks it leaves the marker
+While loopd has runnable tasks (a loop job ready, claimed or running —
+waiting ones do not count) it leaves the marker
 `<storeDir>/runtime.hold` (or `$JARVIS_RUNTIME_HOLD_FILE`) and holds
 `<storeDir>/loop.lock` (card ELR-116, M4.5a). `next` skips
 driver-local jobs while that hold is active — marker present AND the
