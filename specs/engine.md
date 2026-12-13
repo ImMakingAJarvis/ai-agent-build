@@ -10,6 +10,7 @@ binaries: [scripts/engine_cutover, scripts/install_engine.sh]
 ports: ["11434 (127.0.0.1; container jarvis-engine, internal port 8080)"]
 health: http://jarvis-engine:8080/health
 docs: [docs/local-brain.md, docs/worker-moe-incident-2026-11-04.md, docs/brain-swap.md, docs/engine-choice.md]
+assumes: [brain.model, brain.slots, brain.chat_slot]
 depends_on: []
 ---
 

@@ -9,6 +9,7 @@ compose: [loopd]
 binaries: [cmd/loopd, cmd/loopctl]
 ports: ["9110 API (loopd.listen, default :9110; the LOOPD_ADDR env still overrides it; published on 127.0.0.1 only)"]
 health: http://loopd:9110/healthz
+assumes: [brain.slots, brain.chat_slot]
 depends_on:
   - to: memory
     why: "the memory_search tool POSTs /search (MEMORY_URL, default http://jarvis-memory:8101)"
@@ -41,6 +42,18 @@ job and publish it to the plan or location lane, `update` appends
 comments to the job's message log, `cancel` parks it — idempotently,
 deduped on the stable job id `plane-<trigger>-<item>`. With no
 `RABBITMQ_URL` both legs stay off and the loop runs unchanged.
+
+Producers of `task.submitted` beyond loopd itself (pf-5,
+docs/plane-to-queue.md): the dashboard's plan upload publishes one for
+the **epic record** it ingests (payload `epic_record: true` plus
+`project.name`, so the listener scaffolds the epic's own Plane project),
+and the plan deliverer inside the worker (`internal/planworker`)
+publishes one per planned task, keyed by the job it ingested, with
+`parent_job` naming the epic record. Both land on the same durable
+queue the listener consumes; loopd is not in that path. The mirror's
+writes come back as webhooks and plane-bridge's loop guard skips them
+(item in the job→item map, or a `jarvis-job:` marker in the
+description).
 
 Ownership of Plane run cards (BOX-14): task-runner executes `run_task`
 cards. The planein consumer only turns the schedule event into a location
@@ -256,8 +269,9 @@ reason.
 - Overview and waiting pages (ELR-125, M4.8b), behind the same Guard,
   served from `runtime/api.overview.go` and the store's
   `internal/agentjob.waiting.go` (`Store.ListReadyLoop(limit)`: the
-  ready DriverLoop jobs in NextLoop order — Recover + SweepDeps + the
-  List band/priority walk, dependencies done — at most `limit`;
+  ready DriverLoop jobs in NextLoop order — Recover + SweepDeps, then
+  the grouped pick's order (plan pq-2: band, priority, then
+  least-recently-served epic), dependencies done — at most `limit`;
   `Store.WaitingJobs()`: the jobs with status waiting):
   - `GET /v1/overview` answers the overview page in one object:
     `{"slots":[{"slot":n,"job":id}],"waiting":
@@ -1136,8 +1150,10 @@ reason.
   a consumer that dies is restarted by the next call, so a broker
   hiccup cannot leave a task without its results.
 - Picker split (card ELR-112, M4.4b): the daemon picks its own jobs with
-  `Store.NextLoop` — the same Recover + SweepDeps + ready/dependencies-done
-  walk as `NextExcluding`, restricted to jobs whose spec driver is
+  `Store.NextLoop` — the same Recover + SweepDeps + grouped ready walk as
+  `NextExcluding` (plan pq-2: epic heads, round-robin by
+  least-recently-served group, per-epic cap, `not_before` back-off),
+  restricted to jobs whose spec driver is
   `loop`. `NextExcluding` (what `jarvis-jobs next` / agent-run poll)
   skips exactly those jobs, so one job can never be offered to both
   runtimes; a skipped loop job stays `ready` for the daemon.

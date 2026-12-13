@@ -42,7 +42,14 @@ func (s *Store) ClaimLoop(id, round string) (Job, error) {
 	}
 	j.State = State{Status: Claimed, RanWith: DriverLoop, Round: round, PID: 0,
 		ClaimedAt: time.Now().UTC().Format(time.RFC3339)}
-	return j, s.setState(id, j.State)
+	if err := s.setState(id, j.State); err != nil {
+		return j, err
+	}
+	// Round-robin clock (plan pq-2): record the group's last claim time.
+	// A failure is not fatal — the claim stands, the group's turn simply
+	// stays where it was.
+	_ = s.markServed(j.Group(), time.Now().UTC())
+	return j, nil
 }
 
 // claimDead is the dead-claimer rule (M4.4a): has the owner of a

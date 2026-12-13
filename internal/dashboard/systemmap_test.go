@@ -179,3 +179,36 @@ func TestQueueSiteLinksToMap(t *testing.T) {
 		t.Fatalf("queue site does not link to /map (status %d)", w.Code)
 	}
 }
+
+func TestMapFacts(t *testing.T) {
+	s := newTestServer(t)
+	w := mapGet(t, s, "/api/map")
+	var d mapData
+	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	byKey := map[string]mapFact{}
+	for _, f := range d.Facts {
+		byKey[f.Key] = f
+	}
+	bm, ok := byKey["brain.model"]
+	if !ok || len(bm.Values) != 1 || bm.Values[0] == "" {
+		t.Fatalf("brain.model fact missing or empty: %+v", bm)
+	}
+	has := func(f mapFact, id string) bool {
+		for _, x := range f.Specs {
+			if x == id {
+				return true
+			}
+		}
+		return false
+	}
+	for key, id := range map[string]string{
+		"brain.model": "engine", "brain.slots": "loopd", "brain.chat_slot": "loopd",
+		"planner.default": "worker", "executor.local": "dashboard", "planner.default_email": "plane-bridge",
+	} {
+		if !has(byKey[key], id) {
+			t.Errorf("fact %s should list spec %s, got %v", key, id, byKey[key].Specs)
+		}
+	}
+}

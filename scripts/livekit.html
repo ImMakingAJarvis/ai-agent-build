@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS — LiveKit Voice</title>
+<!-- livekit-client UMD (card livekit-6). The global is LiveKitCloud. -->
+<script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0d1117;
+    --fg: #c9d1d9;
+    --muted: #8b949e;
+    --border: #30363d;
+    --green: #3fb950;
+    --red: #f85149;
+    --yellow: #d29922;
+    --blue: #58a6ff;
+    --card: #161b22;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    padding: 24px;
+  }
+  h1 { font-size: 1.4rem; margin-bottom: 8px; }
+  .subtitle { color: var(--muted); font-size: 0.85rem; margin-bottom: 28px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 24px;
+    width: 100%;
+    max-width: 480px;
+    margin-bottom: 16px;
+  }
+  #status {
+    display: flex; align-items: center; gap: 10px;
+    font-size: 0.95rem; margin-bottom: 20px;
+  }
+  .dot {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: var(--muted); flex: 0 0 auto;
+  }
+  .dot.idle { background: var(--muted); }
+  .dot.connecting { background: var(--yellow); }
+  .dot.connected { background: var(--green); }
+  .dot.speaking { background: var(--blue); animation: pulse 1s infinite; }
+  .dot.error { background: var(--red); }
+  @keyframes pulse { 50% { opacity: 0.35; } }
+  .buttons { display: flex; gap: 12px; }
+  button {
+    flex: 1;
+    font-size: 1rem;
+    padding: 12px 16px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: #21262d;
+    color: var(--fg);
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  #talk { background: #1f6feb; border-color: #1f6feb; color: #fff; font-weight: 600; }
+  #talk:hover:not(:disabled) { background: #388bfd; }
+  #hangup { display: none; background: #da3633; border-color: #da3633; color: #fff; font-weight: 600; }
+  #hangup:hover:not(:disabled) { background: #f0524f; }
+  #error {
+    display: none;
+    margin-top: 16px;
+    padding: 10px 12px;
+    border: 1px solid var(--red);
+    border-radius: 8px;
+    color: var(--red);
+    font-size: 0.85rem;
+    white-space: pre-wrap;
+  }
+  #transcripts {
+    max-height: 260px;
+    overflow-y: auto;
+    font-size: 0.88rem;
+    line-height: 1.5;
+  }
+  #transcripts .placeholder { color: var(--muted); font-style: italic; }
+  .tline { margin-bottom: 6px; }
+  .tline .who { color: var(--blue); font-weight: 600; margin-right: 6px; }
+  #audioHost { display: none; } /* attached <audio> elements live here, hidden */
+</style>
+</head>
+<body>
+<h1>JARVIS — LiveKit Voice</h1>
+<div class="subtitle">Browser voice via the LiveKit room <code>jarvis</code> (card livekit-6)</div>
+
+<div class="card">
+  <div id="status"><span class="dot idle" id="dot"></span><span id="statusText">Not connected</span></div>
+  <div class="buttons">
+    <button id="talk">Talk to Jarvis</button>
+    <button id="hangup">Hang up</button>
+  </div>
+  <div id="error"></div>
+</div>
+
+<div class="card">
+  <div id="transcripts"><div class="placeholder">Transcripts appear here if the room sends them.</div></div>
+</div>
+
+<div id="audioHost"></div>
+
+<script>
+(function () {
+  "use strict";
+  var LK = window.LiveKitCloud;           // livekit-client UMD global
+  var talkBtn = document.getElementById("talk");
+  var hangupBtn = document.getElementById("hangup");
+  var dot = document.getElementById("dot");
+  var statusText = document.getElementById("statusText");
+  var errorBox = document.getElementById("error");
+  var transcripts = document.getElementById("transcripts");
+  var audioHost = document.getElementById("audioHost");
+
+  var room = null;
+  var attached = new Set();               // tracks already wired to an <audio>
+  var placeholderShown = true;
+
+  function setStatus(state, text) {
+    dot.className = "dot " + state;
+    statusText.textContent = text;
+  }
+  function showError(msg) {
+    errorBox.style.display = "block";
+    errorBox.textContent = msg;
+    setStatus("error", "Error");
+  }
+  function clearError() {
+    errorBox.style.display = "none";
+    errorBox.textContent = "";
+  }
+
+  function addTranscript(who, text) {
+    if (placeholderShown) { transcripts.innerHTML = ""; placeholderShown = false; }
+    var line = document.createElement("div");
+    line.className = "tline";
+    if (who) {
+      var w = document.createElement("span");
+      w.className = "who";
+      w.textContent = who;
+      line.appendChild(w);
+    }
+    line.appendChild(document.createTextNode(text));
+    transcripts.appendChild(line);
+    while (transcripts.childNodes.length > 40) transcripts.removeChild(transcripts.firstChild);
+    transcripts.scrollTop = transcripts.scrollHeight;
+  }
+
+  function attachAudioTrack(track) {
+    if (!track || attached.has(track)) return;
+    attached.add(track);
+    var el = document.createElement("audio");
+    el.autoplay = true;
+    track.attach(el);
+    audioHost.appendChild(el);
+    el.play().catch(function () { /* resumed by the next user gesture */ });
+  }
+
+  function detachAudioTrack(track) {
+    attached.delete(track);
+    try {
+      var el = track.detach();
+      (Array.isArray(el) ? el : [el]).forEach(function (e) { if (e && e.remove) e.remove(); });
+    } catch (e) { /* already gone */ }
+  }
+
+  function anyRemoteSpeaking(speakers) {
+    var local = room && room.localParticipant ? room.localParticipant.identity : null;
+    return speakers.some(function (s) { return s.identity !== local; });
+  }
+
+  function handleDataMessage(payload) {
+    // The agent may publish transcript data messages; tolerate any shape:
+    // JSON {text|transcript|content|final} or a plain text packet.
+    var bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload || []);
+    var text = "";
+    try { text = new TextDecoder().decode(bytes); } catch (e) { return; }
+    if (!text) return;
+    var who = "";
+    try {
+      var obj = JSON.parse(text);
+      if (obj && typeof obj === "object") {
+        who = obj.identity || obj.speaker || obj.who || "";
+        text = obj.text || obj.transcript || obj.content || obj.final || "";
+        if (typeof text !== "string" || !text) return;  // not a transcript packet
+      }
+    } catch (e) { /* plain text */ }
+    addTranscript(who, text);
+  }
+
+  async function connect() {
+    if (!LK) {
+      showError("livekit-client failed to load from the CDN — check the browser's network access to cdn.jsdelivr.net.");
+      return;
+    }
+    clearError();
+    setStatus("connecting", "Requesting token…");
+    talkBtn.disabled = true;
+
+    var identity = "browser-" + (crypto.randomUUID ? crypto.randomUUID().slice(0, 8)
+                                                      : Math.random().toString(36).slice(2, 10));
+    var data;
+    try {
+      var resp = await fetch("/livekit/token?identity=" + encodeURIComponent(identity));
+      data = await resp.json().catch(function () { return null; });
+      if (!resp.ok) {
+        throw new Error((data && data.detail) || ("HTTP " + resp.status));
+      }
+    } catch (e) {
+      talkBtn.disabled = false;
+      showError("Token request failed: " + e.message);
+      setStatus("idle", "Not connected");
+      return;
+    }
+    if (!data || !data.token) {
+      talkBtn.disabled = false;
+      showError("Token endpoint returned no token.");
+      setStatus("idle", "Not connected");
+      return;
+    }
+    if (!data.url) {
+      talkBtn.disabled = false;
+      showError("LIVEKIT_PUBLIC_URL is not set on the voice service — the browser has no LiveKit server URL to connect to.");
+      setStatus("idle", "Not connected");
+      return;
+    }
+
+    setStatus("connecting", "Connecting to " + data.url + " …");
+    room = new LK.Room();
+    try {
+      room.on(LK.RoomEvent.Connected, function () {
+        setStatus("connected", "Connected — listening");
+        hangupBtn.style.display = "block";
+      });
+      room.on(LK.RoomEvent.Disconnected, function (reason) {
+        cleanup();
+        setStatus("idle", "Disconnected" + (reason ? " (" + reason + ")" : ""));
+      });
+      room.on(LK.RoomEvent.TrackSubscribed, function (track) {
+        if (track.kind === LK.Track.Kind.Audio || track.kind === "audio") attachAudioTrack(track);
+      });
+      room.on(LK.RoomEvent.TrackUnsubscribed, function (track) { detachAudioTrack(track); });
+      room.on(LK.RoomEvent.ActiveSpeakersChanged, function (speakers) {
+        if (!room) return;
+        if (anyRemoteSpeaking(speakers)) setStatus("speaking", "Jarvis is speaking…");
+        else setStatus("connected", "Connected — listening");
+      });
+      room.on(LK.RoomEvent.DataReceived, function (payload) { handleDataMessage(payload); });
+      room.on(LK.RoomEvent.ParticipantConnected, function (p) {
+        if (p.identity !== (room.localParticipant && room.localParticipant.identity)) {
+          addTranscript("", p.identity + " joined the room");
+        }
+      });
+
+      await room.connect(data.url, data.token);
+      // Participants already in the room when we joined (the agent may be
+      // dispatched before the first TrackSubscribed fires): defensive scan.
+      room.remoteParticipants.forEach(function (p) {
+        var pubs = p.trackPublications;
+        if (!pubs || typeof pubs.forEach !== "function") return;
+        pubs.forEach(function (pub) {
+          if (pub.isSubscribed && pub.track &&
+              (pub.type === LK.Track.Kind.Audio || pub.type === "audio")) {
+            attachAudioTrack(pub.track);
+          }
+        });
+      });
+      await room.localParticipant.setMicrophoneEnabled(true);
+    } catch (e) {
+      var msg = (e && e.message) ? e.message : String(e);
+      cleanup();
+      showError("Could not connect: " + msg);
+      setStatus("idle", "Not connected");
+    }
+  }
+
+  function cleanup() {
+    if (room) { try { room.destroy(); } catch (e) { /* already gone */ } }
+    room = null;
+    attached.forEach(function (track) { try { track.detach(); } catch (e) {} });
+    attached.clear();
+    audioHost.innerHTML = "";
+    hangupBtn.style.display = "none";
+    talkBtn.disabled = false;
+  }
+
+  talkBtn.addEventListener("click", connect);
+  hangupBtn.addEventListener("click", function () {
+    if (room) { try { room.disconnect(); } catch (e) {} }
+    cleanup();
+    setStatus("idle", "Not connected");
+  });
+})();
+</script>
+</body>
+</html>

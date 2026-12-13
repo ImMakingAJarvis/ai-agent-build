@@ -72,6 +72,7 @@ const VoiceHolder = "voice"
 type Lease struct {
 	ID          string    `json:"id"`
 	Holder      string    `json:"holder"`
+	Owner       string    `json:"owner,omitempty"` // who holds the lease (multi-user Jarvis)
 	Capability  string    `json:"capability,omitempty"`
 	Device      string    `json:"device"`
 	VRAMMB      int64     `json:"vram_mb"`
@@ -90,6 +91,7 @@ type Lease struct {
 // Request is a POST /lease body.
 type Request struct {
 	Holder      string `json:"holder"`
+	Owner       string `json:"owner,omitempty"` // who holds the lease (multi-user Jarvis, defaults to "nathan")
 	Capability  string `json:"capability,omitempty"`
 	Device      string `json:"device"`
 	VRAMMB      int64  `json:"vram_mb"`
@@ -541,7 +543,10 @@ func (l *Ledger) RefreshBrainLease(measuredVRAMMB int64) (Lease, bool) {
 // watchdog's RevokeGPULeases drops it when a game starts (rule 2) —
 // the brain's standing lease stays exempt. A second call resizes in
 // place (no second entry), like RefreshBrainLease.
-func (l *Ledger) SetVoiceLease(vramMB int64) (Lease, bool) {
+//
+// The owner parameter (multi-user Jarvis) records who initiated the voice
+// window; empty string defaults to "nathan".
+func (l *Ledger) SetVoiceLease(vramMB int64, owner string) (Lease, bool) {
 	if vramMB < 0 {
 		vramMB = 0
 	}
@@ -550,6 +555,7 @@ func (l *Ledger) SetVoiceLease(vramMB int64) (Lease, bool) {
 	for _, lease := range l.active {
 		if lease.Holder == VoiceHolder && lease.Device == DeviceGPU {
 			lease.VRAMMB = vramMB
+			lease.Owner = owner
 			l.active[lease.ID] = lease
 			return lease, false
 		}
@@ -557,6 +563,7 @@ func (l *Ledger) SetVoiceLease(vramMB int64) (Lease, bool) {
 	lease := Lease{
 		ID:          l.nextIDLocked(),
 		Holder:      VoiceHolder,
+		Owner:       owner,
 		Capability:  VoiceHolder, // a close-by-name revocation (RevokeGPULeasesFor) matches it
 		Device:      DeviceGPU,
 		VRAMMB:      vramMB,
@@ -715,6 +722,7 @@ func (l *Ledger) newLeaseLocked(req Request) Lease {
 	return Lease{
 		ID:          l.nextIDLocked(),
 		Holder:      req.Holder,
+		Owner:       req.Owner,
 		Capability:  req.Capability,
 		Device:      req.Device,
 		VRAMMB:      req.VRAMMB,

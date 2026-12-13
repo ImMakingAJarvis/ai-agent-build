@@ -10,7 +10,13 @@ Endpoints:
                       {"reply", "scheduled", "actions"} (the mobile app's text/planning
                       path; runs the same schedule_job / search_jobs tools)
   GET  /models       List the conversation models the brain can use (model picker)
+  GET  /tools        The tool catalog (VOICE_TOOLS) for the LiveKit agent
+  POST /tools/{name} Run one tool: JSON body = its arguments → {"result": ...}
+                     (unknown name → 404; same auth as /chat)
   GET  /voice/chat   Real-time 2-way voice chat web interface (WebSocket)
+  GET  /livekit/     LiveKit browser voice page (card livekit-6): connects to
+                      the LiveKit server via the wss proxy, mic in, agent audio out
+  GET  /livekit/token  Room-join JWT + server URL for that page (same auth as /chat)
   GET  /app/         Mobile PWA (iOS/Android) — text + voice + planning, LAN/VPN only
   POST /stt          Speech-to-Text only: audio file in → {"text": "..."}
   POST /tts          Text-to-Speech only: {"text": "..."} → WAV audio out
@@ -64,6 +70,11 @@ Environment:
                   the plain-HTTP port stays up for the Home Assistant
                   integration, which speaks http://.
   TLS_CERT / TLS_KEY  default ~/.config/jarvis/tls/voice.{crt,key}
+  LIVEKIT_API_KEY / LIVEKIT_API_SECRET  mint /livekit/token JWTs (from
+                  local.env — the same pair the livekit server validates);
+                  unset → /livekit/token answers 503
+  LIVEKIT_PUBLIC_URL  wss:// URL the browser page connects to (the
+                  livekit-proxy TLS terminator, e.g. wss://111.1.2.222:7443)
 
 Call mode (docs/voice-call.md):
   RESOURCED_URL   swap-window controller (default http://172.17.0.1:9104 —
@@ -103,7 +114,7 @@ import numpy as np
 import soundfile as sf
 import uvicorn
 
-from fastapi import FastAPI, Depends, File, UploadFile, Request, Form, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import FastAPI, Depends, File, UploadFile, Request, Form, HTTPException, WebSocket, WebSocketDisconnect, Body, status
 from starlette.requests import HTTPConnection
 from fastapi.responses import Response, JSONResponse, HTMLResponse
 from fastapi.security import HTTPBasic
@@ -164,6 +175,17 @@ WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
 LISTEN_PORT = int(os.getenv("LISTEN_PORT", "8100"))
 VOICE_USER = os.getenv("VOICE_USER", "")
 VOICE_PASS = os.getenv("VOICE_PASS", "")
+
+# LiveKit token minting (card livekit-6): keys from local.env — the same
+# LIVEKIT_API_KEY/LIVEKIT_API_SECRET pair the livekit server and the agent
+# validate against. LIVEKIT_PUBLIC_URL is the wss:// endpoint the browser
+# page connects to (the TLS proxy, card livekit-5). The room is fixed by
+# the LiveKit voice plan: the agent joins whatever room a participant is
+# dispatched to, and the browser page's room is `jarvis`.
+LIVEKIT_API_KEY = os.getenv("LIVEKIT_API_KEY", "")
+LIVEKIT_API_SECRET = os.getenv("LIVEKIT_API_SECRET", "")
+LIVEKIT_PUBLIC_URL = os.getenv("LIVEKIT_PUBLIC_URL", "")
+LIVEKIT_ROOM = "jarvis"
 
 # TLS listener for browser clients (see module docstring). Enabled
 # automatically when the cert + key exist; the plain-HTTP port above keeps
@@ -2256,8 +2278,8 @@ async def require_auth(request: HTTPConnection):
     """FastAPI dependency that enforces HTTP Basic Auth when credentials are set.
 
     Applied app-wide (see FastAPI(..., dependencies=...) below). Special cases:
-    - /voice/chat serves the static web-chat page, which the browser must be
-      able to load without a credentials prompt.
+    - /voice/chat, /livekit/ serve the static web-chat / LiveKit pages,
+      which the browser must be able to load without a credentials prompt.
     - WebSockets are handled in voice_websocket() itself: browsers cannot set
       the Authorization header on a socket upgrade, and rejecting during the
       dependency phase surfaces as a 403 handshake instead of a clean
@@ -2269,10 +2291,13 @@ async def require_auth(request: HTTPConnection):
         return
     if isinstance(request, WebSocket):
         return
-    # The voice-chat page and the mobile app's static assets must load
-    # without a credentials prompt; the API they call still needs auth.
+    # The voice-chat page, the LiveKit page and the mobile app's static
+    # assets must load without a credentials prompt; the API they call
+    # still needs auth — /livekit/token is NOT exempt (same auth as /chat;
+    # a 401 there makes the browser show its Basic-auth prompt).
     path = request.url.path
-    if path == "/voice/chat" or path == "/app" or path.startswith("/app/"):
+    if (path in ("/voice/chat", "/livekit", "/livekit/")
+            or path == "/app" or path.startswith("/app/")):
         return
     credentials = await security(request)
     if not credentials or credentials.username != VOICE_USER or credentials.password != VOICE_PASS:
@@ -2473,6 +2498,36 @@ async def chat_endpoint(req: ChatRequest):
         logger.exception("Chat error")
         return JSONResponse(status_code=500, content={"error": str(e)})
     return JSONResponse({"reply": reply, "scheduled": scheduled, "actions": actions})
+
+
+@app.get("/tools")
+async def list_tools():
+    """The tool catalog (VOICE_TOOLS, as-is) the agent may call.
+
+    Card livekit-2: the LiveKit agent reads its function list from here
+    instead of embedding one; auth is the app-level dependency, same as
+    /chat.
+    """
+    return VOICE_TOOLS
+
+
+@app.post("/tools/{name}")
+async def call_tool(name: str, args: dict | None = Body(default=None)):
+    """Run one voice tool by name: JSON body = the tool's arguments.
+
+    Looks the name up in TOOL_RUNNERS (schedule_job / search_jobs) and
+    awaits the handler; unknown names 404 with {"error": "unknown tool"}.
+    Same auth as /chat (app-level dependency).
+    """
+    handler = TOOL_RUNNERS.get(name)
+    if handler is None:
+        return JSONResponse(status_code=404, content={"error": "unknown tool"})
+    try:
+        result = await handler(args or {})
+    except Exception as e:
+        logger.exception("Tool %s error", name)
+        return JSONResponse(status_code=500, content={"error": str(e)})
+    return JSONResponse({"result": result})
 
 
 @app.post("/stt")
@@ -2749,6 +2804,59 @@ async def voice_chat_page():
     from fastapi.responses import FileResponse
     import os
     html_path = os.path.join(os.path.dirname(__file__), "voice_chat.html")
+    return FileResponse(html_path)
+
+
+# ---------------------------------------------------------------------------
+# LiveKit browser voice (card livekit-6) — the page + its token endpoint.
+# ---------------------------------------------------------------------------
+# The page (scripts/livekit.html) is static and auth-exempt like /voice/chat;
+# the token endpoint rides the app-level auth exactly like /chat. The browser
+# then connects to the LiveKit server itself over WebRTC (wss via the
+# livekit-proxy TLS terminator, LIVEKIT_PUBLIC_URL) — nothing proxies media
+# through this service.
+@app.get("/livekit/token")
+async def livekit_token(request: Request):
+    """Mint a LiveKit room-join JWT for the browser page (card livekit-6).
+
+    `?identity=` names the room participant (the page passes a per-visit
+    id; default "browser"). Grants: join `jarvis` only, 1 h TTL, publish +
+    subscribe on (VideoGrants defaults). Missing keys — or the livekit-api
+    package — answer 503, never a dead route.
+    """
+    if not LIVEKIT_API_KEY or not LIVEKIT_API_SECRET:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="LIVEKIT_API_KEY/LIVEKIT_API_SECRET not configured",
+        )
+    identity = (request.query_params.get("identity") or "browser").strip()[:64]
+    try:
+        from datetime import timedelta
+
+        from livekit import api as livekit_api
+    except ImportError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="livekit-api is not installed",
+        )
+    token = (
+        livekit_api.AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET)
+        .with_identity(identity)
+        .with_grants(
+            livekit_api.VideoGrants(room=LIVEKIT_ROOM, room_join=True)
+        )
+        .with_ttl(timedelta(hours=1))
+    )
+    return {"token": token.to_jwt(), "url": LIVEKIT_PUBLIC_URL}
+
+
+@app.get("/livekit/", include_in_schema=False)
+@app.get("/livekit")
+async def livekit_page():
+    """Serve the LiveKit browser voice page (card livekit-6)."""
+    from fastapi.responses import FileResponse
+    import os
+    html_path = os.path.join(os.path.dirname(__file__), "livekit.html")
     return FileResponse(html_path)
 
 

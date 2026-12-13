@@ -86,7 +86,25 @@ depends_on:
 ## Interfaces
 
 - `POST /lease`, `DELETE /lease/<id>`, `GET /state`, `GET /healthz`,
-  `GET /metrics`, `POST /measure`, `POST/DELETE /window/voice`.
+  `GET /metrics`, `POST /measure`, `POST/DELETE /window/voice`,
+  `POST /window/voice/extend`.
+- Voice call duration (vc-3): `POST /window/voice` takes an optional
+  JSON body `{"reason": "...", "minutes": N}` — the body is optional
+  (the voice service sends `X-Reason` only; an empty body is not an
+  error). `minutes` clamps to 5..240, missing/0 means 60. The deadline
+  is in-memory (`voice_until` shows in `GET /state`'s `window` field)
+  and the watchdog maintain is armed at duration + 30 through
+  `jarvis-swap out --voice --maintain`. `POST /window/voice/extend
+  {"minutes": 15}` adds to the deadline (total capped at 240 from the
+  call start), re-arms the maintain to the new total + 30, and returns
+  `{"until": "<RFC3339>"}`. The 30 s tick releases a voice window past
+  its deadline with reason "call time limit reached".
+- Lease requests and voice windows carry an `owner` field (multi-user
+  Jarvis, card mu-4): `POST /lease` accepts `{holder, owner, ...}`,
+  `POST /window/voice` reads the owner from the `X-Owner` header
+  (default `nathan`). The ledger records the owner on each lease;
+  `GET /state` returns leases with their owner, and the window state
+  includes the owner of the active window.
 - `jarvis-swap out --for <caps> | --game | --voice`, `in`, `status`,
   `handoff`. Only resourced calls `out` between rounds. The bracket
   parks the loop's model through loopd (docs/runtime/suspend.md):
@@ -194,3 +212,7 @@ The installer covers the binary only; `jarvis-swap` deploys separately
   whose owner PID is gone — card lw-4). An unreadable runtime config
   unregisters the pool; clients fail open (the `local_workers` cap is
   the only gate) rather than wedging the queue.
+- The voice call's deadline is in-memory: a resourced restart mid-call
+  loses `voice_until`, and the tick then holds the window without a
+  deadline (it never releases on its own) — the on-disk watchdog
+  maintain (duration + 30, armed at open) stays the failsafe (vc-3).
