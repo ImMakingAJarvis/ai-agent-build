@@ -1,0 +1,15 @@
+# Card livekit-5 of the LiveKit voice plan — wss for the browser.
+#
+# The browser page (jarvis-voice :8443) is HTTPS, so the LiveKit client
+# websocket must be wss:// too. This terminates TLS on :7443 with the
+# existing self-signed cert (~/.config/jarvis/tls, mounted ro at
+# /certs) and reverse-proxies to the LiveKit server's signaling port
+# inside the compose network. Media (UDP) does NOT pass through here —
+# the SFU advertises it directly.
+#
+# The cert is self-signed: the browser must trust it for :7443 as well
+# (open https://<box>:7443 once and accept it).
+:7443 {
+	tls /certs/voice.crt /certs/voice.key
+	reverse_proxy livekit:7880
+}

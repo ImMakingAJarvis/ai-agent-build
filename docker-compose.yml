@@ -846,11 +846,29 @@ services:
     env_file:
       - /home/agent/.config/jarvis/local.env
     ports:
-      - "7880:7880"                # signaling HTTP/WS (wss via the proxy — a later card)
+      - "7880:7880"                # signaling HTTP/WS (wss via livekit-proxy :7443)
       - "7881:7881"                # RTC/ICE TCP fallback
       - "50000-50100:50000-50100/udp"  # media (RTP)
     volumes:
       - ./config/livekit/livekit.yaml:/etc/livekit.yaml:ro
+
+  # ---------------- livekit-proxy (TLS/wss for the browser, :7443) ----------
+  # Card livekit-5 of the LiveKit voice plan. Caddy terminates TLS on
+  # :7443 with the existing self-signed cert (~/.config/jarvis/tls, ro)
+  # and reverse-proxies to the livekit server's signaling port on the
+  # compose network, so the browser page (HTTPS) can use a wss://
+  # LiveKit websocket. Media (UDP) does not pass through here.
+  livekit-proxy:
+    image: caddy:2
+    container_name: jarvis-livekit-proxy
+    restart: unless-stopped
+    ports:
+      - "7443:7443"
+    volumes:
+      - ./config/livekit/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /home/agent/.config/jarvis/tls:/certs:ro
+    depends_on:
+      - livekit
 
   # ---------------- memory (vector search over work logs, port 8101) --------
   memory:
