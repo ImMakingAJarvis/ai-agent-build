@@ -24,14 +24,12 @@ Tried (a) NeMo-Speech.cpp (`nemo-speech serve`), profile `q4_k_m`. Findings:
 
 - `convert_model.py` offers only `q4_k_m` (default), `nvfp4` and `bf16`.
   There is **no Q8 LLM profile** (perception is Q8_0 in all). NVFP4 needs a
-  Blackwell GPU; bf16 puts the 9B backbone at ~18 GB plus ~4 GB of
-  perception/codec/TTS, which does not fit 24 GB with KV. So Q4_K_M is the
+  Blackwell GPU; bf16 puts the LLM alone at ~18 GB, which does not fit 24 GB with the
+  other components and KV. So Q4_K_M is the
   only profile that fits a 4090.
 - Converted bundle (`models/voicechat-q4km`, 11.1 GB on disk): LLM 6.5 GB,
   llm_aux 2.3 GB, codec 0.8 GB (f32), perception 0.7 GB, EarTTS 0.7 GB.
-  Conversion took ~6 min on CPU, needed the HF snapshot of VoiceChat-11B
-  plus `nvidia/NVIDIA-Nemotron-Nano-9B-v2` (tokenizer/base) pulled
-  automatically.
+  Conversion ran on the host with `HF_HOME` on /mnt/ssd1t.
 - (b) TensorRT-Model-Connect FP8, (c) the NVFP4 community checkpoint and
   (d) bf16 offload were **not tried** (a loaded but deaf, see below).
 
@@ -73,9 +71,9 @@ docker run --rm -v $PWD/src:/work -v $PWD/build.sh:/build.sh:ro \
 then `cmake -G Ninja -S /work -B /work/build-vc -DGGML_CUDA=ON
 -DCMAKE_CUDA_ARCHITECTURES=89 -DNEMO_SPEECH_GGML_PATCHED=ON
 -DNEMO_SPEECH_BUILD_HTTP=ON -DNEMO_SPEECH_BUILD_S2S=ON
--DNEMO_SPEECH_BUILD_SPEECHLM=ON -DNEMO_SPEECH_BUILD_GRPC=OFF` (about 4 min).
-(The repo's own `docker/Dockerfile --target runtime` build failed to start
-on this host; the manual build above is what ran.)
+-DNEMO_SPEECH_BUILD_SPEECHLM=ON -DNEMO_SPEECH_BUILD_GRPC=OFF`.
+(The upstream Dockerfile build was not used; the host build inside the devel
+container above is what ran.)
 
 Convert (host venv, `pip install -r requirements.txt`):
 `python convert_model.py nvidia/NVIDIA-NemotronLabs-VoiceChat-11B --outfile models/voicechat-q4km`.
@@ -116,8 +114,8 @@ and without custom instructions/tools, the output audio was exactly 0.0
 for the whole session and the only transcript event, emitted at
 `session.close`, was the constant `"What?"`. The first try fed the
 stereo file (mixed agent+user) via the reference client with the same
-result. The server reported 332 inference steps for 53 s of audio, so the
-pipeline runs; its output just does not react to the audio.
+result. The server stats showed `chunks_dropped: 0` and one inference per chunk
+received, so the pipeline runs; its output just does not react to the audio.
 
 ## 4. Go / no-go
 
@@ -126,8 +124,7 @@ No-go on this evidence. Not a licence or VRAM problem: VRAM is fine
 
 1. Confirm whether it is our build/conversion (CUDA 13 + sm_89 +
    `NEMO_SPEECH_GGML_PATCHED`, Q4_K_M LLM) rather than the model: run the
-   official `docker/Dockerfile` build once it works here, or the CPU
-   build, on the same input; check the NeMo-Speech.cpp issues for a 4090
+   official `docker/Dockerfile` build, or a CPU build, on the same input; check the NeMo-Speech.cpp issues for a 4090
    report; look at PR #21's test for an expected transcript on a known
    WAV.
 2. Try the `dabsLabs` NVFP4 checkpoint and TensorRT-Model-Connect FP8
