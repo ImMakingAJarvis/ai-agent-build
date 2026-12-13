@@ -135,6 +135,30 @@ to the clients, throttled (~2 s, as "Moshi is saying: …").
   opens (moshi not ready), the call degrades the same way from the start —
   `/voice/session` shows `live: false`.
 
+## VoiceChat mode (VOICE_CALL_ENGINE=voicechat, optional)
+
+NVIDIA NemotronLabs VoiceChat (11B, full-duplex, tool calling) in the
+`voicechat` container (specs/voicechat.md, docs/voicechat-spike.md). The
+`VoiceChatBridge` in `voice_service.py` mirrors the Moshi bridge: it opens
+`/v1/realtime` when the window opens and `/voice/ws` PCM streams both ways
+(16 kHz PCM16 in, 24 kHz out as WAV chunks). Differences from Moshi:
+
+- **One tool, `send_to_brain(text)`**, declared in `session.update`:
+  "pass Nathan's request to Jarvis's main brain; use it for anything you
+  can't answer in conversation (scheduling, looking things up, building)".
+  The handler runs as a background task so the audio never waits: it calls
+  `ask_chat` (schedule_job / search_jobs; the iGPU model while the brain is
+  out) and returns a short line ("Done — Scheduled job …") as the
+  `function_call_output`, which VoiceChat speaks. The line is also pushed
+  to the clients as a status.
+- **Silence is fed** when the client sends nothing (the server steps in
+  160 ms and needs real-time input).
+- whisper still supervises (trigger/goodbye/gating); a failed connect or a
+  mid-call death degrades to the normal route, as for Moshi.
+
+Status: written against the documented protocol; the vc-1 spike's server
+did not hear its input yet, so the tool round trip is not verified live.
+
 ## The VRAM window
 
 - `jarvis-swap out --voice --reason <r> --force`: like the game window

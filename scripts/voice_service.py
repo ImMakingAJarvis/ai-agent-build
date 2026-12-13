@@ -192,6 +192,15 @@ VOICE_LEVEL_MIN_DB = float(os.getenv("VOICE_LEVEL_MIN_DB", "-40"))
 # file switches both sides of the window.
 VOICE_CALL_ENGINE = os.getenv("VOICE_CALL_ENGINE", "moshi").strip().lower()
 MOSHI_URL = os.getenv("MOSHI_URL", "http://moshi:8998")
+# "voicechat": NVIDIA NemotronLabs VoiceChat (compose service `voicechat`,
+# NeMo-Speech.cpp, WebSocket /v1/realtime). Same live-bridge shape as moshi
+# (VoiceChatBridge); its one tool, send_to_brain, hands requests to the
+# normal tool loop.
+VOICECHAT_URL = os.getenv("VOICECHAT_URL", "http://voicechat:8125")
+VOICECHAT_API_KEY = os.getenv("VOICECHAT_API_KEY", "")
+# The live-bridge engines: a call with one of these streams /voice/ws PCM
+# straight through (no per-turn STT/LLM/TTS).
+LIVE_ENGINES = ("moshi", "voicechat")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [voice] %(message)s")
 logger = logging.getLogger("voice")
@@ -1431,6 +1440,259 @@ class MoshiBridge:
                 pass
 
 
+VOICECHAT_INSTRUCTIONS = os.getenv(
+    "VOICECHAT_INSTRUCTIONS",
+    "You are Jarvis, Nathan's home assistant, on a live voice call. Keep "
+    "replies short and natural. Chat freely, but anything you cannot answer "
+    "in conversation (scheduling, looking things up, building, the house) "
+    "goes to send_to_brain; say a short acknowledgement and wait — the "
+    "result comes back as the tool output, then tell Nathan in one line.",
+)
+
+# The one tool declared to VoiceChat (OpenAI Realtime tool shape).
+SEND_TO_BRAIN_TOOL = {
+    "type": "function",
+    "name": "send_to_brain",
+    "description": (
+        "Pass Nathan's request to Jarvis's main brain; use it for anything "
+        "you can't answer in conversation (scheduling, looking things up, "
+        "building)."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "text": {
+                "type": "string",
+                "description": "Nathan's request, in his words.",
+            },
+        },
+        "required": ["text"],
+    },
+    "ack_messages": ["One moment, passing that to the brain."],
+}
+
+
+async def send_to_brain(text: str) -> str:
+    """The send_to_brain handler: Nathan's request through the existing tool
+    loop (ask_chat — schedule_job / search_jobs). During a call the brain is
+    out, so resolve_llm() routes it to the iGPU engine. Returns the short
+    result line VoiceChat speaks back."""
+    text = (text or "").strip()
+    if not text:
+        return "I did not get a request to pass on."
+    actions: list = []
+    try:
+        reply, scheduled = await ask_chat(
+            [{"role": "user", "content": text}], actions=actions)
+    except Exception as e:
+        logger.warning("send_to_brain failed: %s", e)
+        return "Sorry, I could not reach the brain just now."
+    reply = " ".join((reply or "").split())
+    # When a job went in, lead with the tool's own result ("Done — Scheduled
+    # job X ..."); else the brain's answer, trimmed to one breath.
+    for a in actions:
+        if a.get("scheduled") and a.get("result"):
+            return "Done — " + " ".join(a["result"].split())[:200]
+    if len(reply) > 300:
+        reply = reply[:300].rsplit(" ", 1)[0] + "…"
+    return reply or "Done."
+
+
+class VoiceChatBridge:
+    """One live conversation with the VoiceChat server — same interface as
+    MoshiBridge (connect / send_pcm / push_status / add_sink / close, sinks
+    get {"audio": int16 24 kHz} or {"status": {...}}; on_death on a
+    mid-call drop). Protocol: specs/voicechat.md (OpenAI-Realtime shape on
+    /v1/realtime: PCM16 in, base64 24 kHz PCM16 80 ms deltas out).
+    """
+
+    RATE = 16000      # input rate we declare (the /voice/ws rate; no resample)
+    OUT_RATE = 24000  # VoiceChat's fixed output rate
+    SILENCE_S = 0.2   # feed silence when no client audio for this long
+
+    def __init__(self, on_death=None):
+        self._ws = None
+        self._reader = None
+        self._filler = None
+        self._sinks: set = set()
+        self._on_death = on_death
+        self._lock = asyncio.Lock()
+        self._tool_tasks: set = set()
+        self._last_send = 0.0
+        self.connected = False
+
+    def add_sink(self, cb):
+        self._sinks.add(cb)
+
+    def remove_sink(self, cb):
+        self._sinks.discard(cb)
+
+    async def connect(self) -> None:
+        """Open /v1/realtime, send session.update (instructions + the one
+        tool), start the reader. Raises on failure — the caller degrades."""
+        async with self._lock:
+            if self.connected:
+                return
+            import websockets
+            uri = (VOICECHAT_URL.replace("http://", "ws://")
+                   .replace("https://", "wss://") + "/v1/realtime")
+            headers = ({"Authorization": f"Bearer {VOICECHAT_API_KEY}"}
+                       if VOICECHAT_API_KEY else None)
+            ws = await asyncio.wait_for(
+                websockets.connect(uri, max_size=None, open_timeout=10,
+                                   additional_headers=headers),
+                timeout=15,
+            )
+            try:
+                hello = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                if hello.get("type") != "session.created":
+                    raise RuntimeError(f"voicechat handshake: {hello}")
+                await ws.send(json.dumps({
+                    "type": "session.update",
+                    "session": {
+                        "instructions": VOICECHAT_INSTRUCTIONS,
+                        "tools": [SEND_TO_BRAIN_TOOL],
+                        "audio": {
+                            "input": {"format": {"type": "audio/pcm",
+                                                 "rate": self.RATE}},
+                            "output": {"format": "pcm16"},
+                        },
+                    },
+                }))
+            except Exception:
+                await ws.close()
+                raise
+            self._ws = ws
+            self.connected = True
+            self._last_send = time.monotonic()
+            self._reader = asyncio.create_task(self._read_loop(ws))
+            self._filler = asyncio.create_task(self._silence_loop(ws))
+
+    async def send_pcm(self, pcm: np.ndarray) -> None:
+        """Push float32 PCM at RATE (dropped if not connected). Sent as
+        binary little-endian PCM16."""
+        ws = self._ws
+        if not self.connected or ws is None or pcm.size == 0:
+            return
+        try:
+            self._last_send = time.monotonic()
+            await ws.send((np.clip(pcm, -1.0, 1.0) * 32767.0)
+                          .astype("<i2").tobytes())
+        except Exception as e:
+            logger.warning("VoiceChatBridge: send failed (%s)", e)
+
+    async def _silence_loop(self, ws):
+        """The server advances in 160 ms steps and needs real-time input:
+        when the client sends nothing, feed 80 ms of digital silence."""
+        silence = bytes(int(self.RATE * 0.08) * 2)
+        try:
+            while True:
+                await asyncio.sleep(0.08)
+                if time.monotonic() - self._last_send >= self.SILENCE_S:
+                    await ws.send(silence)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass  # the reader sees the dead socket and reports it
+
+    async def push_status(self, status: dict) -> None:
+        for sink in list(self._sinks):
+            try:
+                await sink({"status": status})
+            except Exception:
+                pass
+
+    async def close(self) -> None:
+        async with self._lock:
+            reader, self._reader = self._reader, None
+            filler, self._filler = self._filler, None
+            ws, self._ws = self._ws, None
+            self.connected = False
+        for t in (reader, filler, *list(self._tool_tasks)):
+            if t is not None:
+                t.cancel()
+        if ws is not None:
+            try:
+                await ws.send(json.dumps({"type": "session.close"}))
+                await ws.close()
+            except Exception:
+                pass
+
+    async def _tool_call(self, ws, call_id: str, args_json: str):
+        """Run send_to_brain off the audio path and speak the result back
+        as the function_call_output."""
+        try:
+            args = json.loads(args_json or "{}")
+        except ValueError:
+            args = {}
+        text = args.get("text", "") if isinstance(args, dict) else ""
+        logger.info("VoiceChat tool send_to_brain: %r", text[:200])
+        out = await send_to_brain(text)
+        logger.info("VoiceChat tool result: %r", out[:200])
+        await self.push_status({"type": "status", "state": "listening",
+                                "text": f"Brain: {out}"})
+        try:
+            await ws.send(json.dumps({
+                "type": "conversation.item.create",
+                "item": {"type": "function_call_output",
+                         "call_id": call_id, "output": out},
+            }))
+        except Exception as e:
+            logger.warning("VoiceChatBridge: tool result not sent (%s)", e)
+
+    def _spawn_tool(self, ws, call_id, args_json):
+        t = asyncio.create_task(self._tool_call(ws, call_id, args_json))
+        self._tool_tasks.add(t)
+        t.add_done_callback(self._tool_tasks.discard)
+
+    async def _read_loop(self, ws):
+        try:
+            while True:
+                msg = await ws.recv()
+                if isinstance(msg, (bytes, bytearray)):
+                    pcm = np.frombuffer(bytes(msg), dtype="<i2")
+                else:
+                    ev = json.loads(msg)
+                    typ = ev.get("type", "")
+                    if typ == "response.output_audio.delta":
+                        pcm = np.frombuffer(
+                            base64.b64decode(ev.get("delta", "")), dtype="<i2")
+                    else:
+                        if typ == "response.function_call_arguments.done":
+                            if ev.get("name") == "send_to_brain":
+                                self._spawn_tool(ws, ev.get("call_id", ""),
+                                                 ev.get("arguments", "{}"))
+                        elif typ == "error":
+                            logger.warning("VoiceChat error: %s", ev)
+                        elif typ.endswith("transcript.done") or \
+                                typ.endswith("transcription.completed"):
+                            logger.info("VoiceChat: %s", ev.get("transcript", ""))
+                        continue
+                if pcm.size:
+                    for sink in list(self._sinks):
+                        try:
+                            await sink({"audio": pcm.astype(np.int16)})
+                        except Exception:
+                            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.connected = False
+            self._ws = None
+            if self._filler is not None:
+                self._filler.cancel()
+            if self._on_death is not None:
+                try:
+                    await self._on_death(str(e))
+                except Exception:
+                    pass
+        finally:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+
 class CallSession:
     """State machine for the voice call (see the section header above)."""
 
@@ -1449,8 +1711,13 @@ class CallSession:
         self._watchdog_task = None
         # MoshiBridge (VOICE_CALL_ENGINE=moshi only): the live audio link to
         # the moshi container while the window is open (Moshi mode).
-        self.moshi = MoshiBridge(on_death=self._on_moshi_death) \
-            if VOICE_CALL_ENGINE == "moshi" else None
+        # VoiceChatBridge (VOICE_CALL_ENGINE=voicechat) has the same shape,
+        # so it lives in the same attribute.
+        self.moshi = (
+            MoshiBridge(on_death=self._on_moshi_death)
+            if VOICE_CALL_ENGINE == "moshi" else
+            VoiceChatBridge(on_death=self._on_moshi_death)
+            if VOICE_CALL_ENGINE == "voicechat" else None)
         self.moshi_live = False
 
     # -- state -------------------------------------------------------------
@@ -1681,11 +1948,12 @@ class CallSession:
         """The bridge dropped mid-call (moshi crashed / network). Degrade:
         whisper still supervises and the next turn takes the normal route."""
         self.moshi_live = False
-        logger.warning("Call: moshi died mid-call (%s) — degrading to normal "
-                       "routing; turns fall back to the iGPU", err)
+        name = "VoiceChat" if VOICE_CALL_ENGINE == "voicechat" else "Moshi"
+        logger.warning("Call: %s died mid-call (%s) — degrading to normal "
+                       "routing; turns fall back to the iGPU", name, err)
         await self.moshi.push_status({
             "type": "status", "state": "listening",
-            "text": "Moshi went quiet — the backup brain answers for now.",
+            "text": f"{name} went quiet — the backup brain answers for now.",
         })
 
     # -- turns --------------------------------------------------------------
@@ -2204,7 +2472,9 @@ async def voice_websocket(ws: WebSocket):
     # chunks the TTS worker sends.
     async def _moshi_sink(event: dict):
         if "audio" in event:
-            await ws.send_bytes(pcm16_to_wav(event["audio"].tobytes(), 24000))
+            await ws.send_bytes(pcm16_to_wav(
+                event["audio"].tobytes(),
+                getattr(session.moshi, "OUT_RATE", 24000)))
         elif "status" in event:
             await ws.send_json(event["status"])
 
@@ -2370,7 +2640,7 @@ async def voice_websocket(ws: WebSocket):
                     if pcm.size:
                         pcm24 = resample_linear(
                             pcm.astype(np.float32) / 32768.0,
-                            declared_rate, MoshiBridge.RATE,
+                            declared_rate, session.moshi.RATE,
                         )
                         if pcm24.size:
                             await session.moshi.send_pcm(pcm24)
