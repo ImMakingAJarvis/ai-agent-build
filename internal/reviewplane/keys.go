@@ -9,9 +9,15 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/secrets"
 )
+
+// localKeyName is the secret that holds the local model's Plane key. The
+// model it belongs to is a shared fact (executor.local), not a literal here:
+// the brain moved to Qwen4 on 2026-12-08 and this map kept the old id.
+const localKeyName = "plane-jarvis-big-brain"
 
 // keyNames maps a model id (or its driver id) to the secret that holds its
 // Plane API key. The names are fixed: the secret manager stores exactly
@@ -23,8 +29,12 @@ var keyNames = map[string]string{
 	"fable":             "plane-fable-bot",
 	"claude-fable-5-1":  "plane-fable-bot",
 	"haiku":             "plane-haiku-bot",
-	"qwen3.8-27b":       "plane-jarvis-big-brain",
-	"qwen4-35b-a3b":     "plane-jarvis-big-brain",
+}
+
+func init() {
+	if m, ok := facts.Default().Get("executor.local"); ok && m != "" {
+		keyNames[m] = localKeyName
+	}
 }
 
 // KeyName returns the secret name that holds the Plane API key for modelID,

@@ -470,7 +470,7 @@ reviewers:
     queue: review.fable
     kind: cloud
     needs_release: true
-  qwen3.8-27b:
+  local:
     queue: review.local
     kind: local
     needs_release: false
@@ -614,7 +614,7 @@ Queue(reviewer string) (string, error)
 | `planner` | `review.opus` |
 | `fable` | `review.fable` |
 | `local` | `review.local` |
-| `qwen3.8-27b` | `review.local` |
+| the live local model (fact `executor.local`) | `review.local` |
 | `qwen3.8-flash-next` | `review.local` |
 | `glm5.3-flash` | `review.local` |
 | anything else | error contains `reviewer` |
@@ -907,7 +907,7 @@ Nathan stores one Plane API key per model in the queue site secret manager. The 
 | Opus (driver `opus`) | `plane-opus-bot` |
 | Fable (`claude-fable-5-1`, driver `fable`) | `plane-fable-bot` |
 | Haiku | `plane-haiku-bot` |
-| The local brain (`qwen3.8-27b`) | `plane-jarvis-big-brain` |
+| The local brain (fact `executor.local`) | `plane-jarvis-big-brain` |
 
 `KeyName(modelID string) string` returns those. Test all five. Haiku has a key and no review queue in this plan. Posting a comment as Haiku uses `plane-haiku-bot`. Do not invent `review.haiku`.
 

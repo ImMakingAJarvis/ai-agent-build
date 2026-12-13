@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 )
 
@@ -110,7 +111,14 @@ func TestPipelineHappyPath(t *testing.T) {
 			t.Errorf("plan prompt missing %q:\n%s", want, planPrompt)
 		}
 	}
-	for _, want := range []string{planDoc, "i1", "Use `qwen4-35b-a3b` for every task", "claude-sonnet-5-5` only for tasks whose `tags` include"} {
+	// The decompose prompt names the default executor from the facts
+	// (config/facts.yaml, fact executor.local) — read it here instead of
+	// spelling the value (specs/facts.md).
+	localModel, ok := facts.Default().Get("executor.local")
+	if !ok || localModel == "" {
+		t.Fatal("fact executor.local is missing from config/facts.yaml")
+	}
+	for _, want := range []string{planDoc, "i1", "Use `" + localModel + "` for every task", "claude-sonnet-5-5` only for tasks whose `tags` include"} {
 		if !strings.Contains(decomposePrompt, want) {
 			t.Errorf("decompose prompt missing %q", want)
 		}

@@ -39,7 +39,7 @@ func TestSchemaValidation(t *testing.T) {
 	}
 	first := tl.Tasks[0]
 	if first.ID != "add-schema" || first.Size != "M" ||
-		first.ExecutorModel != "qwen3.8-27b" ||
+		first.ExecutorModel != "test-model-1" ||
 		first.AcceptanceCheck != "go test ./internal/planworker/ -run TestSchemaValidation" ||
 		len(first.Files) != 2 {
 		t.Fatalf("task[0] = %+v", first)

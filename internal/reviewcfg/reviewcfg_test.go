@@ -37,7 +37,7 @@ reviewers:
     queue: review.fable
     kind: cloud
     needs_release: true
-  qwen3.8-27b:
+  test-model-1:
     queue: review.local
     kind: local
     needs_release: false

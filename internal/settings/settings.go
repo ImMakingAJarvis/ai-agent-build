@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 )
 
@@ -47,21 +48,28 @@ var Efforts = []string{"off", "low", "medium", "high"}
 
 // Default returns the defaults every fresh install starts from.
 //
-// The planner is claude-opus-5-5 and the executor qwen4-35b-a3b: since
-// PR #400 (Nathan, 2026-12-12) planning defaults to Opus and the live
-// local executor is Qwen4 on Strata, which carries the executor role
-// only. The card text predates that decision and named qwen4 as
-// planner+executor; the registry no longer accepts it (a default that
-// fails Validate against the live registry is not a default).
+// The planner and the executor are shared facts (config/facts.yaml), read
+// here rather than spelled out: since PR #400 (Nathan, 2026-12-12) planning
+// defaults to Opus and the live local executor is Qwen4 on Strata, which
+// carries the executor role only. The card text predates that decision and
+// named qwen4 as planner+executor; the registry no longer accepts it (a
+// default that fails Validate against the live registry is not a default).
+// A fact that is not there leaves the field empty and Validate() says so.
 func Default() Settings {
+	f := facts.Default()
+	planner, _ := f.Get("planner.default")
+	executor, _ := f.Get("executor.local")
 	return Settings{
-		DefaultPlanner:  "claude-opus-5-5",
-		DefaultExecutor: "qwen4-35b-a3b",
+		DefaultPlanner:  planner,
+		DefaultExecutor: executor,
 		CloudExecutor:   "claude-sonnet-5-5",
 		CloudTags:       []string{"benchmark", "self-test", "timing"},
 		PlannerEffort:   "high",
 
-		ErrorFixer:        "claude-opus-5-5",
+		// The error fixer defaults to the planner: whoever plans a card
+		// fixes the errors its own flow produced (eq-1). The settings
+		// file overrides it per install.
+		ErrorFixer:        planner,
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 	}

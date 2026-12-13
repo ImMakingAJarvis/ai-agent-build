@@ -156,7 +156,7 @@ func (ps *plansState) handlePlanUpload(s *Server, w http.ResponseWriter, r *http
 	}
 	plannerEmail, ok := planeassign.EmailForModel(cfg.DefaultPlanner)
 	if !ok {
-		plannerEmail = planeassign.QwenEmail
+		plannerEmail = planeassign.LocalEmail()
 	}
 
 	planID := fmt.Sprintf("plan-%s-%d", planSlug(name), time.Now().Unix())

@@ -102,8 +102,8 @@ type Config struct {
 	// SecretFile stores the webhook's HMAC secret (created with the
 	// webhook, 0600). The API never re-reveals it on list/retrieve.
 	SecretFile string
-	// BotEmail is the Jarvis bot account (e.g. jarvis-bot2@nathan.homes);
-	// events whose actor matches it are ignored.
+	// BotEmail is the Jarvis bot account that runs the local model (fact
+	// executor.local_email); events whose actor matches it are ignored.
 	BotEmail string
 	// BoardURL is the Plane base URL, recorded in event descriptions.
 	BoardURL string
@@ -632,7 +632,7 @@ func (b *Bridge) evaluate(ctx context.Context, projectID string, item *plane.Wor
 			b.cfg.Log.Info("planning card has no planner", "item", item.ID,
 				"reason", "no assignee is a model bot", "assignees", len(item.Assignees))
 			b.noteOnce(ctx, projectID, item, "bridge: not planning — no assignee is a model bot. "+
-				"Assign the planner (e.g. "+planeassign.DefaultPlannerEmail+") to start planning.")
+				"Assign the planner (e.g. "+planeassign.PlannerEmail()+") to start planning.")
 		}
 		if id != "" {
 			if reason := b.plannerBlock(id); reason != "" {

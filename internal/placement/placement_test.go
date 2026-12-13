@@ -33,7 +33,7 @@ var boxState = State{
 func paused(s State) State { s.GPUPaused = true; return s }
 
 func TestDecide(t *testing.T) {
-	m27 := model("m27", "gpu", "cpu", 20, 0) // like qwen3.8-27b
+	m27 := model("m27", "gpu", "cpu", 20, 0) // a 20 GB VRAM local model
 	m27NoFB := model("m27nb", "gpu", "none", 20, 0)
 	mCloud := model("mcloud", "cloud", "none", 0, 0)
 	mIGPU := model("migpu", "igpu", "cpu", 0, 8) // like the iGPU helper model
@@ -145,7 +145,7 @@ type fakeLabels struct {
 	created int
 	deleted int
 	// hidden: names that exist (POST answers 409) but the list does not
-	// return — what Plane did for model:qwen3.8-27b on 2026-11-30.
+	// return — what Plane did for a `model:` label on 2026-11-30.
 	hidden map[string]bool
 }
 

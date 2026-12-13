@@ -178,10 +178,12 @@ func TestParseCountersScientificNotation(t *testing.T) {
 }
 
 func TestParseCountersStrataLabeled(t *testing.T) {
+	// The model_name label is arbitrary — the parser skips the whole
+	// {...} block — so a neutral id stands in for the live one.
 	body := "# HELP vllm:prompt_tokens_total x\n" +
-		"vllm:prompt_tokens_total{model_name=\"qwen4-35b-a3b-ud-iq4_xs\"} 1.7653036e+07\n" +
-		"vllm:generation_tokens_total{model_name=\"qwen4-35b-a3b-ud-iq4_xs\"} 198732\n" +
-		"vllm:prefix_cache_hits_total{model_name=\"qwen4-35b-a3b-ud-iq4_xs\"} 17219720\n"
+		"vllm:prompt_tokens_total{model_name=\"test-model-1\"} 1.7653036e+07\n" +
+		"vllm:generation_tokens_total{model_name=\"test-model-1\"} 198732\n" +
+		"vllm:prefix_cache_hits_total{model_name=\"test-model-1\"} 17219720\n"
 	got, err := ParseCounters(body)
 	if err != nil {
 		t.Fatalf("ParseCounters: %v", err)

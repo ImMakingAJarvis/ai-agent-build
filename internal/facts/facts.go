@@ -22,7 +22,16 @@ const EnvFile = "FACTS_FILE"
 type Fact struct {
 	Value yaml.Node `yaml:"value"`
 	Why   string    `yaml:"why"`
+	// Literal opts a fact out of the drift test's literal check
+	// (specs/facts_drift_test.go). Nil means true: the fact's value is
+	// grep-worthy. Set `literal: false` for a value that is a common word
+	// (a person's name), where matching it in prose, action ids and email
+	// domains is noise rather than drift.
+	Literal *bool `yaml:"literal,omitempty"`
 }
+
+// ChecksLiteral reports whether the drift test greps for this fact's value.
+func (f Fact) ChecksLiteral() bool { return f.Literal == nil || *f.Literal }
 
 // Retired is an old value that must not appear in active files.
 type Retired struct {

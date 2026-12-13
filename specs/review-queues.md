@@ -7,6 +7,8 @@ kind: container
 status: active
 compose: [review-sonnet, review-opus, review-fable, review-sweep]
 binaries: [cmd/review-worker, cmd/review-sweep, cmd/rev-seed]
+restart_on: [config/review.yaml]
+assumes: [executor.local]
 ports: ["— (no listener)"]
 docs: [docs/pr-review-build-plan.md, docs/event-driven.md]
 depends_on:
@@ -73,7 +75,13 @@ review service block in docker-compose.yml gains a GPU.
   add` writes the registration and the local branch into the mirror).
   `JARVIS_REVIEW_CFG=/config/review.yaml` (sweep).
 - Per-model Plane keys live in the local secrets store
-  (`reviewplane.KeyName`, `~/.local/share/jarvis/secrets`).
+  (`internal/reviewplane`, `reviewplane.KeyName`,
+  `~/.local/share/jarvis/secrets`).
+- A reviewer id maps to its queue in `internal/reviewroute`
+  (`reviewroute.Queue`); the live local model — fact
+  `executor.local`, config/facts.yaml — is accepted as an alias for the
+  `local` reviewer, so neither the review config nor the route
+  names a model that has since moved.
 - The fable model id defaults to claude-fable-5-1; `AGENT_FABLE_MODEL`
   overrides it.
 

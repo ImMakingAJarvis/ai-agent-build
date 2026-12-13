@@ -95,9 +95,9 @@ func BenchmarkScheduler_ConcurrentSetDepthsAndIsPaused(b *testing.B) {
 
 func BenchmarkEncodeMessage(b *testing.B) {
 	msg := Message{
-		ID:        "test-job-001",
-		Type:      "coding",
-		Priority:  5,
+		ID:       "test-job-001",
+		Type:     "coding",
+		Priority: 5,
 		Payload: map[string]string{
 			"prompt":  "Write a Go function that reverses a string efficiently.",
 			"context": "The user is working on a CLI tool.",
@@ -113,9 +113,9 @@ func BenchmarkEncodeMessage(b *testing.B) {
 
 func BenchmarkDecodeMessage(b *testing.B) {
 	msg := Message{
-		ID:        "test-job-001",
-		Type:      "coding",
-		Priority:  5,
+		ID:       "test-job-001",
+		Type:     "coding",
+		Priority: 5,
 		Payload: map[string]string{
 			"prompt":  "Write a Go function that reverses a string efficiently.",
 			"context": "The user is working on a CLI tool.",
@@ -237,7 +237,7 @@ func BenchmarkHistory_Denied(b *testing.B) {
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		rec := h.Start(msg, "claude-opus-5-5", false, CodingQueue)
+		rec := h.Start(msg, "test-model-1", false, CodingQueue)
 		h.Denied(rec, 2.50)
 	}
 }

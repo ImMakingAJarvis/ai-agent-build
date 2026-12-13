@@ -7,7 +7,7 @@ import (
 
 // TestStamp is the Job 2b table, copied row for row.
 func TestStamp(t *testing.T) {
-	const author, reviewer = "qwen3.8-27b", "sonnet"
+	const author, reviewer = "test-model-1", "sonnet"
 	base := Record{PR: 268, Branch: "phase-pr-review-queues", AuthorModel: author, ReviewerModel: reviewer}
 
 	tests := []struct {

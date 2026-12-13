@@ -28,9 +28,12 @@ func TestPickModelForceAPI(t *testing.T) {
 }
 
 func TestPickModelOverride(t *testing.T) {
-	name, useLocal := router.PickModel("coding", false, "claude-opus-5-5", true)
-	if name != "claude-opus-5-5" {
-		t.Errorf("model override should be claude-opus-5-5, got %s", name)
+	// A neutral model id: the test is about the override passing
+	// through, not about any real model (specs/facts.md).
+	const override = "test-model-1"
+	name, useLocal := router.PickModel("coding", false, override, true)
+	if name != override {
+		t.Errorf("model override should be %s, got %s", override, name)
 	}
 	if !useLocal {
 		t.Error("model override should set useLocal=true (it's the model name we want)")
@@ -72,9 +75,10 @@ func TestPickModelWithPayloadForceAPI(t *testing.T) {
 }
 
 func TestPickModelWithPayloadOverride(t *testing.T) {
-	name, _ := router.PickModelWithPayload("coding", false, "claude-opus-5-5", true)
-	if name != "claude-opus-5-5" {
-		t.Errorf("modelOverride should set model to claude-opus-5-5, got %s", name)
+	const override = "test-model-1"
+	name, _ := router.PickModelWithPayload("coding", false, override, true)
+	if name != override {
+		t.Errorf("modelOverride should set model to %s, got %s", override, name)
 	}
 }
 
@@ -94,14 +98,15 @@ func TestPickModelEnvOverride(t *testing.T) {
 
 func TestPickModelAPIModelEnv(t *testing.T) {
 	orig := os.Getenv("API_MODEL")
-	os.Setenv("API_MODEL", "claude-opus-5-5")
+	const apiModel = "test-model-1"
+	os.Setenv("API_MODEL", apiModel)
 	defer os.Setenv("API_MODEL", orig)
 
 	name, useLocal := router.PickModel("voice", true, "", true)
 	if useLocal {
 		t.Error("forceAPI should not use local")
 	}
-	if name != "claude-opus-5-5" {
+	if name != apiModel {
 		t.Errorf("should respect API_MODEL env, got %s", name)
 	}
 }

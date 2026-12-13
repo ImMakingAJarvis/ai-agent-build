@@ -7,12 +7,12 @@ import (
 
 func TestEstimateCost(t *testing.T) {
 	tests := []struct {
-		name       string
-		model      string
-		prompt     string
-		jobType    string
-		wantModel  string
-		minCost    float64 // cost must be >= this
+		name      string
+		model     string
+		prompt    string
+		jobType   string
+		wantModel string
+		minCost   float64 // cost must be >= this
 	}{
 		{
 			name:      "short voice prompt on sonnet",
@@ -23,11 +23,13 @@ func TestEstimateCost(t *testing.T) {
 			minCost:   0,
 		},
 		{
-			name:      "long coding prompt on opus",
-			model:     "claude-opus-5-5",
+			// A neutral cloud model id: the row is about the coding
+			// estimate, not about any real model (specs/facts.md).
+			name:      "long coding prompt on a cloud model",
+			model:     "test-model-1",
 			prompt:    "write a full REST API server with auth, database, and tests in Go",
 			jobType:   "coding",
-			wantModel: "claude-opus-5-5",
+			wantModel: "test-model-1",
 			minCost:   0,
 		},
 		{
@@ -126,7 +128,9 @@ func TestIsClaudeModel(t *testing.T) {
 		want  bool
 	}{
 		{"claude-sonnet-5-5", true},
-		{"claude-opus-5-5", true},
+		// Any claude- prefixed id is a Claude model; a neutral one
+		// stands in so no fact value is spelled here (specs/facts.md).
+		{"claude-test-model", true},
 		{"claude-haiku-5-5", true},
 		{"jarvis-brain", false},
 		{"qwen3.6:27b", false},

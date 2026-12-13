@@ -15,7 +15,7 @@ func TestStoreRoundTrip(t *testing.T) {
 		PR:            268,
 		Branch:        "phase-pr-review-queues",
 		Head:          "abc123",
-		AuthorModel:   "qwen3.8-27b",
+		AuthorModel:   "test-model-1",
 		ReviewerModel: "sonnet",
 		Token:         "sonnet",
 		AuthorStamp:   "abc123",

@@ -27,6 +27,10 @@ facts:
   users:
     value: [nathan]
     why: "people the box serves"
+    # The value is a first name: it occurs in prose, action ids
+    # (ask-nathan), user:group pairs and nathan.homes addresses. Grepping
+    # the repo for it reports noise, not drift, so the drift test skips it.
+    literal: false
 # Old values that must not appear in active files.
 retired:
   - value: qwen3.8-27b
@@ -37,4 +41,14 @@ allow:
   - config/facts.yaml
   - config/models.yaml
   - notes/**
-  - docs/work-board/**
+  - docs/work-board/**        # plans are history
+  # Files that cannot read a fact and must name the model to work. Each one
+  # says why here; adding a line is a review, not a cleanup.
+  - docker-compose.yml                     # the engine container's MODEL/FAMILY env
+  - internal/router/cost_estimate.go      # a pricing table is keyed by model id
+  - docs/runtime/**                       # a generated dump of the plan run
+  - docs/benchmarks/**                    # a benchmark record names the model it measured
+  - scripts/moe-128k-point.sh             # the same: a quant ladder over one model's dirs
+  # A shell script has no way to read a fact (internal/facts is Go-only and
+  # there is no jarvis-facts CLI), so it names what it provisions.
+  - scripts/plane-setup.sh                # DEFAULT_BOT_EMAIL = fact executor.local_email

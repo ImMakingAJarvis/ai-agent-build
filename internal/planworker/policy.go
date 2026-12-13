@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 )
 
 // ExecutorPolicy says which model runs a plan's tasks: the default (local)
@@ -16,12 +18,14 @@ type ExecutorPolicy struct {
 	CloudTags       []string
 }
 
-// DefaultExecutorPolicy is the policy when nothing overrides it: Qwen4 on
-// Strata locally, Sonnet for tagged tasks. PLAN_DEFAULT_EXECUTOR,
-// PLAN_CLOUD_EXECUTOR and PLAN_CLOUD_TAGS (comma separated) override it.
+// DefaultExecutorPolicy is the policy when nothing overrides it: the local
+// model (fact executor.local) on this box, Sonnet for tagged tasks.
+// PLAN_DEFAULT_EXECUTOR, PLAN_CLOUD_EXECUTOR and PLAN_CLOUD_TAGS (comma
+// separated) override it.
 func DefaultExecutorPolicy() ExecutorPolicy {
+	local, _ := facts.Default().Get("executor.local")
 	p := ExecutorPolicy{
-		DefaultExecutor: "qwen4-35b-a3b",
+		DefaultExecutor: local,
 		CloudExecutor:   "claude-sonnet-5-5",
 		CloudTags:       []string{"needs-local-model", "benchmark", "timing", "self-test"},
 	}

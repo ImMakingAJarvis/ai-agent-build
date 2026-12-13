@@ -9,8 +9,20 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/secrets"
 )
+
+// localModelID is the fact the local key row is built from
+// (config/facts.yaml executor.local).
+func localModelID(t *testing.T) string {
+	t.Helper()
+	m, ok := facts.Default().Get("executor.local")
+	if !ok || m == "" {
+		t.Fatal("fact executor.local is missing from config/facts.yaml")
+	}
+	return m
+}
 
 // TestKeys is Job 11a of docs/pr-review-build-plan.md: the five secret
 // names as stored, HasKey against a temp store, and the post path that
@@ -28,7 +40,8 @@ func TestKeys(t *testing.T) {
 			{model: "fable", want: "plane-fable-bot"},
 			{model: "claude-fable-5-1", want: "plane-fable-bot"},
 			{model: "haiku", want: "plane-haiku-bot"},
-			{model: "qwen3.8-27b", want: "plane-jarvis-big-brain"},
+			// The local model's row follows the fact, not a literal.
+			{model: localModelID(t), want: localKeyName},
 		}
 		for _, row := range rows {
 			if got := KeyName(row.model); got != row.want {

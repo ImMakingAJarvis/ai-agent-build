@@ -294,8 +294,8 @@ func Sync(ctx context.Context, c *plane.Client, projectIDs []string, f *registry
 // that name in the project, though the list did not return it. The goal
 // holds, so the sync goes on. Before this, the 409 failed the whole sync;
 // the watcher marked it failing and re-ran the full multi-project label
-// sync every tick (about 50 times an hour on 2026-11-30, for
-// model:qwen3.8-27b in one project), which kept the bot key over Plane's
+// sync every tick (about 50 times an hour on 2026-11-30, for one
+// `model:` label in one project), which kept the bot key over Plane's
 // rate limit and made every jarvis-board call in agent rounds time out
 // on 429. planlabels treats the same 409 the same way.
 func labelExists(err error) bool {

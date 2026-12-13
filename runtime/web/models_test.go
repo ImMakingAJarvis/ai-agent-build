@@ -56,7 +56,9 @@ func (c *modelsClient) History(_ context.Context, limit int) (History, error) {
 func sampleModels() Overview {
 	return Overview{
 		Models: []Model{
-			{Name: "qwen4-35b-a3b-ud-iq4_xs", Slot: 0},
+			// Neutral ids: the page test is about rendering, not about
+			// any real model (specs/facts.md).
+			{Name: "test-model-1", Slot: 0},
 			{Name: "qwen2.5-3b-q4_k_m", Slot: 2},
 		},
 		Slots:  []Slot{{Slot: 1, Job: "elr-m9-6h-models-page"}},
@@ -72,7 +74,7 @@ func TestModelsPage(t *testing.T) {
 	body := historyBody(t, c, "/ui/models")
 	for _, want := range []string{
 		// The models table: name and slot of both models.
-		"qwen4-35b-a3b-ud-iq4_xs",
+		"test-model-1",
 		"qwen2.5-3b-q4_k_m",
 		// The warm slots table: the slot and its job.
 		"elr-m9-6h-models-page",

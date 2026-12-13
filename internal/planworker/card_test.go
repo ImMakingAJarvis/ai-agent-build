@@ -17,7 +17,7 @@ func TestParseTaskCardRoundTrip(t *testing.T) {
 		Dependencies:    []string{"base", "deps-2"},
 		AcceptanceCheck: "python3 -m pytest tests/ -q",
 		Size:            "S",
-		ExecutorModel:   "qwen3.8-27b",
+		ExecutorModel:   "test-model-1",
 	}
 	got, err := ParseTaskCard(taskDescriptionHTML(in))
 	if err != nil {
@@ -72,9 +72,9 @@ func TestParseTaskCardMinimal(t *testing.T) {
 
 func TestParseTaskCardRejects(t *testing.T) {
 	cases := map[string]string{
-		"no marker":        "<p><strong>What to build:</strong> something</p>",
-		"no what":          "<p>" + planTaskMarker + "t1</p>",
-		"no check":         "<p>" + planTaskMarker + "t1</p>\n<p><strong>What to build:</strong> x</p>",
+		"no marker":         "<p><strong>What to build:</strong> something</p>",
+		"no what":           "<p>" + planTaskMarker + "t1</p>",
+		"no check":          "<p>" + planTaskMarker + "t1</p>\n<p><strong>What to build:</strong> x</p>",
 		"empty description": "<p>" + planTaskMarker + "t1</p>\n<p><strong>What to build:</strong> </p>\n<p><strong>Acceptance check:</strong> x</p>",
 	}
 	for name, desc := range cases {

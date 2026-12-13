@@ -9,7 +9,7 @@ compose: [worker]
 binaries: [cmd/worker, cmd/enqueue, scripts/jarvis-worker.service]
 ports: ["9101 metrics (compose network)"]
 docs: [docs/agent-jobs.md, docs/work-board/PLAN.md]
-assumes: [planner.default, executor.local]
+assumes: [brain.model, planner.default, executor.local]
 depends_on:
   - to: rabbitmq
     why: "consumes the worker queues, emits job.* events"
@@ -40,7 +40,7 @@ A decompose (or review) reply whose task descriptions are under 200
 characters or only point at the plan ("Job 2a of the plan") is rejected
 and retried (`planworker.CheckDescriptions`): every task card carries its
 full brief, with line breaks kept as `<br>`.
-Executor policy (`planworker.ExecutorPolicy`): the decompose prompt states
+Executor policy (`internal/planworker`, `planworker.ExecutorPolicy`): the decompose prompt states
 it, and delivery enforces it — a task without a cloud tag gets the default
 executor, a tagged one the cloud executor, whatever the model wrote (an
 override is logged). Env: `PLAN_DEFAULT_EXECUTOR` (`qwen4-35b-a3b`),

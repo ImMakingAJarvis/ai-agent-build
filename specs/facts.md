@@ -5,7 +5,7 @@ summary: One file of named values several services rely on, with retired old val
 group: plumbing
 kind: cli
 status: active
-binaries: [config/facts.yaml, config/facts.go, config/facts-drift-allow.txt, specs/facts_drift_test.go]
+binaries: [config/facts.yaml, config/facts.go, specs/facts_drift_test.go]
 docs: [docs/shared-facts.md]
 ---
 
@@ -55,9 +55,14 @@ a retired value in any file outside `allow`; a fact value (≥ 6 chars)
 spelled in `.go/.yaml/.yml/.md/.sh`/`prompts/` outside `allow` and outside a
 spec that assumes it; a package calling `facts.Get("x")` whose owning spec
 (cmd/<x> via `binaries`, else a spec naming the package path) lacks `x` in
-`assumes`. Current hits are `file:fact` lines in
-`config/facts-drift-allow.txt` (retired: `file:retired:<value>`); the list
-only shrinks — a stale line fails too, and fc-5 empties it.
+`assumes`. There is no per-hit exemption list: `config/facts-drift-allow.txt`
+was emptied and deleted in fc-5, and the test now fails if it comes back. A
+hit is fixed by reading the fact, by naming the fact key instead of its value,
+by `assumes` on the owning spec, or — for a file that genuinely cannot read a
+fact — by a commented `allow:` glob in `config/facts.yaml` (docker-compose.yml,
+the pricing table, generated dumps, benchmark records). A fact whose value is a
+common word sets `literal: false` (`users`: a first name that occurs in prose,
+action ids and email domains) and is then not grepped at all.
 
 ## Verify live
 
