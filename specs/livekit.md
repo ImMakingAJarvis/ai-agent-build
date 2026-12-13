@@ -10,7 +10,7 @@ units: []
 binaries: []
 ports: ["7880 (LAN — signaling HTTP/WS; wss via the proxy, a later card)", "7881 (LAN — RTC/ICE TCP fallback)", "50000-50100/udp (LAN — media, RTP)"]
 health: http://livekit:7880
-docs: [docs/work-board/livekit-voice-plan.md, docs/services.md]
+docs: [docs/work-board/livekit-voice-plan.md, docs/livekit-voice.md, docs/services.md]
 restart_on: [config/livekit/]
 depends_on: []
 ---

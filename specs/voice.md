@@ -9,7 +9,7 @@ compose: [voice]
 binaries: [scripts/voice_service.py, scripts/gen_voice_cert.sh]
 ports: ["8100 (LAN, HTTP — HA integration)", "8443 (LAN, HTTPS — browser mic, PWA /app/)"]
 health: http://voice:8100/health
-docs: [docs/mobile-chat-app.md, docs/voice-call.md, docs/services.md]
+docs: [docs/mobile-chat-app.md, docs/voice-call.md, docs/livekit-voice.md, docs/services.md]
 depends_on:
   - to: engine
     why: "conversation replies (OLLAMA_URL)"
