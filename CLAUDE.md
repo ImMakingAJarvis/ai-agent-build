@@ -40,6 +40,19 @@ to the working tree (that satisfies the hook and the vector graph) and
 persist it via the small notes-only commit described in "Keep notes" in the
 agent's own CLAUDE.md.
 
+## Before a PR: impact check
+
+Run `jarvis-impact` (from the branch, `--base origin/main`) before opening
+a PR. It lists the specs that claim your changed files, the shared facts
+(`config/facts.yaml`) whose value changed with the specs that assume them,
+and repo-wide grep hits (`file:line`) for old fact values and removed
+identifiers or string literals. It exits 0 — it is a checklist, not a gate.
+
+The PR body needs an `## Impact checked` section: each hit listed as
+*updated* or with the reason it stays. Changing a fact = edit
+`config/facts.yaml` and move the old value to `retired:`. The reviewer
+flags a PR with no such section or with a hit left unaddressed.
+
 ## Service specs (required)
 
 Every service has a spec in `specs/<id>.md` (standard: `specs/README.md`).
