@@ -74,6 +74,7 @@ type machineHold struct {
 // for the owner).
 type machineLease struct {
 	Holder     string    `json:"holder"`
+	Owner      string    `json:"owner,omitempty"` // multi-user Jarvis (card mu-4)
 	Capability string    `json:"capability,omitempty"`
 	VRAMMB     int64     `json:"vram_mb"`
 	Since      time.Time `json:"since"`

@@ -1,0 +1,421 @@
+{{ define "users.html" }}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS Users</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --fg: #c9d1d9;
+    --muted: #8b949e;
+    --border: #30363d;
+    --green: #3fb950;
+    --red: #f85149;
+    --yellow: #d29922;
+    --blue: #58a6ff;
+    --card: #161b22;
+    --card-hover: #1c2129;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    padding: 0;
+  }
+  .topbar {
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    position: sticky;
+    top: 0;
+    z-index: 100;
+  }
+  .topbar h1 { font-size: 1.1rem; font-weight: 600; }
+  .topbar .spacer { flex: 1; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 24px; }
+  .note {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--yellow);
+    border-radius: 8px;
+    padding: 12px 16px;
+    font-size: 0.9rem;
+    margin-bottom: 24px;
+  }
+  .note b { color: var(--yellow); }
+  .note.err { border-left-color: var(--red); }
+  .note.err b { color: var(--red); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px 20px;
+    margin-bottom: 24px;
+  }
+  .card h2 { font-size: 1rem; margin-bottom: 12px; }
+  .card h3 { font-size: 0.9rem; margin: 14px 0 8px; color: var(--blue); }
+  label {
+    display: block;
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin: 10px 0 4px;
+  }
+  input[type="text"], input[type="password"], select {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--fg);
+    padding: 8px 10px;
+    font-size: 0.9rem;
+  }
+  input:focus, select:focus { outline: none; border-color: var(--blue); }
+  .hint { color: var(--muted); font-size: 0.8rem; margin-top: 4px; }
+  .hint a { color: var(--blue); }
+  .row { display: flex; gap: 16px; }
+  .row > div { flex: 1; }
+  .btn {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--fg);
+    padding: 8px 16px;
+    font-size: 0.85rem;
+    cursor: pointer;
+    margin-top: 14px;
+  }
+  .btn:hover { background: var(--card-hover); }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  .btn-primary { border-color: var(--green); color: var(--green); }
+  .btn-primary:hover { background: rgba(63,184,80,0.1); }
+  table { width: 100%; border-collapse: collapse; }
+  th {
+    text-align: left;
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  td { padding: 8px; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+  tr:last-child td { border-bottom: none; }
+  .name { font-weight: 600; }
+  .meta { color: var(--muted); font-size: 0.8rem; }
+  .empty { color: var(--muted); font-size: 0.85rem; padding: 8px 0; }
+  .msg { margin-top: 10px; font-size: 0.85rem; min-height: 1.2em; }
+  .msg.ok { color: var(--green); }
+  .msg.err { color: var(--red); }
+  ul.checklist { list-style: none; margin: 8px 0; }
+  ul.checklist li {
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    margin-bottom: 6px;
+    font-size: 0.88rem;
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+  ul.checklist li.done { border-color: var(--green); }
+  ul.checklist input[type="checkbox"] { margin-top: 3px; }
+  ul.checklist a { color: var(--blue); }
+  .stepnum {
+    display: inline-block;
+    background: var(--blue);
+    color: var(--bg);
+    border-radius: 50%;
+    width: 22px; height: 22px;
+    text-align: center;
+    line-height: 22px;
+    font-size: 0.8rem;
+    font-weight: 700;
+    margin-right: 8px;
+  }
+  .invite {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    font-size: 0.85rem;
+    word-break: break-all;
+    margin: 8px 0;
+  }
+  .invite a { color: var(--blue); }
+  .status { font-size: 0.9rem; margin-top: 10px; }
+  .status.online { color: var(--green); }
+  .status.offline { color: var(--red); }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<div class="topbar">
+  <h1>Users</h1>
+</div>
+<div class="wrap">
+  <div class="note">
+    <b>&#128101; Multi-user.</b> Everyone Jarvis serves has a record here and,
+    optionally, their own Discord bot. The bot token you paste in step 3 goes
+    straight to the secrets store as <code>discord-bot-&lt;id&gt;</code> — it is
+    never logged, never echoed back, and cannot be read from this page.
+    <code>jarvis-chat</code> picks the record up within ~30 s and starts the bot.
+    Owner-only until the dashboard login (mu-9) lands.
+  </div>
+  {{if .LoadErr}}
+  <div class="note err">
+    <b>users.json unreadable.</b> {{.LoadErr}} — the list below is empty and
+    adding a user would refuse to touch the file.
+  </div>
+  {{end}}
+
+  <div class="card">
+    <h2>Users</h2>
+    {{if .Users}}
+    <table>
+      <thead>
+        <tr><th>Id</th><th>Name</th><th>Kind</th><th>Role</th><th>Bot</th><th>Added</th><th></th></tr>
+      </thead>
+      <tbody>
+      {{range .Users}}
+        <tr>
+          <td class="name">{{.ID}}</td>
+          <td>{{.DisplayName}}</td>
+          <td>{{.Kind}}</td>
+          <td>{{.Role}}</td>
+          <td>
+            {{if .BotSecret}}
+              <span class="meta">{{.BotSecret}}</span>
+              {{if .InviteURL}}&mdash; <a href="{{.InviteURL}}" target="_blank" rel="noopener">invite</a>{{end}}
+            {{else}}<span class="meta">no bot</span>{{end}}
+          </td>
+          <td class="meta">{{.CreatedAt}}</td>
+          <td>{{if .BotSecret}}<button class="btn" data-testid="{{.ID}}" style="margin:0;padding:4px 10px;font-size:0.75rem">Test</button>{{end}}</td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
+    <div class="status" id="list-status"></div>
+    {{else}}
+    <div class="empty">No users yet{{if .LoadErr}} (file unreadable){{else}} — add the first one below.{{end}}</div>
+    {{end}}
+  </div>
+
+  <div class="card" id="add-card">
+    <h2>Add a user</h2>
+    <form id="add-form">
+      <h3><span class="stepnum">1</span>Who</h3>
+      <div class="row">
+        <div>
+          <label for="display-name">Display name</label>
+          <input type="text" id="display-name" name="display_name" placeholder="e.g. Mia" required>
+        </div>
+        <div>
+          <label for="kind">Kind</label>
+          <select id="kind" name="kind">
+            <option value="human">human</option>
+            <option value="agent">agent</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="uid">User id (slug)</label>
+          <input type="text" id="uid" name="id" placeholder="auto from the name" pattern="[a-z][a-z0-9-]{1,23}">
+          <div class="hint">Lowercase slug, used everywhere as the owner value. Immutable once created.</div>
+        </div>
+        <div>
+          <label for="discord-user-id">Their Discord user id</label>
+          <input type="text" id="discord-user-id" name="discord_user_id" placeholder="digits only" required>
+          <div class="hint">In Discord: Settings &rarr; Advanced &rarr; Developer Mode on, then right-click
+            their name &rarr; <b>Copy User ID</b>. The bot only talks to this id.</div>
+        </div>
+      </div>
+
+      <h3><span class="stepnum">2</span>Discord Developer Portal — checklist</h3>
+      <ul class="checklist" id="checklist">
+        <li>
+          <input type="checkbox" id="c1">
+          <label for="c1" style="margin:0;text-transform:none;letter-spacing:0;font-size:0.88rem;color:var(--fg)">
+            Create the application: <a href="https://discord.com/developers/applications" target="_blank" rel="noopener">discord.com/developers/applications</a>
+            &rarr; <b>New Application</b> (name it after the person or bot).
+          </label>
+        </li>
+        <li>
+          <input type="checkbox" id="c2">
+          <label for="c2" style="margin:0;text-transform:none;letter-spacing:0;font-size:0.88rem;color:var(--fg)">
+            In your application, open the <b>Bot</b> tab and under
+            <b>Privileged Gateway Intents</b> turn on <b>MESSAGE CONTENT INTENT</b> —
+            without it the bot cannot read what people send it.
+          </label>
+        </li>
+        <li>
+          <input type="checkbox" id="c3">
+          <label for="c3" style="margin:0;text-transform:none;letter-spacing:0;font-size:0.88rem;color:var(--fg)">
+            Still on the <b>Bot</b> tab: <b>Reset Token</b> and copy the token
+            (Discord shows it only now — you paste it in step 3).
+          </label>
+        </li>
+        <li>
+          <input type="checkbox" id="c4">
+          <label for="c4" style="margin:0;text-transform:none;letter-spacing:0;font-size:0.88rem;color:var(--fg)">
+            Copy the <b>Application ID</b> from <b>General Information</b> —
+            that is the client id for step 3 and the invite URL in step 4.
+            <span class="hint" style="display:inline">The bot scope itself is carried by the invite URL this page generates; nothing to tick for it.</span>
+          </label>
+        </li>
+      </ul>
+
+      <h3><span class="stepnum">3</span>Credentials</h3>
+      <div class="row">
+        <div>
+          <label for="client-id">Application (client) id</label>
+          <input type="text" id="client-id" name="client_id" placeholder="digits only" required>
+          <div class="hint">Public — General Information &rarr; Application ID.</div>
+        </div>
+        <div>
+          <label for="token">Bot token</label>
+          <input type="password" id="token" name="token" autocomplete="new-password"
+                 placeholder="paste the token from step 2" required>
+          <div class="hint">Write-only: stored as <code>discord-bot-&lt;id&gt;</code> and dropped.
+            Never logged, never echoed, never in a URL.</div>
+        </div>
+      </div>
+
+      <button type="submit" class="btn btn-primary" id="add-btn">Create user</button>
+      <div class="msg" id="add-msg"></div>
+    </form>
+
+    <div id="step4" class="hidden">
+      <h3 style="margin-top:18px"><span class="stepnum">4</span>Invite and test</h3>
+      <div class="invite" id="invite-box"></div>
+      <div class="hint">Send this link (or the bot name) to the user. Jarvis starts their bot
+        automatically within ~30 s of the record being saved; the Test button checks the
+        token against Discord right now.</div>
+      <button class="btn" id="test-btn">Test bot</button>
+      <div class="status" id="test-status"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+
+  // Step 1: keep the slug in step with the display name until the owner
+  // types an id of their own.
+  let idDirty = false;
+  $("uid").addEventListener("input", () => { idDirty = true; });
+  $("display-name").addEventListener("input", () => {
+    if (idDirty) return;
+    const slug = $("display-name").value.toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24)
+      .replace(/-+$/g, "");
+    $("uid").value = slug;
+  });
+
+  // Step 2: mark checklist items done.
+  document.querySelectorAll("#checklist input[type=checkbox]").forEach((cb) => {
+    cb.addEventListener("change", () => cb.closest("li").classList.toggle("done", cb.checked));
+  });
+
+  function msg(el, text, ok) {
+    el.textContent = text;
+    el.className = "msg " + (ok ? "ok" : "err");
+  }
+
+  // Step 3 submit: the token travels in this POST body only.
+  $("add-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("add-btn");
+    btn.disabled = true;
+    const body = {
+      display_name: $("display-name").value.trim(),
+      kind: $("kind").value,
+      id: $("uid").value.trim(),
+      discord_user_id: $("discord-user-id").value.trim(),
+      client_id: $("client-id").value.trim(),
+      token: $("token").value,
+    };
+    try {
+      const res = await fetch("/api/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.ok) {
+        $("token").value = "";
+        $("add-form").classList.add("hidden");
+        const box = $("invite-box");
+        box.textContent = "";
+        const a = document.createElement("a");
+        a.href = data.invite_url;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = data.invite_url;
+        box.appendChild(a);
+        $("step4").classList.remove("hidden");
+        $("step4").dataset.userId = data.id;
+        msg($("add-msg"), 'Created "' + data.id + '" (bot secret ' + data.secret + ").", true);
+      } else {
+        let detail = res.statusText;
+        try { detail = (await res.text()) || detail; } catch (err) {}
+        msg($("add-msg"), detail, false);
+      }
+    } catch (err) {
+      msg($("add-msg"), String(err), false);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Test: POST /api/users/<id>/test, render online/offline. Used by the
+  // step-4 button and the per-row buttons.
+  async function testBot(id, statusEl) {
+    statusEl.className = "status";
+    statusEl.textContent = "Testing " + id + "…";
+    try {
+      const res = await fetch("/api/users/" + encodeURIComponent(id) + "/test", { method: "POST" });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        statusEl.className = "status offline";
+        statusEl.textContent = "Test failed: " + res.statusText;
+        return;
+      }
+      if (data.online) {
+        statusEl.className = "status online";
+        statusEl.textContent = "● online — " + (data.global_name || data.username || "bot") +
+          " (" + (data.username || "?") + ")";
+      } else {
+        statusEl.className = "status offline";
+        statusEl.textContent = "● offline — " + (data.reason || ("HTTP " + (data.status || "?")));
+      }
+    } catch (err) {
+      statusEl.className = "status offline";
+      statusEl.textContent = "Test failed: " + String(err);
+    }
+  }
+
+  $("test-btn").addEventListener("click", () => {
+    const id = $("step4").dataset.userId;
+    if (id) testBot(id, $("test-status"));
+  });
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-testid]");
+    if (btn) testBot(btn.dataset.testid, $("list-status"));
+  });
+})();
+</script>
+</body>
+</html>
+{{ end }}

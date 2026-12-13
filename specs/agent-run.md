@@ -214,3 +214,5 @@ the release (or the fallback note if the CLI failed).
   job. Notes written inside a tree are only safe because release copies
   them back first — a `--force` release without copy-back would lose
   them.
+
+- **Failed round is parked, not failed (eq-3).** When the error queue is enabled, a round that ends Failed is reported and its job reads `waiting` (error-fix) instead of `failed`, so the loop's "failed → pause auto" check no longer triggers for it; the fix job (tag `error-fix`) runs next and Resolve returns the job to ready, or fails it if the fix fails or times out.

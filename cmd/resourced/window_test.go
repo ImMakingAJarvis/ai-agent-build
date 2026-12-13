@@ -241,7 +241,7 @@ func newTestWindowController(t *testing.T, swap SwapRunner, w *world, pub Publis
 			w.revoked = append(w.revoked, append([]string{}, caps...))
 			return nil
 		},
-		func(mb int64) (resources.Lease, bool) { return w.ledger.SetVoiceLease(mb) },
+		func(mb int64, owner string) (resources.Lease, bool) { return w.ledger.SetVoiceLease(mb, owner) },
 		func() (resources.Lease, bool) { return w.ledger.ClearVoiceLease() },
 		pub,
 		prometheus.NewRegistry(),
@@ -707,7 +707,7 @@ func TestAcquireForVoice(t *testing.T) {
 	pub := &fakePub{}
 	w := &world{}
 	wc := newTestWindowController(t, swap, w, pub)
-	if err := wc.AcquireForVoice(ctx, "voice call session"); err != nil {
+	if err := wc.AcquireForVoice(ctx, "voice call session", "nathan"); err != nil {
 		t.Fatalf("AcquireForVoice: %v", err)
 	}
 	if swap.openVoiceCalls != 1 || !swap.open || len(swap.forCaps) != 1 || swap.forCaps[0] != "voice" {
@@ -730,7 +730,7 @@ func TestAcquireForVoice(t *testing.T) {
 	// Steady state: open for voice, brain down → no new call, no new event
 	// (the lease is already in the ledger — the re-assert is a no-op).
 	wc.brainUp = func(context.Context) bool { return false }
-	if err := wc.AcquireForVoice(ctx, "voice call session (re-check)"); err != nil {
+	if err := wc.AcquireForVoice(ctx, "voice call session (re-check)", "nathan"); err != nil {
 		t.Fatalf("steady state: %v", err)
 	}
 	if swap.openVoiceCalls != 1 || len(pub.keys()) != 2 {
@@ -744,7 +744,7 @@ func TestAcquireForVoice(t *testing.T) {
 	pubGame := &fakePub{}
 	wGame := &world{}
 	wcGame := newTestWindowController(t, swapGame, wGame, pubGame)
-	if err := wcGame.AcquireForVoice(ctx, "voice call session"); err == nil {
+	if err := wcGame.AcquireForVoice(ctx, "voice call session", "nathan"); err == nil {
 		t.Fatal("a game owns the 4090 — the call must be refused, not converted")
 	}
 	if !swapGame.open || swapGame.forCaps[0] != "game" || swapGame.openVoiceCalls != 0 ||
@@ -758,7 +758,7 @@ func TestAcquireForVoice(t *testing.T) {
 	swap3 := &fakeSwap{failOpenVoice: errors.New("round running")}
 	pub3 := &fakePub{}
 	wc3 := newTestWindowController(t, swap3, &world{}, pub3)
-	if err := wc3.AcquireForVoice(ctx, "voice call session"); err == nil {
+	if err := wc3.AcquireForVoice(ctx, "voice call session", "nathan"); err == nil {
 		t.Fatal("a failed jarvis-swap must return its error")
 	}
 	if got := pub3.keys(); len(got) != 0 {
@@ -794,7 +794,7 @@ func TestVoicePreemptsCapabilityWindow(t *testing.T) {
 		return ls
 	}
 
-	if err := wc.AcquireForVoice(ctx, "voice call session"); err != nil {
+	if err := wc.AcquireForVoice(ctx, "voice call session", "nathan"); err != nil {
 		t.Fatalf("preempting a photo window must succeed: %v", err)
 	}
 	if got := w.lastRevoked(); len(got) != 1 || got[0] != "image.generate" {
@@ -827,7 +827,7 @@ func TestGameStartEndsCall(t *testing.T) {
 		w := &world{}
 		var asked []string
 		wc := newTestWindowController(t, swap, w, pub) // wires the in-memory ledger
-		_, _ = w.ledger.SetVoiceLease(17500)           // the call's GPU lease
+		_, _ = w.ledger.SetVoiceLease(17500, "nathan") // the call's GPU lease
 		wc.callEndGrace = 3 * time.Second
 		wc.callEndPoll = 10 * time.Millisecond
 		wc.endCall = func(context.Context, string) error {
@@ -905,7 +905,7 @@ func TestVoicePreemptsRoundByYieldAsk(t *testing.T) {
 		return nil
 	}
 
-	if err := wc.AcquireForVoice(ctx, "voice call session"); err != nil {
+	if err := wc.AcquireForVoice(ctx, "voice call session", "nathan"); err != nil {
 		t.Fatalf("the round is cut and the window opens: %v", err)
 	}
 	if len(asks) != 1 || asks[0] != "chat-123" {
@@ -990,7 +990,7 @@ func TestReleaseFromVoice(t *testing.T) {
 	pub4 := &fakePub{}
 	w4 := &world{}
 	wc4 := newTestWindowController(t, swap4, w4, pub4)
-	if err := wc4.AcquireForVoice(ctx, "voice call session"); err != nil {
+	if err := wc4.AcquireForVoice(ctx, "voice call session", "nathan"); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 	if err := wc4.ReleaseFromVoice(ctx, "voice call ended (lease)"); err != nil {
@@ -1013,7 +1013,7 @@ func TestCloseWindowDropsVoiceLease(t *testing.T) {
 	pub := &fakePub{}
 	w := &world{}
 	wc := newTestWindowController(t, swap, w, pub)
-	if err := wc.AcquireForVoice(ctx, "voice call session"); err != nil {
+	if err := wc.AcquireForVoice(ctx, "voice call session", "nathan"); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 	if err := wc.closeWindow(ctx, "drained", "voice"); err != nil {

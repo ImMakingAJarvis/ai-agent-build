@@ -12,6 +12,9 @@ This doc is the design. The mechanics live in `scripts/voice_service.py`
 `cmd/resourced` (`POST/DELETE /window/voice`); the runbook for a live
 test is at the bottom.
 
+The LiveKit Agents voice loop (real-time VAD/turn detection + tools, no
+GPU swap) is a separate path: docs/livekit-voice.md.
+
 ## The pieces
 
 - **Session owner** = the `jarvis-voice` container. It hears every

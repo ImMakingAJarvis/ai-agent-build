@@ -39,6 +39,9 @@ type JobRecord struct {
 	Driver  string `json:"driver,omitempty"`
 	PRURL   string `json:"pr_url,omitempty"`
 	Summary string `json:"summary,omitempty"`
+	// Owner is the user the agent job belonged to (mu-3); empty on records
+	// written before the field existed — readers fall back to nathan.
+	Owner string `json:"owner,omitempty"`
 }
 
 // History records job lifecycle events to a JSONL file.
