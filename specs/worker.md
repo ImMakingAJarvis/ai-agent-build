@@ -30,7 +30,14 @@ The raw-queue consumer. Priority order voice > fix > image > coding >
 background (the highest non-empty queue is always unpaused). Text jobs
 run on the model `pickModel` chooses; `image` messages become photo-tagged
 agent jobs; `plan_epic`/`replan_epic` jobs run the Plan → Decompose →
-Review pipeline (`prompts/`, `config/models.yaml`) and deliver to Plane.
+Review pipeline (`prompts/`, `config/models.yaml`) and deliver **into the
+job store** (pf-5): `planworker.Deliverer` ingests one job per planned
+task — its executor, its acceptance check, its `depends_on` mapped from
+the plan's task ids to the sibling job ids, the epic record as parent and
+root — and publishes one `task.submitted` loop event per task for the
+listener to mirror. It writes no Plane items of its own; a plan job whose
+instructions parse (`planworker.Parse`, which needs a model) is the only
+thing diverted to the handler, so a store-only job never reaches it.
 Planning chat on a local engine is pinned to the reserved chat slot
 (`CHAT_SLOT_ID`, default 1) via `planworker.ClientEngine` →
 `models.Client.ChatSlot` — the work slot stays clear for the build

@@ -252,6 +252,14 @@ const TagReview = "review"
 // round follows.
 const TagReviewFix = "review-fix"
 
+// TagEpicRecord marks a job that is the store-side record of a Plane epic
+// (pf-5, docs/plane-to-queue.md): the plan's task jobs carry it as their
+// parent and root, and the job→item map mirrors it to the epic's work
+// item. It is not work — whoever files one holds it (Store.Hold) so the
+// runner never claims it, while it stays visible on the dashboard as the
+// epic's entry.
+const TagEpicRecord = "epic-record"
+
 // HasTag reports whether the spec carries tag.
 func (sp Spec) HasTag(tag string) bool {
 	for _, t := range sp.Tags {

@@ -41,6 +41,12 @@ func (f *fakePlane) handler() http.Handler {
 			f.order = append(f.order, "states")
 			f.mu.Unlock()
 			json.NewEncoder(w).Encode([]map[string]any{
+				// The states the mirror opens items in (pf-5): a real
+				// board has the standard set; the fake used to answer
+				// only these three, so resolving "Plan review" failed
+				// and the bounded retry burned minutes.
+				{"id": "st-planning", "name": "Planning", "group": "started", "sequence": 3},
+				{"id": "st-planreview", "name": "Plan review", "group": "started", "sequence": 3},
 				{"id": "st-inprogress", "name": "In Progress", "group": "started", "sequence": 4},
 				{"id": "st-done", "name": "Done", "group": "completed", "sequence": 6},
 				{"id": "st-blocked", "name": "Blocked", "group": "cancelled", "sequence": 7},
@@ -140,6 +146,10 @@ func newTestSyncer(t *testing.T) (*Syncer, *fakePlane) {
 		Project:  "proj-1",
 		EpicItem: "epic-1",
 		MapPath:  filepath.Join(t.TempDir(), "map.json"),
+		// A failed plane call retries with a real backoff; these tests
+		// are about the happy path, so the pauses are recorded, not
+		// waited out (the backoff itself has its own test).
+		Sleep: func(time.Duration) {},
 	}), fake
 }
 
@@ -229,8 +239,15 @@ func TestApplyTaskSubmittedCreatesItem(t *testing.T) {
 	if created["parent"] != "epic-1" {
 		t.Errorf("parent = %v, want Config.EpicItem %q", created["parent"], "epic-1")
 	}
-	if created["description_html"] != "because the card says so" {
-		t.Errorf("description_html = %v, want the payload summary", created["description_html"])
+	// The summary, then the loop-guard marker (pf-5): every mirrored
+	// item carries its internal job id, so plane-bridge can skip the
+	// webhooks its own writes cause.
+	desc, _ := created["description_html"].(string)
+	if !strings.HasPrefix(desc, "because the card says so") {
+		t.Errorf("description_html = %v, want it to start with the payload summary", created["description_html"])
+	}
+	if !strings.HasSuffix(desc, queue.JobMarker("job-1")) {
+		t.Errorf("description_html = %v, want it to end with %q", created["description_html"], queue.JobMarker("job-1"))
 	}
 
 	// The mapping is recorded in the map on disk, not only in memory.
@@ -298,6 +315,9 @@ func TestMapSaveLoadRoundTrip(t *testing.T) {
 	in := &Map{
 		Items:   map[string]string{"job-1": "wi-1", "job-2": "wi-2"},
 		Applied: map[string][]string{"job-1": {"ev-1", "ev-2"}, "job-2": {"ev-3"}},
+		// The per-job project (pf-5): an epic record's item lives in the
+		// project its own mirror scaffolded, not the default one.
+		Projects: map[string]string{"job-2": "EPIC-2"},
 	}
 	if err := in.Save(path); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -437,6 +457,16 @@ func flakyCreateServer(t *testing.T, fails, status int, ra string) (*httptest.Se
 	var mu sync.Mutex
 	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The state lookup an item's initial state needs (pf-5): it
+		// always answers, so only the create is flaky and the attempt
+		// count below stays about the create.
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/states/") {
+			json.NewEncoder(w).Encode([]map[string]any{
+				{"id": "st-planning", "name": "Planning", "group": "started", "sequence": 3},
+				{"id": "st-planreview", "name": "Plan review", "group": "started", "sequence": 3},
+			})
+			return
+		}
 		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/work-items/") {
 			http.NotFound(w, r)
 			return

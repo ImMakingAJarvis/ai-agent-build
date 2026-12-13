@@ -139,25 +139,32 @@ event**. No LLM round:
 
 | job | id | what it is |
 | --- | --- | --- |
-| epic record | `epic-<slug>-<unix>` | the board's epic. Instructions are the plan's own text; the spec carries the project name and identifier the mirror should use. |
-| plan job | `plan-<slug>-<unix>` | the planning run. Instructions are the `planworker.Job` JSON (trigger `plan_epic`, `store_id`, board, item = the epic, `model_id`). |
+| epic record | `epic-<slug>-<unix>` | the board's epic: ingested, tagged `epic-record` and **held** so the runner never claims it. Instructions are the plan's own text. |
+| plan job | `plan-<slug>-<unix>` | the planning run. Instructions are the `planworker.Job` JSON (trigger `plan_epic`, `store_id`, `epic_job`, item = the epic's title and the plan's text, `model_id`). `board` stays empty: the project and the epic item do not exist yet — the mirror creates them. |
 
-The planner is `settings.default_planner` (pf-1, `<dataDir>/settings.json`)
-— never hardcoded. The dashboard publishes `task.submitted` for the
-**epic record** (`payload.epic: true`, `payload.project`), and that one
-event is what makes the board side happen.
+The planner and the effort are `settings.default_planner` /
+`settings.planner_effort` (pf-1, `<dataDir>/settings.json`) — never
+hardcoded. The plan's text rides in the prompt capped at 64 KB (the
+planner has no file access; the file on disk keeps all of it). The
+dashboard publishes `task.submitted` for the **epic record**
+(`payload.epic_record: true`, `payload.project.name`), and that one event
+is what makes the board side happen. The project identifier is not
+chosen by the sender: `planeepic.EnsureProjectFor` derives it from the
+name and de-collides it. A publish failure answers 502 and parks the plan
+job — nothing is queued against an epic the board never saw.
 
 ### Mirror (plane-sync)
 
 plane-sync already consumes `plane.sync` (bound `loop.events.#`). Its
 `task.submitted` handler grows two shapes:
 
-- **epic record** (`payload.epic`) — `planeepic.EnsureProject` (find by
-  name or identifier, else create), `EnsureBoard` (the standard states,
-  the epic label), `EnsureMembers`, then the epic work item (label
-  `epic`, state Planning). The project id comes from the payload's
-  identifier and is cached; that epic's items go there, not to
-  `PLANE_PROJECT`.
+- **epic record** (`payload.epic_record`) — `planeepic.EnsureProjectFor`
+  (find by name or wanted identifier, else create), `EnsureBoard` (the
+  standard states, the epic label), `EnsureAllMembers` (best effort — a
+  failure is logged, the item is still created), then the epic work item
+  (label `epic`, created in `Planning`; `payload.state` is ignored). The
+  job → project mapping is recorded next to the job → item one, so that
+  epic's lifecycle writes name its own project, not `PLANE_PROJECT`.
 - **task job** — a sub-item of the epic: `parent` = the item mapped to
   `payload.parent_job` (the epic record's job id), else the old
   `payload.epic`, else `PLANE_EPIC_ITEM`. Initial state from
@@ -179,9 +186,9 @@ mirror happen:
   same numbering, `want_model` = the executor the policy chose
   (validated against the registry, as before); the instructions carry the
   acceptance check and the task's files.
-- then `task.submitted` on `loop.events` (title, summary,
-  `parent_job` = the epic record, `project` identifier), which plane-sync
-  turns into the sub-item.
+- then `task.submitted` on `loop.events` (title, summary = the card text,
+  `parent_job` = the epic record), which plane-sync turns into the
+  sub-item.
 
 Ingest-first means the store entry exists before the board does: a Plane
 outage delays the mirror, never the work.

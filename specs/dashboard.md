@@ -99,13 +99,26 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   the AMQP dead letters in the Dead Letters section, with requeue/drop
   buttons), `/api/improvements/{id}/decide` (the improve-loop approval
   decision; approve auto-schedules the planning job),
+  `POST /api/plans` (pf-5, internal-first epics: stores the file under
+  `<dataDir>/plans/<plan-id>/`, then files it **without a model round** —
+  it ingests two jobs (`epic-<slug>-<stamp>`, tagged `epic-record` and
+  held so the runner never claims it, and `plan-<slug>-<stamp>`, whose
+  instructions are the `planworker.Job` JSON the worker's plan handler
+  parses), publishes the epic record's `task.submitted` on `loop.events`
+  — the listener turns that into the Plane project and its epic item —
+  and puts the plan job at the front of the background queue. The planner
+  and the effort are `default_planner` / `planner_effort` from
+  `/api/settings`. A publish failure answers 502 and parks the plan
+  job (never queued for a loop that would run the JSON as an agent round);
+  the plan's text is carried into the prompt capped at 64 KB, the file on
+  disk keeps all of it),
   `/api/settings` (pf-1, plan-flow upgrades: `GET` returns the
   plan-flow defaults `<dataDir>/settings.json` — the `internal/settings`
   package defaults when the file is missing; `PUT` validates the body
   against the model registry, saves and returns the saved document, 400
-  with the validation error otherwise). The defaults the upload recipe
-  (pf-3) and the executor policy (pf-4) read later live here; the job
-  store is the truth, Plane is never consulted. The error queue keys
+  with the validation error otherwise). The plan upload (pf-5) and the
+  executor policy (pf-4) read their defaults from here; the job store is
+  the truth, Plane is never consulted. The error queue keys
   (eq-1) are `error_fixer` (default `claude-opus-5-5`),
   `error_wait_minutes` (default 120, 5-1440) and `error_queue_enabled`
   (default true); keys a `PUT` omits keep their defaults.

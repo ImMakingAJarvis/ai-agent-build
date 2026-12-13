@@ -42,6 +42,18 @@ comments to the job's message log, `cancel` parks it — idempotently,
 deduped on the stable job id `plane-<trigger>-<item>`. With no
 `RABBITMQ_URL` both legs stay off and the loop runs unchanged.
 
+Producers of `task.submitted` beyond loopd itself (pf-5,
+docs/plane-to-queue.md): the dashboard's plan upload publishes one for
+the **epic record** it ingests (payload `epic_record: true` plus
+`project.name`, so the listener scaffolds the epic's own Plane project),
+and the plan deliverer inside the worker (`internal/planworker`)
+publishes one per planned task, keyed by the job it ingested, with
+`parent_job` naming the epic record. Both land on the same durable
+queue the listener consumes; loopd is not in that path. The mirror's
+writes come back as webhooks and plane-bridge's loop guard skips them
+(item in the job→item map, or a `jarvis-job:` marker in the
+description).
+
 Ownership of Plane run cards (BOX-14): task-runner executes `run_task`
 cards. The planein consumer only turns the schedule event into a location
 lane message plus a store entry `plane-run_task-<item>`; that entry is

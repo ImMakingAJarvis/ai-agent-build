@@ -36,13 +36,29 @@ UI-side moves — a card in Planning, approve to Ready, Blocked, comments
 Keeps `plan:`/`model:`/`run:` labels in step with `config/models.yaml`
 and posts fit-check comments.
 
-Echo guard, three layers, so the loop's own writes never feed back: the
+Echo guard, four layers, so the loop's own writes never feed back: the
 bridge drops webhooks authored by the bot (`isBot`), skips comments
 carrying the shared `plane-sync: ` prefix (`planetask.CommentPrefix`),
-and the planein consumer dedupes on the stable job id
+skips items the outward listener mirrored from an internal job
+(`internal/bridge/mirror.go`, pf-5 — see the loop guard below), and the
+planein consumer dedupes on the stable job id
 `plane-<trigger>-<item>`. A broker outage is non-fatal: publishes
 retry, the connection is watched, and the catch-up sync republishes the
 board effects missed while the bridge was down.
+
+Loop guard (pf-5, docs/plane-to-queue.md): the job store is the source of
+truth and `internal/plane-sync` mirrors internal jobs onto Plane, so
+every mirrored write comes back as a webhook. `evaluate` skips an item
+that is either (a) a value in the listener's job→item map
+(`BRIDGE_MIRROR_MAP`, default `$PLANE_SYNC_MAP`, then
+`~/.local/share/jarvis/plane-sync/map.json`; re-read when its mtime
+changes, so no restart is needed) or (b) carrying the `jarvis-job: <id>`
+marker in its description (`queue.JobMarkerPrefix`, which still holds
+when the map is missing or rebuilt). A hand-made card — no map entry, no
+marker — keeps today's path: Ready + a model assignee becomes an internal
+job. A missing map file is the normal first state and is not logged; a
+map that exists but cannot be read or parsed is logged once and the
+bridge runs on the marker check alone.
 
 Plane is a view and assignment UI, not the source of truth (ELR-69,
 2026-11-30): the local job store is. Inbound (assign, move to Ready)
@@ -90,6 +106,9 @@ other way round).
   label sync only sees a merged executor once that tree is fresh).
 - `JARVIS_BOARD_OUTBOX` (default `$JARVIS_DATA_DIR/board-outbox`);
   `BRIDGE_OUTBOX_SYNC=0` turns the syncer off.
+- `BRIDGE_MIRROR_MAP` (pf-5 loop guard): the job→item map the listener
+  keeps; defaults to `$PLANE_SYNC_MAP`, then
+  `$JARVIS_DATA_DIR/plane-sync/map.json`. The bridge reads it read-only.
 - Board-label sync starts after the startup catch-up or after 2 min, whichever comes first (BOX-11: the catch-up can sit in Plane rate-limit backoff for hours and starved the sync). The sync itself is rate-limited across ~26 projects and takes minutes, not 15 s.
 - `plane-epic create` adds a project to `PLANE_PROJECTS` and restarts it.
 
@@ -129,6 +148,10 @@ other way round).
 - Silent 400 on every webhook: payload shape assumed wrong (2026-10-31).
 - Kept dead publishers after a broker restart (fixed 2026-11-06, PR #173).
 - Plane rate limits (429) on bulk calls — the client backs off.
+- A mirrored item re-entering the trigger check would queue a second job
+  for work the store already holds (pf-5 loop guard): the map read is
+  non-fatal, the `jarvis-job:` description marker is the second signal,
+  and a hand-made card is never skipped.
 - Read only the first page of a project's labels and states: a
   `plan:`/`model:` label past page 1 was dropped from cards ("no model:
   label on the card") and the label sync re-created it every 15 s (HTTP
