@@ -43,13 +43,17 @@ one local worker at a time.
 
 ## Jobs
 
+Drivers (Nathan, 2026-12-12): every card runs on the local model
+unless it benchmarks, restarts or swaps out the brain; those stay on
+Sonnet, with the reason in the card heading.
+
 | id | driver | depends | what |
 |---|---|---|---|
 | lw-1 | sonnet | mu-7 | persist the slot count mu-7 picked; loopd slots + chat slot |
 | lw-2 | – | – | replaced by lw-4 (skipped 2026-12-12) |
 | lw-3 | – | – | replaced by lw-6 (skipped 2026-12-12) |
-| lw-4 | sonnet | lw-1 | dispatcher runs up to `local_workers` local rounds, each with a slot lease |
-| lw-5 | sonnet | lw-4 | worker switch on the queue page + throughput panel + auto guard |
+| lw-4 | local | lw-1 | dispatcher runs up to `local_workers` local rounds, each with a slot lease |
+| lw-5 | local | lw-4 | worker switch on the queue page + throughput panel + auto guard |
 | lw-6 | sonnet | lw-5 | live check: 1 vs 2 workers, set the default from the numbers |
 
 Every card: read the spec of each service you touch first (`specs/`),
@@ -59,7 +63,7 @@ or a chat reply is in flight (check `strata status` "In flight 0").
 
 ---
 
-### lw-1 — persist the slot count (driver: sonnet)
+### lw-1 — persist the slot count (driver: sonnet — queued before the local-first rule, already run)
 
 Read mu-7's result (`docs/engine-choice.md`, "Strata parallelism", and
 the mu-7 job summary). If it recommends 3 or more slots:
@@ -75,7 +79,7 @@ then report "not worth it" and skip).
 Check: `go test ./specs/ ./cmd/loopd/...`; after deploy, `strata status
 --json` shows `slots_effective` = n.
 
-### lw-4 — more than one local round at a time, capped (driver: sonnet)
+### lw-4 — more than one local round at a time, capped (driver: local)
 
 Implement `docs/agent-lanes.md` step 3 for the local lane:
 - New setting `local_workers` in `<jobs>/settings/local_workers` (int,
@@ -105,7 +109,7 @@ Implement `docs/agent-lanes.md` step 3 for the local lane:
 Specs: agent-run, jarvis-jobs, resourced, dashboard.
 Check: `go test ./...`; `bash -n scripts/agent-run`.
 
-### lw-5 — switch, throughput panel, auto guard (driver: sonnet)
+### lw-5 — switch, throughput panel, auto guard (driver: local)
 
 - Dashboard queue page: "Local workers" switch (1 / 2 / … up to build
   slots) calling `/api/local-workers`; shows how many run now.
@@ -125,7 +129,7 @@ Check: `go test ./...`; `bash -n scripts/agent-run`.
 Specs: dashboard (+ whichever service runs the guard).
 Check: `go test ./...`; after deploy the switch and panel show.
 
-### lw-6 — live check, pick the default (driver: sonnet)
+### lw-6 — live check, pick the default (driver: sonnet — it benchmarks the brain (1 vs 2 local workers))
 
 On the box: run 4 small local jobs (doc-only changes in a scratch
 branch) with `local_workers` 1, then the same 4 with 2, sending a

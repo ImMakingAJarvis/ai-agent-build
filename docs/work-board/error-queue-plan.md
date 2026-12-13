@@ -48,6 +48,10 @@ within 1 h attaches to the open fix instead of making a new one.
 
 ## Jobs
 
+Drivers (Nathan, 2026-12-12): every card runs on the local model
+unless it benchmarks, restarts or swaps out the brain; those stay on
+Sonnet, with the reason in the card heading.
+
 | id | driver | depends | what |
 |---|---|---|---|
 | eq-1 | sonnet | pf-1 | `internal/errq`: report, fix job, wait/resume/timeout, loop guards |
@@ -63,7 +67,7 @@ redact `Authorization`, keys and `.env` values from log tails.
 
 ---
 
-### eq-1 — the error queue core (driver: sonnet)
+### eq-1 — the error queue core (driver: sonnet — queued before the local-first rule, already run)
 
 Files: new `internal/errq/errq.go`, `errq_test.go`, `internal/agentjob`
 (only what is needed: a `TagErrorFix` constant, a way to put a job into
@@ -108,7 +112,7 @@ func Sweep(store *agentjob.Store, now time.Time) error // fails waiters past the
   past deadline; disabled → no-op; redaction of `Authorization: Bearer x`.
 Check: `go test ./internal/errq/ ./internal/agentjob/ ./specs/`.
 
-### eq-2 — settings
+### eq-2 — settings (driver: local)
 
 Files: `internal/settings` (+ test), `internal/dashboard/templates/settings.html`,
 `specs/dashboard.md`.
@@ -120,7 +124,7 @@ drivers), a minutes box and an on/off checkbox. Tests for defaults and
 validation.
 Check: `go test ./internal/settings/ ./internal/dashboard/`.
 
-### eq-3 — producers + transient retry (driver: sonnet)
+### eq-3 — producers + transient retry (driver: sonnet — queued before the local-first rule, already run)
 
 Call `errq.Submit` where work fails today, then let the waiting state do
 the rest:
@@ -141,7 +145,7 @@ Tests per producer with a fake store (report submitted once, transient
 retry succeeds without a report).
 Check: `go test ./...`.
 
-### eq-4 — "Errors" page + notices (driver: sonnet)
+### eq-4 — "Errors" page + notices (driver: sonnet — queued before the local-first rule, already run)
 
 Dashboard `/errors`: open reports (fingerprint, source job, first seen,
 count, fix job + status, waiters, deadline), and the last 50 resolved.
@@ -150,7 +154,7 @@ in <job>: <first line> — Opus is on it (fix-…), <job> waits up to 2 h")
 and on resolution (fixed → resumed / failed / timed out).
 Check: `go test ./internal/dashboard/ ./specs/`.
 
-### eq-5 — end-to-end (driver: sonnet)
+### eq-5 — end-to-end (driver: sonnet — it restarts the engine during the test)
 
 On the box: queue a throwaway job that fails on purpose (reads a file
 that does not exist, tagged so it is easy to clean up). Confirm: a fix

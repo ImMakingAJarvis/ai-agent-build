@@ -60,13 +60,17 @@ runs an impact check.
 
 ## Jobs
 
+Drivers (Nathan, 2026-12-12): every card runs on the local model
+unless it benchmarks, restarts or swaps out the brain; those stay on
+Sonnet, with the reason in the card heading.
+
 | id | driver | depends | what |
 |---|---|---|---|
 | fc-1 | sonnet | - | facts.yaml + internal/facts |
 | fc-2 | sonnet | fc-1 | `assumes` field, map fact nodes |
 | fc-3 | sonnet | fc-1 | drift test (with starting allowlist) |
 | fc-4 | sonnet | fc-1 | jarvis-impact + PR rule in CLAUDE.md/review prompt |
-| fc-5 | sonnet | fc-2,fc-3 | cleanup: stale refs, code reads facts, backfill assumes, empty the allowlist |
+| fc-5 | local | fc-2,fc-3 | cleanup: stale refs, code reads facts, backfill assumes, empty the allowlist |
 
 Every card: read the spec of each service you touch first (`specs/`),
 update specs in the same PR, `go test ./...` passes, one PR per card.
@@ -75,7 +79,7 @@ never keys.
 
 ---
 
-### fc-1 — facts file and package (driver: sonnet)
+### fc-1 — facts file and package (driver: sonnet — queued before the local-first rule, already run)
 
 Files: `config/facts.yaml` (content as in Design, values checked against
 the live system: `strata status --json` for slots, `config/runtime.yaml`
@@ -91,7 +95,7 @@ document under an existing spec if the template has no fit) and list
 it in `docs/` as the place to change shared values.
 Check: `go test ./internal/facts/ ./specs/`.
 
-### fc-2 — `assumes` and the map (driver: sonnet)
+### fc-2 — `assumes` and the map (driver: sonnet — queued before the local-first rule, already run)
 
 Files: `specs/README.md` (document `assumes`), `specs/_template.md`,
 the spec parser (`specs/*_test.go` / wherever front matter is parsed for
@@ -105,7 +109,7 @@ executor.local).
 Check: `go test ./specs/ ./internal/dashboard/`; open `/map` after
 deploy and see the fact nodes.
 
-### fc-3 — drift test (driver: sonnet)
+### fc-3 — drift test (driver: sonnet — queued before the local-first rule, already run)
 
 New `specs/facts_drift_test.go` implementing checks 1–4 from Design
 over `git ls-files` (skip binaries, `vendor/`, `.git`). Today there are
@@ -117,7 +121,7 @@ add brain.model to specs/<id>.md assumes").
 Check: `go test ./specs/`; add a temp file containing `qwen3.8-27b`
 locally and see it fail, then remove it.
 
-### fc-4 — jarvis-impact and the PR rule (driver: sonnet)
+### fc-4 — jarvis-impact and the PR rule (driver: sonnet — queued before the local-first rule, already run)
 
 Files: `cmd/jarvis-impact/main.go` (+ test), spec `specs/jarvis-impact.md`,
 install line wherever other CLIs are installed (follow `jarvis-kanban`),
@@ -130,7 +134,7 @@ specs; grep hits for changed fact values and removed string literals
 (≥ 6 chars, max 50 hits, file:line). Tests with a temp git repo.
 Check: `go test ./cmd/jarvis-impact/ ./specs/`; run it on this branch.
 
-### fc-5 — cleanup (driver: sonnet)
+### fc-5 — cleanup (driver: local)
 
 Work through `config/facts-drift-allow.txt` until it is empty and
 delete it: replace stale `qwen3.8-27b` references (docs, prompts,
