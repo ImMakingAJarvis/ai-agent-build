@@ -1,0 +1,16 @@
+# LiveKit server config (card livekit-3). Keys are NOT here: the server
+# reads LIVEKIT_KEYS="key:secret" from the environment (~/.config/jarvis/
+# local.env, mounted as the service's env_file) — compose interpolates
+# ${VARS} from the shell/.env only, never from env_file.
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  use_external_ip: false
+  # No node_ip: livekit-server does NOT expand ${VAR} in this file (it
+  # parses the literal as an IP and refuses to start — tested 2026-12-12),
+  # and the LAN IP cannot be hardcoded here without a per-box edit.
+  # Until a later card sets it, the server advertises its container IP.
+logging:
+  level: info
