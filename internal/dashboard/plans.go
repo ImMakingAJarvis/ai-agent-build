@@ -330,24 +330,24 @@ Plan file: %s
 
    plane-epic prints the planning card's display id (<IDENT>-1) and adds
    every workspace member to the project.
-3. Put the whole plan into that card, assign the Qwen worker, and move
-   the card to Planning. Planning plus that assignee is what schedules
-   the planning job. jarvis-bot2 is qwen3.8-27b, the local model.
+3. Put the whole plan into that card, assign the planner, and move the
+   card to Planning. Planning plus that assignee is what schedules the
+   planning job. The default planner is Opus (opus-bot, claude-opus-5-5 —
+   Nathan, 2026-12-12); do not assign jarvis-bot2 to plan.
 
        jarvis-board describe <IDENT>-1 < %s
-       jarvis-board assign <IDENT>-1 jarvis-bot2@nathan.homes
+       jarvis-board assign <IDENT>-1 opus-bot@nathan.homes
        jarvis-board state <IDENT>-1 Planning "filed the uploaded plan"
 
-   To have a different model plan it, assign that user instead of
-   jarvis-bot2: fable-bot@nathan.homes, sonnet-bot@nathan.homes,
-   haiku-bot@nathan.homes, or opus-bot@nathan.homes. Jarvis Big Brain
-   (jarvis-big-brain@nathan.homes) is the future MoE and is not runnable yet.
+   Only if Nathan's plan asks for another planner, assign that user
+   instead: fable-bot@nathan.homes, sonnet-bot@nathan.homes or
+   haiku-bot@nathan.homes.
 4. Notify Nathan with the board link from plane-epic's output:
-       jarvis-discord notify "Plan %s: filed as <IDENT>-1, state Planning, assigned to jarvis-bot2"
+       jarvis-discord notify "Plan %s: filed as <IDENT>-1, state Planning, assigned to opus-bot"
 5. This job makes no code change and opens no PR. Do not create queue
    jobs and do not create the task cards. The planning job does that:
-   it assigns those tasks to jarvis-bot2, sets them Ready, and marks
-   this planning card Done.`,
+   it assigns those tasks to jarvis-bot2 (the local model, qwen4-35b-a3b),
+   sets them Ready, and marks this planning card Done.`,
 		title, planID, path, name, size, path, title)
 }
 
