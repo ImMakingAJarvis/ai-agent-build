@@ -43,6 +43,20 @@ the voice-call session state machine (docs/voice-call.md).
 
 - `GET /health`, `GET /models`, `POST /stt`, `POST /tts`, `POST /voice`,
   `POST /voice/json`, `POST /chat`, `WS /voice/ws`, `/voice/chat`, `/app/`.
+- Call control (card vc-6, same Basic auth as `/chat`, off in production):
+  `POST /voice/session/start` `{"minutes": N, "engine": "voicechat"}` —
+  starts a call as the trigger phrase does, with the time limit (clamped
+  5..240, default 60) and an optional engine override (`moshi`|`voicechat`|
+  `brain`; unset = `VOICE_CALL_ENGINE`); 409 when a call is already
+  running. `POST /voice/session/extend` `{"minutes": 15}` — adds time to
+  the running call (local deadline + resourced's `POST
+  /window/voice/extend`, best effort; capped at 240 total).
+  `POST /voice/session/end` — ends the call (`/voice/session/force-end`
+  stays as an alias). `GET /voice/session` adds `engine`, and while a
+  call runs `call_minutes`, `until` (RFC3339) and `minutes_left`. The
+  `/voice/chat` page has the Start-call panel: minutes picker
+  (15/30/60/120/240, default 60), status line ("swapping models…" while
+  opening, minutes left while active), "+15 min" and "End call" buttons.
 - OpenAI-compatible audio endpoints (card livekit-1, for the LiveKit
   agent's stock `openai` STT/TTS plugins): `POST /v1/audio/transcriptions`
   (multipart `file` — any format `ensure_wav` accepts; `model`/`language`
@@ -117,6 +131,20 @@ bridge's opus codec) and websockets (the /api/chat client).
 Then a real turn: POST a short WAV and a webm/opus clip to `/voice/json`
 and check transcript + reply + audio.
 
+Call control (card vc-6) — safe to run from any round: the window acquire
+is refused while a local round is in flight (jarvis-swap's round guard),
+so the call degrades instead of stopping the brain:
+
+    curl -sk -XPOST https://127.0.0.1:8443/voice/session/start \
+      -d '{"minutes":5}'          # → {"status":"opening", until, ...}
+    curl -sk https://127.0.0.1:8443/voice/session   # until, minutes_left
+    curl -sk -XPOST https://127.0.0.1:8443/voice/session/extend \
+      -d '{"minutes":15}'        # minutes_added, until moves
+    curl -sk -XPOST https://127.0.0.1:8443/voice/session/end
+
+A call that must really open the window (engine up, brain out) is an
+**igpu**-driver job (`scripts/voice_session_test.py`) — never a local one.
+
 Streaming verification (inside the container):
 
     docker exec jarvis-voice python3 /opt/jarvis-voice/scripts/voice_stream_test.py
@@ -147,12 +175,30 @@ streaming of run_tool_loop against a local fake SSE server.
 ## Voice call window
 
 The call session (`CallSession` in `scripts/voice_service.py`,
-docs/voice-call.md) is the source of truth for the window: trigger →
-`POST {RESOURCED_URL}/window/voice` → resourced opens the swap window
-(`jarvis-swap out --voice`: brain out, call engine up) → active; goodbye,
-5-min idle (`VOICE_SESSION_IDLE_S`) or 60-min max (`VOICE_SESSION_MAX_S`)
-→ `end()` → `DELETE /window/voice` → brain back. The window is opened and
-closed on resourced's tick policy only — never from a round, never by hand.
+docs/voice-call.md) is the source of truth for the window: trigger (or
+`POST /voice/session/start`, card vc-6) → `POST
+{RESOURCED_URL}/window/voice` with JSON `{"reason", "minutes"}` (the
+minutes ride along for vc-3's deadline; an older resourced reads only the
+X-Reason header) → resourced opens the swap window (`jarvis-swap out
+--voice`: brain out, call engine up) → active; goodbye, 5-min idle
+(`VOICE_SESSION_IDLE_S`) or the call's time limit → `end()` → `DELETE
+/window/voice` → brain back. The window is opened and closed on
+resourced's tick policy only — never from a round, never by hand.
+
+- **Per-call time limit (card vc-6):** a call carries the minutes it
+  started with — the page's picker (15/30/60/120/240, default 60) or the
+  start endpoint's `minutes` (clamped 5..240 like resourced); the
+  trigger-phrase path keeps the 60-min default (`VOICE_SESSION_MAX_S` //
+  60). `POST /voice/session/extend` adds 15 at a time, capped at 240
+  total from the call's start, moving both the local deadline and (best
+  effort — 404/409/unreachable just logs) resourced's `voiceUntil` via
+  `POST /window/voice/extend`. The idle watchdog ends the call at its own
+  limit (`CallSession.call_max_s()`); `GET /voice/session` shows `until`
+  (RFC3339) and `minutes_left`. Resourced's deadline tick and the
+  watchdog maintain (duration + 30 min, vc-3) bound the VRAM side.
+- **Per-call engine:** the start endpoint's optional `engine` overrides
+  `VOICE_CALL_ENGINE` for that call; the bridge (Moshi/VoiceChat) is
+  rebuilt when it differs. Without it the env value stands.
 
 - `VOICE_CALL_ENGINE` (moshi|voicechat|brain, default moshi) — the conversational
   engine during the window. Read from `local.env` by BOTH this service
