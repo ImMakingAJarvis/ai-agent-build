@@ -8,9 +8,9 @@ status: active
 compose: [livekit]
 units: []
 binaries: []
-ports: ["7880 (LAN — signaling HTTP/WS; wss via the proxy, a later card)", "7881 (LAN — RTC/ICE TCP fallback)", "50000-50100/udp (LAN — media, RTP)"]
+ports: ["7880 (LAN — signaling HTTP/WS; wss via livekit-proxy :7443)", "7881 (LAN — RTC/ICE TCP fallback)", "50000-50100/udp (LAN — media, RTP)"]
 health: http://livekit:7880
-docs: [docs/work-board/livekit-voice-plan.md, docs/services.md]
+docs: [docs/work-board/livekit-voice-plan.md, docs/livekit-voice.md, docs/services.md]
 restart_on: [config/livekit/]
 depends_on: []
 ---
@@ -19,10 +19,11 @@ depends_on: []
 
 The LiveKit server (SFU) for the LiveKit voice plan
 (docs/work-board/livekit-voice-plan.md, card livekit-3): the room server
-the browser page (via the TLS proxy, a later card) and the Python
+the browser page (via the TLS proxy, livekit-proxy) and the Python
 livekit-agent (specs/livekit-agent.md, card livekit-4) connect to — room
 `jarvis`, WebRTC media. This card only adds the server itself; the agent,
-the proxy and the voice-service endpoints are separate cards.
+the proxy and the voice-service endpoints are separate cards (the proxy
+shipped as card livekit-5, `specs/livekit-proxy.md`).
 
 ## Interfaces
 

@@ -68,6 +68,7 @@ type JobRecord struct {
 	Driver        string  `json:"driver,omitempty"`
 	PRURL         string  `json:"pr_url,omitempty"`
 	Summary       string  `json:"summary,omitempty"`
+	Owner         string  `json:"owner,omitempty"` // mu-3: whose job this was; empty reads as nathan
 }
 
 // QueueDepth holds the pending message count for one queue.
@@ -261,6 +262,7 @@ type Server struct {
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
 	secrets      *secretsState
+	users        *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState
 	notes        *notesState
 
@@ -430,6 +432,7 @@ func New() *Server {
 		redis:         redisClient,
 		plans:         initPlans(historyDir),
 		secrets:       initSecrets(historyDir),
+		users:         initUsers(historyDir),
 		improvements:  initImprovements(historyDir),
 		notes:         initNotes(),
 		settingsPath:  filepath.Join(historyDir, "settings.json"),
@@ -619,10 +622,19 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/secrets", s.secrets.handleSecretsAdd)
 	mux.HandleFunc("DELETE /api/secrets/{name}", s.secrets.handleSecretsRemove)
 
+	// Multi-user (mu-6): the /users page — the owner's "Add user" flow —
+	// and its API. The token POSTed to /api/users goes straight to the
+	// secrets store as discord-bot-<id>; nothing here ever returns it.
+	mux.HandleFunc("GET /users", s.users.handleUsersPage(s))
+	mux.HandleFunc("GET /api/users", s.users.handleUsersList)
+	mux.HandleFunc("POST /api/users", s.users.handleUsersAdd)
+	mux.HandleFunc("POST /api/users/{id}/test", s.users.handleUsersTest)
+
 	// Improve loop (phase 2): the owner's proposal-approval page.
 	mux.HandleFunc("GET /improvements", s.improvements.handleImprovementsPage(s))
 	// The notes viewer: the agent's notes tree, readable and linkable, so a
 	// job can link its notes instead of saying "see notes".
+	mux.HandleFunc("GET /errors", s.handleErrorsPage)
 	mux.HandleFunc("GET /notes", s.notes.handleNotesIndex(s))
 	mux.HandleFunc("GET /notes/{path...}", s.notes.handleNotesFile(s))
 	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))
@@ -1025,6 +1037,11 @@ func (s *Server) readRecentJobs(limit int) []JobRecord {
 		var rec JobRecord
 		if err := json.Unmarshal(line, &rec); err != nil {
 			continue
+		}
+		// mu-3: records written before the owner field existed read as
+		// owned by the default owner, same rule as the job store's Get.
+		if rec.Owner == "" {
+			rec.Owner = agentjob.DefaultOwner
 		}
 		byID[rec.ID] = rec
 	}

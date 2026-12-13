@@ -115,6 +115,7 @@ func run(log *slog.Logger) error {
 	syncer := planesync.New(planesync.Config{
 		Conn: qconn, Plane: client, Project: projectID,
 		EpicItem: epicItem, MapPath: mapPath, Log: log,
+		OnDeadLetter: deadLetterReporter(log),
 	})
 	log.Info("plane-sync starting", "board", planeURL, "workspace", workspace,
 		"project", projectID, "epic_item", epicItem, "map", mapPath)

@@ -369,6 +369,8 @@ type windowInfo struct {
 	// BrainBackAt is when the last closeWindow brought the brain back
 	// (M6.3b); zero = unknown, no min_residency hold.
 	BrainBackAt time.Time `json:"brain_back_at,omitempty"`
+	// Owner tracks who opened the window (multi-user Jarvis).
+	Owner string `json:"owner,omitempty"`
 }
 
 // windowController owns one window's lifecycle: it ticks on its own
@@ -387,7 +389,7 @@ type windowController struct {
 	revoke  func(caps []string) []resources.Lease                        // GPU-lease revocation (nil = none)
 	// The voice window's GPU lease (ELR-138): set when the window
 	// opens, cleared when it closes. Nil = none (tests without a ledger).
-	setVoiceLease   func(vramMB int64) (resources.Lease, bool)
+	setVoiceLease   func(vramMB int64, owner string) (resources.Lease, bool)
 	clearVoiceLease func() (resources.Lease, bool)
 	pub             Publisher
 	log             *slog.Logger
@@ -406,6 +408,21 @@ type windowController struct {
 	brainBackAt time.Time
 
 	brainUp func(ctx context.Context) bool // the game window's steady-state probe (httpBrainUp)
+
+	// Tenant preemption (vc-4). All four hooks are nil when the piece is
+	// not wired (tests, or a resourced without the job store / voice
+	// service): preemption then falls back to "fail the open", which is
+	// what resourced did before this card.
+	localRounds  func() []string                                // driver-local rounds in flight (nil = unknown)
+	requestYield func(rounds []string, reason string) error     // ask a round to yield
+	endCall      func(ctx context.Context, reason string) error // goodbye handoff to the voice service
+	signalDir    string                                         // agent-run's restart-signal dir (JARVIS_CONF)
+	voiceURL     string                                         // the voice service's base URL
+
+	yieldTries   int           // restart-signal asks before giving up on a round
+	yieldWait    time.Duration // how long between an ask and the retry
+	callEndGrace time.Duration // how long a game waits for a call to hang up
+	callEndPoll  time.Duration // poll interval while waiting
 }
 
 func newWindowController(
@@ -417,7 +434,7 @@ func newWindowController(
 	unacked func(ctx context.Context) (map[string]int, error),
 	jobs func(ctx context.Context) (int, []resources.ReadyJob, error),
 	revoke func(caps []string) []resources.Lease,
-	setVoiceLease func(vramMB int64) (resources.Lease, bool),
+	setVoiceLease func(vramMB int64, owner string) (resources.Lease, bool),
 	clearVoiceLease func() (resources.Lease, bool),
 	pub Publisher,
 	reg *prometheus.Registry,
@@ -445,6 +462,12 @@ func newWindowController(
 			Help: "Swap windows closed by the controller, by close class.",
 		}, []string{"reason"}),
 	}
+	// vc-4 preemption defaults — the unit overrides them with
+	// VOICE_PREEMPT_* (specs/resourced.md, Configuration).
+	wc.yieldTries = 3
+	wc.yieldWait = 5 * time.Second
+	wc.callEndGrace = 10 * time.Second
+	wc.callEndPoll = time.Second
 	wc.brainUp = httpBrainUp
 	reg.MustRegister(wc.openGauge, wc.ageGauge, wc.opensTotal, wc.closesTotal)
 	return wc
@@ -645,6 +668,55 @@ func (wc *windowController) closeWindow(ctx context.Context, reason, cls string)
 	return nil
 }
 
+// ---------------- tenant priority (card vc-4) ----------------
+
+// The 4090 has tenants and they are not equal (Nathan, 2026-12-12):
+//
+//	game  >  voice call  >  photo / capability window  >  local agent round
+//
+// A lower rank wins. A senior tenant preempting a junior one takes its
+// lease, its window and — for a round — its turn at the brain. The order
+// lives in tenantRank and nowhere else, so pf-8's settings page (a
+// drag-to-reorder list with a "locked" mark per tenant) replaces the
+// constants with the configured order without touching a call site.
+const (
+	TenantGame  = "game"  // a Steam game: the VRAM is the game's
+	TenantVoice = "voice" // a VoiceChat call in progress
+	TenantPhoto = "photo" // a photo / capability swap window
+	TenantRound = "round" // a local agent round holding the brain
+)
+
+// tenantRank returns a tenant's priority: lower wins, so
+// tenantRank(game) < tenantRank(voice) < tenantRank(photo) <
+// tenantRank(round). An unrecognised tenant ranks with the capability
+// workers — the safe middle: a call and a game may both preempt it, and
+// it never preempts a call.
+func tenantRank(tenant string) int {
+	switch strings.ToLower(strings.TrimSpace(tenant)) {
+	case TenantGame:
+		return 0
+	case TenantVoice:
+		return 1
+	case TenantRound:
+		return 3
+	default:
+		return 2 // TenantPhoto, and anything unrecognised
+	}
+}
+
+// windowTenantRank ranks the tenant an open window marker belongs to.
+// jarvis-swap writes one tenant per marker; the minimum over the entries
+// is taken so a marker that ever lists two ranks by its most senior one.
+func windowTenantRank(forCaps []string) int {
+	rank := tenantRank(TenantPhoto)
+	for _, f := range forCaps {
+		if r := tenantRank(f); r < rank {
+			rank = r
+		}
+	}
+	return rank
+}
+
 // AcquireForGame is the game watchdog's window path (plan §3.6 rule 2):
 // a Steam game is running and the 4090's VRAM is the game's, so the
 // brain goes OUT — jarvis-swap out --game stops the engine and marks
@@ -664,6 +736,15 @@ func (wc *windowController) AcquireForGame(ctx context.Context, reason string) e
 	}
 	if open && forContainsGame(forCaps) && !wc.brainUp(ctx) {
 		return nil // steady state: the game already has its VRAM
+	}
+	// vc-4: a game outranks a call (rank 0 over 1), so a call in progress
+	// ends — and it says so first. The voice service gets the goodbye
+	// handoff (it speaks "a game started, I have to hang up" and hangs
+	// up, which releases the window through DELETE /window/voice) and the
+	// wait for that is BOUNDED: a call that does not hang up in time loses
+	// the 4090 anyway. A game always wins.
+	if open && forContainsVoice(forCaps) {
+		wc.preemptVoiceCall(ctx, reason)
 	}
 	if err := wc.swap.OpenGame(ctx, reason); err != nil {
 		return err
@@ -725,11 +806,11 @@ const voiceLeaseVRAMMB = 17500
 // a game starts. The steady-state branch calls it too: after a
 // resourced restart the in-memory ledger is empty while the window —
 // and moshi's VRAM — survive.
-func (wc *windowController) ensureVoiceLease(ctx context.Context) {
+func (wc *windowController) ensureVoiceLease(ctx context.Context, owner string) {
 	if wc.setVoiceLease == nil {
 		return
 	}
-	lease, created := wc.setVoiceLease(voiceLeaseVRAMMB)
+	lease, created := wc.setVoiceLease(voiceLeaseVRAMMB, owner)
 	if created {
 		wc.publish(ctx, queue.LeaseEvent("granted", map[string]any{
 			"lease":  lease,
@@ -759,40 +840,213 @@ func (wc *windowController) dropVoiceLease(ctx context.Context, reason string) {
 // 4090 — jarvis-swap out --voice stops the brain and loads the call
 // engine (:11436) instead of the photo services. The steady state
 // (window open for voice, brain down) is a no-op with no event, so the
-// voice service's periodic re-check stays quiet. An open window that is
-// NOT voice's (game, capability) is left alone: OpenVoice errors, the
-// session degrades to the normal LLM path, and the tenant keeps its VRAM
-// (no double tenant, no stolen window). The round guard inside
-// jarvis-swap still holds (invariant 1).
-func (wc *windowController) AcquireForVoice(ctx context.Context, reason string) error {
+// voice service's periodic re-check stays quiet.
+//
+// The call outranks a photo/capability window (rank 1 over 2, vc-4), so
+// it PREEMPTS one: the displaced workers' GPU leases are revoked the way
+// the game path does (they stop and requeue), the window is closed, and
+// the voice window opens on the clean slate. A GAME (rank 0) is never
+// preempted — that one still refuses, and the call degrades to the
+// normal LLM path. A local agent round (rank 3) is asked to yield rather
+// than waited for (see openVoiceWindow).
+func (wc *windowController) AcquireForVoice(ctx context.Context, reason, owner string) error {
 	wc.swapMu.Lock()
 	defer wc.swapMu.Unlock()
 	open, forCaps, _, err := wc.swap.State()
 	if err != nil {
 		return err
 	}
-	if open && !forContainsVoice(forCaps) {
-		// The window belongs to another tenant (game, capability): do
-		// not even ask jarvis-swap to take it — it would abort, and the
-		// call simply degrades to the normal LLM path (jarvis-swap keeps
-		// its own check for the manual path).
-		return fmt.Errorf("window is open for %v — voice will not take a window it does not own", forCaps)
+	if open {
+		switch {
+		case forContainsGame(forCaps):
+			// The game owns the 4090 (rank 0): no conversion, no
+			// revocation, no event — the call degrades to the normal LLM
+			// path (on the iGPU) for as long as the game runs. jarvis-swap
+			// keeps its own check for the manual path.
+			return fmt.Errorf("a game owns the 4090 (rank %d beats the call's %d) — the call degrades to the normal LLM path",
+				tenantRank(TenantGame), tenantRank(TenantVoice))
+		case forContainsVoice(forCaps) && !wc.brainUp(ctx):
+			wc.ensureVoiceLease(ctx, owner) // re-assert after a resourced restart
+			return nil                      // steady state: the call already has its engine
+		default:
+			// A window the call outranks (photo/capability, or a stale
+			// voice window with the brain somehow up): clear it.
+			if err := wc.preemptWindow(ctx, forCaps, TenantVoice, reason); err != nil {
+				return err
+			}
+		}
 	}
-	if open && forContainsVoice(forCaps) && !wc.brainUp(ctx) {
-		wc.ensureVoiceLease(ctx) // re-assert after a resourced restart
-		return nil               // steady state: the call already has its engine
+	return wc.openVoiceWindow(ctx, reason, owner)
+}
+
+// preemptWindow clears a window the caller outranks (vc-4). The lease
+// revocation is the game path's and the generic close's (EVB-30): the
+// displaced capability workers get their lease released BEFORE the brain
+// comes home, so nothing consumes across the swap and re-asks in the
+// next window. Then `jarvis-swap in` — the brain comes home and goes out
+// again for the new tenant: two brackets, not an in-place conversion,
+// because the call's engine is one jarvis-swap only starts on a fresh
+// open. The caller holds swapMu (it is mid-swap).
+func (wc *windowController) preemptWindow(ctx context.Context, forCaps []string, by, reason string) error {
+	if wc.revoke != nil {
+		for _, lease := range wc.revoke(forCaps) {
+			wc.publish(ctx, queue.LeaseEvent("released", map[string]any{
+				"lease":  lease,
+				"reason": by + " preempts the window: " + reason,
+			}))
+		}
 	}
-	if err := wc.swap.OpenVoice(ctx, reason); err != nil {
-		return err
+	if err := wc.swap.Close(ctx, "preempted by "+by+": "+reason); err != nil {
+		return fmt.Errorf("preemption: closing the %v window failed: %w", forCaps, err)
 	}
+	wc.closesTotal.WithLabelValues("preempted").Inc()
+	wc.publish(ctx, queue.WindowEvent("preempted", map[string]any{
+		"for": forCaps, "by": by, "reason": reason,
+	}))
+	wc.publish(ctx, queue.WindowEvent("closed", map[string]any{
+		"for": forCaps, "reason": "preempted by " + by + ": " + reason,
+	}))
+	// M6.3b: the brain was home for the length of the close, so the next
+	// capability window respects min_residency from here.
+	now := time.Now()
+	wc.mu.Lock()
+	wc.brainBackAt = now
+	wc.last = windowInfo{BrainBackAt: now, Reason: "preempted by " + by, LastTick: now}
+	wc.mu.Unlock()
+	return nil
+}
+
+// openVoiceWindow runs `jarvis-swap out --voice` and records the open.
+// When the round guard (invariant 1) is what failed, a driver-local round
+// is in flight: the call outranks it (rank 1 over 3), so the round is
+// ASKED to yield — the agent-run restart-signal the game path writes —
+// and the open is retried, instead of the swap waiting for the round to
+// finish on its own (vc-4). The cut round is back in the ready queue in a
+// second and `jarvis-jobs next` skips driver-local jobs while the brain
+// is out, so it resumes after the call.
+func (wc *windowController) openVoiceWindow(ctx context.Context, reason, owner string) error {
+	err := wc.swap.OpenVoice(ctx, reason)
+	if err == nil {
+		wc.recordVoiceOpen(ctx, reason, owner)
+		return nil
+	}
+	rounds := wc.runningRounds()
+	if len(rounds) == 0 {
+		return err // not a round: the failure is the caller's to handle
+	}
+	wc.log.Info("voice: a local round holds the brain — asking it to yield for the call", "rounds", rounds)
+	wc.publish(ctx, queue.WindowEvent("preempted", map[string]any{
+		"tenant": TenantRound, "by": TenantVoice, "rounds": rounds, "reason": reason,
+	}))
+	for try := 1; try <= wc.yieldTries; try++ {
+		if wc.requestYield == nil {
+			break // no signal dir wired (tests): nothing to ask with
+		}
+		if werr := wc.requestYield(rounds, reason); werr != nil {
+			wc.log.Error("voice: could not ask the round(s) to yield — the open keeps failing until they end",
+				"rounds", rounds, "try", try, "err", werr)
+		}
+		if !sleepCtx(ctx, wc.yieldWait) {
+			return err
+		}
+		if rounds = wc.runningRounds(); len(rounds) == 0 {
+			break // the round is gone: retry the open below
+		}
+	}
+	if err2 := wc.swap.OpenVoice(ctx, reason); err2 != nil {
+		return fmt.Errorf("%w — local round(s) %v still in flight after %d yield ask(s)",
+			err2, rounds, wc.yieldTries)
+	}
+	wc.recordVoiceOpen(ctx, reason, owner)
+	return nil
+}
+
+// recordVoiceOpen is the open's bookkeeping: the metric, the event and
+// the window's GPU lease in the ledger (ELR-138), stamped with the call's
+// owner (mu-4).
+func (wc *windowController) recordVoiceOpen(ctx context.Context, reason, owner string) {
 	wc.opensTotal.WithLabelValues("voice").Inc()
 	wc.publish(ctx, queue.WindowEvent("opened", map[string]any{
-		"for":     []string{"voice"},
+		"for":     []string{TenantVoice},
 		"reason":  reason,
 		"trigger": "voice",
+		"owner":   owner,
 	}))
-	wc.ensureVoiceLease(ctx) // the window's GPU goes in the ledger with it
-	return nil
+	wc.ensureVoiceLease(ctx, owner) // the window's GPU goes in the ledger with it
+}
+
+// preemptVoiceCall is the game taking a call's window (vc-4): the call is
+// told to say goodbye and hang up, its GPU lease leaves the ledger, and
+// resourced waits — bounded by callEndGrace — for the call to release the
+// window. Whatever happens, the caller goes on to OpenGame: a game always
+// wins, and a call that never answers must not strand the GPU.
+func (wc *windowController) preemptVoiceCall(ctx context.Context, reason string) {
+	wc.publish(ctx, queue.WindowEvent("preempted", map[string]any{
+		"tenant": TenantVoice, "by": TenantGame, "reason": reason,
+	}))
+	wc.dropVoiceLease(ctx, "a game started: "+reason)
+	if wc.endCall != nil {
+		if err := wc.endCall(ctx, reason); err != nil {
+			wc.log.Warn("voice: the goodbye handoff failed — the game takes the 4090 anyway", "err", err)
+		}
+	}
+	deadline := time.Now().Add(wc.callEndGrace)
+	for time.Now().Before(deadline) {
+		open, forCaps, _, err := wc.swap.State()
+		if err != nil || !open || !forContainsVoice(forCaps) {
+			return // the call is over (or the state is unreadable): take it
+		}
+		if !sleepCtx(ctx, wc.callEndPoll) {
+			return
+		}
+	}
+	wc.log.Warn("voice: the call did not hang up in time — the game takes the 4090",
+		"grace", wc.callEndGrace.String())
+}
+
+// runningRounds lists the driver-local rounds in flight (nil when the
+// probe is not wired — the tests without a job store).
+func (wc *windowController) runningRounds() []string {
+	if wc.localRounds == nil {
+		return nil
+	}
+	return wc.localRounds()
+}
+
+// writeYieldSignal is the ask a running round gets (vc-4): the agent-run
+// restart-signal file the runner's signalWatcher polls every second
+// (internal/agentjob/run.go — the same channel the !photonow and the game
+// preemption use). The content names the tenant: anything but the
+// "!fixnow" sentinel re-runs the job in a fresh conversation, which is
+// what a round cut for a call wants (its context is stale mid-swap
+// anyway). The round resumes after the call: it is back in the ready
+// queue, and `jarvis-jobs next` skips driver-local jobs while the brain
+// is out for the call engine.
+func (wc *windowController) writeYieldSignal(rounds []string, reason string) error {
+	if wc.signalDir == "" {
+		return errors.New("no signal directory (set JARVIS_CONF)")
+	}
+	if err := os.MkdirAll(wc.signalDir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(wc.signalDir, "restart-signal"),
+		[]byte(TenantVoice+"-call"), 0o644)
+}
+
+// sleepCtx waits d, reporting false when ctx is done first (a cancelled
+// preemption must not keep the swap held).
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 // ReleaseFromVoice is the call-end's window path: the window closes ONLY

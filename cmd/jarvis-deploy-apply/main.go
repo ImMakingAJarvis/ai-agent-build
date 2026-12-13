@@ -158,10 +158,16 @@ func mainErr(tree, oldC, newC string, dry, quiet bool, lockWait time.Duration) e
 		Log: log.Printf, Now: time.Now, Sleep: time.Sleep, Idle: chatIdle,
 		GateWait: 2 * time.Minute, Settle: 3 * time.Second, Timeout: 90 * time.Second, Probe: httpProbe,
 	}
+	var tw tailWriter
+	e.Log = func(format string, a ...any) {
+		log.Printf(format, a...)
+		fmt.Fprintf(&tw, format+"\n", a...)
+	}
 	res, err := e.Apply(plan)
 	log.Printf("result: %+v", res)
 	if err != nil {
 		os.WriteFile(statePath, mustJSON(map[string]string{"pending_old": oldC}), 0o644)
+		fileDeployFailure(oldC, newC, err, tw.String())
 		return err
 	}
 	os.Remove(statePath)

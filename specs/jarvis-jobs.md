@@ -37,6 +37,14 @@ into memory.
 ## Interfaces
 
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
+- Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
+  sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
+  [status]` filters by owner and prints OWNER as the row's third field
+  (status, id, owner, title, PR URL — scripts that read only the first
+  two fields are unaffected). Jobs written before the field existed read
+  as owner `nathan` (lazy fallback in `Store.Get`, no data migration);
+  callers that pass no owner (voice, chat, plan upload, plane-bridge)
+  read as `nathan` until mu-5 gives chat per-user bots.
 - `next -lane local|cloud`, `run -lane cloud`: split dispatch lanes
   (docs/agent-lanes.md); a lane has its own NoBrakes marker
   (`nobrakes:running:<lane>`) and signal dir; tag `needs-brain` keeps a
@@ -61,6 +69,8 @@ into memory.
 
 - `JARVIS_DATA_DIR` (default `~/.local/share/jarvis`), `JARVIS_CONF`,
   `JARVIS_REDIS`, `RABBITMQ_URL`.
+- `JARVIS_USER` — the identity this CLI runs as (mu-3); the owner a job
+  added without `-owner` gets. Empty/unset: owner is `nathan`.
 - `LOOPD_URL` (default `http://127.0.0.1:9110`), `LOOPD_TOKEN_FILE` —
   the stop/pause/restart signal for a claimed or running loop job goes
   to loopd's cancel endpoint, with the bearer token read from that file
@@ -77,7 +87,9 @@ into memory.
 
 ## Data
 
-- `~/.local/share/jarvis/jobs/<id>/` — job.json, state.json,
+- `~/.local/share/jarvis/jobs/<id>/` — job.json (includes `owner`,
+  mu-3; absent on pre-mu-3 jobs, read as `nathan`, persisted by the
+  first mutation), state.json,
   transcript.txt, continuation.md/json, results.json, wake.json.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
@@ -104,6 +116,9 @@ from PATH every round, so the next round uses the new binary.
     jarvis-jobs next          # what runs next, in grouped order
     jarvis-jobs show <id>
     cat ~/.local/share/jarvis/settings/served.json   # round-robin clock per epic
+
+Error queue live check (throwaway failing job, fix, resume, deadline,
+transient retry): the runbook in `docs/error-queue.md`.
 
 ## Dependency sweep
 
@@ -154,6 +169,14 @@ note; `Sweep` fails waiters past the deadline. Loop guards: an
 `error-fix` job never reports; one fix per source job and fingerprint; a
 fingerprint seen again within 1 h attaches to the open fix. Report text
 is redacted (Authorization, bearer tokens, key/token/password values).
+Owner notices (eq-4): `Submit` sends `jarvis-discord notify` "error in
+<job>: <first line> — Opus is on it (fix-…), <job> waits up to 2 h" (or
+"same error already being fixed" when it attaches); `Resolve`/`Sweep` send
+one notice per waiter — resumed, fix failed, or timed out. `Record.Outcomes`
+keeps how each waiter ended, for the dashboard `/errors` page. The notice
+is the `errq.Notify` func (a no-op under `go test`); a caller in a
+container without `jarvis-discord` on PATH loses the DM silently, the
+report itself is unaffected.
 Settings keys: `error_fixer`, `error_wait_minutes` (5-1440),
 `error_queue_enabled` (see specs/dashboard.md). Note: the switchboard
 timeout pass also wakes a waiting job at its deadline; `Sweep` must run
@@ -205,3 +228,5 @@ wedges the queue.
 - `stop`/`pause`/`restart` on a claimed or running loop job with loopd
   down exits 1 (loopd unreachable) — it does not fall back to a store
   write the loop would overwrite (card ELR-114).
+
+- **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
