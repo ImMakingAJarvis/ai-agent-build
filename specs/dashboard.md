@@ -180,7 +180,37 @@ The login is off, so pages answer without credentials (200):
 Open the changed page from another device on the LAN — the browser must
 prompt for the login and accept it.
 
+To check the login itself without touching the live container, run the
+binary on a spare port with the switch on (measured 2026-12-12):
+
+    go build -o /tmp/dash ./cmd/dashboard
+    DASHBOARD_ADDR=127.0.0.1:8099 DASHBOARD_AUTH=on \
+      DASHBOARD_USER=jarvis DASHBOARD_PASS=<from dashboard.env> \
+      JARVIS_CONF=/home/agent/.config/jarvis /tmp/dash &
+    for p in / /map /secrets /healthz; do curl -s -o /dev/null -w "$p %{http_code}\n" \
+      http://127.0.0.1:8099$p; done      # 401 401 401 200
+    # and again with -u jarvis:<pass>  → 200 200 200 200
+
 ## Failure modes
+
+- **The login switch is fail-open.** `DASHBOARD_AUTH=on` with
+  `DASHBOARD_USER` or `DASHBOARD_PASS` unset does not gate anything — the
+  dashboard serves the whole LAN and, before 2026-12-12, said nothing
+  about it (the only startup line fired when credentials *were* present).
+  `authStartupNote` now prints a warning naming the state; the process
+  still starts, because the System map, the queue site and the stack
+  probes read this port and a mistyped switch must not take them down.
+- **Two internal callers 401 the moment the login goes on.** Measured
+  2026-12-12 against the binary with `DASHBOARD_AUTH=on`: neither sends
+  credentials, so both break when the gate is closed and both are
+  invisible while it is open. mu-9 must give them a path (a service
+  credential, or an exempt internal route) before switching the login on:
+  - `scripts/memory_service.py` reads `http://127.0.0.1:8080/api/pending`
+    (container `jarvis-memory` + `jarvis-memory-reindex`) — the queue
+    site's feeder.
+  - `internal/notifier` hands out `/api/approvals?id=…&action=approve|reject`
+    callback URLs; those are clicked by a human, so Basic credentials
+    would never be present.
 
 - Stale binary in the container after a merge (2026-10-26, 11-08).
 - Go 1.26 `{{template "x"}}` without `.` renders with nil data — pass `.`
