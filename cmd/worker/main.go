@@ -205,7 +205,8 @@ func run() error {
 		if events == nil {
 			log.Printf("worker: plan delivery unavailable (no event publisher) — plan_epic jobs fail on delivery")
 		} else {
-			planDeliverer = &planworker.Deliverer{Events: planetask.NewQueuePublisher(events), Registry: planHandler.Models}
+			policy := planworker.DefaultExecutorPolicy()
+			planDeliverer = &planworker.Deliverer{Events: planetask.NewQueuePublisher(events), Registry: planHandler.Models, Policy: &policy}
 		}
 	}
 

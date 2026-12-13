@@ -65,6 +65,11 @@
           "minLength": 1,
           "description": "The registry id of the suggested executor model (one of the ids given in the prompt)."
         },
+        "tags": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "description": "Optional. Labels for the task. Tag a task with one of the cloud tags given in the prompt only when it needs the local model as a tool (benchmark, timing, self-test)."
+        },
         "capability": {
           "type": "string",
           "pattern": "^[a-z0-9]+(\\.[a-z0-9]+)*$",

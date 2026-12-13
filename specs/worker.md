@@ -39,6 +39,12 @@ A decompose (or review) reply whose task descriptions are under 200
 characters or only point at the plan ("Job 2a of the plan") is rejected
 and retried (`planworker.CheckDescriptions`): every task card carries its
 full brief, with line breaks kept as `<br>`.
+Executor policy (`planworker.ExecutorPolicy`): the decompose prompt states
+it, and delivery enforces it — a task without a cloud tag gets the default
+executor, a tagged one the cloud executor, whatever the model wrote (an
+override is logged). Env: `PLAN_DEFAULT_EXECUTOR` (`qwen4-35b-a3b`),
+`PLAN_CLOUD_EXECUTOR` (`claude-sonnet-5-5`), `PLAN_CLOUD_TAGS`
+(`needs-local-model,benchmark,timing,self-test`).
 `enqueue` is the test-publish CLI. Not the same queue as the agentjob
 store that agent-run pulls from (docs/system-frame.md §4.2).
 

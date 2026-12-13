@@ -52,6 +52,11 @@ heading:
    change the design; if there are none, write "None."
 
 Rules:
+- Make every creative, design and art-direction decision here, in the
+  plan, and write the outcome into the plan; the task cards that follow
+  carry decisions, they do not leave them open.
+- Plan work as small changes: each one a change a local model can finish,
+  with exact files, signatures and one runnable check.
 - Be concrete. Prefer "change `internal/queue/queue.go` to add X" over
   "update the queueing logic".
 - Only plan what the epic asks for; do not grow scope.

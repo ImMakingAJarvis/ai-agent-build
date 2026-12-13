@@ -207,3 +207,25 @@ func TestDeliverGoHasNoPlaneImport(t *testing.T) {
 		t.Error("deliver.go still references plane.Client")
 	}
 }
+// TestDeliverEnforcesExecutorPolicy: an untagged task gets the default
+// executor whatever the model wrote; a tagged one gets the cloud executor.
+func TestDeliverEnforcesExecutorPolicy(t *testing.T) {
+	reg := &registry.File{Models: []registry.Model{
+		{ID: "local-x", Roles: []string{"executor"}, Enabled: true},
+		{ID: "cloud-x", Roles: []string{"executor"}, Enabled: true},
+		{ID: "other-x", Roles: []string{"executor"}, Enabled: true},
+	}}
+	pol := ExecutorPolicy{DefaultExecutor: "local-x", CloudExecutor: "cloud-x", CloudTags: []string{"benchmark"}}
+	pub := &stubPublisher{}
+	d := &Deliverer{Events: pub, Registry: reg, Policy: &pol}
+	res := &Result{Tasks: TaskList{Epic: "e", Tasks: []Task{
+		{ID: "a", Title: "A", Description: "do a", AcceptanceCheck: "x", Size: "S", ExecutorModel: "other-x"},
+		{ID: "b", Title: "B", Description: "do b", AcceptanceCheck: "x", Size: "S", ExecutorModel: "local-x", Tags: []string{"Benchmark"}},
+	}}}
+	if err := d.Deliver(context.Background(), toyJob(), res); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	if got := []string{pub.events[0].Model, pub.events[1].Model}; got[0] != "local-x" || got[1] != "cloud-x" {
+		t.Errorf("models = %v, want [local-x cloud-x]", got)
+	}
+}

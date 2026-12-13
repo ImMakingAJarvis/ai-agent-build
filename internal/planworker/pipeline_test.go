@@ -110,7 +110,7 @@ func TestPipelineHappyPath(t *testing.T) {
 			t.Errorf("plan prompt missing %q:\n%s", want, planPrompt)
 		}
 	}
-	for _, want := range []string{planDoc, "i1", "worker-x"} {
+	for _, want := range []string{planDoc, "i1", "Use `qwen4-35b-a3b` for every task", "claude-sonnet-5-5` only for tasks whose `tags` include"} {
 		if !strings.Contains(decomposePrompt, want) {
 			t.Errorf("decompose prompt missing %q", want)
 		}
