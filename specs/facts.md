@@ -5,7 +5,7 @@ summary: One file of named values several services rely on, with retired old val
 group: plumbing
 kind: cli
 status: active
-binaries: [config/facts.yaml, config/facts.go]
+binaries: [config/facts.yaml, config/facts.go, config/facts-drift-allow.txt, specs/facts_drift_test.go]
 docs: [docs/shared-facts.md]
 ---
 
@@ -47,6 +47,17 @@ Go package `internal/facts`:
 
 Nothing runs on its own. A binary that imports `internal/facts` picks up a
 changed value when it is rebuilt and restarted with its own deploy command.
+
+## Drift test
+
+`specs/facts_drift_test.go` (part of `go test ./specs/`) over `git ls-files`:
+a retired value in any file outside `allow`; a fact value (≥ 6 chars)
+spelled in `.go/.yaml/.yml/.md/.sh`/`prompts/` outside `allow` and outside a
+spec that assumes it; a package calling `facts.Get("x")` whose owning spec
+(cmd/<x> via `binaries`, else a spec naming the package path) lacks `x` in
+`assumes`. Current hits are `file:fact` lines in
+`config/facts-drift-allow.txt` (retired: `file:retired:<value>`); the list
+only shrinks — a stale line fails too, and fc-5 empties it.
 
 ## Verify live
 
