@@ -180,6 +180,10 @@ func ignored(f string) bool {
 
 func hostKind(k string) bool { return k == "host-service" || k == "cli" || k == "timer" }
 
+// dockerGateway is the default docker bridge gateway, which is what
+// host.docker.internal resolves to inside containers on this box.
+const dockerGateway = "172.17.0.1"
+
 // healthURL returns spec health as an address the host can probe, or "".
 func healthURL(h string) string {
 	if !strings.HasPrefix(h, "http://") {
@@ -190,7 +194,15 @@ func healthURL(h string) string {
 		return ""
 	}
 	switch u.Hostname() {
-	case "host.docker.internal", "localhost", "127.0.0.1":
+	case "host.docker.internal":
+		// On the host, host.docker.internal is the docker bridge gateway.
+		// Services that containers reach this way may listen only there
+		// (resourced: 172.17.0.1:9104), so 127.0.0.1 is refused and the
+		// verify failed a healthy service (2026-12-12). The gateway also
+		// reaches services bound to every address.
+		u.Host = dockerGateway + ":" + u.Port()
+		return u.String()
+	case "localhost", "127.0.0.1":
 		u.Host = "127.0.0.1:" + u.Port()
 		return u.String()
 	}

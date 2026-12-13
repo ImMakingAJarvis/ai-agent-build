@@ -23,6 +23,12 @@ the deploy tree it runs `git diff --name-only`, maps files to actions with
 the specs package and `go list -deps`, builds everything first, then
 restarts only what changed and verifies each.
 
+Verify probes the spec's `health` URL from the host: `host.docker.internal`
+becomes the docker gateway `172.17.0.1` (services such as resourced listen
+only there), `localhost`/`127.0.0.1` stay on loopback, other hosts are not
+probed. Started by `systemd-run` with a bare PATH, it adds
+`/usr/local/go/bin` when `go` is not on PATH.
+
 ## Interfaces
 
     jarvis-deploy-apply -old <sha> -new <sha> [-tree DIR] [-dry-run] [-no-notify] [-lock-wait D]
