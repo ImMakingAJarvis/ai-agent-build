@@ -29,9 +29,8 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/notifier"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/notify"
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/planetask"
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/router"
@@ -198,19 +197,25 @@ func run() error {
 		planHandler = nil
 	}
 
-	// Plan delivery (B4, M9.2i): a finished plan goes out as planetask
-	// events (plane.plan.create, one per task) on the event bus — the
-	// plane-sync consumer makes the board items; the worker performs no
-	// direct Plane writes. Without the event publisher the worker still
-	// plans (plan.md is written to the store) but plan jobs fail on
-	// delivery.
+	// Plan delivery (B4, M9.2i; inverted by pf-5): a finished plan is
+	// ingested as one internal job per task (the store is the source of
+	// truth) and each one published as a task.submitted loop event — the
+	// plane-sync consumer mirrors them to the board; the worker performs
+	// no direct Plane writes. Without the job store or the broker the
+	// worker still plans (plan.md is written to the store) but plan jobs
+	// fail on delivery.
 	var planDeliverer *planworker.Deliverer
 	if planHandler != nil {
-		if events == nil {
-			log.Printf("worker: plan delivery unavailable (no event publisher) — plan_epic jobs fail on delivery")
+		if conn == nil {
+			log.Printf("worker: plan delivery unavailable (no broker) — plan_epic jobs fail on delivery")
 		} else {
 			policy := planworker.DefaultExecutorPolicy()
-			planDeliverer = &planworker.Deliverer{Events: planetask.NewQueuePublisher(events), Registry: planHandler.Models, Policy: &policy}
+			planDeliverer = &planworker.Deliverer{
+				Jobs:     jobStore,
+				Loop:     conn,
+				Registry: planHandler.Models,
+				Policy:   &policy,
+			}
 		}
 	}
 
@@ -233,6 +238,10 @@ func run() error {
 		log.Printf("worker: plan job %s → model %s (local=%v, effort=%s)",
 			msg.ID, job.ModelID, local, job.Effort)
 		emitEvent(queue.JobEvent(msg, "started", map[string]any{"model": job.ModelID}))
+
+		// pf-5: the deliverer names the task jobs from the plan job's
+		// store id, so it has to know it before the run.
+		job.StoreID = msg.ID
 
 		jobStart := time.Now()
 		// Transient rule (error queue, eq-3): a 401/403 from a local engine,
@@ -283,7 +292,7 @@ func run() error {
 			resolvePlanJobStore(jobStore, msg, job.ModelID, "", derr.Error())
 			return nil // recorded as failed; ack so it is not redelivered
 		}
-		log.Printf("worker: plan job %s: plan delivered (%d task event(s) published)",
+		log.Printf("worker: plan job %s: plan delivered (%d task job(s) ingested and published)",
 			msg.ID, len(res.Tasks.Tasks))
 
 		rec.Summary = agentjob.Summary(res.Plan)
@@ -590,6 +599,7 @@ const defaultIGPUURL = "http://jarvis-engine-igpu:11435"
 //	:11434 → the brain   (ENGINE_URL / OLLAMA_URL)
 //	:11435 → the iGPU    (IGPU_URL)
 //	other ports → the brain, as before
+//
 // (the MoE ft serve on :11436 keeps the brain's address)
 //
 // With engineBase empty (the worker runs on the host) the endpoint is
