@@ -62,6 +62,10 @@ type Config struct {
 	Sleep func(time.Duration)
 	// Log is optional (nil = quiet).
 	Log *slog.Logger
+	// OnDeadLetter, when set, is called with the reason and body of a
+	// delivery rejected without requeue (a write parked in dead letters),
+	// so the error queue can report it. Optional.
+	OnDeadLetter func(reason string, body []byte)
 }
 
 // Syncer applies loop events to Plane. One Syncer consumes plane.sync;
@@ -367,6 +371,9 @@ func (s *Syncer) Run(ctx context.Context) error {
 			// the returned-nil delivery is a no-op on the rejected
 			// tag.
 			d.Nack(false, false)
+			if s.cfg.OnDeadLetter != nil {
+				s.cfg.OnDeadLetter("undecodable loop event: "+err.Error(), d.Body)
+			}
 			return nil
 		}
 		return s.Apply(ev)

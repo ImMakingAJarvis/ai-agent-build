@@ -104,3 +104,5 @@ appear and move:
   reconnects and resumes (redeliveries are idempotent per event id).
 - Plane down at startup — the project-id resolution retries until
   Plane answers; the queue holds the events meanwhile.
+
+- **Error queue (eq-3).** A delivery rejected without requeue (an undecodable loop event) goes to dead letters and is reported to `internal/errq` (source `plane-sync`, anchor entry keyed by a hash of the body, so a redelivery is one report). Needs the job store and `settings.json` under `~/.local/share/jarvis` (already mounted).

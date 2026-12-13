@@ -106,6 +106,9 @@ from PATH every round, so the next round uses the new binary.
     jarvis-jobs next          # what runs next, in band order
     jarvis-jobs show <id>
 
+Error queue live check (throwaway failing job, fix, resume, deadline,
+transient retry): the runbook in `docs/error-queue.md`.
+
 ## Dependency sweep
 
 A ready job whose dependency is terminally broken — `failed`, `skipped`,
@@ -155,6 +158,14 @@ note; `Sweep` fails waiters past the deadline. Loop guards: an
 `error-fix` job never reports; one fix per source job and fingerprint; a
 fingerprint seen again within 1 h attaches to the open fix. Report text
 is redacted (Authorization, bearer tokens, key/token/password values).
+Owner notices (eq-4): `Submit` sends `jarvis-discord notify` "error in
+<job>: <first line> — Opus is on it (fix-…), <job> waits up to 2 h" (or
+"same error already being fixed" when it attaches); `Resolve`/`Sweep` send
+one notice per waiter — resumed, fix failed, or timed out. `Record.Outcomes`
+keeps how each waiter ended, for the dashboard `/errors` page. The notice
+is the `errq.Notify` func (a no-op under `go test`); a caller in a
+container without `jarvis-discord` on PATH loses the DM silently, the
+report itself is unaffected.
 Settings keys: `error_fixer`, `error_wait_minutes` (5-1440),
 `error_queue_enabled` (see specs/dashboard.md). Note: the switchboard
 timeout pass also wakes a waiting job at its deadline; `Sweep` must run
@@ -176,3 +187,5 @@ before it or the failed job is retried instead of failed.
 - `stop`/`pause`/`restart` on a claimed or running loop job with loopd
   down exits 1 (loopd unreachable) — it does not fall back to a store
   write the loop would overwrite (card ELR-114).
+
+- **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.

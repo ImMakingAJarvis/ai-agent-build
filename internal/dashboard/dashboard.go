@@ -631,6 +631,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /improvements", s.improvements.handleImprovementsPage(s))
 	// The notes viewer: the agent's notes tree, readable and linkable, so a
 	// job can link its notes instead of saying "see notes".
+	mux.HandleFunc("GET /errors", s.handleErrorsPage)
 	mux.HandleFunc("GET /notes", s.notes.handleNotesIndex(s))
 	mux.HandleFunc("GET /notes/{path...}", s.notes.handleNotesFile(s))
 	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))
