@@ -833,6 +833,25 @@ services:
       # (card m5-5l).
       - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/secrets/loopd-token:ro
 
+  # ---------------- livekit (LiveKit server for the voice agent, :7880) -----
+  # Card livekit-3 of the LiveKit voice plan. Keys are NOT in
+  # config/livekit/livekit.yaml: compose interpolates ${VARS} from the
+  # shell/.env only — never from env_file — so LIVEKIT_KEYS is set
+  # directly in ~/.config/jarvis/local.env (the env_file below).
+  livekit:
+    image: livekit/livekit-server:v1.14.0
+    container_name: jarvis-livekit
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit.yaml"]
+    env_file:
+      - /home/agent/.config/jarvis/local.env
+    ports:
+      - "7880:7880"                # signaling HTTP/WS (wss via the proxy — a later card)
+      - "7881:7881"                # RTC/ICE TCP fallback
+      - "50000-50100:50000-50100/udp"  # media (RTP)
+    volumes:
+      - ./config/livekit/livekit.yaml:/etc/livekit.yaml:ro
+
   # ---------------- memory (vector search over work logs, port 8101) --------
   memory:
     build:
