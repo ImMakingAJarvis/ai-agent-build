@@ -183,6 +183,31 @@ models:
     start: ""   # copied from config/capabilities.yaml (worker-managed coprocess)
     stop: ""
 
+  # NVIDIA NemotronLabs VoiceChat 11B — the optional voice-call engine
+  # (VOICE_CALL_ENGINE=voicechat, specs/voicechat.md). Full-duplex
+  # speech-to-speech served by NeMo-Speech.cpp (q4_k_m, ~14.6 GB VRAM),
+  # only ever inside a voice swap window; `start`/`stop` are left empty
+  # because jarvis-swap owns the window bracket. Not a chat model.
+  - id: voicechat-11b
+    display_name: NemotronLabs VoiceChat 11B (voice call)
+    location: local
+    engine: openai-compatible
+    endpoint: ws://127.0.0.1:8125/v1/realtime
+    roles: [executor]
+    context_tokens: 4096
+    vram_gb: 15
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: gpu
+    fallback_location: none
+    capabilities: [voice-call]
+    arch: dense
+    tool_protocol: openai
+    start: ""
+    stop: ""
+
   # Whisper small (ASR) behind the audio.transcribe capability (EVB-22).
   # A capability resource, not a conversational model: the
   # audio-transcribe worker runs it through faster-whisper (CT2 int8 on
