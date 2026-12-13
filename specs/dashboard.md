@@ -61,9 +61,13 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   built from the enabled registry models with that role, a comma box
   for the cloud tags, an effort select, and the GPU priority list (pf-7: one draggable row per
   tenant — game, voice, photo, capability, round, chat — with a "locked"
-  checkbox; game is pinned first); Save PUTs `/api/settings` and
-  shows "Saved" or the error; an unreadable registry or settings file
-  renders a banner instead of failing), `/improvements` (the improve-loop
+  checkbox; game is pinned first); plus an **Errors** section
+  (eq-2) with an `error_fixer` dropdown — enabled executor-role models
+  plus the cloud drivers (a fixer may be planner-only, e.g. the default
+  `claude-opus-5-5`) — a bounded `error_wait_minutes` box (5–1440) and
+  the `error_queue_enabled` on/off checkbox; Save PUTs `/api/settings`
+  and shows "Saved" or the error; an unreadable registry or settings
+  file renders a banner instead of failing), `/improvements` (the improve-loop
   proposal approval page — phase 2), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,

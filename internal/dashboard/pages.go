@@ -165,6 +165,7 @@ type settingsPageData struct {
 	Planners    []modelOption // enabled registry models, planner role
 	Executors   []modelOption // enabled registry models, executor role
 	Clouds      []modelOption // enabled cloud models, executor role
+	Fixers      []modelOption // error fixers (eq-2): executor models + cloud models
 	Efforts     []string      // settings.Efforts, in order
 	Current     settings.Settings
 	TagsText    string // Current.CloudTags joined with ", " for the text box
@@ -194,6 +195,7 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		data.Planners = roleOptions(reg, "planner", st.DefaultPlanner)
 		data.Executors = roleOptions(reg, "executor", st.DefaultExecutor)
 		data.Clouds = cloudExecutorOptions(reg, st.CloudExecutor)
+		data.Fixers = fixerOptions(reg, st.ErrorFixer)
 	}
 	s.renderPage(w, "settings.html", data)
 }
@@ -229,6 +231,29 @@ func cloudExecutorOptions(reg *registry.File, current string) []modelOption {
 		if m.Location == "cloud" {
 			opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
 		}
+	}
+	return withCurrent(opts, reg, current)
+}
+
+// fixerOptions lists the error-fixer dropdown (eq-2): the enabled
+// registry models with the executor role, plus the enabled cloud models
+// — the cloud drivers. A fixer may be a model without the executor role
+// (the default claude-opus-5-5 is planner-only); errq.FixerDriver maps
+// every id offered here to its driver. The saved value is appended when
+// the registry no longer offers it (withCurrent), so re-saving the
+// untouched form round-trips the document.
+func fixerOptions(reg *registry.File, current string) []modelOption {
+	opts := roleOptions(reg, "executor", "")
+	seen := make(map[string]bool, len(opts))
+	for _, o := range opts {
+		seen[o.Value] = true
+	}
+	for _, m := range reg.Models {
+		if !m.Enabled || m.Location != "cloud" || seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
 	}
 	return withCurrent(opts, reg, current)
 }
