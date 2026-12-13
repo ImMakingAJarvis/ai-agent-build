@@ -95,9 +95,13 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   uncoloured); `/jobs/{id}` defines the same classes for its status chip.
   Timestamps render in the viewer's timezone — the server writes
   `<time data-utc>` and the page's script formats it (the shell re-runs it on
-  every `htmx:afterSwap`, so paged-in rows are local too).
+  every `htmx:afterSwap`, so paged-in rows are local too). The table also
+  has an Owner column (mu-3): the job's user, `nathan` when the record
+  carries no owner (read-time fallback, same rule as the job store).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
-  grouped by effective driver), `/api/queue*`, `/api/jobs*`,
+  grouped by effective driver), `/api/queue*`, `/api/jobs*` (records carry
+  `owner`, mu-3 — the user the job belonged to; written into `jobs.jsonl`
+  by the job runner, `nathan` for records that predate the field),
   `/api/owner-message`,
   `/api/kanban/*`, `/api/plans`, `/api/dead-letters*`, `/api/secrets*`,
   `/api/photo/*`, `/api/map`, `/api/map/health`, `/api/map/spec/{id}`,
