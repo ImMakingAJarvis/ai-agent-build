@@ -34,7 +34,19 @@ type Settings struct {
 	ErrorFixer        string `json:"error_fixer"`         // registry id or driver (opus, sonnet)
 	ErrorWaitMinutes  int    `json:"error_wait_minutes"`  // 5-1440
 	ErrorQueueEnabled bool   `json:"error_queue_enabled"` // master switch
+
+	// GPUPriority (pf-7) orders who gets the 4090; index 0 = highest.
+	GPUPriority []GPUTenant `json:"gpu_priority"`
 }
+
+// GPUTenant is one row of the GPU priority list.
+type GPUTenant struct {
+	Name   string `json:"name"`   // game, voice, photo, capability, round, chat
+	Locked bool   `json:"locked"` // true: once running, nothing below OR equal may preempt it
+}
+
+// GPUTenants are the six tenants the priority list must hold, once each.
+var GPUTenants = []string{"game", "voice", "photo", "capability", "round", "chat"}
 
 // Error-queue wait bounds, in minutes.
 const (
@@ -64,6 +76,15 @@ func Default() Settings {
 		ErrorFixer:        "claude-opus-5-5",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
+
+		GPUPriority: []GPUTenant{
+			{Name: "game", Locked: true},
+			{Name: "voice", Locked: true},
+			{Name: "photo"},
+			{Name: "capability"},
+			{Name: "round"},
+			{Name: "chat"},
+		},
 	}
 }
 
@@ -158,6 +179,31 @@ func (s Settings) Validate(reg *registry.File) error {
 	}
 	if s.ErrorFixer == "" {
 		return fmt.Errorf("settings: error_fixer must be set")
+	}
+	return s.validateGPUPriority()
+}
+
+// validateGPUPriority requires each tenant exactly once, game first.
+func (s Settings) validateGPUPriority() error {
+	seen := map[string]bool{}
+	for _, t := range s.GPUPriority {
+		if !slices.Contains(GPUTenants, t.Name) {
+			return fmt.Errorf("settings: gpu_priority has unknown tenant %q (want %s)",
+				t.Name, strings.Join(GPUTenants, ", "))
+		}
+		if seen[t.Name] {
+			return fmt.Errorf("settings: gpu_priority lists %q twice", t.Name)
+		}
+		seen[t.Name] = true
+	}
+	for _, n := range GPUTenants {
+		if !seen[n] {
+			return fmt.Errorf("settings: gpu_priority is missing %q", n)
+		}
+	}
+	if s.GPUPriority[0].Name != "game" {
+		return fmt.Errorf("settings: gpu_priority must keep game first (a running game owns the GPU), got %q first",
+			s.GPUPriority[0].Name)
 	}
 	return nil
 }

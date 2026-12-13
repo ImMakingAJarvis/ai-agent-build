@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -186,6 +187,7 @@ func TestValidateRejectsWrongRole(t *testing.T) {
 		DefaultExecutor: "plan-full",
 		CloudExecutor:   "plan-full",
 		PlannerEffort:   "high",
+		GPUPriority:     Default().GPUPriority,
 
 		ErrorFixer:        "claude-opus-5-5",
 		ErrorWaitMinutes:  120,
@@ -203,6 +205,7 @@ func TestValidateRejectsDisabledAndBadEffort(t *testing.T) {
 		DefaultExecutor: "exec-only",
 		CloudExecutor:   "exec-only",
 		PlannerEffort:   "high",
+		GPUPriority:     Default().GPUPriority,
 	}
 	if err := s.Validate(reg); err == nil {
 		t.Fatal("Validate accepted a disabled model")
@@ -235,5 +238,46 @@ func TestErrorQueueDefaultsAndRange(t *testing.T) {
 		if err := s.Validate(testReg(t)); err == nil {
 			t.Errorf("error_wait_minutes %d accepted", m)
 		}
+	}
+}
+
+func TestGPUPriorityDefaultAndValidation(t *testing.T) {
+	d := Default()
+	var names []string
+	for _, g := range d.GPUPriority {
+		names = append(names, g.Name)
+	}
+	if got := strings.Join(names, ","); got != "game,voice,photo,capability,round,chat" {
+		t.Fatalf("default order = %s", got)
+	}
+	if !d.GPUPriority[0].Locked || !d.GPUPriority[1].Locked || d.GPUPriority[2].Locked {
+		t.Fatalf("default locks = %+v", d.GPUPriority)
+	}
+	reg := &registry.File{Models: []registry.Model{
+		{ID: "claude-opus-5-5", Enabled: true, Roles: []string{"planner"}},
+		{ID: "qwen4-35b-a3b", Enabled: true, Roles: []string{"executor"}},
+		{ID: "claude-sonnet-5-5", Enabled: true, Roles: []string{"executor"}},
+	}}
+	if err := d.Validate(reg); err != nil {
+		t.Fatalf("default: %v", err)
+	}
+	mut := func(f func(s *Settings)) error {
+		s := Default()
+		s.GPUPriority = slices.Clone(s.GPUPriority)
+		f(&s)
+		return s.Validate(reg)
+	}
+	if err := mut(func(s *Settings) { s.GPUPriority[5].Name = "round" }); err == nil {
+		t.Error("accepted a duplicate")
+	}
+	if err := mut(func(s *Settings) { s.GPUPriority = s.GPUPriority[:5] }); err == nil {
+		t.Error("accepted a missing name")
+	}
+	if err := mut(func(s *Settings) { s.GPUPriority[5].Name = "bogus" }); err == nil {
+		t.Error("accepted an unknown name")
+	}
+	err := mut(func(s *Settings) { s.GPUPriority[0], s.GPUPriority[1] = s.GPUPriority[1], s.GPUPriority[0] })
+	if err == nil || !strings.Contains(err.Error(), "game first") {
+		t.Errorf("game not first: %v", err)
 	}
 }
