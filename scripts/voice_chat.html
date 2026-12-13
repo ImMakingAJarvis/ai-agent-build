@@ -108,6 +108,46 @@
     color: var(--muted);
   }
   .state-label.active { color: var(--fg); }
+  /* Call controls (card vc-6): start a dedicated call with a time limit */
+  .call-panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    text-align: left;
+  }
+  .call-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .call-panel select {
+    background: var(--bg);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 0.9rem;
+  }
+  .call-panel select:disabled { opacity: 0.5; }
+  .call-btn {
+    background: var(--bg);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 0.9rem;
+    cursor: pointer;
+    transition: border-color 0.2s;
+  }
+  .call-btn:hover:not(:disabled) { border-color: var(--blue); }
+  .call-btn:disabled { opacity: 0.5; cursor: default; }
+  .call-btn-end:hover:not(:disabled) { border-color: var(--red); }
+  .call-status {
+    margin-top: 8px;
+    font-size: 0.9rem;
+    color: var(--muted);
+    min-height: 1.3em;
+  }
+  .call-status.opening { color: var(--yellow); }
+  .call-status.active { color: var(--green); }
   /* Transcript display */
   .transcript-box {
     background: var(--card);
@@ -205,6 +245,22 @@
   <div class="conn-status">
     <span class="conn-dot" id="connDot"></span>
     <span id="connText">Disconnected</span>
+  </div>
+
+  <div class="call-panel">
+    <div class="call-row">
+      <select id="callMinutes" title="Call length">
+        <option value="15">15 min</option>
+        <option value="30">30 min</option>
+        <option value="60" selected>60 min</option>
+        <option value="120">120 min</option>
+        <option value="240">240 min</option>
+      </select>
+      <button class="call-btn" id="callStartBtn" title="Start a dedicated call — takes 1-3 min to swap models">📞 Start call</button>
+      <button class="call-btn" id="callExtendBtn" style="display:none" title="Add 15 minutes to the call">+15 min</button>
+      <button class="call-btn call-btn-end" id="callEndBtn" style="display:none" title="End the call and hand the machine back">End call</button>
+    </div>
+    <div class="call-status" id="callStatus">Call: idle</div>
   </div>
 
   <div class="sec-banner" id="secBanner" style="display:none">
@@ -703,6 +759,102 @@ handleJsonMessage = function(msg) {
     }
   }
 };
+
+// ---------------------------------------------------------------------------
+// Call controls (card vc-6): start a dedicated call with a time limit,
+// extend or end it. The status line polls GET /voice/session so a call
+// started elsewhere (trigger phrase, HA) shows up here too.
+// ---------------------------------------------------------------------------
+const callMinutesSel = document.getElementById('callMinutes');
+const callStartBtn = document.getElementById('callStartBtn');
+const callExtendBtn = document.getElementById('callExtendBtn');
+const callEndBtn = document.getElementById('callEndBtn');
+const callStatusEl = document.getElementById('callStatus');
+
+function fmtCallStatus(s) {
+  if (!s || s.state === 'idle') {
+    return { cls: '', text: 'Call: idle — pick a length and start, or say "talk to me".' };
+  }
+  const mins = s.call_minutes || '?';
+  if (s.state === 'opening') {
+    // The window takes 1-3 min (brain out, call engine load).
+    return { cls: 'opening', text: 'swapping models… (call opening, ' + mins + ' min)' };
+  }
+  let text = 'In call — ' + Math.max(0, Math.ceil(s.minutes_left || 0)) +
+    ' min left (' + mins + ' min limit)';
+  if (s.window === 'error') {
+    text += ' — degraded: ' + (s.window_error || 'window unavailable');
+  }
+  return { cls: 'active', text: text };
+}
+
+function renderCallStatus(s) {
+  const inCall = !!(s && s.state !== 'idle');
+  callStartBtn.disabled = inCall;
+  callMinutesSel.disabled = inCall;
+  callExtendBtn.style.display = inCall ? '' : 'none';
+  callEndBtn.style.display = inCall ? '' : 'none';
+  const f = fmtCallStatus(s);
+  callStatusEl.textContent = f.text;
+  callStatusEl.className = 'call-status' + (f.cls ? ' ' + f.cls : '');
+}
+
+async function refreshCallStatus() {
+  try {
+    const res = await fetch('/voice/session');
+    if (res.ok) renderCallStatus(await res.json());
+  } catch (e) { /* service unreachable — keep the last status */ }
+}
+
+async function callPost(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body === null ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || data.error || data.status || ('HTTP ' + res.status));
+  }
+  return data;
+}
+
+callStartBtn.addEventListener('click', async () => {
+  callStartBtn.disabled = true;
+  try {
+    const minutes = parseInt(callMinutesSel.value, 10) || 60;
+    renderCallStatus(await callPost('/voice/session/start', { minutes: minutes }));
+    refreshCallStatus();
+  } catch (e) {
+    callStatusEl.textContent = 'Start call failed: ' + e.message;
+    callStartBtn.disabled = false;
+  }
+});
+
+callExtendBtn.addEventListener('click', async () => {
+  callExtendBtn.disabled = true;
+  try {
+    renderCallStatus(await callPost('/voice/session/extend', { minutes: 15 }));
+  } catch (e) {
+    callStatusEl.textContent = 'Extend failed: ' + e.message;
+  }
+  callExtendBtn.disabled = false;
+  refreshCallStatus();
+});
+
+callEndBtn.addEventListener('click', async () => {
+  callEndBtn.disabled = true;
+  try {
+    await callPost('/voice/session/end', null);
+  } catch (e) {
+    callStatusEl.textContent = 'End call failed: ' + e.message;
+  }
+  callEndBtn.disabled = false;
+  refreshCallStatus();
+});
+
+setInterval(refreshCallStatus, 10000);
+refreshCallStatus();
 
 // ---------------------------------------------------------------------------
 // Init

@@ -425,3 +425,61 @@ func TestRuntimeTokenNotLogged(t *testing.T) {
 		t.Errorf("expected the fallback log line, got: %q", logged)
 	}
 }
+
+// TestChatSlotEnginePathSendsAuthKey is the regression test for the 401
+// that failed every plan job after the 2026-12-08 Strata cutover
+// (job plane-plan_epic-cc1e1352…, "plan step: /v1/chat/completions
+// returned 401: missing or wrong API key"): the engine fallback posted
+// with http.Client.Post and so carried no Bearer key, while Strata guards
+// every /v1/* path. The runtime path was already covered; this is the
+// path a planner (no LOOPD_URL) actually takes.
+func TestChatSlotEnginePathSendsAuthKey(t *testing.T) {
+	const key = "strata-test-key"
+	var gotAuth, gotCT string
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotCT = r.Header.Get("Content-Type")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"engine reply"}}]}`)
+	}))
+	defer eng.Close()
+
+	t.Setenv("OLLAMA_URL", eng.URL)
+	t.Setenv("ENGINE_AUTH_TOKEN", key)
+	c := NewClient() // RuntimeURL zero: straight to the engine
+	out, err := c.ChatSlot("qwen4-35b-a3b", []ChatMessage{{Role: "user", Content: "hi"}}, 1)
+	if err != nil {
+		t.Fatalf("ChatSlot: %v", err)
+	}
+	if out != "engine reply" {
+		t.Errorf("reply = %q, want the engine's reply", out)
+	}
+	if want := "Bearer " + key; gotAuth != want {
+		t.Errorf("Authorization = %q, want %q", gotAuth, want)
+	}
+	if gotCT != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", gotCT)
+	}
+}
+
+// TestChatSlotEnginePathNoKeyStaysKeyless checks a keyless engine
+// (llama.cpp, the iGPU helper) is not handed an empty Authorization
+// header — authorize() must stay a no-op when there is no key.
+func TestChatSlotEnginePathNoKeyStaysKeyless(t *testing.T) {
+	var gotAuth string
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer eng.Close()
+
+	t.Setenv("OLLAMA_URL", eng.URL)
+	t.Setenv("ENGINE_AUTH_TOKEN", "")
+	t.Setenv("ENGINE_AUTH_FILE", filepath.Join(t.TempDir(), "absent-key"))
+	c := NewClient()
+	if _, err := c.ChatSlot("qwen2.5-3b", []ChatMessage{{Role: "user", Content: "hi"}}, 1); err != nil {
+		t.Fatalf("ChatSlot: %v", err)
+	}
+	if gotAuth != "" {
+		t.Errorf("Authorization = %q, want none on a keyless engine", gotAuth)
+	}
+}

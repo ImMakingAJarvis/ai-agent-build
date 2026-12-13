@@ -248,6 +248,149 @@ func TestSettingsPutValidationRejections(t *testing.T) {
 	}
 }
 
+// TestSettingsPageRendersErrorsSection checks the eq-2 "Errors" section:
+// a fixer dropdown (enabled executor models plus the cloud drivers), a
+// wait-minutes box preselected to the saved value, and the enabled
+// checkbox checked for the default. The dropdown must offer the executor
+// models and the cloud models even when a cloud model (claude-opus-5-5,
+// the default fixer) is planner-only, and must not offer a disabled one.
+func TestSettingsPageRendersErrorsSection(t *testing.T) {
+	s := newTestServer(t)
+	settingsRegistry(t, s)
+
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, httptest.NewRequest("GET", "/settings", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+
+	// The fixer select is present, preselected to the default fixer, and
+	// lists the enabled executor model and the cloud models.
+	if !strings.Contains(body, `name="error_fixer"`) {
+		t.Fatalf("no error_fixer select in page")
+	}
+	if !strings.Contains(body, `value="exec-only"`) {
+		t.Errorf("fixer dropdown missing the executor model exec-only")
+	}
+	// claude-opus-5-5 is the default fixer; withCurrent appends it (it is
+	// not in the tiny test registry) so the selected value round-trips.
+	if !strings.Contains(body, `claude-opus-5-5`) {
+		t.Errorf("fixer dropdown missing the current default claude-opus-5-5")
+	}
+	// off-model is disabled and must not be offered as a fixer.
+	if strings.Contains(body, `value="off-model"`) {
+		t.Errorf("fixer dropdown offers the disabled off-model")
+	}
+
+	// The wait-minutes box is present, typed number, bounded, and shows the
+	// default (120) since no settings file exists yet.
+	if !strings.Contains(body, `name="error_wait_minutes"`) {
+		t.Fatalf("no error_wait_minutes box in page")
+	}
+	if !strings.Contains(body, `value="120"`) {
+		t.Errorf("wait-minutes box not preselected to the default 120")
+	}
+	if !strings.Contains(body, `min="5"`) || !strings.Contains(body, `max="1440"`) {
+		t.Errorf("wait-minutes box missing the 5..1440 bounds")
+	}
+
+	// The enabled checkbox is present and checked for the default (true).
+	if !strings.Contains(body, `name="error_queue_enabled"`) {
+		t.Fatalf("no error_queue_enabled checkbox in page")
+	}
+	if !strings.Contains(body, `checked`) {
+		t.Errorf("error_queue_enabled checkbox not checked for the default true")
+	}
+}
+
+// TestSettingsPagePreselectsSavedErrors checks that a saved error-queue
+// document is reflected on the page: a non-default fixer selected, the
+// saved wait minutes, and an unchecked box when the queue is disabled.
+func TestSettingsPagePreselectsSavedErrors(t *testing.T) {
+	s := newTestServer(t)
+	settingsRegistry(t, s)
+	st := settings.Default()
+	st.ErrorFixer = "exec-only"
+	st.ErrorWaitMinutes = 45
+	st.ErrorQueueEnabled = false
+	if err := settings.Save(s.settingsPath, st); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, httptest.NewRequest("GET", "/settings", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+
+	if !strings.Contains(body, `<option value="exec-only" selected>`) {
+		t.Errorf("saved fixer exec-only not selected:\n%s", snippet(body, "error_fixer"))
+	}
+	if !strings.Contains(body, `value="45"`) {
+		t.Errorf("saved wait minutes 45 not shown")
+	}
+	// The enabled box must NOT be checked when the queue is disabled.
+	if strings.Contains(snippet(body, "error_queue_enabled"), "checked") {
+		t.Errorf("error_queue_enabled checkbox checked despite saved false")
+	}
+}
+
+// snippet returns a window of s around the first occurrence of needle, for
+// readable test failures.
+func snippet(s, needle string) string {
+	i := strings.Index(s, needle)
+	if i < 0 {
+		return "(needle not found)"
+	}
+	lo := i - 80
+	if lo < 0 {
+		lo = 0
+	}
+	hi := i + 200
+	if hi > len(s) {
+		hi = len(s)
+	}
+	return s[lo:hi]
+}
+
+// TestSettingsPutErrorQueueRoundTrip checks the error-queue keys survive a
+// PUT→GET cycle and are validated: an out-of-range wait is a 400, and an
+// omitted key keeps its default.
+func TestSettingsPutErrorQueueRoundTrip(t *testing.T) {
+	s := newTestServer(t)
+	settingsRegistry(t, s)
+
+	body := `{"default_planner":"plan-full","default_executor":"exec-only",` +
+		`"cloud_executor":"plan-full","planner_effort":"high",` +
+		`"error_fixer":"exec-only","error_wait_minutes":30,"error_queue_enabled":false}`
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, settingsRequest("PUT", body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	var got settings.Settings
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ErrorFixer != "exec-only" || got.ErrorWaitMinutes != 30 || got.ErrorQueueEnabled {
+		t.Fatalf("PUT response error keys = %+v", got)
+	}
+
+	// An out-of-range wait minutes is rejected with a 400.
+	bad := `{"default_planner":"plan-full","default_executor":"exec-only",` +
+		`"cloud_executor":"plan-full","planner_effort":"high","error_wait_minutes":4}`
+	w2 := httptest.NewRecorder()
+	s.routes().ServeHTTP(w2, settingsRequest("PUT", bad))
+	if w2.Code != http.StatusBadRequest {
+		t.Fatalf("out-of-range wait status = %d, body %s", w2.Code, w2.Body.String())
+	}
+	if !strings.Contains(w2.Body.String(), "error_wait_minutes") {
+		t.Errorf("400 body = %q, want it to name error_wait_minutes", w2.Body.String())
+	}
+}
+
 func TestSettingsPutUnreadableRegistryIs500(t *testing.T) {
 	s := newTestServer(t)
 	s.modelsPath = filepath.Join(t.TempDir(), "missing", "models.yaml")

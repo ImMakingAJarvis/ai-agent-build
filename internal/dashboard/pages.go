@@ -166,21 +166,22 @@ type settingsPageData struct {
 	Planners    []modelOption // enabled registry models, planner role
 	Executors   []modelOption // enabled registry models, executor role
 	Clouds      []modelOption // enabled cloud models, executor role
+	Fixers      []modelOption // error fixers (eq-2): executor models + cloud models
 	Efforts     []string      // settings.Efforts, in order
 	Current     settings.Settings
-	TagsText    string    // Current.CloudTags joined with ", " for the text box
-	RegistryErr string    // non-empty when the registry could not be read
-	LoadErr     string    // non-empty when the settings file could not be parsed
-	Users       []userRow // mu-8: the per-user priority / GPU-preempt rows
-	UsersErr    string    // non-empty when users.json could not be read
+	TagsText    string            // Current.CloudTags joined with ", " for the text box
+	RegistryErr string            // non-empty when the registry could not be read
+	LoadErr     string            // non-empty when the settings file could not be parsed
+	Users       []settingsUserRow // mu-8: the per-user priority / GPU-preempt rows
+	UsersErr    string            // non-empty when users.json could not be read
 }
 
-// userRow is one row of the /settings per-user table (mu-8,
+// settingsUserRow is one row of the /settings per-user table (mu-8,
 // docs/multi-user.md §5): the record from users.json plus its effective
 // values. Priority holds the settings override when there is one (nil =
 // the input stays empty = "no override, role default") — the effective
 // value is shown as a hint either way.
-type userRow struct {
+type settingsUserRow struct {
 	ID          string
 	DisplayName string
 	Role        string
@@ -213,6 +214,7 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		data.Planners = roleOptions(reg, "planner", st.DefaultPlanner)
 		data.Executors = roleOptions(reg, "executor", st.DefaultExecutor)
 		data.Clouds = cloudExecutorOptions(reg, st.CloudExecutor)
+		data.Fixers = fixerOptions(reg, st.ErrorFixer)
 	}
 
 	// mu-8: the per-user rows. A missing users.json yields the default
@@ -221,7 +223,7 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		data.UsersErr = uerr.Error()
 	} else {
 		for _, u := range us {
-			row := userRow{ID: u.ID, DisplayName: u.DisplayName, Role: u.Role}
+			row := settingsUserRow{ID: u.ID, DisplayName: u.DisplayName, Role: u.Role}
 			if row.DisplayName == "" {
 				row.DisplayName = u.ID
 			}
@@ -267,6 +269,29 @@ func cloudExecutorOptions(reg *registry.File, current string) []modelOption {
 		if m.Location == "cloud" {
 			opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
 		}
+	}
+	return withCurrent(opts, reg, current)
+}
+
+// fixerOptions lists the error-fixer dropdown (eq-2): the enabled
+// registry models with the executor role, plus the enabled cloud models
+// — the cloud drivers. A fixer may be a model without the executor role
+// (the default claude-opus-5-5 is planner-only); errq.FixerDriver maps
+// every id offered here to its driver. The saved value is appended when
+// the registry no longer offers it (withCurrent), so re-saving the
+// untouched form round-trips the document.
+func fixerOptions(reg *registry.File, current string) []modelOption {
+	opts := roleOptions(reg, "executor", "")
+	seen := make(map[string]bool, len(opts))
+	for _, o := range opts {
+		seen[o.Value] = true
+	}
+	for _, m := range reg.Models {
+		if !m.Enabled || m.Location != "cloud" || seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
 	}
 	return withCurrent(opts, reg, current)
 }

@@ -46,10 +46,13 @@ var idRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,23}$`)
 
 // Bot is the Discord application a user owns. Secret names the key in the
 // secrets store (read with `jarvis-secrets get <secret>`); the token
-// itself is never in users.json, never in the repo.
+// itself is never in users.json, never in the repo. ClientID is the
+// application id (the "client id" of the invite URL) — public, safe to
+// store here (mu-6).
 type Bot struct {
-	Name   string `json:"name"`
-	Secret string `json:"secret"`
+	Name     string `json:"name"`
+	Secret   string `json:"secret"`
+	ClientID string `json:"client_id,omitempty"`
 }
 
 // User is one record of the store.
