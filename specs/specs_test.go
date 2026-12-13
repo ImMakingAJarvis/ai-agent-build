@@ -9,6 +9,8 @@ import (
 	"testing/fstest"
 
 	yaml "go.yaml.in/yaml/v3"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 )
 
 // repoRoot is the module root (this package lives in <root>/specs).
@@ -247,5 +249,34 @@ func TestValidateLinks(t *testing.T) {
 func TestSourceRejectsPaths(t *testing.T) {
 	if _, err := Source("../go.mod"); err == nil {
 		t.Fatal("Source read outside the specs dir")
+	}
+}
+
+func TestAssumesUnknownFactFails(t *testing.T) {
+	f, err := facts.Parse([]byte("facts:\n  a.b:\n    value: x\n    why: y\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := Spec{ID: "one", Path: "one.md", Assumes: []string{"a.b"}}
+	bad := Spec{ID: "two", Path: "two.md", Assumes: []string{"no.such"}}
+	if errs := ValidateWith([]Spec{ok}, f); len(errs) != 0 {
+		// Check() problems (missing fields) are expected; only assumes matters.
+		for _, e := range errs {
+			if strings.Contains(e.Error(), "assumes") {
+				t.Errorf("known key rejected: %v", e)
+			}
+		}
+	}
+	found := false
+	for _, e := range ValidateWith([]Spec{bad}, f) {
+		if strings.Contains(e.Error(), `assumes "no.such"`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("an unknown assumes key must fail validation")
+	}
+	if _, err := Parse("x.md", []byte("---\nid: x\nassumes: [a.b]\n---\n")); err != nil {
+		t.Errorf("assumes must parse: %v", err)
 	}
 }

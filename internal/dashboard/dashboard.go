@@ -258,6 +258,9 @@ type Server struct {
 	kanban       *kanbanState
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
+	// planEvents publishes a plan upload's events (pf-5). Nil = publish
+	// through RabbitMQ (serverEvents); the tests install a stub.
+	planEvents planEvents
 	secrets      *secretsState
 	users        *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState
@@ -589,6 +592,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/owner-message", s.handleOwnerMessage)
 	mux.Handle("POST /api/jobs/{id}/stop", s.jobScope(s.handleJobStop))
 	mux.HandleFunc("GET /api/queue", s.handleQueue)
+	mux.HandleFunc("GET /api/queue/plan", s.handleQueuePlan)
+	mux.HandleFunc("GET /api/cloud-workers", s.handleCloudWorkers)
+	mux.HandleFunc("POST /api/cloud-workers", s.handleCloudWorkers)
 	mux.HandleFunc("GET /api/workers", s.handleWorkers)
 	mux.HandleFunc("GET /html/workers", s.handleWorkersHTML)
 	// Reorder and band-order act on the whole queue (they must account
@@ -632,6 +638,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /improvements", s.improvements.handleImprovementsPage(s))
 	// The notes viewer: the agent's notes tree, readable and linkable, so a
 	// job can link its notes instead of saying "see notes".
+	mux.HandleFunc("GET /errors", s.handleErrorsPage)
 	mux.HandleFunc("GET /notes", s.notes.handleNotesIndex(s))
 	mux.HandleFunc("GET /notes/{path...}", s.notes.handleNotesFile(s))
 	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))

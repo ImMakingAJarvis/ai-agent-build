@@ -11,6 +11,7 @@ binaries: [cmd/my-service]
 ports: ["9999 (127.0.0.1)"]
 health: http://my-service:9999/health
 docs: []
+assumes: []   # shared facts (config/facts.yaml keys) this service relies on
 depends_on:
   - to: rabbitmq
     why: "consumes the my.queue queue"

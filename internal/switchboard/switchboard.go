@@ -11,6 +11,7 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/errq"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
@@ -441,6 +442,11 @@ func (sb *Switchboard) notify(ctx context.Context, text string) error {
 // forever and its dependents stall behind it (think jobs then take the idle
 // machine).
 func (sb *Switchboard) checkTimeouts(ctx context.Context) {
+	// Error-queue waiters past their fix deadline fail ("error fix timed
+	// out") before the generic pass can wake them as stalled.
+	if err := sb.sweepErrors(time.Now().UTC()); err != nil {
+		sb.log.Printf("switchboard: error queue sweep: %v", err)
+	}
 	jobs, err := sb.cfg.Jobs.List()
 	if err != nil {
 		sb.log.Printf("switchboard: list jobs: %v", err)
@@ -512,4 +518,9 @@ func isNotFound(err error) bool {
 		return pe.Code == int(amqp.NotFound)
 	}
 	return false
+}
+
+// sweepErrors fails error-queue waiters whose fix deadline passed.
+func (sb *Switchboard) sweepErrors(now time.Time) error {
+	return errq.Sweep(sb.cfg.Jobs, now)
 }

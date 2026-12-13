@@ -11,6 +11,7 @@ binaries: [cmd/dashboard, scripts/install_dashboard.sh]
 ports: ["8080 (LAN)"]
 health: http://127.0.0.1:8080/healthz
 docs: [docs/dashboard.md]
+assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
   - to: jarvis-jobs
     why: "reads and edits the agentjob store"
@@ -34,16 +35,19 @@ depends_on:
 
 ## Purpose
 
-The queue site Nathan uses. Static shell + async sections: queue (bands,
-drag to reorder, edit, photo band), **Workers** (per-driver: what each model
+The queue site Nathan uses. Static shell + async sections: queue (plan
+panel — Running / Runnable now / Waiting with reasons, pq-3 — above the
+bands: drag to reorder, edit, photo band), **Workers** (per-driver: what each model
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
+**Cloud workers** (pq-1 setting switch, 1..6 parallel cloud-lane rounds),
 Talk box and Stop, machine panel (loaded models, host RAM/load/disk, swap
 window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
 (`/improvements`), MoE benchmarks, and the **System map**
-(`/map`), drawn from `specs/`. The agent-jobs panel with live
+(`/map`), drawn from `specs/` (with a lane of shared facts from
+`config/facts.yaml` and an edge from each spec that `assumes` one). The agent-jobs panel with live
 human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 `/ui/task/{id}` serve the runtime's jobs now.
 
@@ -77,16 +81,25 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   built from the enabled registry models with that role, a comma box
   for the cloud tags, an effort select, and the GPU priority list (pf-7: one draggable row per
   tenant — game, voice, photo, capability, round, chat — with a "locked"
-  checkbox; game is pinned first); Save PUTs `/api/settings` and
-  shows "Saved" or the error; an unreadable registry or settings file
-  renders a banner instead of failing), `/improvements` (the improve-loop
+  checkbox; game is pinned first); plus an **Errors** section
+  (eq-2) with an `error_fixer` dropdown — enabled executor-role models
+  plus the cloud drivers (a fixer may be planner-only, e.g. the default
+  `claude-opus-5-5`) — a bounded `error_wait_minutes` box (5–1440) and
+  the `error_queue_enabled` on/off checkbox; Save PUTs `/api/settings`
+  and shows "Saved" or the error; an unreadable registry or settings
+  file renders a banner instead of failing), `/errors` (the error queue: open
+  reports — fingerprint, source job, first seen, count, fix job + status,
+  waiters, deadline — and the last 50 resolved with each waiter's outcome
+  resumed / failed / timed out; read-only, from the job store and
+  `<store>/errq/*.json` via `errq.List`; times rendered in the viewer's
+  timezone; eq-4), `/improvements` (the improve-loop
   proposal approval page — phase 2), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
   2026-12-09).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Secrets, Improvements, Notes, Kafka, Settings;
+  Benchmarks, Map, Secrets, Improvements, Notes, Errors, Kafka, Settings;
   relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
@@ -121,7 +134,19 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   has an Owner column (mu-3): the job's user, `nathan` when the record
   carries no owner (read-time fallback, same rule as the job store).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
-  grouped by effective driver), `/api/queue*`, `/api/jobs*` (records carry
+  grouped by effective driver), `/api/queue*`, `/api/queue/plan` (pq-3,
+  read-only: `running` = every claimed/running job with lane, worker,
+  driver and start time, oldest first; `runnable` = `agentjob.Store.
+  PlanReady` in picker order, minus needs-brain jobs (the brain hold and
+  swap window are stack-managed, the page does not track them);
+  `waiting` = the other ready jobs, each with structured `reasons` —
+  `deps` ("after <ids>"), `backoff` ("retry HH:MM: <reason>", RFC3339
+  `at` so the page renders the viewer's timezone), `brain` ("waits for
+  the brain"), `external` ("not offered to the picker", task-runner
+  owned) — plus a server-rendered `reason` text joined with " · "),
+  `/api/cloud-workers` (`GET` returns the pq-1 cloud-lane worker count
+  with `min`/`max`/`default`; `POST {"workers": N}` sets it, 1..6,
+  400 otherwise; lowering never stops a running round), `/api/jobs*` (records carry
   `owner`, mu-3 — the user the job belonged to; written into `jobs.jsonl`
   by the job runner, `nathan` for records that predate the field),
   `/api/owner-message`,
@@ -140,17 +165,29 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   the AMQP dead letters in the Dead Letters section, with requeue/drop
   buttons), `/api/improvements/{id}/decide` (the improve-loop approval
   decision; approve auto-schedules the planning job),
+  `POST /api/plans` (pf-5, internal-first epics: stores the file under
+  `<dataDir>/plans/<plan-id>/`, then files it **without a model round** —
+  it ingests two jobs (`epic-<slug>-<stamp>`, tagged `epic-record` and
+  held so the runner never claims it, and `plan-<slug>-<stamp>`, whose
+  instructions are the `planworker.Job` JSON the worker's plan handler
+  parses), publishes the epic record's `task.submitted` on `loop.events`
+  — the listener turns that into the Plane project and its epic item —
+  and puts the plan job at the front of the background queue. The planner
+  and the effort are `default_planner` / `planner_effort` from
+  `/api/settings`. A publish failure answers 502 and parks the plan
+  job (never queued for a loop that would run the JSON as an agent round);
+  the plan's text is carried into the prompt capped at 64 KB, the file on
+  disk keeps all of it),
   `/api/settings` (pf-1, plan-flow upgrades: `GET` returns the
   plan-flow defaults `<dataDir>/settings.json` — the `internal/settings`
   package defaults when the file is missing; `PUT` validates the body
   against the model registry, saves and returns the saved document, 400
-  with the validation error otherwise). The upload recipe reads these
-  defaults (pf-3): `default_planner` maps to the planner's Plane member
-  (`planeassign.EmailForModel`; an id with no member falls back to
-  `jarvis-bot2@nathan.homes`) and the recipe's assign and notify lines,
-  and `planner_effort` becomes the plan job's `ReasoningEffort`; the
-  executor policy (pf-4) reads them later. The job store is the truth,
-  Plane is never consulted. The error queue keys
+  with the validation error otherwise). The plan upload (pf-5) reads
+  these defaults: `default_planner` (empty → the settings default) is the
+  plan job's planworker `model_id`, and `planner_effort` is both its
+  planworker effort and the job's `ReasoningEffort` (pf-3). The executor
+  policy (pf-4) reads them too; the job store is the truth, Plane is
+  never consulted. The error queue keys
   (eq-1) are `error_fixer` (default `claude-opus-5-5`),
   `error_wait_minutes` (default 120, 5-1440) and `error_queue_enabled`
   (default true); keys a `PUT` omits keep their defaults. `gpu_priority` (pf-7) is the
@@ -242,10 +279,15 @@ The login is off, so pages answer without credentials (200):
     # the open health path (what the System map probes)
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/healthz
     curl -s http://111.1.2.27:8080/api/state | grep -o '"rabbitmq_healthy":[a-z]*'
+    # the queue plan (pq-3) and the cloud-workers setting
+    curl -s http://111.1.2.27:8080/api/queue/plan | head -c 300
+    curl -s http://111.1.2.27:8080/api/cloud-workers
     curl -s http://111.1.2.27:8080/api/map | head -c 200
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
     # the notes pages, and that a section anchor exists in the rendered file
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
+    # the Errors page (eq-4): 200, "Open (N)" heading, nav link present
+    curl -s http://111.1.2.27:8080/errors | grep -o 'Open ([0-9]*)'
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200

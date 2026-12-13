@@ -27,6 +27,20 @@ loop's own `loop.events` queue — and writes them to Plane:
 
 - `task.submitted` — create the work item (title, summary, parent —
   the payload's `epic` field, else the `PLANE_EPIC_ITEM` default).
+  Every item's description ends with the `jarvis-job: <job-id>` marker
+  (`queue.JobMarker`), the bridge's second loop-guard signal (pf-5).
+  When the payload carries `epic_record: true` (pf-5, the dashboard's
+  plan upload) the job is an **epic record**, not a task: the listener
+  scaffolds the epic's own Plane project first —
+  `planeepic.EnsureProjectFor` with the payload's `project.name`
+  (standard states, epic label, every workspace member; the identifier
+  is derived and de-collided by `planeepic`, the sender does not choose
+  it), then creates the epic item in it with the epic label and records
+  the job → item **and** job → project identifier in the map. The
+  payload's `state` is ignored for an epic record (its item is
+  created in `Planning` — the state a filed plan is worked from). A task whose `parent_job` names another job
+  is parented to that job's mirrored item, so a plan's tasks hang under
+  their epic record's item.
 - `task.ready` — move the item to In Progress.
 - `task.done` — post the summary as a comment, then move the item to
   Done (Blocked when the payload `status` is `failed`).
@@ -43,7 +57,12 @@ the sync never feeds back on itself.
   nacked with requeue, an undecodable body is rejected without requeue
   and dead-letters with a reason).
 - Job-to-item map file `PLANE_SYNC_MAP`
-  (default `~/.local/share/jarvis/plane-sync/map.json`).
+  (default `~/.local/share/jarvis/plane-sync/map.json`): `items`
+  (job id → Plane work item id), `applied` (event ids) and, since pf-5,
+  `projects` (job id → the project identifier its item lives in — an
+  epic record's lifecycle writes have to name that project, not the
+  default one). plane-bridge reads the same file read-only for its loop
+  guard (`BRIDGE_MIRROR_MAP`).
 - Writes through the plane v1 API (`CreateWorkItem`, `SetState`,
   `AddComment`); state names are resolved once per project and cached.
 
@@ -97,10 +116,19 @@ appear and move:
   retried and eventually dead-letters with a reason — never lost.
 - Corrupt map file — logged at startup and started empty: the mapping
   is lost (a re-published `task.submitted` makes a visible duplicate
-  item), but the listener runs instead of being unable to start.
+  item), but the listener runs instead of being unable to start. The
+  `jarvis-job:` description marker still keeps the bridge's loop guard
+  from turning such an item back into a job (pf-5).
+- Epic project scaffold fails (Plane 4xx/429 on the project create) —
+  the epic record's `task.submitted` is nacked with requeue and retried;
+  the job store still holds the record, so nothing is lost, only the
+  mirror lags. Members are added best-effort: a failure there is logged
+  and the item is still created.
 - Broker down at startup — a retry loop waits (30 s) until the broker
   is up; the durable queue holds the events, so nothing is lost by
   waiting. A mid-run broker death stops the consumer, which
   reconnects and resumes (redeliveries are idempotent per event id).
 - Plane down at startup — the project-id resolution retries until
   Plane answers; the queue holds the events meanwhile.
+
+- **Error queue (eq-3).** A delivery rejected without requeue (an undecodable loop event) goes to dead letters and is reported to `internal/errq` (source `plane-sync`, anchor entry keyed by a hash of the body, so a redelivery is one report). Needs the job store and `settings.json` under `~/.local/share/jarvis` (already mounted).
