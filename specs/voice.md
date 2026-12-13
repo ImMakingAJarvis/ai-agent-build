@@ -72,6 +72,12 @@ the voice-call session state machine (docs/voice-call.md).
   same `transcribe()`/`synthesize()` as `/stt` and `/tts` and ride the
   app-level Basic auth (`require_auth`). Tests:
   `scripts/test_voice_openai_compat.py`.
+- `GET /tools`, `POST /tools/{name}` — the LiveKit agent's tool surface
+  (card livekit-2): `GET /tools` returns `VOICE_TOOLS` as-is;
+  `POST /tools/{name}` takes the tool's arguments as a JSON body and runs
+  the `TOOL_RUNNERS` handler (`schedule_job` / `search_jobs`) →
+  `{"result": ...}`; unknown name → 404 `{"error": "unknown tool"}`.
+  Same Basic auth as `/chat` (app-level dependency).
 - The reply text also rides in the `X-Reply` header (control characters
   collapsed — a newline there once aborted every response, 2026-10-27).
 - `WS /voice/ws` streams: the reply's LLM round runs with `stream: true`
