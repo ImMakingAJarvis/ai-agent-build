@@ -11,6 +11,7 @@ binaries: [cmd/dashboard, scripts/install_dashboard.sh]
 ports: ["8080 (LAN)"]
 health: http://127.0.0.1:8080/healthz
 docs: [docs/dashboard.md]
+assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
   - to: jarvis-jobs
     why: "reads and edits the agentjob store"
@@ -43,7 +44,8 @@ window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), 
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
 (`/improvements`), MoE benchmarks, and the **System map**
-(`/map`), drawn from `specs/`. The agent-jobs panel with live
+(`/map`), drawn from `specs/` (with a lane of shared facts from
+`config/facts.yaml` and an edge from each spec that `assumes` one). The agent-jobs panel with live
 human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 `/ui/task/{id}` serve the runtime's jobs now.
 

@@ -16,8 +16,10 @@ brain model, slot counts, the planner and executor identities) so a change
 is made in one place. It also lists `retired:` old values that must not
 appear in active files and an `allow:` list of files that may spell a value
 literally. `internal/facts` reads it. Plan: Shared facts (Nathan, 2026-12-12).
-This card (fc-1) is the file and the package; the `assumes:` spec field, the
-drift test, `jarvis-impact` and the `/map` nodes come in later cards.
+Specs list the facts they rely on in `assumes:` (fc-2); `go test ./specs/` fails
+on a key this file lacks, and `/map` draws each fact as a node in a "Shared
+facts" lane with an edge from every assuming spec. The drift test and
+`jarvis-impact` come in later cards.
 
 ## Interfaces
 
