@@ -27,22 +27,23 @@ import (
 
 // fakeSwap records the controller's swap actions and serves a state.
 type fakeSwap struct {
-	mu             sync.Mutex
-	open           bool
-	forCaps        []string
-	openedAt       time.Time
-	openCalls      int
-	closeCalls     int
-	openGameCalls  int
-	openVoiceCalls int
-	lastOpen       string // "caps | reason"
-	lastClose      string
-	lastOpenGame   string
-	lastOpenVoice  string
-	failOpen       error
-	failClose      error
-	failOpenGame   error
-	failOpenVoice  error
+	mu                    sync.Mutex
+	open                  bool
+	forCaps               []string
+	openedAt              time.Time
+	openCalls             int
+	closeCalls            int
+	openGameCalls         int
+	openVoiceCalls        int
+	lastOpen              string // "caps | reason"
+	lastClose             string
+	lastOpenGame          string
+	lastOpenVoice         string
+	lastOpenVoiceMaintain time.Duration // the maintain window jarvis-swap was asked to arm (vc-3)
+	failOpen              error
+	failClose             error
+	failOpenGame          error
+	failOpenVoice         error
 }
 
 func (f *fakeSwap) Open(ctx context.Context, forCaps []string, reason string) error {
@@ -87,7 +88,7 @@ func (f *fakeSwap) OpenGame(ctx context.Context, reason string) error {
 	return nil
 }
 
-func (f *fakeSwap) OpenVoice(ctx context.Context, reason string) error {
+func (f *fakeSwap) OpenVoice(ctx context.Context, reason string, maintain time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.openVoiceCalls++
@@ -98,6 +99,7 @@ func (f *fakeSwap) OpenVoice(ctx context.Context, reason string) error {
 	f.forCaps = []string{"voice"}
 	f.openedAt = time.Now()
 	f.lastOpenVoice = reason
+	f.lastOpenVoiceMaintain = maintain
 	return nil
 }
 
@@ -690,7 +692,7 @@ func TestAcquireForVoice(t *testing.T) {
 	pub := &fakePub{}
 	w := &world{}
 	wc := newTestWindowController(t, swap, w, pub)
-	if err := wc.AcquireForVoice(ctx, "voice call session"); err != nil {
+	if err := wc.AcquireForVoice(ctx, "voice call session", 0); err != nil {
 		t.Fatalf("AcquireForVoice: %v", err)
 	}
 	if swap.openVoiceCalls != 1 || !swap.open || len(swap.forCaps) != 1 || swap.forCaps[0] != "voice" {
@@ -713,7 +715,7 @@ func TestAcquireForVoice(t *testing.T) {
 	// Steady state: open for voice, brain down → no new call, no new event
 	// (the lease is already in the ledger — the re-assert is a no-op).
 	wc.brainUp = func(context.Context) bool { return false }
-	if err := wc.AcquireForVoice(ctx, "voice call session (re-check)"); err != nil {
+	if err := wc.AcquireForVoice(ctx, "voice call session (re-check)", 0); err != nil {
 		t.Fatalf("steady state: %v", err)
 	}
 	if swap.openVoiceCalls != 1 || len(pub.keys()) != 2 {
@@ -725,7 +727,7 @@ func TestAcquireForVoice(t *testing.T) {
 	swap2.openAsPhoto()
 	pub2 := &fakePub{}
 	wc2 := newTestWindowController(t, swap2, &world{}, pub2)
-	if err := wc2.AcquireForVoice(ctx, "voice call session"); err == nil {
+	if err := wc2.AcquireForVoice(ctx, "voice call session", 0); err == nil {
 		t.Fatal("a window open for another tenant must be an error (the call degrades)")
 	}
 	if !swap2.open || swap2.openVoiceCalls != 0 || len(pub2.keys()) != 0 {
@@ -737,7 +739,7 @@ func TestAcquireForVoice(t *testing.T) {
 	swap3 := &fakeSwap{failOpenVoice: errors.New("round running")}
 	pub3 := &fakePub{}
 	wc3 := newTestWindowController(t, swap3, &world{}, pub3)
-	if err := wc3.AcquireForVoice(ctx, "voice call session"); err == nil {
+	if err := wc3.AcquireForVoice(ctx, "voice call session", 0); err == nil {
 		t.Fatal("a failed jarvis-swap must return its error")
 	}
 	if got := pub3.keys(); len(got) != 0 {
@@ -797,7 +799,7 @@ func TestReleaseFromVoice(t *testing.T) {
 	pub4 := &fakePub{}
 	w4 := &world{}
 	wc4 := newTestWindowController(t, swap4, w4, pub4)
-	if err := wc4.AcquireForVoice(ctx, "voice call session"); err != nil {
+	if err := wc4.AcquireForVoice(ctx, "voice call session", 0); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 	if err := wc4.ReleaseFromVoice(ctx, "voice call ended (lease)"); err != nil {
@@ -820,7 +822,7 @@ func TestCloseWindowDropsVoiceLease(t *testing.T) {
 	pub := &fakePub{}
 	w := &world{}
 	wc := newTestWindowController(t, swap, w, pub)
-	if err := wc.AcquireForVoice(ctx, "voice call session"); err != nil {
+	if err := wc.AcquireForVoice(ctx, "voice call session", 0); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 	if err := wc.closeWindow(ctx, "drained", "voice"); err != nil {
@@ -836,6 +838,225 @@ func TestCloseWindowDropsVoiceLease(t *testing.T) {
 	// lease.released first, window.closed last.
 	if got := pub.keys(); len(got) != 4 || got[2] != "lease.released" || !lastIs(got, "window.closed") {
 		t.Fatalf("events = %v, want lease.released before window.closed", got)
+	}
+}
+
+// --- vc-3: per-call duration, extend, and the deadline failsafe ---
+
+// TestVoiceCallDuration: the call's time limit (vc-3, card item 1+5).
+// minutes is clamped to 5..240, missing or non-positive means the 60
+// default; the deadline lands on the controller (State().VoiceUntil)
+// and the watchdog maintain window is armed at duration + 30 (the plan:
+// "the maintain is always duration + 30").
+func TestVoiceCallDuration(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name    string
+		minutes int
+		want    int // effective minutes after clampVoiceMinutes
+	}{
+		{"missing defaults to 60", 0, 60},
+		{"non-positive defaults to 60", -5, 60},
+		{"below floor clamps to 5", 1, 5},
+		{"in range stays", 90, 90},
+		{"at ceiling stays", 240, 240},
+		{"above ceiling clamps to 240", 999, 240},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			swap := &fakeSwap{}
+			w := &world{depth: map[string]int{}}
+			wc := newTestWindowController(t, swap, w, &fakePub{})
+			now := t0
+			wc.now = func() time.Time { return now }
+			if err := wc.AcquireForVoice(ctx, "test call", tc.minutes); err != nil {
+				t.Fatalf("acquire: %v", err)
+			}
+			wantMaintain := time.Duration(tc.want+30) * time.Minute
+			if got := swap.lastOpenVoiceMaintain; got != wantMaintain {
+				t.Fatalf("maintain = %s, want %s (duration + 30)", got, wantMaintain)
+			}
+			wantUntil := t0.Add(time.Duration(tc.want) * time.Minute)
+			if st := wc.State(); !st.VoiceUntil.Equal(wantUntil) {
+				t.Fatalf("voice_until = %s, want %s", st.VoiceUntil, wantUntil)
+			}
+		})
+	}
+}
+
+// TestExtendVoice: the extend path (vc-3, card item 2). 15-minute steps
+// add to the deadline, capped at 240 total from the call start; the
+// watchdog maintain is re-armed to the new total + 30 — without it the
+// failsafe would re-arm the brain mid-call on an extended call.
+func TestExtendVoice(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+
+	type rearmCall struct {
+		reason string
+		d      time.Duration
+	}
+	newCall := func(t *testing.T, minutes int) (*windowController, *[]rearmCall) {
+		t.Helper()
+		swap := &fakeSwap{}
+		w := &world{depth: map[string]int{}}
+		wc := newTestWindowController(t, swap, w, &fakePub{})
+		now := t0
+		wc.now = func() time.Time { return now }
+		rearms := &[]rearmCall{}
+		wc.rearmMaintain = func(reason string, d time.Duration) error {
+			*rearms = append(*rearms, rearmCall{reason, d})
+			return nil
+		}
+		if err := wc.AcquireForVoice(ctx, "test call", minutes); err != nil {
+			t.Fatalf("acquire: %v", err)
+		}
+		return wc, rearms
+	}
+
+	// One step: 60 + 15 → 75, maintain re-armed at 105.
+	wc, rearms := newCall(t, 60)
+	until, err := wc.ExtendVoice(15)
+	if err != nil {
+		t.Fatalf("extend: %v", err)
+	}
+	if !until.Equal(t0.Add(75 * time.Minute)) {
+		t.Fatalf("until = %s, want %s", until, t0.Add(75*time.Minute))
+	}
+	if st := wc.State(); !st.VoiceUntil.Equal(t0.Add(75 * time.Minute)) {
+		t.Fatalf("state voice_until = %s, want %s", st.VoiceUntil, t0.Add(75*time.Minute))
+	}
+	if len(*rearms) != 1 || (*rearms)[0].d != 105*time.Minute {
+		t.Fatalf("rearms = %+v, want one re-arm at 105m (75 + 30)", *rearms)
+	}
+
+	// Two steps: +15 then +30 → 105 total, maintain follows each.
+	wc2, rearms2 := newCall(t, 60)
+	if _, err := wc2.ExtendVoice(15); err != nil {
+		t.Fatalf("extend 1: %v", err)
+	}
+	until2, err := wc2.ExtendVoice(30)
+	if err != nil {
+		t.Fatalf("extend 2: %v", err)
+	}
+	if !until2.Equal(t0.Add(105 * time.Minute)) {
+		t.Fatalf("until = %s, want %s", until2, t0.Add(105*time.Minute))
+	}
+	if len(*rearms2) != 2 || (*rearms2)[1].d != 135*time.Minute {
+		t.Fatalf("rearms = %+v, want two, last at 135m (105 + 30)", *rearms2)
+	}
+
+	// At the ceiling already: an extend is a no-op (no re-arm — nothing
+	// advanced), the deadline stays at 240 from the call start.
+	wc3, rearms3 := newCall(t, 999) // clamps to 240
+	until3, err := wc3.ExtendVoice(15)
+	if err != nil {
+		t.Fatalf("extend at ceiling: %v", err)
+	}
+	if !until3.Equal(t0.Add(240 * time.Minute)) {
+		t.Fatalf("until = %s, want %s (capped)", until3, t0.Add(240*time.Minute))
+	}
+	if len(*rearms3) != 0 {
+		t.Fatalf("rearms = %+v, want none (the deadline did not advance)", *rearms3)
+	}
+
+	// Mid-extension cap: 200 + 60 → 240 (not 260), maintain at 270.
+	wc4, rearms4 := newCall(t, 200)
+	until4, err := wc4.ExtendVoice(60)
+	if err != nil {
+		t.Fatalf("extend past ceiling: %v", err)
+	}
+	if !until4.Equal(t0.Add(240 * time.Minute)) {
+		t.Fatalf("until = %s, want %s (capped at 240 total)", until4, t0.Add(240*time.Minute))
+	}
+	if len(*rearms4) != 1 || (*rearms4)[0].d != 270*time.Minute {
+		t.Fatalf("rearms = %+v, want one at 270m (240 + 30)", *rearms4)
+	}
+
+	// Errors: no call open, non-positive minutes, and a released call
+	// (the deadline dies with the window).
+	fresh := &fakeSwap{}
+	wc5 := newTestWindowController(t, fresh, &world{depth: map[string]int{}}, &fakePub{})
+	if _, err := wc5.ExtendVoice(15); err == nil {
+		t.Fatal("extend with no call open must error")
+	}
+	if _, err := wc5.ExtendVoice(0); err == nil {
+		t.Fatal("extend with 0 minutes must error")
+	}
+	if _, err := wc5.ExtendVoice(-5); err == nil {
+		t.Fatal("extend with negative minutes must error")
+	}
+	wc6 := newTestWindowController(t, &fakeSwap{}, &world{depth: map[string]int{}}, &fakePub{})
+	if err := wc6.AcquireForVoice(ctx, "short call", 60); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := wc6.ReleaseFromVoice(ctx, "voice call ended"); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if _, err := wc6.ExtendVoice(15); err == nil {
+		t.Fatal("extend after release must error (no call window is open)")
+	}
+}
+
+// TestTickReleasesVoiceAtDeadline: the 30 s tick's failsafe (vc-3, card
+// item 4). A voice window past its deadline is released with reason
+// "call time limit reached" — the queue policy still never touches it,
+// the call's own deadline does. A voice window WITHOUT a deadline (a
+// resourced restart mid-call: the deadline is in-memory) is held — the
+// on-disk watchdog maintain (duration + 30) stays the failsafe.
+func TestTickReleasesVoiceAtDeadline(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	now := t0
+
+	swap := &fakeSwap{}
+	w := &world{depth: map[string]int{}}
+	wc := newTestWindowController(t, swap, w, &fakePub{})
+	wc.now = func() time.Time { return now }
+	if err := wc.AcquireForVoice(ctx, "test call", 60); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+
+	// Before the deadline: held, and the deadline is visible in the state.
+	now = t0.Add(59 * time.Minute)
+	wc.tick(ctx)
+	if !swap.open || swap.closeCalls != 0 {
+		t.Fatalf("before deadline: open=%v closes=%d, want held", swap.open, swap.closeCalls)
+	}
+	if st := wc.State(); !st.VoiceUntil.Equal(t0.Add(60 * time.Minute)) {
+		t.Fatalf("state voice_until = %s, want %s", st.VoiceUntil, t0.Add(time.Hour))
+	}
+
+	// Past the deadline: the tick releases the window.
+	now = t0.Add(61 * time.Minute)
+	wc.tick(ctx)
+	if swap.open || swap.closeCalls != 1 || swap.lastClose != "call time limit reached" {
+		t.Fatalf("past deadline: open=%v closes=%d last=%q, want released once",
+			swap.open, swap.closeCalls, swap.lastClose)
+	}
+	if st := wc.State(); !st.VoiceUntil.IsZero() {
+		t.Fatalf("state voice_until = %s after release, want zero", st.VoiceUntil)
+	}
+	// A later tick must not release again (the deadline is cleared).
+	wc.tick(ctx)
+	if swap.closeCalls != 1 {
+		t.Fatalf("closes = %d, want still 1", swap.closeCalls)
+	}
+
+	// Deadline-less (the resourced-restart case): held, however stale.
+	swap2 := &fakeSwap{}
+	swap2.openAsVoice()
+	swap2.backdate(25 * time.Hour)
+	w2 := &world{depth: map[string]int{}}
+	wc2 := newTestWindowController(t, swap2, w2, &fakePub{})
+	now2 := t0.Add(30 * time.Hour)
+	wc2.now = func() time.Time { return now2 }
+	wc2.tick(ctx)
+	if !swap2.open || swap2.closeCalls != 0 {
+		t.Fatalf("deadline-less window: open=%v closes=%d, want held (the maintain is the failsafe)",
+			swap2.open, swap2.closeCalls)
 	}
 }
 
@@ -857,7 +1078,7 @@ func TestCloseRecordsBrainBack(t *testing.T) {
 	}
 	w.setDepth(map[string]int{})
 	swap.backdate(10 * time.Minute) // past min_window
-	wc.tick(ctx) // drained + old → close
+	wc.tick(ctx)                    // drained + old → close
 	if swap.open || swap.closeCalls != 1 {
 		t.Fatalf("close: open=%v closes=%d, want closed", swap.open, swap.closeCalls)
 	}
