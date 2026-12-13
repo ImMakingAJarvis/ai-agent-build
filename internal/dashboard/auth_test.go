@@ -84,3 +84,28 @@ func TestHealthzStaysOpenBehindBasicAuth(t *testing.T) {
 		t.Fatalf("index without creds: want 401, got %d", rec.Code)
 	}
 }
+
+// The login is OFF by default (Nathan, 2026-12-12): credentials alone do
+// not switch it on — only DASHBOARD_AUTH=on with both set does. The
+// multi-user login (mu-9) replaces it.
+func TestLoginOffUnlessSwitchedOn(t *testing.T) {
+	cases := []struct {
+		name string
+		s    *Server
+		want int
+	}{
+		{"creds, switch off", &Server{authUser: "jarvis", authPass: "test-pass"}, http.StatusOK},
+		{"no creds, switch on", &Server{authOn: true}, http.StatusOK},
+		{"creds, switch on", &Server{authUser: "jarvis", authPass: "test-pass", authOn: true}, http.StatusUnauthorized},
+	}
+	for _, c := range cases {
+		rec := httptest.NewRecorder()
+		c.s.handler().ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: healthz want 200, got %d", c.name, rec.Code)
+		}
+		if got := c.s.authActive(); got != (c.want == http.StatusUnauthorized) {
+			t.Errorf("%s: authActive = %v", c.name, got)
+		}
+	}
+}

@@ -88,5 +88,5 @@ Read only the section for your job. Background, shared by all E jobs:
 
 ## E2.7 — Password on the dashboard
 
-- The dashboard listens on the LAN and now shows Discord messages, so require HTTP Basic auth when `DASHBOARD_PASSWORD` is set in `~/.config/jarvis/dashboard.env` (agent-only, 0600). Give Nathan the password through `jarvis-discord notify`, never in a commit or log. `/healthz` stays open.
+- Do not add a login or password to the dashboard. Nathan (2026-12-12): the login stays off until the multi-user plan's login (mu-9, `docs/work-board/multi-user-plan.md`) lands. `/healthz` stays open.
 - Done when: tests cover with and without the password, and opening the page from another device asks for the password.
