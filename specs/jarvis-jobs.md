@@ -72,7 +72,9 @@ into memory.
   to loopd's cancel endpoint, with the bearer token read from that file
   when set (card ELR-114).
 - Round env it sets: `JARVIS_JOB_ID`, `JARVIS_REPLY_QUEUE`, `JARVIS_MODEL`,
-  plus the driver's own env (must not be dropped — PR #191). For the `igpu`
+  `JARVIS_USER` (the job's owner, resolved — mu-5; `jarvis-discord` in the
+  round routes through that user's own bot), plus the driver's own env
+  (must not be dropped — PR #191). For the `igpu`
   driver specifically: `ENGINE_URL` (the iGPU, :11435),
   `LOCAL_MODEL=jarvis-igpu`, `LOCAL_CONTEXT_TOKENS=32768`,
   `CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384`, and

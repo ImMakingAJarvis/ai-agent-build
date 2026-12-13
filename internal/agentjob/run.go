@@ -22,6 +22,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/power"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 var prRe = regexp.MustCompile(`https://github\.com/[\w.-]+/[\w.-]+/pull/\d+`)
@@ -870,7 +871,11 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	// is how a woken round reads them in full.
 	base = stripEnv(base, "JARVIS_JOB_ID")
 	base = stripEnv(base, "JARVIS_REPLY_QUEUE")
-	cmd.Env = append(base, "JARVIS_JOB_ID="+id, "JARVIS_REPLY_QUEUE="+queue.FlowQueueName(id))
+	// JARVIS_USER (mu-5, docs/multi-user.md §3): the job's owner, so the
+	// round's Discord notices (jarvis-discord) route to that user's bot.
+	base = stripEnv(base, "JARVIS_USER")
+	cmd.Env = append(base, "JARVIS_JOB_ID="+id, "JARVIS_REPLY_QUEUE="+queue.FlowQueueName(id),
+		"JARVIS_USER="+users.Resolve(j.Owner))
 	if treeDir != "" {
 		cmd.Env = append(cmd.Env, "JARVIS_WORKTREE="+treeDir)
 	}
@@ -988,7 +993,8 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	if base == nil {
 		base = os.Environ()
 	}
-	cmd.Env = append(stripEnv(base, "JARVIS_JOB_ID"), "JARVIS_JOB_ID="+id)
+	cmd.Env = append(stripEnv(stripEnv(base, "JARVIS_JOB_ID"), "JARVIS_USER"),
+		"JARVIS_JOB_ID="+id, "JARVIS_USER="+users.Resolve(j.Owner))
 	var buf bytes.Buffer
 	var w io.Writer = &buf
 	if r.Tee != nil {

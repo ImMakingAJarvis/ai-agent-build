@@ -23,8 +23,12 @@ immediately.
 
 ## Interfaces
 
-- `POST /search {query, k, source?}`, `POST /index`, `GET /stats`,
-  `GET /health`.
+- `POST /search {query, k, source?, owner?}`, `POST /index`, `GET /stats`,
+  `GET /health`. `owner` (mu-5, docs/multi-user.md §6) scopes the results:
+  a chunk is returned only when `meta.owner` is that user (a chunk without
+  `meta.owner` reads as `nathan`) or it is a `repo-doc`, which everyone
+  sees. Absent/empty `owner` searches unscoped. Job chunks carry the
+  owner because the indexer stores the whole job spec as `meta`.
 - CLI: `python3 scripts/memory_service.py --search "..." | --stats | --reindex`.
 
 ## Configuration

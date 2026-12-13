@@ -35,6 +35,11 @@ const replyFetchTimeout = 5 * time.Second
 type Config struct {
 	Token   string // bot token
 	OwnerID string // the only Discord user ID the bot will talk to
+	// RefuseNotice, when non-empty, is sent once (per sender, at most one
+	// notice per 10 minutes) to a Discord user who DMs this bot but is not
+	// OwnerID (mu-5, docs/multi-user.md §4: a DM from a discord_user_id
+	// that is not that bot's user is refused with a one-line notice).
+	RefuseNotice string
 	// SignalFile, if non-empty, is written whenever the owner sends a
 	// message and there is no pending Ask waiting for a reply. The agent-
 	// run loop monitors this file and pauses the current job when it
@@ -83,6 +88,17 @@ type Incoming struct {
 	// !photo / !photoassist — the owner's way of "paste a photo with the
 	// prompt".
 	AttachmentURL string
+	// Owner is the user id this message is handled as (mu-5,
+	// docs/multi-user.md §4): the daemon stamps it from the user record
+	// bound to the bot client that received the DM. Empty resolves to
+	// nathan (users.Resolve) — every pre-mu-5 caller and test leaves it
+	// unset.
+	Owner string
+	// OwnerRole is the Owner user's role ("owner" / "member"); the daemon
+	// stamps it beside Owner. Privacy scoping (memory search) and the
+	// owner-only command gate read it. Empty with Owner empty behaves as
+	// the owner (the legacy single-bot path).
+	OwnerRole string
 }
 
 // waiter is one open question.
