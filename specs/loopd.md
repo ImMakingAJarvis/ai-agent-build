@@ -915,7 +915,11 @@ reason.
     one engine and one slot manager per entry, and the pair
     `review_model` names becomes the loop's review backend; the
     primary engine keeps its `engine.url` / slot keys — the map adds
-    secondary engines on top, backward compatible.
+    secondary engines on top, backward compatible. These engines (and
+    the per-device ones) use the llama.cpp client: a server that answers
+    a slot action with 501 (no `--slot-save-path`, as the iGPU engine
+    runs) latches `Caps().SlotSave` false for that client, so its
+    ticks re-prefill and `EraseSlot` is a no-op from then on.
 - The fix-memory key (card l2-1-config, L2.1) — `fix_memory_enabled` —
   bool, default true: the review loop's fix memory (Interfaces, Data)
   is on unless the config turns it off. When false `cmd/loopd` does
@@ -1456,6 +1460,17 @@ ignored. Never print the key.
 
 ## Failure modes
 
+- Every loop job stuck and agent-run starved (2026-12-12, ~13:10 to the
+  fix). The iGPU engine (`review_model: igpu`) runs without
+  `--slot-save-path`, so `POST /slots/0` answered 501 while the
+  llama.cpp client claimed `Caps().SlotSave` true: each step that
+  evicted or restored on it failed (`loopd: step: POST /slots/0: HTTP
+  501`) and backed off. The loop jobs stayed ready, so `runtime.hold`
+  never dropped and `jarvis-jobs next` skipped every local job ("the
+  loop runtime has unfinished tasks"). Fixed: the client latches
+  SlotSave off on the first 501 (`llamacpp.ErrNoSlotSave`) and the
+  slot manager re-prefills. A log line with that 501 now appears at
+  most once per engine per loopd start.
 - Reset agent-run's host rounds to ready mid-round (2026-11-29 to
   11-30, fixed by RecoverLoopClaims). `NextLoop` and `ListReadyLoop` ran
   a full `Store.Recover`; inside the container the PID of every host
