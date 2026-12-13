@@ -107,6 +107,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -118,6 +119,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -555,7 +557,7 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 		"max_brain_wait", cfg.MaxBrainWait.String(),
 		"min_window", cfg.MinWindow.String(),
 		"min_residency", cfg.MinResidency.String())
-	return newWindowController(
+	wc := newWindowController(
 		cfg,
 		newShellSwapRunner(envOr("SWAP_CMD", "jarvis-swap"), os.Getenv("SWAP_STATE_FILE"), 0, log),
 		caps,
@@ -576,6 +578,63 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 		reg,
 		log,
 	)
+	wireVoicePreemption(wc, log)
+	return wc
+}
+
+// wireVoicePreemption connects the tenant-preemption hooks (card vc-4):
+// the round probe and the restart-signal the runner polls, and the
+// goodbye handoff to the voice service when a game takes a call's window.
+// Env: JARVIS_CONF (restart-signal dir), VOICE_SERVICE_URL (default
+// http://127.0.0.1:8100), VOICE_PREEMPT_GRACE / VOICE_PREEMPT_POLL /
+// VOICE_YIELD_TRIES / VOICE_YIELD_WAIT.
+func wireVoicePreemption(wc *windowController, log *slog.Logger) {
+	wc.localRounds = localRoundsRunning
+	wc.requestYield = func(rounds []string, reason string) error {
+		return wc.writeYieldSignal(rounds, reason)
+	}
+	if d := os.Getenv("JARVIS_CONF"); d != "" {
+		wc.signalDir = d
+	} else if home, err := os.UserHomeDir(); err == nil {
+		wc.signalDir = filepath.Join(home, ".config", "jarvis")
+	}
+	if v := os.Getenv("VOICE_SERVICE_URL"); v != "" {
+		wc.voiceURL = v
+	} else {
+		wc.voiceURL = "http://127.0.0.1:8100"
+	}
+	wc.callEndGrace = durEnv("VOICE_PREEMPT_GRACE", wc.callEndGrace, log)
+	wc.callEndPoll = durEnv("VOICE_PREEMPT_POLL", wc.callEndPoll, log)
+	if n, err := strconv.Atoi(os.Getenv("VOICE_YIELD_TRIES")); err == nil && n > 0 {
+		wc.yieldTries = n
+	}
+	if d, err := time.ParseDuration(os.Getenv("VOICE_YIELD_WAIT")); err == nil && d > 0 {
+		wc.yieldWait = d
+	}
+	wc.endCall = func(ctx context.Context, reason string) error {
+		body, err := json.Marshal(map[string]string{"reason": reason})
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+			strings.TrimRight(wc.voiceURL, "/")+"/voice/session/preempt",
+			bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			return fmt.Errorf("voice service answered %s", resp.Status)
+		}
+		return nil
+	}
+	log.Info("voice preemption wired", "voice_url", wc.voiceURL, "signal_dir", wc.signalDir,
+		"call_end_grace", wc.callEndGrace.String(), "yield_tries", wc.yieldTries)
 }
 
 // defaultMeasurementsFile is the VRAM footprint overlay's location

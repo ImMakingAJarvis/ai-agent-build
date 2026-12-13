@@ -240,7 +240,9 @@ func (e *Exec) restartHost(t Target) error {
 func (e *Exec) restartContainer(t Target) error {
 	var o string
 	var err error
-	if t.Build {
+	// A service with no container yet (new in this merge, image-only)
+	// needs up: compose restart on it is a silent no-op.
+	if id, _ := e.compose("ps", "-a", "-q", t.Name); t.Build || strings.TrimSpace(id) == "" {
 		o, err = e.compose("up", "-d", "--no-deps", t.Name)
 	} else {
 		o, err = e.compose("restart", t.Name)
