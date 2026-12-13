@@ -156,3 +156,5 @@ before it or the failed job is retried instead of failed.
 - `stop`/`pause`/`restart` on a claimed or running loop job with loopd
   down exits 1 (loopd unreachable) — it does not fall back to a store
   write the loop would overwrite (card ELR-114).
+
+- **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.

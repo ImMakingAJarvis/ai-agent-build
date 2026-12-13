@@ -98,6 +98,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/errq"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/kanban"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/nobrakes"
@@ -809,6 +810,9 @@ func runnerFor(store *agentjob.Store, lane string) *agentjob.Runner {
 		die("history: %v", err)
 	}
 	r := &agentjob.Runner{Store: store, History: h, Lane: lane}
+	// Error queue (eq-3): a failed round files a report and waits for its
+	// fix; a finished error-fix job wakes its waiters.
+	r.OnEnd = errq.NewReporter(store).JobEnded
 	// Per-job worktrees (shared mainline J5, docs/shared-mainline-workers.md):
 	// rounds run in /var/lib/jarvis/trees/<slug>/<job-id> instead of the live
 	// checkout. JARVIS_NO_TREES=1 in an agent-run drop-in is the kill switch.
