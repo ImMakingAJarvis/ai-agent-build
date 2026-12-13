@@ -304,6 +304,31 @@ services:
     volumes:
       - /opt/jarvis-moshi/hf:/root/.cache/huggingface
 
+  # ---------------- VoiceChat (the NVIDIA speech-to-speech call engine, :8125) --
+  # NemotronLabs VoiceChat 11B served by NeMo-Speech.cpp (q4_k_m, ~14.6 GB
+  # VRAM). The OPTIONAL voice-call engine (VOICE_CALL_ENGINE=voicechat,
+  # specs/voicechat.md). Profile-gated like moshi: it NEVER starts on its
+  # own — only `jarvis-swap out --voice` runs it, after the brain is
+  # stopped. WebSocket /v1/realtime; readiness GET /v1/realtime/health.
+  # The weights and the converted bundle persist in the hf volume —
+  # prefetch outside a window (the entrypoint refuses to convert).
+  voicechat:
+    build:
+      context: .
+      dockerfile: docker/voicechat/Dockerfile
+    image: jarvis/voicechat:local
+    container_name: jarvis-voicechat
+    profiles: ["voice"]
+    restart: "no"
+    runtime: nvidia
+    environment:
+      NVIDIA_VISIBLE_DEVICES: "all"
+    shm_size: "8gb"
+    ports:
+      - "8125:8125"
+    volumes:
+      - /opt/jarvis-voicechat/hf:/root/.cache/huggingface
+
   # ---------------- the iGPU helper (port 11435) ---------------------------
   # The small always-on model (Qwen2.5-3B Q4_K_M) on the Ryzen iGPU,
   # Vulkan. Its own container and its own port: containers reach it by

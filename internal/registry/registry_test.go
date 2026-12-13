@@ -33,7 +33,7 @@ func TestLoadRealRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(f.Models) != 13 {
+	if len(f.Models) != 14 {
 		t.Fatalf("got %d models, want 13", len(f.Models))
 	}
 	byID := make(map[string]Model, len(f.Models))
@@ -407,7 +407,7 @@ func TestByRoleRealRegistry(t *testing.T) {
 		// planner (opt-in cloud planner, chat-1794348211-f033) and the
 		// default split executor (default_split_executor).
 		{"planner", []string{"qwen3.8-27b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
-		{"executor", []string{"qwen3.8-27b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
+		{"executor", []string{"qwen3.8-27b", "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
 		{"reviewer", []string{"claude-sonnet-5-5"}},
 	}
 	for _, tc := range cases {

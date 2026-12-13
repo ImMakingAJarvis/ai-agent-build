@@ -120,6 +120,12 @@ if [[ -f "$HOME/.config/jarvis/local.env" ]]; then
 fi
 MOSHI_URL="http://127.0.0.1:8124"
 MOSHI_LOAD_WAIT_S=1200          # load + warmup; first window adds the ~15 GB HF download
+# VoiceChat (VOICE_CALL_ENGINE=voicechat): NVIDIA's 11B speech-to-speech
+# model (container jarvis-voicechat, :8125, specs/voicechat.md). Has a real
+# readiness endpoint, polled with wait_health.
+VOICECHAT_URL="http://127.0.0.1:8125"
+VOICECHAT_HEALTH_PATH="/v1/realtime/health"
+VOICECHAT_LOAD_WAIT_S=600       # the bundle is prefetched; this is load + warmup only
 NOTIFY_CMD="${SWAP_NOTIFY_CMD:-jarvis-discord notify}"
 MAINTAIN_DEFAULT=4h
 VRAM_FREE_WANT_MB=12500     # art's min_free gate is 12 GB; leave headroom
@@ -275,6 +281,20 @@ wait_http() {
   return 1
 }
 
+# wait_http_path <full-url> <label> <max-s> — wait_http for a readiness
+# URL that is not <base>/ (voicechat: /v1/realtime/health).
+wait_http_path() {
+  local url="$1" label="$2" max="${3:-60}" code i
+  log "waiting for $label at $url (up to ${max} s) ..."
+  for (( i = 0; i < max; i += 5 )); do
+    code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' "$url" 2>/dev/null) || code=000
+    [[ "$code" =~ ^2 ]] && { log "$label is ready (HTTP $code)"; return 0; }
+    sleep 5
+  done
+  log "ERROR: $label not ready after ${max} s (last code ${code:-000})"
+  return 1
+}
+
 # wait_art_loaded — art's /health JSON reports loaded:true once the pipeline
 # is resident; the model load takes a few minutes after container start.
 wait_art_loaded() {
@@ -417,6 +437,8 @@ cmd_status() {
   echo "  call (11436) $(http_probe "$VOICE_ENGINE_URL")  (voice window: $(docker inspect -f '{{.State.Status}}' jarvis-engine-voice 2>/dev/null || echo absent))"
   local mcode; mcode=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "${MOSHI_URL}/" 2>/dev/null) || mcode=000
   echo "  moshi (8124) ${mcode}  (container: $(docker inspect -f '{{.State.Status}}' jarvis-moshi 2>/dev/null || echo absent), engine: ${VOICE_CALL_ENGINE})"
+  local vcode; vcode=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "${VOICECHAT_URL}${VOICECHAT_HEALTH_PATH}" 2>/dev/null) || vcode=000
+  echo "  voicechat (8125) ${vcode}  (container: $(docker inspect -f '{{.State.Status}}' jarvis-voicechat 2>/dev/null || echo absent), engine: ${VOICE_CALL_ENGINE})"
   echo "  maintenance  $(jarvis-watchdog maintain status 2>/dev/null)"
   window_state_line
   local hf="$REPO/notes/brain-handoff.md"
@@ -535,6 +557,7 @@ cmd_out() {
           (cd "$REPO" && docker compose stop art bench) || log "WARNING: docker compose stop art bench failed"
           docker stop jarvis-engine-voice >/dev/null 2>&1 || true   # a call engine, if up, holds the game's VRAM
           docker stop jarvis-moshi >/dev/null 2>&1 || true         # same for Moshi (its 7B holds ~16 GB)
+          docker stop jarvis-voicechat >/dev/null 2>&1 || true     # and VoiceChat (~14.6 GB)
           jarvis-watchdog maintain "$maintain" "game swap window: $reason" || log "WARNING: could not re-arm the watchdog maintenance window"
           window_state_write "$forcaps" "$reason"
         else
@@ -658,6 +681,18 @@ cmd_out() {
       else
         log "[DRY-RUN] would wait for $MOSHI_URL/ (200)"
       fi
+    elif [[ "$venc" == "voicechat" ]]; then
+      if [[ "$DRY_RUN" == 0 ]]; then
+        (cd "$REPO" && docker compose --profile voice up -d voicechat) || {
+          log "ERROR: docker compose --profile voice up -d voicechat failed"
+          return 1
+        }
+        # VoiceChat serves GET /v1/realtime/health once the bundle is loaded.
+        wait_http_path "${VOICECHAT_URL}${VOICECHAT_HEALTH_PATH}" "voicechat" "$VOICECHAT_LOAD_WAIT_S" || return 1
+      else
+        log "[DRY-RUN] would run: docker compose --profile voice up -d voicechat"
+        log "[DRY-RUN] would wait for ${VOICECHAT_URL}${VOICECHAT_HEALTH_PATH} (2xx)"
+      fi
     else
       if [[ "$DRY_RUN" == 0 ]]; then
         (cd "$REPO" && docker compose --profile voice up -d engine-voice) || {
@@ -728,6 +763,8 @@ cmd_out() {
     local veng="${voice_engine:-$VOICE_CALL_ENGINE}"
     if [[ "$veng" == "moshi" ]]; then
       notify "brain swap OUT: voice call in progress ($reason). The brain is out and Moshi (my speech-to-speech voice) has the 4090; it ends on goodbye or 5 quiet minutes (window until ${until:-?})."
+    elif [[ "$veng" == "voicechat" ]]; then
+      notify "brain swap OUT: voice call in progress ($reason). The brain is out and VoiceChat (NVIDIA's speech-to-speech voice) has the 4090; it ends on goodbye or 5 quiet minutes (window until ${until:-?})."
     else
       notify "brain swap OUT: voice call in progress ($reason). The brain is out and the call engine is on :11436; it ends on goodbye or 5 quiet minutes (window until ${until:-?})."
     fi
@@ -766,6 +803,7 @@ cmd_in() {
       # engine-voice down and degrades. No-op if it is not running.
       docker stop jarvis-engine-voice >/dev/null 2>&1 || true
       docker stop jarvis-moshi >/dev/null 2>&1 || true
+      docker stop jarvis-voicechat >/dev/null 2>&1 || true
     else
       log "[DRY-RUN] would run: jarvis-watchdog maintain off"
     fi
@@ -787,8 +825,9 @@ cmd_in() {
       (cd "$REPO" && docker compose stop art bench) || log "WARNING: docker compose stop art bench failed"
       docker stop jarvis-engine-voice >/dev/null 2>&1 || true
       docker stop jarvis-moshi >/dev/null 2>&1 || true
+      docker stop jarvis-voicechat >/dev/null 2>&1 || true
     else
-      log "[DRY-RUN] would run: docker compose stop art bench; docker stop jarvis-engine-voice; docker stop jarvis-moshi"
+      log "[DRY-RUN] would run: docker compose stop art bench; docker stop jarvis-engine-voice; docker stop jarvis-moshi; docker stop jarvis-voicechat"
     fi
     wait_vram 2000 || log "WARNING: VRAM did not fully clear; continuing (the brain loads on top of whatever is free)"
 
