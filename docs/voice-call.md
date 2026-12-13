@@ -9,7 +9,7 @@ enough); background conversation does not interrupt it.
 
 This doc is the design. The mechanics live in `scripts/voice_service.py`
 (session state machine), `scripts/jarvis-swap` (`--voice`), and
-`cmd/resourced` (`POST/DELETE /window/voice`); the runbook for a live
+`cmd/resourced` (`POST/DELETE /window/voice`, `POST /window/voice/extend`); the runbook for a live
 test is at the bottom.
 
 ## The pieces
@@ -31,11 +31,16 @@ test is at the bottom.
   `AcquireForVoice`/`ReleaseFromVoice` run the swap under the same
   `swapMu` serialization the game path uses, and the 30s tick holds an
   open voice window steady (like game).
-- **Failsafe** = the watchdog maintenance window, opened BEFORE the
-  brain stops (maintain 2h). A wedged voice session, a dead
-  jarvis-voice, or a crashed resourced can never strand the brain: at
-  the deadline the watchdog re-arms it. The session's own max length
-  (60 min) is well inside the maintain.
+- **Failsafe** = two bounds, both from the call's own duration (vc-3).
+  The call carries a time limit: `POST /window/voice` takes
+  `{"minutes": N}` (default 60, clamped 5..240; extendable in 15-minute
+  steps via `POST /window/voice/extend`, capped at 240 total). resourced
+  holds the deadline in memory and its 30 s tick releases the window
+  when it passes ("call time limit reached"); the watchdog maintenance
+  window opened BEFORE the brain stops is armed at **duration + 30
+  minutes** and re-armed on every extend. A wedged voice session, a
+  dead jarvis-voice, or a crashed resourced can never strand the brain:
+  at the maintain deadline the watchdog re-arms it.
 
 ## Session lifecycle
 
@@ -169,12 +174,17 @@ did not hear its input yet, so the tool round trip is not verified live.
   window can open while an igpu round is running.
 - `jarvis-swap in`: stops `jarvis-engine-voice` (with art/bench) before
   starting the brain.
-- resourced: `POST /window/voice` → `AcquireForVoice` (idempotent
-  steady-state no-op if already open for voice) → `out --voice`;
-  `DELETE /window/voice` → `ReleaseFromVoice` (only closes windows
-  whose `for` list contains "voice"). The 30s tick holds an open voice
-  window exactly like game — the queue policy never closes a window the
-  voice service owns.
+- resourced: `POST /window/voice` (optional `{"reason","minutes"}`
+  body; minutes default 60, clamp 5..240) → `AcquireForVoice`
+  (idempotent steady-state no-op if already open for voice) →
+  `out --voice --maintain <duration+30>m`; `POST /window/voice/extend`
+  `{"minutes": 15}` → `ExtendVoice` (deadline += minutes, capped at 240
+  total from call start; maintain re-armed to new total + 30; answers
+  `{"until": RFC3339}`); `DELETE /window/voice` → `ReleaseFromVoice`
+  (only closes windows whose `for` list contains "voice"). The 30s tick
+  holds an open voice window exactly like game — the queue policy never
+  closes a window the voice service owns — but releases it when the
+  call's own deadline passes (reason "call time limit reached", vc-3).
 - **Round guard narrowing** (this PR): the guard previously counted
   *any* running job as "a round is using the brain". That is only true
   for `driver: local` jobs — igpu rounds run on the iGPU and are
@@ -191,18 +201,23 @@ did not hear its input yet, so the tool round trip is not verified live.
   session on the degraded path, and retries on the next trigger. The
   maintain deadline re-arms the brain either way.
 - **The voice service dies mid-call**: the session and its timer die
-  with it; the window stays open until the maintain deadline (2h)
-  re-arms the brain. Nothing polls forever.
+  with it; the window stays open until resourced's tick hits the call's
+  deadline ("call time limit reached") or — if resourced died with it —
+  the maintain deadline (duration + 30) re-arms the brain. Nothing
+  polls forever.
 - **resourced dies mid-call**: `AcquireForVoice`/`ReleaseFromVoice`
   are the only window drivers for voice; if resourced is down, the
   voice service retries on each trigger and the session degrades (no
-  takeover). The maintain deadline still bounds the brain-down time
-  from the last successful `out`.
+  takeover). The in-memory call deadline is lost with it, so the tick
+  holds a deadline-less window — the on-disk maintain deadline (duration
+  + 30 from the last successful `out`) bounds the brain-down time.
 - **A local job is queued mid-window**: `jarvis-jobs next` skips it
   (brain down); it runs after the window. Same as photo/game.
-- **The call runs long (60 min max)**: the session ends itself,
-  releases the window, `in` re-arms the brain — 2h of maintain have
-  passed, so nothing else could have.
+- **The call runs long**: the session ends itself (its own max, or the
+  release path), or — if the session cannot — resourced's tick releases
+  the window at the call deadline ("call time limit reached") and `in`
+  re-arms the brain; the maintain (duration + 30) is the outer bound
+  either way, so nothing else could have re-armed it first.
 - **Trigger while a game window is open** (or vice versa): the swap
   is serialized by resourced's `swapMu`; the second requester finds
   the window open *for a different purpose*, reports it as not
