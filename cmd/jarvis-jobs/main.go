@@ -94,6 +94,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -231,6 +232,7 @@ func main() {
 		auto := fs.Bool("auto", false,
 			"NoBrakes: run under the auto-execution guard (take the running marker; exit 3 while another auto job holds it)")
 		lane := fs.String("lane", "", "dispatch lane running this round: \"\" (agent-run) or cloud (agent-cloud); a lane has its own running marker and signal files")
+		worker := fs.Int("worker", 0, "worker index (1..N) within a multi-worker lane; recorded in job state for the dashboard Stop button")
 		if len(args) < 1 {
 			die("run <id> [flags]")
 		}
@@ -246,8 +248,14 @@ func main() {
 		if *lane != "" && *lane != laneCloud {
 			die("bad -lane %q (only cloud, or empty for agent-run)", *lane)
 		}
+		if *worker != 0 && *lane != laneCloud {
+			die("bad -worker %d: only the cloud lane has multiple workers", *worker)
+		}
+		if *worker < 0 || *worker > 6 {
+			die("bad -worker %d (1..6, or 0 for a single-worker lane)", *worker)
+		}
 		if *auto {
-			if err := runAuto(store, args[0], *driver, *round, *note, *lane); err != nil {
+			if err := runAuto(store, args[0], *driver, *round, *note, *lane, *worker); err != nil {
 				if errors.Is(err, errAutoHeld) {
 					fmt.Fprintf(os.Stderr, "jarvis-jobs: run -auto %s: %v\n", args[0], err)
 					os.Exit(3)
@@ -256,7 +264,7 @@ func main() {
 			}
 			return
 		}
-		r := runnerFor(store, *lane)
+		r := runnerFor(store, *lane, *worker)
 		r.Tee = os.Stdout
 		release, held, herr := takeBrainHold(store, args[0], *lane)
 		if herr != nil {
@@ -330,6 +338,10 @@ func main() {
 		fmt.Println(args[0])
 	case "order":
 		if err := cmdOrder(store, args); err != nil {
+			die("%v", err)
+		}
+	case "workers":
+		if err := cmdWorkers(store, args); err != nil {
 			die("%v", err)
 		}
 	case "message":
@@ -537,7 +549,7 @@ var errAutoHeld = errors.New("another auto job is running")
 // Without a reachable Redis there is no marker to take, so -auto
 // refuses to run: an unguarded auto run is exactly what the guard
 // exists to prevent.
-func runAuto(store *agentjob.Store, id, driver, round, note, lane string) error {
+func runAuto(store *agentjob.Store, id, driver, round, note, lane string, worker int) error {
 	addr := agentjob.StreamAddr()
 	if addr == "off" || addr == "none" {
 		return fmt.Errorf("NoBrakes is disabled here (JARVIS_REDIS is off), so there is no auto-run marker — run the job manually")
@@ -555,6 +567,9 @@ func runAuto(store *agentjob.Store, id, driver, round, note, lane string) error 
 		return err == nil && j.Status == agentjob.Running
 	}
 	key := nobrakes.LaneRunningKey(lane)
+	if worker > 0 {
+		key = fmt.Sprintf("%s:%d", key, worker)
+	}
 	holder, ok, err := flags.AcquireRunningKey(ctx, key, id, alive)
 	if err != nil {
 		return fmt.Errorf("acquire %s: %w", key, err)
@@ -575,7 +590,7 @@ func runAuto(store *agentjob.Store, id, driver, round, note, lane string) error 
 		return fmt.Errorf("%w: needs the brain, waiting for %s (reserved)", errAutoHeld, held)
 	}
 	defer release()
-	r := runnerFor(store, lane)
+	r := runnerFor(store, lane, worker)
 	r.Tee = os.Stdout
 	j, err := r.Run(ctx, id, round, driver, note)
 	fmt.Printf("\n==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
@@ -797,23 +812,71 @@ func cmdOrder(store *agentjob.Store, args []string) error {
 	}
 }
 
-func runner(store *agentjob.Store) *agentjob.Runner { return runnerFor(store, "") }
+// cmdWorkers gets or sets the cloud-lane worker count.
+// Usage:
+//
+//	jarvis-jobs workers                    # show current count
+//	jarvis-jobs workers 4                  # set to 4 (1..6)
+//	jarvis-jobs workers --lane cloud [N]  # same, explicit lane
+func cmdWorkers(store *agentjob.Store, args []string) error {
+	// Parse optional --lane flag (for future multi-lane support; cloud is
+	// the only multi-worker lane today).
+	lane := ""
+	var nStr string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--lane" && i+1 < len(args) {
+			lane = args[i+1]
+			i++
+			continue
+		}
+		if nStr == "" {
+			nStr = args[i]
+		}
+	}
+	if lane != "" && lane != laneCloud {
+		return fmt.Errorf("workers: only the cloud lane supports multiple workers (got %q)", lane)
+	}
+
+	// No argument: show current count.
+	if nStr == "" {
+		n, err := store.CloudWorkers()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("cloud_workers: %d\n", n)
+		return nil
+	}
+
+	// Argument: set the count.
+	n, err := strconv.Atoi(nStr)
+	if err != nil {
+		return fmt.Errorf("workers: invalid count %q (must be 1..6)", nStr)
+	}
+	if err := store.SetCloudWorkers(n); err != nil {
+		return err
+	}
+	fmt.Printf("cloud_workers set: %d\n", n)
+	return nil
+}
+
+func runner(store *agentjob.Store) *agentjob.Runner { return runnerFor(store, "", 0) }
 
 // runnerFor is runner for one dispatch lane: the cloud lane polls its own
 // signal files under $JARVIS_CONF/lanes/<lane>/, so a !restart, a pause
 // or a Stop meant for the agent-run round never kills a cloud round
-// running next to it (laneSignalDir).
-func runnerFor(store *agentjob.Store, lane string) *agentjob.Runner {
+// running next to it (laneSignalDir). worker is the worker index (1..N)
+// within a multi-worker lane; 0 for single-worker lanes.
+func runnerFor(store *agentjob.Store, lane string, worker int) *agentjob.Runner {
 	h, err := queue.NewHistory()
 	if err != nil {
 		die("history: %v", err)
 	}
-	r := &agentjob.Runner{Store: store, History: h, Lane: lane}
+	r := &agentjob.Runner{Store: store, History: h, Lane: lane, Worker: worker}
 	// Per-job worktrees (shared mainline J5, docs/shared-mainline-workers.md):
 	// rounds run in /var/lib/jarvis/trees/<slug>/<job-id> instead of the live
 	// checkout. JARVIS_NO_TREES=1 in an agent-run drop-in is the kill switch.
 	r.TreeSlug = agentjob.DefaultTreeSlug
-	if conf := laneSignalDir(lane); conf != "" {
+	if conf := laneSignalDir(lane, worker); conf != "" {
 		_ = os.MkdirAll(conf, 0o755)
 		r.SignalFile = conf + "/pause-signal"
 		// !restart DM (jarvis-chat) writes this; the signal watcher kills
@@ -1159,7 +1222,7 @@ func stopJob(store *agentjob.Store, id string) error {
 	default:
 		return fmt.Errorf("job %s is %s, not running", j.ID, j.Status)
 	}
-	conf := laneSignalDir(j.Lane)
+	conf := laneSignalDir(j.Lane, j.State.Worker)
 	if conf == "" {
 		return errors.New("cannot determine the JARVIS_CONF directory")
 	}

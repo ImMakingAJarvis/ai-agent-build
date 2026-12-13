@@ -332,6 +332,8 @@ func (ps *plansState) handlePlanUpload(s *Server, w http.ResponseWriter, r *http
 		Source:       "plan",
 		Class:        class,
 		Priority:     priority,
+		// pf-3: the job's own effort is the plan-flow PlannerEffort too.
+		ReasoningEffort: queue.CanonicalEffort(effort, "coding"),
 	})
 	if err != nil {
 		os.RemoveAll(planDir)

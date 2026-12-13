@@ -82,7 +82,7 @@ func TestClaimLoopRecordsRanWithLoopAndZeroPID(t *testing.T) {
 func TestClaimLoopRefusesNonReady(t *testing.T) {
 	s := newStore(t)
 	ingest(t, s, Spec{ID: "a"})
-	if _, err := s.Claim("a", "r", "local"); err != nil {
+	if _, err := s.Claim("a", "r", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ClaimLoop("a", "r2"); err == nil {
@@ -165,7 +165,7 @@ func TestLoopClaimIgnoresPID(t *testing.T) {
 func TestNonLoopClaimStillUsesPID(t *testing.T) {
 	s := newStore(t)
 	ingest(t, s, Spec{ID: "a"})
-	if _, err := s.Claim("a", "r", "local"); err != nil {
+	if _, err := s.Claim("a", "r", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	// Owner alive (this process): the claim survives a Recover.

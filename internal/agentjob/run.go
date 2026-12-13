@@ -31,7 +31,12 @@ type Runner struct {
 	// Lane is the dispatch lane this runner serves ("" = the default
 	// agent-run lane, "cloud" = scripts/agent-cloud). It is recorded on
 	// the job's state so a stop signal finds the lane running the job.
-	Lane    string
+	Lane string
+	// Worker is the worker index (1..N) within a multi-worker lane. The
+	// cloud lane runs up to cloud_workers parallel loops; each records its
+	// index here so the dashboard Stop button can target one worker. 0 =
+	// single-worker lane (agent-run, or cloud with cloud_workers=1).
+	Worker  int
 	Store   *Store
 	History *queue.History
 	// Command builds the agent command for a driver, full prompt, and reasoning
@@ -773,7 +778,7 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if r.StopSignalFile != "" {
 		_ = os.Remove(r.StopSignalFile)
 	}
-	j, err := r.Store.Claim(id, round, driver)
+	j, err := r.Store.Claim(id, round, driver, r.Worker)
 	if err != nil {
 		return j, err
 	}

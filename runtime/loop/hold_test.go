@@ -37,7 +37,36 @@ func loopLockHeldTest(t *testing.T, dir string) {
 	}
 }
 
-func TestSyncHoldOnWhileLoopJobWaiting(t *testing.T) {
+func TestSyncHoldOnWhileLoopJobRunnable(t *testing.T) {
+	for _, status := range []string{agentjob.Ready, agentjob.Claimed, agentjob.Running} {
+		t.Run(status, func(t *testing.T) {
+			s, err := agentjob.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			putJob(t, s, "r", status)
+			l := New(Deps{Store: s})
+			if err := l.syncHold(); err != nil {
+				t.Fatalf("syncHold: %v", err)
+			}
+			dir := s.Dir()
+			if _, err := os.Stat(agentjob.RuntimeHoldPath(dir)); err != nil {
+				t.Fatalf("marker missing while a loop job is %s: %v", status, err)
+			}
+			// And with loopd's lock held, the marker is a live hold.
+			loopLockHeldTest(t, dir)
+			if !agentjob.RuntimeHold(dir) {
+				t.Fatalf("marker + lock must be a hold while a loop job is %s", status)
+			}
+		})
+	}
+}
+
+// A loop job parked in waiting (on a child, an operation or an approval)
+// must not hold slot 0: on 2026-12-12 two benchmark jobs waiting on an
+// approval nobody gave kept the marker on and jarvis-jobs next skipped
+// every local job for hours.
+func TestSyncHoldIgnoresWaitingJob(t *testing.T) {
 	s, err := agentjob.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -48,13 +77,9 @@ func TestSyncHoldOnWhileLoopJobWaiting(t *testing.T) {
 		t.Fatalf("syncHold: %v", err)
 	}
 	dir := s.Dir()
-	if _, err := os.Stat(agentjob.RuntimeHoldPath(dir)); err != nil {
-		t.Fatalf("marker missing while a loop job is waiting: %v", err)
-	}
-	// And with loopd's lock held, the marker is a live hold.
 	loopLockHeldTest(t, dir)
-	if !agentjob.RuntimeHold(dir) {
-		t.Fatal("marker + lock must be a hold while a loop job waits")
+	if agentjob.RuntimeHold(dir) {
+		t.Fatal("a waiting loop job must not hold")
 	}
 }
 
@@ -94,12 +119,12 @@ func TestSyncHoldClearsMarkerWhenWorkFinishes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	putJob(t, s, "w", agentjob.Waiting)
+	putJob(t, s, "w", agentjob.Running)
 	l := New(Deps{Store: s})
 	if err := l.syncHold(); err != nil {
 		t.Fatalf("syncHold: %v", err)
 	}
-	// The wait ends: the job finishes, and the next pass clears the marker.
+	// The job finishes, and the next pass clears the marker.
 	if err := s.SetStatus("w", agentjob.State{Status: agentjob.Done, RanWith: agentjob.DriverLoop}); err != nil {
 		t.Fatalf("set done: %v", err)
 	}
@@ -107,6 +132,6 @@ func TestSyncHoldClearsMarkerWhenWorkFinishes(t *testing.T) {
 		t.Fatalf("syncHold: %v", err)
 	}
 	if _, err := os.Stat(agentjob.RuntimeHoldPath(s.Dir())); !os.IsNotExist(err) {
-		t.Fatalf("marker must be off once the waiting job finishes: %v", err)
+		t.Fatalf("marker must be off once the running job finishes: %v", err)
 	}
 }

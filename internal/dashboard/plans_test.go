@@ -18,6 +18,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 )
 
 // planMultipart builds a multipart form body for POST /api/plans.
@@ -216,6 +217,85 @@ func TestPlanUploadCreatesFileAndJob(t *testing.T) {
 	}
 	if bus.plans[0].Instructions != j.Instructions {
 		t.Error("the queued plan job is not the ingested one")
+	}
+}
+
+// TestPlanUploadUsesDefaultPlanner is the pf-3 card's test, carried onto
+// pf-5's planworker job: with the plan-flow settings' default planner set
+// to claude-sonnet-5-5 the plan job's model is that planner (never the
+// hardcoded local bot), and both the planworker effort and the job's
+// reasoning effort come from PlannerEffort.
+func TestPlanUploadUsesDefaultPlanner(t *testing.T) {
+	s, _ := newPlanServer(t)
+
+	cfg := settings.Default()
+	cfg.DefaultPlanner = "claude-sonnet-5-5"
+	cfg.PlannerEffort = "low"
+	if err := settings.Save(s.settingsPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	w := uploadPlan(t, s, "plan.md", "x", "", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	var resp planUploadResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := s.openAgentJobStore()
+	j, err := st.Get(resp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pj, err := planworker.Parse(j.Instructions)
+	if err != nil {
+		t.Fatalf("instructions do not parse as a plan job: %v", err)
+	}
+	if pj.ModelID != "claude-sonnet-5-5" {
+		t.Errorf("model_id = %q, want claude-sonnet-5-5 (DefaultPlanner)", pj.ModelID)
+	}
+	if pj.Effort != "low" {
+		t.Errorf("planworker effort = %q, want low (PlannerEffort)", pj.Effort)
+	}
+	if strings.Contains(j.Instructions, "jarvis-bot2") {
+		t.Errorf("plan job still names jarvis-bot2:\n%s", j.Instructions)
+	}
+	if j.ReasoningEffort != "low" {
+		t.Fatalf("reasoning effort = %q, want low (PlannerEffort)", j.ReasoningEffort)
+	}
+}
+
+// TestPlanUploadPlannerFallback: an unset default planner falls back to
+// the settings default, never to an empty model.
+func TestPlanUploadPlannerFallback(t *testing.T) {
+	s, _ := newPlanServer(t)
+
+	cfg := settings.Default()
+	cfg.DefaultPlanner = ""
+	if err := settings.Save(s.settingsPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	w := uploadPlan(t, s, "plan.md", "x", "", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	var resp planUploadResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := s.openAgentJobStore()
+	j, err := st.Get(resp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pj, err := planworker.Parse(j.Instructions)
+	if err != nil {
+		t.Fatalf("instructions do not parse as a plan job: %v", err)
+	}
+	if want := settings.Default().DefaultPlanner; pj.ModelID != want {
+		t.Errorf("model_id = %q, want the settings default %q", pj.ModelID, want)
 	}
 }
 

@@ -10,6 +10,7 @@ package main
 
 import (
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
@@ -36,11 +37,17 @@ func laneOf(driver string) string {
 // laneSignalDir is where a lane's runner polls its signal files. The
 // default lane ("") and the local lane keep $JARVIS_CONF itself — the
 // paths jarvis-chat and the dashboard already write — so agent-run is
-// unchanged. The cloud lane uses $JARVIS_CONF/lanes/cloud.
-func laneSignalDir(lane string) string {
+// unchanged. The cloud lane uses $JARVIS_CONF/lanes/cloud, or
+// $JARVIS_CONF/lanes/cloud-<n> for worker n of a multi-worker cloud lane
+// (card pq-1): each worker's Stop/pause/restart signals reach only that
+// worker's round.
+func laneSignalDir(lane string, worker int) string {
 	conf := confDir()
 	if conf == "" || lane == "" || lane == laneLocal {
 		return conf
+	}
+	if worker > 0 {
+		return filepath.Join(conf, "lanes", lane+"-"+strconv.Itoa(worker))
 	}
 	return filepath.Join(conf, "lanes", lane)
 }
