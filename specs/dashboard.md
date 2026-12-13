@@ -49,6 +49,22 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 
 ## Interfaces
 
+- **Login and roles (mu-9)**: `/auth/login`, `/auth/callback`,
+  `/auth/logout` (Discord OAuth2 authorization-code flow, scope
+  `identify`; state checked against a short-lived cookie; unknown or
+  disabled Discord ids are refused — ask Nathan, no self-registration)
+  and `/api/me` (the nav chip: `{auth_on, logged_in, user_id,
+  display_name, role}`). Session: HttpOnly `jarvis_session` cookie,
+  HMAC-SHA256 over `{user_id, issued_at, expires_at}`, 7-day expiry,
+  key in the secrets store `dashboard-session-key` (generated on first
+  start). `DASHBOARD_AUTH=off` (default) is the LAN bypass: every
+  request runs as `nathan` with the owner role. With it on, members see
+  only their own jobs/plans/queue entries (`users.CanSee`,
+  docs/multi-user.md §6 — another user's job detail answers 404, not
+  403); `/users`, `/settings`, `/secrets` and the whole-queue reorder /
+  band-order endpoints are owner-only (403 otherwise). `/healthz`,
+  `/auth/*` and `/api/me` stay open.
+
 - Pages: `/`, `/jobs/{id}`, `/logs`, `/kanban`, `/secrets`,
   `/users` (mu-6, the "Add user" flow: the user list plus a four-step
   wizard — name/kind, a Discord Developer Portal checklist (bot scope,
@@ -147,16 +163,24 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `RESOURCED_URL`, `JARVIS_CONF`;
   `env_file: agent.env` **and `dashboard.env`**;
   `extra_hosts: host.docker.internal:host-gateway`.
-- **Login: OFF** (Nathan, 2026-12-12). A shared username/password is
-  not the user story; the multi-user login (mu-9 in
-  `docs/work-board/multi-user-plan.md`: Discord OAuth, roles) replaces
-  it. The old HTTP Basic middleware (`basicAuth`, internal/dashboard)
-  stays in the code but runs only when `DASHBOARD_AUTH=on` **and**
-  `DASHBOARD_USER` + `DASHBOARD_PASS` are set (all from
-  `~/.config/jarvis/dashboard.env`, agent-only, 0600). Credentials in
-  that file alone no longer switch it on. When on, every page and
-  `/api/*` needs credentials except `/healthz` (the System map probe).
-  Do not turn it on, or add another login, before mu-9.
+- **Login: OFF by default — the LAN bypass.** `DASHBOARD_AUTH=on`
+  switches the mu-9 Discord OAuth login on; off (or unset) means every
+  request runs as the default owner. The old basicAuth
+  (`DASHBOARD_USER`/`DASHBOARD_PASS`) is **removed** (docs/multi-user.md
+  §7.1) — those env vars do nothing now. The OAuth credentials are not
+  env: they live in the secrets store as `discord-oauth-client-id` and
+  `discord-oauth-client-secret` (add with `jarvis-secrets add`), and
+  the session key `dashboard-session-key` is generated there on first
+  start. `DASHBOARD_AUTH=on` without those secrets does not fall open:
+  gated pages answer a 503 setup page naming what to add, and the
+  startup note says so on stderr.
+- `DASHBOARD_PUBLIC_URL` (default `http://111.1.2.27:8080`) — the base
+  of the OAuth `redirect_uri`; must match the URI registered on the
+  Discord application. Set in the compose `environment`. Never derived
+  from the request Host (a forged Host must not steer the code).
+- `JARVIS_DISCORD_API` (default `https://discord.com`) — test knob:
+  points the OAuth/token/@me calls at a fake Discord (used by the
+  package tests and the spare-port verification below).
 - Brain key file mounted at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
 - Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
@@ -242,36 +266,49 @@ Open the changed page from another device on the LAN — the browser must
 prompt for the login and accept it.
 
 To check the login itself without touching the live container, run the
-binary on a spare port with the switch on (measured 2026-12-12):
+binary on a spare port with the switch on and a fake Discord (the
+`JARVIS_DISCORD_API` knob), driving the whole flow with curl:
 
     go build -o /tmp/dash ./cmd/dashboard
+    # fake Discord + temp data dir + users file (partner = member) …
     DASHBOARD_ADDR=127.0.0.1:8099 DASHBOARD_AUTH=on \
-      DASHBOARD_USER=jarvis DASHBOARD_PASS=<from dashboard.env> \
-      JARVIS_CONF=/home/agent/.config/jarvis /tmp/dash &
-    for p in / /map /secrets /healthz; do curl -s -o /dev/null -w "$p %{http_code}\n" \
-      http://127.0.0.1:8099$p; done      # 401 401 401 200
-    # and again with -u jarvis:<pass>  → 200 200 200 200
+      JARVIS_DISCORD_API=http://127.0.0.1:8098 \
+      DASHBOARD_PUBLIC_URL=http://127.0.0.1:8099 \
+      JARVIS_DATA_DIR=/tmp/dashdata JARVIS_USERS_FILE=/tmp/dashdata/users.json /tmp/dash &
+    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8099/healthz   # 200, always open
+    curl -si http://127.0.0.1:8099/ | head -1                                # 302 → /auth/login
+    # follow /auth/login?next=… against the fake Discord, post the code to
+    # /auth/callback with the state cookie, keep the jarvis_session cookie:
+    curl -s -c /tmp/cj -b /tmp/cj -o /dev/null -w '%{http_code}\n' \
+      -L "http://127.0.0.1:8099/auth/callback?code=x&state=<state>"          # 302 → /
+    curl -s -b /tmp/cj http://127.0.0.1:8099/api/me                          # the member
+    curl -s -o /dev/null -w '%{http_code}\n' -b /tmp/cj \
+      http://127.0.0.1:8099/api/settings                                     # 403 (member)
+    # owner-only pages 200 for the owner session; another user's job id 404s.
 
 ## Failure modes
 
-- **The login switch is fail-open.** `DASHBOARD_AUTH=on` with
-  `DASHBOARD_USER` or `DASHBOARD_PASS` unset does not gate anything — the
-  dashboard serves the whole LAN and, before 2026-12-12, said nothing
-  about it (the only startup line fired when credentials *were* present).
-  `authStartupNote` now prints a warning naming the state; the process
-  still starts, because the System map, the queue site and the stack
-  probes read this port and a mistyped switch must not take them down.
-- **Two internal callers 401 the moment the login goes on.** Measured
-  2026-12-12 against the binary with `DASHBOARD_AUTH=on`: neither sends
-  credentials, so both break when the gate is closed and both are
-  invisible while it is open. mu-9 must give them a path (a service
-  credential, or an exempt internal route) before switching the login on:
-  - `scripts/memory_service.py` reads `http://127.0.0.1:8080/api/pending`
-    (container `jarvis-memory` + `jarvis-memory-reindex`) — the queue
-    site's feeder.
-  - `internal/notifier` hands out `/api/approvals?id=…&action=approve|reject`
-    callback URLs; those are clicked by a human, so Basic credentials
-    would never be present.
+- **The login switch without the OAuth secrets is a setup page, not an
+  illusion.** `DASHBOARD_AUTH=on` with `discord-oauth-client-id` /
+  `-secret` missing from the secrets store: gated pages answer a 503
+  page naming the missing secret (and `authStartupNote` says so on
+  stderr at start). It is deliberately not fail-open — the pre-mu-9
+  behaviour (open + a warning) was an illusion of protection. `/healthz`
+  stays open so the System map and stack probes never break.
+- **One internal caller still breaks when the login goes on.**
+  `scripts/memory_service.py` reads
+  `http://127.0.0.1:8080/api/pending` (container `jarvis-memory`) with
+  no credentials — it will 401 once `DASHBOARD_AUTH=on`. Give the feeder
+  a path (a service credential or an exempt route) **before** flipping
+  the switch. The other pre-mu-9 casualty is resolved:
+  `internal/notifier`'s `/api/approvals?id=…&action=…` URLs are clicked
+  by a human, and the login now answers them with a 302 to
+  `/auth/login?next=…`, which returns to the URL after login.
+- **The session key is generated, never rotated.** `dashboard-session-key`
+  is created on first start and reused; deleting it from the secrets
+  store invalidates every session (everyone logs in again) and mints a
+  new key. A removed or disabled user's cookie stops working at once —
+  the session is re-resolved against `users.json` per request.
 
 - Stale binary in the container after a merge (2026-10-26, 11-08).
 - Go 1.26 `{{template "x"}}` without `.` renders with nil data — pass `.`
