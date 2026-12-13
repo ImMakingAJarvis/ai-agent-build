@@ -852,6 +852,40 @@ services:
     volumes:
       - ./config/livekit/livekit.yaml:/etc/livekit.yaml:ro
 
+  # ---------------- livekit-agent (Python voice agent, card livekit-4) ------
+  # Thin livekit-agents worker (scripts/livekit_agent.py): joins whatever
+  # room a participant is dispatched to (the browser page's room is
+  # `jarvis`); STT/TTS/tools go to jarvis-voice, the LLM to the Strata
+  # brain on the same route voice_service.py uses. No published ports —
+  # it is a WebSocket client of livekit:7880 and an HTTP client of voice.
+  livekit-agent:
+    build:
+      context: .
+      dockerfile: docker/livekit-agent/Dockerfile
+    image: jarvis/livekit-agent:local
+    container_name: jarvis-livekit-agent
+    restart: unless-stopped
+    env_file:
+      # LIVEKIT_API_KEY / LIVEKIT_API_SECRET (the worker mints no tokens;
+      # it authenticates with these) — same file as the livekit server.
+      - /home/agent/.config/jarvis/local.env
+    environment:
+      LIVEKIT_URL: ws://livekit:7880
+      # The brain route, copied from the voice service: OLLAMA_URL is
+      # http://jarvis-engine:8080 (container-internal Strata port) and
+      # voice posts to {base}/v1/chat/completions; the openai SDK appends
+      # /chat/completions itself, so the /v1 lives here.
+      AGENT_LLM_URL: http://jarvis-engine:8080/v1
+      # voice_service.py's LOCAL_MODEL default (the model id the brain
+      # serves); JARVIS_VOICE picks the persona prompt (voice's default).
+      AGENT_LLM_MODEL: jarvis-brain
+      JARVIS_VOICE: jarvis
+    volumes:
+      # Strata brain's Bearer key — the same source and :ro mechanism as
+      # the voice service (the agent reads /opt/strata-key/strata-api-key).
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
+    command: ["python3", "scripts/livekit_agent.py", "start"]
+
   # ---------------- livekit-proxy (TLS/wss for the browser, :7443) ----------
   # Card livekit-5 of the LiveKit voice plan. Caddy terminates TLS on
   # :7443 with the existing self-signed cert (~/.config/jarvis/tls, ro)
