@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planeassign"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 )
 
 // planMultipart builds a multipart form body for POST /api/plans.
@@ -106,6 +108,75 @@ func TestPlanUploadCreatesFileAndJob(t *testing.T) {
 		if !strings.Contains(j.Instructions, want) {
 			t.Errorf("instructions lack %q:\n%s", want, j.Instructions)
 		}
+	}
+}
+
+// TestPlanUploadUsesDefaultPlanner is the pf-3 card's test: with the
+// plan-flow settings' default planner set to claude-sonnet-5-5, the
+// recipe assigns sonnet-bot and never names jarvis-bot2; the job's
+// reasoning effort comes from PlannerEffort.
+func TestPlanUploadUsesDefaultPlanner(t *testing.T) {
+	s := newTestServer(t)
+
+	cfg := settings.Default()
+	cfg.DefaultPlanner = "claude-sonnet-5-5"
+	cfg.PlannerEffort = "low"
+	if err := settings.Save(s.settingsPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	w := uploadPlan(t, s, "plan.md", "x", "", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	var resp planUploadResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := s.openAgentJobStore()
+	j, err := st.Get(resp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"sonnet-bot@nathan.homes", "assigned to sonnet-bot"} {
+		if !strings.Contains(j.Instructions, want) {
+			t.Errorf("recipe lacks %q:\n%s", want, j.Instructions)
+		}
+	}
+	if strings.Contains(j.Instructions, "jarvis-bot2") {
+		t.Errorf("recipe still names jarvis-bot2:\n%s", j.Instructions)
+	}
+	if j.ReasoningEffort != "low" {
+		t.Fatalf("reasoning effort = %q, want low (PlannerEffort)", j.ReasoningEffort)
+	}
+}
+
+// TestPlanUploadPlannerFallback: a default planner with no Plane member
+// falls back to the local bot (jarvis-bot2).
+func TestPlanUploadPlannerFallback(t *testing.T) {
+	s := newTestServer(t)
+
+	cfg := settings.Default()
+	cfg.DefaultPlanner = "no-such-model"
+	if err := settings.Save(s.settingsPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	w := uploadPlan(t, s, "plan.md", "x", "", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	var resp planUploadResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := s.openAgentJobStore()
+	j, err := st.Get(resp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(j.Instructions, "jarvis-board assign <IDENT>-1 "+planeassign.QwenEmail) {
+		t.Errorf("recipe lacks the fallback planner:\n%s", j.Instructions)
 	}
 }
 
