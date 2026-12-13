@@ -105,3 +105,5 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
   background job sat undelivered for a week). Fixed: a closed channel now
   triggers `Consumer.resubscribe` — Reconnect + declare/bind/qos/consume —
   backing off 5 s while the broker is down.
+
+- **Error queue (eq-3).** A text or plan job that fails is first retried once if the error is transient (401/403 from the local engine, 5xx, connection error): the worker polls the engine `/health` until 200 (max 5 min), then repeats the call. Only a second failure reports to `internal/errq` (source `worker`, redacted tail); a text job is acked and parked as an anchor entry until the fix lands. Needs the job store and `settings.json` under `~/.local/share/jarvis` (already mounted); with the queue disabled the old failure path is unchanged.

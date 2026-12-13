@@ -40,6 +40,12 @@ type Report struct {
 	LogTail   string // last ~4 KB of output (redacted)
 	Owner     string // "nathan" until multi-user
 	At        time.Time
+	// Anchor marks a source job that is only a store entry for a failure
+	// with no round to resume (a task-runner card, a failed deploy, a
+	// dead-lettered write): when its fix is done it is settled done, not
+	// put back in the ready queue where agent-run would run it as a build
+	// round. A failed or timed-out fix fails it either way.
+	Anchor bool
 }
 
 // Waiter is a source job parked on a fix job.
@@ -47,6 +53,7 @@ type Waiter struct {
 	Job      string    `json:"job"`
 	Deadline time.Time `json:"deadline"`
 	Minutes  int       `json:"minutes"` // the wait that was granted
+	Anchor   bool      `json:"anchor,omitempty"`
 }
 
 // Record is <store>/errq/<fix id>.json.
@@ -311,7 +318,7 @@ func Submit(store *agentjob.Store, set settings.Settings, r Report) (fixID strin
 		return "", false, err
 	}
 	rec.Sources = append(rec.Sources, r.SourceJob)
-	rec.Waiters = append(rec.Waiters, Waiter{Job: r.SourceJob, Deadline: deadline, Minutes: minutes})
+	rec.Waiters = append(rec.Waiters, Waiter{Job: r.SourceJob, Deadline: deadline, Minutes: minutes, Anchor: r.Anchor})
 	if err := writeRecord(store, rec); err != nil {
 		return "", false, err
 	}
@@ -339,6 +346,20 @@ func failWaiter(store *agentjob.Store, job, fixID, summary string) error {
 	return store.SetStatus(job, st)
 }
 
+func settleAnchor(store *agentjob.Store, job, summary string) error {
+	j, err := store.Get(job)
+	if err != nil {
+		return err
+	}
+	st := j.State
+	st.Status = agentjob.Done
+	st.WaitReason = ""
+	st.Error = ""
+	st.Summary = summary
+	st.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	return store.SetStatus(job, st)
+}
+
 // Resolve is called when a fix job ends. Fix done: every waiter goes back
 // to ready (retried). Fix failed or skipped: every waiter fails with
 // "error fix <id> failed: <its summary>". A fix job that has not ended is
@@ -362,7 +383,9 @@ func Resolve(store *agentjob.Store, fixID string) error {
 		if !stillWaiting(store, w.Job, fixID) {
 			continue
 		}
-		if fj.Status == agentjob.Done {
+		if fj.Status == agentjob.Done && w.Anchor {
+			err = settleAnchor(store, w.Job, fmt.Sprintf("error fix %s done: %s", fixID, firstLine(fj.Summary)))
+		} else if fj.Status == agentjob.Done {
 			_, err = store.Unpark(w.Job)
 		} else {
 			note := fj.Summary

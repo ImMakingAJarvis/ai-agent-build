@@ -105,3 +105,5 @@ runs it pauses `jobs.gpu`.
 - A cloud card with the lane disabled (no claude binary or
   `ANTHROPIC_API_KEY`) waits in Ready indefinitely; the bridge's
   catch-up re-triggers it every pass, so it is visible, never lost.
+
+- **Error queue (eq-3).** A card that moves to Blocked after its attempts (a run error, not a policy block) is reported to `internal/errq` (source `task-runner`, anchor entry, redacted tail) and its store job stays `waiting` on the fix instead of being settled Done. Resolve settles it Done; Sweep fails it after the fix deadline.

@@ -60,6 +60,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/errq"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/fit"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/placement"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
@@ -227,6 +228,8 @@ func run(log *slog.Logger) error {
 		}
 	}
 
+	errReporter := errq.NewReporter(store)
+
 	handler := func(msg queue.Message) error {
 		job, err := taskrunner.Parse([]byte(msg.Instructions))
 		if err != nil {
@@ -262,6 +265,15 @@ func run(log *slog.Logger) error {
 			emitEvent(queue.JobEventWith(msg, "run_task", "progress", map[string]any{"waiting": res.Summary}))
 		case res.Blocked:
 			log.Info("run_task blocked", "job", msg.ID, "why", res.Summary)
+			// A card Blocked after its attempts (res.Error carries the last
+			// check output) goes to the error queue; the entry then waits for
+			// the fix instead of settling. Policy blocks (no model, deps) have
+			// no Error and are not failures.
+			if reportBlocked(errReporter, msg.ID, res) {
+				emitEvent(queue.JobEventWith(msg, "run_task", "failed",
+					map[string]any{"blocked": true, "reason": res.Summary, "error_queue": true}))
+				return nil
+			}
 			settle(msg, agentjob.State{
 				Status: agentjob.Done, Summary: "blocked: " + res.Summary,
 				Error: res.Error, FinishedAt: now(),
@@ -343,4 +355,20 @@ func run(log *slog.Logger) error {
 	<-ctx.Done()
 	log.Info("task-runner stopping")
 	return nil
+}
+
+// reportBlocked files a card that ended Blocked after its attempts with
+// the error queue (source "task-runner"; an anchor: when the fix is done
+// the entry settles, the card is not re-run by agent-run). It reports
+// true when the entry now waits for a fix; a Blocked result with no
+// check output is a policy block and is not reported.
+func reportBlocked(rp *errq.Reporter, jobID string, res taskrunner.Result) bool {
+	if res.Error == "" {
+		return false
+	}
+	return rp.Report(errq.Report{
+		SourceJob: jobID, Source: "task-runner", Anchor: true,
+		Error:   "card blocked: " + res.Summary,
+		LogTail: res.Error,
+	}) != ""
 }
