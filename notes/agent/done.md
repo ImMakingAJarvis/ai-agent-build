@@ -945,3 +945,16 @@
 - 2026-12-13T04:08Z [pf-3] pf-3: plan upload uses the default planner from settings (PR #421)
 
 - 2026-12-13T04:27Z [pf-5] pf-5 internal-first epics: plan upload files an epic with no model round (held epic-record job + plan_epic job + task.submitted), plane-sync scaffolds the epic's own project, bridge mirror guard skips webhooks for mirrored items (PR #422)
+
+
+- 2026-12-13T05:48Z [livekit-1] jarvis-voice: OpenAI-compatible /v1/audio/transcriptions + /v1/audio/speech endpoints (card livekit-1, PR #425)
+
+- 2026-12-13T05:50Z [livekit-2] livekit-2: jarvis-voice tool endpoints POST /tools/{name} + GET /tools (PR #426)
+
+- 2026-12-13T05:53Z [livekit-3] livekit-3: LiveKit server service — compose livekit (livekit-server v1.14.0, :7880/:7881/:50000-50100udp), config/livekit/livekit.yaml, specs/livekit.md, services.md row; verified live curl :7880 → OK (PR #427)
+
+
+
+- 2026-12-13T20:33Z [chat-1797193682-3963] Fixed local rounds exit 127 (unquoted LIVEKIT_KEYS in local.env) + deploy-apply creating new image-only services (PR #429)
+- 2026-12-13T20:38Z [livekit-4] livekit-4: livekit-agent service — thin livekit-agents 1.6.10 worker, verified registered with the LiveKit server (PR #430)
+- 2026-12-13T20:58Z [chat-1797194119-a30a] Triaged the past day's job failures; fixed ChatSlot's missing Bearer key on the /v1/chat/completions engine path (PR #431)
