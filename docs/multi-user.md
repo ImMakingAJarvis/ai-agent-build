@@ -257,6 +257,54 @@ fairness for them is the round-robin above.
 - Timestamps in the UI are rendered with moment in the viewer's timezone
   (standing rule).
 
+### 7.1 Audit of the auth surface, 2026-12-12 (job chat-1797123979-3db0)
+
+Nathan asked for the login to be fixed; on being shown the three auth
+surfaces he chose to **wait for mu-9** rather than build an interim one.
+What was measured, so mu-9 starts from facts and not from memory:
+
+| surface | state on the box | evidence |
+|---|---|---|
+| dashboard `:8080` | **no login at all** — `DASHBOARD_AUTH` is unset, so `authActive()` is false and every request is `nathan`/owner | `/`, `/map`, `/secrets`, `/healthz` all answer 200 from `111.1.2.27` with no credentials; the container logs `credentials present but login is off (DASHBOARD_AUTH != on)` |
+| loopd `/ui/` | **login works** — sign in with the bearer token, get a session cookie | `POST /ui/login` → 302 `/ui/` + `loopd_ui=…; Path=/ui/; HttpOnly; SameSite=Lax; Max-Age=43200`; wrong password → 401 |
+| mu-9 (Discord OAuth) | **not started** — blocked on two things, both outside the repo | see the list below |
+
+Two things mu-9 inherits from this audit:
+
+1. **The shared password is still the bootstrap placeholder.** The
+   dashboard container carries `DASHBOARD_USER=jarvis` and
+   `DASHBOARD_PASS=CHANGE-ME-dashboard` from
+   `~/.config/jarvis/dashboard.env` (PR #390 wired the file in; PR #395
+   then stopped credentials alone from switching the middleware on). It
+   is inert while login is off, but it is the literal placeholder string
+   it was created with and was never rotated, so it must be dropped
+   before `DASHBOARD_AUTH=on` is ever set — a dashboard "protected" by an
+   unrotated placeholder is not protection. It is not in the repo (not in
+   `bootstrap.env.example`), so this is the only place the fact is
+   recorded. mu-9 replaces the password entirely with Discord OAuth.
+2. **loopd's login is unreachable from the LAN.** It works, but loopd
+   listens on `127.0.0.1:9110`, so a phone or laptop never reaches
+   `/ui/login`. The non-loopback listen (card c51f532) requires TLS and
+   certificates exist at `~/.config/jarvis/tls/loopd.{crt,key}`, but the
+   listener is not switched over. That is a separate decision from mu-9 —
+   a dashboard login Nathan can use from his phone does not make loopd's
+   UI reachable, and the two should not be conflated.
+
+What mu-9 needs before its first line of code:
+
+- `internal/users` (mu-2) — the OAuth callback maps a Discord id through
+  `users.ByDiscordID`, and that store does not exist yet.
+- A Discord application from Nathan, with
+  `http://111.1.2.27:8080/auth/callback` registered as a redirect (never
+  localhost — standing rule), and its id and secret stored as
+  `discord-oauth-client-id` / `discord-oauth-client-secret` via
+  `jarvis-secrets add`. Neither secret is in the store today.
+
+Both cards are already in the agent queue as `ready` (job `mu-2`,
+driver local; job `mu-9`, driver sonnet), so nothing needs to be queued
+for mu-9 to happen — it needs the two prerequisites above, and mu-2 to
+land first.
+
 ## 8. Interfaces the follow-up cards must match
 
 Names are exact so the cards do not drift.
