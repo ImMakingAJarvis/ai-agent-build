@@ -58,7 +58,7 @@ func TestNextLaneFiltersByDriver(t *testing.T) {
 	}
 	// With the local job claimed, the local lane falls through to igpu and
 	// never offers a cloud job.
-	if _, err := s.Claim("loc", "r", "local"); err != nil {
+	if _, err := s.Claim("loc", "r", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := nextID(t, s, laneLocal); got != "ig" {
@@ -154,17 +154,21 @@ func TestLocalLaneYieldsToBrainHold(t *testing.T) {
 	}
 }
 
-// The cloud lane polls its own signal files; agent-run's stay put.
+// The cloud lane polls its own signal files; agent-run's stay put. A
+// multi-worker cloud lane gives each worker its own directory (card pq-1).
 func TestLaneSignalDir(t *testing.T) {
 	conf := t.TempDir()
 	t.Setenv("JARVIS_CONF", conf)
-	if got := laneSignalDir(""); got != conf {
+	if got := laneSignalDir("", 0); got != conf {
 		t.Fatalf("default lane: %q", got)
 	}
-	if got := laneSignalDir(laneLocal); got != conf {
+	if got := laneSignalDir(laneLocal, 0); got != conf {
 		t.Fatalf("local lane: %q", got)
 	}
-	if got := laneSignalDir(laneCloud); got != filepath.Join(conf, "lanes", "cloud") {
+	if got := laneSignalDir(laneCloud, 0); got != filepath.Join(conf, "lanes", "cloud") {
 		t.Fatalf("cloud lane: %q", got)
+	}
+	if got := laneSignalDir(laneCloud, 2); got != filepath.Join(conf, "lanes", "cloud-2") {
+		t.Fatalf("cloud worker 2: %q", got)
 	}
 }

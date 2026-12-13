@@ -27,7 +27,7 @@ func parkJob(t *testing.T, s *agentjob.Store, id string, corrs []string) {
 	if _, err := s.Ingest(sp); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Claim(id, "r1", "local"); err != nil {
+	if _, err := s.Claim(id, "r1", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetStatus(id, agentjob.State{Status: agentjob.Running}); err != nil {

@@ -37,7 +37,10 @@ func (s *Store) AcquireRunning(ctx context.Context, jobID string, alive func(str
 // lane ("") keeps RunningKey, so a single agent-run behaves exactly as
 // before; the cloud lane (scripts/agent-cloud) holds its own marker
 // "nobrakes:running:cloud", so one auto round per lane can run at once —
-// a sonnet round no longer waits for a local round, and the reverse.
+// a sonnet round no longer waits for a local round, and the reverse. A
+// multi-worker cloud lane appends the worker index
+// ("nobrakes:running:cloud:<n>", card pq-1): one marker per worker, so N
+// cloud rounds run at once while a local round still runs beside them.
 func LaneRunningKey(lane string) string {
 	if lane == "" {
 		return RunningKey

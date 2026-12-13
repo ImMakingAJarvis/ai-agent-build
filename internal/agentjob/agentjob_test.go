@@ -121,7 +121,7 @@ func TestFinishUsesPersistedPower(t *testing.T) {
 	t.Setenv("JARVIS_POWER_RATE", "0.10")
 	s := newStore(t)
 	ingest(t, s, Spec{ID: "a", Title: "A"})
-	if _, err := s.Claim("a", "r1", "local"); err != nil {
+	if _, err := s.Claim("a", "r1", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate the round having run (and sampled) until a reboot.
@@ -509,7 +509,7 @@ func TestNextSkipsUnmetDependencies(t *testing.T) {
 		t.Fatalf("want first, got %v", j)
 	}
 	// Claim "first" (owner alive): blocked still waits, free is next.
-	if _, err := s.Claim("first", "r", "local"); err != nil {
+	if _, err := s.Claim("first", "r", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	j, _ = s.Next()
@@ -681,11 +681,11 @@ func TestNextExcluding(t *testing.T) {
 func TestClaimedJobReadyAfterRestartAndNotRunTwice(t *testing.T) {
 	s := newStore(t)
 	ingest(t, s, Spec{ID: "a"})
-	if _, err := s.Claim("a", "r", "local"); err != nil {
+	if _, err := s.Claim("a", "r", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	// Owner alive (this process): second claim refused, not ready.
-	if _, err := s.Claim("a", "r2", "local"); err == nil {
+	if _, err := s.Claim("a", "r2", "local", 0); err == nil {
 		t.Fatal("second claim must fail while the owner is alive")
 	}
 	if j, _ := s.Next(); j != nil {
@@ -698,7 +698,7 @@ func TestClaimedJobReadyAfterRestartAndNotRunTwice(t *testing.T) {
 	if j == nil || j.ID != "a" {
 		t.Fatal("dead owner's job should be ready again")
 	}
-	if _, err := s.Claim("a", "r3", "local"); err != nil {
+	if _, err := s.Claim("a", "r3", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 }

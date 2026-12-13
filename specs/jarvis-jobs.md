@@ -37,6 +37,11 @@ into memory.
   (docs/agent-lanes.md); a lane has its own NoBrakes marker
   (`nobrakes:running:<lane>`) and signal dir; tag `needs-brain` keeps a
   cloud bench/gate exclusive with local rounds (`brain-hold` marker).
+- `jarvis-jobs workers --lane cloud [N]`: read/set the `cloud_workers`
+  setting (default 3, 1..6) — how many parallel loops agent-cloud runs
+  (card pq-1). `run -worker <n>` records the worker index in the job
+  state (`lane` + `worker`); claims are atomic under the per-job store
+  lock, so two cloud workers never run the same job.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
@@ -71,6 +76,8 @@ into memory.
 - `~/.local/share/jarvis/jobs/<id>/` — job.json, state.json,
   transcript.txt, continuation.md/json, results.json, wake.json.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
+- `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
+  (1..6, default 3) is the parallel-loop count for the cloud lane.
 - `errq/<fix id>.json` — the error queue's record per fix job
   (fingerprint, every source that reported it, sources still waiting).
 
