@@ -101,6 +101,13 @@ type Spec struct {
 	Priority        int       `json:"priority"`         // higher runs first within the class
 	CreatedAt       time.Time `json:"created_at"`
 	Source          string    `json:"source,omitempty"`
+	// Owner is the user the job belongs to (mu-3, docs/multi-user.md).
+	// Empty on jobs created before the field existed — Store.Get reads
+	// those as DefaultOwner (no data migration). `jarvis-jobs add
+	// -owner` sets it (default $JARVIS_USER, else DefaultOwner); callers
+	// that pass nothing (chat, plan upload, plane-bridge, voice) read
+	// as DefaultOwner until mu-5 gives chat per-user bots.
+	Owner           string    `json:"owner,omitempty"`
 	ReasoningEffort string    `json:"reasoning_effort,omitempty"` // off, low, medium, high, xhigh, max
 	// DiscordChannelID / DiscordMessageID identify the owner message that
 	// scheduled this job. The worker reacts to that message on pickup.
@@ -145,6 +152,13 @@ type Spec struct {
 	// clears it.
 	Pin int `json:"pin,omitempty"`
 }
+
+// DefaultOwner is the owner of every job that carries none (mu-3,
+// docs/multi-user.md): jobs created before Spec.Owner existed read as
+// DefaultOwner, and it is the fallback owner when $JARVIS_USER is unset
+// (`jarvis-jobs add -owner`). It is not a users-store lookup — until the
+// users card lands, the owner is a free-form string.
+const DefaultOwner = "nathan"
 
 // WaitDeadline returns the job's wait deadline, or the zero time when the
 // job is not (or no longer) waiting.
@@ -489,6 +503,11 @@ func (s *Store) Refresh(sp Spec) error {
 	if sp.CreatedAt.IsZero() {
 		sp.CreatedAt = time.Now().UTC()
 	}
+	// A re-trigger keeps the job's owner unless the caller names one
+	// (mu-3): Refresh replaces the instructions, not who the job is for.
+	if sp.Owner == "" {
+		sp.Owner = j.Owner
+	}
 	if err := writeJSON(filepath.Join(s.JobDir(sp.ID), "job.json"), sp); err != nil {
 		return err
 	}
@@ -510,6 +529,13 @@ func (s *Store) Get(id string) (Job, error) {
 	}
 	if err := json.Unmarshal(b, &j.Spec); err != nil {
 		return j, err
+	}
+	// mu-3: a job written before Spec.Owner existed reads as owned by
+	// DefaultOwner — every reader (List, next, the dashboard, the CLI)
+	// sees the fallback without each doing its own. The first mutation
+	// that rewrites job.json persists the value (lazy, no migration).
+	if j.Owner == "" {
+		j.Owner = DefaultOwner
 	}
 	b, err = os.ReadFile(filepath.Join(s.JobDir(id), "state.json"))
 	if err != nil {

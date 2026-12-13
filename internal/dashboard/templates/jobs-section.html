@@ -55,7 +55,7 @@
   <table>
     <thead>
       <tr>
-        <th>Status</th><th>ID</th><th>Type</th><th>Model</th><th>Queue</th>
+        <th>Status</th><th>ID</th><th>Owner</th><th>Type</th><th>Model</th><th>Queue</th>
         <th>Cost</th><th>Started</th><th>Duration</th><th>Log</th><th>Error</th>
       </tr>
     </thead>
@@ -76,7 +76,7 @@
 
 {{define "recent-jobs-more-row"}}
 <tr id="recent-jobs-more">
-  <td colspan="10">
+  <td colspan="11">
     <button class="btn" hx-get="/html/recent-jobs?offset={{ .NextOffset }}" hx-target="#recent-jobs-more" hx-swap="outerHTML">Load {{ if gt .Hidden 25 }}25{{ else }}{{ .Hidden }}{{ end }} more ({{ .Hidden }} older on disk)</button>
   </td>
 </tr>
@@ -86,6 +86,7 @@
 <tr>
   <td class="{{ statusClass .Status }}">{{ .Status }}</td>
   <td>{{ .ID }}</td>
+  <td>{{ .Owner }}</td>
   <td>{{ .Type }}</td>
   <td>
     <span class="model-badge">{{ .Model }}</span>
