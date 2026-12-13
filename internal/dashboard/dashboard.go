@@ -261,6 +261,9 @@ type Server struct {
 	kanban       *kanbanState
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
+	// planEvents publishes a plan upload's events (pf-5). Nil = publish
+	// through RabbitMQ (serverEvents); the tests install a stub.
+	planEvents planEvents
 	secrets      *secretsState
 	users        *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState

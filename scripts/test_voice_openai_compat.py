@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for the OpenAI-compatible audio endpoints (card livekit-1):
+"""Tests for jarvis-voice's LiveKit-facing endpoints.
+
+OpenAI-compatible audio endpoints (card livekit-1):
 
     POST /v1/audio/transcriptions  ->  {"text": "..."}
     POST /v1/audio/speech          ->  audio bytes (audio/mpeg)
@@ -8,7 +10,18 @@ The LiveKit agent uses LiveKit's stock `openai` STT/TTS plugins against
 jarvis-voice, so both endpoints must speak the OpenAI wire shapes while
 reusing the existing transcribe()/synthesize() paths. transcribe,
 synthesize and ensure_wav are monkeypatched — no whisper model, no
-edge-tts network call, no ffmpeg:
+edge-tts network call, no ffmpeg.
+
+Tool endpoints (card livekit-2):
+
+    GET  /tools          -> the VOICE_TOOLS catalog, as-is
+    POST /tools/{name}   -> {"result": <handler output>};
+                            unknown name -> 404 {"error": "unknown tool"}
+
+The LiveKit agent calls jarvis-voice's tools over HTTP instead of running
+the in-service tool loop, so both endpoints must expose TOOL_RUNNERS.
+TOOL_RUNNERS is monkeypatched with a fake async handler — no
+jarvis-jobs subprocess, no memory service, no network:
 
     python3 -m pytest scripts/test_voice_openai_compat.py -q
 """
@@ -137,3 +150,73 @@ class TestAuth:
         resp = client.post("/v1/audio/speech", json={"input": "hello"}, auth=auth)
         assert resp.status_code == 200
         assert resp.content == FIXED_AUDIO
+
+
+
+# ---- tool endpoints (card livekit-2) ----
+@pytest.fixture()
+def tools_client(monkeypatch):
+    """TestClient with auth off and a fake async tool handler.
+
+    Returns (client, calls): calls collects the argument dicts the
+    endpoint handed the handler, so the tests can pin the passthrough.
+    """
+    monkeypatch.setattr(voice_service, "VOICE_USER", "")
+    monkeypatch.setattr(voice_service, "VOICE_PASS", "")
+    calls = []
+
+    async def fake_handler(args: dict) -> str:
+        calls.append(args)
+        return f"fake-result:{sorted(args)}"
+
+    monkeypatch.setattr(
+        voice_service, "TOOL_RUNNERS", {"fake_tool": fake_handler}
+    )
+    # TestClient outside a `with` block does not run the lifespan, so no
+    # whisper model is loaded for these tests.
+    return TestClient(voice_service.app), calls
+
+
+def test_post_tool_returns_result(tools_client):
+    c, calls = tools_client
+    resp = c.post("/tools/fake_tool", json={"title": "t", "k": 2})
+    assert resp.status_code == 200
+    assert resp.json() == {"result": "fake-result:['k', 'title']"}
+    # The endpoint must hand the handler the JSON body untouched.
+    assert calls == [{"title": "t", "k": 2}]
+
+
+def test_post_unknown_tool_404(tools_client):
+    c, calls = tools_client
+    resp = c.post("/tools/no_such_tool", json={})
+    assert resp.status_code == 404
+    assert resp.json() == {"error": "unknown tool"}
+    assert calls == []
+
+
+def test_get_tools_lists_schedule_job(tools_client):
+    c, _ = tools_client
+    resp = c.get("/tools")
+    assert resp.status_code == 200
+    names = [t["function"]["name"] for t in resp.json()]
+    assert "schedule_job" in names
+    assert "search_jobs" in names
+
+
+def test_tools_auth_same_as_chat(monkeypatch):
+    """With credentials set, /tools demands the same Basic auth as /chat."""
+    monkeypatch.setattr(voice_service, "VOICE_USER", "u")
+    monkeypatch.setattr(voice_service, "VOICE_PASS", "p")
+
+    async def fake_handler(args: dict) -> str:
+        return "ok"
+
+    monkeypatch.setattr(
+        voice_service, "TOOL_RUNNERS", {"fake_tool": fake_handler}
+    )
+    c = TestClient(voice_service.app)
+    assert c.get("/tools").status_code == 401
+    assert c.post("/tools/fake_tool", json={}).status_code == 401
+    assert c.post("/tools/fake_tool", json={}, auth=("u", "p")).status_code == 200
+    # /chat enforces the same credentials — one auth for both.
+    assert c.post("/chat", json={"messages": []}).status_code == 401

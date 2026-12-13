@@ -12,13 +12,17 @@
 # works) and the WebSocket client to moshi:8998. websockets is also an
 # uvicorn[standard] dependency; it is named here so the bridge does not
 # depend on an extra's internals.
+# livekit-api mints the browser room-join JWTs at GET /livekit/token
+# (card livekit-6 of the LiveKit voice plan); it is imported lazily inside
+# the route, so a missing package degrades to 503 instead of a dead service.
 FROM python:3.14-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir \
     fastapi "uvicorn[standard]" faster-whisper edge-tts \
-    soundfile numpy httpx pydantic python-multipart sphn websockets
+    soundfile numpy httpx pydantic python-multipart sphn websockets \
+    livekit-api
 USER 1001:1001
 WORKDIR /opt/jarvis-voice
 # No ENTRYPOINT: docker-compose.yml passes the full command, so an entrypoint

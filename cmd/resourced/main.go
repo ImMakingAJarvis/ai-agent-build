@@ -15,12 +15,17 @@
 //	POST   /lease      {holder, capability, device, vram_mb, ram_mb, preemptible}
 //	                      → 201 granted | 202 queued | 409 denied (reason)
 //	DELETE /lease/<id>  → 200 released | 404 no such lease
-//	GET    /state      → devices, active leases (incl. the brain's), queue
+//	GET    /state      → devices, active leases (incl. the brain's), queue,
+//	                      window (voice_until shown while a call runs)
 //	POST   /measure    {capability, device, declared_mb, measured_mb, holder}
 //	                      → 201 recorded (worker.<cap@device>.measured event;
 //	                       over=true when measured > declared — the alert)
 //	GET    /measured   → the measured-VRAM overlay (cap@device → entry)
 //	DELETE /measured/<capability@device> → 200 deleted | 404 none
+//	POST   /window/voice        {reason?, minutes?} → 200 the call window
+//	POST   /window/voice/extend {minutes} → 200 {"until": RFC3339} (vc-3:
+//	                      the call's time limit, default 60m, clamp 5..240)
+//	DELETE /window/voice       → 200 the call ended, window closed
 //	GET    /healthz     → 200
 //	GET    /metrics     → Prometheus
 //
@@ -112,10 +117,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -383,8 +390,14 @@ func (s *service) handleState(w http.ResponseWriter, r *http.Request) {
 // (the voice service uses 5 min). Errors mean "not available" — the
 // window is open for another tenant (game, capability) or the round
 // guard held — and the call degrades to the normal LLM path rather
-// than retrying. X-Reason becomes the marker's reason and the Discord
-// line.
+// than retrying.
+//
+// Body (optional, vc-3): {"reason": "...", "minutes": N} — minutes is
+// the call's time limit, missing or non-positive means the 60-minute
+// default, clamped to 5..240. The body is optional because the voice
+// service posts headers only; an empty body is NOT an error. X-Reason
+// becomes the reason when the body has none. The response carries the
+// effective minutes, the deadline and the window state.
 func (s *service) handleWindowVoicePost(w http.ResponseWriter, r *http.Request) {
 	if s.window == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -392,7 +405,20 @@ func (s *service) handleWindowVoicePost(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
-	reason := r.Header.Get("X-Reason")
+	var req struct {
+		Reason  string `json:"reason"`
+		Minutes int    `json:"minutes"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad JSON body: " + err.Error()})
+			return
+		}
+	}
+	reason := req.Reason
+	if reason == "" {
+		reason = r.Header.Get("X-Reason")
+	}
 	if reason == "" {
 		reason = "voice call session"
 	}
@@ -400,11 +426,44 @@ func (s *service) handleWindowVoicePost(w http.ResponseWriter, r *http.Request) 
 	if owner == "" {
 		owner = "nathan" // default owner for voice windows
 	}
-	if err := s.window.AcquireForVoice(r.Context(), reason, owner); err != nil {
+	if err := s.window.AcquireForVoice(r.Context(), reason, owner, req.Minutes); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"open": true, "window": s.window.State()})
+	st := s.window.State()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"open":    true,
+		"minutes": clampVoiceMinutes(req.Minutes),
+		"until":   st.VoiceUntil,
+		"window":  st,
+	})
+}
+
+// handleWindowVoiceExtend is POST /window/voice/extend (vc-3): while a
+// call runs, its time limit is extended — body {"minutes": 15} adds 15
+// minutes to the deadline (capped at 240 total from the call start) and
+// re-arms the watchdog maintain to the new total + 30. Returns the new
+// deadline as RFC3339. 409 when no voice call window is open.
+func (s *service) handleWindowVoiceExtend(w http.ResponseWriter, r *http.Request) {
+	if s.window == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "window controller disabled (no capability catalog)",
+		})
+		return
+	}
+	var req struct {
+		Minutes int `json:"minutes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad JSON body: " + err.Error()})
+		return
+	}
+	until, err := s.window.ExtendVoice(req.Minutes)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"until": until.UTC().Format(time.RFC3339)})
 }
 
 // handleWindowVoiceDelete is DELETE /window/voice: the call ended
@@ -604,6 +663,17 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 		reg,
 		log,
 	)
+	// vc-3: when a call extends its limit the on-disk watchdog maintain
+	// (armed at duration + 30 when the window opened) must follow, or
+	// the failsafe would re-arm the brain mid-call. The same direct
+	// jarvis-watchdog call the game path uses (stream.go).
+	wc.rearmMaintain = func(reason string, d time.Duration) error {
+		out, err := exec.Command("jarvis-watchdog", "maintain", formatMaintain(d), reason).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("jarvis-watchdog maintain %s: %w: %s", formatMaintain(d), err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
 	wireVoicePreemption(wc, log)
 	return wc
 }
@@ -744,6 +814,7 @@ func main() {
 	mux.HandleFunc("DELETE /lease/", svc.handleLeaseDelete)
 	mux.HandleFunc("GET /state", svc.handleState)
 	mux.HandleFunc("POST /window/voice", svc.handleWindowVoicePost)
+	mux.HandleFunc("POST /window/voice/extend", svc.handleWindowVoiceExtend)
 	mux.HandleFunc("DELETE /window/voice", svc.handleWindowVoiceDelete)
 	mux.HandleFunc("POST /device-report", svc.handleDeviceReport)
 	mux.HandleFunc("POST /measure", svc.handleMeasurePost)
