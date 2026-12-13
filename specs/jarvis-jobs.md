@@ -15,6 +15,8 @@ depends_on:
     why: "capability catalog and mailbox peek for the round prompt"
   - to: memory
     why: "jarvis-notes pushes notes into the vector graph"
+  - to: resourced
+    why: "build-slot leases (device brain-slot) gate local rounds — card lw-4"
 ---
 
 ## Purpose
@@ -42,6 +44,14 @@ into memory.
   (card pq-1). `run -worker <n>` records the worker index in the job
   state (`lane` + `worker`); claims are atomic under the per-job store
   lock, so two cloud workers never run the same job.
+- `jarvis-jobs workers --lane local [N]`: read/set the `local_workers`
+  setting (default 1, clamped 1..build slots) — how many local rounds
+  agent-run runs at once (card lw-4). `next -lane local` hands a job
+  out only when fewer than `local_workers` local rounds run and a
+  build-slot lease is free (resourced device `brain-slot`); a denial
+  ("all build slots are leased") leaves the job ready. `run -lane local
+  -worker <n>` is the sidecar's round; `list running` shows each
+  round's `[slot N, M round(s) at start]`.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
@@ -77,7 +87,13 @@ into memory.
   transcript.txt, continuation.md/json, results.json, wake.json.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
-  (1..6, default 3) is the parallel-loop count for the cloud lane.
+  (1..6, default 3) is the parallel-loop count for the cloud lane;
+  `local_workers` (card lw-4, default 1, clamped 1..build slots) is the
+  concurrent local-round count.
+- Per-round slot record on the job state (card lw-4): `brain_lease`
+  (the resourced lease id), `slot` (the build slot number),
+  `rounds_at_start` (concurrent local rounds when the round started,
+  for lw-5's panel).
 - `errq/<fix id>.json` — the error queue's record per fix job
   (fingerprint, every source that reported it, sources still waiting).
 
@@ -164,3 +180,8 @@ before it or the failed job is retried instead of failed.
 - `stop`/`pause`/`restart` on a claimed or running loop job with loopd
   down exits 1 (loopd unreachable) — it does not fall back to a store
   write the loop would overwrite (card ELR-114).
+- A build-slot lease outlives a crashed round (owner gone): the
+  dispatcher recovers it on the next poll (`Store.StaleLeases` → release
+  via resourced, clear the record). resourced down or no brain-slot
+  pool: the cap still applies but the round runs without a lease
+  (fail-open — the queue never wedges on the broker).

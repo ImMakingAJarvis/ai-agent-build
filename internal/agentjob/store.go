@@ -353,6 +353,20 @@ type State struct {
 	// lane (agent-run, or cloud with cloud_workers=1).
 	Worker int `json:"worker,omitempty"`
 
+	// Card lw-4 — local rounds in parallel on the brain's build slots.
+	// BrainLease is the resourced brain-slot lease the round runs under
+	// (released when the round ends: done, failed, killed, or reclaimed
+	// when its owner process dies). Slot is the engine slot that lease
+	// drew — nil when the round has no lease (resourced down, or a round
+	// that is not a brain round); Strata takes no per-request slot pin, so
+	// it records which slot the ledger handed out, not a guarantee.
+	// RoundsAtStart is how many local rounds were already running when
+	// this one started: lw-5's throughput panel splits 1-worker and
+	// 2-worker periods by it.
+	BrainLease    string `json:"brain_lease,omitempty"`
+	Slot          *int   `json:"slot,omitempty"`
+	RoundsAtStart int    `json:"rounds_at_start,omitempty"`
+
 	// ELR M1.2a — runtime fields. All optional: a state file written before
 	// they existed loads with them zero.
 	WaitReason string       `json:"wait_reason,omitempty"` // one of the Wait* constants

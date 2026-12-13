@@ -95,7 +95,11 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `<time data-utc>` and the page's script formats it (the shell re-runs it on
   every `htmx:afterSwap`, so paged-in rows are local too).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
-  grouped by effective driver), `/api/queue*`, `/api/jobs*`,
+  grouped by effective driver),
+  `/api/local-workers` `GET|POST` (card lw-4: the `local_workers`
+  setting, the engine's build slots, running local rounds, free/leased
+  build slots from resourced; `POST {"workers": N}` sets the setting —
+  clamped 1..build slots, never stops a running round), `/api/queue*`, `/api/jobs*`,
   `/api/owner-message`,
   `/api/kanban/*`, `/api/plans`, `/api/dead-letters*`, `/api/secrets*`,
   `/api/photo/*`, `/api/map`, `/api/map/health`, `/api/map/spec/{id}`,

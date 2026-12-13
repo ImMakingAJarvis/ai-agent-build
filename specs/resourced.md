@@ -46,6 +46,14 @@ depends_on:
   closes it (brain back) on drain / `MAX_WINDOW` / `MAX_BRAIN_WAIT`.
 - **Game watchdog**: a Steam game revokes GPU leases and swaps the brain
   out; a Sunshine desktop stream does not.
+- **Build-slot pool** (card lw-4): a `brain-slot` device whose count is
+  the engine's build slots (`config/runtime.yaml` `slots` minus
+  `chat_slot` — 3 today). Local agent rounds take one lease per round
+  (`POST /lease`, device `brain-slot`, slots 1); the ledger allocates a
+  slot number and records it on the lease. The refresh loop re-reads the
+  runtime config every pass, so a slot-layout change reaches the pool
+  without a restart; an unreadable config unregisters the pool (clients
+  then fail open — the cap is the `local_workers` setting alone).
 
 ## Interfaces
 
@@ -74,6 +82,10 @@ depends_on:
   `SWAP_LOOPD_TOKEN_FILE` (default `/run/loopd/token`),
   `SWAP_BRAIN_MODEL_ID` (default `brain`), `SWAP_SUSPEND_GRACE_MS`
   (empty = loopd's `suspend_grace_ms`).
+- `JARVIS_RUNTIME_CONFIG` (default
+  `/home/agent/deploy/ai-agent-build/config/runtime.yaml`) — the engine's
+  slot layout; the brain-slot pool is re-read from it every refresh pass
+  (card lw-4).
 - Runs on the host: it needs docker, nvidia-smi and the job store.
 
 ## Data
@@ -125,3 +137,8 @@ The installer covers the binary only; `jarvis-swap` deploys separately
   — llama.cpp answers 415 to it (Strata 401), so it always read "brain
   down" (fixed 2026-12-08: it probes the keyless /health on the BRAIN_URL
   base, default http://127.0.0.1:11434).
+- A brain-slot lease outliving a crashed local round: the dispatcher
+  recovers it on the next poll (`jarvis-jobs next` releases stale leases
+  whose owner PID is gone — card lw-4). An unreadable runtime config
+  unregisters the pool; clients fail open (the `local_workers` cap is
+  the only gate) rather than wedging the queue.

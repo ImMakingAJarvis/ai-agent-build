@@ -154,6 +154,10 @@ type service struct {
 	// the node is marked absent (EVB-37); 0 disables the sweep.
 	remoteStale time.Duration
 
+	// brainSlotsSeen is the last build-slot layout logged, so a config
+	// that stays unreadable does not log on every refresh (card lw-4).
+	brainSlotsSeen string
+
 	// Push-style metrics (decisions and waits are events, not state).
 	decisions *prometheus.CounterVec   // resourced_lease_decisions_total{decision}
 	wait      *prometheus.HistogramVec // resourced_lease_wait_seconds{device}
@@ -222,12 +226,38 @@ func (s *service) emit(ctx context.Context, ev queue.Event) {
 	}
 }
 
+// refreshBrainSlots registers (or clears) the brain-slot pool from the
+// runtime config, logging only when the layout changes.
+func (s *service) refreshBrainSlots() {
+	slots, err := resources.BuildSlots()
+	path := resources.RuntimeConfigPath()
+	if err != nil {
+		s.log.Warn("runtime config unreadable, no brain-slot pool", "path", path, "err", err)
+		s.ledger.SetBrainSlots(nil)
+		return
+	}
+	got := fmt.Sprint(slots)
+	if got == s.brainSlotsSeen {
+		return
+	}
+	s.brainSlotsSeen = got
+	s.ledger.SetBrainSlots(slots)
+	s.log.Info("brain build slots", "path", path, "slots", slots)
+}
+
 // refresh takes one live reading and folds it into the ledger: device
 // capacities, the live free RAM (the rule-5 RAM gate), the brain's
 // standing GPU lease (measured total−free, so a swap window shows up as
 // the lease shrinking to driver overhead), and a FIFO re-evaluation of
 // the wait queue.
 func (s *service) refresh(ctx context.Context) {
+	// Brain build slots (card lw-4): re-read the runtime config on every
+	// pass, so a slot change lands without a restart. An unreadable or
+	// missing config takes the pool away rather than guessing — brain-slot
+	// requests are then denied and the local dispatcher falls back to its
+	// own count of running rounds.
+	s.refreshBrainSlots()
+
 	r, err := s.readings.Readings(ctx)
 	if err != nil {
 		s.fitUp.Set(0)

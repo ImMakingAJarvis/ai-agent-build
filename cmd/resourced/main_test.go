@@ -64,6 +64,10 @@ func testLedger() *resources.Ledger {
 // overlay's file path (a temp dir, so tests never touch the real one).
 func newTestService(t *testing.T) (*service, *fakePub, string) {
 	t.Helper()
+	// Hermetic brain-slot pool (card lw-4): point the runtime config at a
+	// path that does not exist, so refreshBrainSlots registers no pool and
+	// the tests never read the deploy tree's real slot layout.
+	t.Setenv("JARVIS_RUNTIME_CONFIG", filepath.Join(t.TempDir(), "no-runtime.yaml"))
 	pub := &fakePub{}
 	log := slog.New(slog.DiscardHandler)
 	measuredPath := filepath.Join(t.TempDir(), "cap-measurements.json")
