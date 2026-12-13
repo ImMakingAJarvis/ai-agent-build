@@ -1,0 +1,221 @@
+package settings
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
+)
+
+// testReg is a small registry covering the validation cases: an enabled
+// planner+executor, an enabled executor-only model, a disabled model and
+// a model with the executor role only.
+func testReg(t *testing.T) *registry.File {
+	t.Helper()
+	doc := `models:
+  - id: plan-full
+    display_name: Plan Full
+    location: cloud
+    engine: anthropic
+    endpoint: https://example.test/v1
+    roles: [planner, executor]
+    context_tokens: 1024
+    vram_gb: 0
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: cloud
+    fallback_location: none
+  - id: exec-only
+    display_name: Exec Only
+    location: local
+    engine: ollama
+    endpoint: http://localhost:11434/v1
+    roles: [executor]
+    context_tokens: 1024
+    vram_gb: 4
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: gpu
+    fallback_location: cpu
+  - id: off-model
+    display_name: Off Model
+    location: local
+    engine: ollama
+    endpoint: http://localhost:11434/v1
+    roles: [planner, executor]
+    context_tokens: 1024
+    vram_gb: 4
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: false
+    home_location: gpu
+    fallback_location: cpu
+`
+	f, err := registry.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("parse test registry: %v", err)
+	}
+	return f
+}
+
+func TestLoadMissingFileReturnsDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := Default()
+	if !reflect.DeepEqual(s, want) {
+		t.Fatalf("Load = %+v, want Default %+v", s, want)
+	}
+	if s.DefaultExecutor != "qwen4-35b-a3b" || s.CloudExecutor != "claude-sonnet-5-5" ||
+		s.PlannerEffort != "high" || len(s.CloudTags) != 3 {
+		t.Fatalf("Default() = %+v", s)
+	}
+}
+
+func TestSaveLoadRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "settings.json")
+	in := Settings{
+		DefaultPlanner:  "plan-full",
+		DefaultExecutor: "exec-only",
+		CloudExecutor:   "plan-full",
+		CloudTags:       []string{"benchmark"},
+		PlannerEffort:   "low",
+	}
+	if err := Save(path, in); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	out, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !reflect.DeepEqual(out, in) {
+		t.Fatalf("round trip = %+v, want %+v", out, in)
+	}
+	// No temp files left behind.
+	dir := filepath.Dir(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("dir has %d entries, want 1 (settings.json only)", len(entries))
+	}
+}
+
+func TestLoadPartialDocumentKeepsDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"planner_effort":"medium"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if s.PlannerEffort != "medium" {
+		t.Errorf("PlannerEffort = %q, want medium", s.PlannerEffort)
+	}
+	if s.DefaultPlanner != Default().DefaultPlanner {
+		t.Errorf("DefaultPlanner = %q, want the default", s.DefaultPlanner)
+	}
+}
+
+func TestLoadCorruptFileErrors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{not json`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("Load of a corrupt file must error, not reset to defaults")
+	}
+}
+
+func TestValidateAcceptsDefaultAgainstMatchingRegistry(t *testing.T) {
+	// The shipped defaults name registry ids; this registry mirrors them
+	// so the check is about the mechanics, not the live models.yaml.
+	reg := &registry.File{Models: []registry.Model{
+		{ID: "claude-opus-5-5", Enabled: true, Roles: []string{"planner"}},
+		{ID: "qwen4-35b-a3b", Enabled: true, Roles: []string{"executor"}},
+		{ID: "claude-sonnet-5-5", Enabled: true, Roles: []string{"planner", "executor"}},
+	}}
+	if err := Default().Validate(reg); err != nil {
+		t.Fatalf("Validate(Default): %v", err)
+	}
+}
+
+func TestValidateRejectsUnknownID(t *testing.T) {
+	reg := testReg(t)
+	s := Settings{
+		DefaultPlanner:  "plan-full",
+		DefaultExecutor: "no-such-model",
+		CloudExecutor:   "exec-only",
+		PlannerEffort:   "high",
+	}
+	err := s.Validate(reg)
+	if err == nil {
+		t.Fatal("Validate accepted an unknown executor id")
+	}
+	if !strings.Contains(err.Error(), `default_executor "no-such-model" is not a registry model id`) {
+		t.Errorf("error = %q", err)
+	}
+}
+
+func TestValidateRejectsWrongRole(t *testing.T) {
+	reg := testReg(t)
+	// exec-only has the executor role but not planner: a planner id
+	// without the planner role must be rejected.
+	s := Default()
+	s.DefaultPlanner = "exec-only"
+	if err := s.Validate(reg); err == nil {
+		t.Fatal("Validate accepted a planner id without the planner role")
+	} else if !strings.Contains(err.Error(), `default_planner "exec-only" does not have the planner role`) {
+		t.Errorf("error = %q", err)
+	}
+	// And the reverse: a planner-only model as executor.
+	s2 := Settings{
+		DefaultPlanner:  "plan-full",
+		DefaultExecutor: "plan-full",
+		CloudExecutor:   "plan-full",
+		PlannerEffort:   "high",
+	}
+	if err := s2.Validate(reg); err != nil {
+		t.Fatalf("planner+executor model as all three: %v", err)
+	}
+}
+
+func TestValidateRejectsDisabledAndBadEffort(t *testing.T) {
+	reg := testReg(t)
+	s := Settings{
+		DefaultPlanner:  "off-model",
+		DefaultExecutor: "exec-only",
+		CloudExecutor:   "exec-only",
+		PlannerEffort:   "high",
+	}
+	if err := s.Validate(reg); err == nil {
+		t.Fatal("Validate accepted a disabled model")
+	}
+	s.DefaultPlanner = "plan-full"
+	s.PlannerEffort = "ultra"
+	if err := s.Validate(reg); err == nil {
+		t.Fatal("Validate accepted an unknown planner_effort")
+	}
+	s.PlannerEffort = ""
+	if err := s.Validate(reg); err == nil {
+		t.Fatal("Validate accepted an empty planner_effort")
+	}
+}
+
+func TestValidateNilRegistry(t *testing.T) {
+	if err := Default().Validate(nil); err == nil {
+		t.Fatal("Validate accepted a nil registry")
+	}
+}

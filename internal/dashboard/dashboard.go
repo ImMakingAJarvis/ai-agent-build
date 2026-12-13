@@ -30,6 +30,8 @@ import (
 	ks "github.com/ImMakingAJarvis/ai-agent-build/internal/kshadow"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/slots"
 )
 
@@ -262,6 +264,12 @@ type Server struct {
 	improvements *improvementsState
 	notes        *notesState
 
+	// Settings API (pf-1, plan-flow upgrades): the plan-flow defaults
+	// file (<dataDir>/settings.json) and the model registry PUT
+	// validates the submitted settings against ($DASHBOARD_MODELS_FILE).
+	settingsPath string
+	modelsPath   string
+
 	// Machine panel (machine.go): the endpoints the panel probes for the
 	// loaded models, VRAM and the swap-window state file.
 	engineURL     string
@@ -322,6 +330,15 @@ func New() *Server {
 		historyDir = filepath.Join(home, ".local", "share", "jarvis")
 	}
 	historyPath := filepath.Join(historyDir, "jobs.jsonl")
+
+	// The model registry PUT /api/settings validates against. Services
+	// read config only from the deploy tree (CLAUDE.md), so the default
+	// is the deploy checkout's registry; the dashboard container mounts
+	// that directory read-only (docker-compose.yml).
+	modelsPath := os.Getenv("DASHBOARD_MODELS_FILE")
+	if modelsPath == "" {
+		modelsPath = "/home/agent/deploy/ai-agent-build/config/models.yaml"
+	}
 
 	amqpURL := os.Getenv("RABBITMQ_URL")
 	if amqpURL == "" {
@@ -415,6 +432,8 @@ func New() *Server {
 		secrets:       initSecrets(historyDir),
 		improvements:  initImprovements(historyDir),
 		notes:         initNotes(),
+		settingsPath:  filepath.Join(historyDir, "settings.json"),
+		modelsPath:    modelsPath,
 		engineURL:     engineURL,
 		engineAuthKey: engineAuthKey,
 		igpuURL:       igpuURL,
@@ -622,6 +641,12 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/kanban/models", s.kanban.apiListModels)
 	mux.HandleFunc("GET /api/nobrakes/audit", s.handleNobrakesAudit)
 
+	// Plan-flow defaults (pf-1): GET returns <dataDir>/settings.json
+	// (the package defaults when the file is missing), PUT validates
+	// the body against the model registry, saves and returns it.
+	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
+	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
+
 	// Photo pipeline for the gallery page (the art service's page, on its
 	// own origin): expand a basic prompt with the thinking mind, and queue
 	// a photo job (with an optional uploaded reference image).
@@ -630,6 +655,45 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("OPTIONS /api/photo/assist", s.handlePhotoAssist)
 	mux.HandleFunc("OPTIONS /api/photo/jobs", s.handlePhotoJobs)
 	return mux
+}
+
+// handleSettingsGet serves the plan-flow defaults (pf-1). A missing
+// settings file answers with the package defaults, so the endpoint works
+// on a fresh install.
+func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
+	st, err := settings.Load(s.settingsPath)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	respondJSON(w, st)
+}
+
+// handleSettingsPut validates the submitted settings against the model
+// registry (ids exist, enabled, right role), saves them to
+// <dataDir>/settings.json and returns the saved document. The registry
+// is loaded per request so a registry merge is picked up without a
+// restart; an unreadable registry is a 500, a rejected document a 400.
+func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
+	var st settings.Settings
+	if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
+		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	reg, err := registry.Load(s.modelsPath)
+	if err != nil {
+		http.Error(w, "model registry unavailable: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := st.Validate(reg); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := settings.Save(s.settingsPath, st); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	respondJSON(w, st)
 }
 
 // authActive reports whether the login gates the dashboard. It is OFF by

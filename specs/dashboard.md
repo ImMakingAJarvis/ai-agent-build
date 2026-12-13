@@ -98,7 +98,14 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `POST /api/kafka/dead/{offset}/requeue|drop` (the `dead` topic joins
   the AMQP dead letters in the Dead Letters section, with requeue/drop
   buttons), `/api/improvements/{id}/decide` (the improve-loop approval
-  decision; approve auto-schedules the planning job).
+  decision; approve auto-schedules the planning job),
+  `/api/settings` (pf-1, plan-flow upgrades: `GET` returns the
+  plan-flow defaults `<dataDir>/settings.json` — the `internal/settings`
+  package defaults when the file is missing; `PUT` validates the body
+  against the model registry, saves and returns the saved document, 400
+  with the validation error otherwise). The defaults the upload recipe
+  (pf-3) and the executor policy (pf-4) read later live here; the job
+  store is the truth, Plane is never consulted.
 
 ## Configuration
 
@@ -129,6 +136,12 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `http://111.1.2.27:8080`) — the base the page's copy-link uses. The
   notes tree is bind-mounted **read-only** from the live checkout; a
   missing mount degrades to a page that says so, it does not fail.
+- `DASHBOARD_MODELS_FILE` — the model registry `PUT /api/settings`
+  validates against (default
+  `/home/agent/deploy/ai-agent-build/config/models.yaml`, the deploy
+  tree, whose `config/` is bind-mounted read-only into the container at
+  the same path). Reloaded per request, so a registry merge needs no
+  restart; an unreadable registry makes PUT answer 500, never saves.
 - Templates and specs are embedded at build time — a template or spec
   change needs an image rebuild.
 
@@ -149,8 +162,10 @@ job is still running.
 ## Data
 
 - Reads `~/.local/share/jarvis` (job store, kanban, plans, secrets, photo
-  sidecars), `~/.local/state/jarvis` (swap-window state, logs) and,
-  read-only, the notes tree at `NOTES_DIR`.
+  sidecars, `settings.json` — the plan-flow defaults, pf-1),
+  `~/.local/state/jarvis` (swap-window state, logs), read-only the notes
+  tree at `NOTES_DIR` and the deploy tree's `config/` (the model registry
+  for settings validation).
 
 ## Deploy
 
@@ -176,6 +191,11 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200
+    # the settings API (pf-1): GET answers the defaults; a PUT with a
+    # bad id is a 400 naming the field
+    curl -s http://111.1.2.27:8080/api/settings
+    curl -s -o /dev/null -w '%{http_code}\n' -X PUT \
+        -d '{"default_planner":"no-such-model"}' http://111.1.2.27:8080/api/settings
 
 Open the changed page from another device on the LAN — the browser must
 prompt for the login and accept it.
