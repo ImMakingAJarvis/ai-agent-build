@@ -1,7 +1,7 @@
 ---
 id: dashboard
 name: Dashboard (queue site)
-summary: The JARVIS UI on :8080 — queue, jobs and live logs, machine panel, kanban, plans, secrets, benchmarks, the system map.
+summary: The JARVIS UI on :8080 — queue, jobs and live logs, machine panel, kanban, plans, plan-flow settings, secrets, benchmarks, the system map.
 group: face
 kind: container
 status: active
@@ -50,14 +50,20 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 ## Interfaces
 
 - Pages: `/`, `/jobs/{id}`, `/logs`, `/kanban`, `/secrets`,
-  `/benchmarks`, `/map`, `/kafka`, `/improvements` (the improve-loop
+  `/benchmarks`, `/map`, `/kafka`, `/settings` (pf-2, the plan-flow
+  defaults form — dropdowns for planner / executor / cloud executor
+  built from the enabled registry models with that role, a comma box
+  for the cloud tags, an effort select; Save PUTs `/api/settings` and
+  shows "Saved" or the error; an unreadable registry or settings file
+  renders a banner instead of failing), `/improvements` (the improve-loop
   proposal approval page — phase 2), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
   2026-12-09).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Secrets, Improvements, Kafka; relative hrefs, active
+  Benchmarks, Map, Secrets, Improvements, Notes, Kafka, Settings;
+  relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
   not carry it. The `/logs` page moved from a Go string const to
@@ -199,6 +205,11 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/api/settings
     curl -s -o /dev/null -w '%{http_code}\n' -X PUT \
         -d '{"default_planner":"no-such-model"}' http://111.1.2.27:8080/api/settings
+    # the settings page (pf-2): 200, the form, and the enabled planner
+    # models offered as options (their registry ids in the markup)
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/settings
+    curl -s http://111.1.2.27:8080/settings | grep -c 'id="settings-form"'
+    curl -s http://111.1.2.27:8080/settings | grep -o 'claude-opus-5-5' | head -1
 
 Open the changed page from another device on the LAN — the browser must
 prompt for the login and accept it.
