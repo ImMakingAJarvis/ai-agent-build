@@ -118,7 +118,7 @@ func (s *Server) loadWorkers(st *agentjob.Store) (workersResponse, error) {
 		ws := getWS(effectiveDriver(j))
 		wj := workerJob{
 			ID:       j.ID,
-			Title:    j.Title,
+			Title:    displayTitle(j.Title, j.ID),
 			Status:   j.Status,
 			Class:    agentjob.EffectiveClass(j.Class, j.Source),
 			Priority: j.Priority,

@@ -135,7 +135,11 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   API, snapshot cached 20 s server-side) and `/html/kafka-history`
   (per-topic record table, click-through to the payload), `/html/workers`
   (the Workers panel — one row per driver, refreshed every 15 s), the
-  job sections.
+  job sections. A job the store holds with no title (a `spawn_task` child
+  carries only its brief) is shown by its job id in the panel, never as an
+  empty link (`displayTitle`, `internal/dashboard/displaytitle.go`); the
+  queue's edit form still prefills the stored empty title, so saving does
+  not silently write the id in as a title.
 - The machine section's "Waiting jobs" card (2026-12-13, backlog
   `stale-waiting-jobs`) lists **every** job in the `waiting` status — any
   driver, not only the brain's — oldest wait first, capped at
