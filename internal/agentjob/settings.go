@@ -52,22 +52,29 @@ func (s *Store) SetSetting(name, value string) error {
 	return writeJSON(s.settingPath(name), value)
 }
 
+// DefaultCloudWorkers is the cloud-lane worker count when none is set, or
+// the setting is unreadable. It is 1 on purpose: every cloud worker is a
+// paid sonnet/opus round, and on 2026-12-13 three parallel workers ran one
+// opus job at once (~$50). More workers is an explicit owner choice
+// (`jarvis-jobs workers N`, the dashboard), never a fallback.
+const DefaultCloudWorkers = 1
+
 // CloudWorkers returns the number of parallel cloud-lane workers (1..6).
-// A missing or invalid file falls back to 3 (the default) so a bad file
-// can never wedge the lane.
+// A missing or invalid file falls back to DefaultCloudWorkers (1) so a bad
+// file can never wedge the lane — nor widen it.
 func (s *Store) CloudWorkers() (int, error) {
 	v, err := s.GetSetting(settingCloudWorkers)
 	if err != nil {
 		// Unreadable or corrupt: fall back to the default, so a bad file
 		// can never wedge the lane.
-		return 3, nil
+		return DefaultCloudWorkers, nil
 	}
 	if v == "" {
-		return 3, nil
+		return DefaultCloudWorkers, nil
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 1 || n > 6 {
-		return 3, nil // invalid: fall back to default
+		return DefaultCloudWorkers, nil // invalid: fall back to default
 	}
 	return n, nil
 }

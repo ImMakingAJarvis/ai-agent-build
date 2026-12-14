@@ -15,7 +15,7 @@
 # and agent-run takes every job, exactly as before.
 #
 # Multi-worker: agent-cloud runs up to cloud_workers parallel loops
-# (setting, default 3, range 1..6; `jarvis-jobs workers [N]`). Each worker
+# (setting, default 1, range 1..6; `jarvis-jobs workers [N]`). Each worker
 # has its own worktree (`~/ai-agent-build-cloud-<n>`), its own NoBrakes
 # marker (`nobrakes:running:cloud:<n>`), and its own signal dir
 # (`~/.config/jarvis/lanes/cloud-<n>/`). Lowering cloud_workers stops
@@ -58,11 +58,12 @@ declare -A worker_pids
 notify() { jarvis-discord notify "$1" || true; }
 log() { echo "==> $(date '+%F %T') cloud: $*"; }
 
-# get_cloud_workers reads the current cloud_workers setting (default 3).
+# get_cloud_workers reads the current cloud_workers setting (default 1).
 get_cloud_workers() {
   local n
   n=$(jarvis-jobs workers 2>/dev/null | sed -n 's/cloud_workers: //p')
-  [[ -z "$n" ]] && n=3
+  # Unreadable -> ONE worker, never more: each worker is a paid round.
+  [[ "$n" =~ ^[1-6]$ ]] || n=1
   echo "$n"
 }
 
@@ -106,7 +107,10 @@ prepare_checkout() {
 job_status() { jarvis-jobs list 2>/dev/null | awk -v id="$1" '$2 == id {print $1}'; }
 
 credits_out() {
-  grep -qi "credit balance is too low" "$DATA/jobs/$1/output.txt" 2>/dev/null
+  # Out of credit, or the owner's monthly spend cap ("You have reached your
+  # specified API usage limits", 2026-12-13): either way every paid round
+  # fails until a human acts, so the lane stops instead of burning the queue.
+  grep -qiE "credit balance is too low|reached your specified API usage limits" "$DATA/jobs/$1/output.txt" 2>/dev/null
 }
 
 # worker_loop runs the dispatch loop for worker index n.
@@ -183,7 +187,7 @@ worker_loop() {
     if [[ "$st" == failed ]] && credits_out "$job_id"; then
       touch "$CONF/no-cloud"
       jarvis-jobs requeue "$job_id" >/dev/null 2>&1 || true
-      notify "Cloud lane: the Anthropic credit balance is too low. Paid drivers are off (touched no-cloud) and ${job_title} is back in the queue. Top up, then: rm $CONF/no-cloud"
+      notify "Cloud lane: the Anthropic API refused for money (credit too low or the monthly spend cap). Paid drivers are off (touched no-cloud) and ${job_title} is back in the queue. Top up / raise the cap, then: rm $CONF/no-cloud"
       continue
     fi
     if [[ "$st" == failed ]]; then

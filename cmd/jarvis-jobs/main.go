@@ -1140,6 +1140,19 @@ func cmdRequeue(store *agentjob.Store, args []string) error {
 		return fmt.Errorf("requeue [-driver local|igpu|sonnet|opus|superagent|loop] [-class fix|build|background] [-priority N] <id>")
 	}
 	id := fs.Arg(0)
+	// A job whose round is still live (its round.lock is held) is not put
+	// back in the queue by anyone else: the round would finish and a second
+	// one would start on it (2026-12-13). Stop or !restart it instead. The
+	// round itself may hand its job off (JARVIS_JOB_ID is its own id — the
+	// model, or a hook it ran): that is marked so the finish keeps it ready.
+	if store.RoundLocked(id) {
+		if os.Getenv("JARVIS_JOB_ID") != id {
+			return fmt.Errorf("job %s is in flight in a live round — stop it first (jarvis-jobs stop %s) or send !restart", id, id)
+		}
+		if err := store.MarkSelfRequeue(id); err != nil {
+			return err
+		}
+	}
 	if *driver != "" {
 		if err := store.SetDriver(id, *driver); err != nil {
 			return err

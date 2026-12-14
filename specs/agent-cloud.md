@@ -30,7 +30,7 @@ and a local round never overlapped (9.3 h of sonnet rounds in the week to
 2026-11-30, the brain idle the whole time). With `AGENT_LANES=split`,
 agent-run takes the local lane and this loop takes sonnet/opus jobs in
 full auto only. The cloud lane runs up to `cloud_workers` parallel loops
-(default 3, range 1..6; `jarvis-jobs workers [N]`), each with its own
+(default 1, range 1..6; `jarvis-jobs workers [N]`), each with its own
 worktree, NoBrakes marker and signal directory.
 
 ## Interfaces
@@ -46,7 +46,7 @@ worktree, NoBrakes marker and signal directory.
   The kernel drops the flock when the round's process dies, so a killed round
   needs no recovery sweep.
 - `jarvis-jobs workers [N]` reads/sets the `cloud_workers` setting
-  (default 3, range 1..6); agent-cloud's supervisor re-reads it every
+  (default 1, range 1..6); agent-cloud's supervisor re-reads it every
   loop. Raising N starts new workers on the next tick; lowering N stops
   nothing immediately — a worker above the new N exits after its current
   round.
@@ -67,7 +67,7 @@ worktree, NoBrakes marker and signal directory.
 
 - `EnvironmentFile: ~/.config/jarvis/agent.env`: `AGENT_LANES=split`
   turns it on (and switches agent-run to `-lane local`).
-- `cloud_workers` setting: `<store>/settings/cloud_workers` (default 3,
+- `cloud_workers` setting: `<store>/settings/cloud_workers` (default 1,
   1..6; set with `jarvis-jobs workers [N]`). One worker per index.
 - `AGENT_CLOUD_CHECKOUT_BASE` (default `~/ai-agent-build-cloud`):
   worker <n> prepares its own detached worktree at `<base>-<n>` from
@@ -96,7 +96,8 @@ worktree, NoBrakes marker and signal directory.
 
 ## Failure modes
 
-- Credit balance too low: the worker that sees it touches `no-cloud`
+- Credit balance too low, or the owner's monthly spend cap reached ("You
+  have reached your specified API usage limits"): the worker that sees it touches `no-cloud`
   (lane-wide, not per worker), re-queues the job and notifies once;
   before the lanes, every queued sonnet job failed in turn (118 instant
   failures, 2026-11-30).
@@ -113,4 +114,9 @@ worktree, NoBrakes marker and signal directory.
   round was live; `Store.Claim` then saw `ready` and handed it to another
   worker. The NoBrakes marker never helped — it is per worker
   (`nobrakes:running:cloud:<n>`) by design. Fixed by the durable round lock
-  above (`internal/agentjob/roundlock.go`, taken in `Runner.Run`).
+  above (`internal/agentjob/roundlock.go`, taken in `Runner.Run`). The
+  fourth round (worker 1 again at 16:17) was the finish reading the reset
+  `ready` as a `!restart` and leaving the job queued; the finish now
+  settles an unexplained mid-round reset instead. `cloud_workers` now
+  defaults (and falls back on an unreadable setting) to 1 — more paid
+  workers is an explicit owner choice.

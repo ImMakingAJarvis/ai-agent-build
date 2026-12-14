@@ -131,8 +131,8 @@ func TestCloudWorkersSwitch(t *testing.T) {
 		json.Unmarshal(w.Body.Bytes(), &r)
 		return r["workers"]
 	}
-	if n := get(); n != 3 {
-		t.Fatalf("default workers = %d, want 3", n)
+	if n := get(); n != 1 {
+		t.Fatalf("default workers = %d, want 1", n)
 	}
 
 	post := func(body string) int {

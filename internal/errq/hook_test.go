@@ -144,3 +144,24 @@ func TestReportNewIngestsMissingSource(t *testing.T) {
 		t.Fatalf("calls %d", len(calls))
 	}
 }
+
+// TestJobEndedSkipsBillingFailures: a round refused for money files no fix
+// job — the fix would run on a paid driver and fail the same way
+// (2026-12-13: five opus plan jobs and five opus fix jobs on the cap).
+func TestJobEndedSkipsBillingFailures(t *testing.T) {
+	s := setup(t, "a")
+	var calls []Report
+	rp := fakeReporter(s, &calls)
+	for _, msg := range []string{
+		"exit status 1: API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01",
+		"Credit balance is too low to access the Anthropic API",
+	} {
+		rp.JobEnded(agentjob.Job{Spec: agentjob.Spec{ID: "a"}, State: agentjob.State{Status: agentjob.Failed, Error: msg}}, "")
+	}
+	if len(calls) != 0 {
+		t.Fatalf("billing failures filed fix jobs: %+v", calls)
+	}
+	if IsBilling("connection refused") || IsBilling("agent exited with status 1") {
+		t.Fatal("IsBilling matched a non-billing error")
+	}
+}

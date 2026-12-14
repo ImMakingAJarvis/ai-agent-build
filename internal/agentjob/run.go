@@ -795,6 +795,9 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		return j, err
 	}
 	defer rl.Release()
+	// A self-requeue marker belongs to the round that wrote it; one left by
+	// an earlier round must not keep this round's job queued.
+	r.Store.takeSelfRequeue(id)
 	pickup := r.Pickup
 	if pickup == nil {
 		pickup = defaultDiscordPickup
@@ -1174,16 +1177,33 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	}
 	j.PRURL, j.Summary, j.PID = pr, Summary(streamResultText(out)), 0
 	restarted := false
+	selfRequeued := r.Store.takeSelfRequeue(id)
 	switch {
 	case cur.Status == Paused:
 		j.Status = Paused
 	case cur.Status == Parked:
 		// Stop: the watcher already took the job out of the queue.
 		j.Status = Parked
-	case cur.Status == Ready:
-		// !restart: the watcher already put the job back in the queue.
+	case cur.Status == Ready && r.restartSig() != "":
+		// !restart: THIS round's watcher saw the restart signal and put the
+		// job back in the queue.
 		j.Status = Ready
 		restarted = true
+	case cur.Status == Ready && selfRequeued:
+		// The round requeued its own job (a hand-off to another driver,
+		// MarkSelfRequeue): it ends on purpose and the job stays ready.
+		j.Status = Ready
+	case cur.Status == Ready && yieldedSince(cur.WaitingSince, j.StartedAt):
+		// This round yielded (Store.Yield) and its results came in before
+		// the runner got here: Wake already put it back in the queue to
+		// resume with them. Leave it ready.
+		j.Status = Ready
+	// A job that reads ready here without this round's restart signal was
+	// reset by someone else mid-round (a recovery sweep, a stray requeue).
+	// It is NOT a restart: fall through and settle the round's real
+	// outcome. Reading it as one left the job queued and ran it again — on
+	// 2026-12-13 worker 1 re-ran fix-deploy-74643f6-4711440-1 the moment
+	// its 18-minute opus round ended.
 	case yielded:
 		// The round yielded (Store.Yield): it ended on purpose and the job
 		// stays waiting for its results — not done, not failed, and it has

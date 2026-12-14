@@ -50,12 +50,18 @@ into memory.
   (`nobrakes:running:<lane>`) and signal dir; tag `needs-brain` keeps a
   cloud bench/gate exclusive with local rounds (`brain-hold` marker).
 - `jarvis-jobs workers --lane cloud [N]`: read/set the `cloud_workers`
-  setting (default 3, 1..6) — how many parallel loops agent-cloud runs
+  setting (default 1, 1..6) — how many parallel loops agent-cloud runs
   (card pq-1). `run -worker <n>` records the worker index in the job
   state (`lane` + `worker`); a round excludes the job twice over — an atomic
   claim under the per-job store lock, plus a flock on `<job>/round.lock`
   held for the whole round (`Store.ClaimHeld`), so two cloud workers never
   run the same job even if the job's status is reset underneath them.
+  When a round ends and its job reads `ready`, the job stays queued only
+  if this round's own restart signal fired, the round requeued its own job
+  (`JARVIS_JOB_ID` = the id; `<job>/self-requeue` marker), or it yielded
+  and was woken during the round. Any other mid-round reset is settled
+  (done/failed), never re-run. `requeue` refuses a job whose round lock is
+  held, except from that job's own round.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
@@ -95,7 +101,7 @@ into memory.
   transcript.txt, continuation.md/json, results.json, wake.json.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
-  (1..6, default 3) is the parallel-loop count for the cloud lane.
+  (1..6, default 1) is the parallel-loop count for the cloud lane.
 - `settings/served.json` — last claim time per epic group (the
   round-robin clock, written by `Claim`/`ClaimLoop`; missing = every
   group never served). `settings/per_epic_parallel.json` — the per-group
@@ -231,4 +237,4 @@ wedges the queue.
   down exits 1 (loopd unreachable) — it does not fall back to a store
   write the loop would overwrite (card ELR-114).
 
-- **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
+- **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.

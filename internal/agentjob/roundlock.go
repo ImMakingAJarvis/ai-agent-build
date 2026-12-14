@@ -32,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // roundLockName is the per-job file the round lock lives on.
@@ -107,4 +108,38 @@ func (s *Store) ClaimHeld(id, round, driver string, worker int) (Job, *RoundLock
 		return j, nil, err
 	}
 	return j, rl, nil
+}
+
+// yieldedSince reports whether a job parked itself waiting (Store.Yield
+// stamps WaitingSince) at or after the round started at startedAt — the
+// one legitimate way, besides the round's own restart signal, for a live
+// round's job to read ready when the round ends. Unparseable times report
+// false: an unexplained ready is settled, never re-run.
+func yieldedSince(waitingSince, startedAt string) bool {
+	w, err := time.Parse(time.RFC3339, waitingSince)
+	if err != nil {
+		return false
+	}
+	s, err := time.Parse(time.RFC3339, startedAt)
+	if err != nil {
+		return false
+	}
+	return !w.Before(s)
+}
+
+// selfRequeueName marks a requeue the round asked for itself: the model
+// (or a hook it ran, both carrying JARVIS_JOB_ID) handed the job to another
+// driver with `jarvis-jobs requeue <its own id>` and ends the round
+// (scripts/brain-guard-hook.sh). The finish honours it — the job stays
+// ready — where it settles any other mid-round reset.
+const selfRequeueName = "self-requeue"
+
+// MarkSelfRequeue records that job id's own round requeued it.
+func (s *Store) MarkSelfRequeue(id string) error {
+	return os.WriteFile(filepath.Join(s.JobDir(id), selfRequeueName), nil, 0o644)
+}
+
+// takeSelfRequeue reports and clears the self-requeue marker.
+func (s *Store) takeSelfRequeue(id string) bool {
+	return os.Remove(filepath.Join(s.JobDir(id), selfRequeueName)) == nil
 }
