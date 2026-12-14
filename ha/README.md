@@ -26,7 +26,7 @@ topic).
 ## How it works
 
 ```
-jarvis-ha (systemd, on Jarvis box)
+jarvis-ha (compose container, on Jarvis box)
   ├─ collects every 30s:
   │    RabbitMQ  → queue depths (QueueInspect)
   │    agentjob  → current running job (~/.local/share/jarvis/jobs/)
@@ -48,16 +48,36 @@ subscribe.
 
 ## One-time setup on the Jarvis machine
 
-Already done by the phase install: `jarvis-ha` is built to
-`/usr/local/bin/jarvis-ha`, the service is enabled, and the MQTT plugin
-is on. Check health:
+Done — `jarvis-ha` runs as the compose service `ha` (container
+`jarvis-ha`, image `jarvis/jarvis-ha:local`), and the RabbitMQ MQTT
+plugin is enabled. The old host unit `jarvis-ha.service` is legacy and
+stays **disabled** — check health with:
 
 ```bash
-systemctl status jarvis-ha
-tail -5 ~/.local/state/jarvis/ha-publisher.log
+docker logs --tail 20 jarvis-ha     # silence = healthy; errors repeat every 30s
+docker inspect jarvis-ha --format '{{.State.StartedAt}} restarts={{.RestartCount}}'
 ```
 
+## Status (verified live 2026-12-14)
+
+- **Publisher: working.** The container publishes all eleven value
+  topics plus `jarvis/availability` (retained) every 30 s; values on the
+  broker are fresh.
+- **Home Assistant side: NOT set up.** HA has no MQTT integration and
+  shows no `sensor.jarvis_*` entities, so nothing consumes the sensors
+  yet. The setup below is still owed.
+- **Discovery configs missing on the broker.** The publisher publishes
+  `homeassistant/sensor/<id>/config` once, at startup only; they are not
+  on the broker now, so a `docker compose restart ha` is needed to
+  re-publish them (and HA would not create the entities without the
+  integration anyway).
+- **Broker MQTT delivery is flaky** (retained snapshots and live
+  fan-out to subscribers were intermittently dropped during the 2026-12-14
+  check). Tracked in improvement proposal `imp-20261214-bd67ff`.
+
 ## One-time setup in Home Assistant
+
+_(Not done yet — this is what the proposal above tracks.)_
 
 1. **Add the MQTT integration** — Settings → Devices & Services →
    Add Integration → **MQTT**:
@@ -95,8 +115,8 @@ Environment for `jarvis-ha` (override in the service unit or
   (or check the MQTT integration's logs). Then check
   `docker ps` shows `jarvis-rabbitmq` and `ss -tlnp | grep 1883` on the
   Jarvis box.
-- **Entities stuck "unavailable"**: the publisher is down —
-  `systemctl status jarvis-ha`, log at
-  `~/.local/state/jarvis/ha-publisher.log`.
+- **Entities stuck "unavailable"**: the publisher or its MQTT connection
+  is down — `docker logs --tail 20 jarvis-ha` (a `publish:` line every
+  30 s means the broker connection is failing).
 - **Queue sensors missing a queue**: a queue that has never been declared
   in RabbitMQ is skipped (e.g. `fix` until a fix job is enqueued).

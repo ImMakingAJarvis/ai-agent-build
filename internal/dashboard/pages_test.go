@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 func TestWindow(t *testing.T) {
@@ -204,5 +206,72 @@ func TestSettingsPageUnreadableRegistry(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "Model registry unavailable") {
 		t.Errorf("page lacks the registry banner: %.300s", w.Body.String())
+	}
+}
+
+// TestSettingsPagePerUsers renders the mu-8 per-user section: one row per
+// users.json record with its effective priority (the override input is
+// prefilled when set, the effective value is the placeholder), and the
+// GPU-preempt checkbox reflecting users.Effective. A corrupt users.json
+// is a banner, not a page failure.
+func TestSettingsPagePerUsers(t *testing.T) {
+	s := newTestServer(t)
+	settingsRegistry(t, s)
+
+	dir := t.TempDir()
+	usersPath := filepath.Join(dir, "users.json")
+	if err := users.Save(usersPath, []users.User{
+		{ID: "nathan", DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner},
+		{ID: "partner", DisplayName: "Partner", Kind: users.KindHuman, Role: users.RoleMember},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// partner carries a saved priority override; nathan has none.
+	pri := 75
+	st := settings.Default()
+	st.Users = map[string]users.UserOverride{"partner": {Priority: &pri}}
+	settingsPath := filepath.Join(dir, "settings.json")
+	if err := settings.Save(settingsPath, st); err != nil {
+		t.Fatal(err)
+	}
+	s.usersPath = usersPath
+	s.settingsPath = settingsPath
+
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, httptest.NewRequest("GET", "/settings", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %.300s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	for _, want := range []string{
+		`data-uid="nathan"`, `data-uid="partner"`,
+		`placeholder="100"`,         // nathan: no override, the role default hints
+		`value="75"`,                // partner: the saved override is prefilled
+		`class="upreempt" checked>`, // owner: preempt right on
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing %q", want)
+		}
+	}
+	if !strings.Contains(body, `class="upreempt">`) {
+		t.Error("page lacks the unchecked (member) preempt checkbox")
+	}
+	if strings.Contains(body, "Users store could not be read") {
+		t.Error("page shows the users banner over a readable users.json")
+	}
+
+	// A corrupt users.json degrades to a banner, the page still renders.
+	bad := filepath.Join(dir, "bad-users.json")
+	if err := os.WriteFile(bad, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.usersPath = bad
+	w2 := httptest.NewRecorder()
+	s.routes().ServeHTTP(w2, httptest.NewRequest("GET", "/settings", nil))
+	if w2.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %.300s", w2.Code, w2.Body.String())
+	}
+	if !strings.Contains(w2.Body.String(), "Users store could not be read") {
+		t.Error("page lacks the corrupt-users banner")
 	}
 }

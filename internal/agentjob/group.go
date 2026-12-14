@@ -10,6 +10,15 @@
 // resource is down (engine, game hold, runtime hold) is backed off —
 // not_before set, 5m then doubling to a 30m cap — instead of being
 // re-scanned and re-probed on every poll.
+//
+// Owner first (mu-8 × pq-2, Nathan 2026-12-14): with several users the
+// picker is two-level. Within a band it first picks the OWNER whose turn
+// it is (least recently served — owner clock below), then, inside that
+// owner's work, the epic group pq-2 would pick. Round-robin over epics
+// alone would give a user with five live epics five times the share of a
+// user with one; fairness is between people first, between epics inside
+// one person's work. The per-user priority bump (mu-8) applies at the
+// owner level; per_epic_parallel and back-off are unchanged.
 package agentjob
 
 import (
@@ -18,6 +27,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // Group returns the job's round-robin group (plan pq-2): the Epic field
@@ -44,6 +55,12 @@ func (sp Spec) Group() string {
 // self-contained per the card.
 func (s *Store) servedPath() string  { return filepath.Join(s.settingsDir(), "served.json") }
 func (s *Store) perEpicPath() string { return filepath.Join(s.settingsDir(), "per_epic_parallel.json") }
+
+// ownersServedPath is the owner round-robin clock (mu-8 × pq-2): last
+// claim time per owner, written by the same claims that stamp served.json.
+func (s *Store) ownersServedPath() string {
+	return filepath.Join(s.settingsDir(), "owners_served.json")
+}
 
 // DefaultPerEpicParallel is the per-group parallel cap a fresh install
 // runs with (plan pq-2: "per_epic_parallel (setting, default 2)").
@@ -85,7 +102,18 @@ func (s *Store) SetPerEpicParallel(n int) error {
 // clock (plan pq-2). A missing file answers empty (every group never
 // served); a corrupt file is an error the callers treat as empty.
 func (s *Store) ServedTimes() (map[string]time.Time, error) {
-	b, err := os.ReadFile(s.servedPath())
+	return readClock(s.servedPath())
+}
+
+// OwnerServedTimes returns the last claim time per owner — the owner
+// round-robin clock. Same file rules as ServedTimes.
+func (s *Store) OwnerServedTimes() (map[string]time.Time, error) {
+	return readClock(s.ownersServedPath())
+}
+
+// readClock reads a name → RFC3339 time map. Missing answers empty.
+func readClock(path string) (map[string]time.Time, error) {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]time.Time{}, nil
@@ -105,16 +133,26 @@ func (s *Store) ServedTimes() (map[string]time.Time, error) {
 	return out, nil
 }
 
-// markServed records that a job of group was just claimed. A failure is
-// not fatal — the claim stands, the group's turn simply stays where it
-// was; a corrupt clock file is rewritten from here.
-func (s *Store) markServed(group string, now time.Time) error {
+// markServed records that j was just claimed: its epic group's clock
+// (pq-2) and its owner's clock (mu-8 × pq-2). A failure is not fatal —
+// the claim stands, the turn simply stays where it was; a corrupt clock
+// file is rewritten from here.
+func (s *Store) markServed(j Job, now time.Time) error {
 	served, err := s.ServedTimes()
 	if err != nil {
 		served = map[string]time.Time{}
 	}
-	served[group] = now.UTC()
-	return s.writeSettings(s.servedPath(), served)
+	served[j.Group()] = now.UTC()
+	gerr := s.writeSettings(s.servedPath(), served)
+	owners, err := s.OwnerServedTimes()
+	if err != nil {
+		owners = map[string]time.Time{}
+	}
+	owners[users.Resolve(j.Owner)] = now.UTC()
+	if oerr := s.writeSettings(s.ownersServedPath(), owners); oerr != nil {
+		return oerr
+	}
+	return gerr
 }
 
 // Back-off reasons (plan pq-2). The engine-down reason carries the driver
@@ -254,21 +292,30 @@ func (s *Store) readyCandidates(jobs []Job, exclude map[string]bool, keep func(J
 	return out
 }
 
-// groupSlot is a group's best candidate and its pick comparison values:
-// band rank (asc), priority (desc), last-served time (asc; zero = never
-// served = oldest).
+// groupSlot is one (owner, epic group) pair's best candidate and its pick
+// comparison values: band rank (asc), owner clock (asc; zero = never
+// served = first), effective priority (desc: the job's priority plus the
+// owner's per-user bump), group last-served time (asc).
 type groupSlot struct {
 	best   Job
+	group  string
 	rank   int
+	owner  time.Time
 	prio   int
 	served time.Time
 }
 
-// groupOrder builds each candidate group's slot and returns the groups in
-// picker order: better band first, then priority ("priority still wins
-// across groups" — an urgent fix outranks a build even when round-robin
-// favours the build's group), then least-recently-served. Ties keep List
-// order, so the result is deterministic.
+// slotKey keys a slot by owner and epic group: two owners working in the
+// same epic each get their own turn.
+func slotKey(j Job) string { return users.Resolve(j.Owner) + "\x1f" + j.Group() }
+
+// groupOrder builds each candidate (owner, group) slot and returns the
+// slot keys in picker order: better band first; then the owner whose turn
+// it is (owner clock — the later of the owner's last claim,
+// owners_served.json, and last start, mu-8's derived clock — oldest
+// first); then effective priority ("priority still wins across groups"
+// inside one owner's work); then the group served least recently. Ties
+// keep List order, so the result is deterministic.
 func (s *Store) groupOrder(cands, jobs []Job) ([]string, map[string]groupSlot, error) {
 	rank, err := s.bandRank()
 	if err != nil {
@@ -278,47 +325,67 @@ func (s *Store) groupOrder(cands, jobs []Job) ([]string, map[string]groupSlot, e
 	if err != nil {
 		served = map[string]time.Time{} // a corrupt clock must not wedge the picker
 	}
+	ownerServed, err := s.OwnerServedTimes()
+	if err != nil {
+		ownerServed = map[string]time.Time{}
+	}
+	fair := fairnessFactsFor(jobs)
 	var order []string
 	best := map[string]groupSlot{}
 	for _, j := range cands {
-		g := j.Group()
-		if _, seen := best[g]; !seen {
-			order = append(order, g)
-			best[g] = groupSlot{
-				best:   j,
-				rank:   rank[EffectiveClass(j.Class, j.Source)],
-				prio:   j.Priority,
-				served: served[g], // zero = never served = oldest
-			}
+		k := slotKey(j)
+		if _, seen := best[k]; seen {
+			continue
+		}
+		owner := users.Resolve(j.Owner)
+		clock := ownerServed[owner]
+		if t := fair.lastStarted[owner]; t.After(clock) {
+			clock = t
+		}
+		order = append(order, k)
+		best[k] = groupSlot{
+			best:   j,
+			group:  j.Group(),
+			rank:   rank[EffectiveClass(j.Class, j.Source)],
+			owner:  clock,
+			prio:   j.Priority + fair.bump[owner],
+			served: served[j.Group()], // zero = never served = oldest
 		}
 	}
 	sortSlots(order, best)
 	return order, best, nil
 }
 
-// sortSlots orders group names by their slots (asc rank, desc priority,
-// asc served), keeping first-seen order on ties.
+// slotLess is the picker comparison: band, owner turn, effective
+// priority, group last-served.
+func slotLess(a, b groupSlot) bool {
+	if a.rank != b.rank {
+		return a.rank < b.rank
+	}
+	if !a.owner.Equal(b.owner) {
+		return a.owner.Before(b.owner)
+	}
+	if a.prio != b.prio {
+		return a.prio > b.prio
+	}
+	return a.served.Before(b.served)
+}
+
+// sortSlots orders slot keys by slotLess, keeping first-seen order on ties.
 func sortSlots(order []string, best map[string]groupSlot) {
 	for i := 1; i < len(order); i++ {
-		for j := i; j > 0; j-- {
-			a, b := best[order[j]], best[order[j-1]]
-			if a.rank < b.rank ||
-				(a.rank == b.rank && a.prio > b.prio) ||
-				(a.rank == b.rank && a.prio == b.prio && a.served.Before(b.served)) {
-				order[j], order[j-1] = order[j-1], order[j]
-				continue
-			}
-			break
+		for j := i; j > 0 && slotLess(best[order[j]], best[order[j-1]]); j-- {
+			order[j], order[j-1] = order[j-1], order[j]
 		}
 	}
 }
 
-// pickGrouped chooses among runnable candidates (plan pq-2): groups at the
-// per-epic cap are skipped; across the rest the better band, then priority,
-// wins, and ties break by least-recently-served (round-robin over
-// served.json); within the chosen group the first candidate in List order
-// (band → priority → age) wins. running counts the group's in-flight jobs
-// (claimed or running) across the whole store.
+// pickGrouped chooses among runnable candidates (plan pq-2, owner first
+// per mu-8): slots whose epic group is at the per-epic cap are skipped;
+// across the rest the order is groupOrder's (band → owner turn →
+// effective priority → group last-served); within the chosen slot the
+// first candidate in List order wins. running counts the group's
+// in-flight jobs (claimed or running) across the whole store, all owners.
 func (s *Store) pickGrouped(cands, jobs []Job, now time.Time) (*Job, error) {
 	if len(cands) == 0 {
 		return nil, nil
@@ -334,13 +401,13 @@ func (s *Store) pickGrouped(cands, jobs []Job, now time.Time) (*Job, error) {
 			running[j.Group()]++
 		}
 	}
-	for _, g := range order {
-		if running[g] >= limit {
+	for _, k := range order {
+		if running[best[k].group] >= limit {
 			continue
 		}
 		// best[g].best is the group's first candidate — List order
 		// within the group (band → priority → age).
-		j := best[g].best
+		j := best[k].best
 		return &j, nil
 	}
 	return nil, nil
@@ -358,13 +425,13 @@ func (s *Store) orderReady(cands, jobs []Job) ([]Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	byGroup := map[string][]Job{}
+	bySlot := map[string][]Job{}
 	for _, c := range cands {
-		byGroup[c.Group()] = append(byGroup[c.Group()], c)
+		bySlot[slotKey(c)] = append(bySlot[slotKey(c)], c)
 	}
 	out := make([]Job, 0, len(cands))
-	for _, g := range order {
-		out = append(out, byGroup[g]...)
+	for _, k := range order {
+		out = append(out, bySlot[k]...)
 	}
 	return out, nil
 }

@@ -38,10 +38,22 @@ livekit-7 (this doc) end-to-end check.
 
 ## How to open it
 
-- Browser page: `https://111.1.2.27:8443/livekit/` (accept the self-signed
-  cert warning). **Not usable from a browser yet**: the page connects over
-  `wss://` through livekit-proxy (:7443, card livekit-5, PR #433), which is
-  not deployed. Until then the room is reachable only on-box.
+- Browser page: `https://111.1.2.27:8443/livekit/`, then "Talk to Jarvis".
+  **Usable from a browser** (verified 2026-12-14 through the owner's path:
+  page 200; `/livekit/token` answers `wss://111.1.2.27:7443` — the LAN
+  address, not the Plane host; a raw WS upgrade to
+  `wss://111.1.2.27:7443/rtc` with a minted token answers
+  `101 Switching Protocols` through the Caddy proxy, a garbage token
+  `401`). The livekit-client library appends the `/rtc` path itself; the
+  LiveKit server answers plain `GET /` with `OK` (healthcheck), which is
+  why a wrong-path probe can look like a working-but-unupgradable socket.
+- One-time per browser, **both origins** — the cert is self-signed and a
+  browser shows no prompt for a failing `wss://` handshake (it just fails):
+  1. open `https://111.1.2.27:8443/livekit/` and accept the warning;
+  2. open `https://111.1.2.27:7443/` (prints `OK`) and accept its warning —
+     the page's websocket is a different origin (port 7443), and without
+     this step "Talk to Jarvis" fails with a generic connect error (the
+     page now names this step in the error message).
 - On-box (how this doc's e2e was run): join room `jarvis` at
   `ws://livekit:7880` with a token from
   `http://voice:8100/livekit/token?identity=<name>`. The Python SDK's
@@ -49,6 +61,30 @@ livekit-7 (this doc) end-to-end check.
   audio input silently ignores — custom clients must publish with
   `rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)`
   (the browser mic publishes as MICROPHONE natively).
+
+## How to verify a call live (no browser, no microphone)
+
+`scripts/livekit_call_verify.py` places a real call: it mints a room-join
+JWT from `/livekit/token` (the browser page's own path), synthesizes a test
+utterance through the persona TTS, publishes it into room `jarvis` and
+records the agent's reply, then transcribes the recording back through
+`/v1/audio/transcriptions`. Exit 0 with a non-empty `agent_reply_text`
+means STT → LLM → TTS all worked; the per-stage log lines name where a
+failed run stopped.
+
+    docker cp scripts/livekit_call_verify.py jarvis-livekit-agent:/tmp/
+    docker exec jarvis-livekit-agent python3 /tmp/livekit_call_verify.py
+
+Two traps it encodes (both cost a debugging round each):
+
+- publish with `TrackPublishOptions(source=SOURCE_MICROPHONE)` — the
+  Python SDK default `SOURCE_UNKNOWN` is silently ignored by the agent's
+  audio input (above);
+- the agent's idle track is **pure silence**, so "audio received" is not
+  "agent replied" — wait for the first non-silent frame.
+
+Between runs, wait for the room to close (`docker logs jarvis-livekit`,
+limit 4) — a lingering room steals the dispatch (limit 4).
 
 ## How to restart
 
@@ -121,6 +157,23 @@ So the full chain **hear → VAD/turn → STT → brain → tool → TTS → spo
 reply in the room** is verified live, with the two caveats above (TTS fix
 must land with #430; `schedule_job` blocked by the voice container's
 missing CLI + read-only store).
+
+### Re-verified 2026-12-14 (post #455/#458/#462, current images)
+
+The agent container had been recreated from main (TTS fix #455 baked in,
+build-abort fix #458, page URL fallback #462) and the 5 h of logs showed
+registration only — no call. Re-ran the chain with
+`scripts/livekit_call_verify.py` from inside the agent container, twice
+(05:01 and 05:02 UTC): both runs got a real spoken reply within ~8 s of
+the utterance — voice-service logs show the agent's STT
+(`POST /v1/audio/transcriptions` ×2) then TTS (`POST /v1/audio/speech` ×2)
+bracketing the first non-silent reply frame, and the recording
+transcribed as *"Loud and clear, Nathan, the call's working fine."* /
+*"Loud and clear, Nathan voicelinks working fine."* The chain works on
+the current deploy; the two failed attempts before it were client-side
+(`SOURCE_UNKNOWN` publish — see the verify section above), not agent gaps.
+`agent_name` is still empty in the worker registration (the `Agent()` is
+constructed without `name=`) — cosmetic, proposal filed.
 
 ## Deploy state this check ran against (verification deploy)
 

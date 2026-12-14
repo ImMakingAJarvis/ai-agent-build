@@ -30,7 +30,10 @@ A shell loop in the memory image: wait 3 minutes after start, then run
 
 ## Data
 
-- `~/.local/share/jarvis/memory/memory.db`.
+- `~/.local/share/jarvis/memory/memory.db`, shared with the `memory` API
+  container. The two are concurrent writers; each waits for the other
+  (`busy_timeout` + retry in `MemoryStore._write`, specs/memory.md), so a
+  pass overlapping a `jarvis-notes add` push neither fails nor drops docs.
 
 ## Deploy
 
