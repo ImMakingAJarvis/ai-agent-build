@@ -30,6 +30,14 @@ class LiveKitPageTest(unittest.TestCase):
         self.assertIsNotNone(m, "livekit-client script tag not found")
         self.assertTrue(m.group(1), "pin livekit-client to a version (@x.y.z)")
 
+    def test_connect_failure_links_the_proxy_origin(self):
+        # A wss:// handshake against an untrusted cert gives no prompt, only
+        # "Load failed"; the error must offer a clickable https link to the
+        # proxy origin so the owner can accept the cert there.
+        self.assertIn('"https://" + new URL(wsUrl).host + "/"', self.html)
+        self.assertIn('a.target = "_blank"', self.html)
+        self.assertNotIn("innerHTML = msg", self.html)
+
 
 if __name__ == "__main__":
     unittest.main()
