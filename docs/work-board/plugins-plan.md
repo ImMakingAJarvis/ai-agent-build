@@ -714,8 +714,9 @@ checks:
   numbers and `[]any` for lists; accept those.
 - ints are within `Min`/`Max`;
 - enums are in `Options`;
-- models pass the same check as `settings.checkRole`. Either export it
-  as `settings.CheckRole` or copy its 15 lines; say which in the PR.
+- models pass the same check as `settings.CheckRole` (exported from
+  `settings.checkRole` in plg-3; the registry and role come in as
+  arguments, matching its signature).
 
 **`func Resolve(m Manifest, stored map[string]any) Values`** overlays the
 stored values on the defaults. The `Values` getters (`Bool`, `Int`,
