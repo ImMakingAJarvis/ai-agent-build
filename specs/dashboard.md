@@ -119,7 +119,11 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   API, snapshot cached 20 s server-side) and `/html/kafka-history`
   (per-topic record table, click-through to the payload), `/html/workers`
   (the Workers panel — one row per driver, refreshed every 15 s), the
-  job sections.
+  job sections. A job the store holds with no title (a `spawn_task` child
+  carries only its brief) is shown by its job id in the panel, never as an
+  empty link (`displayTitle`, `internal/dashboard/displaytitle.go`); the
+  queue's edit form still prefills the stored empty title, so saving does
+  not silently write the id in as a title.
 - Job pages (2026-12-12, backlog `jobs-page`): the Recent Jobs section
   carries a counts strip — the agent job store's live tally (`JobCounts`,
   `internal/dashboard/pages.go`: ready / running / waiting / held / failed /
