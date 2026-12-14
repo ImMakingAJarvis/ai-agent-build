@@ -39,6 +39,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
@@ -131,6 +132,10 @@ func main() {
 					base = envOr("IGPU_URL", "http://jarvis-engine-igpu:11435")
 				}
 			}
+			// The registry endpoints carry a /v1 suffix; the models client
+			// appends its own paths (the container worker never sees this
+			// because ENGINE_URL replaces the endpoint wholesale).
+			base = strings.TrimSuffix(base, "/v1")
 			e := planworker.NewClientEngine(base)
 			engines[endpoint] = e
 			return e
@@ -194,7 +199,7 @@ func main() {
 
 // plannerEntry looks the job's planner up the way the handler does, but
 // reports the registry facts as a check of its own (PR #466: the brain
-// qwen4-35b-a3b is enabled with the executor + planner roles).
+// model is enabled with the executor + planner roles).
 func plannerEntry(reg *registry.File, id string) (registry.Model, error) {
 	for i := range reg.Models {
 		m := reg.Models[i]

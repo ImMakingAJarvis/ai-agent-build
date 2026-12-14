@@ -61,7 +61,10 @@ events instead of publishing them.
   `IGPU_URL` for the iGPU endpoint, `JARVIS_FRONTEND_MODEL` (default
   `jarvis-igpu.gguf`) names the model a swap must never unload,
   `ENGINE_AUTH_FILE`/`ENGINE_AUTH_TOKEN` for the engine key (default
-  `/var/lib/jarvis/engine/strata-api-key`).
+  `/var/lib/jarvis/engine/strata-api-key`). A trailing `/v1` on a
+  registry endpoint is trimmed for the run: the models client appends
+  its own paths, and the container worker never hits this because
+  `ENGINE_URL` replaces the endpoint wholesale.
 
 ## Data
 
