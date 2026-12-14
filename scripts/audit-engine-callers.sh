@@ -86,8 +86,8 @@ while IFS='|' read -r caller file pin_pat reach_pat how; do
         printf '%s|%s|unpinned|%s\n' "$caller" "$(first_hit "$reach_pat" "$file")" "$how"
     fi
 done <<'EOF'
-cmd/worker|cmd/worker/main.go|CHAT_SLOT_ID|11434|planworker.NewClientEngine -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)
-internal/planworker|internal/planworker/engine.go|ChatSlot(|C.Chat(|models.Client.ChatSlot via ClientEngine (id_slot = CHAT_SLOT_ID)
+cmd/worker|cmd/worker/main.go|ChatSlot(|11434|planworker.NewClientEngine -> models.Client.ChatPlan (uncapped, no id_slot)
+internal/planworker|internal/planworker/engine.go||C.ChatPlan(|models.Client.ChatPlan via ClientEngine — long-form plan, no slot pin
 cmd/jarvis-ha|cmd/jarvis-ha/main.go||11434|GET /v1/models model poll only (no chat)
 scripts/voice_service.py|scripts/voice_service.py|id_slot|/v1/chat/completions|chat_payload pins the /v1/chat/completions body (id_slot = CHAT_SLOT_ID, default 0)
 cmd/jarvis-chat|cmd/jarvis-chat/main.go|ChatSlot:|SetOllamaClient|hermes ChatSlot: models.ChatSlotFromEnv() (CHAT_SLOT_ID, default 1)

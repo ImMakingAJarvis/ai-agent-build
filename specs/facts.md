@@ -5,7 +5,7 @@ summary: One file of named values several services rely on, with retired old val
 group: plumbing
 kind: cli
 status: active
-binaries: [config/facts.yaml, config/facts.go]
+binaries: [config/facts.yaml, config/facts.go, config/facts-drift-allow.txt, specs/facts_drift_test.go]
 docs: [docs/shared-facts.md]
 ---
 
@@ -16,8 +16,10 @@ brain model, slot counts, the planner and executor identities) so a change
 is made in one place. It also lists `retired:` old values that must not
 appear in active files and an `allow:` list of files that may spell a value
 literally. `internal/facts` reads it. Plan: Shared facts (Nathan, 2026-12-12).
-This card (fc-1) is the file and the package; the `assumes:` spec field, the
-drift test, `jarvis-impact` and the `/map` nodes come in later cards.
+Specs list the facts they rely on in `assumes:` (fc-2); `go test ./specs/` fails
+on a key this file lacks, and `/map` draws each fact as a node in a "Shared
+facts" lane with an edge from every assuming spec. The drift test and
+`jarvis-impact` come in later cards.
 
 ## Interfaces
 
@@ -45,6 +47,27 @@ Go package `internal/facts`:
 
 Nothing runs on its own. A binary that imports `internal/facts` picks up a
 changed value when it is rebuilt and restarted with its own deploy command.
+
+## Drift test
+
+`specs/facts_drift_test.go` (part of `go test ./specs/`) over `git ls-files`:
+a retired value in any file outside `allow`; a fact value (≥ 6 chars)
+spelled in `.go/.yaml/.yml/.md/.sh`/`prompts/` outside `allow` and outside a
+spec that assumes it; a package calling `facts.Get("x")` whose owning spec
+(cmd/<x> via `binaries`, else a spec naming the package path) lacks `x` in
+`assumes`. Current hits are `file:fact` lines in
+`config/facts-drift-allow.txt` (retired: `file:retired:<value>`); the list
+only shrinks — a stale line fails too, and fc-5 empties it.
+
+A fact whose value is a short common string (a model name, an owner id)
+drifts widely: when `planner.default` took the brain's model name (649024d,
+2026-12-13) every file already spelling that string — doc prose, comments,
+test fixtures — became a hit at once, and the `users` fact does the same for
+the default owner id in comments. Those are not runtime consumers of the
+fact, so the resolution is an allowlist entry (`file:fact`), not `facts.Get`
+(a comment cannot call it) and not `assumes` (that would claim the spec
+consumes the fact at runtime). The 2026-12-14 pass re-listed those literals
+so the gate is green; the list still only shrinks on future changes.
 
 ## Verify live
 

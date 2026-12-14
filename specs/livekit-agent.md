@@ -97,10 +97,20 @@ new service up after the merge (it creates image-only services).
     docker logs jarvis-livekit-agent 2>&1 | grep "registered worker"
 
 The worker logs `registered worker` once it has connected to the LiveKit
-server with the API keys. Full end-to-end (a human hearing it) needs a
-client in the room: the LiveKit playground or `lk room join jarvis` against
-`ws://<box>:7880` with a minted token — the browser page itself is the TLS
-proxy card's work.
+server with the API keys.
+
+Full end-to-end (a real call, no browser or microphone):
+
+    docker cp scripts/livekit_call_verify.py jarvis-livekit-agent:/tmp/
+    docker exec jarvis-livekit-agent python3 /tmp/livekit_call_verify.py
+
+It mints a token from jarvis-voice `/livekit/token`, speaks a test
+utterance into room `jarvis` as a `SOURCE_MICROPHONE` track (the SDK
+default `SOURCE_UNKNOWN` is silently ignored by the agent), records the
+reply and transcribes it back; exit 0 + non-empty `agent_reply_text` =
+STT → LLM → TTS verified. A human-in-the-loop check is the browser page
+`https://111.1.2.27:8443/livekit/` (TLS via livekit-proxy :7443). Details
+and the per-stage log evidence: docs/livekit-voice.md.
 
 ## Failure modes
 
@@ -110,6 +120,13 @@ proxy card's work.
 - **Turn detector raises about a missing model**: the build-time
   `download-files` step did not run or `HF_HOME` differs at runtime
   (`local_files_only=True` — it never re-downloads). Rebuild the image.
+- **Build aborts with exit 134, "panic in a function that cannot
+  unwind"** after `Finished downloading files`: the livekit.rtc FFI's
+  tokio worker (`tokio-rt-worker`) called back into Python while the
+  interpreter was finalizing. It is a rare race (deploy 74643f6..4711440).
+  `livekit_agent.py download-files` therefore ends with `os._exit` (no
+  finalization) and keeps the CLI's exit code. If it comes back, re-run
+  the build; the weights were already written.
 - **Tool calls fail**: jarvis-voice's `/tools/{name}` endpoints come from
   card livekit-2 (PR #426); against a voice image without them the tools
   404 and the agent reports the error to Nathan instead of queueing.

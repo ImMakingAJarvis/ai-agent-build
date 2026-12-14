@@ -5,7 +5,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -255,14 +255,19 @@ type Server struct {
 	amqpURL      string
 	rabbitConn   *queue.Conn // persistent connection for peeking at pending jobs
 	rabbitMu     sync.Mutex  // guards rabbitConn (lazy reconnect replaces it)
-	authUser     string
-	authPass     string
-	authOn       bool // DASHBOARD_AUTH=on; see authActive
+	authOn       bool // DASHBOARD_AUTH=on — Discord OAuth login (mu-9)
 	kanban       *kanbanState
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
+	// planEvents publishes a plan upload's events (pf-5). Nil = publish
+	// through RabbitMQ (serverEvents); the tests install a stub.
+	planEvents planEvents
 	secrets      *secretsState
-	users        *usersState // the /users page and its API (mu-6)
+	// logRedact scrubs secret values from everything the job-log serve
+	// path returns (redact.go). Swapped atomically: handlers read it
+	// concurrently, a secret add/remove refreshes it.
+	logRedact atomic.Pointer[logRedactor]
+	users     *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState
 	notes        *notesState
 
@@ -410,32 +415,21 @@ func New() *Server {
 	redisClient := connectRedis()
 
 	// Pre-compile templates once at startup.
-	funcMap := template.FuncMap{
-		"statusClass":    StatusClass,
-		"formatDuration": FormatDuration,
-		"formatCost":     FormatCost,
-		"formatKwh":      FormatKwh,
-		"divCost":        DivCost,
-		"waitStatus":     waitStatus,
-		"slotRuntime":    SlotRuntime,
-		"jobPath":        JobPath,
-		"divGB":          DivGB,
-		"minus":          minusInt,
-	}
+	// One shared function map (joblog.go) so a template that parses the
+	// whole set — server start or a test — sees the same functions.
+	funcMap := jobLogFuncs()
 	tmpl, err := template.New("").Funcs(funcMap).ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dashboard: template parse error: %v\n", err)
 		os.Exit(1)
 	}
 
-	return &Server{
+	s := &Server{
 		addr:          addr,
 		ollama:        models.NewClient(),
 		engineClient:  engineClient,
 		historyPath:   historyPath,
 		amqpURL:       amqpURL,
-		authUser:      os.Getenv("DASHBOARD_USER"),
-		authPass:      os.Getenv("DASHBOARD_PASS"),
 		authOn:        os.Getenv("DASHBOARD_AUTH") == "on",
 		tmpl:          tmpl,
 		kanban:        initKanban(historyDir),
@@ -460,6 +454,11 @@ func New() *Server {
 		kafkaBrokers:  kafkaBrokers,
 		kshadowState:  kshadowState,
 	}
+	// The log serve path scrubs known secret values (redact.go); the
+	// secrets page refreshes it whenever the store changes.
+	s.secrets.onChange = s.refreshRedactor
+	s.refreshRedactor()
+	return s
 }
 
 // connectRedis dials the Redis that carries live job output
@@ -552,14 +551,9 @@ func (s *Server) rabbit() *queue.Conn {
 func (s *Server) Serve() error {
 	handler := s.handler()
 	if note := s.authStartupNote(); note != "" {
-		// The incomplete-credentials warning goes to stderr: it is the
-		// one case where an operator believes the dashboard is protected
-		// and it is not.
-		if s.authOn && !s.authActive() {
-			fmt.Fprint(os.Stderr, note)
-		} else {
-			fmt.Print(note)
-		}
+		// Login-state notes go to stderr: they matter to the operator
+		// running the container, not to anything scraping stdout.
+		fmt.Fprint(os.Stderr, note)
 	}
 
 	server := &http.Server{
@@ -577,6 +571,12 @@ func (s *Server) Serve() error {
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	// Login (mu-9): Discord OAuth code flow, logout, and the nav chip's
+	// /api/me. requireLogin leaves all four open.
+	mux.HandleFunc("GET /auth/login", s.handleAuthLogin)
+	mux.HandleFunc("GET /auth/callback", s.handleAuthCallback)
+	mux.HandleFunc("GET /auth/logout", s.handleAuthLogout)
+	mux.HandleFunc("GET /api/me", s.handleMe)
 	mux.HandleFunc("GET /", s.handleIndex)
 	mux.HandleFunc("GET /html/lightweight", s.handleLightweightHTML)
 	mux.HandleFunc("GET /html/machine", s.handleMachineHTML)
@@ -602,12 +602,22 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/approvals", s.handleApprovals)
 	mux.HandleFunc("POST /api/approvals", s.handleApprovalAction)
 	mux.HandleFunc("POST /api/owner-message", s.handleOwnerMessage)
-	mux.HandleFunc("POST /api/jobs/{id}/stop", s.handleJobStop)
+	mux.Handle("POST /api/jobs/{id}/stop", s.jobScope(s.handleJobStop))
 	mux.HandleFunc("GET /api/queue", s.handleQueue)
+	mux.HandleFunc("GET /api/queue/plan", s.handleQueuePlan)
+	mux.HandleFunc("GET /api/cloud-workers", s.handleCloudWorkers)
+	mux.HandleFunc("POST /api/cloud-workers", s.handleCloudWorkers)
 	mux.HandleFunc("GET /api/workers", s.handleWorkers)
 	mux.HandleFunc("GET /html/workers", s.handleWorkersHTML)
-	mux.HandleFunc("POST /api/queue/reorder", s.handleQueueReorder)
-	mux.HandleFunc("POST /api/queue/band-order", s.handleQueueBandOrder)
+	mux.HandleFunc("GET /api/local-workers", s.handleLocalWorkers)
+	mux.HandleFunc("POST /api/local-workers", s.handleLocalWorkersPost)
+	mux.HandleFunc("GET /api/local-throughput", s.handleLocalThroughput)
+	mux.HandleFunc("GET /html/local-throughput", s.handleLocalThroughputHTML)
+	// Reorder and band-order act on the whole queue (they must account
+	// for every ready job) — owner only; a member sees a filtered queue
+	// and cannot reorder what it cannot show.
+	mux.Handle("POST /api/queue/reorder", s.requireOwner(s.handleQueueReorder))
+	mux.Handle("POST /api/queue/band-order", s.requireOwner(s.handleQueueBandOrder))
 	mux.HandleFunc("POST /api/queue/edit", s.handleQueueEdit)
 	mux.HandleFunc("POST /api/plans", func(w http.ResponseWriter, r *http.Request) { s.plans.handlePlanUpload(s, w, r) })
 	mux.HandleFunc("GET /api/plans", func(w http.ResponseWriter, r *http.Request) { s.plans.handlePlanList(s, w, r) })
@@ -619,29 +629,35 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/map/health", s.handleMapHealth)
 	mux.HandleFunc("GET /api/map/spec/{id}", s.handleMapSpec)
 	mux.HandleFunc("GET /api/engine/logs", s.handleEngineLogs)
-	mux.HandleFunc("GET /jobs/{id}", s.handleJobLog)
-	mux.HandleFunc("GET /html/jobs/{id}", s.handleJobLogHTML)
-	mux.HandleFunc("GET /api/jobs/{id}/log/stream", s.handleJobLogStream)
-	mux.HandleFunc("GET /api/jobs/{id}/live", s.handleJobLive)
+	// Job detail routes are per-record: a member asking for another
+	// user's job gets 404, not the record (docs/multi-user.md §6).
+	mux.Handle("GET /jobs/{id}", s.jobScope(s.handleJobLog))
+	mux.Handle("GET /html/jobs/{id}", s.jobScope(s.handleJobLogHTML))
+	mux.Handle("GET /api/jobs/{id}/log/stream", s.jobScope(s.handleJobLogStream))
+	mux.Handle("GET /api/jobs/{id}/live", s.jobScope(s.handleJobLive))
 
 	// Kanban board routes.
-	mux.HandleFunc("GET /secrets", s.secrets.handleSecretsPage(s))
-	mux.HandleFunc("GET /api/secrets", s.secrets.handleSecretsList)
-	mux.HandleFunc("POST /api/secrets", s.secrets.handleSecretsAdd)
-	mux.HandleFunc("DELETE /api/secrets/{name}", s.secrets.handleSecretsRemove)
+	mux.Handle("GET /secrets", s.requireOwner(s.secrets.handleSecretsPage(s)))
+	mux.Handle("GET /api/secrets", s.requireOwner(s.secrets.handleSecretsList))
+	mux.Handle("POST /api/secrets", s.requireOwner(s.secrets.handleSecretsAdd))
+	mux.Handle("DELETE /api/secrets/{name}", s.requireOwner(s.secrets.handleSecretsRemove))
 
 	// Multi-user (mu-6): the /users page — the owner's "Add user" flow —
 	// and its API. The token POSTed to /api/users goes straight to the
 	// secrets store as discord-bot-<id>; nothing here ever returns it.
-	mux.HandleFunc("GET /users", s.users.handleUsersPage(s))
-	mux.HandleFunc("GET /api/users", s.users.handleUsersList)
-	mux.HandleFunc("POST /api/users", s.users.handleUsersAdd)
-	mux.HandleFunc("POST /api/users/{id}/test", s.users.handleUsersTest)
+	mux.Handle("GET /users", s.requireOwner(s.users.handleUsersPage(s)))
+	mux.Handle("GET /api/users", s.requireOwner(s.users.handleUsersList))
+	mux.Handle("POST /api/users", s.requireOwner(s.users.handleUsersAdd))
+	mux.Handle("POST /api/users/{id}/test", s.requireOwner(s.users.handleUsersTest))
 
 	// Improve loop (phase 2): the owner's proposal-approval page.
 	mux.HandleFunc("GET /improvements", s.improvements.handleImprovementsPage(s))
 	// The notes viewer: the agent's notes tree, readable and linkable, so a
 	// job can link its notes instead of saying "see notes".
+	mux.HandleFunc("GET /errors", s.handleErrorsPage)
+	// The failed band on the Queue page is a count; this is where the
+	// owner clicks it to see which jobs failed and why.
+	mux.HandleFunc("GET /failed", s.handleFailedPage)
 	mux.HandleFunc("GET /notes", s.notes.handleNotesIndex(s))
 	mux.HandleFunc("GET /notes/{path...}", s.notes.handleNotesFile(s))
 	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))
@@ -666,11 +682,11 @@ func (s *Server) routes() http.Handler {
 	// Plan-flow defaults (pf-1): GET returns <dataDir>/settings.json
 	// (the package defaults when the file is missing), PUT validates
 	// the body against the model registry, saves and returns it.
-	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
-	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
+	mux.Handle("GET /api/settings", s.requireOwner(s.handleSettingsGet))
+	mux.Handle("PUT /api/settings", s.requireOwner(s.handleSettingsPut))
 	// The settings page (pf-2): the plan-flow defaults form, whose Save
 	// posts to PUT /api/settings above.
-	mux.HandleFunc("GET /settings", s.handleSettingsPage)
+	mux.Handle("GET /settings", s.requireOwner(s.handleSettingsPage))
 
 	// Photo pipeline for the gallery page (the art service's page, on its
 	// own origin): expand a basic prompt with the thinking mind, and queue
@@ -721,78 +737,29 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, st)
 }
 
-// authActive reports whether the login gates the dashboard. It is OFF by
-// default (Nathan, 2026-12-12): a shared username/password is not the
-// user story — the multi-user plan's login (mu-9, Discord OAuth + roles,
-// docs/work-board/multi-user-plan.md) replaces it. Until then the
-// middleware runs only when DASHBOARD_AUTH=on AND both credentials are
-// set, so credentials sitting in dashboard.env no longer switch it on.
-func (s *Server) authActive() bool {
-	return s.authOn && s.authUser != "" && s.authPass != ""
-}
-
 // authStartupNote is what the dashboard says about the login state as it
-// starts, or "" when there is nothing worth saying. Split out of Serve so
-// the three states are testable without binding a port.
-//
-// The DASHBOARD_AUTH=on case with incomplete credentials is the one that
-// matters: the middleware stays off (authActive is false), so every page
-// answers the LAN, but the operator just asked for a login. It used to be
-// silent — the only log line fired when credentials were *present* — so
-// the dangerous combination was the one that said nothing. It stays open
-// rather than refusing to start, because the System map, the queue site
-// and the stack probes read this port and a mistyped login switch must
-// not take them down; but it is never silent now.
+// starts, or "" when there is nothing worth saying (mu-9). The case that
+// matters: DASHBOARD_AUTH=on without the Discord OAuth secrets — gated
+// pages answer a setup page naming the missing secrets, so the operator
+// knows exactly what to add.
 func (s *Server) authStartupNote() string {
-	switch {
-	case s.authActive():
-		return fmt.Sprintf("dashboard: basic auth enabled (user: %s)\n", s.authUser)
-	case s.authOn:
-		return fmt.Sprintf("dashboard: DASHBOARD_AUTH=on but credentials are incomplete "+
-			"(DASHBOARD_USER=%q, DASHBOARD_PASS set=%t) — login is NOT active and the "+
-			"dashboard is open to the LAN\n", s.authUser, s.authPass != "")
-	case s.authUser != "" && s.authPass != "":
-		return "dashboard: credentials present but login is off (DASHBOARD_AUTH != on) " +
-			"— waiting for the multi-user login (mu-9)\n"
+	if !s.authOn {
+		return ""
 	}
-	return ""
+	if _, _, err := s.oauthCreds(); err != nil {
+		return "dashboard: DASHBOARD_AUTH=on but Discord OAuth is not configured: " +
+			err.Error() + " — gated pages answer a setup page until it is\n"
+	}
+	return "dashboard: Discord OAuth login on (DASHBOARD_AUTH=on); session secret: " +
+		secretSessionKey + "\n"
 }
 
-// handler is the dashboard's full HTTP handler: the routes, wrapped in
-// basicAuth only when authActive.
+// handler is the dashboard's full HTTP handler: the routes behind the
+// login gate (mu-9). The gate is always wrapped — with DASHBOARD_AUTH off
+// it injects the default owner (the LAN bypass of docs/multi-user.md §7)
+// and nothing else changes.
 func (s *Server) handler() http.Handler {
-	h := s.routes()
-	if s.authActive() {
-		h = s.basicAuth(h)
-	}
-	return h
-}
-
-// basicAuth returns a middleware that requires HTTP Basic Authentication.
-// When enabled, every request must include valid credentials — except
-// /healthz, which the System map and stack probes hit without credentials
-// (specs/dashboard.md `health:`); a gated health target would paint the
-// dashboard's own map node "down".
-func (s *Server) basicAuth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		user, pass, ok := r.BasicAuth()
-		// Both halves are compared in constant time, like the API's
-		// Guard and loopd's /ui/login: a plain != on the password
-		// returns on the first differing byte, which leaks the prefix
-		// of a correct guess through response timing.
-		if !ok ||
-			subtle.ConstantTimeCompare([]byte(user), []byte(s.authUser)) != 1 ||
-			subtle.ConstantTimeCompare([]byte(pass), []byte(s.authPass)) != 1 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="Jarvis Dashboard"`)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+	return s.requireLogin(s.routes())
 }
 
 // handleHealthz reports liveness without credentials (see basicAuth). It
@@ -858,12 +825,12 @@ func (s *Server) handleLightweightHTML(w http.ResponseWriter, r *http.Request) {
 // these endpoints once (see templates/index.html).
 
 func (s *Server) handleJobsSectionHTML(w http.ResponseWriter, r *http.Request) {
-	s.renderPage(w, "jobs-section", s.recentJobsPage(0))
+	s.renderPage(w, "jobs-section", s.recentJobsPage(0, r))
 }
 
 // handleRecentJobsMore appends the next window of recent jobs.
 func (s *Server) handleRecentJobsMore(w http.ResponseWriter, r *http.Request) {
-	s.renderPage(w, "recent-jobs-more", s.recentJobsPage(parseOffset(r)))
+	s.renderPage(w, "recent-jobs-more", s.recentJobsPage(parseOffset(r), r))
 }
 
 // renderPage renders one paginated section from the pre-compiled templates.
@@ -879,11 +846,15 @@ func (s *Server) renderPage(w http.ResponseWriter, name string, page any) {
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	data := s.gatherState()
+	// Members see only their own jobs (§6). Cost aggregates above the
+	// lists stay global for now (follow-up: per-viewer totals).
+	data.AgentJobs = s.filterAgentJobs(data.AgentJobs, r)
+	data.RecentJobs = s.filterJobRecords(data.RecentJobs, r)
 	respondJSON(w, data)
 }
 
 func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
-	jobs := s.readRecentJobs(50)
+	jobs := s.filterJobRecords(s.readRecentJobs(50), r)
 	respondJSON(w, jobs)
 }
 
@@ -1493,8 +1464,8 @@ func (s *Server) uniqueRecentJobs() []JobRecord {
 
 // recentJobsPage is the cost cards (aggregated over the full history) plus
 // one window of the distinct recent jobs.
-func (s *Server) recentJobsPage(offset int) RecentJobsPage {
-	all := s.uniqueRecentJobs()
+func (s *Server) recentJobsPage(offset int, r *http.Request) RecentJobsPage {
+	all := s.filterJobRecords(s.uniqueRecentJobs(), r)
 	var totalCost, totalPowerCost, totalKwh float64
 	var apiCount, localCount int
 	for _, rec := range all {
@@ -1517,7 +1488,7 @@ func (s *Server) recentJobsPage(offset int) RecentJobsPage {
 	counts := JobCounts{}
 	if st, err := s.openAgentJobStore(); err == nil {
 		if jobs, err := st.List(); err == nil {
-			counts = countAgentJobs(jobs)
+			counts = countAgentJobs(s.filterAgentJobs(jobs, r))
 		}
 	}
 	return RecentJobsPage{Items: items, TotalCost: totalCost, TotalPowerCost: totalPowerCost, TotalKwh: totalKwh, APICount: apiCount, LocalCount: localCount, Counts: counts, ListPage: info}
@@ -1853,7 +1824,7 @@ func (s *Server) handleJobLogStream(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-Log-Truncated", strconv.FormatBool(trunc))
 		json.NewEncoder(w).Encode(struct {
 			Events []LogEvent `json:"events"`
-		}{Events: ParseTranscript(raw)})
+		}{Events: scrubLogEvents(s.scrub(), ParseTranscript(raw))})
 		return
 	}
 
@@ -1872,7 +1843,15 @@ func (s *Server) handleJobLogStream(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Log-Size", strconv.FormatInt(size, 10))
 	h.Set("X-Log-Truncated", strconv.FormatBool(truncated))
 
+	// Redact while streaming: a known secret value (or a token pattern)
+	// can straddle a chunk boundary, so each merged window holds back
+	// its last holdBytes() and only the bytes before that are written —
+	// a match starting inside the hold is re-evaluated against the next
+	// chunk, and the residue is flushed at EOF.
+	lr := s.scrub()
+	hold := lr.holdBytes()
 	buf := make([]byte, 32*1024)
+	var carry []byte
 	first := truncated // drop the partial first line after a seek
 	for {
 		n, err := f.Read(buf)
@@ -1886,12 +1865,27 @@ func (s *Server) handleJobLogStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(chunk) > 0 {
-			if _, werr := w.Write(chunk); werr != nil {
-				return
+			window := make([]byte, 0, len(carry)+len(chunk))
+			window = append(window, carry...)
+			window = append(window, chunk...)
+			h := hold
+			if h > len(window) {
+				h = len(window)
 			}
-			flusher.Flush()
+			safe, edge := window[:len(window)-h], window[len(window)-h:]
+			if len(safe) > 0 {
+				if _, werr := w.Write([]byte(lr.apply(string(safe)))); werr != nil {
+					return
+				}
+				flusher.Flush()
+			}
+			carry = append(carry[:0], edge...)
 		}
 		if err != nil || r.Context().Err() != nil {
+			if len(carry) > 0 {
+				w.Write([]byte(lr.apply(string(carry))))
+				flusher.Flush()
+			}
 			return
 		}
 	}

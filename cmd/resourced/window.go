@@ -73,13 +73,16 @@ type SwapRunner interface {
 	// photo service loads. Same round guard, same state file (the
 	// marker carries for:["game"]).
 	OpenGame(ctx context.Context, reason string) error
-	// OpenVoice runs `jarvis-swap out --voice --reason <r> --force`: the
-	// brain goes out for a voice call and the call engine (the 27B in its
-	// own container, :11436) loads instead of the photo services. Same
-	// round guard, same state file (the marker carries for:["voice"]).
-	// It never converts a window it does not own (jarvis-swap returns
-	// an error then); the voice session degrades to the normal path.
-	OpenVoice(ctx context.Context, reason string) error
+	// OpenVoice runs `jarvis-swap out --voice --reason <r> --maintain
+	// <dur> --force`: the brain goes out for a voice call and the call
+	// engine (the 27B in its own container, :11436) loads instead of the
+	// photo services. Same round guard, same state file (the marker
+	// carries for:["voice"]). maintain is the watchdog maintenance
+	// window's length (vc-3: the call's duration + 30 min) — the failsafe
+	// that re-arms the brain if the call wedges. It never converts a
+	// window it does not own (jarvis-swap returns an error then); the
+	// voice session degrades to the normal path.
+	OpenVoice(ctx context.Context, reason string, maintain time.Duration) error
 	// Close runs `jarvis-swap in --reason <r>` and blocks until the
 	// brain is back (started, healthy, real completion check).
 	Close(ctx context.Context, reason string) error
@@ -120,8 +123,19 @@ func (r *shellSwapRunner) OpenGame(ctx context.Context, reason string) error {
 	return r.run(ctx, "out", "--game", "--reason", reason, "--force")
 }
 
-func (r *shellSwapRunner) OpenVoice(ctx context.Context, reason string) error {
-	return r.run(ctx, "out", "--voice", "--reason", reason, "--force")
+func (r *shellSwapRunner) OpenVoice(ctx context.Context, reason string, maintain time.Duration) error {
+	return r.run(ctx, "out", "--voice", "--reason", reason, "--maintain", formatMaintain(maintain), "--force")
+}
+
+// formatMaintain renders a duration the way jarvis-watchdog's parse_dur
+// reads it (<n>m / <n>s / <n>h / plain seconds). The voice call's
+// maintain window is always a whole number of minutes; anything else
+// falls back to seconds, which parse_dur also accepts.
+func formatMaintain(d time.Duration) string {
+	if d > 0 && d%(time.Minute) == 0 {
+		return fmt.Sprintf("%dm", int64(d/time.Minute))
+	}
+	return fmt.Sprintf("%ds", int64(d.Seconds()))
 }
 
 func (r *shellSwapRunner) Close(ctx context.Context, reason string) error {
@@ -371,6 +385,12 @@ type windowInfo struct {
 	// BrainBackAt is when the last closeWindow brought the brain back
 	// (M6.3b); zero = unknown, no min_residency hold.
 	BrainBackAt time.Time `json:"brain_back_at,omitempty"`
+	// VoiceUntil is the current voice call's time limit (vc-3): the
+	// deadline at which the 30 s tick releases the window ("call time
+	// limit reached"). Zero = no deadline-carrying call (window closed,
+	// or a resourced restart dropped the in-memory value — the watchdog
+	// maintain then bounds the window).
+	VoiceUntil time.Time `json:"voice_until,omitempty"`
 	// Owner tracks who opened the window (multi-user Jarvis).
 	Owner string `json:"owner,omitempty"`
 }
@@ -433,6 +453,60 @@ type windowController struct {
 	yieldWait    time.Duration // how long between an ask and the retry
 	callEndGrace time.Duration // how long a game waits for a call to hang up
 	callEndPoll  time.Duration // poll interval while waiting
+
+	// The voice call's time limit (vc-3, docs/voice-call.md): voiceSince
+	// is when the current call's window opened and voiceUntil when its
+	// limit expires (per-call minutes, default 60, clamped 5..240;
+	// extendable up to 240 total from the call start). Under mu. In
+	// memory only — a resourced restart drops them and the watchdog
+	// maintain window (armed at open with duration + 30) stays the
+	// failsafe; the tick then holds the window for that deadline instead.
+	voiceSince time.Time
+	voiceUntil time.Time
+
+	// now is the controller's clock (tests substitute a fixed one).
+	now func() time.Time
+
+	// rearmMaintain re-arms the watchdog maintenance window — used when a
+	// call is extended, so the failsafe tracks the new total duration
+	// + 30 (the open path arms it through jarvis-swap's --maintain).
+	// Nil = skip (no watchdog in tests).
+	rearmMaintain func(reason string, d time.Duration) error
+}
+
+// The voice call's duration bounds (vc-3): the call length is set per
+// call (POST /window/voice {"minutes": N}), defaults to 60 when missing
+// and is clamped to 5..240; extends (POST /window/voice/extend) add to
+// it with the total capped at 240 min from the call start. The watchdog
+// maintenance window is always the call's duration + voiceMaintainPadMin
+// (the plan: "the maintain is always duration + 30").
+const (
+	voiceDefaultMinutes = 60
+	voiceMinMinutes     = 5
+	voiceMaxMinutes     = 240
+	voiceMaintainPadMin = 30
+)
+
+// clampVoiceMinutes normalizes a requested call length: missing or
+// non-positive → the default (60), then clamped to [5, 240].
+func clampVoiceMinutes(m int) int {
+	if m <= 0 {
+		return voiceDefaultMinutes
+	}
+	if m < voiceMinMinutes {
+		return voiceMinMinutes
+	}
+	if m > voiceMaxMinutes {
+		return voiceMaxMinutes
+	}
+	return m
+}
+
+// voiceMaintain is the watchdog maintenance window's length for a call
+// of the given clamped duration: duration + 30 min, so the failsafe can
+// never fire before the call's own deadline.
+func voiceMaintain(minutes int) time.Duration {
+	return time.Duration(minutes+voiceMaintainPadMin) * time.Minute
 }
 
 func newWindowController(
@@ -479,6 +553,7 @@ func newWindowController(
 	wc.callEndGrace = 10 * time.Second
 	wc.callEndPoll = time.Second
 	wc.brainUp = httpBrainUp
+	wc.now = time.Now
 	reg.MustRegister(wc.openGauge, wc.ageGauge, wc.opensTotal, wc.closesTotal)
 	return wc
 }
@@ -502,14 +577,30 @@ func (wc *windowController) tick(ctx context.Context) {
 	// game or a live call (the watchdog-maintenance deadline re-armed at
 	// open is the failsafe for a wedged tenant).
 	if open && (forContainsGame(forCaps) || forContainsVoice(forCaps)) {
-		now := time.Now().UTC()
+		wc.mu.Lock()
+		voiceUntil := wc.voiceUntil
+		wc.mu.Unlock()
+		// The voice call's time limit (vc-3): past the deadline the
+		// window is released ("call time limit reached") — the failsafe
+		// that keeps a wedged or forgotten call from stranding the brain
+		// past its length. A voice window WITHOUT a deadline (voiceUntil
+		// zero — a resourced restart dropped the in-memory value) is held
+		// for the watchdog maintain window, armed at open with duration+30.
+		if forContainsVoice(forCaps) && !voiceUntil.IsZero() && wc.now().After(voiceUntil) {
+			wc.log.Info("window: voice call time limit reached — releasing the window", "until", voiceUntil)
+			if err := wc.ReleaseFromVoice(ctx, "call time limit reached"); err != nil {
+				wc.log.Warn("window: voice release failed — retrying next tick", "err", err)
+			}
+			return
+		}
+		now := wc.now().UTC()
 		tenant := "the active game (the stream controller owns it)"
 		if forContainsVoice(forCaps) {
 			tenant = "the active voice call (the voice service owns it)"
 		}
 		wc.mu.Lock()
 		wc.last = windowInfo{Open: true, For: forCaps, OpenedAt: openedAt,
-			Reason: "held for " + tenant, LastTick: now}
+			Reason: "held for " + tenant, LastTick: now, VoiceUntil: voiceUntil}
 		wc.mu.Unlock()
 		wc.openGauge.Set(1)
 		if !openedAt.IsZero() {
@@ -659,8 +750,14 @@ func (wc *windowController) closeWindow(ctx context.Context, reason, cls string)
 	// A voice window closed through this generic path (the tick
 	// policy's drained/idle/max close, ELR-139) drops its GPU lease
 	// with the window — the 4090 declaration goes when the tenant does.
+	// The call's deadline goes with it too (vc-3): a late ExtendVoice
+	// must not find a deadline for a window that is already closing.
 	if forContainsVoice(forCaps) {
 		wc.dropVoiceLease(ctx, "swap window closing: "+reason)
+		wc.mu.Lock()
+		wc.voiceSince = time.Time{}
+		wc.voiceUntil = time.Time{}
+		wc.mu.Unlock()
 	}
 	if err := wc.swap.Close(ctx, reason); err != nil {
 		return err // the brain is not back — brainBackAt stays as it was
@@ -1092,7 +1189,15 @@ func (wc *windowController) dropVoiceLease(ctx context.Context, reason string) {
 // to the call — leaves it degrading to the normal LLM path. A local
 // agent round below the call is asked to yield rather than waited for
 // (see openVoiceWindow); one the order puts above keeps the brain.
-func (wc *windowController) AcquireForVoice(ctx context.Context, reason, owner string) error {
+//
+// minutes is the call's time limit (vc-3): missing/non-positive → 60,
+// clamped to 5..240. The deadline (voiceUntil) lands on the controller
+// and the watchdog maintain window is armed at duration + 30 through
+// jarvis-swap's --maintain. A steady-state re-check does NOT reset the
+// deadline — a repeated request must not keep a call alive forever.
+// owner (mu-4) is stamped on the window event and the voice GPU lease.
+func (wc *windowController) AcquireForVoice(ctx context.Context, reason, owner string, minutes int) error {
+	mins := clampVoiceMinutes(minutes)
 	wc.swapMu.Lock()
 	defer wc.swapMu.Unlock()
 	open, forCaps, _, err := wc.swap.State()
@@ -1125,7 +1230,7 @@ func (wc *windowController) AcquireForVoice(ctx context.Context, reason, owner s
 			}
 		}
 	}
-	return wc.openVoiceWindow(ctx, reason, owner)
+	return wc.openVoiceWindow(ctx, reason, owner, mins)
 }
 
 // preemptWindow clears a window the caller outranks (vc-4). The lease
@@ -1161,6 +1266,7 @@ func (wc *windowController) preemptWindow(ctx context.Context, forCaps []string,
 	wc.mu.Lock()
 	wc.brainBackAt = now
 	wc.last = windowInfo{BrainBackAt: now, Reason: "preempted by " + by, LastTick: now}
+	wc.voiceSince, wc.voiceUntil = time.Time{}, time.Time{} // vc-3: the window is gone
 	wc.mu.Unlock()
 	return nil
 }
@@ -1173,10 +1279,10 @@ func (wc *windowController) preemptWindow(ctx context.Context, forCaps []string,
 // finish on its own (vc-4). The cut round is back in the ready queue in a
 // second and `jarvis-jobs next` skips driver-local jobs while the brain
 // is out, so it resumes after the call.
-func (wc *windowController) openVoiceWindow(ctx context.Context, reason, owner string) error {
-	err := wc.swap.OpenVoice(ctx, reason)
+func (wc *windowController) openVoiceWindow(ctx context.Context, reason, owner string, mins int) error {
+	err := wc.swap.OpenVoice(ctx, reason, voiceMaintain(mins))
 	if err == nil {
-		wc.recordVoiceOpen(ctx, reason, owner)
+		wc.recordVoiceOpen(ctx, reason, owner, mins)
 		return nil
 	}
 	rounds := wc.runningRounds()
@@ -1207,27 +1313,35 @@ func (wc *windowController) openVoiceWindow(ctx context.Context, reason, owner s
 			break // the round is gone: retry the open below
 		}
 	}
-	if err2 := wc.swap.OpenVoice(ctx, reason); err2 != nil {
+	if err2 := wc.swap.OpenVoice(ctx, reason, voiceMaintain(mins)); err2 != nil {
 		return fmt.Errorf("%w — local round(s) %v still in flight after %d yield ask(s)",
 			err2, rounds, wc.yieldTries)
 	}
-	wc.recordVoiceOpen(ctx, reason, owner)
+	wc.recordVoiceOpen(ctx, reason, owner, mins)
 	return nil
 }
 
-// recordVoiceOpen is the open's bookkeeping: the metric, the event and
-// the window's GPU lease in the ledger (ELR-138).
-func (wc *windowController) recordVoiceOpen(ctx context.Context, reason, owner string) {
+// recordVoiceOpen is the open's bookkeeping: the call's deadline (vc-3),
+// the metric, the event and the window's GPU lease in the ledger
+// (ELR-138), stamped with the call's owner (mu-4).
+func (wc *windowController) recordVoiceOpen(ctx context.Context, reason, owner string, mins int) {
+	now := wc.now()
+	until := now.Add(time.Duration(mins) * time.Minute)
+	wc.mu.Lock()
+	wc.voiceSince = now
+	wc.voiceUntil = until
+	wc.last.VoiceUntil = until
+	wc.last.Owner = owner // mu-8: cross-user preemption reads it
+	wc.mu.Unlock()
 	wc.opensTotal.WithLabelValues("voice").Inc()
 	wc.publish(ctx, queue.WindowEvent("opened", map[string]any{
 		"for":     []string{TenantVoice},
 		"reason":  reason,
 		"trigger": "voice",
+		"minutes": mins,
+		"until":   until,
 		"owner":   owner,
 	}))
-	wc.mu.Lock()
-	wc.last.Owner = owner
-	wc.mu.Unlock()
 	wc.ensureVoiceLease(ctx, owner) // the window's GPU goes in the ledger with it
 }
 
@@ -1244,6 +1358,11 @@ func (wc *windowController) preemptVoiceCall(ctx context.Context, reason, notice
 		"tenant": TenantVoice, "by": TenantGame, "reason": reason,
 	}))
 	wc.dropVoiceLease(ctx, "a game started: "+reason)
+	// vc-3: the call's deadline ends with its window — the game takes it.
+	wc.mu.Lock()
+	wc.voiceSince, wc.voiceUntil = time.Time{}, time.Time{}
+	wc.last.VoiceUntil = time.Time{}
+	wc.mu.Unlock()
 	if wc.endCall != nil {
 		if err := wc.endCall(ctx, reason, notice); err != nil {
 			wc.log.Warn("voice: the goodbye handoff failed — the game takes the 4090 anyway", "err", err)
@@ -1319,6 +1438,41 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// ExtendVoice adds minutes to the current call's deadline (vc-3):
+// voiceUntil += minutes, the total capped at voiceMaxMinutes (240) from
+// the call start. It returns the new deadline. The watchdog maintain
+// window is re-armed to the new total duration + 30 (the plan: "the
+// maintain is always duration + 30") — without it the failsafe would
+// re-arm the brain mid-call on an extended call. An error comes back
+// when no voice call window is open or minutes is not positive.
+func (wc *windowController) ExtendVoice(minutes int) (time.Time, error) {
+	if minutes <= 0 {
+		return time.Time{}, errors.New("minutes must be positive")
+	}
+	wc.mu.Lock()
+	if wc.voiceUntil.IsZero() || wc.voiceSince.IsZero() {
+		wc.mu.Unlock()
+		return time.Time{}, errors.New("no voice call window is open")
+	}
+	cap := wc.voiceSince.Add(time.Duration(voiceMaxMinutes) * time.Minute)
+	until := wc.voiceUntil.Add(time.Duration(minutes) * time.Minute)
+	if until.After(cap) {
+		until = cap
+	}
+	advanced := !until.Equal(wc.voiceUntil)
+	wc.voiceUntil = until
+	wc.last.VoiceUntil = until
+	wc.mu.Unlock()
+	if advanced && wc.rearmMaintain != nil {
+		total := int(until.Sub(wc.voiceSince).Minutes())
+		if err := wc.rearmMaintain(fmt.Sprintf("voice call extended to %dm", total), voiceMaintain(total)); err != nil {
+			return until, fmt.Errorf("deadline extended to %s but the watchdog maintain re-arm failed: %w",
+				until.Format(time.RFC3339), err)
+		}
+	}
+	return until, nil
+}
+
 // ReleaseFromVoice is the call-end's window path: the window closes ONLY
 // if it is voice's (for:["voice"]). A photo or game window that opened
 // while the call ran is left for the queue policy / stream controller —
@@ -1347,6 +1501,9 @@ func (wc *windowController) ReleaseFromVoice(ctx context.Context, reason string)
 	// brain is coming home and its VRAM belongs to it again.
 	wc.dropVoiceLease(ctx, "voice window closed: "+reason)
 	wc.mu.Lock()
+	// The call's deadline dies with the window (vc-3).
+	wc.voiceSince = time.Time{}
+	wc.voiceUntil = time.Time{}
 	wc.last = windowInfo{Reason: "closed: " + reason, LastTick: time.Now().UTC()}
 	wc.mu.Unlock()
 	return nil

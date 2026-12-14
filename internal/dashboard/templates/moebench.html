@@ -94,6 +94,8 @@ h1 { font-size: 1.5rem; letter-spacing: -0.01em; }
 .model-meta { color: var(--muted); font-size: .8rem; margin: 2px 0 0; }
 .prose { color: var(--text-secondary); font-size: .83rem; margin: 10px 0; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .78rem; color: var(--text-secondary); }
+.empty { color: var(--muted); font-size: .83rem; margin: 12px 0; }
 .table-wrap { margin: 12px 0; overflow-x: auto; }
 .table-caption { color: var(--text-secondary); font-size: .82rem; margin-bottom: 6px; }
 table.dtable { width: 100%; border-collapse: collapse; font-size: .82rem; }
@@ -151,13 +153,46 @@ table.dtable { width: 100%; border-collapse: collapse; font-size: .82rem; }
 <body>
 {{template "topnav"}}
 <h1>MoE benchmarks</h1>
-<p class="subtitle">Every MoE benchmark run on this machine &middot; RTX 4090 (24.5 GB VRAM) &middot; Ollama 0.40.7 + FreeToken 0.2.1 &middot; report as of 2026-11-18</p>
+<p class="subtitle">Every MoE benchmark run on this machine &middot; RTX 4090 (24.5 GB VRAM) &middot; Ollama 0.40.7 + FreeToken 0.2.1 &middot; static report as of 2026-11-18, live bench-worker runs below</p>
 
 <div class="tiles">
 {{range .Tiles}}
 <div class="tile"><div class="tile-value">{{ index . 0 }}</div><div class="tile-label">{{ index . 1 }}</div></div>
 {{end}}
 </div>
+
+<section class="section">
+<h2 class="section-title">Recent bench.run results</h2>
+<p class="section-sub">Live from the bench-worker&rsquo;s artifact index (cap.bench.run on igpu and cpu) &middot; newest first, up to 12</p>
+{{if .Runs}}
+<div class="table-wrap">
+<table class="dtable">
+<tr><th>When</th><th>Correlation</th><th>Mode</th><th>Target</th><th>Device</th><th>Workload</th><th>Scores</th><th>Worker</th></tr>
+{{range .Runs}}
+<tr>
+<td><time data-at="{{ .Created.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Created.Format "2006-01-02 15:04" }} UTC</time></td>
+<td><code>{{ .Corr }}</code></td>
+<td>{{ .Bench }}</td>
+<td>{{ .Target }}</td>
+<td>{{if .Device}}<span class="chip {{if eq .Device "igpu"}}warn{{else}}good{{end}}">{{ .Device }}</span>{{else}}—{{end}}</td>
+<td>{{ .Workload }}</td>
+<td class="num">{{ .Scores }}</td>
+<td class="mono">{{ .Worker }}</td>
+</tr>
+{{end}}
+</table>
+</div>
+{{else}}
+<p class="empty">No bench.run results yet. Queue one: <code>jarvis-mq submit bench.run --input model=llama3.2:1b --input location=igpu --reply-to flow.&lt;job&gt; --corr b1</code></p>
+{{end}}
+<script>
+// Instants arrive in UTC; show them in the viewer's timezone.
+document.querySelectorAll('time[data-at]').forEach(function (el) {
+  var d = new Date(el.getAttribute('data-at'));
+  if (!isNaN(d)) el.textContent = d.toLocaleString();
+});
+</script>
+</section>
 
 <section class="section">
 <h2 class="section-title">Ollama A/B &mdash; jarvis-moe vs jarvis-brain</h2>

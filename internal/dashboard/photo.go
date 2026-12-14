@@ -162,6 +162,7 @@ func (s *Server) handlePhotoJobs(w http.ResponseWriter, r *http.Request) {
 		Class:        agentjob.ClassBuild,
 		Priority:     photoJobPriority,
 		Source:       "dashboard",
+		Owner:        s.viewer(r).ID, // stamp the uploader (mu-9)
 		Tags:         []string{photo.Tag},
 	})
 	if err != nil {

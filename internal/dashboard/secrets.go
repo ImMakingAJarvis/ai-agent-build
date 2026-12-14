@@ -14,6 +14,9 @@ import (
 
 type secretsState struct {
 	store *secrets.Store
+	// onChange, when set, runs after every add or remove so the log
+	// redactor picks up the new store contents (redact.go).
+	onChange func()
 }
 
 func initSecrets(historyDir string) *secretsState {
@@ -69,6 +72,9 @@ func (ss *secretsState) handleSecretsAdd(w http.ResponseWriter, r *http.Request)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if ss.onChange != nil {
+		ss.onChange()
+	}
 	respondJSON(w, map[string]bool{"ok": true})
 }
 
@@ -88,6 +94,9 @@ func (ss *secretsState) handleSecretsRemove(w http.ResponseWriter, r *http.Reque
 		}
 		http.Error(w, "store error", http.StatusInternalServerError)
 		return
+	}
+	if ss.onChange != nil {
+		ss.onChange()
 	}
 	respondJSON(w, map[string]bool{"ok": true})
 }

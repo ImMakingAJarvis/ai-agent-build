@@ -29,7 +29,9 @@ docs: [docs/multi-user.md]
 
 - Go package `internal/users`: `User`/`Bot` structs with the JSON tags of
   the design doc; `Load`, `Save`, `Get`, `ByDiscordID`, `Add`, `Update`,
-  `Owner`, `DefaultPath`, `Resolve`, `DefaultUser`, `DefaultOwner`.
+  `Owner`, `DefaultPath`, `Resolve`, `DefaultUser`, `DefaultOwner`, and
+  `CanSee(viewer, owner)` — the §6 privacy helper the dashboard calls on
+  every job/plan/queue list and detail (mu-9).
 - Scheduling resolution (mu-8): `UserOverride{Priority *int;
   CanPreemptGPU *bool}` (JSON `priority`, `can_preempt_gpu`; stored in
   `settings.json` under `users.<id>`, owned by `internal/settings`) and

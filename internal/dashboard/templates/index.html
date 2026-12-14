@@ -158,6 +158,10 @@
     word-break: break-all;
   }
   .meas-over { color: var(--red); }
+  /* A wait older than waitStaleAfter (48h): the band's rows that need a
+     look — parked on something that has not moved. */
+  .meas-stale { color: var(--red); }
+  .meas-muted { color: var(--muted); font-weight: 400; }
   .machine-link { color: var(--blue); text-decoration: none; }
   .machine-lastswap {
     color: var(--muted);
@@ -218,6 +222,10 @@
   .jobcount-held b { color: var(--orange); }
   .jobcount-failed { border-color: var(--red); }
   .jobcount-failed b { color: var(--red); }
+  /* The failed chip links to /failed — keep the pill look, do not let the
+     anchor's own colour and underline take over. */
+  a.jobcount-failed { color: var(--muted); text-decoration: none; cursor: pointer; }
+  a.jobcount-failed:hover { color: var(--fg); border-color: var(--red); text-decoration: none; }
   .jobcount-done b { color: var(--green); }
   .jobcount-idle b { color: var(--muted); }
   .jobcount-total { margin-left: auto; border: none; background: none; }
@@ -546,6 +554,20 @@
     margin-top: 8px;
   }
   .msg-status { font-size: 0.8rem; color: var(--green); }
+  /* Local workers switch (lw-5) + Local throughput panel (lw-5). */
+  .lw-buttons { display: flex; gap: 6px; margin: 6px 0; }
+  .lw-btn { min-width: 2.2rem; }
+  .lw-btn.lw-on { background: var(--green); color: #08120c; border-color: var(--green); font-weight: 600; }
+  .lw-now { font-size: 0.8rem; color: var(--muted); }
+  .tp-summary { width: 100%; border-collapse: collapse; font-size: 0.8rem; margin: 6px 0; }
+  .tp-summary th, .tp-summary td { text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--border); }
+  .tp-summary th { color: var(--muted); font-weight: 500; }
+  .tp-cols { display: flex; gap: 16px; flex-wrap: wrap; }
+  .tp-cols > div { flex: 1 1 280px; }
+  .tp-head { font-size: 0.75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 8px 0 2px; }
+  .tp-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+  .tp-table th, .tp-table td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--border); }
+  .tp-table th { color: var(--muted); font-weight: 500; }
   .muted { color: var(--muted); }
   .msg-waiting { color: var(--yellow); font-size: 0.8rem; margin-bottom: 8px; }
 
@@ -653,6 +675,32 @@
     padding: 2px 10px;
     text-decoration: none;
   }
+  /* Queue plan view (card pq-3): Running / Runnable now / Waiting /
+     Blocked above the bands — compact rows with an epic/group chip
+     per job. */
+  .qp-head { font-size: 0.75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 4px 4px; }
+  .qp-head .qp-count { color: var(--muted); font-weight: 400; text-transform: none; letter-spacing: 0; }
+  .qp-row { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--border); font-size: 0.8rem; }
+  .qp-row:last-child { border-bottom: 0; }
+  .qp-id { font-family: ui-monospace, SFMono-Regular, monospace; color: var(--muted); font-size: 0.72rem; flex: 0 0 auto; }
+  .qp-title { color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .qp-meta { color: var(--muted); font-size: 0.7rem; margin-left: auto; flex: 0 0 auto; text-align: right; }
+  .qp-chip { display: inline-block; padding: 1px 7px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); font-size: 0.66rem; flex: 0 0 auto; }
+  .qp-running .qp-head { color: var(--green); }
+  .qp-reason { color: var(--yellow); }
+  .qp-empty { color: var(--muted); font-size: 0.72rem; font-style: italic; padding: 4px 8px; }
+  /* Blocked cascades: the sweep's parked dep-blocked jobs, grouped
+     under the chain root that unblocks them (failed / skipped /
+     missing head of the cascade). */
+  .qp-blocked .qp-head { color: var(--red); }
+  .qp-hint { color: var(--muted); font-size: 0.72rem; padding: 2px 8px 6px; }
+  .qp-chain-head { background: rgba(248, 81, 73, 0.07); }
+  .qp-chain-job { padding-left: 26px; }
+  .qp-root-status { border-color: var(--red); color: var(--red); }
+  /* Cloud workers switch (card pq-3). */
+  .cw-buttons { display: flex; gap: 6px; margin: 6px 0; }
+  .cw-btn { min-width: 2.2rem; }
+  .cw-btn.cw-on { background: var(--green); color: #08120c; border-color: var(--green); font-weight: 600; }
   /* Edit: the button sits at the card's right edge; the form (title input +
      text area) replaces the card's content while it is open. */
   .qjob-edit {
@@ -734,6 +782,123 @@
   <div id="workers-section" hx-get="/html/workers" hx-trigger="load, every 15s" hx-swap="innerHTML">
     <div class="section"><div class="section-title">Workers</div><div class="empty-state">Loading&hellip;</div></div>
   </div>
+  <!-- Local workers (card lw-5): the local_workers setting as a switch, and
+       the Local throughput panel that says whether raising it pays. The
+       switch drives itself (it POSTs /api/local-workers) and lives in the
+       static shell, so no refresh wipes a click; the panel below refreshes
+       on its own timer. -->
+  <div class="section" id="local-workers">
+    <div class="section-title">Local workers</div>
+    <p class="subtitle">How many local (brain) rounds run at once. Lowering it never stops a running round &mdash; nothing new starts until the count is under the cap. The auto guard (<code>local_workers_guard</code>) puts it back to 1 when two rounds together do no more work than one; it never raises it &mdash; that is this switch.</p>
+    <div id="lw-switch"><div class="empty-state">Loading&hellip;</div></div>
+    <div id="lw-status" class="msg-status"></div>
+  </div>
+  <div id="local-throughput-section" hx-get="/html/local-throughput" hx-trigger="load, every 30s" hx-swap="innerHTML">
+    <div class="section"><div class="section-title">Local throughput</div><div class="empty-state">Loading&hellip;</div></div>
+  </div>
+  <script>
+  (function () {
+    var box = document.getElementById('lw-switch');
+    var status = document.getElementById('lw-status');
+    function load() {
+      fetch('/api/local-workers').then(function (r) {
+        if (!r.ok) { throw new Error('HTTP ' + r.status); }
+        return r.json();
+      }).then(render).catch(function (e) {
+        box.innerHTML = '<div class="empty-state">unavailable: ' + e.message + '</div>';
+      });
+    }
+    function render(d) {
+      var max = d.max_slots > 0 ? d.max_slots : 8;
+      var html = '<div class="lw-buttons">';
+      for (var i = 1; ; i++) {
+        if (i > max) { break; }
+        var on = (i === d.workers);
+        html += '<button class="btn lw-btn' + (on ? ' lw-on' : '') + '" data-n="' + i + '"' +
+          (on ? ' disabled title="current"' : '') + '>' + i + '</button>';
+        if (i === max) { break; }
+      }
+      html += '</div><div class="lw-now">' + d.running + ' running now &middot; ' +
+        d.workers + ' allowed';
+      if (d.pool_ok) {
+        html += ' &middot; ' + d.free + ' of ' + d.max_slots + ' build slots free';
+      } else {
+        html += ' &middot; build-slot count unknown (resourced not answering)';
+      }
+      html += '</div>';
+      box.innerHTML = html;
+      var btns = box.querySelectorAll('button[data-n]');
+      for (var k = 0; k < btns.length; k++) {
+        btns[k].onclick = function () { set(this.getAttribute('data-n')); };
+      }
+    }
+    function set(n) {
+      status.textContent = 'setting ' + n + '\u2026';
+      fetch('/api/local-workers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workers: parseInt(n, 10) })
+      }).then(function (r) {
+        if (!r.ok) { return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); }); }
+        return r.json();
+      }).then(function (d) {
+        status.textContent = 'local_workers = ' + d.workers;
+        render(d);
+      }).catch(function (e) { status.textContent = 'failed: ' + e.message; });
+    }
+    load();
+    setInterval(load, 15000);
+  })();
+  </script>
+  <!-- Cloud workers (card pq-3): the cloud_workers setting (pq-1) as a
+       switch — how many cloud (API) rounds run at once, each in its own
+       worktree. It drives itself (the buttons POST /api/cloud-workers)
+       and lives in the static shell, so no refresh wipes a click; the
+       local switch (lw-5) sits beside it. -->
+  <div class="section" id="cloud-workers">
+    <div class="section-title">Cloud workers</div>
+    <p class="subtitle">How many cloud (API) rounds run at once &mdash; each in its own worktree (<code>~/ai-agent-build-cloud-&lt;n&gt;</code>). Lowering the count stops nothing: a worker above the cap exits after its round. Jobs tagged <code>needs-brain</code> still wait for the brain to themselves.</p>
+    <div id="cw-switch"><div class="empty-state">Loading&hellip;</div></div>
+    <div id="cw-status" class="msg-status"></div>
+  </div>
+  <script>
+  (function () {
+    var box = document.getElementById('cw-switch');
+    var status = document.getElementById('cw-status');
+    if (!box) return;
+    function load() {
+      fetch('/api/cloud-workers').then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      }).then(function (d) {
+        var html = '<div class="cw-buttons">';
+        for (var n = 1; n <= 6; n++) {
+          html += '<button class="btn cw-btn' + (n === d.workers ? ' cw-on' : '') + '" data-n="' + n + '" title="' + n + ' parallel cloud rounds">' + n + '</button>';
+        }
+        html += '</div>';
+        box.innerHTML = html;
+        var btns = box.querySelectorAll('.cw-btn');
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].addEventListener('click', function () { set(this.getAttribute('data-n')); });
+        }
+      }).catch(function () { box.innerHTML = '<div class="empty-state">Could not load the cloud worker count.</div>'; });
+    }
+    function set(n) {
+      fetch('/api/cloud-workers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workers: parseInt(n, 10) })
+      }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      }).then(function (d) {
+        status.textContent = 'Cloud workers: ' + d.workers;
+        load();
+      }).catch(function (e) { status.textContent = 'Failed: ' + e.message; });
+    }
+    load();
+  })();
+  </script>
   <!-- Plans: upload a plan file (md or anything else). The dashboard saves it
        and enqueues a ready plan job; the worker's round for that job reads the
        plan and creates all the jobs around it. Lives in the static shell so a

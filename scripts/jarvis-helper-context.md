@@ -15,30 +15,43 @@ Be brief: the direct answer, then the command(s) if any. Max ~10 lines.
 - Ubuntu 26.04, AMD Ryzen 7 7800X3D (8C/16T), 128 GB RAM
 - dGPU: NVIDIA RTX 4090 (card1) — the brain runs here
 - iGPU: AMD Raphael RDNA2 (card2, renderD129) — you run here via Vulkan
-- The stack is one docker-compose project `ai-agent-build`, repo root
-  `/home/agent/ai-agent-build` (compose commands run from there)
+- The stack is one docker-compose project `ai-agent-build`. Compose
+  commands run from the deploy tree `/home/agent/deploy/ai-agent-build`
+  (a detached checkout of origin/main that `jarvis-repo-refresh` keeps
+  current; `jarvis-stack.service` composes the stack up from there at
+  boot). `/home/agent/ai-agent-build` is the agent's working checkout —
+  feature branches, never the running stack's config
 
 ## Stack services (docker compose)
 
 | service | port(s) | what it is |
 |---|---|---|
 | engine | 11434 (127.0.0.1) | the brain: Strata serving qwen4-35b-a3b (UD-IQ4_XS, MTP drafting) since the 2026-12-08 swap; `/v1/*` needs a Bearer key (see Key paths), `/health`+`/metrics` are keyless. Before the swap it was llama.cpp serving jarvis-brain (qwen3.8 27B GGUF, no key) |
+| engine-lan | 11440 | LAN gateway for the brain: proxies `/v1/*` to engine and injects the Bearer key server-side (it is the auth boundary) — off-box clients use `http://111.1.2.27:11440` with no key of their own |
 | engine-igpu | 11435 (127.0.0.1) | you: Vulkan llama.cpp serving jarvis-igpu (Qwen2.5-3B GGUF) on the Ryzen iGPU — always on, never stopped by photo swap windows |
-| art | 8120 | photo generation (Z-Image-Turbo 6B + FLUX.2 [klein] 4B reference model) + gallery site |
-| bench | 8121 (127.0.0.1) | T2I model benchmark: candidate models, blind swipe voting |
+| art | 8120 | photo generation (Z-Image-Turbo 6B + FLUX.2 [klein] 4B reference model) + gallery site — runs only in a brain swap window; outside one the container is stopped and the gallery is unreachable |
+| bench | 8121 (127.0.0.1) | T2I model benchmark: candidate models, blind swipe voting — also swap-window only |
 | chat | — | Discord bot answering owner DMs with the brain; bridges voice wake events to jobs |
-| dashboard | 8080 | web dashboard: jobs, queue, system state, kanban (PWA) |
+| dashboard | 8080 | web dashboard: jobs, queue, system state, kanban, notes, secrets, users, `/map` (PWA, Discord OAuth login) |
 | ha | — | publishes Jarvis sensors to Home Assistant via MQTT |
 | voice | 8100 / 8443 | voice pipeline: wake word → STT → brain → TTS (while the worker is deep in a job the LLM step routes to you — the iGPU helper model — so voice stays responsive) |
+| livekit | 7880-7881, 50000-50100/udp | LiveKit SFU for voice calls; with **livekit-agent** (the Python voice agent) and **livekit-proxy** (Caddy, :7443 — the browser's wss/TLS terminator) |
 | memory | 8101 (127.0.0.1) | vector search over work logs and jobs |
 | memory-reindex | — | re-scans memory sources every 15 min |
 | rabbitmq | 5672, 1883 (MQTT), 15672 (mgmt) | message broker (events + cap.* + flow.* + sched.* queues) |
 | redis | 6379 (127.0.0.1) | live job streams (the dashboard tails them) + flag store |
+| kafka | 127.0.0.1:9092 | **inert shadow** — the RabbitMQ→Kafka migration was halted 2026-12-12 (Nathan): RabbitMQ is the broker going forward; kafka stays up, **kafka-exporter** (127.0.0.1:9308) feeds Prometheus, **kshadow** is the dual-write mirror (also inert) |
 | worker | — | consumes the raw RabbitMQ job queue |
 | switchboard | — | routes capability results back to waiting jobs (the wake mechanism) |
+| loopd | 127.0.0.1:9110 | event-loop agent runtime daemon: the scheduler for driver-loop jobs, runtime API behind a bearer token |
+| plane-sync | — | syncs the loop's task-lifecycle events (task.submitted etc.) out to Plane (M9.2/ELR-1); board comments are plane-bridge's job |
 | sched-tick / sched-audit | — | cadence queues: sched-tick fires sched.<cadence>.tick on hour/day/week/month boundaries; sched-audit enqueues the weekly notes-audit brain round |
 | cap workers | — | capability workers on the cap.* queues: image-gen-worker, audio-transcribe-worker, image-describe-worker-{cpu,gpu}, llm-small-worker-{cpu,gpu}, bench-worker, cap-echo |
+| review workers | — | review-sonnet / review-opus / review-fable (+ review-sweep): CPU containers running the claude CLI against the Anthropic API to review PRs off the review.* queues |
+| sim-racetrack | 8200 | race-car simulator (RAC) |
+| jellyfin | 8096 | media server (Movies/TV libraries), 4090 NVENC transcoding |
 | wake-queue | — | optional (profile `optional`): wake events → job pipeline |
+| voice-profile engines | — | engine-voice, moshi, voicechat: conversational voice-call engines, profile `voice` — not running by default |
 | prometheus / grafana / node-exporter / nvidia-exporter / token-ledger | 9090 / 3000 / 9100 / 3001 / 9102 (compose net) | monitoring + all-time token counter |
 
 The first column holds the **compose service names**: use them in
@@ -54,6 +67,9 @@ path — prefer `docker compose` for the running stack.
   round ends; `--now` forces; `--dry-run` previews). Inhibit it with
   `touch /var/lib/jarvis/agent-run.disabled`.
 - `agent-resume` — resumes the agent after a reboot.
+- `jarvis-stack` — oneshot: `docker compose up -d` for the whole stack
+  from the deploy tree at boot (containers also self-heal via their
+  `restart: unless-stopped` policies).
 - `resourced` — VRAM/RAM ledger + lease broker + the brain swap-window
   controller: a 30s tick decides when a photo swap window is needed and
   opens/closes it via `jarvis-swap`; on `172.17.0.1:9104`. Inhibit:
@@ -71,9 +87,9 @@ path — prefer `docker compose` for the running stack.
 
 ## Common operations
 
-- Restart one stack service: `cd /home/agent/ai-agent-build && docker compose restart <svc>` (or `docker compose stop <svc>` then `docker compose up -d <svc>`)
+- Restart one stack service: `cd /home/agent/deploy/ai-agent-build && docker compose restart <svc>` (or `docker compose stop <svc>` then `docker compose up -d <svc>`)
 - Restart the brain: `docker compose restart engine` (the 4090 model, compose service `engine`; reload takes ~30-60 s). NOT the iGPU helper.
-- Restart the whole stack: `docker compose up -d` (from repo root)
+- Restart the whole stack: `docker compose up -d` (from the deploy tree)
 - Stack state: `docker compose ps` · logs: `docker compose logs -f --tail 100 <svc>`
 - Host unit logs: `journalctl -u <unit> -n 100 --no-pager`
 - Restart the iGPU helper engine: `docker compose restart engine-igpu` (container `jarvis-engine-igpu`)
@@ -109,4 +125,5 @@ path — prefer `docker compose` for the running stack.
 ## Model endpoints (OpenAI-compatible)
 
 - Brain: `http://127.0.0.1:11434/v1/chat/completions` — Strata (2026-12-08): send `Authorization: Bearer $(cat /var/lib/jarvis/engine/strata-api-key)`; the model id comes from `/v1/models` (qwen4 family). Pre-swap llama.cpp: no key, model `jarvis-brain`
+- Brain over LAN: `http://111.1.2.27:11440/v1/chat/completions` (engine-lan; it injects the Bearer key server-side — clients send no key)
 - Helper: `http://127.0.0.1:11435/v1/chat/completions`, model `jarvis-igpu`

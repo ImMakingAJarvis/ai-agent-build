@@ -21,20 +21,45 @@ produces. The agent searches it before grepping ("what did we do about
 X"); chat and voice use it for context; `jarvis-notes add` pushes notes in
 immediately.
 
+Two processes write this one database: this service (a note push, a
+`/reindex` call) and the `memory-reindex` container's 15-minute pass.
+They share the file on purpose — a note must be searchable in seconds,
+not after the next reindex — so the write path is built to wait out the
+other writer rather than to avoid it.
+
 ## Interfaces
 
 - `POST /search {query, k, source?}`, `POST /index`, `GET /stats`,
   `GET /health`.
+- `POST /index`, `/reindex` and `/purge` answer **503** (not 500) when the
+  write lock stays with the other writer past every retry; the body names
+  the lock, so the caller can push again.
 - CLI: `python3 scripts/memory_service.py --search "..." | --stats | --reindex`.
 
 ## Configuration
 
 - `MEMORY_HOST`, `MEMORY_PORT`. Code from `/opt/jarvis-memory` (ro).
+- Write-path constants live at the top of the script, not in the env:
+  `BUSY_TIMEOUT_MS` (15 s — how long sqlite waits for the lock),
+  `WRITE_RETRIES` / `RETRY_BACKOFF_S` (the retry ladder on top of that).
 - `systemd/jarvis-memory.service` is the legacy host unit (disabled).
 
 ## Data
 
-- `~/.local/share/jarvis/memory/memory.db` + the ONNX model.
+- `~/.local/share/jarvis/memory/memory.db` (+ `-wal`, `-shm`, WAL mode)
+  and the ONNX model. One bind-mounted copy, written by both containers.
+- **Write path** (`MemoryStore`): every connection sets
+  `busy_timeout`/`journal_mode=WAL`/`synchronous=NORMAL`; every write runs
+  under one in-process lock, is retried with backoff on
+  `OperationalError: database is locked` (rolling back first, and taking a
+  fresh connection after the first miss so a handle left stuck by another
+  process's write session heals itself). Chunk embeddings are computed
+  **before** the transaction opens — embedding inside it held the write
+  lock for seconds per doc.
+- The service keeps every chunk embedding in a numpy cache in RAM
+  (`_vec_cache`, ~1.2 GB RSS at 412 k chunks) and drops it on every write,
+  so the next `/search` re-reads the whole database. That is the process's
+  CPU after a burst of writes; it is not a stuck thread.
 
 ## Deploy
 
@@ -50,6 +75,11 @@ units, which would fight the containers for :8101.
 
     curl -s 127.0.0.1:8101/health
     curl -s -X POST 127.0.0.1:8101/search -H 'Content-Type: application/json' -d '{"query":"wake word latency","k":3}' | head -c 300
+    # write path (2026-12-13): must be 200, not 500
+    curl -s -X POST 127.0.0.1:8101/index -H 'Content-Type: application/json' \
+      -d '{"source":"repo-doc","path":"notes/agent/probe.md","title":"probe.md","text":"probe","meta":{}}'
+    jarvis-notes add system "probe"        # -> "graph: indexed N chunk(s)"
+    python3 scripts/test_memory_service_lock.py   # write-path tests, no model needed
 
 ## Failure modes
 
@@ -57,3 +87,12 @@ units, which would fight the containers for :8101.
   crash-looped it (2026-10-26).
 - Reindex prune compared the DB with itself, so stale docs were never
   dropped (fixed 2026-11-12, PR #247).
+- **`POST /index` 500 "database is locked"** (2026-12-13): no busy
+  timeout, no retry, and embeddings inside the write transaction, so a
+  note push collided with the reindexer and every push 500'd while
+  `/search` and `/stats` stayed healthy. Notes survived on disk and only
+  reached the graph at the next reindex. Fixed by the write path above;
+  `scripts/test_memory_service_lock.py` reproduces the old failures.
+- A long-lived connection can keep reporting "database is locked" after
+  another process's write session ends badly — a new connection writes
+  fine. The retry ladder takes a fresh connection for exactly this.

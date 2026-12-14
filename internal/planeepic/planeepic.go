@@ -91,6 +91,91 @@ func EnsureProject(ctx context.Context, c *plane.Client, name, identifier string
 	return p, nil
 }
 
+// IdentifierFor derives a project identifier from a title: the first
+// three alphanumeric characters, uppercased. Plane requires the
+// identifier at creation and rejects an empty one, so a title with no
+// letters falls back to "EP" — the caller disambiguates a collision.
+func IdentifierFor(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+			if b.Len() == 3 {
+				break
+			}
+		}
+	}
+	if b.Len() == 0 {
+		return "EP"
+	}
+	return strings.ToUpper(b.String())
+}
+
+// EnsureProjectFor finds the project for an epic — by name (sanitized,
+// case-insensitive) or by the wanted identifier — and creates it with a
+// free identifier when neither matches: the wanted one when it is free,
+// else that identifier with a numeric suffix (2..99).
+//
+// It is the mirror's entry point (internal/planesync, pf-5): the
+// identifier is decided here, once, against the live workspace, so a
+// re-run cannot create a second project for the same epic and a taken
+// identifier does not fail the sync.
+func EnsureProjectFor(ctx context.Context, c *plane.Client, name, want string) (*plane.Project, error) {
+	sanitized := SanitizeProjectName(name)
+	projects, err := c.ListProjects(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing projects: %w", err)
+	}
+	taken := make(map[string]bool, len(projects))
+	for i := range projects {
+		if strings.EqualFold(projects[i].Name, sanitized) {
+			return &projects[i], nil
+		}
+		if want != "" && strings.EqualFold(projects[i].Identifier, want) {
+			return &projects[i], nil
+		}
+		taken[strings.ToUpper(projects[i].Identifier)] = true
+	}
+	identifier := want
+	if identifier == "" {
+		identifier = IdentifierFor(name)
+	}
+	if !taken[strings.ToUpper(identifier)] {
+		return createProject(ctx, c, sanitized, identifier)
+	}
+	for n := 2; n < 100; n++ {
+		cand := fmt.Sprintf("%s%d", identifier, n)
+		if taken[strings.ToUpper(cand)] {
+			continue
+		}
+		return createProject(ctx, c, sanitized, cand)
+	}
+	return nil, fmt.Errorf("no free project identifier for %q", name)
+}
+
+func createProject(ctx context.Context, c *plane.Client, name, identifier string) (*plane.Project, error) {
+	p, err := c.CreateProject(ctx, name, identifier)
+	if err != nil {
+		return nil, fmt.Errorf("creating project %q (%s): %w", name, identifier, err)
+	}
+	return p, nil
+}
+
+// EnsureAllMembers adds every workspace member to the project as an
+// editor. It is the membership rule for a project the mirror scaffolds
+// (plane-epic create does the same for one it makes by hand).
+func EnsureAllMembers(ctx context.Context, c *plane.Client, projectID string) (added, skipped []string, err error) {
+	wsMembers, err := c.ListWorkspaceMembers(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listing workspace members: %w", err)
+	}
+	emails := make([]string, 0, len(wsMembers))
+	for _, m := range wsMembers {
+		emails = append(emails, m.Email)
+	}
+	return EnsureMembers(ctx, c, projectID, emails)
+}
+
 // EnsureBoard gives the project the standard board: the standard states
 // and the epic label. Idempotent — existing states and labels (matched
 // by name, case-insensitively) are left alone. It also prunes the extra

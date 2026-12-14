@@ -106,6 +106,7 @@ type moeOllama struct {
 // moeBench is everything the /benchmarks page renders.
 type moeBench struct {
 	Tiles   [][2]string
+	Runs    []benchRunRow // live bench-worker results (see benchruns.go)
 	Ollama  moeOllama
 	Qwen    moeModel
 	Glm     moeModel
@@ -393,11 +394,15 @@ func moeBenchData() moeBench {
 	}
 }
 
-// handleMoeBenchPage serves GET /benchmarks: the full MoE benchmark report,
-// rendered from fixed data (no I/O) into the "moebench" template.
+// handleMoeBenchPage serves GET /benchmarks: the full MoE benchmark report
+// (fixed data transcribed from docs/moe-benchmark.md and docs/benchmarks/)
+// plus the live "Recent bench.run results" section — a bounded scan of the
+// bench-worker artifact index.json files under benchArtifactsDir().
 func (s *Server) handleMoeBenchPage(w http.ResponseWriter, r *http.Request) {
+	data := moeBenchData()
+	data.Runs = loadBenchRuns(benchArtifactsDir(), 12)
 	var buf bytes.Buffer
-	if err := s.tmpl.ExecuteTemplate(&buf, "moebench", moeBenchData()); err != nil {
+	if err := s.tmpl.ExecuteTemplate(&buf, "moebench", data); err != nil {
 		http.Error(w, "render error", http.StatusInternalServerError)
 		return
 	}

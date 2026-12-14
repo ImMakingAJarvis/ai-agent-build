@@ -46,6 +46,19 @@ type Job struct {
 	// (re-plan feedback, B5). The bridge strips the bot's own comments;
 	// empty for plan_epic jobs.
 	Comments []string `json:"comments,omitempty"`
+
+	// StoreID is the internal job id of this plan run (pf-5): the job is
+	// in the store under this id, and its task jobs are named from it
+	// (<StoreID>-t<n>). The worker sets it from the queue message, so the
+	// deliverer never has to guess.
+	StoreID string `json:"store_id,omitempty"`
+	// EpicJob is the internal job id of the epic record this plan belongs
+	// to (pf-5, the dashboard's upload path): the task jobs are its
+	// children in the store, and their Plane items hang off the epic item
+	// mirrored for that record. Empty on the board path, where the epic
+	// exists only as a Plane work item (Item.ID) — the tasks' items are
+	// then parented to it directly.
+	EpicJob string `json:"epic_job,omitempty"`
 }
 
 // Board identifies the Plane board the epic lives on.
