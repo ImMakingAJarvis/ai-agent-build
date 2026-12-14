@@ -133,9 +133,10 @@ slows to a 30-second poll and keeps going. Nathan reads all of it with
   plan, summary, PR link, cost, status history and attachments. The raw
   round stream is kept *apart* from the job store as a compressed debug
   log under a retention rule, linked from the job (one click on the job
-  page), never read to run a job. Trimming is mechanical code, not a
-  model round: drop the per-token stream events, thinking blocks and
-  repeated tool output. See card pgq-28.
+  page), never read to run a job. What is worth keeping is picked by the
+  model that did the work: each round ends by writing a short
+  `job-notes.md`, attached to the job. No backfill of old transcripts.
+  See card pgq-28.
 
 ## Design
 
@@ -426,7 +427,8 @@ How it fits what exists:
 | settings/cloud_workers, per_epic_parallel, served.json, band_order.json | `store_settings` | the picker on any node needs them |
 | `settings/jobs_backend.json` | file | read before the database is open |
 | output.txt, plan.md | `job_files` | small, and part of what the job leaves behind (Nathan: every document a job needs is attached to it) |
-| transcript.txt | trimmed + compressed debug log outside the store, path in `jobs.transcript_ref` (pgq-28) | debug only (18 GB raw, mostly per-token stream events); never read to run a job |
+| job-notes.md (new) | `job_files` | the round's own short notes: decisions, discoveries, what is left (pgq-28) |
+| transcript.txt | compressed debug log outside the store, path in `jobs.transcript_ref`, 30-day retention (pgq-28) | debug only; never read to run a job |
 | power.json, messages.jsonl, events.jsonl, ops/, approvals/ | files in `jobs/<id>/` on the box | loopd's own files; shipping a remote runner's transcript to the box is the M1 plan's |
 | errq/, photos/, inbox/, suspended-models/, runtime.hold, loop.lock, brain-hold | files on the box | box-local coordination, unchanged |
 
@@ -2206,28 +2208,38 @@ Check, from the box, through the LAN address, as a node:
 The first line of the PR body is `NOT VERIFIED LIVE: from a second
 machine — runs when the M1 plan's runner connects`.
 
-### pgq-28 — transcripts out of the job store: trim, compress, retain (driver: local)
+### pgq-28 — job notes written by the round; transcripts kept apart (driver: local)
 
-Transcripts are debug logs (see Decided). No model is involved.
+The round that did the work writes the notes worth keeping. It already
+holds the whole context, so this is a few hundred tokens at the end of the
+round, not a second model reading the transcript. Nothing mechanical
+tries to guess what mattered, and the existing transcripts are left as
+they are (no backfill).
 
-- `internal/transcript`: `Trim(r io.Reader, w io.Writer)` keeps the final
-  assistant messages, tool calls and tool results (results cut to their
-  first and last 40 lines). It drops `stream_event` lines, thinking
-  blocks and system/hook noise. It writes JSON lines, zstd-compressed.
-- The runner writes the trimmed log to
-  `~/.local/share/jarvis/transcripts/<yyyy-mm>/<job>-<round>.jsonl.zst`
-  when a round ends, and records the path in `jobs.transcript_ref`. The
-  raw `transcript.txt` is kept for `TRANSCRIPT_RAW_DAYS` (default 7),
-  then deleted.
-- `jarvis-transcripts backfill` trims the existing 1,688 folders,
-  printing the bytes before and after, and is idempotent.
-- `jarvis-transcripts prune`, run nightly, deletes trimmed logs older
-  than `TRANSCRIPT_KEEP_DAYS` (default 90).
+- The round's closing instructions (prompts the runner adds to every
+  round) end with: write `job-notes.md`, at most 40 lines, covering:
+  - decisions and why;
+  - what was discovered that a future round needs;
+  - gotchas;
+  - what is left.
+
+  Anything a future engineer needs at the code goes in code comments, and
+  the change itself in the commit message and PR description. "Nothing
+  worth keeping" is a valid note.
+- The runner stores `job-notes.md` in `job_files` with the job (shown on
+  the job page, indexed by the vector graph). When a round leaves none,
+  it stores the round's final result text instead and logs that the
+  note was missing.
+- The raw transcript stays a debug log outside the job store: zstd-compressed
+  when the round ends, with its path in `jobs.transcript_ref` (a column
+  this card adds), deleted after `TRANSCRIPT_KEEP_DAYS` (default 30) by a
+  nightly prune. It is never read to run a job.
 - agent-cloud and agent-run stop sending the raw stream to their own
   logs (`r.Tee = os.Stdout`): only the `==>` lines go there.
-- Dashboard: the job page links "transcript" to the trimmed log.
-- Check: a test trims a recorded stream fixture to under 15% of its size
-  and keeps every tool call. `backfill` on the box reports its total.
+- Check:
+  - a fake round that writes `job-notes.md` gets it in `job_files`;
+  - one that writes none gets its result text and a log line;
+  - a live round's job page shows its notes and a transcript link.
 
 ## Not in this plan
 
