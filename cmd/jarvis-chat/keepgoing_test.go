@@ -33,7 +33,7 @@ func TestCutKeepGoing(t *testing.T) {
 		{"!keep_going on", true, true, true},
 		{"!keep_going off", false, true, true},
 		{"!keep_going ON", true, true, true}, // case-insensitive
-		{"!keep_going", false, false, true}, // the command, but no argument
+		{"!keep_going", false, false, true},  // the command, but no argument
 		{"!keep_going maybe", false, false, true},
 		{"!keep_going on extra", false, false, true},
 		{"!keep_goingx", false, false, false}, // word boundary required
@@ -90,7 +90,7 @@ func TestHandleKeepGoingOff(t *testing.T) {
 func TestHandleKeepGoingIndependentOfExecutionSwitches(t *testing.T) {
 	addr, mr := miniredisURL(t)
 	mr.Set(nobrakes.FullAutoKey, nobrakes.AutoModeOn) // full auto on already
-	mr.Set(nobrakes.AutoModeKey, nobrakes.AutoModeOn)  // nightly on already
+	mr.Set(nobrakes.AutoModeKey, nobrakes.AutoModeOn) // nightly on already
 	d := &testDiscord{}
 	handleKeepGoing(d, addr, "!keepgoing on")
 

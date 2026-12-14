@@ -15,6 +15,8 @@ depends_on:
     why: "capability catalog and mailbox peek for the round prompt"
   - to: memory
     why: "jarvis-notes pushes notes into the vector graph"
+  - to: resourced
+    why: "build-slot leases (device brain-slot) gate local rounds — card lw-4"
 ---
 
 ## Purpose
@@ -22,11 +24,13 @@ depends_on:
 `internal/agentjob` is the agent's job queue: one directory per job with
 `job.json` (spec) and `state.json` (status). `jarvis-jobs` is its CLI and
 the round runner: it builds the round prompt and runs the driver. Run
-order is grouped by epic (plan pq-2): the picker serves the group
-served least recently first, keeps at most `per_epic_parallel` (default
-2) of a group's jobs in flight, and within a group runs band
-(fix → build → background, re-orderable) → priority → age; priority
-still wins across groups. Jobs skipped for a down resource back off
+order is owner first, then epic (mu-8 × plan pq-2): within a band
+(fix → build → background, re-orderable) the picker serves the owner
+whose turn it is (least recently served), then inside that owner's work
+the epic group by effective priority (job priority + the owner's
+per-user bump) and least-recently-served; it keeps at most
+`per_epic_parallel` (default 2) of an epic's jobs in flight, and within a
+group runs priority → age. Jobs skipped for a down resource back off
 (`not_before`, 5m doubling to 30m). Photo-tagged jobs run as code
 (`jarvis-photo`), not as a model round. `next` holds think-tagged jobs while any job is stalled in
 `waiting` past its wake deadline (`Store.StalledWaiting`) — the loop
@@ -54,6 +58,14 @@ into memory.
   (card pq-1). `run -worker <n>` records the worker index in the job
   state (`lane` + `worker`); claims are atomic under the per-job store
   lock, so two cloud workers never run the same job.
+- `jarvis-jobs workers --lane local [N]`: read/set the `local_workers`
+  setting (default 1, clamped 1..build slots) — how many local rounds
+  agent-run runs at once (card lw-4). `next -lane local` hands a job
+  out only when fewer than `local_workers` local rounds run and a
+  build-slot lease is free (resourced device `brain-slot`); a denial
+  ("all build slots are leased") leaves the job ready. `run -lane local
+  -worker <n>` is the sidecar's round; `list running` shows each
+  round's `[slot N, M round(s) at start]`.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
@@ -69,6 +81,11 @@ into memory.
 
 - `JARVIS_DATA_DIR` (default `~/.local/share/jarvis`), `JARVIS_CONF`,
   `JARVIS_REDIS`, `RABBITMQ_URL`.
+- `JARVIS_USERS_FILE` and `SETTINGS_FILE` (mu-8) — the users store and
+  the settings document the fair-order lookup reads; defaults
+  `<data dir>/users.json` and `<data dir>/settings.json`. A load failure
+  of either never fails `List`: the order falls back to a uniform bump of
+  0 (the pre-mu-8 order).
 - `JARVIS_USER` — the identity this CLI runs as (mu-3); the owner a job
   added without `-owner` gets. Empty/unset: owner is `nathan`.
 - `LOOPD_URL` (default `http://127.0.0.1:9110`), `LOOPD_TOKEN_FILE` —
@@ -76,7 +93,9 @@ into memory.
   to loopd's cancel endpoint, with the bearer token read from that file
   when set (card ELR-114).
 - Round env it sets: `JARVIS_JOB_ID`, `JARVIS_REPLY_QUEUE`, `JARVIS_MODEL`,
-  plus the driver's own env (must not be dropped — PR #191). For the `igpu`
+  `JARVIS_USER` (the job's owner, resolved — mu-5; `jarvis-discord` in the
+  round routes through that user's own bot), plus the driver's own env
+  (must not be dropped — PR #191). For the `igpu`
   driver specifically: `ENGINE_URL` (the iGPU, :11435),
   `LOCAL_MODEL=jarvis-igpu`, `LOCAL_CONTEXT_TOKENS=32768`,
   `CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384`, and
@@ -93,13 +112,27 @@ into memory.
   transcript.txt, continuation.md/json, results.json, wake.json.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
-  (1..6, default 3) is the parallel-loop count for the cloud lane.
+  (1..6, default 3) is the parallel-loop count for the cloud lane;
+  `local_workers` (card lw-4, default 1, clamped 1..build slots) is the
+  concurrent local-round count.
+- Per-round slot record on the job state (card lw-4): `brain_lease`
+  (the resourced lease id), `slot` (the build slot number),
+  `rounds_at_start` (concurrent local rounds when the round started,
+  for lw-5's panel).
 - `settings/served.json` — last claim time per epic group (the
   round-robin clock, written by `Claim`/`ClaimLoop`; missing = every
   group never served). `settings/per_epic_parallel.json` — the per-group
   parallel cap (default 2; a missing or invalid file answers the
   default). Both are store-owned (plan pq-2), separate from the
   dashboard's `<dataDir>/settings.json`.
+- `settings/owners_served.json` — last claim time per owner (the owner
+  round-robin clock, written by the same claims as `served.json`;
+  mu-8 × pq-2).
+- `settings.json` (the dashboard's settings document, mu-8) — a `users`
+  map: per-user overrides `users.<id>.priority` (int) and
+  `users.<id>.can_preempt_gpu` (bool), edited from the dashboard's
+  /settings page (specs/dashboard.md). Override ids need not exist in
+  users.json — the two stores are independent.
 - `errq/<fix id>.json` — the error queue's record per fix job
   (fingerprint, every source that reported it, sources still waiting).
 
@@ -212,6 +245,34 @@ the whole State) and by any status change that replaces it (`requeue`,
 `wake`). An unparseable `not_before` is treated as passed — it never
 wedges the queue.
 
+## Fair scheduling (mu-8): owner first, then epic
+
+`Store.List` order (docs/multi-user.md §5): ready pinned jobs first (Pin
+ascending), then class band, then **owner round-robin** — within a band
+the owner whose most recent *started* job is oldest goes first; a
+never-started owner (zero time) sorts before every started one. The
+round-robin state is derived, not stored: `last_started` per owner is the
+max `state.json` `started_at` over ALL of that owner's jobs, any class or
+status, so it survives restarts with no migration. Then **effective
+priority** desc — the job's priority plus the owner's bump
+(`users.Effective − 50`; a member at the default changes nothing, the
+owner at 100 gets +50) — then age, then ID. A bump never crosses the
+band: the class rank is decided before any of this. The facts are
+recomputed per `List()` call (two tiny JSON files); a load failure falls
+back to no overrides and a uniform bump of 0, never an error.
+
+**Picker: owner first, then epic** (Nathan, 2026-12-14, PR #445). The
+picker is two-level. Candidate slots are (owner, epic group) pairs; across
+them the order is band → **owner turn** (the later of the owner's last
+claim, `settings/owners_served.json`, and its last start, oldest first;
+never served goes first) → effective priority → epic last-served. So
+users take turns first, and inside one user's work pq-2's epic
+round-robin and "priority wins across groups" still hold. Round-robin over
+epics alone would give a user with five live epics five times the share
+of a user with one. `per_epic_parallel` counts an epic's in-flight jobs
+across all owners; back-off is unchanged. The same order drives
+`ListReadyLoop`.
+
 ## Failure modes
 
 - Installed from a feature branch that predated `requeue -driver`; the
@@ -228,5 +289,9 @@ wedges the queue.
 - `stop`/`pause`/`restart` on a claimed or running loop job with loopd
   down exits 1 (loopd unreachable) — it does not fall back to a store
   write the loop would overwrite (card ELR-114).
-
+- A build-slot lease outlives a crashed round (owner gone): the
+  dispatcher recovers it on the next poll (`Store.StaleLeases` → release
+  via resourced, clear the record). resourced down or no brain-slot
+  pool: the cap still applies but the round runs without a lease
+  (fail-open — the queue never wedges on the broker).
 - **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.

@@ -9,6 +9,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // First-paint page size for unbounded dashboard lists.
@@ -168,16 +169,34 @@ type settingsPageData struct {
 	Fixers      []modelOption // error fixers (eq-2): executor models + cloud models
 	Efforts     []string      // settings.Efforts, in order
 	Current     settings.Settings
-	TagsText    string // Current.CloudTags joined with ", " for the text box
-	RegistryErr string // non-empty when the registry could not be read
-	LoadErr     string // non-empty when the settings file could not be parsed
+	TagsText    string            // Current.CloudTags joined with ", " for the text box
+	RegistryErr string            // non-empty when the registry could not be read
+	LoadErr     string            // non-empty when the settings file could not be parsed
+	Users       []settingsUserRow // mu-8: the per-user priority / GPU-preempt rows
+	UsersErr    string            // non-empty when users.json could not be read
+}
+
+// settingsUserRow is one row of the /settings per-user table (mu-8,
+// docs/multi-user.md §5): the record from users.json plus its effective
+// values. Priority holds the settings override when there is one (nil =
+// the input stays empty = "no override, role default") — the effective
+// value is shown as a hint either way.
+type settingsUserRow struct {
+	ID          string
+	DisplayName string
+	Role        string
+	Effective   int  // users.Effective's priority (the bump base)
+	CanPreempt  bool // users.Effective's GPU-preempt right
+	Priority    *int // the settings override, when set (nil = no override)
 }
 
 // handleSettingsPage renders GET /settings: the plan-flow defaults form
 // (pf-2). Saving posts the form to PUT /api/settings (pf-1), which
 // validates the document against the same registry. A broken registry or
 // a corrupt settings file does not take the page down: it renders with
-// a banner and whatever the other store still offers.
+// a banner and whatever the other store still offers. The per-user
+// section (mu-8) reads users.json the same way — a corrupt file renders
+// a banner and no rows.
 func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	data := settingsPageData{Efforts: settings.Efforts}
 	st, err := settings.Load(s.settingsPath)
@@ -197,6 +216,25 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		data.Clouds = cloudExecutorOptions(reg, st.CloudExecutor)
 		data.Fixers = fixerOptions(reg, st.ErrorFixer)
 	}
+
+	// mu-8: the per-user rows. A missing users.json yields the default
+	// owner (users.Load); a corrupt one is a banner, not a page failure.
+	if us, uerr := users.Load(s.usersPath); uerr != nil {
+		data.UsersErr = uerr.Error()
+	} else {
+		for _, u := range us {
+			row := settingsUserRow{ID: u.ID, DisplayName: u.DisplayName, Role: u.Role}
+			if row.DisplayName == "" {
+				row.DisplayName = u.ID
+			}
+			row.Effective, row.CanPreempt = users.Effective(u.ID, us, st.Users)
+			if ov, has := st.Users[u.ID]; has {
+				row.Priority = ov.Priority
+			}
+			data.Users = append(data.Users, row)
+		}
+	}
+
 	s.renderPage(w, "settings.html", data)
 }
 

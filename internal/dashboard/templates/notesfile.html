@@ -39,12 +39,24 @@
 {{template "topnav"}}
 <div class="wrap">
   <div class="meta"><a href="/notes">&laquo; All notes</a> &middot; {{ .RelPath }}
-    {{ if .Mod }} &middot; {{ .Mod }}{{ end }}
+    {{ if .Mod }} &middot; <span class="ts" data-ts="{{ .ModISO }}">{{ .Mod }}</span>{{ end }}
     {{ if .Size }} &middot; {{ .Size }} bytes{{ end }}
     &middot; <a href="{{ .Absolute }}">this link</a></div>
   {{ if .Err }}<div class="err">{{ .Err }}</div>{{ end }}
   <div class="doc">{{ .Body }}</div>
 </div>
+<script>
+// Show the note's time in the viewer's local timezone (standing rule: never
+// raw UTC). The server-side text stays as the no-JS fallback, labelled UTC.
+document.querySelectorAll('span.ts[data-ts]').forEach(function (el) {
+  var d = new Date(el.getAttribute('data-ts'));
+  if (isNaN(d.getTime())) return;
+  el.textContent = d.toLocaleString(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: '2-digit', minute: '2-digit'
+  });
+});
+</script>
 </body>
 </html>
 {{ end }}

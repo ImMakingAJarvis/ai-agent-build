@@ -110,8 +110,7 @@ func TestWorkersGrouping(t *testing.T) {
 	if len(r.Workers) != 5 {
 		t.Fatalf("workers = %d, want 5 (local igpu sonnet opus superagent): %+v", len(r.Workers), r.Workers)
 	}
-	if got := []string{r.Workers[0].Driver, r.Workers[1].Driver, r.Workers[2].Driver, r.Workers[3].Driver, r.Workers[4].Driver};
-		strings.Join(got, ",") != "local,igpu,sonnet,opus,superagent" {
+	if got := []string{r.Workers[0].Driver, r.Workers[1].Driver, r.Workers[2].Driver, r.Workers[3].Driver, r.Workers[4].Driver}; strings.Join(got, ",") != "local,igpu,sonnet,opus,superagent" {
 		t.Fatalf("worker order = %v, want local,igpu,sonnet,opus,superagent", got)
 	}
 
@@ -312,4 +311,47 @@ func ids(js []workerJob) []string {
 		out[i] = j.ID
 	}
 	return out
+}
+
+// TestWorkersUntitledJobIsVisible covers a job the store holds with no
+// title (a spawn_task child carries only its brief): the Workers panel must
+// still render a visible, identifiable link for it, not an empty anchor.
+func TestWorkersUntitledJobIsVisible(t *testing.T) {
+	s := newTestServer(t)
+	st, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "loopctl-1797064545-1-c1"
+	if _, err := st.Ingest(agentjob.Spec{ID: id, Class: agentjob.ClassBackground, Driver: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStatus(id, agentjob.State{Status: agentjob.Running, RanWith: "loop", StartedAt: "2026-12-13T00:49:41Z"}); err != nil {
+		t.Fatal(err)
+	}
+	h := s.routes()
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/workers", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/workers: %d %s", w.Code, w.Body.String())
+	}
+	lp := workerBy(getWorkers(t, s), "loop")
+	if lp == nil || len(lp.Running) != 1 {
+		t.Fatalf("loop worker is not running the untitled job: %+v", s)
+	}
+	if lp.Running[0].Title != id {
+		t.Errorf("title = %q, want the job id %q", lp.Running[0].Title, id)
+	}
+
+	// The rendered fragment carries the id as the link text, so the entry is
+	// visible where an empty title used to leave an invisible anchor.
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/html/workers", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /html/workers: %d %s", w.Code, w.Body.String())
+	}
+	if want := `title="` + id + `">` + id + "</a>"; !strings.Contains(w.Body.String(), want) {
+		t.Errorf("html/workers missing a visible link for the untitled job; want %q in:\n%s", want, w.Body.String())
+	}
 }
