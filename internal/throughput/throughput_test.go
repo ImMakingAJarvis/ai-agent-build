@@ -1,6 +1,10 @@
 package throughput
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -160,5 +164,71 @@ func TestBaselineNeedsMinSamples(t *testing.T) {
 	b = BaselineOf(rounds, fixedNow, 7*24*time.Hour, MinBaselineSamples)
 	if b.Samples != 4 {
 		t.Fatalf("samples = %d, want the stale round dropped", b.Samples)
+	}
+}
+
+// TestCollectSkipsRoundWithoutStart pins the improve-lw5 fix: a finished
+// local job whose store never recorded a started_at (a deploy or plan job,
+// say) has no window to attribute. Before the fix its wall was end minus
+// the zero time — an int64-max overflow — and its window overlapped every
+// other round, so the concurrency count and the 1-vs-2 split came out
+// nonsense (every round "parallel", jobs/hour absurd).
+func TestCollectSkipsRoundWithoutStart(t *testing.T) {
+	st, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := fixedNow.Add(-2 * time.Hour)
+	writeRound(t, st, "ok-1", "local", agentjob.Done, base, base.Add(10*time.Minute), nil)
+	if _, err := st.Ingest(agentjob.Spec{ID: "nostart-1", Title: "nostart-1", Driver: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	err = st.SetStatus("nostart-1", agentjob.State{
+		Status:     agentjob.Done,
+		RanWith:    "local",
+		FinishedAt: base.Add(30 * time.Minute).UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rounds, err := Collect(st, fixedNow.Add(-24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rounds) != 1 || rounds[0].ID != "ok-1" {
+		ids := make([]string, len(rounds))
+		for i, r := range rounds {
+			ids[i] = r.ID
+		}
+		t.Fatalf("rounds = %v, want [ok-1]", ids)
+	}
+}
+
+// TestEngineWindowAsksForJSON pins the improve-lw5 fix: Strata
+// content-negotiates /metrics — an openmetrics/text Accept gets the
+// Prometheus "#" stream, which fails to JSON-decode and silently zeroes
+// every round's tok/s (engine_ok=false everywhere, the note reads
+// "invalid character '#'"). The scrape must ask for JSON.
+func TestEngineWindowAsksForJSON(t *testing.T) {
+	var gotAccept string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAccept = r.Header.Get("Accept")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"requests":[{"time":1797244092.4,"prompt_tokens":58061,"output_tokens":1614,"decode_ms":5979.3}],"totals":{"since":1797128382}}`)
+	}))
+	defer srv.Close()
+	e := &Engine{URL: srv.URL, KeyFile: "/nonexistent-key-file"}
+	win, err := e.Window(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAccept != "application/json" {
+		t.Fatalf("Accept = %q, want application/json", gotAccept)
+	}
+	if len(win.Requests) != 1 || win.Requests[0].OutputTokens != 1614 || win.Requests[0].DecodeMS != 5979.3 {
+		t.Fatalf("requests = %+v", win.Requests)
+	}
+	if win.Since.IsZero() {
+		t.Fatal("since = zero, want the engine's totals.since")
 	}
 }

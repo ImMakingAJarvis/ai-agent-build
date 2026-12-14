@@ -72,8 +72,10 @@ type Round struct {
 }
 
 // Collect lists the local rounds that finished at or after `since`, oldest
-// first. A round with no finished_at (killed, or still winding down) is
-// skipped: without an end there is no window to attribute.
+// first. A round with no finished_at (killed, or still winding down) or no
+// started_at (a job whose store never recorded one: its wall would be
+// meaningless and its window would overlap every other round's) is
+// skipped — without both ends there is no window to attribute.
 func Collect(st *agentjob.Store, since time.Time) ([]Round, error) {
 	jobs, err := st.List()
 	if err != nil {
@@ -86,7 +88,7 @@ func Collect(st *agentjob.Store, since time.Time) ([]Round, error) {
 		}
 		start, err1 := parseTime(j.State.StartedAt)
 		end, err2 := parseTime(j.State.FinishedAt)
-		if err1 != nil || err2 != nil || end.IsZero() {
+		if err1 != nil || err2 != nil || start.IsZero() || end.IsZero() {
 			continue
 		}
 		if end.Before(since) {
@@ -244,7 +246,12 @@ func (e *Engine) Window(ctx context.Context) (MetricsWindow, error) {
 	if err != nil {
 		return MetricsWindow{}, err
 	}
-	req.Header.Set("Accept", "application/openmetrics-text")
+	// Strata content-negotiates /metrics: an openmetrics/text Accept gets
+	// the Prometheus rendering (a "#" comment stream that does not parse
+	// as JSON), while application/json — or no Accept at all — gets the
+	// JSON document this package decodes (requests[], totals). Pinning
+	// anything else silently zeroes every round's tok/s (improve-lw5).
+	req.Header.Set("Accept", "application/json")
 	if key, err := os.ReadFile(e.keyFile()); err == nil {
 		if k := strings.TrimSpace(string(key)); k != "" {
 			req.Header.Set("Authorization", "Bearer "+k)
