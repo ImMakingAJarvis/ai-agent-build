@@ -252,7 +252,11 @@ lowercase with every run of non-`[a-z0-9]` collapsed to `-`, and is
 implemented twice — `noteAnchor()` here and `note_anchor()` in the CLI —
 so change both together. Notes are never committed in a job PR, so a
 GitHub link is not an option; this is the only URL that resolves while a
-job is still running.
+job is still running. Note times (the index's "Updated" column, the
+file page's meta line) are emitted as an RFC3339 `data-ts` attribute and
+reformatted client-side into the viewer's local timezone (standing rule:
+never show raw UTC); the server-rendered text is a `… UTC`-labelled
+no-JS fallback.
 
 ## Data
 
