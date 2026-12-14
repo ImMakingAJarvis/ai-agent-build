@@ -22,7 +22,8 @@ the turn detector via turn_handling={"turn_detection": ...} (the bare
 turn_detection= kwarg is deprecated in this version); Agent takes
 instructions + tools; the worker entrypoint is cli.run_app(WorkerOptions(...))
 and `download-files` (turn-detector weights, silero is bundled) is a cli
-subcommand run at image build time.
+subcommand run at image build time (it exits via os._exit — see
+_download_files_and_exit).
 
 Env (compose `livekit-agent` service):
     LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET  (keys from local.env)
@@ -40,6 +41,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 
 import httpx
 from livekit.agents import (
@@ -202,5 +204,32 @@ async def entrypoint(ctx: JobContext):
     logger.info("agent started in room %s", ctx.room.name)
 
 
+def _download_files_and_exit() -> None:
+    """`download-files` (image build) without interpreter teardown.
+
+    Importing the plugins loads livekit.rtc's FFI library, whose tokio
+    runtime keeps worker threads that call back into Python. At normal exit
+    one of them can fire while the interpreter is finalizing; that panics
+    inside an extern "C" callback ("panic in a function that cannot unwind")
+    and aborts with exit 134 — after the weights are already on disk. It is
+    a race, so the build failed only now and then (deploy 74643f6..4711440).
+    Exit with os._exit once the files are written, skipping finalization.
+    """
+    code = 0
+    try:
+        cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint))
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except BaseException:
+        logger.exception("download-files failed")
+        code = 1
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["download-files"]:
+        _download_files_and_exit()
     cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint))
