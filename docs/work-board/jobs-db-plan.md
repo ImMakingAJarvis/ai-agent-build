@@ -125,6 +125,18 @@ slows to a 30-second poll and keeps going. Nathan reads all of it with
   NAS when it is mounted, else to local disk. Dumps are kept 14 days, and
   there is a restore drill.
 
+- **Transcripts are debug logs, not job data** (Nathan, 2026-12-13,
+  after the duplicate-opus-job incident). What a job leaves behind is
+  what an engineer leaves: the code (with comments where a decision is
+  not obvious), the commit message and PR description, and a board
+  comment when a future reader needs it. The job row keeps instructions,
+  plan, summary, PR link, cost, status history and attachments. The raw
+  round stream is kept *apart* from the job store as a compressed debug
+  log under a retention rule, linked from the job (one click on the job
+  page), never read to run a job. Trimming is mechanical code, not a
+  model round: drop the per-token stream events, thinking blocks and
+  repeated tool output. See card pgq-28.
+
 ## Design
 
 ### 1. Postgres is the source of truth and the ledger
@@ -413,7 +425,9 @@ How it fits what exists:
 | continuation.md/.json, results.json, wake.json | `job_files` | a round resumed on another node needs them |
 | settings/cloud_workers, per_epic_parallel, served.json, band_order.json | `store_settings` | the picker on any node needs them |
 | `settings/jobs_backend.json` | file | read before the database is open |
-| transcript.txt, output.txt, power.json, plan.md, messages.jsonl, events.jsonl, ops/, approvals/ | files in `jobs/<id>/` on the box | blobs (18 GB) and loopd's own files; shipping a remote runner's transcript to the box is the M1 plan's |
+| output.txt, plan.md | `job_files` | small, and part of what the job leaves behind (Nathan: every document a job needs is attached to it) |
+| transcript.txt | trimmed + compressed debug log outside the store, path in `jobs.transcript_ref` (pgq-28) | debug only (18 GB raw, mostly per-token stream events); never read to run a job |
+| power.json, messages.jsonl, events.jsonl, ops/, approvals/ | files in `jobs/<id>/` on the box | loopd's own files; shipping a remote runner's transcript to the box is the M1 plan's |
 | errq/, photos/, inbox/, suspended-models/, runtime.hold, loop.lock, brain-hold | files on the box | box-local coordination, unchanged |
 
 ### 6. Migration with no downtime
@@ -2191,6 +2205,29 @@ Check, from the box, through the LAN address, as a node:
 
 The first line of the PR body is `NOT VERIFIED LIVE: from a second
 machine — runs when the M1 plan's runner connects`.
+
+### pgq-28 — transcripts out of the job store: trim, compress, retain (driver: local)
+
+Transcripts are debug logs (see Decided). No model is involved.
+
+- `internal/transcript`: `Trim(r io.Reader, w io.Writer)` keeps the final
+  assistant messages, tool calls and tool results (results cut to their
+  first and last 40 lines). It drops `stream_event` lines, thinking
+  blocks and system/hook noise. It writes JSON lines, zstd-compressed.
+- The runner writes the trimmed log to
+  `~/.local/share/jarvis/transcripts/<yyyy-mm>/<job>-<round>.jsonl.zst`
+  when a round ends, and records the path in `jobs.transcript_ref`. The
+  raw `transcript.txt` is kept for `TRANSCRIPT_RAW_DAYS` (default 7),
+  then deleted.
+- `jarvis-transcripts backfill` trims the existing 1,688 folders,
+  printing the bytes before and after, and is idempotent.
+- `jarvis-transcripts prune`, run nightly, deletes trimmed logs older
+  than `TRANSCRIPT_KEEP_DAYS` (default 90).
+- agent-cloud and agent-run stop sending the raw stream to their own
+  logs (`r.Tee = os.Stdout`): only the `==>` lines go there.
+- Dashboard: the job page links "transcript" to the trimmed log.
+- Check: a test trims a recorded stream fixture to under 15% of its size
+  and keeps every tool call. `backfill` on the box reports its total.
 
 ## Not in this plan
 
