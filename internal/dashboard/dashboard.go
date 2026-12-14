@@ -254,13 +254,13 @@ type Server struct {
 	amqpURL      string
 	rabbitConn   *queue.Conn // persistent connection for peeking at pending jobs
 	rabbitMu     sync.Mutex  // guards rabbitConn (lazy reconnect replaces it)
-	authOn       bool // DASHBOARD_AUTH=on — Discord OAuth login (mu-9)
+	authOn       bool        // DASHBOARD_AUTH=on — Discord OAuth login (mu-9)
 	kanban       *kanbanState
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
 	// planEvents publishes a plan upload's events (pf-5). Nil = publish
 	// through RabbitMQ (serverEvents); the tests install a stub.
-	planEvents planEvents
+	planEvents   planEvents
 	secrets      *secretsState
 	users        *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState
@@ -400,18 +400,7 @@ func New() *Server {
 	redisClient := connectRedis()
 
 	// Pre-compile templates once at startup.
-	funcMap := template.FuncMap{
-		"statusClass":    StatusClass,
-		"formatDuration": FormatDuration,
-		"formatCost":     FormatCost,
-		"formatKwh":      FormatKwh,
-		"divCost":        DivCost,
-		"waitStatus":     waitStatus,
-		"slotRuntime":    SlotRuntime,
-		"jobPath":        JobPath,
-		"divGB":          DivGB,
-		"minus":          minusInt,
-	}
+	funcMap := jobLogFuncs()
 	tmpl, err := template.New("").Funcs(funcMap).ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dashboard: template parse error: %v\n", err)
