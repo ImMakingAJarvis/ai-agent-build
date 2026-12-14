@@ -93,7 +93,8 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   resumed / failed / timed out; read-only, from the job store and
   `<store>/errq/*.json` via `errq.List`; times rendered in the viewer's
   timezone; eq-4), `/improvements` (the improve-loop
-  proposal approval page — phase 2), `/notes` and `/notes/{path...}`
+  proposal approval page — phase 2; pile banner with pending count / oldest
+  wait / last decision, per-card age, stale flag past 48 h), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
   2026-12-09).
