@@ -634,6 +634,9 @@ func (s *Server) routes() http.Handler {
 	// The notes viewer: the agent's notes tree, readable and linkable, so a
 	// job can link its notes instead of saying "see notes".
 	mux.HandleFunc("GET /errors", s.handleErrorsPage)
+	// The failed band on the Queue page is a count; this is where the
+	// owner clicks it to see which jobs failed and why.
+	mux.HandleFunc("GET /failed", s.handleFailedPage)
 	mux.HandleFunc("GET /notes", s.notes.handleNotesIndex(s))
 	mux.HandleFunc("GET /notes/{path...}", s.notes.handleNotesFile(s))
 	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))

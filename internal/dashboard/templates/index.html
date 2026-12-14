@@ -222,6 +222,10 @@
   .jobcount-held b { color: var(--orange); }
   .jobcount-failed { border-color: var(--red); }
   .jobcount-failed b { color: var(--red); }
+  /* The failed chip links to /failed — keep the pill look, do not let the
+     anchor's own colour and underline take over. */
+  a.jobcount-failed { color: var(--muted); text-decoration: none; cursor: pointer; }
+  a.jobcount-failed:hover { color: var(--fg); border-color: var(--red); text-decoration: none; }
   .jobcount-done b { color: var(--green); }
   .jobcount-idle b { color: var(--muted); }
   .jobcount-total { margin-left: auto; border: none; background: none; }

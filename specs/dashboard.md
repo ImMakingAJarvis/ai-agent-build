@@ -94,7 +94,18 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   waiters, deadline — and the last 50 resolved with each waiter's outcome
   resumed / failed / timed out; read-only, from the job store and
   `<store>/errq/*.json` via `errq.List`; times rendered in the viewer's
-  timezone; eq-4), `/improvements` (the improve-loop
+  timezone; eq-4), `/failed` (the failed band on the Queue page is a
+  count with no way through it — this is where it goes: every job in the
+  agent store with status `failed`, newest `finished_at` first, capped at
+  50 rows, each with its id linked to `/jobs/{id}`, model, driver,
+  finished/duration, the recorded error, and a bounded tail of that
+  round's own output — the last 6 lines of ≤600 bytes of the job's
+  `output.txt`, falling back to `state.json`'s summary for jobs recorded
+  before that file existed. The header tallies how many failed jobs carry
+  only an exit status (`^exit status \d+$`), which is the triage question
+  this page answers. Read-only: it renders what the loop already wrote,
+  it does not change what a round records — see the improve proposal for
+  storing a stderr tail in `state.json`), `/improvements` (the improve-loop
   proposal approval page — phase 2), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
@@ -332,6 +343,11 @@ The login is off, so pages answer without credentials (200):
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
     # the Errors page (eq-4): 200, "Open (N)" heading, nav link present
     curl -s http://111.1.2.27:8080/errors | grep -o 'Open ([0-9]*)'
+    # the Failed jobs page: 200, the store's failed tally, and the Queue
+    # page's failed chip links to it
+    curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
+    curl -s http://111.1.2.27:8080/html/jobs-section \
+        | grep -o 'class="jobcount jobcount-failed" href="/failed"'
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200
