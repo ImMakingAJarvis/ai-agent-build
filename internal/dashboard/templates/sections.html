@@ -110,13 +110,17 @@
     {{- end }}
     {{- if .Waiting }}
     <div class="machine-card">
-      <div class="name">Waiting brain jobs</div>
+      <div class="name">Waiting jobs</div>
       <div class="meas-list">
         {{- range .Waiting }}
-        <div class="meas">{{ .ID }} · {{ if .WaitAge }}waited {{ .WaitAge }} · {{ end }}{{ if .WaitRemaining }}{{ .WaitRemaining }} · {{ end }}for {{ range $i, $c := .WaitOn }}{{ if $i }}, {{ end }}{{ $c }}{{ end }}</div>
+        {{- if .Overflow }}
+        <div class="meas meas-muted">{{ .ID }}</div>
+        {{- else }}
+        <div class="meas{{ if .Stale }} meas-stale{{ end }}" title="{{ .ID }}{{ with .Title }} — {{ . }}{{ end }}{{ with .Reason }} · waiting on {{ . }}{{ end }}{{ with .WaitNote }} · {{ . }}{{ end }}">{{ if .Stale }}&#9888; {{ end }}{{ .ID }} · waited {{ .WaitAge }} ·{{ if .WaitRemaining }}{{ .WaitRemaining }} · {{ end }}{{ if .Reason }}{{ .Reason }}{{ else }}yield{{ end }}{{ with .Driver }} ({{ . }}){{ end }} · for {{ range $i, $c := .WaitOn }}{{ if $i }}, {{ end }}{{ $c }}{{ end }}</div>
+        {{- end }}
         {{- end }}
       </div>
-      <div class="label">job · waited / wakes in · waiting on (corr id)</div>
+      <div class="label">oldest wait first · job · waited (~ = from the round's claim time, not the park time) · wakes in · wait reason (driver) · waiting on (corr id)</div>
     </div>
     {{- end }}
     <div class="machine-card">

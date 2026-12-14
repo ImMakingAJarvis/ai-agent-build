@@ -158,6 +158,10 @@
     word-break: break-all;
   }
   .meas-over { color: var(--red); }
+  /* A wait older than waitStaleAfter (48h): the band's rows that need a
+     look — parked on something that has not moved. */
+  .meas-stale { color: var(--red); }
+  .meas-muted { color: var(--muted); font-weight: 400; }
   .machine-link { color: var(--blue); text-decoration: none; }
   .machine-lastswap {
     color: var(--muted);
