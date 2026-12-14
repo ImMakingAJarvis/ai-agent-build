@@ -344,6 +344,50 @@ func TestProbeResourced(t *testing.T) {
 	}
 }
 
+// TestProbeResourcedQueued: the lease FIFO (/state "queued") rides the
+// lease card after each device's granted leases, marked with its wait
+// age — a worker queued for a grant that may never come (the brain holds
+// the GPU) is otherwise invisible while the queue depths read 0.
+func TestProbeResourcedQueued(t *testing.T) {
+	state := `{
+	  "leases": [
+	    {"holder":"brain","device":"gpu","vram_mb":24176,"since":"2026-12-14T03:25:15Z"},
+	    {"holder":"echo@cpu/cap-echo","capability":"echo","device":"cpu","vram_mb":0,"since":"2026-12-14T03:25:47Z"}
+	  ],
+	  "queued": [
+	    {"holder":"llm.small@gpu/llm-small-worker","capability":"llm.small","device":"gpu","vram_mb":5500,"queued_at":"2026-12-14T03:25:34Z"},
+	    {"holder":"image.describe@gpu/image-describe-worker","capability":"image.describe","device":"gpu","vram_mb":3244,"queued_at":"2026-12-14T03:25:47Z"}
+	  ],
+	  "window": {"open":false,"reason":"no queued GPU work"}
+	}`
+	res := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(state))
+	}))
+	defer res.Close()
+
+	s := &Server{resourcedURL: res.URL, httpClient: &http.Client{}}
+	p := s.probeResourced()
+	if p == nil {
+		t.Fatal("probeResourced = nil")
+	}
+	if len(p.Leases) != 2 || p.Leases[0].Device != "cpu" || p.Leases[1].Device != "gpu" {
+		t.Fatalf("leases = %+v, want cpu then gpu (alphabetical)", p.Leases)
+	}
+	gpu := p.Leases[1].Leases
+	if len(gpu) != 3 {
+		t.Fatalf("gpu leases = %+v, want brain + 2 queued", gpu)
+	}
+	if gpu[0].Holder != "brain" || !gpu[0].QueuedAt.IsZero() {
+		t.Errorf("gpu[0] = %+v, want the granted brain lease", gpu[0])
+	}
+	if gpu[1].Capability != "llm.small" || gpu[1].QueuedAt.IsZero() || gpu[1].QueuedFor == "" {
+		t.Errorf("gpu[1] = %+v, want a marked queued lease with a wait age", gpu[1])
+	}
+	if gpu[2].Capability != "image.describe" || gpu[2].QueuedAt.IsZero() {
+		t.Errorf("gpu[2] = %+v, want a marked queued lease", gpu[2])
+	}
+}
+
 // TestWaitingBrainJobs: only the waiting LOCAL jobs show, with their
 // wait age and what they wait on; a non-local driver and a ready job
 // are not brain waits.
