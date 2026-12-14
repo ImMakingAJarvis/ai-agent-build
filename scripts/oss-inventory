@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""oss-inventory — classify every spec into core / personal / external / dead.
+
+The open-source release inventory (osr-1, docs/work-board/oss-release-plan.md):
+walks specs/*.md (except README.md and _template.md), parses each spec's
+front matter and classifies it, first match wins:
+
+  1. dead      — status in DEAD_STATUSES, or the summary says "inert"
+  2. external  — group: external
+  3. personal  — a PERSONAL_HINTS word (whole word, case-insensitive)
+                 matches the id or the summary
+  4. core      — everything else
+
+The markdown report goes to <root>/docs/oss/inventory.md by default;
+--json prints the same data as JSON to stdout and writes no file.
+
+Read-only by design: it never writes outside --out, never runs git
+subcommands other than ls-files/log/grep/rev-parse (only rev-parse is used,
+for the report header), never touches remotes, never deletes or moves
+anything. Optional inputs degrade to a note in the report, never to a
+non-zero exit; only an unreadable input (missing root or specs/, or a spec
+file that cannot be read) fails.
+
+    python3 scripts/oss-inventory             # write docs/oss/inventory.md
+    python3 scripts/oss-inventory --json      # JSON on stdout, no file
+    python3 scripts/oss-inventory --root DIR --out FILE
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+
+# The repo this script lives in; main() chdirs here so it works from any cwd.
+REPO_ROOT = os.path.dirname(os.path.realpath(__file__)) + "/.."
+
+# Words that mark a spec as personal (Nathan's own services and hobbies).
+# Matched case-insensitively on whole words only, so 'share', 'chart' and
+# 'start' never trip the 'ha' / 'art' hints.
+PERSONAL_HINTS = ["jellyfin", "sim-racetrack", "home-assistant", "ha",
+                  "nas", "moshi", "art", "photo"]
+
+# Statuses that mean the spec is dead weight.
+DEAD_STATUSES = {"retired", "inert", "deprecated", "planned"}
+
+# Files in specs/ that are not services and get no row.
+SKIP_FILES = {"README.md", "_template.md"}
+
+KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$")
+DEP_RE = re.compile(r"^\s*-\s*to:\s*(.+?)\s*$")
+HINT_RES = {h: re.compile(r"(?i)\b" + re.escape(h) + r"\b") for h in PERSONAL_HINTS}
+
+# Report conventions.
+SUMMARY_MAX = 120
+EMPTY_CELL = "–"
+CLASS_ORDER = ("core", "personal", "external", "dead")
+
+
+def parse_front_matter(path):
+    """Parse a spec file's front matter into a dict; {} when there is none.
+
+    Strips a BOM and any CR, requires line 0 to be `---`, and reads up to
+    the closing `---`. A non-empty value is a scalar, or a list when it
+    looks like `[a, b]`; an empty value means block form — the following
+    indented / `-` lines are consumed, and for `depends_on` only the value
+    after `to:` of each `- to: x` line is harvested. All other nested keys
+    are ignored.
+    """
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    text = text.lstrip("\ufeff").replace("\r", "")
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        return {}
+    end = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            end = i
+            break
+    if end is None:
+        return {}
+    fm = {}
+    i = 1
+    while i < end:
+        m = KEY_RE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        key, val = m.group(1), m.group(2).strip()
+        if val:
+            if val.startswith("[") and val.endswith("]"):
+                inner = val[1:-1].strip()
+                fm[key] = [p.strip().strip("'\"") for p in inner.split(",")] if inner else []
+            else:
+                fm[key] = val
+            i += 1
+            continue
+        # Block form: consume the indented or dash-prefixed lines below.
+        j = i + 1
+        while j < end and lines[j].startswith((" ", "\t", "-")):
+            j += 1
+        if key == "depends_on":
+            deps = []
+            for block in lines[i + 1:j]:
+                dm = DEP_RE.match(block)
+                if dm:
+                    deps.append(dm.group(1).strip().strip("'\""))
+            fm[key] = deps
+        # Any other nested key is ignored.
+        i = j
+    return fm
+
+
+def classify(fm):
+    """Return (class, matched_hint, matched_on) for parsed front matter."""
+    status = str(fm.get("status", "")).strip().lower()
+    summary = str(fm.get("summary", ""))
+    group = str(fm.get("group", "")).strip().lower()
+    sid = str(fm.get("id", ""))
+    if status in DEAD_STATUSES or "inert" in summary.lower():
+        return "dead", None, None
+    if group == "external":
+        return "external", None, None
+    for hint in PERSONAL_HINTS:
+        if HINT_RES[hint].search(sid):
+            return "personal", hint, "id"
+        if HINT_RES[hint].search(summary):
+            return "personal", hint, "summary"
+    return "core", None, None
+
+
+def build(root):
+    """Collect (specs, counts, needs_human_call, notes, fatal) for a root."""
+    specs = []
+    notes = []
+    fatal = False
+    specs_dir = os.path.join(root, "specs")
+    try:
+        names = sorted(os.listdir(specs_dir))
+    except OSError as exc:
+        notes.append("could not read {}: {}".format(specs_dir, exc))
+        names = []
+        fatal = True
+    for name in names:
+        if not name.endswith(".md") or name in SKIP_FILES:
+            continue
+        path = os.path.join(specs_dir, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            fm = parse_front_matter(path)
+        except (OSError, UnicodeDecodeError) as exc:
+            notes.append("could not read {}: {}".format(path, exc))
+            fatal = True
+            continue
+        sid = str(fm.get("id", "")).strip() or os.path.splitext(name)[0]
+        cls, hint, on = classify(fm)
+        deps = fm.get("depends_on", [])
+        if not isinstance(deps, list):
+            deps = [deps] if deps else []
+        specs.append({
+            "id": sid,
+            "name": str(fm.get("name", "")).strip(),
+            "kind": str(fm.get("kind", "")).strip(),
+            "status": str(fm.get("status", "")).strip(),
+            "group": str(fm.get("group", "")).strip(),
+            "summary": str(fm.get("summary", "")).strip(),
+            "depends_on": deps,
+            "class": cls,
+            "matched_hint": hint,
+            "matched_on": on,
+        })
+    specs.sort(key=lambda s: s["id"])
+    counts = {c: 0 for c in CLASS_ORDER}
+    for s in specs:
+        counts[s["class"]] += 1
+    needs = [s["id"] for s in specs
+             if s["class"] == "personal" and s["matched_on"] == "summary"]
+    return specs, counts, needs, notes, fatal
+
+
+def git_short_rev(root):
+    """`git rev-parse --short HEAD` in root; None when git is unavailable."""
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                              cwd=root, capture_output=True, text=True,
+                              timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip() or None
+
+
+def cell(value):
+    """One markdown table cell: lists joined, empties as – , pipes escaped."""
+    if isinstance(value, list):
+        value = ", ".join(str(v) for v in value)
+    value = str(value).strip()
+    if not value:
+        return EMPTY_CELL
+    return value.replace("|", "\\|")
+
+
+def clip(summary):
+    if len(summary) > SUMMARY_MAX:
+        return summary[:SUMMARY_MAX] + "…"
+    return summary
+
+
+def render_markdown(specs, counts, needs, rev, notes):
+    date = datetime.date.today().isoformat()
+    out = ["Generated by scripts/oss-inventory on {} from {} — do not edit; "
+           "re-run the script.".format(date, rev or "unknown"), ""]
+    out.append("# Open-source inventory")
+    out.append("")
+    out.append("## Counts")
+    out.append("")
+    out.append("| class | count |")
+    out.append("| --- | --- |")
+    for cls in CLASS_ORDER:
+        out.append("| {} | {} |".format(cls, counts[cls]))
+    out.append("")
+    sections = (("core", "## Core"), ("personal", "## Personal"),
+                ("external", "## External"), ("dead", "## Dead"))
+    for cls, heading in sections:
+        out.append(heading)
+        out.append("")
+        out.append("| id | name | kind | summary | depends on |")
+        out.append("| --- | --- | --- | --- | --- |")
+        for s in sorted((s for s in specs if s["class"] == cls),
+                        key=lambda s: s["id"]):
+            row = [cell(s["id"]), cell(s["name"]), cell(s["kind"]),
+                   cell(clip(s["summary"])), cell(s["depends_on"])]
+            out.append("| {} |".format(" | ".join(row)))
+        out.append("")
+    out.append("## Needs a human call")
+    out.append("")
+    for s in specs:
+        if s["class"] == "personal" and s["matched_on"] == "summary":
+            first = s["summary"].split("\n")[0].strip()
+            out.append('- {} — matched "{}" in summary: {}'.format(
+                s["id"], s["matched_hint"], first))
+    out.append("")
+    for note in notes:
+        out.append("> Note: {}".format(note))
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="oss-inventory",
+        description="Classify every spec in specs/*.md into core / personal "
+                    "/ external / dead.")
+    parser.add_argument("--root", default=None,
+                        help="repo root (default: the repo this script lives in)")
+    parser.add_argument("--out", default=None,
+                        help="markdown report path "
+                             "(default: <root>/docs/oss/inventory.md)")
+    parser.add_argument("--json", action="store_true",
+                        help="print JSON to stdout and write no file")
+    args = parser.parse_args(argv)
+
+    orig_cwd = os.getcwd()
+    os.chdir(REPO_ROOT)
+    root = os.path.abspath(os.path.join(orig_cwd, args.root)) if args.root \
+        else os.path.abspath(REPO_ROOT)
+    out = os.path.abspath(os.path.join(orig_cwd, args.out)) if args.out \
+        else os.path.join(root, "docs", "oss", "inventory.md")
+
+    specs, counts, needs, notes, fatal = build(root)
+
+    if args.json:
+        print(json.dumps({"counts": counts, "specs": specs,
+                          "needs_human_call": needs}, indent=2))
+        return 1 if fatal else 0
+
+    rev = git_short_rev(root)
+    if rev is None:
+        notes.append("git rev-parse --short HEAD failed; the header shows "
+                     "'unknown'")
+    text = render_markdown(specs, counts, needs, rev, notes)
+    try:
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError as exc:
+        print("error: cannot write {}: {}".format(out, exc), file=sys.stderr)
+        return 1
+    return 1 if fatal else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
