@@ -258,3 +258,67 @@ func TestCloudWorkersSwitch(t *testing.T) {
 		t.Fatalf("rejected POST changed the count: %d", n)
 	}
 }
+
+// TestQueuePlanBlockedBranching covers the cascade shapes the linear test
+// does not: one root blocking several cards at the SAME depth (the
+// parallel-card case — a failed entry parks siblings, not just a chain),
+// the within-chain id tie-break that only decides when two entries share
+// a depth, the equal-size chain ordering (root id), and a skipped root.
+func TestQueuePlanBlockedBranching(t *testing.T) {
+	s := newTestServer(t)
+	st, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One failed root with a branching cascade: two depth-1 siblings
+	// (ingested out of id order — the tie-break must sort them, not keep
+	// ingest order) and one depth-2 grandchild behind a sibling.
+	ingestAgentJob(t, "qp-br-root", "build", 5, nil)
+	ingestAgentJob(t, "qp-br-zulu", "build", 5, []string{"qp-br-root"})
+	ingestAgentJob(t, "qp-br-alpha", "build", 5, []string{"qp-br-root"})
+	ingestAgentJob(t, "qp-br-deep", "build", 5, []string{"qp-br-zulu"})
+	if err := st.SetStatus("qp-br-root", agentjob.State{Status: agentjob.Failed}); err != nil {
+		t.Fatal(err)
+	}
+	// Two more one-job chains of equal size: a skipped root and a second
+	// failed root. Equal chain lengths fall through to the root-id
+	// tie-break, so qp-br-another must sort before qp-br-skip.
+	ingestAgentJob(t, "qp-br-skip", "build", 5, nil)
+	ingestAgentJob(t, "qp-br-only", "build", 5, []string{"qp-br-skip"})
+	ingestAgentJob(t, "qp-br-another", "build", 5, nil)
+	ingestAgentJob(t, "qp-br-solo", "build", 5, []string{"qp-br-another"})
+	if err := st.SetStatus("qp-br-skip", agentjob.State{Status: agentjob.Skipped}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStatus("qp-br-another", agentjob.State{Status: agentjob.Failed}); err != nil {
+		t.Fatal(err)
+	}
+
+	r := getQueuePlan(t, s)
+	if len(r.Blocked) != 3 {
+		t.Fatalf("blocked chains = %d: %+v", len(r.Blocked), r.Blocked)
+	}
+	// Biggest cascade first, then equal-size chains by root id.
+	wantRoots := []string{"qp-br-root", "qp-br-another", "qp-br-skip"}
+	for i, want := range wantRoots {
+		if r.Blocked[i].Root != want {
+			t.Errorf("chain %d root = %q, want %q", i, r.Blocked[i].Root, want)
+		}
+	}
+	ch := r.Blocked[0]
+	if ch.RootStatus != "failed" {
+		t.Errorf("root status = %q, want failed", ch.RootStatus)
+	}
+	// Depth first, then id: the siblings alpha < zulu at depth 1, the
+	// grandchild last at depth 2.
+	wantJobs := []string{"qp-br-alpha", "qp-br-zulu", "qp-br-deep"}
+	if got := planIDs(ch.Jobs); len(got) != 3 || got[0] != wantJobs[0] || got[1] != wantJobs[1] || got[2] != wantJobs[2] {
+		t.Errorf("branching chain jobs = %v, want %v", got, wantJobs)
+	}
+	if r.Blocked[2].RootStatus != "skipped" {
+		t.Errorf("skipped root status = %q", r.Blocked[2].RootStatus)
+	}
+	if len(r.Blocked[1].Jobs) != 1 || r.Blocked[1].Jobs[0].ID != "qp-br-solo" {
+		t.Errorf("qp-br-another chain wrong: %+v", r.Blocked[1].Jobs)
+	}
+}
