@@ -55,6 +55,7 @@ func jobLogFuncs() template.FuncMap {
 		"jobPath":        JobPath,
 		"divGB":          DivGB,
 		"minus":          minusInt,
+		"metricsURL":     metricsURL,
 	}
 }
 

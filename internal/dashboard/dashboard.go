@@ -316,6 +316,17 @@ type Server struct {
 	recentAt    time.Time
 }
 
+// metricsURL is the Grafana URL the shared nav's "Metrics" link points
+// at — the Home AI GPU / CPU / memory / model dashboard on :3000. The
+// LAN address by default (standing rule: never localhost in anything
+// user-visible); JARVIS_GRAFANA_URL overrides it.
+func metricsURL() string {
+	if u := strings.TrimSpace(os.Getenv("JARVIS_GRAFANA_URL")); u != "" {
+		return u
+	}
+	return "http://111.1.2.27:3000/d/home-ai-dashboard"
+}
+
 // New creates a dashboard server.
 func New() *Server {
 	addr := os.Getenv("DASHBOARD_ADDR")
@@ -399,20 +410,10 @@ func New() *Server {
 	// live view falls back to tailing the transcript file.
 	redisClient := connectRedis()
 
-	// Pre-compile templates once at startup.
-	funcMap := template.FuncMap{
-		"statusClass":    StatusClass,
-		"formatDuration": FormatDuration,
-		"formatCost":     FormatCost,
-		"formatKwh":      FormatKwh,
-		"divCost":        DivCost,
-		"waitStatus":     waitStatus,
-		"slotRuntime":    SlotRuntime,
-		"jobPath":        JobPath,
-		"divGB":          DivGB,
-		"minus":          minusInt,
-	}
-	tmpl, err := template.New("").Funcs(funcMap).ParseFS(templatesFS, "templates/*.html")
+	// Pre-compile templates once at startup, with the same function map
+	// the package tests parse them with (jobLogFuncs) so a template that
+	// works in a test cannot fail here for a missing func.
+	tmpl, err := template.New("").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dashboard: template parse error: %v\n", err)
 		os.Exit(1)
