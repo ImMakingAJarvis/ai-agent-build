@@ -148,7 +148,7 @@ worker_loop() {
     next=$(jarvis-jobs next -lane cloud 2>/dev/null) || { idle "no ready cloud job"; continue; }
     job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
     d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p')
-    [[ "$d" =~ ^(sonnet|opus)$ ]] || d=sonnet
+    [[ "$d" =~ ^(haiku|sonnet|opus)$ ]] || d=sonnet
 
     if ! prepare_checkout "$n"; then idle "worker $n could not prepare $wt" 60; continue; fi
     idle_note=""

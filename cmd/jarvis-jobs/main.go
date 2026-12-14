@@ -177,7 +177,7 @@ func main() {
 		// this line (see `fullauto` above).
 		driver := j.Driver
 		switch driver {
-		case "local", "igpu", "sonnet", "opus", "superagent":
+		case "local", "igpu", "haiku", "sonnet", "opus", "superagent":
 		default:
 			driver = "local"
 		}

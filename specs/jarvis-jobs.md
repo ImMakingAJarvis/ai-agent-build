@@ -169,16 +169,24 @@ superagent jobs are unaffected (card ELR-117, M4.5b).
 A library over this store; no process of its own yet (the callers that
 file reports and run `Resolve`/`Sweep` are later cards). `errq.Submit`
 ingests `fix-<source>-<n>` (class fix, driver from the `error_fixer`
-setting, tag `error-fix`) and parks the failed job with
+setting, tag `error-fix`, `max_minutes` 60) and parks the failed job with
 `Store.ParkWaiting` (WaitReason `error-fix:<fix id>`, deadline
 `error_wait_minutes`). `Resolve` returns waiters to ready
-(`Store.Unpark`) when the fix is done, or fails them with the fixer's
-note; `Sweep` fails waiters past the deadline. Loop guards: an
+(`Store.Unpark`) when the fix is done. **Fixer ladder** (2026-12-13):
+`local → haiku → sonnet → opus`; `error_fixer` picks the starting rung
+(default the local brain). A fix job that fails, is killed at its
+60-minute time budget (`Spec.MaxMinutes`, enforced by the runner), or
+ends with a line starting `ESCALATE:` hands the problem to the next
+rung: a new `fix-<source>-<n>` on that driver carrying the failed
+attempt's notes, the waiters moved onto it (`Store.RepointWaiting`, a
+fresh `error_wait_minutes` wait). Only a failure on the top rung (opus),
+or a billing refusal on a paid rung (`errq.IsBilling`), fails the waiters
+with the fixer's note. `Sweep` fails waiters past the deadline. Loop guards: an
 `error-fix` job never reports; one fix per source job and fingerprint; a
 fingerprint seen again within 1 h attaches to the open fix. Report text
 is redacted (Authorization, bearer tokens, key/token/password values).
 Owner notices (eq-4): `Submit` sends `jarvis-discord notify` "error in
-<job>: <first line> — Opus is on it (fix-…), <job> waits up to 2 h" (or
+<job>: <first line> — Local is on it (fix-…), <job> waits up to 2 h" (or
 "same error already being fixed" when it attaches); `Resolve`/`Sweep` send
 one notice per waiter — resumed, fix failed, or timed out. `Record.Outcomes`
 keeps how each waiter ended, for the dashboard `/errors` page. The notice

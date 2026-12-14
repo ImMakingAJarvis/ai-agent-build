@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -170,6 +171,19 @@ func readRestartSignal(path string) string {
 	return strings.TrimSpace(string(b))
 }
 
+// ErrTimeBudget prefixes the error of a round killed at its time budget.
+const ErrTimeBudget = "time budget used up"
+
+// IsPaidDriver reports whether driver runs on the paid Anthropic API (the
+// claude binary, the cloud lane) rather than on this machine.
+func IsPaidDriver(driver string) bool {
+	switch driver {
+	case "haiku", "sonnet", "opus":
+		return true
+	}
+	return false
+}
+
 // ModelFor names the model a driver uses.
 func ModelFor(driver string) string {
 	if driver == "sonnet" {
@@ -177,6 +191,14 @@ func ModelFor(driver string) string {
 			return m
 		}
 		return "sonnet"
+	}
+	if driver == "haiku" {
+		// The cheapest paid tier: the error queue's second rung
+		// (local → haiku → sonnet → opus, internal/errq ladder).
+		if m := os.Getenv("AGENT_HAIKU_MODEL"); m != "" {
+			return m
+		}
+		return "haiku"
 	}
 	if driver == "opus" {
 		if m := os.Getenv("AGENT_OPUS_MODEL"); m != "" {
@@ -238,7 +260,7 @@ func defaultCommand(driver, prompt, effort string) *exec.Cmd {
 	}
 	bin := "agent-local"
 	args := []string{"--dangerously-skip-permissions"}
-	if driver == "sonnet" || driver == "opus" {
+	if IsPaidDriver(driver) {
 		// The paid API drivers run the claude binary pinned to their model
 		// (sonnet, or opus for the harder rounds the local model can't handle).
 		bin = "claude"
@@ -392,6 +414,8 @@ func MailboxIdentityFor(driver string) string {
 		return "igpu-helper"
 	case "sonnet":
 		return "sonnet"
+	case "haiku":
+		return "haiku"
 	case "opus":
 		return "planner"
 	default:
@@ -919,9 +943,24 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if r.SignalFile != "" || r.RestartSignalFile != "" || r.StopSignalFile != "" {
 		go r.signalWatcher(j.ID, cmd)
 	}
+	// Time budget (Spec.MaxMinutes): kill a round that outlives it. The
+	// error queue relies on this to move a stuck fixer up its ladder.
+	var overBudget atomic.Bool
+	if j.MaxMinutes > 0 {
+		t := time.AfterFunc(time.Duration(j.MaxMinutes)*time.Minute, func() {
+			overBudget.Store(true)
+			if cmd.Process != nil {
+				cmd.Process.Kill()
+			}
+		})
+		defer t.Stop()
+	}
 	runErr := cmd.Wait()
 	if ctx.Err() != nil && runErr == nil {
 		runErr = ctx.Err()
+	}
+	if overBudget.Load() {
+		runErr = fmt.Errorf("%s: %d min", ErrTimeBudget, j.MaxMinutes)
 	}
 	out := buf.String()
 	// A !fixnow preemption cut this round off: save what it was working on

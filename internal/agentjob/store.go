@@ -96,7 +96,7 @@ type Spec struct {
 	Doc             string    `json:"doc,omitempty"` // path to job doc section
 	Branch          string    `json:"branch,omitempty"`
 	DependsOn       []string  `json:"depends_on,omitempty"`
-	Driver          string    `json:"driver,omitempty"` // local (default), sonnet, opus, superagent or igpu
+	Driver          string    `json:"driver,omitempty"` // local (default), haiku, sonnet, opus, superagent or igpu
 	Class           string    `json:"class,omitempty"`  // fix, build, background (see Class constants)
 	Priority        int       `json:"priority"`         // higher runs first within the class
 	CreatedAt       time.Time `json:"created_at"`
@@ -157,6 +157,11 @@ type Spec struct {
 	// PerEpicParallel of a group's jobs in flight. Empty falls back to
 	// the id prefix (Spec.Group).
 	Epic string `json:"epic,omitempty"`
+
+	// MaxMinutes is the round's time budget: a round still running after
+	// it is killed and the job fails with "time budget ... used up". 0 =
+	// no budget. The error queue gives each fixer tier 60 minutes.
+	MaxMinutes int `json:"max_minutes,omitempty"`
 }
 
 // DefaultOwner is the owner of every job that carries none (mu-3,
@@ -708,7 +713,7 @@ func (s *Store) SetDriver(id, driver string) error {
 		return fmt.Errorf("agentjob: bad job id %q", id)
 	}
 	switch driver {
-	case "local", "igpu", "sonnet", "opus", "superagent", DriverLoop:
+	case "local", "igpu", "haiku", "sonnet", "opus", "superagent", DriverLoop:
 	default:
 		return fmt.Errorf("agentjob: unknown driver %q", driver)
 	}

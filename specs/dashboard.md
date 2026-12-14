@@ -83,7 +83,7 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   tenant — game, voice, photo, capability, round, chat — with a "locked"
   checkbox; game is pinned first); plus an **Errors** section
   (eq-2) with an `error_fixer` dropdown — enabled executor-role models
-  plus the cloud drivers (a fixer may be planner-only, e.g. the default
+  plus the cloud drivers — the starting rung of the fixer ladder (a fixer may be planner-only, e.g.
   `claude-opus-5-5`) — a bounded `error_wait_minutes` box (5–1440) and
   the `error_queue_enabled` on/off checkbox; Save PUTs `/api/settings`
   and shows "Saved" or the error; an unreadable registry or settings
@@ -188,7 +188,8 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   planworker effort and the job's `ReasoningEffort` (pf-3). The executor
   policy (pf-4) reads them too; the job store is the truth, Plane is
   never consulted. The error queue keys
-  (eq-1) are `error_fixer` (default `claude-opus-5-5`),
+  (eq-1) are `error_fixer` (default `qwen4-35b-a3b`, the local brain —
+  the fixer ladder's bottom rung),
   `error_wait_minutes` (default 120, 5-1440) and `error_queue_enabled`
   (default true); keys a `PUT` omits keep their defaults. `gpu_priority` (pf-7) is the
   ordered tenant list `[{name, locked}]`, index 0 highest; `Validate`

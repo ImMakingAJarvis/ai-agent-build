@@ -76,7 +76,7 @@ func (s *Store) BrainHolder(now time.Time) string {
 // brain. Everything else that is claimed or running counts as brain work:
 // agent-run's local rounds, loopd's loop jobs, and the task-runner's
 // cards, which record no RanWith at all.
-var offBrain = map[string]bool{"sonnet": true, "opus": true, "igpu": true, "photo": true}
+var offBrain = map[string]bool{"haiku": true, "sonnet": true, "opus": true, "igpu": true, "photo": true}
 
 // BrainJobRunning returns the id of a claimed or running job that uses
 // the brain (other than except), or "".
