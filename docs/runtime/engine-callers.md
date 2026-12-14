@@ -21,12 +21,12 @@ differs from the script's output, so the doc cannot drift.
 
 <!-- audit-table:begin -->
 ```
-cmd/worker|cmd/worker/main.go:542|pinned|planworker.NewClientEngine -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)
-internal/planworker|internal/planworker/engine.go:63|pinned|models.Client.ChatSlot via ClientEngine (id_slot = CHAT_SLOT_ID)
+cmd/worker|cmd/worker/main.go:509|unpinned|planworker.NewClientEngine -> models.Client.ChatPlan (uncapped, no id_slot)
+internal/planworker|internal/planworker/engine.go:66|unpinned|models.Client.ChatPlan via ClientEngine — long-form plan, no slot pin
 cmd/jarvis-ha|cmd/jarvis-ha/main.go:15|unpinned|GET /v1/models model poll only (no chat)
-scripts/voice_service.py|scripts/voice_service.py:47|runtime-first|brain-route turns POST /v1/chat at voice priority; engine id_slot fallback (id_slot = CHAT_SLOT_ID, default 0) or the iGPU engine via resolve_llm
-cmd/jarvis-chat|cmd/jarvis-chat/main.go:94|runtime-first|hermes chats through the runtime; engine id_slot fallback (hermes ChatSlot, CHAT_SLOT_ID default 1)
-cmd/jarvis-reply|cmd/jarvis-reply/main.go:322|runtime-first|POST /v1/chat at chat priority; engine id_slot fallback (id_slot = CHAT_SLOT_ID or --slot, default 1)
+scripts/voice_service.py|scripts/voice_service.py:53|runtime-first|brain-route turns POST /v1/chat at voice priority; engine id_slot fallback (id_slot = CHAT_SLOT_ID, default 0) or the iGPU engine via resolve_llm
+cmd/jarvis-chat|cmd/jarvis-chat/main.go:95|runtime-first|hermes chats through the runtime; engine id_slot fallback (hermes ChatSlot, CHAT_SLOT_ID default 1)
+cmd/jarvis-reply|cmd/jarvis-reply/main.go:327|runtime-first|POST /v1/chat at chat priority; engine id_slot fallback (id_slot = CHAT_SLOT_ID or --slot, default 1)
 cmd/superagent|internal/superagent/model.go:47|pinned|superagent.OllamaModel -> models.Client.ChatSlot (id_slot = CHAT_SLOT_ID)
 ```
 <!-- audit-table:end -->
@@ -34,23 +34,26 @@ cmd/superagent|internal/superagent/model.go:47|pinned|superagent.OllamaModel -> 
 ## cmd/worker
 
 The worker's B2 planning pipeline reaches the brain through
-`planworker.NewClientEngine` (cmd/worker/main.go:544): the registry's
+`planworker.NewClientEngine` (cmd/worker/main.go:509): the registry's
 :11434 endpoint is mapped to `ENGINE_URL`/`OLLAMA_URL` for the compose
 network, and every planning turn goes out through
-`planworker.ClientEngine.Chat` pinned to the reserved chat slot
-(`CHAT_SLOT_ID`, default 1) via `models.Client.ChatSlot`. The worker's
+`planworker.ClientEngine.Chat` via `models.Client.ChatPlan` — no slot
+pin and no `max_tokens` cap (a PLAN.md is longer than a chat reply, and
+the brain is Strata, which schedules its own requests). The worker's
 own `models.NewClient()` (main.go:77) is only the Ollama idle-unloader
 probe and sends no chat.
 
 ## internal/planworker
 
-`ClientEngine.Chat` (internal/planworker/engine.go:63) is the adapter
+`ClientEngine.Chat` (internal/planworker/engine.go:66) is the adapter
 every local-engine planning call goes through. It posts
-`/v1/chat/completions` through `models.Client.ChatSlot` with
-`id_slot` set to `models.ChatSlotFromEnv()` — the reserved chat slot
-(`CHAT_SLOT_ID`, default 1) — so planning turns run on the chat slot
-and never the work slot. The cloud path (`API.Chat` in cloud.go) does
-not touch the brain.
+`/v1/chat/completions` through `models.Client.ChatPlan`: no
+`max_tokens` cap (ChatSlot's 1024 would truncate a plan), no
+`chat_template_kwargs` thinking override and no `id_slot` — the brain
+is Strata, which has no slots to pin and serves one resident model for
+every caller (docs/engine-choice.md). An empty `content` (a model that
+spent the whole completion on reasoning) is an error, not an empty plan.
+The cloud path (`API.Chat` in cloud.go) does not touch the brain.
 
 ## cmd/jarvis-ha
 

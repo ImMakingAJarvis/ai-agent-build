@@ -10,7 +10,7 @@ binaries: [scripts/engine_cutover, scripts/install_engine.sh]
 ports: ["11434 (127.0.0.1; container jarvis-engine, internal port 8080)"]
 health: http://jarvis-engine:8080/health
 docs: [docs/local-brain.md, docs/worker-moe-incident-2026-11-04.md, docs/brain-swap.md, docs/engine-choice.md]
-assumes: [brain.model, brain.slots, brain.chat_slot]
+assumes: [brain.model, brain.slots, brain.chat_slot, planner.default]
 depends_on: []
 ---
 
@@ -44,6 +44,17 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
 - `strata status --json` (inside the container) shows `work.slots_effective` and per-slot `held_tokens`; the startup banner's "answers one request at a time, --parallel N is not used" is stale.
 - No `/slots` (llama.cpp-specific): the dashboard's active-slots panel
   is empty under Strata (its client swallows the error).
+- No `/api/ps` either (verified live 2026-12-13: 404), and nothing loads
+  or unloads a model from a client — the one model is loaded when the
+  container starts. `/v1/models` is the only "what is loaded" probe, and
+  it reports the served name `qwen4-35b-a3b-ud-iq4_xs` (family + quant),
+  not the registry id `qwen4-35b-a3b`.
+- It is also the default **planner** since 2026-12-13 (Nathan; the
+  registry entry carries the `planner` role, `internal/settings.Default`).
+  Plan jobs therefore run here **resident**: `internal/planworker`
+  (`residentEngine`) checks `/v1/models` for the served name and never
+  asks this engine to unload or load anything — a plan job can never
+  evict the model every running round and chat depends on.
 
 ## Configuration
 
