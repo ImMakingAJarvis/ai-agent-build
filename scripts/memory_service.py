@@ -578,6 +578,11 @@ class SearchReq(BaseModel):
     query: str
     k: int = 5
     source: str | None = None
+    # mu-5 (docs/multi-user.md §6): owner filter. Empty/absent = unscoped.
+    # A member only sees chunks whose meta.owner is that user (a chunk
+    # without meta.owner reads as "nathan"); repo docs are visible to
+    # everyone.
+    owner: str | None = None
 
 
 class PurgeReq(BaseModel):
@@ -651,7 +656,20 @@ def search(req: SearchReq):
     if e is None:
         raise HTTPException(503, "embedding model not loaded")
     q = e.embed([req.query])[0]
-    return {"results": get_store().search(q, k=max(1, min(req.k, 20)), source=req.source)}
+    k = max(1, min(req.k, 20))
+    owner = (req.owner or "").strip()
+    if not owner:
+        return {"results": get_store().search(q, k=k, source=req.source)}
+    # mu-5 §6 scoped search: over-fetch, then keep the user's own chunks
+    # and the repo docs (visible to everyone). A chunk without meta.owner
+    # reads as "nathan".
+    results = get_store().search(q, k=min(k * 6, 50), source=req.source)
+    scoped = [
+        r for r in results
+        if r.get("source") == "repo-doc"
+        or (((r.get("meta") or {}).get("owner")) or "nathan") == owner
+    ]
+    return {"results": scoped[:k]}
 
 
 @app.post("/reindex")

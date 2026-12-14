@@ -31,7 +31,7 @@ func TestCutAutoMode(t *testing.T) {
 		{"!auto_mode on", true, true, true},
 		{"!auto_mode off", false, true, true},
 		{"!auto_mode ON", true, true, true}, // case-insensitive
-		{"!auto_mode", false, false, true}, // the command, but no argument
+		{"!auto_mode", false, false, true},  // the command, but no argument
 		{"!auto_mode maybe", false, false, true},
 		{"!auto_mode on extra", false, false, true},
 		{"!auto_modex", false, false, false}, // word boundary required

@@ -32,6 +32,16 @@ docs: [docs/multi-user.md]
   `Owner`, `DefaultPath`, `Resolve`, `DefaultUser`, `DefaultOwner`, and
   `CanSee(viewer, owner)` — the §6 privacy helper the dashboard calls on
   every job/plan/queue list and detail (mu-9).
+- Scheduling resolution (mu-8): `UserOverride{Priority *int;
+  CanPreemptGPU *bool}` (JSON `priority`, `can_preempt_gpu`; stored in
+  `settings.json` under `users.<id>`, owned by `internal/settings`) and
+  `Effective(id, us, overrides) (priority int, canPreempt bool)` — base
+  priority is the record's `priority` (0 → role default), an override
+  replaces it; `can_preempt_gpu` defaults by role (owner yes, member
+  no) and an override replaces it. An id absent from the records
+  resolves to `NeutralPriority` (50) and no preempt right, so a corrupt
+  or missing store degrades to uniform behavior. Exported constants
+  `PriorityOwner` (100) / `PriorityMember` (50).
 - `Bot` also carries `client_id` (mu-6) — the Discord application id,
   public, used to build the bot invite URL. It is written by the
   dashboard's add-user flow (`POST /api/users`); `jarvis-users set` does
