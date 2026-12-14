@@ -99,6 +99,7 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/streamwatcher"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // streamController owns the watchdog: the watcher's transitions and the
@@ -444,10 +445,24 @@ func localRoundsRunning() []string {
 // to ready, for a fresh run) — and the owner gets the one Discord line.
 // A failure with no local round in flight is returned unchanged (it is
 // the steady state or something the keepalive owns).
+//
+// The game's owner (mu-8) is resolved here — the users.json owner
+// record, default "nathan" on any read error — and rides into
+// AcquireForGame, which gates the cross-user call preemption on it.
 func (sc *streamController) acquireForGame(ctx context.Context, reason string) error {
-	err := sc.svc.window.AcquireForGame(ctx, reason)
+	owner := users.DefaultOwner
+	if us, err := users.Load(usersFilePath()); err == nil {
+		owner = users.Owner(us).ID
+	}
+	err := sc.svc.window.AcquireForGame(ctx, reason, owner)
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, ErrGamePreemptDenied) {
+		// The call's owner outranks the game's (mu-8): nobody is cut —
+		// the game never got the GPU, it waits for the next keepalive.
+		sc.log.Info("game: call in progress is not preemptible by this owner — the game waits", "err", err)
+		return err
 	}
 	rounds := sc.localRounds()
 	if len(rounds) == 0 {

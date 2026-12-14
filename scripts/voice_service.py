@@ -74,7 +74,10 @@ Environment:
                   local.env — the same pair the livekit server validates);
                   unset → /livekit/token answers 503
   LIVEKIT_PUBLIC_URL  wss:// URL the browser page connects to (the
-                  livekit-proxy TLS terminator, e.g. wss://111.1.2.222:7443)
+                  livekit-proxy TLS terminator on THIS box, e.g.
+                  wss://111.1.2.27:7443 — 111.1.2.222 is the Plane host,
+                  not the SFU; a wrong value here once sent browsers
+                  elsewhere, see PR #462)
 
 Call mode (docs/voice-call.md):
   RESOURCED_URL   swap-window controller (default http://172.17.0.1:9104 —
@@ -1947,16 +1950,19 @@ class CallSession:
         await bridge.push_audio(pcm)
         logger.info("Call: said %r", text)
 
-    async def preempted(self, reason: str) -> None:
+    async def preempted(self, reason: str, notice: str = "") -> None:
         """A higher-ranking tenant is taking the 4090 (card vc-4): say the
         short goodbye, then end the call (which releases the voice window
         in the background). Nothing here blocks the taker — a game always
-        wins, and resourced waits a bounded grace for the window."""
+        wins, and resourced waits a bounded grace for the window.
+        mu-8: resourced may send a notice naming the game's owner ("Nathan
+        started a game; your call ended"); spoken when non-empty, else the
+        default goodbye."""
         if not self.in_call():
             logger.info("Preempted (%s): no call in progress", reason)
             return
         logger.info("Call: preempted (%s) — saying goodbye", reason)
-        await self.say(CALL_PREEMPTED_REPLY)
+        await self.say(notice or CALL_PREEMPTED_REPLY)
         await self.end()
 
     async def end(self):
@@ -2767,18 +2773,22 @@ async def session_preempt(request: Request):
     """A higher-ranking tenant is taking the 4090 (card vc-4: a game
     beats the call). Says the short goodbye into the live call, then ends
     it — the window release runs in the background, as it does for any
-    hang-up. Body is optional: {"reason": "..."}. Called by resourced
+    hang-up. Body is optional: {"reason": "...", "notice": "..."}. The
+    notice (mu-8) names the game's owner and is spoken instead of the
+    default goodbye when non-empty. Called by resourced
     (VOICE_SERVICE_URL); no auth beyond the service's own."""
     reason = ""
+    notice = ""
     try:
         body = await request.json()
         if isinstance(body, dict):
             reason = str(body.get("reason", ""))[:200]
+            notice = str(body.get("notice", ""))[:200]
     except Exception:
         pass
     if not session.in_call():
         return JSONResponse(content={"status": "no active call", "reason": reason})
-    await session.preempted(reason or "preempted")
+    await session.preempted(reason or "preempted", notice)
     return JSONResponse(content={"status": "call ended", "reason": reason})
 
 

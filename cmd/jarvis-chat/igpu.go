@@ -41,6 +41,7 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // igpuJobPriority puts an !igpu job at the top of the fix band, level with
@@ -130,6 +131,7 @@ func enqueueIGPUJob(in chat.Incoming, task string) (id string, err error) {
 	id = newChatJobID()
 	_, err = store.Ingest(agentjob.Spec{
 		ID:               id,
+		Owner:            users.Resolve(in.Owner),
 		Title:            igpuTitle(task),
 		Instructions:     igpuJobInstructions(id, task),
 		Driver:           "igpu",
