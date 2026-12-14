@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -262,7 +263,11 @@ type Server struct {
 	// through RabbitMQ (serverEvents); the tests install a stub.
 	planEvents planEvents
 	secrets      *secretsState
-	users        *usersState // the /users page and its API (mu-6)
+	// logRedact scrubs secret values from everything the job-log serve
+	// path returns (redact.go). Swapped atomically: handlers read it
+	// concurrently, a secret add/remove refreshes it.
+	logRedact atomic.Pointer[logRedactor]
+	users     *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState
 	notes        *notesState
 
@@ -409,7 +414,7 @@ func New() *Server {
 		os.Exit(1)
 	}
 
-	return &Server{
+	s := &Server{
 		addr:          addr,
 		ollama:        models.NewClient(),
 		engineClient:  engineClient,
@@ -438,6 +443,11 @@ func New() *Server {
 		kafkaBrokers:  kafkaBrokers,
 		kshadowState:  kshadowState,
 	}
+	// The log serve path scrubs known secret values (redact.go); the
+	// secrets page refreshes it whenever the store changes.
+	s.secrets.onChange = s.refreshRedactor
+	s.refreshRedactor()
+	return s
 }
 
 // connectRedis dials the Redis that carries live job output
@@ -1803,7 +1813,7 @@ func (s *Server) handleJobLogStream(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-Log-Truncated", strconv.FormatBool(trunc))
 		json.NewEncoder(w).Encode(struct {
 			Events []LogEvent `json:"events"`
-		}{Events: ParseTranscript(raw)})
+		}{Events: scrubLogEvents(s.scrub(), ParseTranscript(raw))})
 		return
 	}
 
@@ -1822,7 +1832,15 @@ func (s *Server) handleJobLogStream(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Log-Size", strconv.FormatInt(size, 10))
 	h.Set("X-Log-Truncated", strconv.FormatBool(truncated))
 
+	// Redact while streaming: a known secret value (or a token pattern)
+	// can straddle a chunk boundary, so each merged window holds back
+	// its last holdBytes() and only the bytes before that are written —
+	// a match starting inside the hold is re-evaluated against the next
+	// chunk, and the residue is flushed at EOF.
+	lr := s.scrub()
+	hold := lr.holdBytes()
 	buf := make([]byte, 32*1024)
+	var carry []byte
 	first := truncated // drop the partial first line after a seek
 	for {
 		n, err := f.Read(buf)
@@ -1836,12 +1854,27 @@ func (s *Server) handleJobLogStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(chunk) > 0 {
-			if _, werr := w.Write(chunk); werr != nil {
-				return
+			window := make([]byte, 0, len(carry)+len(chunk))
+			window = append(window, carry...)
+			window = append(window, chunk...)
+			h := hold
+			if h > len(window) {
+				h = len(window)
 			}
-			flusher.Flush()
+			safe, edge := window[:len(window)-h], window[len(window)-h:]
+			if len(safe) > 0 {
+				if _, werr := w.Write([]byte(lr.apply(string(safe)))); werr != nil {
+					return
+				}
+				flusher.Flush()
+			}
+			carry = append(carry[:0], edge...)
 		}
 		if err != nil || r.Context().Err() != nil {
+			if len(carry) > 0 {
+				w.Write([]byte(lr.apply(string(carry))))
+				flusher.Flush()
+			}
 			return
 		}
 	}
