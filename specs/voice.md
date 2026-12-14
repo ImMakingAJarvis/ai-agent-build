@@ -133,9 +133,11 @@ the voice-call session state machine (docs/voice-call.md).
   `LIVEKIT_API_SECRET` — the token-minting pair the livekit server
   validates against (`LIVEKIT_KEYS` there is the same pair); `LIVEKIT_PUBLIC_URL`
   — the `wss://` URL handed to the browser (the livekit-proxy TLS
-  terminator, e.g. `wss://111.1.2.222:7443`, card livekit-5). Missing keys
-  → `/livekit/token` 503s; unset URL → the response carries `"url": ""`
-  and the page reports the misconfiguration.
+  terminator on this box, e.g. `wss://111.1.2.27:7443`, card livekit-5).
+  Missing keys → `/livekit/token` 503s; unset URL → the response carries
+  `"url": ""` and the page falls back to `wss://<the host the page was
+  opened from>:7443` (a console warning names the fallback), so a missing
+  or wrong env value can never point the browser at another machine.
 - `env_file`: `~/.config/jarvis/local.env`, then
   `/opt/jarvis-voice/auth-off.env` (auth is off because the HA integration
   sends no credentials).
