@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // Job statuses.
@@ -601,7 +602,10 @@ func pinKey(j Job) int {
 // List returns all jobs in queue order: ready pinned jobs first (by Pin
 // ascending, ELR M5.6c), then band (in the current runtime band order,
 // default fix, then build, then background — Store.BandOrder), then
-// priority desc within the band, oldest first, then ID.
+// owner round-robin (mu-8: the owner whose most recent started job is
+// oldest goes first, never-started owners first — fairnessFacts), then
+// effective priority desc (the job's priority plus the owner's
+// per-user bump), then age, then ID.
 func (s *Store) List() ([]Job, error) {
 	rank, err := s.bandRank()
 	if err != nil {
@@ -620,6 +624,7 @@ func (s *Store) List() ([]Job, error) {
 			jobs = append(jobs, j)
 		}
 	}
+	fair := fairnessFactsFor(jobs)
 	sort.Slice(jobs, func(a, b int) bool {
 		x, y := jobs[a], jobs[b]
 		if kx, ky := pinKey(x), pinKey(y); kx != ky {
@@ -628,8 +633,20 @@ func (s *Store) List() ([]Job, error) {
 		if rx, ry := rank[EffectiveClass(x.Class, x.Source)], rank[EffectiveClass(y.Class, y.Source)]; rx != ry {
 			return rx < ry
 		}
-		if x.Priority != y.Priority {
-			return x.Priority > y.Priority
+		// mu-8 (docs/multi-user.md §5): owner round-robin — the owner
+		// whose most recent started job is oldest goes first; a
+		// never-started owner (zero time) sorts before every started
+		// one. Owners with nothing ready never appear here, so a lone
+		// user is never slowed.
+		ox, oy := users.Resolve(x.Owner), users.Resolve(y.Owner)
+		if lx, ly := fair.lastStarted[ox], fair.lastStarted[oy]; !lx.Equal(ly) {
+			return lx.Before(ly)
+		}
+		// Then the effective priority: the job's priority plus the
+		// owner's bump (user priority − NeutralPriority), higher first.
+		// A bump never crosses the band — the class rank decided above.
+		if ex, ey := x.Priority+fair.bump[ox], y.Priority+fair.bump[oy]; ex != ey {
+			return ex > ey
 		}
 		if !x.CreatedAt.Equal(y.CreatedAt) {
 			return x.CreatedAt.Before(y.CreatedAt)
@@ -1188,7 +1205,7 @@ func (s *Store) Claim(id, round, driver string, worker int) (Job, error) {
 	// Round-robin clock (plan pq-2): record the group's last claim time.
 	// A failure is not fatal — the claim stands, the group's turn simply
 	// stays where it was.
-	_ = s.markServed(j.Group(), time.Now().UTC())
+	_ = s.markServed(j, time.Now().UTC())
 	return j, nil
 }
 
