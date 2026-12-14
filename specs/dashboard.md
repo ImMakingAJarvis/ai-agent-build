@@ -41,7 +41,8 @@ bands: drag to reorder, edit, photo band), **Workers** (per-driver: what each mo
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 **Cloud workers** (pq-1 setting switch, 1..6 parallel cloud-lane rounds),
-Talk box and Stop, machine panel (loaded models, host RAM/load/disk, swap
+Talk box and Stop, machine panel (loaded models **and the voice-call
+card**, host RAM/load/disk, swap
 window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
@@ -196,8 +197,24 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 
 ## Configuration
 
+- **The voice-call card** (Machine panel, 2026-12-14): the three call
+  engines are probed every 5 s like the others, and the card names the one
+  that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,
+  `VOICE_ENGINE_URL` → the 27B call engine on `:11436`, `VOICECHAT_URL` →
+  VoiceChat on `:8125/v1/realtime/health`; defaults are the `127.0.0.1`
+  ports). All three are probed rather than just `VOICE_CALL_ENGINE`'s, so
+  a leftover engine cannot pass for the configured one. The three readings:
+  an engine up → `up`, naming it; nothing up and no window → `closed`,
+  which is the **normal** idle state (compose profile `voice` — these
+  engines never start with `docker compose up -d`, only `jarvis-swap out
+  --voice` does); nothing up while a window whose `for` includes `voice` is
+  open → `warn` ("a voice window is open but no call engine answered"). A
+  window open for something else (a photo batch) leaves the card `closed`,
+  not `warn`. Card captions come from `engineLabel`, so an idle or down
+  card no longer reads "loaded model".
 - Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
   `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `ART_URL`,
+  `VOICE_MOSHI_URL`, `VOICE_ENGINE_URL`, `VOICECHAT_URL`,
   `JARVIS_REDIS`,
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,

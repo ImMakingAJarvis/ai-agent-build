@@ -33,8 +33,13 @@ import (
 // machineEngine is one loaded-model card: what is running where.
 type machineEngine struct {
 	Name  string `json:"name"`
-	State string `json:"state"` // up | down | idle | swapped
+	State string `json:"state"` // up | down | idle | swapped | closed | warn
 	Model string `json:"model,omitempty"`
+	// Label is the card's bottom caption. It used to be the literal
+	// "loaded model" on every card, which read as a claim on the idle and
+	// down ones too ("Art (4090) / idle / loaded model"); each state now
+	// says what it is.
+	Label string `json:"label,omitempty"`
 }
 
 // machineVRAM is the 4090's video memory and power from the nvidia
@@ -191,6 +196,24 @@ func engineState(up, windowOpen bool) string {
 	return "down"
 }
 
+// engineLabel is the caption under a card's state. The panel used to print
+// "loaded model" on every card, which was a false claim on the idle, swapped
+// and down ones; each state now says what it actually is.
+func engineLabel(state string) string {
+	switch state {
+	case "up":
+		return "loaded model"
+	case "swapped":
+		return "swapped out for the window"
+	case "closed":
+		return "idle by design — starts only in a window"
+	case "idle":
+		return "not loaded — idle outside a window"
+	default:
+		return "not running"
+	}
+}
+
 // modelDisplayName turns a /v1/models name into a card label: llama.cpp
 // reports the GGUF path, and the card wants the model's name.
 func modelDisplayName(name string) string {
@@ -310,17 +333,26 @@ func parseSwapLog(path string) string {
 // counts as open: it was written early by `out`, and a truncated read
 // should read "window", not "brain down".
 func swapWindowState(path string) (open bool, detail string) {
+	open, detail, _ = readSwapWindow(path)
+	return open, detail
+}
+
+// readSwapWindow is swapWindowState plus the capabilities the window
+// serves, which the voice-call card needs (a window open for a photo batch
+// is not a voice window).
+func readSwapWindow(path string) (open bool, detail string, forList []string) {
 	b, err := os.ReadFile(path)
 	if err != nil || len(bytes.TrimSpace(b)) == 0 {
-		return false, ""
+		return false, "", nil
 	}
 	var st struct {
 		For      []string `json:"for"`
 		OpenedAt string   `json:"opened_at"`
 	}
 	if err := json.Unmarshal(b, &st); err != nil {
-		return true, ""
+		return true, "", nil
 	}
+	forList = st.For
 	if t, err := time.Parse(time.RFC3339, st.OpenedAt); err == nil {
 		// opened_at is a UTC instant written by the controller (date -u).
 		// Label it — this degraded-path string has no data-at hook, and an
@@ -333,7 +365,7 @@ func swapWindowState(path string) (open bool, detail string) {
 		}
 		detail += "for " + strings.Join(st.For, ", ")
 	}
-	return true, detail
+	return true, detail, forList
 }
 
 // holdCounts sums the ready/running/failed jobs by kind; photo-tagged ready
@@ -449,6 +481,94 @@ func (s *Server) probeEngine(base string) (up bool, model string) {
 		return true, modelDisplayName(out.Data[0].ID)
 	}
 	return false, ""
+}
+
+// machineVoiceEndpoint is one voice-call engine the Machine panel probes.
+// The three are alternatives — VOICE_CALL_ENGINE picks one per call — but
+// the panel reports which one actually answered rather than guessing from
+// the env, so a leftover engine cannot masquerade as the configured one.
+type machineVoiceEndpoint struct {
+	Name string // as shown on the card
+	URL  string // readiness URL, per the engine's own spec
+}
+
+// machineVoice is the voice-call card. The call engines (moshi, the 27B
+// call engine, VoiceChat) are compose profile "voice": they never start
+// with `docker compose up -d`, only inside a voice window
+// (docs/voice-call.md). So "closed" is their normal idle state — and the
+// panel used to hide them entirely, which read two ways wrong: during a
+// voice window the engine holding ~16 GB of the 4090 was invisible while
+// the brain sat there "swapped out", and idle there was nothing saying the
+// voice path is armed-but-closed rather than broken.
+type machineVoice struct {
+	Up     bool   `json:"up"`
+	Engine string `json:"engine,omitempty"` // the engine that answered
+}
+
+// voiceEndpoints are the three call engines and their readiness URLs, the
+// same probes jarvis-swap status uses (scripts/jarvis-swap cmd_status).
+func (s *Server) voiceEndpoints() []machineVoiceEndpoint {
+	return []machineVoiceEndpoint{
+		{Name: "moshi", URL: s.voiceMoshiURL + "/"},
+		{Name: "call engine", URL: s.voiceEngineURL + "/health"},
+		{Name: "VoiceChat", URL: s.voiceChatURL + voiceChatHealthPath},
+	}
+}
+
+// voiceChatHealthPath is VoiceChat's readiness endpoint (specs/voicechat.md);
+// it has no plain "/" readiness like moshi.
+const voiceChatHealthPath = "/v1/realtime/health"
+
+// probeVoice asks the call engines. moshi has no /health — a 2xx on "/"
+// after load is its readiness signal (specs/moshi.md).
+func (s *Server) probeVoice() *machineVoice {
+	for _, ep := range s.voiceEndpoints() {
+		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.URL, nil)
+		if err == nil {
+			if resp, err := s.httpClient.Do(req); err == nil {
+				resp.Body.Close()
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					cancel()
+					return &machineVoice{Up: true, Engine: ep.Name}
+				}
+			}
+		}
+		cancel()
+	}
+	return &machineVoice{}
+}
+
+// voiceCardState turns the probe plus the window into the card's three
+// honest readings: an engine up (a voice window is running), nothing up
+// with no window (the expected idle — profile "voice", never auto-started)
+// and nothing up while a window that asked for voice is open (the one case
+// worth being loud about).
+func voiceCardState(v *machineVoice, windowFor []string) machineEngine {
+	if v != nil && v.Up {
+		return machineEngine{
+			Name:  "Voice call",
+			State: "up",
+			Model: v.Engine,
+			Label: "call engine on the 4090 — brain is out for it",
+		}
+	}
+	for _, f := range windowFor {
+		if f == "voice" {
+			return machineEngine{
+				Name:  "Voice call",
+				State: "warn",
+				Model: "not up",
+				Label: "a voice window is open but no call engine answered",
+			}
+		}
+	}
+	return machineEngine{
+		Name:  "Voice call",
+		State: "closed",
+		Model: "closed",
+		Label: "idle by design — compose profile \"voice\", starts only in a call window",
+	}
 }
 
 // probeArt asks the art service's /health; it is only up in a photo window.
@@ -700,11 +820,13 @@ func (s *Server) gatherMachine() MachineState {
 	var brainUp, igpuUp, artUp bool
 	var brainModel, igpuModel, artModel string
 	var rsProbe *resourcedProbe
+	var voiceUp *machineVoice
 	var wg sync.WaitGroup
-	wg.Add(7)
+	wg.Add(8)
 	go func() { defer wg.Done(); brainUp, brainModel = s.probeEngine(s.engineURL) }()
 	go func() { defer wg.Done(); igpuUp, igpuModel = s.probeEngine(s.igpuURL) }()
 	go func() { defer wg.Done(); artUp, artModel = s.probeArt() }()
+	go func() { defer wg.Done(); voiceUp = s.probeVoice() }()
 	go func() { defer wg.Done(); st.VRAM = s.probeVRAM() }()
 	go func() { defer wg.Done(); st.Measured = s.probeMeasured() }()
 	go func() { defer wg.Done(); rsProbe = s.probeResourced() }()
@@ -714,7 +836,7 @@ func (s *Server) gatherMachine() MachineState {
 	// The window is open when jarvis-swap's state file exists; art being up
 	// with no state file is the closing edge (file removed, art still
 	// loading out).
-	windowOpen, windowDetail := swapWindowState(s.windowPath)
+	windowOpen, windowDetail, windowFor := readSwapWindow(s.windowPath)
 	if !windowOpen && artUp {
 		windowOpen = true
 	}
@@ -725,6 +847,9 @@ func (s *Server) gatherMachine() MachineState {
 		st.Leases = rsProbe.Leases
 		st.CapDepths = rsProbe.CapDepths
 		windowOpen = windowOpen || rsProbe.Window.Open
+		if len(rsProbe.Window.For) > 0 {
+			windowFor = rsProbe.Window.For
+		}
 		if rsProbe.Window.Open {
 			d := "for " + strings.Join(rsProbe.Window.For, ", ")
 			if rsProbe.Window.Reason != "" {
@@ -741,11 +866,16 @@ func (s *Server) gatherMachine() MachineState {
 		{Name: "Brain (4090)", State: engineState(brainUp, windowOpen), Model: brainModel},
 		{Name: "iGPU helper", State: engineState(igpuUp, false), Model: igpuModel},
 	}
+	for i := range st.Engines {
+		st.Engines[i].Label = engineLabel(st.Engines[i].State)
+	}
 	if artUp {
 		st.Engines = append(st.Engines, machineEngine{Name: "Art (4090)", State: "up", Model: artModel})
 	} else {
 		st.Engines = append(st.Engines, machineEngine{Name: "Art (4090)", State: "idle"})
 	}
+	st.Engines[len(st.Engines)-1].Label = engineLabel(st.Engines[len(st.Engines)-1].State)
+	st.Engines = append(st.Engines, voiceCardState(voiceUp, windowFor))
 
 	jobs := s.getCachedJobData().agentJobs
 	st.Hold = holdCounts(jobs)

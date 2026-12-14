@@ -54,10 +54,14 @@
       <div class="model">idle</div>
       {{- else if eq .State "swapped" }}
       <div class="model">swapped out</div>
+      {{- else if eq .State "closed" }}
+      <div class="model">closed</div>
+      {{- else if eq .State "warn" }}
+      <div class="model">not up</div>
       {{- else }}
       <div class="model">down</div>
       {{- end }}
-      <div class="label">loaded model</div>
+      <div class="label">{{ .Label }}</div>
     </div>
     {{- end }}
     <div class="machine-card">
