@@ -50,6 +50,30 @@ livekit-7 (this doc) end-to-end check.
   `rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)`
   (the browser mic publishes as MICROPHONE natively).
 
+## How to verify a call live (no browser, no microphone)
+
+`scripts/livekit_call_verify.py` places a real call: it mints a room-join
+JWT from `/livekit/token` (the browser page's own path), synthesizes a test
+utterance through the persona TTS, publishes it into room `jarvis` and
+records the agent's reply, then transcribes the recording back through
+`/v1/audio/transcriptions`. Exit 0 with a non-empty `agent_reply_text`
+means STT → LLM → TTS all worked; the per-stage log lines name where a
+failed run stopped.
+
+    docker cp scripts/livekit_call_verify.py jarvis-livekit-agent:/tmp/
+    docker exec jarvis-livekit-agent python3 /tmp/livekit_call_verify.py
+
+Two traps it encodes (both cost a debugging round each):
+
+- publish with `TrackPublishOptions(source=SOURCE_MICROPHONE)` — the
+  Python SDK default `SOURCE_UNKNOWN` is silently ignored by the agent's
+  audio input (above);
+- the agent's idle track is **pure silence**, so "audio received" is not
+  "agent replied" — wait for the first non-silent frame.
+
+Between runs, wait for the room to close (`docker logs jarvis-livekit`,
+limit 4) — a lingering room steals the dispatch (limit 4).
+
 ## How to restart
 
     docker compose up -d livekit livekit-agent voice     # from the deploy tree
@@ -121,6 +145,23 @@ So the full chain **hear → VAD/turn → STT → brain → tool → TTS → spo
 reply in the room** is verified live, with the two caveats above (TTS fix
 must land with #430; `schedule_job` blocked by the voice container's
 missing CLI + read-only store).
+
+### Re-verified 2026-12-14 (post #455/#458/#462, current images)
+
+The agent container had been recreated from main (TTS fix #455 baked in,
+build-abort fix #458, page URL fallback #462) and the 5 h of logs showed
+registration only — no call. Re-ran the chain with
+`scripts/livekit_call_verify.py` from inside the agent container, twice
+(05:01 and 05:02 UTC): both runs got a real spoken reply within ~8 s of
+the utterance — voice-service logs show the agent's STT
+(`POST /v1/audio/transcriptions` ×2) then TTS (`POST /v1/audio/speech` ×2)
+bracketing the first non-silent reply frame, and the recording
+transcribed as *"Loud and clear, Nathan, the call's working fine."* /
+*"Loud and clear, Nathan voicelinks working fine."* The chain works on
+the current deploy; the two failed attempts before it were client-side
+(`SOURCE_UNKNOWN` publish — see the verify section above), not agent gaps.
+`agent_name` is still empty in the worker registration (the `Agent()` is
+constructed without `name=`) — cosmetic, proposal filed.
 
 ## Deploy state this check ran against (verification deploy)
 
