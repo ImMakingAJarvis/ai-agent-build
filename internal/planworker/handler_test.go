@@ -28,6 +28,20 @@ models:
     enabled: true
     home_location: gpu
     fallback_location: cpu
+  - id: resident-a
+    display_name: Resident A
+    location: local
+    engine: openai-compatible
+    endpoint: http://brain
+    roles: [planner, executor]
+    context_tokens: 262144
+    vram_gb: 22
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: gpu
+    fallback_location: none
   - id: planner-off
     display_name: Planner Off
     location: local
@@ -230,6 +244,41 @@ func TestRunLocalAlreadyLoaded(t *testing.T) {
 	}
 	assertCalls(t, eng.calls, "chat:planner-a")
 	assertCalls(t, eng.loaded, "planner-a", "frontend-3b")
+}
+
+// TestRunResidentPlannerNeverSwaps: a planner on an openai-compatible
+// engine (Strata, the brain) runs where it is. The engine serves the model
+// under its own name, so the registry id matches at a "-" boundary; nothing
+// is loaded or unloaded, and Release leaves the engine alone.
+func TestRunResidentPlannerNeverSwaps(t *testing.T) {
+	eng := &stubEngine{loaded: []string{"resident-a-iq4_xs"}, chatOut: "# Plan\n..."}
+	h := newTestHandler(t, eng, &stubCloud{})
+
+	res, err := h.Run(context.Background(), testJob("resident-a"))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Plan != "# Plan\n..." || !res.Local {
+		t.Fatalf("result = %+v", res)
+	}
+	assertCalls(t, eng.calls, "chat:resident-a")
+	assertCalls(t, eng.loaded, "resident-a-iq4_xs")
+}
+
+// TestRunResidentPlannerNotServed: when the engine does not serve the
+// planner, the job fails — and the safety property holds either way: the
+// engine is never asked to unload or load anything, so a plan job can never
+// evict the brain out from under the running rounds.
+func TestRunResidentPlannerNotServed(t *testing.T) {
+	eng := &stubEngine{loaded: []string{"some-other-model"}, chatOut: "plan"}
+	h := newTestHandler(t, eng, &stubCloud{})
+
+	_, err := h.Run(context.Background(), testJob("resident-a"))
+	if err == nil || !strings.Contains(err.Error(), "does not serve") {
+		t.Fatalf("Run err = %v, want a not-served error", err)
+	}
+	assertCalls(t, eng.calls)
+	assertCalls(t, eng.loaded, "some-other-model")
 }
 
 // TestRunLocalOnlyFrontEndLoaded: the engine holds only the front-end

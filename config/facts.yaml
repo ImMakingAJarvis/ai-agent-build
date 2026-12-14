@@ -19,11 +19,11 @@ facts:
     value: jarvis-bot2@nathan.homes
     why: "Plane assignee for local-model work (internal/planeassign)"
   planner.default:
-    value: claude-opus-5-5
-    why: "planner model (internal/planeassign)"
+    value: qwen4-35b-a3b
+    why: "planner model, local by default since 2026-12-13 (internal/planeassign)"
   planner.default_email:
-    value: opus-bot@nathan.homes
-    why: "Plane assignee for planner work (internal/planeassign)"
+    value: jarvis-bot2@nathan.homes
+    why: "Plane assignee for planner work — the local model's member (internal/planeassign)"
   users:
     value: [nathan]
     why: "people the box serves"

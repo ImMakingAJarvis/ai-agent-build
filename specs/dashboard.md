@@ -300,7 +300,7 @@ The login is off, so pages answer without credentials (200):
     # models offered as options (their registry ids in the markup)
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/settings
     curl -s http://111.1.2.27:8080/settings | grep -c 'id="settings-form"'
-    curl -s http://111.1.2.27:8080/settings | grep -o 'claude-opus-5-5' | head -1
+    curl -s http://111.1.2.27:8080/settings | grep -o 'qwen4-35b-a3b' | head -1
     # the users page (mu-6): 200, the wizard's password field and the
     # portal checklist; the API lists the records without token values
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/users
