@@ -163,77 +163,9 @@ func (s *Server) handleEngineLogs(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(resp)
 }
 
-const logsPage = `<!doctype html><html lang="en"><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1">
-<title>Jarvis logs</title>
-<style>
-:root{--bg:#0d1117;--fg:#c9d1d9;--muted:#8b949e;--border:#30363d;--card:#161b22;
---green:#3fb950;--red:#f85149;--blue:#58a6ff}
-body{font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
-margin:0;background:var(--bg);color:var(--fg)}
-.topbar{background:var(--card);border-bottom:1px solid var(--border);padding:10px 16px;
-display:flex;gap:16px;align-items:center;flex-wrap:wrap}
-.topbar h1{font-size:1.05rem;font-weight:600;margin:0}
-.topbar a{color:var(--blue);text-decoration:none;font-size:13px}
-.topbar a:hover{text-decoration:underline}
-.controls{padding:8px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;
-font-size:13px;color:var(--muted)}
-select{background:var(--bg);color:var(--fg);border:1px solid var(--border);
-border-radius:6px;padding:4px 8px;font-size:13px}
-#meta{font-size:12px}
-#st{margin:8px 16px;padding:8px 12px;border-radius:6px;border:1px solid var(--border);
-font-size:13px}
-#st.ok{border-color:var(--green);color:var(--green)}
-#st.bad{border-color:var(--red);color:var(--red)}
-pre{margin:8px 16px 16px;background:#010409;border:1px solid var(--border);
-border-radius:6px;padding:10px;overflow:auto;height:calc(100vh - 230px);
-white-space:pre-wrap;word-break:break-word;
-font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace}
-</style></head><body>
-<div class=topbar><h1>Jarvis logs</h1><a href="/">&larr; dashboard</a><a href="/map">system map</a></div>
-<div class=controls>
-<label>file <select id=f>
-<option value=agent>agent</option>
-<option value=dashboard>dashboard</option>
-<option value=worker>worker</option>
-<option value=ha>ha</option>
-<option value=watchdog>watchdog</option>
-<option value=swap>swap window</option>
-<option value=resourced>resource controller</option>
-<option value=context>context window</option>
-</select></label>
-<span id=meta></span>
-<label><input type=checkbox id=a checked> auto-refresh (5s)</label>
-</div>
-<div id=st>loading&hellip;</div>
-<pre id=log></pre>
-<script>
-function fmtBytes(n){if(!n)return'';const u=['B','KB','MB','GB','TB'];let i=0;
-while(n>=1024&&i<u.length-1){n/=1024;i++}return (i===0||n>=10?Math.round(n):n.toFixed(1))+' '+u[i]}
-function fmtCtx(n){return n>=1024?Math.round(n/1024)+'K ctx':n+' ctx'}
-async function load(){
- try{
-  const r=await fetch('/api/engine/logs?file='+encodeURIComponent(f.value));
-  const j=await r.json(),e=j.engine;
-  if(e.healthy){
-   st.className='ok';
-   st.textContent='engine healthy'+(e.Model?' — '+e.Model:'')+
-    (e.MaxContext?' · '+fmtCtx(e.MaxContext):'')+
-    (e.Service?' · '+e.Service:'')+(e.Loaded?'':' · model NOT loaded');
-  }else{
-   st.className='bad';
-   st.textContent='engine problem — '+e.health;
-  }
-  meta.textContent=j.file_size?fmtBytes(j.file_size)+(j.file_modified?' · updated '+new Date(j.file_modified).toLocaleString():''):'';
-  const stick=log.scrollTop+log.clientHeight>=log.scrollHeight-20;
-  log.textContent=j.error?('error: '+j.error):j.log;
-  if(stick)log.scrollTop=log.scrollHeight;
- }catch(x){st.className='bad';st.textContent='dashboard fetch failed: '+x}
-}
-f.onchange=load;load();setInterval(()=>{if(a.checked)load()},5000);
-</script></body></html>`
-
+// handleLogsPage renders the /logs page. The HTML lives in
+// templates/logs.html so it carries the shared topnav like every other
+// full page (it was a Go string const until the nav unification).
 func (s *Server) handleLogsPage(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	io.WriteString(w, logsPage)
+	s.renderPage(w, "logs.html", nil)
 }

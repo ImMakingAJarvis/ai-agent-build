@@ -45,6 +45,9 @@ type queueJob struct {
 	DependsOn    []string `json:"depends_on,omitempty"`
 	Blocked      bool     `json:"blocked"`
 	BlockedBy    []string `json:"blocked_by,omitempty"`
+	// Owner is whose job this is (mu-3 field, mu-9 filter): empty reads
+	// as the default owner. A member's queue view shows only their own.
+	Owner string `json:"owner,omitempty"`
 }
 
 // PhotoBand is the name of the display-only band for photo-tagged jobs. It
@@ -124,6 +127,7 @@ func (s *Server) loadQueue(st *agentjob.Store) (bands []queueBand, order []strin
 				Photo:     true,
 				InFlight:  true,
 				StartedAt: queueTime(j.StartedAt),
+				Owner:     j.Owner,
 			}
 			if p, err := photo.ReadPrompt(st.Dir(), j.ID); err == nil {
 				qj.Prompt = p
@@ -153,6 +157,7 @@ func (s *Server) loadQueue(st *agentjob.Store) (bands []queueBand, order []strin
 			DependsOn:    j.DependsOn,
 			Blocked:      len(blockedBy) > 0,
 			BlockedBy:    blockedBy,
+			Owner:        j.Owner,
 		}
 		if j.HasTag(photo.Tag) {
 			// The photo's editable text is the brain-expanded prompt in the
@@ -192,6 +197,9 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "load queue: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// A member sees only their own jobs in the queue (§6). The run order
+	// itself is unchanged — filtering is a view concern.
+	bands = s.filterQueueBands(bands, r)
 	respondJSON(w, queueResponse{Order: order, Bands: bands})
 }
 
@@ -342,6 +350,11 @@ func (s *Server) handleQueueEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j, err := st.Get(req.ID)
+	if !s.canSee(r, j.Owner) {
+		// Another user's job: 404, not 403 (§6).
+		respondJSONStatus(w, map[string]any{"error": "not found"}, http.StatusNotFound)
+		return
+	}
 	if err != nil {
 		http.Error(w, "no such job", http.StatusNotFound)
 		return

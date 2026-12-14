@@ -127,6 +127,12 @@ type Config struct {
 	// Present is the box location snapshot (placement.Detect, A5) for
 	// the run placement decision; nil means every location is present.
 	Present map[placement.Location]bool
+	// MirrorMapPath is the job→item map the outward listener keeps
+	// (internal/planesync, PLANE_SYNC_MAP). Webhooks for items in it are
+	// the mirror's own writes and are skipped (pf-5, mirror.go). Empty
+	// disables the map half of the guard; the description marker still
+	// applies.
+	MirrorMapPath string
 }
 
 // Bridge verifies, logs and routes Plane webhooks and runs the trigger
@@ -140,6 +146,8 @@ type Bridge struct {
 	states    map[string]string // state id → name
 	members   map[string]string // workspace member id → email
 	botMember string            // workspace member id of cfg.BotEmail (B5 comment filter)
+
+	mirror *mirrorGuard // pf-5 loop guard (nil when disabled)
 
 	evMu   sync.Mutex
 	events *os.File
@@ -162,7 +170,7 @@ func New(cfg Config) (*Bridge, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	b := &Bridge{cfg: cfg}
+	b := &Bridge{cfg: cfg, mirror: newMirrorGuard(cfg.MirrorMapPath, cfg.Log)}
 	if cfg.EventsFile != "" {
 		if err := os.MkdirAll(filepath.Dir(cfg.EventsFile), 0o755); err != nil {
 			return nil, fmt.Errorf("bridge: events file dir: %w", err)
@@ -599,6 +607,14 @@ func (b *Bridge) CatchUp(ctx context.Context) (int, error) {
 // evaluate decides whether item (of projectID) is in a trigger state and
 // publishes the matching planetask event(s), returning how many.
 func (b *Bridge) evaluate(ctx context.Context, projectID string, item *plane.WorkItem) (int, error) {
+	// Loop guard (pf-5): an item the listener mirrored from an internal
+	// job is the store's work, not the board's. Publishing a planetask
+	// event for it would queue a second job for work already held.
+	if why, ok := b.mirror.mirrored(item); ok {
+		b.cfg.Log.Debug("item is a mirror of an internal job, not a trigger",
+			"item", item.ID, "project", projectID, "signal", why)
+		return 0, nil
+	}
 	names, err := b.labelNames(ctx, item)
 	if err != nil {
 		return 0, err
@@ -632,7 +648,7 @@ func (b *Bridge) evaluate(ctx context.Context, projectID string, item *plane.Wor
 			b.cfg.Log.Info("planning card has no planner", "item", item.ID,
 				"reason", "no assignee is a model bot", "assignees", len(item.Assignees))
 			b.noteOnce(ctx, projectID, item, "bridge: not planning — no assignee is a model bot. "+
-				"Assign the planner (e.g. "+planeassign.QwenEmail+") to start planning.")
+				"Assign the planner (e.g. "+planeassign.DefaultPlannerEmail+") to start planning.")
 		}
 		if id != "" {
 			if reason := b.plannerBlock(id); reason != "" {

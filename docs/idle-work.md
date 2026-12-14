@@ -88,6 +88,13 @@ Kill switches: `!fullauto off`; `sudo systemctl stop jarvis-think-topup.timer`
 (the queue keeps its think jobs — skip them with `jarvis-jobs skip <id>`);
 `~/disable-agent-run` stops everything.
 
+**PAUSED (2026-12-12, Nathan):** think jobs are not queued for now —
+`touch ~/.local/share/jarvis/think-paused` (or `THINK_PAUSED=1`) makes the
+top-up a no-op and the timer is disabled on the host; improve runs carry
+the idle time instead (docs/improve-loop.md). Resume:
+`rm ~/.local/share/jarvis/think-paused && sudo systemctl enable --now
+jarvis-think-topup.timer`. The 08:00 digest still runs.
+
 ## Cost
 
 A think round is a local 27B agent round: no API spend, only electricity

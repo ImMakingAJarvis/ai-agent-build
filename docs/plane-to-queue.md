@@ -118,6 +118,107 @@ jarvis-board outbox [requeue]      # queued / dead-lettered board writes
 comment, state and done queue the write in the board outbox and return
 at once; plane-bridge delivers it (ELR-69). `--sync` waits for Plane.
 
+## Internal-first epics (pf-5, 2026-12-12)
+
+The job store is the source of truth; Plane mirrors. Two things were
+wrong before pf-5. A plan file reached the board only through an LLM
+filing round (the upload queued a job whose instructions told a model to
+run `plane-epic create` and file the cards by hand). And the plan's
+tasks never reached Plane at all: the pipeline's per-task `create`
+events carried the *epic's* plan id, so loopd's planein consumer
+deduped them away against the plan job that already existed.
+
+pf-5 removes the filing round and makes the mirror one-directional —
+internal jobs first, Plane items second.
+
+### Upload (dashboard)
+
+`POST /api/plans` (internal/dashboard/plans.go) stores the plan file as
+before, then ingests **two internal jobs** and publishes **one loop
+event**. No LLM round:
+
+| job | id | what it is |
+| --- | --- | --- |
+| epic record | `epic-<slug>-<unix>` | the board's epic: ingested, tagged `epic-record` and **held** so the runner never claims it. Instructions are the plan's own text. |
+| plan job | `plan-<slug>-<unix>` | the planning run. Instructions are the `planworker.Job` JSON (trigger `plan_epic`, `store_id`, `epic_job`, item = the epic's title and the plan's text, `model_id`). `board` stays empty: the project and the epic item do not exist yet — the mirror creates them. |
+
+The planner and the effort are `settings.default_planner` /
+`settings.planner_effort` (pf-1, `<dataDir>/settings.json`) — never
+hardcoded. The plan's text rides in the prompt capped at 64 KB (the
+planner has no file access; the file on disk keeps all of it). The
+dashboard publishes `task.submitted` for the **epic record**
+(`payload.epic_record: true`, `payload.project.name`), and that one event
+is what makes the board side happen. The project identifier is not
+chosen by the sender: `planeepic.EnsureProjectFor` derives it from the
+name and de-collides it. A publish failure answers 502 and parks the plan
+job — nothing is queued against an epic the board never saw.
+
+### Mirror (plane-sync)
+
+plane-sync already consumes `plane.sync` (bound `loop.events.#`). Its
+`task.submitted` handler grows two shapes:
+
+- **epic record** (`payload.epic_record`) — `planeepic.EnsureProjectFor`
+  (find by name or wanted identifier, else create), `EnsureBoard` (the
+  standard states, the epic label), `EnsureAllMembers` (best effort — a
+  failure is logged, the item is still created), then the epic work item
+  (label `epic`, created in `Planning`; `payload.state` is ignored). The
+  job → project mapping is recorded next to the job → item one, so that
+  epic's lifecycle writes name its own project, not `PLANE_PROJECT`.
+- **task job** — a sub-item of the epic: `parent` = the item mapped to
+  `payload.parent_job` (the epic record's job id), else the old
+  `payload.epic`, else `PLANE_EPIC_ITEM`. Initial state from
+  `payload.state` (`Plan review` by default).
+
+Every mirrored item's description ends with `<p>jarvis-job: <job id></p>`
+— the portable half of the loop guard. The job→item map stays the
+authoritative half and is still saved before the delivery is acked.
+
+### Planning (planworker)
+
+The pipeline is unchanged (Plan → Decompose → Review). The deliverer no
+longer publishes planetask `create` events per task — it **ingests each
+task as an internal job first**, then emits the event that makes the
+mirror happen:
+
+- job id `<plan job id>-t<n>`, `parent_id`/`root_id` = the epic record's
+  job id, `depends_on` = the task's blocked-by list mapped through the
+  same numbering, `want_model` = the executor the policy chose
+  (validated against the registry, as before); the instructions carry the
+  acceptance check and the task's files.
+- then `task.submitted` on `loop.events` (title, summary = the card text,
+  `parent_job` = the epic record), which plane-sync turns into the
+  sub-item.
+
+Ingest-first means the store entry exists before the board does: a Plane
+outage delays the mirror, never the work.
+
+### Loop guard
+
+A mirrored item must not feed back into the queue. plane-bridge checks,
+before it evaluates a webhook or a start-up catch-up item:
+
+1. the item id is a value in the planesync job→item map (the bridge
+   reloads `map.json` when its mtime changes);
+2. the item's description carries `jarvis-job: <id>`;
+3. the actor is the bot (`isBot`, unchanged).
+
+(1) and (2) are new in pf-5 and cover what (3) misses — the bot key
+answering as another actor, and the catch-up re-evaluating items the
+syncer already mirrored.
+
+### Approval, and hand-made cards
+
+Approval stays possible on the dashboard and on Plane. The dashboard
+lists every task job the plan produced — deps, executor, acceptance check
+— and the existing job controls hold, release and park it. On Plane the
+epic and its sub-items are visible and commentable.
+
+A card the owner makes by hand has no map entry and no `jarvis-job:`
+marker, so plane-bridge evaluates it exactly as before: Ready + model
+assignee → planetask `create`/`schedule` → planein → internal job → map
+entry. Nothing in this design touches that path.
+
 ## The current holdup (2026-11-06)
 
 - **C1 — the execution loop itself — is this PR.** The code is built
@@ -137,3 +238,52 @@ at once; plane-bridge delivers it (ELR-69). `--sync` waits for Plane.
 - Several **WBD** cards were left in Backlog although the work merged
   long ago (state write-back predates C1); they are being tidied to
   Done by hand.
+
+## pf-6 end-to-end check (2026-12-12)
+
+Ran on the live box against the deployed (main-era) code. The box's
+dashboard/plane-sync images predate pf-3 (#421) and pf-5 (#422), so the
+upload-side criteria could only be checked against the code, not the
+upgraded flow; the Plane → queue side was checked live.
+
+### Verified live (Plane → queue, on main)
+
+- **Hand-made card → Ready → exactly one job.** A card made by hand on
+  Plane and moved to **Ready** produced exactly one job,
+  `plane-run_task-<item-id>` (deterministic id; `jarvis-jobs` store count
+  = 1). The card needs the default split executor when it carries no
+  `model:` label — the bridge logs "run card uses the default split
+  executor" and queues it anyway.
+- **A Ready card is only queued if it has a parent.** A standalone
+  top-level Ready card is *not* queued — `bridge.go evaluate()` gates the
+  schedule on `item.Parent != ""`. The hand-made-card recipe is a
+  **sub-item under an epic**, not a top-level item. (First attempt used a
+  top-level card and correctly produced no job; re-parenting it under an
+  existing item queued it on the next catch-up.)
+- **No duplicate after a `plane-bridge` restart.** Restarted the bridge
+  (new PID, start-up catch-up ran); the job was **not** duplicated — the
+  deterministic id makes the re-trigger a no-op. Store count stayed 1.
+- **Loop guard (bot actor).** A card created with the bot API key is
+  ignored by the bridge (`isBot()` drops events whose actor is the bot),
+  so it never queues. The hand-made card must be created by a non-bot
+  (admin) identity.
+- **Cadence.** Catch-up runs every 5 min (`X9:55`); Plane webhooks are
+  also live (real-time `published schedule event` lines observed). Both
+  paths converge on the same deterministic job id, so neither double-books.
+
+### Blocked on #421 + #422 (upload side, not deployed yet)
+
+These are the pf-3 / pf-5 behaviours and cannot pass on the current box:
+
+- *Upload creates the epic + plan job internally* (pf-5) — on main the
+  upload only ingests the plan job; an LLM round files the epic on Plane.
+- *Planner runs with the default planner* (pf-3) — on main the recipe
+  hard-codes `jarvis-bot2`.
+- *Tasks internal first, then on Plane with the policy's executor*
+  (pf-5 + pf-4) — on main planworker creates Plane sub-items directly.
+- *Live planner execution + task creation* additionally needs the plan
+  job to run in a brain round; with "skip the test jobs" that is left to
+  a follow-up round once the above are deployed.
+
+Nathan was asked (Discord) whether to merge #421+#422 and run the full
+check, or document on main; the check above is the main-side result.

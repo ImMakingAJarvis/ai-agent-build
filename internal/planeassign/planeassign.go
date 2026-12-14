@@ -5,8 +5,16 @@ package planeassign
 import "strings"
 
 // QwenEmail is the Plane user that runs the current local model
-// (qwen3.8-27b). Planned tasks are assigned to this user and set Ready.
+// (qwen4-35b-a3b on Strata since 2026-12-08). Planned tasks are assigned
+// to this user and set Ready.
 const QwenEmail = "jarvis-bot2@nathan.homes"
+
+// DefaultPlannerEmail is the Plane user that plans an epic unless someone
+// picks another planner. It is the local model's member (Nathan,
+// 2026-12-13: the default planning worker is local; it was Opus from
+// 2026-12-12 to then). The settings page (pf-1/pf-3) makes this
+// configurable — the email follows the registry id chosen there.
+const DefaultPlannerEmail = QwenEmail
 
 // user is one Plane member and the registry model that member stands for.
 type user struct {
@@ -18,7 +26,7 @@ type user struct {
 // jarvis-big-brain is the future MoE planner; that registry entry stays
 // disabled until the model is pulled, so assigning it does not run a job.
 var users = []user{
-	{QwenEmail, "qwen3.8-27b"},
+	{QwenEmail, "qwen4-35b-a3b"},
 	{"jarvis-big-brain@nathan.homes", "qwen3.8-flash-next"},
 	{"fable-bot@nathan.homes", "claude-fable-5-1"},
 	{"sonnet-bot@nathan.homes", "claude-sonnet-5-5"},
@@ -32,6 +40,20 @@ func ModelForEmail(email string) (string, bool) {
 	for _, u := range users {
 		if u.email == email {
 			return u.modelID, true
+		}
+	}
+	return "", false
+}
+
+// EmailForModel returns the Plane member email for a registry model id
+// (pf-3: the dashboard's plan-flow settings name the planner by registry
+// id; the recipe needs the member to assign). Case- and space-insensitive;
+// ok is false when the model has no Plane member.
+func EmailForModel(modelID string) (string, bool) {
+	modelID = strings.ToLower(strings.TrimSpace(modelID))
+	for _, u := range users {
+		if u.modelID == modelID {
+			return u.email, true
 		}
 	}
 	return "", false

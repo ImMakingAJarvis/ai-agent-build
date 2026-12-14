@@ -19,6 +19,10 @@ comes from that brief and from what the branch actually contains.
 - Read the branch's diff: `git log --stat` for its commits, and
   `git diff` against the branch's first commit or origin/main for
   the changes. Then read the files the diff touches.
+- Impact check: when the diff changes code, config or a shared fact,
+  the PR body should have an `## Impact checked` section (from
+  `jarvis-impact`) that lists each hit as updated or explains why it
+  stays. Flag a missing section, or a hit left unaddressed, as a finding.
 - When the brief gives acceptance commands, run all of them and read
   their output in full — never skim it.
 - Judge only against the task's own instructions and the acceptance

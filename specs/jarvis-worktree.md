@@ -95,12 +95,16 @@ prune) and `runtime/lock` for the flock.
 
 ## Deploy
 
-No install script yet (J2 formalizes it). From a checkout of main:
+Formalized by J2: `scripts/install_repo_refresh.sh` builds and installs this
+binary, installs the refresh script + `jarvis-repo-refresh.{service,timer}`
+units, creates `/var/lib/jarvis/{repos,trees}`, seeds the config and
+bootstraps the mirrors, and enables the 5-minute timer (spec:
+`specs/jarvis-repo-refresh.md`). Manual install from a checkout of main:
 
     go build -o /usr/local/bin/jarvis-worktree ./cmd/jarvis-worktree
     sudo install -m 0755 -o root -g root /usr/local/bin/jarvis-worktree /usr/local/bin/jarvis-worktree
 
-Host bootstrap (once, or J2's installer): `sudo mkdir -p /var/lib/jarvis/repos
+Host bootstrap (once, or the installer): `sudo mkdir -p /var/lib/jarvis/repos
 /var/lib/jarvis/trees` and a `/var/lib/jarvis/repos/config` line per repo.
 
 Weekly sweep (J6): `bash scripts/install_worktree_prune.sh` — installs the

@@ -52,6 +52,9 @@ type Task struct {
 	Size string `json:"size"`
 	// ExecutorModel is the registry id of the suggested executor.
 	ExecutorModel string `json:"executor_model"`
+	// Tags are optional labels; a tag in the executor policy's cloud tags
+	// routes the task to the cloud executor (ExecutorPolicy).
+	Tags []string `json:"tags,omitempty"`
 	// Capability, when set, names a capability (image.describe, echo, …)
 	// that does the task's work: the executor is a capability worker, not
 	// an LLM round (plan §3.7). Empty means a normal model-executed task.

@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/power"
@@ -31,7 +32,12 @@ type Runner struct {
 	// Lane is the dispatch lane this runner serves ("" = the default
 	// agent-run lane, "cloud" = scripts/agent-cloud). It is recorded on
 	// the job's state so a stop signal finds the lane running the job.
-	Lane    string
+	Lane string
+	// Worker is the worker index (1..N) within a multi-worker lane. The
+	// cloud lane runs up to cloud_workers parallel loops; each records its
+	// index here so the dashboard Stop button can target one worker. 0 =
+	// single-worker lane (agent-run, or cloud with cloud_workers=1).
+	Worker  int
 	Store   *Store
 	History *queue.History
 	// Command builds the agent command for a driver, full prompt, and reasoning
@@ -49,6 +55,12 @@ type Runner struct {
 	// PRLookup finds a PR URL for a branch when the output has none. The
 	// default asks gh. Return "" if there is none.
 	PRLookup func(branch string) string
+	// OnEnd, if set, is called once a round has settled a job in a
+	// terminal status (done or failed) with the tail of the round's
+	// output. The error queue hangs here (internal/errq: a failed job
+	// files a report; an error-fix job resolves its waiters). It runs
+	// after the status is stored, so it may park the job again.
+	OnEnd func(j Job, out string)
 	// Brief returns the stage-3 rules for a driver. The default reads
 	// $JARVIS_CONF/stage3-<driver>.txt.
 	Brief func(driver string) string
@@ -103,6 +115,10 @@ type Runner struct {
 	// cache and resume restores it. When empty (Ollama/vLLM), save/restore
 	// are no-ops.
 	EngineURL string
+	// Leases is the brain-slot client (internal/brainlease) the runner takes
+	// its build-slot lease with (card lw-4). nil uses the default
+	// (RESOURCED_URL, else resourced's listen address).
+	Leases *brainlease.Client
 	// WorkSlotID is the llama.cpp slot ID used for work jobs (default 0).
 	WorkSlotID int
 	// Pickup is called after a successful Claim (Discord parrot reaction).
@@ -773,10 +789,21 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if r.StopSignalFile != "" {
 		_ = os.Remove(r.StopSignalFile)
 	}
-	j, err := r.Store.Claim(id, round, driver)
+	j, err := r.Store.Claim(id, round, driver, r.Worker)
 	if err != nil {
 		return j, err
 	}
+	// Build-slot lease (card lw-4): a local round takes one of the engine's
+	// build slots before it starts, and gives it back when the round ends —
+	// done, failed, killed, or owner death (the next dispatch reclaims a
+	// lease whose owner is gone). A denial means the engine is full: put the
+	// claim back and let the dispatcher poll again.
+	releaseSlot, err := r.TakeSlot(ctx, id, driver)
+	if err != nil {
+		_ = r.Store.Release(id)
+		return j, err
+	}
+	defer releaseSlot()
 	pickup := r.Pickup
 	if pickup == nil {
 		pickup = defaultDiscordPickup
@@ -823,6 +850,7 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if r.History != nil {
 		rec = r.History.Start(queue.Message{ID: id, Type: queue.KindAgent, Source: "agent-run"}, j.Model, driver == "local", queue.BackgroundQueue)
 		rec.Kind, rec.Title, rec.Driver = queue.KindAgent, j.Title, driver
+		rec.Owner = j.Owner // mu-3: the round's owner rides into jobs.jsonl
 	}
 
 	prompt := r.Prompt(j, driver, note)
@@ -968,6 +996,7 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	if r.History != nil {
 		rec = r.History.Start(queue.Message{ID: id, Type: queue.KindAgent, Source: "agent-run"}, j.Model, false, queue.BackgroundQueue)
 		rec.Kind, rec.Title, rec.Driver = queue.KindAgent, j.Title, "photo"
+		rec.Owner = j.Owner // mu-3: the round's owner rides into jobs.jsonl
 	}
 
 	cmdf := r.PhotoCommand
@@ -1197,6 +1226,9 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	// back to the same tree (same job id = same tree).
 	if j.Status == Done || j.Status == Failed {
 		r.releaseTree(id, treeDir)
+		if r.OnEnd != nil {
+			r.OnEnd(j, out)
+		}
 	}
 	if r.History != nil {
 		if rec == nil {

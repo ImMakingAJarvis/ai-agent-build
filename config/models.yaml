@@ -51,7 +51,9 @@ models:
     ram_gb: 0
     thinking: "thinking_budget:8192"
     cost_per_mtok: 0
-    enabled: true
+    # Disabled 2026-12-12 (Nathan): the live brain is Qwen4 on Strata
+    # (qwen4-35b-a3b below); this dense GGUF is only the rollback.
+    enabled: false
     home_location: gpu
     fallback_location: cpu
     load_seconds: 3.83   # measured, docs/runtime/measurements.md '## Reload time' (page-cache warm; a cold read from disk is slower)
@@ -121,20 +123,33 @@ models:
   # Hidden until the bench (QW4-3/4) picks a quant and QW4-5 records the
   # decision; vram/ram mirror the sibling MoE placeholders.
   - id: qwen4-35b-a3b
-    display_name: Qwen 4 35B-A3B (MoE)
+    # Live brain since the 2026-12-08 Strata cutover (specs/engine.md):
+    # Unsloth UD-IQ4_XS, 256K context, served by Strata on the brain port
+    # (OpenAI-compatible, Bearer key — clients read ENGINE_AUTH_FILE).
+    # Executor and planner (2026-12-13, Nathan: the default planning
+    # worker is local). The plan worker treats an `openai-compatible`
+    # engine as resident: Strata serves this one model from container
+    # start, so a plan job runs on it in place and never unloads or
+    # swaps it (internal/planworker residentEngine).
+    display_name: Qwen 4 35B-A3B (MoE, Strata)
     location: local
-    engine: llama.cpp
-    endpoint: http://localhost:11436/v1
-    roles: [planner, executor]
-    context_tokens: 131072
-    vram_gb: 20
-    ram_gb: 80
-    thinking: ""   # confirm at pull time (QW4-2)
+    engine: openai-compatible
+    endpoint: http://localhost:11434/v1
+    roles: [executor, planner]
+    context_tokens: 262144
+    vram_gb: 22
+    ram_gb: 0
+    thinking: ""
     cost_per_mtok: 0
-    enabled: false
+    enabled: true
     home_location: gpu
     fallback_location: cpu
-    capabilities: [chat]   # conversational planner, like the sibling MoEs above
+    capabilities: [chat]
+    arch: moe
+    kv_type: q4_0
+    tool_protocol: openai
+    start: "docker compose up -d engine"
+    stop: "docker compose stop engine"
 
   # Small local vision models behind the image.describe capability
   # (EVB-21). They are capability resources, not conversational models:
@@ -181,6 +196,31 @@ models:
     arch: dense
     tool_protocol: none
     start: ""   # copied from config/capabilities.yaml (worker-managed coprocess)
+    stop: ""
+
+  # NVIDIA NemotronLabs VoiceChat 11B — the optional voice-call engine
+  # (VOICE_CALL_ENGINE=voicechat, specs/voicechat.md). Full-duplex
+  # speech-to-speech served by NeMo-Speech.cpp (q4_k_m, ~14.6 GB VRAM),
+  # only ever inside a voice swap window; `start`/`stop` are left empty
+  # because jarvis-swap owns the window bracket. Not a chat model.
+  - id: voicechat-11b
+    display_name: NemotronLabs VoiceChat 11B (voice call)
+    location: local
+    engine: openai-compatible
+    endpoint: ws://127.0.0.1:8125/v1/realtime
+    roles: [executor]
+    context_tokens: 4096
+    vram_gb: 15
+    ram_gb: 0
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: gpu
+    fallback_location: none
+    capabilities: [voice-call]
+    arch: dense
+    tool_protocol: openai
+    start: ""
     stop: ""
 
   # Whisper small (ASR) behind the audio.transcribe capability (EVB-22).
@@ -319,7 +359,7 @@ models:
 
   # Claude Haiku and Opus. Plane assignees haiku-bot and opus-bot map to
   # these ids (internal/planeassign). Same Anthropic key as Sonnet and
-  # Fable. Finished tasks are assigned to jarvis-bot2 (qwen3.8-27b), not
+  # Fable. Finished tasks are assigned to jarvis-bot2 (qwen4-35b-a3b), not
   # to these users. Haiku is also a cloud executor (Nathan, 2026-12-12):
   # the cheapest one, for small, fully spelled-out cards labelled
   # model:claude-haiku-5-5. Opus stays planner-only.

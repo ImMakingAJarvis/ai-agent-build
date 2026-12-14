@@ -255,7 +255,7 @@ func TestNextRunnableHoldsThinkWhileWorkStalled(t *testing.T) {
 	// wake never fired (switchboard down or overdue): the job is stalled,
 	// and the think job is held while it sits.
 	seedWithDriver(t, s, "elrjob2", "local", 50)
-	if _, err := s.Claim("elrjob2", "r1", "local"); err != nil {
+	if _, err := s.Claim("elrjob2", "r1", "local", 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetStatus("elrjob2", agentjob.State{Status: agentjob.Running}); err != nil {

@@ -28,7 +28,7 @@ depends_on:
   - to: jarvis-watchdog
     why: "opens a maintenance window before stopping the brain"
   - to: agent-run
-    why: "writes the restart-signal to cut a running round when a game needs the GPU"
+    why: "writes the restart-signal to cut a running round when a game — or a voice call (vc-4) — needs the GPU"
   - to: loopd
     why: "suspend and resume around a window"
 ---
@@ -46,11 +46,80 @@ depends_on:
   closes it (brain back) on drain / `MAX_WINDOW` / `MAX_BRAIN_WAIT`.
 - **Game watchdog**: a Steam game revokes GPU leases and swaps the brain
   out; a Sunshine desktop stream does not.
+- **Build-slot pool** (card lw-4): a `brain-slot` device whose count is
+  the engine's build slots (`config/runtime.yaml` `slots` minus
+  `chat_slot` — 3 today). Local agent rounds take one lease per round
+  (`POST /lease`, device `brain-slot`, slots 1); the ledger allocates a
+  slot number and records it on the lease. The refresh loop re-reads the
+  runtime config every pass, so a slot-layout change reaches the pool
+  without a restart; an unreadable config unregisters the pool (clients
+  then fail open — the cap is the `local_workers` setting alone).
+- **Tenant priority** (cards vc-4 + pf-8): the 4090's tenants are ordered
+  by a **priority list**, lower rank wins. Since pf-8 the order is not a
+  constant — it is the dashboard's GPU priority list
+  (`settings.GPUPriority`, the drag-to-reorder list with a `locked` mark
+  per tenant), read from the settings file (`SETTINGS_FILE`, default
+  `~/.local/share/jarvis/settings.json`) and **re-read when the file's
+  mtime changes**. A missing or invalid file (unparseable, a tenant twice
+  or missing, game not first) falls back to the vc-4 default order
+  (`game (0) > voice (1) > photo (2) > capability (3) > round (4) > chat
+  (5)`, game and voice locked) and logs the fallback. The order and the
+  lock flags live in `tenantRank` / `tenantLocked` / `canPreemptWindow`
+  (`cmd/resourced/window.go`); preemption follows them:
+  - A tenant **preempts** a window only when the order puts it strictly
+    above the holder. A **locked** holder is never preempted by a
+    lower-or-equal tenant; a higher one still is (the game is always
+    first, so a game always takes a locked call's window).
+  - A call refused by a window the order puts above it (or a locked
+    window at or above its rank) **degrades to the normal LLM path**
+    instead of stealing the 4090; a local round the order puts above the
+    call keeps the brain (no yield ask).
+  Consequences (vc-4, under the default order):
+  - A call **preempts** a photo/capability window (`AcquireForVoice`):
+    the window's GPU leases are revoked (`lease.released` per lease, the
+    game path's EVB-30 event — the capability workers stop and requeue),
+    `window.preempted` + `window.closed` are published, the window closes
+    and the voice window opens (two brackets, not a conversion: the call
+    engine only starts on a fresh `out --voice`).
+  - A call **never preempts a game**: `AcquireForVoice` refuses and the
+    call degrades to the normal LLM path.
+  - A local round holding the brain is **asked to yield** instead of
+    waited for: resourced writes agent-run's `restart-signal`
+    (`$JARVIS_CONF/restart-signal`, content `voice-call` — the same file
+    the game path writes) and retries `out --voice`. The cut round is
+    requeued in a second and `jarvis-jobs next` skips driver-local jobs
+    while the brain is out, so it resumes after the call.
+  - A **game ends a call**: `AcquireForGame` publishes
+    `window.preempted{tenant: voice, by: game}`, drops the voice GPU
+    lease, POSTs `/voice/session/preempt` to the voice service (it says
+    "a game started — I have to hang up" and hangs up), waits up to
+    `VOICE_PREEMPT_GRACE` for the window to stop being voice's, then takes
+    the window whatever happens — a game always wins.
+  - Nothing closes a voice window except the call ending, its time limit
+    (vc-3), the watchdog maintain window, or a game.
 
 ## Interfaces
 
 - `POST /lease`, `DELETE /lease/<id>`, `GET /state`, `GET /healthz`,
-  `GET /metrics`, `POST /measure`, `POST/DELETE /window/voice`.
+  `GET /metrics`, `POST /measure`, `POST/DELETE /window/voice`,
+  `POST /window/voice/extend`.
+- Voice call duration (vc-3): `POST /window/voice` takes an optional
+  JSON body `{"reason": "...", "minutes": N}` — the body is optional
+  (the voice service sends `X-Reason` only; an empty body is not an
+  error). `minutes` clamps to 5..240, missing/0 means 60. The deadline
+  is in-memory (`voice_until` shows in `GET /state`'s `window` field)
+  and the watchdog maintain is armed at duration + 30 through
+  `jarvis-swap out --voice --maintain`. `POST /window/voice/extend
+  {"minutes": 15}` adds to the deadline (total capped at 240 from the
+  call start), re-arms the maintain to the new total + 30, and returns
+  `{"until": "<RFC3339>"}`. The 30 s tick releases a voice window past
+  its deadline with reason "call time limit reached".
+- Lease requests and voice windows carry an `owner` field (multi-user
+  Jarvis, card mu-4): `POST /lease` accepts `{holder, owner, ...}`,
+  `POST /window/voice` reads the owner from the `X-Owner` header
+  (default `nathan`). The ledger records the owner on each lease;
+  `GET /state` returns leases with their owner, and the window state
+  includes the owner of the active window.
 - `jarvis-swap out --for <caps> | --game | --voice`, `in`, `status`,
   `handoff`. Only resourced calls `out` between rounds. The bracket
   parks the loop's model through loopd (docs/runtime/suspend.md):
@@ -59,27 +128,73 @@ depends_on:
   `POST /v1/models/brain/resume` once the brain is serving — after
   `/health` answers 200 plus the API check on the start path, after
   the `brain_up` check when it is already serving.
-- Events: `lease.*`, `window.*`, `stream.*`.
+- `POST /voice/session/preempt` on the voice service (outbound, vc-4):
+  resourced calls it when a game takes a call's window, so the call says
+  its goodbye before the swap.
+- Events: `lease.*`, `window.*` (`window.preempted{tenant, by, reason}`
+  since vc-4), `stream.*`.
 
 ## Configuration
 
 - Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`,
-  `CAPABILITIES_FILE`, `REFRESH_INTERVAL`, `WINDOW_INTERVAL`,
+  `CAPABILITIES_FILE`, `SETTINGS_FILE` (pf-8: the dashboard's settings
+  file — the GPU priority list source; re-read on mtime change, default
+  `~/.local/share/jarvis/settings.json` when unset via `JARVIS_DATA_DIR`
+  or home), `REFRESH_INTERVAL`, `WINDOW_INTERVAL`,
   `MAX_WINDOW`/`MAX_BRAIN_WAIT`/`MIN_WINDOW` (2h/20m/2m),
   `MIN_RESIDENCY` (default 3m: the brain stays up this long after a
   window closes before the next capability window opens; the game and
   voice windows ignore it), `SUNSHINE_STREAM_PORT`,
-  `STEAM_GAME_EXCLUDES`.
+  `STEAM_GAME_EXCLUDES`,
+  `JARVIS_CONF` (the restart-signal dir), `VOICE_SERVICE_URL` (default
+  `http://127.0.0.1:8100`), `VOICE_PREEMPT_GRACE` (default 10s) /
+  `VOICE_PREEMPT_POLL` (1s) / `VOICE_YIELD_TRIES` (3) /
+  `VOICE_YIELD_WAIT` (5s) — the vc-4 preemption knobs.
+  `GUARD_INTERVAL` (default 5m: the local-workers auto guard's tick,
+  card lw-5), `BRAIN_METRICS_URL` (default `http://127.0.0.1:11434/metrics`)
+  and `BRAIN_METRICS_KEY_FILE` (default
+  `/var/lib/jarvis/engine/strata-api-key`) — the guard's token source.
 - `jarvis-swap` env: `SWAP_LOOPD_URL` (default `http://127.0.0.1:9110`),
   `SWAP_LOOPD_TOKEN_FILE` (default `/run/loopd/token`),
   `SWAP_BRAIN_MODEL_ID` (default `brain`), `SWAP_SUSPEND_GRACE_MS`
   (empty = loopd's `suspend_grace_ms`).
+- `JARVIS_RUNTIME_CONFIG` (default
+  `/home/agent/deploy/ai-agent-build/config/runtime.yaml`) — the engine's
+  slot layout; the brain-slot pool is re-read from it every refresh pass
+  (card lw-4).
 - Runs on the host: it needs docker, nvidia-smi and the job store.
+
+### Local-workers auto guard (card lw-5)
+
+`cmd/resourced/guard.go` ticks every `GUARD_INTERVAL` (5 m) and reads the
+job store's `local_workers_guard` setting (default **on**;
+`false`/`off`/`0`/`no` disable it) and `local_workers`. The decision is
+`internal/throughput.Decide` — a pure function of fixed samples:
+
+- it looks at local rounds that finished in the last 30 min and ran
+  alongside another round (needs at least 2 of them);
+- the baseline is the median tok/s of measured 1-worker rounds over the
+  last 7 days (needs at least 5 samples, else it skips);
+- tok/s comes from one scrape of the brain's `/metrics` (the requests it
+  retains, matched to each round's window) — a round the engine log does
+  not cover is unmeasured and cannot trigger a drop;
+- drop to 1 when the parallel rounds' **combined** tok/s (their output
+  tokens over the span they covered) is under 115% of the baseline, or any
+  single round is under 50% of it.
+
+It then writes `local_workers = 1` and runs
+`jarvis-discord notify "dropped to 1 local worker: <numbers>"`. **It never
+raises the count** — raising it is the owner's call (the queue page switch
+or `jarvis-jobs workers N`). A tick that fails is logged and waited out;
+the guard is not a dependency of the swap window or the ledger.
 
 ## Data
 
 - `~/.local/state/jarvis/swap-window.json` (window state; the dashboard
   reads it), `cap-measurements.json`, `resourced.log`.
+- Reads (pf-8): the dashboard's `~/.local/share/jarvis/settings.json`
+  (`SETTINGS_FILE`) — `gpu_priority` only; the file belongs to the
+  dashboard, resourced never writes it.
 
 ## Deploy
 
@@ -100,6 +215,18 @@ The installer covers the binary only; `jarvis-swap` deploys separately
     curl -s -H "Authorization: Bearer $(cat /home/agent/.local/share/jarvis/secrets/loopd-token)" \
          127.0.0.1:9110/v1/models/brain/state
     tail -n 20 ~/.local/state/jarvis/resourced.log
+    # vc-4: a call preempting a capability window, and a game ending a
+    # call. Both need a live tenant above them, so they are checked from
+    # the unit tests (TestVoicePreemptsCapabilityWindow,
+    # TestGameStartEndsCall, TestVoicePreemptsRoundByYieldAsk) plus the
+    # wired-up state below:
+    systemctl show resourced -p Environment | tr ' ' '\n' | grep VOICE
+    curl -s 172.17.0.1:9104/metrics | grep resourced_window_closes_total
+    # pf-8: the priority list source is wired and read (one log line at
+    # startup; a reorder on the dashboard's settings page shows up in the
+    # next tick, no restart):
+    systemctl show resourced -p Environment | tr ' ' '\n' | grep SETTINGS_FILE
+    grep "gpu priority list source" ~/.local/state/jarvis/resourced.log | tail -n 1
 
 ## Failure modes
 
@@ -121,7 +248,25 @@ The installer covers the binary only; `jarvis-swap` deploys separately
   model id) means no loop parking: the swap runs the old path and
   agent-job rounds are still covered by the round guard (`out` aborts
   while a local round is in flight).
+- A call's preemption is two brackets (close the photo window, open the
+  voice one), so a call takes ~2 min of brain downtime from the trigger
+  phrase instead of one — deliberate (card vc-4 words it as close-then-
+  open) and the call's opening reply already promises a couple of minutes.
+- A round asked to yield is CUT, not paused: its work is requeued and
+  re-runs in a fresh conversation (`!fixnow` content would keep context —
+  resourced does not write it). A round that ignores the signal (an old
+  agent-run without the watcher) makes `out --voice` fail after
+  `VOICE_YIELD_TRIES` asks and the call degrades to the LLM path.
 - The game window's steady-state brain check probed the engine's bare root
   — llama.cpp answers 415 to it (Strata 401), so it always read "brain
   down" (fixed 2026-12-08: it probes the keyless /health on the BRAIN_URL
   base, default http://127.0.0.1:11434).
+- A brain-slot lease outliving a crashed local round: the dispatcher
+  recovers it on the next poll (`jarvis-jobs next` releases stale leases
+  whose owner PID is gone — card lw-4). An unreadable runtime config
+  unregisters the pool; clients fail open (the `local_workers` cap is
+  the only gate) rather than wedging the queue.
+- The voice call's deadline is in-memory: a resourced restart mid-call
+  loses `voice_until`, and the tick then holds the window without a
+  deadline (it never releases on its own) — the on-disk watchdog
+  maintain (duration + 30, armed at open) stays the failsafe (vc-3).

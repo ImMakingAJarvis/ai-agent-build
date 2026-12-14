@@ -54,6 +54,13 @@ Opt-in with `AGENT_LANES=split` in `agent.env`:
   - It has its own NoBrakes marker (`nobrakes:running:cloud`), its own signal dir
     (`~/.config/jarvis/lanes/cloud/`), and its own checkout (`~/ai-agent-build-cloud`,
     detached at `origin/main`; leftovers are stashed, never deleted).
+  - Since the parallel-queue plan (pq-1, 2026-12-12) it runs up to
+    `cloud_workers` workers (default 3, range 1..6, `jarvis-jobs workers
+    --lane cloud [N]`): one loop per index, each with its own worktree
+    (`~/ai-agent-build-cloud-<n>`), NoBrakes marker
+    (`nobrakes:running:cloud:<n>`) and signal dir (`lanes/cloud-<n>/`).
+    Job state records `lane` + `worker`; claims are atomic (store lock).
+    Credit-low stays lane-wide: one worker touching `no-cloud` parks all.
   - On "credit balance too low" it turns paid drivers off once and re-queues the
     job, instead of failing the whole queue.
 - **Tag `needs-brain`** marks a cloud job that needs the 4090 to itself (bench, gate,
@@ -64,7 +71,8 @@ Opt-in with `AGENT_LANES=split` in `agent.env`:
     on every retry. The local lane and the task-runner's GPU queue start nothing new,
     the running work drains, and then the job runs. A steady stream of short local
     jobs cannot starve it.
-- The dashboard Stop button finds the job's lane from the new `lane` state field.
+- The dashboard Stop button finds the job's lane from the new `lane` state
+  field (and the worker's signal dir from `worker`).
 
 Turning it on (owner, on the box):
 
@@ -138,3 +146,36 @@ whose resource need fits:
   "the brain to itself" or "open a maintenance window".
 - Do not encode "needs the brain" as `depends_on`. Use the tag, so unrelated cards
   are not serialized behind a benchmark.
+
+## Live check — parallel cloud lane (pq-5, 2026-12-13)
+
+Run on the box after Nathan approved turning the lane on (Discord).
+Setup: `AGENT_LANES=split` added to `agent.env`, `agent-run-restart` armed
+(deferred until the round that ran this check ended), `agent-cloud` restarted.
+Jobs: `pqtesta-1`, `pqtesta-2` (group `pqtesta`), `pqtestb-3`, `pqtestb-4`
+(group `pqtestb`) on sonnet, each `sleep 150`; plus `pqtest-local`. All were
+skipped/finished afterwards.
+
+| Check | Result |
+|---|---|
+| 3 cloud rounds at once, separate worktrees | PASS. Workers 1–3 each ran in `~/ai-agent-build-cloud-<n>`; three rounds were running at 15:51–15:52. |
+| No job claimed twice | PASS for claims. Workers 2 and 3 both picked `pqtesta-2` at 15:51:04; the loser got exit 2 ("taken by another worker; re-picking") and took `pqtestb-3`. Each job finished once. |
+| Groups alternate | PARTIAL. `pqtesta-1` ran first, then `pqtesta-2` and `pqtestb-3` together, then `pqtestb-4`. Group a was allowed two at once by `per_epic_parallel=2`, so this does not show strict alternation; the picks were made at the same instant, before either claim landed. |
+| Local round beside the cloud rounds | NOT VERIFIED LIVE. The only local-lane consumer, `agent-run`, was busy running this very job, so `pqtest-local` stayed ready until the cloud jobs were done. Re-check once `agent-run` is split and idle: queue one local job and 3 cloud jobs together. |
+| Queue page / `GET /api/queue/plan` | PASS after redeploy. The dashboard image predated pq-3 (`/api/queue/plan` was 404). After `docker compose build dashboard && up -d dashboard` it returned `running` (4, with lane/worker/group), `runnable` (in picker order) and `waiting`. `waiting` was 0 although the store holds 86 dep-blocked jobs — look into this. |
+
+Problems found (not fixed in this card):
+
+1. **Nothing was deployed after pq-1..3 merged.** `/usr/local/bin/agent-cloud`
+   was still the single-worker script and the dashboard was the old image.
+   Both were redeployed from main for this check.
+2. **Startup fetch race.** All workers start together and run `git fetch` into
+   the one shared repo; workers 2 and 3 failed with "incorrect old value
+   provided" and idled 60 s before retrying. Harmless but slow; a lock around
+   the fetch (or staggering starts) would remove it.
+3. **Restarting `agent-cloud` mid-round orphans the claude child.** The old
+   loop was killed but its `claude` kept running `pqtesta-1`, and the new worker
+   1 claimed the same job again (it was `running`). Restart only when no
+   cloud round runs (`jarvis-jobs workers` shows them).
+4. `AGENT_LANES=split` stays on in `agent.env`; `agent-run` picks it up when
+   the deferred restart fires.

@@ -38,6 +38,12 @@ DATA_DIR = os.environ.get("JARVIS_DATA_DIR",
 FLOOR = int(os.environ.get("THINK_FLOOR", "3"))
 PRIORITY = int(os.environ.get("THINK_PRIORITY", "-100"))
 ACTIVE = ("ready", "claimed", "running", "waiting")
+# Pause switch (Nathan, 2026-12-12: "don't do thinking tasks anymore, at
+# least not right now" — improve runs carry the idle time instead). Either
+# touch the flag file or set THINK_PAUSED=1 in the unit environment:
+#   pause:   touch ~/.local/share/jarvis/think-paused
+#   resume:  rm ~/.local/share/jarvis/think-paused
+PAUSE_FILE = os.path.join(DATA_DIR, "think-paused")
 
 
 def log(msg):
@@ -146,6 +152,12 @@ def add_job(jid, title, prompt):
 def main():
     if not os.path.isdir(DATA_DIR):
         log(f"no job store at {DATA_DIR}; nothing to do")
+        return 0
+    if os.path.exists(PAUSE_FILE) or \
+            os.environ.get("THINK_PAUSED", "").lower() in ("1", "true", "yes"):
+        log("think top-up PAUSED (think-paused flag or THINK_PAUSED env) — "
+            "no think jobs queued (Nathan 2026-12-12: improve runs carry "
+            "the idle time)")
         return 0
     active = count_active_think()
     if active >= FLOOR:

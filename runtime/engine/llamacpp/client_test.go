@@ -3,6 +3,7 @@ package llamacpp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -257,6 +258,77 @@ func TestCaps(t *testing.T) {
 	c.WithMLock(true)
 	if !c.Caps().MLock {
 		t.Error("Caps().MLock = false after WithMLock(true), want true")
+	}
+}
+
+// strata501 is the reply the box's brain (Strata, 2026-12-12) sends to
+// any /slots/<id>?action=... request, copied from the loopd log.
+const strata501 = `{"error":{"code":501,"message":"This server does not support slots action. Start it with ` + "`--slot-save-path`" + `","type":"not_supported_error"}}`
+
+// TestNoSlotSaveLatches: the first 501 from a slot action turns
+// Caps().SlotSave off for good; later saves and restores fail with
+// ErrNoSlotSave without a request, and erase becomes a no-op — so the
+// slot manager takes its re-prefill path instead of failing every tick.
+func TestNoSlotSaveLatches(t *testing.T) {
+	var calls int
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotImplemented)
+		io.WriteString(w, strata501)
+	}))
+	ctx := context.Background()
+	if !c.Caps().SlotSave {
+		t.Fatal("Caps().SlotSave = false before any slot call, want true")
+	}
+	err := c.RestoreSlot(ctx, 0, "job.bin")
+	if !errors.Is(err, ErrNoSlotSave) {
+		t.Fatalf("RestoreSlot on 501 = %v, want ErrNoSlotSave", err)
+	}
+	if !strings.Contains(err.Error(), "slot-save-path") {
+		t.Errorf("error %q does not carry the server's message", err)
+	}
+	if c.Caps().SlotSave {
+		t.Error("Caps().SlotSave = true after a 501, want false")
+	}
+	if _, err := c.SaveSlot(ctx, 0, "job.bin"); !errors.Is(err, ErrNoSlotSave) {
+		t.Errorf("SaveSlot after latch = %v, want ErrNoSlotSave", err)
+	}
+	if err := c.EraseSlot(ctx, 0); err != nil {
+		t.Errorf("EraseSlot after latch = %v, want nil (no-op)", err)
+	}
+	if calls != 1 {
+		t.Errorf("server saw %d requests, want 1 (the latch stops the rest)", calls)
+	}
+}
+
+// TestEraseSlot501IsNoop: an erase that is the first slot call to meet
+// a 501 succeeds (nothing to erase) and still latches.
+func TestEraseSlot501IsNoop(t *testing.T) {
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotImplemented)
+		io.WriteString(w, strata501)
+	}))
+	if err := c.EraseSlot(context.Background(), 0); err != nil {
+		t.Fatalf("EraseSlot on 501 = %v, want nil", err)
+	}
+	if c.Caps().SlotSave {
+		t.Error("Caps().SlotSave = true after a 501 erase, want false")
+	}
+}
+
+// TestOtherSlotErrorsDoNotLatch: a 400 (say, a missing snapshot file)
+// is an ordinary error and leaves slot save on.
+func TestOtherSlotErrorsDoNotLatch(t *testing.T) {
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"failed to open file"}`, http.StatusBadRequest)
+	}))
+	err := c.RestoreSlot(context.Background(), 0, "missing.bin")
+	if err == nil || errors.Is(err, ErrNoSlotSave) {
+		t.Fatalf("RestoreSlot on 400 = %v, want a plain error", err)
+	}
+	if !c.Caps().SlotSave {
+		t.Error("Caps().SlotSave = false after a 400, want true")
 	}
 }
 

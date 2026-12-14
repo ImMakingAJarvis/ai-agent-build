@@ -1,0 +1,228 @@
+// Package settings holds the plan-flow defaults (pf-1 of the plan-flow
+// upgrades plan, docs/work-board/plan-flow-upgrades.md): which model
+// plans and tasks run on by default, which cloud executor the task
+// policy falls back to when local is not allowed, which task tags force
+// cloud, and the planner's reasoning effort.
+//
+// The store is one JSON file, <dataDir>/settings.json (the dashboard's
+// data dir). The job store is the truth; Plane is never consulted for
+// these defaults.
+package settings
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
+)
+
+// Settings is the plan-flow defaults document.
+type Settings struct {
+	DefaultPlanner  string   `json:"default_planner"`  // registry id, role planner
+	DefaultExecutor string   `json:"default_executor"` // registry id, role executor
+	CloudExecutor   string   `json:"cloud_executor"`   // used when policy says not local
+	CloudTags       []string `json:"cloud_tags"`       // e.g. ["benchmark","self-test","timing"]
+	PlannerEffort   string   `json:"planner_effort"`   // off|low|medium|high
+
+	// Error queue (eq-1, docs/plans errq): failed jobs go to a fixer
+	// while the failed job waits, up to ErrorWaitMinutes.
+	ErrorFixer        string `json:"error_fixer"`         // registry id or driver (opus, sonnet)
+	ErrorWaitMinutes  int    `json:"error_wait_minutes"`  // 5-1440
+	ErrorQueueEnabled bool   `json:"error_queue_enabled"` // master switch
+
+	// GPUPriority (pf-7) orders who gets the 4090; index 0 = highest.
+	GPUPriority []GPUTenant `json:"gpu_priority"`
+}
+
+// GPUTenant is one row of the GPU priority list.
+type GPUTenant struct {
+	Name   string `json:"name"`   // game, voice, photo, capability, round, chat
+	Locked bool   `json:"locked"` // true: once running, nothing below OR equal may preempt it
+}
+
+// GPUTenants are the six tenants the priority list must hold, once each.
+var GPUTenants = []string{"game", "voice", "photo", "capability", "round", "chat"}
+
+// Error-queue wait bounds, in minutes.
+const (
+	MinErrorWaitMinutes = 5
+	MaxErrorWaitMinutes = 1440
+)
+
+// Efforts are the accepted planner reasoning efforts.
+var Efforts = []string{"off", "low", "medium", "high"}
+
+// Default returns the defaults every fresh install starts from.
+//
+// The planner and the executor are both the local brain, qwen4-35b-a3b on
+// Strata (Nathan, 2026-12-13: the default planning worker is local — cloud
+// models are opt-in). Planning ran on claude-opus-5-5 from PR #400
+// (2026-12-12) until then; the brain's registry entry carries the planner
+// role again so this default validates, and the plan worker runs it where
+// it is — Strata serves a fixed model, so no swap and no unload
+// (internal/planworker, residentEngine).
+func Default() Settings {
+	return Settings{
+		DefaultPlanner:  "qwen4-35b-a3b",
+		DefaultExecutor: "qwen4-35b-a3b",
+		CloudExecutor:   "claude-sonnet-5-5",
+		CloudTags:       []string{"benchmark", "self-test", "timing"},
+		PlannerEffort:   "high",
+
+		ErrorFixer:        "claude-opus-5-5",
+		ErrorWaitMinutes:  120,
+		ErrorQueueEnabled: true,
+
+		GPUPriority: []GPUTenant{
+			{Name: "game", Locked: true},
+			{Name: "voice", Locked: true},
+			{Name: "photo"},
+			{Name: "capability"},
+			{Name: "round"},
+			{Name: "chat"},
+		},
+	}
+}
+
+// Load reads the settings file at path. A missing file is not an error:
+// it yields Default(). A file that exists but does not parse is an
+// error — silently resetting to the defaults would hide a corruption.
+// Keys absent from an otherwise valid file keep their Default() value,
+// so the document can grow without a migration.
+func Load(path string) (Settings, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Default(), nil
+	}
+	if err != nil {
+		return Settings{}, fmt.Errorf("read settings %s: %w", path, err)
+	}
+	s := Default()
+	if err := json.Unmarshal(data, &s); err != nil {
+		return Settings{}, fmt.Errorf("parse settings %s: %w", path, err)
+	}
+	return s, nil
+}
+
+// Save writes s to path atomically: a temp file in the same directory,
+// then a rename. The parent directory is created if missing.
+func Save(path string, s Settings) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create settings dir %s: %w", dir, err)
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode settings: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".settings-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp settings file: %w", err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return fmt.Errorf("write temp settings file: %w", err)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return fmt.Errorf("chmod temp settings file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return fmt.Errorf("close temp settings file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		return fmt.Errorf("rename settings file: %w", err)
+	}
+	return nil
+}
+
+// Validate checks the settings against the model registry: every id
+// must exist, be enabled, and carry the role the field names. A nil or
+// empty registry is an error — validating against nothing would accept
+// anything.
+func (s Settings) Validate(reg *registry.File) error {
+	if reg == nil || len(reg.Models) == 0 {
+		return fmt.Errorf("settings: no model registry to validate against")
+	}
+	for _, f := range []struct {
+		field string
+		id    string
+		role  string
+	}{
+		{"default_planner", s.DefaultPlanner, "planner"},
+		{"default_executor", s.DefaultExecutor, "executor"},
+		{"cloud_executor", s.CloudExecutor, "executor"},
+	} {
+		if f.id == "" {
+			return fmt.Errorf("settings: %s must be set", f.field)
+		}
+		if err := checkRole(reg, f.field, f.id, f.role); err != nil {
+			return err
+		}
+	}
+	if !slices.Contains(Efforts, s.PlannerEffort) {
+		return fmt.Errorf("settings: planner_effort %q (want one of %s)",
+			s.PlannerEffort, strings.Join(Efforts, ", "))
+	}
+	if s.ErrorWaitMinutes < MinErrorWaitMinutes || s.ErrorWaitMinutes > MaxErrorWaitMinutes {
+		return fmt.Errorf("settings: error_wait_minutes %d (want %d-%d)",
+			s.ErrorWaitMinutes, MinErrorWaitMinutes, MaxErrorWaitMinutes)
+	}
+	if s.ErrorFixer == "" {
+		return fmt.Errorf("settings: error_fixer must be set")
+	}
+	return s.validateGPUPriority()
+}
+
+// validateGPUPriority requires each tenant exactly once, game first.
+func (s Settings) validateGPUPriority() error {
+	seen := map[string]bool{}
+	for _, t := range s.GPUPriority {
+		if !slices.Contains(GPUTenants, t.Name) {
+			return fmt.Errorf("settings: gpu_priority has unknown tenant %q (want %s)",
+				t.Name, strings.Join(GPUTenants, ", "))
+		}
+		if seen[t.Name] {
+			return fmt.Errorf("settings: gpu_priority lists %q twice", t.Name)
+		}
+		seen[t.Name] = true
+	}
+	for _, n := range GPUTenants {
+		if !seen[n] {
+			return fmt.Errorf("settings: gpu_priority is missing %q", n)
+		}
+	}
+	if s.GPUPriority[0].Name != "game" {
+		return fmt.Errorf("settings: gpu_priority must keep game first (a running game owns the GPU), got %q first",
+			s.GPUPriority[0].Name)
+	}
+	return nil
+}
+
+// checkRole verifies that id names an enabled registry model with role.
+func checkRole(reg *registry.File, field, id, role string) error {
+	for _, m := range reg.Models {
+		if m.ID != id {
+			continue
+		}
+		if !m.Enabled {
+			return fmt.Errorf("settings: %s %q is disabled in the registry", field, id)
+		}
+		if !slices.Contains(m.Roles, role) {
+			return fmt.Errorf("settings: %s %q does not have the %s role (has %s)",
+				field, id, role, strings.Join(m.Roles, ", "))
+		}
+		return nil
+	}
+	return fmt.Errorf("settings: %s %q is not a registry model id", field, id)
+}

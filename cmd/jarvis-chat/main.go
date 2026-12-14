@@ -36,8 +36,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"sync"
+	"syscall"
+	"testing"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
@@ -378,7 +379,7 @@ func main() {
 						_ = d.Notify(ctx, "Could not enqueue: "+err.Error())
 						return
 					}
-					_ = d.Notify(ctx, enqueueConfirm(id))
+					_ = d.Notify(ctx, enqueueConfirm(id, title))
 					return
 				}
 
@@ -593,6 +594,28 @@ func handleMessage(d sender, hAgent *hermes.Agent, voice *voices.Voice, mem *mem
 		systemPrompt := voice.SystemPrompt
 		if status := getStatusLine(); status != "" {
 			systemPrompt += "\n\nCurrent status:\n" + status
+		}
+
+		// Look it up inline. A question about the news or anything current
+		// is searched before the brain answers, so the reply comes from
+		// real results in this round: the owner gets an answer instead of a
+		// queued job or a SCHEDULE block pasted back at him. The typing
+		// indicator keeps running underneath; the note says what is
+		// happening while it does.
+		if q := lookupQueryFor(content); q != "" {
+			_ = d.Notify(ctx, "🔎 Looking up "+q+" …")
+			results, err := hermes.Lookup(ctx, q)
+			switch {
+			case err != nil:
+				log.Printf("jarvis-chat: web lookup failed: %v", err)
+			case results == "":
+				log.Printf("jarvis-chat: web lookup found nothing for %q", q)
+			default:
+				systemPrompt += "\n\nWeb results for this question " +
+					"(answer from these and name the source; if they do not " +
+					"answer the question, say so instead of guessing):\n" +
+					results
+			}
 		}
 
 		// RAG: pull relevant work-log context from the memory service so
@@ -991,6 +1014,11 @@ var conversationLogMu sync.Mutex
 
 func logConversation(content, answer string) {
 	dir, ok := os.LookupEnv("JARVIS_NOTES_DIR")
+	if !ok && testing.Testing() {
+		// A test that forgets JARVIS_NOTES_DIR must not append fake
+		// "Nathan: ..." lines to the real Discord log (2026-12-12).
+		return
+	}
 	if !ok {
 		if home, err := os.UserHomeDir(); err == nil {
 			dir = filepath.Join(home, "ai-agent-build", "notes", "conversations")

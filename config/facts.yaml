@@ -1,0 +1,40 @@
+# Shared facts: named values several services rely on (specs/facts.md).
+# Change a value here, move the old one to `retired:`, and run
+# `go test ./specs/` — specs list the facts they assume in `assumes:`.
+# Names and settings only, never keys or tokens.
+facts:
+  brain.model:
+    value: qwen4-35b-a3b
+    why: "live brain since 2026-12-08 (specs/engine.md); registry id in config/models.yaml"
+  brain.slots:
+    value: 4
+    why: "jarvis-engine PARALLEL=4, total_slots=4 on /props (checked 2026-12-12); loopd uses slots [0, 1] of them (config/runtime.yaml)"
+  brain.chat_slot:
+    value: 1
+    why: "reserved chat slot, config/runtime.yaml chat_slot"
+  executor.local:
+    value: qwen4-35b-a3b
+    why: "the local model that runs rounds; same as brain.model"
+  executor.local_email:
+    value: jarvis-bot2@nathan.homes
+    why: "Plane assignee for local-model work (internal/planeassign)"
+  planner.default:
+    value: qwen4-35b-a3b
+    why: "planner model, local by default since 2026-12-13 (internal/planeassign)"
+  planner.default_email:
+    value: jarvis-bot2@nathan.homes
+    why: "Plane assignee for planner work — the local model's member (internal/planeassign)"
+  users:
+    value: [nathan]
+    why: "people the box serves"
+# Old values that must not appear in active files.
+retired:
+  - value: qwen3.8-27b
+    was: brain.model
+    since: 2026-12-12
+# Files allowed to spell a fact's value literally (globs; ** crosses /).
+allow:
+  - config/facts.yaml
+  - config/models.yaml
+  - notes/**
+  - docs/work-board/**

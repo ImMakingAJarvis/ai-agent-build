@@ -56,6 +56,48 @@ const (
 	EvCancelRequested   = "cancel.requested"
 )
 
+// EpicProject is the Plane project an epic record mirrors to: the board
+// name (sanitized by planeepic) and the identifier the project is created
+// with. One project per epic is the board standard (docs/work-board/
+// NOTES.md), so the identifier has to be decided when the epic is filed,
+// not when the mirror runs.
+type EpicProject struct {
+	Name       string `json:"name"`
+	Identifier string `json:"identifier"`
+}
+
+// TaskPayload is the body of a task.submitted loop event — what the
+// outward syncer (internal/planesync) needs to mirror the job to Plane.
+// It is shared by every publisher (the dashboard's plan upload, the
+// plan worker's deliverer) and the listener, so the three cannot drift.
+//
+// EpicRecord marks the job as an epic: the listener scaffolds the
+// project (planeepic) and creates the epic item in it. A plain task job
+// names its parent with ParentJob (the internal job whose mirrored item
+// is the parent) or, for the hand-made-card path where no internal epic
+// record exists, with Epic (the Plane work-item id directly).
+type TaskPayload struct {
+	Title      string       `json:"title,omitempty"`
+	Summary    string       `json:"summary,omitempty"`
+	Epic       string       `json:"epic,omitempty"`
+	ParentJob  string       `json:"parent_job,omitempty"`
+	EpicRecord bool         `json:"epic_record,omitempty"`
+	Project    *EpicProject `json:"project,omitempty"`
+	State      string       `json:"state,omitempty"`
+}
+
+// JobMarker returns the description fragment that ties a mirrored Plane
+// item back to its internal job. plane-bridge reads it as the portable
+// half of the loop guard (the job→item map is the authoritative half);
+// the literal is shared so the writer and the reader cannot drift.
+func JobMarker(jobID string) string {
+	return "<p>jarvis-job: " + jobID + "</p>"
+}
+
+// JobMarkerPrefix is the start of the jarvis-job marker, for readers
+// that only need to detect one (plane-bridge's loop guard).
+const JobMarkerPrefix = "jarvis-job:"
+
 // NewLoopEvent builds an event of type typ for job jobID. The id is
 // "ev-<unix nanos>-<6 random hex>" (unique across the fleet: the nanosecond
 // stamp separates calls and the random tail separates calls in the same

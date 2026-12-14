@@ -895,22 +895,13 @@ func (c *Client) PageLink(projectID string, pg *Page) string {
 
 // --- work items (list) ------------------------------------------------------------
 
-// ListWorkItems lists a project's work items, following the pagination.
+// ListWorkItems lists a project's work items, following Plane's cursor
+// pages (listAllPages). It used to send ?limit=&page=, which the v1 API
+// ignores: every request returned the first page again, so a project with
+// 100 or more items looped forever (2026-12-12: page 2342 of one project,
+// the bot key's 60/min budget gone and every catch-up stalled).
 func (c *Client) ListWorkItems(ctx context.Context, projectID string) ([]WorkItem, error) {
-	const limit = 100
-	var all []WorkItem
-	for page := 1; ; page++ {
-		q := fmt.Sprintf("?limit=%d&page=%d", limit, page)
-		var out []WorkItem
-		if err := c.doList(ctx, "GET", c.projectPath(projectID, "/work-items/"+q), &out); err != nil {
-			return nil, err
-		}
-		all = append(all, out...)
-		if len(out) < limit {
-			break
-		}
-	}
-	return all, nil
+	return listAllPages(ctx, c, c.projectPath(projectID, "/work-items/"), func(w WorkItem) string { return w.ID })
 }
 
 // --- states (create) ----------------------------------------------------------------

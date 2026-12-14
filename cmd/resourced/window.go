@@ -53,6 +53,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/catalog"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/resources"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 )
 
 // ---------------- the swap runner ----------------
@@ -71,13 +72,16 @@ type SwapRunner interface {
 	// photo service loads. Same round guard, same state file (the
 	// marker carries for:["game"]).
 	OpenGame(ctx context.Context, reason string) error
-	// OpenVoice runs `jarvis-swap out --voice --reason <r> --force`: the
-	// brain goes out for a voice call and the call engine (the 27B in its
-	// own container, :11436) loads instead of the photo services. Same
-	// round guard, same state file (the marker carries for:["voice"]).
-	// It never converts a window it does not own (jarvis-swap returns
-	// an error then); the voice session degrades to the normal path.
-	OpenVoice(ctx context.Context, reason string) error
+	// OpenVoice runs `jarvis-swap out --voice --reason <r> --maintain
+	// <dur> --force`: the brain goes out for a voice call and the call
+	// engine (the 27B in its own container, :11436) loads instead of the
+	// photo services. Same round guard, same state file (the marker
+	// carries for:["voice"]). maintain is the watchdog maintenance
+	// window's length (vc-3: the call's duration + 30 min) — the failsafe
+	// that re-arms the brain if the call wedges. It never converts a
+	// window it does not own (jarvis-swap returns an error then); the
+	// voice session degrades to the normal path.
+	OpenVoice(ctx context.Context, reason string, maintain time.Duration) error
 	// Close runs `jarvis-swap in --reason <r>` and blocks until the
 	// brain is back (started, healthy, real completion check).
 	Close(ctx context.Context, reason string) error
@@ -118,8 +122,19 @@ func (r *shellSwapRunner) OpenGame(ctx context.Context, reason string) error {
 	return r.run(ctx, "out", "--game", "--reason", reason, "--force")
 }
 
-func (r *shellSwapRunner) OpenVoice(ctx context.Context, reason string) error {
-	return r.run(ctx, "out", "--voice", "--reason", reason, "--force")
+func (r *shellSwapRunner) OpenVoice(ctx context.Context, reason string, maintain time.Duration) error {
+	return r.run(ctx, "out", "--voice", "--reason", reason, "--maintain", formatMaintain(maintain), "--force")
+}
+
+// formatMaintain renders a duration the way jarvis-watchdog's parse_dur
+// reads it (<n>m / <n>s / <n>h / plain seconds). The voice call's
+// maintain window is always a whole number of minutes; anything else
+// falls back to seconds, which parse_dur also accepts.
+func formatMaintain(d time.Duration) string {
+	if d > 0 && d%(time.Minute) == 0 {
+		return fmt.Sprintf("%dm", int64(d/time.Minute))
+	}
+	return fmt.Sprintf("%ds", int64(d.Seconds()))
 }
 
 func (r *shellSwapRunner) Close(ctx context.Context, reason string) error {
@@ -369,6 +384,14 @@ type windowInfo struct {
 	// BrainBackAt is when the last closeWindow brought the brain back
 	// (M6.3b); zero = unknown, no min_residency hold.
 	BrainBackAt time.Time `json:"brain_back_at,omitempty"`
+	// VoiceUntil is the current voice call's time limit (vc-3): the
+	// deadline at which the 30 s tick releases the window ("call time
+	// limit reached"). Zero = no deadline-carrying call (window closed,
+	// or a resourced restart dropped the in-memory value — the watchdog
+	// maintain then bounds the window).
+	VoiceUntil time.Time `json:"voice_until,omitempty"`
+	// Owner tracks who opened the window (multi-user Jarvis).
+	Owner string `json:"owner,omitempty"`
 }
 
 // windowController owns one window's lifecycle: it ticks on its own
@@ -387,7 +410,7 @@ type windowController struct {
 	revoke  func(caps []string) []resources.Lease                        // GPU-lease revocation (nil = none)
 	// The voice window's GPU lease (ELR-138): set when the window
 	// opens, cleared when it closes. Nil = none (tests without a ledger).
-	setVoiceLease   func(vramMB int64) (resources.Lease, bool)
+	setVoiceLease   func(vramMB int64, owner string) (resources.Lease, bool)
 	clearVoiceLease func() (resources.Lease, bool)
 	pub             Publisher
 	log             *slog.Logger
@@ -406,6 +429,75 @@ type windowController struct {
 	brainBackAt time.Time
 
 	brainUp func(ctx context.Context) bool // the game window's steady-state probe (httpBrainUp)
+
+	// Tenant preemption (vc-4). All four hooks are nil when the piece is
+	// not wired (tests, or a resourced without the job store / voice
+	// service): preemption then falls back to "fail the open", which is
+	// what resourced did before this card.
+	localRounds  func() []string                                // driver-local rounds in flight (nil = unknown)
+	requestYield func(rounds []string, reason string) error     // ask a round to yield
+	endCall      func(ctx context.Context, reason string) error // goodbye handoff to the voice service
+	signalDir    string                                         // agent-run's restart-signal dir (JARVIS_CONF)
+	voiceURL     string                                         // the voice service's base URL
+
+	yieldTries   int           // restart-signal asks before giving up on a round
+	yieldWait    time.Duration // how long between an ask and the retry
+	callEndGrace time.Duration // how long a game waits for a call to hang up
+	callEndPoll  time.Duration // poll interval while waiting
+
+	// The voice call's time limit (vc-3, docs/voice-call.md): voiceSince
+	// is when the current call's window opened and voiceUntil when its
+	// limit expires (per-call minutes, default 60, clamped 5..240;
+	// extendable up to 240 total from the call start). Under mu. In
+	// memory only — a resourced restart drops them and the watchdog
+	// maintain window (armed at open with duration + 30) stays the
+	// failsafe; the tick then holds the window for that deadline instead.
+	voiceSince time.Time
+	voiceUntil time.Time
+
+	// now is the controller's clock (tests substitute a fixed one).
+	now func() time.Time
+
+	// rearmMaintain re-arms the watchdog maintenance window — used when a
+	// call is extended, so the failsafe tracks the new total duration
+	// + 30 (the open path arms it through jarvis-swap's --maintain).
+	// Nil = skip (no watchdog in tests).
+	rearmMaintain func(reason string, d time.Duration) error
+}
+
+// The voice call's duration bounds (vc-3): the call length is set per
+// call (POST /window/voice {"minutes": N}), defaults to 60 when missing
+// and is clamped to 5..240; extends (POST /window/voice/extend) add to
+// it with the total capped at 240 min from the call start. The watchdog
+// maintenance window is always the call's duration + voiceMaintainPadMin
+// (the plan: "the maintain is always duration + 30").
+const (
+	voiceDefaultMinutes = 60
+	voiceMinMinutes     = 5
+	voiceMaxMinutes     = 240
+	voiceMaintainPadMin = 30
+)
+
+// clampVoiceMinutes normalizes a requested call length: missing or
+// non-positive → the default (60), then clamped to [5, 240].
+func clampVoiceMinutes(m int) int {
+	if m <= 0 {
+		return voiceDefaultMinutes
+	}
+	if m < voiceMinMinutes {
+		return voiceMinMinutes
+	}
+	if m > voiceMaxMinutes {
+		return voiceMaxMinutes
+	}
+	return m
+}
+
+// voiceMaintain is the watchdog maintenance window's length for a call
+// of the given clamped duration: duration + 30 min, so the failsafe can
+// never fire before the call's own deadline.
+func voiceMaintain(minutes int) time.Duration {
+	return time.Duration(minutes+voiceMaintainPadMin) * time.Minute
 }
 
 func newWindowController(
@@ -417,7 +509,7 @@ func newWindowController(
 	unacked func(ctx context.Context) (map[string]int, error),
 	jobs func(ctx context.Context) (int, []resources.ReadyJob, error),
 	revoke func(caps []string) []resources.Lease,
-	setVoiceLease func(vramMB int64) (resources.Lease, bool),
+	setVoiceLease func(vramMB int64, owner string) (resources.Lease, bool),
 	clearVoiceLease func() (resources.Lease, bool),
 	pub Publisher,
 	reg *prometheus.Registry,
@@ -445,7 +537,14 @@ func newWindowController(
 			Help: "Swap windows closed by the controller, by close class.",
 		}, []string{"reason"}),
 	}
+	// vc-4 preemption defaults — the unit overrides them with
+	// VOICE_PREEMPT_* (specs/resourced.md, Configuration).
+	wc.yieldTries = 3
+	wc.yieldWait = 5 * time.Second
+	wc.callEndGrace = 10 * time.Second
+	wc.callEndPoll = time.Second
 	wc.brainUp = httpBrainUp
+	wc.now = time.Now
 	reg.MustRegister(wc.openGauge, wc.ageGauge, wc.opensTotal, wc.closesTotal)
 	return wc
 }
@@ -469,14 +568,30 @@ func (wc *windowController) tick(ctx context.Context) {
 	// game or a live call (the watchdog-maintenance deadline re-armed at
 	// open is the failsafe for a wedged tenant).
 	if open && (forContainsGame(forCaps) || forContainsVoice(forCaps)) {
-		now := time.Now().UTC()
+		wc.mu.Lock()
+		voiceUntil := wc.voiceUntil
+		wc.mu.Unlock()
+		// The voice call's time limit (vc-3): past the deadline the
+		// window is released ("call time limit reached") — the failsafe
+		// that keeps a wedged or forgotten call from stranding the brain
+		// past its length. A voice window WITHOUT a deadline (voiceUntil
+		// zero — a resourced restart dropped the in-memory value) is held
+		// for the watchdog maintain window, armed at open with duration+30.
+		if forContainsVoice(forCaps) && !voiceUntil.IsZero() && wc.now().After(voiceUntil) {
+			wc.log.Info("window: voice call time limit reached — releasing the window", "until", voiceUntil)
+			if err := wc.ReleaseFromVoice(ctx, "call time limit reached"); err != nil {
+				wc.log.Warn("window: voice release failed — retrying next tick", "err", err)
+			}
+			return
+		}
+		now := wc.now().UTC()
 		tenant := "the active game (the stream controller owns it)"
 		if forContainsVoice(forCaps) {
 			tenant = "the active voice call (the voice service owns it)"
 		}
 		wc.mu.Lock()
 		wc.last = windowInfo{Open: true, For: forCaps, OpenedAt: openedAt,
-			Reason: "held for " + tenant, LastTick: now}
+			Reason: "held for " + tenant, LastTick: now, VoiceUntil: voiceUntil}
 		wc.mu.Unlock()
 		wc.openGauge.Set(1)
 		if !openedAt.IsZero() {
@@ -626,8 +741,14 @@ func (wc *windowController) closeWindow(ctx context.Context, reason, cls string)
 	// A voice window closed through this generic path (the tick
 	// policy's drained/idle/max close, ELR-139) drops its GPU lease
 	// with the window — the 4090 declaration goes when the tenant does.
+	// The call's deadline goes with it too (vc-3): a late ExtendVoice
+	// must not find a deadline for a window that is already closing.
 	if forContainsVoice(forCaps) {
 		wc.dropVoiceLease(ctx, "swap window closing: "+reason)
+		wc.mu.Lock()
+		wc.voiceSince = time.Time{}
+		wc.voiceUntil = time.Time{}
+		wc.mu.Unlock()
 	}
 	if err := wc.swap.Close(ctx, reason); err != nil {
 		return err // the brain is not back — brainBackAt stays as it was
@@ -643,6 +764,264 @@ func (wc *windowController) closeWindow(ctx context.Context, reason, cls string)
 	wc.last = windowInfo{BrainBackAt: now, Reason: "closed: " + reason, LastTick: now.UTC()}
 	wc.mu.Unlock()
 	return nil
+}
+
+// ---------------- tenant priority (cards vc-4, pf-8) ----------------
+
+// The 4090 has tenants and they are not equal (Nathan, 2026-12-12):
+//
+//	game  >  voice call  >  photo  >  capability  >  local agent round  >  chat
+//
+// A lower rank wins. A senior tenant preempting a junior one takes its
+// lease, its window and — for a round — its turn at the brain. Since
+// pf-8 the order is not a constant: it is the dashboard's GPU priority
+// list (settings.GPUPriority, the drag-to-reorder list with a "locked"
+// mark per tenant), read from the settings file and re-read when the
+// file's mtime changes. A missing or invalid file falls back to the
+// vc-4 default order (settings.Default(): game and voice locked) and
+// says so in the log.
+const (
+	TenantGame       = "game"       // a Steam game: the VRAM is the game's
+	TenantVoice      = "voice"      // a VoiceChat call in progress
+	TenantPhoto      = "photo"      // a photo / capability swap window
+	TenantCapability = "capability" // a capability worker's window
+	TenantRound      = "round"      // a local agent round holding the brain
+	TenantChat       = "chat"       // a chat turn on the brain
+)
+
+// gpuPriority is the configured tenant order, refreshed when the
+// settings file changes. The zero value is unusable; build one with
+// newGPUPriority. All access goes through the mutex — rank lookups
+// happen on the tick and on request paths.
+type gpuPriority struct {
+	mu          sync.Mutex
+	path        string // the settings file ("" = never reload: default order)
+	log         *slog.Logger
+	mtime       time.Time            // the file's mtime at the last load
+	size        int64                // the file's size at the last load
+	loaded      bool                 // a valid file load backs the current order
+	order       []settings.GPUTenant // the active order (validated)
+	fallbackFor string               // reason of the current fallback ("" = on the file)
+}
+
+// newGPUPriority builds the policy over the settings file at path. An
+// empty path pins the vc-4 default order (no file to watch).
+func newGPUPriority(path string, log *slog.Logger) *gpuPriority {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &gpuPriority{path: path, log: log, order: defaultGPUPriority()}
+}
+
+// defaultGPUPriority is the vc-4 default order: the settings package's
+// default (game and voice locked), which keeps vc-4's relative order
+// game > voice > photo/capability > round and adds chat below.
+func defaultGPUPriority() []settings.GPUTenant {
+	return settings.Default().GPUPriority
+}
+
+// refresh reloads the settings file when its mtime or size changed
+// since the last load; the caller holds mu. A missing or invalid file
+// falls back to the default order and logs the transition (once per
+// reason, not per lookup); a file that becomes valid again is logged
+// too.
+func (p *gpuPriority) refresh() {
+	if p.path == "" {
+		return
+	}
+	st, err := os.Stat(p.path)
+	if err != nil {
+		p.useFallback("settings file unreadable: " + err.Error())
+		return
+	}
+	if p.loaded && st.ModTime().Equal(p.mtime) && st.Size() == p.size {
+		return // unchanged since the last load
+	}
+	p.mtime, p.size = st.ModTime(), st.Size()
+	s, err := settings.Load(p.path)
+	if err != nil {
+		p.useFallback(err.Error())
+		return
+	}
+	order, err := validateGPUPriority(s.GPUPriority)
+	if err != nil {
+		p.useFallback(err.Error())
+		return
+	}
+	p.order, p.loaded = order, true
+	if p.fallbackFor != "" {
+		p.log.Info("gpu priority: settings file valid again — back on the configured order", "path", p.path)
+		p.fallbackFor = ""
+	}
+}
+
+// useFallback switches to the default order and logs the reason once.
+// The caller holds mu.
+func (p *gpuPriority) useFallback(reason string) {
+	p.order, p.loaded = defaultGPUPriority(), false
+	if p.fallbackFor != reason {
+		p.log.Warn("gpu priority: falling back to the vc-4 default order",
+			"path", p.path, "reason", reason)
+		p.fallbackFor = reason
+	}
+}
+
+// validateGPUPriority checks the configured order: the six tenants once
+// each, game first (the dashboard's settings page refuses anything else;
+// a file that got here another way falls back to the default). Names are
+// normalised (trimmed, lower-cased) into the returned copy.
+func validateGPUPriority(list []settings.GPUTenant) ([]settings.GPUTenant, error) {
+	if len(list) != len(settings.GPUTenants) {
+		return nil, fmt.Errorf("gpu_priority wants the %d tenants once each, got %d rows",
+			len(settings.GPUTenants), len(list))
+	}
+	out := make([]settings.GPUTenant, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, t := range list {
+		name := strings.ToLower(strings.TrimSpace(t.Name))
+		if name == "" {
+			return nil, fmt.Errorf("gpu_priority has a row with an empty name")
+		}
+		known := false
+		for _, g := range settings.GPUTenants {
+			if name == g {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return nil, fmt.Errorf("gpu_priority has an unknown tenant %q (want one of %v)", name, settings.GPUTenants)
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("gpu_priority lists %q twice", name)
+		}
+		seen[name] = true
+		out = append(out, settings.GPUTenant{Name: name, Locked: t.Locked})
+	}
+	for _, g := range settings.GPUTenants {
+		if !seen[g] {
+			return nil, fmt.Errorf("gpu_priority is missing %q", g)
+		}
+	}
+	if out[0].Name != TenantGame {
+		return nil, fmt.Errorf("gpu_priority must keep game first (the game always owns the 4090); got %q", out[0].Name)
+	}
+	return out, nil
+}
+
+// gpuPri is the process-wide priority list; main points it at the
+// dashboard's settings file (SETTINGS_FILE), tests replace it.
+var gpuPri = newGPUPriority("", nil)
+
+// setGPUPriority swaps the process-wide list (main wires it once at
+// startup, before the server serves; tests swap and restore around a
+// case). The old list is returned so a test can restore it. No mutex:
+// the swap itself happens single-threaded — the per-policy mutex guards
+// concurrent rank lookups inside it.
+func setGPUPriority(p *gpuPriority) *gpuPriority {
+	old := gpuPri
+	gpuPri = p
+	return old
+}
+
+// rank returns tenant's priority: lower wins. An unrecognised tenant
+// ranks with the capability workers — the safe middle (vc-4): the
+// lowest of the photo/capability ranks, so game and voice may preempt
+// it and it never preempts them.
+func (p *gpuPriority) rank(tenant string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refresh()
+	name := strings.ToLower(strings.TrimSpace(tenant))
+	for i, t := range p.order {
+		if t.Name == name {
+			return i
+		}
+	}
+	best := len(p.order) - 1
+	for _, n := range []string{TenantPhoto, TenantCapability} {
+		for i, t := range p.order {
+			if t.Name == n && i < best {
+				best = i
+			}
+		}
+	}
+	return best
+}
+
+// locked reports whether the tenant is marked locked in the active
+// order: a locked holder is never preempted by a lower-or-equal tenant
+// (pf-8). An unrecognised tenant is never locked.
+func (p *gpuPriority) locked(tenant string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refresh()
+	name := strings.ToLower(strings.TrimSpace(tenant))
+	for _, t := range p.order {
+		if t.Name == name {
+			return t.Locked
+		}
+	}
+	return false
+}
+
+// tenantRank returns a tenant's priority in the active order (lower
+// wins). It reads the dashboard's settings file and re-reads it when
+// the file's mtime changes; the vc-4 default order stands when the file
+// is missing or invalid (logged).
+func tenantRank(tenant string) int { return gpuPri.rank(tenant) }
+
+// tenantLocked reports whether the tenant is locked in the active order.
+func tenantLocked(tenant string) bool { return gpuPri.locked(tenant) }
+
+// windowTopTenant returns the highest-priority tenant an open window
+// marker belongs to, and its rank. jarvis-swap writes one tenant per
+// marker; the minimum over the entries is taken so a marker that ever
+// lists two is judged by its most senior one. An empty marker ranks as
+// the photo tier (the window's default tenant).
+func windowTopTenant(forCaps []string) (string, int) {
+	top, rank := TenantPhoto, gpuPri.rank(TenantPhoto)
+	for _, f := range forCaps {
+		if r := gpuPri.rank(f); r < rank {
+			top, rank = strings.ToLower(strings.TrimSpace(f)), r
+		}
+	}
+	return top, rank
+}
+
+// windowTenantRank ranks the tenant an open window marker belongs to.
+func windowTenantRank(forCaps []string) int {
+	_, rank := windowTopTenant(forCaps)
+	return rank
+}
+
+// canPreemptWindow reports whether tenant `by` may take the window held
+// for `holder` (pf-8):
+//
+//   - the holder's own tenant re-acquiring is not a preemption — it is
+//     the stale-marker recovery path (a voice window with the brain
+//     somehow up is cleared by the call that owns it);
+//   - a strictly higher priority (lower rank) always wins, a LOCKED
+//     holder included — the game is always first;
+//   - an equal rank preempts an unlocked holder only;
+//   - a locked holder is never preempted by a lower-or-equal tenant,
+//     and a lower rank never preempts anyone.
+func canPreemptWindow(holderCaps []string, by string) bool {
+	challenger := strings.ToLower(strings.TrimSpace(by))
+	for _, f := range holderCaps {
+		if strings.ToLower(strings.TrimSpace(f)) == challenger {
+			return true // the holder's own tenant: recovery, not preemption
+		}
+	}
+	top, holderRank := windowTopTenant(holderCaps)
+	switch r := gpuPri.rank(by); {
+	case r < holderRank:
+		return true // strictly higher: always, locked or not
+	case r == holderRank:
+		return !gpuPri.locked(top) // equal: only an unlocked holder yields
+	default:
+		return false // lower never preempts
+	}
 }
 
 // AcquireForGame is the game watchdog's window path (plan §3.6 rule 2):
@@ -664,6 +1043,15 @@ func (wc *windowController) AcquireForGame(ctx context.Context, reason string) e
 	}
 	if open && forContainsGame(forCaps) && !wc.brainUp(ctx) {
 		return nil // steady state: the game already has its VRAM
+	}
+	// vc-4: a game outranks a call (rank 0 over 1), so a call in progress
+	// ends — and it says so first. The voice service gets the goodbye
+	// handoff (it speaks "a game started, I have to hang up" and hangs
+	// up, which releases the window through DELETE /window/voice) and the
+	// wait for that is BOUNDED: a call that does not hang up in time loses
+	// the 4090 anyway. A game always wins.
+	if open && forContainsVoice(forCaps) {
+		wc.preemptVoiceCall(ctx, reason)
 	}
 	if err := wc.swap.OpenGame(ctx, reason); err != nil {
 		return err
@@ -725,11 +1113,11 @@ const voiceLeaseVRAMMB = 17500
 // a game starts. The steady-state branch calls it too: after a
 // resourced restart the in-memory ledger is empty while the window —
 // and moshi's VRAM — survive.
-func (wc *windowController) ensureVoiceLease(ctx context.Context) {
+func (wc *windowController) ensureVoiceLease(ctx context.Context, owner string) {
 	if wc.setVoiceLease == nil {
 		return
 	}
-	lease, created := wc.setVoiceLease(voiceLeaseVRAMMB)
+	lease, created := wc.setVoiceLease(voiceLeaseVRAMMB, owner)
 	if created {
 		wc.publish(ctx, queue.LeaseEvent("granted", map[string]any{
 			"lease":  lease,
@@ -759,40 +1147,284 @@ func (wc *windowController) dropVoiceLease(ctx context.Context, reason string) {
 // 4090 — jarvis-swap out --voice stops the brain and loads the call
 // engine (:11436) instead of the photo services. The steady state
 // (window open for voice, brain down) is a no-op with no event, so the
-// voice service's periodic re-check stays quiet. An open window that is
-// NOT voice's (game, capability) is left alone: OpenVoice errors, the
-// session degrades to the normal LLM path, and the tenant keeps its VRAM
-// (no double tenant, no stolen window). The round guard inside
-// jarvis-swap still holds (invariant 1).
-func (wc *windowController) AcquireForVoice(ctx context.Context, reason string) error {
+// voice service's periodic re-check stays quiet.
+//
+// The call PREEMPTS a window it outranks in the configured order (pf-8:
+// settings.GPUPriority, vc-4's default is photo/capability below the
+// call): the displaced workers' GPU leases are revoked the way the game
+// path does (they stop and requeue), the window is closed, and the voice
+// window opens on the clean slate. A window that refuses the call — a
+// GAME (always first), or a LOCKED holder the order puts above or equal
+// to the call — leaves it degrading to the normal LLM path. A local
+// agent round below the call is asked to yield rather than waited for
+// (see openVoiceWindow); one the order puts above keeps the brain.
+//
+// minutes is the call's time limit (vc-3): missing/non-positive → 60,
+// clamped to 5..240. The deadline (voiceUntil) lands on the controller
+// and the watchdog maintain window is armed at duration + 30 through
+// jarvis-swap's --maintain. A steady-state re-check does NOT reset the
+// deadline — a repeated request must not keep a call alive forever.
+// owner (mu-4) is stamped on the window event and the voice GPU lease.
+func (wc *windowController) AcquireForVoice(ctx context.Context, reason, owner string, minutes int) error {
+	mins := clampVoiceMinutes(minutes)
 	wc.swapMu.Lock()
 	defer wc.swapMu.Unlock()
 	open, forCaps, _, err := wc.swap.State()
 	if err != nil {
 		return err
 	}
-	if open && !forContainsVoice(forCaps) {
-		// The window belongs to another tenant (game, capability): do
-		// not even ask jarvis-swap to take it — it would abort, and the
-		// call simply degrades to the normal LLM path (jarvis-swap keeps
-		// its own check for the manual path).
-		return fmt.Errorf("window is open for %v — voice will not take a window it does not own", forCaps)
+	if open {
+		switch {
+		case forContainsGame(forCaps):
+			// The game owns the 4090 (rank 0): no conversion, no
+			// revocation, no event — the call degrades to the normal LLM
+			// path (on the iGPU) for as long as the game runs. jarvis-swap
+			// keeps its own check for the manual path.
+			return fmt.Errorf("a game owns the 4090 (rank %d beats the call's %d) — the call degrades to the normal LLM path",
+				tenantRank(TenantGame), tenantRank(TenantVoice))
+		case forContainsVoice(forCaps) && !wc.brainUp(ctx):
+			wc.ensureVoiceLease(ctx, owner) // re-assert after a resourced restart
+			return nil                      // steady state: the call already has its engine
+		default:
+			// A window the call outranks in the configured order
+			// (pf-8): clear it. A LOCKED holder above or equal to the
+			// call refuses — the call degrades to the normal LLM path
+			// instead of stealing the 4090.
+			if !canPreemptWindow(forCaps, TenantVoice) {
+				return fmt.Errorf("the window for %v refuses the call (locked, or outranks it) — the call degrades to the normal LLM path",
+					forCaps)
+			}
+			if err := wc.preemptWindow(ctx, forCaps, TenantVoice, reason); err != nil {
+				return err
+			}
+		}
 	}
-	if open && forContainsVoice(forCaps) && !wc.brainUp(ctx) {
-		wc.ensureVoiceLease(ctx) // re-assert after a resourced restart
-		return nil               // steady state: the call already has its engine
+	return wc.openVoiceWindow(ctx, reason, owner, mins)
+}
+
+// preemptWindow clears a window the caller outranks (vc-4). The lease
+// revocation is the game path's and the generic close's (EVB-30): the
+// displaced capability workers get their lease released BEFORE the brain
+// comes home, so nothing consumes across the swap and re-asks in the
+// next window. Then `jarvis-swap in` — the brain comes home and goes out
+// again for the new tenant: two brackets, not an in-place conversion,
+// because the call's engine is one jarvis-swap only starts on a fresh
+// open. The caller holds swapMu (it is mid-swap).
+func (wc *windowController) preemptWindow(ctx context.Context, forCaps []string, by, reason string) error {
+	if wc.revoke != nil {
+		for _, lease := range wc.revoke(forCaps) {
+			wc.publish(ctx, queue.LeaseEvent("released", map[string]any{
+				"lease":  lease,
+				"reason": by + " preempts the window: " + reason,
+			}))
+		}
 	}
-	if err := wc.swap.OpenVoice(ctx, reason); err != nil {
-		return err
+	if err := wc.swap.Close(ctx, "preempted by "+by+": "+reason); err != nil {
+		return fmt.Errorf("preemption: closing the %v window failed: %w", forCaps, err)
 	}
+	wc.closesTotal.WithLabelValues("preempted").Inc()
+	wc.publish(ctx, queue.WindowEvent("preempted", map[string]any{
+		"for": forCaps, "by": by, "reason": reason,
+	}))
+	wc.publish(ctx, queue.WindowEvent("closed", map[string]any{
+		"for": forCaps, "reason": "preempted by " + by + ": " + reason,
+	}))
+	// M6.3b: the brain was home for the length of the close, so the next
+	// capability window respects min_residency from here.
+	now := time.Now()
+	wc.mu.Lock()
+	wc.brainBackAt = now
+	wc.last = windowInfo{BrainBackAt: now, Reason: "preempted by " + by, LastTick: now}
+	wc.voiceSince, wc.voiceUntil = time.Time{}, time.Time{} // vc-3: the window is gone
+	wc.mu.Unlock()
+	return nil
+}
+
+// openVoiceWindow runs `jarvis-swap out --voice` and records the open.
+// When the round guard (invariant 1) is what failed, a driver-local round
+// is in flight: the call outranks it (rank 1 over 3), so the round is
+// ASKED to yield — the agent-run restart-signal the game path writes —
+// and the open is retried, instead of the swap waiting for the round to
+// finish on its own (vc-4). The cut round is back in the ready queue in a
+// second and `jarvis-jobs next` skips driver-local jobs while the brain
+// is out, so it resumes after the call.
+func (wc *windowController) openVoiceWindow(ctx context.Context, reason, owner string, mins int) error {
+	err := wc.swap.OpenVoice(ctx, reason, voiceMaintain(mins))
+	if err == nil {
+		wc.recordVoiceOpen(ctx, reason, owner, mins)
+		return nil
+	}
+	rounds := wc.runningRounds()
+	if len(rounds) == 0 {
+		return err // not a round: the failure is the caller's to handle
+	}
+	// pf-8: a round yields to a call only when the configured order puts
+	// the round below it — a round reordered above voice keeps the brain.
+	if !canPreemptWindow([]string{TenantRound}, TenantVoice) {
+		return fmt.Errorf("%w — a local round outranks the call in the GPU priority list", err)
+	}
+	wc.log.Info("voice: a local round holds the brain — asking it to yield for the call", "rounds", rounds)
+	wc.publish(ctx, queue.WindowEvent("preempted", map[string]any{
+		"tenant": TenantRound, "by": TenantVoice, "rounds": rounds, "reason": reason,
+	}))
+	for try := 1; try <= wc.yieldTries; try++ {
+		if wc.requestYield == nil {
+			break // no signal dir wired (tests): nothing to ask with
+		}
+		if werr := wc.requestYield(rounds, reason); werr != nil {
+			wc.log.Error("voice: could not ask the round(s) to yield — the open keeps failing until they end",
+				"rounds", rounds, "try", try, "err", werr)
+		}
+		if !sleepCtx(ctx, wc.yieldWait) {
+			return err
+		}
+		if rounds = wc.runningRounds(); len(rounds) == 0 {
+			break // the round is gone: retry the open below
+		}
+	}
+	if err2 := wc.swap.OpenVoice(ctx, reason, voiceMaintain(mins)); err2 != nil {
+		return fmt.Errorf("%w — local round(s) %v still in flight after %d yield ask(s)",
+			err2, rounds, wc.yieldTries)
+	}
+	wc.recordVoiceOpen(ctx, reason, owner, mins)
+	return nil
+}
+
+// recordVoiceOpen is the open's bookkeeping: the call's deadline (vc-3),
+// the metric, the event and the window's GPU lease in the ledger
+// (ELR-138), stamped with the call's owner (mu-4).
+func (wc *windowController) recordVoiceOpen(ctx context.Context, reason, owner string, mins int) {
+	now := wc.now()
+	until := now.Add(time.Duration(mins) * time.Minute)
+	wc.mu.Lock()
+	wc.voiceSince = now
+	wc.voiceUntil = until
+	wc.last.VoiceUntil = until
+	wc.mu.Unlock()
 	wc.opensTotal.WithLabelValues("voice").Inc()
 	wc.publish(ctx, queue.WindowEvent("opened", map[string]any{
-		"for":     []string{"voice"},
+		"for":     []string{TenantVoice},
 		"reason":  reason,
 		"trigger": "voice",
+		"minutes": mins,
+		"until":   until,
+		"owner":   owner,
 	}))
-	wc.ensureVoiceLease(ctx) // the window's GPU goes in the ledger with it
-	return nil
+	wc.ensureVoiceLease(ctx, owner) // the window's GPU goes in the ledger with it
+}
+
+// preemptVoiceCall is the game taking a call's window (vc-4): the call is
+// told to say goodbye and hang up, its GPU lease leaves the ledger, and
+// resourced waits — bounded by callEndGrace — for the call to release the
+// window. Whatever happens, the caller goes on to OpenGame: a game always
+// wins, and a call that never answers must not strand the GPU.
+func (wc *windowController) preemptVoiceCall(ctx context.Context, reason string) {
+	wc.publish(ctx, queue.WindowEvent("preempted", map[string]any{
+		"tenant": TenantVoice, "by": TenantGame, "reason": reason,
+	}))
+	wc.dropVoiceLease(ctx, "a game started: "+reason)
+	// vc-3: the call's deadline ends with its window — the game takes it.
+	wc.mu.Lock()
+	wc.voiceSince, wc.voiceUntil = time.Time{}, time.Time{}
+	wc.last.VoiceUntil = time.Time{}
+	wc.mu.Unlock()
+	if wc.endCall != nil {
+		if err := wc.endCall(ctx, reason); err != nil {
+			wc.log.Warn("voice: the goodbye handoff failed — the game takes the 4090 anyway", "err", err)
+		}
+	}
+	deadline := time.Now().Add(wc.callEndGrace)
+	for time.Now().Before(deadline) {
+		open, forCaps, _, err := wc.swap.State()
+		if err != nil || !open || !forContainsVoice(forCaps) {
+			return // the call is over (or the state is unreadable): take it
+		}
+		if !sleepCtx(ctx, wc.callEndPoll) {
+			return
+		}
+	}
+	wc.log.Warn("voice: the call did not hang up in time — the game takes the 4090",
+		"grace", wc.callEndGrace.String())
+}
+
+// runningRounds lists the driver-local rounds in flight (nil when the
+// probe is not wired — the tests without a job store).
+func (wc *windowController) runningRounds() []string {
+	if wc.localRounds == nil {
+		return nil
+	}
+	return wc.localRounds()
+}
+
+// writeYieldSignal is the ask a running round gets (vc-4): the agent-run
+// restart-signal file the runner's signalWatcher polls every second
+// (internal/agentjob/run.go — the same channel the !photonow and the game
+// preemption use). The content names the tenant: anything but the
+// "!fixnow" sentinel re-runs the job in a fresh conversation, which is
+// what a round cut for a call wants (its context is stale mid-swap
+// anyway). The round resumes after the call: it is back in the ready
+// queue, and `jarvis-jobs next` skips driver-local jobs while the brain
+// is out for the call engine.
+func (wc *windowController) writeYieldSignal(rounds []string, reason string) error {
+	if wc.signalDir == "" {
+		return errors.New("no signal directory (set JARVIS_CONF)")
+	}
+	if err := os.MkdirAll(wc.signalDir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(wc.signalDir, "restart-signal"),
+		[]byte(TenantVoice+"-call"), 0o644)
+}
+
+// sleepCtx waits d, reporting false when ctx is done first (a cancelled
+// preemption must not keep the swap held).
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// ExtendVoice adds minutes to the current call's deadline (vc-3):
+// voiceUntil += minutes, the total capped at voiceMaxMinutes (240) from
+// the call start. It returns the new deadline. The watchdog maintain
+// window is re-armed to the new total duration + 30 (the plan: "the
+// maintain is always duration + 30") — without it the failsafe would
+// re-arm the brain mid-call on an extended call. An error comes back
+// when no voice call window is open or minutes is not positive.
+func (wc *windowController) ExtendVoice(minutes int) (time.Time, error) {
+	if minutes <= 0 {
+		return time.Time{}, errors.New("minutes must be positive")
+	}
+	wc.mu.Lock()
+	if wc.voiceUntil.IsZero() || wc.voiceSince.IsZero() {
+		wc.mu.Unlock()
+		return time.Time{}, errors.New("no voice call window is open")
+	}
+	cap := wc.voiceSince.Add(time.Duration(voiceMaxMinutes) * time.Minute)
+	until := wc.voiceUntil.Add(time.Duration(minutes) * time.Minute)
+	if until.After(cap) {
+		until = cap
+	}
+	advanced := !until.Equal(wc.voiceUntil)
+	wc.voiceUntil = until
+	wc.last.VoiceUntil = until
+	wc.mu.Unlock()
+	if advanced && wc.rearmMaintain != nil {
+		total := int(until.Sub(wc.voiceSince).Minutes())
+		if err := wc.rearmMaintain(fmt.Sprintf("voice call extended to %dm", total), voiceMaintain(total)); err != nil {
+			return until, fmt.Errorf("deadline extended to %s but the watchdog maintain re-arm failed: %w",
+				until.Format(time.RFC3339), err)
+		}
+	}
+	return until, nil
 }
 
 // ReleaseFromVoice is the call-end's window path: the window closes ONLY
@@ -823,6 +1455,9 @@ func (wc *windowController) ReleaseFromVoice(ctx context.Context, reason string)
 	// brain is coming home and its VRAM belongs to it again.
 	wc.dropVoiceLease(ctx, "voice window closed: "+reason)
 	wc.mu.Lock()
+	// The call's deadline dies with the window (vc-3).
+	wc.voiceSince = time.Time{}
+	wc.voiceUntil = time.Time{}
 	wc.last = windowInfo{Reason: "closed: " + reason, LastTick: time.Now().UTC()}
 	wc.mu.Unlock()
 	return nil

@@ -55,10 +55,13 @@ func (e *ClientEngine) Unload(ctx context.Context, model string) error {
 	return e.C.UnloadModel(model)
 }
 
-// Chat pins the request to the reserved chat slot (CHAT_SLOT_ID, default
-// 1) so planning turns run on the chat slot, never the work slot
-// (ELR-120): the local engine's planning chat is chat traffic to the
-// brain, and the work slot stays clear for the build round.
+// Chat runs one planning completion: uncapped and un-throttled
+// (models.Client.ChatPlan), because a plan step is long-form work, not a
+// chat reply — ChatSlot's 1024-token cap would truncate a PLAN.md. It no
+// longer pins a llama.cpp slot (ELR-120): the brain has been Strata since
+// 2026-12-08, which serves every request from its own scheduler and
+// ignores id_slot, and a pinned slot would queue planning behind whatever
+// the engine puts there anyway.
 func (e *ClientEngine) Chat(ctx context.Context, model string, messages []models.ChatMessage) (string, error) {
-	return e.C.ChatSlot(model, messages, models.ChatSlotFromEnv())
+	return e.C.ChatPlan(model, messages)
 }

@@ -108,6 +108,10 @@
   .node.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 18px var(--accent-soft); }
   .node.dep { border-color: var(--accent); }
   .node.user { border-color: var(--used); }
+  .node.fact { border-style: dashed; }
+  .node.fact .name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; }
+  .node.fact .meta { word-break: break-all; }
+  .node.fact .dot { background: var(--used); border-radius: 2px; }
   .node.dim { opacity: 0.22; }
   .node.status-disabled .name, .node.status-optional .name { color: #adbac7; }
 
@@ -156,14 +160,9 @@
 </style>
 </head>
 <body>
+{{template "topnav"}}
 <header class="topbar">
   <h1><span>JARVIS</span> · System map</h1>
-  <nav>
-    <a href="/">Queue</a>
-    <a href="/kanban">Kanban</a>
-    <a href="/logs">Logs</a>
-    <a href="/benchmarks">Benchmarks</a>
-  </nav>
   <div class="grow"></div>
   <input id="search" type="search" placeholder="Search services, ports, queues…" aria-label="Search the map">
   <div class="stats" id="stats">loading…</div>
@@ -183,6 +182,7 @@
     <span><i style="border:1.5px solid var(--blue)"></i>external</span>
     <span><span class="ln" style="border-color:var(--accent)"></span>depends on</span>
     <span><span class="ln" style="border-color:var(--used);border-top-style:dashed"></span>used by</span>
+    <span><i style="border:1.5px dashed var(--used)"></i>shared fact (spec → fact = assumes)</span>
   </div>
 </div>
 <div class="problems" id="problems"></div>
@@ -203,12 +203,12 @@
     external: "External", face: "Face", agent: "Agent", board: "Board",
     plumbing: "Plumbing", resources: "Resources", capability: "Capabilities",
     brain: "Brains", media: "Media", house: "House", memory: "Memory",
-    monitoring: "Monitoring"
+    monitoring: "Monitoring", facts: "Shared facts"
   };
   var state = {
     data: null, byId: {}, out: {}, inc: {}, health: {}, checkedAt: null,
     selected: null, query: "", hiddenGroups: {}, showInactive: true, allEdges: false,
-    nodeEls: {}
+    nodeEls: {}, facts: []
   };
   var board = document.getElementById("board");
   var svg = document.getElementById("edges");
@@ -326,8 +326,8 @@
     var d = state.data;
     Array.prototype.slice.call(board.querySelectorAll(".lane")).forEach(function (x) { x.remove(); });
     state.nodeEls = {};
-    d.groups.forEach(function (g) {
-      var nodes = d.nodes.filter(function (n) { return n.group === g && visible(n); });
+    d.groups.concat(["facts"]).forEach(function (g) {
+      var nodes = (g === "facts" ? state.facts : d.nodes).filter(function (n) { return n.group === g && visible(n); });
       if (!nodes.length) return;
       var lane = el("section", "lane");
       lane.setAttribute("aria-label", GROUP_LABEL[g] || g);
@@ -336,18 +336,19 @@
       h.appendChild(el("span", null, String(nodes.length)));
       lane.appendChild(h);
       nodes.forEach(function (n) {
-        var b = el("button", "node status-" + n.status);
+        var isFact = n.kind === "fact";
+        var b = el("button", "node " + (isFact ? "fact" : "status-" + n.status));
         b.type = "button";
         b.dataset.id = n.id;
         var top = el("div", "top");
-        var dot = el("span", "dot " + statusOf(n));
-        dot.title = statusText(n);
+        var dot = el("span", "dot " + (isFact ? "" : statusOf(n)));
+        dot.title = isFact ? "shared fact" : statusText(n);
         top.appendChild(dot);
         top.appendChild(el("span", "name", n.name));
-        top.appendChild(el("span", "badge", n.kind === "host-service" ? "host" : n.kind));
+        top.appendChild(el("span", "badge", isFact ? (n.specs.length + " specs") : n.kind === "host-service" ? "host" : n.kind));
         b.appendChild(top);
         // A real port says more than the summary; a "— (CLI)" note does not.
-        var meta = (n.ports && n.ports.length && n.ports[0].charAt(0) !== "—") ? n.ports[0] : n.summary;
+        var meta = isFact ? n.summary : (n.ports && n.ports.length && n.ports[0].charAt(0) !== "—") ? n.ports[0] : n.summary;
         b.appendChild(el("div", "meta", meta));
         b.title = n.summary;
         b.addEventListener("click", function () { select(n.id === state.selected ? null : n.id); });
@@ -406,7 +407,7 @@
     svg.setAttribute("height", board.scrollHeight);
     var focus = state.selected || state.hover;
     var NS = "http://www.w3.org/2000/svg";
-    state.data.edges.forEach(function (e) {
+    state.data.edges.concat(state.factEdges).forEach(function (e) {
       var related = focus && (e.from === focus || e.to === focus);
       if (!related && !state.allEdges) return;
       var a = boxOf(e.from), b = boxOf(e.to);
@@ -449,6 +450,8 @@
     stats.appendChild(part("services", d.nodes.length));
     stats.appendChild(document.createTextNode(" · "));
     stats.appendChild(part("links", d.edges.length));
+    stats.appendChild(document.createTextNode(" · "));
+    stats.appendChild(part("facts", state.facts.length));
     if (state.checkedAt) {
       stats.appendChild(document.createTextNode(" · "));
       stats.appendChild(part("up", up, "#3fb950"));
@@ -481,11 +484,43 @@
     return wrap;
   }
 
+  function renderFactPanel(n) {
+    var close = el("button", "close", "✕");
+    close.type = "button";
+    close.setAttribute("aria-label", "Close");
+    close.addEventListener("click", function () { select(null); });
+    panel.appendChild(close);
+    panel.appendChild(el("h3", null, n.name));
+    panel.appendChild(el("div", "sum", n.why || "shared fact"));
+    var tags = el("div", "tags");
+    tags.appendChild(el("span", "badge", "shared fact"));
+    panel.appendChild(tags);
+    panel.appendChild(el("h4", null, "Value"));
+    var vals = el("ul", "rel");
+    n.values.forEach(function (v) {
+      var li = el("li");
+      li.appendChild(el("code", null, v));
+      vals.appendChild(li);
+    });
+    panel.appendChild(vals);
+    var users = Object.keys(state.inc[n.id] || {}).map(function (k) { return { id: k, why: state.inc[n.id][k] }; });
+    panel.appendChild(relList(users, "users", "Assumed by"));
+    var src = el("p", "why");
+    src.style.marginTop = "14px";
+    var a = el("a", null, "config/facts.yaml");
+    a.href = state.data.repo + "config/facts.yaml";
+    a.target = "_blank"; a.rel = "noopener";
+    src.appendChild(document.createTextNode("Defined in: "));
+    src.appendChild(a);
+    panel.appendChild(src);
+  }
+
   function renderPanel(id) {
     var n = state.byId[id];
     panel.textContent = "";
     if (!n) { panel.classList.remove("open"); return; }
     panel.classList.add("open");
+    if (n.kind === "fact") { renderFactPanel(n); return; }
     var close = el("button", "close", "✕");
     close.type = "button";
     close.setAttribute("aria-label", "Close");
@@ -572,8 +607,8 @@
   function renderControls() {
     var box = document.getElementById("groupChips");
     box.textContent = "";
-    state.data.groups.forEach(function (g) {
-      if (!state.data.nodes.some(function (n) { return n.group === g; })) return;
+    state.data.groups.concat(["facts"]).forEach(function (g) {
+      if (!state.data.nodes.concat(state.facts).some(function (n) { return n.group === g; })) return;
       var c = el("button", "chip", GROUP_LABEL[g] || g);
       c.type = "button";
       c.setAttribute("aria-pressed", state.hiddenGroups[g] ? "false" : "true");
@@ -635,6 +670,7 @@
       Object.keys(state.nodeEls).forEach(function (id) {
         var dot = state.nodeEls[id].querySelector(".dot");
         var n = state.byId[id];
+        if (n.kind === "fact") return;
         dot.className = "dot " + statusOf(n);
         dot.title = statusText(n);
       });
@@ -652,6 +688,21 @@
   }).then(function (d) {
     state.data = d;
     d.nodes.forEach(function (n) { state.byId[n.id] = n; state.out[n.id] = {}; state.inc[n.id] = {}; });
+    // Shared facts: pseudo-nodes in their own lane, one edge per assuming spec.
+    state.facts = (d.facts || []).map(function (f) {
+      return { id: "fact:" + f.key, name: f.key, kind: "fact", group: "facts", status: "active",
+               summary: f.values.join(", "), values: f.values, why: f.why, specs: f.specs };
+    });
+    state.factEdges = [];
+    state.facts.forEach(function (f) {
+      state.byId[f.id] = f; state.out[f.id] = {}; state.inc[f.id] = {};
+      f.specs.forEach(function (sid) {
+        if (!state.byId[sid]) return;
+        var why = "assumes " + f.name;
+        state.factEdges.push({ from: sid, to: f.id, why: why });
+        state.out[sid][f.id] = why; state.inc[f.id][sid] = why;
+      });
+    });
     (d.edges || []).forEach(function (e) { state.out[e.from][e.to] = e.why; state.inc[e.to][e.from] = e.why; });
     if (d.problems && d.problems.length) {
       var p = document.getElementById("problems");

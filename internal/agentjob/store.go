@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
@@ -99,6 +101,13 @@ type Spec struct {
 	Priority        int       `json:"priority"`         // higher runs first within the class
 	CreatedAt       time.Time `json:"created_at"`
 	Source          string    `json:"source,omitempty"`
+	// Owner is the user the job belongs to (mu-3, docs/multi-user.md).
+	// Empty on jobs created before the field existed — Store.Get reads
+	// those as DefaultOwner (no data migration). `jarvis-jobs add
+	// -owner` sets it (default $JARVIS_USER, else DefaultOwner); callers
+	// that pass nothing (chat, plan upload, plane-bridge, voice) read
+	// as DefaultOwner until mu-5 gives chat per-user bots.
+	Owner           string    `json:"owner,omitempty"`
 	ReasoningEffort string    `json:"reasoning_effort,omitempty"` // off, low, medium, high, xhigh, max
 	// DiscordChannelID / DiscordMessageID identify the owner message that
 	// scheduled this job. The worker reacts to that message on pickup.
@@ -142,7 +151,20 @@ type Spec struct {
 	// not ready. A job that leaves ready keeps the field; the next SetPins
 	// clears it.
 	Pin int `json:"pin,omitempty"`
+
+	// Epic names the job's round-robin group (plan pq-2): the picker
+	// serves groups least-recently-served first and keeps at most
+	// PerEpicParallel of a group's jobs in flight. Empty falls back to
+	// the id prefix (Spec.Group).
+	Epic string `json:"epic,omitempty"`
 }
+
+// DefaultOwner is the owner of every job that carries none (mu-3,
+// docs/multi-user.md): jobs created before Spec.Owner existed read as
+// DefaultOwner, and it is the fallback owner when $JARVIS_USER is unset
+// (`jarvis-jobs add -owner`). It is not a users-store lookup — until the
+// users card lands, the owner is a free-form string.
+const DefaultOwner = "nathan"
 
 // WaitDeadline returns the job's wait deadline, or the zero time when the
 // job is not (or no longer) waiting.
@@ -250,6 +272,14 @@ const TagReview = "review"
 // round follows.
 const TagReviewFix = "review-fix"
 
+// TagEpicRecord marks a job that is the store-side record of a Plane epic
+// (pf-5, docs/plane-to-queue.md): the plan's task jobs carry it as their
+// parent and root, and the job→item map mirrors it to the epic's work
+// item. It is not work — whoever files one holds it (Store.Hold) so the
+// runner never claims it, while it stays visible on the dashboard as the
+// epic's entry.
+const TagEpicRecord = "epic-record"
+
 // HasTag reports whether the spec carries tag.
 func (sp Spec) HasTag(tag string) bool {
 	for _, t := range sp.Tags {
@@ -344,6 +374,26 @@ type State struct {
 	// the default agent-run lane, "cloud" for scripts/agent-cloud). Stop
 	// signals for a running job go to its lane's signal directory.
 	Lane string `json:"lane,omitempty"`
+	// Worker is the worker index (1..N) within a multi-worker lane. The
+	// cloud lane runs up to cloud_workers parallel loops; each records its
+	// index here so the dashboard Stop button and the NoBrakes marker can
+	// target one worker without affecting the others. 0 = single-worker
+	// lane (agent-run, or cloud with cloud_workers=1).
+	Worker int `json:"worker,omitempty"`
+
+	// Card lw-4 — local rounds in parallel on the brain's build slots.
+	// BrainLease is the resourced brain-slot lease the round runs under
+	// (released when the round ends: done, failed, killed, or reclaimed
+	// when its owner process dies). Slot is the engine slot that lease
+	// drew — nil when the round has no lease (resourced down, or a round
+	// that is not a brain round); Strata takes no per-request slot pin, so
+	// it records which slot the ledger handed out, not a guarantee.
+	// RoundsAtStart is how many local rounds were already running when
+	// this one started: lw-5's throughput panel splits 1-worker and
+	// 2-worker periods by it.
+	BrainLease    string `json:"brain_lease,omitempty"`
+	Slot          *int   `json:"slot,omitempty"`
+	RoundsAtStart int    `json:"rounds_at_start,omitempty"`
 
 	// ELR M1.2a — runtime fields. All optional: a state file written before
 	// they existed loads with them zero.
@@ -355,6 +405,15 @@ type State struct {
 	// this state was last written with. 0 = written before the field
 	// existed (no loop files yet); always accepted.
 	LoopSchema int `json:"loop_schema,omitempty"`
+
+	// NotBefore (plan pq-2): the earliest time the picker may offer this
+	// job again after a resource skip (RFC3339 UTC). NotBeforeReason is
+	// the skip's reason; BackoffStep counts the skips so the wait doubles
+	// (5m, 10m, 20m, 30m cap — Store.MarkBackoff). An engine-healthy
+	// check clears the engine-down ones (Store.ClearBackoffs).
+	NotBefore       string `json:"not_before,omitempty"`
+	NotBeforeReason string `json:"not_before_reason,omitempty"`
+	BackoffStep     int    `json:"backoff_step,omitempty"`
 }
 
 // Job is a spec plus its state.
@@ -367,15 +426,41 @@ type Job struct {
 type Store struct{ dir string }
 
 // DataDir returns JARVIS_DATA_DIR or ~/.local/share/jarvis.
+//
+// Inside a test binary with JARVIS_DATA_DIR unset it returns a private
+// temp dir instead, never the real store: on 2026-12-12 a jarvis-chat
+// test enqueued a real "fix login" job on every `go test ./...` run on
+// the box, and each worker that picked it up ran the tests again — an
+// endless loop of login jobs.
 func DataDir() string {
 	if d := os.Getenv("JARVIS_DATA_DIR"); d != "" {
 		return d
+	}
+	if testing.Testing() {
+		return testDataDir()
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = "/home/agent"
 	}
 	return filepath.Join(home, ".local", "share", "jarvis")
+}
+
+var (
+	testDirOnce sync.Once
+	testDir     string
+)
+
+// testDataDir is the per-process stand-in for the store in test binaries.
+func testDataDir() string {
+	testDirOnce.Do(func() {
+		d, err := os.MkdirTemp("", "agentjob-test-*")
+		if err != nil {
+			d = filepath.Join(os.TempDir(), fmt.Sprintf("agentjob-test-%d", os.Getpid()))
+		}
+		testDir = d
+	})
+	return testDir
 }
 
 // Open creates the store under dir.
@@ -455,6 +540,11 @@ func (s *Store) Refresh(sp Spec) error {
 	if sp.CreatedAt.IsZero() {
 		sp.CreatedAt = time.Now().UTC()
 	}
+	// A re-trigger keeps the job's owner unless the caller names one
+	// (mu-3): Refresh replaces the instructions, not who the job is for.
+	if sp.Owner == "" {
+		sp.Owner = j.Owner
+	}
 	if err := writeJSON(filepath.Join(s.JobDir(sp.ID), "job.json"), sp); err != nil {
 		return err
 	}
@@ -476,6 +566,13 @@ func (s *Store) Get(id string) (Job, error) {
 	}
 	if err := json.Unmarshal(b, &j.Spec); err != nil {
 		return j, err
+	}
+	// mu-3: a job written before Spec.Owner existed reads as owned by
+	// DefaultOwner — every reader (List, next, the dashboard, the CLI)
+	// sees the fallback without each doing its own. The first mutation
+	// that rewrites job.json persists the value (lazy, no migration).
+	if j.Owner == "" {
+		j.Owner = DefaultOwner
 	}
 	b, err = os.ReadFile(filepath.Join(s.JobDir(id), "state.json"))
 	if err != nil {
@@ -985,27 +1082,11 @@ func (s *Store) NextExcluding(exclude map[string]bool) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	status := map[string]string{}
-	for _, j := range jobs {
-		status[j.ID] = j.Status
-	}
-	for _, j := range jobs {
-		if j.Status != Ready || exclude[j.ID] || j.Driver == DriverLoop || TaskRunnerOwned(j.ID) {
-			continue
-		}
-		ok := true
-		for _, d := range j.DependsOn {
-			if status[d] != Done {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			j := j
-			return &j, nil
-		}
-	}
-	return nil, nil
+	// Grouped pick (plan pq-2): epics round-robin by least-recently-served,
+	// a group at PerEpicParallel in flight is skipped, priority still wins
+	// across groups; backed-off jobs (not_before) wait their turn.
+	cands := s.readyCandidates(jobs, exclude, func(j Job) bool { return j.Driver != DriverLoop }, time.Now().UTC())
+	return s.pickGrouped(cands, jobs, time.Now().UTC())
 }
 
 // NextLoop is loopd's picker (card ELR-112, M4.4b): the same Recover +
@@ -1029,27 +1110,10 @@ func (s *Store) NextLoop() (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	status := map[string]string{}
-	for _, j := range jobs {
-		status[j.ID] = j.Status
-	}
-	for _, j := range jobs {
-		if j.Status != Ready || j.Driver != DriverLoop || TaskRunnerOwned(j.ID) {
-			continue
-		}
-		ok := true
-		for _, d := range j.DependsOn {
-			if status[d] != Done {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			j := j
-			return &j, nil
-		}
-	}
-	return nil, nil
+	// Same grouped pick as NextExcluding (plan pq-2) so loopd's jobs
+	// round-robin by epic too, and ListReadyLoop can mirror the order.
+	cands := s.readyCandidates(jobs, nil, func(j Job) bool { return j.Driver == DriverLoop }, time.Now().UTC())
+	return s.pickGrouped(cands, jobs, time.Now().UTC())
 }
 
 // PhotoReady returns every ready photo-tagged job whose dependencies are all
@@ -1095,7 +1159,7 @@ func (s *Store) PhotoReady() ([]Job, error) {
 
 // Claim marks a ready job as claimed by this process. It fails if the job
 // is not ready, which is what stops two runners taking the same job.
-func (s *Store) Claim(id, round, driver string) (Job, error) {
+func (s *Store) Claim(id, round, driver string, worker int) (Job, error) {
 	lock, err := os.OpenFile(filepath.Join(s.JobDir(id), "lock"), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return Job{}, err
@@ -1117,8 +1181,15 @@ func (s *Store) Claim(id, round, driver string) (Job, error) {
 		return j, fmt.Errorf("job %s is %s, not ready", id, j.Status)
 	}
 	j.State = State{Status: Claimed, RanWith: driver, Round: round, PID: os.Getpid(),
-		ClaimedAt: time.Now().UTC().Format(time.RFC3339)}
-	return j, s.setState(id, j.State)
+		ClaimedAt: time.Now().UTC().Format(time.RFC3339), Worker: worker}
+	if err := s.setState(id, j.State); err != nil {
+		return j, err
+	}
+	// Round-robin clock (plan pq-2): record the group's last claim time.
+	// A failure is not fatal — the claim stands, the group's turn simply
+	// stays where it was.
+	_ = s.markServed(j.Group(), time.Now().UTC())
+	return j, nil
 }
 
 // SetStatus overwrites a job's state (skip, requeue, results). The

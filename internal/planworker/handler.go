@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
@@ -39,10 +40,11 @@ type Result struct {
 
 // Handler dispatches plan_epic jobs to the planner model named in them
 // (docs/work-board/PLAN.md, "Model registry" loading rule): a local
-// planner that is not loaded swaps it in — unload the current model, load
-// the planner — and is restored after the run; a cloud planner runs on
-// its API. The small always-on front-end model (FrontEnd) is never
-// unloaded.
+// planner on an engine that serves a fixed model (Strata) runs where it is
+// and nothing is swapped; a local planner that is not loaded on a
+// load-on-demand engine swaps it in — unload the current model, load the
+// planner — and is restored after the run; a cloud planner runs on its
+// API. The small always-on front-end model (FrontEnd) is never unloaded.
 //
 // The registry id is the name the worker calls the model by: a local
 // engine must serve its models under their registry ids.
@@ -123,12 +125,26 @@ func (h *Handler) model(id string) (registry.Model, error) {
 	return registry.Model{}, fmt.Errorf("model %s not in registry", id)
 }
 
-// localModel returns a Model handle to m on its engine, swapping the model
-// in when it is not loaded: the current work model is unloaded (never the
-// front-end model), the planner is loaded, and the handle's Release
-// restores the previous model.
+// localModel returns a Model handle to m on its engine.
+//
+// A resident planner (residentEngine) is already there: the handle just
+// checks the engine serves it and never swaps anything.
+//
+// Otherwise the model is swapped in when it is not loaded: the current work
+// model is unloaded (never the front-end model), the planner is loaded, and
+// the handle's Release restores the previous model.
 func (h *Handler) localModel(ctx context.Context, m registry.Model) (Model, error) {
 	eng := h.Engines(m.Endpoint)
+	if residentEngine(m) {
+		loaded, err := eng.Loaded(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list models on %s: %w", m.Endpoint, err)
+		}
+		if !serves(loaded, m.ID) {
+			return nil, fmt.Errorf("engine at %s does not serve %s (loaded: %v)", m.Endpoint, m.ID, loaded)
+		}
+		return &residentModel{eng: eng, id: m.ID}, nil
+	}
 	loaded, err := eng.Loaded(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list loaded models on %s: %w", m.Endpoint, err)
@@ -157,6 +173,45 @@ func (h *Handler) localModel(ctx context.Context, m registry.Model) (Model, erro
 	}
 	return &localModel{eng: eng, id: m.ID, prev: prev, swapped: true}, nil
 }
+
+// residentEngine reports whether a registry model runs on an engine that
+// serves one fixed model, loaded when the engine starts and not loadable or
+// unloadable from a client: an `openai-compatible` engine (Strata, the
+// brain since 2026-12-08). An Ollama or llama.cpp engine loads models from
+// the client and keeps the swap path.
+//
+// The distinction matters for safety, not just capability: the swap path
+// unloads whatever is loaded to make room, and on the brain that would stop
+// the engine every local round, chat and voice reply depends on.
+func residentEngine(m registry.Model) bool { return m.Engine == "openai-compatible" }
+
+// serves reports whether the engine's loaded models include the registry
+// model. The engine reports the name it serves, which is not always the
+// registry id — Strata appends the quant to the model family it was
+// launched with — so a "-" boundary counts in either direction.
+func serves(loaded []string, id string) bool {
+	for _, n := range loaded {
+		if n == id || strings.HasPrefix(n, id+"-") || strings.HasPrefix(id, n+"-") {
+			return true
+		}
+	}
+	return false
+}
+
+// residentModel is a planner on an engine that already serves it. Release
+// is a no-op: the plan job loaded nothing and must evict nothing.
+type residentModel struct {
+	eng Engine
+	id  string
+}
+
+func (r *residentModel) ID() string { return r.id }
+
+func (r *residentModel) Chat(ctx context.Context, messages []models.ChatMessage) (string, error) {
+	return r.eng.Chat(ctx, r.id, messages)
+}
+
+func (r *residentModel) Release(ctx context.Context) error { return nil }
 
 // workModel is the model a swap must make room for: the first loaded model
 // that is not the always-on front-end model.

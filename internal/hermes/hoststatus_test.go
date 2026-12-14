@@ -150,7 +150,7 @@ func TestQueueSnapshot_Populated(t *testing.T) {
 	mustIngest(agentjob.Spec{ID: "running-1", Title: "the big one", Class: agentjob.ClassFix, Priority: 1, CreatedAt: now})
 	mustIngest(agentjob.Spec{ID: "ready-1", Title: "next up", Class: agentjob.ClassBuild, Priority: 1, CreatedAt: now})
 	mustIngest(agentjob.Spec{ID: "done-1", Title: "finished long ago", Class: agentjob.ClassBuild, Priority: 1, CreatedAt: now})
-	if _, err := store.Claim("running-1", "r1", "local"); err != nil {
+	if _, err := store.Claim("running-1", "r1", "local", 0); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
 	// Claim leaves the job claimed; the run loop moves it to running

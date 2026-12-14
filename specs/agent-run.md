@@ -48,6 +48,26 @@ local job stuck running with a live PID starves the loop runtime —
 loopd idles forever rather than taking the engine away, so the stuck
 job must be finished or killed for runtime work to resume.
 
+## Two local workers (card lw-4)
+
+The loop runs up to `local_workers` local rounds at once (setting
+`local_workers`, default 1, clamped 1..build slots — read on every
+dispatch, so a change applies immediately; lowering it never stops a
+running round, it only means no new round starts until the count is
+under the cap). With the setting above 1 the loop starts sidecar
+subshells (one per extra worker); each polls
+`jarvis-jobs next -lane local` and runs
+`jarvis-jobs run <id> -lane local -worker <n>`, so its lane signals land
+in `$JARVIS_CONF/lanes/local-<n>` and the dashboard's Stop button
+targets that one round. Every local round takes a build-slot lease from
+`resourced` before it starts (device `brain-slot`; the ledger's pool is
+the runtime.yaml slots minus the chat slot) and releases it when the
+round ends — done, failed, killed, or owner death (the dispatcher
+reclaims a lease whose owner is gone). Strata has no per-request slot
+pin, so the lease caps concurrency rather than pinning a slot; jobs
+tagged `needs-brain` still take the whole brain via the `brain-hold`
+marker and wait for the others to drain.
+
 ## Interfaces
 
 - With `AGENT_LANES=split` it takes only local-lane jobs
@@ -214,3 +234,5 @@ the release (or the fallback note if the CLI failed).
   job. Notes written inside a tree are only safe because release copies
   them back first — a `--force` release without copy-back would lose
   them.
+
+- **Failed round is parked, not failed (eq-3).** When the error queue is enabled, a round that ends Failed is reported and its job reads `waiting` (error-fix) instead of `failed`, so the loop's "failed → pause auto" check no longer triggers for it; the fix job (tag `error-fix`) runs next and Resolve returns the job to ready, or fails it if the fix fails or times out.

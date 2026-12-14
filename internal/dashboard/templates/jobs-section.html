@@ -41,7 +41,7 @@
     <span class="jobcount jobcount-running"><b>{{ .Counts.Running }}</b> running</span>
     <span class="jobcount jobcount-waiting"><b>{{ .Counts.Waiting }}</b> waiting</span>
     <span class="jobcount jobcount-held" title="Parked or paused — out of the active queue"><b>{{ .Counts.Held }}</b> held</span>
-    <span class="jobcount jobcount-failed" title="Failed rounds — the error is on the job's log page"><b>{{ .Counts.Failed }}</b> failed</span>
+    <a class="jobcount jobcount-failed" href="/failed" title="Failed rounds — open the failed jobs list"><b>{{ .Counts.Failed }}</b> failed</a>
     <span class="jobcount jobcount-done"><b>{{ .Counts.Done }}</b> done</span>
     {{ if .Counts.Skipped }}<span class="jobcount jobcount-idle"><b>{{ .Counts.Skipped }}</b> skipped</span>{{ end }}
     <span class="jobcount jobcount-total">{{ .Counts.Total }} jobs in the store</span>
@@ -55,7 +55,7 @@
   <table>
     <thead>
       <tr>
-        <th>Status</th><th>ID</th><th>Type</th><th>Model</th><th>Queue</th>
+        <th>Status</th><th>ID</th><th>Owner</th><th>Type</th><th>Model</th><th>Queue</th>
         <th>Cost</th><th>Started</th><th>Duration</th><th>Log</th><th>Error</th>
       </tr>
     </thead>
@@ -76,7 +76,7 @@
 
 {{define "recent-jobs-more-row"}}
 <tr id="recent-jobs-more">
-  <td colspan="10">
+  <td colspan="11">
     <button class="btn" hx-get="/html/recent-jobs?offset={{ .NextOffset }}" hx-target="#recent-jobs-more" hx-swap="outerHTML">Load {{ if gt .Hidden 25 }}25{{ else }}{{ .Hidden }}{{ end }} more ({{ .Hidden }} older on disk)</button>
   </td>
 </tr>
@@ -86,6 +86,7 @@
 <tr>
   <td class="{{ statusClass .Status }}">{{ .Status }}</td>
   <td>{{ .ID }}</td>
+  <td>{{ .Owner }}</td>
   <td>{{ .Type }}</td>
   <td>
     <span class="model-badge">{{ .Model }}</span>

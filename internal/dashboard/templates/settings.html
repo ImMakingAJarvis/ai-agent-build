@@ -1,0 +1,324 @@
+{{ define "settings.html" }}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS Settings</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --fg: #c9d1d9;
+    --muted: #8b949e;
+    --border: #30363d;
+    --green: #3fb950;
+    --red: #f85149;
+    --yellow: #d29922;
+    --blue: #58a6ff;
+    --card: #161b22;
+    --card-hover: #1c2129;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    padding: 0;
+  }
+  .topbar {
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    position: sticky;
+    top: 0;
+    z-index: 100;
+  }
+  .topbar h1 { font-size: 1.1rem; font-weight: 600; }
+  .topbar .sub { color: var(--muted); font-size: 0.8rem; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 24px; }
+  .note {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--blue);
+    border-radius: 8px;
+    padding: 12px 16px;
+    font-size: 0.9rem;
+    margin-bottom: 16px;
+  }
+  .note b { color: var(--blue); }
+  .note code {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-size: 0.8rem;
+  }
+  .banner {
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--red);
+    border-radius: 8px;
+    background: var(--card);
+    padding: 10px 14px;
+    font-size: 0.85rem;
+    margin-bottom: 16px;
+    word-break: break-word;
+  }
+  .banner b { color: var(--red); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 24px;
+  }
+  .card h2 {
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin-bottom: 12px;
+  }
+  label { display: block; font-size: 0.8rem; color: var(--muted); margin: 12px 0 4px; }
+  label:first-of-type { margin-top: 0; }
+  select, input[type=text], input[type=number] {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--fg);
+    padding: 8px 10px;
+    font-size: 0.9rem;
+    font-family: inherit;
+  }
+  select:focus, input[type=text]:focus, input[type=number]:focus { outline: none; border-color: var(--blue); }
+  label.check { display: flex; align-items: center; gap: 8px; color: var(--fg); font-size: 0.9rem; }
+  label.check input { width: 16px; height: 16px; margin: 0; }
+  .hint { display: block; color: var(--muted); font-size: 0.75rem; margin-top: 4px; }
+  .btn {
+    margin-top: 16px;
+    padding: 8px 16px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    font-size: 0.85rem;
+    cursor: pointer;
+    font-weight: 500;
+    background: var(--card);
+    color: var(--fg);
+  }
+  .btn:hover { background: var(--card-hover); }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  .btn-primary { border-color: var(--green); color: var(--green); }
+  .btn-primary:hover { background: rgba(63,184,80,0.1); }
+  .prio { list-style: none; }
+  .prio li {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px 10px; margin-bottom: 6px; font-size: 0.9rem;
+  }
+  .prio li.dragging { opacity: 0.4; }
+  .prio li.pinned .handle { opacity: 0.3; cursor: not-allowed; }
+  .prio .handle { cursor: grab; color: var(--muted); user-select: none; }
+  .prio .rank { color: var(--muted); width: 1.4em; }
+  .prio .name { flex: 1; }
+  .prio label { display: inline; margin: 0; color: var(--fg); }
+  .msg { margin-top: 10px; font-size: 0.85rem; min-height: 1.2em; white-space: pre-wrap; word-break: break-word; }
+  .msg.ok { color: var(--green); }
+  .msg.err { color: var(--red); }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<div class="topbar">
+  <h1>Settings</h1>
+  <span class="sub">plan-flow defaults &amp; error queue</span>
+</div>
+<div class="wrap">
+  <div class="note">
+    <b>Plan-flow defaults.</b> Which model plans and which executes tasks
+    by default, which tags force the cloud executor, and the planner's
+    reasoning effort. Saved on this machine in the dashboard's data
+    directory (<code>settings.json</code>) — the job store is the truth,
+    Plane is never consulted. Plan uploads and the executor policy read
+    these. The <b>Errors</b> section holds the error-queue settings: the
+    fixer a failed job is sent to, how long it waits for that fix, and
+    the master switch.
+  </div>
+  {{if .RegistryErr}}
+  <div class="banner"><b>Model registry unavailable:</b> {{.RegistryErr}} —
+  the dropdowns are empty and saving will fail until the registry is
+  readable again.</div>
+  {{end}}
+  {{if .LoadErr}}
+  <div class="banner"><b>Saved settings could not be read:</b> {{.LoadErr}} —
+  the form shows the package defaults; saving replaces the file.</div>
+  {{end}}
+
+  <form id="settings-form" autocomplete="off">
+  <div class="card">
+    <h2>Plan-flow defaults</h2>
+      <label for="f-planner">Default planner</label>
+      <select id="f-planner" name="default_planner">
+        {{range .Planners}}<option value="{{.Value}}"{{if eq $.Current.DefaultPlanner .Value}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+      <span class="hint">The model a new plan upload assigns the planning round to.</span>
+
+      <label for="f-executor">Default executor</label>
+      <select id="f-executor" name="default_executor">
+        {{range .Executors}}<option value="{{.Value}}"{{if eq $.Current.DefaultExecutor .Value}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+      <span class="hint">The model task cards run on, unless the executor policy says otherwise.</span>
+
+      <label for="f-cloud">Cloud executor</label>
+      <select id="f-cloud" name="cloud_executor">
+        {{range .Clouds}}<option value="{{.Value}}"{{if eq $.Current.CloudExecutor .Value}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+      <span class="hint">Used when the executor policy says a task must not run on a local model
+      (benchmarks, timing, self-tests that cannot run while the model is busy).</span>
+
+      <label for="f-tags">Cloud tags</label>
+      <input type="text" id="f-tags" name="cloud_tags" value="{{.TagsText}}"
+             placeholder="benchmark, self-test, timing">
+      <span class="hint">Comma-separated task tags that force the cloud executor.</span>
+
+      <label for="f-effort">Planner effort</label>
+      <select id="f-effort" name="planner_effort">
+        {{range .Efforts}}<option value="{{.}}"{{if eq $.Current.PlannerEffort .}} selected{{end}}>{{.}}</option>{{end}}
+      </select>
+      <span class="hint">Reasoning effort for the planner's thinking budget.</span>
+
+      <label>GPU priority</label>
+      <ul class="prio" id="gpu-prio">
+        {{range .Current.GPUPriority}}<li draggable="true" data-name="{{.Name}}"{{if eq .Name "game"}} class="pinned" draggable="false"{{end}}>
+          <span class="handle" title="drag to reorder">&#x2630;</span>
+          <span class="rank"></span>
+          <span class="name">{{.Name}}</span>
+          <label><input type="checkbox" class="locked"{{if .Locked}} checked{{end}}> locked</label>
+        </li>{{end}}
+      </ul>
+      <span class="hint">Highest first; drag to reorder. Game stays first. Locked: once
+      running, nothing below or equal may preempt it.</span>
+
+  </div>
+
+  <div class="card">
+    <h2>Errors</h2>
+      <label for="f-fixer">Error fixer</label>
+      <select id="f-fixer" name="error_fixer">
+        {{range .Fixers}}<option value="{{.Value}}"{{if eq $.Current.ErrorFixer .Value}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+      <span class="hint">The model a failed job's fix runs on while the failed job
+      waits (the error queue). A registry model or a cloud driver.</span>
+
+      <label for="f-wait">Error wait minutes</label>
+      <input type="number" id="f-wait" name="error_wait_minutes"
+             value="{{.Current.ErrorWaitMinutes}}" min="5" max="1440" step="1">
+      <span class="hint">How long a failed job waits for its fix before it fails
+      for real (5–1440 minutes).</span>
+
+      <label class="check" for="f-enabled">
+        <input type="checkbox" id="f-enabled" name="error_queue_enabled"
+               {{if .Current.ErrorQueueEnabled}}checked{{end}}>
+        Error queue enabled
+      </label>
+      <span class="hint">Master switch. When off, failures go no fix job and no
+      job waits for one.</span>
+  </div>
+
+    <button type="submit" class="btn btn-primary" id="save-btn">Save</button>
+    <div class="msg" id="msg"></div>
+  </form>
+</div>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var form = $("settings-form");
+  var msg = $("msg");
+  var saveBtn = $("save-btn");
+
+  function show(text, state) {
+    msg.textContent = text;
+    msg.className = "msg" + (state ? " " + state : "");
+  }
+
+  // GPU priority: HTML5 drag and drop; game (pinned) never moves and
+  // nothing may be dropped above it.
+  var prio = $("gpu-prio");
+  var dragged = null;
+  function renumber() {
+    Array.prototype.forEach.call(prio.children, function (li, i) {
+      li.querySelector(".rank").textContent = (i + 1) + ".";
+    });
+  }
+  Array.prototype.forEach.call(prio.children, function (li) {
+    if (li.dataset.name === "game") { li.draggable = false; return; }
+    li.addEventListener("dragstart", function (e) {
+      dragged = li; li.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", li.dataset.name);
+    });
+    li.addEventListener("dragend", function () {
+      li.classList.remove("dragging"); dragged = null; renumber();
+    });
+  });
+  prio.addEventListener("dragover", function (e) {
+    if (!dragged) { return; }
+    e.preventDefault();
+    var over = e.target.closest("li");
+    if (!over || over === dragged || over.dataset.name === "game") { return; }
+    var r = over.getBoundingClientRect();
+    var after = (e.clientY - r.top) > r.height / 2;
+    prio.insertBefore(dragged, after ? over.nextSibling : over);
+    renumber();
+  });
+  renumber();
+
+  form.addEventListener("submit", async function (e) {
+    e.preventDefault();
+    var waitMin = parseInt($("f-wait").value, 10);
+    if (isNaN(waitMin)) {
+      show("Error: error wait minutes must be a number", "err");
+      return;
+    }
+    show("Saving…");
+    saveBtn.disabled = true;
+    try {
+      var body = {
+        default_planner: $("f-planner").value,
+        default_executor: $("f-executor").value,
+        cloud_executor: $("f-cloud").value,
+        cloud_tags: $("f-tags").value.split(",")
+          .map(function (s) { return s.trim(); })
+          .filter(Boolean),
+        planner_effort: $("f-effort").value,
+        error_fixer: $("f-fixer").value,
+        error_wait_minutes: waitMin,
+        error_queue_enabled: $("f-enabled").checked,
+        gpu_priority: Array.prototype.map.call(prio.children, function (li) {
+          return { name: li.dataset.name, locked: li.querySelector(".locked").checked };
+        })
+      };
+      var res = await fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      var text = await res.text();
+      if (res.ok) {
+        show("Saved.", "ok");
+      } else {
+        show("Error: " + text, "err");
+      }
+    } catch (err) {
+      show("Error: " + err.message, "err");
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+})();
+</script>
+</body>
+</html>
+{{ end }}

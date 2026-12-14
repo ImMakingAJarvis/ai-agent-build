@@ -9,8 +9,11 @@ enough); background conversation does not interrupt it.
 
 This doc is the design. The mechanics live in `scripts/voice_service.py`
 (session state machine), `scripts/jarvis-swap` (`--voice`), and
-`cmd/resourced` (`POST/DELETE /window/voice`); the runbook for a live
+`cmd/resourced` (`POST/DELETE /window/voice`, `POST /window/voice/extend`); the runbook for a live
 test is at the bottom.
+
+The LiveKit Agents voice loop (real-time VAD/turn detection + tools, no
+GPU swap) is a separate path: docs/livekit-voice.md.
 
 ## The pieces
 
@@ -31,11 +34,16 @@ test is at the bottom.
   `AcquireForVoice`/`ReleaseFromVoice` run the swap under the same
   `swapMu` serialization the game path uses, and the 30s tick holds an
   open voice window steady (like game).
-- **Failsafe** = the watchdog maintenance window, opened BEFORE the
-  brain stops (maintain 2h). A wedged voice session, a dead
-  jarvis-voice, or a crashed resourced can never strand the brain: at
-  the deadline the watchdog re-arms it. The session's own max length
-  (60 min) is well inside the maintain.
+- **Failsafe** = two bounds, both from the call's own duration (vc-3).
+  The call carries a time limit: `POST /window/voice` takes
+  `{"minutes": N}` (default 60, clamped 5..240; extendable in 15-minute
+  steps via `POST /window/voice/extend`, capped at 240 total). resourced
+  holds the deadline in memory and its 30 s tick releases the window
+  when it passes ("call time limit reached"); the watchdog maintenance
+  window opened BEFORE the brain stops is armed at **duration + 30
+  minutes** and re-armed on every extend. A wedged voice session, a
+  dead jarvis-voice, or a crashed resourced can never strand the brain:
+  at the maintain deadline the watchdog re-arms it.
 
 ## Session lifecycle
 
@@ -135,6 +143,30 @@ to the clients, throttled (~2 s, as "Moshi is saying: …").
   opens (moshi not ready), the call degrades the same way from the start —
   `/voice/session` shows `live: false`.
 
+## VoiceChat mode (VOICE_CALL_ENGINE=voicechat, optional)
+
+NVIDIA NemotronLabs VoiceChat (11B, full-duplex, tool calling) in the
+`voicechat` container (specs/voicechat.md, docs/voicechat-spike.md). The
+`VoiceChatBridge` in `voice_service.py` mirrors the Moshi bridge: it opens
+`/v1/realtime` when the window opens and `/voice/ws` PCM streams both ways
+(16 kHz PCM16 in, 24 kHz out as WAV chunks). Differences from Moshi:
+
+- **One tool, `send_to_brain(text)`**, declared in `session.update`:
+  "pass Nathan's request to Jarvis's main brain; use it for anything you
+  can't answer in conversation (scheduling, looking things up, building)".
+  The handler runs as a background task so the audio never waits: it calls
+  `ask_chat` (schedule_job / search_jobs; the iGPU model while the brain is
+  out) and returns a short line ("Done — Scheduled job …") as the
+  `function_call_output`, which VoiceChat speaks. The line is also pushed
+  to the clients as a status.
+- **Silence is fed** when the client sends nothing (the server steps in
+  160 ms and needs real-time input).
+- whisper still supervises (trigger/goodbye/gating); a failed connect or a
+  mid-call death degrades to the normal route, as for Moshi.
+
+Status: written against the documented protocol; the vc-1 spike's server
+did not hear its input yet, so the tool round trip is not verified live.
+
 ## The VRAM window
 
 - `jarvis-swap out --voice --reason <r> --force`: like the game window
@@ -145,12 +177,52 @@ to the clients, throttled (~2 s, as "Moshi is saying: …").
   window can open while an igpu round is running.
 - `jarvis-swap in`: stops `jarvis-engine-voice` (with art/bench) before
   starting the brain.
-- resourced: `POST /window/voice` → `AcquireForVoice` (idempotent
-  steady-state no-op if already open for voice) → `out --voice`;
-  `DELETE /window/voice` → `ReleaseFromVoice` (only closes windows
-  whose `for` list contains "voice"). The 30s tick holds an open voice
-  window exactly like game — the queue policy never closes a window the
-  voice service owns.
+- resourced: `POST /window/voice` (optional `{"reason","minutes"}`
+  body; minutes default 60, clamp 5..240) → `AcquireForVoice`
+  (idempotent steady-state no-op if already open for voice) →
+  `out --voice --maintain <duration+30>m`; `POST /window/voice/extend`
+  `{"minutes": 15}` → `ExtendVoice` (deadline += minutes, capped at 240
+  total from call start; maintain re-armed to new total + 30; answers
+  `{"until": RFC3339}`); `DELETE /window/voice` → `ReleaseFromVoice`
+  (only closes windows whose `for` list contains "voice"). The 30s tick
+  holds an open voice window exactly like game — the queue policy never
+  closes a window the voice service owns — but releases it when the
+  call's own deadline passes (reason "call time limit reached", vc-3).
+
+### The call preempts (card vc-4)
+
+The 4090's tenants are ranked `game (0) > voice call (1) >
+photo/capability (2) > local agent round (3)`, and the order lives in one
+function — `tenantRank()` in `cmd/resourced/window.go` — so pf-8's
+settings page can replace the constants with a configured list.
+
+- **A call takes the window from photo/capability work.**
+  `AcquireForVoice` no longer refuses when the window belongs to a lower
+  rank: it revokes that window's GPU leases (a `lease.released` event per
+  lease — the capability workers stop and requeue their work, EVB-30),
+  publishes `window.preempted` / `window.closed`, closes the window and
+  opens the voice one. Two brackets, not a conversion.
+- **A game always wins.** `AcquireForVoice` still refuses against a game
+  window (the call degrades to the normal LLM path), and
+  `AcquireForGame` over a live call publishes `window.preempted
+  {tenant: voice, by: game}`, drops the call's GPU lease, and POSTs
+  `/voice/session/preempt` to the voice service.
+- **The goodbye.** That POST makes `CallSession.preempted()` synthesize
+  `CALL_PREEMPTED_REPLY` ("A game started — I have to hang up.") and push
+  it through the live bridge's sinks (`Bridge.push_audio`, the same path
+  the engine's own audio takes), then end the call. Canned, no LLM turn:
+  the GPU is going away. resourced waits `VOICE_PREEMPT_GRACE` (default
+  10s) for the window to stop being voice's and takes it regardless — the
+  goodbye must not be able to strand the 4090.
+- **A local round is asked to yield, not waited for.** When the round
+  guard is what fails the open, resourced writes agent-run's
+  `restart-signal` (`$JARVIS_CONF/restart-signal`, content `voice-call`)
+  and retries. The cut round is requeued and re-runs in a fresh
+  conversation; `jarvis-jobs next` skips driver-local jobs while the
+  brain is out, so it resumes after the call. `VOICE_YIELD_TRIES` (3)
+  asks, `VOICE_YIELD_WAIT` (5s) between them.
+- **Nothing else closes a voice window**: the call ending, its time limit
+  (vc-3), the watchdog maintain window, or a game.
 - **Round guard narrowing** (this PR): the guard previously counted
   *any* running job as "a round is using the brain". That is only true
   for `driver: local` jobs — igpu rounds run on the iGPU and are
@@ -167,23 +239,29 @@ to the clients, throttled (~2 s, as "Moshi is saying: …").
   session on the degraded path, and retries on the next trigger. The
   maintain deadline re-arms the brain either way.
 - **The voice service dies mid-call**: the session and its timer die
-  with it; the window stays open until the maintain deadline (2h)
-  re-arms the brain. Nothing polls forever.
+  with it; the window stays open until resourced's tick hits the call's
+  deadline ("call time limit reached") or — if resourced died with it —
+  the maintain deadline (duration + 30) re-arms the brain. Nothing
+  polls forever.
 - **resourced dies mid-call**: `AcquireForVoice`/`ReleaseFromVoice`
   are the only window drivers for voice; if resourced is down, the
   voice service retries on each trigger and the session degrades (no
-  takeover). The maintain deadline still bounds the brain-down time
-  from the last successful `out`.
+  takeover). The in-memory call deadline is lost with it, so the tick
+  holds a deadline-less window — the on-disk maintain deadline (duration
+  + 30 from the last successful `out`) bounds the brain-down time.
 - **A local job is queued mid-window**: `jarvis-jobs next` skips it
   (brain down); it runs after the window. Same as photo/game.
-- **The call runs long (60 min max)**: the session ends itself,
-  releases the window, `in` re-arms the brain — 2h of maintain have
-  passed, so nothing else could have.
+- **The call runs long**: the session ends itself (its own max, or the
+  release path), or — if the session cannot — resourced's tick releases
+  the window at the call deadline ("call time limit reached") and `in`
+  re-arms the brain; the maintain (duration + 30) is the outer bound
+  either way, so nothing else could have re-armed it first.
 - **Trigger while a game window is open** (or vice versa): the swap
-  is serialized by resourced's `swapMu`; the second requester finds
-  the window open *for a different purpose*, reports it as not
-  available, and its session degrades (normal path) — no double-stop,
-  no window stealing.
+  is serialized by resourced's `swapMu`. A game is never preempted — the
+  call's request reports not available and the session degrades (normal
+  path). A capability window is the other way round: the call preempts
+  it (vc-4, above), the displaced workers requeue. No double-stop either
+  way.
 
 ## Endpoints
 
@@ -192,6 +270,10 @@ to the clients, throttled (~2 s, as "Moshi is saying: …").
   active). Used by the test and the dashboard.
 - `POST /voice/session/force-end` — kill switch: end the session and
   release the window, no goodbye phrase needed.
+- `POST /voice/session/preempt` `{"reason": "..."}` (optional body) —
+  called by resourced when a game takes the window (card vc-4): says
+  `CALL_PREEMPTED_REPLY` into the live call, then ends it. No active call
+  → `{"status": "no active call"}`.
 
 ## Test run (the "maybe we could do a test run")
 

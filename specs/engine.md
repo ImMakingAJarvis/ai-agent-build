@@ -10,6 +10,7 @@ binaries: [scripts/engine_cutover, scripts/install_engine.sh]
 ports: ["11434 (127.0.0.1; container jarvis-engine, internal port 8080)"]
 health: http://jarvis-engine:8080/health
 docs: [docs/local-brain.md, docs/worker-moe-incident-2026-11-04.md, docs/brain-swap.md, docs/engine-choice.md]
+assumes: [brain.model, brain.slots, brain.chat_slot, planner.default]
 depends_on: []
 ---
 
@@ -40,8 +41,20 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
   one giant JSON blob); metric names are `vllm:*`/`strata:*`. Prometheus
   scrapes `jarvis-engine:8080` with the key and token-ledger folds the
   counters.
+- `strata status --json` (inside the container) shows `work.slots_effective` and per-slot `held_tokens`; the startup banner's "answers one request at a time, --parallel N is not used" is stale.
 - No `/slots` (llama.cpp-specific): the dashboard's active-slots panel
   is empty under Strata (its client swallows the error).
+- No `/api/ps` either (verified live 2026-12-13: 404), and nothing loads
+  or unloads a model from a client — the one model is loaded when the
+  container starts. `/v1/models` is the only "what is loaded" probe, and
+  it reports the served name `qwen4-35b-a3b-ud-iq4_xs` (family + quant),
+  not the registry id `qwen4-35b-a3b`.
+- It is also the default **planner** since 2026-12-13 (Nathan; the
+  registry entry carries the `planner` role, `internal/settings.Default`).
+  Plan jobs therefore run here **resident**: `internal/planworker`
+  (`residentEngine`) checks `/v1/models` for the served name and never
+  asks this engine to unload or load anything — a plan job can never
+  evict the model every running round and chat depends on.
 
 ## Configuration
 
@@ -49,7 +62,7 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
   `docker run` in `scripts/engine_cutover`): `FAMILY=qwen4-35b-a3b`,
   `MODEL=UD-IQ4_XS` (the launcher matches build names case-insensitively
   and normalizes to the catalog spelling), `CONTEXT=256k`, `KV=q4_0`,
-  `DRAFTING=mtp`, `VISION=gpu`, `TUNE=skip`, `PORT=8080`,
+  `DRAFTING=mtp`, `VISION=gpu`, `TUNE=skip`, `PARALLEL=4` (mu-7: 4 slots, each with the full 256K — KV is per slot; 0.62 GiB VRAM + 1.41 GiB pinned RAM per slot; `docs/engine-choice.md` "Strata parallelism"; `config/runtime.yaml` `slots`/`sched.slots` must match), `PORT=8080`,
   `API_KEY_FILE=/opt/strata-key/strata-api-key`.
 - API key: host file `/var/lib/jarvis/engine/strata-api-key` (0600),
   bind-mounted read-only at `/opt/strata-key` into the engine and voice
@@ -87,7 +100,7 @@ stops the old container, starts Strata (`docker run`, container name
 back to the old llama.cpp spec on any failure. Log:
 `/var/lib/jarvis/engine-cutover.log`.
 
-The running deployment is a **standalone container, not compose-managed**
+Since mu-7 (2026-12-13) the live container is compose-managed (recreated with `PARALLEL=4`); before that it was a **standalone container, not compose-managed**
 (on purpose — the swap must not depend on the PR being merged). Once the
 swap PR is merged, formalize it between rounds with
 `docker rm -f jarvis-engine && docker compose up -d engine` (same image
@@ -104,6 +117,12 @@ old spec (the cutover's `start_old_engine` is the reference).
         -d '{"model":"<id-from-/v1/models>","max_tokens":32,
              "messages":[{"role":"user","content":"Reply with exactly: OK"}]}' \
         127.0.0.1:11434/v1/messages
+
+`/health` also reports `"images": true` when the mmproj vision projector is
+loaded (BOX-13). Full vision smoke: POST a small PNG to
+`127.0.0.1:11434/v1/chat/completions` with an `image_url` data URI and a
+"describe this" prompt — it should answer with what is in the picture
+(verified 2026-12-13: a 900×300 sentence-card PNG answered correctly).
 
 `jarvis-stack-status` reports model and VRAM;
 `docker logs jarvis-engine | grep -iE 'mtp|draft'` shows the drafter.
@@ -139,7 +158,10 @@ old spec (the cutover's `start_old_engine` is the reference).
   measurable change vs `VISION=off`, 23.49 GB); text decode ≈236 tok/s
   (300 tokens in 1.27 s); short text chat answers in 20-65 ms; a 1024x1024
   PNG with a prompt answers in 0.5-1.8 s on both `/v1/chat/completions`
-  (`image_url` data URI) and `/v1/messages` (`image` block). Rollback:
+  (`image_url` data URI) and `/v1/messages` (`image` block). Vision tokens
+  are a rounding error against the 256K ctx (`/health` `max_context`
+  262144): a 900×300 PNG + one-line prompt measured 284 prompt tokens
+  total (2026-12-13). Rollback:
   `VISION=off` (`VISION=off scripts/engine_cutover` or edit compose) and
   recreate the container; if free VRAM ever drops under ~300 MB use
   `VISION=cpu`.

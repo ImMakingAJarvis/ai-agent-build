@@ -1,7 +1,7 @@
 ---
 id: dashboard
 name: Dashboard (queue site)
-summary: The JARVIS UI on :8080 — queue, jobs and live logs, machine panel, kanban, plans, secrets, benchmarks, the system map.
+summary: The JARVIS UI on :8080 — queue, jobs and live logs, machine panel, kanban, plans, plan-flow settings, secrets, benchmarks, the system map.
 group: face
 kind: container
 status: active
@@ -9,8 +9,9 @@ compose: [dashboard]
 units: [jarvis-dashboard.service]
 binaries: [cmd/dashboard, scripts/install_dashboard.sh]
 ports: ["8080 (LAN)"]
-health: http://127.0.0.1:8080/
+health: http://127.0.0.1:8080/healthz
 docs: [docs/dashboard.md]
+assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
   - to: jarvis-jobs
     why: "reads and edits the agentjob store"
@@ -34,27 +35,89 @@ depends_on:
 
 ## Purpose
 
-The queue site Nathan uses. Static shell + async sections: queue (bands,
-drag to reorder, edit, photo band), **Workers** (per-driver: what each model
+The queue site Nathan uses. Static shell + async sections: queue (plan
+panel — Running / Runnable now / Waiting with reasons, pq-3 — above the
+bands: drag to reorder, edit, photo band), **Workers** (per-driver: what each model
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
+**Cloud workers** (pq-1 setting switch, 1..6 parallel cloud-lane rounds),
 Talk box and Stop, machine panel (loaded models, host RAM/load/disk, swap
 window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
-(`/improvements`), MoE benchmarks, and the **System map**
-(`/map`), drawn from `specs/`. The agent-jobs panel with live
+(`/improvements`), MoE benchmarks (the static doc report plus a live
+"Recent bench.run results" section scanned from the bench-worker
+artifact index), and the **System map**
+(`/map`), drawn from `specs/` (with a lane of shared facts from
+`config/facts.yaml` and an edge from each spec that `assumes` one). The agent-jobs panel with live
 human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 `/ui/task/{id}` serve the runtime's jobs now.
 
 ## Interfaces
 
+- **Login and roles (mu-9)**: `/auth/login`, `/auth/callback`,
+  `/auth/logout` (Discord OAuth2 authorization-code flow, scope
+  `identify`; state checked against a short-lived cookie; unknown or
+  disabled Discord ids are refused — ask Nathan, no self-registration)
+  and `/api/me` (the nav chip: `{auth_on, logged_in, user_id,
+  display_name, role}`). Session: HttpOnly `jarvis_session` cookie,
+  HMAC-SHA256 over `{user_id, issued_at, expires_at}`, 7-day expiry,
+  key in the secrets store `dashboard-session-key` (generated on first
+  start). `DASHBOARD_AUTH=off` (default) is the LAN bypass: every
+  request runs as `nathan` with the owner role. With it on, members see
+  only their own jobs/plans/queue entries (`users.CanSee`,
+  docs/multi-user.md §6 — another user's job detail answers 404, not
+  403); `/users`, `/settings`, `/secrets` and the whole-queue reorder /
+  band-order endpoints are owner-only (403 otherwise). `/healthz`,
+  `/auth/*` and `/api/me` stay open.
+
 - Pages: `/`, `/jobs/{id}`, `/logs`, `/kanban`, `/secrets`,
-  `/benchmarks`, `/map`, `/kafka`, `/improvements` (the improve-loop
+  `/users` (mu-6, the "Add user" flow: the user list plus a four-step
+  wizard — name/kind, a Discord Developer Portal checklist (bot scope,
+  MESSAGE CONTENT INTENT), the bot token in a password field that goes
+  straight to the secrets store as `discord-bot-<id>` (never logged,
+  never echoed), and the generated invite URL with a Test button that
+  probes the token against the Discord API and shows online/offline),
+  `/benchmarks`, `/map`, `/kafka`, `/settings` (pf-2, the plan-flow
+  defaults form — dropdowns for planner / executor / cloud executor
+  built from the enabled registry models with that role, a comma box
+  for the cloud tags, an effort select, and the GPU priority list (pf-7: one draggable row per
+  tenant — game, voice, photo, capability, round, chat — with a "locked"
+  checkbox; game is pinned first); plus an **Errors** section
+  (eq-2) with an `error_fixer` dropdown — enabled executor-role models
+  plus the cloud drivers (a fixer may be planner-only, e.g. the default
+  `claude-opus-5-5`) — a bounded `error_wait_minutes` box (5–1440) and
+  the `error_queue_enabled` on/off checkbox; Save PUTs `/api/settings`
+  and shows "Saved" or the error; an unreadable registry or settings
+  file renders a banner instead of failing), `/errors` (the error queue: open
+  reports — fingerprint, source job, first seen, count, fix job + status,
+  waiters, deadline — and the last 50 resolved with each waiter's outcome
+  resumed / failed / timed out; read-only, from the job store and
+  `<store>/errq/*.json` via `errq.List`; times rendered in the viewer's
+  timezone; eq-4), `/failed` (the failed band on the Queue page is a
+  count with no way through it — this is where it goes: every job in the
+  agent store with status `failed`, newest `finished_at` first, capped at
+  50 rows, each with its id linked to `/jobs/{id}`, model, driver,
+  finished/duration, the recorded error, and a bounded tail of that
+  round's own output — the last 6 lines of ≤600 bytes of the job's
+  `output.txt`, falling back to `state.json`'s summary for jobs recorded
+  before that file existed. The header tallies how many failed jobs carry
+  only an exit status (`^exit status \d+$`), which is the triage question
+  this page answers. Read-only: it renders what the loop already wrote,
+  it does not change what a round records — see the improve proposal for
+  storing a stderr tail in `state.json`), `/improvements` (the improve-loop
   proposal approval page — phase 2), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
-  2026-12-09; the main page keeps a "Kafka queues" nav link).
+  2026-12-09).
+- **Shared navigation**: every full page renders the same top nav strip
+  (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
+  Benchmarks, Map, Secrets, Improvements, Notes, Errors, Kafka, Settings;
+  relative hrefs, active
+  link marked client-side), so every page is one click from every other
+  (improve job dashboard-shell, 2026-12-12). htmx section fragments do
+  not carry it. The `/logs` page moved from a Go string const to
+  `templates/logs.html` for this. `nav_test.go` locks both in.
 - **Retired (card m9-6f): the "Agent Jobs" section.** loopd's web UI at
   `/ui/` replaced it — the running and parked jobs, their logs and their
   approvals live at `http://<loopd>/ui/` and `http://<loopd>/ui/task/{id}`
@@ -70,6 +133,18 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   (per-topic record table, click-through to the payload), `/html/workers`
   (the Workers panel — one row per driver, refreshed every 15 s), the
   job sections.
+- The machine section's "Waiting jobs" card (2026-12-13, backlog
+  `stale-waiting-jobs`) lists **every** job in the `waiting` status — any
+  driver, not only the brain's — oldest wait first, capped at
+  `waitingPanelMax` (12) rows plus an "… and N more" count row. Each row
+  carries the wait age, the deadline left, the wait reason and the driver.
+  The age is `State.WaitingSince` when the park path set it; several do not
+  (the loop driver's child / approval / operation waits set neither it nor a
+  deadline), so the row falls back to `State.ClaimedAt` — the time the round
+  that parked it was claimed — and marks the figure approximate with a
+  leading `~`. A wait older than `waitStaleAfter` (48 h) is flagged
+  `meas-stale` and sorts ahead of the rest. The card only *shows* age;
+  nothing nudges or expires a wait — that rule is proposed separately.
 - Job pages (2026-12-12, backlog `jobs-page`): the Recent Jobs section
   carries a counts strip — the agent job store's live tally (`JobCounts`,
   `internal/dashboard/pages.go`: ready / running / waiting / held / failed /
@@ -80,18 +155,91 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   uncoloured); `/jobs/{id}` defines the same classes for its status chip.
   Timestamps render in the viewer's timezone — the server writes
   `<time data-utc>` and the page's script formats it (the shell re-runs it on
-  every `htmx:afterSwap`, so paged-in rows are local too).
+  every `htmx:afterSwap`, so paged-in rows are local too). The table also
+  has an Owner column (mu-3): the job's user, `nathan` when the record
+  carries no owner (read-time fallback, same rule as the job store).
+- The queue page carries the **Local workers** switch (card lw-5): one
+  button per worker count up to the build-slot count, the running-round
+  count and the free build slots, `POST /api/local-workers` on click,
+  and below it the **Local throughput** panel
+  (`/html/local-throughput`, refreshed every 30 s).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
-  grouped by effective driver), `/api/queue*`, `/api/jobs*`,
+  grouped by effective driver),
+  `/api/local-workers` `GET|POST` (card lw-4: the `local_workers`
+  setting, the engine's build slots, running local rounds, free/leased
+  build slots from resourced; `POST {"workers": N}` sets the setting —
+  clamped 1..build slots, never stops a running round),
+  `/api/local-throughput` + `/html/local-throughput` (card lw-5: the last
+  24 h of local rounds — wall time, tokens, decode tok/s from the brain's
+  `/metrics`, slot, concurrency — the hourly buckets, and the 1-worker vs
+  2-worker summary row; read-only), `/api/queue*`, `/api/queue/plan` (pq-3,
+  read-only: `running` = every claimed/running job with lane, worker,
+  driver and start time, oldest first; `runnable` = `agentjob.Store.
+  PlanReady` in picker order, minus needs-brain jobs (the brain hold and
+  swap window are stack-managed, the page does not track them);
+  `waiting` = the other ready jobs, each with structured `reasons` —
+  `deps` ("after <ids>"), `backoff` ("retry HH:MM: <reason>", RFC3339
+  `at` so the page renders the viewer's timezone), `brain` ("waits for
+  the brain"), `external` ("not offered to the picker", task-runner
+  owned) — plus a server-rendered `reason` text joined with " · ");
+  `blocked` = the dependency cascades (improve-dep-blocked-cascade-ui):
+  every parked job the sweep left out of the queue with `dep_block` set,
+  grouped by chain root — the failed/skipped/missing dep at the head of
+  the cascade, found by walking the `dep_block` links (guarded against
+  cycles) — biggest cascade first; each chain carries the root's live
+  `root_status` ("missing" when it has no store entry) and its jobs
+  nearest-root first, each with `blocked_by` (the dep that parked it).
+  Other parked (nightly, manual stop), waiting and held jobs stay out
+  of the plan view),
+  `/api/cloud-workers` (`GET` returns the pq-1 cloud-lane worker count
+  with `min`/`max`/`default`; `POST {"workers": N}` sets it, 1..6,
+  400 otherwise; lowering never stops a running round), `/api/jobs*` (records carry
+  `owner`, mu-3 — the user the job belonged to; written into `jobs.jsonl`
+  by the job runner, `nathan` for records that predate the field),
   `/api/owner-message`,
   `/api/kanban/*`, `/api/plans`, `/api/dead-letters*`, `/api/secrets*`,
+  `/api/users` (mu-6: `GET` lists the `internal/users` records with each
+  bot's invite URL — secret *names* only; `POST` stores the submitted
+  token under `discord-bot-<id>` and appends the record via
+  `users.Add`/`users.Save`, a rejected record writes nothing and a
+  failed save rolls the secret back; `POST /api/users/{id}/test` reads
+  the stored token and probes `https://discord.com/api/v10/users/@me`
+  with it, answering `{online, username, reason}` — never the token),
   `/api/photo/*`, `/api/map`, `/api/map/health`, `/api/map/spec/{id}`,
   `/api/kafka/topics`, `/api/kafka/history?topic=&n=`,
   `/api/kafka/record?topic=&offset=`, `/api/kafka/dead` and
   `POST /api/kafka/dead/{offset}/requeue|drop` (the `dead` topic joins
   the AMQP dead letters in the Dead Letters section, with requeue/drop
   buttons), `/api/improvements/{id}/decide` (the improve-loop approval
-  decision; approve auto-schedules the planning job).
+  decision; approve auto-schedules the planning job),
+  `POST /api/plans` (pf-5, internal-first epics: stores the file under
+  `<dataDir>/plans/<plan-id>/`, then files it **without a model round** —
+  it ingests two jobs (`epic-<slug>-<stamp>`, tagged `epic-record` and
+  held so the runner never claims it, and `plan-<slug>-<stamp>`, whose
+  instructions are the `planworker.Job` JSON the worker's plan handler
+  parses), publishes the epic record's `task.submitted` on `loop.events`
+  — the listener turns that into the Plane project and its epic item —
+  and puts the plan job at the front of the background queue. The planner
+  and the effort are `default_planner` / `planner_effort` from
+  `/api/settings`. A publish failure answers 502 and parks the plan
+  job (never queued for a loop that would run the JSON as an agent round);
+  the plan's text is carried into the prompt capped at 64 KB, the file on
+  disk keeps all of it),
+  `/api/settings` (pf-1, plan-flow upgrades: `GET` returns the
+  plan-flow defaults `<dataDir>/settings.json` — the `internal/settings`
+  package defaults when the file is missing; `PUT` validates the body
+  against the model registry, saves and returns the saved document, 400
+  with the validation error otherwise). The plan upload (pf-5) reads
+  these defaults: `default_planner` (empty → the settings default) is the
+  plan job's planworker `model_id`, and `planner_effort` is both its
+  planworker effort and the job's `ReasoningEffort` (pf-3). The executor
+  policy (pf-4) reads them too; the job store is the truth, Plane is
+  never consulted. The error queue keys
+  (eq-1) are `error_fixer` (default `claude-opus-5-5`),
+  `error_wait_minutes` (default 120, 5-1440) and `error_queue_enabled`
+  (default true); keys a `PUT` omits keep their defaults. `gpu_priority` (pf-7) is the
+  ordered tenant list `[{name, locked}]`, index 0 highest; `Validate`
+  requires each of the six names once and `game` first (400 otherwise).
 
 ## Configuration
 
@@ -100,8 +248,29 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `JARVIS_REDIS`,
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
-  `RESOURCED_URL`, `JARVIS_CONF`;
-  `env_file: agent.env`; `extra_hosts: host.docker.internal:host-gateway`.
+  `RESOURCED_URL`, `JARVIS_CONF`, and optionally `BENCH_ARTIFACTS_DIR`
+  (the bench-worker artifact root the live half of `/benchmarks` scans;
+  default `$HOME/.local/share/jarvis/artifacts`, matching `BW_OUT_DIR`);
+  `env_file: agent.env` **and `dashboard.env`**;
+  `extra_hosts: host.docker.internal:host-gateway`.
+- **Login: OFF by default — the LAN bypass.** `DASHBOARD_AUTH=on`
+  switches the mu-9 Discord OAuth login on; off (or unset) means every
+  request runs as the default owner. The old basicAuth
+  (`DASHBOARD_USER`/`DASHBOARD_PASS`) is **removed** (docs/multi-user.md
+  §7.1) — those env vars do nothing now. The OAuth credentials are not
+  env: they live in the secrets store as `discord-oauth-client-id` and
+  `discord-oauth-client-secret` (add with `jarvis-secrets add`), and
+  the session key `dashboard-session-key` is generated there on first
+  start. `DASHBOARD_AUTH=on` without those secrets does not fall open:
+  gated pages answer a 503 setup page naming what to add, and the
+  startup note says so on stderr.
+- `DASHBOARD_PUBLIC_URL` (default `http://111.1.2.27:8080`) — the base
+  of the OAuth `redirect_uri`; must match the URI registered on the
+  Discord application. Set in the compose `environment`. Never derived
+  from the request Host (a forged Host must not steer the code).
+- `JARVIS_DISCORD_API` (default `https://discord.com`) — test knob:
+  points the OAuth/token/@me calls at a fake Discord (used by the
+  package tests and the spare-port verification below).
 - Brain key file mounted at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
 - Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
@@ -111,6 +280,12 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `http://111.1.2.27:8080`) — the base the page's copy-link uses. The
   notes tree is bind-mounted **read-only** from the live checkout; a
   missing mount degrades to a page that says so, it does not fail.
+- `DASHBOARD_MODELS_FILE` — the model registry `PUT /api/settings`
+  validates against (default
+  `/home/agent/deploy/ai-agent-build/config/models.yaml`, the deploy
+  tree, whose `config/` is bind-mounted read-only into the container at
+  the same path). Reloaded per request, so a registry merge needs no
+  restart; an unreadable registry makes PUT answer 500, never saves.
 - Templates and specs are embedded at build time — a template or spec
   change needs an image rebuild.
 
@@ -126,13 +301,21 @@ lowercase with every run of non-`[a-z0-9]` collapsed to `-`, and is
 implemented twice — `noteAnchor()` here and `note_anchor()` in the CLI —
 so change both together. Notes are never committed in a job PR, so a
 GitHub link is not an option; this is the only URL that resolves while a
-job is still running.
+job is still running. Note times (the index's "Updated" column, the
+file page's meta line) are emitted as an RFC3339 `data-ts` attribute and
+reformatted client-side into the viewer's local timezone (standing rule:
+never show raw UTC); the server-rendered text is a `… UTC`-labelled
+no-JS fallback.
 
 ## Data
 
 - Reads `~/.local/share/jarvis` (job store, kanban, plans, secrets, photo
-  sidecars), `~/.local/state/jarvis` (swap-window state, logs) and,
-  read-only, the notes tree at `NOTES_DIR`.
+  sidecars, `settings.json` — the plan-flow defaults, pf-1, and the
+  `artifacts/*/index.json` bench.run index the `/benchmarks` live section
+  lists — bounded scan, top-level dirs only, newest 12),
+  `~/.local/state/jarvis` (swap-window state, logs), read-only the notes
+  tree at `NOTES_DIR` and the deploy tree's `config/` (the model registry
+  for settings validation).
 
 ## Deploy
 
@@ -145,19 +328,93 @@ container runs.
 
 ## Verify live
 
+The login is off, so pages answer without credentials (200):
+
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/
+    # the open health path (what the System map probes)
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/healthz
     curl -s http://111.1.2.27:8080/api/state | grep -o '"rabbitmq_healthy":[a-z]*'
+    # the queue plan (pq-3) and the cloud-workers setting
+    curl -s http://111.1.2.27:8080/api/queue/plan | head -c 300
+    curl -s http://111.1.2.27:8080/api/cloud-workers
     curl -s http://111.1.2.27:8080/api/map | head -c 200
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
     # the notes pages, and that a section anchor exists in the rendered file
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
+    # the Errors page (eq-4): 200, "Open (N)" heading, nav link present
+    curl -s http://111.1.2.27:8080/errors | grep -o 'Open ([0-9]*)'
+    # the Failed jobs page: 200, the store's failed tally, and the Queue
+    # page's failed chip links to it
+    curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
+    curl -s http://111.1.2.27:8080/html/jobs-section \
+        | grep -o 'class="jobcount jobcount-failed" href="/failed"'
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200
+    # the settings API (pf-1): GET answers the defaults; a PUT with a
+    # bad id is a 400 naming the field
+    curl -s http://111.1.2.27:8080/api/settings
+    curl -s -o /dev/null -w '%{http_code}\n' -X PUT \
+        -d '{"default_planner":"no-such-model"}' http://111.1.2.27:8080/api/settings
+    # the settings page (pf-2): 200, the form, and the enabled planner
+    # models offered as options (their registry ids in the markup)
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/settings
+    curl -s http://111.1.2.27:8080/settings | grep -c 'id="settings-form"'
+    curl -s http://111.1.2.27:8080/settings | grep -o 'qwen4-35b-a3b' | head -1
+    # the users page (mu-6): 200, the wizard's password field and the
+    # portal checklist; the API lists the records without token values
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/users
+    curl -s http://111.1.2.27:8080/users | grep -c 'type="password"'
+    curl -s http://111.1.2.27:8080/users | grep -c 'discord.com/developers/applications'
+    curl -s http://111.1.2.27:8080/api/users | head -c 200
 
-Open the changed page from another device on the LAN.
+Open the changed page from another device on the LAN — the browser must
+prompt for the login and accept it.
+
+To check the login itself without touching the live container, run the
+binary on a spare port with the switch on and a fake Discord (the
+`JARVIS_DISCORD_API` knob), driving the whole flow with curl:
+
+    go build -o /tmp/dash ./cmd/dashboard
+    # fake Discord + temp data dir + users file (partner = member) …
+    DASHBOARD_ADDR=127.0.0.1:8099 DASHBOARD_AUTH=on \
+      JARVIS_DISCORD_API=http://127.0.0.1:8098 \
+      DASHBOARD_PUBLIC_URL=http://127.0.0.1:8099 \
+      JARVIS_DATA_DIR=/tmp/dashdata JARVIS_USERS_FILE=/tmp/dashdata/users.json /tmp/dash &
+    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8099/healthz   # 200, always open
+    curl -si http://127.0.0.1:8099/ | head -1                                # 302 → /auth/login
+    # follow /auth/login?next=… against the fake Discord, post the code to
+    # /auth/callback with the state cookie, keep the jarvis_session cookie:
+    curl -s -c /tmp/cj -b /tmp/cj -o /dev/null -w '%{http_code}\n' \
+      -L "http://127.0.0.1:8099/auth/callback?code=x&state=<state>"          # 302 → /
+    curl -s -b /tmp/cj http://127.0.0.1:8099/api/me                          # the member
+    curl -s -o /dev/null -w '%{http_code}\n' -b /tmp/cj \
+      http://127.0.0.1:8099/api/settings                                     # 403 (member)
+    # owner-only pages 200 for the owner session; another user's job id 404s.
 
 ## Failure modes
+
+- **The login switch without the OAuth secrets is a setup page, not an
+  illusion.** `DASHBOARD_AUTH=on` with `discord-oauth-client-id` /
+  `-secret` missing from the secrets store: gated pages answer a 503
+  page naming the missing secret (and `authStartupNote` says so on
+  stderr at start). It is deliberately not fail-open — the pre-mu-9
+  behaviour (open + a warning) was an illusion of protection. `/healthz`
+  stays open so the System map and stack probes never break.
+- **One internal caller still breaks when the login goes on.**
+  `scripts/memory_service.py` reads
+  `http://127.0.0.1:8080/api/pending` (container `jarvis-memory`) with
+  no credentials — it will 401 once `DASHBOARD_AUTH=on`. Give the feeder
+  a path (a service credential or an exempt route) **before** flipping
+  the switch. The other pre-mu-9 casualty is resolved:
+  `internal/notifier`'s `/api/approvals?id=…&action=…` URLs are clicked
+  by a human, and the login now answers them with a 302 to
+  `/auth/login?next=…`, which returns to the URL after login.
+- **The session key is generated, never rotated.** `dashboard-session-key`
+  is created on first start and reused; deleting it from the secrets
+  store invalidates every session (everyone logs in again) and mints a
+  new key. A removed or disabled user's cookie stops working at once —
+  the session is re-resolved against `users.json` per request.
 
 - Stale binary in the container after a merge (2026-10-26, 11-08).
 - Go 1.26 `{{template "x"}}` without `.` renders with nil data — pass `.`
@@ -193,3 +450,23 @@ Open the changed page from another device on the LAN.
   health-probe based (model/context/loaded parsed from the engine's
   `/health`). Do not re-add container-state probing without mounting the
   socket (root-equivalent; not planned).
+- The Phase-6 basicAuth middleware (2026-10-22) sat dead for ~7 weeks:
+  `DASHBOARD_USER/PASS` were written to `~/.config/jarvis/local.env`,
+  which no compose service loads — the LAN dashboard answered 200 with no
+  login (found 2026-12-12, fixed by wiring `dashboard.env` into the
+  dashboard's `env_file`). A middleware that activates on env presence is
+  only as good as its wiring: check the env actually reaches the
+  container (`docker exec jarvis-dashboard env | grep DASHBOARD_`), not
+  just that the code exists.
+- **The /users Test button probes Discord from the container.** The
+  dashboard image (debian:trixie-slim) has no curl/wget, so egress to
+  `discord.com` cannot be checked from inside it before merging; a
+  blocked egress shows up only as "● offline — Discord API unreachable:
+  dial tcp …" on every test. The probe is server-side and carries the
+  token in the `Authorization` header only — the token never travels in
+  a URL the probe could leak (mu-6).
+- **A corrupt `users.json` shows a banner, never a 500.** GET /users
+  renders the warning and an empty list; POST /api/users refuses with
+  "users store unreadable, not touching it" and writes neither the
+  secret nor the record. The file is never overwritten until it parses
+  (mu-6).

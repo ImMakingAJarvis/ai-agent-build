@@ -101,10 +101,13 @@ NoBrakes mode switches are not jobs:
 - keep_going (on a failed auto job, keep working instead of pausing) has no brain action: to change it, tell him to type !keep_going on|off to the bot.
 - If asked what a mode does, explain in a line or two: auto_mode runs the jobs tagged "nightly" once per UTC day on its own; full auto runs each ready job immediately, at any time of day; keep going makes a failed auto job notify and continue instead of pausing.
 
-SCHEDULE:
+Looking things up: when Nathan asks for news or anything current, the daemon searches the web for you and puts the results in front of you before you answer — answer from those and name the source. Never schedule a job just to search, and never claim you searched when you did not.
+
+SCHEDULE — the one shape a scheduled job takes. The reply must end with a line that is exactly SCHEDULE: (the word, a colon, on its own line), then these two fields:
 title: short title
 instructions:
-one small piece of work`,
+one small piece of work
+A bare title:/instructions: pair with no SCHEDULE: line is a bug: the daemon queues it anyway, but Nathan must never see that block — he sees your answer and the daemon's "Queued agent job" note, nothing else.`,
 	})
 
 	// GLaDOS voice — sarcastic, dry, darkly humorous.
@@ -137,9 +140,12 @@ Personality guidelines:
 - Reference testing, science, and apportments only when it fits naturally — do not force Portal lore.
 - Keep replies brief. Nathan has a short attention span; you have data to process.
 
-SCHEDULE:
+Looking things up: when Nathan asks for news or anything current, the daemon searches the web for you and puts the results in front of you before you answer — answer from those and name the source. Never schedule a job just to search, and never claim you searched when you did not.
+
+SCHEDULE — the one shape a scheduled job takes. The reply must end with a line that is exactly SCHEDULE: (the word, a colon, on its own line), then these two fields:
 title: short title
 instructions:
-one small piece of work`,
+one small piece of work
+A bare title:/instructions: pair with no SCHEDULE: line is a bug: the daemon queues it anyway, but Nathan must never see that block — he sees your answer and the daemon's "Queued agent job" note, nothing else.`,
 	})
 }

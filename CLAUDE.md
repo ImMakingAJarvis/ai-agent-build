@@ -40,6 +40,19 @@ to the working tree (that satisfies the hook and the vector graph) and
 persist it via the small notes-only commit described in "Keep notes" in the
 agent's own CLAUDE.md.
 
+## Before a PR: impact check
+
+Run `jarvis-impact` (from the branch, `--base origin/main`) before opening
+a PR. It lists the specs that claim your changed files, the shared facts
+(`config/facts.yaml`) whose value changed with the specs that assume them,
+and repo-wide grep hits (`file:line`) for old fact values and removed
+identifiers or string literals. It exits 0 — it is a checklist, not a gate.
+
+The PR body needs an `## Impact checked` section: each hit listed as
+*updated* or with the reason it stays. Changing a fact = edit
+`config/facts.yaml` and move the old value to `retired:`. The reviewer
+flags a PR with no such section or with a hit left unaddressed.
+
 ## Service specs (required)
 
 Every service has a spec in `specs/<id>.md` (standard: `specs/README.md`).
@@ -110,7 +123,7 @@ Work that lives on Plane or between agents has its own channels:
 The work board is Plane at `http://111.1.2.222:8088` (workspace `jarvis`).
 **Board standard (2026-10-31, Nathan's call): one project per epic.**
 Each epic is its own Plane project with a short identifier prefix
-(currently E2E, TST, NBR, MOE, QDB, VCH, T2I, WBD, GLM, RCL, EVB, DRY, WRD, CTX, REV, BWT, RAC, ODO, ELR, QW4 — see
+(currently E2E, TST, NBR, MOE, QDB, VCH, T2I, WBD, GLM, RCL, EVB, DRY, WRD, CTX, REV, BWT, RAC, ODO, J4V, ELR, QW4, HERMES, CHF, OPS, BOX, PAR, MAC — see
 `docs/work-board/NOTES.md`); the epic is the project's epic work item
 (label `epic`) and its tasks live in the same project, parented to it.
 The project is named after the epic title, and `plane-epic` resolves an

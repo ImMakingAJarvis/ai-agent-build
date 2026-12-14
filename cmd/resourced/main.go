@@ -15,12 +15,17 @@
 //	POST   /lease      {holder, capability, device, vram_mb, ram_mb, preemptible}
 //	                      → 201 granted | 202 queued | 409 denied (reason)
 //	DELETE /lease/<id>  → 200 released | 404 no such lease
-//	GET    /state      → devices, active leases (incl. the brain's), queue
+//	GET    /state      → devices, active leases (incl. the brain's), queue,
+//	                      window (voice_until shown while a call runs)
 //	POST   /measure    {capability, device, declared_mb, measured_mb, holder}
 //	                      → 201 recorded (worker.<cap@device>.measured event;
 //	                       over=true when measured > declared — the alert)
 //	GET    /measured   → the measured-VRAM overlay (cap@device → entry)
 //	DELETE /measured/<capability@device> → 200 deleted | 404 none
+//	POST   /window/voice        {reason?, minutes?} → 200 the call window
+//	POST   /window/voice/extend {minutes} → 200 {"until": RFC3339} (vc-3:
+//	                      the call's time limit, default 60m, clamp 5..240)
+//	DELETE /window/voice       → 200 the call ended, window closed
 //	GET    /healthz     → 200
 //	GET    /metrics     → Prometheus
 //
@@ -107,17 +112,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -153,6 +162,10 @@ type service struct {
 	// remoteStale is how long a remote self-report may go quiet before
 	// the node is marked absent (EVB-37); 0 disables the sweep.
 	remoteStale time.Duration
+
+	// brainSlotsSeen is the last build-slot layout logged, so a config
+	// that stays unreadable does not log on every refresh (card lw-4).
+	brainSlotsSeen string
 
 	// Push-style metrics (decisions and waits are events, not state).
 	decisions *prometheus.CounterVec   // resourced_lease_decisions_total{decision}
@@ -222,12 +235,38 @@ func (s *service) emit(ctx context.Context, ev queue.Event) {
 	}
 }
 
+// refreshBrainSlots registers (or clears) the brain-slot pool from the
+// runtime config, logging only when the layout changes.
+func (s *service) refreshBrainSlots() {
+	slots, err := resources.BuildSlots()
+	path := resources.RuntimeConfigPath()
+	if err != nil {
+		s.log.Warn("runtime config unreadable, no brain-slot pool", "path", path, "err", err)
+		s.ledger.SetBrainSlots(nil)
+		return
+	}
+	got := fmt.Sprint(slots)
+	if got == s.brainSlotsSeen {
+		return
+	}
+	s.brainSlotsSeen = got
+	s.ledger.SetBrainSlots(slots)
+	s.log.Info("brain build slots", "path", path, "slots", slots)
+}
+
 // refresh takes one live reading and folds it into the ledger: device
 // capacities, the live free RAM (the rule-5 RAM gate), the brain's
 // standing GPU lease (measured total−free, so a swap window shows up as
 // the lease shrinking to driver overhead), and a FIFO re-evaluation of
 // the wait queue.
 func (s *service) refresh(ctx context.Context) {
+	// Brain build slots (card lw-4): re-read the runtime config on every
+	// pass, so a slot change lands without a restart. An unreadable or
+	// missing config takes the pool away rather than guessing — brain-slot
+	// requests are then denied and the local dispatcher falls back to its
+	// own count of running rounds.
+	s.refreshBrainSlots()
+
 	r, err := s.readings.Readings(ctx)
 	if err != nil {
 		s.fitUp.Set(0)
@@ -381,8 +420,14 @@ func (s *service) handleState(w http.ResponseWriter, r *http.Request) {
 // (the voice service uses 5 min). Errors mean "not available" — the
 // window is open for another tenant (game, capability) or the round
 // guard held — and the call degrades to the normal LLM path rather
-// than retrying. X-Reason becomes the marker's reason and the Discord
-// line.
+// than retrying.
+//
+// Body (optional, vc-3): {"reason": "...", "minutes": N} — minutes is
+// the call's time limit, missing or non-positive means the 60-minute
+// default, clamped to 5..240. The body is optional because the voice
+// service posts headers only; an empty body is NOT an error. X-Reason
+// becomes the reason when the body has none. The response carries the
+// effective minutes, the deadline and the window state.
 func (s *service) handleWindowVoicePost(w http.ResponseWriter, r *http.Request) {
 	if s.window == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -390,15 +435,65 @@ func (s *service) handleWindowVoicePost(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
-	reason := r.Header.Get("X-Reason")
+	var req struct {
+		Reason  string `json:"reason"`
+		Minutes int    `json:"minutes"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad JSON body: " + err.Error()})
+			return
+		}
+	}
+	reason := req.Reason
+	if reason == "" {
+		reason = r.Header.Get("X-Reason")
+	}
 	if reason == "" {
 		reason = "voice call session"
 	}
-	if err := s.window.AcquireForVoice(r.Context(), reason); err != nil {
+	owner := r.Header.Get("X-Owner")
+	if owner == "" {
+		owner = "nathan" // default owner for voice windows
+	}
+	if err := s.window.AcquireForVoice(r.Context(), reason, owner, req.Minutes); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"open": true, "window": s.window.State()})
+	st := s.window.State()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"open":    true,
+		"minutes": clampVoiceMinutes(req.Minutes),
+		"until":   st.VoiceUntil,
+		"window":  st,
+	})
+}
+
+// handleWindowVoiceExtend is POST /window/voice/extend (vc-3): while a
+// call runs, its time limit is extended — body {"minutes": 15} adds 15
+// minutes to the deadline (capped at 240 total from the call start) and
+// re-arms the watchdog maintain to the new total + 30. Returns the new
+// deadline as RFC3339. 409 when no voice call window is open.
+func (s *service) handleWindowVoiceExtend(w http.ResponseWriter, r *http.Request) {
+	if s.window == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "window controller disabled (no capability catalog)",
+		})
+		return
+	}
+	var req struct {
+		Minutes int `json:"minutes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad JSON body: " + err.Error()})
+		return
+	}
+	until, err := s.window.ExtendVoice(req.Minutes)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"until": until.UTC().Format(time.RFC3339)})
 }
 
 // handleWindowVoiceDelete is DELETE /window/voice: the call ended
@@ -508,6 +603,26 @@ func envOr(key, def string) string {
 	return def
 }
 
+// settingsFilePath is the dashboard's settings file (pf-8) — the GPU
+// priority list resourced reads, mounted read-only by nothing: resourced
+// is a host service and the file is already on disk where the dashboard
+// writes it. Resolution mirrors the dashboard's data dir: SETTINGS_FILE,
+// else JARVIS_DATA_DIR/settings.json, else ~/.local/share/jarvis/
+// settings.json. An empty result (no home) pins the default order.
+func settingsFilePath() string {
+	if v := os.Getenv("SETTINGS_FILE"); v != "" {
+		return v
+	}
+	if d := os.Getenv("JARVIS_DATA_DIR"); d != "" {
+		return filepath.Join(d, "settings.json")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "jarvis", "settings.json")
+}
+
 // buildWindowController wires the production window controller (EVB-27,
 // revocation EVB-30): the catalog's brain-out capabilities, the queue
 // depths (AMQP ready + management API unacked), the local jobs from the
@@ -546,12 +661,18 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 		MinWindow:    durEnv("MIN_WINDOW", def.MinWindow, log),
 		MinResidency: durEnv("MIN_RESIDENCY", def.MinResidency, log),
 	}
+	// pf-8: the tenant order comes from the dashboard's settings file
+	// (settings.GPUPriority), re-read on mtime change; the vc-4 default
+	// order stands when the file is missing or invalid (logged).
+	settingFile := settingsFilePath()
+	setGPUPriority(newGPUPriority(settingFile, log))
+	log.Info("gpu priority list source", "file", settingFile)
 	log.Info("swap window controller wired", "caps", caps,
 		"max_window", cfg.MaxWindow.String(),
 		"max_brain_wait", cfg.MaxBrainWait.String(),
 		"min_window", cfg.MinWindow.String(),
 		"min_residency", cfg.MinResidency.String())
-	return newWindowController(
+	wc := newWindowController(
 		cfg,
 		newShellSwapRunner(envOr("SWAP_CMD", "jarvis-swap"), os.Getenv("SWAP_STATE_FILE"), 0, log),
 		caps,
@@ -566,12 +687,80 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 			return localJobs(store, log)
 		},
 		func(caps []string) []resources.Lease { return ledger.RevokeGPULeasesFor(caps) },
-		func(mb int64) (resources.Lease, bool) { return ledger.SetVoiceLease(mb) },
+		func(mb int64, owner string) (resources.Lease, bool) { return ledger.SetVoiceLease(mb, owner) },
 		func() (resources.Lease, bool) { return ledger.ClearVoiceLease() },
 		pub,
 		reg,
 		log,
 	)
+	// vc-3: when a call extends its limit the on-disk watchdog maintain
+	// (armed at duration + 30 when the window opened) must follow, or
+	// the failsafe would re-arm the brain mid-call. The same direct
+	// jarvis-watchdog call the game path uses (stream.go).
+	wc.rearmMaintain = func(reason string, d time.Duration) error {
+		out, err := exec.Command("jarvis-watchdog", "maintain", formatMaintain(d), reason).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("jarvis-watchdog maintain %s: %w: %s", formatMaintain(d), err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	wireVoicePreemption(wc, log)
+	return wc
+}
+
+// wireVoicePreemption connects the tenant-preemption hooks (card vc-4):
+// the round probe and the restart-signal the runner polls, and the
+// goodbye handoff to the voice service when a game takes a call's window.
+// Env: JARVIS_CONF (restart-signal dir), VOICE_SERVICE_URL (default
+// http://127.0.0.1:8100), VOICE_PREEMPT_GRACE / VOICE_PREEMPT_POLL /
+// VOICE_YIELD_TRIES / VOICE_YIELD_WAIT.
+func wireVoicePreemption(wc *windowController, log *slog.Logger) {
+	wc.localRounds = localRoundsRunning
+	wc.requestYield = func(rounds []string, reason string) error {
+		return wc.writeYieldSignal(rounds, reason)
+	}
+	if d := os.Getenv("JARVIS_CONF"); d != "" {
+		wc.signalDir = d
+	} else if home, err := os.UserHomeDir(); err == nil {
+		wc.signalDir = filepath.Join(home, ".config", "jarvis")
+	}
+	if v := os.Getenv("VOICE_SERVICE_URL"); v != "" {
+		wc.voiceURL = v
+	} else {
+		wc.voiceURL = "http://127.0.0.1:8100"
+	}
+	wc.callEndGrace = durEnv("VOICE_PREEMPT_GRACE", wc.callEndGrace, log)
+	wc.callEndPoll = durEnv("VOICE_PREEMPT_POLL", wc.callEndPoll, log)
+	if n, err := strconv.Atoi(os.Getenv("VOICE_YIELD_TRIES")); err == nil && n > 0 {
+		wc.yieldTries = n
+	}
+	if d, err := time.ParseDuration(os.Getenv("VOICE_YIELD_WAIT")); err == nil && d > 0 {
+		wc.yieldWait = d
+	}
+	wc.endCall = func(ctx context.Context, reason string) error {
+		body, err := json.Marshal(map[string]string{"reason": reason})
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+			strings.TrimRight(wc.voiceURL, "/")+"/voice/session/preempt",
+			bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			return fmt.Errorf("voice service answered %s", resp.Status)
+		}
+		return nil
+	}
+	log.Info("voice preemption wired", "voice_url", wc.voiceURL, "signal_dir", wc.signalDir,
+		"call_end_grace", wc.callEndGrace.String(), "yield_tries", wc.yieldTries)
 }
 
 // defaultMeasurementsFile is the VRAM footprint overlay's location
@@ -655,6 +844,7 @@ func main() {
 	mux.HandleFunc("DELETE /lease/", svc.handleLeaseDelete)
 	mux.HandleFunc("GET /state", svc.handleState)
 	mux.HandleFunc("POST /window/voice", svc.handleWindowVoicePost)
+	mux.HandleFunc("POST /window/voice/extend", svc.handleWindowVoiceExtend)
 	mux.HandleFunc("DELETE /window/voice", svc.handleWindowVoiceDelete)
 	mux.HandleFunc("POST /device-report", svc.handleDeviceReport)
 	mux.HandleFunc("POST /measure", svc.handleMeasurePost)
@@ -679,6 +869,17 @@ func main() {
 	if svc.window != nil {
 		go windowTickLoop(ctx, svc.window, windowInterval)
 	}
+
+	// The local-workers auto guard (card lw-5): every 5 minutes it checks
+	// that parallel local rounds still buy throughput, and drops
+	// local_workers back to 1 when they do not. It never raises the count.
+	guard := &workersGuard{
+		store:    func() (*agentjob.Store, error) { return agentjob.Open(agentjob.DataDir()) },
+		maxSlots: poolTotalSlots,
+		notify:   shellNotify,
+		log:      log,
+	}
+	go guardTickLoop(ctx, guard, durEnv("GUARD_INTERVAL", 5*time.Minute, log))
 
 	// The game/stream watchdog (EVB-29, plan §3.6 rule 2): while a GAME
 	// is active the ledger revokes the capability workers' GPU leases,

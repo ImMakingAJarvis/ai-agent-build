@@ -444,6 +444,19 @@ Then — and only then — Discord-notify with the PR link and finish the
 job done. (Job chat-1793154320-3d8d, 2026-10-27: PR #83 was left
 CONFLICTING and had to be reworked.)
 
+## Before a PR: impact check
+
+Run `jarvis-impact` (from the branch, `--base origin/main`) before opening
+a PR. It lists the specs that claim your changed files, the shared facts
+(`config/facts.yaml`) whose value changed with the specs that assume them,
+and repo-wide grep hits (`file:line`) for old fact values and removed
+identifiers or string literals. It exits 0 — it is a checklist, not a gate.
+
+The PR body needs an `## Impact checked` section: each hit listed as
+*updated* or with the reason it stays. Changing a fact = edit
+`config/facts.yaml` and move the old value to `retired:`. The reviewer
+flags a PR with no such section or with a hit left unaddressed.
+
 ## Context window guard — what the block means
 
 Local-brain rounds run inside the engine's fixed window (256K brain,

@@ -16,8 +16,14 @@ Dedupe is the job store itself: a backlog entry becomes job id
 already exists in ANY status — a done improve run's id keeps its slot, so a
 target is never re-queued by the top-up alone.
 
-When the backlog runs out, one refill job per UTC day inspects the stack
-broadly and appends new targets (the self-replenishing part of the loop).
+Entries come from TWO files: the repo backlog (config/improve-backlog.md,
+curated seed) and the LIVE backlog (<JARVIS_DATA_DIR>/improve/backlog.md),
+which refill rounds append to directly — no PR, no merge wait. Nathan
+(2026-12-12): "as long as there is no actual work" the improve loop must
+repeat forever, so refills are no longer capped at one per UTC day: a new
+refill is queued whenever the backlog is exhausted and no refill job is
+still active. Refills also seed targets around COMPLETED projects (recently
+merged PRs, done jobs, shipped epics).
 
 Env: JARVIS_REPO_DIR (repo with config/improve-backlog.md), JARVIS_DATA_DIR
 (job store; default ~/.local/share/jarvis), IMPROVE_FLOOR (default 2),
@@ -38,6 +44,7 @@ REPO = os.environ.get("JARVIS_REPO_DIR", "/home/agent/ai-agent-build")
 BACKLOG = os.path.join(REPO, "config", "improve-backlog.md")
 DATA_DIR = os.environ.get("JARVIS_DATA_DIR",
                           os.path.expanduser("~/.local/share/jarvis"))
+LIVE_BACKLOG = os.path.join(DATA_DIR, "improve", "backlog.md")
 FLOOR = int(os.environ.get("IMPROVE_FLOOR", "2"))
 PRIORITY = int(os.environ.get("IMPROVE_PRIORITY", "-50"))
 ACTIVE = ("ready", "claimed", "running", "waiting")
@@ -76,17 +83,55 @@ def count_active_improve():
     return n
 
 
-def backlog_entries():
-    """(slug, description) pairs, file order; only well-formed lines."""
+def _entries_in(path):
     out = []
-    if not os.path.isfile(BACKLOG):
+    if not os.path.isfile(path):
         return out
-    with open(BACKLOG) as f:
+    with open(path) as f:
         for line in f:
             m = re.match(r"^- ([a-z0-9][a-z0-9-]*): (.+)$", line.strip())
             if m:
                 out.append((m.group(1), m.group(2).strip()))
     return out
+
+
+def backlog_entries():
+    """(slug, description) pairs: repo backlog first, then the live one;
+    only well-formed lines, slugs unique across both files."""
+    out, seen = [], set()
+    for path in (BACKLOG, LIVE_BACKLOG):
+        for slug, desc in _entries_in(path):
+            if slug not in seen:
+                seen.add(slug)
+                out.append((slug, desc))
+    return out
+
+
+def active_refill_exists():
+    """True while an improve-refill-* job is in an active state."""
+    jobs = os.path.join(DATA_DIR, "jobs")
+    if not os.path.isdir(jobs):
+        return False
+    for d in os.listdir(jobs):
+        if not d.startswith("improve-refill-"):
+            continue
+        try:
+            with open(os.path.join(jobs, d, "state.json")) as f:
+                if json.load(f).get("status") in ACTIVE:
+                    return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def next_refill_id():
+    """improve-refill-<YYYYMMDD>-<n>; n counts existing refills of the day."""
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    jobs = os.path.join(DATA_DIR, "jobs")
+    n = 0
+    if os.path.isdir(jobs):
+        n = len([d for d in os.listdir(jobs) if d.startswith(f"improve-refill-{day}")])
+    return f"improve-refill-{day}-{n + 1}"
 
 
 def improve_prompt(slug, desc, jid):
@@ -127,19 +172,29 @@ def improve_prompt(slug, desc, jid):
 def refill_prompt(jid, day):
     return (
         "This is an IMPROVE job (idle-time improvement run —\n"
-        "docs/improve-loop.md): the improve backlog\n"
-        "(config/improve-backlog.md) ran out and the loop must not die.\n\n"
+        "docs/improve-loop.md): the improve backlog ran out and the loop\n"
+        "must not die. Nathan (2026-12-12): as long as there is no actual\n"
+        "work, improve runs repeat forever — your job is to keep the\n"
+        "target supply coming.\n\n"
         "Inspect the stack broadly (jarvis-stack-status, the dashboard\n"
-        "pages at http://111.1.2.27:8080, the docs, recent failed jobs)\n"
-        "and brainstorm 5-10 NEW improvement targets. Append them to\n"
-        "config/improve-backlog.md under the existing '## Entries'\n"
-        "section, one line each: \"- <slug>: <what to inspect and what\n"
-        "better would mean>\". Slugs are kebab-case and unique across the\n"
-        "whole file (a slug that already has an improve-<slug> job in the\n"
-        "store is taken). Same bar as the existing entries: concrete,\n"
-        "bounded, one inspection target, closable in one round whose\n"
-        "output is a UI PR, a proposal, or an honest no-op. Skip anything\n"
-        "already covered by an existing entry.\n\n"
+        "pages at http://111.1.2.27:8080, the docs, recent failed jobs,\n"
+        "`GH_TOKEN=$(ghapp-token) gh pr list --state merged --limit 30`)\n"
+        "and brainstorm 5-10 NEW improvement targets. SOME OF THEM MUST BE\n"
+        "ABOUT COMPLETED PROJECTS (Nathan, 2026-12-12): recently merged\n"
+        "PRs, finished jobs, shipped epics — look for regressions, missing\n"
+        "test coverage, stale docs/specs, deploy gaps, polish in things\n"
+        "that just shipped.\n\n"
+        "Append them to the LIVE backlog file\n"
+        "~/.local/share/jarvis/improve/backlog.md (create it with a '#\n"
+        "Improve backlog (live — appended by refill runs)' header if it is\n"
+        "missing), one line each: \"- <slug>: <what to inspect and what\n"
+        "better would mean>\". This file is operational data — do NOT open a\n"
+        "PR for the append. Slugs are kebab-case and unique across the live\n"
+        "file, the repo config/improve-backlog.md, and the job store (a\n"
+        "slug with an improve-<slug> job in ANY status is taken). Same bar\n"
+        "as the existing entries: concrete, bounded, one inspection target,\n"
+        "closable in one round whose output is a UI PR, a proposal, or an\n"
+        "honest no-op. Skip anything already covered.\n\n"
         "If the inspection itself surfaced an improvement worth Nathan's\n"
         "decision, post it as a proposal (jarvis-improve add) instead of\n"
         "only as a backlog line.\n\n"
@@ -173,8 +228,8 @@ def main():
     if active >= FLOOR:
         log(f"{active} improve job(s) active (floor {FLOOR}); nothing to do")
         return 0
-    if not os.path.isfile(BACKLOG):
-        log(f"no backlog at {BACKLOG} (not merged yet?); nothing to do")
+    if not os.path.isfile(BACKLOG) and not os.path.isfile(LIVE_BACKLOG):
+        log(f"no backlog at {BACKLOG} or {LIVE_BACKLOG}; nothing to do")
         return 0
     want = FLOOR - active
     entries = [e for e in backlog_entries()
@@ -185,10 +240,14 @@ def main():
                    improve_prompt(slug, desc, f"improve-{slug}")):
             added += 1
     if added < want and not entries:
-        # Backlog exhausted: one refill inspection per UTC day.
-        day = datetime.now(timezone.utc).strftime("%Y%m%d")
-        mid = f"improve-refill-{day}"
-        if not job_exists(mid):
+        # Backlog exhausted: keep the loop alive — a new refill whenever
+        # none is active (Nathan 2026-12-12: improve repeats forever while
+        # there is no actual work; not capped at one per day any more).
+        if active_refill_exists():
+            log("backlog exhausted; a refill job is already active — wait")
+        else:
+            day = datetime.now(timezone.utc).strftime("%Y%m%d")
+            mid = next_refill_id()
             if add_job(mid, f"improve: refill backlog {day}",
                        refill_prompt(mid, day)):
                 added += 1

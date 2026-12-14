@@ -10,7 +10,13 @@ Endpoints:
                       {"reply", "scheduled", "actions"} (the mobile app's text/planning
                       path; runs the same schedule_job / search_jobs tools)
   GET  /models       List the conversation models the brain can use (model picker)
+  GET  /tools        The tool catalog (VOICE_TOOLS) for the LiveKit agent
+  POST /tools/{name} Run one tool: JSON body = its arguments → {"result": ...}
+                     (unknown name → 404; same auth as /chat)
   GET  /voice/chat   Real-time 2-way voice chat web interface (WebSocket)
+  GET  /livekit/     LiveKit browser voice page (card livekit-6): connects to
+                      the LiveKit server via the wss proxy, mic in, agent audio out
+  GET  /livekit/token  Room-join JWT + server URL for that page (same auth as /chat)
   GET  /app/         Mobile PWA (iOS/Android) — text + voice + planning, LAN/VPN only
   POST /stt          Speech-to-Text only: audio file in → {"text": "..."}
   POST /tts          Text-to-Speech only: {"text": "..."} → WAV audio out
@@ -64,6 +70,14 @@ Environment:
                   the plain-HTTP port stays up for the Home Assistant
                   integration, which speaks http://.
   TLS_CERT / TLS_KEY  default ~/.config/jarvis/tls/voice.{crt,key}
+  LIVEKIT_API_KEY / LIVEKIT_API_SECRET  mint /livekit/token JWTs (from
+                  local.env — the same pair the livekit server validates);
+                  unset → /livekit/token answers 503
+  LIVEKIT_PUBLIC_URL  wss:// URL the browser page connects to (the
+                  livekit-proxy TLS terminator on THIS box, e.g.
+                  wss://111.1.2.27:7443 — 111.1.2.222 is the Plane host,
+                  not the SFU; a wrong value here once sent browsers
+                  elsewhere, see PR #462)
 
 Call mode (docs/voice-call.md):
   RESOURCED_URL   swap-window controller (default http://172.17.0.1:9104 —
@@ -73,7 +87,10 @@ Call mode (docs/voice-call.md):
                   compose service name — the brain's 127.0.0.1:11434 is not
                   reachable from the container)
   VOICE_SESSION_IDLE_S  end the call after this many quiet seconds (300)
-  VOICE_SESSION_MAX_S   hard cap on call length (3600)
+  VOICE_SESSION_MAX_S   fallback cap on call length (3600); a call started
+                  with a time limit (the page's picker or
+                  POST /voice/session/start, card vc-6) ends at its own
+                  limit instead — 5..240 minutes, +15 extends, cap 240
   VOICE_LEVEL_MIN_DB    audio-path addressed threshold in dBFS (-40):
                   quieter utterances are background noise and are ignored
 """
@@ -91,6 +108,7 @@ import signal
 import subprocess
 import time
 import wave
+from datetime import datetime, timedelta, timezone
 
 import edge_tts
 import faster_whisper
@@ -99,7 +117,7 @@ import numpy as np
 import soundfile as sf
 import uvicorn
 
-from fastapi import FastAPI, Depends, File, UploadFile, Request, Form, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import FastAPI, Depends, File, UploadFile, Request, Form, HTTPException, WebSocket, WebSocketDisconnect, Body, status
 from starlette.requests import HTTPConnection
 from fastapi.responses import Response, JSONResponse, HTMLResponse
 from fastapi.security import HTTPBasic
@@ -161,6 +179,17 @@ LISTEN_PORT = int(os.getenv("LISTEN_PORT", "8100"))
 VOICE_USER = os.getenv("VOICE_USER", "")
 VOICE_PASS = os.getenv("VOICE_PASS", "")
 
+# LiveKit token minting (card livekit-6): keys from local.env — the same
+# LIVEKIT_API_KEY/LIVEKIT_API_SECRET pair the livekit server and the agent
+# validate against. LIVEKIT_PUBLIC_URL is the wss:// endpoint the browser
+# page connects to (the TLS proxy, card livekit-5). The room is fixed by
+# the LiveKit voice plan: the agent joins whatever room a participant is
+# dispatched to, and the browser page's room is `jarvis`.
+LIVEKIT_API_KEY = os.getenv("LIVEKIT_API_KEY", "")
+LIVEKIT_API_SECRET = os.getenv("LIVEKIT_API_SECRET", "")
+LIVEKIT_PUBLIC_URL = os.getenv("LIVEKIT_PUBLIC_URL", "")
+LIVEKIT_ROOM = "jarvis"
+
 # TLS listener for browser clients (see module docstring). Enabled
 # automatically when the cert + key exist; the plain-HTTP port above keeps
 # serving the Home Assistant integration, which speaks http://.
@@ -177,6 +206,21 @@ RESOURCED_URL = os.getenv("RESOURCED_URL", "http://172.17.0.1:9104")
 VOICE_ENGINE_URL = os.getenv("VOICE_ENGINE_URL", "http://engine-voice:11436")
 VOICE_SESSION_IDLE_S = int(os.getenv("VOICE_SESSION_IDLE_S", "300"))
 VOICE_SESSION_MAX_S = int(os.getenv("VOICE_SESSION_MAX_S", "3600"))
+# Per-call time limit (card vc-6, the "VoiceChat call engine" plan): a call
+# started from the page or POST /voice/session/start carries its own length
+# in minutes (the picker offers 15/30/60/120/240, default 60; extend adds 15
+# at a time). The same number is passed to resourced's POST /window/voice
+# (vc-3), which releases the window at the deadline and arms the watchdog
+# maintain to duration + 30 min. Clamped here exactly like resourced does,
+# so both sides agree; a trigger-phrase call (no minutes given) keeps the
+# old VOICE_SESSION_MAX_S behaviour.
+CALL_MIN_MINUTES = 5
+CALL_MAX_MINUTES = 240
+CALL_DEFAULT_MINUTES = 60
+CALL_EXTEND_MINUTES = 15
+# The engines a call can run on (VOICE_CALL_ENGINE values); the start
+# endpoint's optional "engine" field picks one per call.
+CALL_ENGINES = ("moshi", "voicechat", "brain")
 # Audio-path addressed gating: an utterance quieter than this (RMS dBFS) is
 # background conversation, not Nathan — no reply, no idle-timer reset.
 # The HA text path is already wake-gated, so it always counts as addressed.
@@ -192,6 +236,15 @@ VOICE_LEVEL_MIN_DB = float(os.getenv("VOICE_LEVEL_MIN_DB", "-40"))
 # file switches both sides of the window.
 VOICE_CALL_ENGINE = os.getenv("VOICE_CALL_ENGINE", "moshi").strip().lower()
 MOSHI_URL = os.getenv("MOSHI_URL", "http://moshi:8998")
+# "voicechat": NVIDIA NemotronLabs VoiceChat (compose service `voicechat`,
+# NeMo-Speech.cpp, WebSocket /v1/realtime). Same live-bridge shape as moshi
+# (VoiceChatBridge); its one tool, send_to_brain, hands requests to the
+# normal tool loop.
+VOICECHAT_URL = os.getenv("VOICECHAT_URL", "http://voicechat:8125")
+VOICECHAT_API_KEY = os.getenv("VOICECHAT_API_KEY", "")
+# The live-bridge engines: a call with one of these streams /voice/ws PCM
+# straight through (no per-turn STT/LLM/TTS).
+LIVE_ENGINES = ("moshi", "voicechat")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [voice] %(message)s")
 logger = logging.getLogger("voice")
@@ -1186,9 +1239,14 @@ def ascii_header(value: str) -> str:
 # component that sees every utterance on every path (POST /voice,
 # /voice/json, the WebSocket).
 #
-#   idle ──trigger──▶ opening ──window open──▶ active
-#    ▲                                        │
-#    └── goodbye / 5 min quiet / 60 min max ──┘
+#   idle ──trigger / POST /voice/session/start──▶ opening ──window open──▶ active
+#    ▲                                                          │
+#    └── goodbye / 5 min quiet / the call's time limit ────────┘
+#
+# The time limit is per call (card vc-6): the length chosen at start (the
+# page's picker, default 60 min) plus any POST /voice/session/extend (+15
+# steps, capped at 240 total). It is passed to resourced's POST
+# /window/voice (vc-3), which releases the window at the deadline.
 #
 # If resourced is unreachable or another tenant owns the window, the call
 # runs DEGRADED on the normal LLM routing (resolve_llm) — it still works,
@@ -1211,6 +1269,11 @@ CALL_OPENING_REPLY = (
     "a couple of minutes and I'll be all yours."
 )
 CALL_GOODBYE_REPLY = "Talk soon. I'm handing the machine back."
+
+# A higher-ranking tenant is taking the 4090 (card vc-4: a game beats the
+# call). Spoken into the live call before the hang-up, canned like the two
+# above — the call has no time for an LLM turn while the GPU goes away.
+CALL_PREEMPTED_REPLY = "A game started — I have to hang up."
 
 CALL_SYSTEM_PROMPT = (
     "You are Jarvis, on a voice call with Nathan. Keep replies to one or "
@@ -1365,6 +1428,16 @@ class MoshiBridge:
             except Exception:
                 pass
 
+    async def push_audio(self, pcm) -> None:
+        """Push PCM the call's sinks, the way the engine's own replies do
+        (card vc-4): a line spoken without an engine round — the
+        preemption goodbye. `pcm` is int16 numpy, as the readers pass it."""
+        for sink in list(self._sinks):
+            try:
+                await sink({"audio": pcm})
+            except Exception:
+                pass
+
     async def close(self) -> None:
         async with self._lock:
             reader, self._reader = self._reader, None
@@ -1431,6 +1504,269 @@ class MoshiBridge:
                 pass
 
 
+VOICECHAT_INSTRUCTIONS = os.getenv(
+    "VOICECHAT_INSTRUCTIONS",
+    "You are Jarvis, Nathan's home assistant, on a live voice call. Keep "
+    "replies short and natural. Chat freely, but anything you cannot answer "
+    "in conversation (scheduling, looking things up, building, the house) "
+    "goes to send_to_brain; say a short acknowledgement and wait — the "
+    "result comes back as the tool output, then tell Nathan in one line.",
+)
+
+# The one tool declared to VoiceChat (OpenAI Realtime tool shape).
+SEND_TO_BRAIN_TOOL = {
+    "type": "function",
+    "name": "send_to_brain",
+    "description": (
+        "Pass Nathan's request to Jarvis's main brain; use it for anything "
+        "you can't answer in conversation (scheduling, looking things up, "
+        "building)."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "text": {
+                "type": "string",
+                "description": "Nathan's request, in his words.",
+            },
+        },
+        "required": ["text"],
+    },
+    "ack_messages": ["One moment, passing that to the brain."],
+}
+
+
+async def send_to_brain(text: str) -> str:
+    """The send_to_brain handler: Nathan's request through the existing tool
+    loop (ask_chat — schedule_job / search_jobs). During a call the brain is
+    out, so resolve_llm() routes it to the iGPU engine. Returns the short
+    result line VoiceChat speaks back."""
+    text = (text or "").strip()
+    if not text:
+        return "I did not get a request to pass on."
+    actions: list = []
+    try:
+        reply, scheduled = await ask_chat(
+            [{"role": "user", "content": text}], actions=actions)
+    except Exception as e:
+        logger.warning("send_to_brain failed: %s", e)
+        return "Sorry, I could not reach the brain just now."
+    reply = " ".join((reply or "").split())
+    # When a job went in, lead with the tool's own result ("Done — Scheduled
+    # job X ..."); else the brain's answer, trimmed to one breath.
+    for a in actions:
+        if a.get("scheduled") and a.get("result"):
+            return "Done — " + " ".join(a["result"].split())[:200]
+    if len(reply) > 300:
+        reply = reply[:300].rsplit(" ", 1)[0] + "…"
+    return reply or "Done."
+
+
+class VoiceChatBridge:
+    """One live conversation with the VoiceChat server — same interface as
+    MoshiBridge (connect / send_pcm / push_status / add_sink / close, sinks
+    get {"audio": int16 24 kHz} or {"status": {...}}; on_death on a
+    mid-call drop). Protocol: specs/voicechat.md (OpenAI-Realtime shape on
+    /v1/realtime: PCM16 in, base64 24 kHz PCM16 80 ms deltas out).
+    """
+
+    RATE = 16000      # input rate we declare (the /voice/ws rate; no resample)
+    OUT_RATE = 24000  # VoiceChat's fixed output rate
+    SILENCE_S = 0.2   # feed silence when no client audio for this long
+
+    def __init__(self, on_death=None):
+        self._ws = None
+        self._reader = None
+        self._filler = None
+        self._sinks: set = set()
+        self._on_death = on_death
+        self._lock = asyncio.Lock()
+        self._tool_tasks: set = set()
+        self._last_send = 0.0
+        self.connected = False
+
+    def add_sink(self, cb):
+        self._sinks.add(cb)
+
+    def remove_sink(self, cb):
+        self._sinks.discard(cb)
+
+    async def connect(self) -> None:
+        """Open /v1/realtime, send session.update (instructions + the one
+        tool), start the reader. Raises on failure — the caller degrades."""
+        async with self._lock:
+            if self.connected:
+                return
+            import websockets
+            uri = (VOICECHAT_URL.replace("http://", "ws://")
+                   .replace("https://", "wss://") + "/v1/realtime")
+            headers = ({"Authorization": f"Bearer {VOICECHAT_API_KEY}"}
+                       if VOICECHAT_API_KEY else None)
+            ws = await asyncio.wait_for(
+                websockets.connect(uri, max_size=None, open_timeout=10,
+                                   additional_headers=headers),
+                timeout=15,
+            )
+            try:
+                hello = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                if hello.get("type") != "session.created":
+                    raise RuntimeError(f"voicechat handshake: {hello}")
+                await ws.send(json.dumps({
+                    "type": "session.update",
+                    "session": {
+                        "instructions": VOICECHAT_INSTRUCTIONS,
+                        "tools": [SEND_TO_BRAIN_TOOL],
+                        "audio": {
+                            "input": {"format": {"type": "audio/pcm",
+                                                 "rate": self.RATE}},
+                            "output": {"format": "pcm16"},
+                        },
+                    },
+                }))
+            except Exception:
+                await ws.close()
+                raise
+            self._ws = ws
+            self.connected = True
+            self._last_send = time.monotonic()
+            self._reader = asyncio.create_task(self._read_loop(ws))
+            self._filler = asyncio.create_task(self._silence_loop(ws))
+
+    async def send_pcm(self, pcm: np.ndarray) -> None:
+        """Push float32 PCM at RATE (dropped if not connected). Sent as
+        binary little-endian PCM16."""
+        ws = self._ws
+        if not self.connected or ws is None or pcm.size == 0:
+            return
+        try:
+            self._last_send = time.monotonic()
+            await ws.send((np.clip(pcm, -1.0, 1.0) * 32767.0)
+                          .astype("<i2").tobytes())
+        except Exception as e:
+            logger.warning("VoiceChatBridge: send failed (%s)", e)
+
+    async def _silence_loop(self, ws):
+        """The server advances in 160 ms steps and needs real-time input:
+        when the client sends nothing, feed 80 ms of digital silence."""
+        silence = bytes(int(self.RATE * 0.08) * 2)
+        try:
+            while True:
+                await asyncio.sleep(0.08)
+                if time.monotonic() - self._last_send >= self.SILENCE_S:
+                    await ws.send(silence)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass  # the reader sees the dead socket and reports it
+
+    async def push_status(self, status: dict) -> None:
+        for sink in list(self._sinks):
+            try:
+                await sink({"status": status})
+            except Exception:
+                pass
+
+    async def push_audio(self, pcm) -> None:
+        """Push PCM the call's sinks, the way the engine's own replies do
+        (card vc-4): a line spoken without an engine round — the
+        preemption goodbye. `pcm` is int16 numpy, as the readers pass it."""
+        for sink in list(self._sinks):
+            try:
+                await sink({"audio": pcm})
+            except Exception:
+                pass
+
+    async def close(self) -> None:
+        async with self._lock:
+            reader, self._reader = self._reader, None
+            filler, self._filler = self._filler, None
+            ws, self._ws = self._ws, None
+            self.connected = False
+        for t in (reader, filler, *list(self._tool_tasks)):
+            if t is not None:
+                t.cancel()
+        if ws is not None:
+            try:
+                await ws.send(json.dumps({"type": "session.close"}))
+                await ws.close()
+            except Exception:
+                pass
+
+    async def _tool_call(self, ws, call_id: str, args_json: str):
+        """Run send_to_brain off the audio path and speak the result back
+        as the function_call_output."""
+        try:
+            args = json.loads(args_json or "{}")
+        except ValueError:
+            args = {}
+        text = args.get("text", "") if isinstance(args, dict) else ""
+        logger.info("VoiceChat tool send_to_brain: %r", text[:200])
+        out = await send_to_brain(text)
+        logger.info("VoiceChat tool result: %r", out[:200])
+        await self.push_status({"type": "status", "state": "listening",
+                                "text": f"Brain: {out}"})
+        try:
+            await ws.send(json.dumps({
+                "type": "conversation.item.create",
+                "item": {"type": "function_call_output",
+                         "call_id": call_id, "output": out},
+            }))
+        except Exception as e:
+            logger.warning("VoiceChatBridge: tool result not sent (%s)", e)
+
+    def _spawn_tool(self, ws, call_id, args_json):
+        t = asyncio.create_task(self._tool_call(ws, call_id, args_json))
+        self._tool_tasks.add(t)
+        t.add_done_callback(self._tool_tasks.discard)
+
+    async def _read_loop(self, ws):
+        try:
+            while True:
+                msg = await ws.recv()
+                if isinstance(msg, (bytes, bytearray)):
+                    pcm = np.frombuffer(bytes(msg), dtype="<i2")
+                else:
+                    ev = json.loads(msg)
+                    typ = ev.get("type", "")
+                    if typ == "response.output_audio.delta":
+                        pcm = np.frombuffer(
+                            base64.b64decode(ev.get("delta", "")), dtype="<i2")
+                    else:
+                        if typ == "response.function_call_arguments.done":
+                            if ev.get("name") == "send_to_brain":
+                                self._spawn_tool(ws, ev.get("call_id", ""),
+                                                 ev.get("arguments", "{}"))
+                        elif typ == "error":
+                            logger.warning("VoiceChat error: %s", ev)
+                        elif typ.endswith("transcript.done") or \
+                                typ.endswith("transcription.completed"):
+                            logger.info("VoiceChat: %s", ev.get("transcript", ""))
+                        continue
+                if pcm.size:
+                    for sink in list(self._sinks):
+                        try:
+                            await sink({"audio": pcm.astype(np.int16)})
+                        except Exception:
+                            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.connected = False
+            self._ws = None
+            if self._filler is not None:
+                self._filler.cancel()
+            if self._on_death is not None:
+                try:
+                    await self._on_death(str(e))
+                except Exception:
+                    pass
+        finally:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+
 class CallSession:
     """State machine for the voice call (see the section header above)."""
 
@@ -1447,11 +1783,28 @@ class CallSession:
         self._window_lock = asyncio.Lock()
         self._window_open = False      # we own the voice swap window
         self._watchdog_task = None
-        # MoshiBridge (VOICE_CALL_ENGINE=moshi only): the live audio link to
-        # the moshi container while the window is open (Moshi mode).
-        self.moshi = MoshiBridge(on_death=self._on_moshi_death) \
-            if VOICE_CALL_ENGINE == "moshi" else None
+        # The call's time limit (card vc-6): minutes chosen at start (+ any
+        # extend), 0 when no call is running; until_mono/until_wall are the
+        # deadline the watchdog ends the call at. Passed to resourced with
+        # the window request so both sides release at the same time.
+        self.call_minutes = 0
+        self.until_mono = None
+        self.until_wall = None      # wall clock (UTC): what /voice/session shows
+        # The engine this call runs on: VOICE_CALL_ENGINE by default, the
+        # start endpoint's "engine" field per call. MoshiBridge (moshi) and
+        # VoiceChatBridge (voicechat) share an interface, so they live in
+        # the same attribute; "brain" has no bridge (the STT->LLM->TTS path).
+        self.engine = VOICE_CALL_ENGINE
+        self.moshi = self._bridge_for(self.engine)
         self.moshi_live = False
+
+    def _bridge_for(self, engine: str):
+        """The live-audio bridge for an engine name (None for "brain")."""
+        if engine == "moshi":
+            return MoshiBridge(on_death=self._on_moshi_death)
+        if engine == "voicechat":
+            return VoiceChatBridge(on_death=self._on_moshi_death)
+        return None
 
     # -- state -------------------------------------------------------------
 
@@ -1466,10 +1819,21 @@ class CallSession:
             "window": self.window,
             "turns": self.turns,
             "live": self.is_live(),
+            "engine": self.engine,
         }
         if self.since is not None:
             snap["running_s"] = int(now - self.since)
             snap["idle_s"] = int(now - (self.last_addressed or self.since))
+        if self.in_call():
+            # The call's time limit (card vc-6): how long it is, when it
+            # ends (RFC3339) and how many minutes are left.
+            snap["call_minutes"] = self.call_minutes
+            if self.until_wall is not None:
+                snap["until"] = self.until_wall.isoformat(
+                    timespec="seconds").replace("+00:00", "Z")
+            if self.until_mono is not None:
+                snap["minutes_left"] = max(
+                    0.0, round((self.until_mono - now) / 60.0, 1))
         if self.window_error:
             snap["window_error"] = self.window_error
         return snap
@@ -1534,9 +1898,26 @@ class CallSession:
 
     # -- lifecycle ----------------------------------------------------------
 
-    async def start(self):
+    async def start(self, minutes: int = 0, engine: str | None = None):
         """Start the call: request the window in the background, answer now
-        with the canned opening (the window takes minutes to open)."""
+        with the canned opening (the window takes minutes to open).
+
+        minutes: the call's time limit, clamped to CALL_MIN..CALL_MAX;
+        0/None = CALL_DEFAULT_MINUTES (the trigger-phrase path and the
+        start endpoint's default). engine: an optional per-call override of
+        VOICE_CALL_ENGINE ("moshi" | "voicechat" | "brain"); the bridge is
+        rebuilt when it differs from the configured one.
+        """
+        if not minutes:
+            minutes = CALL_DEFAULT_MINUTES
+        minutes = max(CALL_MIN_MINUTES, min(CALL_MAX_MINUTES, int(minutes)))
+        if not engine:
+            engine = VOICE_CALL_ENGINE   # no override: the configured default
+        if engine != self.engine:
+            old, self.moshi = self.moshi, self._bridge_for(engine)
+            self.engine = engine
+            if old is not None:
+                await old.close()
         self.state = self.OPENING
         self.since = time.monotonic()
         self.last_addressed = self.since
@@ -1544,8 +1925,42 @@ class CallSession:
         self.history = []
         self.window = "requested"
         self.window_error = ""
-        logger.info("Call: started (window requested)")
+        self.call_minutes = minutes
+        self.until_mono = self.since + minutes * 60
+        self.until_wall = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        logger.info("Call: started (%d min limit, engine %s — window requested)",
+                    minutes, self.engine)
         asyncio.create_task(self._acquire_window())
+
+    async def say(self, text: str) -> None:
+        """Speak a line into the live call without an engine round
+        (card vc-4): synthesize and push it through the bridge's sinks,
+        the way the engine's own replies get there. Best-effort — no live
+        bridge or a failed synthesis is logged and skipped, because the
+        caller is about to hang up anyway."""
+        bridge = self.moshi
+        if bridge is None or not self.in_call():
+            return
+        try:
+            pcm_bytes = await synthesize_pcm(text)
+            pcm = np.frombuffer(pcm_bytes, dtype=np.int16)
+        except Exception as e:
+            logger.warning("say: synthesis failed (%s) — hanging up silently", e)
+            return
+        await bridge.push_audio(pcm)
+        logger.info("Call: said %r", text)
+
+    async def preempted(self, reason: str) -> None:
+        """A higher-ranking tenant is taking the 4090 (card vc-4): say the
+        short goodbye, then end the call (which releases the voice window
+        in the background). Nothing here blocks the taker — a game always
+        wins, and resourced waits a bounded grace for the window."""
+        if not self.in_call():
+            logger.info("Preempted (%s): no call in progress", reason)
+            return
+        logger.info("Call: preempted (%s) — saying goodbye", reason)
+        await self.say(CALL_PREEMPTED_REPLY)
+        await self.end()
 
     async def end(self):
         """End the call and release the window (in the background — the
@@ -1555,6 +1970,9 @@ class CallSession:
         self.last_addressed = None
         self.turns = 0
         self.history = []
+        self.call_minutes = 0
+        self.until_mono = None
+        self.until_wall = None
         self.moshi_live = False
         if self.moshi is not None:
             await self.moshi.close()
@@ -1566,6 +1984,58 @@ class CallSession:
             self.window_error = ""
         logger.info("Call: ended")
         asyncio.create_task(self._release_window())
+
+    # -- the time limit ---------------------------------------------------------
+
+    async def extend(self, minutes: int) -> int:
+        """Add `minutes` to the running call's time limit (the page's
+        "+15 min", card vc-6). The local deadline moves, and resourced's
+        window deadline with it (POST /window/voice/extend, vc-3 — best
+        effort: a resourced without the endpoint, a window that is not open
+        or an unreachable resourced leaves the local limit as the only
+        deadline, and the watchdog maintain still bounds the VRAM). The
+        total caps at CALL_MAX_MINUTES from the call's start, like resourced
+        caps its voiceUntil. Returns the minutes actually added (0 = the
+        call is already at the cap, or not running)."""
+        if not self.in_call():
+            return 0
+        minutes = max(0, int(minutes))
+        added = min(minutes, CALL_MAX_MINUTES - self.call_minutes)
+        if added <= 0:
+            logger.info("Call: already at the %d min cap — extend ignored",
+                        CALL_MAX_MINUTES)
+            return 0
+        self.call_minutes += added
+        self.until_mono = (self.until_mono or time.monotonic()) + added * 60
+        self.until_wall = (
+            self.until_wall or datetime.now(timezone.utc)
+        ) + timedelta(minutes=added)
+        logger.info("Call: extended +%d min (%d min total, until %s)",
+                    added, self.call_minutes,
+                    self.snapshot().get("until", "?"))
+        await self._resourced_extend(minutes)
+        return added
+
+    async def _resourced_extend(self, minutes: int) -> bool:
+        """Ask resourced to move the window's deadline (vc-3's
+        POST /window/voice/extend). Best effort — never fails the call."""
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(
+                    f"{RESOURCED_URL}/window/voice/extend",
+                    json={"minutes": minutes},
+                )
+        except Exception as e:
+            logger.warning("Call: resourced extend unreachable (%s) — the "
+                           "local deadline stands alone", e)
+            return False
+        if resp.status_code == 200:
+            logger.info("Call: window deadline extended +%d min", minutes)
+            return True
+        logger.warning("Call: resourced extend refused (%d): %s — the local "
+                       "deadline stands alone", resp.status_code,
+                       resp.text[:120])
+        return False
 
     # -- the swap window ------------------------------------------------------
 
@@ -1583,9 +2053,16 @@ class CallSession:
                 return  # the session ended before we got here
             try:
                 async with httpx.AsyncClient(timeout=1200.0) as client:
+                    # The JSON body carries the call's time limit (vc-3:
+                    # resourced releases the window at the deadline and
+                    # arms its watchdog maintain to duration + 30 min).
+                    # The X-Reason header stays for a resourced that only
+                    # reads headers; it ignores the body.
                     resp = await client.post(
                         f"{RESOURCED_URL}/window/voice",
                         headers={"X-Reason": "voice call session"},
+                        json={"reason": "voice call session",
+                              "minutes": self.call_minutes},
                     )
             except Exception as e:
                 self.window = "error"
@@ -1681,11 +2158,12 @@ class CallSession:
         """The bridge dropped mid-call (moshi crashed / network). Degrade:
         whisper still supervises and the next turn takes the normal route."""
         self.moshi_live = False
-        logger.warning("Call: moshi died mid-call (%s) — degrading to normal "
-                       "routing; turns fall back to the iGPU", err)
+        name = "VoiceChat" if self.engine == "voicechat" else "Moshi"
+        logger.warning("Call: %s died mid-call (%s) — degrading to normal "
+                       "routing; turns fall back to the iGPU", name, err)
         await self.moshi.push_status({
             "type": "status", "state": "listening",
-            "text": "Moshi went quiet — the backup brain answers for now.",
+            "text": f"{name} went quiet — the backup brain answers for now.",
         })
 
     # -- turns --------------------------------------------------------------
@@ -1723,9 +2201,11 @@ class CallSession:
 
     async def _watchdog(self):
         """Every 30s: end a call that has been quiet VOICE_SESSION_IDLE_S or
-        has run VOICE_SESSION_MAX_S. This is the only thing that ends a call
-        Nathan simply walks away from; the swap-window failsafe (maintain
-        2h) bounds the VRAM side."""
+        has run its time limit (the minutes it started with plus any extend —
+        card vc-6; VOICE_SESSION_MAX_S is the fallback when no limit is set).
+        This is the only thing that ends a call Nathan simply walks away
+        from; the swap-window side (resourced's deadline tick and the
+        watchdog maintain, vc-3) bounds the VRAM."""
         while True:
             await asyncio.sleep(30)
             if not self.in_call():
@@ -1736,9 +2216,16 @@ class CallSession:
             if quiet > VOICE_SESSION_IDLE_S:
                 logger.info("Call: %.0fs quiet — ending", quiet)
                 await self.end()
-            elif age > VOICE_SESSION_MAX_S:
-                logger.info("Call: %.0fs elapsed — ending (max)", age)
+            elif age > self.call_max_s():
+                logger.info("Call: %.0fs elapsed — ending (time limit)", age)
                 await self.end()
+
+    def call_max_s(self) -> float:
+        """The call's time limit in seconds: what start() set and extend()
+        added to, else VOICE_SESSION_MAX_S."""
+        if self.call_minutes:
+            return self.call_minutes * 60.0
+        return float(VOICE_SESSION_MAX_S)
 
 
 session = CallSession()
@@ -1759,6 +2246,30 @@ class ChatRequest(BaseModel):
     messages: list[dict]
     model: str | None = None
 
+
+class SpeechRequest(BaseModel):
+    # OpenAI-compatible TTS body (card livekit-1). `input` is the text to
+    # speak; `voice`, `model` and `response_format` are accepted and ignored
+    # (or defaulted) — the persona voice is fixed by tts_settings().
+    input: str
+    voice: str | None = None
+    model: str | None = None
+    response_format: str = "mp3"
+
+
+class SessionStartRequest(BaseModel):
+    # POST /voice/session/start (card vc-6): the call's time limit in
+    # minutes (clamped CALL_MIN..CALL_MAX) and an optional engine override
+    # ("moshi" | "voicechat" | "brain"; unset = VOICE_CALL_ENGINE).
+    minutes: int = CALL_DEFAULT_MINUTES
+    engine: str | None = None
+
+
+class SessionExtendRequest(BaseModel):
+    # POST /voice/session/extend (card vc-6): minutes to add to the
+    # running call's limit (the page sends 15).
+    minutes: int = CALL_EXTEND_MINUTES
+
 # ---------------------------------------------------------------------------
 # FastAPI app
 # ---------------------------------------------------------------------------
@@ -1770,8 +2281,8 @@ async def require_auth(request: HTTPConnection):
     """FastAPI dependency that enforces HTTP Basic Auth when credentials are set.
 
     Applied app-wide (see FastAPI(..., dependencies=...) below). Special cases:
-    - /voice/chat serves the static web-chat page, which the browser must be
-      able to load without a credentials prompt.
+    - /voice/chat, /livekit/ serve the static web-chat / LiveKit pages,
+      which the browser must be able to load without a credentials prompt.
     - WebSockets are handled in voice_websocket() itself: browsers cannot set
       the Authorization header on a socket upgrade, and rejecting during the
       dependency phase surfaces as a 403 handshake instead of a clean
@@ -1783,10 +2294,13 @@ async def require_auth(request: HTTPConnection):
         return
     if isinstance(request, WebSocket):
         return
-    # The voice-chat page and the mobile app's static assets must load
-    # without a credentials prompt; the API they call still needs auth.
+    # The voice-chat page, the LiveKit page and the mobile app's static
+    # assets must load without a credentials prompt; the API they call
+    # still needs auth — /livekit/token is NOT exempt (same auth as /chat;
+    # a 401 there makes the browser show its Basic-auth prompt).
     path = request.url.path
-    if path == "/voice/chat" or path == "/app" or path.startswith("/app/"):
+    if (path in ("/voice/chat", "/livekit", "/livekit/")
+            or path == "/app" or path.startswith("/app/")):
         return
     credentials = await security(request)
     if not credentials or credentials.username != VOICE_USER or credentials.password != VOICE_PASS:
@@ -1989,6 +2503,36 @@ async def chat_endpoint(req: ChatRequest):
     return JSONResponse({"reply": reply, "scheduled": scheduled, "actions": actions})
 
 
+@app.get("/tools")
+async def list_tools():
+    """The tool catalog (VOICE_TOOLS, as-is) the agent may call.
+
+    Card livekit-2: the LiveKit agent reads its function list from here
+    instead of embedding one; auth is the app-level dependency, same as
+    /chat.
+    """
+    return VOICE_TOOLS
+
+
+@app.post("/tools/{name}")
+async def call_tool(name: str, args: dict | None = Body(default=None)):
+    """Run one voice tool by name: JSON body = the tool's arguments.
+
+    Looks the name up in TOOL_RUNNERS (schedule_job / search_jobs) and
+    awaits the handler; unknown names 404 with {"error": "unknown tool"}.
+    Same auth as /chat (app-level dependency).
+    """
+    handler = TOOL_RUNNERS.get(name)
+    if handler is None:
+        return JSONResponse(status_code=404, content={"error": "unknown tool"})
+    try:
+        result = await handler(args or {})
+    except Exception as e:
+        logger.exception("Tool %s error", name)
+        return JSONResponse(status_code=500, content={"error": str(e)})
+    return JSONResponse({"result": result})
+
+
 @app.post("/stt")
 async def stt_endpoint(file: UploadFile = File(...)):
     """Speech-to-Text: upload audio file, get text back."""
@@ -2010,6 +2554,53 @@ async def tts_endpoint(req: TextRequest):
         logger.exception("TTS error")
         return JSONResponse(status_code=500, content={"error": str(e)})
     return Response(content=audio, media_type="audio/wav")
+
+# ---------------------------------------------------------------------------
+# OpenAI-compatible audio endpoints (card livekit-1)
+#
+# The LiveKit agent (docs/livekit-voice.md plan) uses LiveKit's stock
+# `openai` STT/TTS plugins, so it needs the standard /v1/audio/* shapes.
+# These are thin aliases over the same transcribe()/synthesize() the
+# /stt and /tts endpoints call — no new audio code. Auth comes from the
+# app-level require_auth dependency, exactly like /stt and /tts.
+# ---------------------------------------------------------------------------
+
+@app.post("/v1/audio/transcriptions")
+async def openai_transcriptions_endpoint(
+    file: UploadFile = File(...),
+    model: str | None = Form(None),
+    language: str | None = Form(None),
+):
+    """OpenAI-compatible speech-to-text: multipart `file` in, {"text": ...} out.
+
+    `model` and `language` are accepted and ignored (faster-whisper runs
+    with its own fixed language/VAD settings). Any format ensure_wav()
+    accepts is fine.
+    """
+    audio = await file.read()
+    try:
+        audio = ensure_wav(audio)
+        text = await transcribe(audio)
+    except Exception as e:
+        logger.exception("OpenAI STT error")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+    return JSONResponse(content={"text": text})
+
+@app.post("/v1/audio/speech")
+async def openai_speech_endpoint(req: SpeechRequest):
+    """OpenAI-compatible text-to-speech: {"input": "..."} in, audio bytes out.
+
+    synthesize() produces MP3 (edge-tts), so the response is always
+    `audio/mpeg` whatever `response_format` asks for — the persona voice
+    and codec are fixed by tts_settings(). `voice` and `model` are
+    accepted and ignored.
+    """
+    try:
+        audio = await synthesize(req.input)
+    except Exception as e:
+        logger.exception("OpenAI TTS error")
+        return JSONResponse(status_code=500, content={"error": str(e)})
+    return Response(content=audio, media_type="audio/mpeg")
 
 @app.post("/voice")
 async def voice_endpoint(file: UploadFile = File(...), model: str | None = Form(None)):
@@ -2125,19 +2716,90 @@ async def reset_history():
 @app.get("/voice/session")
 async def session_status():
     """Call-mode state (docs/voice-call.md): state (idle/opening/active),
-    swap window (closed/requested/open/error), turn count, engine health."""
+    swap window (closed/requested/open/error), turn count, engine health,
+    and — while a call runs — the engine, the call's length (`call_minutes`),
+    its deadline (`until`, RFC3339) and `minutes_left` (card vc-6)."""
     snap = session.snapshot()
     snap["engine_up"] = await call_engine_up()
     return JSONResponse(content=snap)
 
 
-@app.post("/voice/session/force-end")
-async def session_force_end():
-    """End the current call now (the window is released in the background)."""
+@app.post("/voice/session/start")
+async def session_start(req: SessionStartRequest):
+    """Start a call from the page or REST (card vc-6): the same path the
+    trigger phrase takes, with an explicit time limit (`minutes`, clamped
+    5..240, default 60) and an optional `engine` override. The limit rides
+    along to resourced's POST /window/voice (vc-3). 409 when a call is
+    already running."""
+    if req.engine is not None and req.engine not in CALL_ENGINES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"engine must be one of {list(CALL_ENGINES)}",
+        )
+    if session.in_call():
+        return JSONResponse(
+            status_code=409,
+            content={"status": "already in a call", **session.snapshot()},
+        )
+    await session.start(minutes=req.minutes, engine=req.engine)
+    return JSONResponse(content={
+        "status": "opening",
+        "reply": CALL_OPENING_REPLY,
+        **session.snapshot(),
+    })
+
+
+@app.post("/voice/session/extend")
+async def session_extend(req: SessionExtendRequest):
+    """Add time to a running call (the page's "+15 min"): moves the local
+    deadline and asks resourced to move the window's (vc-3, best effort).
+    Capped at 240 min total from the call's start."""
+    if not session.in_call():
+        return JSONResponse(status_code=409,
+                            content={"status": "no active call"})
+    added = await session.extend(req.minutes)
+    return JSONResponse(content={
+        "status": "extended" if added else "at limit",
+        "minutes_added": added,
+        **session.snapshot(),
+    })
+
+
+@app.post("/voice/session/preempt")
+async def session_preempt(request: Request):
+    """A higher-ranking tenant is taking the 4090 (card vc-4: a game
+    beats the call). Says the short goodbye into the live call, then ends
+    it — the window release runs in the background, as it does for any
+    hang-up. Body is optional: {"reason": "..."}. Called by resourced
+    (VOICE_SERVICE_URL); no auth beyond the service's own."""
+    reason = ""
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            reason = str(body.get("reason", ""))[:200]
+    except Exception:
+        pass
+    if not session.in_call():
+        return JSONResponse(content={"status": "no active call", "reason": reason})
+    await session.preempted(reason or "preempted")
+    return JSONResponse(content={"status": "call ended", "reason": reason})
+
+
+@app.post("/voice/session/end")
+async def session_end():
+    """End the current call now (the window is released in the background)
+    — the card vc-6 name for /voice/session/force-end, which stays as an
+    alias."""
     if not session.in_call():
         return JSONResponse(content={"status": "no active call"})
     await session.end()
     return JSONResponse(content={"status": "call ended"})
+
+
+@app.post("/voice/session/force-end")
+async def session_force_end():
+    """Alias of POST /voice/session/end (kept for existing clients)."""
+    return await session_end()
 
 @app.get("/voice/chat")
 async def voice_chat_page():
@@ -2145,6 +2807,63 @@ async def voice_chat_page():
     from fastapi.responses import FileResponse
     import os
     html_path = os.path.join(os.path.dirname(__file__), "voice_chat.html")
+    return FileResponse(html_path)
+
+
+# ---------------------------------------------------------------------------
+# LiveKit browser voice (card livekit-6) — the page + its token endpoint.
+# ---------------------------------------------------------------------------
+# The page (scripts/livekit.html) is static and auth-exempt like /voice/chat;
+# the token endpoint rides the app-level auth exactly like /chat. The browser
+# then connects to the LiveKit server itself over WebRTC (wss via the
+# livekit-proxy TLS terminator, LIVEKIT_PUBLIC_URL) — nothing proxies media
+# through this service.
+@app.get("/livekit/token")
+async def livekit_token(request: Request):
+    """Mint a LiveKit room-join JWT for the browser page (card livekit-6).
+
+    `?identity=` names the room participant (the page passes a per-visit
+    id; default "browser"). Grants: join `jarvis` only, 1 h TTL, publish +
+    subscribe on (VideoGrants defaults). Missing keys — or the livekit-api
+    package — answer 503, never a dead route.
+    """
+    if not LIVEKIT_API_KEY or not LIVEKIT_API_SECRET:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="LIVEKIT_API_KEY/LIVEKIT_API_SECRET not configured",
+        )
+    identity = (request.query_params.get("identity") or "browser").strip()[:64]
+    try:
+        from datetime import timedelta
+
+        from livekit import api as livekit_api
+    except ImportError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="livekit-api is not installed",
+        )
+    token = (
+        livekit_api.AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET)
+        .with_identity(identity)
+        .with_grants(
+            livekit_api.VideoGrants(room=LIVEKIT_ROOM, room_join=True)
+        )
+        .with_ttl(timedelta(hours=1))
+    )
+    # "url" is the env value verbatim: set -> handed to the browser as-is;
+    # empty (LIVEKIT_PUBLIC_URL unset) -> "" — the page (scripts/livekit.html)
+    # then falls back to wss://<the host it was opened from>:7443 instead of
+    # erroring, so a missing env can never point the browser at another box.
+    return {"token": token.to_jwt(), "url": LIVEKIT_PUBLIC_URL}
+
+
+@app.get("/livekit/", include_in_schema=False)
+@app.get("/livekit")
+async def livekit_page():
+    """Serve the LiveKit browser voice page (card livekit-6)."""
+    from fastapi.responses import FileResponse
+    import os
+    html_path = os.path.join(os.path.dirname(__file__), "livekit.html")
     return FileResponse(html_path)
 
 
@@ -2204,7 +2923,9 @@ async def voice_websocket(ws: WebSocket):
     # chunks the TTS worker sends.
     async def _moshi_sink(event: dict):
         if "audio" in event:
-            await ws.send_bytes(pcm16_to_wav(event["audio"].tobytes(), 24000))
+            await ws.send_bytes(pcm16_to_wav(
+                event["audio"].tobytes(),
+                getattr(session.moshi, "OUT_RATE", 24000)))
         elif "status" in event:
             await ws.send_json(event["status"])
 
@@ -2370,7 +3091,7 @@ async def voice_websocket(ws: WebSocket):
                     if pcm.size:
                         pcm24 = resample_linear(
                             pcm.astype(np.float32) / 32768.0,
-                            declared_rate, MoshiBridge.RATE,
+                            declared_rate, session.moshi.RATE,
                         )
                         if pcm24.size:
                             await session.moshi.send_pcm(pcm24)

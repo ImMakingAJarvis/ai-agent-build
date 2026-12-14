@@ -9,6 +9,7 @@ compose: [loopd]
 binaries: [cmd/loopd, cmd/loopctl]
 ports: ["9110 API (loopd.listen, default :9110; the LOOPD_ADDR env still overrides it; published on 127.0.0.1 only)"]
 health: http://loopd:9110/healthz
+assumes: [brain.slots, brain.chat_slot]
 depends_on:
   - to: memory
     why: "the memory_search tool POSTs /search (MEMORY_URL, default http://jarvis-memory:8101)"
@@ -41,6 +42,18 @@ job and publish it to the plan or location lane, `update` appends
 comments to the job's message log, `cancel` parks it — idempotently,
 deduped on the stable job id `plane-<trigger>-<item>`. With no
 `RABBITMQ_URL` both legs stay off and the loop runs unchanged.
+
+Producers of `task.submitted` beyond loopd itself (pf-5,
+docs/plane-to-queue.md): the dashboard's plan upload publishes one for
+the **epic record** it ingests (payload `epic_record: true` plus
+`project.name`, so the listener scaffolds the epic's own Plane project),
+and the plan deliverer inside the worker (`internal/planworker`)
+publishes one per planned task, keyed by the job it ingested, with
+`parent_job` naming the epic record. Both land on the same durable
+queue the listener consumes; loopd is not in that path. The mirror's
+writes come back as webhooks and plane-bridge's loop guard skips them
+(item in the job→item map, or a `jarvis-job:` marker in the
+description).
 
 Ownership of Plane run cards (BOX-14): task-runner executes `run_task`
 cards. The planein consumer only turns the schedule event into a location
@@ -256,8 +269,9 @@ reason.
 - Overview and waiting pages (ELR-125, M4.8b), behind the same Guard,
   served from `runtime/api.overview.go` and the store's
   `internal/agentjob.waiting.go` (`Store.ListReadyLoop(limit)`: the
-  ready DriverLoop jobs in NextLoop order — Recover + SweepDeps + the
-  List band/priority walk, dependencies done — at most `limit`;
+  ready DriverLoop jobs in NextLoop order — Recover + SweepDeps, then
+  the grouped pick's order (plan pq-2: band, priority, then
+  least-recently-served epic), dependencies done — at most `limit`;
   `Store.WaitingJobs()`: the jobs with status waiting):
   - `GET /v1/overview` answers the overview page in one object:
     `{"slots":[{"slot":n,"job":id}],"waiting":
@@ -878,6 +892,10 @@ reason.
     floor, slot count, reservations, the anti-thrash preemption keys and
     the context budget keys of the scheduler (cards M5.1a, M5.2a, M5.3a,
     M5.4a); documented in docs/runtime/scheduler.md.
+  - `slots` / `sched.slots` / `sched.shared_context` — the shipped
+    `config/runtime.yaml` is 4 slots (`[0,1,2,3]`, `sched.slots: 4`) to match the
+    engine's `PARALLEL=4` (card mu-7), with `shared_context: false` because
+    Strata's KV is per slot, not one pool (docs/engine-choice.md).
   - `chat_slot` — default 1; the reserved slot a chat takes first,
     must be in `sched.slots` (the chat path, cards m5-5d through
     m5-5h).
@@ -915,7 +933,11 @@ reason.
     one engine and one slot manager per entry, and the pair
     `review_model` names becomes the loop's review backend; the
     primary engine keeps its `engine.url` / slot keys — the map adds
-    secondary engines on top, backward compatible.
+    secondary engines on top, backward compatible. These engines (and
+    the per-device ones) use the llama.cpp client: a server that answers
+    a slot action with 501 (no `--slot-save-path`, as the iGPU engine
+    runs) latches `Caps().SlotSave` false for that client, so its
+    ticks re-prefill and `EraseSlot` is a no-op from then on.
 - The fix-memory key (card l2-1-config, L2.1) — `fix_memory_enabled` —
   bool, default true: the review loop's fix memory (Interfaces, Data)
   is on unless the config turns it off. When false `cmd/loopd` does
@@ -1101,8 +1123,10 @@ reason.
 - Runtime hold marker (card ELR-116, M4.5a): while the daemon has
   unfinished work it leaves `<store>/runtime.hold` (or the file at
   `$JARVIS_RUNTIME_HOLD_FILE`, when set) — `Loop.syncHold` writes it
-  after every pass, on while any loop job is ready, claimed, running or
-  waiting (not paused, not terminal), off otherwise. The marker holds
+  after every pass, on while any loop job is ready, claimed or running,
+  off otherwise. A waiting job (parked on a child, an operation or an
+  approval) does not hold — it does not touch slot 0 until it wakes to
+  ready, and the next pass turns the marker back on. The marker holds
   only together with `loop.lock`: `agentjob.RuntimeHold` is true exactly
   when the marker exists AND the non-blocking probe finds `loop.lock`
   held, so a marker a crashed daemon left behind is no hold (the kernel
@@ -1126,8 +1150,10 @@ reason.
   a consumer that dies is restarted by the next call, so a broker
   hiccup cannot leave a task without its results.
 - Picker split (card ELR-112, M4.4b): the daemon picks its own jobs with
-  `Store.NextLoop` — the same Recover + SweepDeps + ready/dependencies-done
-  walk as `NextExcluding`, restricted to jobs whose spec driver is
+  `Store.NextLoop` — the same Recover + SweepDeps + grouped ready walk as
+  `NextExcluding` (plan pq-2: epic heads, round-robin by
+  least-recently-served group, per-epic cap, `not_before` back-off),
+  restricted to jobs whose spec driver is
   `loop`. `NextExcluding` (what `jarvis-jobs next` / agent-run poll)
   skips exactly those jobs, so one job can never be offered to both
   runtimes; a skipped loop job stays `ready` for the daemon.
@@ -1456,6 +1482,26 @@ ignored. Never print the key.
 
 ## Failure modes
 
+- agent-run starved behind parked loop jobs (2026-12-12, ~18:47 to
+  the fix). Two loopctl benchmark jobs from that morning each had a fix
+  side-task parked `waiting` on a `read_file` op stuck in
+  `awaiting_approval` (no one approves); the hold counted waiting jobs,
+  so `runtime.hold` stayed on and `jarvis-jobs next` skipped every local
+  job ("the loop runtime has unfinished tasks") while agent-run logged
+  "queue empty, idle-polling". Fixed: only ready, claimed and running
+  loop jobs hold. Check: `jarvis-jobs next` prints no such skip while
+  loop jobs are only waiting.
+- Every loop job stuck and agent-run starved (2026-12-12, ~13:10 to the
+  fix). The iGPU engine (`review_model: igpu`) runs without
+  `--slot-save-path`, so `POST /slots/0` answered 501 while the
+  llama.cpp client claimed `Caps().SlotSave` true: each step that
+  evicted or restored on it failed (`loopd: step: POST /slots/0: HTTP
+  501`) and backed off. The loop jobs stayed ready, so `runtime.hold`
+  never dropped and `jarvis-jobs next` skipped every local job ("the
+  loop runtime has unfinished tasks"). Fixed: the client latches
+  SlotSave off on the first 501 (`llamacpp.ErrNoSlotSave`) and the
+  slot manager re-prefills. A log line with that 501 now appears at
+  most once per engine per loopd start.
 - Reset agent-run's host rounds to ready mid-round (2026-11-29 to
   11-30, fixed by RecoverLoopClaims). `NextLoop` and `ListReadyLoop` ran
   a full `Store.Recover`; inside the container the PID of every host

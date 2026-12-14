@@ -32,6 +32,12 @@ WorkingDirectory=/home/agent/ai-agent-build
 Environment=LISTEN_ADDR=172.17.0.1:9104
 Environment=RABBITMQ_URL=amqp://jarvis:jarvis-local@localhost:5672
 Environment=CAPABILITIES_FILE=/home/agent/ai-agent-build/config/capabilities.yaml
+# The dashboard's settings file (card pf-8): the source of the GPU
+# priority list (settings.GPUPriority), re-read on mtime change. This is
+# a host unit, so the file is read straight from disk — the dashboard
+# container mounts the same host dir, so there is nothing to bind-mount.
+# A missing or invalid file falls back to the vc-4 default order (logged).
+Environment=SETTINGS_FILE=/home/agent/.local/share/jarvis/settings.json
 Environment=REFRESH_INTERVAL=30s
 Environment=WINDOW_INTERVAL=30s
 # Sunshine's video-stream UDP port (its config here is all-default).

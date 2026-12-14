@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine"
@@ -41,7 +43,19 @@ type Client struct {
 	// no API for startup flags, so the server cannot report that it
 	// was started with --mlock itself.
 	mlock bool
+	// noSlots latches once the server answers a slot action with 501
+	// Not Implemented: a llama-server started without --slot-save-path,
+	// or a llama.cpp-based server with no slot API at all (Strata, the
+	// brain since 2026-12-12). From then on Caps().SlotSave is false, so
+	// the slot manager re-prefills instead of saving and restoring, and
+	// EraseSlot is a no-op, as in the vllm backend.
+	noSlots atomic.Bool
 }
+
+// ErrNoSlotSave reports that the server cannot save, restore or erase
+// slots (it answered 501). The client remembers it: Caps().SlotSave is
+// false afterwards.
+var ErrNoSlotSave = errors.New("llamacpp: the server has no slot save/restore (HTTP 501)")
 
 // New creates a Client for baseURL with a 10s client timeout and the
 // default slot snapshot directory. Callers that need different limits
@@ -133,7 +147,7 @@ func (c *Client) Info(ctx context.Context) (engine.ModelInfo, error) {
 
 // Caps reports the optional behaviours this backend supports.
 func (c *Client) Caps() engine.Caps {
-	return engine.Caps{SlotSave: true, MLock: c.mlock}
+	return engine.Caps{SlotSave: !c.noSlots.Load(), MLock: c.mlock}
 }
 
 // SaveSlot writes slot's KV cache to a snapshot named name and reports
@@ -142,6 +156,9 @@ func (c *Client) Caps() engine.Caps {
 func (c *Client) SaveSlot(ctx context.Context, slot int, name string) (engine.SnapshotMeta, error) {
 	if err := checkSnapshotName(name); err != nil {
 		return engine.SnapshotMeta{}, err
+	}
+	if c.noSlots.Load() {
+		return engine.SnapshotMeta{}, ErrNoSlotSave
 	}
 	start := time.Now()
 	var reply struct {
@@ -168,12 +185,24 @@ func (c *Client) RestoreSlot(ctx context.Context, slot int, name string) error {
 	if err := checkSnapshotName(name); err != nil {
 		return err
 	}
+	if c.noSlots.Load() {
+		return ErrNoSlotSave
+	}
 	return c.slotAction(ctx, slot, "restore", map[string]string{"filename": name}, nil)
 }
 
-// EraseSlot drops slot's KV cache.
+// EraseSlot drops slot's KV cache. On a server without slot actions it
+// is a no-op (nil): the server manages its own cache, and the next
+// request's prompt decides what it reuses.
 func (c *Client) EraseSlot(ctx context.Context, slot int) error {
-	return c.slotAction(ctx, slot, "erase", nil, nil)
+	if c.noSlots.Load() {
+		return nil
+	}
+	err := c.slotAction(ctx, slot, "erase", nil, nil)
+	if errors.Is(err, ErrNoSlotSave) {
+		return nil
+	}
+	return err
 }
 
 // checkSnapshotName refuses names that are empty or that could escape
@@ -209,6 +238,10 @@ func (c *Client) slotAction(ctx context.Context, slot int, action string, body a
 		return fmt.Errorf("slot %s: %w", action, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotImplemented {
+		c.noSlots.Store(true)
+		return fmt.Errorf("%w: %v", ErrNoSlotSave, httpError(resp))
+	}
 	if resp.StatusCode > 299 {
 		return httpError(resp)
 	}

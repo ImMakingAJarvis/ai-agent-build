@@ -23,7 +23,7 @@ func startLocalJob(t *testing.T, s *agentjob.Store, id string) {
 	if _, err := s.Ingest(agentjob.Spec{ID: id, Title: id, Instructions: id}); err != nil {
 		t.Fatalf("ingest %s: %v", id, err)
 	}
-	if _, err := s.Claim(id, "round", "local"); err != nil {
+	if _, err := s.Claim(id, "round", "local", 0); err != nil {
 		t.Fatalf("claim %s: %v", id, err)
 	}
 }
