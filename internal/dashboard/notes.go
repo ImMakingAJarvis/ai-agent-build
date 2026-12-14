@@ -73,7 +73,8 @@ type notesEntry struct {
 	Path    string    // relative to the notes root, slash-separated
 	Title   string    // first "# " heading, else the file name
 	Mod     time.Time // mtime, for sorting
-	ModText string    // the same, "2006-01-02 15:04", for the page
+	ModText string    // the same, "2006-01-02 15:04 UTC", no-JS fallback
+	ModISO  string    // the same, RFC3339 — the page localises it client-side
 	Size    int64
 	AgeSecs int64
 }
@@ -93,7 +94,8 @@ type notesFilePage struct {
 	RelPath  string
 	Absolute string // the URL of this file, for the copy-link line
 	Body     template.HTML
-	Mod      string
+	Mod      string // "2006-01-02 15:04 UTC", no-JS fallback
+	ModISO   string // RFC3339, localised client-side
 	Size     int64
 	Err      string
 }
@@ -163,7 +165,10 @@ func (ns *notesState) walk() ([]notesEntry, bool, error) {
 	sort.SliceStable(all, func(i, j int) bool { return all[i].Mod.After(all[j].Mod) })
 	now := time.Now()
 	for i := range all {
-		all[i].ModText = all[i].Mod.Format("2006-01-02 15:04")
+		// The server renders UTC; the page swaps in the viewer's local time
+		// from ModISO (standing rule: never show raw UTC to the owner).
+		all[i].ModText = all[i].Mod.UTC().Format("2006-01-02 15:04 UTC")
+		all[i].ModISO = all[i].Mod.UTC().Format(time.RFC3339)
 		all[i].AgeSecs = int64(now.Sub(all[i].Mod).Seconds())
 	}
 	return all, truncated, nil
@@ -222,7 +227,8 @@ func (ns *notesState) handleNotesFile(s *Server) http.HandlerFunc {
 		defer f.Close()
 		info, err := f.Stat()
 		if err == nil {
-			page.Mod = info.ModTime().Format("2006-01-02 15:04")
+			page.Mod = info.ModTime().UTC().Format("2006-01-02 15:04 UTC")
+			page.ModISO = info.ModTime().UTC().Format(time.RFC3339)
 			page.Size = info.Size()
 		}
 		body, err := io.ReadAll(io.LimitReader(f, 2<<20))

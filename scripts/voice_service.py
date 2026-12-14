@@ -74,7 +74,10 @@ Environment:
                   local.env — the same pair the livekit server validates);
                   unset → /livekit/token answers 503
   LIVEKIT_PUBLIC_URL  wss:// URL the browser page connects to (the
-                  livekit-proxy TLS terminator, e.g. wss://111.1.2.222:7443)
+                  livekit-proxy TLS terminator on THIS box, e.g.
+                  wss://111.1.2.27:7443 — 111.1.2.222 is the Plane host,
+                  not the SFU; a wrong value here once sent browsers
+                  elsewhere, see PR #462)
 
 Call mode (docs/voice-call.md):
   RESOURCED_URL   swap-window controller (default http://172.17.0.1:9104 —

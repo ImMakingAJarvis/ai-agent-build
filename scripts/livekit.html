@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JARVIS — LiveKit Voice</title>
-<!-- livekit-client UMD (card livekit-6). The global is LiveKitCloud. -->
-<script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+<!-- livekit-client UMD (card livekit-6), pinned to a 2.x release. The
+     global is LivekitClient (the bundle's rollup name) — not LiveKitCloud. -->
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.3/dist/livekit-client.umd.min.js"></script>
 <style>
   :root {
     --bg: #0d1117;
@@ -81,6 +82,7 @@
     font-size: 0.85rem;
     white-space: pre-wrap;
   }
+  #error a { color: var(--blue); font-weight: 600; }
   #transcripts {
     max-height: 260px;
     overflow-y: auto;
@@ -115,7 +117,7 @@
 <script>
 (function () {
   "use strict";
-  var LK = window.LiveKitCloud;           // livekit-client UMD global
+  var LK = window.LivekitClient;          // livekit-client UMD global
   var talkBtn = document.getElementById("talk");
   var hangupBtn = document.getElementById("hangup");
   var dot = document.getElementById("dot");
@@ -132,9 +134,21 @@
     dot.className = "dot " + state;
     statusText.textContent = text;
   }
-  function showError(msg) {
+  // showError(msg[, linkHref, linkText, after]): an optional link (opened in
+  // a new tab) follows msg, then the `after` text. Built with DOM nodes, so
+  // no part is parsed as HTML.
+  function showError(msg, linkHref, linkText, after) {
     errorBox.style.display = "block";
     errorBox.textContent = msg;
+    if (linkHref) {
+      var a = document.createElement("a");
+      a.href = linkHref;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = linkText || linkHref;
+      errorBox.appendChild(a);
+      if (after) errorBox.appendChild(document.createTextNode(after));
+    }
     setStatus("error", "Error");
   }
   function clearError() {
@@ -297,7 +311,22 @@
     } catch (e) {
       var msg = (e && e.message) ? e.message : String(e);
       cleanup();
-      showError("Could not connect: " + msg);
+      // The usual first-run failure on the LAN: the proxy's self-signed cert
+      // was never accepted in this browser. A failing wss:// handshake shows
+      // no prompt — the browser just fails — so the owner must open the
+      // proxy origin over https once (accept the warning) before the page
+      // can connect. Name that origin and the step instead of the bare error.
+      var proxyPage = "";
+      try { proxyPage = "https://" + new URL(wsUrl).host + "/"; } catch (e2) { /* no link */ }
+      if (proxyPage) {
+        showError("Could not connect: " + msg +
+                  "\n\nIf this browser does not trust the proxy certificate yet, open ",
+                  proxyPage, proxyPage,
+                  " (new tab), accept the self-signed-certificate warning, then press " +
+                  "Talk to Jarvis again.");
+      } else {
+        showError("Could not connect: " + msg);
+      }
       setStatus("idle", "Not connected");
     }
   }
