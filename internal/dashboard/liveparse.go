@@ -3,6 +3,8 @@ package dashboard
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/redact"
 )
 
 // LiveEvent is one step (or token delta) pushed over the live SSE
@@ -23,10 +25,18 @@ type LiveParser struct {
 	sawDelta  bool
 	blockKind string // kind of the content block deltas belong to
 	buf       strings.Builder
+	// red scrubs known secret values from every event this parser
+	// emits (a nil *redact.Redactor is the identity). Set by the
+	// dashboard's live handlers from the server's log redactor.
+	red *redact.Redactor
 }
 
 // Feed parses one output line and returns the events it contains.
 func (p *LiveParser) Feed(line string) []LiveEvent {
+	return p.scrub(p.feed(line))
+}
+
+func (p *LiveParser) feed(line string) []LiveEvent {
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return nil
@@ -42,12 +52,28 @@ func (p *LiveParser) Feed(line string) []LiveEvent {
 
 // Flush emits any accumulated plain text.
 func (p *LiveParser) Flush() []LiveEvent {
+	return p.scrub(p.flush())
+}
+
+func (p *LiveParser) flush() []LiveEvent {
 	var out []LiveEvent
 	if t := strings.TrimSpace(p.buf.String()); t != "" {
 		p.buf.Reset()
 		out = append(out, LiveEvent{Kind: "output", Title: "Output", Body: t})
 	}
 	return out
+}
+
+// scrub redacts every known secret value and token pattern from the
+// events' titles and bodies. Token-by-token deltas carry fragments only
+// (a fragment is not the value); whole results, thoughts and replies —
+// where a printed secret actually lands — are covered.
+func (p *LiveParser) scrub(evs []LiveEvent) []LiveEvent {
+	for i := range evs {
+		evs[i].Title = p.red.Apply(evs[i].Title)
+		evs[i].Body = p.red.Apply(evs[i].Body)
+	}
+	return evs
 }
 
 func (p *LiveParser) event(ev map[string]any) []LiveEvent {

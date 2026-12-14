@@ -59,6 +59,16 @@ spec that assumes it; a package calling `facts.Get("x")` whose owning spec
 `config/facts-drift-allow.txt` (retired: `file:retired:<value>`); the list
 only shrinks — a stale line fails too, and fc-5 empties it.
 
+A fact whose value is a short common string (a model name, an owner id)
+drifts widely: when `planner.default` took the brain's model name (649024d,
+2026-12-13) every file already spelling that string — doc prose, comments,
+test fixtures — became a hit at once, and the `users` fact does the same for
+the default owner id in comments. Those are not runtime consumers of the
+fact, so the resolution is an allowlist entry (`file:fact`), not `facts.Get`
+(a comment cannot call it) and not `assumes` (that would claim the spec
+consumes the fact at runtime). The 2026-12-14 pass re-listed those literals
+so the gate is green; the list still only shrinks on future changes.
+
 ## Verify live
 
     go test ./internal/facts/ ./specs/

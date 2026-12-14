@@ -55,6 +55,9 @@ func jobLogFuncs() template.FuncMap {
 		"jobPath":        JobPath,
 		"divGB":          DivGB,
 		"minus":          minusInt,
+		// wallText renders a wall time (the Local throughput panel); it lives in
+		// the shared map so every page that parses the whole template set has it.
+		"wallText": wallText,
 	}
 }
 
@@ -90,7 +93,7 @@ func (s *Server) handleJobLogHTML(w http.ResponseWriter, r *http.Request) {
 		// Formatted view is on demand and bounded: parse only the log's tail.
 		if st, err := agentjob.Open(filepath.Dir(s.historyPath)); err == nil {
 			if raw, label, trunc, err := readJobTail(st, page.ID, maxFormatBytes); err == nil {
-				page.Events = ParseTranscript(raw)
+				page.Events = scrubLogEvents(s.scrub(), ParseTranscript(raw))
 				page.SourceLabel = label
 				page.Truncated = trunc
 				page.Empty = len(page.Events) == 0 && strings.TrimSpace(page.Summary) == ""
@@ -166,6 +169,10 @@ func (s *Server) loadJobLog(id string) JobLog {
 	// Don't load the transcript here — the page streams it from /api/jobs/{id}/log/stream.
 	// Just check if a log file exists so we can warn if not.
 	page.Empty = jobLogPath(st, id) == "" && strings.TrimSpace(page.Summary) == ""
+	// The record's summary and error are agent-written text: a secret
+	// value pasted into either must not be served (redact.go).
+	page.Summary = s.scrub().apply(page.Summary)
+	page.Error = s.scrub().apply(page.Error)
 	return page
 }
 
@@ -217,6 +224,17 @@ func (s *Server) historyRecord(id string) (JobRecord, bool) {
 		}
 	}
 	return JobRecord{}, false
+}
+
+// scrubLogEvents replaces known secret values and token patterns in an
+// event's title and body (redact.go): a round that printed a secret
+// (jarvis-secrets get, an env dump) must not have it served here.
+func scrubLogEvents(lr *logRedactor, evs []LogEvent) []LogEvent {
+	for i := range evs {
+		evs[i].Title = lr.apply(evs[i].Title)
+		evs[i].Body = lr.apply(evs[i].Body)
+	}
+	return evs
 }
 
 // ParseTranscript turns agent stdout into thoughts, commands, and outcomes.

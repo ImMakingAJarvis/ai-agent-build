@@ -10,10 +10,14 @@
 package dashboard
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"sort"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 )
 
 // workerJob is one job as shown in the Workers panel.
@@ -195,4 +199,88 @@ func (s *Server) handleWorkersHTML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.renderPage(w, "workers-section", resp)
+}
+
+// localWorkersResponse is the body of GET /api/local-workers: the setting,
+// the engine's build slots (what the setting is clamped to), how many local
+// rounds are running now, and how many build slots are free (card lw-4).
+// max_slots is 0 when resourced has no pool (broker down, no runtime
+// config) — then the setting's own hard max is the ceiling.
+type localWorkersResponse struct {
+	Workers  int `json:"workers"`
+	MaxSlots int `json:"max_slots"`
+	Running  int `json:"running"`
+	Free     int `json:"free"`
+	Leased   int `json:"leased"`
+	// PoolOK is false when resourced did not answer: the numbers above are
+	// the count of running local rounds alone, and max_slots is the hard max.
+	PoolOK bool `json:"pool_ok"`
+}
+
+// handleLocalWorkers serves GET /api/local-workers.
+func (s *Server) handleLocalWorkers(w http.ResponseWriter, r *http.Request) {
+	st, err := s.openAgentJobStore()
+	if err != nil {
+		http.Error(w, "store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	respondLocalWorkers(w, st, r.Context())
+}
+
+func respondLocalWorkers(w http.ResponseWriter, st *agentjob.Store, ctx context.Context) {
+	c := &brainlease.Client{}
+	pool := c.Pool(ctx)
+	maxSlots := 0
+	if pool.OK {
+		maxSlots = pool.Total
+	}
+	n, err := st.LocalWorkers(maxSlots)
+	if err != nil {
+		http.Error(w, "local_workers: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	rounds, _ := st.LocalRounds()
+	respondJSON(w, localWorkersResponse{
+		Workers:  n,
+		MaxSlots: maxSlots,
+		Running:  len(rounds),
+		Free:     pool.Free(),
+		Leased:   pool.Leased,
+		PoolOK:   pool.OK,
+	})
+}
+
+// localWorkersRequest is the body of POST /api/local-workers.
+type localWorkersRequest struct {
+	Workers int `json:"workers"`
+}
+
+// handleLocalWorkersPost sets the local_workers setting (card lw-4). It
+// never stops a running round: a lower count simply means no new local
+// round starts until the count is under the cap (the rounds in flight keep
+// their build slots).
+func (s *Server) handleLocalWorkersPost(w http.ResponseWriter, r *http.Request) {
+	st, err := s.openAgentJobStore()
+	if err != nil {
+		http.Error(w, "store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var req localWorkersRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	c := &brainlease.Client{}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	pool := c.Pool(ctx)
+	maxSlots := 0
+	if pool.OK {
+		maxSlots = pool.Total
+	}
+	if err := st.SetLocalWorkers(req.Workers, maxSlots); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondLocalWorkers(w, st, ctx)
 }

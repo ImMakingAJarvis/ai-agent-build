@@ -89,7 +89,7 @@ func (s *Server) seedFromStream(ctx context.Context, id string) ([]LiveEvent, st
 		return nil, "", false
 	}
 	// XRevRangeN returns newest first; parse oldest to newest.
-	p := &LiveParser{}
+	p := &LiveParser{red: s.scrub().r}
 	var events []LiveEvent
 	for i := len(entries) - 1; i >= 0; i-- {
 		if raw, ok := entries[i].Values["data"]; ok {
@@ -106,7 +106,7 @@ func (s *Server) seedFromStream(ctx context.Context, id string) ([]LiveEvent, st
 // client goes away.
 func (s *Server) streamTail(w http.ResponseWriter, f http.Flusher, r *http.Request, id, lastID string, st *agentjob.Store) {
 	ctx := r.Context()
-	p := &LiveParser{}
+	p := &LiveParser{red: s.scrub().r}
 	for {
 		if ctx.Err() != nil {
 			return
@@ -137,7 +137,7 @@ func (s *Server) streamTail(w http.ResponseWriter, f http.Flusher, r *http.Reque
 			for _, ev := range p.Flush() {
 				writeSSE(w, f, "step", ev)
 			}
-			writeSSE(w, f, "done", map[string]any{"status": j.Status, "error": j.Error})
+			writeSSE(w, f, "done", map[string]any{"status": j.Status, "error": s.scrub().apply(j.Error)})
 			return
 		}
 		fmt.Fprintf(w, ": ping %d\n\n", time.Now().Unix())
@@ -153,7 +153,7 @@ func (s *Server) fileTail(w http.ResponseWriter, f http.Flusher, r *http.Request
 	ctx := r.Context()
 	path := jobLogPath(st, id)
 	pos := startPos
-	p := &LiveParser{}
+	p := &LiveParser{red: s.scrub().r}
 	for {
 		if ctx.Err() != nil {
 			return
@@ -165,7 +165,7 @@ func (s *Server) fileTail(w http.ResponseWriter, f http.Flusher, r *http.Request
 				// re-ran and truncated the log: start over.
 				if size < pos {
 					pos = 0
-					p = &LiveParser{}
+					p = &LiveParser{red: s.scrub().r}
 				}
 				if size > pos {
 					if b, err := io.ReadAll(io.NewSectionReader(tf, pos, size-pos)); err == nil {
@@ -189,7 +189,7 @@ func (s *Server) fileTail(w http.ResponseWriter, f http.Flusher, r *http.Request
 			for _, ev := range p.Flush() {
 				writeSSE(w, f, "step", ev)
 			}
-			writeSSE(w, f, "done", map[string]any{"status": j.Status, "error": j.Error})
+			writeSSE(w, f, "done", map[string]any{"status": j.Status, "error": s.scrub().apply(j.Error)})
 			return
 		}
 		fmt.Fprintf(w, ": ping %d\n\n", time.Now().Unix())
@@ -230,7 +230,7 @@ func (s *Server) seedFromStore(st *agentjob.Store, id string) ([]LiveEvent, int6
 			pos += int64(i) + 1
 		}
 	}
-	p := &LiveParser{}
+	p := &LiveParser{red: s.scrub().r}
 	var events []LiveEvent
 	for _, line := range strings.Split(string(b), "\n") {
 		events = append(events, p.Feed(line)...)
