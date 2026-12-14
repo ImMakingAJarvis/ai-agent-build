@@ -230,14 +230,30 @@
       setStatus("idle", "Not connected");
       return;
     }
-    if (!data.url) {
-      talkBtn.disabled = false;
-      showError("LIVEKIT_PUBLIC_URL is not set on the voice service — the browser has no LiveKit server URL to connect to.");
-      setStatus("idle", "Not connected");
-      return;
+    // Resolve the WebSocket endpoint. The server's LIVEKIT_PUBLIC_URL wins
+    // when set, but a stale/wrong value there once pointed the browser at
+    // another machine (2026-12-13: it carried the Plane host, not this box).
+    // So: empty url -> fall back to the host the page was opened from on
+    // :7443 (the livekit-proxy TLS terminator); a set url whose host differs
+    // from this page's host -> warn in the console, still use the server
+    // value (it may legitimately be a different box).
+    var wsUrl = data.url;
+    if (!wsUrl) {
+      wsUrl = "wss://" + location.hostname + ":7443";
+      console.warn("LIVEKIT_PUBLIC_URL is empty on the voice service — " +
+                   "falling back to " + wsUrl + " (this page's host).");
+    } else {
+      try {
+        var serverHost = new URL(wsUrl).hostname;
+        if (serverHost !== location.hostname) {
+          console.warn("LIVEKIT_PUBLIC_URL host (" + serverHost +
+                       ") differs from this page's host (" + location.hostname +
+                       ") — using the server value.");
+        }
+      } catch (e) { /* not a parseable URL; room.connect will report it */ }
     }
 
-    setStatus("connecting", "Connecting to " + data.url + " …");
+    setStatus("connecting", "Connecting to " + wsUrl + " …");
     room = new LK.Room();
     try {
       room.on(LK.RoomEvent.Connected, function () {
@@ -264,7 +280,7 @@
         }
       });
 
-      await room.connect(data.url, data.token);
+      await room.connect(wsUrl, data.token);
       // Participants already in the room when we joined (the agent may be
       // dispatched before the first TrackSubscribed fires): defensive scan.
       room.remoteParticipants.forEach(function (p) {
