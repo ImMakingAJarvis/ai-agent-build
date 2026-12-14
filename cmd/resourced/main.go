@@ -844,6 +844,17 @@ func main() {
 		go windowTickLoop(ctx, svc.window, windowInterval)
 	}
 
+	// The local-workers auto guard (card lw-5): every 5 minutes it checks
+	// that parallel local rounds still buy throughput, and drops
+	// local_workers back to 1 when they do not. It never raises the count.
+	guard := &workersGuard{
+		store:    func() (*agentjob.Store, error) { return agentjob.Open(agentjob.DataDir()) },
+		maxSlots: poolTotalSlots,
+		notify:   shellNotify,
+		log:      log,
+	}
+	go guardTickLoop(ctx, guard, durEnv("GUARD_INTERVAL", 5*time.Minute, log))
+
 	// The game/stream watchdog (EVB-29, plan §3.6 rule 2): while a GAME
 	// is active the ledger revokes the capability workers' GPU leases,
 	// holds the GPU queue, and resourced stops the brain (jarvis-swap

@@ -132,6 +132,10 @@ depends_on:
   `http://127.0.0.1:8100`), `VOICE_PREEMPT_GRACE` (default 10s) /
   `VOICE_PREEMPT_POLL` (1s) / `VOICE_YIELD_TRIES` (3) /
   `VOICE_YIELD_WAIT` (5s) — the vc-4 preemption knobs.
+  `GUARD_INTERVAL` (default 5m: the local-workers auto guard's tick,
+  card lw-5), `BRAIN_METRICS_URL` (default `http://127.0.0.1:11434/metrics`)
+  and `BRAIN_METRICS_KEY_FILE` (default
+  `/var/lib/jarvis/engine/strata-api-key`) — the guard's token source.
 - `jarvis-swap` env: `SWAP_LOOPD_URL` (default `http://127.0.0.1:9110`),
   `SWAP_LOOPD_TOKEN_FILE` (default `/run/loopd/token`),
   `SWAP_BRAIN_MODEL_ID` (default `brain`), `SWAP_SUSPEND_GRACE_MS`
@@ -141,6 +145,30 @@ depends_on:
   slot layout; the brain-slot pool is re-read from it every refresh pass
   (card lw-4).
 - Runs on the host: it needs docker, nvidia-smi and the job store.
+
+### Local-workers auto guard (card lw-5)
+
+`cmd/resourced/guard.go` ticks every `GUARD_INTERVAL` (5 m) and reads the
+job store's `local_workers_guard` setting (default **on**;
+`false`/`off`/`0`/`no` disable it) and `local_workers`. The decision is
+`internal/throughput.Decide` — a pure function of fixed samples:
+
+- it looks at local rounds that finished in the last 30 min and ran
+  alongside another round (needs at least 2 of them);
+- the baseline is the median tok/s of measured 1-worker rounds over the
+  last 7 days (needs at least 5 samples, else it skips);
+- tok/s comes from one scrape of the brain's `/metrics` (the requests it
+  retains, matched to each round's window) — a round the engine log does
+  not cover is unmeasured and cannot trigger a drop;
+- drop to 1 when the parallel rounds' **combined** tok/s (their output
+  tokens over the span they covered) is under 115% of the baseline, or any
+  single round is under 50% of it.
+
+It then writes `local_workers = 1` and runs
+`jarvis-discord notify "dropped to 1 local worker: <numbers>"`. **It never
+raises the count** — raising it is the owner's call (the queue page switch
+or `jarvis-jobs workers N`). A tick that fails is logged and waited out;
+the guard is not a dependency of the swap window or the ledger.
 
 ## Data
 
