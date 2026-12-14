@@ -667,8 +667,9 @@
     padding: 2px 10px;
     text-decoration: none;
   }
-  /* Queue plan view (card pq-3): Running / Runnable now / Waiting above
-     the bands — compact rows with an epic/group chip per job. */
+  /* Queue plan view (card pq-3): Running / Runnable now / Waiting /
+     Blocked above the bands — compact rows with an epic/group chip
+     per job. */
   .qp-head { font-size: 0.75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 4px 4px; }
   .qp-head .qp-count { color: var(--muted); font-weight: 400; text-transform: none; letter-spacing: 0; }
   .qp-row { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--border); font-size: 0.8rem; }
@@ -680,6 +681,14 @@
   .qp-running .qp-head { color: var(--green); }
   .qp-reason { color: var(--yellow); }
   .qp-empty { color: var(--muted); font-size: 0.72rem; font-style: italic; padding: 4px 8px; }
+  /* Blocked cascades: the sweep's parked dep-blocked jobs, grouped
+     under the chain root that unblocks them (failed / skipped /
+     missing head of the cascade). */
+  .qp-blocked .qp-head { color: var(--red); }
+  .qp-hint { color: var(--muted); font-size: 0.72rem; padding: 2px 8px 6px; }
+  .qp-chain-head { background: rgba(248, 81, 73, 0.07); }
+  .qp-chain-job { padding-left: 26px; }
+  .qp-root-status { border-color: var(--red); color: var(--red); }
   /* Cloud workers switch (card pq-3). */
   .cw-buttons { display: flex; gap: 6px; margin: 6px 0; }
   .cw-btn { min-width: 2.2rem; }
