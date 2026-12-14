@@ -50,6 +50,13 @@ job must be finished or killed for runtime work to resume.
 
 ## Interfaces
 
+- Empty queue, supervised: "No ready jobs in the queue" is asked once
+  with a time limit (`IDLE_ASK_TIMEOUT`, default 10m;
+  `jarvis-discord ask` exits 3 on timeout). Unanswered, the loop
+  idle-polls the queue every 60s without asking again, and asks
+  "Who runs it?" as soon as a job is ready. It never blocks forever on
+  the idle question (2026-12-14: the lane sat 4h+ on it while jobs
+  were ready).
 - With `AGENT_LANES=split` it takes only local-lane jobs
   (`jarvis-jobs next -lane local`); `agent-cloud` runs sonnet/opus jobs
   beside it (docs/agent-lanes.md). Unset: it takes every job, as before.
