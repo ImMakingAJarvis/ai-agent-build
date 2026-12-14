@@ -31,7 +31,15 @@ depends_on:
 
 ## Configuration
 
-- Bot token and owner id from `~/.config/jarvis/discord.env`.
+- Bot token and owner id from `~/.config/jarvis/discord.env` (the legacy
+  bot, run as `nathan`).
+- Per-user routing (mu-5, docs/multi-user.md §3/§4): the invoking user is
+  `-owner <id>` on the command line, else `$JARVIS_USER` (exported into
+  every round by agentjob.Run), else `nathan`. A user whose record in
+  `~/.local/share/jarvis/users.json` carries `bot.secret` sends through
+  that user's own bot — token read from the secrets store by that key
+  name, DM target from `discord_user_id` — falling back to the legacy env
+  bot when the record, secret or discord id is missing (logged, not fatal).
 
 ## Data
 

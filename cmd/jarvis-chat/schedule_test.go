@@ -319,10 +319,10 @@ func TestHandleMessageScheduleEnqueues(t *testing.T) {
 	hAgent := newTestHermesAgent(client)
 
 	d := &testDiscord{}
-	var history []string
+	hs := newHistoryStore()
 	handleMessage(d, hAgent, voices.Get(""), deadMemory, chat.Incoming{
 		ChannelID: "ch", MessageID: "msg", Content: "add a health endpoint",
-	}, &history)
+	}, hs)
 
 	if n := d.notifyCount(); n != 1 {
 		t.Fatalf("notifies %d %v", n, d.notifyMsgs)
@@ -500,7 +500,7 @@ func TestNoTestTouchesRealStoreOrLog(t *testing.T) {
 	os.Unsetenv("JARVIS_DATA_DIR")
 	os.Unsetenv("JARVIS_NOTES_DIR")
 	applySchedule("Sure.\ntitle: leak probe\ninstructions: nothing\n", chat.Incoming{ChannelID: "c", MessageID: "m"})
-	logConversation("leak probe", "ok")
+	logConversation("nathan", "leak probe", "ok")
 	var hits []string
 	filepath.Walk(home, func(p string, info os.FileInfo, err error) error {
 		if err == nil && !info.IsDir() {
@@ -510,5 +510,44 @@ func TestNoTestTouchesRealStoreOrLog(t *testing.T) {
 	})
 	if len(hits) != 0 {
 		t.Fatalf("test wrote into $HOME: %v", hits)
+	}
+}
+
+// mu-5: a job enqueued from a user's bot carries that user as owner
+// (docs/multi-user.md §2). An empty incoming owner enqueues with no owner
+// on the spec; the store resolves it lazily to nathan.
+func TestEnqueueFromChatStampsOwner(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JARVIS_DATA_DIR", dir)
+	t.Setenv("JARVIS_CONF", dir)
+
+	in := chat.Incoming{ChannelID: "c1", MessageID: "m1", Owner: "alice", OwnerRole: "member"}
+	id, err := enqueueFromChat(in, agentjob.ClassBuild, "alice's job", "body", chatJobPriority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := agentjob.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Owner != "alice" {
+		t.Fatalf("owner = %q, want alice", j.Owner)
+	}
+
+	in2 := chat.Incoming{ChannelID: "c1", MessageID: "m2"}
+	id2, err := enqueueFromChat(in2, agentjob.ClassBuild, "legacy job", "body", chatJobPriority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j2, err := s.Get(id2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j2.Owner != "" && j2.Owner != "nathan" {
+		t.Fatalf("owner = %q, want empty or nathan", j2.Owner)
 	}
 }

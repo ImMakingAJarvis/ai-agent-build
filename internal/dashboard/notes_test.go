@@ -5,8 +5,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // newNotesServer builds a dashboard Server whose notes root is a temp tree
@@ -46,8 +48,8 @@ func getNotes(t *testing.T, s *Server, url string) *httptest.ResponseRecorder {
 func TestNotesIndexListsNotes(t *testing.T) {
 	s := newNotesServer(t, map[string]string{
 		"conversations/agent-2026-12-12.md": "# Agent notes\n\n## 09:05 something\n",
-		"agent/done.md":                    "# Done\n\n- shipped a thing\n",
-		"agent/notmarkdown.txt":            "ignore me\n",
+		"agent/done.md":                     "# Done\n\n- shipped a thing\n",
+		"agent/notmarkdown.txt":             "ignore me\n",
 	})
 	res := getNotes(t, s, "/notes")
 	if res.Code != http.StatusOK {
@@ -66,6 +68,42 @@ func TestNotesIndexListsNotes(t *testing.T) {
 	}
 	if strings.Contains(body, "notmarkdown.txt") {
 		t.Error("index listed a non-markdown file")
+	}
+}
+
+// TestNotesTimesAreLocalisableClientSide: standing rule — the owner never
+// sees raw UTC. The server emits an RFC3339 data-ts the page script swaps for
+// the viewer's local time; the server text stays only as a UTC-labelled
+// no-JS fallback.
+func TestNotesTimesAreLocalisableClientSide(t *testing.T) {
+	s := newNotesServer(t, map[string]string{
+		"conversations/agent-2026-12-12.md": "# Agent notes\n",
+	})
+	res := getNotes(t, s, "/notes")
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", res.Code)
+	}
+	body := res.Body.String()
+	m := regexp.MustCompile(`data-ts="([^"]+)"`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("index has no data-ts timestamp:\n%s", body)
+	}
+	if _, err := time.Parse(time.RFC3339, m[1]); err != nil {
+		t.Errorf("data-ts %q is not RFC3339: %v", m[1], err)
+	}
+	if !strings.Contains(body, "querySelectorAll('span.ts[data-ts]')") {
+		t.Error("index has no localisation script")
+	}
+	if !strings.Contains(body, "UTC") {
+		t.Error("no-JS fallback is not labelled UTC")
+	}
+
+	res = getNotes(t, s, "/notes/conversations/agent-2026-12-12.md")
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", res.Code)
+	}
+	if !strings.Contains(res.Body.String(), `data-ts="`) {
+		t.Error("file page has no data-ts timestamp")
 	}
 }
 
