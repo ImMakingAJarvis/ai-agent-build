@@ -76,8 +76,11 @@ func TestLoadRealRegistry(t *testing.T) {
 		if !m.Enabled {
 			t.Error("qwen4-35b-a3b should be enabled (the live brain)")
 		}
-		if !hasRole(m, "executor") || hasRole(m, "planner") {
-			t.Errorf("roles = %v, want executor only (planning defaults to Opus)", m.Roles)
+		if !hasRole(m, "executor") || !hasRole(m, "planner") {
+			t.Errorf("roles = %v, want executor + planner (the default planning worker is local)", m.Roles)
+		}
+		if m.Engine != "openai-compatible" {
+			t.Errorf("engine = %q, want openai-compatible: the plan worker only swaps models on a load-on-demand engine", m.Engine)
 		}
 		if m.Location != "local" || m.Endpoint != "http://localhost:11434/v1" {
 			t.Errorf("location/endpoint = %s/%s, want local on the brain port", m.Location, m.Endpoint)
@@ -385,10 +388,11 @@ func TestByRoleRealRegistry(t *testing.T) {
 		want []string
 	}{
 		// qwen3.8-flash-next and glm5.3-flash are planners but disabled,
-		// so they must not appear. claude-fable-5-1 is an enabled
-		// planner (opt-in cloud planner, chat-1794348211-f033) and the
-		// default split executor (default_split_executor).
-		{"planner", []string{"claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
+		// so they must not appear. qwen4-35b-a3b is the local planner
+		// (the default since 2026-12-13) and comes first in file order.
+		// claude-fable-5-1 is an enabled planner (opt-in cloud planner,
+		// chat-1794348211-f033) and the default split executor.
+		{"planner", []string{"qwen4-35b-a3b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
 		{"executor", []string{"qwen4-35b-a3b", "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
 		{"reviewer", []string{"claude-sonnet-5-5"}},
 	}
