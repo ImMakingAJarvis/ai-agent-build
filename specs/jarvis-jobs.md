@@ -95,6 +95,13 @@ into memory.
   (run.go `defaultCommand`; fixes the iGPU "Prompt is too long" stall, job
   `chat-1795017563-20e9`).
 
+- Plan worker runs are never picked by the agent lanes
+  (`agentjob.PlanWorkerOwned`): jobs tagged `plan-worker` (dashboard plan
+  uploads) or whose instructions are a planworker.Job JSON with a
+  `plan_epic`/`replan_epic` trigger. jarvis-worker runs them off the plan
+  queue; `next` skips them so a plan is never run twice. The task jobs
+  the planner files from them are picked normally.
+
 ## Data
 
 - `~/.local/share/jarvis/jobs/<id>/` — job.json (includes `owner`,

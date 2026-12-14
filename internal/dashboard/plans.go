@@ -332,6 +332,9 @@ func (ps *plansState) handlePlanUpload(s *Server, w http.ResponseWriter, r *http
 		Instructions: instructions,
 		Driver:       "local",
 		Source:       "plan",
+		// The plan worker runs it off the plan queue; no agent lane may
+		// claim it (agentjob.PlanWorkerOwned).
+		Tags: []string{agentjob.TagPlanWorker},
 		Owner:        s.viewer(r).ID, // stamp the uploader (mu-9)
 		Class:        class,
 		Priority:     priority,
