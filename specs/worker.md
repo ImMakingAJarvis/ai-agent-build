@@ -78,8 +78,11 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
   `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `RABBITMQ_URL`,
   `WORKER_MODELS_FILE=/config/models.yaml`, `WORKER_PROMPTS_DIR`,
   `WORKER_REPO_ROOT`, `DASHBOARD_ADDR`; `env_file: agent.env`.
-- Mounts the repo's `config/`, `prompts/` and the repo itself read-only,
-  plus the brain key file at `/opt/strata-key/strata-api-key` (host
+- Mounts the **deploy tree's** `config/`, `prompts/` and the repo itself
+  read-only (`/home/agent/deploy/ai-agent-build` — the checkout
+  `jarvis-repo-refresh` keeps at origin/main; never the working
+  checkout, which sits on whatever branch a job left it on), plus the
+  brain key file at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
 - The registry may also carry the optional M6.1 fields `load_seconds`,
   `capabilities`, `arch`, `kv_type`, `tool_protocol` and `start`/`stop`;
@@ -112,6 +115,8 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
     docker logs --tail 20 jarvis-worker
     enqueue --type=fix --id=check-$(date +%s) --prompt="Say ok"   # then watch the log
+    # the plan_epic path (planner dispatch, resident check, stub delivery):
+    /tmp/plan-verify -job cmd/plan-verify/testdata/sample-job.json   # specs/plan-verify.md
     # consumer survival across a broker restart:
     rabbitmqctl -q list_queues name consumers  # (or management API) shows 1
     # consumer on voice/fix/image/coding/background; after

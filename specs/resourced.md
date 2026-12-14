@@ -46,6 +46,14 @@ depends_on:
   closes it (brain back) on drain / `MAX_WINDOW` / `MAX_BRAIN_WAIT`.
 - **Game watchdog**: a Steam game revokes GPU leases and swaps the brain
   out; a Sunshine desktop stream does not.
+- **Build-slot pool** (card lw-4): a `brain-slot` device whose count is
+  the engine's build slots (`config/runtime.yaml` `slots` minus
+  `chat_slot` — 3 today). Local agent rounds take one lease per round
+  (`POST /lease`, device `brain-slot`, slots 1); the ledger allocates a
+  slot number and records it on the lease. The refresh loop re-reads the
+  runtime config every pass, so a slot-layout change reaches the pool
+  without a restart; an unreadable config unregisters the pool (clients
+  then fail open — the cap is the `local_workers` setting alone).
 - **Tenant priority** (cards vc-4 + pf-8): the 4090's tenants are ordered
   by a **priority list**, lower rank wins. Since pf-8 the order is not a
   constant — it is the dashboard's GPU priority list
@@ -142,11 +150,43 @@ depends_on:
   `http://127.0.0.1:8100`), `VOICE_PREEMPT_GRACE` (default 10s) /
   `VOICE_PREEMPT_POLL` (1s) / `VOICE_YIELD_TRIES` (3) /
   `VOICE_YIELD_WAIT` (5s) — the vc-4 preemption knobs.
+  `GUARD_INTERVAL` (default 5m: the local-workers auto guard's tick,
+  card lw-5), `BRAIN_METRICS_URL` (default `http://127.0.0.1:11434/metrics`)
+  and `BRAIN_METRICS_KEY_FILE` (default
+  `/var/lib/jarvis/engine/strata-api-key`) — the guard's token source.
 - `jarvis-swap` env: `SWAP_LOOPD_URL` (default `http://127.0.0.1:9110`),
   `SWAP_LOOPD_TOKEN_FILE` (default `/run/loopd/token`),
   `SWAP_BRAIN_MODEL_ID` (default `brain`), `SWAP_SUSPEND_GRACE_MS`
   (empty = loopd's `suspend_grace_ms`).
+- `JARVIS_RUNTIME_CONFIG` (default
+  `/home/agent/deploy/ai-agent-build/config/runtime.yaml`) — the engine's
+  slot layout; the brain-slot pool is re-read from it every refresh pass
+  (card lw-4).
 - Runs on the host: it needs docker, nvidia-smi and the job store.
+
+### Local-workers auto guard (card lw-5)
+
+`cmd/resourced/guard.go` ticks every `GUARD_INTERVAL` (5 m) and reads the
+job store's `local_workers_guard` setting (default **on**;
+`false`/`off`/`0`/`no` disable it) and `local_workers`. The decision is
+`internal/throughput.Decide` — a pure function of fixed samples:
+
+- it looks at local rounds that finished in the last 30 min and ran
+  alongside another round (needs at least 2 of them);
+- the baseline is the median tok/s of measured 1-worker rounds over the
+  last 7 days (needs at least 5 samples, else it skips);
+- tok/s comes from one scrape of the brain's `/metrics` (the requests it
+  retains, matched to each round's window) — a round the engine log does
+  not cover is unmeasured and cannot trigger a drop;
+- drop to 1 when the parallel rounds' **combined** tok/s (their output
+  tokens over the span they covered) is under 115% of the baseline, or any
+  single round is under 50% of it.
+
+It then writes `local_workers = 1` and runs
+`jarvis-discord notify "dropped to 1 local worker: <numbers>"`. **It never
+raises the count** — raising it is the owner's call (the queue page switch
+or `jarvis-jobs workers N`). A tick that fails is logged and waited out;
+the guard is not a dependency of the swap window or the ledger.
 
 ## Data
 
@@ -221,6 +261,11 @@ The installer covers the binary only; `jarvis-swap` deploys separately
   — llama.cpp answers 415 to it (Strata 401), so it always read "brain
   down" (fixed 2026-12-08: it probes the keyless /health on the BRAIN_URL
   base, default http://127.0.0.1:11434).
+- A brain-slot lease outliving a crashed local round: the dispatcher
+  recovers it on the next poll (`jarvis-jobs next` releases stale leases
+  whose owner PID is gone — card lw-4). An unreadable runtime config
+  unregisters the pool; clients fail open (the `local_workers` cap is
+  the only gate) rather than wedging the queue.
 - The voice call's deadline is in-memory: a resourced restart mid-call
   loses `voice_until`, and the tick then holds the window without a
   deadline (it never releases on its own) — the on-disk watchdog
