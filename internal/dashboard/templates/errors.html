@@ -25,6 +25,10 @@
   .pill.running, .pill.claimed, .pill.ready { color: var(--yellow); border-color: var(--yellow); }
   .empty { color: var(--muted); padding: 14px 0; font-size: 0.9rem; }
   .err { color: var(--red); margin: 10px 0; }
+  /* The tables below are 8 columns wide; on a phone they scroll inside the
+     wrapper instead of dragging the whole page sideways (same pattern as the
+     jobs table on the index page). */
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 </style>
 </head>
 <body>
@@ -36,6 +40,7 @@
 
   <h2>Open ({{len .Open}})</h2>
   {{if .Open}}
+  <div class="table-wrap">
   <table id="open">
     <tr><th>Error</th><th>Fingerprint</th><th>Source job</th><th>First seen</th><th>Count</th><th>Fix job</th><th>Waiting</th><th>Deadline</th></tr>
     {{range .Open}}
@@ -51,10 +56,12 @@
     </tr>
     {{end}}
   </table>
+  </div>
   {{else}}<p class="empty" id="open-empty">No open error reports.</p>{{end}}
 
   <h2>Resolved (last {{len .Resolved}})</h2>
   {{if .Resolved}}
+  <div class="table-wrap">
   <table id="resolved">
     <tr><th>Error</th><th>Fingerprint</th><th>Source job</th><th>First seen</th><th>Count</th><th>Fix job</th><th>Outcome</th><th>Resolved</th></tr>
     {{range .Resolved}}
@@ -70,6 +77,7 @@
     </tr>
     {{end}}
   </table>
+  </div>
   {{else}}<p class="empty" id="resolved-empty">Nothing resolved yet.</p>{{end}}
 </div>
 <script>

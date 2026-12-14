@@ -24,6 +24,12 @@
   }
   .sitenav a:hover { color: #c9d1d9; background: #1c2129; }
   .sitenav a.sitenav-active { color: #58a6ff; background: #1c2129; }
+  /* Phones: bigger tap targets (~40px) — the 3px vertical padding above is
+     fine with a mouse, too small for a thumb (Nathan reads the dashboard
+     from his phone). The strip wraps, so the extra height costs no width. */
+  @media (max-width: 640px) {
+    .sitenav a { padding: 10px 12px; font-size: 0.88rem; }
+  }
 </style>
 <nav class="sitenav" aria-label="Dashboard sections">
   <a class="sitenav-brand" href="/">JARVIS</a>
