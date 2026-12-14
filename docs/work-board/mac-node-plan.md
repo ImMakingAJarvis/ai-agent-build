@@ -293,6 +293,14 @@ lease decides, not the job.
 
 ### 5. Comms over the 10 GbE LAN: reuse what exists
 
+**The box's link is 1 GbE today.** The USB NIC `enxf44dad08206f`
+reports 1000 Mb/s (checked 2026-12-13). A 10 GbE path needs a 10 GbE
+NIC on the box as well as the Thunderbolt adapter on the Mac. Nothing
+below depends on it, because tokens and messages are small. It only
+speeds up the one-time ~20 GB model copy (about 3 min at 1 GbE) and the
+image loads. mac-2 records `iperf3` throughput and RTT, so the gain can
+be judged.
+
 | traffic | path | auth (no secret in the repo) |
 |---|---|---|
 | brain inference for box rounds | box → `http://<mac-ip>:11434` (llama-server `/v1/messages`) | Bearer key, generated on the Mac by `mac-node install`, copied to the box key file |
@@ -425,7 +433,8 @@ voice come after.
 | mac-4 | local | mac-3, lw-4 | resourced per-node brain-slot pools (remote slots leaseable) |
 | mac-5 | local | mac-3 | `cmd/jarvis-node`: darwin/arm64 heartbeat agent |
 | mac-6 | local | mac-4 | local lane runs on any node's slot; lease watchdog + requeue |
-| mac-7 | sonnet | mac-2, mac-5, mac-6 | live: first queue jobs on the Mac brain, leave and lid-close |
+| mac-6b | local | mac-6 | 4090 gates (swap/voice/game windows, loopd's slot-0 gate) count only box-slot rounds |
+| mac-7 | sonnet | mac-2, mac-5, mac-6, mac-6b | live: first queue jobs on the Mac brain, leave and lid-close |
 | mac-8 | sonnet | mac-7 | bench 8 slots: per-slot ctx, KV type, 1×P8 vs 2×P4 |
 | mac-9 | local | mac-3 | Nodes in `jarvis-stack-status` and the dashboard |
 | mac-10 | local | - | multi-arch: `TARGETARCH` Dockerfiles, `docker-bake.hcl`, darwin/arm64 binaries |
@@ -570,8 +579,29 @@ On the Mac (arm64, macOS, Metal):
      (cached prefix);
    - wired memory from `sudo powermetrics` or Activity Monitor at
      `-np 8`.
-4. Optionally run Strata's Mac server with UD-Q4_K_XL at one slot, for
-   comparison only.
+4. **Run Strata's Mac server too.** This is not optional: Nathan's
+   layout (voice, 2026-12-13) names Strata as the brain engine on
+   Metal. Use release v0.2.29,
+   `strata-q4-lite-0.1.77-macos-arm64-metal`, the same release as the
+   box image. Stop llama-server first (`mac-node stop`): two copies do
+   not fit side by side. Then run `strata launch --no-tui --access lan
+   --port 11444 --parallel 1`, and then `--parallel 8`.
+   - Try UD-IQ4_XS through `--model-path` pointing at the files already
+     copied. The box image's own control code does not refuse it on a
+     64 GB Mac: `qwen4_family.metal_ud_hidden("UD-IQ4_XS", "metal", 64)`
+     is `False` in 0.2.29. It is only missing from the Mac app's menu
+     (`mac_fit.RECOMMENDED`).
+   - If it refuses or fails, try UD-Q4_K_XL, the quant Strata's Mac
+     release notes list.
+   - Expect int8 K/V only on the Mac. The M1 Max keeps one prompt-kernel
+     switch off, and prompts read about 10× slower below macOS 26
+     (Strata `docs/MAC.md`).
+   - Record the same numbers as step 3.
+   - Step 5 picks the engine by those numbers. If llama-server wins,
+     record why Strata lost in `docs/engine-choice.md`, so the choice
+     against Nathan's stated layout is explicit.
+4a. Record the link: `iperf3 -c <mac-ip>` from the box (both
+   directions) and `ping -c 20`. The box side is 1 GbE today (§5).
 5. Pick `LLAMA_CPP_TAG`, `MODEL_FILES`/`MODEL_SHA256`, `KV_TYPE` and
    `CTX_PER_SLOT` for 8 slots, and commit them to
    `mac/mac-node.env.example`.
@@ -776,23 +806,113 @@ Behaviour:
   - one Discord line: "requeued <job>: node mac-m1 away".
 - **`jarvis-jobs list running`** shows `slot_device:slot` (e.g.
   `remote:mac-m1:3`).
+- **The local lane's cap counts every node's slots.** Without this the
+  Mac never gets an unpinned job. On lw-4, `localLaneFree`
+  (`cmd/jarvis-jobs/main.go`) caps the lane at
+  `store.LocalWorkers(pool.Total)`. `pool.Total` comes from
+  `brainlease.Pool`, which reads only the single `brain-slot` device. So
+  the cap is the box's 3 build slots, the box is granted first (mac-4),
+  and the Mac only ever sees pinned jobs or jobs that run while the box
+  brain is down. Change it as follows:
+  - `brainlease.Pool` sums `Total` and `Leased` over every brain-slot
+    pool resourced reports as usable: the box while its brain is up and
+    no window is open, and each node in state `up` (mac-4's
+    `brain_slots` map).
+  - `SetLocalWorkers` and `LocalWorkers` then clamp to the cluster
+    total. Above it, the existing clamp-on-read brings the count back
+    down by itself when the Mac leaves.
+  - lw-4's default `local_workers` is 1, so one round runs at a time and
+    it lands on the box. mac-7 sets it to box slots + Mac slots.
+- **lw-5's throughput guard samples box rounds only.** The guard
+  (`internal/throughput.Decide`, `cmd/resourced/guard.go`) sets
+  `local_workers` back to 1 when any parallel round runs below
+  `RoundFloor` (50%) of the 1-worker baseline. That baseline is the box:
+  one stream at about 245 tok/s. A Mac round decodes at about 50 tok/s
+  alone and less at 8 slots, so the first parallel Mac round would trip
+  the guard and stop all parallel work. The guard's round samples skip
+  rounds whose lease device is not `gpu` (the box), because a slower
+  node is not a thrashing engine. A per-node baseline can come later,
+  with mac-8's numbers.
 
 Tests:
 - the box down and the Mac up → `next -lane local` hands out a job
   with the Mac fields;
 - `needs-brain` waits for the box;
 - the agent-local key-file override (fake files);
-- watchdog: 410 → kill and requeue (fake resourced, fake process).
+- watchdog: 410 → kill and requeue (fake resourced, fake process);
+- the box pool full (3 leased), the Mac up with 8 free, `local_workers`
+  = 11 → `localLaneFree` says free and the lease lands on the Mac. With
+  the Mac `away`, the same setting reads back as 3;
+- guard samples: two parallel rounds, one on `remote:mac-m1` at 20% of
+  the baseline and one on `gpu` at 90% → `Decide` does not act.
 
 Check: `go test ./...`; `bash -n scripts/agent-run scripts/agent-local`.
 Deploy after merge: `agent-run-restart`, plus the jarvis-jobs install
 script.
 
+### mac-6b — the 4090 gates count only box-slot rounds (driver: local)
+
+Several gates protect the **box's** 4090 (linux/amd64, CUDA) by asking
+"is a driver-local round running?". They key on the job's driver, not on
+its slot. Once local rounds run on the Mac (darwin/arm64, Metal), every
+Mac round would be treated as a round on the 4090:
+- a photo window cannot open while one runs;
+- a voice call or a game cuts it for nothing;
+- loopd idles for as long as it runs.
+
+mac-6 records the slot device on the job state (`slot_device`). This
+card makes each gate skip jobs whose `slot_device` is set and is not
+`gpu`. An empty `slot_device` (older jobs, or a round with no pool)
+still counts, the safe side.
+
+Files and specs:
+- **`cmd/resourced/stream.go`, `localRoundsRunning()`** (`:412`).
+  - What it feeds:
+    - the voice yield-ask, `openVoiceWindow` (`window.go:1257`, `:1281`);
+    - the game cut, `acquireForGame` (`stream.go:452`), which writes
+      `restart-signal`.
+  - The change: it already runs `jarvis-jobs show <id>` per running job
+    to read `driver:`. Also read `slot_device:`, and skip the job when
+    that is set and not `gpu`.
+  - Spec: `specs/resourced.md`.
+- **`scripts/jarvis-swap`, the round guard in `out`** (around `:486`).
+  - Any running driver-local job makes `out` refuse, even with `--force`,
+    so a Mac round would block every photo, voice and game window.
+  - The change: apply the same `slot_device` skip there. Read it from
+    `jarvis-jobs show <id>`, like the driver.
+  - Spec: `specs/resourced.md` (it lists `scripts/jarvis-swap`).
+- **`internal/agentjob/localrunning.go`, `Store.LocalRunning()`** (ELR-118).
+  - It makes loopd claim nothing while a live local job runs, because
+    slot 0 is shared with agent-run. A Mac round does not use slot 0.
+  - The change: skip jobs whose `SlotDevice` is set and not `gpu`.
+  - Specs: `specs/loopd.md` (failure mode line), `specs/jarvis-jobs.md`.
+
+Tests:
+- `localRoundsRunning` with a fake `jarvis-jobs` on `PATH`: two running
+  local jobs, one `slot_device: remote:mac-m1` and one `gpu` → only the
+  `gpu` id. An empty `slot_device` counts.
+- `Store.LocalRunning`: only a live Mac-slot round → false; plus a live
+  box round → true.
+- `scripts/jarvis-swap`: extend its existing round-guard test or dry
+  path, if there is one. If not, `bash -n` plus a fake `jarvis-jobs` that
+  prints one running Mac-slot job, and `out --force --dry-run` passes the
+  guard.
+
+Check: `go test ./cmd/resourced/ ./internal/agentjob/`;
+`bash -n scripts/jarvis-swap`.
+Deploy after merge:
+- `scripts/install_resourced.sh` and `scripts/install_agent_run.sh`
+  (jarvis-swap);
+- the jarvis-jobs install script;
+- `docker compose build loopd && docker compose up -d loopd`.
+
+Then confirm each running thing is the new build.
+
 ### mac-7 — live: first queue jobs on the Mac brain (driver: sonnet — it starts, stops and drains the Mac brain and runs local rounds on it)
 
-After mac-2, mac-5 and mac-6 are deployed (resourced, jarvis-jobs and
-agent-run installed from main; `mac-node install` done with the
-binaries from main):
+After mac-2, mac-5, mac-6 and mac-6b are deployed (resourced,
+jarvis-jobs and agent-run installed from main, plus loopd rebuilt;
+`mac-node install` done with the binaries from main):
 1. On the Mac: `mac-node join`.
 2. Check `jarvis-stack-status` / resourced `/state` shows
    `remote:mac-m1` up with 8 free slots.
@@ -805,6 +925,18 @@ binaries from main):
 6. **Lid test:** start one more job and have Nathan close the lid.
    Within about 45 s the lease is revoked, the round is killed and
    requeued with "node mac-m1 away", and it later runs on the box.
+6a. **Overflow, unpinned (mac-6):**
+    - Set `jarvis-jobs workers --lane local <box build slots + Mac
+      slots>`; `jarvis-jobs workers` must read it back unclamped.
+    - Queue box-slots + 1 unpinned throwaway jobs. The extra one runs
+      on `remote:mac-m1` with no tag.
+    - After 5 minutes, the lw-5 guard has not set `local_workers` back
+      to 1. Check `resourced.log` for "dropped to 1 local worker".
+6b. **4090 gates (mac-6b):** with a Mac round running and no box
+    round, queue one tiny `photo` job. The window controller opens the
+    window: `jarvis-swap status` shows it, and `resourced.log` has no
+    round-guard refusal. The Mac round keeps running through it, and
+    the brain comes back after the photo.
 7. Skip the test jobs.
 8. Record the results in `docs/mac-node.md` and the spec Verify-live
    sections.
