@@ -19,10 +19,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/power"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 var prRe = regexp.MustCompile(`https://github\.com/[\w.-]+/[\w.-]+/pull/\d+`)
@@ -115,6 +117,10 @@ type Runner struct {
 	// cache and resume restores it. When empty (Ollama/vLLM), save/restore
 	// are no-ops.
 	EngineURL string
+	// Leases is the brain-slot client (internal/brainlease) the runner takes
+	// its build-slot lease with (card lw-4). nil uses the default
+	// (RESOURCED_URL, else resourced's listen address).
+	Leases *brainlease.Client
 	// WorkSlotID is the llama.cpp slot ID used for work jobs (default 0).
 	WorkSlotID int
 	// Pickup is called after a successful Claim (Discord parrot reaction).
@@ -822,6 +828,18 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	// A self-requeue marker belongs to the round that wrote it; one left by
 	// an earlier round must not keep this round's job queued.
 	r.Store.takeSelfRequeue(id)
+	// Build-slot lease (card lw-4): a local round takes one of the engine's
+	// build slots before it starts, and gives it back when the round ends —
+	// done, failed, killed, or owner death (the next dispatch reclaims a
+	// lease whose owner is gone). A denial means the engine is full: put the
+	// claim back and let the dispatcher poll again. The deferred rl.Release()
+	// above drops the round lock on this error path too.
+	releaseSlot, err := r.TakeSlot(ctx, id, driver)
+	if err != nil {
+		_ = r.Store.Release(id)
+		return j, err
+	}
+	defer releaseSlot()
 	pickup := r.Pickup
 	if pickup == nil {
 		pickup = defaultDiscordPickup
@@ -910,7 +928,11 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	// is how a woken round reads them in full.
 	base = stripEnv(base, "JARVIS_JOB_ID")
 	base = stripEnv(base, "JARVIS_REPLY_QUEUE")
-	cmd.Env = append(base, "JARVIS_JOB_ID="+id, "JARVIS_REPLY_QUEUE="+queue.FlowQueueName(id))
+	// JARVIS_USER (mu-5, docs/multi-user.md §3): the job's owner, so the
+	// round's Discord notices (jarvis-discord) route to that user's bot.
+	base = stripEnv(base, "JARVIS_USER")
+	cmd.Env = append(base, "JARVIS_JOB_ID="+id, "JARVIS_REPLY_QUEUE="+queue.FlowQueueName(id),
+		"JARVIS_USER="+users.Resolve(j.Owner))
 	if treeDir != "" {
 		cmd.Env = append(cmd.Env, "JARVIS_WORKTREE="+treeDir)
 	}
@@ -1043,7 +1065,8 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	if base == nil {
 		base = os.Environ()
 	}
-	cmd.Env = append(stripEnv(base, "JARVIS_JOB_ID"), "JARVIS_JOB_ID="+id)
+	cmd.Env = append(stripEnv(stripEnv(base, "JARVIS_JOB_ID"), "JARVIS_USER"),
+		"JARVIS_JOB_ID="+id, "JARVIS_USER="+users.Resolve(j.Owner))
 	var buf bytes.Buffer
 	var w io.Writer = &buf
 	if r.Tee != nil {

@@ -150,8 +150,8 @@ func TestHandleFullAutoOnWakesStoppedLoop(t *testing.T) {
 
 func TestHandleFullAutoOff(t *testing.T) {
 	addr, mr := miniredisURL(t)
-	mr.Set(nobrakes.FullAutoKey, nobrakes.AutoModeOn)    // start "on" so the test proves the clear
-	mr.Set(nobrakes.FullAutoReviewerKey, "sonnet")        // and a reviewer stored
+	mr.Set(nobrakes.FullAutoKey, nobrakes.AutoModeOn) // start "on" so the test proves the clear
+	mr.Set(nobrakes.FullAutoReviewerKey, "sonnet")    // and a reviewer stored
 	d := &testDiscord{}
 	// the underscored spelling, end to end
 	handleFullAuto(d, addr, "!full_auto off")

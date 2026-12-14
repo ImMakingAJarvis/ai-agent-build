@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -89,5 +90,30 @@ func TestLiveSearch(t *testing.T) {
 		if h.Text == "" || h.Source == "" {
 			t.Fatalf("hit missing text/source: %+v", h)
 		}
+	}
+}
+
+func TestSearchScoped(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = map[string]any{}
+		json.NewDecoder(r.Body).Decode(&got)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+
+	c := &Client{BaseURL: srv.URL, HTTP: srv.Client()}
+	c.SearchScoped(context.Background(), "wake word", 5, "alice")
+	if got["owner"] != "alice" {
+		t.Errorf("scoped request owner = %v, want alice", got["owner"])
+	}
+	if got["query"] != "wake word" || got["k"] != float64(5) {
+		t.Errorf("scoped request = %v", got)
+	}
+
+	c.Search(context.Background(), "wake word", 5)
+	if _, ok := got["owner"]; ok {
+		t.Errorf("unscoped request carried owner: %v", got)
 	}
 }

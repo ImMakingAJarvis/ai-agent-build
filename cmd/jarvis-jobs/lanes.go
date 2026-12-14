@@ -40,10 +40,19 @@ func laneOf(driver string) string {
 // unchanged. The cloud lane uses $JARVIS_CONF/lanes/cloud, or
 // $JARVIS_CONF/lanes/cloud-<n> for worker n of a multi-worker cloud lane
 // (card pq-1): each worker's Stop/pause/restart signals reach only that
-// worker's round.
+// worker's round. The local lane does the same for its extra workers
+// (card lw-4): worker 0 (and the single-worker default) keeps $CONF, so
+// today's agent-run round is unchanged; workers 1..N poll
+// $CONF/lanes/local-<n>.
 func laneSignalDir(lane string, worker int) string {
 	conf := confDir()
-	if conf == "" || lane == "" || lane == laneLocal {
+	if conf == "" || lane == "" {
+		return conf
+	}
+	if lane == laneLocal {
+		if worker > 0 {
+			return filepath.Join(conf, "lanes", lane+"-"+strconv.Itoa(worker))
+		}
 		return conf
 	}
 	if worker > 0 {

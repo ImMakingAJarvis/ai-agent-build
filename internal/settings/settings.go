@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // Settings is the plan-flow defaults document.
@@ -37,6 +38,12 @@ type Settings struct {
 
 	// GPUPriority (pf-7) orders who gets the 4090; index 0 = highest.
 	GPUPriority []GPUTenant `json:"gpu_priority"`
+
+	// Users (mu-8, docs/multi-user.md §5): per-user priority and
+	// GPU-preempt overrides, keyed by user id. An absent key keeps the
+	// role default; the settings page (/settings) edits them. Override
+	// ids need not exist in users.json — the two files are independent.
+	Users map[string]users.UserOverride `json:"users,omitempty"`
 }
 
 // GPUTenant is one row of the GPU priority list.
@@ -183,7 +190,22 @@ func (s Settings) Validate(reg *registry.File) error {
 	if s.ErrorFixer == "" {
 		return fmt.Errorf("settings: error_fixer must be set")
 	}
-	return s.validateGPUPriority()
+	if err := s.validateGPUPriority(); err != nil {
+		return err
+	}
+	return s.validateUsers()
+}
+
+// validateUsers is the light mu-8 check on the per-user overrides: an
+// override key must be a non-empty id. Whether the id exists in
+// users.json is NOT checked — settings and users are independent files.
+func (s Settings) validateUsers() error {
+	for id := range s.Users {
+		if id == "" {
+			return fmt.Errorf("settings: users has an override with an empty id")
+		}
+	}
+	return nil
 }
 
 // validateGPUPriority requires each tenant exactly once, game first.

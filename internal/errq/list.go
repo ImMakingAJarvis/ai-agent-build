@@ -46,8 +46,12 @@ func List(store *agentjob.Store, resolved int) (open, done []Entry, err error) {
 		if len(rec.Sources) > 0 {
 			e.SourceJob = rec.Sources[0]
 		}
+		fixEnded := time.Time{}
 		if fj, err := store.Get(rec.FixID); err == nil {
 			e.FixTitle, e.FixStatus, e.FixSummary, e.FixDriver = fj.Title, fj.Status, fj.Summary, fj.Driver
+			if t, err := time.Parse(time.RFC3339, fj.FinishedAt); err == nil {
+				fixEnded = t
+			}
 		}
 		for _, w := range rec.Waiters {
 			if w.Deadline.After(e.Deadline) {
@@ -63,6 +67,12 @@ func List(store *agentjob.Store, resolved int) (open, done []Entry, err error) {
 			if o.At.After(e.ResolvedAt) {
 				e.ResolvedAt = o.At
 			}
+		}
+		// A fix that ended with nothing parked on it (a deploy-apply report,
+		// a source settled elsewhere) leaves no outcome: the fix job's own
+		// end time is when the entry resolved, not the report's creation.
+		if len(rec.Outcomes) == 0 && fixEnded.After(e.ResolvedAt) {
+			e.ResolvedAt = fixEnded
 		}
 		done = append(done, e)
 	}

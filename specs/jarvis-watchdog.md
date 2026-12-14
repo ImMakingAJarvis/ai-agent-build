@@ -1,7 +1,7 @@
 ---
 id: jarvis-watchdog
 name: Watchdog
-summary: Host failsafe — restarts a dead brain, iGPU, broker or worker, watches agent.log for round deaths, escalates to Discord.
+summary: Host failsafe — restarts a dead brain, iGPU, broker or worker, watches agent.log for round deaths, escalates to Discord. Covers 4 containers + agent-run; the other ~38 containers rely on Docker restart policies only (see Coverage).
 group: agent
 kind: host-service
 status: active
@@ -38,6 +38,43 @@ conflicts instead of auto-healing them.
 - `jarvis-watchdog --once | status | maintain <dur> | maintain off`
 - Maintenance window: a TTL during which brain restarts are skipped; it
   re-arms the brain when it expires.
+
+## Coverage
+
+What the watchdog protects (checked every pass, auto-healed under the
+hourly restart cap, then escalated):
+
+| Target | Probe | Action |
+|---|---|---|
+| brain | HTTP `:11434/health` + container `jarvis-engine` | start/restart (10 min grace when running-but-not-serving) |
+| iGPU helper | HTTP `:11435/health` + container `jarvis-engine-igpu` | `docker restart` |
+| engine container | `jarvis-engine` state + docker-network attachment | compose start; zombie (up, no network) escalates only |
+| rabbitmq | container `jarvis-rabbitmq` | `docker start` + verify; dets-corruption pointer on repeat |
+| worker | container `jarvis-worker` | `docker start`, only after the broker is back |
+| agent-run | unit state — **only** `failed` | reset-failed + start; intentional stops left alone |
+| agent.log | ECONNREFUSED / api_error round deaths | probes brain, restarts if down, notifies |
+
+**Not covered**: every other compose container (~38 of 42 running as of
+2026-12-14: dashboard, voice, switchboard, memory, plane-sync, sched-tick/
+audit, review workers, chat, token-ledger, livekit, redis, kafka, the
+capability workers, grafana, prometheus, exporters, jellyfin, …) and the
+other systemd units (plane-bridge, task-runner). What notices a silent
+death there today:
+
+- Docker's own restart policy — every running container is
+  `always`/`unless-stopped`, so an exited container is restarted, but a
+  crash loop is silent (backoff, no notify) and a running-but-hung
+  service is invisible: only `jarvis-engine` and `jarvis-sim-racetrack`
+  carry a HEALTHCHECK.
+- Prometheus scrapes node/GPU/broker/engine metrics but has **no rule
+  files and no alerting** (and no cadvisor), so container state never
+  becomes an alert.
+- `jarvis-stack-status` and the dashboard `/map` are human-read
+  information, not alarms — nothing pages on them.
+
+A bounded extension (generic container sweep + Discord escalation) is
+proposed in the improve backlog (`watchdog-container-coverage`); until
+then this table is the coverage boundary.
 
 ## Configuration
 
