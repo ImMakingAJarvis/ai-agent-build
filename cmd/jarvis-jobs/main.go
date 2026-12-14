@@ -100,6 +100,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/errq"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/kanban"
@@ -247,11 +248,11 @@ func main() {
 				store.Ingest(j.Spec)
 			}
 		}
-		if *lane != "" && *lane != laneCloud {
-			die("bad -lane %q (only cloud, or empty for agent-run)", *lane)
+		if *lane != "" && *lane != laneCloud && *lane != laneLocal {
+			die("bad -lane %q (only cloud or local, or empty for agent-run)", *lane)
 		}
-		if *worker != 0 && *lane != laneCloud {
-			die("bad -worker %d: only the cloud lane has multiple workers", *worker)
+		if *worker != 0 && *lane != laneCloud && *lane != laneLocal {
+			die("bad -worker %d: only the cloud or local lane has multiple workers", *worker)
 		}
 		if *worker < 0 || *worker > 6 {
 			die("bad -worker %d (1..6, or 0 for a single-worker lane)", *worker)
@@ -835,12 +836,29 @@ func cmdWorkers(store *agentjob.Store, args []string) error {
 			nStr = args[i]
 		}
 	}
-	if lane != "" && lane != laneCloud {
-		return fmt.Errorf("workers: only the cloud lane supports multiple workers (got %q)", lane)
+	if lane != "" && lane != laneCloud && lane != laneLocal {
+		return fmt.Errorf("workers: lane must be local or cloud (got %q)", lane)
+	}
+
+	// The local lane's cap is the engine's build slots (card lw-4).
+	maxSlots := 0
+	if lane == "" || lane == laneLocal {
+		if p := brainSlotPool(); p.OK {
+			maxSlots = p.Total
+		}
 	}
 
 	// No argument: show current count.
 	if nStr == "" {
+		if lane == laneLocal {
+			n, err := store.LocalWorkers(maxSlots)
+			if err != nil {
+				return err
+			}
+			rounds, _ := store.LocalRounds()
+			fmt.Printf("local_workers: %d (cap %d, build slots %d, %d local round(s) running)\n", n, maxSlots, maxSlots, len(rounds))
+			return nil
+		}
 		n, err := store.CloudWorkers()
 		if err != nil {
 			return err
@@ -852,13 +870,31 @@ func cmdWorkers(store *agentjob.Store, args []string) error {
 	// Argument: set the count.
 	n, err := strconv.Atoi(nStr)
 	if err != nil {
-		return fmt.Errorf("workers: invalid count %q (must be 1..6)", nStr)
+		return fmt.Errorf("workers: invalid count %q", nStr)
+	}
+	if lane == laneLocal {
+		if err := store.SetLocalWorkers(n, maxSlots); err != nil {
+			return err
+		}
+		fmt.Printf("local_workers set: %d (lowers never stop a running round)\n", n)
+		return nil
 	}
 	if err := store.SetCloudWorkers(n); err != nil {
 		return err
 	}
 	fmt.Printf("cloud_workers set: %d\n", n)
 	return nil
+}
+
+// brainSlotPool is the brain-slot pool as resourced sees it right now
+// (card lw-4): the count of engine build slots and how many a round
+// holds. OK is false when resourced has no pool — then the cap is the
+// hard max and no lease is taken.
+func brainSlotPool() brainlease.PoolState {
+	c := &brainlease.Client{}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return c.Pool(ctx)
 }
 
 func runner(store *agentjob.Store) *agentjob.Runner { return runnerFor(store, "", 0) }
@@ -873,7 +909,8 @@ func runnerFor(store *agentjob.Store, lane string, worker int) *agentjob.Runner 
 	if err != nil {
 		die("history: %v", err)
 	}
-	r := &agentjob.Runner{Store: store, History: h, Lane: lane, Worker: worker}
+	r := &agentjob.Runner{Store: store, History: h, Lane: lane, Worker: worker,
+		Leases: &brainlease.Client{}}
 	// Error queue (eq-3): a failed round files a report and waits for its
 	// fix; a finished error-fix job wakes its waiters.
 	r.OnEnd = errq.NewReporter(store).JobEnded
@@ -942,6 +979,12 @@ func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
 // job (a needs-brain bench or gate has the 4090 to itself). "cloud"
 // takes only sonnet/opus jobs, and holds a needs-brain one while a local
 // round is running — it stays ready and runs once the brain is free.
+//
+// The local lane also gates on parallelism (card lw-4): a job is only
+// handed out when fewer than local_workers local rounds are running AND
+// resourced has a build slot free for it. The count and the free slot are
+// checked once per poll (fail-open when resourced has no pool); the lease
+// itself is taken by the runner when the round starts, not here.
 func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error) {
 	exclude := map[string]bool{}
 	// Back-off clears (plan pq-2): a resource that is available again
@@ -966,6 +1009,12 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 			fmt.Fprintf(os.Stderr, "jarvis-jobs: resource back — cleared %d backed-off job(s)\n", n)
 		}
 	}
+	// Local-lane caps (card lw-4), checked once per poll: recover any lease
+	// a crashed round left out, then ask whether another round may start.
+	// (Photo-tagged jobs run as code in the swap window — they take no build
+	// slot and are not a "local round" for the cap, so the cap does not
+	// gate them.)
+	capChecked := false
 	for {
 		j, err := store.NextExcluding(exclude)
 		if err != nil || j == nil {
@@ -1014,6 +1063,17 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 				exclude[j.ID] = true
 				continue
 			}
+			// Build-slot cap (card lw-4): only when the candidate is an
+			// actual brain round (driver local, not photo code — photos
+			// already returned above). The check runs once per poll.
+			if !capChecked {
+				capChecked = true
+				recoverStaleLeases(store)
+				if ok, msg := localLaneFree(store); !ok {
+					fmt.Fprintf(os.Stderr, "jarvis-jobs: %s\n", msg)
+					return nil, nil
+				}
+			}
 		}
 		if lane == laneCloud && j.HasTag(agentjob.TagNeedsBrain) {
 			if busy := otherBrainUse(store, j.ID); busy != "" {
@@ -1046,6 +1106,62 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 		backoff(store, j.ID, agentjob.BackoffEngineDown+":"+d)
 		exclude[j.ID] = true
 	}
+}
+
+// recoverStaleLeases releases the build-slot leases of rounds whose owner
+// process died (card lw-4): the same dead-owner rule a claim follows. A
+// crashed round must not keep a build slot for the rest of the boot.
+func recoverStaleLeases(store *agentjob.Store) {
+	stale, err := store.StaleLeases()
+	if err != nil || len(stale) == 0 {
+		return
+	}
+	c := &brainlease.Client{}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, j := range stale {
+		leaseID := j.BrainLease
+		if err := c.Release(ctx, leaseID); err != nil {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: cannot release stale lease %s of %s: %v (it stays out until resourced restarts)\n", leaseID, j.ID, err)
+			continue
+		}
+		if err := store.ClearBrainLease(j.ID); err != nil {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: clear stale lease record of %s: %v\n", j.ID, err)
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "jarvis-jobs: released stale build-slot lease of %s (owner gone)\n", j.ID)
+	}
+}
+
+// localLaneFree reports whether the local lane may hand out another job
+// (card lw-4): fewer than local_workers local rounds running, AND a build
+// slot free at resourced. It fails open — when resourced has no pool
+// (broker down, no runtime config) the worker count is the only cap and
+// the runner takes no lease.
+func localLaneFree(store *agentjob.Store) (bool, string) {
+	rounds, err := store.LocalRounds()
+	if err != nil {
+		return true, ""
+	}
+	c := &brainlease.Client{}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	pool := c.Pool(ctx)
+	maxSlots := 0
+	if pool.OK {
+		maxSlots = pool.Total
+	}
+	cap, err := store.LocalWorkers(maxSlots)
+	if err != nil {
+		return true, ""
+	}
+	if len(rounds) >= cap {
+		return false, fmt.Sprintf("local lane full: %d local round(s) running (local_workers=%d) — nothing new until one finishes", len(rounds), cap)
+	}
+	if pool.OK && pool.Free() <= 0 {
+		return false, fmt.Sprintf("local lane full: all %d build slots are leased — waiting for a round to finish", pool.Total)
+	}
+	return true, ""
 }
 
 // backoff marks a resource skip on the job (plan pq-2): not_before = now +
@@ -1336,6 +1452,15 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 		line := fmt.Sprintf("%-10s %-40s %-10s %s %s", j.Status, j.ID, j.Owner, j.Title, j.PRURL)
 		if j.Status == agentjob.Parked && j.DepBlock != "" {
 			line += "  [dep-blocked: " + j.DepBlock + "]"
+		}
+		// A local round's engine slot (card lw-4): which of the build
+		// slots it drew, and how many rounds were running beside it.
+		if j.Slot != nil {
+			line += fmt.Sprintf("  [slot %d", *j.Slot)
+			if j.RoundsAtStart > 0 {
+				line += fmt.Sprintf(", %d round(s) at start", j.RoundsAtStart)
+			}
+			line += "]"
 		}
 		fmt.Fprintln(w, line)
 	}

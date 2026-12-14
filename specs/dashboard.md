@@ -133,8 +133,21 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   every `htmx:afterSwap`, so paged-in rows are local too). The table also
   has an Owner column (mu-3): the job's user, `nathan` when the record
   carries no owner (read-time fallback, same rule as the job store).
+- The queue page carries the **Local workers** switch (card lw-5): one
+  button per worker count up to the build-slot count, the running-round
+  count and the free build slots, `POST /api/local-workers` on click,
+  and below it the **Local throughput** panel
+  (`/html/local-throughput`, refreshed every 30 s).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
-  grouped by effective driver), `/api/queue*`, `/api/queue/plan` (pq-3,
+  grouped by effective driver),
+  `/api/local-workers` `GET|POST` (card lw-4: the `local_workers`
+  setting, the engine's build slots, running local rounds, free/leased
+  build slots from resourced; `POST {"workers": N}` sets the setting —
+  clamped 1..build slots, never stops a running round),
+  `/api/local-throughput` + `/html/local-throughput` (card lw-5: the last
+  24 h of local rounds — wall time, tokens, decode tok/s from the brain's
+  `/metrics`, slot, concurrency — the hourly buckets, and the 1-worker vs
+  2-worker summary row; read-only), `/api/queue*`, `/api/queue/plan` (pq-3,
   read-only: `running` = every claimed/running job with lane, worker,
   driver and start time, oldest first; `runnable` = `agentjob.Store.
   PlanReady` in picker order, minus needs-brain jobs (the brain hold and

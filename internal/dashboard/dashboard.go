@@ -400,18 +400,9 @@ func New() *Server {
 	redisClient := connectRedis()
 
 	// Pre-compile templates once at startup.
-	funcMap := template.FuncMap{
-		"statusClass":    StatusClass,
-		"formatDuration": FormatDuration,
-		"formatCost":     FormatCost,
-		"formatKwh":      FormatKwh,
-		"divCost":        DivCost,
-		"waitStatus":     waitStatus,
-		"slotRuntime":    SlotRuntime,
-		"jobPath":        JobPath,
-		"divGB":          DivGB,
-		"minus":          minusInt,
-	}
+	// One shared function map (joblog.go) so a template that parses the
+	// whole set — server start or a test — sees the same functions.
+	funcMap := jobLogFuncs()
 	tmpl, err := template.New("").Funcs(funcMap).ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dashboard: template parse error: %v\n", err)
@@ -597,6 +588,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/cloud-workers", s.handleCloudWorkers)
 	mux.HandleFunc("GET /api/workers", s.handleWorkers)
 	mux.HandleFunc("GET /html/workers", s.handleWorkersHTML)
+	mux.HandleFunc("GET /api/local-workers", s.handleLocalWorkers)
+	mux.HandleFunc("POST /api/local-workers", s.handleLocalWorkersPost)
+	mux.HandleFunc("GET /api/local-throughput", s.handleLocalThroughput)
+	mux.HandleFunc("GET /html/local-throughput", s.handleLocalThroughputHTML)
 	// Reorder and band-order act on the whole queue (they must account
 	// for every ready job) — owner only; a member sees a filtered queue
 	// and cannot reorder what it cannot show.
