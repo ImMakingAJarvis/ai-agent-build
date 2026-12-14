@@ -41,7 +41,7 @@ func main() {
 	)
 	flag.Parse()
 
-	goal, err := goalFrom(*jobID, *promptFile, flag.Args())
+	goal, checks, err := goalFrom(*jobID, *promptFile, flag.Args())
 	if err != nil {
 		fatal(err)
 	}
@@ -71,6 +71,7 @@ func main() {
 
 	a := superagent.New(superagent.NewOllamaModel(*engine, *model), tools)
 	a.Log = os.Stdout
+	a.Checks = checks
 	if *maxSteps > 0 {
 		a.MaxSteps = *maxSteps
 	}
@@ -107,28 +108,30 @@ func main() {
 
 // goalFrom resolves the goal: --job wins, then --prompt-file, then the
 // positional argument(s).
-func goalFrom(jobID, promptFile string, args []string) (string, error) {
+// For --job it also returns the job's runnable acceptance commands, which
+// the verifier runs itself.
+func goalFrom(jobID, promptFile string, args []string) (string, []string, error) {
 	switch {
 	case jobID != "":
 		st, err := agentjob.Open(agentjob.DataDir())
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		j, err := st.Get(jobID)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		return j.Title + "\n\n" + j.Instructions, nil
+		return j.Title + "\n\n" + j.Instructions, agentjob.AcceptanceCommands(j.Acceptance), nil
 	case promptFile != "":
 		b, err := os.ReadFile(promptFile)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		return string(b), nil
+		return string(b), nil, nil
 	case len(args) > 0:
-		return strings.Join(args, " "), nil
+		return strings.Join(args, " "), nil, nil
 	default:
-		return "", fmt.Errorf("usage: superagent [goal...] | --job <id> | --prompt-file <file>")
+		return "", nil, fmt.Errorf("usage: superagent [goal...] | --job <id> | --prompt-file <file>")
 	}
 }
 

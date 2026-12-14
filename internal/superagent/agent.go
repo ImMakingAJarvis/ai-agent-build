@@ -20,6 +20,12 @@ type Agent struct {
 	MaxTurns   int           // model calls per step (default 8)
 	Replans    int           // replans allowed (default 2)
 	RunTimeout time.Duration // whole-run deadline (default 30m)
+
+	// Checks are acceptance commands (agentjob.AcceptanceCommands of the
+	// job's check) the verifier runs itself through the shell tool, under
+	// the Guard, before it judges the goal. A failing check means not done,
+	// whatever the model claimed.
+	Checks []string
 }
 
 // New returns an Agent with the defaults above.
@@ -97,8 +103,37 @@ func (a *Agent) Run(ctx context.Context, goal string) (*Result, error) {
 		}
 		switch outcome.kind {
 		case kindFinish:
-			res.OK = outcome.ok
-			res.Summary = outcome.note
+			if !outcome.ok {
+				res.OK = false
+				res.Summary = outcome.note
+				res.Duration = time.Since(start)
+				a.log("result: %s — %s", resultWord(res.OK), res.Summary)
+				return res, nil
+			}
+			// A claimed success is checked, not trusted: the verifier runs
+			// the checks and judges the evidence. A rejection becomes a
+			// replan while the budget lasts.
+			notes := append(append([]string{}, res.StepNotes...), "finish: "+outcome.note)
+			ok, summary, turns, err := a.verify(ctx, goal, plan, notes)
+			res.Turns += turns
+			if err != nil {
+				return res, err
+			}
+			if !ok && replansLeft > 0 {
+				replansLeft--
+				a.log("  finish rejected by the verifier: %s", summary)
+				np, err := a.plan(ctx, goal, res.StepNotes, "the verifier rejected the finish: "+summary)
+				if err != nil {
+					return res, fmt.Errorf("replan: %w", err)
+				}
+				plan = np
+				res.Plan = np
+				i = -1
+				a.log("new plan (%d steps): %s", len(plan.Steps), strings.ReplaceAll(plan.String(), "\n", " | "))
+				continue
+			}
+			res.OK = ok
+			res.Summary = summary
 			res.Duration = time.Since(start)
 			a.log("result: %s — %s", resultWord(res.OK), res.Summary)
 			return res, nil
@@ -305,6 +340,13 @@ func (a *Agent) verify(ctx context.Context, goal string, plan Plan, notes []stri
 	for i, n := range notes {
 		fmt.Fprintf(&user, "%d. %s\n", i+1, n)
 	}
+	checksOK, checkReport := a.runChecks(ctx)
+	if checkReport != "" {
+		user.WriteString("\nAcceptance commands the verifier ran itself (these are facts, not claims):\n" + checkReport)
+	}
+	if !checksOK {
+		return false, "acceptance check failed: " + firstFailLine(checkReport), 0, nil
+	}
 	sys := `You are the verifier of an autonomous agent. Decide whether the goal is actually achieved, from the evidence below. Be strict: if the evidence does not show the done criteria holding, say no.
 
 Reply with ONLY a JSON object — no markdown, no code fences:
@@ -387,4 +429,44 @@ func shortArg(a Action) string {
 	default:
 		return ""
 	}
+}
+
+// runChecks runs a.Checks with the shell tool (Guard applies) and reports
+// whether all passed, with a short report. No checks → true, "".
+func (a *Agent) runChecks(ctx context.Context) (bool, string) {
+	if len(a.Checks) == 0 || a.Tools == nil {
+		return true, ""
+	}
+	all := true
+	var b strings.Builder
+	for _, c := range a.Checks {
+		args, _ := json.Marshal(map[string]any{"cmd": c, "timeout": 600})
+		out, err := a.Tools.Run(ctx, Action{Tool: "shell", Args: args})
+		failed := err != nil || strings.HasPrefix(out, "exit ") ||
+			strings.HasPrefix(out, "TIMED OUT") || strings.HasPrefix(out, "BLOCKED")
+		word := "PASS"
+		if failed {
+			word, all = "FAIL", false
+			if err != nil {
+				out = err.Error()
+			}
+		}
+		fmt.Fprintf(&b, "$ %s → %s\n", c, word)
+		if failed {
+			b.WriteString(truncate(out, 1500) + "\n")
+		}
+		a.log("  check %s: %s", word, c)
+	}
+	return all, b.String()
+}
+
+// firstFailLine returns the first FAIL line of a check report, or its first line.
+func firstFailLine(report string) string {
+	for _, l := range strings.Split(report, "\n") {
+		if strings.HasSuffix(l, "FAIL") {
+			return strings.TrimPrefix(l, "$ ")
+		}
+	}
+	l, _, _ := strings.Cut(report, "\n")
+	return l
 }

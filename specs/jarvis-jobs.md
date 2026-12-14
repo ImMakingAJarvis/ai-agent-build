@@ -85,6 +85,17 @@ into memory.
   (run.go `defaultCommand`; fixes the iGPU "Prompt is too long" stall, job
   `chat-1795017563-20e9`).
 
+- **Finish gate** (`internal/agentjob/acceptance.go`, 2026-12-14): a
+  round that ends done must pass the runnable part of `Spec.Acceptance`
+  (inline `code` spans starting with go test/vet/build, gofmt -l,
+  python3 -m py_compile, python3 scripts/test_, bash -n, shellcheck,
+  node --check, test -s/-f/-x/-d; never curl or other live steps) in the
+  job's worktree, after `go build ./...` when Go files changed. The report
+  is `acceptance.txt` in the job dir. A failure requeues the job
+  (`gate_fails` +1, the next prompt starts with the failed check); the
+  `MaxGateFails` (2nd) failure fails it. No runnable check or no worktree:
+  not run. Every round's prompt lists the commands (ACCEPTANCE GATE).
+
 ## Data
 
 - `~/.local/share/jarvis/jobs/<id>/` — job.json (includes `owner`,

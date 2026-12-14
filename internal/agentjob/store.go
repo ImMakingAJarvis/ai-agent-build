@@ -381,6 +381,12 @@ type State struct {
 	// lane (agent-run, or cloud with cloud_workers=1).
 	Worker int `json:"worker,omitempty"`
 
+	// GateFails counts the finish gate's failed acceptance runs in a row
+	// (acceptance.go): the round said done, the check did not pass, and
+	// the job went back to ready. At MaxGateFails the job is failed. A
+	// passing gate resets it.
+	GateFails int `json:"gate_fails,omitempty"`
+
 	// ELR M1.2a — runtime fields. All optional: a state file written before
 	// they existed loads with them zero.
 	WaitReason string       `json:"wait_reason,omitempty"` // one of the Wait* constants
@@ -1166,8 +1172,10 @@ func (s *Store) Claim(id, round, driver string, worker int) (Job, error) {
 	if j.Status != Ready {
 		return j, fmt.Errorf("job %s is %s, not ready", id, j.Status)
 	}
+	// GateFails survives the claim: it counts failed finish gates across
+	// rounds (acceptance.go), so the next round sees how many are left.
 	j.State = State{Status: Claimed, RanWith: driver, Round: round, PID: os.Getpid(),
-		ClaimedAt: time.Now().UTC().Format(time.RFC3339), Worker: worker}
+		ClaimedAt: time.Now().UTC().Format(time.RFC3339), Worker: worker, GateFails: j.GateFails}
 	if err := s.setState(id, j.State); err != nil {
 		return j, err
 	}

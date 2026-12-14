@@ -54,6 +54,9 @@ type Runner struct {
 	// PRLookup finds a PR URL for a branch when the output has none. The
 	// default asks gh. Return "" if there is none.
 	PRLookup func(branch string) string
+	// CheckRunner runs one acceptance command for the finish gate
+	// (acceptance.go); nil runs it with bash in the worktree.
+	CheckRunner CheckRunner
 	// OnEnd, if set, is called once a round has settled a job in a
 	// terminal status (done or failed) with the tail of the round's
 	// output. The error queue hangs here (internal/errq: a failed job
@@ -566,6 +569,7 @@ func (r *Runner) Prompt(j Job, driver, note string) string {
 		b.WriteString(fixNowResumeBlock(fc))
 	}
 	b.WriteString(j.Instructions)
+	b.WriteString(r.acceptancePromptBlock(j))
 	if note != "" {
 		fmt.Fprintf(&b, "\n\nInstructions from me for this round (they take priority): %s\n", note)
 	}
@@ -1201,6 +1205,28 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 			photoFailed = true
 		}
 	}
+	// The finish gate: a round that ended done must pass the runnable
+	// part of its acceptance check (acceptance.go). A failure requeues the
+	// job with the report, or fails it after MaxGateFails.
+	var gateErr, gateRequeued error
+	if j.Status == Done && len(j.Acceptance) > 0 {
+		g := RunAcceptance(context.Background(), treeDir, j.Acceptance, r.CheckRunner)
+		r.Store.WriteFile(id, AcceptanceFile, []byte(g.Report))
+		switch {
+		case g.Passed:
+			j.GateFails = 0
+		case j.GateFails+1 >= MaxGateFails:
+			j.GateFails++
+			j.Status = Failed
+			j.Error = fmt.Sprintf("acceptance check failed %d times (last: %s); see %s", j.GateFails, g.Failed, AcceptanceFile)
+			gateErr = errors.New(j.Error)
+		default:
+			j.GateFails++
+			j.Status, j.Error, j.FinishedAt = Ready, "", ""
+			j.Summary = fmt.Sprintf("acceptance check failed (%s); requeued (%d of %d) — ", g.Failed, j.GateFails, MaxGateFails) + j.Summary
+			gateRequeued = fmt.Errorf("acceptance check failed (%s); requeued", g.Failed)
+		}
+	}
 	if err := r.Store.SetStatus(id, j.State); err != nil {
 		return j, err
 	}
@@ -1222,11 +1248,15 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 		}
 		rec.PRURL, rec.Summary = pr, j.Summary
 		rec.Kwh, rec.PowerCost = j.Kwh, j.PowerCost
-		if runErr != nil || photoFailed {
+		if runErr != nil || photoFailed || gateErr != nil || gateRequeued != nil {
 			failErr := runErr
 			switch {
 			case photoFailed:
 				failErr = errors.New(j.Error)
+			case gateErr != nil:
+				failErr = gateErr
+			case gateRequeued != nil:
+				failErr = gateRequeued
 			case restarted:
 				failErr = errors.New("restarted by owner")
 			case cur.Status == Parked:
@@ -1243,6 +1273,9 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	// (the agent-run loop would otherwise notify a done that never happened).
 	if photoFailed {
 		return j, errors.New(j.Error)
+	}
+	if gateErr != nil {
+		return j, gateErr
 	}
 	return j, runErr
 }
