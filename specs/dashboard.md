@@ -120,6 +120,18 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   (per-topic record table, click-through to the payload), `/html/workers`
   (the Workers panel — one row per driver, refreshed every 15 s), the
   job sections.
+- The machine section's "Waiting jobs" card (2026-12-13, backlog
+  `stale-waiting-jobs`) lists **every** job in the `waiting` status — any
+  driver, not only the brain's — oldest wait first, capped at
+  `waitingPanelMax` (12) rows plus an "… and N more" count row. Each row
+  carries the wait age, the deadline left, the wait reason and the driver.
+  The age is `State.WaitingSince` when the park path set it; several do not
+  (the loop driver's child / approval / operation waits set neither it nor a
+  deadline), so the row falls back to `State.ClaimedAt` — the time the round
+  that parked it was claimed — and marks the figure approximate with a
+  leading `~`. A wait older than `waitStaleAfter` (48 h) is flagged
+  `meas-stale` and sorts ahead of the rest. The card only *shows* age;
+  nothing nudges or expires a wait — that rule is proposed separately.
 - Job pages (2026-12-12, backlog `jobs-page`): the Recent Jobs section
   carries a counts strip — the agent job store's live tally (`JobCounts`,
   `internal/dashboard/pages.go`: ready / running / waiting / held / failed /
