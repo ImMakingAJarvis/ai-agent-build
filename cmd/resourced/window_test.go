@@ -574,7 +574,7 @@ func TestAcquireForGame(t *testing.T) {
 	swap := &fakeSwap{}
 	pub := &fakePub{}
 	wc := newTestWindowController(t, swap, &world{}, pub)
-	if err := wc.AcquireForGame(ctx, "steam game active (steam-game)"); err != nil {
+	if err := wc.AcquireForGame(ctx, "steam game active (steam-game)", "nathan"); err != nil {
 		t.Fatalf("AcquireForGame: %v", err)
 	}
 	if swap.openGameCalls != 1 || !swap.open || len(swap.forCaps) != 1 || swap.forCaps[0] != "game" {
@@ -590,7 +590,7 @@ func TestAcquireForGame(t *testing.T) {
 
 	// Steady state: open for the game, brain down → no new call, no event.
 	wc.brainUp = func(context.Context) bool { return false }
-	if err := wc.AcquireForGame(ctx, "steam game active (keepalive)"); err != nil {
+	if err := wc.AcquireForGame(ctx, "steam game active (keepalive)", "nathan"); err != nil {
 		t.Fatalf("steady state: %v", err)
 	}
 	if swap.openGameCalls != 1 || len(pub.keys()) != 1 {
@@ -602,7 +602,7 @@ func TestAcquireForGame(t *testing.T) {
 	swap2.openAsPhoto()
 	pub2 := &fakePub{}
 	wc2 := newTestWindowController(t, swap2, &world{}, pub2)
-	if err := wc2.AcquireForGame(ctx, "steam game active (steam-game)"); err != nil {
+	if err := wc2.AcquireForGame(ctx, "steam game active (steam-game)", "nathan"); err != nil {
 		t.Fatalf("convert: %v", err)
 	}
 	if swap2.openGameCalls != 1 || !swap2.open || len(swap2.forCaps) != 1 || swap2.forCaps[0] != "game" {
@@ -614,7 +614,7 @@ func TestAcquireForGame(t *testing.T) {
 	swap3 := &fakeSwap{failOpenGame: errors.New("round running")}
 	pub3 := &fakePub{}
 	wc3 := newTestWindowController(t, swap3, &world{}, pub3)
-	if err := wc3.AcquireForGame(ctx, "steam game active (steam-game)"); err == nil {
+	if err := wc3.AcquireForGame(ctx, "steam game active (steam-game)", "nathan"); err == nil {
 		t.Fatal("a failed jarvis-swap must return its error")
 	}
 	if got := pub3.keys(); len(got) != 0 {
@@ -822,18 +822,20 @@ func TestVoicePreemptsCapabilityWindow(t *testing.T) {
 func TestGameStartEndsCall(t *testing.T) {
 	ctx := context.Background()
 
-	newCase := func(callHangsUp bool) (*fakeSwap, *windowController, *world, *fakePub, *[]string) {
+	newCase := func(callHangsUp bool) (*fakeSwap, *windowController, *world, *fakePub, *[]string, *[]string) {
 		swap := &fakeSwap{}
 		swap.openAsVoice()
 		pub := &fakePub{}
 		w := &world{}
 		var asked []string
+		var notices []string
 		wc := newTestWindowController(t, swap, w, pub) // wires the in-memory ledger
 		_, _ = w.ledger.SetVoiceLease(17500, "nathan") // the call's GPU lease
 		wc.callEndGrace = 3 * time.Second
 		wc.callEndPoll = 10 * time.Millisecond
-		wc.endCall = func(context.Context, string) error {
+		wc.endCall = func(_ context.Context, _, notice string) error {
 			asked = append(asked, "goodbye")
+			notices = append(notices, notice)
 			if callHangsUp {
 				// The voice service says its goodbye, hangs up, and
 				// releases the window (DELETE /window/voice).
@@ -841,16 +843,21 @@ func TestGameStartEndsCall(t *testing.T) {
 			}
 			return nil
 		}
-		return swap, wc, w, pub, &asked
+		return swap, wc, w, pub, &asked, &notices
 	}
 
 	// A call that answers the handoff: goodbye first, window gone, game in.
-	swap, wc, w, _, asked := newCase(true)
-	if err := wc.AcquireForGame(ctx, "steam game started"); err != nil {
+	swap, wc, w, _, asked, notices := newCase(true)
+	if err := wc.AcquireForGame(ctx, "steam game started", "nathan"); err != nil {
 		t.Fatalf("AcquireForGame during a call: %v", err)
 	}
 	if len(*asked) != 1 {
 		t.Fatalf("endCall called %d times, want 1 (the goodbye handoff)", len(*asked))
+	}
+	// mu-8: the notice names the game's owner (the display hook is not
+	// wired in tests, so the id itself).
+	if len(*notices) != 1 || (*notices)[0] != "nathan started a game; your call ended" {
+		t.Fatalf("notice = %v, want the game owner's goodbye line", *notices)
 	}
 	if leases := w.ledger.ActiveLeases(); len(leases) != 0 {
 		t.Fatalf("leases = %+v, want the call's GPU lease gone", leases)
@@ -867,7 +874,7 @@ func TestGameStartEndsCall(t *testing.T) {
 	wc2 := newTestWindowController(t, swap2, w2, pub2)
 	wc2.callEndGrace = 50 * time.Millisecond
 	wc2.callEndPoll = 10 * time.Millisecond
-	if err := wc2.AcquireForGame(ctx, "steam game started"); err != nil {
+	if err := wc2.AcquireForGame(ctx, "steam game started", "nathan"); err != nil {
 		t.Fatalf("a stubborn call must not stop the game: %v", err)
 	}
 	if swap2.openGameCalls != 1 || !swap2.open || swap2.forCaps[0] != "game" {

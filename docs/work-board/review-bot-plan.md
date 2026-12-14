@@ -1,492 +1,816 @@
-# Automatic PR review bot: second GitHub App, posted reviews, fix loop (RVB)
+# The PR review bot (RB): a second GitHub App, a verdict, and a loop
 
 Nathan (voice, 2026-12-13): when a PR in `ImMakingAJarvis/ai-agent-build`
-is opened as a non-draft or marked "ready for review", and the feature
-is switched on, a Sonnet reviewer reviews it. Drafts and PRs still
-being worked on are skipped.
+is opened as a non-draft or marked "ready for review", and the feature is
+switched on, a Sonnet reviewer reviews it. Drafts and PRs still being
+worked on are skipped. A reviewer that asks for changes wakes the PR's
+author to fix them; the reviewer looks again; three rounds and it is over
+to Nathan.
 
-Decisions from the call:
-- **A second identity.** A separate GitHub App ("review bot") posts the
-  review, because GitHub does not let a PR's author approve its own PR.
-  Apps cannot be requested as reviewers; the review is posted through
-  the API. Nathan creates and installs the App himself; no secrets in
-  the repo.
-- **Safety.** Act only on PRs authored by Nathan or our own bot; never
-  forks, never drafts. The reviewer reads and comments only: no push,
-  no code from the PR executed by the bot's own logic.
-- **Loop.** "Changes requested" wakes the PR's original worker to fix;
-  the reviewer looks again. Cap 3 rounds, then hand over to Nathan.
-- **On/off and the reviewer model** are settings on `/settings`.
+**This is not a new system.** `docs/work-board/plugins-plan.md` (PLG,
+merged 2026-12-13, epic **PLG**) already designed the plugin host and
+already named this bot as its first plugin:
 
-Epic: **RVB-1**, Plane project "PR review bot". Written against
-origin/main `2cd2b7f` (2026-12-14). Every card is for the local
-implementer (qwen4) and ends with a runnable check.
+- **plg-12** writes the trigger — `internal/plugins/reviewbot`, the
+  manifest, the filters (draft, fork, author, label, repo), the
+  per-head-SHA dedupe, and the call to the existing
+  `reviewrequest.RequestReview`.
+- **plg-9** makes github-bridge's events persistent and adds
+  `internal/githubevent.Parse`.
+- **plg-3 / plg-7** put the switch and the plugin's own settings on
+  `/settings`, generated from the manifest — no hand-written HTML.
+- **plg-5** is the host, `plugind`.
+- **plg-11** moves review-sweep's merge listener next to it.
 
-## This plan extends the plugins plan; it does not redesign it
+PLG says of this plan, in as many words: *"rb-plan-1 … builds the GitHub
+side on top of it: the second GitHub App and Nathan's checklist for it;
+the reviewer posting its review on GitHub; the loop: changes requested →
+wake the author → review again. That plan extends
+`internal/plugins/reviewbot`. It does not add a second trigger or a queue
+of its own."* This plan is that GitHub side. It adds **no service, no
+queue, no exchange and no scheduler**.
 
-`docs/work-board/plugins-plan.md` (epic PLG) already defines:
-- the plugin host `plugind`, the manifest, settings on `/settings`
-  (plg-1 … plg-7);
-- persistent GitHub events and the parser `internal/githubevent`
-  (plg-9), whose `PR` struct already carries `ReviewState` and
-  `Reviewer` for `pull_request_review` events;
-- **plugin `review-bot`** (plg-12): listens on `github.pull_request`,
-  `github.pull_request_review`, `sched.hourly.tick`; settings
-  `reviewer` (sonnet|opus|local, default sonnet), `require_label`,
-  `authors` (default `Nathan219`, `thisappismakingajarvis[bot]`),
-  `max_rounds` (default 3), `repo`; **off by default**. It filters
-  (action, draft, repo, fork, author, label), stops at the round cap
-  with one DM, and calls `reviewrequest.RequestReview`. The review
-  event and the hourly tick are no-ops there: **this plan fills them
-  in** (rvb-6, rvb-7). No second trigger, no new queue.
+Written against origin/main `2cd2b7f` (2026-12-14). Epic: **RB**, Plane
+project "Review bot".
 
-## What exists today (read before building)
+## The frame this fits
 
-- **Review requests**: `internal/reviewrequest` —
-  `(*Service).RequestReview(ctx, pr, branch, reviewer, planeItem, head)`
-  writes/updates the review record and publishes on `review.<reviewer>`.
-- **Review records**: `internal/reviewstate` —
-  `~/.local/share/jarvis/review/pr-<n>.json`, `Record{PR, Branch, Head,
-  AuthorModel, ReviewerModel, Token, AuthorStamp, ReviewerStamp, Rounds,
-  OpenPoints, PlaneItem, Held, TurnPushed, SettledAt, SettledBy}`.
-- **Reviewers**: `cmd/review-worker` in containers `review-sonnet`,
-  `review-opus`, `review-fable` (CPU only, claude CLI against the API).
-  `handle` in `worker.go` cuts a worktree from the bare mirror, runs a
-  gate, then runs claude with `prompt(...)`. **Today's prompt tells the
-  reviewer to comment on Plane and, if it changes code, to commit on the
-  PR branch.** That is the old "turn" protocol (`internal/reviewturn`,
-  `AuthorJob`). The bot mode in this plan is read-and-comment only and
-  must not use it.
-- **Merge settles reviews**: `internal/reviewmerge` (review-sweep's
-  merge listener; plg-11 moves it into plugin `review-settle`).
-- **GitHub auth**: `/usr/local/bin/ghapp-token` (not in the repo) reads
-  `$GHAPP_CONF` (default `~/.config/ghapp`): `env` with `GHAPP_ID`,
-  `GHAPP_ORG`, and `key.pem`; it caches a token in `token.cache`.
-  A second App therefore needs only a second conf dir.
-- **github-bridge** (`specs/github-bridge.md`) publishes every webhook
-  event the App's webhook sends as `github.<event>`. The bot needs the
-  webhook to send **Pull request** and **Pull request review** events.
-- **The job store**: `agentjob.Store.List()`, `Ingest(Spec)` (idempotent
-  on the id), `Spec.Branch` is the branch a job works on.
+Jarvis is an operating system around the AI. One job queue, one
+scheduler, slots on any machine — the 4090 box, the iGPU, the M1 Max,
+more later. Bots take jobs from the queue and run them in whatever slot
+fits. New behaviour arrives as a plugin on the event bus. Nothing gets a
+private queue or a private scheduler.
 
-## Nathan's step (not a card): create and install the review App
+Where this bot sits in that model:
 
-Do this once; cards rvb-4 onward need it for their live checks.
-1. GitHub → org `ImMakingAJarvis` → Settings → Developer settings →
-   GitHub Apps → **New GitHub App**. Name: `jarvis-review-bot` (any
-   free name). Homepage: the repo URL. **Webhook: off** (the main App's
-   webhook already feeds github-bridge).
-2. Repository permissions: **Pull requests: Read and write**,
-   **Contents: Read-only**, **Metadata: Read-only**. Nothing else.
-3. Create, then **Generate a private key** (downloads a `.pem`).
-4. **Install** the App on the org, only on `ai-agent-build`.
-5. On homeai, as the agent user:
-   ```bash
-   mkdir -p ~/.config/ghapp-review && chmod 700 ~/.config/ghapp-review
-   ```
-   Move the `.pem` to `~/.config/ghapp-review/key.pem` (`chmod 600`),
-   and write `~/.config/ghapp-review/env` with
-   `GHAPP_ID=<the App id>` and `GHAPP_ORG=ImMakingAJarvis`.
-6. Check: `GHAPP_CONF=~/.config/ghapp-review ghapp-token | head -c 4`
-   prints `ghs_`.
-7. On the **main** App's settings → Permissions & events → Subscribe to
-   events: tick **Pull request** and **Pull request review** if not
-   already ticked.
+- **It is a plugin, not a service.** The trigger, the loop and the
+  reconcile are the one `review-bot` plugin on `plugind`, on the one
+  `events` exchange. Switching it off at `/settings` changes nothing else
+  about the system.
+- **It holds no slot and runs no model.** A review is a job. The plugin
+  publishes to `review.<model>` through `reviewrequest.RequestReview` —
+  the same call `!review` makes — and the scheduler and the existing
+  review workers do the rest. Adding a machine adds slots; the bot does
+  not change.
+- **The reviewer model is a setting, not a code path.** `reviewer`
+  (`sonnet|opus|local`) is one field on the manifest, routed by the
+  existing `internal/reviewroute` from `config/review.yaml`. Choosing
+  `local` needs no new wiring.
+- **The GitHub App is an adapter's credential, not a new adapter.**
+  github-bridge stays the one webhook intake; the review App gives the
+  system a second *identity* so a review can be posted by someone other
+  than the author.
 
-## Decisions
+**One honest exception, recorded rather than hidden:** the review queues
+(`review.sonnet`, `review.opus`, `review.fable`, `review.local`) are
+pre-existing private queues, and this plan keeps using them. Under the
+frame they should become jobs on the one queue with a `cloud` placement
+(a resourced lease on a CPU slot). That is a migration of the REV build,
+not of this bot, and it is listed under *Follow-ups*. The bot does not
+add a fifth one.
 
-- **Bot mode is a flag on the review request**, not a new worker. The
-  queue message gains `mode: "bot"`. The review worker keeps its old
-  behaviour for other messages.
-- **The reviewer writes a verdict block, the worker posts it.** The
-  model never sees a GitHub token. The worker parses the model's
-  output and posts the review with the review App's token. This keeps
-  "read and comment only" enforceable in code.
-- **Read-only is enforced, not requested.** In bot mode the worktree's
-  push URL is disabled, and after the run the worker checks that the
-  worktree's HEAD is still the PR head and nothing is staged; if not,
-  it throws the changes away and says so in the review.
-- **Who fixes.** "Changes requested" enqueues a fix job on the PR's
-  branch. Its driver is the driver of the job that made the branch
-  (`fix_driver: same`), or `local` when that cannot be found. The
-  setting `fix_driver` (same|local) lets Nathan force local.
-- **Re-review trigger.** After a fix job finishes and pushed (a
-  `synchronize` event on a PR whose last bot verdict is
-  `changes_requested`), the bot requests the next round. Pushes while
-  no fix is pending are ignored (they are the author still working).
-- **Round cap.** `Rounds` counts posted bot reviews. At `max_rounds`
-  the bot stops and DMs Nathan once (plg-12 already does the DM).
-- **Approvals do not merge.** An approved PR gets a DM "PR #n approved
-  by the review bot"; merging stays Nathan's.
+## What exists today
 
-## Cards
+Facts this plan builds on; all read from the tree on 2026-12-14.
+
+**Reviews today are Plane-only.** `cmd/review-worker` cuts a throwaway
+worktree from the bare mirror, runs the `go test`/`go vet` gate, execs
+`claude` with a prompt that says *"Post your review as a comment on the
+Plane item"* (`cmd/review-worker/worker.go:247-257`), and logs the
+output. Nothing is posted to GitHub. A human reads Plane and merges by
+hand.
+
+**The request path is shared and idempotent.**
+`reviewrequest.Service.RequestReview(ctx, pr, branch, reviewer,
+planeItem, head)` saves the record and publishes one message; it returns
+an empty job id when a review at the same head is already in flight
+(`internal/reviewrequest/reviewrequest.go:73-76`). Callers today:
+`!review` (`cmd/jarvis-chat/review.go:136`) and, after plg-12, the
+plugin.
+
+**The record is small and already carries most of what the loop needs.**
+`reviewstate.Record` (`internal/reviewstate/reviewstate.go:18-42`):
+`PR`, `Branch`, `Head`, `AuthorModel`, `ReviewerModel`, `Token`,
+`AuthorStamp`, `ReviewerStamp`, `Rounds`, `OpenPoints`, `PlaneItem`,
+`Held`, `TurnPushed`, `SettledAt`, `SettledBy`. `Rounds` is read by the
+five-minute check (`internal/reviewsweep/next.go:101`: at the cap it
+returns `ActionAskNathan`) but **nothing writes it yet**.
+
+**Waking an author is solved, once.** `internal/reviewmerge` treats a
+merge as the approval: it settles the record and records
+`rev-<pr>-…` as a result on every waiting job whose `WaitOn` names that
+prefix, then wakes them — exactly as a reviewer answer would. The corr
+prefix helper is `reviewmerge.CorrsFor(pr)`. `review-sweep` also
+enqueues `reviewturn.AuthorJob(r)` (`cmd/review-sweep/main.go:79`) when
+the record's token is the author's.
+
+**The guardrails exist and have no callers.** `internal/reviewauto`:
+`CanOpen`/`CanStart` (the open-PR cap under full auto), `Rate`/
+`NeedsReview` (the diff's risk rating, floored by
+`sensitive_paths`), `AddSpend`/`OverCap`/`MonthKey` and the two notice
+texts. `config/review.yaml` already carries `max_rounds: 3`,
+`month_cap_usd: 10`, `max_open_prs: 2`, `max_open_points: 10`,
+`merge_allow: []`, the reviewer table and the sensitive-path list.
+
+**The GitHub identity is one App.** `/usr/local/bin/ghapp-token` mints
+an installation token for `GHAPP_ORG` from `$GHAPP_CONF/env`
+(`GHAPP_ID`, `key.pem`) and caches it in `$GHAPP_CONF/token.cache`.
+`GHAPP_CONF` overrides the directory, so **a second App needs no change
+to that script** — only a second conf directory. The current installation
+(`173893356`) has actions, contents, metadata, workflows,
+agent_secrets, pull_requests.
+
+**The reviewer containers can push.** `docker-compose.yml:580-593`
+mounts `/home/agent/.gitconfig:ro` — whose credential helper shells out
+to `ghapp-token` — and `/home/agent/.config/ghapp:ro`, the main App's
+key. The reviewer's prompt tells it to commit fixes on the PR branch.
+That is exactly what Nathan's safety rule now forbids.
+
+**Repo creation is broken and diagnosed.** `docs/github-access.md`
+("Repo creation — tested 2026-12-12"): the App *declares*
+`repository_creation: write` but the installation was never granted it,
+so `POST /orgs/ImMakingAJarvis/repos` is a 403, and the App is not
+installed on `buildjarvis` at all. The fix is an org-owner re-accept of
+the permission set. Same checklist shape as the second App, so it rides
+along as card rb-9.
+
+## Design
+
+### 1. The second identity: the `jarvis-review-bot` App
+
+GitHub will not let a PR's author approve its own PR, and our own App is
+the author of every PR the agent opens. So the review is posted by a
+**second GitHub App**, and GitHub Apps cannot be *requested* as
+reviewers — the review is posted through the API
+(`POST /repos/{owner}/{repo}/pulls/{number}/reviews`).
+
+The App's permission set is the safety rule, expressed where GitHub
+enforces it rather than in a prompt:
+
+| permission | value | why |
+|---|---|---|
+| Pull requests | **Read and write** | post the review and the comments |
+| Contents | **Read-only** | read the diff; **cannot push** |
+| Metadata | Read-only | mandatory |
+| everything else | **None** | no actions, no secrets, no administration |
+
+Repository selection: **only select repositories** → `ai-agent-build`.
+Webhooks: **off** — github-bridge already receives the repo's events,
+and a second webhook is a second thing to keep true.
+
+Nathan creates and installs the App; the agent never sees a key in the
+repo. The checklist is below and is also card rb-1's deliverable
+(`docs/review-bot-app.md`).
+
+The token reaches code through the existing script and a second conf
+directory:
+
+    ~/.config/ghapp-review/env        # GHAPP_ID=…, GHAPP_ORG=ImMakingAJarvis
+    ~/.config/ghapp-review/key.pem   # 0600, agent-owned
+    ~/.config/ghapp-review/token.cache
+
+    GHAPP_CONF=$HOME/.config/ghapp-review /usr/local/bin/ghapp-token
+
+plus a two-line wrapper, `scripts/ghapp-review-token`, that sets
+`GHAPP_CONF` and execs it. Nothing is cached in the repo; the cache file
+is per-conf, so the two Apps never collide.
+
+### 2. The verdict: a file, not a prompt prayer
+
+Today the reviewer's output goes to a log. For the loop to work the
+verdict has to be machine-readable. The reviewer writes one JSON file
+and the worker posts it:
+
+```json
+{
+  "event": "COMMENT | APPROVE | REQUEST_CHANGES",
+  "body": "markdown, what a human reads on the PR",
+  "comments": [{ "path": "cmd/x/main.go", "line": 42, "body": "…" }],
+  "head": "the SHA the reviewer looked at",
+  "open_points": 2
+}
+```
+
+- The path is `$JARVIS_VERDICT_FILE`, an absolute path under a mounted
+  host dir (`/var/lib/jarvis/review-verdicts`, key `pr-<n>-<head>.json`)
+  — never inside the worktree, so the review never dirties the branch.
+- The worker reads it **after** `claude` exits, validates it (event in
+  the set, body ≤ 65 536 bytes, every comment's path in the diff and its
+  line within it, `head` equal to the head it was given), and only then
+  posts. A missing or invalid file posts nothing and is logged as a
+  failed review; the five-minute check revives it as it does today.
+- `open_points` lands on the record's existing `OpenPoints`, so the
+  five-minute check's `ActionAskNathan` at `max_open_points` starts
+  working — another guardrail that had no writer.
+
+The prompt changes from *"Post your review as a comment on the Plane
+item"* to *"Write your verdict to `$JARVIS_VERDICT_FILE`, and post it as
+a comment on the Plane item too"* — Plane stays, because the reviewer
+flow and the board mirror read it.
+
+### 3. Read-and-comment only
+
+Nathan's rule, made structural:
+
+- **No push.** The reviewer image stops mounting the main App
+  (`/home/agent/.config/ghapp`) and the host `.gitconfig` whose helper
+  mints its token; it mounts the **review** conf read-only and sets
+  `GIT_CONFIG_GLOBAL` to a container gitconfig with no credential
+  helper. Even if the model tried, `git push` has no credential.
+- **No code execution from the PR.** The `go test`/`go vet` gate runs on
+  the PR's own code. For a bot-triggered review that is untrusted input
+  to a shell, so **the gate is off** on that path. It stays on for a
+  manual `!review`, which Nathan asks for by name.
+- **Act on two authors, never forks, never drafts.** plg-12's filters,
+  unchanged: the base repo is the configured `repo`, the head repo is
+  not a fork, the author is in `authors` (default
+  `["Nathan219", "thisappismakingajarvis[bot]"]`), and the PR is not a
+  draft.
+
+The message gains two fields so both paths coexist:
+
+| field | bot review | manual `!review` |
+|---|---|---|
+| `source` | `bot` | `manual` (default) |
+| `post` | `true` | `false` |
+| gate | off | on, as today |
+| push | impossible | as today |
+
+`source=manual, post=false` is today's behaviour byte for byte, so
+landing this plan changes nothing until Nathan flips the switch.
+
+### 4. The loop
+
+```
+author opens PR (non-draft) ──github.pull_request──▶ review-bot plugin
+                                                        │ filters, dedupe
+                                                        ▼
+                                    RequestReview → review.<model> → reviewer
+                                                        │ writes verdict
+                                                        ▼
+                                    worker posts the review  ◀── review App
+                                                        │
+                    github.pull_request_review ◀────────┘
+                                │
+              ┌─────────────────┼──────────────────┐
+        APPROVED          CHANGES_REQUESTED      COMMENTED
+              │                 │                  │
+           settle it      rounds < max ?        nothing —
+           (reviewmerge   yes → wake author    a comment is
+            already owns   (parked on the      not a verdict
+            the merge)     corr → Wake; else
+                           Ingest AuthorJob)
+                                │
+                          author pushes a fix
+                                │
+                    github.pull_request (synchronize)
+                                │
+                          review again …
+                                │
+                    rounds ≥ max → stop, hand to Nathan
+```
+
+Every step is idempotent on a stable key — the review id for the wake,
+the head SHA for the request — because the bus is at-least-once and
+github events are only persistent from plg-9.
+
+**Waking the author.** The record gains `AuthorJob`. Resolution order,
+in `internal/reviewturn`:
+
+1. `rec.AuthorJob` set and the job still live → `RecordResult` + `Wake`
+   on its `rev-<pr>-…` corr, the `reviewmerge` mechanism reused.
+2. Otherwise `store.List()` for a job whose `Branch` equals the PR's
+   head branch and which is not done/failed/skipped; if it is parked,
+   wake it the same way.
+3. Otherwise `store.Ingest(reviewturn.AuthorJob(rec))` — a fresh round
+   on the PR's branch, which is what review-sweep already does.
+
+**The round cap.** `Rounds` is written by the worker when it posts
+(`Rounds++`, `PostedAt`, `PostedEvent`, `ReviewID`, `OpenPoints`,
+`Head`). At `Rounds ≥ max_rounds` the plugin does **not** wake the
+author: one Discord DM (`<data>/plugins/review-bot/capped-<pr>` as the
+marker, so a replay sends no second DM), a comment on the record's Plane
+item through `Env.BoardComment`, and the record is left for Nathan. The
+five-minute check's existing `ActionAskNathan` agrees.
+
+**Two writers, one file.** The worker (a container) and the plugin
+(plugind) both write `pr-<n>.json`. `reviewstate.Save` is an atomic
+rename but not a locked read-modify-write, so a simultaneous write loses
+an update. Card rb-3 adds `reviewstate.Update(dir, pr, func(*Record)
+error)` — an `flock` on `<dir>/pr-<n>.lock` around load-modify-save —
+and both callers use it.
+
+### 5. Settings and the switch
+
+**No hand-written HTML.** PLG's plg-7 renders `/settings`' Plugins
+section from each manifest; plg-3 adds the `plugins` key to
+`settings.json` and makes the whole-form `PUT /api/settings` keep it.
+The bot's settings are its manifest's fields:
+
+| field | type | default | what |
+|---|---|---|---|
+| `reviewer` | enum `sonnet\|opus\|local` | `sonnet` | the reviewer |
+| `max_rounds` | int 1–5 | 3 | the cap |
+| `authors` | strings | `["Nathan219","thisappismakingajarvis[bot]"]` | who may be reviewed |
+| `repo` | string | `ImMakingAJarvis/ai-agent-build` | the repo |
+| `label` | string | `review-bot` | see below |
+
+`DefaultEnabled: false` — the bot starts off, as PLG decided, and Nathan
+turns it on.
+
+**One label field, doing both jobs.** PLG's plg-12 declares
+`require_label`: when set, a PR must carry it to be reviewed. Nathan's
+ask is the other direction — a label that *requests* a review. One field
+covers both: **`label`** — empty means no label is needed; when set, a
+PR is reviewed only if it carries the label, and the `labeled` action
+triggers a review. Card rb-8 renames plg-12's `require_label` to `label`
+and adds the `labeled` trigger.
+
+### 6. The reconcile
+
+plg-12 leaves `sched.hourly.tick` as a log line, because listing open
+PRs needs GitHub credentials. This plan brings them. Each tick the
+plugin lists open PRs with the review App, applies the same filters, and
+requests a review for any that should have one but have no live record
+at their head — at most `reconcile_batch` (default 5) per tick, so a
+backlog drains over hours instead of firing fifty reviews at once. This
+is also what covers a PR whose `pull_request` event was lost: the bus is
+at-most-once per subscriber.
+
+### 7. Specs
+
+Every card updates the spec of everything it touches, in the same PR:
+
+| spec | what changes |
+|---|---|
+| `specs/github.md` | the second App, its permissions, `ghapp-review-token`, the conf layout |
+| `specs/review-queues.md` | the post step, the verdict file, the gate and push change, the new message fields |
+| `specs/plugin-review-bot.md` (plg-12) | the review handler, the cap, the label trigger, the reconcile |
+| `specs/plugind.md` (plg-5) | the review conf mount, the verdicts mount |
+| `specs/dashboard.md` | the Plugins section showing the bot's switch and state (plg-7) |
+| `docs/github-access.md` | the repo-creation fix (rb-9) |
+
+`go test ./specs/` fails if a card adds a service, a unit or a `cmd/`
+package without one.
+
+## Nathan's checklist — the review App
+
+One-time, ~5 minutes, no secrets in the repo. Card rb-1 turns this into
+`docs/review-bot-app.md` and verifies each step.
+
+1. **New App.** github.com → your avatar → *Settings* → *Developer
+   settings* → *GitHub Apps* → *New GitHub App*.
+   - Name: `jarvis-review-bot`. Description: "Posts PR reviews for
+     Jarvis." Homepage: leave blank.
+   - **Uncheck** "Active" (no webhook — github-bridge already has one).
+2. **Permissions** (Repository permissions):
+   - *Pull requests*: **Read and write**
+   - *Contents*: **Read-only**
+   - *Metadata*: Read-only (chosen for you)
+   - everything else: **No access**
+   - *Where to hook*: not applicable (webhooks off).
+3. **Where this App can be installed:** *Only select repositories* →
+   `ai-agent-build`.
+4. **Create app**, then open it and note the **App ID**.
+5. **Generate a private key** (*Generate a private key*), which
+   downloads a `.pem`.
+6. **Install it:** App page → *Install App* → install on
+   `ImMakingAJarvis/ai-agent-build`.
+7. **Hand the key to the agent** (it stays outside git):
+
+       sudo install -m 600 -o agent -g agent ~/Downloads/jarvis-review-bot.*.private-key.pem \
+            /home/agent/.config/ghapp-review/key.pem
+       # then /home/agent/.config/ghapp-review/env:
+       #   GHAPP_ID=<app id>
+       #   GHAPP_ORG=ImMakingAJarvis
+
+   Never paste the key into Discord, a PR, a note or a setting.
+8. **Tell the agent** ("the review App is installed") and it runs the
+   verification in rb-1: a token mints, the permissions are the table
+   above, and a **test review** posts and is dismissed.
+
+Step 8's test review is posted to a throwaway PR the agent opens and
+closes, so the loop is proven before the switch goes on.
+
+## Jobs
+
+**Every card:**
+- Read the spec of every service you touch (`specs/`) and update it in
+  the same PR.
+- `go build ./... && go vet ./... && go test ./...` passes.
+- One PR per card.
+- The PR body has an `## Impact checked` section
+  (`jarvis-impact --base origin/main`).
+- A card that deploys runs the deploy command its spec names, then
+  confirms the running thing is the new one.
+
+**Drivers:** every card runs on the local model. None benchmarks,
+restarts or swaps the brain. rb-10's live check runs a Sonnet review —
+named here, which is the cloud opt-in. rb-1 and rb-9 need Nathan for the
+GitHub side; the agent prepares everything else.
+
+**Never** put a token, a key or a `.env` value into a post, a setting, a
+log line or a note.
 
 | id | driver | depends | title |
-| --- | --- | --- | --- |
-| rvb-1 | local | – | `internal/ghapp`: mint GitHub App installation tokens in Go |
-| rvb-2 | local | – | `internal/ghreview`: post a review, list open PRs, list reviews |
-| rvb-3 | local | – | `internal/reviewverdict`: the verdict block the reviewer writes, and its parser |
-| rvb-4 | local | rvb-1, rvb-2, rvb-3 | review-worker bot mode: read-only run, post the verdict with the review App |
-| rvb-5 | local | rvb-4, plg-12 | reviewrequest: `mode` on the request; the plugin asks for bot mode |
-| rvb-6 | local | rvb-5 | plugin review-bot: changes requested → fix job; synchronize → next round; approved → DM |
-| rvb-7 | local | rvb-2, rvb-6 | plugin review-bot: the hourly reconcile from GitHub |
-| rvb-8 | local | rvb-6 | `docs/review-bot.md`, spec updates, `/settings` help text |
-| rvb-9 | local | rvb-7, rvb-8 | live end to end on a throwaway PR |
-| rvb-10 | local | – | follow-up research: why the bot cannot create a repo, and the fix checklist |
+|---|---|---|---|
+| rb-1 | local | – | the second GitHub App: conf dir, wrapper, checklist doc, spec |
+| rb-2 | local | rb-1 | `internal/ghreview`: the review App's GitHub client |
+| rb-3 | local | – | `reviewstate`: locked `Update`, the loop's fields |
+| rb-4 | local | rb-2,rb-3 | the verdict contract and the worker's post step |
+| rb-5 | local | rb-4 | read-and-comment: no credential, no gate on the bot path |
+| rb-6 | local | rb-3,plg-12 | plugin: `pull_request_review` → wake the author |
+| rb-7 | local | rb-6 | the round cap and the hand-over to Nathan |
+| rb-8 | local | rb-6,plg-12 | the `label` trigger and the hourly reconcile |
+| rb-9 | local | rb-1 | the App permission re-accept (repo creation) + `docs/github-access.md` |
+| rb-10 | local | rb-4…rb-8,plg-7,plg-9 | live end to end: a real PR through three rounds |
 
 ---
 
-### rvb-1 — `internal/ghapp`: mint GitHub App installation tokens in Go (driver: local)
+### rb-1 — the second GitHub App: conf, wrapper, checklist (driver: local)
 
-**Files:** new `internal/ghapp/ghapp.go`, `ghapp_test.go`; new
-`specs/` entry is not needed (a library); mention it in
-`specs/github.md` Configuration.
+**Files:** `scripts/ghapp-review-token` (new, executable),
+`docs/review-bot-app.md` (new — Nathan's checklist, steps 1–8 verbatim
+plus the verification commands), `specs/github.md` (the second App: its
+id, permissions, conf path, what it can and cannot do),
+`scripts/install_ghapp_review.sh` (new — creates
+`~/.config/ghapp-review`, 0700, installs the wrapper to
+`/usr/local/bin`, and **refuses to write `key.pem`**: it prints the
+`install -m 600` line for Nathan to run with the downloaded file).
 
-**API.**
+**Behaviour.** `ghapp-review-token` is two lines:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+export GHAPP_CONF="${GHAPP_CONF:-$HOME/.config/ghapp-review}"
+exec /usr/local/bin/ghapp-token
+```
+
+No change to `ghapp-token` itself — it already honours `GHAPP_CONF`, and
+its cache is per-conf, so the two Apps cannot collide.
+
+**Check:** `bash -n scripts/ghapp-review-token scripts/install_ghapp_review.sh`;
+`go test ./...` still green. With no key installed,
+`scripts/ghapp-review-token` fails with a message naming the missing
+file and does not fall back to the main conf — assert that by running it
+with `GHAPP_CONF` pointed at an empty temp dir and checking the exit code
+and that `~/.config/ghapp/token.cache` is unchanged.
+
+**Verify live (needs Nathan at step 7):**
+
+    GHAPP_CONF=$HOME/.config/ghapp-review /usr/local/bin/ghapp-token | wc -c
+    # > 40 characters, and the token differs from `ghapp-token`'s
+    GH_TOKEN=$(GHAPP_CONF=$HOME/.config/ghapp-review /usr/local/bin/ghapp-token) \
+      gh api repos/ImMakingAJarvis/ai-agent-build/installation \
+      --jq '[.permissions | to_entries[] | select(.value != "none") | .key]'
+    # expect exactly: contents, metadata, pull_requests
+    # and contents must be "read", pull_requests "write"
+
+If the permissions are not that set, stop and say so on Discord — do not
+proceed to rb-2.
+
+### rb-2 — `internal/ghreview`: the review App's GitHub client (driver: local)
+
+**Files:** new `internal/ghreview/ghreview.go`, `ghreview_test.go`,
+`testdata/review-created.json`; `specs/github.md`.
+
+**API:**
+
 ```go
-package ghapp
+type Client struct { Repo string; BaseURL string; Token func() (string, error) }
+// Token shells out to ghapp-review-token (or reads GHREVIEW_TOKEN in tests).
 
-type Config struct {
-    AppID   string // GHAPP_ID
-    Org     string // GHAPP_ORG
-    KeyPath string // <dir>/key.pem
-    Cache   string // <dir>/token.cache ("<unix-exp> <token>")
-    APIBase string // default https://api.github.com
-}
+type Review struct { Event, Body string; Comments []Comment }
+type Comment struct { Path string; Line int; Body string }
 
-// LoadConfig reads <dir>/env (KEY=VALUE lines; # comments) for GHAPP_ID
-// and GHAPP_ORG, and sets KeyPath/Cache inside dir.
-func LoadConfig(dir string) (Config, error)
-
-// Token returns a cached installation token when it has more than 5
-// minutes left, else mints one: an RS256 JWT {iat: now-60, exp: now+540,
-// iss: AppID} signed with the PKCS#1 or PKCS#8 key, then
-// GET {APIBase}/orgs/{Org}/installation → id,
-// POST {APIBase}/app/installations/{id}/access_tokens → token, expires_at.
-// It writes the cache file 0600.
-func (c Config) Token(ctx context.Context, hc *http.Client) (string, error)
+func (c *Client) CreateReview(ctx context.Context, pr int, r Review) (id string, state string, err error)
+func (c *Client) PR(ctx context.Context, pr int) (PRInfo, error)   // head sha, ref, draft, author, fork, labels, merged
+func (c *Client) ListOpenPRs(ctx context.Context, max int) ([]PRInfo, error)
+func (c *Client) Reviews(ctx context.Context, pr int) ([]PostedReview, error)
 ```
-- Use only the standard library (`crypto/rsa`, `crypto/x509`,
-  `encoding/pem`, `encoding/base64` RawURLEncoding, `encoding/json`).
-- Same behaviour as `/usr/local/bin/ghapp-token`, so both can share a
-  conf dir and its cache file format.
-- Never log the token or the JWT.
 
-**Check:** `go test ./internal/ghapp/`:
-- generate an RSA key in the test, write `env` and `key.pem` to a temp
-  dir, run an httptest server that checks the JWT signature with the
-  public key and the `iss`, returns installation id 7 and a token with
-  `expires_at` one hour ahead → `Token` returns it and writes the cache;
-- a second call within the hour does not hit the server;
-- a cache with 2 minutes left makes it mint again.
+`CreateReview` POSTs `/repos/<repo>/pulls/<n>/reviews` with
+`event`, `body` and `comments`. `BaseURL` defaults to
+`https://api.github.com` and is overridden in tests by an `httptest`
+server. Every error names the status and the response's `message` field,
+never the token. A 422 ("Unprocessable Entity") is returned as a typed
+error the caller can log without retrying — a review body that GitHub
+rejects will not succeed on a second attempt.
 
-### rvb-2 — `internal/ghreview`: post a review, list open PRs, list reviews (driver: local)
+**Check:** `go test ./internal/ghreview/` — a table over an httptest
+server: create ok, 401, 403 (no permission), 404 (no such PR), 422, a
+review with comments, `ListOpenPRs` paging, `PR` parsing a fixture from
+`testdata/`. `go test ./internal/ghreview/ ./specs/`.
 
-**Files:** new `internal/ghreview/ghreview.go`, `ghreview_test.go`.
+### rb-3 — `reviewstate`: locked update and the loop's fields (driver: local)
 
-**API** (a small REST client; JSON in and out; `Authorization: Bearer
-<token>`, `Accept: application/vnd.github+json`):
+**Files:** `internal/reviewstate/reviewstate.go`,
+`internal/reviewstate/update.go` (new), `reviewstate_test.go`.
+
+**New fields on `Record`** (all `omitempty`, so existing files decode
+unchanged):
+
 ```go
-type Client struct { Token, APIBase, Repo string; HTTP *http.Client } // Repo = "owner/name"
-
-type Comment struct { Path string `json:"path"`; Line int `json:"line"`; Body string `json:"body"` }
-
-// PostReview: POST /repos/{repo}/pulls/{pr}/reviews
-// {commit_id: headSHA, event: "APPROVE"|"REQUEST_CHANGES"|"COMMENT", body, comments}
-// Comments use "line" + "side":"RIGHT". Returns the review id.
-// If GitHub answers 422 because a comment line is not in the diff, retry
-// once with no inline comments and the comments appended to the body
-// as "- path:line — body" lines.
-func (c Client) PostReview(ctx context.Context, pr int, headSHA, event, body string, comments []Comment) (int64, error)
-
-type OpenPR struct { Number int; Draft bool; Author, HeadSHA, HeadRef string; Fork bool; Labels []string }
-// ListOpenPRs: GET /repos/{repo}/pulls?state=open&per_page=100
-func (c Client) ListOpenPRs(ctx context.Context) ([]OpenPR, error)
-
-type Review struct { ID int64; User, State, CommitID string } // State: APPROVED | CHANGES_REQUESTED | COMMENTED
-// ListReviews: GET /repos/{repo}/pulls/{pr}/reviews?per_page=100
-func (c Client) ListReviews(ctx context.Context, pr int) ([]Review, error)
+AuthorJob   string // the job id of the round that opened the PR
+Source      string // "bot" | "manual" — how the review was requested
+PostedAt    string // RFC3339, when the review was posted to GitHub
+PostedEvent string // APPROVE | REQUEST_CHANGES | COMMENT
+ReviewID    string // GitHub's review id, the wake's idempotency key
+WokenReviewID string // the review id the author was already woken for
+VerdictPath string // where the verdict file was written
 ```
 
-**Check:** `go test ./internal/ghreview/` with an httptest GitHub:
-the POST body has `commit_id`, `event`, and comments with
-`side: RIGHT`; a 422 leads to one retry without comments and the body
-contains the folded comment line; `ListOpenPRs` maps `head.repo.full_name
-!= base.repo.full_name` to `Fork: true`.
+**`Update(dir string, pr int, fn func(*Record) error) error`** —
+`flock(LOCK_EX)` on `<dir>/pr-<n>.lock`, `Load`, `fn(&rec)`, `Save`,
+unlock. A missing record is `os.ErrNotExist`, as `Load` is today. The
+lock file is created 0644 and is not the record.
 
-### rvb-3 — `internal/reviewverdict`: the verdict block and its parser (driver: local)
+**Check:** `go test ./internal/reviewstate/` — `Update` on a missing
+record returns `ErrNotExist` and writes nothing; two concurrent `Update`
+calls on one PR (a goroutine each doing `Rounds++`) both land (final
+`Rounds == 2`), run 50× with `-race`; an old record without the new
+fields decodes with them empty; `Save` still writes 0600.
 
-**Files:** new `internal/reviewverdict/reviewverdict.go`,
-`reviewverdict_test.go`.
+### rb-4 — the verdict contract and the worker's post step (driver: local)
 
-**The block** the reviewer must end its answer with (exact markers):
-````
-```review-verdict
-{"verdict": "approve" | "changes_requested" | "comment",
- "summary": "2-6 sentences for the PR author",
- "comments": [{"path": "internal/x/y.go", "line": 42, "body": "what is wrong and how to fix it"}]}
-```
-````
-
-**API.**
-```go
-type Verdict struct {
-    Verdict  string            `json:"verdict"`
-    Summary  string            `json:"summary"`
-    Comments []ghreview.Comment `json:"comments"`
-}
-// Parse finds the LAST ```review-verdict fenced block in the output and
-// decodes it. Errors: no block; bad JSON; verdict not one of the three;
-// empty summary. At most 20 comments are kept; a comment with an empty
-// path, line < 1 or empty body is dropped.
-func Parse(out string) (Verdict, error)
-// Event maps the verdict to GitHub's event name:
-// approve → APPROVE, changes_requested → REQUEST_CHANGES, comment → COMMENT.
-func (v Verdict) Event() string
-// Instructions is the text appended to the reviewer's prompt that asks
-// for the block (the block format above, plus: "If there is nothing to
-// fix, use approve. Use changes_requested only for real defects or a
-// broken acceptance check, not style.").
-const Instructions = "..."
-```
-
-**Check:** `go test ./internal/reviewverdict/`: a good block parses;
-two blocks → the last wins; a missing block, a bad verdict, an empty
-summary are errors; 25 comments → 20 kept; an invalid comment is
-dropped.
-
-### rvb-4 — review-worker bot mode: read-only run, post the verdict with the review App (driver: local)
-
-**Files:** `cmd/review-worker/worker.go`, `worker_test.go`,
-`internal/reviewstate/reviewstate.go` (new fields), `docker-compose.yml`
-(mount + env for `review-sonnet`, `review-opus`; not fable),
-`specs/review-queues.md`.
-
-**Behaviour, only when the message says `mode == "bot"`** (rvb-5 adds
-the field to the message; here read it with a default of `""` so old
-messages keep the old path):
-1. Load the record and make the worktree as today. Then disable pushes:
-   `git -C <wt> remote set-url --push origin DISABLED-review-bot-is-read-only`.
-2. Run the gate as today. A failed gate is a verdict
-   `changes_requested` with summary "The gate failed at step <step>"
-   and the gate output (trimmed to 3000 characters) as a fenced block.
-3. Build the prompt with a new `botPrompt(pr, branch)`: "You are
-   reviewing pull request #N (branch B) for correctness, the card's
-   acceptance check, missing tests and broken specs. Read the diff with
-   `git diff origin/main...HEAD`. Do not edit, commit or push anything;
-   your review is posted for you." + `reviewverdict.Instructions`.
-4. After claude returns: `git -C <wt> rev-parse HEAD` must equal the
-   record's `Head`, and `git -C <wt> status --porcelain` must be empty.
-   If not: `git reset --hard <Head>` and prepend to the summary
-   "(The reviewer tried to change files; those changes were discarded.)".
-5. `reviewverdict.Parse(out)`. A parse error → post a `COMMENT` review
-   with body "The review bot could not produce a verdict: <err>" and
-   mark the result failed.
-6. Token: `ghapp.LoadConfig(os.Getenv("REVIEW_APP_CONF"))` then
-   `Token`. Post with `ghreview.Client{Repo: os.Getenv("REVIEW_REPO_SLUG")}`
-   (`ImMakingAJarvis/ai-agent-build`) `.PostReview(pr, rec.Head,
-   v.Event(), body, v.Comments)`. Body = summary + a footer line
-   `— review bot (<model>), round <Rounds+1>`.
-7. Update the record (load, change, save): `Rounds++`,
-   `LastVerdict = v.Verdict`, `LastReviewedSHA = rec.Head`,
-   `LastReviewID = <id>`, `ReviewerModel = <model>`.
-8. Still post the short summary to the Plane item when the record has
-   one (existing helper), so the board keeps the history.
-
-**New record fields** (`reviewstate.Record`, all `omitempty`):
-`Mode string`, `LastVerdict string`, `LastReviewedSHA string`,
-`LastReviewID int64`.
-
-**Compose:** for `review-sonnet` and `review-opus` add
-`- /home/agent/.config/ghapp-review:/config/ghapp-review:ro` and env
-`REVIEW_APP_CONF=/config/ghapp-review`,
-`REVIEW_REPO_SLUG=ImMakingAJarvis/ai-agent-build`. The worker writes
-the token cache; with a read-only mount `Token` must tolerate a cache
-write failure (log once, keep going). Add that to rvb-1's code if it
-does not already.
-
-**Check:** `go test ./cmd/review-worker/` with fakes for Claude,
-Worktree, Gate and an httptest GitHub:
-- bot mode + a good verdict → one POST with `REQUEST_CHANGES`, record
-  `Rounds` 1, `LastVerdict changes_requested`;
-- bot mode + the fake claude "commits" (the fake moves HEAD) → reset
-  to Head, summary starts with "(The reviewer tried to change files";
-- no verdict block → one `COMMENT` review, result failed;
-- a message without `mode` → the old prompt (contains "Plane item"),
-  no POST to GitHub.
-- `TestComposeReviewNoGPU` still passes.
-
-**Deploy:** `docker compose build review-sonnet review-opus && docker compose up -d review-sonnet review-opus`.
-
-**Verify live:** after Nathan's step, `docker exec jarvis-review-sonnet ls /config/ghapp-review`
-shows `env key.pem`; the end-to-end check is rvb-9.
-
-### rvb-5 — reviewrequest: `mode` on the request; the plugin asks for bot mode (driver: local)
-
-**Files:** `internal/reviewrequest/reviewrequest.go`, its test;
-`internal/plugins/reviewbot/reviewbot.go` and test (from plg-12);
-`specs/review-queues.md`.
+**Files:** `internal/reviewverdict/verdict.go` (new: the struct,
+`Parse(b []byte) (Verdict, error)`, `Validate(v, diffFiles []string,
+head string) error`), `verdict_test.go`, `testdata/`;
+`cmd/review-worker/worker.go` (the post step and the prompt);
+`cmd/review-worker/worker_test.go`; `specs/review-queues.md`.
 
 **Behaviour.**
-- Add `func (s *Service) RequestReviewMode(ctx, pr int, branch, reviewer, planeItem, head, mode string) (jobID string, held bool, err error)`;
-  `RequestReview` calls it with `mode ""`. The mode goes into the
-  queue message's data (`"mode": "bot"`) and the record's `Mode`.
-- The same in-flight dedupe as today (same head, same reviewer →
-  empty job id).
-- plugin review-bot (plg-12 step 4) calls `RequestReviewMode(...,
-  "bot")`.
-- The `reviewer` setting `local` is not a review container today:
-  map `local` → `sonnet` with a log line "local reviewer not available,
-  using sonnet" until a local reviewer exists. Note this in the spec.
+1. `queue.Message.Payload` gains `source` (`bot`|`manual`, default
+   `manual`) and `post` (`true`|`false`, default `false`).
+2. The worker sets `JARVIS_VERDICT_FILE=<verdicts>/pr-<n>-<head>.json`
+   in the `claude` environment and appends to the prompt: *"Write your
+   verdict as JSON to `$JARVIS_VERDICT_FILE` — keys `event`
+   (COMMENT|APPROVE|REQUEST_CHANGES), `body`, `comments`
+   (`path`/`line`/`body`), `head`, `open_points`. Do not push."* The
+   Plane sentence stays.
+3. After `claude` exits: parse and validate. `head` must equal the head
+   the job was given; every comment's `path` must be in the diff and its
+   `line` within the file's new length. Invalid → log
+   `review-worker: PR <n> verdict invalid: <why>`, post nothing, return
+   the error so the delivery nacks.
+4. When `post` is true: `ghreview.CreateReview`, then
+   `reviewstate.Update` — `PostedAt`, `PostedEvent`, `ReviewID`,
+   `OpenPoints`, `Rounds++`, `Head`, `VerdictPath`. Log
+   `review-worker: PR <n> review <event> posted (<review id>)`.
+5. When `post` is false: today's behaviour exactly — log, no GitHub
+   call, no `Rounds++`.
+6. The gate (`defaultGate`) runs only when `source` is `manual`.
 
-**Check:** `go test ./internal/reviewrequest/ ./internal/plugins/reviewbot/`:
-the published message carries `mode: bot`; the record has `Mode: bot`;
-a second call at the same head returns an empty job id.
+**Check:** `go test ./internal/reviewverdict/ ./cmd/review-worker/` —
+verdict parse/validate table (bad event, empty body, a comment path not
+in the diff, a line past the end, a stale head); with a fake `ghreview`
+and a fake store: `post=true` posts once and bumps `Rounds`, `post=false`
+posts nothing and leaves `Rounds`, an invalid verdict posts nothing and
+errors, the gate does not run on `source=bot`.
 
-### rvb-6 — plugin review-bot: changes requested → fix job; synchronize → next round; approved → DM (driver: local)
+### rb-5 — read-and-comment: no credential, no gate (driver: local)
 
-**Files:** `internal/plugins/reviewbot/reviewbot.go`, `fix.go` (new),
-tests; `specs/plugin-review-bot.md`.
+**Files:** `docker-compose.yml` (the four review services),
+`docker/review/Dockerfile`, `cmd/review-worker/compose_test.go`,
+`specs/review-queues.md`, `docker/review/gitconfig-nocred` (new).
 
-**New setting** in the manifest: `fix_driver`: enum `same|local`,
-default `same`, help "Who fixes a PR after changes are requested: the
-driver that wrote it, or always the local model."
+**Behaviour.**
+- The reviewer images mount `/home/agent/.config/ghapp-review:ro`
+  instead of `/home/agent/.config/ghapp:ro`, and **stop** mounting
+  `/home/agent/.gitconfig:ro`; instead
+  `GIT_CONFIG_GLOBAL=/etc/jarvis/gitconfig-nocred`, a file with
+  `[safe] directory = *` and **no** `credential.helper`.
+- `docker/review/Dockerfile` copies it to `/etc/jarvis/gitconfig-nocred`.
+- The prompt loses *"If you change code, commit your changes on that same
+  branch"* — replaced by *"Do not push. Post your findings; the author
+  fixes them."*
+- `TestComposeReviewNoGPU` stays; add `TestComposeReviewNoMainAppKey`:
+  no review service block mounts `/home/agent/.config/ghapp` or
+  `/home/agent/.gitconfig`.
 
-**`github.pull_request_review`** (from `githubevent.Parse`):
-1. Act only when `Reviewer` is the review App's bot login (new setting
-   `bot_login`, string, default `jarvis-review-bot[bot]`; Nathan sets
-   the real one) and `Repo` is `repo`. Others → skip `not-bot`.
-2. `ReviewState == "changes_requested"`:
-   - load the record; if `Rounds >= max_rounds` → the cap DM (plg-12's
-     helper) and stop;
-   - find the job that made the branch: newest job in `Store.List()`
-     whose `Spec.Branch == HeadRef` and whose id does not start with
-     `rvfix-`. Driver = that job's driver when `fix_driver == same`
-     and one was found, else `local`;
-   - `Env.Enqueue` a job: id `rvfix-<pr>-r<Rounds>` (idempotent per
-     round), class build, priority 500 (same band as `AuthorJob`),
-     `Branch: HeadRef`, driver as above, title `PR #<n>: fix review
-     round <Rounds>`, instructions:
-     "The review bot requested changes on PR #N (branch B). Read the
-     review: `GH_TOKEN=$(ghapp-token) gh api repos/<repo>/pulls/N/reviews/<id>`
-     and its comments `.../reviews/<id>/comments`. Fix what is right,
-     reply on the PR to anything you disagree with
-     (`gh pr comment N --body ...`), run the card's checks, commit and
-     push to B. Do not open a new PR and do not merge.";
-   - log `review-bot: #N changes requested → rvfix-N-rK (<driver>)`.
-3. `ReviewState == "approved"` → `Env.Notify` "PR #N approved by the
-   review bot (round K). Merging is yours." once per head (marker file
-   `<data>/plugins/review-bot/approved-<pr>-<sha>`).
-4. `commented` → nothing.
+**Check:** `go test ./cmd/review-worker/`; then live, inside the
+container —
 
-**`github.pull_request` with action `synchronize`** (extends plg-12's
-handler, before its RequestReview): request the next round only when
-the record's `LastVerdict == "changes_requested"` **and** the job
-`rvfix-<pr>-r<Rounds>` exists and is `done`. Otherwise skip with
-reason `author-working`. Actions `opened`, `reopened`,
-`ready_for_review` keep plg-12's behaviour.
+    docker exec jarvis-review-sonnet git config --global --get credential.helper   # empty
+    docker exec jarvis-review-sonnet git push --dry-run origin HEAD:refs/heads/x   # fails: no credential
 
-**Check:** `go test ./internal/plugins/reviewbot/` with a fake Env and
-a temp job store:
-- a `changes_requested` event from the bot login, with a job
-  `jobdb-3` on the branch with driver `sonnet` and `fix_driver: same`
-  → one enqueued `rvfix-12-r1` with driver `sonnet`; with
-  `fix_driver: local` → driver `local`;
-- the same event twice → one job (Ingest is idempotent);
-- a review from another user → skip `not-bot`;
-- `synchronize` with the rvfix job still `ready` → no request; after it
-  is `done` → one RequestReviewMode;
-- `approved` twice at one SHA → one Notify.
+**Deploy:** `docker compose build review-sonnet review-opus
+review-fable review-sweep && docker compose up -d review-sonnet
+review-opus review-fable review-sweep`; confirm fresh `Created`
+timestamps and the startup log line.
 
-**Deploy:** rebuild plugind (`specs/plugind.md`).
+### rb-6 — plugin: `pull_request_review` wakes the author (driver: local)
 
-### rvb-7 — plugin review-bot: the hourly reconcile from GitHub (driver: local)
+**Files:** `internal/plugins/reviewbot/reviewbot.go` (extend plg-12's),
+`reviewbot_test.go`; new `internal/reviewturn/author.go`
+(`FindAuthor(store *agentjob.Store, rec reviewstate.Record) (string,
+error)`); `specs/plugin-review-bot.md`.
 
-**Files:** `internal/plugins/reviewbot/reconcile.go`, test;
-`specs/plugin-review-bot.md`; plugind compose: mount the review App
-conf read-only (`/config/ghapp-review`) and env `REVIEW_APP_CONF`.
+**Behaviour.** For `github.pull_request_review`:
+1. `githubevent.Parse`; ignore anything but action `submitted`.
+2. `reviewstate.Load`. No record → log `no record for PR <n>`, return
+   nil. Settled (`SettledAt != ""`) → log, return nil.
+3. `rec.WokenReviewID == <this review's id>` → log `dup`, return nil.
+4. `reviewstate.Update`: `WokenReviewID = <id>`.
+5. Resolve the author with `FindAuthor` (record's `AuthorJob`, else a
+   live job on the branch, else empty) and:
+   - a live parked job → `RecordResult(id, reviewmerge.CorrsFor(pr)+…,
+     "changes requested on PR #<n> by <reviewer>")` then `Wake`;
+   - otherwise `Env.Enqueue(reviewturn.AuthorJob(rec))`.
+   Log `review-bot: PR <n> changes requested — author <job|new> woken`.
+6. `APPROVE` → log `review-bot: PR <n> approved`, return nil. The merge
+   settles the record; `reviewmerge` already owns that.
+7. `COMMENTED` → log, return nil. A comment is not a verdict.
+8. `Source != "bot"` → log `manual review, no wake`, return nil. The
+   mailbox path (`jarvis-review.sh`) already parks and wakes its own
+   author; waking twice would run two rounds on one branch.
 
-**Behaviour** on `sched.hourly.tick` while the plugin is enabled:
-1. Token via `ghapp`; `ghreview.ListOpenPRs`.
-2. For each PR that passes the same filters as the event path (not
-   draft, not fork, author in `authors`, label when set):
-   - load the record; skip when `Rounds >= max_rounds` or the record is
-     settled;
-   - skip when `LastReviewedSHA == HeadSHA` (already reviewed this head);
-   - skip when `LastVerdict == changes_requested` and the round's
-     `rvfix-` job is not done (author working);
-   - otherwise `RequestReviewMode(..., "bot")` (dedupe makes a repeat
-     harmless).
-3. Log one line: `review-bot: reconcile: <n> open, <m> requested, <k> skipped`.
-4. At most 3 requests per tick, so turning the bot on never floods the
-   reviewers.
+`FindAuthor` walks `store.List()` and returns the newest job whose
+`Branch` equals `rec.Branch` and whose status is not done/failed/skipped;
+`rec.AuthorJob` wins when it is set and still live.
 
-**Check:** `go test ./internal/plugins/reviewbot/ -run Reconcile` with
-an httptest GitHub listing 5 PRs (one draft, one fork, one already
-reviewed at its head, two eligible) → 2 requests; with 6 eligible → 3.
+**Check:** `go test ./internal/plugins/reviewbot/ ./internal/reviewturn/`
+— fixture table: a `changes_requested` with a parked author wakes it once
+and a replay does not; with no parked job it enqueues one AuthorJob;
+`approved` wakes nothing; `commented` wakes nothing; a manual review
+wakes nothing; a settled record wakes nothing. `FindAuthor` prefers
+`AuthorJob`, falls back to the branch, returns empty when nothing is
+live.
 
-### rvb-8 — `docs/review-bot.md`, spec updates, `/settings` help text (driver: local)
+### rb-7 — the round cap and the hand-over (driver: local)
 
-**Files:** new `docs/review-bot.md`; `specs/plugin-review-bot.md`,
-`specs/review-queues.md`, `specs/github.md`, `specs/github-bridge.md`
-(the two events it must receive); the manifest help strings.
+**Files:** `internal/plugins/reviewbot/reviewbot.go`,
+`reviewbot_test.go`; `specs/plugin-review-bot.md`.
 
-**The doc** explains in plain words: what triggers a review, what is
-skipped and why (the log reasons), the round loop with the cap, who
-fixes (`fix_driver`), how to switch it on (`/settings` → Plugins →
-Review bot), the review App (Nathan's step copied from this plan), and
-how to read a stuck PR (`pr-<n>.json` fields `Rounds`, `LastVerdict`,
-`LastReviewedSHA`).
+**Behaviour.** Before waking (rb-6 step 5), if
+`rec.Rounds >= max_rounds` (the manifest's setting, default 3):
+- do not wake;
+- if `<data>/plugins/review-bot/capped-<pr>` does not exist, send one
+  `Env.Notify`: *"PR #<n>: <max> review rounds, over to you."* and create
+  the marker;
+- if `rec.PlaneItem != ""`, `Env.BoardComment(rec.PlaneItem, …)` — the
+  same text, so the board carries it too;
+- `reviewstate.Update`: leave `Rounds` alone, set nothing new;
+- log `review-bot: PR <n> at the round cap — handed to Nathan`.
 
-**Check:** `go test ./specs/` passes; every `Listens` pattern and
-setting in the manifest is mentioned in `specs/plugin-review-bot.md`
-(add a test in the plugin package that reads the spec file and checks
-each setting key appears).
+The marker is the idempotency key: a second event, a redelivery or a
+reconcile sends no second DM. Toggling the switch off and on does not
+clear it; only deleting the file (or a new PR) does. State that in the
+spec, because "why did nothing happen" is the question this will get.
 
-### rvb-9 — live end to end on a throwaway PR (driver: local)
+**Check:** `go test ./internal/plugins/reviewbot/` — at `Rounds == 3` a
+`changes_requested` wakes no job, sends one Notify, creates the marker;
+a second event sends no second Notify and no second BoardComment; at
+`Rounds == 2` it wakes normally.
 
-**Steps** (needs Nathan's step done; this spends one or two Sonnet
-reviews, which is the point of the card):
-1. `/settings` → Plugins → Review bot: on, reviewer sonnet,
-   `bot_login` set to the App's real login (`<slug>[bot]`), `max_rounds` 2.
-2. Make branch `rvb-live-check` from main with one small deliberate
-   bug in a new file `scratch/rvb_check.go` (a function `Add(a, b int)
-   int { return a - b }` plus a test that fails), push, open a
-   **draft** PR → plugind logs a `draft` skip.
-3. Mark it ready (`gh pr ready <n>`) → `requested (sonnet)`; within
-   ~10 min the PR shows a review from the App with "Changes requested".
-4. An `rvfix-<n>-r1` job appears in the queue on the right driver; let
-   it run (or fix by hand and push if the lane is busy) → a
-   `synchronize` → round 2 review → "Approved" and a Discord DM.
-5. Close the PR without merging and delete the branch. Switch the bot
-   back off unless Nathan said to keep it on.
-6. Post the outcome: `jarvis-board comment RVB-1 "<rounds, timings, cost from the token ledger>"`.
+### rb-8 — the label trigger and the hourly reconcile (driver: local)
 
-**Check:** the review appears on GitHub as the App, the fix job ran on
-the PR branch, round 2 approved, the PR is closed.
+**Files:** `internal/plugins/reviewbot/reviewbot.go`,
+`reviewbot_test.go`, `internal/plugins/reviewbot/manifest.go` (rename
+plg-12's `require_label` → `label`, help text updated);
+`internal/ghreview` (already has `ListOpenPRs`);
+`specs/plugin-review-bot.md`, `docs/plugins.md`.
 
-### rvb-10 — follow-up research: why the bot cannot create a repo, and the fix checklist (driver: local)
+**Behaviour.**
+- **`labeled`.** For `github.pull_request` action `labeled` whose
+  `label.name` equals the `label` setting: apply the same filters as
+  plg-12 and request the review. Any other label → log `unrelated
+  label`, return nil. When `label` is empty the action is ignored
+  entirely, so a repo with no convention fires nothing.
+- **`require_label` semantics kept.** When `label` is set, a
+  `ready_for_review`/`opened` PR without it is skipped with reason
+  `label` — plg-12's rule, one field instead of two.
+- **Reconcile.** `sched.hourly.tick`: `ghreview.ListOpenPRs(100)`, apply
+  the filters, and for each PR with no live record at its head call
+  `RequestReview`. At most `reconcile_batch` (a new manifest field, int
+  1–20, default 5) per tick, oldest PR first. Log one line:
+  `review-bot: reconcile <n> open, <m> requested, <k> skipped`. A tick
+  with the switch off acks and drops (the host's rule), so turning the
+  bot on never reviews a backlog.
 
-Nathan mentioned "the bot can make a repo" as a fix he wants. It is not
-part of the review loop; this card only finds out and writes it down.
+**Check:** `go test ./internal/plugins/reviewbot/` — `labeled` with the
+right label requests one review; the wrong label does nothing; an empty
+`label` setting ignores the action; a PR without the required label is
+skipped; the reconcile requests at most `reconcile_batch`, prefers the
+oldest, and skips a PR that already has a live record at its head.
 
-**Steps.**
-1. `GH_TOKEN=$(ghapp-token) gh api orgs/ImMakingAJarvis/repos -X POST -f name=jarvis-repo-create-probe -f private=true`
-   and record the exact error (expect 403 "Resource not accessible by
-   integration").
-2. `GH_TOKEN=$(ghapp-token) gh api /installation/repositories --jq '.total_count'`
-   and read the App's permissions from
-   `gh api /orgs/ImMakingAJarvis/installation` (needs the App JWT; use
-   `internal/ghapp` from a tiny `go run` in a temp dir, or ask in the
-   doc for Nathan to open the App settings page).
-3. Write `docs/github-app-repo-create.md`: the error, the cause (the
-   App needs organization permission **Administration: Read and write**
-   to create repos, and the installation must be "All repositories" or
-   the new repo added after creation), the exact clicks for Nathan, and
-   the risk (that permission also allows deleting repos; suggest
-   keeping it on the main App only, never the review App).
-4. If the probe repo was created, delete it right away
-   (`gh api -X DELETE repos/ImMakingAJarvis/jarvis-repo-create-probe`).
+### rb-9 — the App permission re-accept: repo creation (driver: local)
 
-**Check:** the doc exists with the recorded error and the checklist;
-`go test ./specs/` passes. No permission is changed by this card.
+Nathan mentioned the "bot can make a repo" fix alongside this job. It is
+diagnosed in `docs/github-access.md` and is **not** part of the review
+bot — but it is the same checklist shape (org owner re-accepts an App's
+permissions), so it rides along rather than becoming a card of its own
+later.
+
+**Files:** `docs/github-access.md` (the fix, and the verification),
+`docs/review-bot-app.md` (a cross-reference), `specs/github.md`.
+
+**The fix, for Nathan:** org `ImMakingAJarvis` → *Settings* →
+*GitHub Apps* → *Configuration* → **ThisAppIsMakingAJarvis** → the
+pending-permissions banner → *Grant new permissions* (or re-save the
+permission set from the App's own page, which forces the same prompt).
+The App declares `repository_creation: write`; the installation
+`173893356` was never granted it. For `buildjarvis` separately: install
+the App on that org, which is a different fix and a different decision
+(`docs/github-access.md` "Invariants" — the write set stays
+{Nathan, app}).
+
+**Check (after Nathan):**
+
+    GH_TOKEN=$(ghapp-token) gh api repos/ImMakingAJarvis/repos -X POST \
+      -f name=jarvis-perm-probe -f private=true -f auto_init=false
+    # 201 → the fix worked; then DELETE the probe repo
+    # 403 → still not granted; say so on Discord with the response
+
+The probe repo is created and deleted by the agent only after it exists;
+never leave a probe behind.
+
+### rb-10 — live end to end (driver: local; runs a Sonnet review)
+
+The one card that proves the whole loop on the running system. Nothing
+below is done from a test.
+
+1. Deploy: `plugind` (plg-5), the review services (rb-5), the dashboard.
+   Confirm each is the new build.
+2. `/settings` → Plugins → **review-bot**: the switch and the five
+   fields render from the manifest, no hand-written HTML. Set
+   `reviewer=sonnet`, `max_rounds=2` (two, so the cap is cheap to
+   reach), `label` empty. Save. Reload the page: the values persisted —
+   this is also the check that plg-3's whole-form PUT keeps the
+   `plugins` key.
+3. Open a throwaway PR from a branch that changes one Go file and adds
+   one deliberate bug (an off-by-one a reviewer should catch). Let it
+   leave draft.
+4. `docker logs jarvis-plugind` shows
+   `review-bot: #<n> requested (sonnet)`; `jarvis-review-sonnet` picks
+   it up; the verdict file appears under
+   `/var/lib/jarvis/review-verdicts/`; GitHub shows the review posted by
+   **jarvis-review-bot**, not by the agent App.
+5. The `pull_request_review` event comes back: plugind logs
+   `changes requested — author … woken`, and the author job runs on the
+   PR's branch and pushes a fix.
+6. `synchronize` → a second review. With `max_rounds=2`, the next
+   `changes_requested` logs `at the round cap — handed to Nathan`, sends
+   one DM, posts one Plane comment, and wakes nobody.
+7. Confirm the marker file exists and that replaying the event sends no
+   second DM.
+8. Confirm the safety rules held: `docker exec jarvis-review-sonnet git
+   push --dry-run …` still fails; the gate did not run on the bot review
+   (no `gate` line in the log); the PR was never pushed to by the
+   reviewer.
+9. Switch the bot **off** again unless Nathan says to keep it on. Close
+   the throwaway PR, delete the branch, delete the verdict files and the
+   marker.
+
+**Record what you saw, not what you expected.** Every line above is a
+log line or a GitHub fact; if one did not happen, the card is not done.
+
+## Decisions taken in this plan (say so if you disagree)
+
+- **The bot is PLG's plugin, extended.** No second trigger, no new queue,
+  no new service, no new exchange. plg-12's manifest and filters stand.
+- **A second GitHub App, not a second user.** The App's permissions
+  (pull_requests write, contents read) are the safety rule enforced by
+  GitHub, not by a prompt.
+- **The reviewer never pushes, ever** — including on a manual `!review`.
+  This retires the REV build's "the reviewer commits its fixes on the
+  PR branch" behaviour; the author job does the fixing. It follows
+  Nathan's read-and-comment rule, but it is a change to shipped
+  behaviour, so it is called out here.
+- **The gate is off on the bot path, on for a manual review.** Running
+  `go test` on a PR's code is code execution from the PR.
+- **The verdict is a file the worker validates**, not text scraped from
+  the model's output.
+- **One `label` field** replaces plg-12's `require_label`: empty = no
+  label needed, set = required *and* triggering.
+- **`reviewsonnet` is the default reviewer**, `max_rounds` 3, and the
+  bot starts **off**.
+- **Plane keeps its comment.** The GitHub review is added, not moved.
+- **The review queues stay as they are.** They are pre-existing private
+  queues; migrating them onto the one queue is a REV follow-up, not this
+  plan.
+
+## Follow-ups (listed, not scheduled)
+
+- **The review queues on the one queue.** `review.<model>` becomes a job
+  on the agent queue with a `cloud` placement, so a reviewer runs in
+  whatever CPU slot exists — including on the M1 Max. `reviewroute`
+  already maps reviewer → queue; the mapping would become reviewer →
+  placement.
+- **`internal/reviewauto` gets its callers.** `CanStart`/`CanOpen` (the
+  open-PR cap), `Rate`/`NeedsReview` (the risk rating, floored by
+  `sensitive_paths`) and `OverCap` (the month's spend) are written,
+  tested and unused. The bot is the natural place: a PR touching a
+  sensitive path gets a stronger reviewer, and a month at the cap stops
+  requesting cloud reviews. Needs a writer for `Spend` — the token
+  ledger already counts tokens, so this may be a read rather than a new
+  counter.
+- **Repo creation** (rb-9) and the `buildjarvis` install decision.
+- **Branch protection** (`docs/github-access.md`, "Pending"): once the
+  bot can approve, a rule requiring one review becomes structural. Check
+  first whether a GitHub App's approval satisfies it.
+- **`Rounds` was never written** before this plan; the five-minute
+  check's cap branch was dead code. rb-4 gives it a writer — worth
+  watching the revival log for a week afterwards, because a revival line
+  is a bug and not noise to delete.

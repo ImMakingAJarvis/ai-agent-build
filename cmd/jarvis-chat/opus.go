@@ -28,6 +28,7 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // cutOpus recognizes the !opus and !opusfix commands and returns the task
@@ -102,6 +103,7 @@ func enqueueOpusJob(in chat.Incoming, task string, isFix bool) (id string, err e
 	id = newChatJobID()
 	_, err = store.Ingest(agentjob.Spec{
 		ID:               id,
+		Owner:            users.Resolve(in.Owner),
 		Title:            opusTitle(task, isFix),
 		Instructions:     task,
 		Driver:           "opus",

@@ -22,18 +22,18 @@ func TestCutOpus(t *testing.T) {
 		{"!opusfix the dashboard 500s", "the dashboard 500s", true, true},
 		{"!opus   multi\nline task", "multi\nline task", false, true},
 		{"!opus\tjarvis-jobs next", "jarvis-jobs next", false, true},
-		{"!OPUS caps", "caps", false, true},          // case-insensitive
-		{"!OpusFix caps", "caps", true, true},        // ...and for the fix form
-		{"!opus", "", false, true},                   // the command, but no task
-		{"!opus   ", "", false, true},               // ...even with only spaces
-		{"!opusfix", "", true, true},                // the fix command, no task
-		{"!opusify this", "", false, false},         // word boundary required
-		{"!opusx y", "", false, false},              // ...also for the fix form
-		{"!opus-fix the fan", "", false, false},     // not a spelling we claim
-		{"hello !opus x", "", false, false},         // must start the message
-		{"opus x", "", false, false},                //
-		{"!op", "", false, false},                   //
-		{"", "", false, false},                      //
+		{"!OPUS caps", "caps", false, true},     // case-insensitive
+		{"!OpusFix caps", "caps", true, true},   // ...and for the fix form
+		{"!opus", "", false, true},              // the command, but no task
+		{"!opus   ", "", false, true},           // ...even with only spaces
+		{"!opusfix", "", true, true},            // the fix command, no task
+		{"!opusify this", "", false, false},     // word boundary required
+		{"!opusx y", "", false, false},          // ...also for the fix form
+		{"!opus-fix the fan", "", false, false}, // not a spelling we claim
+		{"hello !opus x", "", false, false},     // must start the message
+		{"opus x", "", false, false},            //
+		{"!op", "", false, false},               //
+		{"", "", false, false},                  //
 		// The other commands are different: !opus must not claim them.
 		{"!igpu restart the brain", "", false, false},
 		{"!fix the fan curve", "", false, false},
