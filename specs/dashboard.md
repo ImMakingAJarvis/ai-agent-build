@@ -163,7 +163,11 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/api/kafka/record?topic=&offset=`, `/api/kafka/dead` and
   `POST /api/kafka/dead/{offset}/requeue|drop` (the `dead` topic joins
   the AMQP dead letters in the Dead Letters section, with requeue/drop
-  buttons), `/api/improvements/{id}/decide` (the improve-loop approval
+  buttons), `/api/board-outbox` (read-only view of the board outbox
+  directory `internal/boardoutbox` reads — depth plus the pending and
+  dead-lettered Plane writes; it joins the same Dead Letters section,
+  retrying stays with `jarvis-board outbox requeue` in the CLI),
+  `/api/improvements/{id}/decide` (the improve-loop approval
   decision; approve auto-schedules the planning job),
   `POST /api/plans` (pf-5, internal-first epics: stores the file under
   `<dataDir>/plans/<plan-id>/`, then files it **without a model round** —
@@ -257,7 +261,9 @@ job is still running.
 ## Data
 
 - Reads `~/.local/share/jarvis` (job store, kanban, plans, secrets, photo
-  sidecars, `settings.json` — the plan-flow defaults, pf-1),
+  sidecars, the board outbox `board-outbox/` — pending/dead Plane writes,
+  read-only, `GET /api/board-outbox`, `settings.json` — the plan-flow
+  defaults, pf-1),
   `~/.local/state/jarvis` (swap-window state, logs), read-only the notes
   tree at `NOTES_DIR` and the deploy tree's `config/` (the model registry
   for settings validation).
