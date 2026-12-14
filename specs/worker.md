@@ -9,7 +9,7 @@ compose: [worker]
 binaries: [cmd/worker, cmd/enqueue, scripts/jarvis-worker.service]
 ports: ["9101 metrics (compose network)"]
 docs: [docs/agent-jobs.md, docs/work-board/PLAN.md]
-assumes: [planner.default, executor.local]
+assumes: [planner.default, executor.local, brain.model]
 depends_on:
   - to: rabbitmq
     why: "consumes the worker queues, emits job.* events"
@@ -39,10 +39,14 @@ root — and publishes one `task.submitted` loop event per task for the
 listener to mirror. It writes no Plane items of its own; a plan job whose
 instructions parse (`planworker.Parse`, which needs a model) is the only
 thing diverted to the handler, so a store-only job never reaches it.
-Planning chat on a local engine is pinned to the reserved chat slot
-(`CHAT_SLOT_ID`, default 1) via `planworker.ClientEngine` →
-`models.Client.ChatSlot` — the work slot stays clear for the build
-round (docs/runtime/engine-callers.md).
+Planning chat on a local engine goes out uncapped and unpinned via
+`planworker.ClientEngine` → `models.Client.ChatPlan` (no `max_tokens` —
+a PLAN.md is longer than a chat reply — and no `id_slot`, the brain being
+Strata; docs/runtime/engine-callers.md). A planner on an
+`openai-compatible` engine (the brain) is **resident**: the handler
+checks the engine serves it and swaps nothing — the load/unload path is
+for llama.cpp/Ollama engines only, and unloading the brain would stop
+every running round (specs/engine.md).
 Decompose defaults to no dependencies (pq-4): a `dependencies` edge is
 added only when a card needs something another card produces (a file, an
 API, a measured number), and a card that benchmarks or measures the brain,
@@ -118,8 +122,12 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
 - Crash-looped for a day while the broker could not boot (2026-11-04).
 - Spoke the Ollama API to a llama.cpp engine (fixed 2026-10-29, PR #113).
-- A local planner only runs when the engine's GGUF basename matches the
-  registry id (open since 2026-11-02, "D1 naming gap").
+- A local planner only runs when the engine's served name matches the
+  registry id (open since 2026-11-02, "D1 naming gap"). Closed for
+  resident planners: the handler matches the registry id against the
+  served name at a `-` boundary either way, so `qwen4-35b-a3b` is
+  served by Strata as `qwen4-35b-a3b-ud-iq4_xs`. A mismatch still fails
+  the job with "engine … does not serve …" and never swaps.
 - Went silent after a broker restart: the consume loops exited on the
   closed deliveries channels and never re-subscribed (2026-11-22, one
   background job sat undelivered for a week). Fixed: a closed channel now

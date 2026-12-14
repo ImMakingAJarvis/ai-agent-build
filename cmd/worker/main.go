@@ -571,9 +571,12 @@ func newPlanHandler() (*planworker.Handler, error) {
 			if e, ok := engines[base]; ok {
 				return e
 			}
-			// Planning chat on a local engine reaches the brain pinned
-			// to the reserved chat slot (CHAT_SLOT_ID, default 1) via
-			// planworker.ClientEngine — see docs/runtime/engine-callers.md.
+			// Planning chat on a local engine goes through
+			// planworker.ClientEngine (uncapped, engine auth from
+			// ENGINE_AUTH_FILE) — see docs/runtime/engine-callers.md.
+			// A resident planner (Strata, `openai-compatible` in the
+			// registry) gets the same client; the handler never asks
+			// it to load or unload a model.
 			e := planworker.NewClientEngine(base)
 			engines[base] = e
 			return e

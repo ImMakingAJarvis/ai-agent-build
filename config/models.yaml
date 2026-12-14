@@ -126,14 +126,16 @@ models:
     # Live brain since the 2026-12-08 Strata cutover (specs/engine.md):
     # Unsloth UD-IQ4_XS, 256K context, served by Strata on the brain port
     # (OpenAI-compatible, Bearer key — clients read ENGINE_AUTH_FILE).
-    # Executor only (2026-12-12): planning defaults to Opus, and the plan
-    # worker's local swap path (Ollama load/unload) does not apply to
-    # Strata, so this entry is not tagged planner.
+    # Executor and planner (2026-12-13, Nathan: the default planning
+    # worker is local). The plan worker treats an `openai-compatible`
+    # engine as resident: Strata serves this one model from container
+    # start, so a plan job runs on it in place and never unloads or
+    # swaps it (internal/planworker residentEngine).
     display_name: Qwen 4 35B-A3B (MoE, Strata)
     location: local
     engine: openai-compatible
     endpoint: http://localhost:11434/v1
-    roles: [executor]
+    roles: [executor, planner]
     context_tokens: 262144
     vram_gb: 22
     ram_gb: 0

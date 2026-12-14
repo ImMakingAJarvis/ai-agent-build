@@ -69,7 +69,6 @@ internal/planworker/card_test.go:retired:qwen3.8-27b
 internal/planworker/deliver_test.go:retired:qwen3.8-27b
 internal/planworker/schema_test.go:retired:qwen3.8-27b
 internal/planworker/testdata/tasks-valid.json:retired:qwen3.8-27b
-internal/queue/bench_test.go:planner.default
 internal/registry/registry_test.go:brain.model
 internal/registry/registry_test.go:executor.local
 internal/registry/registry_test.go:planner.default
@@ -86,9 +85,6 @@ internal/reviewstate/reviewstate_test.go:retired:qwen3.8-27b
 internal/reviewstate/stamps_test.go:retired:qwen3.8-27b
 internal/reviewsweep/next.go:users
 internal/reviewsweep/sweep.go:users
-internal/router/cost_estimate.go:planner.default
-internal/router/cost_estimate_test.go:planner.default
-internal/router/pick_model_test.go:planner.default
 internal/streamwatcher/streamwatcher.go:users
 internal/streamwatcher/streamwatcher_test.go:users
 internal/tokenledger/tokenledger_test.go:brain.model

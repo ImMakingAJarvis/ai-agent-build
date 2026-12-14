@@ -10,10 +10,11 @@ import "strings"
 const QwenEmail = "jarvis-bot2@nathan.homes"
 
 // DefaultPlannerEmail is the Plane user that plans an epic unless someone
-// picks another planner (Nathan, 2026-12-12: planning goes to Opus). The
-// settings page (pf-1/pf-3) makes this configurable; until then this is
-// the default — do not change it back to QwenEmail.
-const DefaultPlannerEmail = "opus-bot@nathan.homes"
+// picks another planner. It is the local model's member (Nathan,
+// 2026-12-13: the default planning worker is local; it was Opus from
+// 2026-12-12 to then). The settings page (pf-1/pf-3) makes this
+// configurable — the email follows the registry id chosen there.
+const DefaultPlannerEmail = QwenEmail
 
 // user is one Plane member and the registry model that member stands for.
 type user struct {

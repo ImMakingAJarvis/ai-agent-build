@@ -59,15 +59,16 @@ var Efforts = []string{"off", "low", "medium", "high"}
 
 // Default returns the defaults every fresh install starts from.
 //
-// The planner is claude-opus-5-5 and the executor qwen4-35b-a3b: since
-// PR #400 (Nathan, 2026-12-12) planning defaults to Opus and the live
-// local executor is Qwen4 on Strata, which carries the executor role
-// only. The card text predates that decision and named qwen4 as
-// planner+executor; the registry no longer accepts it (a default that
-// fails Validate against the live registry is not a default).
+// The planner and the executor are both the local brain, qwen4-35b-a3b on
+// Strata (Nathan, 2026-12-13: the default planning worker is local — cloud
+// models are opt-in). Planning ran on claude-opus-5-5 from PR #400
+// (2026-12-12) until then; the brain's registry entry carries the planner
+// role again so this default validates, and the plan worker runs it where
+// it is — Strata serves a fixed model, so no swap and no unload
+// (internal/planworker, residentEngine).
 func Default() Settings {
 	return Settings{
-		DefaultPlanner:  "claude-opus-5-5",
+		DefaultPlanner:  "qwen4-35b-a3b",
 		DefaultExecutor: "qwen4-35b-a3b",
 		CloudExecutor:   "claude-sonnet-5-5",
 		CloudTags:       []string{"benchmark", "self-test", "timing"},
