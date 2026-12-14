@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JARVIS — LiveKit Voice</title>
-<!-- livekit-client UMD (card livekit-6). The global is LiveKitCloud. -->
-<script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+<!-- livekit-client UMD (card livekit-6), pinned to a 2.x release. The
+     global is LivekitClient (the bundle's rollup name) — not LiveKitCloud. -->
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.3/dist/livekit-client.umd.min.js"></script>
 <style>
   :root {
     --bg: #0d1117;
@@ -115,7 +116,7 @@
 <script>
 (function () {
   "use strict";
-  var LK = window.LiveKitCloud;           // livekit-client UMD global
+  var LK = window.LivekitClient;          // livekit-client UMD global
   var talkBtn = document.getElementById("talk");
   var hangupBtn = document.getElementById("hangup");
   var dot = document.getElementById("dot");
