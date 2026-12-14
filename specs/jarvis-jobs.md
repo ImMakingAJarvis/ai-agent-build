@@ -52,8 +52,10 @@ into memory.
 - `jarvis-jobs workers --lane cloud [N]`: read/set the `cloud_workers`
   setting (default 3, 1..6) — how many parallel loops agent-cloud runs
   (card pq-1). `run -worker <n>` records the worker index in the job
-  state (`lane` + `worker`); claims are atomic under the per-job store
-  lock, so two cloud workers never run the same job.
+  state (`lane` + `worker`); a round excludes the job twice over — an atomic
+  claim under the per-job store lock, plus a flock on `<job>/round.lock`
+  held for the whole round (`Store.ClaimHeld`), so two cloud workers never
+  run the same job even if the job's status is reset underneath them.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims

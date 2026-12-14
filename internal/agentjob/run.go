@@ -784,10 +784,17 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if r.StopSignalFile != "" {
 		_ = os.Remove(r.StopSignalFile)
 	}
-	j, err := r.Store.Claim(id, round, driver, r.Worker)
+	// ClaimHeld takes the durable round lock as well as the claim: the flock
+	// on <job>/round.lock is held until this round returns, so no second
+	// runner can start the same job even if something puts the job back to
+	// ready underneath us (2026-12-13: three cloud workers ran one job at
+	// once). It fails fast rather than blocking — a worker that loses the
+	// race picks another job instead of waiting out the round.
+	j, rl, err := r.Store.ClaimHeld(id, round, driver, r.Worker)
 	if err != nil {
 		return j, err
 	}
+	defer rl.Release()
 	pickup := r.Pickup
 	if pickup == nil {
 		pickup = defaultDiscordPickup

@@ -84,7 +84,16 @@ prepare_checkout() {
 
   if [[ ! -e "$wt/.git" ]]; then
     git -C "$REPO" fetch -q origin || return 1
-    git -C "$REPO" worktree add -q --detach "$wt" origin/main || return 1
+    # Every worker adds its worktree to the same repository, and git takes a
+    # shared lock per repository: concurrent adds fail. Retry a few times —
+    # the loser of the race usually wins on the second try.
+    local try
+    for try in 1 2 3 4 5; do
+      git -C "$REPO" worktree add -q --detach "$wt" origin/main && break
+      [[ -e "$wt/.git" ]] && break   # a concurrent worker finished it for us
+      (( try == 5 )) && return 1
+      sleep 2
+    done
   fi
   git -C "$wt" fetch -q origin || return 1
   if [[ -n "$(git -C "$wt" status --porcelain)" ]]; then
@@ -165,6 +174,9 @@ worker_loop() {
       # the store lock made the claim atomic, so we lost the race and the
       # job is running elsewhere. Re-pick, no backoff, no failure note.
       log "worker $n: job $job_id taken by another worker; re-picking"
+      # Brief pause: without it a job that keeps flip-flopping between ready
+      # and running spins next + show + a git fetch every few milliseconds.
+      sleep 5
       continue
     fi
 
@@ -210,9 +222,16 @@ trap cleanup_workers SIGTERM SIGINT
 log "agent-cloud starting (multi-worker mode)"
 
 # Supervisor loop: start and monitor workers
+# logged_workers remembers the last cloud_workers we announced. This loop runs
+# every 10 s, so logging the value unconditionally wrote ~8.6k identical lines
+# a day and buried the worker lines that actually matter.
+logged_workers=""
 while :; do
   max_workers=$(get_cloud_workers)
-  log "supervisor: cloud_workers=$max_workers"
+  if [[ "$max_workers" != "$logged_workers" ]]; then
+    log "supervisor: cloud_workers=$max_workers"
+    logged_workers="$max_workers"
+  fi
 
   # Start workers 1..max_workers that aren't already running
   for i in $(seq 1 "$max_workers"); do

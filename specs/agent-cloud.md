@@ -38,8 +38,13 @@ worktree, NoBrakes marker and signal directory.
 - Picks with `jarvis-jobs next -lane cloud`, runs with
   `jarvis-jobs run <id> -lane cloud -worker <n> -auto` (exit 3 = the
   worker's lane marker held or the job needs the brain while a local
-  round runs; it stays ready). Claim is atomic under the store's per-job
-  lock: two workers never return the same job.
+  round runs; it stays ready). A job is excluded two ways: the claim is
+  atomic under the store's per-job `lock`, and the round holds a durable
+  flock on `<job>/round.lock` for its whole life (`agentjob.Store.ClaimHeld`).
+  Two workers never run the same job — even if something puts a live job back
+  to `ready`, the second claim is refused with "in flight in another round".
+  The kernel drops the flock when the round's process dies, so a killed round
+  needs no recovery sweep.
 - `jarvis-jobs workers [N]` reads/sets the `cloud_workers` setting
   (default 3, range 1..6); agent-cloud's supervisor re-reads it every
   loop. Raising N starts new workers on the next tick; lowering N stops
@@ -99,3 +104,13 @@ worktree, NoBrakes marker and signal directory.
   turns full auto off for both lanes (unless keep-going is on).
 - Lowering `cloud_workers` below a running worker: nothing is killed —
   the worker notices at its next loop top and exits after its round.
+- **Same job run by several workers (2026-12-13).** With `cloud_workers=3`,
+  `fix-deploy-74643f6-4711440-1` was picked four times and four opus rounds
+  ran it; three overlapped for ~16 minutes, sharing one per-job worktree, one
+  `state.json` and one transcript, so the first two rounds' outcomes were
+  clobbered (~50 min of opus billed on one job). Cause: the only exclusion was
+  the job's status field, and something returned the job to `ready` while its
+  round was live; `Store.Claim` then saw `ready` and handed it to another
+  worker. The NoBrakes marker never helped — it is per worker
+  (`nobrakes:running:cloud:<n>`) by design. Fixed by the durable round lock
+  above (`internal/agentjob/roundlock.go`, taken in `Runner.Run`).
