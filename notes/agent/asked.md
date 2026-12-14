@@ -294,3 +294,34 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-14T00:30Z Nathan wants his M1 Max MacBook as a cluster node: extra brain slots on the one queue/scheduler, seen by resourced+dashboard with owners, come-and-go safe, plus an MLX voice model that runs well on M1 (2026-12-13)
+- 2026-12-14T01:03Z Nathan (voice 2026-12-13): new behaviour arrives as a plugin on the event bus — declared events, settings schema, on/off switch, settings on /settings automatically, a spec each; Jarvis is an OS around the AI with one queue and slots anywhere on the network, so nothing gets a private queue or scheduler
+- 2026-12-14T01:06Z Nathan (voice 2026-12-13): try DeepSeek's super agent as a plugin host despite the preview/breaking changes; framing = Jarvis is an OS around the AI, one queue, VRAM anywhere as slots, no private queue or scheduler
+- 2026-12-14T03:00Z Nathan 2026-12-13: the default planning worker is local; cloud planners stay opt-in
+- 2026-12-14T03:25Z Nathan enabled parallel cloud workers (pq cards) and saw workers interfering and the bill climb; he asked for investigation and a fix.
+- 2026-12-14T13:28Z Nathan wants Jarvis turned into a clean open-source product under a new org and name (not Jarvis): big spec first, lessons kept, dead code and stale references out. Framing: an OS around the AI - one queue, slots for any VRAM anywhere, behaviour as plugins, no private queues or schedulers.
+- 2026-12-14T18:10Z [improve-dsh-trial-prereq-check] DSA deepseek trial: plan (PR #464) merged 2026-12-13 but no dsa-* cards ever queued; proposal imp-20261214-24e05e posted 2026-12-14 — needs his approval + the dsa-3 GitHub-identity decision (one shared bot account / second account / stay on the App); no DeepSeek cloud key needed (plan default: local brain only)
