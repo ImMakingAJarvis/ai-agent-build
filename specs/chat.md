@@ -52,9 +52,30 @@ into the message before classification, so the owner waits for one answer.
 `!build`/`!fix` with an attachment get the saved path appended to the job
 body (the round re-analyzes it with `jarvis-mq call image.describe`).
 
+**Multi-user (mu-5, docs/multi-user.md §4).** One process, N Discord
+clients: every user in `~/.local/share/jarvis/users.json` whose record
+carries `bot.secret` gets their own bot, the token read from the secrets
+store (`~/.local/share/jarvis/secrets/<key>`) by key name — never stored
+in users.json or the repo. The legacy `DISCORD_BOT_TOKEN` env bot keeps
+running as `nathan` until Nathan's record carries a secret of its own
+(the record wins when both exist). The hub (`cmd/jarvis-chat/bots.go`)
+reconciles the running set against users.json on a 30s mtime poll and
+SIGHUP; a record whose secret is missing is logged (`bot for <id>: secret
+<name> not found`) and skipped, not fatal. Each message a bot handles
+carries its user as owner: jobs enqueued from it are stamped with that
+owner, chat history is kept per user, memory search is scoped per
+docs/multi-user.md §6 (a member sees their own chunks + repo docs; the
+owner role searches unscoped), and the conversation log tags everyone
+but nathan as `[user:<id>]`. Members are refused the owner-only commands
+(`!igpu`, `!opus*`, `!pause`, `!restart*`, `!automode`, `!fullauto`,
+`!keepgoing`, `!review`, `!fixnow`) and rate limited to 10 brain-bound
+messages a minute (one notice, then drops). Capability-result notices go
+through the primary bot (nathan's, else the first running).
+
 ## Interfaces
 
-- Discord gateway (one bot token, owner DMs only).
+- Discord gateway (one client per user with a `bot.secret` record, plus
+  the legacy env bot as `nathan`; each DMs only its own user).
 - Writes jobs into the agentjob store; writes
   `~/.config/jarvis/restart-signal` for `!restart`/`!fixnow`/`!photonow`.
 - Publishes `image.describe` capability requests on `cap.image.describe`
@@ -85,7 +106,12 @@ body (the round re-analyzes it with `jarvis-mq call image.describe`).
   `ART_GALLERY_URL` (must be the LAN IP), `DASHBOARD_ADDR`, `JARVIS_CONF`.
 - Brain key file mounted at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
-- `env_file: ~/.config/jarvis/agent.env`; bot token in `discord.env`.
+- `env_file: ~/.config/jarvis/agent.env`; bot token in `discord.env`
+  (legacy bot, run as `nathan` until his record carries a `bot.secret`).
+- Per-user bots (mu-5): users.json at `~/.local/share/jarvis/users.json`
+  (`JARVIS_USERS_FILE` overrides), bot tokens read by key name from the
+  secrets store `~/.local/share/jarvis/secrets/` — the share dir is
+  already mounted in the container, no compose change.
 - `LOOPD_URL` (compose: `http://jarvis-loopd:9110`) and
   `LOOPD_TOKEN_FILE` (compose: `/run/secrets/loopd-token`, bind-mounted
   ro from `~/.local/share/jarvis/secrets/loopd-token`): `withRuntime`
@@ -164,6 +190,9 @@ The describe leg alone, from the host:
 
 Most of its breakages were host assumptions that do not hold in the
 container:
+- A user record whose `bot.secret` names a key that is not in the secrets
+  store (mu-5): that user's bot does not start; the daemon logs
+  `bot for <id>: secret <name> not found` and keeps every other bot up.
 - `ENGINE_URL` not read → "brain stumbled" (2026-10-27, PR #92).
 - No art mount → `!photo` generated but never posted (2026-10-28).
 - No `JARVIS_REDIS` → mode flags unreachable (2026-11-04, PR #155).
