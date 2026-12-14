@@ -143,7 +143,16 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `deps` ("after <ids>"), `backoff` ("retry HH:MM: <reason>", RFC3339
   `at` so the page renders the viewer's timezone), `brain` ("waits for
   the brain"), `external` ("not offered to the picker", task-runner
-  owned) — plus a server-rendered `reason` text joined with " · "),
+  owned) — plus a server-rendered `reason` text joined with " · ");
+  `blocked` = the dependency cascades (improve-dep-blocked-cascade-ui):
+  every parked job the sweep left out of the queue with `dep_block` set,
+  grouped by chain root — the failed/skipped/missing dep at the head of
+  the cascade, found by walking the `dep_block` links (guarded against
+  cycles) — biggest cascade first; each chain carries the root's live
+  `root_status` ("missing" when it has no store entry) and its jobs
+  nearest-root first, each with `blocked_by` (the dep that parked it).
+  Other parked (nightly, manual stop), waiting and held jobs stay out
+  of the plan view),
   `/api/cloud-workers` (`GET` returns the pq-1 cloud-lane worker count
   with `min`/`max`/`default`; `POST {"workers": N}` sets it, 1..6,
   400 otherwise; lowering never stops a running round), `/api/jobs*` (records carry

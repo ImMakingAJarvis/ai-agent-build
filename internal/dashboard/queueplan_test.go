@@ -108,6 +108,108 @@ func TestQueuePlanSections(t *testing.T) {
 	}
 }
 
+func TestQueuePlanBlockedChains(t *testing.T) {
+	s := newTestServer(t)
+	st, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A three-link cascade behind a failed root, and a one-link cascade
+	// behind a dep that has no store entry. The dependents are ingested
+	// first: SetStatus runs the sweep, so marking the root failed parks
+	// the whole chain (and the missing-dep job parks on its own ingest
+	// path's next sweep).
+	ingestAgentJob(t, "qp-bl-head", "build", 5, nil)
+	ingestAgentJob(t, "qp-bl-a", "build", 5, []string{"qp-bl-head"})
+	ingestAgentJob(t, "qp-bl-b", "build", 5, []string{"qp-bl-a"})
+	ingestAgentJob(t, "qp-bl-c", "build", 5, []string{"qp-bl-b"})
+	ingestAgentJob(t, "qp-bl-lonely", "build", 5, []string{"qp-bl-gone"})
+	// Parked for another reason (no DepBlock): must not surface as blocked.
+	ingestAgentJob(t, "qp-bl-other", "build", 5, nil)
+	if err := st.SetStatus("qp-bl-other", agentjob.State{Status: agentjob.Parked}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStatus("qp-bl-head", agentjob.State{Status: agentjob.Failed}); err != nil {
+		t.Fatal(err)
+	}
+	// The sweep is at a fixpoint already: a second pass changes nothing.
+	if changed, err := st.SweepDeps(); err != nil || len(changed) != 0 {
+		t.Fatalf("second sweep: changed=%d err=%v", len(changed), err)
+	}
+
+	r := getQueuePlan(t, s)
+	if len(r.Blocked) != 2 {
+		t.Fatalf("blocked chains = %d: %+v", len(r.Blocked), r.Blocked)
+	}
+
+	// Biggest cascade first, nearest-root order within it.
+	ch := r.Blocked[0]
+	if ch.Root != "qp-bl-head" || ch.RootStatus != "failed" || ch.RootTitle != "T-qp-bl-head" {
+		t.Errorf("chain head wrong: %+v", ch)
+	}
+	wantIDs := []string{"qp-bl-a", "qp-bl-b", "qp-bl-c"}
+	if got := planIDs(ch.Jobs); len(got) != 3 || got[0] != wantIDs[0] || got[1] != wantIDs[1] || got[2] != wantIDs[2] {
+		t.Errorf("chain jobs = %v, want %v", got, wantIDs)
+	}
+	wantBy := map[string]string{"qp-bl-a": "qp-bl-head", "qp-bl-b": "qp-bl-a", "qp-bl-c": "qp-bl-b"}
+	for _, j := range ch.Jobs {
+		if j.BlockedBy != wantBy[j.ID] {
+			t.Errorf("%s blocked_by = %q, want %q", j.ID, j.BlockedBy, wantBy[j.ID])
+		}
+	}
+
+	// The missing-dep cascade: root has no store entry.
+	ch = r.Blocked[1]
+	if ch.Root != "qp-bl-gone" || ch.RootStatus != "missing" || ch.RootTitle != "" {
+		t.Errorf("missing chain wrong: %+v", ch)
+	}
+	if len(ch.Jobs) != 1 || ch.Jobs[0].ID != "qp-bl-lonely" || ch.Jobs[0].BlockedBy != "qp-bl-gone" {
+		t.Errorf("missing chain jobs wrong: %+v", ch.Jobs)
+	}
+
+	// The failed root itself and the other parked job are not blocked rows.
+	for _, c := range r.Blocked {
+		for _, j := range c.Jobs {
+			if j.ID == "qp-bl-head" || j.ID == "qp-bl-other" {
+				t.Errorf("%s listed as a blocked job", j.ID)
+			}
+		}
+	}
+}
+
+func TestQueuePlanBlockedCycleGuard(t *testing.T) {
+	s := newTestServer(t)
+	st, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A corrupt state the sweep could not produce: two parked jobs
+	// dep-blocked on each other. The chain walk must terminate (visited
+	// guard) and the endpoint must answer with each job at most once.
+	ingestAgentJob(t, "qp-cy-a", "build", 5, []string{"qp-cy-b"})
+	ingestAgentJob(t, "qp-cy-b", "build", 5, []string{"qp-cy-a"})
+	for id, other := range map[string]string{"qp-cy-a": "qp-cy-b", "qp-cy-b": "qp-cy-a"} {
+		if err := st.SetStatus(id, agentjob.State{Status: agentjob.Parked, DepBlock: other + ":dep-blocked"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r := getQueuePlan(t, s)
+	seen := map[string]bool{}
+	for _, ch := range r.Blocked {
+		for _, j := range ch.Jobs {
+			if seen[j.ID] {
+				t.Fatalf("job %s listed twice", j.ID)
+			}
+			seen[j.ID] = true
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("blocked jobs = %v, want both cycle jobs once", seen)
+	}
+}
+
 func TestQueuePlanRejectsNonGet(t *testing.T) {
 	s := newTestServer(t)
 	w := httptest.NewRecorder()

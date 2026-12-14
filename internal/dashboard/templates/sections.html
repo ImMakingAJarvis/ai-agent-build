@@ -658,7 +658,53 @@ function qRenderPlan(plan) {
     var reasons = (j.reasons || []).map(qpReasonText).join(' &middot; ');
     return qpRow(j, '<span class="qp-reason">' + reasons + '</span>');
   }, 'Nothing is waiting.');
+  html += qpBlockedChains(plan.blocked || []);
   el.innerHTML = html;
+}
+
+// qpBlockedChains renders the Blocked section: the dependency cascades
+// the sweep parked out of the queue, grouped under the card that
+// unblocks them. The chain head is the root (the failed / skipped /
+// missing dep at the head of the cascade) with its live status; the
+// rows below it are the parked jobs it holds, nearest the root first.
+function qpBlockedHint(c) {
+  if (c.root_status === 'failed' || c.root_status === 'skipped') return 'requeue the root to unpark the chain';
+  if (c.root_status === 'missing') return 'root missing from the store &mdash; chain orphaned';
+  return '';
+}
+
+function qpBlockedChains(blocked) {
+  var total = 0;
+  for (var i = 0; i < blocked.length; i++) total += (blocked[i].jobs || []).length;
+  var html = '<div class="qp-sec qp-blocked"><div class="qp-head">&#9940; Blocked'
+    + ' <span class="qp-count">(' + total + ')</span></div>';
+  if (!blocked.length) {
+    return html + '<div class="qp-empty">Nothing is blocked &mdash; no dep cascades in the queue.</div></div>';
+  }
+  html += '<div class="qp-hint">Parked behind a broken dependency &mdash; each chain runs from the card that unblocks it.</div>';
+  for (var i = 0; i < blocked.length; i++) {
+    var c = blocked[i];
+    var jobs = c.jobs || [];
+    var title = c.root_title || c.root;
+    html += '<div class="qp-row qp-chain-head">'
+      + '<span class="qp-chip qp-root-status">' + qEsc(c.root_status) + '</span>'
+      + '<span class="qp-id">' + qEsc(c.root) + '</span>'
+      + '<span class="qp-title" title="' + qEsc(title) + '">' + qEsc(title) + '</span>'
+      + '<span class="qp-meta"><span class="qp-reason">unblocks ' + jobs.length + '</span>'
+      + (qpBlockedHint(c) ? ' &middot; ' + qpBlockedHint(c) : '')
+      + ' &middot; <a href="/jobs/' + qEsc(c.root) + '">Log</a></span>'
+      + '</div>';
+    for (var k = 0; k < jobs.length; k++) {
+      var j = jobs[k];
+      html += '<div class="qp-row qp-chain-job">'
+        + '<span class="qp-id">' + qEsc(j.id) + '</span>'
+        + '<span class="qp-title" title="' + qEsc(j.title) + '">' + qEsc(j.title) + '</span>'
+        + '<span class="qp-meta">after ' + qEsc(j.blocked_by || '?')
+        + ' &middot; <a href="/jobs/' + qEsc(j.id) + '">Log</a></span>'
+        + '</div>';
+    }
+  }
+  return html + '</div>';
 }
 
 function qJobCard(j, draggable) {
