@@ -38,10 +38,22 @@ livekit-7 (this doc) end-to-end check.
 
 ## How to open it
 
-- Browser page: `https://111.1.2.27:8443/livekit/` (accept the self-signed
-  cert warning). **Not usable from a browser yet**: the page connects over
-  `wss://` through livekit-proxy (:7443, card livekit-5, PR #433), which is
-  not deployed. Until then the room is reachable only on-box.
+- Browser page: `https://111.1.2.27:8443/livekit/`, then "Talk to Jarvis".
+  **Usable from a browser** (verified 2026-12-14 through the owner's path:
+  page 200; `/livekit/token` answers `wss://111.1.2.27:7443` — the LAN
+  address, not the Plane host; a raw WS upgrade to
+  `wss://111.1.2.27:7443/rtc` with a minted token answers
+  `101 Switching Protocols` through the Caddy proxy, a garbage token
+  `401`). The livekit-client library appends the `/rtc` path itself; the
+  LiveKit server answers plain `GET /` with `OK` (healthcheck), which is
+  why a wrong-path probe can look like a working-but-unupgradable socket.
+- One-time per browser, **both origins** — the cert is self-signed and a
+  browser shows no prompt for a failing `wss://` handshake (it just fails):
+  1. open `https://111.1.2.27:8443/livekit/` and accept the warning;
+  2. open `https://111.1.2.27:7443/` (prints `OK`) and accept its warning —
+     the page's websocket is a different origin (port 7443), and without
+     this step "Talk to Jarvis" fails with a generic connect error (the
+     page now names this step in the error message).
 - On-box (how this doc's e2e was run): join room `jarvis` at
   `ws://livekit:7880` with a token from
   `http://voice:8100/livekit/token?identity=<name>`. The Python SDK's

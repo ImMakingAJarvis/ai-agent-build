@@ -297,7 +297,16 @@
     } catch (e) {
       var msg = (e && e.message) ? e.message : String(e);
       cleanup();
-      showError("Could not connect: " + msg);
+      // The usual first-run failure on the LAN: the proxy's self-signed cert
+      // was never accepted in this browser. A failing wss:// handshake shows
+      // no prompt — the browser just fails — so the owner must open the
+      // proxy origin over https once (accept the warning) before the page
+      // can connect. Name that origin and the step instead of the bare error.
+      var proxyPage = wsUrl;
+      try { proxyPage = "https://" + new URL(wsUrl).host; } catch (e2) { /* keep wsUrl */ }
+      showError("Could not connect: " + msg +
+                " — if this browser does not trust the proxy certificate yet, open " +
+                proxyPage + " once, accept the self-signed-certificate warning, then try again.");
       setStatus("idle", "Not connected");
     }
   }
