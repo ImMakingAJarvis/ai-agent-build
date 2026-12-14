@@ -49,6 +49,13 @@ const (
 	DeviceCPU    = "cpu"
 	DeviceIGPU   = "igpu"
 	RemotePrefix = "remote:"
+	// DeviceBrainSlot is the brain's parallel-slot pool (card lw-4). It is
+	// count-based, not byte-based: one lease per local round, granting one
+	// of the engine's build slots (config/runtime.yaml `slots` minus
+	// `chat_slot`). The bytes it stands for are the brain's standing GPU
+	// lease; this device only says how many rounds the engine may run at
+	// once.
+	DeviceBrainSlot = "brain-slot"
 )
 
 // BrainHolder is the holder name of the brain's standing GPU lease.
@@ -65,6 +72,7 @@ const VoiceHolder = "voice"
 type Lease struct {
 	ID          string    `json:"id"`
 	Holder      string    `json:"holder"`
+	Owner       string    `json:"owner,omitempty"` // who holds the lease (multi-user Jarvis)
 	Capability  string    `json:"capability,omitempty"`
 	Device      string    `json:"device"`
 	VRAMMB      int64     `json:"vram_mb"`
@@ -72,16 +80,27 @@ type Lease struct {
 	Preemptible bool      `json:"preemptible"`
 	Since       time.Time `json:"since"`
 	QueuedAt    time.Time `json:"queued_at,omitempty"` // set while queued; kept after a grant (wait-time record)
+	// Slot is the engine slot index a brain-slot lease drew (card lw-4):
+	// the lowest build slot with no lease on it. nil on every other device.
+	// Strata takes no per-request slot pin (strata serve --parallel is a
+	// server flag), so this is the slot the ledger handed out, not a
+	// guarantee about which slot the engine runs the request on.
+	Slot *int `json:"slot,omitempty"`
 }
 
 // Request is a POST /lease body.
 type Request struct {
 	Holder      string `json:"holder"`
+	Owner       string `json:"owner,omitempty"` // who holds the lease (multi-user Jarvis, defaults to "nathan")
 	Capability  string `json:"capability,omitempty"`
 	Device      string `json:"device"`
 	VRAMMB      int64  `json:"vram_mb"`
 	RAMMB       int64  `json:"ram_mb"`
 	Preemptible bool   `json:"preemptible"`
+	// Slots is how many brain slots a brain-slot request draws. A local
+	// round is one slot; anything else is denied (the card's unit of
+	// parallelism is one round per build slot).
+	Slots int `json:"slots,omitempty"`
 }
 
 // Status is the decision for a lease request.
@@ -118,6 +137,9 @@ type Device struct {
 	Cores       int       `json:"cores,omitempty"`
 	RAMFreeMB   int64     `json:"ram_free_mb,omitempty"` // remote self-report
 	LastReport  time.Time `json:"last_report,omitempty"` // remote self-report liveness
+	// Slots is the size of a count-based pool (brain-slot only, card
+	// lw-4): how many build slots the engine runs at once.
+	Slots int `json:"slots,omitempty"`
 }
 
 // State is the GET /state payload: the devices, the active leases
@@ -151,6 +173,10 @@ type Ledger struct {
 	// leases are untouched (the rule is GPU-only; a game does not eat the
 	// box's RAM pool).
 	streamActive bool
+	// brainSlots are the engine's build slot indices (config/runtime.yaml
+	// `slots` minus `chat_slot`, card lw-4). Empty = no brain-slot pool:
+	// every brain-slot request is denied.
+	brainSlots []int
 }
 
 // New builds an empty ledger over the given devices.
@@ -171,6 +197,36 @@ func (l *Ledger) SetDevice(d Device) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.devices[d.Name] = d
+}
+
+// SetBrainSlots registers the brain's build-slot pool (card lw-4): ids are
+// the engine's slot indices that take builds (config/runtime.yaml `slots`
+// minus `chat_slot`), any order — they are sorted here. An empty list
+// takes the pool away: brain-slot requests are then denied with a reason
+// naming the config, and the local dispatcher falls back to its own count
+// of running rounds. Called on every refresh, so a config change lands
+// without a restart.
+func (l *Ledger) SetBrainSlots(ids []int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.brainSlots = nil
+	if len(ids) > 0 {
+		seen := map[int]bool{}
+		for _, id := range ids {
+			if id < 0 || seen[id] {
+				continue
+			}
+			seen[id] = true
+			l.brainSlots = append(l.brainSlots, id)
+		}
+		sort.Ints(l.brainSlots)
+	}
+	if len(l.brainSlots) == 0 {
+		delete(l.devices, DeviceBrainSlot)
+		return
+	}
+	l.devices[DeviceBrainSlot] = Device{Name: DeviceBrainSlot, Present: true,
+		Slots: len(l.brainSlots)}
 }
 
 // RecordSelfReport folds in one self-report from a remote node (EVB-37,
@@ -269,6 +325,14 @@ func (l *Ledger) Request(req Request) Outcome {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	// Brain slots (card lw-4) are counted, not measured: the pool is the
+	// engine's build slots and a request draws one of them. No queue — the
+	// caller (the local dispatcher) polls, and a denied request is the
+	// answer it acts on.
+	if req.Device == DeviceBrainSlot {
+		return l.brainSlotRequestLocked(req)
+	}
+
 	dev, known := l.devices[req.Device]
 	switch {
 	case strings.HasPrefix(req.Device, RemotePrefix):
@@ -312,6 +376,56 @@ func (l *Ledger) Request(req Request) Outcome {
 	lease.QueuedAt = time.Now().UTC()
 	l.queued = append(l.queued, lease)
 	return Outcome{Status: Queued, Lease: lease, Position: len(l.queued)}
+}
+
+// brainSlotRequestLocked grants one build slot (card lw-4): the lowest
+// slot index with no active brain-slot lease on it. A request for more
+// than one slot, or any request while no pool is configured, is denied —
+// never queued, so the dispatcher's next poll is the retry.
+func (l *Ledger) brainSlotRequestLocked(req Request) Outcome {
+	if req.Slots > 1 {
+		return denied(Outcome{}, fmt.Sprintf("a brain-slot request draws one build slot, got %d", req.Slots))
+	}
+	if len(l.brainSlots) == 0 {
+		return denied(Outcome{}, "no build slots configured (config/runtime.yaml slots minus chat_slot)")
+	}
+	taken := map[int]bool{}
+	for _, lease := range l.active {
+		if lease.Device == DeviceBrainSlot && lease.Slot != nil {
+			taken[*lease.Slot] = true
+		}
+	}
+	for _, id := range l.brainSlots {
+		if taken[id] {
+			continue
+		}
+		slot := id
+		lease := l.newLeaseLocked(req)
+		lease.Slot = &slot
+		l.active[lease.ID] = lease
+		return Outcome{Status: Granted, Lease: lease}
+	}
+	return denied(Outcome{}, fmt.Sprintf("all %d build slots are leased", len(l.brainSlots)))
+}
+
+// FreeBrainSlots is how many build slots no active lease holds (card
+// lw-4); 0 when no pool is configured.
+func (l *Ledger) FreeBrainSlots() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	taken := map[int]bool{}
+	for _, lease := range l.active {
+		if lease.Device == DeviceBrainSlot && lease.Slot != nil {
+			taken[*lease.Slot] = true
+		}
+	}
+	free := 0
+	for _, id := range l.brainSlots {
+		if !taken[id] {
+			free++
+		}
+	}
+	return free
 }
 
 // Release deletes the lease with id — whether granted or still queued
@@ -429,7 +543,10 @@ func (l *Ledger) RefreshBrainLease(measuredVRAMMB int64) (Lease, bool) {
 // watchdog's RevokeGPULeases drops it when a game starts (rule 2) —
 // the brain's standing lease stays exempt. A second call resizes in
 // place (no second entry), like RefreshBrainLease.
-func (l *Ledger) SetVoiceLease(vramMB int64) (Lease, bool) {
+//
+// The owner parameter (multi-user Jarvis) records who initiated the voice
+// window; empty string defaults to "nathan".
+func (l *Ledger) SetVoiceLease(vramMB int64, owner string) (Lease, bool) {
 	if vramMB < 0 {
 		vramMB = 0
 	}
@@ -438,6 +555,7 @@ func (l *Ledger) SetVoiceLease(vramMB int64) (Lease, bool) {
 	for _, lease := range l.active {
 		if lease.Holder == VoiceHolder && lease.Device == DeviceGPU {
 			lease.VRAMMB = vramMB
+			lease.Owner = owner
 			l.active[lease.ID] = lease
 			return lease, false
 		}
@@ -445,6 +563,7 @@ func (l *Ledger) SetVoiceLease(vramMB int64) (Lease, bool) {
 	lease := Lease{
 		ID:          l.nextIDLocked(),
 		Holder:      VoiceHolder,
+		Owner:       owner,
 		Capability:  VoiceHolder, // a close-by-name revocation (RevokeGPULeasesFor) matches it
 		Device:      DeviceGPU,
 		VRAMMB:      vramMB,
@@ -603,6 +722,7 @@ func (l *Ledger) newLeaseLocked(req Request) Lease {
 	return Lease{
 		ID:          l.nextIDLocked(),
 		Holder:      req.Holder,
+		Owner:       req.Owner,
 		Capability:  req.Capability,
 		Device:      req.Device,
 		VRAMMB:      req.VRAMMB,

@@ -12,8 +12,8 @@ func TestModelForEmail(t *testing.T) {
 		t.Fatalf("big brain = %q %v", id, ok)
 	}
 	id, ok = ModelForEmail(DefaultPlannerEmail)
-	if !ok || id != "claude-opus-5-5" {
-		t.Fatalf("default planner = %q %v, want claude-opus-5-5", id, ok)
+	if !ok || id != "qwen4-35b-a3b" {
+		t.Fatalf("default planner = %q %v, want qwen4-35b-a3b (local)", id, ok)
 	}
 	if _, ok := ModelForEmail("nathan219@gmail.com"); ok {
 		t.Fatal("Nathan is not a model")
@@ -26,7 +26,7 @@ func TestEmailForModel(t *testing.T) {
 		want    string
 	}{
 		{"claude-sonnet-5-5", "sonnet-bot@nathan.homes"},
-		{"claude-opus-5-5", DefaultPlannerEmail},
+		{"claude-opus-5-5", "opus-bot@nathan.homes"},
 		{"qwen4-35b-a3b", QwenEmail},
 		{" qwen4-35b-a3b ", QwenEmail},
 		{"CLAUDE-SONNET-5-5", "sonnet-bot@nathan.homes"},

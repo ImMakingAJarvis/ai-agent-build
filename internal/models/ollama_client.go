@@ -492,6 +492,58 @@ func (c *Client) Chat(model string, messages []ChatMessage) (string, error) {
 	return cr.Choices[0].Message.Content, nil
 }
 
+// ChatPlan sends one non-streaming completion for long-form work — a
+// planning turn (internal/planworker) — and returns the assistant's reply.
+//
+// Unlike ChatSlot it sends no max_tokens cap: the 1024-token chat-reply cap
+// would truncate a PLAN.md mid-document. It also sends no thinking override
+// (think / chat_template_kwargs), so the engine's own template decides
+// whether the model reasons about the prompt; a planner at effort high is
+// meant to think.
+//
+// An empty reply is an error, not a success: with thinking on, a model that
+// runs out of tokens spends the whole completion on reasoning_content and
+// answers with "", which callers must not treat as a plan.
+func (c *Client) ChatPlan(model string, messages []ChatMessage) (string, error) {
+	body, err := json.Marshal(ChatRequest{
+		Model:    model,
+		Messages: messages,
+		Stream:   false,
+	})
+	if err != nil {
+		return "", fmt.Errorf("marshal plan chat request: %w", err)
+	}
+
+	httpReq, err := http.NewRequest(http.MethodPost, c.baseURL+"/v1/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("build plan chat request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	c.authorize(httpReq)
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return "", fmt.Errorf("POST /v1/chat/completions: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("/v1/chat/completions returned %d: %s", resp.StatusCode, b)
+	}
+
+	var cr ChatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&cr); err != nil {
+		return "", fmt.Errorf("decode chat response: %w", err)
+	}
+	if len(cr.Choices) == 0 {
+		return "", errors.New("chat response had no choices")
+	}
+	if strings.TrimSpace(cr.Choices[0].Message.Content) == "" {
+		return "", errors.New("chat response had no content (the model spent the completion on reasoning)")
+	}
+	return cr.Choices[0].Message.Content, nil
+}
+
 // Healthcheck reports whether the engine is up. Both Ollama and llama.cpp
 // serve /health (200 when serving); the bare / endpoint does not (llama.cpp
 // answers 415 to a plain GET).

@@ -29,7 +29,13 @@ docs: [docs/multi-user.md]
 
 - Go package `internal/users`: `User`/`Bot` structs with the JSON tags of
   the design doc; `Load`, `Save`, `Get`, `ByDiscordID`, `Add`, `Update`,
-  `Owner`, `DefaultPath`, `Resolve`, `DefaultUser`, `DefaultOwner`.
+  `Owner`, `DefaultPath`, `Resolve`, `DefaultUser`, `DefaultOwner`, and
+  `CanSee(viewer, owner)` — the §6 privacy helper the dashboard calls on
+  every job/plan/queue list and detail (mu-9).
+- `Bot` also carries `client_id` (mu-6) — the Discord application id,
+  public, used to build the bot invite URL. It is written by the
+  dashboard's add-user flow (`POST /api/users`); `jarvis-users set` does
+  not expose it yet.
 - CLI subcommands as above; `set` accepts `display_name`,
   `discord_user_id`, `priority`, `role`, `bot.name`, `bot.secret`,
   `disabled`, and refuses `role=owner` for a second person.

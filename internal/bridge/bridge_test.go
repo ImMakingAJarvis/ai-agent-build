@@ -477,7 +477,9 @@ func commentBody(itemID, commentID, projectID, actorEmail, html string, useComme
 // newBridge wires a Bridge against a fresh fake Plane and a stub planetask
 // publisher. The fake already has the webhook registered and the secret
 // stored, so tests can sign payloads without calling EnsureWebhook first.
-func newBridge(t *testing.T, botEmail string) (*Bridge, *fakePlane, *stubPublisher, string) {
+// newBridge builds a bridge against the fake Plane. The optional mirrorMap
+// path is the job→item map the loop guard reads (pf-5).
+func newBridge(t *testing.T, botEmail string, mirrorMap ...string) (*Bridge, *fakePlane, *stubPublisher, string) {
 	t.Helper()
 	f := newFakePlane()
 	if botEmail != "" {
@@ -501,7 +503,7 @@ func newBridge(t *testing.T, botEmail string) (*Bridge, *fakePlane, *stubPublish
 	}
 	dir := t.TempDir()
 	pub := &stubPublisher{}
-	b, err := New(Config{
+	cfg := Config{
 		Plane:        c,
 		Planetask:    pub,
 		Projects:     []string{"proj-1"},
@@ -512,7 +514,11 @@ func newBridge(t *testing.T, botEmail string) (*Bridge, *fakePlane, *stubPublish
 		BoardURL:     srv.URL,
 		Workspace:    "testws",
 		EventsFile:   filepath.Join(dir, "events.jsonl"),
-	})
+	}
+	if len(mirrorMap) > 0 {
+		cfg.MirrorMapPath = mirrorMap[0]
+	}
+	b, err := New(cfg)
 	if err != nil {
 		t.Fatalf("bridge.New: %v", err)
 	}

@@ -33,6 +33,7 @@ import os
 import sqlite3
 import struct
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -55,6 +56,16 @@ CHUNK_MAX = 450      # chars per chunk (~110 tokens for MiniLM)
 CHUNK_OVERLAP = 60   # chars repeated between adjacent chunks
 FILE_CAP = 1 << 20   # skip files larger than 1 MB
 DOC_CAP = 256 << 10  # repo docs: 256 KB
+
+# Two processes write this one database: the API (a `jarvis-notes add` push,
+# a /reindex call) and the memory-reindex container's 15-minute pass. SQLite
+# allows one writer at a time, so every write waits for the other instead of
+# failing outright — 2026-12-13 the API answered 500 "database is locked" on
+# every /index because neither a busy timeout nor a retry was set.
+BUSY_TIMEOUT_MS = 15_000   # how long sqlite waits for the write lock itself
+WRITE_RETRIES = 4          # extra attempts after sqlite's own wait gives up
+RETRY_BACKOFF_S = (0.25, 0.5, 1.0, 2.0)
+LOCKED_ERRORS = ("database is locked", "database table is locked")
 
 
 # --- Embeddings -------------------------------------------------------------
@@ -161,14 +172,20 @@ def doc_hash(source: str, path: str, text: str) -> str:
     return hashlib.sha1(f"{source}|{path}|{text}".encode()).hexdigest()
 
 
+def is_lock_error(exc: BaseException) -> bool:
+    return isinstance(exc, sqlite3.OperationalError) and any(
+        s in str(exc).lower() for s in LOCKED_ERRORS
+    )
+
+
 class MemoryStore:
     def __init__(self, db_path: str):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
-        self.db = sqlite3.connect(db_path, check_same_thread=False)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.executescript(SCHEMA)
-        self.db.commit()
+        self.db_path = db_path
+        # One writer at a time inside this process; the reindex container is
+        # the other writer and is handled by busy_timeout + retry below.
+        self._write_lock = threading.RLock()
+        self.db = self._connect()
         # Cached vector matrix for fast search; invalidated on writes.
         self._vec_cache: np.ndarray | None = None
         self._id_cache: list[int] = []
@@ -176,8 +193,49 @@ class MemoryStore:
         # reindex prunes each source against the paths its indexer saw.
         self.indexed_paths: set[tuple[str, str]] = set()
 
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.db_path, check_same_thread=False,
+                             timeout=BUSY_TIMEOUT_MS / 1000)
+        db.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("PRAGMA foreign_keys=ON")
+        db.executescript(SCHEMA)
+        db.commit()
+        return db
+
     def _invalidate(self):
         self._vec_cache = None
+
+    def _write(self, fn):
+        """Run a write transaction, waiting out (and retrying past) the other
+        writer. `fn` must be safe to run again from the start: it is."""
+        with self._write_lock:
+            delay = 0
+            for attempt in range(WRITE_RETRIES + 1):
+                try:
+                    return fn()
+                except sqlite3.OperationalError as e:
+                    if not is_lock_error(e) or attempt == WRITE_RETRIES:
+                        raise
+                    # Roll the half-open transaction back and let the retry
+                    # start clean; after the first miss, a fresh connection —
+                    # a handle left stuck by another process's write session
+                    # keeps reporting "locked" forever otherwise.
+                    self._rollback()
+                    if attempt:
+                        self.db = self._connect()
+                        self._invalidate()
+                    log.warning("write blocked by the other writer (attempt %d/%d): %s",
+                                attempt + 1, WRITE_RETRIES + 1, e)
+                    time.sleep(RETRY_BACKOFF_S[min(attempt, len(RETRY_BACKOFF_S) - 1)])
+                    delay += 1
+
+    def _rollback(self):
+        try:
+            self.db.rollback()
+        except sqlite3.Error:
+            pass
 
     def upsert_doc(self, source: str, path: str, title: str, text: str,
                    meta: dict, embedder: Embedder) -> int:
@@ -188,57 +246,83 @@ class MemoryStore:
         ).fetchone()
         if row and row[1] == h:
             return 0  # unchanged
-        if row:
-            self.db.execute("DELETE FROM chunks WHERE doc_id=?", (row[0],))
+        # Embed first, write second. Embedding is the slow part (~5 ms a
+        # chunk, seconds for a long transcript); doing it inside the write
+        # transaction held the database lock for the whole loop and is what
+        # made a note push collide with the reindexer.
+        chunks = chunk_text(text)
+        vectors = [embedder.embed([c])[0] for c in chunks] if chunks else []
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        if row:
-            self.db.execute(
-                "UPDATE docs SET hash=?, title=?, meta=?, updated_at=? WHERE id=?",
-                (h, title, json.dumps(meta), now, row[0]),
-            )
-            doc_id = row[0]
-        else:
-            cur = self.db.execute(
-                "INSERT INTO docs(source, path, title, hash, meta, updated_at) VALUES(?,?,?,?,?,?)",
-                (source, path, title, h, json.dumps(meta), now),
-            )
-            doc_id = cur.lastrowid
-        n = 0
-        for i, chunk in enumerate(chunk_text(text)):
-            v = embedder.embed([chunk])[0]
-            self.db.execute(
-                "INSERT INTO chunks(doc_id, text, embedding) VALUES(?,?,?)",
-                (doc_id, chunk, struct.pack(f"{len(v)}f", *v)),
-            )
-            n += 1
-        self.db.commit()
+
+        def write() -> int:
+            if row:
+                self.db.execute("DELETE FROM chunks WHERE doc_id=?", (row[0],))
+                self.db.execute(
+                    "UPDATE docs SET hash=?, title=?, meta=?, updated_at=? WHERE id=?",
+                    (h, title, json.dumps(meta), now, row[0]),
+                )
+                doc_id = row[0]
+            else:
+                cur = self.db.execute(
+                    "INSERT INTO docs(source, path, title, hash, meta, updated_at) VALUES(?,?,?,?,?,?)",
+                    (source, path, title, h, json.dumps(meta), now),
+                )
+                doc_id = cur.lastrowid
+            for chunk, v in zip(chunks, vectors):
+                self.db.execute(
+                    "INSERT INTO chunks(doc_id, text, embedding) VALUES(?,?,?)",
+                    (doc_id, chunk, struct.pack(f"{len(v)}f", *v)),
+                )
+            self.db.commit()
+            return len(chunks)
+
+        n = self._write(write)
         self._invalidate()
         return n
 
     def delete_source(self, source: str) -> int:
         ids = [r[0] for r in self.db.execute("SELECT id FROM docs WHERE source=?", (source,))]
-        for i in ids:
-            self.db.execute("DELETE FROM chunks WHERE doc_id=?", (i,))
-        self.db.execute("DELETE FROM docs WHERE source=?", (source,))
-        self.db.commit()
+
+        def write() -> int:
+            for i in ids:
+                self.db.execute("DELETE FROM chunks WHERE doc_id=?", (i,))
+            self.db.execute("DELETE FROM docs WHERE source=?", (source,))
+            self.db.commit()
+            return len(ids)
+
+        n = self._write(write)
         self._invalidate()
-        return len(ids)
+        return n
 
     def forget_missing(self, source: str, keep_paths: set[str]):
         """Drop docs of this source whose path was not indexed this pass."""
         rows = self.db.execute(
             "SELECT id, path FROM docs WHERE source=?", (source,)
         ).fetchall()
-        n = 0
-        for doc_id, path in rows:
-            if path not in keep_paths:
+        doomed = [doc_id for doc_id, path in rows if path not in keep_paths]
+
+        def write() -> int:
+            for doc_id in doomed:
                 self.db.execute("DELETE FROM chunks WHERE doc_id=?", (doc_id,))
                 self.db.execute("DELETE FROM docs WHERE id=?", (doc_id,))
-                n += 1
+            if doomed:
+                self.db.commit()
+            return len(doomed)
+
+        n = self._write(write)
         if n:
-            self.db.commit()
             self._invalidate()
         return n
+
+    def set_kv(self, k: str, v: str):
+        def write():
+            self.db.execute(
+                "INSERT INTO kv(k,v) VALUES(?,?) "
+                "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v)
+            )
+            self.db.commit()
+        self._write(write)
+        self._invalidate()
 
     def search(self, query_vec: np.ndarray, k: int = 5,
                source: str | None = None) -> list[dict]:
@@ -475,13 +559,7 @@ def reindex(store: MemoryStore, embedder: Embedder) -> dict:
             "SELECT count(*) FROM docs WHERE source=?", (source,)
         ).fetchone()[0]
         summary[source] = {"docs": docs, "new_or_changed": count, "stale_removed": stale}
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    store.db.execute(
-        "INSERT INTO kv(k,v) VALUES('last_reindex',?) "
-        "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (now,)
-    )
-    store.db.commit()
-    store._invalidate()
+    store.set_kv("last_reindex", datetime.now(timezone.utc).isoformat(timespec="seconds"))
     summary["elapsed_s"] = round(time.time() - t0, 1)
     return summary
 
@@ -562,7 +640,13 @@ def index(req: IndexReq):
     e = get_embedder()
     if e is None:
         raise HTTPException(503, "embedding model not loaded")
-    n = get_store().upsert_doc(req.source, req.path, req.title, req.text, req.meta, e)
+    try:
+        n = get_store().upsert_doc(req.source, req.path, req.title, req.text, req.meta, e)
+    except sqlite3.OperationalError as err:
+        # The write lock stayed with the other writer past every retry. Say
+        # so instead of an opaque 500 — the caller can push again.
+        log.error("index %s/%s: %s", req.source, req.path, err)
+        raise HTTPException(503, f"memory db write lock busy: {err}")
     return {"indexed_chunks": n, "status": "ok" if n else "unchanged"}
 
 
@@ -593,12 +677,18 @@ def do_reindex():
     e = get_embedder()
     if e is None:
         raise HTTPException(503, "embedding model not loaded")
-    return reindex(get_store(), e)
+    try:
+        return reindex(get_store(), e)
+    except sqlite3.OperationalError as err:
+        raise HTTPException(503, f"memory db write lock busy: {err}")
 
 
 @app.post("/purge")
 def purge(req: PurgeReq):
-    return {"removed": get_store().delete_source(req.source)}
+    try:
+        return {"removed": get_store().delete_source(req.source)}
+    except sqlite3.OperationalError as err:
+        raise HTTPException(503, f"memory db write lock busy: {err}")
 
 
 def main():

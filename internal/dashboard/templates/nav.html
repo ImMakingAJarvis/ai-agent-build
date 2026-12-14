@@ -32,9 +32,13 @@
   <a href="/logs">Logs</a>
   <a href="/benchmarks">Benchmarks</a>
   <a href="/map">Map</a>
+  <a href="http://111.1.2.27:3000" target="_blank" rel="noopener">Grafana</a>
   <a href="/secrets">Secrets</a>
+  <a href="/users">Users</a>
   <a href="/improvements">Improvements</a>
   <a href="/notes">Notes</a>
+  <a href="/errors">Errors</a>
+  <a href="/failed">Failed</a>
   <a href="/kafka">Kafka</a>
   <a href="/settings">Settings</a>
 </nav>
@@ -48,5 +52,26 @@
       if (links[i].getAttribute('href') === p) links[i].className += ' sitenav-active';
     }
   })();
+  // User chip (mu-9): who is logged in, per /api/me. With the login off
+  // the chip shows the bypass owner; with it on, members get no owner-only
+  // links (cosmetic — the server gate is the real one) and a logout.
+  fetch('/api/me').then(function (r) { return r.json(); }).then(function (m) {
+    var nav = document.querySelector('.sitenav');
+    if (!nav || !m || !m.logged_in) return;
+    var chip = document.createElement('span');
+    chip.className = 'sitenav-user';
+    chip.textContent = m.display_name + (m.role === 'owner' ? '' : ' · member');
+    nav.appendChild(chip);
+    if (m.auth_on) {
+      var out = document.createElement('a');
+      out.href = '/auth/logout';
+      out.textContent = 'Log out';
+      nav.appendChild(out);
+    }
+    if (m.role !== 'owner') {
+      var links = nav.querySelectorAll('a[href="/users"], a[href="/settings"], a[href="/secrets"]');
+      for (var i = 0; i < links.length; i++) links[i].style.display = 'none';
+    }
+  }).catch(function () {});
 </script>
 {{end}}

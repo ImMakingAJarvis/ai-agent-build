@@ -14,6 +14,14 @@ import (
 type Map struct {
 	Items   map[string]string   `json:"items"`   // job id -> Plane work item id
 	Applied map[string][]string `json:"applied"` // job id -> applied event ids
+
+	// Projects is job id -> the Plane project identifier the item lives
+	// in (pf-5). Almost every job is in the listener's default project;
+	// an epic record is in the project its own mirror scaffolded, and
+	// its lifecycle writes (state moves, comments) have to name that
+	// project, not the default one. A job absent from the map is in the
+	// default project.
+	Projects map[string]string `json:"projects,omitempty"`
 }
 
 // LoadMap reads the map at path. A missing file is an empty map (first
@@ -21,7 +29,7 @@ type Map struct {
 // silently starting empty would lose the mapping and risk a duplicate
 // item for a re-published task.submitted.
 func LoadMap(path string) (*Map, error) {
-	m := &Map{Items: map[string]string{}, Applied: map[string][]string{}}
+	m := &Map{Items: map[string]string{}, Applied: map[string][]string{}, Projects: map[string]string{}}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -37,6 +45,9 @@ func LoadMap(path string) (*Map, error) {
 	}
 	if m.Applied == nil {
 		m.Applied = map[string][]string{}
+	}
+	if m.Projects == nil {
+		m.Projects = map[string]string{}
 	}
 	return m, nil
 }
@@ -54,6 +65,24 @@ func (m *Map) Set(jobID, itemID string) {
 		m.Items = map[string]string{}
 	}
 	m.Items[jobID] = itemID
+}
+
+// SetProject records the Plane project identifier jobID's item lives in.
+func (m *Map) SetProject(jobID, project string) {
+	if project == "" {
+		return
+	}
+	if m.Projects == nil {
+		m.Projects = map[string]string{}
+	}
+	m.Projects[jobID] = project
+}
+
+// Project returns the Plane project recorded for jobID, and whether one
+// was recorded at all (false = the default project).
+func (m *Map) Project(jobID string) (string, bool) {
+	p, ok := m.Projects[jobID]
+	return p, ok
 }
 
 // AppliedContains reports whether eventID was already applied for jobID

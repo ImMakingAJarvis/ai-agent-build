@@ -90,11 +90,11 @@
       <div class="meas-list">
         {{- range .Leases }}
         <div class="meas"><b>{{ .Device }}</b>:
-          {{- range $i, $l := .Leases }}{{ if $i }}<br>&nbsp;&nbsp;{{ end }}{{ $l.Holder }}{{ if $l.Capability }} ({{ $l.Capability }}){{ end }} · {{ divGB $l.VRAMMB }} GB · since <span class="js-local-time" data-at="{{ $l.Since.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.Since.UTC.Format "15:04" }}</span>{{ end }}
+          {{- range $i, $l := .Leases }}{{ if $i }}<br>&nbsp;&nbsp;{{ end }}{{ $l.Holder }}{{ if $l.Owner }} · {{ $l.Owner }}{{ end }}{{ if $l.Capability }} ({{ $l.Capability }}){{ end }} · {{ divGB $l.VRAMMB }} GB · since <span class="js-local-time" data-at="{{ $l.Since.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.Since.UTC.Format "15:04" }}</span>{{ end }}
         </div>
         {{- end }}
       </div>
-      <div class="label">holder (capability) · VRAM · since</div>
+      <div class="label">holder · owner (capability) · VRAM · since</div>
     </div>
     {{- end }}
     {{- if .CapDepths }}
@@ -110,13 +110,17 @@
     {{- end }}
     {{- if .Waiting }}
     <div class="machine-card">
-      <div class="name">Waiting brain jobs</div>
+      <div class="name">Waiting jobs</div>
       <div class="meas-list">
         {{- range .Waiting }}
-        <div class="meas">{{ .ID }} · {{ if .WaitAge }}waited {{ .WaitAge }} · {{ end }}{{ if .WaitRemaining }}{{ .WaitRemaining }} · {{ end }}for {{ range $i, $c := .WaitOn }}{{ if $i }}, {{ end }}{{ $c }}{{ end }}</div>
+        {{- if .Overflow }}
+        <div class="meas meas-muted">{{ .ID }}</div>
+        {{- else }}
+        <div class="meas{{ if .Stale }} meas-stale{{ end }}" title="{{ .ID }}{{ with .Title }} — {{ . }}{{ end }}{{ with .Reason }} · waiting on {{ . }}{{ end }}{{ with .WaitNote }} · {{ . }}{{ end }}">{{ if .Stale }}&#9888; {{ end }}{{ .ID }} · waited {{ .WaitAge }} ·{{ if .WaitRemaining }}{{ .WaitRemaining }} · {{ end }}{{ if .Reason }}{{ .Reason }}{{ else }}yield{{ end }}{{ with .Driver }} ({{ . }}){{ end }} · for {{ range $i, $c := .WaitOn }}{{ if $i }}, {{ end }}{{ $c }}{{ end }}</div>
+        {{- end }}
         {{- end }}
       </div>
-      <div class="label">job · waited / wakes in · waiting on (corr id)</div>
+      <div class="label">oldest wait first · job · waited (~ = from the round's claim time, not the park time) · wakes in · wait reason (driver) · waiting on (corr id)</div>
     </div>
     {{- end }}
     <div class="machine-card">
@@ -516,6 +520,11 @@ async function kafkaDeadAction(offset, action) {
     <a class="btn" href="/map" style="text-decoration:none" title="Every service, what it talks to, and its live status">System map</a>
   </div>
   <p class="subtitle">Photo jobs are listed first &mdash; one generating in the brain-swap window shows at the top of the photo band with its live log; the rest wait for the window. Drag a job&rsquo;s handle to reorder its band, or drop it in another band to reclassify it; press <em>Edit</em> on a ready job to change its text (title and instructions, or the prompt for a photo job); <em>Log</em> opens a job&rsquo;s log. Band priority (highest first): <span id="q-band-order-label">fix &rarr; build &rarr; background</span>. A job shown as &ldquo;blocked&rdquo; waits on its dependencies and still runs later in the band.</p>
+  <!-- Queue plan (card pq-3): what is running now, what the picker can
+       take next (in its order), and what waits and why — rendered from
+       GET /api/queue/plan. The band view below stays for reordering and
+       editing. -->
+  <div id="queue-plan"><div class="empty-state">Loading plan&hellip;</div></div>
   <div id="queue-content">
     <div class="empty-state">Loading queue&hellip;</div>
   </div>
@@ -562,6 +571,7 @@ function qLoad(showLoading) {
   var el = document.getElementById('queue-content');
   if (!el) return;
   if (showLoading) el.innerHTML = '<div class="empty-state">Loading queue&hellip;</div>';
+  qLoadPlan();
   fetch('/api/queue').then(function (resp) {
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     return resp.json();
@@ -571,6 +581,134 @@ function qLoad(showLoading) {
   }).catch(function (e) {
     if (showLoading) el.innerHTML = '<div class="empty-state">Could not load the queue: ' + qEsc(e.message) + '</div>';
   });
+}
+
+// ---- Queue plan (card pq-3): Running / Runnable now / Waiting ----
+
+// qLoadPlan renders the three plan sections from /api/queue/plan. A
+// failed fetch keeps the previous rendering (the plan is a view; the
+// bands below still answer).
+function qLoadPlan() {
+  fetch('/api/queue/plan').then(function (resp) {
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    return resp.json();
+  }).then(function (plan) {
+    qRenderPlan(plan);
+  }).catch(function () { /* keep the previous plan */ });
+}
+
+// qpReasonText words one structured reason the way the card does:
+// deps → "after <ids>", backoff → "retry HH:MM: <reason>" (the
+// viewer's timezone, per the standing rule), brain → "waits for the
+// brain", external → "not offered to the picker".
+function qpReasonText(r) {
+  if (r.kind === 'deps') return 'after ' + (r.ids || []).join(', ');
+  if (r.kind === 'backoff') {
+    var txt = 'retry ';
+    if (r.at) {
+      var d = new Date(r.at);
+      txt += isNaN(d.getTime()) ? r.at
+        : d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+    } else { txt += '?'; }
+    if (r.why) txt += ': ' + r.why;
+    return txt;
+  }
+  if (r.kind === 'brain') return 'waits for the brain';
+  return 'not offered to the picker';
+}
+
+function qpChip(j) {
+  return j.group ? '<span class="qp-chip" title="Epic / round-robin group">' + qEsc(j.group) + '</span>' : '';
+}
+
+function qpRow(j, metaHtml) {
+  return '<div class="qp-row">'
+    + qpChip(j)
+    + '<span class="qp-id">' + qEsc(j.id) + '</span>'
+    + '<span class="qp-title" title="' + qEsc(j.title) + '">' + qEsc(j.title) + '</span>'
+    + '<span class="qp-meta">' + metaHtml + '</span>'
+    + '</div>';
+}
+
+function qpSection(name, label, jobs, rowFn, emptyText) {
+  var html = '<div class="qp-sec ' + name + '"><div class="qp-head">' + label
+    + ' <span class="qp-count">(' + jobs.length + ')</span></div>';
+  if (!jobs.length) return html + '<div class="qp-empty">' + emptyText + '</div></div>';
+  for (var i = 0; i < jobs.length; i++) html += rowFn(jobs[i]);
+  return html + '</div>';
+}
+
+function qRenderPlan(plan) {
+  var el = document.getElementById('queue-plan');
+  if (!el) return;
+  var html = '';
+  html += qpSection('qp-running', '&#9654; Running', plan.running || [], function (j) {
+    var meta = [];
+    meta.push(qEsc(j.lane === 'cloud' ? 'cloud lane' : 'local lane'));
+    if (j.worker) meta.push('worker ' + j.worker);
+    if (j.driver) meta.push(qEsc(j.driver));
+    if (j.started_at) {
+      var d = new Date(j.started_at);
+      meta.push('since ' + (isNaN(d.getTime()) ? qEsc(j.started_at)
+        : d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })));
+    }
+    return qpRow(j, meta.join(' &middot; ') + ' &middot; <a href="/jobs/' + qEsc(j.id) + '">Log</a>');
+  }, 'Nothing is running right now.');
+  html += qpSection('qp-runnable', 'Runnable now', plan.runnable || [], function (j) {
+    return qpRow(j, qEsc(qBandLabel(j.class)) + ' &middot; prio ' + j.priority
+      + (j.driver ? ' &middot; ' + qEsc(j.driver) : ''));
+  }, 'Nothing is runnable &mdash; every ready job is waiting.');
+  html += qpSection('qp-waiting', 'Waiting', plan.waiting || [], function (j) {
+    var reasons = (j.reasons || []).map(qpReasonText).join(' &middot; ');
+    return qpRow(j, '<span class="qp-reason">' + reasons + '</span>');
+  }, 'Nothing is waiting.');
+  html += qpBlockedChains(plan.blocked || []);
+  el.innerHTML = html;
+}
+
+// qpBlockedChains renders the Blocked section: the dependency cascades
+// the sweep parked out of the queue, grouped under the card that
+// unblocks them. The chain head is the root (the failed / skipped /
+// missing dep at the head of the cascade) with its live status; the
+// rows below it are the parked jobs it holds, nearest the root first.
+function qpBlockedHint(c) {
+  if (c.root_status === 'failed' || c.root_status === 'skipped') return 'requeue the root to unpark the chain';
+  if (c.root_status === 'missing') return 'root missing from the store &mdash; chain orphaned';
+  return '';
+}
+
+function qpBlockedChains(blocked) {
+  var total = 0;
+  for (var i = 0; i < blocked.length; i++) total += (blocked[i].jobs || []).length;
+  var html = '<div class="qp-sec qp-blocked"><div class="qp-head">&#9940; Blocked'
+    + ' <span class="qp-count">(' + total + ')</span></div>';
+  if (!blocked.length) {
+    return html + '<div class="qp-empty">Nothing is blocked &mdash; no dep cascades in the queue.</div></div>';
+  }
+  html += '<div class="qp-hint">Parked behind a broken dependency &mdash; each chain runs from the card that unblocks it.</div>';
+  for (var i = 0; i < blocked.length; i++) {
+    var c = blocked[i];
+    var jobs = c.jobs || [];
+    var title = c.root_title || c.root;
+    html += '<div class="qp-row qp-chain-head">'
+      + '<span class="qp-chip qp-root-status">' + qEsc(c.root_status) + '</span>'
+      + '<span class="qp-id">' + qEsc(c.root) + '</span>'
+      + '<span class="qp-title" title="' + qEsc(title) + '">' + qEsc(title) + '</span>'
+      + '<span class="qp-meta"><span class="qp-reason">unblocks ' + jobs.length + '</span>'
+      + (qpBlockedHint(c) ? ' &middot; ' + qpBlockedHint(c) : '')
+      + ' &middot; <a href="/jobs/' + qEsc(c.root) + '">Log</a></span>'
+      + '</div>';
+    for (var k = 0; k < jobs.length; k++) {
+      var j = jobs[k];
+      html += '<div class="qp-row qp-chain-job">'
+        + '<span class="qp-id">' + qEsc(j.id) + '</span>'
+        + '<span class="qp-title" title="' + qEsc(j.title) + '">' + qEsc(j.title) + '</span>'
+        + '<span class="qp-meta">after ' + qEsc(j.blocked_by || '?')
+        + ' &middot; <a href="/jobs/' + qEsc(j.id) + '">Log</a></span>'
+        + '</div>';
+    }
+  }
+  return html + '</div>';
 }
 
 function qJobCard(j, draggable) {
@@ -933,4 +1071,55 @@ setInterval(function () { if (!qDragged && !qBusy && !qEditing) qLoad(false); },
 {{ else }}
 <div class="empty-state">No plans uploaded yet.</div>
 {{ end }}
+{{end}}
+
+{{define "local-throughput-section"}}
+<!-- Local throughput (card lw-5): the last 24 h of local (brain) rounds and
+     the 1-worker vs 2-worker comparison that decides whether the second
+     worker is worth it. Read-only; refreshed on a timer. The worker count
+     itself is the Local workers switch above (it lives in the page shell so a
+     refresh cannot wipe a click). Tokens come from the engine's /metrics,
+     which only keeps recent requests, so an older round with no engine numbers
+     shows "-" rather than a fake zero (internal/throughput). -->
+<div class="section" id="local-throughput">
+  <div class="section-title">Local throughput</div>
+  <p class="subtitle">The last 24 h of local (brain) rounds: wall time, tokens, decode speed, the slot each leased and how many rounds overlapped it. <strong>1 worker vs 2 workers</strong> compares the median round speed when rounds ran alone against the combined speed when they shared the engine &mdash; the guard drops the count to 1 when two rounds together do no more work than one.</p>
+  {{ if .Note }}<p class="subtitle" style="color:var(--yellow)">{{ .Note }}</p>{{ end }}
+  <table class="tp-summary">
+    <thead><tr><th></th><th>Rounds</th><th>Median tok/s</th><th>Combined tok/s</th><th>Jobs/hour</th><th>Total wall</th></tr></thead>
+    <tbody>
+      <tr><td>1 worker</td><td>{{ .One.Rounds }}{{ if .One.Measured }} ({{ .One.Measured }} measured){{ end }}</td><td>{{ if .One.Measured }}{{ printf "%.0f" .One.MedianTokS }}{{ else }}-{{ end }}</td><td>-</td><td>{{ printf "%.1f" .One.JobsPerHour }}</td><td>{{ wallText .One.Wall }}</td></tr>
+      <tr><td>2 workers</td><td>{{ .Two.Rounds }}{{ if .Two.Measured }} ({{ .Two.Measured }} measured){{ end }}</td><td>{{ if .Two.Measured }}{{ printf "%.0f" .Two.MedianTokS }}{{ else }}-{{ end }}</td><td>{{ if .Two.Measured }}{{ printf "%.0f" .Two.CombinedTokS }}{{ else }}-{{ end }}</td><td>{{ printf "%.1f" .Two.JobsPerHour }}</td><td>{{ wallText .Two.Wall }}</td></tr>
+    </tbody>
+  </table>
+  <p class="subtitle">1-worker baseline: median {{ if gt .Baseline.Samples 0 }}{{ printf "%.0f" .Baseline.MedianTokS }} tok/s over {{ .Baseline.Samples }} round(s){{ else }}no measured rounds in the last 7 days{{ end }}.</p>
+  <div class="tp-cols">
+    <div>
+      <div class="tp-head">Hourly</div>
+      <table class="tp-table">
+        <thead><tr><th>Hour</th><th>Jobs</th><th>Tokens out</th><th>Parallel</th></tr></thead>
+        <tbody>
+        {{ range .Hours }}<tr><td>{{ .At.Format "15:04" }}</td><td>{{ .Jobs }}</td><td>{{ .OutputTokens }}</td><td>{{ if gt .Parallel 1 }}{{ .Parallel }}&times;{{ else }}&ndash;{{ end }}</td></tr>{{ end }}
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <div class="tp-head">Rounds</div>
+      <table class="tp-table">
+        <thead><tr><th>Job</th><th>Wall</th><th>Tokens out</th><th>tok/s</th><th>Slot</th><th>&times;</th></tr></thead>
+        <tbody>
+        {{ range .Rounds }}<tr>
+          <td><a href="/jobs/{{ .ID }}" title="{{ .Title }}">{{ .ID }}</a></td>
+          <td>{{ wallText .Wall }}</td>
+          <td>{{ if .EngineOK }}{{ .OutputTokens }}{{ else }}-{{ end }}</td>
+          <td>{{ if .EngineOK }}{{ printf "%.0f" .TokS }}{{ else }}-{{ end }}</td>
+          <td>{{ if .Slot }}{{ .Slot }}{{ else }}-{{ end }}</td>
+          <td>{{ if gt .Concurrency 1 }}{{ .Concurrency }}{{ else }}1{{ end }}</td>
+        </tr>{{ end }}
+        </tbody>
+      </table>
+      {{ if not .Rounds }}<div class="empty-state">No local rounds finished in the last 24 h.</div>{{ end }}
+    </div>
+  </div>
+</div>
 {{end}}

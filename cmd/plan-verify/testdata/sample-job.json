@@ -1,0 +1,20 @@
+{
+  "trigger": "plan_epic",
+  "model_id": "qwen4-35b-a3b",
+  "effort": "low",
+  "board": {
+    "url": "http://111.1.2.222:8088",
+    "workspace": "jarvis",
+    "project": "EVB",
+    "project_id": "sample-project"
+  },
+  "item": {
+    "id": "sample-epic-health",
+    "name": "Toy epic: add a /health endpoint",
+    "description": "Add a GET /health handler to the dashboard that returns 200 with a JSON body whose ok field is true. Register it on the existing mux next to /api/jobs, and check it live from inside the dashboard container.",
+    "sequence_id": 1,
+    "parent": "",
+    "state": "planning",
+    "labels": []
+  }
+}

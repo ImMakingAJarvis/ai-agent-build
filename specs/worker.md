@@ -9,6 +9,7 @@ compose: [worker]
 binaries: [cmd/worker, cmd/enqueue, scripts/jarvis-worker.service]
 ports: ["9101 metrics (compose network)"]
 docs: [docs/agent-jobs.md, docs/work-board/PLAN.md]
+assumes: [planner.default, executor.local, brain.model]
 depends_on:
   - to: rabbitmq
     why: "consumes the worker queues, emits job.* events"
@@ -30,11 +31,28 @@ The raw-queue consumer. Priority order voice > fix > image > coding >
 background (the highest non-empty queue is always unpaused). Text jobs
 run on the model `pickModel` chooses; `image` messages become photo-tagged
 agent jobs; `plan_epic`/`replan_epic` jobs run the Plan → Decompose →
-Review pipeline (`prompts/`, `config/models.yaml`) and deliver to Plane.
-Planning chat on a local engine is pinned to the reserved chat slot
-(`CHAT_SLOT_ID`, default 1) via `planworker.ClientEngine` →
-`models.Client.ChatSlot` — the work slot stays clear for the build
-round (docs/runtime/engine-callers.md).
+Review pipeline (`prompts/`, `config/models.yaml`) and deliver **into the
+job store** (pf-5): `planworker.Deliverer` ingests one job per planned
+task — its executor, its acceptance check, its `depends_on` mapped from
+the plan's task ids to the sibling job ids, the epic record as parent and
+root — and publishes one `task.submitted` loop event per task for the
+listener to mirror. It writes no Plane items of its own; a plan job whose
+instructions parse (`planworker.Parse`, which needs a model) is the only
+thing diverted to the handler, so a store-only job never reaches it.
+Planning chat on a local engine goes out uncapped and unpinned via
+`planworker.ClientEngine` → `models.Client.ChatPlan` (no `max_tokens` —
+a PLAN.md is longer than a chat reply — and no `id_slot`, the brain being
+Strata; docs/runtime/engine-callers.md). A planner on an
+`openai-compatible` engine (the brain) is **resident**: the handler
+checks the engine serves it and swaps nothing — the load/unload path is
+for llama.cpp/Ollama engines only, and unloading the brain would stop
+every running round (specs/engine.md).
+Decompose defaults to no dependencies (pq-4): a `dependencies` edge is
+added only when a card needs something another card produces (a file, an
+API, a measured number), and a card that benchmarks or measures the brain,
+or needs the queue empty, gets tag `needs-brain`. The review step removes
+dependency edges (and chains) the cards' contents do not justify, so
+independent cards of an epic run in parallel.
 A decompose (or review) reply whose task descriptions are under 200
 characters or only point at the plan ("Job 2a of the plan") is rejected
 and retried (`planworker.CheckDescriptions`): every task card carries its
@@ -60,8 +78,11 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
   `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `RABBITMQ_URL`,
   `WORKER_MODELS_FILE=/config/models.yaml`, `WORKER_PROMPTS_DIR`,
   `WORKER_REPO_ROOT`, `DASHBOARD_ADDR`; `env_file: agent.env`.
-- Mounts the repo's `config/`, `prompts/` and the repo itself read-only,
-  plus the brain key file at `/opt/strata-key/strata-api-key` (host
+- Mounts the **deploy tree's** `config/`, `prompts/` and the repo itself
+  read-only (`/home/agent/deploy/ai-agent-build` — the checkout
+  `jarvis-repo-refresh` keeps at origin/main; never the working
+  checkout, which sits on whatever branch a job left it on), plus the
+  brain key file at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
 - The registry may also carry the optional M6.1 fields `load_seconds`,
   `capabilities`, `arch`, `kv_type`, `tool_protocol` and `start`/`stop`;
@@ -94,6 +115,8 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
     docker logs --tail 20 jarvis-worker
     enqueue --type=fix --id=check-$(date +%s) --prompt="Say ok"   # then watch the log
+    # the plan_epic path (planner dispatch, resident check, stub delivery):
+    /tmp/plan-verify -job cmd/plan-verify/testdata/sample-job.json   # specs/plan-verify.md
     # consumer survival across a broker restart:
     rabbitmqctl -q list_queues name consumers  # (or management API) shows 1
     # consumer on voice/fix/image/coding/background; after
@@ -104,10 +127,16 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
 - Crash-looped for a day while the broker could not boot (2026-11-04).
 - Spoke the Ollama API to a llama.cpp engine (fixed 2026-10-29, PR #113).
-- A local planner only runs when the engine's GGUF basename matches the
-  registry id (open since 2026-11-02, "D1 naming gap").
+- A local planner only runs when the engine's served name matches the
+  registry id (open since 2026-11-02, "D1 naming gap"). Closed for
+  resident planners: the handler matches the registry id against the
+  served name at a `-` boundary either way, so `qwen4-35b-a3b` is
+  served by Strata as `qwen4-35b-a3b-ud-iq4_xs`. A mismatch still fails
+  the job with "engine … does not serve …" and never swaps.
 - Went silent after a broker restart: the consume loops exited on the
   closed deliveries channels and never re-subscribed (2026-11-22, one
   background job sat undelivered for a week). Fixed: a closed channel now
   triggers `Consumer.resubscribe` — Reconnect + declare/bind/qos/consume —
   backing off 5 s while the broker is down.
+
+- **Error queue (eq-3).** A text or plan job that fails is first retried once if the error is transient (401/403 from the local engine, 5xx, connection error): the worker polls the engine `/health` until 200 (max 5 min), then repeats the call. Only a second failure reports to `internal/errq` (source `worker`, redacted tail); a text job is acked and parked as an anchor entry until the fix lands. Needs the job store and `settings.json` under `~/.local/share/jarvis` (already mounted); with the queue disabled the old failure path is unchanged.

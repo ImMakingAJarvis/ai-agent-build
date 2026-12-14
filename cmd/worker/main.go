@@ -17,19 +17,20 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/errq"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/catalog"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/metrics"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/notifier"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/notify"
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/planetask"
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/router"
@@ -183,6 +184,8 @@ func run() error {
 		return fmt.Errorf("job store: %w", err)
 	}
 
+	errReporter := errq.NewReporter(jobStore)
+
 	// Plan worker (B2): plan_epic jobs are dispatched here to the planner
 	// model named in them — a local planner is swapped in and restored, a
 	// cloud planner runs on its API (internal/planworker). Without a
@@ -194,19 +197,25 @@ func run() error {
 		planHandler = nil
 	}
 
-	// Plan delivery (B4, M9.2i): a finished plan goes out as planetask
-	// events (plane.plan.create, one per task) on the event bus — the
-	// plane-sync consumer makes the board items; the worker performs no
-	// direct Plane writes. Without the event publisher the worker still
-	// plans (plan.md is written to the store) but plan jobs fail on
-	// delivery.
+	// Plan delivery (B4, M9.2i; inverted by pf-5): a finished plan is
+	// ingested as one internal job per task (the store is the source of
+	// truth) and each one published as a task.submitted loop event — the
+	// plane-sync consumer mirrors them to the board; the worker performs
+	// no direct Plane writes. Without the job store or the broker the
+	// worker still plans (plan.md is written to the store) but plan jobs
+	// fail on delivery.
 	var planDeliverer *planworker.Deliverer
 	if planHandler != nil {
-		if events == nil {
-			log.Printf("worker: plan delivery unavailable (no event publisher) — plan_epic jobs fail on delivery")
+		if conn == nil {
+			log.Printf("worker: plan delivery unavailable (no broker) — plan_epic jobs fail on delivery")
 		} else {
 			policy := planworker.DefaultExecutorPolicy()
-			planDeliverer = &planworker.Deliverer{Events: planetask.NewQueuePublisher(events), Registry: planHandler.Models, Policy: &policy}
+			planDeliverer = &planworker.Deliverer{
+				Jobs:     jobStore,
+				Loop:     conn,
+				Registry: planHandler.Models,
+				Policy:   &policy,
+			}
 		}
 	}
 
@@ -230,8 +239,21 @@ func run() error {
 			msg.ID, job.ModelID, local, job.Effort)
 		emitEvent(queue.JobEvent(msg, "started", map[string]any{"model": job.ModelID}))
 
+		// pf-5: the deliverer names the task jobs from the plan job's
+		// store id, so it has to know it before the run.
+		job.StoreID = msg.ID
+
 		jobStart := time.Now()
-		res, err := planHandler.Run(context.Background(), job)
+		// Transient rule (error queue, eq-3): a 401/403 from a local engine,
+		// a 5xx or a connection error waits for the engine's /health and
+		// retries the plan once; only the second failure is reported.
+		var res *planworker.Result
+		err := errq.RetryTransient(context.Background(), local,
+			errq.HealthProbe(planEngineBase(planHandler, job.ModelID)+"/health"), 0, 0,
+			func() (rerr error) {
+				res, rerr = planHandler.Run(context.Background(), job)
+				return rerr
+			})
 		if err != nil {
 			log.Printf("worker: plan job %s failed: %v", msg.ID, err)
 			history.Fail(rec, err)
@@ -239,6 +261,7 @@ func run() error {
 			ntf.OnFail(rec, err)
 			jobMetrics.ObserveFailed(msg.Type, job.ModelID)
 			resolvePlanJobStore(jobStore, msg, job.ModelID, "", err.Error())
+			reportWorkerFailure(errReporter, msg, "plan", err, false)
 			return nil // recorded as failed; ack so it is not redelivered
 		}
 
@@ -269,7 +292,7 @@ func run() error {
 			resolvePlanJobStore(jobStore, msg, job.ModelID, "", derr.Error())
 			return nil // recorded as failed; ack so it is not redelivered
 		}
-		log.Printf("worker: plan job %s: plan delivered (%d task event(s) published)",
+		log.Printf("worker: plan job %s: plan delivered (%d task job(s) ingested and published)",
 			msg.ID, len(res.Tasks.Tasks))
 
 		rec.Summary = agentjob.Summary(res.Plan)
@@ -412,11 +435,21 @@ func run() error {
 			idleUnload.MarkUsed()
 		}
 		log.Printf("worker: job %s → %s (prompt: %s)", msg.ID, modelName, prompt)
-		resp, err := ollama.Generate(modelName, prompt)
+		// Transient rule (error queue, eq-3): wait for the engine's /health
+		// and retry the call once before treating the failure as real.
+		var resp *models.GenerateResponse
+		err := errq.RetryTransient(context.Background(), true, ollama.Healthcheck, 0, 0,
+			func() (gerr error) {
+				resp, gerr = ollama.Generate(modelName, prompt)
+				return gerr
+			})
 		if err != nil {
 			history.Fail(rec, err)
 			emitEvent(queue.JobEvent(msg, "failed", map[string]any{"error": err.Error()}))
 			jobMetrics.ObserveFailed(msg.Type, modelName)
+			if reportWorkerFailure(errReporter, msg, "text", err, true) {
+				return nil // filed with the error queue; acked, the entry waits for the fix
+			}
 			return fmt.Errorf("generate: %w", err)
 		}
 		// Record model run metrics: request count, token counts, and eval times.
@@ -538,9 +571,12 @@ func newPlanHandler() (*planworker.Handler, error) {
 			if e, ok := engines[base]; ok {
 				return e
 			}
-			// Planning chat on a local engine reaches the brain pinned
-			// to the reserved chat slot (CHAT_SLOT_ID, default 1) via
-			// planworker.ClientEngine — see docs/runtime/engine-callers.md.
+			// Planning chat on a local engine goes through
+			// planworker.ClientEngine (uncapped, engine auth from
+			// ENGINE_AUTH_FILE) — see docs/runtime/engine-callers.md.
+			// A resident planner (Strata, `openai-compatible` in the
+			// registry) gets the same client; the handler never asks
+			// it to load or unload a model.
 			e := planworker.NewClientEngine(base)
 			engines[base] = e
 			return e
@@ -566,6 +602,7 @@ const defaultIGPUURL = "http://jarvis-engine-igpu:11435"
 //	:11434 → the brain   (ENGINE_URL / OLLAMA_URL)
 //	:11435 → the iGPU    (IGPU_URL)
 //	other ports → the brain, as before
+//
 // (the MoE ft serve on :11436 keeps the brain's address)
 //
 // With engineBase empty (the worker runs on the host) the endpoint is
@@ -691,4 +728,36 @@ func parseParamCount(s string) float64 {
 		return 0
 	}
 	return n * multiplier
+}
+
+// planEngineBase is the engine base URL a plan job's model is served from
+// (the address the planner actually calls), for its /health probe.
+func planEngineBase(h *planworker.Handler, modelID string) string {
+	engineBase := os.Getenv("ENGINE_URL")
+	if engineBase == "" {
+		engineBase = os.Getenv("OLLAMA_URL")
+	}
+	igpuBase := os.Getenv("IGPU_URL")
+	if igpuBase == "" {
+		igpuBase = defaultIGPUURL
+	}
+	for _, m := range h.Models.Models {
+		if m.ID == modelID {
+			return strings.TrimRight(mapEngineEndpoint(m.Endpoint, engineBase, igpuBase), "/")
+		}
+	}
+	return strings.TrimRight(engineBase, "/")
+}
+
+// reportWorkerFailure files a failed queue job with the error queue
+// (source "worker"); a text job has no agentjob entry of its own, so
+// ReportNew makes one. Text jobs are anchors (nothing resumes them); a plan job is
+// put back in the ready queue when its fix is done. It reports true when
+// the job now waits for a fix.
+func reportWorkerFailure(rp *errq.Reporter, msg queue.Message, kind string, err error, anchor bool) bool {
+	return rp.ReportNew(errq.Report{
+		SourceJob: msg.ID, Source: "worker", Anchor: anchor,
+		Error:   kind + " job failed: " + err.Error(),
+		LogTail: err.Error(),
+	}, msg.Title, msg.Instructions) != ""
 }

@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/power"
@@ -55,6 +56,12 @@ type Runner struct {
 	// PRLookup finds a PR URL for a branch when the output has none. The
 	// default asks gh. Return "" if there is none.
 	PRLookup func(branch string) string
+	// OnEnd, if set, is called once a round has settled a job in a
+	// terminal status (done or failed) with the tail of the round's
+	// output. The error queue hangs here (internal/errq: a failed job
+	// files a report; an error-fix job resolves its waiters). It runs
+	// after the status is stored, so it may park the job again.
+	OnEnd func(j Job, out string)
 	// Brief returns the stage-3 rules for a driver. The default reads
 	// $JARVIS_CONF/stage3-<driver>.txt.
 	Brief func(driver string) string
@@ -109,6 +116,10 @@ type Runner struct {
 	// cache and resume restores it. When empty (Ollama/vLLM), save/restore
 	// are no-ops.
 	EngineURL string
+	// Leases is the brain-slot client (internal/brainlease) the runner takes
+	// its build-slot lease with (card lw-4). nil uses the default
+	// (RESOURCED_URL, else resourced's listen address).
+	Leases *brainlease.Client
 	// WorkSlotID is the llama.cpp slot ID used for work jobs (default 0).
 	WorkSlotID int
 	// Pickup is called after a successful Claim (Discord parrot reaction).
@@ -783,6 +794,17 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if err != nil {
 		return j, err
 	}
+	// Build-slot lease (card lw-4): a local round takes one of the engine's
+	// build slots before it starts, and gives it back when the round ends —
+	// done, failed, killed, or owner death (the next dispatch reclaims a
+	// lease whose owner is gone). A denial means the engine is full: put the
+	// claim back and let the dispatcher poll again.
+	releaseSlot, err := r.TakeSlot(ctx, id, driver)
+	if err != nil {
+		_ = r.Store.Release(id)
+		return j, err
+	}
+	defer releaseSlot()
 	pickup := r.Pickup
 	if pickup == nil {
 		pickup = defaultDiscordPickup
@@ -1210,6 +1232,9 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	// back to the same tree (same job id = same tree).
 	if j.Status == Done || j.Status == Failed {
 		r.releaseTree(id, treeDir)
+		if r.OnEnd != nil {
+			r.OnEnd(j, out)
+		}
 	}
 	if r.History != nil {
 		if rec == nil {

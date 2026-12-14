@@ -6,13 +6,15 @@
 // WaitingSince, Snapshot) on State.
 package agentjob
 
+import "time"
+
 // ListReadyLoop returns the ready DriverLoop jobs in NextLoop order —
-// the band rank, then priority, then creation order of List — at most
-// limit of them (card ELR-125, M4.8b). It runs the same Recover +
-// SweepDeps walk as NextLoop, so the overview's "next" panel names the
-// jobs loopd will actually run, in the order it will run them. Store
-// errors answer the empty list: the panel is a read-only view and has no
-// error channel of its own.
+// the grouped picker's order (plan pq-2): band, then priority, then
+// least-recently-served group, at most limit of them (card ELR-125,
+// M4.8b). It runs the same Recover + SweepDeps walk as NextLoop, so the
+// overview's "next" panel names the jobs loopd will actually run, in the
+// order it will run them. Store errors answer the empty list: the panel
+// is a read-only view and has no error channel of its own.
 func (s *Store) ListReadyLoop(limit int) []Job {
 	if limit <= 0 {
 		return nil
@@ -29,31 +31,15 @@ func (s *Store) ListReadyLoop(limit int) []Job {
 	if err != nil {
 		return nil
 	}
-	status := make(map[string]string, len(jobs))
-	for _, j := range jobs {
-		status[j.ID] = j.Status
+	cands := s.readyCandidates(jobs, nil, func(j Job) bool { return j.Driver == DriverLoop }, time.Now().UTC())
+	ordered, err := s.orderReady(cands, jobs)
+	if err != nil {
+		return nil
 	}
-	out := []Job{}
-	for _, j := range jobs {
-		if j.Status != Ready || j.Driver != DriverLoop {
-			continue
-		}
-		ok := true
-		for _, d := range j.DependsOn {
-			if status[d] != Done {
-				ok = false
-				break
-			}
-		}
-		if !ok {
-			continue
-		}
-		out = append(out, j)
-		if len(out) == limit {
-			break
-		}
+	if len(ordered) > limit {
+		ordered = ordered[:limit]
 	}
-	return out
+	return ordered
 }
 
 // WaitingJobs returns every job with status waiting, in List() order

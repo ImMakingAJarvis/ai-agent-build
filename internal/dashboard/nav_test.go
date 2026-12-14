@@ -18,6 +18,8 @@ var fullPages = []string{
 	"map.html",
 	"secrets.html",
 	"improvements.html",
+	"errors.html",
+	"failed.html",
 	"job-log.html",
 }
 
@@ -60,6 +62,8 @@ func TestTopNavRendersAllLinks(t *testing.T) {
 		`href="/map">Map</a>`,
 		`href="/secrets">Secrets</a>`,
 		`href="/improvements">Improvements</a>`,
+		`href="/errors">Errors</a>`,
+		`href="/failed">Failed</a>`,
 		`href="/kafka">Kafka</a>`,
 		`href="/settings">Settings</a>`,
 	} {

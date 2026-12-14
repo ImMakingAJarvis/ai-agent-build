@@ -28,6 +28,9 @@
 //	BRIDGE_EVENTS_FILE   JSONL event log (default ~/.local/share/jarvis/plane-bridge/events.jsonl)
 //	BRIDGE_MODELS_FILE   model registry to keep plan: labels in sync with
 //	                 (default /home/agent/ai-agent-build/config/models.yaml)
+//	BRIDGE_MIRROR_MAP    job→item map the listener keeps, read to skip
+//	                 webhooks for mirrored items (pf-5 loop guard; default
+//	                 $PLANE_SYNC_MAP, then ~/.local/share/jarvis/plane-sync/map.json)
 //	BRIDGE_CATCHUP_INTERVAL  periodic catch-up period (default 5m; 0
 //	                 disables it — webhooks only)
 //	JARVIS_DATA_DIR      jarvis data dir (default ~/.local/share/jarvis;
@@ -119,6 +122,7 @@ func run(log *slog.Logger) error {
 	secretFile := envOr("BRIDGE_SECRET_FILE", defaultSecretFile())
 	eventsFile := envOr("BRIDGE_EVENTS_FILE", defaultEventsFile())
 	modelsFile := envOr("BRIDGE_MODELS_FILE", "/home/agent/ai-agent-build/config/models.yaml")
+	mirrorMap := envOr("BRIDGE_MIRROR_MAP", envOr("PLANE_SYNC_MAP", defaultMirrorMap()))
 
 	client, err := plane.New(plane.Config{
 		BaseURL: planeURL, APIKey: apiKey, Workspace: workspace,
@@ -219,6 +223,9 @@ func run(log *slog.Logger) error {
 		ModelsFile:   modelsFile,
 		Planetask:    relay,
 		Present:      present,
+		// Loop guard (pf-5): skip webhooks for items the listener mirrored
+		// from an internal job.
+		MirrorMapPath: mirrorMap,
 	})
 	if err != nil {
 		return err
@@ -541,6 +548,20 @@ func lanIP() (string, error) {
 func defaultSecretFile() string {
 	home, _ := os.UserHomeDir()
 	return home + "/.config/jarvis/plane-webhook-secret"
+}
+
+// defaultMirrorMap is the job→item map the outward listener keeps
+// (internal/planesync, PLANE_SYNC_MAP). The bridge reads it to skip
+// webhooks for items it mirrored itself (pf-5, internal/bridge/mirror.go).
+func defaultMirrorMap() string {
+	if d := os.Getenv("JARVIS_DATA_DIR"); d != "" {
+		return d + "/plane-sync/map.json"
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = "/home/agent"
+	}
+	return home + "/.local/share/jarvis/plane-sync/map.json"
 }
 
 func defaultEventsFile() string {

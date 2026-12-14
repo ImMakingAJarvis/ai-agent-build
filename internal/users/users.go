@@ -40,10 +40,13 @@ var idRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,23}$`)
 
 // Bot is the Discord application a user owns. Secret names the key in the
 // secrets store (read with `jarvis-secrets get <secret>`); the token
-// itself is never in users.json, never in the repo.
+// itself is never in users.json, never in the repo. ClientID is the
+// application id (the "client id" of the invite URL) — public, safe to
+// store here (mu-6).
 type Bot struct {
-	Name   string `json:"name"`
-	Secret string `json:"secret"`
+	Name     string `json:"name"`
+	Secret   string `json:"secret"`
+	ClientID string `json:"client_id,omitempty"`
 }
 
 // User is one record of the store.
@@ -97,6 +100,18 @@ func Resolve(owner string) string {
 		return DefaultOwner
 	}
 	return owner
+}
+
+// CanSee is the single privacy helper of docs/multi-user.md §6: the owner
+// role sees every record; a member sees and acts on only records whose
+// (resolved) owner is them. Every list and detail handler at an
+// authenticated edge (the dashboard) calls it; a detail request for
+// another's record answers 404, not 403, so existence does not leak.
+func CanSee(viewer User, owner string) bool {
+	if viewer.Role == RoleOwner {
+		return true
+	}
+	return Resolve(owner) == viewer.ID
 }
 
 // Load reads the store at path. A missing (or empty) file yields the

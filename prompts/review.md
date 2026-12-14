@@ -33,6 +33,13 @@ Epic: {{EPIC_TITLE}}
    from must be rewritten with the relevant plan text copied in — the
    goal, the approach, the names and the files. Never shorten a
    description.
+5. Dependencies the cards' contents do not justify: a `dependencies` edge
+   is only correct when one card needs something another card produces (a
+   file, an API, a measured number). Remove an edge — chains of them too —
+   when the two cards touch different files and could each be checked on
+   their own; independent cards should run in parallel, not serialize.
+   Keep the edge when the dependency is real (the downstream card names
+   the upstream's output in its description or acceptance check).
 
 Leave everything that is already correct exactly as it is. Change only what
 the checks above require.

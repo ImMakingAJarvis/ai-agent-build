@@ -34,7 +34,19 @@ type Settings struct {
 	ErrorFixer        string `json:"error_fixer"`         // registry id or driver (opus, sonnet)
 	ErrorWaitMinutes  int    `json:"error_wait_minutes"`  // 5-1440
 	ErrorQueueEnabled bool   `json:"error_queue_enabled"` // master switch
+
+	// GPUPriority (pf-7) orders who gets the 4090; index 0 = highest.
+	GPUPriority []GPUTenant `json:"gpu_priority"`
 }
+
+// GPUTenant is one row of the GPU priority list.
+type GPUTenant struct {
+	Name   string `json:"name"`   // game, voice, photo, capability, round, chat
+	Locked bool   `json:"locked"` // true: once running, nothing below OR equal may preempt it
+}
+
+// GPUTenants are the six tenants the priority list must hold, once each.
+var GPUTenants = []string{"game", "voice", "photo", "capability", "round", "chat"}
 
 // Error-queue wait bounds, in minutes.
 const (
@@ -47,15 +59,16 @@ var Efforts = []string{"off", "low", "medium", "high"}
 
 // Default returns the defaults every fresh install starts from.
 //
-// The planner is claude-opus-5-5 and the executor qwen4-35b-a3b: since
-// PR #400 (Nathan, 2026-12-12) planning defaults to Opus and the live
-// local executor is Qwen4 on Strata, which carries the executor role
-// only. The card text predates that decision and named qwen4 as
-// planner+executor; the registry no longer accepts it (a default that
-// fails Validate against the live registry is not a default).
+// The planner and the executor are both the local brain, qwen4-35b-a3b on
+// Strata (Nathan, 2026-12-13: the default planning worker is local — cloud
+// models are opt-in). Planning ran on claude-opus-5-5 from PR #400
+// (2026-12-12) until then; the brain's registry entry carries the planner
+// role again so this default validates, and the plan worker runs it where
+// it is — Strata serves a fixed model, so no swap and no unload
+// (internal/planworker, residentEngine).
 func Default() Settings {
 	return Settings{
-		DefaultPlanner:  "claude-opus-5-5",
+		DefaultPlanner:  "qwen4-35b-a3b",
 		DefaultExecutor: "qwen4-35b-a3b",
 		CloudExecutor:   "claude-sonnet-5-5",
 		CloudTags:       []string{"benchmark", "self-test", "timing"},
@@ -64,6 +77,15 @@ func Default() Settings {
 		ErrorFixer:        "claude-opus-5-5",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
+
+		GPUPriority: []GPUTenant{
+			{Name: "game", Locked: true},
+			{Name: "voice", Locked: true},
+			{Name: "photo"},
+			{Name: "capability"},
+			{Name: "round"},
+			{Name: "chat"},
+		},
 	}
 }
 
@@ -158,6 +180,31 @@ func (s Settings) Validate(reg *registry.File) error {
 	}
 	if s.ErrorFixer == "" {
 		return fmt.Errorf("settings: error_fixer must be set")
+	}
+	return s.validateGPUPriority()
+}
+
+// validateGPUPriority requires each tenant exactly once, game first.
+func (s Settings) validateGPUPriority() error {
+	seen := map[string]bool{}
+	for _, t := range s.GPUPriority {
+		if !slices.Contains(GPUTenants, t.Name) {
+			return fmt.Errorf("settings: gpu_priority has unknown tenant %q (want %s)",
+				t.Name, strings.Join(GPUTenants, ", "))
+		}
+		if seen[t.Name] {
+			return fmt.Errorf("settings: gpu_priority lists %q twice", t.Name)
+		}
+		seen[t.Name] = true
+	}
+	for _, n := range GPUTenants {
+		if !seen[n] {
+			return fmt.Errorf("settings: gpu_priority is missing %q", n)
+		}
+	}
+	if s.GPUPriority[0].Name != "game" {
+		return fmt.Errorf("settings: gpu_priority must keep game first (a running game owns the GPU), got %q first",
+			s.GPUPriority[0].Name)
 	}
 	return nil
 }

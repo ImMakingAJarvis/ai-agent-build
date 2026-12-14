@@ -681,19 +681,21 @@ services:
       - "8080:8080"
     env_file:
       - /home/agent/.config/jarvis/agent.env
-      # Dashboard login (Phase-6 basicAuth, internal/dashboard). Two
-      # switches, not one: the middleware runs only when DASHBOARD_AUTH=on
-      # AND both DASHBOARD_USER and DASHBOARD_PASS are set. PR #395 added
-      # the switch after credentials alone started turning the gate on;
-      # flipping DASHBOARD_AUTH=on with the credentials incomplete leaves
-      # the dashboard open and now logs a warning naming that. They live
-      # here — agent-only, 0600, never committed — not in agent.env, which
-      # is why the LAN dashboard answered 200 with no login until
-      # 2026-12-12. /healthz stays open for the map probe.
+      # Dashboard login (mu-9, internal/dashboard): DASHBOARD_AUTH=on
+      # switches the Discord OAuth login on; the client id/secret live in
+      # the secrets store (discord-oauth-client-id / -secret) and the
+      # session key is generated there too. The old basicAuth
+      # DASHBOARD_USER/DASHBOARD_PASS are gone (docs/multi-user.md §7.1).
+      # Off (the default) is the LAN bypass: every request runs as the
+      # owner. /healthz stays open for the map probe either way.
       - /home/agent/.config/jarvis/dashboard.env
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
+      # OAuth redirect base (mu-9): the box's LAN address, never
+      # localhost — must match the redirect URI registered on the
+      # Discord application.
+      DASHBOARD_PUBLIC_URL: http://111.1.2.27:8080
       # Strata brain (2026-12-08): container name + internal port 8080
       # (see the chat service); ENGINE_AUTH_FILE names the Bearer key the
       # machine panel's /v1/models probe sends.
@@ -846,11 +848,63 @@ services:
     env_file:
       - /home/agent/.config/jarvis/local.env
     ports:
-      - "7880:7880"                # signaling HTTP/WS (wss via the proxy — a later card)
+      - "7880:7880"                # signaling HTTP/WS (wss via livekit-proxy :7443)
       - "7881:7881"                # RTC/ICE TCP fallback
       - "50000-50100:50000-50100/udp"  # media (RTP)
     volumes:
       - ./config/livekit/livekit.yaml:/etc/livekit.yaml:ro
+
+  # ---------------- livekit-agent (Python voice agent, card livekit-4) ------
+  # Thin livekit-agents worker (scripts/livekit_agent.py): joins whatever
+  # room a participant is dispatched to (the browser page's room is
+  # `jarvis`); STT/TTS/tools go to jarvis-voice, the LLM to the Strata
+  # brain on the same route voice_service.py uses. No published ports —
+  # it is a WebSocket client of livekit:7880 and an HTTP client of voice.
+  livekit-agent:
+    build:
+      context: .
+      dockerfile: docker/livekit-agent/Dockerfile
+    image: jarvis/livekit-agent:local
+    container_name: jarvis-livekit-agent
+    restart: unless-stopped
+    env_file:
+      # LIVEKIT_API_KEY / LIVEKIT_API_SECRET (the worker mints no tokens;
+      # it authenticates with these) — same file as the livekit server.
+      - /home/agent/.config/jarvis/local.env
+    environment:
+      LIVEKIT_URL: ws://livekit:7880
+      # The brain route, copied from the voice service: OLLAMA_URL is
+      # http://jarvis-engine:8080 (container-internal Strata port) and
+      # voice posts to {base}/v1/chat/completions; the openai SDK appends
+      # /chat/completions itself, so the /v1 lives here.
+      AGENT_LLM_URL: http://jarvis-engine:8080/v1
+      # voice_service.py's LOCAL_MODEL default (the model id the brain
+      # serves); JARVIS_VOICE picks the persona prompt (voice's default).
+      AGENT_LLM_MODEL: jarvis-brain
+      JARVIS_VOICE: jarvis
+    volumes:
+      # Strata brain's Bearer key — the same source and :ro mechanism as
+      # the voice service (the agent reads /opt/strata-key/strata-api-key).
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
+    command: ["python3", "scripts/livekit_agent.py", "start"]
+
+  # ---------------- livekit-proxy (TLS/wss for the browser, :7443) ----------
+  # Card livekit-5 of the LiveKit voice plan. Caddy terminates TLS on
+  # :7443 with the existing self-signed cert (~/.config/jarvis/tls, ro)
+  # and reverse-proxies to the livekit server's signaling port on the
+  # compose network, so the browser page (HTTPS) can use a wss://
+  # LiveKit websocket. Media (UDP) does not pass through here.
+  livekit-proxy:
+    image: caddy:2
+    container_name: jarvis-livekit-proxy
+    restart: unless-stopped
+    ports:
+      - "7443:7443"
+    volumes:
+      - ./config/livekit/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /home/agent/.config/jarvis/tls:/certs:ro
+    depends_on:
+      - livekit
 
   # ---------------- memory (vector search over work logs, port 8101) --------
   memory:
@@ -928,9 +982,15 @@ services:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
-      - /home/agent/ai-agent-build/config:/config:ro
-      - /home/agent/ai-agent-build/prompts:/prompts:ro
-      - /home/agent/ai-agent-build:/repo:ro
+      # Services read config only from the deploy tree (CLAUDE.md):
+      # jarvis-repo-refresh moves /home/agent/deploy/ai-agent-build to
+      # origin/main and never touches the working checkout, which sits
+      # on whatever feature branch a job left it on. Mounting the
+      # checkout here fed the worker a stale registry (verify-planner-466,
+      # 2026-12-13: no qwen4-35b-a3b entry → plan jobs could not run).
+      - /home/agent/deploy/ai-agent-build/config:/config:ro
+      - /home/agent/deploy/ai-agent-build/prompts:/prompts:ro
+      - /home/agent/deploy/ai-agent-build:/repo:ro
       # Strata brain's Bearer key (2026-12-08 swap) for brain /v1/* calls
       # (plan worker, LLM sub-tasks); the llama.cpp rollback ignores it.
       - /var/lib/jarvis/engine:/opt/strata-key:ro

@@ -11,38 +11,53 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 )
 
-// TestPlanworkerChatSendsIDSlot is the acceptance test for ELR-120:
-// ClientEngine.Chat, the adapter every local-engine planning call goes
-// through, must pin the request to the chat slot named by CHAT_SLOT_ID.
-func TestPlanworkerChatSendsIDSlot(t *testing.T) {
-	var gotIDSlot any
+// TestPlanworkerChatIsUncappedAndUnpinned: ClientEngine.Chat, the adapter
+// every local-engine planning call goes through, must send a long-form
+// completion — no max_tokens cap (ChatSlot's 1024 would truncate a PLAN.md)
+// and no llama.cpp slot pin (the brain is Strata, which ignores id_slot).
+func TestPlanworkerChatIsUncappedAndUnpinned(t *testing.T) {
+	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
-		gotIDSlot = body["id_slot"]
-		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"# plan"}}]}`)
 	}))
 	defer srv.Close()
 
 	t.Setenv("CHAT_SLOT_ID", "5")
 	e := NewClientEngine(srv.URL)
-	if _, err := e.Chat(context.Background(), "m",
-		[]models.ChatMessage{{Role: "user", Content: "hi"}}); err != nil {
+	got, err := e.Chat(context.Background(), "m",
+		[]models.ChatMessage{{Role: "user", Content: "plan this"}})
+	if err != nil {
 		t.Fatalf("Chat: %v", err)
 	}
-	if gotIDSlot != float64(5) {
-		t.Errorf("id_slot = %v, want 5 (CHAT_SLOT_ID)", gotIDSlot)
+	if got != "# plan" {
+		t.Errorf("Chat = %q, want the reply text", got)
 	}
+	if _, ok := body["max_tokens"]; ok {
+		t.Errorf("max_tokens = %v, want none (a plan is not capped at the chat-reply size)", body["max_tokens"])
+	}
+	if _, ok := body["id_slot"]; ok {
+		t.Errorf("id_slot = %v, want none (Strata serves its own scheduler)", body["id_slot"])
+	}
+	if _, ok := body["chat_template_kwargs"]; ok {
+		t.Errorf("chat_template_kwargs = %v, want none (the planner thinks at its own effort)", body["chat_template_kwargs"])
+	}
+}
 
-	// Without CHAT_SLOT_ID the pin falls back to the default chat slot 1.
-	t.Setenv("CHAT_SLOT_ID", "")
+// TestPlanworkerChatRejectsEmptyContent: a model that spends the whole
+// completion on reasoning answers with ""; that is a failed plan step, not
+// an empty plan.
+func TestPlanworkerChatRejectsEmptyContent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"","reasoning_content":"thinking"}}]}`)
+	}))
+	defer srv.Close()
+
+	e := NewClientEngine(srv.URL)
 	if _, err := e.Chat(context.Background(), "m",
-		[]models.ChatMessage{{Role: "user", Content: "hi"}}); err != nil {
-		t.Fatalf("Chat (default slot): %v", err)
-	}
-	if gotIDSlot != float64(1) {
-		t.Errorf("id_slot = %v, want 1 (default chat slot)", gotIDSlot)
+		[]models.ChatMessage{{Role: "user", Content: "plan this"}}); err == nil {
+		t.Fatal("Chat with an empty reply succeeded, want an error")
 	}
 }
