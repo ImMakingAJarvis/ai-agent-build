@@ -48,7 +48,7 @@ func (s *Store) ClaimLoop(id, round string) (Job, error) {
 	// Round-robin clock (plan pq-2): record the group's last claim time.
 	// A failure is not fatal — the claim stands, the group's turn simply
 	// stays where it was.
-	_ = s.markServed(j.Group(), time.Now().UTC())
+	_ = s.markServed(j, time.Now().UTC())
 	return j, nil
 }
 

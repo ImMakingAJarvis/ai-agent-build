@@ -51,6 +51,14 @@ func NewClient(baseURL string) *Client {
 // Search runs a semantic query and returns up to k hits, most relevant
 // first. It fails open: any error (service down, bad response) yields nil.
 func (c *Client) Search(ctx context.Context, query string, k int) []Hit {
+	return c.SearchScoped(ctx, query, k, "")
+}
+
+// SearchScoped is Search with an owner filter (mu-5,
+// docs/multi-user.md §6): when owner is non-empty the request carries it
+// and the service returns only chunks owned by that user (plus the shared
+// repo docs). An empty owner searches unscoped.
+func (c *Client) SearchScoped(ctx context.Context, query string, k int, owner string) []Hit {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil
@@ -65,7 +73,11 @@ func (c *Client) Search(ctx context.Context, query string, k int) []Hit {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	body, _ := json.Marshal(map[string]any{"query": query, "k": k})
+	reqBody := map[string]any{"query": query, "k": k}
+	if owner = strings.TrimSpace(owner); owner != "" {
+		reqBody["owner"] = owner
+	}
+	body, _ := json.Marshal(reqBody)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.BaseURL+"/search", bytes.NewReader(body))
 	if err != nil {

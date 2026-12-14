@@ -61,8 +61,13 @@ the voice-call session state machine (docs/voice-call.md).
 - Call-mode session (docs/voice-call.md): `GET /voice/session`,
   `POST /voice/session/force-end`, and `POST /voice/session/preempt`
   (card vc-4 — resourced calls it when a game takes the call's window; it
-  speaks `CALL_PREEMPTED_REPLY` into the live call through the bridge's
-  sinks (`Bridge.push_audio`) and ends the session).
+  speaks its goodbye into the live call through the bridge's sinks
+  (`Bridge.push_audio`) and ends the session). Body `{"reason", "notice"}`
+  (mu-8): when resourced sends a `notice` ("<display name> started a
+  game; your call ended" — the game preempts only per-user now, so the
+  call hears who took the GPU), the service speaks it in place of the
+  canned `CALL_PREEMPTED_REPLY`; empty or absent falls back to the canned
+  line.
 - Call control (card vc-6, same Basic auth as `/chat`, off in production):
   `POST /voice/session/start` `{"minutes": N, "engine": "voicechat"}` —
   starts a call as the trigger phrase does, with the time limit (clamped
@@ -199,7 +204,9 @@ streaming of run_tool_loop against a local fake SSE server.
 - `POST /voice/session/preempt` is best-effort by design: no live bridge
   or a failed synthesis skips the goodbye and hangs up anyway, because
   resourced waits only `VOICE_PREEMPT_GRACE` (10s) and takes the 4090 for
-  the game regardless.
+  the game regardless. (mu-8: resourced calls the endpoint only when the
+  per-user gate lets the game owner preempt the call's owner; a refused
+  preemption never reaches the voice service — the call keeps the GPU.)
 
 - Stale `/opt/jarvis-voice` (found 2026-12-07, m5-5p): the code is
   bind-mounted from the host, so a merged change does nothing until it is

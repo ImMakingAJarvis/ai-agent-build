@@ -31,6 +31,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -40,6 +41,8 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/secrets"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 const usage = `usage:
@@ -68,11 +71,12 @@ func main() {
 	if conf != "" {
 		signalFile = conf + "/pause-signal"
 	}
-	d, err := chat.NewDiscord(chat.Config{
-		Token:      os.Getenv("DISCORD_BOT_TOKEN"),
-		OwnerID:    os.Getenv("DISCORD_OWNER_ID"),
-		SignalFile: signalFile,
-	})
+	// mu-5 (docs/multi-user.md §3/§4): route through the owner's own bot.
+	// Identity: -owner <id> flag, else $JARVIS_USER (exported into every
+	// round by agentjob.Run), else nathan. A user whose record carries a
+	// bot.secret DMs through that bot; everyone else (and any failure to
+	// read the secret) falls back to the legacy env bot.
+	d, err := resolveBot(signalFile)
 	if err != nil {
 		fail(err.Error())
 	}
@@ -270,4 +274,71 @@ func writeAskOpenMarker() (cleanup func(), err error) {
 		return nil, err
 	}
 	return func() { os.Remove(path) }, nil
+}
+
+// resolveBot builds the Discord client for the invoking user (mu-5,
+// docs/multi-user.md §3/§4). Identity is the -owner <id> flag, else
+// $JARVIS_USER, else nathan. A record with a bot.secret routes the
+// message through that user's own bot and DM target; anything else —
+// no record, no secret, unreadable secret, no discord_user_id — falls
+// back to the legacy env bot (DISCORD_BOT_TOKEN / DISCORD_OWNER_ID),
+// which is Nathan's bot until his record carries a secret of its own.
+func resolveBot(signalFile string) (*chat.Discord, error) {
+	id := ownerFromArgs()
+	if id == "" {
+		id = os.Getenv("JARVIS_USER")
+	}
+	if id == "" {
+		id = users.DefaultOwner
+	}
+	if us, err := users.Load(users.DefaultPath()); err == nil {
+		if u, ok := users.Get(us, id); ok && u.Bot != nil && u.Bot.Secret != "" {
+			if u.DiscordUserID == "" {
+				log.Printf("jarvis-discord: user %s has no discord_user_id; using the legacy bot", u.ID)
+			} else if tok, err := secretToken(u.Bot.Secret); err != nil {
+				log.Printf("jarvis-discord: secret %s for user %s not found; using the legacy bot", u.Bot.Secret, u.ID)
+			} else {
+				return chat.NewDiscord(chat.Config{
+					Token:      tok,
+					OwnerID:    u.DiscordUserID,
+					SignalFile: signalFile,
+				})
+			}
+		}
+	}
+	return chat.NewDiscord(chat.Config{
+		Token:      os.Getenv("DISCORD_BOT_TOKEN"),
+		OwnerID:    os.Getenv("DISCORD_OWNER_ID"),
+		SignalFile: signalFile,
+	})
+}
+
+// ownerFromArgs picks up "-owner <id>" / "-owner=<id>" / "--owner <id>"
+// from anywhere in the command line.
+func ownerFromArgs() string {
+	for i, a := range os.Args {
+		switch {
+		case a == "-owner" || a == "--owner":
+			if i+1 < len(os.Args) {
+				return os.Args[i+1]
+			}
+		case strings.HasPrefix(a, "-owner="):
+			return strings.TrimPrefix(a, "-owner=")
+		case strings.HasPrefix(a, "--owner="):
+			return strings.TrimPrefix(a, "--owner=")
+		}
+	}
+	return ""
+}
+
+// secretToken reads one key from the secrets store (~/.local/share/
+// jarvis/secrets, the same store the dashboard serves). The value never
+// reaches a log line or an argument list.
+func secretToken(name string) (string, error) {
+	home, _ := os.UserHomeDir()
+	store, err := secrets.Open(filepath.Join(home, ".local", "share", "jarvis"))
+	if err != nil {
+		return "", err
+	}
+	return store.Get(name)
 }

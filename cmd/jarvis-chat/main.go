@@ -32,7 +32,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -41,15 +40,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/art"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/config"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/hermes"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/memory"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photomind"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/voices"
 )
 
@@ -116,34 +114,10 @@ func main() {
 		os.Exit(braveCheck(context.Background(), strings.Join(os.Args[2:], " ")))
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		log.Printf("jarvis-chat: config load warning: %v", err)
-	}
-
 	confDir := os.Getenv("JARVIS_CONF")
 	if confDir == "" {
 		home, _ := os.UserHomeDir()
 		confDir = filepath.Join(home, ".config", "jarvis")
-	}
-
-	// If no bots configured via the config package, fall back to env vars.
-	if cfg == nil || len(cfg.Bots) == 0 {
-		primaryToken := os.Getenv("DISCORD_BOT_TOKEN")
-		if primaryToken != "" {
-			cfg = &config.Config{Bots: []config.BotConfig{
-				{
-					Name:         "primary",
-					Token:        primaryToken,
-					AllowedUsers: []string{os.Getenv("DISCORD_OWNER_ID")},
-					AccessLevel:  config.AccessFull,
-				},
-			}}
-		}
-	}
-
-	if cfg == nil || len(cfg.Bots) == 0 {
-		log.Fatal("jarvis-chat: no Discord bot configured (set DISCORD_BOT_TOKEN or BOT_1_TOKEN)")
 	}
 
 	// While the worker is deep in a job the brain is saturated, so
@@ -164,25 +138,11 @@ func main() {
 	voice := voices.Get(voiceKey)
 	log.Printf("jarvis-chat: using voice %q (%s)", voiceKey, voice.Name)
 
-	// Create the Hermes agent for intent classification and action execution.
-	hermesAgent := hermes.New(hermes.Config{
-		Model:       modelName,
-		MaxHistory:  20,
-		AccessLevel: config.AccessFull,
-		ChatSlot:    models.ChatSlotFromEnv(),
-	})
-	hermesAgent.SetOllamaClient(ollamaClient)
-
-	// Register default actions.
-	for _, action := range hermes.DefaultActions() {
-		hermesAgent.Register(action)
-	}
-
 	// Memory service: vector search over work logs, job history, queue.
 	// MEMORY_URL is set by docker-compose (http://memory:8101); the
-	// client fails open when the service is down.
+	// client fails open when the service is down. Per-user Hermes agents
+	// (with scoped memory actions) are built in deps.agentFor.
 	memClient := memory.NewClient(os.Getenv("MEMORY_URL"))
-	hermesAgent.Register(hermes.MemoryAction(memClient))
 
 	// Art service: local photo generation for the !photo command.
 	// ART_URL is set by docker-compose (http://art:8120).
@@ -193,209 +153,27 @@ func main() {
 	// (and, for !photocheck, iterates on it).
 	photoSvc := photomind.New(ollamaClient, modelName, photoGen)
 
-	// Conversation history: alternating user/assistant turns.
-	var history []string // [user1, assistant1, user2, assistant2, ...]
-
-	// Start each bot in a goroutine.
-	bots := make([]*chat.Discord, 0, len(cfg.Bots))
-	for i, botCfg := range cfg.Bots {
-		botIndex := i
-		bCfg := botCfg // capture for closure
-
-		d, err := chat.NewDiscord(chat.Config{
-			Token:   bCfg.Token,
-			OwnerID: pickOwnerID(bCfg, confDir),
-		})
-		if err != nil {
-			log.Printf("jarvis-chat: bot %q: %v", bCfg.Name, err)
-			continue
-		}
-		bots = append(bots, d)
-
-		if botIndex == 0 {
-			// Primary bot: basic chat handler.
-			d.OnMessage(func(in chat.Incoming) {
-				// !igpu queues a job for the iGPU worker (igpu.go). It is the
-				// recovery path for a dead or held 4090 brain, so it is the
-				// one command handled even while a checkpoint question is
-				// open: with the brain down the loop is usually parked on
-				// exactly such a question. agent-run recognizes the same
-				// text as a command, not as instructions for its round.
-				if handleIGPU(d, in) {
-					return
-				}
-
-				// !opus / !opusfix queue a job for the Opus worker (opus.go):
-				// the owner picked the model when they sent it, so the job
-				// goes straight into the store, tagged opus-direct. Like
-				// !igpu it needs no local engine and no model call, so it is
-				// handled even while a checkpoint question is open; agent-run
-				// dispatches the tagged job on Opus without asking again.
-				if handleOpus(d, in) {
-					return
-				}
-
-				// Skip while a checkpoint question is open.
-				if _, err := os.Stat(confDir + "/ask-open"); err == nil {
-					return
-				}
-
-				content := strings.TrimSpace(in.Content)
-				if content == "" && in.AttachmentURL == "" {
-					return // nothing to do: no text and no image
-				}
-				in.Content = content
-
-				// !pause is a special command: write the pause-signal file so
-				// agent-run can interrupt the current job, even when jarvis-chat
-				// is active (and the Discord watcher is not running).
-				if content == "!pause" {
-					_ = os.WriteFile(confDir+"/pause-signal", []byte("!pause"), 0o644)
-					return
-				}
-
-				// !restart is a special command: write the restart-signal file
-				// so the running job's signal watcher kills the round and
-				// re-queues the job — the agent run restarts on a fresh
-				// conversation. Only useful while a round is running; between
-				// rounds the file is cleared before the next round starts.
-				if content == "!restart" {
-					_ = os.WriteFile(confDir+"/restart-signal", []byte("!restart"), 0o644)
-					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					_ = d.Notify(ctx, "Restarting the agent run: killing the current round and putting its job back in the queue.")
-					cancel()
-					return
-				}
-
-				// !restart-service restarts the agent-run *service* itself,
-				// not just the current round: it runs the agent-run-restart
-				// helper, which defers the restart until the running round
-				// ends (or takes it now with "now"), and starts the service
-				// when it is down.
-				if content == "!restart-service" || content == "!restart-service now" {
-					var helperArgs []string
-					if content == "!restart-service now" {
-						helperArgs = append(helperArgs, "--now")
-					}
-					hctx, hcancel := context.WithTimeout(context.Background(), 60*time.Second)
-					out, herr := exec.CommandContext(hctx, "/usr/local/bin/agent-run-restart", helperArgs...).CombinedOutput()
-					hcancel()
-					msg := strings.TrimSpace(string(out))
-					if herr != nil {
-						msg = "agent-run restart failed: " + msg
-					}
-					if msg == "" {
-						msg = "agent-run restart failed with no output"
-					}
-					nctx, ncancel := context.WithTimeout(context.Background(), 15*time.Second)
-					_ = d.Notify(nctx, msg)
-					ncancel()
-					return
-				}
-
-				// !automode on / off sets or clears the NoBrakes auto_mode
-				// flag in Redis (owner-only: this hook fires only for the
-				// owner DM, same as !pause / !restart).
-				if _, _, isAutoMode := cutAutoMode(content); isAutoMode {
-					handleAutoMode(d, agentjob.StreamAddr(), content)
-					return
-				}
-
-				// !fullauto on <reviewer> / off sets or clears the NoBrakes
-				// full-auto flag in Redis (storing the reviewer when on):
-				// when on, the agent-run loop runs the next ready job
-				// immediately at any time of day (owner-only, same as
-				// !automode).
-				if _, _, _, isFullAuto := cutFullAuto(content); isFullAuto {
-					handleFullAuto(d, agentjob.StreamAddr(), content)
-					return
-				}
-
-				// !keepgoing on / off sets or clears the NoBrakes keep-going
-				// flag in Redis: when on, a failed auto job notifies the
-				// owner without pausing autonomous execution (owner-only,
-				// same as !automode / !fullauto).
-				if _, _, isKeepGoing := cutKeepGoing(content); isKeepGoing {
-					handleKeepGoing(d, agentjob.StreamAddr(), content)
-					return
-				}
-
-				// !review <pr> <reviewer> requests a PR review (the job
-				// lands on the reviewer's queue; a held Fable review is
-				// released with !review-release <pr>) — Job 5 of
-				// docs/pr-review-build-plan.md (owner-only, same as the
-				// NoBrakes commands above).
-				if handleReview(d, content) {
-					return
-				}
-
-				// !photo / !photoassist / !photocheck generate a photo
-				// with the local art model (prompt expanded by the
-				// thinking mind) and send it back as an attachment.
-				if mode, size, prompt, ok := cutPhotoCmd(content); ok {
-					handlePhoto(d, photoSvc, in, confDir, mode, size, prompt)
-					return
-				}
-
-				if kind, rest, ok := cutBuildFix(content); ok {
-					title, body := titleAndBody(rest)
-					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-					defer cancel()
-					if title == "" {
-						_ = d.Notify(ctx, "Need a title after !build / !fix.")
-						return
-					}
-					// An attached screenshot/picture rides along with the
-					// job: save it where the round (and the vision workers)
-					// can read it, and tell the round how to see it — the
-					// brain itself has no vision.
-					if in.AttachmentURL != "" {
-						if p, aerr := saveImageAttachment(in.AttachmentURL, in.MessageID); aerr != nil {
-							log.Printf("jarvis-chat: %s image attachment: %v", kind, aerr)
-						} else {
-							body += fmt.Sprintf("\n\nThe owner attached an image on Discord, saved at %s. The brain has no vision (engine VISION=off): analyze it with `jarvis-mq call image.describe --input-ref %s` before acting on this job.", p, p)
-						}
-					}
-					if kind == "fixnow" {
-						// Stop whatever is running and do this fix first: queue
-						// it at the top of the fix band, then write the
-						// !fixnow restart signal so the running round is cut off
-						// and its context saved for the re-run (fixnow.go).
-						id, err := enqueueFromChat(in, agentjob.ClassFix, title, body, fixNowJobPriority)
-						if err != nil {
-							_ = d.Notify(ctx, "Could not enqueue: "+err.Error())
-							return
-						}
-						preemptRound(confDir, agentjob.FixNowSignal)
-						_ = d.Notify(ctx, fixNowConfirm(id))
-						return
-					}
-					class := agentjob.ClassBuild
-					if kind == "fix" {
-						class = agentjob.ClassFix
-					}
-					id, err := enqueueFromChat(in, class, title, body, chatJobPriority)
-					if err != nil {
-						_ = d.Notify(ctx, "Could not enqueue: "+err.Error())
-						return
-					}
-					_ = d.Notify(ctx, enqueueConfirm(id, title))
-					return
-				}
-
-				handleMessage(d, hermesAgent, voice, memClient, in, &history)
-			})
-		} else {
-			// Additional bots: Hermes runner with enhanced capabilities.
-			runner := newHermesRunner(bCfg)
-			runner.SetDiscord(d)
-			d.OnMessage(runner.handleMessage)
-			log.Printf("jarvis-chat: bot %q started with Hermes runner (access: %v)",
-				bCfg.Name, bCfg.AccessLevel)
-		}
+	// mu-5 (docs/multi-user.md §4): the bot set comes from users.json —
+	// one Discord client per user whose record carries a bot.secret (token
+	// read from the secrets store by its key name), reconciled on a 30s
+	// mtime poll and SIGHUP — plus the legacy env bot, which keeps running
+	// as nathan until Nathan's record carries a secret of its own. Chat
+	// history is per user; capability replies go to the primary bot.
+	deps := &botDeps{
+		confDir:   confDir,
+		voice:     voice,
+		modelName: modelName,
+		ollama:    ollamaClient,
+		photoSvc:  photoSvc,
+		mem:       memClient,
+		history:   newHistoryStore(),
+		limiter:   newRateLimiter(brainRatePerMin),
+		agents:    make(map[string]*hermes.Agent),
 	}
+	hub := newBotHub(deps, os.Getenv("DISCORD_BOT_TOKEN"), os.Getenv("DISCORD_OWNER_ID"))
+	hub.start()
 
-	if len(bots) == 0 {
+	if hub.count() == 0 {
 		log.Fatal("jarvis-chat: no bots could be started")
 	}
 
@@ -407,7 +185,6 @@ func main() {
 	// daemon is down is answered on the next start.
 	watchCtx, cancelWatch := context.WithCancel(context.Background())
 	go func() {
-		replyBot := bots[0]
 		for {
 			conn, err := queue.NewConn()
 			if err != nil {
@@ -420,6 +197,11 @@ func main() {
 				continue
 			}
 			err = hermes.WatchCapResults(watchCtx, conn, func(r queue.Result) {
+				replyBot := hub.primary()
+				if replyBot == nil {
+					log.Printf("jarvis-chat: capability reply: no bot running, dropping %s", r.Capability)
+					return
+				}
 				nctx, ncancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer ncancel()
 				if err := replyBot.Notify(nctx, hermes.FormatCapResult(r)); err != nil {
@@ -437,14 +219,7 @@ func main() {
 		}
 	}()
 
-	// Open all gateway connections.
-	for _, d := range bots {
-		if err := d.Listen(); err != nil {
-			log.Fatalf("jarvis-chat: listen: %v", err)
-		}
-	}
-
-	log.Printf("jarvis-chat: %d bot(s) listening for messages", len(bots))
+	log.Printf("jarvis-chat: %d bot(s) listening for messages", hub.count())
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
@@ -456,31 +231,10 @@ func main() {
 
 	// Cleanup.
 	cancelWatch()
-	for _, d := range bots {
-		d.Close()
-	}
+	hub.stop()
 }
 
-// pickOwnerID returns the owner ID for a bot. For the primary bot, it uses
-// DISCORD_OWNER_ID. For additional bots, it uses the first allowed user.
-// Falls back to reading from the signal file config.
-func pickOwnerID(bCfg config.BotConfig, confDir string) string {
-	// Try the first allowed user.
-	if len(bCfg.AllowedUsers) > 0 {
-		return bCfg.AllowedUsers[0]
-	}
-	// Fall back to env var.
-	if id := os.Getenv("DISCORD_OWNER_ID"); id != "" {
-		return id
-	}
-	// Fall back to reading from config.
-	if b, err := os.ReadFile(filepath.Join(confDir, "owner-id")); err == nil {
-		return strings.TrimSpace(string(b))
-	}
-	return ""
-}
-
-func handleMessage(d sender, hAgent *hermes.Agent, voice *voices.Voice, mem *memory.Client, in chat.Incoming, history *[]string) {
+func handleMessage(d sender, hAgent *hermes.Agent, voice *voices.Voice, mem *memory.Client, in chat.Incoming, hs *historyStore) {
 	content := in.Content
 	ctx, cancel := context.WithTimeout(context.Background(), maxTimeout)
 	defer cancel()
@@ -621,7 +375,10 @@ func handleMessage(d sender, hAgent *hermes.Agent, voice *voices.Voice, mem *mem
 		// RAG: pull relevant work-log context from the memory service so
 		// the chat can reference past jobs, decisions and the pending
 		// queue. Fails open — no hits, no context, chat goes on.
-		if hits := mem.Search(ctx, content, 4); len(hits) > 0 {
+		// mu-5 (§6): memory is scoped per user — a member only sees their
+		// own chunks (repo docs stay visible to everyone); the owner role
+		// searches unscoped.
+		if hits := mem.SearchScoped(ctx, content, 4, memScopeOwner(in)); len(hits) > 0 {
 			systemPrompt += "\n\nRelevant context from the work logs " +
 				"(memory service; use it when it fits, cite the source):\n" +
 				memory.FormatContext(hits, 1200)
@@ -636,7 +393,7 @@ func handleMessage(d sender, hAgent *hermes.Agent, voice *voices.Voice, mem *mem
 		answerCh := make(chan string, 1)
 		errCh2 := make(chan error, 1)
 		go func() {
-			a, err := hAgent.Chat(ctx, systemPrompt, *history, chatMsg)
+			a, err := hAgent.Chat(ctx, systemPrompt, hs.Recent(users.Resolve(in.Owner)), chatMsg)
 			if err != nil {
 				errCh2 <- err
 				return
@@ -698,12 +455,12 @@ func handleMessage(d sender, hAgent *hermes.Agent, voice *voices.Voice, mem *mem
 		}
 	}
 
-	// Update history: append user message + assistant reply.
-	*history = append(*history, content, answer)
-	pruneHistory(history, maxHistoryWords)
+	// Update history: append user message + assistant reply (mu-5: kept
+	// per user, so two users never see each other's turns).
+	hs.Append(users.Resolve(in.Owner), content, answer)
 
 	// Leave a written record of the exchange.
-	logConversation(content, answer)
+	logConversation(users.Resolve(in.Owner), content, answer)
 
 	if err := d.Notify(ctx, answer); err != nil {
 		log.Printf("jarvis-chat: notify: %v", err)
@@ -1012,7 +769,15 @@ func photoErrorMessage(err error) string {
 // Logging is best-effort: any failure is logged and chat goes on.
 var conversationLogMu sync.Mutex
 
-func logConversation(content, answer string) {
+// logConversation appends the exchange to the day's Discord log. mu-5:
+// nathan keeps the historical "Nathan:" spelling; every other user is
+// tagged "[user:<id>]" (the log is append-only — earlier lines stay as
+// they were written).
+func logConversation(owner, content, answer string) {
+	speaker := "Nathan"
+	if o := users.Resolve(owner); o != users.DefaultOwner {
+		speaker = "user:" + o
+	}
 	dir, ok := os.LookupEnv("JARVIS_NOTES_DIR")
 	if !ok && testing.Testing() {
 		// A test that forgets JARVIS_NOTES_DIR must not append fake
@@ -1045,7 +810,7 @@ func logConversation(content, answer string) {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "[%s] Nathan: %s\n\n[%s] Jarvis:\n%s\n\n", ts, content, ts, answer)
+	fmt.Fprintf(f, "[%s] %s: %s\n\n[%s] Jarvis:\n%s\n\n", ts, speaker, content, ts, answer)
 }
 
 func typingLoop(ctx context.Context, d sender) {
