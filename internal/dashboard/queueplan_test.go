@@ -156,3 +156,81 @@ func TestCloudWorkersSwitch(t *testing.T) {
 		t.Fatalf("rejected POST changed the count: %d", n)
 	}
 }
+// TestQueuePlanWaitingEdges covers the waiting-side branches the section
+// test does not: several unmet deps joined in one reason text, a job
+// carrying both a deps and a backoff reason (the " · " join), and a
+// Plane run_task entry the picker never offers (the external reason).
+func TestQueuePlanWaitingEdges(t *testing.T) {
+	s := newTestServer(t)
+	st, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingestAgentJob(t, "qp-we-x", "build", 5, nil)
+	ingestAgentJob(t, "qp-we-y", "build", 5, nil)
+	ingestAgentJob(t, "qp-we-two", "build", 5, []string{"qp-we-x", "qp-we-y"})
+	ingestAgentJob(t, "qp-we-both", "build", 5, []string{"qp-we-miss"})
+	if err := st.MarkBackoff("qp-we-both", "gpu busy", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	// A Plane run_task entry: ready, no reasons of its own, and never
+	// offered to the picker (TaskRunnerOwned) — the external reason.
+	ingestAgentJob(t, "plane-run_task-we", "build", 5, nil)
+
+	r := getQueuePlan(t, s)
+	waiting := map[string]planJob{}
+	for _, j := range r.Waiting {
+		waiting[j.ID] = j
+	}
+	two, ok := waiting["qp-we-two"]
+	if !ok || len(two.Reasons) != 1 || len(two.Reasons[0].IDs) != 2 {
+		t.Fatalf("qp-we-two reasons wrong: %+v", two)
+	}
+	if two.Reason != "after qp-we-x, qp-we-y" {
+		t.Errorf("qp-we-two text = %q", two.Reason)
+	}
+	both, ok := waiting["qp-we-both"]
+	if !ok || len(both.Reasons) != 2 || both.Reasons[0].Kind != "deps" || both.Reasons[1].Kind != "backoff" {
+		t.Fatalf("qp-we-both reasons wrong: %+v", both)
+	}
+	if !strings.HasPrefix(both.Reason, "after qp-we-miss · retry ") || !strings.HasSuffix(both.Reason, ": gpu busy") {
+		t.Errorf("qp-we-both text = %q", both.Reason)
+	}
+	ext, ok := waiting["plane-run_task-we"]
+	if !ok || len(ext.Reasons) != 1 || ext.Reasons[0].Kind != "external" || ext.Reason != "not offered to the picker" {
+		t.Errorf("external job wrong: %+v", ext)
+	}
+}
+
+// TestQueuePlanRunningOrder covers the running-section sort the single
+// running job never exercises: oldest start first, a job without a start
+// time sorts last, and an empty RanWith falls back to the spec driver.
+func TestQueuePlanRunningOrder(t *testing.T) {
+	s := newTestServer(t)
+	st, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	ingestAgentJob(t, "qp-ro-old", "build", 5, nil)
+	ingestAgentJob(t, "qp-ro-new", "build", 5, nil)
+	ingestAgentJob(t, "qp-ro-none", "build", 5, nil)
+	if _, err := st.Ingest(agentjob.Spec{ID: "qp-ro-fb", Title: "T-qp-ro-fb", Class: "build",
+		Priority: 5, Driver: "igpu"}); err != nil {
+		t.Fatal(err)
+	}
+	st.SetStatus("qp-ro-fb", agentjob.State{Status: agentjob.Running, StartedAt: now.Add(-time.Hour).Format(time.RFC3339)})
+	st.SetStatus("qp-ro-old", agentjob.State{Status: agentjob.Running, StartedAt: now.Add(-30 * time.Minute).Format(time.RFC3339)})
+	st.SetStatus("qp-ro-new", agentjob.State{Status: agentjob.Running, StartedAt: now.Add(-5 * time.Minute).Format(time.RFC3339)})
+	st.SetStatus("qp-ro-none", agentjob.State{Status: agentjob.Running})
+
+	r := getQueuePlan(t, s)
+	want := []string{"qp-ro-fb", "qp-ro-old", "qp-ro-new", "qp-ro-none"}
+	if got := planIDs(r.Running); len(got) != 4 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] || got[3] != want[3] {
+		t.Fatalf("running = %v, want %v", got, want)
+	}
+	// RanWith empty: the row's driver is the spec's, not "".
+	if r.Running[0].Driver != "igpu" {
+		t.Errorf("fallback driver = %q, want igpu", r.Running[0].Driver)
+	}
+}
