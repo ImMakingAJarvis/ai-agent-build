@@ -2847,6 +2847,10 @@ async def livekit_token(request: Request):
         )
         .with_ttl(timedelta(hours=1))
     )
+    # "url" is the env value verbatim: set -> handed to the browser as-is;
+    # empty (LIVEKIT_PUBLIC_URL unset) -> "" — the page (scripts/livekit.html)
+    # then falls back to wss://<the host it was opened from>:7443 instead of
+    # erroring, so a missing env can never point the browser at another box.
     return {"token": token.to_jwt(), "url": LIVEKIT_PUBLIC_URL}
 
 

@@ -12,18 +12,16 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 )
 
-// TestWorkerChatSendsIDSlot is the acceptance test for ELR-120: the
-// worker's brain chat — its planning path, the planworker engine that
-// newPlanHandler builds per registry endpoint — must send
-// id_slot = CHAT_SLOT_ID.
-func TestWorkerChatSendsIDSlot(t *testing.T) {
-	var gotIDSlot any
+// TestWorkerPlanChatIsUncapped: the worker's planning path — the engine
+// newPlanHandler builds per registry endpoint — must send a long-form
+// completion: no max_tokens cap (a PLAN.md is not a chat reply) and no
+// llama.cpp slot pin (the brain is Strata, which serves its own scheduler).
+func TestWorkerPlanChatIsUncapped(t *testing.T) {
+	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
-		gotIDSlot = body["id_slot"]
 		fmt.Fprint(w, `{"choices":[{"message":{"content":"planned"}}]}`)
 	}))
 	defer srv.Close()
@@ -41,7 +39,10 @@ func TestWorkerChatSendsIDSlot(t *testing.T) {
 	if out != "planned" {
 		t.Errorf("reply = %q, want %q", out, "planned")
 	}
-	if gotIDSlot != float64(3) {
-		t.Errorf("id_slot = %v, want 3 (CHAT_SLOT_ID)", gotIDSlot)
+	if _, ok := body["max_tokens"]; ok {
+		t.Errorf("max_tokens = %v, want none (a plan is not capped)", body["max_tokens"])
+	}
+	if _, ok := body["id_slot"]; ok {
+		t.Errorf("id_slot = %v, want none", body["id_slot"])
 	}
 }

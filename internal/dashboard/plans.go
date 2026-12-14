@@ -148,6 +148,7 @@ func (s *Server) eventPublisher() planEvents {
 // planInfo is one uploaded plan as shown by the list endpoints.
 type planInfo struct {
 	ID         string `json:"id"`
+	Owner      string `json:"owner,omitempty"` // whose plan job (mu-3 field); empty = default owner
 	Title      string `json:"title"`
 	File       string `json:"file"`
 	Size       int64  `json:"size"`
@@ -295,6 +296,7 @@ func (ps *plansState) handlePlanUpload(s *Server, w http.ResponseWriter, r *http
 		Title:        "Epic: " + title,
 		Instructions: epicRecordInstructions(path, planTextBody, planID),
 		Source:       "plan",
+		Owner:        s.viewer(r).ID, // stamp the uploader (mu-9)
 		Class:        class,
 		Priority:     priority,
 		Tags:         []string{agentjob.TagEpicRecord},
@@ -330,6 +332,7 @@ func (ps *plansState) handlePlanUpload(s *Server, w http.ResponseWriter, r *http
 		Instructions: instructions,
 		Driver:       "local",
 		Source:       "plan",
+		Owner:        s.viewer(r).ID, // stamp the uploader (mu-9)
 		Class:        class,
 		Priority:     priority,
 		// pf-3: the job's own effort is the plan-flow PlannerEffort too.
@@ -418,7 +421,7 @@ func parkPlanJob(st *agentjob.Store, id, reason string) {
 // handlePlanList returns the uploaded plans, newest first (capped at
 // planListMax), each paired with the status of its plan job.
 func (ps *plansState) handlePlanList(s *Server, w http.ResponseWriter, r *http.Request) {
-	plans, err := ps.list(s)
+	plans, err := ps.list(s, r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -429,7 +432,7 @@ func (ps *plansState) handlePlanList(s *Server, w http.ResponseWriter, r *http.R
 // handlePlanListHTML renders the plan list for the dashboard's Plans section
 // (hx-get /html/plans-section).
 func (ps *plansState) handlePlanListHTML(s *Server, w http.ResponseWriter, r *http.Request) {
-	plans, err := ps.list(s)
+	plans, err := ps.list(s, r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -445,7 +448,7 @@ func (ps *plansState) handlePlanListHTML(s *Server, w http.ResponseWriter, r *ht
 
 // list reads the plans directory and pairs each plan with its plan job.
 // A missing directory is an empty list, not an error.
-func (ps *plansState) list(s *Server) ([]planInfo, error) {
+func (ps *plansState) list(s *Server, r *http.Request) ([]planInfo, error) {
 	entries, err := os.ReadDir(ps.dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -468,6 +471,12 @@ func (ps *plansState) list(s *Server) ([]planInfo, error) {
 			p.Title = strings.TrimPrefix(j.Title, "Plan: ")
 			p.JobStatus = j.Status
 			p.UploadedAt = j.CreatedAt.UTC().Format("2006-01-02 15:04")
+			p.Owner = j.Owner
+		}
+		// A member sees only their own plans (§6). A plan whose job is
+		// gone resolves to the default owner — only the owner sees it.
+		if !s.canSee(r, p.Owner) {
+			continue
 		}
 		if files, err := os.ReadDir(filepath.Join(ps.dir, e.Name())); err == nil {
 			for _, f := range files {

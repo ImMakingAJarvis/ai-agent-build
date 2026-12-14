@@ -145,7 +145,7 @@ func TestValidateAcceptsDefaultAgainstMatchingRegistry(t *testing.T) {
 	// so the check is about the mechanics, not the live models.yaml.
 	reg := &registry.File{Models: []registry.Model{
 		{ID: "claude-opus-5-5", Enabled: true, Roles: []string{"planner"}},
-		{ID: "qwen4-35b-a3b", Enabled: true, Roles: []string{"executor"}},
+		{ID: "qwen4-35b-a3b", Enabled: true, Roles: []string{"executor", "planner"}},
 		{ID: "claude-sonnet-5-5", Enabled: true, Roles: []string{"planner", "executor"}},
 	}}
 	if err := Default().Validate(reg); err != nil {
@@ -306,7 +306,7 @@ func TestGPUPriorityDefaultAndValidation(t *testing.T) {
 	}
 	reg := &registry.File{Models: []registry.Model{
 		{ID: "claude-opus-5-5", Enabled: true, Roles: []string{"planner"}},
-		{ID: "qwen4-35b-a3b", Enabled: true, Roles: []string{"executor"}},
+		{ID: "qwen4-35b-a3b", Enabled: true, Roles: []string{"executor", "planner"}},
 		{ID: "claude-sonnet-5-5", Enabled: true, Roles: []string{"executor"}},
 	}}
 	if err := d.Validate(reg); err != nil {

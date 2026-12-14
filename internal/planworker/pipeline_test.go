@@ -329,3 +329,39 @@ func TestPipelineReviewThinDescriptionKeepsDecomposed(t *testing.T) {
 		t.Fatalf("out = %+v, want the decomposed list kept", out)
 	}
 }
+
+// TestPromptParallelCardRules pins the pq-4 rule text: decompose makes a
+// dependency the exception (only when a card needs another card's output),
+// tags brain-bound cards needs-brain, and review removes dependency edges
+// the cards' contents do not justify. Plans run many cards in parallel;
+// losing this text would serialize them again.
+func TestPromptParallelCardRules(t *testing.T) {
+	read := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("..", "..", "prompts", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		return string(data)
+	}
+	decompose := read("decompose.md")
+	for _, want := range []string{
+		"Add a dependency only when a card",
+		"needs something another card produces",
+		"Default is no dependency",
+		"gets the tag `needs-brain`",
+	} {
+		if !strings.Contains(decompose, want) {
+			t.Errorf("decompose prompt missing %q", want)
+		}
+	}
+	review := read("review.md")
+	for _, want := range []string{
+		"Dependencies the cards' contents do not justify",
+		"Remove an edge",
+	} {
+		if !strings.Contains(review, want) {
+			t.Errorf("review prompt missing %q", want)
+		}
+	}
+}

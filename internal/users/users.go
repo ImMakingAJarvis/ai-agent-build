@@ -102,6 +102,18 @@ func Resolve(owner string) string {
 	return owner
 }
 
+// CanSee is the single privacy helper of docs/multi-user.md §6: the owner
+// role sees every record; a member sees and acts on only records whose
+// (resolved) owner is them. Every list and detail handler at an
+// authenticated edge (the dashboard) calls it; a detail request for
+// another's record answers 404, not 403, so existence does not leak.
+func CanSee(viewer User, owner string) bool {
+	if viewer.Role == RoleOwner {
+		return true
+	}
+	return Resolve(owner) == viewer.ID
+}
+
 // Load reads the store at path. A missing (or empty) file yields the
 // single default owner; nothing is written. A file that exists but does
 // not parse is an error, not a silent default.

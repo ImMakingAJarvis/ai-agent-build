@@ -110,6 +110,13 @@ proxy card's work.
 - **Turn detector raises about a missing model**: the build-time
   `download-files` step did not run or `HF_HOME` differs at runtime
   (`local_files_only=True` — it never re-downloads). Rebuild the image.
+- **Build aborts with exit 134, "panic in a function that cannot
+  unwind"** after `Finished downloading files`: the livekit.rtc FFI's
+  tokio worker (`tokio-rt-worker`) called back into Python while the
+  interpreter was finalizing. It is a rare race (deploy 74643f6..4711440).
+  `livekit_agent.py download-files` therefore ends with `os._exit` (no
+  finalization) and keeps the CLI's exit code. If it comes back, re-run
+  the build; the weights were already written.
 - **Tool calls fail**: jarvis-voice's `/tools/{name}` endpoints come from
   card livekit-2 (PR #426); against a voice image without them the tools
   404 and the agent reports the error to Nathan instead of queueing.

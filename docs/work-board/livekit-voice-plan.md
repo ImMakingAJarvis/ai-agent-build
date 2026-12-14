@@ -219,7 +219,7 @@ Files: `scripts/voice_service.py`, `docker/voice/Dockerfile`, new
    `AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET)` with identity,
    grant `room_join=True, room="jarvis"`, TTL 1h. Return
    `{"token": jwt, "url": $LIVEKIT_PUBLIC_URL}` (env, e.g.
-   `wss://111.1.2.222:7443`). Missing keys → 503.
+   `wss://111.1.2.27:7443`). Missing keys → 503.
 3. `GET /livekit/` serves `scripts/livekit.html`: one button
    "Talk to Jarvis" → fetch token → `livekit-client` (UMD from
    `https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js`)
