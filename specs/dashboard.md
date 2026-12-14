@@ -45,7 +45,9 @@ Talk box and Stop, machine panel (loaded models, host RAM/load/disk, swap
 window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
-(`/improvements`), MoE benchmarks, and the **System map**
+(`/improvements`), MoE benchmarks (the static doc report plus a live
+"Recent bench.run results" section scanned from the bench-worker
+artifact index), and the **System map**
 (`/map`), drawn from `specs/` (with a lane of shared facts from
 `config/facts.yaml` and an edge from each spec that `assumes` one). The agent-jobs panel with live
 human-readable logs is retired (card m9-6f): loopd's `/ui/` and
@@ -201,7 +203,9 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `JARVIS_REDIS`,
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
-  `RESOURCED_URL`, `JARVIS_CONF`;
+  `RESOURCED_URL`, `JARVIS_CONF`, and optionally `BENCH_ARTIFACTS_DIR`
+  (the bench-worker artifact root the live half of `/benchmarks` scans;
+  default `$HOME/.local/share/jarvis/artifacts`, matching `BW_OUT_DIR`);
   `env_file: agent.env` **and `dashboard.env`**;
   `extra_hosts: host.docker.internal:host-gateway`.
 - **Login: OFF by default — the LAN bypass.** `DASHBOARD_AUTH=on`
@@ -257,7 +261,9 @@ job is still running.
 ## Data
 
 - Reads `~/.local/share/jarvis` (job store, kanban, plans, secrets, photo
-  sidecars, `settings.json` — the plan-flow defaults, pf-1),
+  sidecars, `settings.json` — the plan-flow defaults, pf-1, and the
+  `artifacts/*/index.json` bench.run index the `/benchmarks` live section
+  lists — bounded scan, top-level dirs only, newest 12),
   `~/.local/state/jarvis` (swap-window state, logs), read-only the notes
   tree at `NOTES_DIR` and the deploy tree's `config/` (the model registry
   for settings validation).
