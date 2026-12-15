@@ -991,16 +991,29 @@ func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
 // itself is taken by the runner when the round starts, not here.
 func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error) {
 	exclude := map[string]bool{}
+	// driverUp is memoized per driver for this one poll: the engine state
+	// cannot change mid-call, and the back-off loop below calls it once per
+	// candidate job. Without the cache a hung engine would cost attempts×timeout
+	// per job instead of per driver.
+	driverUpCache := map[string]bool{}
+	driverUpMemo := func(d string) bool {
+		if v, ok := driverUpCache[d]; ok {
+			return v
+		}
+		v := driverUp(d)
+		driverUpCache[d] = v
+		return v
+	}
 	// Back-off clears (plan pq-2): a resource that is available again
 	// releases the jobs waiting on it (not_before cleared) instead of
 	// making them run out their timer, up to 30m. Engine-down reasons
 	// carry the driver, so only that engine's jobs are cleared.
 	if lane != laneCloud {
 		var reasons []string
-		if driverUp("local") {
+		if driverUpMemo("local") {
 			reasons = append(reasons, agentjob.BackoffEngineDown+":local")
 		}
-		if driverUp("igpu") {
+		if driverUpMemo("igpu") {
 			reasons = append(reasons, agentjob.BackoffEngineDown+":igpu")
 		}
 		if !gameHoldActive() {
@@ -1103,7 +1116,7 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 			exclude[j.ID] = true
 			continue
 		}
-		if driverUp(d) {
+		if driverUpMemo(d) {
 			return j, nil
 		}
 		fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — driver %s engine is down (it stays ready)\n", j.ID, d)
@@ -1232,16 +1245,41 @@ func envOr(k, def string) string {
 	return def
 }
 
+// Engine-probe grace (2026-12-13/14 swap-failure postmortem): a single 2 s
+// probe read a healthy-but-loaded /health as down, so local jobs backed off
+// engine-down:local and the queue plan showed "waits for the brain" while the
+// brain was in fact up. Two changes: a longer per-probe bound, and a second
+// attempt — two consecutive failures are required before the engine counts as
+// down, so one slow probe no longer trips the back-off.
+const (
+	engineProbeTimeout    = 5 * time.Second
+	engineProbeAttempts   = 2
+	engineProbeRetryDelay = 750 * time.Millisecond
+)
+
 // healthUp is true when the endpoint answers 200. A 503 (server up but the
-// model still loading) counts as down: a round started now would fail.
+// model still loading) counts as down: a round started now would fail. It
+// makes up to engineProbeAttempts attempts; the engine is only "down" when
+// every attempt fails (see the grace note above).
 func healthUp(url string) bool {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		return false
+	client := &http.Client{Timeout: engineProbeTimeout}
+	for attempt := 0; attempt < engineProbeAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(engineProbeRetryDelay)
+		}
+		resp, err := client.Get(url)
+		if err != nil {
+			continue // connection error / timeout — try again
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			return true
+		}
+		// Non-200 (e.g. 503 model loading): the server answered but is not
+		// ready. Retry once in case it was a transient blip; otherwise it
+		// stays down.
 	}
-	resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	return false
 }
 
 // cmdRequeue puts a job back in the queue (status ready), optionally

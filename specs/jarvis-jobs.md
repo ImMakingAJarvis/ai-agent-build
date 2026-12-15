@@ -274,7 +274,11 @@ priority → age). A claim stamps the group's clock.
 `engine-down:<driver>` (engine health probe failed), `game-hold`, or
 `runtime-hold` — gets `not_before` = now + 5m, doubling per skip to a
 30m cap, with the reason and step on `state.json`
-(`MarkBackoff`). The next `next` poll clears the reasons whose resource
+(`MarkBackoff`). The engine probe has grace: 5 s timeout, and the
+driver counts as down only after 2 consecutive failed probes (750 ms
+apart), memoized once per `next` poll — under host load 5-8 a healthy
+but busy `/health` must not flip local jobs to engine-down
+(imp-20261214-744218). The next `next` poll clears the reasons whose resource
 is back (engine `/health` 200, game-hold marker gone, runtime hold
 inactive — `ClearBackoffs`), so a recovered engine is picked up at once
 instead of after the timer. Brain-hold / needs-brain-busy / think-stall
