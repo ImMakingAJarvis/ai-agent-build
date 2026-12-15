@@ -261,13 +261,13 @@ type Server struct {
 	plans        *plansState
 	// planEvents publishes a plan upload's events (pf-5). Nil = publish
 	// through RabbitMQ (serverEvents); the tests install a stub.
-	planEvents   planEvents
-	secrets      *secretsState
+	planEvents planEvents
+	secrets    *secretsState
 	// logRedact scrubs secret values from everything the job-log serve
 	// path returns (redact.go). Swapped atomically: handlers read it
 	// concurrently, a secret add/remove refreshes it.
-	logRedact atomic.Pointer[logRedactor]
-	users     *usersState // the /users page and its API (mu-6)
+	logRedact    atomic.Pointer[logRedactor]
+	users        *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState
 	notes        *notesState
 
@@ -276,6 +276,12 @@ type Server struct {
 	// validates the submitted settings against ($DASHBOARD_MODELS_FILE).
 	settingsPath string
 	modelsPath   string
+	// Plugin host (plg-7): the base URL of plugind ($PLUGIND_URL; empty =
+	// not configured, every host call answers 502) and the publisher the
+	// config PUT announces through (nil = the broker path in plugins.go;
+	// tests install a stub).
+	plugindURL   string
+	pluginEvents pluginEvents
 	// usersPath (mu-8): the users store the /settings per-user section
 	// reads — $JARVIS_USERS_FILE, else <dataDir>/users.json.
 	usersPath string
@@ -292,11 +298,11 @@ type Server struct {
 	voiceMoshiURL  string
 	voiceEngineURL string
 	voiceChatURL   string
-	nvidiaURL     string
-	resourcedURL  string // measured-VRAM overlay (EVB-28)
-	swapLog       string
-	windowPath    string
-	httpClient    *http.Client
+	nvidiaURL      string
+	resourcedURL   string // measured-VRAM overlay (EVB-28)
+	swapLog        string
+	windowPath     string
+	httpClient     *http.Client
 
 	// Kafka shadow tile (kshadow.go): the parity report's sources and its
 	// 60s cache.
@@ -355,6 +361,12 @@ func New() *Server {
 	if modelsPath == "" {
 		modelsPath = "/home/agent/deploy/ai-agent-build/config/models.yaml"
 	}
+
+	// The plugin host (plg-7). No default on purpose: an unset
+	// PLUGIND_URL makes /api/plugins answer 502 rather than guess a
+	// host that may not exist; the compose service sets
+	// http://plugind:9120.
+	plugindURL := os.Getenv("PLUGIND_URL")
 
 	// The users store the /settings per-user section (mu-8) reads:
 	// $JARVIS_USERS_FILE, else the data dir's users.json.
@@ -445,37 +457,38 @@ func New() *Server {
 	}
 
 	s := &Server{
-		addr:          addr,
-		ollama:        models.NewClient(),
-		engineClient:  engineClient,
-		historyPath:   historyPath,
-		amqpURL:       amqpURL,
-		authOn:        os.Getenv("DASHBOARD_AUTH") == "on",
-		tmpl:          tmpl,
-		kanban:        initKanban(historyDir),
-		redis:         redisClient,
-		plans:         initPlans(historyDir),
-		secrets:       initSecrets(historyDir),
-		users:         initUsers(historyDir),
-		improvements:  initImprovements(historyDir),
-		notes:         initNotes(),
-		settingsPath:  filepath.Join(historyDir, "settings.json"),
-		modelsPath:    modelsPath,
-		usersPath:     usersPath,
-		engineURL:     engineURL,
-		engineAuthKey: engineAuthKey,
-		igpuURL:       igpuURL,
-		artURL:        artURL,
+		addr:           addr,
+		ollama:         models.NewClient(),
+		engineClient:   engineClient,
+		historyPath:    historyPath,
+		amqpURL:        amqpURL,
+		authOn:         os.Getenv("DASHBOARD_AUTH") == "on",
+		tmpl:           tmpl,
+		kanban:         initKanban(historyDir),
+		redis:          redisClient,
+		plans:          initPlans(historyDir),
+		secrets:        initSecrets(historyDir),
+		users:          initUsers(historyDir),
+		improvements:   initImprovements(historyDir),
+		notes:          initNotes(),
+		settingsPath:   filepath.Join(historyDir, "settings.json"),
+		modelsPath:     modelsPath,
+		plugindURL:     plugindURL,
+		usersPath:      usersPath,
+		engineURL:      engineURL,
+		engineAuthKey:  engineAuthKey,
+		igpuURL:        igpuURL,
+		artURL:         artURL,
 		voiceMoshiURL:  voiceMoshiURL,
 		voiceEngineURL: voiceEngineURL,
 		voiceChatURL:   voiceChatURL,
-		nvidiaURL:     nvidiaURL,
-		resourcedURL:  resourcedURL,
-		swapLog:       filepath.Join(stateDir, "swap.log"),
-		windowPath:    filepath.Join(stateDir, "swap-window.json"),
-		httpClient:    &http.Client{Timeout: probeTimeout},
-		kafkaBrokers:  kafkaBrokers,
-		kshadowState:  kshadowState,
+		nvidiaURL:      nvidiaURL,
+		resourcedURL:   resourcedURL,
+		swapLog:        filepath.Join(stateDir, "swap.log"),
+		windowPath:     filepath.Join(stateDir, "swap-window.json"),
+		httpClient:     &http.Client{Timeout: probeTimeout},
+		kafkaBrokers:   kafkaBrokers,
+		kshadowState:   kshadowState,
 	}
 	// The log serve path scrubs known secret values (redact.go); the
 	// secrets page refreshes it whenever the store changes.
@@ -714,6 +727,11 @@ func (s *Server) routes() http.Handler {
 	// The settings page (pf-2): the plan-flow defaults form, whose Save
 	// posts to PUT /api/settings above.
 	mux.Handle("GET /settings", s.requireOwner(s.handleSettingsPage))
+	// Plugin host (plg-7): the manifests+status passthrough and one
+	// plugin's switch/values PUT (the /settings Plugins section saves
+	// through it, not through the whole-form PUT above).
+	mux.Handle("GET /api/plugins", s.requireOwner(s.handlePluginsProxy))
+	mux.Handle("PUT /api/settings/plugins/{id}", s.requireOwner(s.handlePluginConfigPut))
 
 	// Photo pipeline for the gallery page (the art service's page, on its
 	// own origin): expand a basic prompt with the thinking mind, and queue

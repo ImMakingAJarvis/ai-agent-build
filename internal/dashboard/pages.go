@@ -1,12 +1,14 @@
 package dashboard
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugin"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
@@ -174,6 +176,15 @@ type settingsPageData struct {
 	LoadErr     string            // non-empty when the settings file could not be parsed
 	Users       []settingsUserRow // mu-8: the per-user priority / GPU-preempt rows
 	UsersErr    string            // non-empty when users.json could not be read
+
+	// Plugins (plg-7): PluginsData is the JSON payload the page's JS
+	// renders the Plugins section from — {"plugins": the manifests and
+	// live status fetched from plugind, "current": the stored settings.
+	// plugins map, "modelRoles": role → dropdown options}. PluginsErr is
+	// non-empty when the host was unreachable at render time; the section
+	// then shows one banner line and no cards.
+	PluginsData string
+	PluginsErr  string
 }
 
 // settingsUserRow is one row of the /settings per-user table (mu-8,
@@ -215,6 +226,52 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		data.Executors = roleOptions(reg, "executor", st.DefaultExecutor)
 		data.Clouds = cloudExecutorOptions(reg, st.CloudExecutor)
 		data.Fixers = fixerOptions(reg, st.ErrorFixer)
+	}
+
+	// plg-7: the Plugins section. The manifests come from the plugin host
+	// (the one declaration source — a new plugin needs no dashboard
+	// change); when the host is down the section renders as one banner and
+	// no switches, because nothing is running to switch. Model-typed fields
+	// get their dropdown options from the same registry the page already
+	// reads, keyed by the field's role.
+	statuses, perr := s.fetchPlugins(r.Context())
+	if perr != nil {
+		data.PluginsErr = perr.Error()
+	} else {
+		roles := map[string]bool{}
+		for _, st := range statuses {
+			for _, f := range st.Settings {
+				if f.Type == plugin.TypeModel && f.Role != "" {
+					roles[f.Role] = true
+				}
+			}
+		}
+		modelRoles := map[string][]modelOption{}
+		if reg != nil {
+			for role := range roles {
+				models, rerr := reg.ByRole(role)
+				if rerr != nil {
+					continue // ByRole only errors on an unknown role; an empty select is honest
+				}
+				opts := make([]modelOption, 0, len(models))
+				for _, m := range models {
+					opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
+				}
+				modelRoles[role] = opts
+			}
+		}
+		payload, merr := json.Marshal(map[string]any{
+			"plugins":    statuses,
+			"current":    st.Plugins,
+			"modelRoles": modelRoles,
+		})
+		if merr != nil {
+			data.PluginsErr = merr.Error()
+		} else {
+			// json.Marshal escapes <, > and &, so the payload is safe
+			// inside the page's <script type="application/json"> tag.
+			data.PluginsData = string(payload)
+		}
 	}
 
 	// mu-8: the per-user rows. A missing users.json yields the default

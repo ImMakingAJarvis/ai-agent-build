@@ -271,6 +271,26 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   box is a deliberate "no"; clearing it again needs a hand edit of
   settings.json).
 
+- `/api/plugins` (plg-7) and `/api/settings/plugins/{id}` (plg-7, the
+  plugin host's dashboard side): `GET /api/plugins` proxies the plugin
+  host's `/plugins` manifest+status list under a 2 s deadline
+  (`PLUGIND_URL`); with the env unset or the host unreachable it answers
+  502 `{"error":"plugin host down"}`, any other host status is passed
+  through. `PUT /api/settings/plugins/{id}` takes `{"enabled": bool,
+  "values": {...}}`, fetches the id's manifest from the host (502 when
+  it is down, 404 when the id is not there), validates the values with
+  `plugin.ValidateValues` against `DASHBOARD_MODELS_FILE` — one
+  implementation: unknown keys, wrong types, out-of-range ints and model
+  ids without the field's role are all 400 — then stores
+  `plugins.<id>` in settings.json (`Load` → `SetPlugin` → atomic `Save`;
+  a corrupt file is a 500, never a reset) and publishes
+  `plugin.<id>.configured` on the events exchange, best-effort (a broker
+  that is down logs one line and never fails the save). The `/settings`
+  page's Plugins section renders whatever manifests the host carries —
+  one generic JS renderer per field type — so a new plugin needs no
+  dashboard change; with the host unreachable the section is one banner
+  line and no switches.
+
 ## Configuration
 
 - **The voice-call card** (Machine panel, 2026-12-14): the three call
@@ -321,6 +341,10 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/var/lib/jarvis/engine`, ro).
 - Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
   (kshadow's bind-mounted `/data`); `KSHADOW_STATE` overrides.
+- `PLUGIND_URL` (plg-7; compose sets `http://plugind:9120`, no default) —
+  the plugin host the `/api/plugins` proxy and the plugin settings PUT
+  validate against. Unset or unreachable → 502 and the /settings Plugins
+  banner; nothing else degrades.
 - `NOTES_DIR` (default `/home/agent/ai-agent-build/notes`) — the notes
   tree `/notes` serves; `JARVIS_DASHBOARD_URL` (default
   `http://111.1.2.27:8080`) — the base the page's copy-link uses. The
