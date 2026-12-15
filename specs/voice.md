@@ -240,9 +240,10 @@ streaming of run_tool_loop against a local fake SSE server.
 The call session (`CallSession` in `scripts/voice_service.py`,
 docs/voice-call.md) is the source of truth for the window: trigger (or
 `POST /voice/session/start`, card vc-6) → `POST
-{RESOURCED_URL}/window/voice` with JSON `{"reason", "minutes"}` (the
-minutes ride along for vc-3's deadline; an older resourced reads only the
-X-Reason header) → resourced opens the swap window (`jarvis-swap out
+{RESOURCED_URL}/window/voice` with JSON `{"reason", "minutes", "engine"}`
+(the minutes ride along for vc-3's deadline; `engine` is the call's engine,
+passed to `jarvis-swap --voice-engine` — without it a "brain" call got the
+box default Moshi; an older resourced reads only the X-Reason header) → resourced opens the swap window (`jarvis-swap out
 --voice`: brain out, call engine up) → active; goodbye, 5-min idle
 (`VOICE_SESSION_IDLE_S`) or the call's time limit → `end()` → `DELETE
 /window/voice` → brain back. The window is opened and closed on

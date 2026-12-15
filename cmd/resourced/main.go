@@ -438,6 +438,7 @@ func (s *service) handleWindowVoicePost(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Reason  string `json:"reason"`
 		Minutes int    `json:"minutes"`
+		Engine  string `json:"engine"` // moshi | voicechat | brain; "" = jarvis-swap's default
 	}
 	if r.Body != nil {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -456,7 +457,11 @@ func (s *service) handleWindowVoicePost(w http.ResponseWriter, r *http.Request) 
 	if owner == "" {
 		owner = "nathan" // default owner for voice windows
 	}
-	if err := s.window.AcquireForVoice(r.Context(), reason, owner, req.Minutes); err != nil {
+	if req.Engine != "" && !voiceEngines[req.Engine] {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "engine must be moshi, voicechat or brain"})
+		return
+	}
+	if err := s.window.AcquireForVoiceEngine(r.Context(), reason, owner, req.Minutes, req.Engine); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}

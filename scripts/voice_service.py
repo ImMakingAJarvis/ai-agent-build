@@ -2064,8 +2064,13 @@ class CallSession:
                     resp = await client.post(
                         f"{RESOURCED_URL}/window/voice",
                         headers={"X-Reason": "voice call session"},
+                        # engine: which call engine the window starts
+                        # (jarvis-swap --voice-engine). Without it the
+                        # swap used the box default (moshi) even for a
+                        # "brain" call, leaving engine-voice down.
                         json={"reason": "voice call session",
-                              "minutes": self.call_minutes},
+                              "minutes": self.call_minutes,
+                              "engine": self.engine},
                     )
             except Exception as e:
                 self.window = "error"
