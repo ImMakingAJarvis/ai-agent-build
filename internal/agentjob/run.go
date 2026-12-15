@@ -1017,7 +1017,7 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if stopPower != nil {
 		wh = stopPower()
 	}
-	return r.finish(j, rec, out, runErr, wh, treeDir)
+	return r.finish(j, rec, out, runErr, wh, treeDir, false)
 }
 
 // defaultPhotoCommand is the code executor for a photo job.
@@ -1105,7 +1105,7 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	if stopPower != nil {
 		wh = stopPower()
 	}
-	return r.finish(j, rec, buf.String(), runErr, wh, "")
+	return r.finish(j, rec, buf.String(), runErr, wh, "", false)
 }
 
 // signalWatcher polls SignalFile, RestartSignalFile and StopSignalFile
@@ -1193,10 +1193,25 @@ func (r *Runner) Finish(id string, exitCode int, output string) (Job, error) {
 		runErr = fmt.Errorf("agent exited with status %d", exitCode)
 	}
 	wh, _ := power.LoadPersisted(r.Store.JobDir(id))
-	return r.finish(j, nil, output, runErr, wh, r.treePath(id))
+	// The `finish` CLI run from inside the job's OWN live round (JARVIS_JOB_ID
+	// is that job and the round lock is held) writes the state only: the
+	// runner settles the job again when the agent process exits and fires
+	// OnEnd (errq report, worktree release) with the authoritative final
+	// state. Filing the end-of-round effects from inside the round reported
+	// a round that requeued itself seconds later as a failure — 2026-12-15:
+	// pgq-25 (gated on the owner's Discord answer) ran `finish …t25 1` then
+	// `requeue`, and errq filed a fix job for a job already back in the
+	// queue. A round that ends failed WITHOUT requeuing is still reported —
+	// by the runner's own settle at process exit.
+	ownRound := os.Getenv("JARVIS_JOB_ID") == id && r.Store.RoundLocked(id)
+	return r.finish(j, nil, output, runErr, wh, r.treePath(id), ownRound)
 }
 
-func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, wh float64, treeDir string) (Job, error) {
+// finish settles a round. noEnd suppresses the end-of-round effects
+// (OnEnd report, worktree release) when the settle is the job's own live
+// round writing its state via the `finish` CLI — the runner's settle at
+// process exit does those with the final state.
+func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, wh float64, treeDir string, noEnd bool) (Job, error) {
 	id := j.ID
 	r.Store.WriteFile(id, "transcript.txt", []byte(out))
 	// With stream-json the tail of out is a result event; keep summaries
@@ -1271,6 +1286,19 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 		// stays waiting for its results — not done, not failed, and it has
 		// no FinishedAt (it is not finished).
 		j.Status = Waiting
+	case cur.Status == Failed && !selfRequeued:
+		// This round recorded the failure itself with the `finish` CLI
+		// mid-round (own-round settles write the state but hold the
+		// end-of-round effects). The recorded outcome stands: the settle
+		// here reports it once, with the round's final state, instead of
+		// overwriting it to Done when the agent process exits 0.
+		j.Status, j.Error = Failed, cur.Error
+		if j.Error == "" {
+			j.Error = "agent exited with status 1"
+		}
+		if runErr != nil {
+			j.Error = runErr.Error()
+		}
 	case runErr != nil:
 		j.Status, j.Error = Failed, runErr.Error()
 	default:
@@ -1297,7 +1325,7 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	// wrote inside the tree are copied back to the live checkout first, then
 	// the tree goes. Waiting/Paused/Parked/Ready keep it — the job may come
 	// back to the same tree (same job id = same tree).
-	if j.Status == Done || j.Status == Failed {
+	if (j.Status == Done || j.Status == Failed) && !noEnd {
 		r.releaseTree(id, treeDir)
 		if r.OnEnd != nil {
 			r.OnEnd(j, out)
