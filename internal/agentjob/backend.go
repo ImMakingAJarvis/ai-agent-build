@@ -150,6 +150,9 @@ func (s *Store) db() (*pgxpool.Pool, error) {
 // releases its reference through dbRelease: the pool is shared with any
 // sibling store on the same dir and closes when the last one closes.
 func (s *Store) Close() {
+	// The lease keeper (card pgq-14) stops first: its beat may be mid-query
+	// on the pool, so it is joined before the pool goes away.
+	s.stopKeeper()
 	s.dbMu.Lock()
 	defer s.dbMu.Unlock()
 	if s.dbRelease != nil {

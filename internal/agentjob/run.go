@@ -803,6 +803,11 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if driver == "" {
 		driver = "local"
 	}
+	// The round's worker id (card pgq-14) — box/local/1 for the single-
+	// worker lane, box/cloud/<n> for the cloud lane. Set before the claim,
+	// so the claim's lease owner, the event actor and the round's env all
+	// answer the same id.
+	workerID := r.setWorkerID()
 	// A round only saves its fixnow context if ITS OWN restart signal was a
 	// !fixnow (fixnow.go); reset the captured signal so a reused Runner can
 	// never carry one from a previous round into this round's save decision.
@@ -948,8 +953,11 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	// JARVIS_USER (mu-5, docs/multi-user.md §3): the job's owner, so the
 	// round's Discord notices (jarvis-discord) route to that user's bot.
 	base = stripEnv(base, "JARVIS_USER")
+	// JARVIS_WORKER_ID (card pgq-14): this round's worker id, so anything
+	// the round runs that writes to the store (events, leases) answers it.
+	base = stripEnv(base, "JARVIS_WORKER_ID")
 	cmd.Env = append(base, "JARVIS_JOB_ID="+id, "JARVIS_REPLY_QUEUE="+queue.FlowQueueName(id),
-		"JARVIS_USER="+users.Resolve(j.Owner))
+		"JARVIS_USER="+users.Resolve(j.Owner), "JARVIS_WORKER_ID="+workerID)
 	if treeDir != "" {
 		cmd.Env = append(cmd.Env, "JARVIS_WORKTREE="+treeDir)
 	}
@@ -974,6 +982,22 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		}
 	}
 	cmd.Stdout, cmd.Stderr = w, w
+
+	// The driver child gets its own process group and SIGTERM-on-parent-
+	// death (run_linux.go, card pgq-14): a round whose jarvis-jobs dies
+	// must not leave an orphaned driver running.
+	setDriverProcAttr(cmd)
+	// Lease loss (card pgq-14): if this store's lease keeper finds the job's
+	// lease is no longer ours — the reaper put the job back, or another
+	// worker claimed it — kill the round the way the stop signal does, but
+	// leave the status alone: whoever holds the lease now owns the job's
+	// state, and finish() must not write over it.
+	r.Store.SetOnLeaseLost(id, func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+	defer r.Store.SetOnLeaseLost(id, nil)
 
 	// Start the command; if a signal file is set, poll it in a goroutine.
 	if err := cmd.Start(); err != nil {
@@ -1121,6 +1145,17 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 		}
 	}
 	cmd.Stdout, cmd.Stderr = w, w
+
+	// Same process discipline and lease-loss rule as the model round
+	// (card pgq-14): the executor dies with its parent, and a lost lease
+	// kills the round without touching the job's status.
+	setDriverProcAttr(cmd)
+	r.Store.SetOnLeaseLost(id, func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	})
+	defer r.Store.SetOnLeaseLost(id, nil)
 
 	if err := cmd.Start(); err != nil {
 		return j, err

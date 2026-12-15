@@ -23,7 +23,15 @@ const DriverLoop = "loop"
 // the loop runtime as the worker. The recorded PID is 0 on purpose: loopd
 // runs in a container whose PID numbers mean nothing on the host, so the
 // claim is judged dead by the runtime lock (claimDead), never by a PID.
+//
+// The db modes route to claimDB (card pgq-14): the same transaction, the
+// same refusal when the job is not ready — plus the lease, which is what
+// makes the claim recoverable at all from a container whose PID namespace
+// the host cannot see.
 func (s *Store) ClaimLoop(id, round string) (Job, error) {
+	if s.readsDB() {
+		return s.claimDB(id, round, DriverLoop, 0, 0, "", "loop", true)
+	}
 	j, err := s.update(id, Event{Kind: EventClaimed, Detail: map[string]any{
 		"worker": Actor(),
 	}}, func(j *Job) error {
