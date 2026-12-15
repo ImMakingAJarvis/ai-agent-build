@@ -13,11 +13,19 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 )
+
+// ErrQueueNotDeclared says the broker is up but has no such dispatch
+// queue: jobsd (pgq-17) declares them, so before it runs — or after a
+// vhost reset — a consumer on dispatch.<pool>.<affinity> gets 404
+// NOT_FOUND. A picker treats this as "degrade to polling", not as a dead
+// broker, and says which it is.
+var ErrQueueNotDeclared = errors.New("queue: dispatch queue not declared")
 
 // DispatchExchange carries every doorbell. Topic kind, one durable
 // exchange; each routing key ("<pool>.<affinity>") gets its own queue.
@@ -131,5 +139,96 @@ func PublishDoorbell(ch *amqp.Channel, key string, d Doorbell) error {
 		return fmt.Errorf("queue: doorbell %s returned unroutable (%s -> %s)", d.JobID, r.Exchange, r.RoutingKey)
 	case <-time.After(dispatchConfirmTimeout):
 		return fmt.Errorf("queue: doorbell %s on %s: no confirm in %s", d.JobID, key, dispatchConfirmTimeout)
+	}
+}
+
+// WaitDoorbell blocks until one dispatch hint arrives on any of queues and
+// returns nil, or an error when the broker cannot be reached or the link
+// drops first. queues are queue names (DispatchQueueName of the routing
+// keys this picker cares about: "dispatch.<pool>.any" and
+// "dispatch.<pool>.<node>" for every pool it serves).
+//
+// The call is the picker's doorbell wait (card pgq-18): one short-lived
+// connection, one channel, prefetch 1, and a consumer on each queue. The
+// first delivery is acked before the function returns — the hint is a nudge
+// to look at the jobs table, never the work, so nothing is lost by acking
+// it unread. ctx ends the wait (the caller's deadline); a closed link
+// answers as an error so the caller can fall back to polling.
+//
+// A shared queue means one hint wakes one consumer: the other pickers on
+// the same pool learn of the work on their next poll, which is why the
+// picker keeps polling whatever the broker does (docs/agent-lanes.md).
+//
+// url is the broker URL; empty means AMQPURL().
+func WaitDoorbell(ctx context.Context, url string, queues []string) error {
+	if len(queues) == 0 {
+		return fmt.Errorf("queue: WaitDoorbell: no dispatch queues to consume")
+	}
+	if url == "" {
+		url = AMQPURL()
+	}
+	opts := DialOpts{URL: url}
+	tlsCfg, tuned, err := opts.tlsConfig()
+	if err != nil {
+		return fmt.Errorf("queue: dispatch tls: %w", err)
+	}
+	var conn *amqp.Connection
+	if tuned {
+		conn, err = amqp.DialConfig(url, amqp.Config{TLSClientConfig: tlsCfg})
+	} else {
+		conn, err = amqp.Dial(url)
+	}
+	if err != nil {
+		return fmt.Errorf("queue: dispatch dial: %w", err)
+	}
+	defer conn.Close()
+	ch, err := conn.Channel()
+	if err != nil {
+		return fmt.Errorf("queue: dispatch channel: %w", err)
+	}
+	defer ch.Close()
+	// prefetch 1: one unacked hint at a time, so a picker that is busy
+	// picking does not sit on hints the next picker could use.
+	if err := ch.Qos(1, 0, false); err != nil {
+		return fmt.Errorf("queue: dispatch qos: %w", err)
+	}
+	closes := ch.NotifyClose(make(chan *amqp.Error, 1))
+	merged := make(chan amqp.Delivery)
+	for _, q := range queues {
+		// The queue is declared by jobsd (DeclareDispatch); a consumer on a
+		// queue that does not exist yet is an error the broker reports on
+		// the channel, which NotifyClose turns into a link error and the
+		// caller's poll fallback covers.
+		deliveries, err := ch.Consume(q, "", false, false, false, false, nil)
+		if err != nil {
+			var aerr *amqp.Error
+			if errors.As(err, &aerr) && aerr.Code == 404 {
+				return fmt.Errorf("%w: %s: %w", ErrQueueNotDeclared, q, err)
+			}
+			return fmt.Errorf("queue: consume %s: %w", q, err)
+		}
+		go func(deliveries <-chan amqp.Delivery) {
+			for d := range deliveries {
+				select {
+				case merged <- d:
+					return
+				case <-ctx.Done():
+					return
+				}
+			}
+		}(deliveries)
+	}
+	select {
+	case d := <-merged:
+		// Ack before returning: the hint has served its purpose.
+		_ = d.Ack(false)
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-closes:
+		if err != nil {
+			return fmt.Errorf("queue: dispatch link closed: %s", err)
+		}
+		return fmt.Errorf("queue: dispatch link closed")
 	}
 }

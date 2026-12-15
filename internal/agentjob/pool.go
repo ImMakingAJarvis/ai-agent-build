@@ -1,6 +1,12 @@
 package agentjob
 
-import "strings"
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
+)
 
 // Pools and affinity (plan-jobs-db, pgq-9, Design §3). A pool is what a
 // job needs; a slot is a worker that provides it. The pool travels in the
@@ -89,4 +95,38 @@ func (s *Store) DefaultAffinity() string {
 		return DefaultAffinity
 	}
 	return v
+}
+
+// SetDefaultAffinity sets the default affinity (card pgq-18) and moves the
+// ready queue behind it: every ready or waiting job whose spec pins no node
+// gets the new affinity. It returns the number of database rows changed —
+// 0 in files mode, where affinity is computed from the setting when a row
+// is written and at doorbell time, so there is nothing to rewrite.
+//
+// A job tagged "anywhere" or "node:<n>" keeps its affinity: the default is
+// what an unpinned job gets, and rewriting a pinned one would move work
+// onto nodes that cannot run it.
+func (s *Store) SetDefaultAffinity(v string) (int, error) {
+	switch v {
+	case AffinityAny, DefaultAffinity:
+	default:
+		return 0, fmt.Errorf("agentjob: SetDefaultAffinity: %q is not a known affinity (box or any)", v)
+	}
+	if err := s.SetSetting(settingDefaultAffinity, v); err != nil {
+		return 0, err
+	}
+	if !s.wantsDB() {
+		return 0, nil
+	}
+	pool, err := s.db()
+	if err != nil {
+		return 0, fmt.Errorf("agentjob: set default affinity: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dbTxTimeout)
+	defer cancel()
+	n, err := jobdb.RecomputeAffinity(ctx, pool, v)
+	if err != nil {
+		return 0, fmt.Errorf("agentjob: set default affinity: %w", err)
+	}
+	return int(n), nil
 }

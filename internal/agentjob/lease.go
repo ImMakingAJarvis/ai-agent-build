@@ -92,6 +92,11 @@ func nodeName() string {
 	return "box"
 }
 
+// Node is this machine's node name (JARVIS_NODE, else "box") — the same
+// name a worker id carries and the affinity a node's picker answers to
+// (card pgq-18: the dispatch keys it listens on are "<pool>.<node>").
+func Node() string { return nodeName() }
+
 // WorkerID is this process's worker id: JARVIS_WORKER_ID when set (the
 // Runner sets it for itself — box/local/1, box/cloud/<n> — and passes it
 // into the round's env), else <JARVIS_NODE|box>/<binary>/<pid>.
