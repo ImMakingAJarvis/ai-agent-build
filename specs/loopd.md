@@ -15,6 +15,8 @@ depends_on:
     why: "the memory_search tool POSTs /search (MEMORY_URL, default http://jarvis-memory:8101)"
   - to: rabbitmq
     why: "publishes the task lifecycle to the durable loop.events queue and consumes planetask events on plane.inbound (both gated on RABBITMQ_URL)"
+  - to: postgres
+    why: "persists loop task state to the shared Postgres DB"
 ---
 
 ## Purpose

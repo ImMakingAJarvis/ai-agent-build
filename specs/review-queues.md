@@ -22,6 +22,8 @@ depends_on:
     why: "pushes the PR branch from the review worktree (reviewers only)"
   - to: jarvis-worktree
     why: "review worktrees are cut from its bare mirror /var/lib/jarvis/repos/ai-agent-build.git (J4), mounted rw into the reviewer containers"
+  - to: postgres
+    why: "persists review and sweep state to the shared Postgres DB"
 ---
 
 ## Purpose

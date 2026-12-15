@@ -31,6 +31,8 @@ depends_on:
     why: "!build/!fix/!igpu/!opus/!photo enqueue into the agentjob store"
   - to: agent-run
     why: "!restart/!fixnow signal files; liveness check via pgrep"
+  - to: postgres
+    why: "persists conversation logs and DM state to the shared Postgres DB"
 ---
 
 ## Purpose

@@ -31,6 +31,8 @@ depends_on:
     why: "lease and window state on the machine panel"
   - to: kshadow
     why: "Kafka shadow tile: kshadow's state file + management API + Kafka scan"
+  - to: postgres
+    why: "reads job state and user data from the shared Postgres DB"
 ---
 
 ## Purpose
