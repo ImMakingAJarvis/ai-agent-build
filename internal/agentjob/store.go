@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -1077,6 +1078,31 @@ const RunTaskPrefix = "plane-run_task-"
 // neither agent-run (NextExcluding) nor loopd (NextLoop) may claim it.
 func TaskRunnerOwned(id string) bool { return strings.HasPrefix(id, RunTaskPrefix) }
 
+// TagPlanWorker marks a planning run the plan worker (jarvis-worker's
+// planworker) executes off the RabbitMQ plan queue. The store entry is its
+// record; no agent lane may claim it.
+const TagPlanWorker = "plan-worker"
+
+// planTriggerRe matches a planworker.Job JSON's plan_epic / replan_epic
+// trigger, for plan jobs ingested before TagPlanWorker existed.
+var planTriggerRe = regexp.MustCompile(`"trigger"\s*:\s*"(plan|replan)_epic"`)
+
+// PlanWorkerOwned reports whether the job is a planning run the plan
+// worker owns: tagged TagPlanWorker, or its instructions are a
+// planworker.Job JSON object with a plan_epic/replan_epic trigger. Neither
+// agent-run nor agent-cloud may claim it (NextExcluding): an uploaded plan
+// job sits ready in the store while the worker consumes the same job from
+// the plan queue, so a lane picking it ran the plan twice (2026-12-14).
+// The task jobs the planner files (Source "plan" too) are normal work and
+// are not matched: their instructions are the card text.
+func PlanWorkerOwned(j Job) bool {
+	if j.HasTag(TagPlanWorker) {
+		return true
+	}
+	in := strings.TrimSpace(j.Instructions)
+	return strings.HasPrefix(in, "{") && planTriggerRe.MatchString(in)
+}
+
 // NextExcluding is Next, but never returns a job whose id is in exclude.
 // The CLI uses it to skip jobs whose driver's engine is down (docs/brain-
 // swap.md): while the brain is off for a photo window, local jobs stay
@@ -1102,7 +1128,8 @@ func (s *Store) NextExcluding(exclude map[string]bool) (*Job, error) {
 	// Grouped pick (plan pq-2): epics round-robin by least-recently-served,
 	// a group at PerEpicParallel in flight is skipped, priority still wins
 	// across groups; backed-off jobs (not_before) wait their turn.
-	cands := s.readyCandidates(jobs, exclude, func(j Job) bool { return j.Driver != DriverLoop }, time.Now().UTC())
+	// Plan worker runs are skipped like loop jobs: the worker owns them.
+	cands := s.readyCandidates(jobs, exclude, func(j Job) bool { return j.Driver != DriverLoop && !PlanWorkerOwned(j) }, time.Now().UTC())
 	return s.pickGrouped(cands, jobs, time.Now().UTC())
 }
 
