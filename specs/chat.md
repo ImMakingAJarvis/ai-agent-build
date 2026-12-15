@@ -11,6 +11,8 @@ binaries: [cmd/jarvis-chat, scripts/install_chat.sh]
 ports: ["— (Discord gateway, outbound)"]
 docs: [docs/discord.md, docs/system-frame.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: discord
     why: "bot gateway and DMs"
   - to: engine

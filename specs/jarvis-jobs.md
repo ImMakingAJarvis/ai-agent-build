@@ -18,7 +18,7 @@ depends_on:
   - to: resourced
     why: "build-slot leases (device brain-slot) gate local rounds — card lw-4"
   - to: postgres
-    why: "`jarvis-jobs db migrate|status` and the job store's SQL seam (internal/jobdb, pgq-6)"
+    why: "`jarvis-jobs db migrate|status|mode` and the job store's SQL seam + dual write (internal/jobdb, internal/agentjob backend, pgq-6/pgq-9)"
 ---
 
 ## Purpose
@@ -192,7 +192,11 @@ into memory.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
   (1..6, default 1) is the parallel-loop count for the cloud lane;
   `local_workers` (card lw-4, default 1, clamped 1..build slots) is the
-  concurrent local-round count.
+  concurrent local-round count; `jobs_backend.json` (pgq-9) is the
+  `{"mode":"files"|"dual"}` backend switch; `default_affinity` (pgq-9)
+  overrides the `box` affinity jobs get without a `node:` tag.
+- `jobdb-errors.log` (pgq-9) — one `<RFC3339>\t<id>\t<op>\t<error>` line
+  per failed dual-write mirror; the files stay authoritative either way.
 - Per-round slot record on the job state (card lw-4): `brain_lease`
   (the resourced lease id), `slot` (the build slot number),
   `rounds_at_start` (concurrent local rounds when the round started,
@@ -226,6 +230,7 @@ from PATH every round, so the next round uses the new binary.
     jarvis-jobs list | head
     jarvis-jobs next          # what runs next, in grouped order
     jarvis-jobs show <id>
+    jarvis-jobs db mode       # files | dual (pgq-9); db status tails jobdb-errors.log
     cat ~/.local/share/jarvis/settings/served.json   # round-robin clock per epic
 
 Error queue live check (throwaway failing job, fix, resume, deadline,
@@ -381,6 +386,11 @@ is opened so a broken store cannot hide it:
   `jobs_backend` mode (`JARVIS_JOBS_BACKEND`, else
   `<dataDir>/settings/jobs_backend.json`, else `files`), pending outbox
   rows, and the last 5 lines of `<dataDir>/jobdb-errors.log`.
+- `db mode` — print the current mode, or `db mode files|dual` to set it
+  (written to `<dataDir>/settings/jobs_backend.json`, mirrored to
+  `store_settings` in dual). `db mode db|dbonly` refuses: the read path
+  moves with pgq-13/pgq-22. After a mode change the CLI prints
+  `now run: scripts/jarvis-infra-restart postgres`.
 
 Services never migrate: they open a pool, call `jobdb.Require` at start and
 send the owner to `db migrate`. `scripts/test-pg` runs the SQL-backed
@@ -388,8 +398,53 @@ suites against the throwaway `jarvis_test` database, each test in its own
 `t_<8 hex>` schema that is dropped afterwards; without `JARVIS_TEST_PG_DSN`
 they skip, so `go test ./...` stays green on a box with no PostgreSQL.
 
-The store still runs in `files` mode — pgq-6 lands the seam, the backend
-switch, the mirror and the doorbells come with pgq-9.
+The store runs in `files` mode by default; the backend switch, the dual
+write and the doorbells are the next section (pgq-9).
+
+## Dual write and backend mode (pgq-9)
+
+`internal/agentjob/backend.go` holds the mode: `JARVIS_JOBS_BACKEND`
+overrides the `<dataDir>/settings/jobs_backend.json` `{"mode":"..."}`
+setting, which defaults to `files`. `dual` writes files first and mirrors
+every mutation into Postgres; `db`/`dbonly` are refused until pgq-13/pgq-22.
+The connection is lazy — the first mirrored write opens it from
+`infra.PostgresDSN()` (`JARVIS_PG_DSN` wins) and calls
+`jobdb.Require(pool, 1)`; a failed connect is not cached, so fixing the
+database needs no restart.
+
+In dual mode every create/update (the write seam, cards pgq-7/pgq-8)
+mirrors after the file write and still under the job's flock, in ONE
+transaction: the row upsert (version = jobs.version + 1), the event
+(actor `Actor()`, detail capped at 8 KB — bigger details are replaced by a
+size marker), and the doorbells of Design §2 rules 1-4:
+
+1. the status became ready from anything else → a doorbell for the job;
+2. a ready job's `not_before` was cleared → a doorbell;
+3. the job became done → doorbells for every ready job whose
+   `spec->'depends_on'` names it (`dep_unblocked`);
+4. the job left claimed/running/paused → doorbells for each distinct
+   (pool, affinity) with ready jobs in the same group (`slot_freed`).
+
+Routing keys are `<pool>.<affinity>`. The pool comes from `PoolFor`
+(tag `photo` → photo; driver ""/local/superagent → brain; igpu → igpu;
+sonnet/opus/fable → cloud; loop → loop; any other driver is its own
+pool) and the affinity from `AffinityFor` (tag `node:<n>` pins n, tag
+`anywhere` frees, else the `default_affinity` setting — default `box`);
+`internal/agentjob/pool.go` owns both.
+
+The coordination files (continuation.md/json, results.json, wake.json)
+written through `Store.WriteFile` go to `job_files`, and every setting
+written through the settings seam to `store_settings` — the same text the
+file holds.
+
+A mirror failure is never the caller's: dual mode keeps the files as the
+store the runner trusts, and appends one line
+`<RFC3339>\t<id>\t<op>\t<error>` to `<dataDir>/jobdb-errors.log` (the
+`db status` tail; the failed transaction rolls back whole, so a row is
+never half-mirrored). Rule 3 and 4 drain their query results before
+inserting outbox rows — pgx carries one query per connection at a time,
+so a write on an open result set fails "conn busy" (found in test,
+pgq-9).
 
 ## Failure modes
 

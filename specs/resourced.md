@@ -11,6 +11,8 @@ ports: ["9104 on 172.17.0.1 (docker bridge; containers use host.docker.internal:
 health: http://host.docker.internal:9104/healthz
 docs: [docs/brain-swap.md, docs/event-driven.md, docs/voice-call.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: engine
     why: "stops and restarts the brain container through jarvis-swap"
   - to: art
