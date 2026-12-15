@@ -154,8 +154,13 @@ depends_on:
 
 ## Configuration
 
-- Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`,
-  `CAPABILITIES_FILE`, `SETTINGS_FILE` (pf-8: the dashboard's settings
+- Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`
+  (supplied by `EnvironmentFile=` on
+  `/home/agent/.config/jarvis/rabbitmq-host.env` — a 0600 file
+  `scripts/jarvis-rabbit-env` writes from the `rabbitmq-jarvis` secret;
+  never inline the credential in the unit. Plain `EnvironmentFile=`, so
+  the unit fails to start when the file is missing — deliberate, fail
+  loud), `CAPABILITIES_FILE`, `SETTINGS_FILE` (pf-8: the dashboard's settings
   file — the GPU priority list source, and since mu-8 the per-user
   overrides (`users.<id>`) the preempt gate reads; re-read on mtime
   change, default `~/.local/share/jarvis/settings.json` when unset via
@@ -233,6 +238,12 @@ the guard is not a dependency of the swap window or the ledger.
 The installer covers the binary only; `jarvis-swap` deploys separately
 (2026-11-13: the old script rejected `--game`).
 
+Ordering: the unit takes the broker URL from
+`/home/agent/.config/jarvis/rabbitmq-host.env` via a plain
+`EnvironmentFile=`, so that file must exist before the installer restarts
+the unit — create it with `scripts/jarvis-rabbit-env` (needs the
+`rabbitmq-jarvis` secret in the store; specs/rabbitmq.md).
+
 ## Verify live
 
     curl -s 172.17.0.1:9104/state | head -c 400
@@ -265,6 +276,13 @@ The installer covers the binary only; `jarvis-swap` deploys separately
 
 ## Failure modes
 
+- `/home/agent/.config/jarvis/rabbitmq-host.env` missing (the
+  `rabbitmq-jarvis` secret not in the store yet, or the script never
+  run) makes the unit fail to start on the plain `EnvironmentFile=` —
+  the swap-window controller stays down until
+  `scripts/jarvis-rabbit-env` has written the file and the unit is
+  restarted. Deliberate fail-loud: a resourced without its broker URL
+  cannot publish window events or read cap depths.
 - A stranded window left the brain down until its deadline (2026-11-06,
   11-07); stale queued messages burned a 2 h empty window (2026-11-12).
 - Game black screen: the retry timer was never re-armed, so the brain kept

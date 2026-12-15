@@ -56,19 +56,24 @@ task, in the hundreds — definitions.json carries the shared queues.
 
 - `rabbitmq/` mounted at `/etc/rabbitmq` (definitions.json, config).
 - Default user from compose env (`RABBITMQ_USER`/`RABBITMQ_PASS`).
-- Consumers get the broker from `RABBITMQ_URL`; today it is set inline in
-  compose for every service. `scripts/jarvis-rabbit-env` writes the two
-  files meant to replace that, from the `rabbitmq-jarvis` secret in the
-  jarvis secret store (`jarvis-secrets`, the same store pgq-2 uses):
-  `~/.config/jarvis/rabbitmq.env` (`…@rabbitmq:5672/`, for compose
-  `env_file:`) and `~/.config/jarvis/rabbitmq-host.env`
-  (`…@127.0.0.1:5672/`, for systemd `EnvironmentFile=`), both 0600. On a
-  cold broker it also creates the `jarvis` user with the
-  configure/write/read `.*` permissions and the `administrator` tag that
-  definitions.json used to grant. The secret does not exist on the box
-  yet, so the script exits 1 with instructions until
-  `jarvis-secrets add rabbitmq-jarvis` has been run; nothing consumes the
-  two env files yet either.
+- Consumers get the broker from `RABBITMQ_URL`, which the stack supplies
+  from the two env files `scripts/jarvis-rabbit-env` writes from the
+  `rabbitmq-jarvis` secret in the jarvis secret store (`jarvis-secrets`,
+  the same store pgq-2 uses): `~/.config/jarvis/rabbitmq.env`
+  (`…@rabbitmq:5672/`, for compose `env_file:` — PR #533 moves the
+  compose consumers onto it) and `~/.config/jarvis/rabbitmq-host.env`
+  (`…@127.0.0.1:5672/`, which the host unit `resourced.service` reads
+  via `EnvironmentFile=`, never inline), both 0600. The old
+  `jarvis-local` literal was published in this public repo — treat it
+  as leaked and bootstrap with a fresh password. On a cold broker the
+  script also creates the `jarvis` user with the configure/write/read
+  `.*` permissions and the `administrator` tag that definitions.json
+  used to grant. The secret does not exist on the box yet, so the
+  script exits 1 with instructions until `jarvis-secrets add
+  rabbitmq-jarvis` has been run; until then the env files do not exist
+  and the consumers fail to start (compose errors on a missing
+  `env_file`; systemd fails a plain `EnvironmentFile=`) — deliberate,
+  fail loud.
 - Tests: `bash scripts/jarvis-rabbit-env_test.sh` (fake broker, throwaway
   secret store — it never touches the live one).
 
