@@ -15,6 +15,8 @@ func TestOwnerDefaultOnRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
+	skipUnlessFiles(t, s)
 	// An old job: job.json with no owner field at all.
 	if err := os.MkdirAll(s.JobDir("old-1"), 0o755); err != nil {
 		t.Fatal(err)

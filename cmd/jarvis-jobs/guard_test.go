@@ -18,6 +18,7 @@ func newGuardJobsStore(t *testing.T) *agentjob.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if _, err := s.Ingest(agentjob.Spec{ID: "job-x", Title: "auto job that just died", Instructions: "x"}); err != nil {
 		t.Fatal(err)
 	}

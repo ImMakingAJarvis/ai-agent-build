@@ -1051,6 +1051,40 @@ services:
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
 
+  # ---------------- jobsd (queue daemon, port 9113) -----------------------
+  # The queue's daemon side (card pgq-17): relays job_outbox rows into
+  # RabbitMQ dispatch doorbells, reaps expired leases, rings passed
+  # back-offs, mirrors other nodes' db writes into this node's files and
+  # sweeps the retention. Metrics and /healthz on 9113, scraped by
+  # Prometheus (no host port map, like switchboard on 9103). The image
+  # runs as uid 1001 with no /etc/passwd entry, so HOME is pinned at the
+  # mount point (same note as loopd below).
+  jobsd:
+    build:
+      context: .
+      dockerfile: docker/jarvis-go/Dockerfile
+      args: { BIN: cmd/jobsd }
+    image: jarvis/jobsd:local
+    container_name: jarvis-jobsd
+    restart: unless-stopped
+    env_file:
+      - /home/agent/.config/jarvis/agent.env
+    environment:
+      HOME: /home/agent
+      JARVIS_CONF: /home/agent/.config/jarvis
+      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
+      LISTEN_ADDR: ":9113"
+    volumes:
+      - /home/agent/.config/jarvis:/home/agent/.config/jarvis
+      - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
+      # The job store (~/.local/share/jarvis/jobs), the settings document,
+      # the secrets store and the TLS CA all live under here — jobsd
+      # mirrors files into the store and dials postgres verify-full.
+      - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+    depends_on:
+      - postgres
+      - rabbitmq
+
   # ---------------- loopd (event-loop runtime, port 9110) -----------------
   # The event-loop agent runtime daemon (epic ELR-1): schedules ticks for
   # jobs with driver loop. A normal service since card ELR-100 (M4.1h) —

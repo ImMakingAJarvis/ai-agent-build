@@ -179,3 +179,84 @@ Problems found (not fixed in this card):
    cloud round runs (`jarvis-jobs workers` shows them).
 4. `AGENT_LANES=split` stays on in `agent.env`; `agent-run` picks it up when
    the deferred restart fires.
+
+## Step 4 (card pgq-18): lanes are pools, and the pick waits on a doorbell
+
+Before pgq-18 a lane was a filter on the driver (`-lane local|cloud`) and both
+loops polled: `agent-run` ran `jarvis-jobs next`, and when the queue was empty
+slept 60 s before asking again — so a job queued at 12:00:01 could sit for a
+minute. jobsd (pgq-17) already published a dispatch hint when a job became
+ready; nobody consumed it.
+
+### Lanes → pools
+
+A lane is now a set of **pools** (`internal/agentjob.PoolFor`):
+
+| lane | pools served |
+|---|---|
+| `""` (unset) | `brain`, `igpu`, `cloud` |
+| `local` | `brain`, `igpu` |
+| `cloud` | `cloud` |
+
+`jarvis-jobs next` never offers a job whose pool is outside the lane's set, so
+a job tagged for a pool this box does not serve (a test pool, a driver's
+hardware) is left ready rather than handed to a worker that cannot run it.
+`-pool p1,p2` overrides the lane entirely — that is how a pgq test node takes
+its own jobs.
+
+### `next -wait D`
+
+1. Drain first: a job already ready is picked and printed at once, exactly as
+   before (the broker is never touched on this path).
+2. Otherwise, on one AMQP channel with prefetch 1, consume
+   `dispatch.<pool>.any` and `dispatch.<pool>.<node>` for every pool in the set
+   (`<node>` is `$JARVIS_NODE`, `box` by default).
+3. The first delivery is acked immediately, all consumers are cancelled and
+   the picker runs again — a hint is a nudge, not the work. The truth is the
+   jobs table, so a picker that woke for a job another worker already claimed
+   simply keeps waiting.
+4. Repeat until `D` has passed, then exit 1 (the caller's "no job" branch).
+
+The broker is an optimisation, never a dependency. If it is unreachable the
+wait prints one line to stderr —
+
+    dispatch: broker unavailable (<redacted error>), polling every 30s
+
+— and then picks every `min(30s, remaining)`. Credentials in the URL are
+redacted (`infra.Redact`); a test asserts the password never reaches stderr.
+The URL is `infra.RabbitURL()` when it resolves, else the `internal/queue`
+default (`amqp://jarvis:…@localhost:5672`).
+
+Because the hint queues are shared, one wake reaches whichever worker is
+consuming at that moment; the others keep polling. That is the intended
+behaviour — the doorbell removes the idle latency, not the correctness of the
+pick.
+
+### Worker rows and `jarvis-jobs nodes`
+
+Every `next` upserts a row in the workers table (`<store>/workers/`, mirrored
+to Postgres in `dual`/`db` mode). The id is `$JARVIS_WORKER_ID` when a launcher
+named it, else `<node>/<lane|all>/<n>` with `n` from `-worker` (default 1).
+Idle workers show too — the row's age is how you tell "the lane is alive but
+has nothing" from "the lane died".
+
+    jarvis-jobs nodes
+    WORKER                     NODE       POOL               JOB                          LAST SEEN VERSION
+    box/all/1                  box        brain,igpu,cloud   -                            3s         1a2b3c4d5e6f
+
+### `db default-affinity box|any`
+
+`jarvis-jobs db default-affinity` prints the setting; with an argument it sets
+it (`box` or `any`, nothing else) and recomputes the `affinity` of every ready
+or waiting job that carries neither the `anywhere` tag nor a `node:` pin. In
+files mode the affinity is derived from the setting on the next write.
+
+### Live paths
+
+- `agent-run` (full auto only): reads the flag **before** the pick, then
+  `jarvis-jobs next "${lane_args[@]}" -wait "${AGENT_RUN_WAIT:-60}s"`; the
+  post-poll `sleep 60` is gone — the wait was that. The supervised path still
+  does an instant plain `next`.
+- `agent-cloud`: `jarvis-jobs next -lane cloud -worker "$n" -wait
+  "${AGENT_CLOUD_POLL:-30}s"`, so a cloud worker starts its round the moment a
+  job is queued instead of up to 30 s later.

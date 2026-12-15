@@ -7,11 +7,15 @@
 package agentjob
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
 )
 
 // settingCloudWorkers is the number of parallel cloud-lane workers (1..6).
@@ -22,20 +26,147 @@ func (s *Store) settingsDir() string {
 	return filepath.Join(s.dir, "settings")
 }
 
-// settingPath returns the path to one setting file.
+// settingPath returns the path to one setting file. Band order is the one
+// exception: its file has always lived at the store root
+// (<store-dir>/band_order.json, order.go) next to the jobs, and the card
+// keeps the on-disk layout — settingPath resolves its name to that path.
 func (s *Store) settingPath(name string) string {
+	if name == settingBandOrder {
+		return s.bandOrderPath()
+	}
 	return filepath.Join(s.settingsDir(), name+".json")
+}
+
+// The settings seam (card pgq-8): every setting file is read through
+// getSetting and written through putSetting, and a read-modify-write cycle
+// goes through updateSetting, which holds settings/.lock across the whole
+// cycle. Callers name a setting, never a path — the day the settings move
+// into the database, that is the only code that changes.
+//
+// putSetting and updateSetting take settings/.lock (flock LOCK_EX, the same
+// mechanism as the job locks): writers of the settings tree serialise there
+// instead of dropping each other's updates. getSetting takes no lock — every
+// write is a temp+rename (writeFileAtomic), so a lock-free reader sees the
+// old file or the new one, never a torn one. The lock is never nested: fn
+// inside updateSetting must not call putSetting or updateSetting.
+
+// withSettingsLock holds settings/.lock (LOCK_EX) for the duration of fn.
+func (s *Store) withSettingsLock(fn func() error) error {
+	if err := os.MkdirAll(s.settingsDir(), 0o755); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(s.settingsDir(), ".lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		lock.Close()
+		return err
+	}
+	defer unlockJob(lock)
+	return fn()
+}
+
+// getSetting reads one setting's raw JSON bytes. A missing setting answers
+// (nil, nil) — the caller applies its default. Lock-free by design (atomic
+// renames mean no torn read); the lock exists for the cycles.
+//
+// The db modes read the setting from store_settings (card pgq-13): the
+// database is the truth and the file is the mirror putSetting/updateSetting
+// keep beside it. files and dual keep reading the file.
+func (s *Store) getSetting(name string) ([]byte, error) {
+	if s.readsDB() {
+		return s.getSettingDB(name)
+	}
+	return s.settingRaw(name)
+}
+
+// getSettingDB reads one setting from store_settings. A missing row
+// answers (nil, nil), the same as a missing file.
+func (s *Store) getSettingDB(name string) ([]byte, error) {
+	pool, err := s.db()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dbReadTimeout)
+	defer cancel()
+	v, err := jobdb.GetSetting(ctx, pool, name)
+	if err != nil {
+		return nil, err
+	}
+	if v == "" {
+		return nil, nil
+	}
+	return []byte(v), nil
+}
+
+// settingRaw reads one setting from its file only — the mode bootstrap
+// needs it: Mode() resolves jobs_backend through this, never through
+// getSetting, because getSetting routes to the database according to the
+// mode and resolving the mode through it would recurse. In db mode the
+// file mirror carries jobs_backend too (putSetting writes both), so the
+// answer is the same either way.
+func (s *Store) settingRaw(name string) ([]byte, error) {
+	b, err := os.ReadFile(s.settingPath(name))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return b, nil
+}
+
+// putSetting writes one setting (v is JSON-encoded), under settings/.lock.
+func (s *Store) putSetting(name string, v any) error {
+	return s.withSettingsLock(func() error {
+		if err := writeJSON(s.settingPath(name), v); err != nil {
+			return err
+		}
+		// Dual mode (card pgq-9): the database copy of the store's own
+		// preferences follows the file. Logged, never returned.
+		s.mirrorSetting(name)
+		return nil
+	})
+}
+
+// updateSetting is the read-modify-write seam: under settings/.lock it reads
+// the setting's current bytes, hands them to fn, and writes fn's result (a
+// typed value; nil answers "write nothing") — one lock across the whole
+// cycle, so concurrent RMWs of one setting serialise instead of losing each
+// other's updates.
+func (s *Store) updateSetting(name string, fn func(current []byte) (any, error)) error {
+	return s.withSettingsLock(func() error {
+		cur, err := s.getSetting(name)
+		if err != nil {
+			return err
+		}
+		v, err := fn(cur)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return nil
+		}
+		if err := writeJSON(s.settingPath(name), v); err != nil {
+			return err
+		}
+		// Dual mode (card pgq-9): mirror the written setting into
+		// store_settings, as putSetting does. Logged, never returned.
+		s.mirrorSetting(name)
+		return nil
+	})
 }
 
 // GetSetting returns a setting value as a string. A missing file returns
 // "" and no error (the caller applies the default).
 func (s *Store) GetSetting(name string) (string, error) {
-	b, err := os.ReadFile(s.settingPath(name))
+	b, err := s.getSetting(name)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
 		return "", err
+	}
+	if b == nil {
+		return "", nil
 	}
 	var v string
 	if err := json.Unmarshal(b, &v); err != nil {
@@ -46,10 +177,7 @@ func (s *Store) GetSetting(name string) (string, error) {
 
 // SetSetting persists a setting value.
 func (s *Store) SetSetting(name, value string) error {
-	if err := os.MkdirAll(s.settingsDir(), 0o755); err != nil {
-		return err
-	}
-	return writeJSON(s.settingPath(name), value)
+	return s.putSetting(name, value)
 }
 
 // DefaultCloudWorkers is the cloud-lane worker count when none is set, or

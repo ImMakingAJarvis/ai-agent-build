@@ -338,12 +338,12 @@ func localJobs(store *agentjob.Store, log *slog.Logger) (int, []resources.ReadyJ
 			if !agentjob.DepsMet(j, status) {
 				continue // dep-blocked: not a brain wait
 			}
-			fi, err := os.Stat(filepath.Join(store.JobDir(j.ID), "state.json"))
+			since, err := store.ReadySince(j.ID)
 			if err != nil {
 				log.Warn("window: ready job has no state file — not counting its wait", "job", j.ID, "err", err)
 				continue
 			}
-			ready = append(ready, resources.ReadyJob{ID: j.ID, ReadySince: fi.ModTime()})
+			ready = append(ready, resources.ReadyJob{ID: j.ID, ReadySince: since})
 		}
 	}
 	return running, ready, nil

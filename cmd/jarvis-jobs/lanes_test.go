@@ -28,7 +28,7 @@ func laneStore(t *testing.T) *agentjob.Store {
 
 func nextID(t *testing.T, s *agentjob.Store, lane string) string {
 	t.Helper()
-	j, err := nextRunnableLane(s, lane)
+	j, err := nextRunnableLane(s, lane, lanePools(lane))
 	if err != nil {
 		t.Fatal(err)
 	}
