@@ -4,7 +4,7 @@ name: Repo refresh listener
 summary: Optional fast path — on a GitHub merge event runs jarvis-repo-refresh early; the 5-minute timer is the deploy cadence.
 group: plumbing
 kind: host-service
-status: active
+status: disabled
 units: [repo-refresh-listener.service]
 binaries: [cmd/repo-refresh-listener]
 depends_on:
@@ -30,14 +30,11 @@ wait and long enough to batch several merges. This listener does not
 replace the timer. When it gets events it refreshes on every single
 merge, which defeats that batching.
 
-Live state (2026-12-14): the unit is installed, enabled and running on
-homeai, but the only merge event it has received was PR #351 on
-2026-12-12. GitHub events are not reaching it, so every deploy since then
-came from the timer. Do not "fix" the event path without asking Nathan;
-if events start arriving, either add a debounce (refresh once after
-merges have been quiet for a few minutes) or disable the unit:
-
-    sudo systemctl disable --now repo-refresh-listener
+Live state: disabled on homeai since 2026-12-14
+(`systemctl disable --now repo-refresh-listener`). Its only merge event
+was PR #351 on 2026-12-12; every deploy came from the timer. Re-enable it
+only with a debounce (refresh once after merges have been quiet for a few
+minutes) and only if Nathan asks for faster deploys.
 
 The listener is durable and dead-lettered: a failed refresh is requeued
 (with a retry limit) and eventually dead-letters to
@@ -79,8 +76,8 @@ bridge and the listener together.
 
 ## Verify live
 
-- `systemctl status repo-refresh-listener` — active (running) while it
-  is installed; deploys do not depend on it (check
+- `systemctl is-enabled repo-refresh-listener` — disabled; deploys do
+  not depend on it (check
   `systemctl list-timers jarvis-repo-refresh.timer` instead).
 - `journalctl -u repo-refresh-listener -f` — watch for "merge detected"
   lines when a PR merges.
@@ -111,5 +108,5 @@ After moving the deploy tree `jarvis-repo-refresh` runs `jarvis-deploy-apply -ol
   time (prefetch=1) and runs a refresh per merge; the refresher script uses
   flock to serialize concurrent runs. This is why the timer, not the
   listener, is the deploy cadence.
-- **No events arrive** (the state since 2026-12-12): harmless, because the
-  timer deploys every 5 minutes anyway.
+- **No events arrive** (2026-12-12 until it was disabled): harmless,
+  because the timer deploys every 5 minutes anyway.
