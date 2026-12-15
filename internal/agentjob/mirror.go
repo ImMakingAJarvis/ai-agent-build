@@ -25,10 +25,14 @@ import (
 
 // mirrorFiles rewrites one job's files from its row. It does nothing in
 // modes that do not mirror (files, dual — those write the files first and
-// mirror after; dbonly — no files at all).
-func (s *Store) mirrorFiles(id string) {
+// mirror after; dbonly — no files at all). The error is returned for
+// jobsd's mirror pass to count (jobsd_mirror_errors_total) as well as
+// logged: every failure path still writes the log line, and the callers
+// inside the store keep ignoring it — the row is the truth, the files are
+// the convenience.
+func (s *Store) mirrorFiles(id string) error {
 	if !s.mirrorsFiles() {
-		return
+		return nil
 	}
 	// The flock serialises mirrors of one job against each other (and
 	// against anything that still locks the job dir). The directory exists
@@ -36,19 +40,19 @@ func (s *Store) mirrorFiles(id string) {
 	// job ingested before the cutover may predate the mirror.
 	if err := os.MkdirAll(s.JobDir(id), 0o755); err != nil {
 		s.dbError(id, "mkdir", err)
-		return
+		return err
 	}
 	lock, err := s.lockJob(id)
 	if err != nil {
 		s.dbError(id, "lock", err)
-		return
+		return err
 	}
 	defer unlockJob(lock)
 
 	pool, err := s.db()
 	if err != nil {
 		s.dbError(id, "connect", err)
-		return
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dbTxTimeout)
 	defer cancel()
@@ -60,26 +64,26 @@ func (s *Store) mirrorFiles(id string) {
 		Scan(&specB, &stateB)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		s.dbError(id, "select", err)
-		return
+		return err
 	}
 	if err == nil {
 		var sp Spec
 		var st State
 		if uerr := json.Unmarshal(specB, &sp); uerr != nil {
 			s.dbError(id, "mirrorjob", uerr)
-			return
+			return uerr
 		}
 		if uerr := json.Unmarshal(stateB, &st); uerr != nil {
 			s.dbError(id, "mirrorstate", uerr)
-			return
+			return uerr
 		}
 		if err := writeJSON(filepath.Join(s.JobDir(id), "job.json"), sp); err != nil {
 			s.dbError(id, "writejob", err)
-			return
+			return err
 		}
 		if err := writeJSON(filepath.Join(s.JobDir(id), "state.json"), st); err != nil {
 			s.dbError(id, "writestate", err)
-			return
+			return err
 		}
 	}
 
@@ -88,7 +92,7 @@ func (s *Store) mirrorFiles(id string) {
 	files, err := jobdb.ListFiles(ctx, pool, id)
 	if err != nil {
 		s.dbError(id, "listfiles", err)
-		return
+		return err
 	}
 	for _, f := range files {
 		if !isDBFileName(f.Name) {
@@ -96,7 +100,15 @@ func (s *Store) mirrorFiles(id string) {
 		}
 		if err := writeFileAtomic(filepath.Join(s.JobDir(id), f.Name), f.Body); err != nil {
 			s.dbError(id, "writefile:"+f.Name, err)
-			return
+			return err
 		}
 	}
+	return nil
 }
+
+// MirrorJob rewrites one job's files from its database row and reports a
+// failure. jobsd's mirror pass (card pgq-17) calls it for every job whose
+// row or coordination files changed after the pass's cursor — the writes
+// other nodes made against the shared database. It does nothing outside db
+// mode, where the store's own writes keep the files current.
+func (s *Store) MirrorJob(id string) error { return s.mirrorFiles(id) }

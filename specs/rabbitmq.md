@@ -1,7 +1,7 @@
 ---
 id: rabbitmq
 name: RabbitMQ broker
-summary: AMQP broker for every queue (worker, location, cap.*, flow.*, mailboxes, cadence, events, dead letters) plus MQTT for Home Assistant.
+summary: AMQP broker for every queue (worker, location, cap.*, flow.*, mailboxes, cadence, events, dispatch doorbells, dead letters) plus MQTT for Home Assistant.
 group: plumbing
 kind: container
 status: active
@@ -36,8 +36,14 @@ bound to the `events` exchange on `plane.#` — planetask events from
 plane-bridge and the plan pipeline, consumed by loopd's planein
 consumer), cadence queues `sched.<cadence>`, the
 `tasks` and `events` topic exchanges, and the `jarvis.dlx` → `dead`
-dead-letter path. The MQTT plugin on 1883 carries the Home Assistant
-sensors.
+dead-letter path. The `dispatch` topic exchange carries the job queue's
+doorbells (card pgq-17): jobsd publishes one small hint per pending
+`job_outbox` row to `dispatch.<pool>.<affinity>`, and each routing key's
+queue `dispatch.<pool>.<affinity>` is declared on demand by jobsd with
+the bounded arguments (x-max-length 100, drop-head, x-message-ttl 1h) —
+exempt from invariant 9, since a lost hint costs one poll interval and
+the outbox row is the truth. The MQTT plugin on 1883 carries the Home
+Assistant sensors.
 
 The `taskreplies.*` naming: one per loop task, created on demand by
 `EnsureTaskReplyQueue` (durable, with the standard dead-letter args),
