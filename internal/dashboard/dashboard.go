@@ -256,6 +256,12 @@ type Server struct {
 	rabbitConn   *queue.Conn // persistent connection for peeking at pending jobs
 	rabbitMu     sync.Mutex  // guards rabbitConn (lazy reconnect replaces it)
 	authOn       bool        // DASHBOARD_AUTH=on — Discord OAuth login (mu-9)
+	// mcpTokens is the bearer token file POST /mcp authenticates against
+	// (jmc-5, card jmc-3's file). Re-read on mtime change; nil falls back
+	// to the default path so a dashboard built without the env var still
+	// works when the file is where jmc-3 puts it.
+	mcpTokens *tokenCache
+	mcpOnce   sync.Once
 	kanban       *kanbanState
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
@@ -786,7 +792,24 @@ func (s *Server) authStartupNote() string {
 // it injects the default owner (the LAN bypass of docs/multi-user.md §7)
 // and nothing else changes.
 func (s *Server) handler() http.Handler {
-	return s.requireLogin(s.routes())
+	mux := http.NewServeMux()
+	// POST /mcp is registered outside requireLogin on purpose: an MCP
+	// client is a program with no Discord session and no cookies, so the
+	// session gate would only ever redirect it. The route carries its own
+	// bearer check (requireMcpToken) instead.
+	mux.Handle("POST /mcp", s.requireMcpToken(s.mcpServer()))
+	mux.Handle("/", s.requireLogin(s.routes()))
+	return mux
+}
+
+// mcpTokenCache returns the token file cache, built on first use.
+func (s *Server) mcpTokenCache() *tokenCache {
+	s.mcpOnce.Do(func() {
+		if s.mcpTokens == nil {
+			s.mcpTokens = newTokenCache(mcpTokenPath())
+		}
+	})
+	return s.mcpTokens
 }
 
 // handleHealthz reports liveness without credentials (see basicAuth). It

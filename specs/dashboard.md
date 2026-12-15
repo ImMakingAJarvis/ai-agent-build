@@ -271,8 +271,48 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   box is a deliberate "no"; clearing it again needs a hand edit of
   settings.json).
 
+### The MCP endpoint (`POST /mcp`, card jmc-5)
+
+One route, registered **outside** `requireLogin`: an MCP client is a program
+with no Discord session and no cookies, so the session gate would only ever
+redirect it. It carries its own bearer check instead.
+
+`Authorization: Bearer <token>` is looked up in the jmc-3 token file
+(`jobops.LoadTokens`). Missing header, unknown token, or a token whose role
+jobops has no rules for all answer `401 {"error":"bad token"}` — one text for
+every failure, so a caller cannot probe which caller ids are real. The file
+is re-read when its mtime or size moves, so a rotation or a revocation needs
+no restart, and an unreadable or malformed file fails closed (no callers)
+rather than serving the last good set.
+
+The authenticated `jobops.Caller` goes into the request context; the handlers
+build `jobops.Ops{Store, Audit: FileAudit(...)}` from it and let the jobops
+rules decide what that role may do — the dashboard never re-implements a
+role check. Every tool registered today is a **read**:
+
+| tool | args | result |
+| --- | --- | --- |
+| `queue` | none | ready/running/waiting jobs, one per line |
+| `job_show` | `id` | spec and state as indented JSON, plus the last 30 lines of `acceptance.txt` when present |
+| `job_log` | `id`, `lines?` (1-400, default 80) | tail of `output.txt`, or `transcript.txt` when output is empty |
+| `jobs_recent` | `n?` (default 30) | most recently finished jobs, newest first, with the error |
+
+The job line is `id  status  driver  class/priority  title`. Logs are read
+backwards from the end of the file, so a multi-megabyte transcript never
+lands whole in memory; a job with no log answers "no log for this job yet"
+rather than failing.
+
+The write tools (add, requeue, stop) are later cards. The rules already
+refuse a reader on every write, so adding one is registering the tool — not
+writing new authorization.
+
 ## Configuration
 
+- **`JOBOPS_TOKENS`** (jmc-5): the MCP token file `POST /mcp`
+  authenticates against. Default `/home/agent/.config/jarvis/mcp-tokens.json`
+  (`jobops.DefaultTokenPath()`); the compose service bind-mounts it
+  read-only and sets the variable to the same path (PR #569). With no file
+  the endpoint answers 401 to everything — it never fails open.
 - **The voice-call card** (Machine panel, 2026-12-14): the three call
   engines are probed every 5 s like the others, and the card names the one
   that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,
