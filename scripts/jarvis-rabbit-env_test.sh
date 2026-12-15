@@ -116,9 +116,13 @@ TestEnvFilesAre0600WithTheRightHosts() {
 	fresh; run >/dev/null 2>&1 || return 1
 	[ "$(stat -c '%a' "$conf/rabbitmq.env")" = 600 ] || return 1
 	[ "$(stat -c '%a' "$conf/rabbitmq-host.env")" = 600 ] || return 1
+	[ "$(stat -c '%a' "$conf/rabbitmq-pass.env")" = 600 ] || return 1
 	grep -qx "RABBITMQ_URL=amqp://jarvis:$PW@rabbitmq:5672/" "$conf/rabbitmq.env" || return 1
 	grep -qx "RABBITMQ_URL=amqp://jarvis:$PW@127.0.0.1:5672/" "$conf/rabbitmq-host.env" || return 1
 	[ "$(wc -l < "$conf/rabbitmq.env")" = 1 ] || return 1
+	# the bare password file, in EnvironmentFile form for compose's RABBITMQ_PASS:?
+	grep -qx "RABBITMQ_PASS=$PW" "$conf/rabbitmq-pass.env" || return 1
+	[ "$(wc -l < "$conf/rabbitmq-pass.env")" = 1 ] || return 1
 	return 0
 }
 
@@ -132,6 +136,7 @@ TestRerunIsIdempotent() {
 	[ "$(grep -c 'add_user' "$argvlog")" = "$n1" ] || return 1          # still no second one
 	[ "$(stat -c '%a' "$conf/rabbitmq.env")" = 600 ] || return 1        # and it rewrote them 0600
 	[ "$(stat -c '%a' "$conf/rabbitmq-host.env")" = 600 ] || return 1
+	[ "$(stat -c '%a' "$conf/rabbitmq-pass.env")" = 600 ] || return 1
 	return 0
 }
 
@@ -143,8 +148,8 @@ TestPasswordNeverInHostArgv() {
 	fresh; run >/dev/null 2>&1 || return 1
 	grep -q 'add_user' "$argvlog" || return 1                            # the create path ran
 	grep '^HOST-ARGV:' "$argvlog" | grep -qF -- "$PW" && return 1
-	# and no leftover temp file in the conf dir
-	[ "$(ls -A "$conf" | wc -l)" = 2 ] || return 1
+	# and no leftover temp file in the conf dir (the three env files only)
+	[ "$(ls -A "$conf" | wc -l)" = 3 ] || return 1
 	return 0
 }
 
@@ -156,6 +161,7 @@ TestBrokerDownStillWritesFiles() {
 	    bash "$script" >/dev/null 2>&1 && return 1
 	[ "$(stat -c '%a' "$conf/rabbitmq.env")" = 600 ] || return 1
 	[ "$(stat -c '%a' "$conf/rabbitmq-host.env")" = 600 ] || return 1
+	[ "$(stat -c '%a' "$conf/rabbitmq-pass.env")" = 600 ] || return 1
 	return 0
 }
 

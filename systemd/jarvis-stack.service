@@ -14,6 +14,13 @@ Type=oneshot
 RemainAfterExit=yes
 Restart=on-failure
 TimeoutStartSec=300
+# RABBITMQ_PASS for docker-compose.yml's `RABBITMQ_PASS:?` interpolation —
+# without it compose refuses to process the whole project, and `up -d`
+# (and any `build`) fails for every service. Written 0600 from the
+# rabbitmq-jarvis secret by scripts/jarvis-rabbit-env (specs/rabbitmq.md);
+# the leading "-" lets an unprovisioned box still start the unit, where
+# compose then fails loudly on its own.
+EnvironmentFile=-/home/agent/.config/jarvis/rabbitmq-pass.env
 ExecStart=/usr/bin/docker compose -p ai-agent-build -f /home/agent/deploy/ai-agent-build/docker-compose.yml up -d
 ExecStop=/usr/bin/docker compose -p ai-agent-build -f /home/agent/deploy/ai-agent-build/docker-compose.yml stop
 

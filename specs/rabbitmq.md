@@ -95,6 +95,14 @@ an event — board posts, agent events, github-bridge.
   from the `rabbitmq-jarvis` secret. The compose edit that moved the 23
   consumers onto the env file left the broker's own 5672 behaviour
   untouched.
+- The same script also writes `/home/agent/.config/jarvis/rabbitmq-pass.env`
+  (0600, `RABBITMQ_PASS=<password>` only) — the bare value compose
+  interpolates with `:?` for the broker's own `RABBITMQ_DEFAULT_PASS`.
+  It is read via `EnvironmentFile=` by `jarvis-stack.service`, and loaded
+  into the environment by `jarvis-deploy-apply`, which runs through a bare
+  `systemd-run` unit and would otherwise have no `RABBITMQ_PASS` at all
+  (2026-12-15: every image build failed with "required variable
+  RABBITMQ_PASS is missing a value").
 - Tests: `bash scripts/jarvis-rabbit-env_test.sh` (fake broker, throwaway
   secret store — it never touches the live one).
 
@@ -112,8 +120,10 @@ same arguments (a different argument set fails with PRECONDITION_FAILED).
 Before the first `up`: `/home/agent/.config/jarvis/rabbitmq.env` and
 `rabbitmq-host.env` must exist (they are `env_file:` inputs — compose
 refuses to start the whole project when one is missing) and
-`RABBITMQ_PASS` must be set in the deploy environment.
-`scripts/jarvis-rabbit-env` writes both from the `rabbitmq-jarvis`
+`RABBITMQ_PASS` must be reachable — `scripts/jarvis-rabbit-env` writes it
+as `rabbitmq-pass.env` next to them, `jarvis-stack.service` reads that
+file via `EnvironmentFile=` and `jarvis-deploy-apply` loads it itself.
+`scripts/jarvis-rabbit-env` writes all three from the `rabbitmq-jarvis`
 secret and creates the broker user on a cold volume.
 
 ## Verify live

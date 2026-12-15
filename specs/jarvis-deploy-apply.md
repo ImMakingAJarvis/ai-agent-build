@@ -47,6 +47,12 @@ probed. Started by `systemd-run` with a bare PATH, it adds
 
 - Flags above; state under `~/.local/state/jarvis/deploy-apply.{lock,state}`.
 - Discord via `jarvis-discord notify`.
+- Loads `~/.config/jarvis/rabbitmq-pass.env` (`RABBITMQ_PASS`, 0600, written
+  by `scripts/jarvis-rabbit-env`) into its own environment when that variable
+  is not already set: `jarvis-repo-refresh` starts it through a bare
+  `systemd-run` unit, and `docker-compose.yml` interpolates `RABBITMQ_PASS`
+  with `:?` — unset, every `compose build` fails with "required variable
+  RABBITMQ_PASS is missing a value" (2026-12-15, deploy 357c56d..615402d).
 
 ## Data
 

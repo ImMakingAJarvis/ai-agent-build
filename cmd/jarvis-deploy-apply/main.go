@@ -44,6 +44,7 @@ func main() {
 	lockWait := flag.Duration("lock-wait", 30*time.Minute, "how long to wait for another deploy")
 	flag.Parse()
 	ensureGoOnPath()
+	sourceRabbitPassEnv()
 
 	if err := mainErr(*tree, *oldC, *newC, *dry, *quiet, *lockWait); err != nil {
 		log.Printf("%v", err)
@@ -73,6 +74,44 @@ func ensureGoOnPath() {
 		if fi, err := os.Stat(filepath.Join(d, "go")); err == nil && !fi.IsDir() {
 			os.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+d)
 			return
+		}
+	}
+}
+
+// sourceRabbitPassEnv makes RABBITMQ_PASS visible to every child process
+// (docker compose interpolates it with `:?` in docker-compose.yml — unset,
+// the interpolation of the whole project fails, so every image build dies
+// with "required variable RABBITMQ_PASS is missing a value") from the 0600
+// env file scripts/jarvis-rabbit-env writes from the rabbitmq-jarvis secret.
+// jarvis-stack.service reads the same file via EnvironmentFile; here it is
+// needed because jarvis-repo-refresh launches deploy-apply through a bare
+// systemd-run unit with no shell environment at all (2026-12-15: deploy
+// 357c56d..615402d failed that way on all 21 image targets). A variable
+// already in the environment wins; a missing file is fine — an unprovisioned
+// box should still fail loudly, at compose itself.
+func sourceRabbitPassEnv() {
+	loadEnvFile(filepath.Join(os.Getenv("HOME"), ".config", "jarvis", "rabbitmq-pass.env"))
+}
+
+// loadEnvFile sets the KEY=VALUE entries of path that are not already in
+// the environment. Blank lines, comments and malformed lines are skipped.
+// A missing file is a no-op.
+func loadEnvFile(path string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || k == "" {
+			continue
+		}
+		if _, exists := os.LookupEnv(k); !exists {
+			os.Setenv(k, v)
 		}
 	}
 }

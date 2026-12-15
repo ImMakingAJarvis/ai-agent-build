@@ -13,6 +13,22 @@
 #   /home/agent/.config/jarvis/rabbitmq-host.env  same URL on 127.0.0.1:5672
 #                                                 for host processes —
 #                                                 systemd EnvironmentFile=
+#   /home/agent/.config/jarvis/rabbitmq-pass.env  RABBITMQ_PASS only — the
+#                                                 bare password compose
+#                                                 interpolates with `:?` for
+#                                                 the broker's own
+#                                                 RABBITMQ_DEFAULT_PASS. Read
+#                                                 by jarvis-stack.service
+#                                                 (EnvironmentFile) and by
+#                                                 jarvis-deploy-apply, which
+#                                                 runs through a bare
+#                                                 systemd-run unit and has no
+#                                                 shell environment to inherit
+#                                                 it from (2026-12-15: every
+#                                                 image build failed with
+#                                                 "required variable
+#                                                 RABBITMQ_PASS is missing a
+#                                                 value" without it).
 #
 # Both are 0600 and are written through a temp file, so the URL with the
 # password is never world-readable, not even briefly. The password itself is
@@ -99,6 +115,26 @@ write_env() {
 write_env "$CONF_DIR/rabbitmq.env" "$CONTAINER_URL"
 write_env "$CONF_DIR/rabbitmq-host.env" "$HOST_URL"
 
+# The bare password, in systemd EnvironmentFile form: compose interpolates
+# RABBITMQ_PASS with `:?` for the broker's RABBITMQ_DEFAULT_PASS, and both
+# jarvis-stack.service and jarvis-deploy-apply (bare systemd-run unit) read
+# it from here. $pw was already validated URL-safe above, so it needs no
+# quoting in an EnvironmentFile.
+write_pass() {
+  local dest=$1 tmp
+  tmp=$(mktemp "$CONF_DIR/.rabbitmq-pass.env.XXXXXX")
+  TMP_FILE=$tmp
+  ( umask 077
+    printf 'RABBITMQ_PASS=%s\n' "$pw" >"$tmp"
+    chmod 600 "$tmp"
+  )
+  chown --reference="$CONF_DIR" "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$dest"
+  chmod 600 "$dest"
+  TMP_FILE=
+}
+write_pass "$CONF_DIR/rabbitmq-pass.env"
+
 # ---- the broker user -------------------------------------------------------
 
 # rabbitmqctl natively when it is on this box, otherwise inside the broker
@@ -148,6 +184,7 @@ fi
 
 # ---- confirmation (no secret in any of it) ---------------------------------
 
-echo "wrote $CONF_DIR/rabbitmq.env      (0600, docker-compose env_file:)"
-echo "wrote $CONF_DIR/rabbitmq-host.env (0600, systemd EnvironmentFile=)"
+echo "wrote $CONF_DIR/rabbitmq.env        (0600, docker-compose env_file:)"
+echo "wrote $CONF_DIR/rabbitmq-host.env   (0600, systemd EnvironmentFile=)"
+echo "wrote $CONF_DIR/rabbitmq-pass.env   (0600, compose RABBITMQ_PASS:? interpolation)"
 echo "broker user '$USER': $user_state"
