@@ -15,6 +15,19 @@ services:
     image: rabbitmq:3-management
     container_name: jarvis-rabbitmq
     restart: unless-stopped
+    # The mnesia data dir is named after the node (rabbit@<hostname>).
+    # Docker's default hostname is the container-id prefix, which changes
+    # on every recreate — the broker then boots with an empty node and
+    # loses all queues/users (2026-12-15). Pin it to the name the live
+    # data dir uses.
+    hostname: 9eb3df113aa5
+    # Boot recovery opens one fd per durable queue (~1000+ and growing);
+    # the image default of 1024 soft fails recovery ("available file
+    # handles: 927") and the broker never accepts AMQP connections.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     ports:
       - "127.0.0.1:5672:5672"   # AMQP
       - "127.0.0.1:15672:15672" # management UI

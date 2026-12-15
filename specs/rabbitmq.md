@@ -56,6 +56,14 @@ task, in the hundreds — definitions.json carries the shared queues.
 
 - `rabbitmq/` mounted at `/etc/rabbitmq` (definitions.json, config).
 - Default user from compose env (`RABBITMQ_USER`/`RABBITMQ_PASS`).
+- Compose pins `hostname: 9eb3df113aa5` and `ulimits.nofile
+  65536/65536` (2026-12-15). The hostname must stay equal to the
+  mnesia dir name in the `rabbitmq_data` volume (`rabbit@<hostname>`):
+  Docker's default hostname is the container-id prefix, so any recreate
+  silently starts an empty node (queues/users gone, 403 on login).
+  The fd limit: boot recovery opens one fd per durable queue (1000+),
+  and the image default of 1024 soft fails recovery and never accepts
+  AMQP connections.
 - Consumers get the broker from `RABBITMQ_URL`; today it is set inline in
   compose for every service. `scripts/jarvis-rabbit-env` writes the two
   files meant to replace that, from the `rabbitmq-jarvis` secret in the
@@ -91,6 +99,18 @@ same arguments (a different argument set fails with PRECONDITION_FAILED).
 
 ## Failure modes
 
+- **Container recreate loses the node identity** (2026-12-15): the
+  mnesia dir is `rabbit@<hostname>`; Docker's default hostname changes
+  with the container id, so a recreate boots an empty node — 403
+  "invalid credentials", `failed_to_cluster_with` badarg, or a silent
+  fresh broker. Fix: compose pins `hostname:` to the live data dir's
+  name; if the dir was already renamed, rename it back to match rather
+  than booting fresh (queue contents live in the DCD/msg_store files).
+- **fd exhaustion at boot** (2026-12-15): "Recovering 1018 queues,
+  available file handles: 927" — with the 1024 soft limit the rabbit
+  app never starts; `ping` answers but every AMQP connect is reset.
+  Fix: the compose `ulimits.nofile` pin (65536). Do not `start_app` in
+  a loop — it cannot recover under the limit.
 - A 0-byte MQTT retained dets file made every boot fail (3,300+
   restarts, 2026-11-04) — the watchdog escalates this; a human deletes it.
 - `x-priority` instead of `x-max-priority` made every queue plain FIFO
