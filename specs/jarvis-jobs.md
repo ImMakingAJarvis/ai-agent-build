@@ -395,6 +395,18 @@ worker index are recorded on the job state (`run -lane`, `run -worker`),
 so `jarvis-jobs list running` and the workers view name the lane each
 round serves.
 
+## Runtime bench (ELR-78)
+
+`scripts/bench_runtime.sh` runs the fixed runtime benchmark suite
+(`docs/runtime/bench/`): it queues the six suite jobs with
+`jarvis-jobs add -tags bench` into the real store and reads each job's
+document with `jarvis-jobs show -json <id> | jq` — never by walking the
+job folder — so the bench works in every job-store backend mode (card
+pgq-21 read seam). A job the store does not know yields an empty
+document and the runner degrades to "no store data" for it.
+`scripts/bench_runtime_test.sh` exercises the same path with the `fake`
+driver against a throwaway store.
+
 ## Failure modes
 
 - **`next -wait` on an old binary.** The flag arrives with PR #680; an
