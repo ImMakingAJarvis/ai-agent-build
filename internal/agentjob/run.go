@@ -63,6 +63,13 @@ type Runner struct {
 	// files a report; an error-fix job resolves its waiters). It runs
 	// after the status is stored, so it may park the job again.
 	OnEnd func(j Job, out string)
+	// Events, if set, publishes the round's lifecycle events on the
+	// events exchange: agent.<job>.started when a round begins and
+	// agent.<job>.<done|failed|yielded> when it settles (plg-8). nil
+	// (the zero value) publishes nothing — wire it with
+	// ConnEvents(conn) in the caller. A publish error is logged and
+	// otherwise ignored: an event never fails a round.
+	Events func(ctx context.Context, e queue.Event) error
 	// Brief returns the stage-3 rules for a driver. The default reads
 	// $JARVIS_CONF/stage3-<driver>.txt.
 	Brief func(driver string) string
@@ -882,6 +889,10 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		treeDir = dir
 	}
 
+	// agent.<job>.started (plg-8): the round is claimed, its slot and tree
+	// are in hand, and the agent command is about to run.
+	r.publishAgentEvent(j, "started", treeDir)
+
 	var rec *queue.JobRecord
 	if r.History != nil {
 		rec = r.History.Start(queue.Message{ID: id, Type: queue.KindAgent, Source: "agent-run"}, j.Model, driver == "local", queue.BackgroundQueue)
@@ -1041,6 +1052,10 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	j.StartedAt = time.Now().UTC().Format(time.RFC3339)
 	r.Store.SetStatus(id, j.State)
 
+	// agent.<job>.started (plg-8): the executor runs as code, but the round
+	// is a round — subscribers see the same started/terminal pair.
+	r.publishAgentEvent(j, "started", "")
+
 	// Sample GPU power for the whole run (nil disables it).
 	var stopPower func() float64
 	if r.Power != nil {
@@ -1179,6 +1194,73 @@ func (r *Runner) signalWatcher(id string, cmd *exec.Cmd) {
 	}
 }
 
+// eventTimeout bounds one lifecycle publish. A confirmed publish waits for
+// the broker's ack; a broker that never answers must not hold a round up
+// (plg-8: 5 s).
+const eventTimeout = 5 * time.Second
+
+// agentEventState maps the status a round settles on to the state segment
+// of the agent.<job>.<state> event. "" means no event: a round that ends
+// paused, parked or back in the queue settled nothing.
+func agentEventState(status string) string {
+	switch status {
+	case Done:
+		return "done"
+	case Failed:
+		return "failed"
+	case Waiting:
+		// The round yielded: it parks on its own corrs and resumes later.
+		return "yielded"
+	}
+	return ""
+}
+
+// ConnEvents adapts a broker connection to Runner.Events — the confirmed
+// publish (persistent, awaits the broker's ack) of one event. nil stays
+// nil, so an unwired runner publishes nothing.
+func ConnEvents(conn *queue.Conn) func(context.Context, queue.Event) error {
+	if conn == nil {
+		return nil
+	}
+	return conn.PublishEventConfirmed
+}
+
+// agentEventData is the event payload: the real job id plus where the
+// round ran. Empty fields are left out.
+func agentEventData(j Job, treeDir string) map[string]any {
+	m := map[string]any{"job_id": j.ID}
+	for k, v := range map[string]string{
+		"driver":   j.RanWith,
+		"model":    j.Model,
+		"epic":     j.Epic,
+		"branch":   j.Branch,
+		"worktree": treeDir,
+	} {
+		if v != "" {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+// publishAgentEvent publishes one agent.<job>.<state> event for job j.
+// The routing key's job segment is the id with "." replaced by "_" — a
+// topic segment cannot carry a dot — while JobID and the payload keep the
+// real id. A publish error logs exactly one line and stops there: an event
+// is never worth failing a round over.
+func (r *Runner) publishAgentEvent(j Job, state, treeDir string) {
+	if r.Events == nil || state == "" {
+		return
+	}
+	e := queue.AgentEvent(j.ID, state, agentEventData(j, treeDir))
+	e.Subject = strings.ReplaceAll(j.ID, ".", "_")
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	if err := r.Events(ctx, e); err != nil {
+		log.Printf("agentjob: %s: publish %s: %v", j.ID, e.RoutingKey(), err)
+	}
+}
+
 // Finish records the result of a round that ran outside Run (for example one
 // resumed after a reboot). exitCode 0 is done. No sampler ran in this
 // process, so the energy comes from whatever the previous sampler persisted
@@ -1293,6 +1375,10 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	if err := r.Store.SetStatus(id, j.State); err != nil {
 		return j, err
 	}
+	// agent.<job>.<done|failed|yielded> (plg-8), next to the error-queue
+	// hook below: the status the round settled on, published before OnEnd
+	// can park the job again.
+	r.publishAgentEvent(j, agentEventState(j.Status), treeDir)
 	// Terminal statuses release the per-job worktree (J5): notes the round
 	// wrote inside the tree are copied back to the live checkout first, then
 	// the tree goes. Waiting/Paused/Parked/Ready keep it — the job may come
