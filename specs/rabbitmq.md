@@ -6,7 +6,7 @@ group: plumbing
 kind: container
 status: active
 compose: [rabbitmq]
-ports: ["5672 AMQP, 15672 mgmt, 15692 metrics (127.0.0.1)", "1883 MQTT (LAN)"]
+ports: ["5672 AMQP, 15672 mgmt, 15692 metrics (127.0.0.1)", "1883 MQTT (LAN)", "5671 AMQPS (111.1.2.27 only)"]
 health: tcp://rabbitmq:5672
 docs: [docs/event-driven.md, docs/scheduled-work.md]
 depends_on: []
@@ -48,14 +48,36 @@ task, in the hundreds — definitions.json carries the shared queues.
 
 ## Interfaces
 
-- AMQP 5672, management UI/API 15672, Prometheus 15692, MQTT 1883.
+- AMQP 5672 (127.0.0.1), management UI/API 15672, Prometheus 15692,
+  MQTT 1883 (all interfaces, for the HA box), AMQPS 5671 bound to
+  `111.1.2.27` only — never a bare `5671:5671`, which would expose it on
+  every interface including the WAN-facing ones.
 - Every queue is listed with owner/purpose in docs/event-driven.md,
   "Queues".
 
 ## Configuration
 
 - `rabbitmq/` mounted at `/etc/rabbitmq` (definitions.json, config).
-- Default user from compose env (`RABBITMQ_USER`/`RABBITMQ_PASS`).
+- `/var/lib/jarvis/rabbitmq-tls` mounted at `/etc/rabbitmq/tls:ro` —
+  the TLS material for 5671, read-only (the container must not write
+  into the CA-managed directory). Issued with:
+
+      jarvis-ca issue rabbitmq IP:111.1.2.27,DNS:rabbitmq \
+          /var/lib/jarvis/rabbitmq-tls 999:999
+
+- Default user from compose env (`RABBITMQ_USER`/`RABBITMQ_PASS`);
+  `RABBITMQ_PASS` has **no inline default** — `docker compose config`
+  fails with `:?` if it is unset, so a box that has not been provisioned
+  says so instead of booting a broker with a known password.
+- Client credentials are **never inline in the compose file**. Every
+  consumer reads `RABBITMQ_URL` from `env_file:
+  /home/agent/.config/jarvis/rabbitmq.env` (0600, pointing at
+  `rabbitmq:5672`); host processes read
+  `/home/agent/.config/jarvis/rabbitmq-host.env` (same URL on
+  `127.0.0.1:5672`). Both are written by `scripts/jarvis-rabbit-env`
+  from the `rabbitmq-jarvis` secret. The compose edit that moved the 23
+  consumers onto the env file left the broker's own 5672 behaviour
+  untouched.
 
 ## Data
 
@@ -68,12 +90,29 @@ task, in the hundreds — definitions.json carries the shared queues.
 Definitions change → restart the broker; consumers re-declare with the
 same arguments (a different argument set fails with PRECONDITION_FAILED).
 
+Before the first `up`: `/home/agent/.config/jarvis/rabbitmq.env` and
+`rabbitmq-host.env` must exist (they are `env_file:` inputs — compose
+refuses to start the whole project when one is missing) and
+`RABBITMQ_PASS` must be set in the deploy environment.
+`scripts/jarvis-rabbit-env` writes both from the `rabbitmq-jarvis`
+secret and creates the broker user on a cold volume.
+
 ## Verify live
 
     docker exec jarvis-rabbitmq rabbitmq-diagnostics -q ping
     curl -s -u <user>:<pass> 127.0.0.1:15672/api/queues | head -c 300
+    # the LAN-only TLS listener, from this box:
+    openssl s_client -connect 111.1.2.27:5671 -servername rabbitmq </dev/null 2>&1 | head -3
+    # no consumer may carry an inline broker URL:
+    ! grep -q 'jarvis-local' docker-compose.yml
 
 ## Failure modes
+
+- `docker compose up` refuses the whole project when
+  `/home/agent/.config/jarvis/rabbitmq.env` is absent — by design (a
+  consumer starting without `RABBITMQ_URL` would silently fall back to
+  `localhost`), but it means provisioning the env files precedes any
+  deploy of a compose file that names them.
 
 - A 0-byte MQTT retained dets file made every boot fail (3,300+
   restarts, 2026-11-04) — the watchdog escalates this; a human deletes it.
