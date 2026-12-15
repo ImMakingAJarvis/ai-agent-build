@@ -10,6 +10,7 @@ compose:
 binaries:
   - scripts/setup_postgres.sh
   - scripts/jarvis-ca
+  - scripts/jobsdb.py
 ports:
   - "5432 (LAN 111.1.2.27, TLS)"
 health: tcp://postgres:5432
@@ -37,6 +38,12 @@ plan-jobs-db epic (pgq-2); backups come with pgq-5.
   database, `~/.pgpass` for nathan and agent, `/etc/profile.d/jarvis-pg.sh`.
 - **scripts/jarvis-ca** — LAN CA (`init`) and leaf issuer (`issue <name>
   <SAN,...> <outdir> [owner]`), reused for future services.
+- **scripts/jobsdb.py** — the one Python read path for the agent job queue
+  (jobs-db plan, card jobsdb-python-reader): `list_jobs`/`get_job` pick their
+  source per process (files, `jarvis-jobs` CLI, or psycopg) from the backend
+  mode; on the database path it connects only as **`jarvis_reader`** (DSN from
+  `$JARVIS_JOBS_DSN`, a DSN naming another role is refused), TLS `verify-full`
+  against `<dataDir>/tls/jarvis-ca.crt`, read-only SQL, never a superuser.
 
 ## Configuration
 
