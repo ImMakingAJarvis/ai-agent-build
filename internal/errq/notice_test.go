@@ -20,9 +20,9 @@ func captureNotices(t *testing.T) *[]string {
 
 func TestNoticeOnReportAndResolution(t *testing.T) {
 	got := captureNotices(t)
-	s := setup(t, "a", "b", "c")
+	s := setup(t, "a", "b", "c", "d")
 	fix, _, _ := Submit(s, settings.Default(), rep("a", "HTTP 401 on job 1\nmore"))
-	want := "error in a: HTTP 401 on job 1 — Opus is on it (" + fix + "), a waits up to 2 h"
+	want := "error in a: HTTP 401 on job 1 — Local is on it (" + fix + "), a waits up to 2 h"
 	if len(*got) != 1 || (*got)[0] != want {
 		t.Fatalf("report notice %q, want %q", *got, want)
 	}
@@ -42,10 +42,20 @@ func TestNoticeOnReportAndResolution(t *testing.T) {
 		t.Fatalf("repeat notice %q", *got)
 	}
 
+	// A failure on the bottom rung escalates (and says so)...
 	f2, _, _ := Submit(s, settings.Default(), rep("c", "disk exploded"))
 	s.SetStatus(f2, agentjob.State{Status: agentjob.Failed, Summary: "cannot fix"})
 	Resolve(s, f2)
-	if last := (*got)[len(*got)-1]; !strings.Contains(last, "failed: cannot fix") || !strings.Contains(last, "c failed") {
+	if last := (*got)[len(*got)-1]; !strings.Contains(last, "haiku takes over") || !strings.Contains(last, "c still waits") {
+		t.Fatalf("escalation notice %q", last)
+	}
+	// ...a failure on the top rung fails the waiter.
+	set := settings.Default()
+	set.ErrorFixer = "opus"
+	f3, _, _ := Submit(s, set, rep("d", "disk exploded twice"))
+	s.SetStatus(f3, agentjob.State{Status: agentjob.Failed, Summary: "cannot fix"})
+	Resolve(s, f3)
+	if last := (*got)[len(*got)-1]; !strings.Contains(last, "failed: cannot fix") || !strings.Contains(last, "d failed") {
 		t.Fatalf("failed notice %q", last)
 	}
 }

@@ -242,7 +242,7 @@ func errqBase() Settings {
 
 func TestErrorQueueDefaultsAndRange(t *testing.T) {
 	d := Default()
-	if d.ErrorFixer != "claude-opus-5-5" || d.ErrorWaitMinutes != 120 || !d.ErrorQueueEnabled {
+	if d.ErrorFixer != "qwen4-35b-a3b" || d.ErrorWaitMinutes != 120 || !d.ErrorQueueEnabled {
 		t.Fatalf("defaults: %+v", d)
 	}
 	reg := testReg(t)

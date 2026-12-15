@@ -33,7 +33,7 @@ type Settings struct {
 
 	// Error queue (eq-1, docs/plans errq): failed jobs go to a fixer
 	// while the failed job waits, up to ErrorWaitMinutes.
-	ErrorFixer        string `json:"error_fixer"`         // registry id or driver (opus, sonnet)
+	ErrorFixer        string `json:"error_fixer"`         // starting rung of the fixer ladder: registry id or driver (local, haiku, sonnet, opus)
 	ErrorWaitMinutes  int    `json:"error_wait_minutes"`  // 5-1440
 	ErrorQueueEnabled bool   `json:"error_queue_enabled"` // master switch
 
@@ -105,7 +105,9 @@ func Default() Settings {
 		CloudTags:       []string{"benchmark", "self-test", "timing"},
 		PlannerEffort:   "high",
 
-		ErrorFixer:        "claude-opus-5-5",
+		// The error fixer's STARTING rung (internal/errq Ladder: local →
+		// haiku → sonnet → opus). Local first, for free (2026-12-13).
+		ErrorFixer:        "qwen4-35b-a3b",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 

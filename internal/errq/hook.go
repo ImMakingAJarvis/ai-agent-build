@@ -113,7 +113,14 @@ func (rp *Reporter) JobEnded(j agentjob.Job, logTail string) {
 	if rp == nil || rp.Store == nil {
 		return
 	}
-	if j.Status == agentjob.Failed && !j.HasTag(agentjob.TagErrorFix) {
+	// A round that hit the Anthropic spend cap or ran out of credit is not
+	// a bug to fix: a fix job would run on a paid driver too and fail the
+	// same way (2026-12-13: five opus plan jobs and their five opus fix
+	// jobs all died on "reached your specified API usage limits").
+	// agent-cloud turns the paid lane off for these instead.
+	if j.Status == agentjob.Failed && IsBilling(j.Error+" "+j.Summary) {
+		log.Printf("errq: %s failed on the API spend limit / credit — no fix job", j.ID)
+	} else if j.Status == agentjob.Failed && !j.HasTag(agentjob.TagErrorFix) {
 		// "agent exited with status 1" alone would make every failed round
 		// one fingerprint; the round's last words tell failures apart.
 		msg := j.Error
@@ -144,6 +151,13 @@ var (
 	// prose (or "unexpected end of JSON input") is not an engine failure.
 	reConnClosed = regexp.MustCompile(`\bEOF\b|use of closed network connection|connection closed`)
 )
+
+var reBilling = regexp.MustCompile(`(?i)reached your specified API usage limits|credit balance is too low`)
+
+// IsBilling reports whether an error text is the Anthropic API refusing
+// for money — the owner's spend cap or an empty credit balance — rather
+// than anything a fix job could repair.
+func IsBilling(errText string) bool { return reBilling.MatchString(errText) }
 
 // IsTransient reports whether an error text looks like an engine that is
 // restarting rather than a real failure: a 5xx, a connection error, or —
