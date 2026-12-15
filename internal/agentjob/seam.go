@@ -131,9 +131,9 @@ func (s *Store) update(id string, ev Event, fn func(*Job) error) (Job, error) {
 	return next, nil
 }
 
-// setState writes a job's state.json. Only the write seam and the files the
-// next card converts (run.go, checkpoint.go, loopclaim.go) still use it
-// directly; everything else goes through update.
+// setState writes a job's state.json with no change detection and no event.
+// Production code all goes through create/update (cards pgq-7/pgq-8); only
+// tests seed corrupt or in-between states with it directly.
 func (s *Store) setState(id string, st State) error {
 	return writeJSON(filepath.Join(s.JobDir(id), "state.json"), st)
 }

@@ -15,34 +15,26 @@ import (
 // by the runtime lock, never by a PID.
 const DriverLoop = "loop"
 
-// ClaimLoop marks a ready job as claimed by the loop runtime. It takes
-// the same flock on the job's lock file as Claim, so two ClaimLoops — or
-// a Claim and a ClaimLoop — can never take the same job: the loser reads
-// the winner's Claimed state under the lock and is refused. The recorded
-// PID is 0 on purpose: loopd runs in a container whose PID numbers mean
-// nothing on the host, so the claim is judged dead by the runtime lock
-// (claimDead), never by a PID.
+// ClaimLoop marks a ready job as claimed by the loop runtime. The claim
+// goes through the write seam (card pgq-8): update holds the same flock on
+// the job's lock file as Claim, so two ClaimLoops — or a Claim and a
+// ClaimLoop — can never take the same job: the loser reads the winner's
+// Claimed state under the lock and is refused. The `claimed` event names
+// the loop runtime as the worker. The recorded PID is 0 on purpose: loopd
+// runs in a container whose PID numbers mean nothing on the host, so the
+// claim is judged dead by the runtime lock (claimDead), never by a PID.
 func (s *Store) ClaimLoop(id, round string) (Job, error) {
-	lock, err := os.OpenFile(filepath.Join(s.JobDir(id), "lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	j, err := s.update(id, Event{Kind: EventClaimed, Detail: map[string]any{
+		"worker": Actor(),
+	}}, func(j *Job) error {
+		if j.Status != Ready {
+			return fmt.Errorf("job %s is %s, not ready", id, j.Status)
+		}
+		j.State = State{Status: Claimed, RanWith: DriverLoop, Round: round, PID: 0,
+			ClaimedAt: time.Now().UTC().Format(time.RFC3339)}
+		return nil
+	})
 	if err != nil {
-		return Job{}, err
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return Job{}, err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-
-	j, err := s.Get(id)
-	if err != nil {
-		return j, err
-	}
-	if j.Status != Ready {
-		return j, fmt.Errorf("job %s is %s, not ready", id, j.Status)
-	}
-	j.State = State{Status: Claimed, RanWith: DriverLoop, Round: round, PID: 0,
-		ClaimedAt: time.Now().UTC().Format(time.RFC3339)}
-	if err := s.setState(id, j.State); err != nil {
 		return j, err
 	}
 	// Round-robin clock (plan pq-2): record the group's last claim time.
