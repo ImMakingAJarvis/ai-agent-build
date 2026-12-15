@@ -2,7 +2,9 @@
 package agentjob
 
 import (
+	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -318,5 +320,52 @@ func TestNextSkipsPlanWorkerJobs(t *testing.T) {
 	}
 	if !PlanWorkerOwned(Job{Spec: Spec{Instructions: `{ "trigger" : "replan_epic" }`}}) {
 		t.Fatal("replan_epic JSON not matched")
+	}
+}
+
+// TestMarkServedConcurrent: 50 claims across 50 distinct groups land at
+// once and every stamp survives — each clock's read-modify-write cycle
+// holds settings/.lock (updateSetting), so concurrent markServed calls
+// serialise instead of dropping each other's groups (card pgq-8).
+func TestMarkServedConcurrent(t *testing.T) {
+	s := newStore(t)
+	const n = 50
+	now := time.Now().UTC()
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			j := Job{Spec: Spec{ID: fmt.Sprintf("conc-%d", i), Epic: fmt.Sprintf("E%d", i)}}
+			errs[i] = s.markServed(j, now.Add(time.Duration(i)*time.Millisecond))
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("markServed %d: %v", i, err)
+		}
+	}
+	served, err := s.ServedTimes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(served) != n {
+		t.Errorf("served clock holds %d groups, want %d", len(served), n)
+	}
+	for i := 0; i < n; i++ {
+		g := fmt.Sprintf("E%d", i)
+		if _, ok := served[g]; !ok {
+			t.Errorf("group %s missing from the served clock", g)
+		}
+	}
+	// Same owner on all 50: one entry, one winner's timestamp.
+	owners, err := s.OwnerServedTimes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(owners) != 1 {
+		t.Errorf("owner clock holds %d owners, want 1", len(owners))
 	}
 }

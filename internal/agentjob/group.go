@@ -25,7 +25,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
@@ -49,17 +48,26 @@ func (sp Spec) Group() string {
 }
 
 // The queue's own pq-2 settings live in settingsDir (settings.go, card
-// pq-1), next to the jobs: served.json (last claim time per group) and
-// per_epic_parallel.json (the group cap). Separate from the dashboard's
-// <dataDir>/settings.json (internal/settings): the store stays
-// self-contained per the card.
-func (s *Store) servedPath() string  { return filepath.Join(s.settingsDir(), "served.json") }
-func (s *Store) perEpicPath() string { return filepath.Join(s.settingsDir(), "per_epic_parallel.json") }
+// pq-1), next to the jobs, and go through the settings seam (card pgq-8):
+// served (last claim time per group) and per_epic_parallel (the group cap),
+// named here as setting names — the paths are the seam's business. Separate
+// from the dashboard's <dataDir>/settings.json (internal/settings): the
+// store stays self-contained per the card.
+const (
+	settingServed          = "served"
+	settingOwnersServed    = "owners_served"
+	settingPerEpicParallel = "per_epic_parallel"
+)
+
+// The path helpers below seed corrupt/legacy files in tests; production
+// code reads and writes these settings only through the seam.
+func (s *Store) servedPath() string  { return s.settingPath(settingServed) }
+func (s *Store) perEpicPath() string { return s.settingPath(settingPerEpicParallel) }
 
 // ownersServedPath is the owner round-robin clock (mu-8 × pq-2): last
-// claim time per owner, written by the same claims that stamp served.json.
+// claim time per owner, written by the same claims that stamp served.
 func (s *Store) ownersServedPath() string {
-	return filepath.Join(s.settingsDir(), "owners_served.json")
+	return s.settingPath(settingOwnersServed)
 }
 
 // DefaultPerEpicParallel is the per-group parallel cap a fresh install
@@ -70,8 +78,8 @@ const DefaultPerEpicParallel = 2
 // invalid file answers the default — the cap is a preference, never a
 // wedge.
 func (s *Store) PerEpicParallel() int {
-	b, err := os.ReadFile(s.perEpicPath())
-	if err != nil {
+	b, err := s.getSetting(settingPerEpicParallel)
+	if err != nil || b == nil {
 		return DefaultPerEpicParallel
 	}
 	var n int
@@ -82,7 +90,8 @@ func (s *Store) PerEpicParallel() int {
 }
 
 // writeSettings writes v to a path under the settings dir, creating the
-// dir if needed (writeJSON itself does not mkdir).
+// dir if needed (writeJSON itself does not mkdir). Tests seed corrupt and
+// legacy files with it; production code goes through the seam.
 func (s *Store) writeSettings(path string, v any) error {
 	if err := os.MkdirAll(s.settingsDir(), 0o755); err != nil {
 		return err
@@ -95,30 +104,36 @@ func (s *Store) SetPerEpicParallel(n int) error {
 	if n < 1 {
 		return fmt.Errorf("per_epic_parallel must be >= 1, got %d", n)
 	}
-	return s.writeSettings(s.perEpicPath(), n)
+	return s.putSetting(settingPerEpicParallel, n)
 }
 
 // ServedTimes returns the last claim time per group — the round-robin
 // clock (plan pq-2). A missing file answers empty (every group never
 // served); a corrupt file is an error the callers treat as empty.
 func (s *Store) ServedTimes() (map[string]time.Time, error) {
-	return readClock(s.servedPath())
+	b, err := s.getSetting(settingServed)
+	if err != nil {
+		return nil, err
+	}
+	return decodeClock(b)
 }
 
 // OwnerServedTimes returns the last claim time per owner — the owner
 // round-robin clock. Same file rules as ServedTimes.
 func (s *Store) OwnerServedTimes() (map[string]time.Time, error) {
-	return readClock(s.ownersServedPath())
+	b, err := s.getSetting(settingOwnersServed)
+	if err != nil {
+		return nil, err
+	}
+	return decodeClock(b)
 }
 
-// readClock reads a name → RFC3339 time map. Missing answers empty.
-func readClock(path string) (map[string]time.Time, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return map[string]time.Time{}, nil
-		}
-		return nil, err
+// decodeClock decodes a name → RFC3339 time map (the served / owners_served
+// shape). Empty bytes answer empty — nothing served yet; unparseable entries
+// are skipped; a corrupt file is an error the callers treat as empty.
+func decodeClock(b []byte) (map[string]time.Time, error) {
+	if len(b) == 0 {
+		return map[string]time.Time{}, nil
 	}
 	var raw map[string]string
 	if err := json.Unmarshal(b, &raw); err != nil {
@@ -134,22 +149,30 @@ func readClock(path string) (map[string]time.Time, error) {
 }
 
 // markServed records that j was just claimed: its epic group's clock
-// (pq-2) and its owner's clock (mu-8 × pq-2). A failure is not fatal —
-// the claim stands, the turn simply stays where it was; a corrupt clock
-// file is rewritten from here.
+// (pq-2) and its owner's clock (mu-8 × pq-2). Both read-modify-writes go
+// through updateSetting, so the whole cycle holds settings/.lock: a burst
+// of concurrent claims (the loop's workers, the cloud lane) serialises
+// there instead of dropping each other's stamps — pgq-8's 50-claim test.
+// A failure is not fatal — the claim stands, the turn simply stays where it
+// was; a corrupt clock file is rewritten from here.
 func (s *Store) markServed(j Job, now time.Time) error {
-	served, err := s.ServedTimes()
-	if err != nil {
-		served = map[string]time.Time{}
-	}
-	served[j.Group()] = now.UTC()
-	gerr := s.writeSettings(s.servedPath(), served)
-	owners, err := s.OwnerServedTimes()
-	if err != nil {
-		owners = map[string]time.Time{}
-	}
-	owners[users.Resolve(j.Owner)] = now.UTC()
-	if oerr := s.writeSettings(s.ownersServedPath(), owners); oerr != nil {
+	gerr := s.updateSetting(settingServed, func(cur []byte) (any, error) {
+		served, err := decodeClock(cur)
+		if err != nil {
+			served = map[string]time.Time{}
+		}
+		served[j.Group()] = now.UTC()
+		return served, nil
+	})
+	oerr := s.updateSetting(settingOwnersServed, func(cur []byte) (any, error) {
+		owners, err := decodeClock(cur)
+		if err != nil {
+			owners = map[string]time.Time{}
+		}
+		owners[users.Resolve(j.Owner)] = now.UTC()
+		return owners, nil
+	})
+	if oerr != nil {
 		return oerr
 	}
 	return gerr
