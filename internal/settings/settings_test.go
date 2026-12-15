@@ -486,3 +486,24 @@ func TestValidateCarriesInfra(t *testing.T) {
 		t.Fatal("Validate accepted a zero postgres port")
 	}
 }
+
+// TestAdvertisedRabbitMQ pins JDB t10: the endpoint this box TELLS other
+// clients to use is the LAN address on the AMQPS listener, and it is
+// separate from the stored rabbitmq endpoint — which stays "not set" so a
+// box-local service keeps dialling its own RABBITMQ_URL.
+func TestAdvertisedRabbitMQ(t *testing.T) {
+	if got, want := AdvertisedRabbitMQ(), "111.1.2.27:5671, tls on"; got != want {
+		t.Errorf("AdvertisedRabbitMQ() = %q, want %q", got, want)
+	}
+	e := AdvertisedRabbitMQEndpoint()
+	if e.Host != "111.1.2.27" || e.Port != 5671 || !e.TLS {
+		t.Errorf("advertised endpoint = %+v", e)
+	}
+	// Advertising must not leak into the resolved settings: a caller that
+	// builds its URL from Default().Infra.RabbitMQ has to keep seeing
+	// "not set" (empty host, the local port, no TLS).
+	d := Default().Infra.RabbitMQ
+	if d.Host != "" || d.Port != 5672 || d.TLS {
+		t.Errorf("default rabbitmq endpoint changed: %+v", d)
+	}
+}

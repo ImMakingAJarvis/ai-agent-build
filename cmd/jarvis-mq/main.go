@@ -62,6 +62,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/boardnote"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/catalog"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/switchboard"
 )
 
@@ -127,8 +128,10 @@ func main() {
 	}
 }
 
-func usage() {
-	fmt.Fprint(os.Stderr, `jarvis-mq — RabbitMQ publish/consume for event-driven work (docs/event-driven.md)
+// usageText is the whole help text, built separately from usage() so a
+// test can assert what it advertises without the process exiting.
+func usageText() string {
+	return `jarvis-mq — RabbitMQ publish/consume for event-driven work (docs/event-driven.md)
 
   publish <queue> [flags]   publish one message (flow.<name> and cap.<cap> queues are created on demand)
   consume <queue> [-n N]    pop up to N messages (default 1), acking them
@@ -238,7 +241,27 @@ publish flags:
   --location L              pin the work to a device (gpu | igpu | cpu | remote:<host>) — v2
   --out-dir D               where the worker writes its artifacts — v2
   --input-ref P             input file or dir the worker reads, by path — v2, repeatable
-`)
+` + usageBroker()
+}
+
+// usageBroker is the broker section of the help: what this box dials and
+// what it tells everyone else to dial (JDB t10). The two are different on
+// purpose — the advertised endpoint is the AMQPS listener on the LAN
+// address, and nothing here changes how a box-local command connects.
+func usageBroker() string {
+	return fmt.Sprintf(`
+broker:
+  every command here dials the URL queue.ResolveURL() returns
+  ($RABBITMQ_URL, then the shared settings endpoint) — on this box that is
+  the local listener, so nothing below changes how you connect.
+  remote / LAN clients are advertised as %s (amqps://). The dashboard
+  serves the same line at GET /api/infra and on /settings. A remote
+  node's user and certificate come from rabbitmq/remote-user.sh.
+`, settings.AdvertisedRabbitMQ())
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, usageText())
 	os.Exit(2)
 }
 

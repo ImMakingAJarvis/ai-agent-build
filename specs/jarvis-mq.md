@@ -35,6 +35,11 @@ depends_on:
   source `NewConn` dials. **There is no built-in default** (JDB t6): with
   neither source naming a broker every subcommand fails with the
   resolver's message. `CAPABILITIES_FILE`.
+- `jarvis-mq help` carries a `broker:` section (JDB t10) naming both
+  endpoints: what a box-local command dials (`queue.ResolveURL()`) and
+  what remote/LAN clients are advertised `111.1.2.27:5671, tls on`
+  (`settings.AdvertisedRabbitMQ()`, the same string the dashboard serves
+  at `GET /api/infra`). Advertising only — no subcommand's dial changes.
 
 ## Data
 

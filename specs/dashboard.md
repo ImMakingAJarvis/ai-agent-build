@@ -100,7 +100,10 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   after a restart of", drawn from the embedded specs: every spec whose
   `depends_on` names `postgres` (resp. `rabbitmq`), with its compose
   services and units, the same list `scripts/jarvis-infra-restart`
-  prints), `/errors` (the error queue: open
+  prints), and — above the rabbitmq fields — a read-only line naming the
+  endpoint remote/LAN clients connect to (`111.1.2.27:5671, tls on`,
+  JDB t10; the same string `GET /api/infra` answers as
+  `advertised_rabbitmq`), `/errors` (the error queue: open
   reports — fingerprint, source job, first seen, count, fix job + status,
   waiters, deadline — and the last 50 resolved with each waiter's outcome
   resumed / failed / timed out; read-only, from the job store and
@@ -235,7 +238,13 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/healthz`**, which is safe because the block carries secret *names*
   and connection facts, never a value: `settings.Endpoint` has no field
   a password can land in and nothing here reads the secrets store. Other
-  nodes resolve their endpoints from it — `internal/infra` step 3),
+  nodes resolve their endpoints from it — `internal/infra` step 3. The
+  answer also carries `advertised_rabbitmq` (JDB t10): the endpoint
+  **remote/LAN** clients are told to use, rendered by
+  `settings.AdvertisedRabbitMQ()` — `111.1.2.27:5671, tls on`, the AMQPS
+  listener on the LAN address. It is a deployment fact, not a stored
+  setting, so no `settings.json` edit can move it, and it changes nothing
+  about what this box dials),
   `/api/kafka/topics`, `/api/kafka/history?topic=&n=`,
   `/api/kafka/record?topic=&offset=`, `/api/kafka/dead` and
   `POST /api/kafka/dead/{offset}/requeue|drop` (the `dead` topic joins
@@ -409,6 +418,10 @@ The login is off, so pages answer without credentials (200):
     # and the Infrastructure section is on the settings page
     curl -s http://111.1.2.27:8080/api/infra
     curl -s http://111.1.2.27:8080/settings | grep -c 'Infrastructure'
+    # the endpoint remote/LAN clients are told to use (JDB t10): the API
+    # answers it and the settings page shows the same string
+    curl -s http://111.1.2.27:8080/api/infra | grep -o '"advertised_rabbitmq":"[^"]*"'
+    curl -s http://111.1.2.27:8080/settings | grep -o 'connect to <b>[^<]*</b>'
     scripts/jarvis-infra-restart rabbitmq   # the same list, from the CLI
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
     # the notes pages, and that a section anchor exists in the rendered file
