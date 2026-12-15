@@ -104,7 +104,7 @@ func TestPlanUploadCreatesFileAndJob(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
 	}
-	var resp planUploadResponse
+	var resp planResult
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("response: %v (%s)", err, w.Body.String())
 	}
@@ -239,7 +239,7 @@ func TestPlanUploadUsesDefaultPlanner(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
 	}
-	var resp planUploadResponse
+	var resp planResult
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestPlanUploadPlannerFallback(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
 	}
-	var resp planUploadResponse
+	var resp planResult
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestPlanUploadOptions(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
 	}
-	var resp planUploadResponse
+	var resp planResult
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
