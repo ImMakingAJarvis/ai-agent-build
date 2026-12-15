@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -97,7 +98,7 @@ type Spec struct {
 	Doc             string    `json:"doc,omitempty"` // path to job doc section
 	Branch          string    `json:"branch,omitempty"`
 	DependsOn       []string  `json:"depends_on,omitempty"`
-	Driver          string    `json:"driver,omitempty"` // local (default), sonnet, opus, superagent or igpu
+	Driver          string    `json:"driver,omitempty"` // local (default), haiku, sonnet, opus, superagent or igpu
 	Class           string    `json:"class,omitempty"`  // fix, build, background (see Class constants)
 	Priority        int       `json:"priority"`         // higher runs first within the class
 	CreatedAt       time.Time `json:"created_at"`
@@ -158,6 +159,11 @@ type Spec struct {
 	// PerEpicParallel of a group's jobs in flight. Empty falls back to
 	// the id prefix (Spec.Group).
 	Epic string `json:"epic,omitempty"`
+
+	// MaxMinutes is the round's time budget: a round still running after
+	// it is killed and the job fails with "time budget ... used up". 0 =
+	// no budget. The error queue gives each fixer tier 60 minutes.
+	MaxMinutes int `json:"max_minutes,omitempty"`
 }
 
 // DefaultOwner is the owner of every job that carries none (mu-3,
@@ -765,7 +771,7 @@ func (s *Store) SetDriver(id, driver string) error {
 		return fmt.Errorf("agentjob: bad job id %q", id)
 	}
 	switch driver {
-	case "local", "igpu", "sonnet", "opus", "superagent", DriverLoop:
+	case "local", "igpu", "haiku", "sonnet", "opus", "superagent", DriverLoop:
 	default:
 		return fmt.Errorf("agentjob: unknown driver %q", driver)
 	}
@@ -1103,6 +1109,31 @@ const RunTaskPrefix = "plane-run_task-"
 // neither agent-run (NextExcluding) nor loopd (NextLoop) may claim it.
 func TaskRunnerOwned(id string) bool { return strings.HasPrefix(id, RunTaskPrefix) }
 
+// TagPlanWorker marks a planning run the plan worker (jarvis-worker's
+// planworker) executes off the RabbitMQ plan queue. The store entry is its
+// record; no agent lane may claim it.
+const TagPlanWorker = "plan-worker"
+
+// planTriggerRe matches a planworker.Job JSON's plan_epic / replan_epic
+// trigger, for plan jobs ingested before TagPlanWorker existed.
+var planTriggerRe = regexp.MustCompile(`"trigger"\s*:\s*"(plan|replan)_epic"`)
+
+// PlanWorkerOwned reports whether the job is a planning run the plan
+// worker owns: tagged TagPlanWorker, or its instructions are a
+// planworker.Job JSON object with a plan_epic/replan_epic trigger. Neither
+// agent-run nor agent-cloud may claim it (NextExcluding): an uploaded plan
+// job sits ready in the store while the worker consumes the same job from
+// the plan queue, so a lane picking it ran the plan twice (2026-12-14).
+// The task jobs the planner files (Source "plan" too) are normal work and
+// are not matched: their instructions are the card text.
+func PlanWorkerOwned(j Job) bool {
+	if j.HasTag(TagPlanWorker) {
+		return true
+	}
+	in := strings.TrimSpace(j.Instructions)
+	return strings.HasPrefix(in, "{") && planTriggerRe.MatchString(in)
+}
+
 // NextExcluding is Next, but never returns a job whose id is in exclude.
 // The CLI uses it to skip jobs whose driver's engine is down (docs/brain-
 // swap.md): while the brain is off for a photo window, local jobs stay
@@ -1128,7 +1159,8 @@ func (s *Store) NextExcluding(exclude map[string]bool) (*Job, error) {
 	// Grouped pick (plan pq-2): epics round-robin by least-recently-served,
 	// a group at PerEpicParallel in flight is skipped, priority still wins
 	// across groups; backed-off jobs (not_before) wait their turn.
-	cands := s.readyCandidates(jobs, exclude, func(j Job) bool { return j.Driver != DriverLoop }, time.Now().UTC())
+	// Plan worker runs are skipped like loop jobs: the worker owns them.
+	cands := s.readyCandidates(jobs, exclude, func(j Job) bool { return j.Driver != DriverLoop && !PlanWorkerOwned(j) }, time.Now().UTC())
 	return s.pickGrouped(cands, jobs, time.Now().UTC())
 }
 

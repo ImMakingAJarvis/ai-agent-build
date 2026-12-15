@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""oss-scrub-scan — find personal data and secret material before an OSS release.
+
+The open-source release scrub scan (osr-2, docs/work-board/oss-release-plan.md):
+walks the repo working tree and the git history and reports every hit of a
+`PATTERNS` entry — private IP ranges, the box IP, Discord ids, email addresses,
+Nathan's name and GitHub login, /home/agent paths, the org name, and the usual
+key material (PEM headers, ghs_/ghp_/sk-ant-/xox?-/AKIA tokens).
+
+Every hit is MASKED on the way out: the report and stdout carry
+`<pattern> | <path> | <line or commit> | <first 4 chars>…` and nothing else.
+The matched text itself is never written anywhere by any code path — a scrub
+report that leaked the secrets it found would be worse than no report. Re-grep
+by pattern name to find a hit again, never by copying a value out of the report.
+
+Two passes:
+
+  * working tree — `git ls-files -z`, every listed file read as UTF-8 with
+    errors="replace", every pattern matched per line.
+  * history (key material only) — `git log --all -p` filtered with -G, streamed
+    line by line through a Popen (never buffered whole), counting added lines
+    only. `--no-history` skips it; a 600 s wall-clock budget truncates it.
+
+The markdown report goes to <root>/docs/oss/scrub-report.md by default.
+
+Read-only by design: it never writes outside --out, never runs git subcommands
+other than ls-files/log/rev-parse, never touches remotes, never deletes or
+moves anything. Optional inputs degrade to a note in the report, never to a
+non-zero exit; only an unreadable input (missing root, `git ls-files` failure,
+an unwritable report) exits non-zero.
+
+    python3 scripts/oss-scrub-scan                 # write docs/oss/scrub-report.md
+    python3 scripts/oss-scrub-scan --no-history    # working tree only
+    python3 scripts/oss-scrub-scan --root DIR --out FILE
+"""
+
+import argparse
+import datetime
+import os
+import re
+import subprocess
+import sys
+import time
+
+# The repo this script lives in; main() chdirs here so it works from any cwd.
+REPO_ROOT = os.path.dirname(os.path.realpath(__file__)) + "/.."
+
+# (name, regex, requires). `requires` is None, or a tuple of lowercase keywords
+# that must appear on the same line for the match to count — that is what keeps
+# `discord-id` from firing on every build number in the repo.
+PATTERNS = [
+    ("private-ip-10", re.compile(r"\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), None),
+    ("private-ip-172",
+     re.compile(r"\b172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b"), None),
+    ("private-ip-192", re.compile(r"\b192\.168\.\d{1,3}\.\d{1,3}\b"), None),
+    ("box-ip", re.compile(r"\b111\.1\.2\.\d{1,3}\b"), None),
+    ("discord-id", re.compile(r"\b\d{17,20}\b"),
+     ("discord", "user", "channel", "owner")),
+    ("email",
+     re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), None),
+    ("name-nathan", re.compile(r"\bNathan\b"), None),
+    ("name-nathan-lower", re.compile(r"\bnathan\b"), None),
+    ("github-login", re.compile(r"\bNathan219\b"), None),
+    ("home-path", re.compile(r"/home/agent"), None),
+    ("plane-org", re.compile(r"ImMakingAJarvis"), None),
+    ("key-pem", re.compile(r"-----BEGIN"), None),
+    ("key-ghs", re.compile(r"ghs_"), None),
+    ("key-ghp", re.compile(r"ghp_"), None),
+    ("key-anthropic", re.compile(r"sk-ant-"), None),
+    ("key-slack", re.compile(r"xox[abp]-"), None),
+    ("key-aws", re.compile(r"AKIA[0-9A-Z]{16}"), None),
+]
+
+# The six patterns that are secrets rather than personal data; these two are
+# the lists that decide "rewrite the history, or ship a fresh repo".
+KEY_NAMES = {"key-pem", "key-ghs", "key-ghp", "key-anthropic", "key-slack",
+             "key-aws"}
+
+# Files that contain the literals they search for, listed under
+# `## Skipped files` rather than buried in the hit count.
+SKIP_FILES = {
+    "scripts/oss-scrub-scan",
+    "scripts/test_oss_scrub_scan.py",
+    "scripts/oss-inventory",
+    "docs/oss/scrub-report.md",
+}
+
+# Binary payloads: scanned by extension, and anything with a NUL byte in the
+# first 8 KiB is skipped whatever its extension.
+BINARY_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".zip", ".gz",
+               ".tgz", ".db", ".sqlite", ".gguf", ".safetensors", ".pt", ".bin",
+               ".wav", ".mp3", ".webm"}
+
+# Wall-clock budget for the history pass (seconds); past it the pass is
+# truncated and the report says so.
+HISTORY_BUDGET = 600
+
+# `git log -p` lines the history pass tracks.
+RE_COMMIT = re.compile(r"^commit ([0-9a-f]+)")
+RE_DIFF = re.compile(r"^diff --git a/(.*) b/(.*)")
+RE_HUNK = re.compile(r"^@@ -\d+(,\d+)? \+(\d+)(,\d+)? @@")
+
+# How many history rows the report lists before it collapses the rest.
+HISTORY_ROW_CAP = 200
+
+
+def mask(name, path, where, match):
+    """One masked hit row — the match text itself never reaches the report."""
+    return "{} | {} | {} | {}…".format(name, path, where, match[:4])
+
+
+def is_skipped(path):
+    """True for the literal-carrying files, notes/, and binary payloads."""
+    if path in SKIP_FILES:
+        return True
+    if path == "notes" or path.startswith("notes/"):
+        return True
+    return os.path.splitext(path)[1].lower() in BINARY_EXTS
+
+
+def match_line(entry, line):
+    """Matched texts for one PATTERNS entry in one line ([] when it does not)."""
+    name, regex, requires = entry
+    if requires and not any(word in line.lower() for word in requires):
+        return []
+    return [m.group(0) for m in regex.finditer(line)]
+
+
+def scan_worktree(root):
+    """Working-tree pass.
+
+    Returns (hits, per_pattern, per_file, key_hits, scanned, skipped, fatal)
+    where hits and key_hits are lists of masked rows and per_pattern /
+    per_file are name- and path-keyed counts.
+    """
+    try:
+        proc = subprocess.run(["git", "ls-files", "-z"], cwd=root,
+                              capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, {}, {}, [], 0, [], "git ls-files failed: {}".format(exc)
+    if proc.returncode != 0:
+        return (None, {}, {}, [], 0, [],
+                "git ls-files failed: {}".format(
+                    proc.stderr.decode("utf-8", "replace").strip()))
+
+    hits, key_hits, per_pattern, per_file = [], [], {}, {}
+    scanned, skipped = 0, []
+    for blob in proc.stdout.split(b"\0"):
+        if not blob:
+            continue
+        path = blob.decode("utf-8", "replace")
+        if is_skipped(path):
+            skipped.append(path)
+            continue
+        full = os.path.join(root, path)
+        try:
+            with open(full, "rb") as raw:
+                head = raw.read(8192)
+            if b"\0" in head or os.path.splitext(path)[1].lower() in BINARY_EXTS:
+                skipped.append(path)
+                continue
+            with open(full, "r", encoding="utf-8", errors="replace") as text:
+                lines = text.read().splitlines()
+        except OSError:
+            skipped.append(path)
+            continue
+        scanned += 1
+        for number, line in enumerate(lines, 1):
+            for entry in PATTERNS:
+                for matched in match_line(entry, line):
+                    name = entry[0]
+                    hits.append(mask(name, path, number, matched))
+                    per_pattern[name] = per_pattern.get(name, 0) + 1
+                    per_file[path] = per_file.get(path, 0) + 1
+                    if name in KEY_NAMES:
+                        key_hits.append(mask(name, path, number, matched))
+    return hits, per_pattern, per_file, key_hits, scanned, skipped, None
+
+
+def scan_history(root):
+    """History pass over added lines only, streamed and budget-limited.
+
+    Returns (rows, commits, key_commits, truncated, note) where rows is a list
+    of masked rows, commits is the number of commits the stream reached and
+    key_commits the set of commits carrying key material.
+    """
+    cmd = ["git", "log", "--all", "-p", "--no-color", "-G"
+           "((-----BEGIN|ghs_|ghp_|sk-ant-|xox[abp]-|AKIA[0-9A-Z]{16}))"]
+    rows, key_commits, commits = [], set(), set()
+    truncated = False
+    note = None
+    commit, path = None, None
+    try:
+        proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+    except OSError as exc:
+        return [], 0, set(), True, "git log failed to start: {}".format(exc)
+
+    deadline = time.monotonic() + HISTORY_BUDGET
+    try:
+        for blob in iter(proc.stdout.readline, b""):
+            if time.monotonic() > deadline:
+                truncated = True
+                note = "history pass truncated at the {} s budget".format(
+                    HISTORY_BUDGET)
+                break
+            line = blob.decode("utf-8", "replace")
+            found = RE_COMMIT.match(line)
+            if found:
+                commit = found.group(1)
+                commits.add(commit)
+                path = None
+                continue
+            found = RE_DIFF.match(line)
+            if found:
+                candidate = found.group(2)
+                path = None if is_skipped(candidate) else candidate
+                continue
+            RE_HUNK.match(line)
+            if not line.startswith("+") or line.startswith("+++"):
+                continue
+            if path is None or commit is None:
+                continue
+            for entry in PATTERNS:
+                if entry[0] not in KEY_NAMES:
+                    continue
+                for matched in match_line(entry, line[1:]):
+                    rows.append(mask(entry[0], path, commit, matched))
+                    key_commits.add(commit)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+        proc.wait()
+    return rows, len(commits), key_commits, truncated, note
+
+
+def git_short_rev(root):
+    """`git rev-parse --short HEAD` in root; None when git is unavailable."""
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                              cwd=root, capture_output=True, text=True,
+                              timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip() or None
+
+
+def render_markdown(result):
+    """The whole report as one string. Hit rows are already masked."""
+    hits = result["hits"] or []
+    per_pattern = result["per_pattern"]
+    per_file = result["per_file"]
+    key_hits = result["key_hits"] or []
+    rows = result["rows"] or []
+    notes = result["notes"]
+    today = datetime.date.today().isoformat()
+    rev = result["rev"] or "unknown"
+
+    out = ["# Personal data and secret scan", "",
+           "Generated by scripts/oss-scrub-scan on {} from {} — do not edit; "
+           "re-run the script.".format(today, rev), "",
+           "## Summary", ""]
+    for line in notes:
+        out.append("- note: " + line)
+    if notes:
+        out.append("")
+    out += [
+        "- files scanned (working tree): {}".format(result["scanned"]),
+        "- total hits: {}".format(len(hits)),
+        "- commits scanned (history): {}".format(
+            result["commits"] if result["history"] else "skipped"),
+        "",
+        "## Hits by pattern", "",
+        "| pattern | hits |", "| --- | --- |",
+    ]
+    for name, _regex, _req in PATTERNS:
+        if per_pattern.get(name):
+            out.append("| {} | {} |".format(name, per_pattern[name]))
+    out += ["", "## Top 30 files by hits", "",
+            "| file | hits |", "| --- | --- |"]
+    for path, count in sorted(per_file.items(),
+                              key=lambda kv: (-kv[1], kv[0]))[:30]:
+        out.append("| {} | {} |".format(path, count))
+
+    out += ["", "## Key material in the working tree", ""]
+    if key_hits:
+        out += ["| pattern | file | line | masked match |",
+                "| --- | --- | --- | --- |"]
+        out += ["| " + row + " |" for row in key_hits]
+    else:
+        out.append("None.")
+
+    out += ["", "## Key material in history", ""]
+    if not result["history"]:
+        out.append("Skipped (--no-history).")
+    elif rows:
+        out += ["| pattern | file | commit | masked match |",
+                "| --- | --- | --- | --- |"]
+        out += ["| " + row + " |" for row in rows[:HISTORY_ROW_CAP]]
+        extra = len(rows) - HISTORY_ROW_CAP
+        if extra > 0:
+            out.append("")
+            out.append("... and {} more".format(extra))
+    else:
+        out.append("None.")
+
+    out += ["", "## History: rewrite or fresh repo?", "",
+            "Distinct commits containing key material: {}.".format(
+                len(result["key_commits"] or [])), ""]
+    if result["key_commits"]:
+        out.append("Rule: more than 0 means the history is dirty — the release "
+                   "ships a fresh repo (one initial commit), not a rewrite.")
+    else:
+        out.append("Rule: 0 means the history is clean enough to keep.")
+
+    out += ["", "## Skipped files", ""]
+    skipped = sorted(result["skipped"] or [])
+    if skipped:
+        for path in skipped:
+            out.append("- " + path)
+    else:
+        out.append("None.")
+    out += ["", "---", "",
+            "Re-grep by pattern name (`grep -rn 'ghp_' --exclude-dir=notes`), "
+            "never by copying a value out of this report: every hit here is "
+            "masked on purpose."]
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="oss-scrub-scan",
+        description="Scan the repo and its git history for personal data and "
+                    "secret material, reporting every hit masked.")
+    parser.add_argument("--root", default=None,
+                        help="repo root (default: the repo this script lives in)")
+    parser.add_argument("--out", default=None,
+                        help="markdown report path "
+                             "(default: <root>/docs/oss/scrub-report.md)")
+    parser.add_argument("--no-history", action="store_true",
+                        help="skip the git history pass")
+    args = parser.parse_args(argv)
+
+    orig_cwd = os.getcwd()
+    os.chdir(REPO_ROOT)
+    root = os.path.abspath(os.path.join(orig_cwd, args.root)) if args.root \
+        else os.path.abspath(REPO_ROOT)
+    out = os.path.abspath(os.path.join(orig_cwd, args.out)) if args.out \
+        else os.path.join(root, "docs", "oss", "scrub-report.md")
+
+    notes, fatal = [], None
+    (hits, per_pattern, per_file, key_hits, scanned, skipped,
+     fatal) = scan_worktree(root)
+    if fatal:
+        notes.append("working-tree pass: " + fatal)
+
+    history = not args.no_history
+    rows, commits, key_commits, truncated, note = [], 0, set(), False, None
+    if history and hits is not None:
+        rows, commits, key_commits, truncated, note = scan_history(root)
+        if truncated:
+            notes.append(note)
+    elif history:
+        history = False
+        notes.append("history pass skipped: the working-tree pass failed")
+
+    result = {"hits": hits, "per_pattern": per_pattern, "per_file": per_file,
+              "key_hits": key_hits, "scanned": scanned, "skipped": skipped,
+              "notes": notes, "history": history, "rows": rows,
+              "commits": commits, "key_commits": key_commits,
+              "rev": git_short_rev(root)}
+    text = render_markdown(result)
+    try:
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError as exc:
+        print("error: cannot write {}: {}".format(out, exc), file=sys.stderr)
+        return 1
+    return 1 if fatal else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

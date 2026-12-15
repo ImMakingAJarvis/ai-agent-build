@@ -122,7 +122,11 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|yield|waiting|wake")
+		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
+	}
+	store, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		die("%v", err)
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	// The store is opened lazily and never created by a subcommand: only
@@ -153,6 +157,10 @@ func main() {
 	case "list":
 		store := openStore()
 		if err := cmdList(store, args, os.Stdout); err != nil {
+			die("%v", err)
+		}
+	case "plan-deliver":
+		if err := cmdPlanDeliver(store, args, os.Stdin); err != nil {
 			die("%v", err)
 		}
 	case "next":
@@ -203,7 +211,7 @@ func main() {
 		// this line (see `fullauto` above).
 		driver := j.Driver
 		switch driver {
-		case "local", "igpu", "sonnet", "opus", "superagent":
+		case "local", "igpu", "haiku", "sonnet", "opus", "superagent":
 		default:
 			driver = "local"
 		}
@@ -1299,6 +1307,19 @@ func cmdRequeue(store *agentjob.Store, args []string) error {
 		return fmt.Errorf("requeue [-driver local|igpu|sonnet|opus|superagent|loop] [-class fix|build|background] [-priority N] <id>")
 	}
 	id := fs.Arg(0)
+	// A job whose round is still live (its round.lock is held) is not put
+	// back in the queue by anyone else: the round would finish and a second
+	// one would start on it (2026-12-13). Stop or !restart it instead. The
+	// round itself may hand its job off (JARVIS_JOB_ID is its own id — the
+	// model, or a hook it ran): that is marked so the finish keeps it ready.
+	if store.RoundLocked(id) {
+		if os.Getenv("JARVIS_JOB_ID") != id {
+			return fmt.Errorf("job %s is in flight in a live round — stop it first (jarvis-jobs stop %s) or send !restart", id, id)
+		}
+		if err := store.MarkSelfRequeue(id); err != nil {
+			return err
+		}
+	}
 	if *driver != "" {
 		if err := store.SetDriver(id, *driver); err != nil {
 			return err

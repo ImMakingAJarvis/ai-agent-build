@@ -18,8 +18,8 @@ func TestCloudWorkers(t *testing.T) {
 
 	// Missing: default.
 	n, err := s.CloudWorkers()
-	if err != nil || n != 3 {
-		t.Fatalf("default: n=%d err=%v, want 3/nil", n, err)
+	if err != nil || n != 1 {
+		t.Fatalf("default: n=%d err=%v, want 1/nil", n, err)
 	}
 
 	// Set + re-read.
@@ -50,8 +50,8 @@ func TestCloudWorkers(t *testing.T) {
 	if err := os.WriteFile(p, []byte("not-json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.CloudWorkers(); err != nil || n != 3 {
-		t.Fatalf("corrupt: n=%d err=%v, want 3/nil", n, err)
+	if n, err := s.CloudWorkers(); err != nil || n != 1 {
+		t.Fatalf("corrupt: n=%d err=%v, want 1/nil", n, err)
 	}
 }
 
