@@ -92,25 +92,25 @@ func ClassRank(class, source string) int {
 
 // Spec is the immutable job definition (job.json).
 type Spec struct {
-	ID              string    `json:"id"`
-	Title           string    `json:"title"`
-	Instructions    string    `json:"instructions"`
-	Doc             string    `json:"doc,omitempty"` // path to job doc section
-	Branch          string    `json:"branch,omitempty"`
-	DependsOn       []string  `json:"depends_on,omitempty"`
-	Driver          string    `json:"driver,omitempty"` // local (default), haiku, sonnet, opus, superagent or igpu
-	Class           string    `json:"class,omitempty"`  // fix, build, background (see Class constants)
-	Priority        int       `json:"priority"`         // higher runs first within the class
-	CreatedAt       time.Time `json:"created_at"`
-	Source          string    `json:"source,omitempty"`
+	ID           string    `json:"id"`
+	Title        string    `json:"title"`
+	Instructions string    `json:"instructions"`
+	Doc          string    `json:"doc,omitempty"` // path to job doc section
+	Branch       string    `json:"branch,omitempty"`
+	DependsOn    []string  `json:"depends_on,omitempty"`
+	Driver       string    `json:"driver,omitempty"` // local (default), haiku, sonnet, opus, superagent or igpu
+	Class        string    `json:"class,omitempty"`  // fix, build, background (see Class constants)
+	Priority     int       `json:"priority"`         // higher runs first within the class
+	CreatedAt    time.Time `json:"created_at"`
+	Source       string    `json:"source,omitempty"`
 	// Owner is the user the job belongs to (mu-3, docs/multi-user.md).
 	// Empty on jobs created before the field existed — Store.Get reads
 	// those as DefaultOwner (no data migration). `jarvis-jobs add
 	// -owner` sets it (default $JARVIS_USER, else DefaultOwner); callers
 	// that pass nothing (chat, plan upload, plane-bridge, voice) read
 	// as DefaultOwner until mu-5 gives chat per-user bots.
-	Owner           string    `json:"owner,omitempty"`
-	ReasoningEffort string    `json:"reasoning_effort,omitempty"` // off, low, medium, high, xhigh, max
+	Owner           string `json:"owner,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"` // off, low, medium, high, xhigh, max
 	// DiscordChannelID / DiscordMessageID identify the owner message that
 	// scheduled this job. The worker reacts to that message on pickup.
 	DiscordChannelID string `json:"discord_channel_id,omitempty"`
@@ -387,6 +387,18 @@ type State struct {
 	// target one worker without affecting the others. 0 = single-worker
 	// lane (agent-run, or cloud with cloud_workers=1).
 	Worker int `json:"worker,omitempty"`
+
+	// Driver routing (imp-20261214-adb1d2). RanWith is what ran; these two
+	// say what the job asked for and why they came apart. Every round writes
+	// all three, so a divergence is visible on the queue page instead of
+	// only in a store audit.
+	//
+	// DriverSpec is the job's own spec driver at claim time ("" when the job
+	// names none). DriverReason is the closed-set reason ResolveDriver chose
+	// RanWith (agentjob.Reason*); a round whose RanWith differs from
+	// DriverSpec always carries one of DivergenceReasons.
+	DriverSpec   string `json:"driver_spec,omitempty"`
+	DriverReason string `json:"driver_reason,omitempty"`
 
 	// Card lw-4 — local rounds in parallel on the brain's build slots.
 	// BrainLease is the resourced brain-slot lease the round runs under
