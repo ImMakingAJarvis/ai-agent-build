@@ -326,7 +326,9 @@ status, title, driver, class, owner, epic, priority and the timestamps),
 the append-only `job_events` ledger, `job_runs`, `job_outbox` (with a
 `pg_notify` trigger), `job_files`, `store_settings`, `workers`, the
 `jobs_v`/`runs_v` views and the grants to `jarvis_read` / `jarvis_app` /
-`jarvis_worker`.
+`jarvis_worker`. Migration 0002 (`pgq-13`) adds a nullable `transcript_ref`
+text column to `jobs` — a pointer to a persisted round transcript; no
+default, no backfill.
 
 `jarvis-jobs db` is the owner-side half, dispatched before the file store
 is opened so a broken store cannot hide it:
