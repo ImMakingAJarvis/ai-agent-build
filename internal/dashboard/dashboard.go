@@ -214,6 +214,12 @@ type LightweightState struct {
 	RabbitMQHealthy bool         `json:"rabbitmq_healthy"`
 	Queues          []QueueDepth `json:"queues"`
 	VoiceChatURL    string       `json:"voice_chat_url"`
+	// SwapOpen / SwapDetail carry the brain-swap window state (the same
+	// swap-window.json the machine panel reads) so the lightweight header can
+	// render "Engine paused — swap window open" in a warn tone instead of a
+	// false red "Engine unreachable" while the brain is intentionally out.
+	SwapOpen   bool   `json:"swap_open"`
+	SwapDetail string `json:"swap_detail"`
 }
 
 // Voice service ports (scripts/voice_service.py): 8100 is plain HTTP (used
@@ -328,6 +334,17 @@ type Server struct {
 	deniedAt    time.Time
 	recentCache []JobRecord
 	recentAt    time.Time
+}
+
+// metricsURL is the Grafana URL the shared nav's "Metrics" link points
+// at — the Home AI GPU / CPU / memory / model dashboard on :3000. The
+// LAN address by default (standing rule: never localhost in anything
+// user-visible); JARVIS_GRAFANA_URL overrides it.
+func metricsURL() string {
+	if u := strings.TrimSpace(os.Getenv("JARVIS_GRAFANA_URL")); u != "" {
+		return u
+	}
+	return "http://111.1.2.27:3000/d/home-ai-dashboard"
 }
 
 // New creates a dashboard server.
@@ -638,6 +655,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /html/workers", s.handleWorkersHTML)
 	mux.HandleFunc("GET /api/local-workers", s.handleLocalWorkers)
 	mux.HandleFunc("POST /api/local-workers", s.handleLocalWorkersPost)
+	mux.HandleFunc("GET /api/resources", s.handleResources)
 	mux.HandleFunc("GET /api/local-throughput", s.handleLocalThroughput)
 	mux.HandleFunc("GET /html/local-throughput", s.handleLocalThroughputHTML)
 	// Reorder and band-order act on the whole queue (they must account
@@ -739,18 +757,25 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 
 // handleSettingsPut validates the submitted settings against the model
 // registry (ids exist, enabled, right role), saves them to
-// <dataDir>/settings.json and returns the saved document. The registry
+// <dataDir>/settings.json and returns the saved document. Keys the body
+// omits keep their stored value (defaults on a fresh install). The registry
 // is loaded per request so a registry merge is picked up without a
 // restart; an unreadable registry is a 500, a rejected document a 400.
 func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
-	st := settings.Default() // keys the client omits keep their defaults
+	// Start from the stored settings, not the defaults: a client that
+	// omits keys keeps their stored value. A file that does not parse
+	// falls back to the defaults (GET answers the load error separately).
+	st, err := settings.Load(s.settingsPath)
+	if err != nil {
+		st = settings.Default()
+	}
 	if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
 		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	reg, err := registry.Load(s.modelsPath)
-	if err != nil {
-		http.Error(w, "model registry unavailable: "+err.Error(), http.StatusInternalServerError)
+	reg, regErr := registry.Load(s.modelsPath)
+	if regErr != nil {
+		http.Error(w, "model registry unavailable: "+regErr.Error(), http.StatusInternalServerError)
 		return
 	}
 	if err := st.Validate(reg); err != nil {
@@ -832,6 +857,14 @@ func (s *Server) gatherLightweight() LightweightState {
 	go func() { defer wg.Done(); st.OllamaHealthy = s.ollama.Healthcheck() }()
 	go func() { defer wg.Done(); st.RabbitMQHealthy = s.checkRabbitMQ() }()
 	wg.Wait()
+	// Swap-window context for the header engine dot (same swap-window.json the
+	// machine panel reads). A local file read, not a network probe — cheap enough
+	// to do inline. Without it the header renders a false red "Engine unreachable"
+	// while the brain is intentionally out for a window (the 2026-12-13/14
+	// postmortem); with it the header shows a warn "Engine paused — swap window
+	// open". A file that exists but does not parse still counts as open (see
+	// readSwapWindow): a truncated read should say "window", not "brain down".
+	st.SwapOpen, st.SwapDetail, _ = readSwapWindow(s.windowPath)
 	return st
 }
 

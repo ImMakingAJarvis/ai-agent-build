@@ -20,6 +20,7 @@ func fixture() Input {
 		{ID: "plane-bridge", Kind: "host-service", Status: "active", Units: []string{"plane-bridge.service"}, Binaries: []string{"cmd/plane-bridge"}},
 		{ID: "task-runner", Kind: "host-service", Status: "active", Units: []string{"task-runner.service"}, Binaries: []string{"cmd/task-runner"}},
 		{ID: "hinted", Kind: "host-service", Status: "active", Units: []string{"hinted.service"}, RestartOn: []string{"data/hint/", "conf/*.yaml"}},
+		{ID: "resourced", Kind: "host-service", Status: "active", Units: []string{"resourced.service"}, Binaries: []string{"cmd/resourced", "scripts/jarvis-swap"}},
 		{ID: "held", Kind: "host-service", Status: "active", Units: []string{"held.service"}, Restart: "manual", Binaries: []string{"cmd/held"}},
 	}
 	mk := func(n string) Svc {
@@ -36,7 +37,7 @@ func fixture() Input {
 			"svc": {"cmd/svc", "internal/shared"}, "tool": {"cmd/tool", "internal/shared"},
 			"tick": {"cmd/tick"}, "web": {"cmd/web", "internal/web"}, "jarvis-chat": {"cmd/jarvis-chat", "internal/shared"},
 			"loopd": {"cmd/loopd", "runtime"}, "plane-bridge": {"cmd/plane-bridge"}, "task-runner": {"cmd/task-runner"},
-			"held": {"cmd/held"}, "engine": {"cmd/engine"}, "kafka": {"cmd/kafka"},
+			"held": {"cmd/held"}, "resourced": {"cmd/resourced"}, "engine": {"cmd/engine"}, "kafka": {"cmd/kafka"},
 		},
 		Dockerfiles: map[string]string{
 			"docker/go/Dockerfile":    "ARG BIN\nCOPY go.mod go.sum ./\nCOPY . .\nRUN go build ./${BIN}\n",
@@ -160,6 +161,25 @@ func TestGatedLast(t *testing.T) {
 	last := p.Targets[len(p.Targets)-1]
 	if !last.Gate || p.Targets[0].Gate {
 		t.Fatalf("gated targets must come last: %s", names(p.Targets))
+	}
+}
+
+// The 2026-12-14 incident commit touched scripts/jarvis-swap: resourced's
+// restart must wait for any swap in flight; nothing else carries the gate.
+func TestResourcedSwapGated(t *testing.T) {
+	for _, f := range []string{"scripts/jarvis-swap", "cmd/resourced/main.go"} {
+		p := plan(f)
+		if len(p.Targets) != 1 || p.Targets[0].Name != "resourced.service" || !p.Targets[0].SwapGate || p.Targets[0].Gate {
+			t.Fatalf("%s: %+v", f, p.Targets)
+		}
+		if !strings.Contains(p.String(), "when no swap in flight") {
+			t.Errorf("plan text lacks the gate: %s", p.String())
+		}
+	}
+	for _, tg := range plan("cmd/svc/a.go", "cmd/web/a.go").Targets {
+		if tg.SwapGate {
+			t.Fatalf("%s must not be swap-gated", tg.Name)
+		}
 	}
 }
 

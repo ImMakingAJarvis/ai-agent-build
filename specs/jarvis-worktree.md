@@ -32,7 +32,11 @@ CLI (`/usr/local/bin/jarvis-worktree`):
 
 - `jarvis-worktree ensure <slug> [--origin URL]` — create the bare mirror
   (first use) or `git fetch --prune` it; serialized per slug by a flock at
-  `<repos-root>/<slug>.lock`.
+  `<repos-root>/<slug>.lock`. Pins `core.hooksPath scripts/git-hooks`
+  idempotently (plan plg-17), so each worktree runs the repo's
+  `scripts/git-hooks/pre-commit` (message-board claim check); a mirror
+  whose `core.hooksPath` is already set to something else stops with
+  `ErrHooksPathConflict` — record it on the Plane item, never overwrite.
 - `jarvis-worktree get <slug> <instance-id> [--base REF] [--branch NAME]` —
   add (or re-attach) the instance tree; prints its path. Default base
   `origin/main`, default branch `jarvis/<instance-id>`. Exit 0, path on
@@ -168,3 +172,8 @@ The legacy report regenerates with `bash scripts/legacy-worktree-report`
   are kept: the sweep only knows agent-job trees.
 - `get` before `ensure` fails with a clear "run ensure first" error; a
   missing slug in `<repos-root>/config` fails `ensure` with the file path.
+- `ErrHooksPathConflict` from `ensure` — the mirror's `core.hooksPath` is
+  set to something other than `scripts/git-hooks` (someone pinned hooks by
+  hand). Ensure stops without fetching or overwriting; the conflict goes on
+  the repo's Plane item for a human to resolve (plan plg-17: the card
+  stops, it is not forced).
