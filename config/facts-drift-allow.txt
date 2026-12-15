@@ -171,6 +171,13 @@ specs/dashboard.md:users
 specs/jarvis-jobs.md:users
 specs/jarvis-users.md:users
 specs/resourced.md:users
+
+# added 2026-12-15: `users` hits that landed after the 2026-12-14 pass —
+# comments in the chat/discord/resourced daemons that name the default
+# owner, test fixtures using the id as a sample user, the postgres LOGIN
+# role named for the owner (live DB; bash cannot call facts.Get), and spec
+# prose about default-owner behaviour. Per specs/facts.md these are
+# allowlist entries, not `assumes` — no code consumes the fact at runtime.
 cmd/jarvis-chat/bots.go:users
 cmd/jarvis-chat/bots_test.go:users
 cmd/jarvis-chat/daemon.go:users
