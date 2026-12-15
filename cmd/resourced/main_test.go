@@ -591,6 +591,11 @@ func TestWindowVoiceHTTP(t *testing.T) {
 		t.Fatalf("reason = %q, want the body's", swap.lastOpenVoice)
 	}
 
+	// An unknown call engine is a 400 before any swap.
+	if code, _ = doWith(t, mux, "POST", "/window/voice", `{"engine":"gpt"}`); code != http.StatusBadRequest {
+		t.Fatalf("bad engine: %d, want 400", code)
+	}
+
 	// Bad JSON is a 400, not a hang or a 500.
 	if code, _ = doWith(t, mux, "POST", "/window/voice", `{not json`); code != http.StatusBadRequest {
 		t.Fatalf("bad body: %d, want 400", code)

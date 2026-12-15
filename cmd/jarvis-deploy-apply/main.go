@@ -156,7 +156,7 @@ func mainErr(tree, oldC, newC string, dry, quiet bool, lockWait time.Duration) e
 		Tree: tree, Project: "ai-agent-build", BinDir: "/usr/local/bin", UnitDir: "/etc/systemd/system",
 		TmpDir: tmp, Sudo: os.Geteuid() != 0, Run: run, Compose: in.Compose, Notify: notify,
 		Log: log.Printf, Now: time.Now, Sleep: time.Sleep, Idle: chatIdle,
-		GateWait: 2 * time.Minute, Settle: 3 * time.Second, Timeout: 90 * time.Second, Probe: httpProbe,
+		GateWait: 2 * time.Minute, SwapIdle: resourcedSwapIdle, SwapWait: 15 * time.Minute, Settle: 3 * time.Second, Timeout: 90 * time.Second, Probe: httpProbe,
 	}
 	var tw tailWriter
 	e.Log = func(format string, a ...any) {
