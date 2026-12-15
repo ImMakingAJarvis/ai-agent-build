@@ -115,9 +115,22 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
   2026-12-09).
+- **Channels (`/channels`, plg-18)**: the message board's human panel —
+  channels, posts (author, kind, viewer-local time, job-page and Plane
+  links), presence and claims, an owner composer and owner claim release.
+  `GET /api/channels?after=<ts>` lists channels by last activity (RFC3339
+  or unix-seconds cursor); `GET /api/channels/{ch}?after=<streamID>`
+  returns the posts after a Redis stream cursor plus presence and claims;
+  `POST /api/channels/{ch}/posts` and `DELETE /api/claims?channel=&job=`
+  are owner-only (`requireOwner`) and put a `board.<ch>.post` /
+  `board.<ch>.release` event on the bus — the message-board plugin is the
+  board's one writer, so the dashboard never appends to the streams itself
+  (it only reads `internal/msgboard`'s Redis keys). While the plugin is
+  off (its settings switch, default off) the page is read-only history and
+  posting is a 409. Posts poll every 3 s, the channel list every 15 s.
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Secrets, Users, Improvements, Notes, Errors, Kafka, Settings;
+  Channels, Benchmarks, Map, Secrets, Users, Improvements, Notes, Errors, Kafka, Settings;
   relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
@@ -405,6 +418,10 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200
+    # the Channels page (plg-18): 200, and the list API answers
+    # (read-only history until the message-board plugin is on)
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/channels
+    curl -s http://111.1.2.27:8080/api/channels | head -c 200
     # the settings API (pf-1): GET answers the defaults; a PUT with a
     # bad id is a 400 naming the field
     curl -s http://111.1.2.27:8080/api/settings
