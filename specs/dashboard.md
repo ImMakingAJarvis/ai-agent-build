@@ -79,6 +79,15 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   band-order endpoints are owner-only (403 otherwise). `/healthz`,
   `/auth/*` and `/api/me` stay open.
 
+- **Status header** (`/html/lightweight`, the `lightweight-content`
+  fragment refreshed every 5 s): the engine dot is swap-aware — healthy
+  probe → "Engine healthy"; failed probe but the swap window is open
+  (`readSwapWindow` on `swap-window.json`, the same source the machine
+  panel reads) → warn dot, "Engine paused — swap window open
+  (<detail>)"; failed probe with no window → "Engine unreachable". A
+  legitimate brain-swap window no longer renders as a dead engine
+  (imp-20261214-744218).
+
 - Pages: `/`, `/jobs/{id}`, `/logs`, `/kanban`, `/secrets`,
   `/users` (mu-6, the "Add user" flow: the user list plus a four-step
   wizard — name/kind, a Discord Developer Portal checklist (bot scope,
