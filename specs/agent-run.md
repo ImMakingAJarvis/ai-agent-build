@@ -129,6 +129,17 @@ marker and wait for the others to drain.
   question. Read on every loop iteration, so removing the file re-enables
   the paid drivers on the next iteration — no rebuild, and an
   `agent-run-restart` only matters for a question already on Discord.
+- `AGENT_RUN_WAIT` (default `60s`) — how long the **full auto** pick waits
+  when the queue is empty: `jarvis-jobs next "${lane_args[@]}" -wait
+  "${AGENT_RUN_WAIT}s"` drains first, then listens on the dispatch
+  doorbells (`dispatch.<pool>.any`, `dispatch.<pool>.<node>`; card pgq-18)
+  and exits 1 when the wait expires. The loop's old `sleep 60` after an
+  empty poll is gone — the wait replaced it, so a job queued mid-wait
+  starts a round immediately. The flag is read **before** the pick (it
+  decides how the pick is made) and fails safe to off. The supervised path
+  still does a plain, instant `next`; it does not wait.
+- `JARVIS_NODE` (default `box`) — this worker's node, in the doorbell queue
+  names and in the workers row every `next` upserts (`jarvis-jobs nodes`).
 
 ## Voice window
 

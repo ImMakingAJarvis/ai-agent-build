@@ -576,6 +576,35 @@ lease but not for a `waiting` job. The files-mode PID/`loop.lock`
 reclamation tests skip in db modes (`skipUnlessPIDRecovery`) — the lease
 is the only truth there.
 
+## Doorbells, pools and worker rows (pgq-18)
+
+`next` serves a lane, and a lane is a set of pools
+(`internal/agentjob.PoolFor`): `""` → brain, igpu, cloud; `local` → brain,
+igpu; `cloud` → cloud. A job whose pool is outside the lane's set is never
+offered (left ready) — a test pool or a driver's hardware this box does not
+have cannot be picked by mistake. `-pool p1,p2` overrides the lane (a pgq
+test node's own jobs). `-worker N` names this worker in the workers row.
+
+`next -wait D` drains first (a ready job is returned without touching the
+broker), then consumes `dispatch.<pool>.any` and `dispatch.<pool>.<node>` on
+one channel, prefetch 1; the first delivery is acked, the consumers cancelled
+and the picker runs again, until D passes (then exit 1). Broker unreachable:
+one stderr line `dispatch: broker unavailable (<redacted>), polling every 30s`
+and then a pick every `min(30s, remaining)` — RabbitMQ down costs latency,
+not work. URL from `infra.RabbitURL()`, else `internal/queue`'s default.
+
+Every `next` upserts a workers row (`<data dir>/workers/<id>.json`, `/`
+encoded `%2F`; mirrored to Postgres `workers` in dual/db mode — a mirror
+failure is logged to `jobdb-errors.log`, never fails the pick). The id is
+`$JARVIS_WORKER_ID`, else `<node>/<lane|all>/<N>` with `<node>` =
+`$JARVIS_NODE` (default `box`). `jarvis-jobs nodes` prints worker, node,
+pool, job, last-seen age and version for every row, idle ones included.
+
+`jarvis-jobs db default-affinity [box|any]` reads or sets the store setting
+and recomputes `affinity` for ready/waiting jobs that carry neither the
+`anywhere` tag nor a `node:` pin (files mode: computed from the setting on
+the next write).
+
 ## Failure modes
 
 - `jobdb: schema N, need M: run jarvis-jobs db migrate` — a process started
@@ -619,4 +648,11 @@ is the only truth there.
   working, not a bug: the Runner kills the round the way the stop signal
   does and leaves the status to the new owner. Check `job_events` for
   `lease_expired` / `stale_write` on the job.
+- `next -wait` prints `dispatch: broker unavailable (…)` and then works by
+  polling: RabbitMQ down is degraded latency, not a failed pick. The message
+  has the broker credentials redacted (`infra.Redact`) — a URL-shaped field
+  in the error is rewritten before it reaches stderr.
+- A dispatch hint wakes one worker (the hint queues are shared), so the
+  others keep polling until their own deadline; `next -wait` is a latency
+  optimisation and the jobs table stays the truth.
 - **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
