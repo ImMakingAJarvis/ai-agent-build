@@ -101,6 +101,46 @@ into memory.
   stop-signal file + poll, `Store.Pause`, the agent-run-restart helper).
 - Statuses: ready, claimed, running, waiting, parked, done, failed, skipped.
 - `jarvis-migrate` — one-time TASKS.md → queue migration.
+- **One write path** (card pgq-7): every mutation of a job goes through
+  `Store.create` / `Store.update` (`internal/agentjob/seam.go`). `update`
+  takes the per-job flock (`jobs/<id>/lock`, `LOCK_EX` — flock is per open
+  file description, so a mutator must never take it twice from one
+  process), reads the job, runs its change function, and writes
+  `job.json` and/or `state.json` only when that half actually changed. A
+  change function that returns `ErrNoChange` writes nothing. Mutators that
+  took the lock and rewrote `job.json` themselves (AddTag and friends) lost
+  concurrent writes — two writers appending tags kept half of them; the
+  seam serialises that. Each mutation carries an `Event` (`event.go`:
+  kind + detail, e.g. `spec_changed` with field/from/to, `claimed` with
+  worker/lane/round); the events are carried but not stored yet — the log
+  that records them hangs off the same seam without touching a mutator
+  again.
+- **Runner, loop and checkpoint writes go through the seam** (card pgq-8):
+  `Run` starts with a `started` event (detail: model, lane, worker, round)
+  and ends with `finished` / `failed` (detail: pr_url, summary ≤ 500
+  chars, error ≤ 2000, exit); `finish`'s "keep a status the watcher
+  already changed" rule reads the job under the lock, inside the change
+  function. `Checkpoint` / `RecoverLoop` raise `checkpoint` only when the
+  status actually changes — no status change means no event, and no write
+  at all when the state bytes are the same too. `ClaimLoop` raises
+  `claimed` naming the loop runtime as the worker.
+- **Coordination files go through the file seam** (card pgq-8): the four
+  per-job files — `continuation.md`, `continuation.json`, `results.json`,
+  `wake.json` (the `dbFiles` list, store.go) — are read and written only
+  through `Store.WriteFile` / `Store.ReadFile`. Writes are atomic (unique
+  temp file + rename), so a reader never sees half-written bytes, and
+  `WriteFile` refuses ids or names that would leave the job's directory
+  (subpaths like the loop's `ops/<opID>.full` are allowed).
+- **Store settings go through one seam** (card pgq-8): `cloud_workers`,
+  `settings/served.json`, `settings/per_epic_parallel.json` and
+  `band_order.json` are read and written via `getSetting` / `putSetting` /
+  `updateSetting` (`settings.go`); `updateSetting`'s read-modify-write
+  holds a flock on `settings/.lock`, so concurrent claims never lose a
+  group's clock. The on-disk layout is unchanged.
+- **Outside readers go through the store** (card pgq-8): jarvis-chat's
+  worker-busy scan is `Store.List` (`cmd/jarvis-chat/fallback.go`), not a
+  glob over `jobs/*/state.json`; the window controller's ready-job wait is
+  `Store.ReadySince(id)` (state.json's mtime), not a stat of the layout.
 
 ## Configuration
 
@@ -141,7 +181,11 @@ into memory.
 - `~/.local/share/jarvis/jobs/<id>/` — job.json (includes `owner`,
   mu-3; absent on pre-mu-3 jobs, read as `nathan`, persisted by the
   first mutation), state.json,
-  transcript.txt, continuation.md/json, results.json, wake.json.
+  transcript.txt, continuation.md/json, results.json, wake.json,
+  `lock` (the flock the write seam holds for one mutation). The four
+  coordination files (continuation.md/json, results.json, wake.json)
+  are read and written only through `Store.WriteFile` / `Store.ReadFile`
+  (card pgq-8) — atomically, and never by path from outside the store.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
   (1..6, default 1) is the parallel-loop count for the cloud lane;
