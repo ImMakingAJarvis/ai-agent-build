@@ -35,6 +35,12 @@ plan-jobs-db epic (pgq-2); backups come with pgq-5.
 - **scripts/setup_postgres.sh** — the one-shot/idempotent bring-up: psql
   client, CA + server cert, secrets, container up, roles, the `jarvis`
   database, `~/.pgpass` for nathan and agent, `/etc/profile.d/jarvis-pg.sh`.
+  `--profile-only` (pgq-3) re-writes just that last file and stops;
+  `scripts/jarvis-infra-restart postgres --yes` runs it after the endpoint
+  moves, so the libpq env follows the endpoint instead of the values
+  baked in at first setup. An unrecognised argument is an error, not a
+  silent full re-setup. `PG_LAN_IP` / `PG_PORT` / `PG_SSLMODE` feed what
+  it writes.
 - **scripts/jarvis-ca** — LAN CA (`init`) and leaf issuer (`issue <name>
   <SAN,...> <outdir> [owner]`), reused for future services.
 
