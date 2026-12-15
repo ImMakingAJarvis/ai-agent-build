@@ -1,11 +1,18 @@
-// Package plugins is the registry of the plugins plugind runs: one
-// package under this one per plugin, and All() lists them. It is
-// deliberately empty until the first plugin card lands (plg-6), so the
-// service ships and serves /healthz, /plugins and /metrics before any
-// plugin exists; each later plugin appends its package to All().
+// Package plugins is the explicit registry of plugin instances (plg-1,
+// docs/work-board/plugins-plan.md): registration is one list, no init()
+// magic, so grep finds every plugin plugind runs.
 package plugins
 
-import "github.com/ImMakingAJarvis/ai-agent-build/internal/plugin"
+import (
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugin"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugins/echo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugins/weeklyaudit"
+)
 
-// All returns every registered plugin, in the order Status reports.
-func All() []plugin.Plugin { return nil }
+// All returns every registered plugin, in the order plugind starts them.
+func All() []plugin.Plugin {
+	return []plugin.Plugin{
+		echo.New(),
+		weeklyaudit.New(),
+	}
+}
