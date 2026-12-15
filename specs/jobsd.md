@@ -60,6 +60,10 @@ last hour of changes.
 - Publishes to the `dispatch` exchange (topic, durable); each routing key
   gets queue `dispatch.<key>` — bounded (x-max-length 100, drop-head,
   x-message-ttl 1h), exempt from invariant 9 (docs/event-driven.md).
+  jobsd declares only the routing keys its outbox rows name, so a queue a
+  picker listens on (`dispatch.<pool>.any`) can be missing until the first
+  row for it — `WaitDoorbell` answers a 404 per queue and keeps listening
+  on the rest (pgq-20).
 - `LISTEN job_outbox` on one pool connection; every notification pokes a
   relay pass (coalesced; the 2s tick is the fallback).
 - Code: `internal/jobdb/relay.go` (Pass, ExpireBackoffs, Housekeep,
@@ -108,6 +112,11 @@ like switchboard.)
   compose's `restart: unless-stopped` retries; pending outbox rows wait
   (they are the backlog, nothing is lost).
 - **Postgres down** → same story; `/healthz` 503s while it runs.
+- **`permission denied for table schema_migrations` at startup** → the
+  schema predates migration 0002 (the service roles lacked SELECT on the
+  version table `jobdb.Require` reads); the process exits and compose
+  retries forever until an owner runs `jarvis-jobs db migrate`. Hit live
+  on 2026-12-15 (pgq-20 dispatch check).
 - **Publish fails mid-pass** → the whole transaction rolls back: rows stay
   pending, no `dispatched` events, the next pass (tick or wake) retries.
   A doorbell already acked by the broker before the failure is

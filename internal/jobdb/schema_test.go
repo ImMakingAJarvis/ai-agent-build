@@ -191,6 +191,13 @@ func TestTableRights(t *testing.T) {
 		{"jarvis_app", "jobs", "UPDATE", true},
 		{"jarvis_worker", "job_events", "INSERT", true},
 		{"jarvis_owner", "jobs", "SELECT", true},
+		// pgq-20: services read the schema version (jobdb.Require) but
+		// never write it — migration 0002.
+		{"jarvis_app", "schema_migrations", "SELECT", true},
+		{"jarvis_worker", "schema_migrations", "SELECT", true},
+		{"jarvis_read", "schema_migrations", "SELECT", true},
+		{"jarvis_app", "schema_migrations", "INSERT", false},
+		{"jarvis_worker", "schema_migrations", "UPDATE", false},
 	}
 	for _, c := range cases {
 		var got bool

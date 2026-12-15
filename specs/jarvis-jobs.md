@@ -398,7 +398,12 @@ status, title, driver, class, owner, epic, priority and the timestamps),
 the append-only `job_events` ledger, `job_runs`, `job_outbox` (with a
 `pg_notify` trigger), `job_files`, `store_settings`, `workers`, the
 `jobs_v`/`runs_v` views and the grants to `jarvis_read` / `jarvis_app` /
-`jarvis_worker`.
+`jarvis_worker`. Migration 0002 adds SELECT on `schema_migrations` for
+those three roles: the runner creates that table and every db-mode entry
+point reads the version through `jobdb.Require`, where a
+permission-denied is fatal at startup rather than an "undefined table"
+to skip (pgq-20 live check, 2026-12-15 — it was hand-granted on the
+live database before the migration existed).
 
 `jarvis-jobs db` is the owner-side half, dispatched before the file store
 is opened so a broken store cannot hide it:
@@ -586,12 +591,20 @@ have cannot be picked by mistake. `-pool p1,p2` overrides the lane (a pgq
 test node's own jobs). `-worker N` names this worker in the workers row.
 
 `next -wait D` drains first (a ready job is returned without touching the
-broker), then consumes `dispatch.<pool>.any` and `dispatch.<pool>.<node>` on
-one channel, prefetch 1; the first delivery is acked, the consumers cancelled
-and the picker runs again, until D passes (then exit 1). Broker unreachable:
-one stderr line `dispatch: broker unavailable (<redacted>), polling every 30s`
-and then a pick every `min(30s, remaining)` — RabbitMQ down costs latency,
-not work. URL from `infra.RabbitURL()`, else `internal/queue`'s default.
+broker), then consumes `dispatch.<pool>.any` and `dispatch.<pool>.<node>`
+one channel each (prefetch 1) — a 404 on one queue drops that queue and
+the wait carries on with the rest, because jobsd declares a routing key's
+queue only once an outbox row has named it (`.any` can be missing while
+`.<node>` exists; pgq-20: one shared channel let the first 404 blind the
+whole wait). Only when every queue 404s does the wait answer
+`ErrQueueNotDeclared`. The first delivery is acked, the consumers
+cancelled and the picker runs again, until D passes (then exit 1). Broker
+unreachable: one stderr line `dispatch: broker unavailable (<redacted>),
+polling every 30s` and then a pick of the jobs table every
+`min(30s, remaining)` — the poll is a table read, not a broker call, so
+RabbitMQ down costs latency, not work (pgq-20: the error path used to
+sleep and re-wait without ever picking). URL from `infra.RabbitURL()`,
+else `internal/queue`'s default.
 
 Every `next` upserts a workers row (`<data dir>/workers/<id>.json`, `/`
 encoded `%2F`; mirrored to Postgres `workers` in dual/db mode — a mirror
@@ -612,6 +625,12 @@ the next write).
   migrate`; nothing migrates itself. A migration that fails halfway leaves
   the schema at the last good version (one transaction each), so the next
   run resumes instead of re-applying.
+- `jobdb: schema version: ERROR: permission denied for table
+  schema_migrations (SQLSTATE 42501)` at startup — the schema predates
+  migration 0002: the service roles could not read the version
+  `jobdb.Require` asks for. Run `jarvis-jobs db migrate` as
+  `jarvis_owner`; the grant is idempotent. Hit live on 2026-12-15 (the
+  pgq-20 dispatch check), where it killed jobsd at startup.
 - `scripts/test-pg` gets SQLSTATE 28000 (`pg_hba.conf rejects connection`)
   for `jarvis_test`: the server is running an older `postgres/pg_hba.conf`,
   which only names the databases it lists. Set `JARVIS_TEST_PG_DSN` to run
