@@ -101,6 +101,19 @@ into memory.
   stop-signal file + poll, `Store.Pause`, the agent-run-restart helper).
 - Statuses: ready, claimed, running, waiting, parked, done, failed, skipped.
 - `jarvis-migrate` — one-time TASKS.md → queue migration.
+- **One write path** (card pgq-7): every mutation of a job goes through
+  `Store.create` / `Store.update` (`internal/agentjob/seam.go`). `update`
+  takes the per-job flock (`jobs/<id>/lock`, `LOCK_EX` — flock is per open
+  file description, so a mutator must never take it twice from one
+  process), reads the job, runs its change function, and writes
+  `job.json` and/or `state.json` only when that half actually changed. A
+  change function that returns `ErrNoChange` writes nothing. Mutators that
+  took the lock and rewrote `job.json` themselves (AddTag and friends) lost
+  concurrent writes — two writers appending tags kept half of them; the
+  seam serialises that. Each mutation carries an `Event` (`event.go`:
+  kind + detail, e.g. `spec_changed` with field/from/to, `claimed` with
+  worker/lane/round); the events are carried but not stored yet — pgq-8
+  writes them to the job's event log.
 
 ## Configuration
 
@@ -141,7 +154,8 @@ into memory.
 - `~/.local/share/jarvis/jobs/<id>/` — job.json (includes `owner`,
   mu-3; absent on pre-mu-3 jobs, read as `nathan`, persisted by the
   first mutation), state.json,
-  transcript.txt, continuation.md/json, results.json, wake.json.
+  transcript.txt, continuation.md/json, results.json, wake.json,
+  `lock` (the flock the write seam holds for one mutation).
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
   (1..6, default 1) is the parallel-loop count for the cloud lane;
