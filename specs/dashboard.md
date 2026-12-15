@@ -10,7 +10,7 @@ units: [jarvis-dashboard.service]
 binaries: [cmd/dashboard, scripts/install_dashboard.sh]
 ports: ["8080 (LAN)"]
 health: http://127.0.0.1:8080/healthz
-docs: [docs/dashboard.md]
+docs: [docs/dashboard.md, docs/jobs-mcp.md]
 assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
   - to: jarvis-jobs
