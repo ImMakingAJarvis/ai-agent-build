@@ -298,3 +298,25 @@ func TestClaimRecordsServed(t *testing.T) {
 		t.Fatalf("ServedTimes on fresh store = %v, %v", m, err)
 	}
 }
+// An uploaded plan job is the plan worker's: the agent lanes' picker skips
+// it (tagged, or legacy JSON instructions with a plan trigger), while the
+// task jobs the planner files from it are normal work.
+func TestNextSkipsPlanWorkerJobs(t *testing.T) {
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "plan-x-1", Title: "Plan: x", Source: "plan", Priority: 900,
+		Instructions: `{"trigger":"plan_epic","store_id":"plan-x-1"}`})
+	ingest(t, s, Spec{ID: "plan-y-1", Title: "Plan: y", Source: "plan", Priority: 800,
+		Tags: []string{TagPlanWorker}, Instructions: "anything"})
+	ingest(t, s, Spec{ID: "plan-x-1-t1", Title: "card", Source: "plan", Priority: 1,
+		Instructions: "Build the thing. Acceptance check: `go test ./x/`"})
+	j, err := s.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j == nil || j.ID != "plan-x-1-t1" {
+		t.Fatalf("Next = %v, want the task card plan-x-1-t1", j)
+	}
+	if !PlanWorkerOwned(Job{Spec: Spec{Instructions: `{ "trigger" : "replan_epic" }`}}) {
+		t.Fatal("replan_epic JSON not matched")
+	}
+}

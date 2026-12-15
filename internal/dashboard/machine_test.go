@@ -217,8 +217,8 @@ func TestGatherMachineAllUp(t *testing.T) {
 	if st.VRAM == nil || st.VRAM.UsedMB != 20376 || st.VRAM.TotalMB != 24564 {
 		t.Errorf("VRAM = %+v, want 20376/24564", st.VRAM)
 	}
-	if len(st.Engines) != 3 {
-		t.Fatalf("len(Engines) = %d, want 3", len(st.Engines))
+	if len(st.Engines) != 4 {
+		t.Fatalf("len(Engines) = %d, want 4 (brain, igpu, art, voice)", len(st.Engines))
 	}
 	if st.Engines[0].State != "up" || st.Engines[0].Model != "jarvis-brain" {
 		t.Errorf("brain card = %+v, want up/jarvis-brain", st.Engines[0])
@@ -228,6 +228,16 @@ func TestGatherMachineAllUp(t *testing.T) {
 	}
 	if st.Engines[2].State != "idle" {
 		t.Errorf("art card = %+v, want idle", st.Engines[2])
+	}
+	// The voice card is on the panel now: nothing up, no window — closed,
+	// and its caption must not claim a loaded model.
+	if v := st.Engines[3]; v.State != "closed" || v.Label == "loaded model" {
+		t.Errorf("voice card = %+v, want closed with a non-'loaded model' label", v)
+	}
+	for _, e := range st.Engines {
+		if e.Label == "" {
+			t.Errorf("card %q has no label", e.Name)
+		}
 	}
 }
 
@@ -344,6 +354,50 @@ func TestProbeResourced(t *testing.T) {
 	s3 := &Server{resourcedURL: "http://127.0.0.1:1", httpClient: &http.Client{}}
 	if got := s3.probeResourced(); got != nil {
 		t.Errorf("probeResourced(down) = %+v, want nil", got)
+	}
+}
+
+// TestProbeResourcedQueued: the lease FIFO (/state "queued") rides the
+// lease card after each device's granted leases, marked with its wait
+// age — a worker queued for a grant that may never come (the brain holds
+// the GPU) is otherwise invisible while the queue depths read 0.
+func TestProbeResourcedQueued(t *testing.T) {
+	state := `{
+	  "leases": [
+	    {"holder":"brain","device":"gpu","vram_mb":24176,"since":"2026-12-14T03:25:15Z"},
+	    {"holder":"echo@cpu/cap-echo","capability":"echo","device":"cpu","vram_mb":0,"since":"2026-12-14T03:25:47Z"}
+	  ],
+	  "queued": [
+	    {"holder":"llm.small@gpu/llm-small-worker","capability":"llm.small","device":"gpu","vram_mb":5500,"queued_at":"2026-12-14T03:25:34Z"},
+	    {"holder":"image.describe@gpu/image-describe-worker","capability":"image.describe","device":"gpu","vram_mb":3244,"queued_at":"2026-12-14T03:25:47Z"}
+	  ],
+	  "window": {"open":false,"reason":"no queued GPU work"}
+	}`
+	res := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(state))
+	}))
+	defer res.Close()
+
+	s := &Server{resourcedURL: res.URL, httpClient: &http.Client{}}
+	p := s.probeResourced()
+	if p == nil {
+		t.Fatal("probeResourced = nil")
+	}
+	if len(p.Leases) != 2 || p.Leases[0].Device != "cpu" || p.Leases[1].Device != "gpu" {
+		t.Fatalf("leases = %+v, want cpu then gpu (alphabetical)", p.Leases)
+	}
+	gpu := p.Leases[1].Leases
+	if len(gpu) != 3 {
+		t.Fatalf("gpu leases = %+v, want brain + 2 queued", gpu)
+	}
+	if gpu[0].Holder != "brain" || !gpu[0].QueuedAt.IsZero() {
+		t.Errorf("gpu[0] = %+v, want the granted brain lease", gpu[0])
+	}
+	if gpu[1].Capability != "llm.small" || gpu[1].QueuedAt.IsZero() || gpu[1].QueuedFor == "" {
+		t.Errorf("gpu[1] = %+v, want a marked queued lease with a wait age", gpu[1])
+	}
+	if gpu[2].Capability != "image.describe" || gpu[2].QueuedAt.IsZero() {
+		t.Errorf("gpu[2] = %+v, want a marked queued lease", gpu[2])
 	}
 }
 
@@ -598,5 +652,100 @@ func TestProbeHost(t *testing.T) {
 	}
 	if h.DiskTotalGB <= 0 || h.DiskFreeGB <= 0 || h.DiskFreeGB > h.DiskTotalGB {
 		t.Errorf("disk = %+v, want free/total in (0, total]", h)
+	}
+}
+
+// TestVoiceCardState: the three readings of the voice-call engines. They
+// are compose profile "voice" — never started by `docker compose up -d` —
+// so closed is the normal idle state, and the only loud case is a voice
+// window open with no engine answering.
+func TestVoiceCardState(t *testing.T) {
+	up := &machineVoice{Up: true, Engine: "moshi"}
+	closed := &machineVoice{}
+
+	if c := voiceCardState(up, nil); c.State != "up" || c.Model != "moshi" {
+		t.Errorf("engine up: %+v, want up/moshi", c)
+	}
+	// No window at all: idle by design, not a failure.
+	if c := voiceCardState(closed, nil); c.State != "closed" {
+		t.Errorf("no window: %+v, want closed", c)
+	}
+	// A window open for something else (a photo batch) is not the voice
+	// path's business — still closed, not warn.
+	if c := voiceCardState(closed, []string{"image.generate"}); c.State != "closed" {
+		t.Errorf("photo window: %+v, want closed", c)
+	}
+	// The one bad case: a voice window is open and nothing answered.
+	if c := voiceCardState(closed, []string{"voice"}); c.State != "warn" {
+		t.Errorf("voice window, no engine: %+v, want warn", c)
+	}
+}
+
+// TestProbeVoiceNamesTheEngineThatAnswered: moshi has no /health, a 2xx on
+// "/" is its readiness signal, so the probe must not require one shape.
+func TestProbeVoiceNamesTheEngineThatAnswered(t *testing.T) {
+	moshi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("<html>moshi</html>"))
+	}))
+	defer moshi.Close()
+	conf := t.TempDir()
+	s := &Server{
+		historyPath:    filepath.Join(conf, "jobs.jsonl"),
+		voiceMoshiURL:  moshi.URL,
+		voiceEngineURL: "http://127.0.0.1:1", // refused
+		voiceChatURL:   "http://127.0.0.1:2", // refused
+		httpClient:     &http.Client{},
+	}
+	v := s.probeVoice()
+	if !v.Up || v.Engine != "moshi" {
+		t.Errorf("probeVoice = %+v, want up/moshi", v)
+	}
+
+	// Nothing up: closed, not an error.
+	s2 := &Server{
+		historyPath:    filepath.Join(conf, "jobs.jsonl"),
+		voiceMoshiURL:  "http://127.0.0.1:3",
+		voiceEngineURL: "http://127.0.0.1:1",
+		voiceChatURL:   "http://127.0.0.1:2",
+		httpClient:     &http.Client{},
+	}
+	if v := s2.probeVoice(); v.Up {
+		t.Errorf("probeVoice with nothing up = %+v, want down", v)
+	}
+}
+
+// TestMachineSectionRendersVoiceCard: the rendered section carries the voice
+// card and no card claims "loaded model" while it is not up.
+func TestMachineSectionRendersVoiceCard(t *testing.T) {
+	tmpl, err := template.New("index.html").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := MachineState{
+		Swap: "brain running", SwapTone: "ok",
+		Engines: []machineEngine{
+			{Name: "Brain (4090)", State: "up", Model: "jarvis-brain", Label: "loaded model"},
+			{Name: "Art (4090)", State: "idle", Label: "not loaded — idle outside a window"},
+			{Name: "Voice call", State: "closed", Model: "closed", Label: "idle by design"},
+		},
+		Hold: machineHold{},
+	}
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "machine-section", st); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, w := range []string{"Voice call", "machine-closed", "idle by design", "not loaded — idle outside a window", ">closed<"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("machine section lacks %q", w)
+		}
+	}
+	// The closed card must not render as a failure — "down" is the red
+	// state, and an engine that is idle by design is not one.
+	if strings.Contains(out, ">down<") {
+		t.Error("machine section renders a closed voice card as \"down\"")
+	}
+	if n := strings.Count(out, "loaded model"); n != 1 {
+		t.Errorf("\"loaded model\" appears %d times, want 1 (only the up card)", n)
 	}
 }

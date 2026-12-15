@@ -10,9 +10,10 @@ import (
 
 // Outcome results, as shown on the dashboard's Errors page.
 const (
-	OutcomeResumed  = "resumed"   // fix done, the source job is ready again
-	OutcomeFailed   = "failed"    // fix failed or was skipped, the source job failed
-	OutcomeTimedOut = "timed out" // the wait ran out, the source job failed
+	OutcomeResumed   = "resumed"   // fix done, the source job is ready again
+	OutcomeFailed    = "failed"    // fix failed or was skipped, the source job failed
+	OutcomeTimedOut  = "timed out" // the wait ran out, the source job failed
+	OutcomeEscalated = "escalated" // the fix failed; the next fixer rung took over
 )
 
 // Outcome is how one waiter of a fix job ended.
@@ -52,7 +53,7 @@ func firstLine(s string) string {
 // FixerName is the display name of a fixer driver ("opus" → "Opus").
 func FixerName(driver string) string {
 	if driver == "" {
-		return "Opus"
+		return "Local"
 	}
 	return strings.ToUpper(driver[:1]) + driver[1:]
 }
@@ -83,6 +84,8 @@ func noticeResolved(job, fixID, result, note string) {
 		Notify(fmt.Sprintf("error fixed (%s) — %s resumed", fixID, job))
 	case OutcomeTimedOut:
 		Notify(fmt.Sprintf("error fix %s timed out (%s) — %s failed", fixID, note, job))
+	case OutcomeEscalated:
+		Notify(fmt.Sprintf("error fix %s did not fix it — %s (%s still waits)", fixID, note, job))
 	default:
 		Notify(fmt.Sprintf("error fix %s failed: %s — %s failed", fixID, firstLine(note), job))
 	}

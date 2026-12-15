@@ -67,11 +67,11 @@ func (s *Server) jobVisibleFor(r *http.Request, id string) bool {
 		}
 	}
 	if !found {
-		for _, rec := range s.readRecentJobs(200) {
-			if rec.ID == id {
-				owner, found = rec.Owner, true
-				break
-			}
+		// The same lookup the job page uses, so the owner the scope check
+		// resolves is the owner the page renders. An id older than the
+		// recent tail is still in the history, and still someone's job.
+		if rec, ok := s.historyRecord(id); ok {
+			owner, found = rec.Owner, true
 		}
 	}
 	if !found {

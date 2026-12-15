@@ -15,15 +15,20 @@
          background: var(--bg); color: var(--fg); }
   .topbar { background: var(--card); border-bottom: 1px solid var(--border);
             padding: 12px 24px; display: flex; align-items: center; gap: 16px;
-            position: sticky; top: 0; z-index: 100; }
+            flex-wrap: wrap; position: sticky; top: 0; z-index: 100; }
   .topbar h1 { font-size: 1.1rem; font-weight: 600; }
   .topbar a { color: var(--muted); text-decoration: none; font-size: 0.85rem; }
   .topbar a:hover { color: var(--fg); }
   .spacer { flex: 1; }
+  h1 { font-size: 1.3rem; font-weight: 600; margin-bottom: 10px; }
   .wrap { max-width: 980px; margin: 0 auto; padding: 20px 24px 60px; }
   .hint { color: var(--muted); font-size: 0.82rem; margin-bottom: 16px; line-height: 1.5; }
   .hint code { background: var(--card); border: 1px solid var(--border);
-               border-radius: 4px; padding: 1px 5px; color: var(--fg); }
+               border-radius: 4px; padding: 1px 5px; color: var(--fg);
+               overflow-wrap: anywhere; }
+  /* Long note paths in the table scroll inside the wrapper on a phone
+     instead of pushing the page sideways. */
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
   th { text-align: left; color: var(--muted); font-weight: 500; padding: 6px 10px;
        border-bottom: 1px solid var(--border); }
@@ -36,13 +41,9 @@
 </style>
 </head>
 <body>
-<div class="topbar">
-  <h1>Notes</h1>
-  <div class="spacer"></div>
-  <a href="/">Dashboard</a>
-  <a href="/map">System map</a>
-</div>
+{{template "topnav"}}
 <div class="wrap">
+  <h1>Notes</h1>
   <div class="hint">
     The agent's own notes — the daily conversation log, the shipped/system/asked
     buckets and the audit notes — readable and linkable. A job that says
@@ -54,6 +55,7 @@
   {{ if not .Entries }}
     <div class="empty">No notes found{{ if .Unavail }} (see above){{ end }}.</div>
   {{ else }}
+  <div class="table-wrap">
   <table>
     <tr><th>Note</th><th>Updated</th><th style="text-align:right">Size</th></tr>
     {{ range .Entries }}
@@ -65,6 +67,7 @@
     </tr>
     {{ end }}
   </table>
+  </div>
   {{ if .Truncated }}<div class="hint" style="margin-top:12px">Showing the newest
     {{ len .Entries }} notes; older ones are on disk but not listed.</div>{{ end }}
   {{ end }}

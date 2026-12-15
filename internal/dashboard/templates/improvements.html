@@ -130,6 +130,26 @@
   .empty { color: var(--muted); font-size: 0.9rem; padding: 24px; text-align: center; }
   .msg { font-size: 0.85rem; margin-top: 8px; }
   .msg.err { color: var(--red); }
+  /* Phones: the filter chips and approve/reject buttons are the page's
+     main tap targets — give them thumb-sized padding. */
+  @media (max-width: 640px) {
+    .filters a { padding: 10px 12px; }
+    .btn { padding: 10px 14px; }
+    .actions input[type=text] { min-width: 0; }
+  }
+  .pile-banner {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--yellow);
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin-bottom: 16px;
+    font-size: 0.9rem;
+  }
+  .pile-banner a { color: var(--blue); text-decoration: none; }
+  .pile-banner a:hover { text-decoration: underline; }
+  .age { color: var(--muted); }
+  .age.stale { color: var(--yellow); }
 </style>
 </head>
 <body>
@@ -138,6 +158,12 @@
   <h1>Improvements</h1>
 </div>
 <div class="wrap">
+  {{ if gt .Pending 0 }}
+  <div class="pile-banner">
+    <strong>{{ .Pending }}</strong> proposal{{ if gt .Pending 1 }}s{{ end }} waiting on a decision{{ if .OldestAge }} &middot; oldest <strong>{{ .OldestAge }}</strong>{{ end }}{{ if .LastDecisionTS }} &middot; last decision <span class="ts" data-ts="{{ .LastDecisionTS }}"></span>{{ else }} &middot; <strong>nothing decided yet</strong>{{ end }}
+    &middot; <a href="/improvements?status=proposed">the pile</a>
+  </div>
+  {{ end }}
   <div class="filters">
     <a href="/improvements" class="{{ if eq .Status "" }}active{{ end }}">All</a>
     {{ range .Filters }}
@@ -153,7 +179,7 @@
     <div class="meta">
       {{ .ID }}
       {{ if .Area }} &middot; {{ .Area }}{{ end }}
-      &middot; created <span class="ts" data-ts="{{ .CreatedAt }}"></span>
+      &middot; created <span class="ts" data-ts="{{ .CreatedAt }}"></span>{{ if and (eq .Status "proposed") .Age }} <span class="age{{ if .Stale }} stale{{ end }}">({{ .Age }} waiting)</span>{{ end }}
       {{ if .JobID }} &middot; <a href="/jobs/{{ .JobID }}">job {{ .JobID }}</a>{{ end }}
     </div>
     {{ if .Why }}

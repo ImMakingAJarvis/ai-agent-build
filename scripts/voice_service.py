@@ -2792,6 +2792,20 @@ async def session_preempt(request: Request):
     return JSONResponse(content={"status": "call ended", "reason": reason})
 
 
+@app.post("/voice/session/touch")
+async def session_touch():
+    """Mark the running call as addressed now. The LiveKit page's
+    keepalive: its speech goes browser -> LiveKit -> livekit-agent and never
+    through this session, so without it the idle watchdog would end the
+    call (and swap the brain back) after VOICE_SESSION_IDLE_S of talking.
+    409 when no call is running (the page then stops pinging)."""
+    if not session.in_call():
+        return JSONResponse(status_code=409,
+                            content={"status": "no active call"})
+    session.last_addressed = time.monotonic()
+    return JSONResponse(content={"status": "ok", **session.snapshot()})
+
+
 @app.post("/voice/session/end")
 async def session_end():
     """End the current call now (the window is released in the background)
