@@ -485,6 +485,18 @@ func (s *Store) Dir() string { return s.dir }
 // output.txt) live.
 func (s *Store) JobDir(id string) string { return filepath.Join(s.dir, "jobs", id) }
 
+// ReadySince returns when the job became ready: in files mode that is the
+// mtime of its state.json, the moment the last state write landed (card
+// pgq-8). The window controller (cmd/resourced) uses it instead of stat-ing
+// the store's layout itself, so the answer follows the store's files.
+func (s *Store) ReadySince(id string) (time.Time, error) {
+	fi, err := os.Stat(filepath.Join(s.JobDir(id), "state.json"))
+	if err != nil {
+		return time.Time{}, err
+	}
+	return fi.ModTime(), nil
+}
+
 // writeJSON writes v to path atomically (writeFileAtomic: temp file in the
 // same directory, then rename).
 func writeJSON(path string, v any) error {
