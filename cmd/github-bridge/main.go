@@ -100,16 +100,21 @@ func run(log *slog.Logger) error {
 		// Read body
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			log.Warn("read body", "err", err)
+			log.Warn("read body", "err", err, "remote", r.RemoteAddr)
 			http.Error(w, "read error", http.StatusInternalServerError)
 			return
 		}
 		defer r.Body.Close()
 
+		// delivery (if present) ties a log line to the delivery entry in the
+		// GitHub hooks settings page — useful when a delivery fails.
+		delivery := r.Header.Get("X-GitHub-Delivery")
+		remote := r.RemoteAddr
+
 		// Verify HMAC
 		signature := r.Header.Get("X-Hub-Signature-256")
 		if signature == "" {
-			log.Warn("missing X-Hub-Signature-256")
+			log.Warn("missing X-Hub-Signature-256", "remote", remote, "delivery", delivery)
 			http.Error(w, "missing signature", http.StatusBadRequest)
 			return
 		}
@@ -119,7 +124,7 @@ func run(log *slog.Logger) error {
 		expected := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 
 		if !hmac.Equal([]byte(signature), []byte(expected)) {
-			log.Warn("invalid signature")
+			log.Warn("invalid signature", "remote", remote, "delivery", delivery)
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
@@ -127,7 +132,7 @@ func run(log *slog.Logger) error {
 		// Parse event type
 		eventType := r.Header.Get("X-GitHub-Event")
 		if eventType == "" {
-			log.Warn("missing X-GitHub-Event header")
+			log.Warn("missing X-GitHub-Event header", "remote", remote, "delivery", delivery)
 			http.Error(w, "missing event type", http.StatusBadRequest)
 			return
 		}
@@ -135,7 +140,7 @@ func run(log *slog.Logger) error {
 		// Parse payload (minimal — we just need action for pull_request)
 		var payload map[string]any
 		if err := json.Unmarshal(body, &payload); err != nil {
-			log.Warn("parse payload", "err", err)
+			log.Warn("parse payload", "err", err, "remote", remote, "delivery", delivery)
 			http.Error(w, "parse error", http.StatusBadRequest)
 			return
 		}
@@ -144,10 +149,10 @@ func run(log *slog.Logger) error {
 		routingKey := "github." + eventType
 		err = ch.PublishWithContext(
 			r.Context(),
-			"events",    // exchange
-			routingKey,  // routing key
-			false,       // mandatory
-			false,       // immediate
+			"events",   // exchange
+			routingKey, // routing key
+			false,      // mandatory
+			false,      // immediate
 			amqp.Publishing{
 				ContentType: "application/json",
 				Body:        body,
@@ -155,12 +160,12 @@ func run(log *slog.Logger) error {
 			},
 		)
 		if err != nil {
-			log.Error("publish event", "type", eventType, "err", err)
+			log.Error("publish event", "type", eventType, "err", err, "remote", remote, "delivery", delivery)
 			http.Error(w, "publish error", http.StatusInternalServerError)
 			return
 		}
 
-		log.Info("published event", "type", eventType, "routing_key", routingKey)
+		log.Info("published event", "type", eventType, "routing_key", routingKey, "remote", remote, "delivery", delivery)
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintf(w, "ok\n")
 	})

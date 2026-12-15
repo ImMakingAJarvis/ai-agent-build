@@ -22,7 +22,16 @@ them to the RabbitMQ "events" topic exchange with routing key
 `github.<event_type>`. Downstream consumers filter for what they need:
 `repo-refresh-listener` watches `github.pull_request` with `action=closed`
 and `merged=true` to trigger `jarvis-repo-refresh` when a PR merges into
-main, replacing the unconditional 5-minute timer.
+main.
+
+**Current state (2026-12-14, imp-20261214-62b510):** the webhook has never
+been registered on the repo — the bridge has been running since 2026-12-12
+with zero deliveries while the 5-minute `jarvis-repo-refresh.timer` is the
+only working refresh path. The app token (`ghapp-token`) gets 403 on the
+hooks API, so registration is a **manual step for a human with repo admin**
+(Nathan). The local path (signed POST → verify → publish → listener →
+refresh) is verified with `scripts/verify_github_bridge.sh`; the GitHub →
+bridge leg is unverified until the hook exists and a delivery lands.
 
 The bridge is fire-and-forget: it publishes the event and returns; a broker
 outage is logged but does not block the webhook response (GitHub retries).
@@ -58,22 +67,38 @@ Environment (from `~/.config/jarvis/agent.env`):
 3. Reload systemd: `sudo systemctl daemon-reload`.
 4. Generate secret: `openssl rand -hex 32 > ~/.config/jarvis/github-webhook-secret`
    (chmod 600).
-5. Register webhook on GitHub:
+5. Register webhook on GitHub — **manual, by a human with repo admin**
+   (the app token gets 403 on the hooks API and cannot do this):
    - URL: `https://github.com/ImMakingAJarvis/ai-agent-build/settings/hooks`
    - Payload URL: `http://111.1.2.27:8103/webhook/github`
    - Content type: `application/json`
-   - Secret: the value from the secret file
-   - Events: Pull requests (and any others you want)
+   - Secret: the value from the secret file (never print it into logs or
+     chat — read the file yourself)
+   - Events: Pull requests
+   - After adding: hooks page → Edit → recent deliveries must show a 200
+     from the payload URL. A connection error means 111.1.2.27:8103 is not
+     reachable from the internet (port forward / firewall; the LAN healthz
+     answer is hairpin and proves nothing about inbound).
 6. Enable and start: `sudo systemctl enable --now github-bridge.service`.
 
-The installer script `scripts/install_github_bridge.sh` does all of this.
+The installer script `scripts/install_github_bridge.sh` does everything
+except step 5 (it prints the registration instructions; it never prints
+the secret value).
 
 ## Verify live
 
 - `systemctl status github-bridge` — active (running).
-- `curl http://111.1.2.27:8103/healthz` — returns `ok`.
-- `journalctl -u github-bridge -f` — watch for "published event" lines.
-- Merge a test PR and check the logs show `github.pull_request` events.
+- `curl http://111.1.2.27:8103/healthz` — returns `ok` (hairpin; only
+  proves the service is up, not that GitHub can reach it).
+- `scripts/verify_github_bridge.sh` — end-to-end self-test of the local
+  path with a properly signed synthetic event (bridge → exchange →
+  listener → refresh). Exit 0 = local path verified.
+- `journalctl -u github-bridge -f` — watch for "published event" lines;
+  each now carries `remote` (source IP — github.com deliveries come from
+  GitHub's ranges, scanners do not) and `delivery` (X-GitHub-Delivery,
+  cross-referenceable in the hooks page recent deliveries).
+- Merge a test PR (or replay a delivery) and confirm both the bridge and
+  the listener log it with a real title/repo.
 - RabbitMQ management UI (http://111.1.2.27:15672) → Events exchange →
   check message rates for `github.#` routing keys.
 
