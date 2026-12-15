@@ -14,11 +14,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// UnreachableError is the DSN-parsed-but-server-did-not-answer failure
+// (card jobs-show-list-json): Open pings the pool it just built, and a
+// ping that fails means no command may pretend the database answered.
+// The CLI prints Error() — exactly one stable line, "jobdb: cannot reach
+// postgres at <host:port>" — and exits 1, so a script never sees an
+// empty list where an error belongs. The underlying dial error stays
+// reachable through Unwrap for logs, but is not part of the printed line.
+type UnreachableError struct {
+	Addr string // the host:port that was dialled
+	Err  error  // the ping/dial failure
+}
+
+func (e *UnreachableError) Error() string {
+	return "jobdb: cannot reach postgres at " + e.Addr
+}
+
+func (e *UnreachableError) Unwrap() error { return e.Err }
 
 // sqlStateUndefinedTable is PostgreSQL's "relation does not exist".
 const sqlStateUndefinedTable = "42P01"
@@ -47,7 +67,14 @@ func Open(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	defer cancel()
 	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("jobdb: connect: %w", err)
+		port := cfg.ConnConfig.Port
+		if port == 0 {
+			port = 5432
+		}
+		return nil, &UnreachableError{
+			Addr: net.JoinHostPort(cfg.ConnConfig.Host, strconv.Itoa(int(port))),
+			Err:  err,
+		}
 	}
 	return pool, nil
 }
