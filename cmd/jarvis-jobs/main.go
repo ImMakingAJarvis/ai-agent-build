@@ -946,6 +946,10 @@ func runnerFor(store *agentjob.Store, lane string, worker int) *agentjob.Runner 
 		s.Start()
 		return s.Stop
 	}
+	// jobs.transcript_ref via jobdb (runner-transcript-ref): nil unless the
+	// pg backend is on; the sidecar write/compress failures are logged in
+	// internal/runner and never fail a round (transcript.go).
+	r.SetTranscriptRef = transcriptRefSetter()
 	return r
 }
 
