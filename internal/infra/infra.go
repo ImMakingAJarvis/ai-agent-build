@@ -109,6 +109,22 @@ func PostgresDSN() (string, error) {
 // PostgresDSNFor is PostgresDSN with the application name given
 // explicitly, so a caller (and a test) can name itself.
 func PostgresDSNFor(appName string) (string, error) {
+	return postgresDSN(appName, false)
+}
+
+// PostgresReaderDSN is the same endpoint for the read-only role: the
+// dashboard's stats pages (and anything else that only SELECTs) connect
+// as jarvis_reader (overridable with $JARVIS_PG_READER_USER) with the
+// password from the postgres-reader secret (overridable with
+// $JARVIS_PG_READER_PASSWORD_SECRET). $JARVIS_PG_DSN still wins outright.
+func PostgresReaderDSN() (string, error) {
+	return postgresDSN("jarvis-reader", true)
+}
+
+// postgresDSN builds the DSN. reader=false is the application role from
+// settings (user/secret overridable by env); reader=true is the read-only
+// role with its own fixed defaults.
+func postgresDSN(appName string, reader bool) (string, error) {
 	if dsn := os.Getenv("JARVIS_PG_DSN"); dsn != "" {
 		return dsn, nil
 	}
@@ -120,8 +136,14 @@ func PostgresDSNFor(appName string) (string, error) {
 	if e.Host == "" {
 		return "", fmt.Errorf("postgres: no host configured")
 	}
-	user := envOr("JARVIS_PG_USER", e.User)
-	secretName := envOr("JARVIS_PG_PASSWORD_SECRET", e.PasswordSecret)
+	var user, secretName string
+	if reader {
+		user = envOr("JARVIS_PG_READER_USER", "jarvis_reader")
+		secretName = envOr("JARVIS_PG_READER_PASSWORD_SECRET", "postgres-reader")
+	} else {
+		user = envOr("JARVIS_PG_USER", e.User)
+		secretName = envOr("JARVIS_PG_PASSWORD_SECRET", e.PasswordSecret)
+	}
 	pw, err := secret(secretName)
 	if err != nil {
 		return "", err

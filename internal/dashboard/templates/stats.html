@@ -1,0 +1,67 @@
+{{ define "stats" }}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS Job stats</title>
+<style>
+  :root { --bg:#0d1117; --fg:#c9d1d9; --muted:#8b949e; --border:#30363d; --green:#3fb950; --red:#f85149; --yellow:#d29922; --blue:#58a6ff; --card:#161b22; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; background: var(--bg); color: var(--fg); }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 1.2rem; margin-bottom: 4px; }
+  h2 { font-size: 1rem; margin: 26px 0 2px; }
+  .sub { color: var(--muted); font-size: 0.85rem; margin-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 8px; font-size: 0.82rem; margin-top: 10px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  code { font-size: 0.78rem; color: var(--muted); }
+  .empty { color: var(--muted); padding: 14px 0; font-size: 0.9rem; }
+  .err { color: var(--red); margin: 10px 0; font-size: 0.85rem; }
+  details.sql { margin-top: 8px; }
+  details.sql summary { cursor: pointer; color: var(--muted); font-size: 0.78rem; user-select: none; }
+  details.sql summary:hover { color: var(--blue); }
+  details.sql pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; color: var(--fg);
+                    background: #0d1117; border: 1px solid var(--border); border-radius: 6px;
+                    padding: 8px 10px; margin-top: 6px; overflow: auto; }
+  .doc-link { color: var(--blue); text-decoration: none; font-size: 0.82rem; }
+  .doc-link:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<div class="wrap">
+  <h1>Job stats</h1>
+  <p class="sub">What the agent job queue cost and how long it took, straight from the jobs database
+     (read-only role). Every panel carries the SQL behind it — the same queries run in
+     <code>internal/jobdb/queries/</code> and are documented in
+     <a class="doc-link" href="https://github.com/ImMakingAJarvis/ai-agent-build/blob/main/docs/jobs-database.md">docs/jobs-database.md</a>.</p>
+
+  {{range $p := .Panels}}
+  <h2>{{$p.Title}}</h2>
+  <p class="sub">{{$p.Sub}}</p>
+  {{if $p.Err}}<p class="err">{{$p.Err}}</p>{{end}}
+  {{if $p.Rows}}
+  <table>
+    <tr>{{range $i, $h := $p.Headers}}<th{{if $h.Num}} class="num"{{end}}>{{$h.Name}}</th>{{end}}</tr>
+    {{range $row := $p.Rows}}
+    <tr>{{range $j, $c := $row}}<td{{if (index $p.Headers $j).Num}} class="num"{{end}}>{{$c}}</td>{{end}}</tr>
+    {{end}}
+  </table>
+  {{else if not $p.Err}}
+  <p class="empty">No rows in this window.</p>
+  {{end}}
+  {{if .SQL}}
+  <details class="sql">
+    <summary>SQL</summary>
+    <pre>{{.SQL}}</pre>
+  </details>
+  {{end}}
+  {{end}}
+</div>
+</body>
+</html>
+{{ end }}
