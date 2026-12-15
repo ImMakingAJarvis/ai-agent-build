@@ -34,9 +34,11 @@ One process rather than one service per plugin because the durable
 `plugin.<id>` queues hold events through the few seconds a restart takes, and
 because a plugin is a few hundred lines — not a deployment.
 
-The registry (`internal/plugins.All()`) is empty until the first plugin card
-(plg-6) lands, so the service ships and answers its HTTP surface before any
-plugin exists.
+The registry (`internal/plugins.All()`) shipped empty (plg-5) and now
+holds the first plugins — echo, weekly-audit, review-settle and
+message-board (plg-6, plg-10, plg-11, plg-15) — each with its own spec,
+`specs/plugin-<id>.md`. The service still ships and answers its HTTP
+surface even with an empty registry.
 
 ## Interfaces
 
