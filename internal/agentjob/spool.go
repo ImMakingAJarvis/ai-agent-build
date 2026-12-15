@@ -60,6 +60,8 @@ var (
 // True for:
 //   - errors pgconn.SafeToRetry recognises,
 //   - errors implementing net.Error with Timeout() or Temporary() true,
+//   - failed dials (*net.OpError with Op "dial": connection refused,
+//     no route, DNS),
 //   - SQLSTATE class 08 (connection exception) and code 57P01 (admin
 //     shutdown).
 //
@@ -87,6 +89,16 @@ func classify(err error) bool {
 	// set it on some platforms.
 	var ne net.Error
 	if errors.As(err, &ne) && (ne.Timeout() || ne.Temporary()) {
+		return true
+	}
+	// A failed dial (connection refused, no route, DNS) reaches us as
+	// *net.OpError{Op:"dial"} inside pgconn's connect errors — and
+	// pgconn.SafeToRetry does not see it: pgx v5.13's *ConnectError has
+	// no SafeToRetry method, so a dead database would classify as a hard
+	// error and the retry window would never run. A failed dial never
+	// sent data to the server: it is always safe to retry.
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
 		return true
 	}
 	var pgErr *pgconn.PgError
