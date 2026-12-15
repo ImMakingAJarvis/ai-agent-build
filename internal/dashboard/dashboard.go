@@ -711,6 +711,10 @@ func (s *Server) routes() http.Handler {
 	// the body against the model registry, saves and returns it.
 	mux.Handle("GET /api/settings", s.requireOwner(s.handleSettingsGet))
 	mux.Handle("PUT /api/settings", s.requireOwner(s.handleSettingsPut))
+	// Settings sections API (uix-3): GET lists the core sections with their
+	// current values, PUT updates one section's keys.
+	mux.Handle("GET /api/settings/sections", s.requireOwner(s.handleSettingsSectionsGet))
+	mux.Handle("PUT /api/settings/sections/{id}", s.requireOwner(s.handleSettingsSectionPut))
 	// The settings page (pf-2): the plan-flow defaults form, whose Save
 	// posts to PUT /api/settings above.
 	mux.Handle("GET /settings", s.requireOwner(s.handleSettingsPage))

@@ -250,26 +250,29 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   plan-flow defaults `<dataDir>/settings.json` — the `internal/settings`
   package defaults when the file is missing; `PUT` validates the body
   against the model registry, saves and returns the saved document, 400
-  with the validation error otherwise). The plan upload (pf-5) reads
-  these defaults: `default_planner` (empty → the settings default) is the
-  plan job's planworker `model_id`, and `planner_effort` is both its
-  planworker effort and the job's `ReasoningEffort` (pf-3). The executor
-  policy (pf-4) reads them too; the job store is the truth, Plane is
-  never consulted. The error queue keys
-  (eq-1) are `error_fixer` (default `qwen4-35b-a3b`, the local brain —
-  the fixer ladder's bottom rung),
-  `error_wait_minutes` (default 120, 5-1440) and `error_queue_enabled`
-  (default true); keys a `PUT` omits keep their defaults. `gpu_priority` (pf-7) is the
-  ordered tenant list `[{name, locked}]`, index 0 highest; `Validate`
-  requires each of the six names once and `game` first (400 otherwise).
-  `users` (mu-8) is the per-user override map
-  `{<id>: {priority?, can_preempt_gpu?}}` (`internal/users.UserOverride`);
-  override ids need not exist in users.json — the two stores are
-  independent, and only an empty id is rejected. The /settings form posts
-  the map for every rendered row: `priority` only when its input is
-  non-empty (empty = no override), `can_preempt_gpu` always (an unchecked
-  box is a deliberate "no"; clearing it again needs a hand edit of
-  settings.json).
+  with the validation error otherwise). `/api/settings/sections` (uix-3:
+  `GET` lists the core settings sections with their current values, the
+  group headings, and the model dropdown options; `PUT
+  /api/settings/sections/{id}` updates one section's keys, validating
+  and merging only that section's keys into the settings file). The plan
+  upload (pf-5) reads these defaults: `default_planner` (empty → the
+  settings default) is the plan job's planworker `model_id`, and
+  `planner_effort` is both its planworker effort and the job's
+  `ReasoningEffort` (pf-3). The executor policy (pf-4) reads them too;
+  the job store is the truth, Plane is never consulted. The error queue
+  keys (eq-1) are `error_fixer` (default `qwen4-35b-a3b`, the local brain
+  — the fixer ladder's bottom rung), `error_wait_minutes` (default 120,
+  5-1440) and `error_queue_enabled` (default true); keys a `PUT` omits
+  keep their defaults. `gpu_priority` (pf-7) is the ordered tenant list
+  `[{name, locked}]`, index 0 highest; `Validate` requires each of the
+  six names once and `game` first (400 otherwise). `users` (mu-8) is the
+  per-user override map `{<id>: {priority?, can_preempt_gpu?}}`
+  (`internal/users.UserOverride`); override ids need not exist in
+  users.json — the two stores are independent, and only an empty id is
+  rejected. The /settings form posts the map for every rendered row:
+  `priority` only when its input is non-empty (empty = no override),
+  `can_preempt_gpu` always (an unchecked box is a deliberate "no";
+  clearing it again needs a hand edit of settings.json).
 
 ## Configuration
 
