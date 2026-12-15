@@ -2,12 +2,17 @@ package agentjob
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
 // contMD is a continuation.md the test writes the way a yielding round
@@ -341,4 +346,211 @@ func TestClaudeSessionFile(t *testing.T) {
 	if got := claudeSessionFile("/home/agent/ai-agent-build", "abc"); got != want {
 		t.Errorf("claudeSessionFile = %q, want %q", got, want)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// plg-8 — agent.<job>.<state> lifecycle events from the round runner.
+// ---------------------------------------------------------------------------
+
+// eventRecorder is the fake publisher Runner.Events takes: it records every
+// event in the order they were published (interleaved with "work" marks the
+// agent command leaves in the same log) and fails every publish when err is
+// set.
+type eventRecorder struct {
+	mu     sync.Mutex
+	order  []string
+	events []queue.Event
+	err    error
+}
+
+func (f *eventRecorder) publish(_ context.Context, e queue.Event) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.order = append(f.order, "event:"+e.State)
+	f.events = append(f.events, e)
+	return f.err
+}
+
+// mark records a non-event step (the agent command starting) in the same
+// ordered log, so a test can prove started came before the work.
+func (f *eventRecorder) mark(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.order = append(f.order, s)
+}
+
+// states returns the published event states, in order.
+func (f *eventRecorder) states() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, e := range f.events {
+		out = append(out, e.State)
+	}
+	return out
+}
+
+// eventRunner is runner() with the event seam wired: the agent command marks
+// the log before it starts, so the order of started/work/terminal is one
+// slice.
+func eventRunner(t *testing.T, s *Store, f *eventRecorder, script string) *Runner {
+	t.Helper()
+	h, err := queue.NewHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	return &Runner{
+		Store: s, History: h, Events: f.publish,
+		Command:     func(string, string, string) *exec.Cmd { f.mark("work"); return exec.Command("sh", "-c", script) },
+		PRLookup:    func(string) string { return "" },
+		Brief:       func(string) string { return "RULES" },
+		StackStatus: func() string { return "" },
+	}
+}
+
+// TestRoundPublishesAgentEvents: a round publishes agent.<job>.started
+// before the agent command runs and the state it settles on after it —
+// done, failed or yielded — every one of them an agent event whose subject
+// is the job id sanitised for the routing key while JobID and the payload
+// keep the real id (the id under test contains dots).
+func TestRoundPublishesAgentEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		script   string
+		terminal string
+		runErr   bool
+	}{
+		{"done", `echo working`, "done", false},
+		{"failed", `echo broken; exit 3`, "failed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+			s := newStore(t)
+			const id = "chat-1797.287.312" // dots: illegal in a routing-key segment
+			ingest(t, s, Spec{ID: id, Title: "T", Instructions: "do it", Branch: "phase-1-x"})
+			f := &eventRecorder{}
+			r := eventRunner(t, s, f, tc.script)
+			_, err := r.Run(context.Background(), id, "r1", "local", "")
+			if (err != nil) != tc.runErr {
+				t.Fatalf("Run err = %v, want error: %v", err, tc.runErr)
+			}
+
+			if got, want := f.order, []string{"event:started", "work", "event:" + tc.terminal}; !reflect.DeepEqual(got, want) {
+				t.Errorf("order = %v, want %v", got, want)
+			}
+			for _, e := range f.events {
+				if e.Kind != queue.AgentKind {
+					t.Errorf("event kind = %q, want %q", e.Kind, queue.AgentKind)
+				}
+				if e.Subject != "chat-1797_287_312" {
+					t.Errorf("subject = %q, want the dots replaced", e.Subject)
+				}
+				if e.JobID != id {
+					t.Errorf("JobID = %q, want the real id %q", e.JobID, id)
+				}
+				if got := e.Data["job_id"]; got != id {
+					t.Errorf("Data[job_id] = %v, want the real id %q", got, id)
+				}
+				if got := e.Data["branch"]; got != "phase-1-x" {
+					t.Errorf("Data[branch] = %v, want phase-1-x", got)
+				}
+				if e.Data["driver"] != "local" {
+					t.Errorf("Data[driver] = %v, want local", e.Data["driver"])
+				}
+				if e.Data["model"] == nil || e.Data["model"] == "" {
+					t.Error("Data[model] is empty")
+				}
+			}
+			if got := f.events[1].RoutingKey(); got != "agent.chat-1797_287_312."+tc.terminal {
+				t.Errorf("routing key = %q", got)
+			}
+		})
+	}
+}
+
+// TestRoundPublishesYielded: a round that yields leaves the job waiting, so
+// its terminal event is yielded, not done — even though the command exited 0.
+func TestRoundPublishesYielded(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	const id = "y1"
+	ingest(t, s, Spec{ID: id, Title: "Y", Instructions: "wait for results"})
+	f := &eventRecorder{}
+	r := eventRunner(t, s, f, `echo ok`)
+	r.Command = func(string, string, string) *exec.Cmd {
+		f.mark("work")
+		if err := s.Yield(id, []string{"w1"}, time.Now().Add(time.Hour), "parked"); err != nil {
+			t.Errorf("yield: %v", err)
+		}
+		return exec.Command("sh", "-c", `echo ok`)
+	}
+	j, err := r.Run(context.Background(), id, "r1", "local", "")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if j.Status != Waiting {
+		t.Fatalf("status = %q, want waiting", j.Status)
+	}
+	if got, want := f.states(), []string{"started", "yielded"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("states = %v, want %v", got, want)
+	}
+}
+
+// TestPublishErrorDoesNotChangeTheRound: a publisher that fails (broker down,
+// confirm never acked) logs and carries on — the round's error and its
+// settled status are exactly what they would have been.
+func TestPublishErrorDoesNotChangeTheRound(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		script  string
+		wantErr bool
+		status  string
+	}{
+		{"done", `echo working`, false, Done},
+		{"failed", `exit 3`, true, Failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+			s := newStore(t)
+			ingest(t, s, Spec{ID: "e1", Title: "E", Instructions: "do it"})
+			f := &eventRecorder{err: errors.New("broker down")}
+			r := eventRunner(t, s, f, tc.script)
+			j, err := r.Run(context.Background(), "e1", "r1", "local", "")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Run err = %v, want error: %v", err, tc.wantErr)
+			}
+			if j.Status != tc.status {
+				t.Errorf("status = %q, want %q", j.Status, tc.status)
+			}
+			// Both publishes were still attempted, and the round's own work
+			// (the transcript) landed either way.
+			if got, want := f.states(), []string{"started", agentEventState(tc.status)}; !reflect.DeepEqual(got, want) {
+				t.Errorf("states = %v, want %v", got, want)
+			}
+			if _, err := os.Stat(filepath.Join(s.JobDir("e1"), "transcript.txt")); err != nil {
+				t.Errorf("transcript: %v", err)
+			}
+		})
+	}
+}
+
+// TestAgentEventState: only the three round outcomes name an event.
+func TestAgentEventState(t *testing.T) {
+	for status, want := range map[string]string{
+		Done: "done", Failed: "failed", Waiting: "yielded",
+		Running: "", Ready: "", Paused: "", Parked: "", Claimed: "",
+	} {
+		if got := agentEventState(status); got != want {
+			t.Errorf("agentEventState(%q) = %q, want %q", status, got, want)
+		}
+	}
+}
+
+// TestPublishAgentEventWithoutEvents: an unwired runner (Events nil) is a
+// no-op, not a panic — the default for every caller that has not wired a
+// broker yet.
+func TestPublishAgentEventWithoutEvents(t *testing.T) {
+	r := &Runner{}
+	r.publishAgentEvent(Job{Spec: Spec{ID: "a.b"}}, "done", "")
 }

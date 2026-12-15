@@ -90,6 +90,15 @@ marker and wait for the others to drain.
 - Signal files in `~/.config/jarvis/`: `restart-signal`, pause/stop;
   inhibit file `/var/lib/jarvis/agent-run.disabled`.
 - `agent-run-restart [--now]` — restart now if idle, else after the round.
+- **Outbound events** (plg-8): a round publishes `agent.<job>.started` when
+  it begins and `agent.<job>.<done|failed|yielded>` on the status it
+  settles on, on the `events` exchange (`queue.AgentEvent`, published with
+  `Conn.PublishEventConfirmed`, 5 s). The routing-key job segment is the
+  id with `.` → `_`; `job_id`, `driver`, `model`, `epic`, `branch` and
+  `worktree` ride in the payload. A round that ends paused, parked or
+  requeued publishes nothing. The publisher is `Runner.Events`
+  (`agentjob.ConnEvents(conn)` wires it); unwired, nothing is published,
+  and a publish error logs one line and never fails the round.
 
 ## Configuration
 
