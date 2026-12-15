@@ -44,11 +44,31 @@ type JobRecord struct {
 	Owner string `json:"owner,omitempty"`
 }
 
+// RunSink mirrors the job lifecycle into a second store (the job_runs
+// table, card pgq-11). History calls Start once when a job begins and
+// Finish once when it ends (completed, failed or denied), each with the
+// record as written to the jsonl. A sink never blocks the loop: its
+// errors are its own to log — the interface returns nothing, and a
+// panicking sink is recovered here so one bad row cannot kill a worker.
+type RunSink interface {
+	Start(rec JobRecord)
+	Finish(rec JobRecord)
+}
+
 // History records job lifecycle events to a JSONL file.
 type History struct {
-	mu   sync.Mutex
-	file *os.File
-	dir  string
+	mu      sync.Mutex
+	file    *os.File
+	dir     string
+	runSink RunSink
+}
+
+// SetRunSink installs the secondary sink (pgq-11). nil clears it; the
+// jsonl stays the primary record either way.
+func (h *History) SetRunSink(s RunSink) {
+	h.mu.Lock()
+	h.runSink = s
+	h.mu.Unlock()
 }
 
 // NewHistory opens (or creates) a JSONL file for job records.
@@ -98,6 +118,7 @@ func (h *History) Start(msg Message, model string, useLocal bool, queue string) 
 		Status:    "running",
 	}
 	h.write(rec)
+	h.callSink("start", func(s RunSink) { s.Start(rec) })
 	return &rec
 }
 
@@ -108,9 +129,11 @@ func (h *History) Complete(rec *JobRecord) {
 	start, _ := time.Parse(time.RFC3339, rec.StartedAt)
 	rec.Duration = time.Since(start).Round(time.Millisecond).String()
 	rec.Status = "completed"
+	snap := *rec
 	h.mu.Unlock()
-	h.write(*rec)
+	h.write(snap)
 	log.Printf("history: job %s completed in %s (model=%s)", rec.ID, rec.Duration, rec.Model)
+	h.callSink("finish", func(s RunSink) { s.Finish(snap) })
 }
 
 // Fail records that a job failed.
@@ -123,9 +146,11 @@ func (h *History) Fail(rec *JobRecord, err error) {
 	if err != nil {
 		rec.Error = err.Error()
 	}
+	snap := *rec
 	h.mu.Unlock()
-	h.write(*rec)
+	h.write(snap)
 	log.Printf("history: job %s failed after %s: %v", rec.ID, rec.Duration, err)
+	h.callSink("finish", func(s RunSink) { s.Finish(snap) })
 }
 
 // Denied records that a job was blocked by the approval gate due to cost.
@@ -137,9 +162,29 @@ func (h *History) Denied(rec *JobRecord, estimatedCost float64) {
 	rec.Status = "denied"
 	rec.EstimatedCost = estimatedCost
 	rec.Error = "estimated cost exceeds threshold"
+	snap := *rec
 	h.mu.Unlock()
-	h.write(*rec)
+	h.write(snap)
 	log.Printf("history: job %s denied (estimated cost=$%.4f)", rec.ID, estimatedCost)
+	h.callSink("finish", func(s RunSink) { s.Finish(snap) })
+}
+
+// callSink runs the sink (if any) after the jsonl write. The sink errors
+// are logged inside the sink itself; a panic here is recovered and logged
+// so a broken secondary store can never take the worker down with it.
+func (h *History) callSink(op string, fn func(RunSink)) {
+	h.mu.Lock()
+	sink := h.runSink
+	h.mu.Unlock()
+	if sink == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("history: run sink %s panicked: %v", op, r)
+		}
+	}()
+	fn(sink)
 }
 
 func (h *History) write(rec JobRecord) {

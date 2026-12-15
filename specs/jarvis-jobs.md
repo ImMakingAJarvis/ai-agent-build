@@ -446,6 +446,32 @@ inserting outbox rows — pgx carries one query per connection at a time,
 so a write on an open result set fails "conn busy" (found in test,
 pgq-9).
 
+## Runs ledger (pgq-11)
+
+The job lifecycle is mirrored into `job_runs` beside the jsonl, through a
+`queue.RunSink` seam on `queue.History` (`SetRunSink`): `Start`,
+`Complete`, `Fail` and `Denied` call the sink after the jsonl write, with
+the record as written. The sink never fails a job — its errors are logged
+inside `internal/jobdb/runs.go` (`RunSink`, `NewRunSink(pool)` /
+`NewRunSinkFunc(lazy)`), and a panicking sink is recovered by History.
+
+- `Start` inserts the attempt row: `attempt` = 1 + the rows already
+  recorded for the job id, `worker` from `JARVIS_WORKER_ID`, `node` from
+  `JARVIS_NODE` (default `box`), `pool` from the record's queue (driver as
+  fallback), `source` `round` for agent rounds (`Kind` agent / source
+  `agent-run`) and `text` for the worker's text jobs. `(job_id,
+  started_at)` is unique, so a redelivered Start is a no-op.
+- `Finish` updates the row by `(job_id, started_at)`: `finished_at`,
+  `outcome` (the record's status), `duration_ms` (finished − started from
+  the record's own timestamps), tokens, `est_cost_usd`/`cost_usd`, `kwh`,
+  `power_cost_usd` and `error` capped at 2000 runes.
+
+Wired wherever a History is made and the store's mode is not `files`:
+`agentjob.RunSinkFor(store)` (nil in files mode) is installed by
+`cmd/worker/main.go` and by `runnerFor` in `cmd/jarvis-jobs/main.go`. The
+lazy sink resolves the store's pool per operation, so a database that is
+down at start comes back with the next job — no restart.
+
 ## Failure modes
 
 - `jobdb: schema N, need M: run jarvis-jobs db migrate` — a process started

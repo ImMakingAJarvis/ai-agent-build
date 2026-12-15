@@ -11,6 +11,7 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/infra"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
 // The store's backend mode (plan-jobs-db, pgq-9): which store the runner
@@ -85,6 +86,19 @@ func (s *Store) wantsDB() bool {
 		return true
 	}
 	return false
+}
+
+// RunSinkFor returns the job_runs sink for the store's mode (card
+// pgq-11): nil in files mode — the jsonl is the whole story there — and
+// otherwise a jobdb sink on the store's lazily connected pool, so the
+// sink needs no connection of its own and a database that is down at
+// start comes back with the next job. History owns the error handling:
+// the sink logs and never fails the job.
+func RunSinkFor(s *Store) queue.RunSink {
+	if !s.wantsDB() {
+		return nil
+	}
+	return jobdb.NewRunSinkFunc(s.db)
 }
 
 // dbConnTimeout bounds the lazy dial: a Postgres that does not answer must

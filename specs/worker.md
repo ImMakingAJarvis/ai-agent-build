@@ -106,6 +106,11 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
 - Job history and metrics; agentjob store entries for ingested jobs;
   plan output (`tasks.json`, `plan.md`) per plan job.
+- Outside the store's `files` mode, the job lifecycle is also mirrored
+  into Postgres `job_runs` (the runs ledger, pgq-11): one attempt row at
+  start (`JARVIS_WORKER_ID`/`JARVIS_NODE` name the worker), outcome,
+  duration, tokens and costs at finish. Mirror failures are logged and
+  never fail a job.
 
 ## Deploy
 

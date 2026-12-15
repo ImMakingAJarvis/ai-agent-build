@@ -184,6 +184,14 @@ func run() error {
 		return fmt.Errorf("job store: %w", err)
 	}
 
+	// Runs ledger (pgq-11): outside files mode the job lifecycle is also
+	// mirrored into job_runs (attempt rows at start, outcome/costs at
+	// finish). Files mode leaves the sink nil — jsonl only.
+	if sink := agentjob.RunSinkFor(jobStore); sink != nil {
+		history.SetRunSink(sink)
+		log.Printf("worker: job_runs sink enabled (store mode=%s)", jobStore.Mode())
+	}
+
 	errReporter := errq.NewReporter(jobStore)
 
 	// Plan worker (B2): plan_epic jobs are dispatched here to the planner
