@@ -41,15 +41,24 @@ into memory.
 ## Interfaces
 
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
-- `jarvis-jobs mcp-token add|list|revoke` — manage MCP (Model Context Protocol)
-  tokens for the MCP server (card jmc-5). `add <caller> <owner|agent|reader>`
-  generates a 32-byte hex token, stores its SHA256 in
-  `~/.config/jarvis/mcp-tokens.json` (0600), and prints the token once with a
-  warning that it is not shown again. `list` shows callers, roles and creation
-  times (never the hashes). `revoke <caller>` removes all tokens for that
-  caller. The token store is read by the MCP server to authenticate requests;
-  each request carries a bearer token, which is hashed and looked up in
-  constant time.
+- `jarvis-jobs mcp-token add|list|revoke` (card cli-mcp-token) — manage the
+  MCP (Model Context Protocol) bearer tokens the dashboard's `/mcp` server
+  authenticates with. All three read/write the store at `jobops.TokensPath()`:
+  `$JOBOPS_TOKENS` when set, else `~/.config/jarvis/mcp-tokens.json`.
+  - `add <caller> <reader|agent|owner>` — the role must be exactly one of
+    `reader`, `agent`, `owner`; anything else prints a usage line and exits 2.
+    Generates a 32-byte random token (hex, 64 chars), stores only its SHA256
+    in the file (0600, written atomically), and prints the raw token on its
+    own line — exactly once, never stored — then the line
+    `store it now; it is not shown again`, then the caller and role.
+  - `list` — one line per record: caller, role and created time. Never prints
+    a hash and never prints a raw token (they are not recoverable from the
+    store anyway).
+  - `revoke <caller>` — removes every token for that caller and prints how
+    many entries were removed; 0 is not an error.
+  The MCP server looks each request's bearer token up by constant-time SHA256
+  comparison (`Tokens.Lookup`); the raw token exists only in the caller's
+  hands.
 - Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
   sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
   [status]` filters by owner and prints OWNER as the row's third field
@@ -102,14 +111,20 @@ into memory.
   job id, so a retry re-files the same jobs.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
-- `jarvis-jobs audit [n]` — show the last `n` entries of the job operations
-  audit log (`<dataDir>/jobops-audit.jsonl`, JSONL, 0600). The audit log is
-  written by `internal/jobops` (card jmc-1): every attempted write operation
-  (queue, add, requeue, skip, hold, release, stop, message) is recorded with
-  the caller identity, role, operation, job ID, arguments, success/failure,
-  and error message. Refusals (forbidden operations) are audited too — they
-  are the ones worth reading back. `ReadAudit` returns entries newest first
-  when `n > 0`.
+- `jarvis-jobs audit [n]` — show the last `n` entries of the NoBrakes
+  nightly-gate audit log (`<dataDir>/nobrakes/audit.jsonl`, JSONL).
+- The job operations audit log (`internal/jobops`, card jmc-3) is a separate
+  file: `jobops.AuditPath()` — `$JOBOPS_AUDIT` when set, else
+  `<dataDir>/jobops-audit.jsonl` (JSONL, 0600). `jobops.FileAudit(path)`
+  appends one JSON line per entry and is wired into `jobops.Ops.Audit`:
+  every attempted write operation (add, requeue, skip, hold, release, stop,
+  message) is recorded with the caller identity, role, operation, job ID,
+  arguments, success/failure and error message; refusals (forbidden
+  operations) are audited too — they are the ones worth reading back. Reads
+  are not audited. `jobops.ReadAudit(path, n)` returns the last `n` entries,
+  newest first. The dashboard's MCP server builds its `Ops` with
+  `FileAudit(jobops.AuditPath())` (cards jmc-5/jmc-6); no CLI subcommand
+  writes this log today.
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
   (driver `loop`, status claimed or running) is signalled through
   loopd's `POST /v1/tasks/<id>/cancel` with `{"then": stop|pause|restart}`
@@ -123,6 +138,14 @@ into memory.
 
 - `JARVIS_DATA_DIR` (default `~/.local/share/jarvis`), `JARVIS_CONF`,
   `JARVIS_REDIS`, `RABBITMQ_URL`.
+- `JOBOPS_TOKENS` — the MCP bearer token store path used by
+  `jarvis-jobs mcp-token add|list|revoke` and read by the dashboard's
+  `/mcp` server (`jobops.TokensPath()`; default
+  `~/.config/jarvis/mcp-tokens.json`, `jobops.DefaultTokenPath()`). The
+  dashboard compose service sets it and mounts the file read-only
+  (card jmc-5).
+- `JOBOPS_AUDIT` — the job operations audit log path
+  (`jobops.AuditPath()`; default `<dataDir>/jobops-audit.jsonl`).
 - `JARVIS_USERS_FILE` and `SETTINGS_FILE` (mu-8) — the users store and
   the settings document the fair-order lookup reads; defaults
   `<data dir>/users.json` and `<data dir>/settings.json`. A load failure
@@ -160,6 +183,11 @@ into memory.
   first mutation), state.json,
   transcript.txt, continuation.md/json, results.json, wake.json.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
+- `~/.config/jarvis/mcp-tokens.json` (or `$JOBOPS_TOKENS`) — the MCP token
+  store: `{"tokens":[{"sha256","caller","role","created"}]}`, mode 0600,
+  written atomically; only SHA256 hashes, never raw tokens.
+- `<dataDir>/jobops-audit.jsonl` (or `$JOBOPS_AUDIT`) — the jobops
+  operations audit log, JSONL, 0600 (see Interfaces).
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
   (1..6, default 1) is the parallel-loop count for the cloud lane;
   `local_workers` (card lw-4, default 1, clamped 1..build slots) is the

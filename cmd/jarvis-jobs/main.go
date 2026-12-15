@@ -1650,12 +1650,12 @@ func cmdMCPToken(args []string) error {
 	subcmd := args[0]
 	args = args[1:]
 
-	tokenPath := jobops.DefaultTokenPath()
+	tokenPath := jobops.TokensPath()
 
 	switch subcmd {
 	case "add":
 		if len(args) != 2 {
-			die("usage: jarvis-jobs mcp-token add <caller> <owner|agent|reader>")
+			die("usage: jarvis-jobs mcp-token add <caller> <reader|agent|owner>")
 		}
 		caller := args[0]
 		roleStr := args[1]
@@ -1668,14 +1668,17 @@ func cmdMCPToken(args []string) error {
 		case "reader":
 			role = jobops.RoleReader
 		default:
-			die("bad role %q: must be owner, agent, or reader", roleStr)
+			die("usage: jarvis-jobs mcp-token add <caller> <reader|agent|owner>; bad role %q", roleStr)
 		}
 		token, err := jobops.AddToken(tokenPath, caller, role)
 		if err != nil {
 			return err
 		}
+		// The raw token is printed exactly once and never stored: the store
+		// keeps only its SHA256.
 		fmt.Println(token)
 		fmt.Println("store it now; it is not shown again")
+		fmt.Printf("caller: %s role: %s\n", caller, role)
 	case "list":
 		tokens, err := jobops.LoadTokens(tokenPath)
 		if err != nil {
@@ -1698,11 +1701,8 @@ func cmdMCPToken(args []string) error {
 		if err != nil {
 			return err
 		}
-		if removed == 0 {
-			fmt.Printf("no tokens for caller %q\n", caller)
-		} else {
-			fmt.Printf("revoked %d token(s) for %q\n", removed, caller)
-		}
+		// 0 is not an error: revoking an unknown caller is a no-op.
+		fmt.Printf("revoked %d token(s) for %q\n", removed, caller)
 	default:
 		die("unknown mcp-token subcommand %q: must be add, list, or revoke", subcmd)
 	}
