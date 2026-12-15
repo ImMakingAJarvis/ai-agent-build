@@ -6,6 +6,7 @@ package plugins
 import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugin"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugins/echo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugins/messageboard"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugins/reviewsettle"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugins/weeklyaudit"
 )
@@ -16,5 +17,6 @@ func All() []plugin.Plugin {
 		echo.New(),
 		weeklyaudit.New(),
 		reviewsettle.New(),
+		messageboard.New(),
 	}
 }
