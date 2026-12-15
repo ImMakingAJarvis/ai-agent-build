@@ -162,3 +162,8 @@ specs/dashboard.md:users
 specs/jarvis-jobs.md:users
 specs/jarvis-users.md:users
 specs/resourced.md:users
+
+# added 2026-12-15: cli-mcp-token — the acceptance test mints a token for
+# caller "nathan-mac" (the job's own scenario; prose/fixture, not a runtime
+# consumer of the users fact).
+cmd/jarvis-jobs/mcp_token_test.go:users

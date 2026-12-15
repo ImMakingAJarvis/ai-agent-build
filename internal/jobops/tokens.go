@@ -163,3 +163,13 @@ func DefaultTokenPath() string {
 	}
 	return filepath.Join(home, ".config", "jarvis", "mcp-tokens.json")
 }
+
+// TokensPath returns the path of the MCP token store: $JOBOPS_TOKENS when
+// set (the dashboard compose service and tests use the override), otherwise
+// DefaultTokenPath.
+func TokensPath() string {
+	if p := os.Getenv("JOBOPS_TOKENS"); p != "" {
+		return p
+	}
+	return DefaultTokenPath()
+}

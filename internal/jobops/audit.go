@@ -90,6 +90,15 @@ func DefaultAuditPath() string {
 	return filepath.Join(agentjob.DataDir(), "jobops-audit.jsonl")
 }
 
+// AuditPath returns the path of the job operations audit log: $JOBOPS_AUDIT
+// when set, otherwise DefaultAuditPath.
+func AuditPath() string {
+	if p := os.Getenv("JOBOPS_AUDIT"); p != "" {
+		return p
+	}
+	return DefaultAuditPath()
+}
+
 // AuditEntry is a convenience constructor for an audit entry with the current
 // time and a caller identity. It is meant for the MCP server and CLI to call
 // after an operation completes.
