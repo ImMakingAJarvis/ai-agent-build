@@ -39,6 +39,17 @@ type Record struct {
 	SettledAt string `json:"settled_at,omitempty"`
 	// SettledBy names what settled the record ("merge").
 	SettledBy string `json:"settled_by,omitempty"`
+	// Mode is the review mode the record was last reviewed in ("bot" for
+	// the read-only review bot, empty for the interactive review).
+	Mode string `json:"mode,omitempty"`
+	// LastVerdict is the verdict of the last bot review posted
+	// (approve, changes_requested or comment).
+	LastVerdict string `json:"last_verdict,omitempty"`
+	// LastReviewedSHA is the commit the last bot review was posted
+	// against; a later push makes the review stale.
+	LastReviewedSHA string `json:"last_reviewed_sha,omitempty"`
+	// LastReviewID is the GitHub id of the last review the bot posted.
+	LastReviewID int64 `json:"last_review_id,omitempty"`
 }
 
 // DefaultDir is where review records live on this machine.
