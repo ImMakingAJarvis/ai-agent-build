@@ -39,7 +39,9 @@ It is opt-in — `DefaultEnabled: false` — until Nathan switches it on at
 
 - **Listens on** `github.pull_request` and `github.pull_request_review`
   (the routing keys github-bridge publishes), parsed by
-  `internal/githubevent.Parse`.
+  `internal/githubevent.Parse`, and on `sched.hourly.tick` — the tick
+  `cmd/sched-tick` publishes on every hour boundary, which carries no
+  pull_request payload and goes straight to the reconcile (rvb-7).
 - **Requests a review** through `reviewrequest.Service.RequestReviewMode`
   — the same call `!review` makes — always in mode `bot` (rvb-5).
 - **Queues a fix job** (`rvfix-<pr>-r<round>`, class build, priority
@@ -48,6 +50,10 @@ It is opt-in — `DefaultEnabled: false` — until Nathan switches it on at
   at the review round cap, and once per head when the bot approves.
 - Reads the job queue read-only (`agentjob.Store.List`) to find the job
   that wrote a branch.
+- **Lists open PRs** (`ghreview.Client.ListOpenPRs`) on the hourly tick,
+  with an installation token minted by `internal/ghapp` for the review
+  App, and asks for the review of every PR that passes the event path's
+  filters (`reviewrequest.RequestReviewMode(..., "bot")`).
 
 ## Configuration
 
@@ -61,6 +67,8 @@ Plugin settings (`/settings`, from the manifest):
 | `dm_chat_id` | string | (empty) | reserved: the DM target; empty means the host's owner DM |
 | `bot_login` | string | `jarvis-review-bot[bot]` | the login the review App posts as; a review from anyone else is skipped `not-bot` |
 | `fix_driver` | enum | `same` | who fixes a PR after changes are requested: the driver that wrote it (`same`), or always `local` |
+| `authors` | string list | `Nathan219`, `thisappismakingajarvis[bot]` | logins the hourly reconcile reviews; an empty list lets any author through |
+| `require_label` | string | (empty) | the hourly reconcile only reviews a PR carrying this label; empty means no label is needed |
 
 Read from the environment and the tree, not from `/settings`:
 
@@ -70,6 +78,42 @@ Read from the environment and the tree, not from `/settings`:
   `<data>/plugins/review-bot` and the review records
   `<data>/review/pr-<n>.json` (`reviewstate.DefaultDir()`).
 - `REVIEW_CONFIG` — overrides the review config path (tests).
+- `REVIEW_APP_CONF` — the review App's conf directory
+  (`env` with `GHAPP_ID`/`GHAPP_ORG`, `key.pem`, `token.cache`), read on
+  the hourly tick. Empty means `~/.config/ghapp-review`; the plugin
+  never falls back to the main App's `~/.config/ghapp`.
+
+### The hourly reconcile (rvb-7)
+
+On `sched.hourly.tick`, while the plugin is enabled:
+
+1. For every repo in `repos`: mint the review App's token
+   (`ghapp.LoadConfig($REVIEW_APP_CONF).Token`) and list that repo's
+   open PRs (`ghreview.ListOpenPRs`, first page, up to 100).
+2. Filter with the event path's gates, read from the settings: not a
+   draft, not a fork, the author in `authors`, the `require_label` label
+   when it is set (`repos` is the list walked, so the repo gate is the
+   loop itself).
+3. Load the PR's review record and skip it when it is **settled**, when
+   `Rounds >= max_rounds`, when `LastReviewedSHA == HeadSHA` (already
+   reviewed at this head), or when the last verdict was
+   `changes_requested` and this round's `rvfix-<pr>-r<round>` job is not
+   done — the author is still working.
+4. Otherwise `RequestReviewMode(..., "bot")` and write the
+   `reviewed-<pr>` marker, so a webhook that arrives later at the same
+   head skips `already reviewed` instead of asking twice. A request that
+   dedupes (`jobID` empty and not held) is logged `dup` and does not
+   count against the daily cap.
+5. Log one line per tick:
+   `review-bot: reconcile: <n> open, <m> requested, <k> skipped`, where
+   `k = n - m`. Every PR that did not get a request also logs one
+   `review-bot: reconcile skip` line with its reason (`draft`, `fork`,
+   `author`, `label`, `settled`, `round cap`, `already reviewed`,
+   `author-working`, `tick cap`, `daily cap reached`, `dup`).
+
+At most **3 requests per tick** (`MaxReconcileRequests`), and never
+past `max_reviews_per_day` for the UTC day: turning the bot on with a
+backlog must not flood the reviewers. The rest wait for the next hour.
 
 ## Data
 
@@ -85,8 +129,11 @@ Marker files under `<data>/plugins/review-bot` (all one line, mode
 - `count-<yyyy-mm-dd>` — review requests made that UTC day.
 
 State it reads: `reviewstate.Record` (`Rounds`, `LastVerdict`,
-`LastReviewID`) and the job queue (the author job's `Spec.Branch` and
-`Spec.Driver`, and the fix job's status).
+`LastReviewID`, `LastReviewedSHA`, `SettledAt`) and the job queue (the
+author job's `Spec.Branch` and `Spec.Driver`, and the fix job's status).
+
+The reconcile writes the same `reviewed-<pr>` marker the event path
+does, and bumps the same `count-<yyyy-mm-dd>` daily counter.
 
 ## Deploy
 
@@ -97,12 +144,35 @@ plugind`); the registry entry and the manifest are re-read on start.
 Until `plugind` exists on main (plg-5, PR #589) and the switch is on at
 `/settings`, nothing runs.
 
+When `plugind` is written, its compose service needs the review App's
+conf so the reconcile can mint a token (rvb-7):
+
+```yaml
+    volumes:
+      - ${HOME}/.config/ghapp-review:/config/ghapp-review:ro
+    environment:
+      REVIEW_APP_CONF: /config/ghapp-review
+```
+
+`plugind` has no compose entry yet, so rvb-7 could not add these lines;
+the plugin reads `$REVIEW_APP_CONF` and falls back to
+`~/.config/ghapp-review` (the host's own default), which is the same
+directory the mount would point at.
+
 ## Verify live
 
 - `go test ./internal/plugins/reviewbot/` — the filters, the fix job
   (driver `same` and `local`, one job per round), `not-bot`, the
   synchronize gate (`author-working` until the fix job is done), the
   approval DM once per head.
+- `go test ./internal/plugins/reviewbot/ -run Reconcile` — the hourly
+  reconcile against an httptest GitHub listing: five PRs (one draft, one
+  fork, one already reviewed at its head) ask for two, six eligible ask
+  for the tick cap of three, and every record gate skips with its reason.
+- On the box, on the hour: the `plugind` log carries one
+  `review-bot: reconcile: <n> open, <m> requested, <k> skipped` line per
+  tick, and `GHAPP_CONF=~/.config/ghapp-review ghapp-token` still prints
+  a token starting `ghs_` (the App Nathan installed).
 - On the box, with the plugin enabled: open a ready PR in the
   allow-listed repo and watch the `plugind` log for
   `review-bot: requested`; a review the bot posts with
@@ -130,3 +200,14 @@ End-to-end on a throwaway PR is rvb-9.
 - **The plugin host is down**: nothing happens — no review is requested
   and no fix job queues. The five-minute check (`review-sweep`) still
   settles records it already knows about.
+- **The review App's conf is missing or its key is revoked**
+  (`$REVIEW_APP_CONF` unset, no `env`, no `key.pem`): the tick's listing
+  fails, the plugin returns an error and the host retries the delivery;
+  no PR is reviewed by the reconcile. The event path is unaffected — it
+  needs no token. The error names the conf directory.
+- **GitHub rate-limits the listing** (403): the same path — an error for
+  the host to retry, and the `review-bot: reconcile: …` line is not
+  written for that tick.
+- **A PR's event was missed and the reconcile finds it**: the request
+  goes out an hour later than it should have. That is the point of the
+  tick, not a failure; the summary line shows how many it caught.
