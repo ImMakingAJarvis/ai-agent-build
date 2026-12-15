@@ -88,7 +88,7 @@ bridge and the listener together.
 - `systemctl is-enabled repo-refresh-listener` — disabled; deploys do
   not depend on it (check
   `systemctl list-timers jarvis-repo-refresh.timer` instead).
-- `journalctl -u repo-refresh-listener -f` — watch for "merge detected"
+- `journalctl -u repo-refresh-listener -f` — watch for "merges detected"
   lines when a PR merges.
 - RabbitMQ management UI (http://111.1.2.27:15672) → Queues →
   `repo-refresh-github` → check message rates and consumer count.
