@@ -45,6 +45,11 @@ depends_on:
     jarvis-mq caps
     jarvis-mq call echo --input msg=ok      # round trip through cap-echo
 
+The e2e gates (`scripts/e2e-cap-echo.sh`, `scripts/e2e-event-flow.sh`)
+create their stand-in jobs with `-tags e2e`, read status through
+`jarvis-jobs show -json` and clean up with `jarvis-jobs purge <id>`
+(card pgq-21) — never `rm -rf` of a job folder.
+
 ## Failure modes
 
 - Flags after the subject were swallowed into it (fixed 2026-11-13).

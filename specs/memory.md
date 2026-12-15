@@ -43,6 +43,14 @@ other writer rather than to avoid it.
 ## Configuration
 
 - `MEMORY_HOST`, `MEMORY_PORT`. Code from `/opt/jarvis-memory` (ro).
+- Job indexing (card pgq-21) goes through `scripts/jobsdb.py`, the shared
+  read seam: files mode reads `<dataDir>/jobs/<id>/{job,state}.json` as
+  today (two docs per job, so `/stats` counts are unchanged); db modes read
+  through the CLI or psycopg as `jarvis_reader` (password from the mounted
+  secrets store, CA from `<dataDir>/tls/jarvis-ca.crt` — the dataDir mount
+  carries both). psycopg is lazy-imported; the image carries
+  `psycopg[binary]`. A job-store read failure logs a warning and indexes
+  zero job docs — the rest of the reindex still runs.
 - Write-path constants live at the top of the script, not in the env:
   `BUSY_TIMEOUT_MS` (15 s — how long sqlite waits for the lock),
   `WRITE_RETRIES` / `RETRY_BACKOFF_S` (the retry ladder on top of that).
@@ -67,7 +75,8 @@ other writer rather than to avoid it.
 
 ## Deploy
 
-Copy `scripts/memory_service.py` to `/opt/jarvis-memory`, update
+Copy `scripts/memory_service.py` **and `scripts/jobsdb.py`** (same
+directory — the service imports it) to `/opt/jarvis-memory`, update
 `DEPLOYED_FROM`, then
 
     docker compose restart memory memory-reindex

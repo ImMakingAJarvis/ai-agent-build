@@ -35,7 +35,9 @@ and the think fallback is paused (`think-paused` flag).
   which keeps `IMPROVE_FLOOR` (default 2) improve jobs ready from the repo
   backlog plus the live backlog. When the backlog is exhausted it enqueues
   an `improve-refill-<YYYYMMDD>-<n>` job — repeatable, gated only on no
-  `improve-refill-*` job being active (not one per day any more).
+  `improve-refill-*` job being active (not one per day any more). All
+  store reads (dedupe, active counts, refill numbering) go through
+  `scripts/jobsdb.py` (card pgq-21), so they work in files and db modes.
 - `jarvis-improve` CLI: `add`, `list`, `show`, `approve`, `reject`,
   `schedule`. Approve records the decision and queues the planning job
   `improveplan-<proposal-id>` (class build, tags improve,plan); the first

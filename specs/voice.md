@@ -163,12 +163,21 @@ the voice-call session state machine (docs/voice-call.md).
 
 - Code is bind-mounted from the pinned deploy point `/opt/jarvis-voice`
   (`DEPLOYED_FROM` marker). Whisper models from `~/.cache/huggingface` (ro).
+- The worker-busy signal (card pgq-21) is read through
+  `scripts/jobsdb.py`: files mode walks the jobs mount (`status: running`),
+  db modes go through the CLI or psycopg as `jarvis_reader` — for which the
+  container also mounts `<dataDir>/settings` (backend mode), the single
+  `postgres-reader` secret file and `<dataDir>/tls` (CA), all ro. psycopg
+  is lazy-imported; the image carries `psycopg[binary]`.
 
 ## Deploy
 
 Copy the service code to `/opt/jarvis-voice`, update `DEPLOYED_FROM`, then
 
     docker compose build voice && docker compose up -d voice
+
+Copy `scripts/jobsdb.py` next to `voice_service.py` in the same deploy
+point (the service imports it from its own directory).
 
 The image needs ffmpeg (webm/opus decode and resampling), sphn (the Moshi
 bridge's opus codec), websockets (the /api/chat client) and livekit-api

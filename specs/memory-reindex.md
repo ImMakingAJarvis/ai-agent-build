@@ -18,7 +18,10 @@ depends_on:
 
 A shell loop in the memory image: wait 3 minutes after start, then run
 `memory_service.py --reindex` every 15 minutes. Replaced the
-`jarvis-memory-reindex.timer` host unit (now legacy, disabled).
+`jarvis-memory-reindex.timer` host unit (now legacy, disabled). The
+reindex pass reads jobs through `scripts/jobsdb.py` (card pgq-21) — the
+same deploy point and image as the memory service, so a jobsdb change
+ships with both.
 
 ## Interfaces
 

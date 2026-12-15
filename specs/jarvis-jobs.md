@@ -5,7 +5,7 @@ summary: The file-based job queue agent-run pulls from — add, next, run, yield
 group: agent
 kind: cli
 status: active
-binaries: [cmd/jarvis-jobs, cmd/jarvis-migrate, scripts/jarvis-notes, scripts/test-pg]
+binaries: [cmd/jarvis-jobs, cmd/jarvis-migrate, scripts/jarvis-notes, scripts/test-pg, scripts/jobsdb.py]
 ports: ["— (files under ~/.local/share/jarvis)"]
 docs: [docs/agent-jobs.md, docs/event-driven.md, docs/agent-notes.md]
 depends_on:
@@ -101,6 +101,15 @@ into memory.
   machine-readable reads: the whole Job document as JSON, and one Job per
   line in List order (the status and `-owner` filters apply as they do to
   the human rows; the `# N jobs:` tally does not ride along).
+- `purge [-force] <id>` (card pgq-21) — deletes a job: in db modes the
+  `jobs` row, its `job_files` and `job_outbox` rows, and the mirror folder,
+  after appending one `purged` event to `job_events` (no FK — the ledger
+  outlives the job); in files mode just the folder. Without `-force` only
+  jobs tagged `e2e` may be purged — the e2e gates used to `rm -rf` their
+  stand-in job folders; purge keeps the ledger honest and makes an
+  accidental purge of a real job impossible. `scripts/jobsdb.py` is the
+  read seam its Python callers use (files / CLI / psycopg backends by
+  mode); bash callers read through `show -json` + jq.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims

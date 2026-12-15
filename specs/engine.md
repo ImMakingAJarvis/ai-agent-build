@@ -109,8 +109,10 @@ The swap runs `scripts/engine_cutover` (gated, verified, auto-rollback):
 
     setsid nohup scripts/engine_cutover <JOB_ID> &
 
-It waits until the round that launched it is over, the brain is idle
-(no established connections to :11434) and no swap window is open, then
+It waits until the round that launched it is over (the round's status is
+read through `jarvis-jobs show -json` + jq, card pgq-21, so the gate works
+in every job-store backend mode), the brain is idle (no established
+connections to :11434) and no swap window is open, then
 stops the old container, starts Strata (`docker run`, container name
 `jarvis-engine`), verifies `/v1/models` and `/v1/messages` live and rolls
 back to the old llama.cpp spec on any failure. Log:

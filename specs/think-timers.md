@@ -44,7 +44,9 @@ switch and how to resume.
 
 ## Data
 
-- Think notes and backlog as described in docs/idle-work.md.
+- Think notes and backlog as described in docs/idle-work.md. The top-up
+  counts active think jobs and the digest decides "since the marker"
+  through `scripts/jobsdb.py` (card pgq-21) — files and db modes alike.
 - The 08:00 digest DM: a done/failed head (the failed line links the queue
   dashboard), up to 8 notes as numbered markdown links to
   `http://111.1.2.27:8080/notes/ideas/<file>` (LAN address only), an

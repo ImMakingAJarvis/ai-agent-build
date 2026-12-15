@@ -47,13 +47,15 @@ CLI (`/usr/local/bin/jarvis-worktree`):
 Weekly sweep (`/usr/local/bin/jarvis-worktree-prune`, unit
 `jarvis-worktree-prune.service` on `jarvis-worktree-prune.timer`,
 Sun 04:30, Persistent): releases a tree only when **all** gates pass —
-the instance-id matches a job in `~/.local/share/jarvis/jobs/<id>/state.json`,
-that job's status is `done` or `failed`, the tree (and its git admin dir)
-is idle longer than `OLDER_THAN_H` (default 48h), and the tree is clean.
-Everything else is kept, one log line per decision to the journal, plus a
-`sweep done: released=… kept=… no-job-state=… dirty-kept=… errors=…`
-summary. Env overrides: `REPOS_ROOT`, `TREES_ROOT`, `JOBS_DIR`,
-`OLDER_THAN_H`, `DRY=1` (name what would go, delete nothing). Sandboxed
+the instance-id matches a job in the store (card pgq-21: read through
+`jarvis-jobs show -json <id>`, so files and db modes both work; the CLI
+honours `JARVIS_DATA_DIR`), that job's status is `done` or `failed`, the
+tree (and its git admin dir) is idle longer than `OLDER_THAN_H` (default
+48h), and the tree is clean. Everything else is kept, one log line per
+decision to the journal, plus a `sweep done: released=… kept=…
+no-job-state=… dirty-kept=… errors=…` summary. Env overrides:
+`REPOS_ROOT`, `TREES_ROOT`, `JARVIS_DATA_DIR`, `OLDER_THAN_H`,
+`DRY=1` (name what would go, delete nothing). Sandboxed
 test: `bash scripts/test_worktree_prune.sh` (builds a throwaway store
 under mktemp; never touches /var/lib/jarvis).
 
