@@ -74,22 +74,27 @@ type Plugin struct {
 	// at the cap the bot stops waking the author and DMs the owner.
 	// Nil: the config is loaded per delivery.
 	maxRoundsFn func() int
+	// gh builds the GitHub client the hourly reconcile lists open PRs
+	// through (rvb-7). Nil: reviewAppClient, which mints the review
+	// App's token from $REVIEW_APP_CONF.
+	gh ghFactory
 }
 
 // New returns the review-bot plugin instance.
 func New() *Plugin { return &Plugin{} }
 
-// Manifest declares the trigger: it listens on github.pull_request and
-// github.pull_request_review, off by default (the opt-in switch is
-// Nathan's), and carries the repo allow-list, the reviewer, the daily
-// cap, the DM chat id, the review bot's login and who fixes a PR after
-// changes are requested.
+// Manifest declares the trigger: it listens on github.pull_request,
+// github.pull_request_review and the hourly tick (rvb-7, the reconcile
+// that catches a PR whose event was missed), off by default (the opt-in
+// switch is Nathan's), and carries the repo allow-list, the reviewer,
+// the daily cap, the DM chat id, the review bot's login, who fixes a PR
+// after changes are requested, the authors and the required label.
 func (*Plugin) Manifest() plugin.Manifest {
 	return plugin.Manifest{
 		ID:      ID,
 		Name:    "Review bot",
 		Summary: "opt-in trigger: ready PRs in the allow-listed repos request a review, capped per day",
-		Listens: []string{githubevent.KeyPullRequest, githubevent.KeyPullRequestReview},
+		Listens: []string{githubevent.KeyPullRequest, githubevent.KeyPullRequestReview, HourlyRoutingKey},
 		Settings: []plugin.Field{
 			{
 				Key:   "repos",
@@ -138,6 +143,22 @@ func (*Plugin) Manifest() plugin.Manifest {
 				Default: "same",
 				Options: []string{"same", "local"},
 			},
+			{
+				Key:   "authors",
+				Label: "Authors",
+				Help:  "logins the hourly reconcile reviews; an empty list reviews any author",
+				Type:  plugin.TypeStrings,
+				Default: []string{
+					"Nathan219",
+					"thisappismakingajarvis[bot]",
+				},
+			},
+			{
+				Key:   "require_label",
+				Label: "Required label",
+				Help:  "the hourly reconcile only reviews a PR carrying this label; empty means no label is needed",
+				Type:  plugin.TypeString,
+			},
 		},
 		DefaultEnabled: false,
 		Concurrency:    plugin.DefaultConcurrency,
@@ -154,6 +175,11 @@ var _ plugin.Plugin = (*Plugin)(nil)
 // dead-letters it — a request that never landed is worth seeing.
 func (p *Plugin) Handle(ctx context.Context, d plugin.Delivery, env plugin.Env) error {
 	log := env.Log()
+	// The hourly tick is the other trigger (rvb-7): it carries no
+	// pull_request payload, so it is dispatched before the parser.
+	if d.RoutingKey == HourlyRoutingKey {
+		return p.reconcile(ctx, env)
+	}
 	pr, err := githubevent.Parse(d.RoutingKey, d.Body)
 	if err != nil {
 		skip(log, d, 0, "not a pull request event", err)
@@ -377,14 +403,21 @@ func (p *Plugin) nextRoundReady(env plugin.Env, pr githubevent.PR) (ok bool, rea
 	if err != nil {
 		return false, "", fmt.Errorf("review-bot: read review record for PR %d: %w", pr.Number, err)
 	}
+	ok, reason = p.roundReady(env, pr.Number, rec)
+	return ok, reason, nil
+}
+
+// roundReady is nextRoundReady's half that only needs the record, for
+// callers that already hold it (the hourly reconcile, rvb-7).
+func (p *Plugin) roundReady(env plugin.Env, prNumber int, rec reviewstate.Record) (ok bool, reason string) {
 	if rec.LastVerdict != "changes_requested" {
-		return true, "", nil
+		return true, ""
 	}
-	job, err := env.Job(FixJobID(pr.Number, rec.Rounds))
+	job, err := env.Job(FixJobID(prNumber, rec.Rounds))
 	if err != nil || job.Status != agentjob.Done {
-		return false, "author-working", nil
+		return false, "author-working"
 	}
-	return true, "", nil
+	return true, ""
 }
 
 // dmOnce DMs the owner once per marker file: the message goes out only
