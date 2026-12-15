@@ -95,7 +95,12 @@ Then the window controller carries it (no brain required):
    FIRST (below), then opens the watchdog window, stops the brain
    container, waits for the VRAM to clear,
    `docker compose up -d art bench` (no-ops if already up), waits for
-   the art model to load, then flips the whole ready batch to `igpu`
+   the art model to load — `/health` counts as loaded only with
+   `loaded:true` AND `status:"ok"` AND no non-empty `error` (the
+   2026-12-10 incident reported success on a CUDA-OOM-dead pipeline);
+   a pipeline that never comes up healthy aborts the OUT and notifies,
+   it is never reported as a successful window — then flips the whole
+   ready batch to `igpu`
    at priority 1000 (band bookkeeping — the driver label is vestigial
    for photo jobs, which run as code) and notifies Discord.
 6. The photo jobs run one by one as code (the `jarvis-photo` executor —

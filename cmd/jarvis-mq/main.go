@@ -220,6 +220,8 @@ event flags:
   --source S                source tag (default jarvis-mq)
   --job-id J                job id (defaults to the agent.<job-id> subject)
   --data k=v                event data key (repeatable)
+  --body B                  event body JSON (replaces --data; for replaying recorded payloads)
+  --body-file F             read event body JSON from file (takes precedence over --body)
 tail flags:
   -n N                      stop after N events (0 = follow until Ctrl-C)
 
@@ -1021,6 +1023,8 @@ func runEvent(args []string) error {
 	jobID := fs.String("job-id", "", "job id (defaults to the agent.<job-id> subject)")
 	data := &payloadFlag{}
 	fs.Var(data, "data", "event data key (repeatable)")
+	body := fs.String("body", "", "event body JSON (replaces --data; for replaying recorded payloads)")
+	bodyFile := fs.String("body-file", "", "read event body JSON from this file (takes precedence over --body)")
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return fmt.Errorf("the routing key is the first argument: jarvis-mq event <routing-key> [flags]")
 	}
@@ -1034,11 +1038,79 @@ func runEvent(args []string) error {
 	if err != nil {
 		return err
 	}
-	switch kind {
-	case queue.JobKind, queue.AgentKind, queue.WindowKind, queue.LeaseKind:
-	default:
-		return fmt.Errorf("unknown event kind %q (want job, agent, window or lease)", kind)
+	// Validate kind against all defined constants
+	validKinds := []string{
+		queue.JobKind, queue.AgentKind, queue.WindowKind, queue.LeaseKind,
+		queue.WorkerKind, queue.SchedKind, queue.StreamKind,
+		queue.PluginKind, queue.BoardKind, queue.GitHubKind,
 	}
+	kindValid := false
+	for _, k := range validKinds {
+		if kind == k {
+			kindValid = true
+			break
+		}
+	}
+	if !kindValid {
+		return fmt.Errorf("unknown event kind %q (want %s)", kind, strings.Join(validKinds, ", "))
+	}
+
+	// If body or body-file is provided, parse it as the complete event body
+	if *bodyFile != "" || *body != "" {
+		var bodyJSON []byte
+		var err error
+		if *bodyFile != "" {
+			bodyJSON, err = os.ReadFile(*bodyFile)
+			if err != nil {
+				return fmt.Errorf("read body file %s: %w", *bodyFile, err)
+			}
+		} else {
+			bodyJSON = []byte(*body)
+		}
+
+		var e queue.Event
+		if err := json.Unmarshal(bodyJSON, &e); err != nil {
+			return fmt.Errorf("parse event body JSON: %w", err)
+		}
+
+		// Override kind/subject/state from routing key if not in body
+		if e.Kind == "" {
+			e.Kind = kind
+		}
+		if e.Subject == "" {
+			e.Subject = subject
+		}
+		if e.State == "" {
+			e.State = state
+		}
+		if e.Source == "" {
+			e.Source = *source
+		}
+		if e.JobID == "" && *jobID != "" {
+			e.JobID = *jobID
+		}
+		if e.JobID == "" && kind == queue.AgentKind {
+			e.JobID = subject
+		}
+
+		conn, err := newConn()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		p, err := queue.NewEventPublisher(conn, e.Source)
+		if err != nil {
+			return err
+		}
+		defer p.Close()
+		if err := p.Publish(context.Background(), e); err != nil {
+			return err
+		}
+		fmt.Printf("event published: %s (source=%s)\n", e.RoutingKey(), e.Source)
+		return nil
+	}
+
+	// Normal path: build event from flags
 	e := queue.Event{Kind: kind, Subject: subject, State: state, Source: *source}
 	if *jobID != "" {
 		e.JobID = *jobID

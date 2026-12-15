@@ -28,7 +28,8 @@ func daemonHandler(d *chat.Discord, deps *botDeps, u users.User) func(chat.Incom
 	voice := deps.voice
 	return func(in chat.Incoming) {
 		// mu-5: stamp the owner from the bound record. Empty resolves to
-		// nathan, so a pre-mu-5 caller leaves this unset harmlessly.
+		// the default owner, so a pre-mu-5 caller leaves this unset
+		// harmlessly.
 		in.Owner = users.Resolve(u.ID)
 		in.OwnerRole = u.Role
 
