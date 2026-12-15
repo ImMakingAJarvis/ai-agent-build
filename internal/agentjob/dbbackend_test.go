@@ -164,7 +164,7 @@ func dbbSetup(t *testing.T) *Store {
 		job := Job{Spec: sd.sp, State: sd.st}
 		row := jobdb.JobRow{
 			ID: sd.id, Spec: specB, State: stateB,
-			Pool: "default", Grp: sd.sp.Epic, Affinity: affinityFromJob(job),
+			Pool: "default", Grp: sd.sp.Epic, Affinity: AffinityForJob(job),
 		}
 		if err := jobdb.UpsertJob(ctx, pool, row); err != nil {
 			t.Fatalf("upsert %s: %v", sd.id, err)
