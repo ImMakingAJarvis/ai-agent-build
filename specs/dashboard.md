@@ -31,6 +31,8 @@ depends_on:
     why: "lease and window state on the machine panel"
   - to: kshadow
     why: "Kafka shadow tile: kshadow's state file + management API + Kafka scan"
+  - to: postgres
+    why: "the five job-store pages (/ledger, /jobs/{id}/timeline, /history, /nodes, /stats) read the job store through a dedicated jarvis_reader pool (JARVIS_JOBSDB_DSN); optional — unset DSN renders a notice, not an error"
 ---
 
 ## Purpose
@@ -114,7 +116,21 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   wait / last decision, per-card age, stale flag past 48 h), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
-  2026-12-09).
+  2026-12-09), and the five **job-store pages** (plan-jobs-db:
+  `/ledger` — recent `job_events` joined to their jobs, `?limit=`
+  clamped 1..200, default 50; `/jobs/{id}/timeline` — one job's full
+  event chain, oldest first; `/history?job=<id>` — every attempt at a
+  job with outcome, duration and cost; `/nodes` — workers with
+  `last_seen` and lease state, `?alive=` threshold, default
+  "90 seconds"; `/stats?window=1h|6h|24h|7d|30d` — counts by state and
+  pool plus run-duration and cost percentiles, default 24h). They read
+  the job store's Postgres through a second pool that connects as the
+  read-only `jarvis_reader` role (`JARVIS_JOBSDB_DSN`, 5 s statement
+  timeout, max 4 conns); every panel shows the exact embedded SQL
+  (`internal/jobdb/queries`) in a `<details>` toggle above it, and
+  timestamps go to the client as RFC3339 and render in the viewer's
+  zone via moment.js — never server-formatted. Unset DSN (or a failed
+  connect at start) renders the pages 200 with a notice, not an error.
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
   Benchmarks, Map, Secrets, Users, Improvements, Notes, Errors, Kafka, Settings;
@@ -294,7 +310,11 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `JARVIS_REDIS`,
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
-  `RESOURCED_URL`, `JARVIS_CONF`, and optionally `BENCH_ARTIFACTS_DIR`
+  `RESOURCED_URL`, `JARVIS_CONF`,
+  `JARVIS_JOBSDB_DSN` (the read-only job-store pool for the five
+  job-store pages — `user=jarvis_reader`, SELECT-only, 5 s
+  `statement_timeout`; unset means those pages render a notice), and
+  optionally `BENCH_ARTIFACTS_DIR`
   (the bench-worker artifact root the live half of `/benchmarks` scans;
   default `$HOME/.local/share/jarvis/artifacts`, matching `BW_OUT_DIR`);
   `env_file: agent.env` **and `dashboard.env`**;
@@ -393,6 +413,13 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/api/cloud-workers
     curl -s http://111.1.2.27:8080/api/map | head -c 200
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
+    # the five job-store pages (plan-jobs-db): 200 each, and each carries
+    # its SQL toggle — or the not-configured notice when JARVIS_JOBSDB_DSN
+    # is unset on the box (then the grep -c is 0, which is still a pass)
+    for p in /ledger /history /nodes /stats; do
+      curl -s -o /dev/null -w "$p %{http_code}\n" "http://111.1.2.27:8080$p"
+    done
+    curl -s http://111.1.2.27:8080/stats | grep -c '<details' || true
     # the notes pages, and that a section anchor exists in the rendered file
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
     # the Errors page (eq-4): 200, "Open (N)" heading, nav link present
