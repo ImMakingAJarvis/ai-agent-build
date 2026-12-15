@@ -29,8 +29,9 @@ only from there, and hands the old..new range to `jarvis-deploy-apply`
 
 This timer is the deploy cadence (Nathan, 2026-12-14): one run deploys
 everything merged since the last run, so a burst of merges is built and
-restarted once. `repo-refresh-listener` can trigger a run early on a merge
-event, but it is disabled (2026-12-14).
+restarted once. `repo-refresh-listener` can trigger a run early, once per batch
+of merge events, but it is disabled until GitHub can reach the box
+(2026-12-14).
 
 ## Interfaces
 
