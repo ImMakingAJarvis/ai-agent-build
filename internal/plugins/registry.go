@@ -6,11 +6,13 @@ package plugins
 import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugin"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugins/echo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugins/reviewbot"
 )
 
 // All returns every registered plugin, in the order plugind starts them.
 func All() []plugin.Plugin {
 	return []plugin.Plugin{
 		echo.New(),
+		reviewbot.New(),
 	}
 }
