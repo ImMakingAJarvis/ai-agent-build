@@ -24,11 +24,13 @@ depends_on:
 `internal/agentjob` is the agent's job queue: one directory per job with
 `job.json` (spec) and `state.json` (status). `jarvis-jobs` is its CLI and
 the round runner: it builds the round prompt and runs the driver. Run
-order is grouped by epic (plan pq-2): the picker serves the group
-served least recently first, keeps at most `per_epic_parallel` (default
-2) of a group's jobs in flight, and within a group runs band
-(fix → build → background, re-orderable) → priority → age; priority
-still wins across groups. Jobs skipped for a down resource back off
+order is owner first, then epic (mu-8 × plan pq-2): within a band
+(fix → build → background, re-orderable) the picker serves the owner
+whose turn it is (least recently served), then inside that owner's work
+the epic group by effective priority (job priority + the owner's
+per-user bump) and least-recently-served; it keeps at most
+`per_epic_parallel` (default 2) of an epic's jobs in flight, and within a
+group runs priority → age. Jobs skipped for a down resource back off
 (`not_before`, 5m doubling to 30m). Photo-tagged jobs run as code
 (`jarvis-photo`), not as a model round. `next` holds think-tagged jobs while any job is stalled in
 `waiting` past its wake deadline (`Store.StalledWaiting`) — the loop
@@ -64,6 +66,23 @@ into memory.
   ("all build slots are leased") leaves the job ready. `run -lane local
   -worker <n>` is the sidecar's round; `list running` shows each
   round's `[slot N, M round(s) at start]`.
+- `jarvis-jobs plan-deliver --job <plan job id> --tasks tasks.json`
+  [--registry config/models.yaml] [--prompts prompts] [--keep-executor]
+  [--dry-run] — files a finished plan's TaskList JSON into the store with
+  the same `planworker.Deliverer` cmd/worker uses, for the plan jobs the
+  worker does not serve (a local-driver plan, or cards filed by hand from
+  a plan document). It reads the plan job's instructions back out of the
+  store (epic record, board, trigger), validates the list against
+  `prompts/task.schema.json`, ingests one job per task as
+  `<plan job id>-t<n>` (deps mapped to sibling job ids, the task's
+  executor, its acceptance check, the epic record as parent and root),
+  then publishes one `task.submitted` loop event per task — which
+  `internal/planesync` mirrors into the board. It writes to Plane directly
+  never (pf-5). `--keep-executor` keeps each card's `executor_model` as
+  written; without it the default `ExecutorPolicy` overrides it the way
+  the worker does. `--dry-run` validates and prints the jobs it would
+  file, touching neither the store nor the queue. Ingest is idempotent by
+  job id, so a retry re-files the same jobs.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
@@ -79,6 +98,11 @@ into memory.
 
 - `JARVIS_DATA_DIR` (default `~/.local/share/jarvis`), `JARVIS_CONF`,
   `JARVIS_REDIS`, `RABBITMQ_URL`.
+- `JARVIS_USERS_FILE` and `SETTINGS_FILE` (mu-8) — the users store and
+  the settings document the fair-order lookup reads; defaults
+  `<data dir>/users.json` and `<data dir>/settings.json`. A load failure
+  of either never fails `List`: the order falls back to a uniform bump of
+  0 (the pre-mu-8 order).
 - `JARVIS_USER` — the identity this CLI runs as (mu-3); the owner a job
   added without `-owner` gets. Empty/unset: owner is `nathan`.
 - `LOOPD_URL` (default `http://127.0.0.1:9110`), `LOOPD_TOKEN_FILE` —
@@ -86,7 +110,9 @@ into memory.
   to loopd's cancel endpoint, with the bearer token read from that file
   when set (card ELR-114).
 - Round env it sets: `JARVIS_JOB_ID`, `JARVIS_REPLY_QUEUE`, `JARVIS_MODEL`,
-  plus the driver's own env (must not be dropped — PR #191). For the `igpu`
+  `JARVIS_USER` (the job's owner, resolved — mu-5; `jarvis-discord` in the
+  round routes through that user's own bot), plus the driver's own env
+  (must not be dropped — PR #191). For the `igpu`
   driver specifically: `ENGINE_URL` (the iGPU, :11435),
   `LOCAL_MODEL=jarvis-igpu`, `LOCAL_CONTEXT_TOKENS=32768`,
   `CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384`, and
@@ -105,6 +131,12 @@ into memory.
   (`gate_fails` +1, the next prompt starts with the failed check); the
   `MaxGateFails` (2nd) failure fails it. No runnable check or no worktree:
   not run. Every round's prompt lists the commands (ACCEPTANCE GATE).
+- Plan worker runs are never picked by the agent lanes
+  (`agentjob.PlanWorkerOwned`): jobs tagged `plan-worker` (dashboard plan
+  uploads) or whose instructions are a planworker.Job JSON with a
+  `plan_epic`/`replan_epic` trigger. jarvis-worker runs them off the plan
+  queue; `next` skips them so a plan is never run twice. The task jobs
+  the planner files from them are picked normally.
 
 ## Data
 
@@ -127,6 +159,14 @@ into memory.
   parallel cap (default 2; a missing or invalid file answers the
   default). Both are store-owned (plan pq-2), separate from the
   dashboard's `<dataDir>/settings.json`.
+- `settings/owners_served.json` — last claim time per owner (the owner
+  round-robin clock, written by the same claims as `served.json`;
+  mu-8 × pq-2).
+- `settings.json` (the dashboard's settings document, mu-8) — a `users`
+  map: per-user overrides `users.<id>.priority` (int) and
+  `users.<id>.can_preempt_gpu` (bool), edited from the dashboard's
+  /settings page (specs/dashboard.md). Override ids need not exist in
+  users.json — the two stores are independent.
 - `errq/<fix id>.json` — the error queue's record per fix job
   (fingerprint, every source that reported it, sources still waiting).
 
@@ -239,8 +279,42 @@ the whole State) and by any status change that replaces it (`requeue`,
 `wake`). An unparseable `not_before` is treated as passed — it never
 wedges the queue.
 
+## Fair scheduling (mu-8): owner first, then epic
+
+`Store.List` order (docs/multi-user.md §5): ready pinned jobs first (Pin
+ascending), then class band, then **owner round-robin** — within a band
+the owner whose most recent *started* job is oldest goes first; a
+never-started owner (zero time) sorts before every started one. The
+round-robin state is derived, not stored: `last_started` per owner is the
+max `state.json` `started_at` over ALL of that owner's jobs, any class or
+status, so it survives restarts with no migration. Then **effective
+priority** desc — the job's priority plus the owner's bump
+(`users.Effective − 50`; a member at the default changes nothing, the
+owner at 100 gets +50) — then age, then ID. A bump never crosses the
+band: the class rank is decided before any of this. The facts are
+recomputed per `List()` call (two tiny JSON files); a load failure falls
+back to no overrides and a uniform bump of 0, never an error.
+
+**Picker: owner first, then epic** (Nathan, 2026-12-14, PR #445). The
+picker is two-level. Candidate slots are (owner, epic group) pairs; across
+them the order is band → **owner turn** (the later of the owner's last
+claim, `settings/owners_served.json`, and its last start, oldest first;
+never served goes first) → effective priority → epic last-served. So
+users take turns first, and inside one user's work pq-2's epic
+round-robin and "priority wins across groups" still hold. Round-robin over
+epics alone would give a user with five live epics five times the share
+of a user with one. `per_epic_parallel` counts an epic's in-flight jobs
+across all owners; back-off is unchanged. The same order drives
+`ListReadyLoop`.
+
 ## Failure modes
 
+- `plan-deliver` on a job that is not a planning job, or whose plan job
+  names no `epic_job`, refuses before ingesting anything: the cards would
+  have no parent to mirror under. A task whose executor is not an enabled
+  executor in the registry rejects the whole list (the Deliverer validates
+  every executor before the first ingest), so a bad card does not leave
+  half a plan filed — re-run after fixing the list; ingest is idempotent.
 - Installed from a feature branch that predated `requeue -driver`; the
   photo window then stranded the brain (2026-11-07).
 - `finish <id> 1` marks a job failed — the argument is the exit code, not

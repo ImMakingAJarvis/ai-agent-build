@@ -13,6 +13,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/hermes"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 const chatJobPriority = 80
@@ -271,6 +272,7 @@ func enqueueFromChat(in chat.Incoming, class, title, instructions string, priori
 	}
 	_, err = store.Ingest(agentjob.Spec{
 		ID:               id,
+		Owner:            users.Resolve(in.Owner),
 		Title:            title,
 		Instructions:     instructions,
 		Driver:           driver,
@@ -333,6 +335,7 @@ func enqueuePhotoJob(in chat.Incoming, raw, usedPrompt, size string, now bool, r
 	}
 	_, err = store.Ingest(agentjob.Spec{
 		ID:               id,
+		Owner:            users.Resolve(in.Owner),
 		Title:            "photo: " + photoTitle(raw, size),
 		Instructions:     photoJobInstructions(id),
 		Driver:           "igpu",

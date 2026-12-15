@@ -958,4 +958,222 @@
 - 2026-12-13T20:33Z [chat-1797193682-3963] Fixed local rounds exit 127 (unquoted LIVEKIT_KEYS in local.env) + deploy-apply creating new image-only services (PR #429)
 - 2026-12-13T20:38Z [livekit-4] livekit-4: livekit-agent service — thin livekit-agents 1.6.10 worker, verified registered with the LiveKit server (PR #430)
 - 2026-12-13T20:58Z [chat-1797194119-a30a] Triaged the past day's job failures; fixed ChatSlot's missing Bearer key on the /v1/chat/completions engine path (PR #431)
+- 2026-12-13T21:01Z [livekit-5] livekit-5: livekit-proxy Caddy wss :7443 → livekit:7880, live-verified (PR #433)
+- 2026-12-13T21:06Z [livekit-6] voice: LiveKit token endpoint GET /livekit/token + browser page GET /livekit/ (scripts/livekit.html), livekit-api in the voice image, LIVEKIT_* env in spec; live-verified token+page on :8443 (PR #434)
+- 2026-12-13T21:41Z [livekit-7] livekit-7: LiveKit voice e2e verified (STT→brain→search_jobs→TTS→spoken reply) + docs/livekit-voice.md; findings: tts-1 model fix (lands with #430), voice schedule_job broken (no CLI + ro store) (PR #435)
+- 2026-12-13T21:42Z [livekit-7] livekit-7: LiveKit voice e2e verified + docs/livekit-voice.md (TTS model=tts-1 fix found; schedule_job 500 documented as pre-existing voice defect) (PR #435)
+- 2026-12-13T21:53Z [vc-3] vc-3: voice call per-call duration + failsafe in resourced (PR #436) — POST /window/voice {reason,minutes} default 60 clamp 5..240, POST /window/voice/extend (240 cap, maintain re-armed duration+30), voice_until in /state, tick releases past deadline
 - 2026-12-13T21:58Z [vc-4] vc-4: voice call preempts lower-ranked tenants (tenantRank in resourced; lease revocation + restart-signal yield ask + game goodbye over POST /voice/session/preempt) (PR #437)
+- 2026-12-13T22:04Z [pf-8] pf-8: resourced reads the GPU priority list from settings (mtime re-read, locked-holder preemption rules); PR #438 stacked on #437/#428
+- 2026-12-13T22:08Z [vc-6] vc-6: voice Start-call endpoints + per-call time limit + call panel (PR #439)
+- 2026-12-13T22:11Z [mu-2] mu-2: users store (internal/users) + jarvis-users CLI — one JSON store, default nathan, list/show/add/set (PR #440)
+- 2026-12-13T22:17Z [mu-3] mu-3 owner on jobs: Spec.Owner + DefaultOwner nathan fallback, add/list -owner, dashboard Owner column (PR #441)
+- 2026-12-13T22:29Z [mu-5] mu-5: per-user Discord bots — hub in jarvis-chat (users.json + secrets tokens, owner-stamped jobs, per-user history, scoped memory, member gating); PR #443
+- 2026-12-13T22:35Z [mu-6] mu-6: dashboard /users add-user flow — wizard, secrets-store token, invite URL, Test button (PR #444)
+- 2026-12-13T22:48Z [mu-8] mu-8: fair scheduling round-robin + per-user priority + cross-user GPU preemption (PR #445)
+- 2026-12-13T22:55Z [mu-9] mu-9: dashboard Discord OAuth2 login + roles + CanSee filtering (PR #446)
+- 2026-12-13T23:00Z [eq-2] eq-2: /settings Errors section (fixer dropdown, wait box, enabled checkbox) + fixed eq-1 range test (PR #447)
+- 2026-12-13T23:14Z [fc-5] fc-5: deleted config/facts-drift-allow.txt (114 exemptions) and made the drift test fail if it returns; planeassign/settings/planworker/reviewplane/reviewroute read internal/facts; config/review.yaml local reviewer keyed by role; docs+scripts name fact keys; users fact literal:false; assumes backfilled on engine/worker/review-queues (PR #450, base PR #449)
+- 2026-12-13T23:27Z lw-4: two local workers — local_workers setting + per-slot build leases (resourced brain-slot pool), agent-run sidecars, /api/local-workers, 5 card tests (PR #451)
+- 2026-12-13T23:34Z lw-5: local throughput panel + /api/local-throughput, Local workers switch on the queue page, auto guard in resourced (drops local_workers to 1, never raises) (PR #452, base jarvis/lw-4)
+
+- 2026-12-13T23:43Z pq-3: queue page — plan view (Running/Runnable now/Waiting w/ reasons), epic chips, /api/queue/plan, cloud-workers switch, PlanReady view (PR #453, stacked on #419)
+
+
+- 2026-12-13T23:47Z [pq-4] pq-4: planning makes parallel cards — decompose default-no-deps + needs-brain tag rule, review strips unjustified chains, prompt-text test (PR #454)
+
+
+
+
+
+
+- 2026-12-13T23:58Z [improve-engine-lan-live-check] engine-lan gateway (:11440) verified live from the LAN (health/v1/ollama/streaming/map/logs); vision gap filed as imp-20261213-7a132e
+
+- 2026-12-14T00:00Z [improve-brain-vision-e2e] brain-vision-e2e: brain vision path verified live (real image via Bearer auth, 284 tok vs 256K ctx); specs/engine.md Verify live gained the vision check + token cost (PR #457)
+
+- 2026-12-14T00:17Z [fix-deploy-74643f6-4711440-1] livekit-agent build: download-files os._exit avoids FFI teardown panic (PR #458)
+
+- 2026-12-14T00:30Z [m1-plan-1] Plan: M1 Max MacBook as a cluster node — docs/work-board/mac-node-plan.md, epic MAC-1, 14 cards (PR #459)
+
+- 2026-12-14T00:37Z [m1-plan-1] mac-node plan follow-up: four gaps in the merged MAC plan fixed (lane cap counts node slots, lw-5 guard samples box rounds only, new card mac-6b so the 4090 gates skip Mac-slot rounds, Strata-on-Metal is required in the bring-up) (PR #461)
+
+
+
+- 2026-12-14T01:00Z [fix-livekit-url-1] LiveKit browser page URL fix: live env LIVEKIT_PUBLIC_URL .222→.27 + voice recreated; PR #462 adds browser fallback (empty url → this host :7443), docs IP fix, test_voice_livekit_token.py
+
+- 2026-12-14T01:03Z [plugin-arch-plan-1] plugin / event-listener architecture plan: 23 cards, one events exchange, shared host plugind, PR review bot + message board (PR #463, epic PLG-1)
+
+
+
+- 2026-12-14T01:06Z [dsh-plan-1] DeepSeek super agent (dsh) trial plan: dsh as one more driver on the one job queue, plugins MCP-first, 11 cards, epic DSA created (PR #464)
+
+
+
+
+- 2026-12-14T01:22Z [mem-index-lock] memory service: POST /index write path fixed (busy_timeout + retry + embeddings outside the txn); deployed and verified live (PR #465)
+
+
+- 2026-12-14T03:00Z [chat-1797211125-b156] default planning worker is local (qwen4-35b-a3b), resident planner path in planworker + models.Client.ChatPlan (PR #466)
+
+- 2026-12-14T03:25Z Cloud lane: durable per-job round lock — 3 cloud workers ran one job 4x at once (~50 min opus); Store.ClaimHeld holds <job>/round.lock for the round (PR #467)
+
+- 2026-12-14T03:38Z [verify-planner-466] verify-planner-466: PR 466 local planner verified live via new cmd/plan-verify (all PASS, no swap); worker compose mounts fixed to deploy tree (PR #468)
+- 2026-12-14T03:39Z [verify-planner-466] verify-planner-466: local planner verified live — plan_epic ran on resident brain (qwen4-35b-a3b), no swap, 3 tasks; PR #468 (deploy-tree worker mounts + cmd/plan-verify tool + /v1 fix)
+
+
+- 2026-12-14T03:54Z [improve-github-bridge-verify] improve: github-bridge event path verified dead — webhook never registered on GitHub (0 deliveries in 39h across 8 merges); proposal imp-20261214-62b510 posted, no PR
+
+- 2026-12-14T03:57Z [improve-kafka-decommission-proposal] Kafka decommission proposal posted: imp-20261214-b0b6c5 — halted migration's kafka/kshadow/exporter are not inert (kshadow actively mirrors + Offset-OutOfRange errors + red dry-run gate; exporter feeds nothing; no live path reads Kafka). Recommend freeze (stop 4 services, reversible) or full decommission; awaiting Nathan's approve/reject.
+
+
+- 2026-12-14T04:11Z [improve-cloud-driver-routing] improve: cloud-driver-routing — audited spec-driver vs ran-driver divergence (80/1382 jobs), posted proposal imp-20261214-adb1d2 (no PR; system improvement, Nathan's approval path)
+
+
+
+- 2026-12-14T04:39Z improve refill 20261214: appended 8 new backlog entries (live backlog now 18) — 6 audit just-shipped epics (LiveKit voice, multi-user mu-2..9, parallel queue, error queue, pf-*, EVB-36 reviewer flow) + 2 queue-health targets (86-card dep-blocked cascade, stale waiting jobs); verified the deployed improve_topup.py reads the live file so the entries will be consumed
+
+
+
+- 2026-12-14T05:04Z LiveKit voice chain verified live (real calls into room jarvis, transcript captured); reproducible check scripts/livekit_call_verify.py (PR #471)
+
+- 2026-12-14T05:09Z [improve-verify-job-lifecycle] verify-job lifecycle inspection: stop-signal race + missing merged→verify handoff traced with evidence; proposal imp-20261214-d93a9d posted (no PR — queue behaviour is proposal-only)
+
+- 2026-12-14T05:11Z improve: posted proposal imp-20261214-4f86c5 — empty review requests ('review: ', no branch) get enqueued; validate at spawn_task/API/EnsureReview (17 empty-subject review jobs in the live store)
+
+
+- 2026-12-14T05:28Z [improve-stale-waiting-jobs] dashboard waiting card: age marker + stale flag, all drivers, 48h stale threshold (PR #473)
+
+- 2026-12-14T05:38Z [improve-plan-pr-followthrough] plan-pr-followthrough audit: MAC/DSA/PLG epics exist but 45 named task cards missing; listed them on MAC-1/DSA-1/PLG-1
+
+- 2026-12-14T05:43Z errq-settings-verify: /errors+/settings verified against live reality; fixed Resolved-time fallback (PR #474); filed imp-20261214-2ee48c facts-drift gate
+
+- 2026-12-14T05:53Z improve refill 20261214: appended 10 new backlog entries (5 completed-project verifications from the last 24h of merges, 4 job-store failure-mode triages, 1 memory reindex check)
+
+
+
+- 2026-12-14T10:26Z [audit-weekly-2026-12-14] weekly notes & files audit for the week of 2026-12-14: report at notes/audits/audit-2026-12-14.md (no PR — notes deliverable); three buckets, top findings = empty memory dir for worktree rounds, go test ./specs red on main, helper brief 20/42 containers
+
+- 2026-12-14T10:31Z [improve-lw5-throughput-panel-check] lw-5 throughput panel verified against live engine data; fixed openmetrics-Accept decode bug + zero-start wall bug, pushed main-merge to jarvis/lw-4 so PR #451 is mergeable
+
+- 2026-12-14T10:33Z [improve-planner-local-default-verify] planner-local-default-verify: PR #466's local-planner default verified live — settings page defaults to qwen4-35b-a3b, worker key probe to Strata returns 200 (the pre-merge 401 path is fixed); no code change needed
+
+
+- 2026-12-14T10:41Z [improve-plane-run-failures] plane-run-failures diagnosis: task-runner leaves Plane cards stale In Progress on mid-run failure; proposal imp-20261214-36b94d posted
+
+
+
+- 2026-12-14T11:09Z [improve-sched-services-visibility] improve-sched-services-visibility: verdicts posted as proposals imp-20261214-183d51 (513 unconsumed hourly ticks, no TTL on cadence queues) + imp-20261214-51275b (weekly audit reports dropped at worktree release since 12-10 cutover); recovered audit-2026-12-14.md to live checkout, /notes lists it
+
+
+- 2026-12-14T11:24Z [improve-resourced-priority-settings] improve: resourced GPU priority settings verified live (config path read by running service, list matches documented default) — no-op round
+
+
+- 2026-12-14T11:40Z [improve-refill-20261214-3] improve refill 20261214: appended 9 new backlog entries (rabbitmq-queue-leak, memory-db-retention, prometheus-alerting-rules, pq-concurrency-verify, parallel-job-write-races, mu-session-security, pq-test-coverage, benchmarks-page-verify, discord-notify-delivery-audit) + proposal imp-20261214-1ec121 (no backup of the jarvis state dir)
+
+
+- 2026-12-14T11:54Z [improve-rabbitmq-queue-leak] rabbitmq queue-leak inspection: 642 queues/165 orphaned-with-messages, no TTL anywhere; proposal imp-20261214-73ee71 filed (policies + x-expires + dashboard broker-queues block)
+
+
+
+
+- 2026-12-14T12:25Z improve parallel-job-write-races: audited shared write paths (job store, notes, kanban, worktrees) — found fixed-tmp writeJSON + unlocked cross-process RMW in sweeps/hold/markServed; posted locking-rule proposal imp-20261214-fcd1db
+
+- 2026-12-14T12:27Z improve-mu-session-security: mu-9 auth inspected — cookies/logout/CanSee sound; found 6 ungated member mutations + kanban §6 divergence; proposal imp-20261214-b99bed posted with fixes + enablement runbook (no PR — security, rule 3)
+
+
+- 2026-12-14T12:47Z [improve-benchmarks-page-verify] /benchmarks: live bench-worker runs section (artifact index scan, viewer-local times) (PR #480)
+
+
+
+- 2026-12-14T13:16Z improve refill 20261214: appended 8 new backlog entries (go-test-specs-green, watchdog-enospc-guard, engine-lan-keyauth, voice-engine-port-verify, loopd-plane-run-redispatch, plane-fit-split-default, worktree-prune-verify, swap-call-window-idle); proposal imp-20261214-187d3c for the red specs test gate
+
+
+
+- 2026-12-14T13:20Z [rb-plan-1] PR review bot plan (RB): second GitHub App + verdict contract + the loop, 10 cards extending PLG plg-12 (PR #481)
+
+- 2026-12-14T13:24Z dash-plan-1: friendlier-dashboard plan (settings sections + cluster resources) — docs/work-board/friendly-dashboard-plan.md, epic DSH-1, PR #482
+
+- 2026-12-14T13:28Z [oss-plan-1] OSS release plan: docs/work-board/oss-release-plan.md, 11 cards (oss-1..oss-11) in 4 milestones, gate G1-G10, epic OSS-1 (PR #483)
+
+
+
+
+
+
+
+
+
+- 2026-12-14T14:25Z improve refill 20261214: appended 9 new backlog entries (54 live total) + proposal imp-20261214-5b5a0f (failed jobs record only 'exit status 1')
+
+
+- 2026-12-14T14:42Z [improve-failed-jobs-exit-status-only] dashboard /failed page: failed-job list with error + bounded output tail, store-wide 'exit status only' tally; failed chip links to it (PR #486)
+
+
+
+- 2026-12-14T14:56Z [improve-open-pr-pile-triage] open-PR-pile triage: 26 open PRs inspected — reviews all stuck on the human account, auto reviewer lane unused (0 records); closed superseded #317 (ODO moved to ImMakingAJarvis/odo); #443 CONFLICTING flag stale (clean vs origin/main); proposal imp-20261214-e60e0a filed (auto review request + PR-age nudge sweep)
+
+- 2026-12-14T15:12Z dashboard route sweep: notes pages get shared topnav, nav spec+test locked (PR #487)
+
+
+- 2026-12-14T15:27Z [improve-livekit-proxy-tls-lan] browser voice path verified live through :7443 (101 on /rtc, LAN token URL); PR #488: page cert-step hint, stale doc fix, Plane-IP docstring fix
+
+
+
+- 2026-12-14T15:55Z improve refill 20261214: appended 10 new backlog entries (64 live); proposal imp-20261214-fc6cdd — cloud drivers out of API quota until 2027-01-01
+
+
+- 2026-12-14T16:14Z [improve-cloud-quota-outage-fallback] Dashboard /errors page names cloud-quota failures: banner + per-row quota pills, errq.IsQuotaError/QuotaResetDate classification (PR #489, improve round cloud-quota-outage-fallback)
+
+- 2026-12-14T16:17Z compose-image-freshness audit: jarvis-image-freshness CLI + docs/image-freshness.md — 4/33 services stale, memory runs unmerged PR #465 code, deploy-apply stalls on its own specs (PR #490)
+
+
+- 2026-12-14T16:25Z [improve-engine-key-propagation] engine-key-propagation audit: all callers key-correct post-#431, but 7 services bake the key at start — proposal imp-20261214-d1df6a posted
+
+- 2026-12-14T16:47Z [improve-ha-sensor-publish-verify] ha-sensor-publish-verify: live-verified HA sensor path (publisher works, HA MQTT integration missing, discovery configs absent, flaky broker delivery); ha/README.md corrected (PR #491); system fixes proposed as imp-20261214-bd67ff
+
+
+- 2026-12-14T16:58Z [improve-proposal-pile-triage] improve: proposal-pile triage — PR #493 (triage doc for 60 proposals + pile age on /improvements); nudge proposal imp-20261214-0577f7 posted
+
+
+
+- 2026-12-14T17:14Z Measured kanban/Plane divergence and stated the authoritative rule in specs/board-cli.md; proposal imp-20261214-4d82a8 filed (PR #494)
+
+- 2026-12-14T17:25Z [improve-refill-20261214-7] improve refill 20261214: appended 8 new backlog entries (parked-no-wake-metadata, board-outbox-retry-audit, grafana-dashboard-data-check, memory-search-relevance-check, plg-plan-implementation-gap, dsh-trial-prereq-check, engine-cutover-rollback-check, mac-node-plan-readiness)
+
+
+- 2026-12-14T17:42Z parked-no-wake audit: 13 orphaned parked jobs classified, no-wake paths proven, proposal imp-20261214-352a8a posted (park-reason field + reap digest) — no PR, queue behaviour
+
+- 2026-12-14T17:46Z board-outbox audit: Dead Letters section shows the board outbox dead/pending writes, read-only (PR #495); retry-policy flaw filed as proposal imp-20261214-f099dc
+
+- 2026-12-14T17:58Z [improve-grafana-dashboard-data-check] dashboard: Metrics nav link to the Grafana Home AI dashboard — metricsURL template func, JARVIS_GRAFANA_URL override, specs updated (PR #496)
+
+
+- 2026-12-14T18:10Z [improve-plg-plan-implementation-gap] improve round: PLG plan cards unticketed — proposal imp-20261214-873656 posted (23 work items under PLG-1, first step plg-1)
+
+
+- 2026-12-14T18:25Z [improve-engine-cutover-rollback-check] engine-cutover rollback path audited live: all assets intact; specs/engine.md corrected (RAM slot tier, 120G store, asset inventory, compose-drift failure mode); PR #497; 3 proposals filed
+
+
+- 2026-12-14T18:40Z improve refill 20261214: appended 9 new backlog entries (backup coverage, secrets hygiene, compose env drift, duplicate improve targets, mobile viewport, kanban comment roundtrip, plane-run dep stall, deploy abort 134 regression, review-request automation gap) + proposal imp-20261214-37cd16
+
+
+- 2026-12-14T18:55Z [improve-state-backup-coverage] improve: state-backup-coverage — audit done, gap confirmed, no duplicate proposal (imp-20261214-1ec121 + imp-20261214-37cd16 already open); findings + new facts (win-backup misdirection, slots/claude scope) to Discord
+
+
+
+- 2026-12-14T19:11Z improve-duplicate-targets: confirmed #478/#496 duplicate (two improve slugs, one Grafana nav link); root cause = slug-only dedupe + refill prompt checks merged PRs only; proposal imp-20261214-7a5a27 posted
+
+- 2026-12-14T19:27Z [improve-mobile-viewport-dashboard] dashboard mobile-viewport fixes: /errors tables wrapped, thumb-size tap targets in topnav/map/improvements (PR #499)
+
+
+
+
+
+- 2026-12-14T20:10Z improve refill 20261214: appended 9 new backlog entries (kshadow error loop, skipped-job drop, gpu cap lease stall, notes persistence gap, secrets write-only audit, watchdog coverage, improve target dedupe, jobs.jsonl spec drift, notes secret scan) + proposal imp-20261214-10b279 on PR throughput
+
+
+
+- 2026-12-14T20:28Z improve round: audited 129 skipped jobs — 39 are owner (source=discord) chat requests dropped with bare {status:skipped}, no page lists them; existing proposal imp-20261214-ca16d0 covers reason+dashboard fix, filed companion imp-20261214-e69f22 for owner-skip Discord notification (job improve-skipped-jobs-silent-drop)
+
+- 2026-12-14T20:43Z improve gpu lease stall: machine panel shows the resourced lease FIFO with wait age (PR #500); system side -> proposal imp-20261214-e509ad
+

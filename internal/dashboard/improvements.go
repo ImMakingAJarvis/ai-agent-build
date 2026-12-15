@@ -9,9 +9,11 @@ package dashboard
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/improve"
 )
@@ -24,6 +26,24 @@ func initImprovements(historyDir string) *improvementsState {
 	return &improvementsState{store: improve.NewStore(historyDir)}
 }
 
+// proposalRow is a proposal as the page renders it: the stored fields plus
+// the server-computed age. The pile is the problem the row exists for — a
+// proposal that has sat for days needs to look older than one from this
+// morning, and the age is computed once here so the template stays dumb.
+type proposalRow struct {
+	improve.Proposal
+	// Age is how long the proposal has waited, e.g. "3d", "14h", "42m".
+	Age string
+	// Stale marks an undecided proposal past staleAge: the pile has not
+	// moved and the page should say so.
+	Stale bool
+}
+
+// staleAge is the wait after which an undecided proposal is flagged. The
+// pile triaged on 2026-12-14 (docs/improve-pile-triage-2026-12-14.md) had
+// proposals two days old with no decision at all, so two days is the line.
+const staleAge = 48 * time.Hour
+
 // improvementsPage is the render data for GET /improvements.
 type improvementsPage struct {
 	// Status is the active filter ("" = all). Filters is the fixed filter
@@ -31,8 +51,36 @@ type improvementsPage struct {
 	Status    string
 	Filters   []string
 	Counts    map[string]int
-	Proposals []improve.Proposal
+	Proposals []proposalRow
 	Err       string
+
+	// Pending is the number of undecided proposals and OldestAge how long
+	// the oldest one has waited — the pile at a glance, above the filter
+	// row. LastDecision is the most recent decided_at, RFC3339, "" when
+	// nothing has been decided yet.
+	Pending        int
+	OldestAge      string
+	LastDecisionTS string
+}
+
+// ageString renders a wait the way the page shows it: minutes under an
+// hour, hours under two days, days above that.
+func ageString(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Hour:
+		m := int(d.Minutes())
+		if m < 1 {
+			m = 1 // a proposal created seconds ago still reads "1m", never "0m"
+		}
+		return fmt.Sprintf("%dm", m)
+	case d < 2*time.Hour*24:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
 }
 
 // handleImprovementsPage renders the standalone improvements page.
@@ -52,22 +100,43 @@ func (is *improvementsState) handleImprovementsPage(s *Server) http.HandlerFunc 
 			return
 		}
 		counts := map[string]int{}
+		now := time.Now()
+		var oldest, lastDecision time.Time
 		for _, p := range all {
 			counts[p.Status]++
+			if p.Status == improve.StatusProposed && (oldest.IsZero() || p.CreatedAt.Before(oldest)) {
+				oldest = p.CreatedAt
+			}
+			if p.DecidedAt != nil && p.DecidedAt.After(lastDecision) {
+				lastDecision = *p.DecidedAt
+			}
 		}
 		ps, err := is.store.List(status)
 		if err != nil {
 			http.Error(w, "proposal store: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if ps == nil {
-			ps = []improve.Proposal{}
+		rows := make([]proposalRow, 0, len(ps))
+		for _, p := range ps {
+			waited := now.Sub(p.CreatedAt)
+			rows = append(rows, proposalRow{
+				Proposal: p,
+				Age:      ageString(waited),
+				Stale:    p.Status == improve.StatusProposed && waited >= staleAge,
+			})
 		}
 		page := improvementsPage{
 			Status:    status,
 			Filters:   []string{improve.StatusProposed, improve.StatusApproved, improve.StatusScheduled, improve.StatusRejected},
 			Counts:    counts,
-			Proposals: ps,
+			Proposals: rows,
+			Pending:   counts[improve.StatusProposed],
+		}
+		if !oldest.IsZero() {
+			page.OldestAge = ageString(now.Sub(oldest))
+		}
+		if !lastDecision.IsZero() {
+			page.LastDecisionTS = lastDecision.UTC().Format(time.RFC3339)
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := s.tmpl.ExecuteTemplate(w, "improvements.html", page); err != nil {

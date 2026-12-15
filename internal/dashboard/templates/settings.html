@@ -127,6 +127,20 @@
   .msg { margin-top: 10px; font-size: 0.85rem; min-height: 1.2em; white-space: pre-wrap; word-break: break-word; }
   .msg.ok { color: var(--green); }
   .msg.err { color: var(--red); }
+  /* mu-8: the per-user table */
+  .users { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .users th { text-align: left; color: var(--muted); font-size: 0.75rem; font-weight: 500;
+              text-transform: uppercase; letter-spacing: 0.04em; padding: 6px 8px;
+              border-bottom: 1px solid var(--border); }
+  .users td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  .users tr:last-child td { border-bottom: none; }
+  .users input[type=number] {
+    width: 6em; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    color: var(--fg); padding: 6px 8px; font-size: 0.9rem; font-family: inherit;
+  }
+  .users input[type=number]:focus { outline: none; border-color: var(--blue); }
+  .users .role { color: var(--muted); font-size: 0.8rem; }
+  .users input[type=checkbox] { accent-color: var(--green); }
 </style>
 </head>
 <body>
@@ -201,6 +215,36 @@
       <span class="hint">Highest first; drag to reorder. Game stays first. Locked: once
       running, nothing below or equal may preempt it.</span>
 
+      {{if .UsersErr}}
+      <div class="banner"><b>Users store could not be read:</b> {{.UsersErr}} —
+      the per-user section is empty; saving does not touch it.</div>
+      {{end}}
+      {{if .Users}}
+      <label>Users — per-user priority and GPU preemption</label>
+      <table class="users">
+        <thead><tr><th>User</th><th>Role</th><th>Priority</th><th>Can preempt GPU</th></tr></thead>
+        <tbody>
+        {{range .Users}}
+        <tr data-uid="{{.ID}}">
+          <td>{{.DisplayName}} <span class="role">({{.ID}})</span></td>
+          <td class="role">{{.Role}}</td>
+          <td>
+            <input type="number" class="uprio"{{if .Priority}} value="{{.Priority}}"{{end}}
+                   placeholder="{{.Effective}}">
+            <span class="hint">Effective {{.Effective}}. Empty = no override (role
+            default: owner 100, member 50).</span>
+          </td>
+          <td><label><input type="checkbox" class="upreempt"{{if .CanPreempt}} checked{{end}}>
+            can preempt GPU</label></td>
+        </tr>
+        {{end}}
+        </tbody>
+      </table>
+      <span class="hint">Priority lifts the user's jobs in the fair scheduler (the bump is
+      effective priority − 50, inside the job's class band). Can preempt GPU: a game started
+      by this user takes the 4090 from a call owned by an equal-or-lower-priority user;
+      equal priority never preempts.</span>
+      {{end}}
   </div>
 
   <div class="card">
@@ -285,6 +329,23 @@
     show("Saving…");
     saveBtn.disabled = true;
     try {
+      // mu-8: the per-user overrides (settings.json "users"). Rules:
+      // priority is stored only when the input is non-empty (empty =
+      // no override, the role default shows in the placeholder);
+      // can_preempt_gpu is ALWAYS stored when the form posts the row —
+      // the checkbox starts checked at the effective value, so an
+      // unchecked box is a deliberate "no" (an override that replaces
+      // the role default; clearing it again needs a hand edit of
+      // settings.json).
+      var usersMap = {};
+      Array.prototype.forEach.call(document.querySelectorAll("tr[data-uid]"), function (tr) {
+        var id = tr.dataset.uid;
+        var ov = {};
+        var pv = tr.querySelector(".uprio").value.trim();
+        if (pv !== "") { ov.priority = parseInt(pv, 10); }
+        ov.can_preempt_gpu = tr.querySelector(".upreempt").checked;
+        usersMap[id] = ov;
+      });
       var body = {
         default_planner: $("f-planner").value,
         default_executor: $("f-executor").value,
@@ -298,7 +359,8 @@
         error_queue_enabled: $("f-enabled").checked,
         gpu_priority: Array.prototype.map.call(prio.children, function (li) {
           return { name: li.dataset.name, locked: li.querySelector(".locked").checked };
-        })
+        }),
+        users: usersMap
       };
       var res = await fetch("/api/settings", {
         method: "PUT",

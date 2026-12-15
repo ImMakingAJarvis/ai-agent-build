@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -254,15 +255,19 @@ type Server struct {
 	amqpURL      string
 	rabbitConn   *queue.Conn // persistent connection for peeking at pending jobs
 	rabbitMu     sync.Mutex  // guards rabbitConn (lazy reconnect replaces it)
-	authOn       bool // DASHBOARD_AUTH=on — Discord OAuth login (mu-9)
+	authOn       bool        // DASHBOARD_AUTH=on — Discord OAuth login (mu-9)
 	kanban       *kanbanState
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
 	// planEvents publishes a plan upload's events (pf-5). Nil = publish
 	// through RabbitMQ (serverEvents); the tests install a stub.
-	planEvents planEvents
+	planEvents   planEvents
 	secrets      *secretsState
-	users        *usersState // the /users page and its API (mu-6)
+	// logRedact scrubs secret values from everything the job-log serve
+	// path returns (redact.go). Swapped atomically: handlers read it
+	// concurrently, a secret add/remove refreshes it.
+	logRedact atomic.Pointer[logRedactor]
+	users     *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState
 	notes        *notesState
 
@@ -271,6 +276,9 @@ type Server struct {
 	// validates the submitted settings against ($DASHBOARD_MODELS_FILE).
 	settingsPath string
 	modelsPath   string
+	// usersPath (mu-8): the users store the /settings per-user section
+	// reads — $JARVIS_USERS_FILE, else <dataDir>/users.json.
+	usersPath string
 
 	// Machine panel (machine.go): the endpoints the panel probes for the
 	// loaded models, VRAM and the swap-window state file.
@@ -278,6 +286,12 @@ type Server struct {
 	engineAuthKey string // Bearer key for the Strata brain's /v1/* (empty = llama.cpp)
 	igpuURL       string
 	artURL        string
+	// The voice-call engines the Machine panel's voice card probes
+	// (machine.go): three alternatives, only one of which VOICE_CALL_ENGINE
+	// configures, so all three are probed and the one that answers is named.
+	voiceMoshiURL  string
+	voiceEngineURL string
+	voiceChatURL   string
 	nvidiaURL     string
 	resourcedURL  string // measured-VRAM overlay (EVB-28)
 	swapLog       string
@@ -342,6 +356,13 @@ func New() *Server {
 		modelsPath = "/home/agent/deploy/ai-agent-build/config/models.yaml"
 	}
 
+	// The users store the /settings per-user section (mu-8) reads:
+	// $JARVIS_USERS_FILE, else the data dir's users.json.
+	usersPath := os.Getenv("JARVIS_USERS_FILE")
+	if usersPath == "" {
+		usersPath = filepath.Join(historyDir, "users.json")
+	}
+
 	amqpURL := os.Getenv("RABBITMQ_URL")
 	if amqpURL == "" {
 		amqpURL = "amqp://jarvis:jarvis-local@localhost:5672"
@@ -379,6 +400,20 @@ func New() *Server {
 	if artURL == "" {
 		artURL = "http://127.0.0.1:8120"
 	}
+	// The voice-call engines (Machine panel's voice card). Same shape as
+	// the others: a host default, overridden by the compose service names.
+	voiceMoshiURL := os.Getenv("VOICE_MOSHI_URL")
+	if voiceMoshiURL == "" {
+		voiceMoshiURL = "http://127.0.0.1:8124"
+	}
+	voiceEngineURL := os.Getenv("VOICE_ENGINE_URL")
+	if voiceEngineURL == "" {
+		voiceEngineURL = "http://127.0.0.1:11436"
+	}
+	voiceChatURL := os.Getenv("VOICECHAT_URL")
+	if voiceChatURL == "" {
+		voiceChatURL = "http://127.0.0.1:8125"
+	}
 	nvidiaURL := os.Getenv("NVIDIA_EXPORTER_URL")
 	if nvidiaURL == "" {
 		nvidiaURL = "http://127.0.0.1:3001"
@@ -409,7 +444,7 @@ func New() *Server {
 		os.Exit(1)
 	}
 
-	return &Server{
+	s := &Server{
 		addr:          addr,
 		ollama:        models.NewClient(),
 		engineClient:  engineClient,
@@ -426,10 +461,14 @@ func New() *Server {
 		notes:         initNotes(),
 		settingsPath:  filepath.Join(historyDir, "settings.json"),
 		modelsPath:    modelsPath,
+		usersPath:     usersPath,
 		engineURL:     engineURL,
 		engineAuthKey: engineAuthKey,
 		igpuURL:       igpuURL,
 		artURL:        artURL,
+		voiceMoshiURL:  voiceMoshiURL,
+		voiceEngineURL: voiceEngineURL,
+		voiceChatURL:   voiceChatURL,
 		nvidiaURL:     nvidiaURL,
 		resourcedURL:  resourcedURL,
 		swapLog:       filepath.Join(stateDir, "swap.log"),
@@ -438,6 +477,11 @@ func New() *Server {
 		kafkaBrokers:  kafkaBrokers,
 		kshadowState:  kshadowState,
 	}
+	// The log serve path scrubs known secret values (redact.go); the
+	// secrets page refreshes it whenever the store changes.
+	s.secrets.onChange = s.refreshRedactor
+	s.refreshRedactor()
+	return s
 }
 
 // connectRedis dials the Redis that carries live job output
@@ -570,6 +614,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/dead-letters", s.handleDeadLetters)
 	mux.HandleFunc("POST /api/dead-letters/{id}/requeue", s.handleDeadLetterRequeue)
 	mux.HandleFunc("POST /api/dead-letters/{id}/drop", s.handleDeadLetterDrop)
+	// The board outbox is the third dead-letter store (Plane writes that
+	// plane-bridge's syncer could not deliver); read-only, retry stays in
+	// the jarvis-board CLI.
+	mux.HandleFunc("GET /api/board-outbox", s.handleBoardOutbox)
 	mux.HandleFunc("GET /html/kafka-queues", s.handleKafkaQueuesHTML)
 	mux.HandleFunc("GET /html/kafka-history", s.handleKafkaHistoryHTML)
 	mux.HandleFunc("GET /api/kafka/topics", s.handleKafkaTopicsAPI)
@@ -634,6 +682,9 @@ func (s *Server) routes() http.Handler {
 	// The notes viewer: the agent's notes tree, readable and linkable, so a
 	// job can link its notes instead of saying "see notes".
 	mux.HandleFunc("GET /errors", s.handleErrorsPage)
+	// The failed band on the Queue page is a count; this is where the
+	// owner clicks it to see which jobs failed and why.
+	mux.HandleFunc("GET /failed", s.handleFailedPage)
 	mux.HandleFunc("GET /notes", s.notes.handleNotesIndex(s))
 	mux.HandleFunc("GET /notes/{path...}", s.notes.handleNotesFile(s))
 	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))
@@ -1800,7 +1851,7 @@ func (s *Server) handleJobLogStream(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-Log-Truncated", strconv.FormatBool(trunc))
 		json.NewEncoder(w).Encode(struct {
 			Events []LogEvent `json:"events"`
-		}{Events: ParseTranscript(raw)})
+		}{Events: scrubLogEvents(s.scrub(), ParseTranscript(raw))})
 		return
 	}
 
@@ -1819,7 +1870,15 @@ func (s *Server) handleJobLogStream(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Log-Size", strconv.FormatInt(size, 10))
 	h.Set("X-Log-Truncated", strconv.FormatBool(truncated))
 
+	// Redact while streaming: a known secret value (or a token pattern)
+	// can straddle a chunk boundary, so each merged window holds back
+	// its last holdBytes() and only the bytes before that are written —
+	// a match starting inside the hold is re-evaluated against the next
+	// chunk, and the residue is flushed at EOF.
+	lr := s.scrub()
+	hold := lr.holdBytes()
 	buf := make([]byte, 32*1024)
+	var carry []byte
 	first := truncated // drop the partial first line after a seek
 	for {
 		n, err := f.Read(buf)
@@ -1833,12 +1892,27 @@ func (s *Server) handleJobLogStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(chunk) > 0 {
-			if _, werr := w.Write(chunk); werr != nil {
-				return
+			window := make([]byte, 0, len(carry)+len(chunk))
+			window = append(window, carry...)
+			window = append(window, chunk...)
+			h := hold
+			if h > len(window) {
+				h = len(window)
 			}
-			flusher.Flush()
+			safe, edge := window[:len(window)-h], window[len(window)-h:]
+			if len(safe) > 0 {
+				if _, werr := w.Write([]byte(lr.apply(string(safe)))); werr != nil {
+					return
+				}
+				flusher.Flush()
+			}
+			carry = append(carry[:0], edge...)
 		}
 		if err != nil || r.Context().Err() != nil {
+			if len(carry) > 0 {
+				w.Write([]byte(lr.apply(string(carry))))
+				flusher.Flush()
+			}
 			return
 		}
 	}

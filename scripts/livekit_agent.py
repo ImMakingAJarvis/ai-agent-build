@@ -32,6 +32,9 @@ Env (compose `livekit-agent` service):
                        of scripts/voice_service.py (OLLAMA_URL + /v1; the
                        openai SDK appends /chat/completions itself)
     AGENT_LLM_MODEL    default jarvis-brain (voice's LOCAL_MODEL)
+    AGENT_CALL_LLM_URL default http://engine-voice:11436/v1 — the call engine
+                       the voice window starts while the brain is swapped
+                       out; used for a room when its /health answers 200
     JARVIS_VOICE       persona profile, default jarvis (voice_service.py's
                        prompt resolution; the call prompt is read from
                        scripts/voice_prompts/<profile>.txt at startup)
@@ -68,6 +71,29 @@ VOICE_URL = os.getenv("VOICE_URL", "http://voice:8100").rstrip("/")
 # openai SDK appends /chat/completions to base_url, so /v1 belongs here.
 AGENT_LLM_URL = os.getenv("AGENT_LLM_URL", "http://jarvis-engine:8080/v1").rstrip("/")
 AGENT_LLM_MODEL = os.getenv("AGENT_LLM_MODEL", "jarvis-brain")
+# The voice window (POST /voice/session/start, which the LiveKit page sends
+# before it connects) stops the brain and starts engine-voice — the same
+# GGUF on :11436. Each room job probes it once at start: up -> replies go
+# there, down -> the brain as before.
+AGENT_CALL_LLM_URL = os.getenv(
+    "AGENT_CALL_LLM_URL", "http://engine-voice:11436/v1").rstrip("/")
+
+
+async def _pick_llm_url() -> str:
+    """AGENT_CALL_LLM_URL when the call engine answers /health, else the
+    brain's AGENT_LLM_URL. A 2 s probe: a down engine must not delay the
+    room."""
+    base = AGENT_CALL_LLM_URL
+    health = base[:-3] + "/health" if base.endswith("/v1") else base + "/health"
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            if (await client.get(health)).status_code == 200:
+                logger.info("LLM: call engine %s (voice window open)", base)
+                return base
+    except Exception:
+        pass
+    logger.info("LLM: brain %s (call engine not up)", AGENT_LLM_URL)
+    return AGENT_LLM_URL
 # voice_service.py's profile resolution, same keys and same prompt files
 # (scripts/voice_prompts/). JARVIS_VOICE picks the persona; VOICE_PROMPT
 # overrides the file path.
@@ -184,7 +210,7 @@ async def entrypoint(ctx: JobContext):
         stt=openai.STT(
             base_url=f"{VOICE_URL}/v1", api_key="unused", model="whisper-1"),
         llm=openai.LLM(
-            base_url=AGENT_LLM_URL, model=AGENT_LLM_MODEL,
+            base_url=await _pick_llm_url(), model=AGENT_LLM_MODEL,
             api_key=_load_engine_key()),
         # model="tts-1": the plugin's default gpt-4o-mini-tts expects an SSE
         # stream, but jarvis-voice /v1/audio/speech returns raw MP3, so every

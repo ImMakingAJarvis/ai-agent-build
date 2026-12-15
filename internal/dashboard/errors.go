@@ -18,7 +18,13 @@ const resolvedShown = 50
 type errorsPage struct {
 	Open     []errq.Entry
 	Resolved []errq.Entry
-	Err      string
+	// Quota holds the entries whose error text is a cloud API quota
+	// refusal (improve job cloud-quota-outage-fallback, 2026-12-14): the
+	// page banner says so instead of leaving the operator to read it out
+	// of a resolved-table row.
+	Quota      []errq.Entry
+	QuotaReset string // "regain access on" date from the newest match, "" if none
+	Err        string
 }
 
 // handleErrorsPage renders the Errors page.
@@ -30,6 +36,19 @@ func (s *Server) handleErrorsPage(w http.ResponseWriter, r *http.Request) {
 	} else if page.Open, page.Resolved, err = errq.List(st, resolvedShown); err != nil {
 		page.Err = "error queue: " + err.Error()
 	}
+	// Classify quota failures across both tables; the newest match's
+	// "regain access on" date (if any) goes in the banner.
+	var newest = ""
+	for _, e := range append(append([]errq.Entry{}, page.Open...), page.Resolved...) {
+		if !e.IsQuota {
+			continue
+		}
+		page.Quota = append(page.Quota, e)
+		if e.QuotaReset > newest {
+			newest = e.QuotaReset
+		}
+	}
+	page.QuotaReset = newest
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.tmpl.ExecuteTemplate(w, "errors.html", page); err != nil {
 		http.Error(w, "render error", http.StatusInternalServerError)
