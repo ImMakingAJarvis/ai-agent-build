@@ -294,7 +294,9 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `JARVIS_REDIS`,
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
-  `RESOURCED_URL`, `JARVIS_CONF`, and optionally `BENCH_ARTIFACTS_DIR`
+  `RESOURCED_URL`, `JARVIS_CONF`, `JOBOPS_TOKENS` (the MCP token file for
+  `jobops.TokensPath()`; default `/home/agent/.config/jarvis/mcp-tokens.json`,
+  bind-mounted read-only), and optionally `BENCH_ARTIFACTS_DIR`
   (the bench-worker artifact root the live half of `/benchmarks` scans;
   default `$HOME/.local/share/jarvis/artifacts`, matching `BW_OUT_DIR`);
   `env_file: agent.env` **and `dashboard.env`**;
