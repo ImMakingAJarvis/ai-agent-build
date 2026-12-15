@@ -193,3 +193,5 @@ internal/jobops/jobops.go:users
 internal/jobops/jobops_test.go:users
 internal/jobops/rules.go:users
 internal/plugins/reviewbot/reviewbot_test.go:users
+internal/plugins/messageboard/messageboard.go:users
+internal/plugins/messageboard/messageboard_test.go:users
