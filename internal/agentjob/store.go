@@ -485,15 +485,23 @@ func (s *Store) Dir() string { return s.dir }
 // output.txt) live.
 func (s *Store) JobDir(id string) string { return filepath.Join(s.dir, "jobs", id) }
 
-// writeJSON writes v to path atomically (temp file in the same directory,
-// then rename). The temp name is unique (os.CreateTemp), so two writers of
-// different jobs — or two writers of one job that raced before the write
-// seam — never share a scratch file and truncate each other's bytes.
+// writeJSON writes v to path atomically (writeFileAtomic: temp file in the
+// same directory, then rename).
 func writeJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
+	return writeFileAtomic(path, b)
+}
+
+// writeFileAtomic writes b to path atomically (card pgq-8): a unique temp
+// file in the same directory (os.CreateTemp), then rename. The temp name is
+// unique, so two writers of different jobs — or two writers of one job that
+// raced before the write seam — never share a scratch file and truncate each
+// other's bytes, and a reader of path never sees half-written content: it
+// sees the old file or the new one.
+func writeFileAtomic(path string, b []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
@@ -1429,16 +1437,46 @@ func (s *Store) Restart(id string) error {
 	return err
 }
 
-// WriteFile stores a named artifact (output.txt, transcript.txt) for a job.
+// dbFiles are the coordination files: the job sidecars the running rounds,
+// the switchboard and the yield CLI exchange with each other —
+// continuation.md/continuation.json (the yielded round's handoff),
+// results.json (the arrived WaitOn results) and wake.json (the wake record).
+// Every read and write of one of these names goes through Store.WriteFile
+// and Store.ReadFile, never os.ReadFile/os.WriteFile on a JobDir path, so
+// the day the store moves to a database these are exactly the files it
+// swaps (card pgq-8; the grep check keeps the literals here and at the
+// WriteFile/ReadFile call sites only).
+var dbFiles = []string{"continuation.md", "continuation.json", "results.json", "wake.json"}
+
+// The dbFiles indices: callers outside the package that need a coordination
+// file's PATH (the yield CLI's own stat/remove) reach the name through these
+// instead of a second copy of the literal. Reads and writes still go through
+// WriteFile/ReadFile.
+const (
+	DBContinuationMD = iota
+	DBContinuationJSON
+	DBResults
+	DBWake
+)
+
+// DbFile returns the path of one of a job's coordination files.
+func (s *Store) DbFile(id string, which int) string {
+	return filepath.Join(s.JobDir(id), dbFiles[which])
+}
+
+// WriteFile stores a named artifact (output.txt, transcript.txt) or
+// coordination file (dbFiles) for a job. The write is atomic — unique temp
+// file, then rename (writeFileAtomic) — so a reader never sees half-written
+// bytes, the same guarantee writeJSON has always given the job files.
 func (s *Store) WriteFile(id, name string, data []byte) error {
 	if err := os.MkdirAll(s.JobDir(id), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(s.JobDir(id), name), data, 0o644)
+	return writeFileAtomic(filepath.Join(s.JobDir(id), name), data)
 }
 
-// ReadFile loads a named artifact from a job directory. It returns
-// os.ErrNotExist when the file is missing.
+// ReadFile loads a named artifact or coordination file (dbFiles) from a job
+// directory. It returns os.ErrNotExist when the file is missing.
 func (s *Store) ReadFile(id, name string) ([]byte, error) {
 	if !safeJobID(id) || filepath.Base(name) != name {
 		return nil, os.ErrNotExist

@@ -95,7 +95,7 @@ func cmdYield(store *agentjob.Store, args []string) error {
 	existing := map[string]string{}
 	mdPath := store.ContinuationMDPath(id)
 	mdExisted := false
-	if b, err := os.ReadFile(mdPath); err == nil {
+	if b, err := store.ReadFile(id, "continuation.md"); err == nil {
 		mdExisted = true
 		existing = agentjob.ParseContinuationMD(string(b))
 	}
@@ -114,13 +114,13 @@ func cmdYield(store *agentjob.Store, args []string) error {
 		}
 		content[agentjob.SectionResults] = strings.TrimRight(b.String(), "\n")
 	}
-	if err := os.WriteFile(mdPath, []byte(agentjob.RenderContinuationMD(id, content)), 0o644); err != nil {
+	if err := store.WriteFile(id, "continuation.md", []byte(agentjob.RenderContinuationMD(id, content))); err != nil {
 		return err
 	}
 
 	// Invariant 8 — check the FILE before flipping the status. The check
 	// runs on what is on disk, not on the in-memory render.
-	b, err := os.ReadFile(mdPath)
+	b, err := store.ReadFile(id, "continuation.md")
 	if err != nil {
 		return err
 	}

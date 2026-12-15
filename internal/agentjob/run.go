@@ -494,7 +494,7 @@ func (r *Runner) continuationBlock(j Job) string {
 	if r.Store == nil {
 		return ""
 	}
-	md, err := os.ReadFile(r.Store.ContinuationMDPath(j.ID))
+	md, err := r.Store.ReadFile(j.ID, "continuation.md")
 	if err != nil {
 		return ""
 	}
