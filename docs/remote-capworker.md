@@ -44,9 +44,22 @@ accepted on the same trusted-infrastructure grounds. It gets no
 read/consume on `dead` (the dead-letter evidence stays on the box)
 and no admin tag. Re-running is idempotent
 (updates permissions; rotates the password when `REMOTE_USER_PASSWORD`
-is set). It prints the permission regexes, the password, and a config
-snippet. The password goes into the node's config file only — never
-into the repo.
+is set). The script prints the username, vhost and the three permission
+regexes — never the password: it reads `REMOTE_USER_PASSWORD` from the
+environment, pipes it to `rabbitmqctl` on stdin, and requires it to
+create a new user (it never generates or prints one, and never deletes
+users). Put the password into the node's config file below yourself —
+never into the repo.
+
+Any other least-privilege broker user can be provisioned the same way
+by passing three permission regexes instead of capability names (the
+username is then used exactly as given, and the regexes are applied
+verbatim — configure, write, read, in that order):
+
+```
+REMOTE_USER_PASSWORD=$(openssl rand -hex 12) \
+  rabbitmq/remote-user.sh <username> '<configure-regex>' '<write-regex>' '<read-regex>'
+```
 
 ## Node config (`capworker-remote.yaml`, chmod 600)
 

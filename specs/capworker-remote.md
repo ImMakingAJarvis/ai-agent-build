@@ -18,6 +18,10 @@ depends_on:
 EVB-37. Lets another computer serve a capability (location
 `remote:<host>`). The broker user is created by
 `rabbitmq/remote-user.sh` with only the grants the reply path needs.
+The script also accepts explicit permission regexes for a user with
+custom grants (`remote-user.sh <username> <configure-regex>
+<write-regex> <read-regex>`); the password comes from
+`REMOTE_USER_PASSWORD` (piped to rabbitmqctl on stdin, never printed).
 
 ## Interfaces
 
