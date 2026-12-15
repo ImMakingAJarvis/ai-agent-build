@@ -34,19 +34,20 @@ review pull requests off `review.sonnet`, `review.opus`, `review.fable`
 (prefetch 1, manual ack, nack without requeue on error). `review-sweep`
 runs the five-minute check: it walks the review records, revives a
 missing review or author job, and at 18:00 Los Angeles sends the end of
-day digest. `review-sweep` also runs the **merge listener**
-(`cmd/review-sweep/mergelistener.go`, queue `review-merge-github` bound
-to `github.pull_request` on the `events` exchange): when a PR merges
-into main, the merge counts as the review approval (Nathan,
-2026-12-12) — `internal/reviewmerge` settles the PR's review record
-(`settled_at`/`settled_by` on `pr-<n>.json`, so the five-minute check
-never revives a merged PR) and records the PR's review corr
-(`rev-<pr>-…`) as a merge-as-approval result on any waiting author job,
-waking it exactly as a reviewer answer would. That listener is moving
-into the **review-settle** plugin
-([plugin-review-settle](plugin-review-settle.md), plg-11 — cutover
-pending, steps there; until the cutover the listener runs here and both
-consumers see a copy of every event, settling is idempotent). CPU-only on purpose — a reviewer must never load the 27B
+day digest. The **merge listener** that used to run here
+(`cmd/review-sweep/mergelistener.go`, queue `review-merge-github`) was
+cut over to the review-settle plugin (`internal/plugins/reviewsettle`)
+on 2026-12-15 so the two never run as double listeners: the plugin
+consumes the same `github.pull_request` stream (parsed with
+`internal/githubevent`) and keeps the merge-counts-as-the-review-
+approval semantics (Nathan, 2026-12-12) — `internal/reviewmerge`
+settles the PR's review record (`settled_at`/`settled_by` on
+`pr-<n>.json`, so the five-minute check never revives a merged PR) and
+records the PR's review corr (`rev-<pr>-…`) as a merge-as-approval
+result on any waiting author job, waking it exactly as a reviewer
+answer would. review-sweep no longer declares or consumes
+`review-merge-github`; the queue was retired at the live cutover with
+depth 0. CPU-only on purpose — a reviewer must never load the 27B
 onto the 4090; `TestComposeReviewNoGPU` in cmd/review-worker fails if a
 review service block in docker-compose.yml gains a GPU.
 
@@ -145,14 +146,13 @@ shows an empty `HostConfig.DeviceRequests` on all four containers.
       --format '{{.Name}} {{json .HostConfig.DeviceRequests}}'   # all []
     docker exec jarvis-review-sonnet ls /config/ghapp-review    # env key.pem
 
-A quiet `review-sweep` logs nothing beyond the startup line
-`review-sweep: merge listener ready (queue review-merge-github)`; a
+A quiet `review-sweep` logs nothing beyond its startup lines; a
 `review-sweep: pass:` line is an error, and the 18:00 digest on Discord
-is the pass it was waiting for. Merge handling is verified by watching
-`docker logs jarvis-review-sweep` for a
-`merge listener: PR <n> merged — review settled` line after a real
-merge, and by the record's `settled_at` field — after the review-settle
-cutover, the equivalent line comes from `docker logs jarvis-plugind`.
+is the pass it was waiting for. Merge handling no longer lives in this
+service — it is verified on the review-settle plugin side, and after a
+real merge the record's `settled_at` field still appears in
+`pr-<n>.json`. The retired queue is gone from the broker:
+`jarvis-mq queues | grep review-merge-github` prints nothing.
 
 ## Failure modes
 
