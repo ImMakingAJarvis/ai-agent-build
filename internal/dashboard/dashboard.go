@@ -649,6 +649,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /html/workers", s.handleWorkersHTML)
 	mux.HandleFunc("GET /api/local-workers", s.handleLocalWorkers)
 	mux.HandleFunc("POST /api/local-workers", s.handleLocalWorkersPost)
+	mux.HandleFunc("GET /api/resources", s.handleResources)
 	mux.HandleFunc("GET /api/local-throughput", s.handleLocalThroughput)
 	mux.HandleFunc("GET /html/local-throughput", s.handleLocalThroughputHTML)
 	// Reorder and band-order act on the whole queue (they must account

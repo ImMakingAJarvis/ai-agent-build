@@ -188,6 +188,24 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   (`/html/local-throughput`, refreshed every 30 s).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
   grouped by effective driver),
+  `/api/resources` (uix-6: the machines → buckets → slices memory view.
+  Every logged-in user may read it — it is registered inside `requireLogin`,
+  not behind `requireOwner`. `GET` returns `{machines, stream_active, at,
+  errors?}`: one `homeai` machine plus every `remote:<host>` node, each with
+  buckets (the 4090 `vram` pool, one `unified` System RAM bucket covering the
+  cpu and igpu devices together, and a `ram` bucket per remote node) and, per
+  bucket, its slices (the `brain`, `worker` `<cap>@<device>/<service>` leases,
+  `job` holders, and — on the GPU only — a grey `untracked` "Not in the
+  ledger" slice when the nvidia exporter's used MB exceeds the leased sum by
+  more than 512 MB) plus the `queued` leases waiting on that bucket. Sources
+  are gathered in parallel and a failed one appends a line to `errors` while
+  the rest still renders (resourced down → no buckets, error "resourced
+  down"): **resourced** `GET /state` (the ledger devices,
+  leases and queue), the **nvidia exporter** `s.nvidiaURL/metrics` (the live
+  used VRAM), the **engine** probe (the loaded brain model, naming the brain
+  slice), the **agent job store** (the one running local round, attributing
+  the brain slice's job and owner), and the **users** store (`s.usersPath`,
+  resolving each lease owner to a display name).),
   `/api/local-workers` `GET|POST` (card lw-4: the `local_workers`
   setting, the engine's build slots, running local rounds, free/leased
   build slots from resourced; `POST {"workers": N}` sets the setting —
