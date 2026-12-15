@@ -17,6 +17,8 @@ depends_on:
     why: "STT (/v1/audio/transcriptions), TTS (/v1/audio/speech) and the two tools (/tools/{schedule_job,search_jobs})"
   - to: engine
     why: "conversation LLM (AGENT_LLM_URL http://jarvis-engine:8080/v1, Bearer key from the strata key file)"
+  - to: engine-voice
+    why: "conversation LLM while the voice window is open (AGENT_CALL_LLM_URL http://engine-voice:11436/v1, probed per room)"
 ---
 
 ## Purpose
@@ -67,6 +69,10 @@ The system prompt is the voice-call persona prompt, read at startup from
 - `AGENT_LLM_URL` (default `http://jarvis-engine:8080/v1`) and
   `AGENT_LLM_MODEL` (default `jarvis-brain`) — the brain route + model id,
   mirroring the voice service's `OLLAMA_URL` + `LOCAL_MODEL`.
+- `AGENT_CALL_LLM_URL` (default `http://engine-voice:11436/v1`) — the call
+  engine. Each room job probes its `/health` (2 s) at start: 200 → replies
+  go there (the LiveKit page opens the voice window, which stops the brain
+  and starts engine-voice, before it joins), else `AGENT_LLM_URL`.
 - `VOICE_URL` (default `http://voice:8100`) — STT/TTS/tools base.
 - `JARVIS_VOICE` (default `jarvis`), `VOICE_PROMPT` (override path) —
   persona/profile resolution copied from `voice_service.py`.
