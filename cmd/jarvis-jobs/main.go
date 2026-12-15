@@ -119,9 +119,23 @@ func die(format string, a ...any) {
 	os.Exit(2)
 }
 
+// fail reports a store error the way the outage card (pgq-15) asks: a
+// connection error gets the loud, specific message and exit 1 — never a
+// quietly empty list — and anything else is die()'s exit 2.
+func fail(err error) {
+	if err == nil {
+		return
+	}
+	if agentjob.IsConnectionError(err) {
+		fmt.Fprintf(os.Stderr, "jobdb: cannot reach postgres at %s: %v\n", pgEndpoint(), err)
+		os.Exit(1)
+	}
+	die("%v", err)
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs version|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db claim-as")
+		die("usage: jarvis-jobs version|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db replay|db claim-as")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	if cmd == "version" {
@@ -140,20 +154,20 @@ func main() {
 	}
 	store, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	switch cmd {
 	case "add":
 		if err := cmdAdd(store, args, os.Stdin); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "list":
 		if err := cmdList(store, args, os.Stdout); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "plan-deliver":
 		if err := cmdPlanDeliver(store, args, os.Stdin); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "next":
 		fs := flag.NewFlagSet("next", flag.ExitOnError)
@@ -162,9 +176,18 @@ func main() {
 		if !validLane(*lane) {
 			die("bad -lane %q (local or cloud)", *lane)
 		}
+		// Outage replay (card pgq-15): whenever the spool dir is not empty the
+		// spooled final writes go back in before the picker runs — the queue
+		// is only current once the spool has drained. Best effort: a replay
+		// error goes to stderr and the pick proceeds.
+		if agentjob.SpoolCount() > 0 {
+			if _, _, rerr := store.ReplaySpool(); rerr != nil {
+				fmt.Fprintf(os.Stderr, "jobdb: spool replay: %v\n", rerr)
+			}
+		}
 		j, err := nextRunnableLane(store, *lane)
 		if err != nil {
-			die("%v", err)
+			fail(err)
 		}
 		if j == nil {
 			os.Exit(1)
@@ -173,7 +196,7 @@ func main() {
 	case "photo-ready":
 		jobs, err := store.PhotoReady()
 		if err != nil {
-			die("%v", err)
+			fail(err)
 		}
 		ids := make([]string, 0, len(jobs))
 		for _, j := range jobs {
@@ -184,52 +207,52 @@ func main() {
 		fmt.Println(strings.Join(ids, ","))
 	case "show":
 		if err := cmdShow(store, args, os.Stdout); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "pause":
 		if len(args) != 1 {
 			die("pause <id>")
 		}
 		if err := pauseJob(store, args[0]); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "stop":
 		if len(args) != 1 {
 			die("stop <id>")
 		}
 		if err := stopJob(store, args[0]); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "skip":
 		if len(args) != 1 {
 			die("skip <id>")
 		}
 		if err := store.SetStatus(args[0], agentjob.State{Status: agentjob.Skipped}); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "requeue":
 		if err := cmdRequeue(store, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "mark-running":
 		if err := cmdMarkRunning(store, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "drain-node":
 		if err := cmdDrainNode(store, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "yield":
 		if err := cmdYield(store, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "waiting":
 		if err := cmdWaiting(store, os.Stdout); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "wake":
 		if err := cmdWake(store, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "run":
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
@@ -269,7 +292,7 @@ func main() {
 					fmt.Fprintf(os.Stderr, "jarvis-jobs: run -auto %s: %v\n", args[0], err)
 					os.Exit(3)
 				}
-				die("%v", err)
+				fail(err)
 			}
 			return
 		}
@@ -277,7 +300,7 @@ func main() {
 		r.Tee = os.Stdout
 		release, held, herr := takeBrainHold(store, args[0], *lane)
 		if herr != nil {
-			die("%v", herr)
+			fail(herr)
 		}
 		if held != "" {
 			fmt.Fprintf(os.Stderr, "jarvis-jobs: run %s: needs the brain, waiting for %s to finish (reserved; it stays ready)\n", args[0], held)
@@ -287,6 +310,9 @@ func main() {
 		release()
 		fmt.Printf("\n==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
 		if err != nil {
+			if errors.Is(err, agentjob.ErrSpooled) {
+				fmt.Fprintf(os.Stderr, "jarvis-jobs: %v\n", err)
+			}
 			os.Exit(1)
 		}
 	case "tag":
@@ -294,7 +320,7 @@ func main() {
 			die("tag <id> <tag>")
 		}
 		if err := store.AddTag(args[0], args[1]); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 		fmt.Printf("tagged %s: %s\n", args[0], args[1])
 	case "finish":
@@ -303,63 +329,70 @@ func main() {
 		}
 		var code int
 		fmt.Sscan(args[1], &code)
-		j, _ := runner(store).Finish(args[0], code, "")
+		j, err := runner(store).Finish(args[0], code, "")
+		if errors.Is(err, agentjob.ErrSpooled) {
+			// The final write could not reach postgres and was spooled
+			// (card pgq-15): the CLI exits 1, and `db replay` (or the next
+			// `next`) puts the write in when the database answers.
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: %v\n", err)
+			os.Exit(1)
+		}
 		fmt.Printf("==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
 	case "nightly":
 		if err := cmdNightly(store); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "fullauto":
 		if err := cmdFullAuto(os.Stdout, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "automode":
 		if err := cmdAutoMode(os.Stdout, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "keepgoing":
 		if err := cmdKeepGoing(os.Stdout, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "autopause":
 		if err := cmdAutoPause(store, args, discordNotify); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "failnote":
 		if err := cmdFailNote(store, args, discordNotify); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "running":
 		if err := cmdRunning(os.Stdout, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "audit":
 		if err := cmdAudit(args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "enqueue":
 		if len(args) != 1 {
 			die("enqueue <id>")
 		}
 		if err := store.Enqueue(args[0]); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 		fmt.Println(args[0])
 	case "order":
 		if err := cmdOrder(store, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "workers":
 		if err := cmdWorkers(store, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "message":
 		if err := cmdMessage(args, os.Stdin); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	case "restart":
 		if err := cmdRestart(store, args); err != nil {
-			die("%v", err)
+			fail(err)
 		}
 	default:
 		die("unknown command %q", cmd)
