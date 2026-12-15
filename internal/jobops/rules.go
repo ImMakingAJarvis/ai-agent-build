@@ -34,6 +34,21 @@ type deny struct{ msg string }
 func (d *deny) Error() string { return d.msg }
 func (d *deny) Unwrap() error { return ErrForbidden }
 
+// MayWrite reports whether a caller may change anything at all: an owner or
+// an agent may, a reader never (card jmc-6).
+//
+// The dashboard's two non-job tools — the plan upload and the board comment
+// — are not operations in the table above, so they ask this instead of
+// re-implementing the role table. Everything that is about a job goes
+// through Ops and gets the full check.
+func MayWrite(c Caller) bool {
+	switch c.Role {
+	case RoleOwner, RoleAgent:
+		return true
+	}
+	return false
+}
+
 // check is the whole permission table (card jmc-1):
 //
 //	op                          owner   agent                            reader
