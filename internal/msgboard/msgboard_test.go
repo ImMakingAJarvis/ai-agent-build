@@ -55,7 +55,7 @@ func TestAppendReadCursorPagination(t *testing.T) {
 	var lastCursor string
 	for i := range want {
 		want[i] = Post{
-			From: "nathan",
+			From: "owner",
 			Kind: "note",
 			Text: "post " + string(rune('a'+i)),
 			Job:  "job-1",
@@ -213,7 +213,7 @@ func TestJSONLMirrorExact(t *testing.T) {
 		Path: "a/b.md",
 		TS:   "2026-12-14T19:00:00Z",
 	}
-	minimal := Post{From: "nathan", Kind: "note", Text: "minimal"}
+	minimal := Post{From: "owner", Kind: "note", Text: "minimal"}
 	for _, p := range []Post{full, minimal} {
 		if _, err := b.Append("mixed", p); err != nil {
 			t.Fatal(err)
@@ -232,7 +232,7 @@ func TestJSONLMirrorExact(t *testing.T) {
 		t.Errorf("jsonl[0]=%+v want %+v", logged[0], full)
 	}
 	// The minimal post came back with generated id, channel and ts filled.
-	if logged[1].From != "nathan" || logged[1].Kind != "note" || logged[1].Text != "minimal" {
+	if logged[1].From != "owner" || logged[1].Kind != "note" || logged[1].Text != "minimal" {
 		t.Errorf("jsonl[1]=%+v", logged[1])
 	}
 	if logged[1].Channel != "mixed" || logged[1].ID == "" || logged[1].TS == "" {
@@ -314,7 +314,7 @@ func TestJoinLeaveCursors(t *testing.T) {
 	if _, err := b.Append("crew", Post{Text: "hi"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"nathan", "brain", "helper"} {
+	for _, id := range []string{"owner", "brain", "helper"} {
 		if err := b.Join("crew", id); err != nil {
 			t.Fatal(err)
 		}
