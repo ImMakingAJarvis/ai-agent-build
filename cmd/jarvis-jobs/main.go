@@ -917,7 +917,9 @@ func runnerFor(store *agentjob.Store, lane string, worker int) *agentjob.Runner 
 		Leases: &brainlease.Client{}}
 	// Error queue (eq-3): a failed round files a report and waits for its
 	// fix; a finished error-fix job wakes its waiters.
-	r.OnEnd = errq.NewReporter(store).JobEnded
+	errqReporter := errq.NewReporter(store).JobEnded
+	// Agent lifecycle events (plg-8): publish agent.<job>.<state> on round end.
+	r.OnEnd = withAgentEventPublisher(errqReporter, r)
 	// Per-job worktrees (shared mainline J5, docs/shared-mainline-workers.md):
 	// rounds run in /var/lib/jarvis/trees/<slug>/<job-id> instead of the live
 	// checkout. JARVIS_NO_TREES=1 in an agent-run drop-in is the kill switch.
@@ -941,6 +943,64 @@ func runnerFor(store *agentjob.Store, lane string, worker int) *agentjob.Runner 
 		return s.Stop
 	}
 	return r
+}
+
+// withAgentEventPublisher wraps an OnEnd handler to also publish agent.<job>.<state>
+// events (plg-8). The event is published with broker confirmation (5s timeout);
+// on any error, it logs one line and carries on — a round never fails because of
+// an event.
+func withAgentEventPublisher(onEnd func(agentjob.Job, string), r *agentjob.Runner) func(agentjob.Job, string) {
+	return func(j agentjob.Job, out string) {
+		// Publish the event (best-effort, never fails the job).
+		publishAgentEvent(j, r)
+		// Call the original handler (error queue reporter).
+		if onEnd != nil {
+			onEnd(j, out)
+		}
+	}
+}
+
+// publishAgentEvent publishes an agent.<job>.<state> event for a finished job.
+// The subject is the job id with '.' replaced by '_' (routing-key segment).
+// JobID and Data carry the real id, plus driver, model, epic, branch and worktree.
+func publishAgentEvent(j agentjob.Job, r *agentjob.Runner) {
+	// Determine the state from the job status.
+	state := "done"
+	if j.Status == agentjob.Failed {
+		state = "failed"
+	}
+	// Subject is the job id with dots replaced by underscores (routing-key segment).
+	subject := strings.ReplaceAll(j.ID, ".", "_")
+	// Build the event data with driver, model, epic, branch and worktree.
+	data := map[string]any{
+		"job_id": j.ID,
+		"driver": j.Spec.Driver,
+		"model":  j.State.Model,
+		"epic":   j.Spec.Epic,
+		"branch": j.Spec.Branch,
+	}
+	// Add the worktree path if trees are enabled.
+	if r.TreeSlug != "" && os.Getenv("JARVIS_NO_TREES") == "" {
+		worktreePath := filepath.Join("/var/lib/jarvis/trees", r.TreeSlug, j.ID)
+		if fi, err := os.Stat(worktreePath); err == nil && fi.IsDir() {
+			data["worktree"] = worktreePath
+		}
+	}
+	// Build the event with the real job id (for JobID), then override Subject
+	// with the sanitized version (dots -> underscores) for the routing key.
+	event := queue.AgentEvent(j.ID, state, data)
+	event.Subject = subject
+	conn, err := queue.NewConn()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs: event publish: connect: %v (job %s, state %s)\n", err, j.ID, state)
+		return
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := conn.PublishEventConfirmed(ctx, event); err != nil {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs: event publish: %v (job %s, state %s)\n", err, j.ID, state)
+	}
 }
 
 // confDir returns JARVIS_CONF, defaulting to ~/.config/jarvis — the same
