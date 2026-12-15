@@ -162,3 +162,31 @@ specs/dashboard.md:users
 specs/jarvis-jobs.md:users
 specs/jarvis-users.md:users
 specs/resourced.md:users
+# added 2026-12-15 (plan-jobs-db docs round): the "nathan" literal in prose,
+# test fixtures and setup scripts that names the owner/role, not the shared
+# users fact itself. Includes docs/jobs-database.md (the jobs DB doc names
+# the nathan role) and the pre-existing t56/t57 hits already red on main.
+cmd/jarvis-chat/bots.go:users
+cmd/jarvis-chat/bots_test.go:users
+cmd/jarvis-chat/daemon.go:users
+cmd/jarvis-chat/history.go:users
+cmd/jarvis-chat/main.go:users
+cmd/jarvis-chat/main_test.go:users
+cmd/jarvis-chat/schedule_test.go:users
+cmd/jarvis-discord/main.go:users
+cmd/resourced/stream.go:users
+cmd/resourced/users_test.go:users
+docs/jobs-database.md:users
+internal/agentjob/fairness_test.go:users
+internal/agentjob/owner_pick_test.go:users
+internal/chat/discord.go:users
+internal/dashboard/machine_test.go:users
+internal/dashboard/pages_test.go:users
+internal/hermes/memory_action.go:users
+internal/jobdb/schema_test.go:users
+internal/plugin/plugin_test.go:users
+scripts/setup_postgres.sh:users
+specs/chat.md:users
+specs/jarvis-discord.md:users
+specs/memory.md:users
+specs/postgres.md:users
