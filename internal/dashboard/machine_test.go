@@ -475,7 +475,7 @@ func TestMachineWaitingCardRendersAge(t *testing.T) {
 	data := MachineState{
 		Swap: "brain running", SwapTone: "ok",
 		Waiting: waitingBrainJobs([]agentjob.Job{
-			{Spec: agentjob.Spec{ID: "stale-ask", Title: "verify TTS", Driver: "local", WaitOn: []string{"nathan-tts-ears"}},
+			{Spec: agentjob.Spec{ID: "stale-ask", Title: "verify TTS", Driver: "local", WaitOn: []string{"owner-tts-ears"}},
 				State: agentjob.State{Status: agentjob.Waiting, ClaimedAt: claimed.Format(time.RFC3339), WaitReason: agentjob.WaitUser}},
 			{Spec: agentjob.Spec{ID: "fresh-child", Driver: "loop"},
 				State: agentjob.State{Status: agentjob.Waiting,

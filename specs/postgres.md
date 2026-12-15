@@ -14,6 +14,7 @@ ports:
   - "5432 (LAN 111.1.2.27, TLS)"
 health: tcp://postgres:5432
 docs: []
+assumes: [users]
 restart_on:
   - postgres/
 ---
