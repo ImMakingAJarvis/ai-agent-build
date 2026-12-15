@@ -577,10 +577,16 @@ services:
       # worktreestore's instance-id lifecycle (and its age-based Prune).
       REVIEW_REPO: /var/lib/jarvis/repos/ai-agent-build.git
       REVIEW_WORKTREE_BASE: /worktrees
+      # Bot mode (rvb-4): the review App the worker posts verdicts with. The
+      # key dir is read-only on purpose — the worker writes only the token
+      # cache, and a failed cache write is logged once and ignored.
+      REVIEW_APP_CONF: /config/ghapp-review
+      REVIEW_REPO_SLUG: ImMakingAJarvis/ai-agent-build
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      - /home/agent/.config/ghapp-review:/config/ghapp-review:ro
       # The shared mainline store (rw: `git worktree add` writes the
       # worktree registration and the local branch into the mirror). The
       # reviewer pushes the PR branch from the worktree. The ghapp app key
@@ -608,10 +614,14 @@ services:
       RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       REVIEW_REPO: /var/lib/jarvis/repos/ai-agent-build.git
       REVIEW_WORKTREE_BASE: /worktrees
+      # Bot mode (rvb-4), as on review-sonnet.
+      REVIEW_APP_CONF: /config/ghapp-review
+      REVIEW_REPO_SLUG: ImMakingAJarvis/ai-agent-build
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      - /home/agent/.config/ghapp-review:/config/ghapp-review:ro
       - /var/lib/jarvis/repos:/var/lib/jarvis/repos
       - /home/agent/.gitconfig:/home/agent/.gitconfig:ro
       - /home/agent/.config/ghapp:/home/agent/.config/ghapp:ro
