@@ -103,6 +103,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/errq"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/kanban"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/nobrakes"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
@@ -110,14 +111,33 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
+// version is this binary's build version. The install script stamps it
+// with -ldflags "-X main.version=<what>"; the default says the binary
+// came from a working tree, not a stamped release.
+var version = "dev"
+
 func die(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "jarvis-jobs: "+format+"\n", a...)
 	os.Exit(2)
 }
 
+// failErr reports a store failure that is not a usage error. An
+// unreachable Postgres is the stable one-line contract (card
+// jobs-show-list-json): "jobdb: cannot reach postgres at <host:port>"
+// on stderr, exit 1 — never an empty list a script reads as "no jobs".
+// Every other error exits 2 as before.
+func failErr(err error) {
+	var unreach *jobdb.UnreachableError
+	if errors.As(err, &unreach) {
+		fmt.Fprintln(os.Stderr, unreach.Error())
+		os.Exit(1)
+	}
+	die("%v", err)
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
+		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|db mode|version")
 	}
 	store, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
@@ -131,6 +151,16 @@ func main() {
 		}
 	case "list":
 		if err := cmdList(store, args, os.Stdout); err != nil {
+			failErr(err)
+		}
+	case "version":
+		// The build version and the backend mode this binary will run
+		// in: the two facts a script (or a support question) needs
+		// before it can interpret any other output.
+		fmt.Printf("jarvis-jobs %s\n", version)
+		fmt.Printf("backend mode: %s\n", store.Mode())
+	case "db":
+		if err := cmdDB(store, args, os.Stdout); err != nil {
 			die("%v", err)
 		}
 	case "plan-deliver":
@@ -146,7 +176,7 @@ func main() {
 		}
 		j, err := nextRunnableLane(store, *lane)
 		if err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 		if j == nil {
 			os.Exit(1)
@@ -165,12 +195,30 @@ func main() {
 		// empty line when the photo batch is empty.
 		fmt.Println(strings.Join(ids, ","))
 	case "show":
-		if len(args) != 1 {
-			die("show <id>")
-		}
-		j, err := store.Get(args[0])
-		if err != nil {
+		fs := flag.NewFlagSet("show", flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "print one JSON object — the stable machine contract (card jobs-show-list-json)")
+		if err := fs.Parse(args); err != nil {
 			die("%v", err)
+		}
+		if fs.NArg() != 1 {
+			die("show [-json] <id>")
+		}
+		j, err := store.Get(fs.Arg(0))
+		if err != nil {
+			if *asJSON && errors.Is(err, os.ErrNotExist) {
+				// The contract for an unknown id: one line on
+				// stderr, exit 1 (die would exit 2, which means
+				// "usage", and a missing job is not one).
+				fmt.Fprintf(os.Stderr, "jarvis-jobs: job %s: not found\n", fs.Arg(0))
+				os.Exit(1)
+			}
+			failErr(err)
+		}
+		if *asJSON {
+			if err := writeJobJSON(os.Stdout, store, j, false); err != nil {
+				die("%v", err)
+			}
+			break
 		}
 		tags := ""
 		if len(j.Tags) > 0 {
@@ -1433,6 +1481,7 @@ func stopJob(store *agentjob.Store, id string) error {
 func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	ownerFilter := fs.String("owner", "", "only jobs owned by this user")
+	asJSON := fs.Bool("json", false, "print a JSON array (lite fields, no instructions) — the stable machine contract")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1450,6 +1499,9 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	var filter string
 	if rest := fs.Args(); len(rest) > 0 {
 		filter = rest[0]
+	}
+	if *asJSON {
+		return writeJobsJSON(w, store, jobs, filter, *ownerFilter)
 	}
 	counts := map[string]int{}
 	depBlocked := 0
@@ -1497,6 +1549,125 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "# %d jobs: %s\n", len(jobs), strings.Join(parts, ", "))
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// The JSON contract (card jobs-show-list-json)
+//
+// `show -json` and `list -json` are the machine-readable face of the
+// queue: scripts and the Python reader (scripts/jobsdb.py) depend on
+// this key set, so it mirrors the jobs table's row shape — id, the two
+// documents, and the generated columns a router reads — and every row
+// carries the same keys. The human faces of show/list may change freely;
+// this shape may not, without a version bump.
+// ---------------------------------------------------------------------------
+
+// jobJSON is one contract row. Spec and State travel as the stored
+// documents themselves (json.RawMessage), so a field added to the store
+// shows up here without a change to this struct; the scalar keys are the
+// row's generated columns, computed with the same rules the write path
+// uses (pool "default", affinity from the job's tags).
+type jobJSON struct {
+	ID        string          `json:"id"`
+	Spec      json.RawMessage `json:"spec"`
+	State     json.RawMessage `json:"state"`
+	Status    string          `json:"status"`
+	Priority  int             `json:"priority"`
+	Pool      string          `json:"pool"`
+	Affinity  string          `json:"affinity"`
+	NotBefore string          `json:"not_before"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+// jobJSONRow rebuilds the contract row for one job. lite strips the
+// instructions from the spec document — the list view's rule (listLite
+// in the read path): the largest field in the row, never needed by a
+// reader of the queue.
+func jobJSONRow(store *agentjob.Store, j agentjob.Job, lite bool) (jobJSON, error) {
+	specB, err := json.Marshal(j.Spec)
+	if err != nil {
+		return jobJSON{}, fmt.Errorf("marshal spec: %w", err)
+	}
+	if lite {
+		specB, err = stripInstructions(specB)
+		if err != nil {
+			return jobJSON{}, err
+		}
+	}
+	stateB, err := json.Marshal(j.State)
+	if err != nil {
+		return jobJSON{}, fmt.Errorf("marshal state: %w", err)
+	}
+	return jobJSON{
+		ID:        j.ID,
+		Spec:      specB,
+		State:     stateB,
+		Status:    j.Status,
+		Priority:  j.Priority,
+		Pool:      "default", // the jobs row's pool column: one pool today
+		Affinity:  agentjob.AffinityForJob(j),
+		NotBefore: j.NotBefore,
+		CreatedAt: j.CreatedAt,
+		UpdatedAt: jobMtime(store, j.ID),
+	}, nil
+}
+
+// stripInstructions removes the "instructions" key from a marshalled
+// Spec, leaving every other field untouched.
+func stripInstructions(specB []byte) ([]byte, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(specB, &m); err != nil {
+		return nil, fmt.Errorf("marshal spec: %w", err)
+	}
+	delete(m, "instructions")
+	return json.Marshal(m)
+}
+
+// jobMtime is the job's updated_at: the newer of job.json's and
+// state.json's modification time. The files store keeps no updated_at
+// field, but every backend mode still writes the files (dual mirrors
+// them, db keeps them for compatibility), so the filesystem answer is
+// the row's answer in both backends. Zero when neither file exists.
+func jobMtime(store *agentjob.Store, id string) time.Time {
+	dir := store.JobDir(id)
+	var latest time.Time
+	for _, f := range []string{"job.json", "state.json"} {
+		if fi, err := os.Stat(filepath.Join(dir, f)); err == nil && fi.ModTime().After(latest) {
+			latest = fi.ModTime()
+		}
+	}
+	return latest
+}
+
+// writeJobJSON prints one contract row: show -json.
+func writeJobJSON(w io.Writer, store *agentjob.Store, j agentjob.Job, lite bool) error {
+	row, err := jobJSONRow(store, j, lite)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(w).Encode(row)
+}
+
+// writeJobsJSON prints the contract array: list -json. The status
+// filter and the -owner filter apply exactly as they do to the human
+// face, so a script and an owner see the same set.
+func writeJobsJSON(w io.Writer, store *agentjob.Store, jobs []agentjob.Job, statusFilter, ownerFilter string) error {
+	rows := make([]jobJSON, 0, len(jobs))
+	for _, j := range jobs {
+		if statusFilter != "" && j.Status != statusFilter {
+			continue
+		}
+		if ownerFilter != "" && j.Owner != ownerFilter {
+			continue
+		}
+		row, err := jobJSONRow(store, j, true)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, row)
+	}
+	return json.NewEncoder(w).Encode(rows)
 }
 
 func cmdAdd(store *agentjob.Store, args []string, stdin io.Reader) error {
