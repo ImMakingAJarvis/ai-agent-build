@@ -12,7 +12,6 @@ import (
 var fullPages = []string{
 	"index.html",
 	"kanban.html",
-	"kafka.html",
 	"logs.html",
 	"moebench.html",
 	"map.html",
@@ -69,7 +68,6 @@ func TestTopNavRendersAllLinks(t *testing.T) {
 		`href="/notes">Notes</a>`,
 		`href="/errors">Errors</a>`,
 		`href="/failed">Failed</a>`,
-		`href="/kafka">Kafka</a>`,
 		`href="/settings">Settings</a>`,
 	} {
 		if !strings.Contains(out, want) {

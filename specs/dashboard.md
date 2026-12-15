@@ -29,8 +29,6 @@ depends_on:
     why: "VRAM numbers on the machine panel"
   - to: resourced
     why: "lease and window state on the machine panel"
-  - to: kshadow
-    why: "Kafka shadow tile: kshadow's state file + management API + Kafka scan"
 ---
 
 ## Purpose
@@ -44,7 +42,7 @@ shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 Talk box and Stop, machine panel (loaded models **and the voice-call
 card**, host RAM/load/disk, swap
 window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
-Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
+kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
 (`/improvements`), MoE benchmarks (the static doc report plus a live
 "Recent bench.run results" section scanned from the bench-worker
@@ -79,7 +77,7 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   straight to the secrets store as `discord-bot-<id>` (never logged,
   never echoed), and the generated invite URL with a Test button that
   probes the token against the Discord API and shows online/offline),
-  `/benchmarks`, `/map`, `/kafka`, `/settings` (pf-2, the plan-flow
+  `/benchmarks`, `/map`, `/settings` (pf-2, the plan-flow
   defaults form — dropdowns for planner / executor / cloud executor
   built from the enabled registry models with that role, a comma box
   for the cloud tags, an effort select, the GPU priority list (pf-7: one draggable row per
@@ -130,12 +128,7 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   section's template (`templates/agent-jobs-section.html`) and its panel
   are gone; `/api/jobs*` stays, because `/jobs/{id}` and the logs still
   read it.
-- HTMX sections: `/html/machine`, `/html/kafka-shadow` (the Kafka shadow
-  parity tile — kshadow's state + management counters + a scan of the
-  `source=amqp` records; cached 60s server-side), `/html/kafka-queues`
-  (the Kafka side of the queues page — topics/depth/lag from the Admin
-  API, snapshot cached 20 s server-side) and `/html/kafka-history`
-  (per-topic record table, click-through to the payload), `/html/workers`
+- HTMX sections: `/html/machine`, `/html/workers`
   (the Workers panel — one row per driver, refreshed every 15 s), the
   job sections. A job the store holds with no title (a `spawn_task` child
   carries only its brief) is shown by its job id in the panel, never as an
@@ -223,11 +216,7 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   the stored token and probes `https://discord.com/api/v10/users/@me`
   with it, answering `{online, username, reason}` — never the token),
   `/api/photo/*`, `/api/map`, `/api/map/health`, `/api/map/spec/{id}`,
-  `/api/kafka/topics`, `/api/kafka/history?topic=&n=`,
-  `/api/kafka/record?topic=&offset=`, `/api/kafka/dead` and
-  `POST /api/kafka/dead/{offset}/requeue|drop` (the `dead` topic joins
-  the AMQP dead letters in the Dead Letters section, with requeue/drop
-  buttons), `/api/board-outbox` (read-only view of the board outbox
+  `/api/board-outbox` (read-only view of the board outbox
   directory `internal/boardoutbox` reads — depth plus the pending and
   dead-lettered Plane writes; it joins the same Dead Letters section,
   retrying stays with `jarvis-board outbox requeue` in the CLI),
@@ -292,8 +281,7 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `ART_URL`,
   `VOICE_MOSHI_URL`, `VOICE_ENGINE_URL`, `VOICECHAT_URL`,
   `JARVIS_REDIS`,
-  `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
-  dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
+  `RABBITMQ_URL`, `NVIDIA_EXPORTER_URL`,
   `RESOURCED_URL`, `JARVIS_CONF`, and optionally `BENCH_ARTIFACTS_DIR`
   (the bench-worker artifact root the live half of `/benchmarks` scans;
   default `$HOME/.local/share/jarvis/artifacts`, matching `BW_OUT_DIR`);
@@ -319,8 +307,6 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   package tests and the spare-port verification below).
 - Brain key file mounted at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
-- Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
-  (kshadow's bind-mounted `/data`); `KSHADOW_STATE` overrides.
 - `NOTES_DIR` (default `/home/agent/ai-agent-build/notes`) — the notes
   tree `/notes` serves; `JARVIS_DASHBOARD_URL` (default
   `http://111.1.2.27:8080`) — the base the page's copy-link uses. The
@@ -392,7 +378,6 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/api/queue/plan | head -c 300
     curl -s http://111.1.2.27:8080/api/cloud-workers
     curl -s http://111.1.2.27:8080/api/map | head -c 200
-    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
     # the notes pages, and that a section anchor exists in the rendered file
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
     # the Errors page (eq-4): 200, "Open (N)" heading, nav link present
@@ -404,7 +389,6 @@ The login is off, so pages answer without credentials (200):
         | grep -o 'class="jobcount jobcount-failed" href="/failed"'
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
-    curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200
     # the settings API (pf-1): GET answers the defaults; a PUT with a
     # bad id is a 400 naming the field
     curl -s http://111.1.2.27:8080/api/settings

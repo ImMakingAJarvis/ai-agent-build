@@ -1,5 +1,7 @@
 # RabbitMQ → Kafka: investigation and plan
 
+> **RETIRED 2026-12-15** — Kafka, kafka-exporter and kshadow removed from the stack (pgq-25, Nathan's approval). The jobs ledger (`job_events`) replaced Kafka's intended role. Volume `ai-agent-build_kafka_data` to be deleted after 30 days (by 2027-01-14).
+
 > **HALTED — 2026-12-12, Nathan's decision** (job
 > chat-1796941581-0c28). The migration is not to be worked on. RabbitMQ
 > is the broker going forward; the condition Nathan set — a reliable way

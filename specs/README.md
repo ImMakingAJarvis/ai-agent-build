@@ -66,7 +66,7 @@ depends_on:                   # what THIS service calls / reads / needs
 import graph, the compose file and `systemd/`. Set `restart_on` when the
 service reads files outside its own dirs (a config file, a script, a data
 file mounted in) so a change to them restarts it. `engine`, `engine-voice`
-and `kafka*` are never auto-restarted whatever the spec says.
+are never auto-restarted whatever the spec says.
 
 `assumes` names the shared facts (`config/facts.yaml`, see
 `specs/facts.md`) the service repeats or relies on — the brain model, slot

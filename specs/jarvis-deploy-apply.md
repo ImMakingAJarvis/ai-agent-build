@@ -39,7 +39,7 @@ probed. Started by `systemd-run` with a bare PATH, it adds
 - `config/runtime.yaml` restarts loopd; `config/models.yaml` plane-bridge and task-runner; `docker-compose.yml` the services whose block changed.
 - `docs/**`, `specs/**`, `notes/**`, `*_test.go` do nothing.
 - Spec hints: `restart_on: [paths]` adds triggers; `restart: never|manual` opts out.
-- Never auto-restarted: engine, engine-voice, kafka*, jarvis-stack; Discord gets "merge X needs a manual restart of <svc>".
+- Never auto-restarted: engine, engine-voice, jarvis-stack; Discord gets "merge X needs a manual restart of <svc>".
 - chat and loopd wait until no reply is in flight (up to 2 min), one at a time.
 
 ## Configuration

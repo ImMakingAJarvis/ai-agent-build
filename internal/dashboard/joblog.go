@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
@@ -584,3 +585,10 @@ var (
 	textCommandRe = regexp.MustCompile(`^[●•]\s+([A-Za-z][\w./-]*)\((.*)\)\s*$`)
 	textThoughtRe = regexp.MustCompile(`^(?:Thinking:|💭)\s*(.*)$`)
 )
+
+func minusInt(n int64) string {
+	if n < 0 {
+		return "-"
+	}
+	return strconv.FormatInt(n, 10)
+}
