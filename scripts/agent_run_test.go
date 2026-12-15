@@ -77,6 +77,7 @@ case "$cmd" in
     echo "ask $(printf '%s' "$q" | tr '\n' ' ')" >> "$STUB/log"
     [[ -f "$STUB/queue.after-ask$n" ]] && mv "$STUB/queue.after-ask$n" "$STUB/queue"
     answer=$(sed -n "${n}p" "$STUB/answers" 2>/dev/null)
+    [[ "$answer" == TIMEOUT ]] && exit 3
     printf '%s\n' "${answer:-stop}" ;;
 esac
 `
@@ -616,5 +617,24 @@ func TestAgentRunOpusifyAnswerIsRoundInstructions(t *testing.T) {
 	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run j1 -driver local ") ||
 		!strings.Contains(runs[0], "-note !opusify this is not a command") {
 		t.Fatalf("runs = %q, want j1 on local with the answer as its note\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+}
+
+// An unanswered empty-queue question times out instead of blocking the
+// loop: a job queued while it was open is picked up and named in the next
+// question (2026-12-14: the lane sat 4h+ on the idle question while an
+// audit and improve jobs were ready).
+func TestAgentRunEmptyQueueQuestionTimesOut(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:     []agentRunJob{localJob},
+		afterAsk: map[int][]agentRunJob{1: {localJob}},
+		answers:  []string{"TIMEOUT"},
+	})
+	asks := withPrefix(log, "ask ")
+	if len(asks) != 2 || !strings.Contains(asks[0], "No ready jobs in the queue") || !strings.Contains(asks[1], "Next: a local job (j1)") {
+		t.Fatalf("asks = %q, want the empty-queue question, then the new job\nlog:\n%s", asks, strings.Join(log, "\n"))
+	}
+	if indexOf(log, "sleep 300") >= 0 {
+		t.Errorf("a timed-out question was treated as Discord being down:\n%s", strings.Join(log, "\n"))
 	}
 }
