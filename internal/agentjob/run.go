@@ -1331,14 +1331,16 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	// empty Kind). The watcher rule ("don't overwrite a status the watcher
 	// already changed") lives inside fn, against the job as fn reads it under
 	// the lock, so a pause/restart/yield landing mid-decision is honoured
-	// instead of raced.
+	// instead of raced. SettleWrite adds the outage policy (card pgq-15): a
+	// connection error is retried for 15 min, then the write is spooled and
+	// ErrSpooled comes back — the round's outcome is never silently lost.
 	detail := map[string]any{"pr_url": pr, "summary": truncateRunes(summary, 500), "exit": exit}
 	if runErr != nil {
 		detail["error"] = truncateRunes(runErr.Error(), 2000)
 	}
 	restarted := false
 	photoFailed := false
-	nj, err := r.Store.update(id, Event{Detail: detail}, func(j *Job) error {
+	nj, err := r.Store.SettleWrite(j, Event{Detail: detail}, func(j *Job) error {
 		if kwh > 0 {
 			j.Kwh, j.PowerCost = kwh, powerCost
 		}

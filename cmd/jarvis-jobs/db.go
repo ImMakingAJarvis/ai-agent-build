@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -34,7 +35,13 @@ const dbUsage = `usage: jarvis-jobs db <subcommand>
 
   migrate   apply every pending migration to the job store (as the owner)
   status    server version, schema version, row counts, backend mode,
-            pending outbox rows and the tail of jobdb-errors.log
+            spool count, pending outbox rows and the tail of
+            jobdb-errors.log
+  replay    drain the outage spool (card pgq-15): apply each spooled final
+            write through the store's update path, fenced as usual; a write
+            whose lease has moved on is recorded as a stale_write instead.
+            "jarvis-jobs next" runs the replay best effort whenever the
+            spool dir is not empty.
   mode      print the store's backend mode, or set it:
             jarvis-jobs db mode            print (files by default)
             jarvis-jobs db mode dual       files stay the truth, every
@@ -63,6 +70,8 @@ func dbCmd(args []string) int {
 		return dbMigrate()
 	case "status":
 		return dbStatus()
+	case "replay":
+		return dbReplay()
 	case "mode":
 		return dbMode(args[1:])
 	case "claim-as":
@@ -107,11 +116,11 @@ func dbMode(args []string) int {
 	}
 	s, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	defer s.Close()
 	if err := s.SetMode(want); err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	fmt.Printf("backend mode %s -> %s\n", cur, want)
 	if want == agentjob.ModeDB {
@@ -134,12 +143,12 @@ func dbClaimAs(args []string) int {
 	}
 	s, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	defer s.Close()
 	j, err := s.ClaimAs(args[0], args[1])
 	if err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	fmt.Printf("claimed %s as %s\n", j.ID, args[0])
 	return 0
@@ -149,17 +158,17 @@ func dbMigrate() int {
 	ctx := context.Background()
 	pool, err := openOwner(ctx)
 	if err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	defer pool.Close()
 
 	before, _ := jobdb.Version(ctx, pool)
 	if err := jobdb.Migrate(ctx, pool); err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	after, err := jobdb.Version(ctx, pool)
 	if err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	if before == after {
 		fmt.Printf("schema already at version %d — nothing to do\n", after)
@@ -181,27 +190,28 @@ func dbStatus() int {
 	ctx := context.Background()
 	pool, err := openOwner(ctx)
 	if err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	defer pool.Close()
 
 	var server string
 	if err := pool.QueryRow(ctx, `SELECT version()`).Scan(&server); err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	v, err := jobdb.Version(ctx, pool)
 	if err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	migrations, _ := jobdb.Migrations()
 	fmt.Printf("server      %s\n", server)
 	fmt.Printf("schema      %d of %d\n", v, len(migrations))
 	fmt.Printf("backend     %s\n", jobsBackend())
+	fmt.Printf("spool       %d file(s)  %s\n", agentjob.SpoolCount(), agentjob.SpoolDir())
 
 	for _, table := range statusTables {
 		n, ok, err := tableCount(ctx, pool, table)
 		if err != nil {
-			die("%v", err)
+			fail(err)
 		}
 		if !ok {
 			fmt.Printf("  %-18s  (not migrated)\n", table)
@@ -215,12 +225,12 @@ func dbStatus() int {
 	if n, ok, err := pendingOutbox(ctx, pool); err == nil && ok {
 		fmt.Printf("outbox      %d pending\n", n)
 	} else if err != nil {
-		die("%v", err)
+		fail(err)
 	}
 
 	tail, err := errorLogTail(5)
 	if err != nil {
-		die("%v", err)
+		fail(err)
 	}
 	if tail == "" {
 		fmt.Printf("jobdb-errors.log  (none)\n")
@@ -231,6 +241,48 @@ func dbStatus() int {
 		fmt.Println("  " + line)
 	}
 	return 0
+}
+
+// dbReplay is "jarvis-jobs db replay" (card pgq-15): drain the outage
+// spool, applying each spooled final write through the store's update path
+// fenced as usual. A connection error stops the walk (postgres is still
+// down, the files stay) and is loud; a per-file error (a job that no longer
+// exists) keeps its file and the walk continues.
+func dbReplay() int {
+	s, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		fail(err)
+	}
+	defer s.Close()
+	applied, recorded, err := s.ReplaySpool()
+	fmt.Printf("spool replay: %d applied, %d recorded stale\n", applied, recorded)
+	if err != nil {
+		if agentjob.IsConnectionError(err) {
+			fmt.Fprintf(os.Stderr, "jobdb: cannot reach postgres at %s: %v\n", pgEndpoint(), err)
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "jobdb: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// pgEndpoint is the host:port of the store's Postgres, for the loud outage
+// message (card pgq-15): JARVIS_PG_DSN's authority when it is set, else the
+// same env defaults ownerDSN uses.
+func pgEndpoint() string {
+	if dsn := os.Getenv("JARVIS_PG_DSN"); dsn != "" {
+		if cfg, err := pgxpool.ParseConfig(dsn); err == nil {
+			host, port := cfg.ConnConfig.Host, cfg.ConnConfig.Port
+			if host != "" {
+				if port == 0 {
+					port = 5432
+				}
+				return net.JoinHostPort(host, strconv.Itoa(int(port)))
+			}
+		}
+	}
+	return net.JoinHostPort(envOr("JARVIS_PG_HOST", "111.1.2.27"), envOr("JARVIS_PG_PORT", "5432"))
 }
 
 // tableCount returns the row count of one table, or ok=false when the

@@ -18,7 +18,7 @@ depends_on:
   - to: resourced
     why: "build-slot leases (device brain-slot) gate local rounds — card lw-4"
   - to: postgres
-    why: "`jarvis-jobs db migrate|status|mode` and the job store's SQL seam, dual write and db-mode read path (internal/jobdb, internal/agentjob backend, pgq-6/pgq-9/pgq-13)"
+    why: "`jarvis-jobs db migrate|status|replay|mode` and the job store's SQL seam, dual write, db-mode read path and outage spool (internal/jobdb, internal/agentjob backend, pgq-6/pgq-9/pgq-13/pgq-15)"
 ---
 
 ## Purpose
@@ -175,6 +175,11 @@ into memory.
   the stop/pause/restart signal for a claimed or running loop job goes
   to loopd's cancel endpoint, with the bearer token read from that file
   when set (card ELR-114).
+- `JARVIS_SPOOL_DIR` (pgq-15) — the outage spool directory, default
+  `~/.local/state/jarvis/jobdb-spool`: where the runner's final write goes
+  when postgres stayed unreachable through its 15-minute retry budget, and
+  what `db replay` (and `next`, best effort) drains. `db status` shows the
+  count.
 - `JARVIS_WORKER_ID` (pgq-14) — the lease owner name for this process;
   it wins over the default `<node>/<binary>/<pid>` (`Store.WorkerID`).
   The Runner sets it for every round it launches (`box/local/1`,
@@ -407,8 +412,18 @@ is opened so a broken store cannot hide it:
   the only role with DDL rights).
 - `db status` — server version, schema version, row count per table, the
   `jobs_backend` mode (`JARVIS_JOBS_BACKEND`, else
-  `<dataDir>/settings/jobs_backend.json`, else `files`), pending outbox
-  rows, and the last 5 lines of `<dataDir>/jobdb-errors.log`.
+  `<dataDir>/settings/jobs_backend.json`, else `files`), the outage spool
+  count (`~/.local/state/jarvis/jobdb-spool`, or `JARVIS_SPOOL_DIR`),
+  pending outbox rows, and the last 5 lines of `<dataDir>/jobdb-errors.log`.
+- `db replay` (pgq-15) — drain the outage spool: each spooled final write
+  (`<id>-<unix>.json`, 0600) is applied through the store's update path,
+  fenced as in pgq-14 — the lease keeper is armed on the id and the worker
+  identity is pinned to the record's — so a write whose lease has moved on
+  is refused and recorded as a `stale_write` carrying the spooled summary
+  instead of silently lost. Files are removed once applied or recorded; a
+  connection error stops the walk (postgres is still down, the files stay).
+  `jarvis-jobs next` runs the same replay best effort whenever the spool
+  dir is not empty (errors go to stderr, the pick proceeds).
 - `db mode` — print the current mode, or `db mode files|dual|db` to set
   it (written to `<dataDir>/settings/jobs_backend.json`, mirrored to
   `store_settings` in dual). `db` is allowed since pgq-13 (the read path
@@ -619,4 +634,16 @@ is the only truth there.
   working, not a bug: the Runner kills the round the way the stop signal
   does and leaves the status to the new owner. Check `job_events` for
   `lease_expired` / `stale_write` on the job.
+- **Postgres outage (pgq-15).** A connection error (`pgconn.SafeToRetry`,
+  any `net.Error`, SQLSTATE class 08 or 57P01) from any subcommand prints
+  `jobdb: cannot reach postgres at <host:port>: <err>` and exits 1 — never
+  a quietly empty list. The runner's final write retries every 10 s for up
+  to 15 min; when the budget runs out it is spooled to
+  `~/.local/state/jarvis/jobdb-spool/<id>-<unix>.json` (0600, override
+  `JARVIS_SPOOL_DIR`) as `{id, worker, state, event, at}`, the CLI exits 1
+  (`agentjob.ErrSpooled`), and `db replay` — or the next `next`, whenever
+  the spool dir is not empty — applies it fenced as in pgq-14: a lease
+  that has moved on records a `stale_write` with the spooled summary and
+  removes the file, so nothing is silently lost. A logic error is never
+  retried and never spooled. `db status` shows the spool count.
 - **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
