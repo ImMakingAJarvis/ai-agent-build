@@ -155,6 +155,18 @@ policy, like the photo window: the voice service's call session opens it
   text stored instead (capped at 200 lines, same marker), with
   `job notes missing` logged. A store failure is logged
   (`agentjob: <id>: job notes: …`) and never fails the round.
+- Transcript sidecars (pgq-13 / runner-transcript-ref):
+  `/var/lib/jarvis/transcripts/<job>-<round>.jsonl` — the round's raw
+  event stream (the stream-json bytes), also written for photo rounds
+  (directory created 0700 if missing; `JARVIS_TRANSCRIPT_DIR` overrides
+  the directory, tests use it). At round end the file is zstd-compressed
+  to `<job>-<round>.jsonl.zst` (raw file removed) and the compressed path
+  goes into `jobs.transcript_ref` through `jobdb.SetTranscriptRef` — but
+  only on the pg backend (`JARVIS_JOBS_BACKEND=pg`; on the files default
+  nothing is stored). Transcripts are write-only: nothing reads them back
+  to run a job. A failed write or compression is logged
+  (`agentjob: transcript: …`) and the round continues normally with
+  `transcript_ref` NULL — a job never fails over its transcript.
 - Context window: `~/.local/state/jarvis/context-window.json` (last
   measurement by the context-guard hook; read by `jarvis-stack-status`)
   and `context-window.log` (throttled history, rotates at 500 KB).
