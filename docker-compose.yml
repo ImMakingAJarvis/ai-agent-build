@@ -759,6 +759,11 @@ services:
       # Live job streams (see the redis service above); unset means the
       # dashboard falls back to tailing transcript files.
       JARVIS_REDIS: redis://redis:6379
+      # The plugin host (plg-5): GET /plugins, /plugins/<id>/health and
+      # /healthz over the compose network. Port 9120 is never published,
+      # so this container name is the only address (compose-plugind; the
+      # /api/plugins proxy and the plugins panel read it — plg-7).
+      PLUGIND_URL: http://plugind:9120
       # The notes pages (/notes): the agent's own notes tree, read-only, and
       # the address links in notifications are built from.
       NOTES_DIR: /home/agent/ai-agent-build/notes

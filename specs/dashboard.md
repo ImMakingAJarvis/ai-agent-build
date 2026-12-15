@@ -292,6 +292,8 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `ART_URL`,
   `VOICE_MOSHI_URL`, `VOICE_ENGINE_URL`, `VOICECHAT_URL`,
   `JARVIS_REDIS`,
+  `PLUGIND_URL` (the plugin host, `http://plugind:9120` — the `/plugins`
+  list and per-plugin health; compose-plugind),
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
   `RESOURCED_URL`, `JARVIS_CONF`, and optionally `BENCH_ARTIFACTS_DIR`
