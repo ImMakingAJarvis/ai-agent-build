@@ -135,7 +135,7 @@ func TestValidateValues(t *testing.T) {
 		{name: "int above max", fields: baseManifest().Settings, values: map[string]any{"max_rounds": float64(11)}, wantErr: "above the maximum"},
 		{name: "bool ok", fields: []Field{{Key: "on", Type: TypeBool}}, values: map[string]any{"on": true}},
 		{name: "bool wrong type", fields: []Field{{Key: "on", Type: TypeBool}}, values: map[string]any{"on": "true"}, wantErr: "not a bool"},
-		{name: "string ok", fields: []Field{{Key: "who", Type: TypeString}}, values: map[string]any{"who": "nathan"}},
+		{name: "string ok", fields: []Field{{Key: "who", Type: TypeString}}, values: map[string]any{"who": "alice"}},
 		{name: "string wrong type", fields: []Field{{Key: "who", Type: TypeString}}, values: map[string]any{"who": 7}, wantErr: "not a string"},
 		{name: "strings from go slice", fields: []Field{{Key: "ks", Type: TypeStrings}}, values: map[string]any{"ks": []string{"a", "b"}}},
 		{name: "strings from json array", fields: []Field{{Key: "ks", Type: TypeStrings}}, values: map[string]any{"ks": []any{"a", "b"}}},

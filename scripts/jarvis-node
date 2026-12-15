@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+# scripts/jarvis-node — give one LAN node its two identities in one step.
+#
+# A node is only useful with both halves of its credential in place, and
+# they are created and torn down together everywhere else (a node with a
+# Postgres role but no broker user cannot publish, and vice versa), so
+# this script owns both:
+#
+#   Postgres  role  node_<name>, LOGIN, member of jarvis_worker
+#             password in the secret store as postgres-node-<name>
+#   broker    user  node-<name>, the least-privilege grants below
+#             password in the secret store as rabbitmq-node-<name>
+#
+# Usage:
+#   scripts/jarvis-node add <name>       provision both (idempotent)
+#   scripts/jarvis-node revoke <name>    disable both, drain the queue
+#   scripts/jarvis-node list             what exists on each side
+#
+# <name> is ^[a-z][a-z0-9_]{0,20}$ — the same shape every other node id on
+# the box uses (capworker-remote.yaml's `node:`, the AMQP user suffix). It
+# becomes the Postgres role node_<name> and the broker user node-<name>.
+#
+# Passwords. Each is generated once with openssl, stored with
+# `jarvis-secrets add` (value on stdin), and from then on only ever handed
+# to psql or rabbitmqctl on stdin — never in an argument value, never
+# printed. `add` reuses the stored password instead of rotating it, so
+# re-running it converges without locking a configured node out; a secret
+# that is missing is regenerated and re-applied, which is the only way back
+# when the store lost it.
+#
+# The broker grants are the remote capworker's reply path and nothing else
+# (docs/remote-capworker.md):
+#   configure  ^(dispatch\..*|cap\..*|agent\.remote-<name>\.inbox)$
+#   write      ^(dispatch|tasks|events)$
+#   read       (empty — the node reads no queue through these grants)
+# They are applied by rabbitmq/remote-user.sh in its permission-regex mode
+# (that mode lands with the remote-user-script-permissions change); this
+# script checks for it and says so when the checkout does not have it,
+# rather than letting the capability-name parser reject the regexes.
+#
+# Env overrides: JARVIS_PG_CONTAINER, JARVIS_RABBITMQ_CONTAINER,
+# JARVIS_NODE_BROKER_HOST, JARVIS_NODE_CA_FILE, JARVIS_NODE_DB.
+
+set -euo pipefail
+
+PG_CONTAINER=${JARVIS_PG_CONTAINER:-jarvis-postgres}
+RABBIT_CONTAINER=${JARVIS_RABBITMQ_CONTAINER:-jarvis-rabbitmq}
+BROKER_HOST=${JARVIS_NODE_BROKER_HOST:-111.1.2.27}
+AMQPS_PORT=5671
+CA_FILE=${JARVIS_NODE_CA_FILE:-/etc/jarvis/jarvis-ca.crt}
+DB=${JARVIS_NODE_DB:-jarvis}
+
+PG_PREFIX=node_
+MQ_PREFIX=node-
+PG_GROUP=jarvis_worker
+NAME_RE='^[a-z][a-z0-9_]{0,20}$'
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+REMOTE_USER_SH=$ROOT/rabbitmq/remote-user.sh
+
+die() { echo "jarvis-node: $*" >&2; exit 1; }
+
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/jarvis-node {add|revoke|list} [name]
+
+  add <name>       create the Postgres role node_<name> (member of
+                   jarvis_worker) and the broker user node-<name>, store
+                   both passwords as secrets, print the env lines for the node
+  revoke <name>    ALTER ROLE ... NOLOGIN, delete the broker user, then
+                   jarvis-jobs drain-node <name>
+  list             node names from the Postgres roles and the broker users
+
+  <name> must match ^[a-z][a-z0-9_]{0,20}$
+EOF
+  exit 2
+}
+
+# ---- name ------------------------------------------------------------------
+
+validate() {
+  local n=${1:-}
+  [ -n "$n" ] || die "a node name is required (see usage)"
+  if [[ ! $n =~ $NAME_RE ]]; then
+    die "invalid node name '$n' — it must match $NAME_RE
+  (lowercase letter first, then lowercase letters, digits and underscores;
+   at most 21 characters). No dashes: they are not valid in a Postgres
+   role name here and the broker user would not match."
+  fi
+}
+
+# ---- the two stores --------------------------------------------------------
+
+pg_sql() { # SQL on stdin, as the postgres superuser (peer auth)
+  docker exec -i -u postgres "$PG_CONTAINER" \
+    psql -v ON_ERROR_STOP=1 -q -d postgres
+}
+
+pg_q() { # one statement, bare output (never carries a password)
+  docker exec -i -u postgres "$PG_CONTAINER" \
+    psql -v ON_ERROR_STOP=1 -qAt -d postgres -c "$1"
+}
+
+rmq() { # rabbitmqctl: natively when installed, else the broker container
+  if command -v rabbitmqctl >/dev/null 2>&1; then
+    rabbitmqctl "$@"
+  else
+    docker exec -i "$RABBIT_CONTAINER" rabbitmqctl "$@"
+  fi
+}
+
+# secret_get NAME -> value on stdout, or nothing (returns 1) when absent
+secret_get() {
+  local v
+  if ! v=$(jarvis-secrets get "$1" 2>/dev/null); then
+    return 1
+  fi
+  [ -n "$v" ] || return 1
+  printf '%s' "$v"
+}
+
+# password_for SECRET: the stored value, or a new one stored under SECRET.
+# Sets $2 to "reused" or "created".
+password_for() {
+  local secret=$1 pw
+  if pw=$(secret_get "$secret"); then
+    PASSWORD=$pw
+    PASSWORD_STATE=reused
+    return 0
+  fi
+  pw=$(openssl rand -hex 16)
+  # Store first, then apply: if the apply fails the password is still
+  # recoverable, and the next run reuses it instead of minting a second one.
+  printf '%s' "$pw" | jarvis-secrets add "$secret" >/dev/null
+  PASSWORD=$pw
+  PASSWORD_STATE=created
+}
+
+# ---- add -------------------------------------------------------------------
+
+cmd_add() {
+  local name=$1
+  validate "$name"
+
+  local pg_role mq_user pg_secret mq_secret
+
+  # --- postgres ------------------------------------------------------------
+  pg_role=${PG_PREFIX}${name}
+  # The secret is named after the node, not after the role: postgres-node-<name>
+  # beside rabbitmq-node-<name>, so the two are found by the same prefix.
+  pg_secret=postgres-${MQ_PREFIX}${name}
+
+  pg_q "SELECT 1 FROM pg_roles WHERE rolname = '${PG_GROUP}'" |
+    grep -qx 1 || die "Postgres role ${PG_GROUP} does not exist in $PG_CONTAINER —
+  run scripts/setup_postgres.sh first; node roles are members of it."
+
+  password_for "$pg_secret"
+  local pg_state=$PASSWORD_STATE
+
+  # Create, converge the attributes, then take the membership. NOLOGIN and
+  # the three creation rights are set explicitly rather than left to the
+  # defaults: a node role is a worker identity, nothing more.
+  pg_sql <<SQL || die "could not create/alter role $pg_role in $PG_CONTAINER"
+-- A re-run re-grants the membership the server answers with a NOTICE; the
+-- run is meant to be quiet about work that is already done.
+SET client_min_messages = warning;
+DO \$\$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${pg_role}') THEN
+    CREATE ROLE ${pg_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
+  ELSE
+    ALTER ROLE ${pg_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
+  END IF;
+END
+\$\$;
+GRANT ${PG_GROUP} TO ${pg_role};
+SQL
+
+  # \password reads the new value and its confirmation from stdin, so the
+  # password is in no command line on this box. psql's two prompt lines go to
+  # stderr; they are filtered out of what the operator sees, and any other
+  # message it prints is kept. A non-zero psql still fails the run.
+  local pw_err
+  if ! pw_err=$(printf '%s\n%s\n' "$PASSWORD" "$PASSWORD" |
+    docker exec -i -u postgres "$PG_CONTAINER" \
+      psql -v ON_ERROR_STOP=1 -q -d postgres -c "\password ${pg_role}" \
+      2>&1 >/dev/null); then
+    die "psql \\password failed for ${pg_role}: ${pw_err}"
+  fi
+  printf '%s\n' "$pw_err" | grep -Ev '^Enter (new password|it again)' || true
+
+  # --- rabbitmq ------------------------------------------------------------
+  mq_user=${MQ_PREFIX}${name}
+  mq_secret=rabbitmq-${mq_user}
+
+  [ -x "$REMOTE_USER_SH" ] || [ -f "$REMOTE_USER_SH" ] ||
+    die "$REMOTE_USER_SH not found — this script must run from the repo checkout."
+  grep -q 'permission-regex mode' "$REMOTE_USER_SH" 2>/dev/null ||
+    die "$REMOTE_USER_SH has no permission-regex mode (it takes capability
+  names only). Merge the remote-user-script-permissions change first:
+  jarvis-node calls it as
+    remote-user.sh <username> <configure-regex> <write-regex> <read-regex>"
+
+  password_for "$mq_secret"
+  local mq_state=$PASSWORD_STATE
+
+  local re_configure="^(dispatch\\..*|cap\\..*|agent\\.remote-${name}\\.inbox)\$"
+  local re_write='^(dispatch|tasks|events)$'
+  local re_read=''
+
+  # The password goes to remote-user.sh in its environment (it pipes it to
+  # rabbitmqctl on stdin) and in a subshell, so it is not in this shell's
+  # environment afterwards either.
+  (
+    export REMOTE_USER_PASSWORD=$PASSWORD
+    "$REMOTE_USER_SH" "$mq_user" "$re_configure" "$re_write" "$re_read"
+  ) >/dev/null || die "rabbitmq/remote-user.sh failed for $mq_user — is the broker up?
+  (docker compose up -d rabbitmq). The Postgres role is already in place."
+
+  # --- what the operator copies to the node --------------------------------
+  echo "Node '$name' provisioned."
+  echo "  postgres role   ${pg_role} (member of ${PG_GROUP})  [password ${pg_state}]"
+  echo "  broker user     ${mq_user}  [password ${mq_state}]"
+  echo
+  cat <<EOF
+JARVIS_NODE=${name}
+JARVIS_BROKER_URL=amqps://${mq_user}@${BROKER_HOST}:${AMQPS_PORT}/
+JARVIS_CA_FILE=${CA_FILE}
+JARVIS_MQ_USER=${mq_user}
+JARVIS_MQ_PASSWORD_SECRET=${mq_secret}
+JARVIS_PG_ROLE=${pg_role}
+JARVIS_PG_DB=${DB}
+JARVIS_PG_PASSWORD_SECRET=${pg_secret}
+EOF
+  echo
+  echo "Passwords (run on this box — the store is local; copy the values to"
+  echo "the node, do not commit them):"
+  echo "  jarvis-secrets get ${pg_secret}"
+  echo "  jarvis-secrets get ${mq_secret}"
+  echo
+  echo "Copy ${CA_FILE} to the node before it connects over amqps."
+}
+
+# ---- revoke ----------------------------------------------------------------
+
+cmd_revoke() {
+  local name=$1
+  validate "$name"
+
+  local pg_role=${PG_PREFIX}${name} mq_user=${MQ_PREFIX}${name}
+
+  # Check the drain step before touching anything: a node whose broker user
+  # is already gone but whose jobs are still queued is the worst state to
+  # leave behind, so a missing jarvis-jobs drain-node stops the revoke here
+  # rather than half way through it.
+  # The usage probe must not be judged by jarvis-jobs' own exit status: a
+  # missing subcommand makes it print a usage line and exit non-zero, and
+  # under pipefail that would look like "no drain-node" even when there is
+  # one. So capture first, then grep the text.
+  if ! command -v jarvis-jobs >/dev/null 2>&1; then
+    die "jarvis-jobs is not on PATH, so revoke cannot finish: it ends with
+  'jarvis-jobs drain-node ${name}'. Nothing was changed."
+  fi
+  local jobs_usage
+  jobs_usage=$(jarvis-jobs 2>&1 || true)
+  if ! printf '%s\n' "$jobs_usage" | grep -qw 'drain-node'; then
+    die "jarvis-jobs has no 'drain-node' subcommand, so revoke cannot finish:
+  it would leave ${name}'s queued jobs behind with no way to drain them.
+  Nothing was changed. Add jarvis-jobs drain-node (or drain the node's
+  queue by hand) and re-run."
+  fi
+
+  if [ "$(pg_q "SELECT count(*) FROM pg_roles WHERE rolname = '${pg_role}'")" = 0 ]; then
+    echo "postgres role ${pg_role}: not present (nothing to disable)"
+  else
+    pg_sql <<SQL || die "could not disable ${pg_role}"
+ALTER ROLE ${pg_role} NOLOGIN;
+SQL
+    echo "postgres role ${pg_role}: NOLOGIN"
+  fi
+
+  if rmq -q list_users | awk 'NF {print $1}' | grep -qx -- "$mq_user"; then
+    rmq delete_user "$mq_user" >/dev/null
+    echo "broker user ${mq_user}: deleted"
+  else
+    echo "broker user ${mq_user}: not present (nothing to delete)"
+  fi
+
+  jarvis-jobs drain-node "$name" ||
+    die "jarvis-jobs drain-node ${name} failed — drain it by hand before
+  re-using this name."
+
+  echo
+  echo "The secrets are untouched: jarvis-secrets rm postgres-${MQ_PREFIX}${name} &&"
+  echo "                          jarvis-secrets rm rabbitmq-${mq_user}"
+}
+
+# ---- list ------------------------------------------------------------------
+
+cmd_list() {
+  local pg_names mq_names all n inpg inmq
+  pg_names=$(pg_q "SELECT rolname FROM pg_roles WHERE starts_with(rolname, '${PG_PREFIX}') ORDER BY 1" |
+    sed "s/^${PG_PREFIX}//" || true)
+  mq_names=$(rmq -q list_users | awk 'NF {print $1}' |
+    grep "^${MQ_PREFIX}" | sed "s/^${MQ_PREFIX}//" || true)
+
+  all=$(printf '%s\n%s\n' "$pg_names" "$mq_names" | grep -v '^$' | sort -u || true)
+  if [ -z "$all" ]; then
+    echo "no nodes provisioned (no ${PG_PREFIX}* roles, no ${MQ_PREFIX}* broker users)"
+    return 0
+  fi
+
+  printf '%-22s %-9s %-9s\n' NODE POSTGRES BROKER
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    inpg=no
+    inmq=no
+    if printf '%s\n' "$pg_names" | grep -qx -- "$n"; then inpg=yes; fi
+    if printf '%s\n' "$mq_names" | grep -qx -- "$n"; then inmq=yes; fi
+    printf '%-22s %-9s %-9s\n' "$n" "$inpg" "$inmq"
+    if [ "$inpg" != "$inmq" ]; then
+      echo "  ^ ${n}: provisioned on one side only — re-run 'jarvis-node add ${n}' to converge."
+    fi
+  done <<< "$all"
+}
+
+# ---- main ------------------------------------------------------------------
+
+[ $# -ge 1 ] || usage
+cmd=$1
+shift
+case $cmd in
+  add|revoke)
+    [ $# -eq 1 ] || usage
+    "cmd_${cmd}" "$1"
+    ;;
+  list)
+    [ $# -eq 0 ] || usage
+    cmd_list
+    ;;
+  -h|--help|help) usage ;;
+  *) echo "jarvis-node: unknown command '$cmd'" >&2; usage ;;
+esac

@@ -17,6 +17,8 @@ depends_on:
     why: "jarvis-notes pushes notes into the vector graph"
   - to: resourced
     why: "build-slot leases (device brain-slot) gate local rounds — card lw-4"
+  - to: postgres
+    why: "job rows and state live in the Postgres agentjob store (pgq-2)"
 ---
 
 ## Purpose
@@ -41,6 +43,19 @@ into memory.
 ## Interfaces
 
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
+- `jarvis-jobs driver <id>` — the routing resolver's CLI
+  (`internal/agentjob.ResolveDriver`): prints `<driver>\t<reason>\t
+  <spec-driver>` and exits non-zero printing nothing when the job's spec
+  driver is unknown or the store cannot be read. `agent-run` and
+  `agent-cloud` dispatch on its answer and record it; neither falls back
+  to the last round's driver (imp-20261214-adb1d2).
+- `run -driver-spec <d> -driver-reason <r>` — records the routing in
+  `state.json` (`driver_spec`, `driver_ran`, `driver_reason`). A round
+  whose `driver_ran` differs from `driver_spec` must carry a reason from
+  the closed set (`internal/agentjob.DivergenceReasons`: no-cloud-flag,
+  supervised-answer, owner-override, photo, engine-down,
+  last-round-driver); `run` exits non-zero otherwise, so a silent
+  downgrade cannot be written.
 - Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
   sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
   [status]` filters by owner and prints OWNER as the row's third field
@@ -101,6 +116,19 @@ into memory.
   stop-signal file + poll, `Store.Pause`, the agent-run-restart helper).
 - Statuses: ready, claimed, running, waiting, parked, done, failed, skipped.
 - `jarvis-migrate` — one-time TASKS.md → queue migration.
+- **One write path** (card pgq-7): every mutation of a job goes through
+  `Store.create` / `Store.update` (`internal/agentjob/seam.go`). `update`
+  takes the per-job flock (`jobs/<id>/lock`, `LOCK_EX` — flock is per open
+  file description, so a mutator must never take it twice from one
+  process), reads the job, runs its change function, and writes
+  `job.json` and/or `state.json` only when that half actually changed. A
+  change function that returns `ErrNoChange` writes nothing. Mutators that
+  took the lock and rewrote `job.json` themselves (AddTag and friends) lost
+  concurrent writes — two writers appending tags kept half of them; the
+  seam serialises that. Each mutation carries an `Event` (`event.go`:
+  kind + detail, e.g. `spec_changed` with field/from/to, `claimed` with
+  worker/lane/round); the events are carried but not stored yet — pgq-8
+  writes them to the job's event log.
 
 ## Configuration
 
@@ -141,7 +169,8 @@ into memory.
 - `~/.local/share/jarvis/jobs/<id>/` — job.json (includes `owner`,
   mu-3; absent on pre-mu-3 jobs, read as `nathan`, persisted by the
   first mutation), state.json,
-  transcript.txt, continuation.md/json, results.json, wake.json.
+  transcript.txt, continuation.md/json, results.json, wake.json,
+  `lock` (the flock the write seam holds for one mutation).
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
   (1..6, default 1) is the parallel-loop count for the cloud lane;
@@ -165,6 +194,11 @@ into memory.
   `users.<id>.can_preempt_gpu` (bool), edited from the dashboard's
   /settings page (specs/dashboard.md). Override ids need not exist in
   users.json — the two stores are independent.
+- Per-round driver routing on the job state (imp-20261214-adb1d2):
+  `driver_spec` (the job's spec driver, empty when it names none),
+  `driver_ran` (what the round actually used) and `driver_reason` (why
+  they differ — see `run -driver-spec` above). `photo` appears in
+  `driver_ran` but is never a spec driver.
 - `errq/<fix id>.json` — the error queue's record per fix job
   (fingerprint, every source that reported it, sources still waiting).
 
@@ -274,7 +308,11 @@ priority → age). A claim stamps the group's clock.
 `engine-down:<driver>` (engine health probe failed), `game-hold`, or
 `runtime-hold` — gets `not_before` = now + 5m, doubling per skip to a
 30m cap, with the reason and step on `state.json`
-(`MarkBackoff`). The next `next` poll clears the reasons whose resource
+(`MarkBackoff`). The engine probe has grace: 5 s timeout, and the
+driver counts as down only after 2 consecutive failed probes (750 ms
+apart), memoized once per `next` poll — under host load 5-8 a healthy
+but busy `/health` must not flip local jobs to engine-down
+(imp-20261214-744218). The next `next` poll clears the reasons whose resource
 is back (engine `/health` 200, game-hold marker gone, runtime hold
 inactive — `ClearBackoffs`), so a recovered engine is picked up at once
 instead of after the timer. Brain-hold / needs-brain-busy / think-stall
@@ -342,3 +380,18 @@ across all owners; back-off is unchanged. The same order drives
   (fail-open — the queue never wedges on the broker).
 
 - **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
+- **No silent second store (pgq-1, 2026-12-13).** Six plan jobs
+  (`dash-plan-1`, `dsh-plan-1`, `m1-plan-1`, `oss-plan-1`,
+  `plugin-arch-plan-1`, `rb-plan-1`) were enqueued under nathan's account
+  and written to `/home/nathan/.local/share/jarvis/jobs` — a second, empty
+  store that `agent-run` (agent user) never reads. They sat `ready` and
+  never ran. `Open` created the directory on demand, so the first command
+  run as another user silently made one. Now: `agentjob.OpenExisting`
+  refuses a missing store with `ErrNoStore` ("no job store at <dir>/jobs —
+  the job store belongs to the agent user: run `sudo -u agent jarvis-jobs …`
+  or set `JARVIS_DATA_DIR`") and creates nothing; `jarvis-jobs` (except the
+  new `init`) and `jarvis-migrate` use it and exit 2. The store is opened
+  lazily, so `fullauto`, `automode`, `keepgoing`, `message`, `running` and
+  `audit` still work for any user. Only `jarvis-jobs init` calls `Open`
+  (first install and tests). The stray store is left in place — Nathan
+  decides whether to import the six jobs.

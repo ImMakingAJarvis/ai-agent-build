@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# jarvis-pg-backup — nightly custom-format dump of the jarvis database (pgq-5).
+#
+# Target: /mnt/jarvis/backups/jarvis-db (NAS) when it is reachable and
+# writable within 15 s, else /var/lib/jarvis/backups/jarvis-db (local disk).
+# The dump lands as jarvis-<UTC stamp>.dump (pg_dump -Fc) and is verified
+# with pg_restore -l before the .part file is promoted. When the target is
+# the NAS, local dumps younger than 14 days are copied up (cp -n, idempotent).
+# Both dirs are pruned of dumps older than 13 days. The run is recorded in
+# /var/lib/jarvis/backups/jarvis-db/last.json ({at,target,file,bytes,ok}).
+# Any failure: Discord notify + exit 1.
+#
+# Runs as agent (docker group) from jarvis-pg-backup.timer (03:30) or by hand.
+set -euo pipefail
+
+CONTAINER=jarvis-postgres
+DB=jarvis
+NAS=/mnt/jarvis/backups/jarvis-db
+LOCAL=/var/lib/jarvis/backups/jarvis-db
+LAST_JSON=$LOCAL/last.json
+KEEP_DAYS=13   # prune dumps older than this (find -mtime +13)
+COPY_DAYS=14   # copy local dumps newer than this up to the NAS
+
+f=
+fail() {
+  # Clean up a half-written dump before leaving (EXIT trap also does this).
+  rm -f "${f:+$f.part}" 2>/dev/null || true
+  jarvis-discord notify "pg backup failed: $1" || true
+  echo "jarvis-pg-backup: FAILED: $1" >&2
+  exit 1
+}
+trap 'rm -f "${f:+$f.part}" 2>/dev/null || true' EXIT
+
+mkdir -p "$LOCAL" 2>/dev/null || fail "cannot create $LOCAL"
+
+# 1. Pick the target: NAS when reachable and writable, else local disk.
+if timeout 15 mkdir -p "$NAS" 2>/dev/null && timeout 15 test -w "$NAS" 2>/dev/null; then
+  target=$NAS
+else
+  target=$LOCAL
+fi
+
+# 2. Dump (custom format, compressed; stdout goes through docker exec).
+stamp=$(date -u +%Y%m%dT%H%MZ)
+f=$target/jarvis-$stamp.dump
+docker exec -u postgres "$CONTAINER" pg_dump -Fc "$DB" > "$f.part" \
+  || fail "pg_dump $DB into $target"
+
+# 3. Verify the dump is restorable (TOC lists cleanly) before promoting it.
+docker exec -i -u postgres "$CONTAINER" pg_restore -l < "$f.part" >/dev/null \
+  || fail "pg_restore -l check of $f.part"
+mv "$f.part" "$f"
+
+# 4. When dumping to the NAS, also copy recent local dumps up (best effort:
+#    the dump itself already succeeded, a failed copy must not fail the run).
+if [ "$target" = "$NAS" ]; then
+  find "$LOCAL" -maxdepth 1 -name 'jarvis-*.dump' -mtime "-$COPY_DAYS" \
+    -exec cp -n {} "$NAS"/ \; 2>/dev/null \
+    || echo "jarvis-pg-backup: warning: copying local dumps to NAS failed (non-fatal)" >&2
+fi
+
+# 5. Prune old dumps (each dir only when reachable).
+for d in "$NAS" "$LOCAL"; do
+  if timeout 10 test -d "$d" 2>/dev/null; then
+    find "$d" -maxdepth 1 -name 'jarvis-*.dump' -mtime "+$KEEP_DAYS" -delete 2>/dev/null || true
+  fi
+done
+
+# 6. Record the run (always in the local dir, even when the dump went to NAS).
+bytes=$(stat -c %s "$f")
+at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf '{"at":"%s","target":"%s","file":"%s","bytes":%s,"ok":true}\n' \
+  "$at" "$target" "$f" "$bytes" > "$LAST_JSON"
+
+echo "jarvis-pg-backup: ok $f ($bytes bytes, target $target)"
