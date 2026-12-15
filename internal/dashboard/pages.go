@@ -238,6 +238,15 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, "settings.html", data)
 }
 
+// handleResourcesPage renders the resources page (uix-7): one card per
+// machine with the VRAM/RAM bars, slice lists and tooltips. The server
+// sends no data — the page fetches GET /api/resources (uix-6) every 5 s
+// and draws the view itself, so a dead source shows the last good view
+// with a "stale" badge instead of an error page.
+func (s *Server) handleResourcesPage(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, "resources.html", nil)
+}
+
 // roleOptions lists the enabled registry models with role as dropdown
 // options, in file order. The saved value is appended when it is no
 // longer offered (disabled or removed since it was saved) so re-saving
