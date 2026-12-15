@@ -330,6 +330,17 @@ type Server struct {
 	recentAt    time.Time
 }
 
+// metricsURL is the Grafana URL the shared nav's "Metrics" link points
+// at — the Home AI GPU / CPU / memory / model dashboard on :3000. The
+// LAN address by default (standing rule: never localhost in anything
+// user-visible); JARVIS_GRAFANA_URL overrides it.
+func metricsURL() string {
+	if u := strings.TrimSpace(os.Getenv("JARVIS_GRAFANA_URL")); u != "" {
+		return u
+	}
+	return "http://111.1.2.27:3000/d/home-ai-dashboard"
+}
+
 // New creates a dashboard server.
 func New() *Server {
 	addr := os.Getenv("DASHBOARD_ADDR")

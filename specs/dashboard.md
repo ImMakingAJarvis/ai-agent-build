@@ -117,12 +117,17 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   2026-12-09).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Secrets, Users, Improvements, Notes, Errors, Kafka, Settings;
-  relative hrefs, active
+  Benchmarks, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Kafka,
+  Settings; relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
   not carry it. The `/logs` page moved from a Go string const to
-  `templates/logs.html` for this. `nav_test.go` locks both in.
+  `templates/logs.html` for this. **Metrics** is the one external link:
+  the Grafana "Home AI — GPU / CPU / Memory / Model" dashboard, in a new
+  tab, built from the `metricsURL` template func (default
+  `http://111.1.2.27:3000/d/home-ai-dashboard`, `JARVIS_GRAFANA_URL`
+  overrides — improve job grafana-dashboard-data-check, 2026-12-14).
+  `nav_test.go` locks both in.
 - **Retired (card m9-6f): the "Agent Jobs" section.** loopd's web UI at
   `/ui/` replaced it — the running and parked jobs, their logs and their
   approvals live at `http://<loopd>/ui/` and `http://<loopd>/ui/task/{id}`
@@ -321,6 +326,10 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/var/lib/jarvis/engine`, ro).
 - Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
   (kshadow's bind-mounted `/data`); `KSHADOW_STATE` overrides.
+- `JARVIS_GRAFANA_URL` (default
+  `http://111.1.2.27:3000/d/home-ai-dashboard`) — the shared nav's
+  **Metrics** link target (the Grafana dashboard; new tab). Only set it
+  when Grafana lives somewhere else than the compose default.
 - `NOTES_DIR` (default `/home/agent/ai-agent-build/notes`) — the notes
   tree `/notes` serves; `JARVIS_DASHBOARD_URL` (default
   `http://111.1.2.27:8080`) — the base the page's copy-link uses. The
