@@ -60,7 +60,14 @@ func (s *Store) create(sp Spec, st State, ev Event) (bool, error) {
 	if err := writeJSON(filepath.Join(s.JobDir(sp.ID), "state.json"), st); err != nil {
 		return false, err
 	}
-	return true, writeJSON(filepath.Join(s.JobDir(sp.ID), "job.json"), sp)
+	if err := writeJSON(filepath.Join(s.JobDir(sp.ID), "job.json"), sp); err != nil {
+		return true, err
+	}
+	// Dual mode (card pgq-9): the files are written, so mirror the job into
+	// Postgres. The Mkdir above is create's serialization point — no flock
+	// is taken here — and a mirror failure is logged, never returned.
+	s.mirrorJob(sp, st, ev, nil)
+	return true, nil
 }
 
 // update is the one write path for an existing job. It takes the job's flock,
@@ -115,18 +122,28 @@ func (s *Store) update(id string, ev Event, fn func(*Job) error) (Job, error) {
 	if err != nil {
 		return next, err
 	}
+	wrote := false
 	if string(newSpec) != string(oldSpec) {
 		if err := writeJSON(filepath.Join(s.JobDir(id), "job.json"), next.Spec); err != nil {
 			return next, err
 		}
+		wrote = true
 	}
 	if string(newState) != string(oldState) {
 		if err := writeJSON(filepath.Join(s.JobDir(id), "state.json"), next.State); err != nil {
 			return next, err
 		}
+		wrote = true
 	}
 	if ev.Kind == "" {
 		ev.Kind = DeriveKind(before.Status, next.Status)
+	}
+	// Dual mode (card pgq-9): mirror the write into Postgres — the row, the
+	// event and the doorbells — in one transaction, still under the job's
+	// flock so the mirror never runs ahead of the files. A write that
+	// changed nothing and raised no event mirrors nothing.
+	if wrote || ev.Kind != "" {
+		s.mirrorJob(next.Spec, next.State, ev, &before.State)
 	}
 	return next, nil
 }

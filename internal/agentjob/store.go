@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
@@ -429,8 +431,15 @@ type Job struct {
 	State
 }
 
-// Store keeps jobs under <dir>/jobs/<id>/.
-type Store struct{ dir string }
+// Store keeps jobs under <dir>/jobs/<id>/. dbPool is the lazy Postgres
+// connection the dual mode mirrors writes through (card pgq-9); nil in
+// files mode, and guarded by dbMu because two writers may reach for it at
+// once.
+type Store struct {
+	dir    string
+	dbMu   sync.Mutex
+	dbPool *pgxpool.Pool
+}
 
 // DataDir returns JARVIS_DATA_DIR or ~/.local/share/jarvis.
 //
@@ -1495,7 +1504,16 @@ func (s *Store) WriteFile(id, name string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(p, data)
+	if err := writeFileAtomic(p, data); err != nil {
+		return err
+	}
+	// Dual mode (card pgq-9): a coordination file (dbFiles name) also lands
+	// in job_files — the file stays the one running rounds read. Subpaths
+	// (ops/<opID>.full) are not coordination files and are not mirrored.
+	if isDBFileName(name) {
+		s.mirrorFile(id, name, data)
+	}
+	return nil
 }
 
 // ReadFile loads a named artifact or coordination file (dbFiles) from a job

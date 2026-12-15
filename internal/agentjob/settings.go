@@ -81,7 +81,13 @@ func (s *Store) getSetting(name string) ([]byte, error) {
 // putSetting writes one setting (v is JSON-encoded), under settings/.lock.
 func (s *Store) putSetting(name string, v any) error {
 	return s.withSettingsLock(func() error {
-		return writeJSON(s.settingPath(name), v)
+		if err := writeJSON(s.settingPath(name), v); err != nil {
+			return err
+		}
+		// Dual mode (card pgq-9): the database copy of the store's own
+		// preferences follows the file. Logged, never returned.
+		s.mirrorSetting(name)
+		return nil
 	})
 }
 
@@ -103,7 +109,13 @@ func (s *Store) updateSetting(name string, fn func(current []byte) (any, error))
 		if v == nil {
 			return nil
 		}
-		return writeJSON(s.settingPath(name), v)
+		if err := writeJSON(s.settingPath(name), v); err != nil {
+			return err
+		}
+		// Dual mode (card pgq-9): mirror the written setting into
+		// store_settings, as putSetting does. Logged, never returned.
+		s.mirrorSetting(name)
+		return nil
 	})
 }
 
