@@ -41,6 +41,25 @@ into memory.
 ## Interfaces
 
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
+- `jarvis-jobs version` — the build version (`-X main.version`, else
+  `dev`) and the current backend mode (card jobs-show-list-json).
+- Machine-readable contract: `show -json <id>` prints one JSON object,
+  `list -json [status] [-owner ID]` prints a JSON array of the same
+  shape. Keys, fixed: `id, spec, state, status, priority, pool,
+  affinity, not_before, created_at, updated_at` (mirrors the jobs
+  table's row shape); the list view is lite — its `spec` never carries
+  `instructions`. An unknown id under `show -json` prints one line to
+  stderr and exits 1; an empty list prints `[]`, never nothing.
+- `jarvis-jobs db mode [files|dual|db|dbonly]` — print (with the source:
+  `$JARVIS_JOBS_BACKEND`, the settings file, or the default) or switch
+  the job store's backend mode. All four modes are accepted now that the
+  read path exists (internal/agentjob/dbbackend.go); the switch writes
+  `<dataDir>/settings/jobs_backend.json` and warns when the env override
+  would mask it.
+- Postgres unreachable: any subcommand that opens a jobdb pool prints
+  `jobdb: cannot reach postgres at <host:port>` (a
+  `jobdb.UnreachableError`) to stderr and exits 1 — it never falls back
+  to an empty list.
 - Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
   sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
   [status]` filters by owner and prints OWNER as the row's third field
@@ -180,6 +199,8 @@ from PATH every round, so the next round uses the new binary.
     jarvis-jobs list | head
     jarvis-jobs next          # what runs next, in grouped order
     jarvis-jobs show <id>
+    jarvis-jobs version       # build version + backend mode
+    jarvis-jobs list -json | head -c 300   # the machine contract parses
     cat ~/.local/share/jarvis/settings/served.json   # round-robin clock per epic
 
 Error queue live check (throwaway failing job, fix, resume, deadline,
