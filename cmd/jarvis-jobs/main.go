@@ -82,6 +82,14 @@
 //	                              is "-" or absent); injected at its next step
 //	jarvis-jobs restart [--now]  restart the agent-run service (deferred
 //	                              until the current round ends unless --now)
+//	jarvis-jobs purge [-force] <id>
+//	                              test cleanup: remove a job's row, its
+//	                              job_files / job_runs / pending job_outbox
+//	                              rows and its folder, leaving one `purged`
+//	                              tombstone in the ledger. Only e2e-tagged
+//	                              jobs purge without -force (a refusal exits
+//	                              1); in files and dbonly modes the folder is
+//	                              archived as <id>.purged (0444), not deleted
 package main
 
 import (
@@ -299,9 +307,16 @@ func main() {
 		j, _ := runner(store).Finish(args[0], code, "")
 		fmt.Printf("==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
 	case "purge":
-		// pgq-21: remove an e2e-tagged job's row, files, folder and
-		// unpublished outbox messages; the ledger keeps the history.
+		// pgq-21 / jobs-purge-cmd: remove an e2e-tagged job's row, its
+		// job_files, job_runs and pending job_outbox rows, and its folder;
+		// the ledger keeps one `purged` tombstone. A refusal (a job that is
+		// not tagged e2e and no -force) exits 1, not the generic 2.
 		if err := cmdPurge(store, args, os.Stdout); err != nil {
+			var refused *purgeRefused
+			if errors.As(err, &refused) {
+				fmt.Fprintln(os.Stderr, refused.Error())
+				os.Exit(purgeRefusedCode)
+			}
 			die("%v", err)
 		}
 	case "nightly":

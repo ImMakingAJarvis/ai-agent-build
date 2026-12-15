@@ -152,6 +152,16 @@ wait_flag() {
 
 track() { TRACKED_JOBS+=("$1"); }
 
+# drop_archive <jobid> — purge archives a job's folder as <id>.purged and
+# seals it 0444 (card jobs-purge-cmd: a mistaken purge is recoverable). An e2e
+# run must not leave sealed folders in the live store, so unseal and drop it.
+drop_archive() {
+  local d="$HOME/.local/share/jarvis/jobs/$1.purged"
+  [ -e "$d" ] || return 0
+  chmod -R u+rwX "$d" 2>/dev/null || true
+  rm -rf "$d" 2>/dev/null || true
+}
+
 cleanup_scenario() { # cleanup_scenario <jobid> <flow...>
   local id="$1"; shift
   local flow
@@ -162,6 +172,7 @@ cleanup_scenario() { # cleanup_scenario <jobid> <flow...>
   done
   jarvis-jobs finish "$id" 0 >/dev/null 2>&1 || true
   jarvis-jobs purge "$id" >/dev/null 2>&1 || true
+  drop_archive "$id"
 }
 
 fail() {
@@ -405,6 +416,7 @@ s1_s2() {
   log "S1: $id woken to ready — the stand-in round resumes and finishes"
   jarvis-jobs finish "$id" 0 >/dev/null
   jarvis-jobs purge "$id" >/dev/null 2>&1 || true
+  drop_archive "$id"
   jarvis-mq unlisten "$small_flow" >/dev/null 2>&1 || true
   jarvis-mq delete "$small_flow" >/dev/null 2>&1 || true
   jarvis-mq delete "$flow" >/dev/null 2>&1 || true
@@ -528,6 +540,7 @@ on_exit() {
     jarvis-mq delete "flow.$id-small" >/dev/null 2>&1 || true
     jarvis-jobs finish "$id" 0 >/dev/null 2>&1 || true
     jarvis-jobs purge "$id" >/dev/null 2>&1 || true
+    drop_archive "$id"
   done
   rm -rf "$ART_ROOT" 2>/dev/null || true
   # Restore the caller's round job: it was paused so rule 3 could open the

@@ -82,10 +82,21 @@ track() { TRACKED_JOBS+=("$1"); }
 # finish_and_rm <jobid> — finish the stand-in job (best effort) and purge it
 # (card pgq-21: the purge guard keeps real jobs safe; these carry the e2e tag)
 # so it never lingers in the live store.
+drop_archive() {
+  # purge archives the stand-in's folder as <id>.purged and seals it 0444
+  # (card jobs-purge-cmd: a mistaken purge is recoverable). An e2e run must
+  # not leave sealed folders in the live store, so unseal and drop it.
+  local d="$HOME/.local/share/jarvis/jobs/$1.purged"
+  [ -e "$d" ] || return 0
+  chmod -R u+rwX "$d" 2>/dev/null || true
+  rm -rf "$d" 2>/dev/null || true
+}
+
 finish_and_rm() {
   local id="$1"
   jarvis-jobs finish "$id" 0 >/dev/null 2>&1 || true
   jarvis-jobs purge "$id" >/dev/null 2>&1 || true
+  drop_archive "$id"
 }
 
 # cleanup_scenario <jobid> <flow> — best-effort teardown of one scenario's

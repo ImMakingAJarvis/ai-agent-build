@@ -101,15 +101,26 @@ into memory.
   machine-readable reads: the whole Job document as JSON, and one Job per
   line in List order (the status and `-owner` filters apply as they do to
   the human rows; the `# N jobs:` tally does not ride along).
-- `purge [-force] <id>` (card pgq-21) — deletes a job: in db modes the
-  `jobs` row, its `job_files` and `job_outbox` rows, and the mirror folder,
-  after appending one `purged` event to `job_events` (no FK — the ledger
-  outlives the job); in files mode just the folder. Without `-force` only
-  jobs tagged `e2e` may be purged — the e2e gates used to `rm -rf` their
-  stand-in job folders; purge keeps the ledger honest and makes an
-  accidental purge of a real job impossible. `scripts/jobsdb.py` is the
-  read seam its Python callers use (files / CLI / psycopg backends by
-  mode); bash callers read through `show -json` + jq.
+- `purge [-force] <id>` (card pgq-21, card jobs-purge-cmd) — deletes a job
+  for good. In db modes (`dual`, `db`, `dbonly`) one transaction removes the
+  `jobs` row, its `job_files` rows, its `job_runs` rows and its UNPUBLISHED
+  `job_outbox` rows (a message jobsd already took is on the bus, not this
+  table's to delete), then appends one `purged` tombstone to `job_events`
+  (no FK, append-only — the ledger outlives the job). In files mode there is
+  no database: the folder was the job.
+  The folder follows the backend mode: in `files` and `dbonly` it is
+  **archived**, not deleted — renamed to `jobs/<id>.purged` and chmod 0444,
+  so a mistaken purge is recoverable (`chmod 755` it back; 0444 has no
+  execute bit, so its contents need that first). In `dual`/`db` the folder is
+  only the row's mirror and goes with it.
+  The guard: without `-force` only jobs tagged `e2e` may be purged — the e2e
+  gates used to `rm -rf` their stand-in job folders; purge keeps the ledger
+  honest and makes an accidental purge of a real job impossible. A refusal
+  prints `purge refused: job is not tagged e2e (use -force)` and exits **1**
+  (not the generic 2), touching nothing. A successful purge prints the id and
+  the count of every table it emptied and where the folder went.
+  `scripts/jobsdb.py` is the read seam its Python callers use (files / CLI /
+  psycopg backends by mode); bash callers read through `show -json` + jq.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims

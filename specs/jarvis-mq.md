@@ -48,7 +48,10 @@ depends_on:
 The e2e gates (`scripts/e2e-cap-echo.sh`, `scripts/e2e-event-flow.sh`)
 create their stand-in jobs with `-tags e2e`, read status through
 `jarvis-jobs show -json` and clean up with `jarvis-jobs purge <id>`
-(card pgq-21) — never `rm -rf` of a job folder.
+(card pgq-21, card jobs-purge-cmd) — never `rm -rf` of a job folder.
+Purge archives the stand-in's folder as `<id>.purged` sealed 0444 in files
+mode, so each gate's `drop_archive` unseals and removes it afterwards;
+otherwise every run would leave a folder the live store cannot clean up.
 
 ## Failure modes
 
