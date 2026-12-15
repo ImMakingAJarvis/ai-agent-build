@@ -46,7 +46,7 @@ RE_CONFIGURE='.*'
 RE_WRITE='.*'
 RE_READ='.*'
 # …and the tag it was created with, which the management API (the dashboard's
-# queue page, kshadow's admin client) needs to read queues over HTTP.
+# queue page) needs to read queues over HTTP.
 TAGS=administrator
 
 die() { echo "jarvis-rabbit-env: $*" >&2; exit 1; }

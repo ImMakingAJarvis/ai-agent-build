@@ -269,7 +269,6 @@
     vertical-align: top;
   }
   tr:hover td { background: var(--card-hover); }
-  .kshadow-bad { color: var(--red); font-weight: 600; }
   /* One class per job status (StatusClass in dashboard.go). The agent job
      store's vocabulary is wider than jobs.jsonl's — done, ready, waiting,
      parked/paused and skipped all appear in these tables, and an uncoloured
@@ -769,7 +768,6 @@
   <div id="machine-section" hx-get="/html/machine" hx-trigger="load, every 5s" hx-swap="innerHTML">
     <div class="section"><div class="section-title">Machine</div><div class="empty-state">Loading&hellip;</div></div>
   </div>
-  <!-- Kafka lists (shadow parity, queues, history) moved to /kafka. -->
   <div id="jobs-section" hx-get="/html/jobs-section" hx-trigger="load" hx-swap="innerHTML">
     <div class="section"><div class="section-title">Cost Tracking</div><div class="empty-state">Loading&hellip;</div></div>
   </div>
