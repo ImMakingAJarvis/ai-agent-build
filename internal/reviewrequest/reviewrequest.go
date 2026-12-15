@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strconv"
 	"time"
@@ -36,7 +37,8 @@ type Service struct {
 
 // RequestReview records that PR pr (branch, head) is requested for
 // review by reviewer and returns the job id of what was enqueued and
-// whether the request is held.
+// whether the request is held. It is RequestReviewMode with an empty
+// mode — the interactive review path the '!review' command makes.
 //
 // An unknown reviewer returns the reviewroute error and publishes
 // nothing. A known reviewer whose needs_release is true (Fable) is
@@ -53,8 +55,29 @@ type Service struct {
 // stay empty until the author job sets them. This package never
 // guesses the SHA: the caller passes head.
 func (s *Service) RequestReview(ctx context.Context, pr int, branch, reviewer, planeItem, head string) (jobID string, held bool, err error) {
+	return s.RequestReviewMode(ctx, pr, branch, reviewer, planeItem, head, "")
+}
+
+// RequestReviewMode is RequestReview with a review mode (rvb-5). The
+// mode rides on the published message ("mode": "bot" — the worker's
+// read-only bot path, rvb-4) and on the record's Mode field. An empty
+// mode keeps the old shape: no mode key on the message, empty Mode on
+// the record.
+//
+// The reviewer "local" is not a review container today: it maps to
+// "sonnet" with a log line until a local reviewer exists.
+//
+// Everything else is as for RequestReview: the same in-flight dedupe
+// (same reviewer, same head, not held → empty job id, nothing
+// published) and the same needs_release hold — a held request keeps
+// its mode, and Release publishes the message with it.
+func (s *Service) RequestReviewMode(ctx context.Context, pr int, branch, reviewer, planeItem, head, mode string) (jobID string, held bool, err error) {
 	if pr <= 0 {
 		return "", false, fmt.Errorf("reviewrequest: bad PR number %d", pr)
+	}
+	if reviewer == "local" {
+		log.Printf("reviewrequest: local reviewer not available, using sonnet")
+		reviewer = "sonnet"
 	}
 	q, err := reviewroute.Queue(reviewer, s.Cfg)
 	if err != nil {
@@ -79,6 +102,7 @@ func (s *Service) RequestReview(ctx context.Context, pr int, branch, reviewer, p
 	rec.Head = head
 	rec.ReviewerModel = reviewer
 	rec.Token = reviewer
+	rec.Mode = mode
 	rec.PlaneItem = planeItem
 	rec.TurnPushed = false
 	// A fresh request reactivates the record: if it had been settled by a
@@ -92,7 +116,7 @@ func (s *Service) RequestReview(ctx context.Context, pr int, branch, reviewer, p
 		}
 		return HeldJobID(pr), true, nil
 	}
-	m := s.message(pr, branch, reviewer)
+	m := s.message(pr, branch, reviewer, mode)
 	if err := s.Publish(ctx, m, q); err != nil {
 		return "", false, err
 	}
@@ -127,7 +151,7 @@ func (s *Service) Release(ctx context.Context, pr int) error {
 	if err != nil {
 		return err
 	}
-	m := s.message(rec.PR, rec.Branch, rec.ReviewerModel)
+	m := s.message(rec.PR, rec.Branch, rec.ReviewerModel, rec.Mode)
 	if err := s.Publish(ctx, m, q); err != nil {
 		return err
 	}
@@ -138,8 +162,18 @@ func (s *Service) Release(ctx context.Context, pr int) error {
 // message builds the review job message: the same body
 // scripts/jarvis-review.sh publishes (Job 3) — the PR number, the
 // branch and the reviewer — so the review worker sees one shape from
-// both paths.
-func (s *Service) message(pr int, branch, reviewer string) queue.Message {
+// both paths. A non-empty mode adds "mode" (rvb-5); an empty mode
+// leaves the key out, so the old interactive message shape is
+// unchanged.
+func (s *Service) message(pr int, branch, reviewer, mode string) queue.Message {
+	payload := map[string]string{
+		"pr":       strconv.Itoa(pr),
+		"branch":   branch,
+		"reviewer": reviewer,
+	}
+	if mode != "" {
+		payload["mode"] = mode
+	}
 	return queue.Message{
 		ID:        newMessageID(),
 		Type:      "event",
@@ -147,11 +181,7 @@ func (s *Service) message(pr int, branch, reviewer string) queue.Message {
 		CreatedAt: time.Now().UTC(),
 		Source:    "jarvis-review",
 		Title:     fmt.Sprintf("review PR #%d", pr),
-		Payload: map[string]string{
-			"pr":       strconv.Itoa(pr),
-			"branch":   branch,
-			"reviewer": reviewer,
-		},
+		Payload:   payload,
 	}
 }
 
