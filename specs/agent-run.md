@@ -95,6 +95,15 @@ marker and wait for the others to drain.
 
 - Unit `EnvironmentFile`: `~/.config/jarvis/agent.env`; drop-ins in
   `systemd/agent-run.service.d/` (effort, output tokens).
+- `output-tokens.conf` pins the harness context window:
+  `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+  both **262144**, matching the Strata brain's `/health max_context`
+  (256K). They must move with the engine's `CONTEXT` — a stale value
+  makes the guard trim/block/auto-compact at half the real window.
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS` stays **32768** as an overflow guard
+  (not the model's hard limit). A drop-in change needs `daemon-reload`
+  and applies at the next `agent-run` start. Note these apply to every
+  driver, local and cloud alike.
 - `ANTHROPIC_API_KEY` in `agent.env` authenticates the paid drivers
   (sonnet/opus run the `claude` binary with it; the unit reads the file
   once at start). The value is the Claude API key secret in the store —
