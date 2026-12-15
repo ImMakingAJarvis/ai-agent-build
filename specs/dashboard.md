@@ -116,7 +116,7 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   2026-12-09).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Secrets, Improvements, Notes, Errors, Kafka, Settings;
+  Benchmarks, Map, Secrets, Users, Improvements, Notes, Errors, Kafka, Settings;
   relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
