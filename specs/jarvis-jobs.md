@@ -74,6 +74,23 @@ into memory.
   ("all build slots are leased") leaves the job ready. `run -lane local
   -worker <n>` is the sidecar's round; `list running` shows each
   round's `[slot N, M round(s) at start]`.
+- `jarvis-jobs plan-deliver --job <plan job id> --tasks tasks.json`
+  [--registry config/models.yaml] [--prompts prompts] [--keep-executor]
+  [--dry-run] — files a finished plan's TaskList JSON into the store with
+  the same `planworker.Deliverer` cmd/worker uses, for the plan jobs the
+  worker does not serve (a local-driver plan, or cards filed by hand from
+  a plan document). It reads the plan job's instructions back out of the
+  store (epic record, board, trigger), validates the list against
+  `prompts/task.schema.json`, ingests one job per task as
+  `<plan job id>-t<n>` (deps mapped to sibling job ids, the task's
+  executor, its acceptance check, the epic record as parent and root),
+  then publishes one `task.submitted` loop event per task — which
+  `internal/planesync` mirrors into the board. It writes to Plane directly
+  never (pf-5). `--keep-executor` keeps each card's `executor_model` as
+  written; without it the default `ExecutorPolicy` overrides it the way
+  the worker does. `--dry-run` validates and prints the jobs it would
+  file, touching neither the store nor the queue. Ingest is idempotent by
+  job id, so a retry re-files the same jobs.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
@@ -111,6 +128,13 @@ into memory.
   CLAUDE.md files (~13K tokens) so the slim round fits the 3B's 32K window
   (run.go `defaultCommand`; fixes the iGPU "Prompt is too long" stall, job
   `chat-1795017563-20e9`).
+
+- Plan worker runs are never picked by the agent lanes
+  (`agentjob.PlanWorkerOwned`): jobs tagged `plan-worker` (dashboard plan
+  uploads) or whose instructions are a planworker.Job JSON with a
+  `plan_epic`/`replan_epic` trigger. jarvis-worker runs them off the plan
+  queue; `next` skips them so a plan is never run twice. The task jobs
+  the planner files from them are picked normally.
 
 ## Data
 
@@ -291,6 +315,12 @@ across all owners; back-off is unchanged. The same order drives
 
 ## Failure modes
 
+- `plan-deliver` on a job that is not a planning job, or whose plan job
+  names no `epic_job`, refuses before ingesting anything: the cards would
+  have no parent to mirror under. A task whose executor is not an enabled
+  executor in the registry rejects the whole list (the Deliverer validates
+  every executor before the first ingest), so a bad card does not leave
+  half a plan filed — re-run after fixing the list; ingest is idempotent.
 - Installed from a feature branch that predated `requeue -driver`; the
   photo window then stranded the brain (2026-11-07).
 - `finish <id> 1` marks a job failed — the argument is the exit code, not

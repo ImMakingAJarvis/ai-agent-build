@@ -143,6 +143,13 @@ var (
 	reHTTPAuth = regexp.MustCompile(`(?i)(?:returned|status|http|code)[ :=]*\b(401|403)\b|\b(401|403) (?:unauthorized|forbidden)`)
 	reHTTP5xx  = regexp.MustCompile(`(?i)(?:returned|status|http|code)[ :=]*\b5\d\d\b|\b5\d\d (?:internal|bad gateway|service unavailable|gateway timeout)`)
 	reConn     = regexp.MustCompile(`(?i)connection (?:refused|reset)|dial tcp|no such host|broken pipe|unexpected eof|i/o timeout|server closed idle|engine (?:is )?(?:restarting|loading)|service unavailable`)
+	// reConnClosed matches what net/http returns when the peer goes away
+	// while a call is already on the wire: a bare EOF (the connection
+	// closed with no response at all), a socket the program itself closed,
+	// or a "connection closed" from the server. Case-sensitive on purpose:
+	// "EOF" from net/http is always this, while a lowercase "eof" inside
+	// prose (or "unexpected end of JSON input") is not an engine failure.
+	reConnClosed = regexp.MustCompile(`\bEOF\b|use of closed network connection|connection closed`)
 )
 
 var reBilling = regexp.MustCompile(`(?i)reached your specified API usage limits|credit balance is too low`)
@@ -157,7 +164,8 @@ func IsBilling(errText string) bool { return reBilling.MatchString(errText) }
 // only when the engine is local — a 401/403 (the brain answers those
 // while its key file or container is being replaced).
 func IsTransient(errText string, localEngine bool) bool {
-	if reHTTP5xx.MatchString(errText) || reConn.MatchString(errText) {
+	if reHTTP5xx.MatchString(errText) || reConn.MatchString(errText) ||
+		reConnClosed.MatchString(errText) {
 		return true
 	}
 	return localEngine && reHTTPAuth.MatchString(errText)
@@ -198,25 +206,46 @@ func WaitHealthy(ctx context.Context, probe func() bool, max, poll time.Duration
 const (
 	TransientWaitMax  = 5 * time.Minute
 	TransientWaitPoll = 5 * time.Second
+	// TransientWaitMaxLocal is the same wait for the LOCAL engine. The
+	// brain is the one engine that goes down on purpose: a swap window
+	// stops the container and `jarvis-swap in` waits up to 15 minutes for
+	// it to answer again (docs/brain-swap.md). A 5-minute bound gave up
+	// inside the window, so a job whose call was already on the wire when
+	// the window opened failed instead of resuming — 2026-12-14, a plan
+	// step got a bare EOF from a stopped brain and was reported. A window
+	// longer than this still fails the job; it is requeueable.
+	TransientWaitMaxLocal = 15 * time.Minute
 )
 
+// transientWait returns the health-wait bound and poll interval for an
+// engine: the longer local bound for the brain, the short one for a cloud
+// engine (whose outage is not a window and does not come back on a
+// schedule). max/poll are the caller's overrides; zero keeps the default.
+func transientWait(localEngine bool, max, poll time.Duration) (time.Duration, time.Duration) {
+	if max <= 0 {
+		max = TransientWaitMax
+		if localEngine {
+			max = TransientWaitMaxLocal
+		}
+	}
+	if poll <= 0 {
+		poll = TransientWaitPoll
+	}
+	return max, poll
+}
+
 // RetryTransient runs call; when it fails with a transient error it waits
-// for the engine's health (probe, up to TransientWaitMax) and calls once
-// more. Only the second error (or a non-transient first one) is returned,
-// so only that one is worth a report. sleepMax/poll override the defaults
-// when non-zero (tests).
+// for the engine's health (probe, up to the transientWait bound) and calls
+// once more. Only the second error (or a non-transient first one) is
+// returned, so only that one is worth a report. sleepMax/poll override the
+// defaults when non-zero (tests).
 func RetryTransient(ctx context.Context, localEngine bool, probe func() bool, max, poll time.Duration, call func() error) error {
 	err := call()
 	if err == nil || !IsTransient(err.Error(), localEngine) {
 		return err
 	}
-	if max <= 0 {
-		max = TransientWaitMax
-	}
-	if poll <= 0 {
-		poll = TransientWaitPoll
-	}
-	log.Printf("errq: transient failure (%s) — waiting for engine health, then retrying once", firstLine(err.Error()))
+	max, poll = transientWait(localEngine, max, poll)
+	log.Printf("errq: transient failure (%s) — waiting up to %v for engine health, then retrying once", firstLine(err.Error()), max)
 	if !WaitHealthy(ctx, probe, max, poll) {
 		return err
 	}

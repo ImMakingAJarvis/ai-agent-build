@@ -51,7 +51,14 @@ the voice-call session state machine (docs/voice-call.md).
   livekit-proxy terminator), enables the mic, attaches remote audio tracks
   to hidden `<audio autoplay>` elements, shows connected / agent-speaking
   state and renders transcript data messages if the room sends any; "Hang
-  up" disconnects. `GET /livekit/token?identity=<id>` mints the room-join
+  up" disconnects. Talk first opens the voice window
+  (`POST /voice/session/start` `{"minutes": 60, "engine": "brain"}`; a 409
+  joins the running call), shows "Swapping the brain out…" while it polls
+  `GET /voice/session` until `state` is `active` (up to 6 min; `idle` or
+  an unreachable endpoint → it connects to the brain as it is), then
+  connects; while connected it pings `/voice/session/touch` every 60 s;
+  Hang up, a disconnect after joining, or closing the tab ends the window.
+  A failed connect keeps the window open for a retry. `GET /livekit/token?identity=<id>` mints the room-join
   JWT (`livekit-api` `AccessToken`, grants `room="jarvis", room_join=True`,
   1 h TTL, default publish/subscribe) and returns
   `{"token": <jwt>, "url": LIVEKIT_PUBLIC_URL}`. The page is auth-exempt
@@ -77,7 +84,10 @@ the voice-call session state machine (docs/voice-call.md).
   the running call (local deadline + resourced's `POST
   /window/voice/extend`, best effort; capped at 240 total).
   `POST /voice/session/end` — ends the call (`/voice/session/force-end`
-  stays as an alias). `GET /voice/session` adds `engine`, and while a
+  stays as an alias). `POST /voice/session/touch` — marks the running
+  call addressed now (resets the idle watchdog; 409 with no call): the
+  LiveKit page's keepalive, since LiveKit speech never passes through the
+  session. `GET /voice/session` adds `engine`, and while a
   call runs `call_minutes`, `until` (RFC3339) and `minutes_left`. The
   `/voice/chat` page has the Start-call panel: minutes picker
   (15/30/60/120/240, default 60), status line ("swapping models…" while

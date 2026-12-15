@@ -2,7 +2,8 @@
 // upgrades plan, docs/work-board/plan-flow-upgrades.md): which model
 // plans and tasks run on by default, which cloud executor the task
 // policy falls back to when local is not allowed, which task tags force
-// cloud, and the planner's reasoning effort.
+// cloud, and the planner's reasoning effort, plus each plugin's stored
+// switches and values (plg-3, docs/work-board/plugins-plan.md).
 //
 // The store is one JSON file, <dataDir>/settings.json (the dashboard's
 // data dir). The job store is the truth; Plane is never consulted for
@@ -44,6 +45,29 @@ type Settings struct {
 	// role default; the settings page (/settings) edits them. Override
 	// ids need not exist in users.json — the two files are independent.
 	Users map[string]users.UserOverride `json:"users,omitempty"`
+
+	// Plugins (plg-3, docs/work-board/plugins-plan.md): per-plugin
+	// switches and values, keyed by plugin id. Validate does NOT look at
+	// it — manifests live in their own packages and correctness is
+	// enforced by plugin.ValidateValues at the API boundary.
+	Plugins map[string]PluginConfig `json:"plugins,omitempty"`
+}
+
+// PluginConfig is one plugin's stored settings: the on/off switch (a
+// pointer — nil means "not set, use the manifest default") and the
+// field values declared by the plugin's manifest.
+type PluginConfig struct {
+	Enabled *bool          `json:"enabled,omitempty"`
+	Values  map[string]any `json:"values,omitempty"`
+}
+
+// SetPlugin records the stored config for plugin id, creating the map
+// when needed. It is safe on a Settings whose Plugins is nil.
+func (s *Settings) SetPlugin(id string, enabled *bool, values map[string]any) {
+	if s.Plugins == nil {
+		s.Plugins = map[string]PluginConfig{}
+	}
+	s.Plugins[id] = PluginConfig{Enabled: enabled, Values: values}
 }
 
 // GPUTenant is one row of the GPU priority list.
@@ -175,7 +199,7 @@ func (s Settings) Validate(reg *registry.File) error {
 		if f.id == "" {
 			return fmt.Errorf("settings: %s must be set", f.field)
 		}
-		if err := checkRole(reg, f.field, f.id, f.role); err != nil {
+		if err := CheckRole(reg, f.field, f.id, f.role); err != nil {
 			return err
 		}
 	}
@@ -233,8 +257,12 @@ func (s Settings) validateGPUPriority() error {
 	return nil
 }
 
-// checkRole verifies that id names an enabled registry model with role.
-func checkRole(reg *registry.File, field, id, role string) error {
+// CheckRole verifies that id names an enabled registry model with role.
+// It is the single definition of "this model id exists in the registry
+// with this role"; plugin model fields use it too (plg-1,
+// docs/work-board/plugins-plan.md). The registry and role come in as
+// arguments — this package holds no registry of its own.
+func CheckRole(reg *registry.File, field, id, role string) error {
 	for _, m := range reg.Models {
 		if m.ID != id {
 			continue

@@ -21,7 +21,8 @@ fakes) through the three scenarios below; `go test ./...` passes.
 | Fixer fails → next rung (local → haiku → sonnet → opus) with its notes; only the top rung's failure fails the source | `TestE2EFixerLadder` | pass |
 | A paid rung refused for money stops the ladder | `TestE2EFixerLadderStopsOnBilling` | pass |
 | `error_wait_minutes: 5`, fixer silent → source `failed` at the deadline ("error fix timed out after 5 min") | `TestE2EDeadlineFailsSource` | pass |
-| Transient (5xx / refused / local 401) → wait for `/health`, retry once, no report | `TestRetryTransient*`, `TestIsTransient` | pass |
+| Transient (5xx / refused / bare `EOF` / local 401) → wait for `/health`, retry once, no report | `TestRetryTransient*`, `TestIsTransient` | pass |
+| Local engine waits 15 min (`TransientWaitMaxLocal`, a swap window), cloud 5 min | `TestTransientWaitBound` | pass |
 
 ### Live on the box: NOT RUN
 

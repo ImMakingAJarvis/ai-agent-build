@@ -41,7 +41,8 @@ bands: drag to reorder, edit, photo band), **Workers** (per-driver: what each mo
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 **Cloud workers** (pq-1 setting switch, 1..6 parallel cloud-lane rounds),
-Talk box and Stop, machine panel (loaded models, host RAM/load/disk, swap
+Talk box and Stop, machine panel (loaded models **and the voice-call
+card**, host RAM/load/disk, swap
 window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
@@ -109,13 +110,14 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   this page answers. Read-only: it renders what the loop already wrote,
   it does not change what a round records — see the improve proposal for
   storing a stderr tail in `state.json`), `/improvements` (the improve-loop
-  proposal approval page — phase 2), `/notes` and `/notes/{path...}`
+  proposal approval page — phase 2; pile banner with pending count / oldest
+  wait / last decision, per-card age, stale flag past 48 h), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
   2026-12-09).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Secrets, Improvements, Notes, Errors, Kafka, Settings;
+  Benchmarks, Map, Secrets, Users, Improvements, Notes, Errors, Kafka, Settings;
   relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
@@ -165,6 +167,14 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   every `htmx:afterSwap`, so paged-in rows are local too). The table also
   has an Owner column (mu-3): the job's user, `nathan` when the record
   carries no owner (read-time fallback, same rule as the job store).
+- **`/jobs/{id}` resolves from the whole history file, not a recent
+  window** (improve job `jobs-jsonl-spec-drift`, 2026-12-14): the store is
+  consulted first, then `jobs.jsonl` for ids with no job directory. That
+  lookup scans every distinct record (`uniqueRecentJobs`, cached 10 s) — it
+  used to read only the last 500 records, so every older history-only job
+  answered 404 “No job with this ID is on disk” while its record was on
+  disk. `jobVisibleFor` uses the same lookup, so the owner the scope check
+  resolves is the owner the page renders. A genuinely absent id still 404s.
 - The queue page carries the **Local workers** switch (card lw-5): one
   button per worker count up to the build-slot count, the running-round
   count and the free build slots, `POST /api/local-workers` on click,
@@ -217,7 +227,11 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/api/kafka/record?topic=&offset=`, `/api/kafka/dead` and
   `POST /api/kafka/dead/{offset}/requeue|drop` (the `dead` topic joins
   the AMQP dead letters in the Dead Letters section, with requeue/drop
-  buttons), `/api/improvements/{id}/decide` (the improve-loop approval
+  buttons), `/api/board-outbox` (read-only view of the board outbox
+  directory `internal/boardoutbox` reads — depth plus the pending and
+  dead-lettered Plane writes; it joins the same Dead Letters section,
+  retrying stays with `jarvis-board outbox requeue` in the CLI),
+  `/api/improvements/{id}/decide` (the improve-loop approval
   decision; approve auto-schedules the planning job),
   `POST /api/plans` (pf-5, internal-first epics: stores the file under
   `<dataDir>/plans/<plan-id>/`, then files it **without a model round** —
@@ -259,8 +273,24 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 
 ## Configuration
 
+- **The voice-call card** (Machine panel, 2026-12-14): the three call
+  engines are probed every 5 s like the others, and the card names the one
+  that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,
+  `VOICE_ENGINE_URL` → the 27B call engine on `:11436`, `VOICECHAT_URL` →
+  VoiceChat on `:8125/v1/realtime/health`; defaults are the `127.0.0.1`
+  ports). All three are probed rather than just `VOICE_CALL_ENGINE`'s, so
+  a leftover engine cannot pass for the configured one. The three readings:
+  an engine up → `up`, naming it; nothing up and no window → `closed`,
+  which is the **normal** idle state (compose profile `voice` — these
+  engines never start with `docker compose up -d`, only `jarvis-swap out
+  --voice` does); nothing up while a window whose `for` includes `voice` is
+  open → `warn` ("a voice window is open but no call engine answered"). A
+  window open for something else (a photo batch) leaves the card `closed`,
+  not `warn`. Card captions come from `engineLabel`, so an idle or down
+  card no longer reads "loaded model".
 - Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
   `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `ART_URL`,
+  `VOICE_MOSHI_URL`, `VOICE_ENGINE_URL`, `VOICECHAT_URL`,
   `JARVIS_REDIS`,
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
@@ -331,9 +361,10 @@ no-JS fallback.
 ## Data
 
 - Reads `~/.local/share/jarvis` (job store, kanban, plans, secrets, photo
-  sidecars, `settings.json` — the plan-flow defaults, pf-1, plus its
-  `users` override map, mu-8, `users.json` — the users store the
-  /settings per-user section reads, mu-8, and the
+  sidecars, the board outbox `board-outbox/` — pending/dead Plane writes,
+  read-only, `GET /api/board-outbox`, `settings.json` — the plan-flow
+  defaults, pf-1, plus its `users` override map, mu-8, `users.json` — the
+  users store the /settings per-user section reads, mu-8, and the
   `artifacts/*/index.json` bench.run index the `/benchmarks` live section
   lists — bounded scan, top-level dirs only, newest 12),
   `~/.local/state/jarvis` (swap-window state, logs), read-only the notes
