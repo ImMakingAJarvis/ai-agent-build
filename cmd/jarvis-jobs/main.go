@@ -271,8 +271,11 @@ func main() {
 			}
 			return
 		}
+		// No Tee: the raw round stream stays out of this process's stdout
+		// (and so out of agent.log). The durable copies are the job's
+		// transcript.txt and the live Redis stream, both written by the
+		// runner; the ==> status lines below are still printed here.
 		r := runnerFor(store, *lane, *worker)
-		r.Tee = os.Stdout
 		release, held, herr := takeBrainHold(store, args[0], *lane)
 		if herr != nil {
 			die("%v", herr)
@@ -597,8 +600,9 @@ func runAuto(store *agentjob.Store, id, driver, round, note, lane string, worker
 		return fmt.Errorf("%w: needs the brain, waiting for %s (reserved)", errAutoHeld, held)
 	}
 	defer release()
+	// No Tee here either (same reason as `run` above): the raw round
+	// stream does not go to stdout/agent.log.
 	r := runnerFor(store, lane, worker)
-	r.Tee = os.Stdout
 	j, err := r.Run(ctx, id, round, driver, note)
 	fmt.Printf("\n==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
 	return err

@@ -142,9 +142,14 @@ policy, like the photo window: the voice service's call session opens it
 
 ## Data
 
-- Log: `~/.local/state/jarvis/agent.log`.
+- Log: `~/.local/state/jarvis/agent.log` — the runner's own `==>` status
+  lines, its stderr and the wrapper's messages. The round's raw output
+  stream is *not* tee'd there (it used to be, and grew the file to ~23 GB);
+  its copies are the job transcript and the live stream below.
 - Last driver: `~/.config/jarvis/driver` (a reboot resumes on it).
-- Job transcripts: `~/.local/share/jarvis/jobs/<id>/transcript.txt`.
+- Job transcripts: `~/.local/share/jarvis/jobs/<id>/transcript.txt` (the
+  round's full stdout+stderr) and the job's Redis stream
+  (`jarvis:job:<id>`, 5k entries, TTL'd) for the live dashboard view.
 - Context window: `~/.local/state/jarvis/context-window.json` (last
   measurement by the context-guard hook; read by `jarvis-stack-status`)
   and `context-window.log` (throttled history, rotates at 500 KB).

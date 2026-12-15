@@ -77,7 +77,8 @@ worktree, NoBrakes marker and signal directory.
 
 ## Data
 
-- Log: `~/.local/state/jarvis/agent-cloud.log`.
+- Log: `~/.local/state/jarvis/agent-cloud.log` — the runner's `==>` status
+  lines and stderr only; the round's raw output stream is not tee'd there.
 - Rounds' transcripts are in the job store, as for agent-run.
 
 ## Deploy
