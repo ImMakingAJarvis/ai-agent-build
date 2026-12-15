@@ -38,6 +38,7 @@ temporary auto-delete ones the CLI creates to `tail` an exchange.
 | `plane.sync` | the plane-sync listener's own durable copy of the loop-event fan-out (bound `loop.events.#`): the outward syncer that writes the task lifecycle (task.submitted / task.ready / task.done / user.message) to Plane (ELR-1 M9.2) consumes its own queue, so it never steals deliveries from `loop.events` | plane-sync (`EnsurePlaneSyncQueue` / `ConsumePlaneSync`); published by loopd via the `tasks` exchange | — | `jarvis.dlx` |
 | `events` (topic) | lifecycle events: `job.<capability>.<started\|progress\|done\|failed>`, `agent.<job-id>.<yielded\|woken\|resumed>`, `window.<opened\|closed>`, `lease.<granted\|released\|denied>`, `stream.<started\|stopped>`, `plane.<item-or-plan>.<action>` (the planetask family: action `create\|schedule\|update\|cancel` — board effects from plane-bridge, plan events from the plan pipeline; ELR M9.2) | publishers: worker (the jobs it runs), task-runner (`job.run_task.*`), agent-run (`agent.*`), resourced (`window.*`, `lease.*`, `stream.*`), plane-bridge + planworker (`plane.*` via `internal/planetask`); declared by `definitions.json` + `EventPublisher` | — | — |
 | `plane.inbound` | the inward leg of M9.2: durable queue bound to the `events` exchange on `plane.#` — planetask events (`plane.<item-or-plan>.<action>`) published by plane-bridge (webhooks + catch-up) and the plan pipeline, applied by loopd's planein consumer (ingest/publish plan + run jobs, append comments, cancel), idempotent on the stable job id `plane-<trigger>-<item>` | loopd (`EnsurePlanetaskInboundQueue` / `ConsumePlanetaskInbound`); published via `internal/planetask` | — | `jarvis.dlx` |
+| `dispatch.<pool>.<affinity>` | job-queue doorbells (card pgq-17): jobsd relays each pending `job_outbox` row as one small hint — "pool `<pool>` affinity `<affinity>` has runnable work" — message id `jobq-<outbox_id>` so a redelivery dedupes. The hint is not the work: the jobs table is, and the picker re-checks it anyway. Bounded queues (x-max-length 100, drop-head, x-message-ttl 1h) | jobsd declares (once per routing key per process) and publishes (confirms + mandatory, fresh channel per publish); consumed by the job picker (a later pgq card — at this writing nothing consumes them yet) | — | none — exempt from invariant 9 |
 | `jarvis.dlx` (fanout) | the dead-letter exchange — fanout, so every dead letter lands on its single bound queue, `dead` | `EnsureDLX` (called from every `flow.*`/`cap.*` declare and dead-letter operation) | — | — |
 
 Notes:
@@ -154,6 +155,11 @@ continuation's `result_refs` in step with `results.json`.
   time); the dashboard's Dead Letters section lists them and can requeue
   one back to its original queue (recreated if it is gone) or drop it.
   A message is either processed, dead-lettered with a reason, or requeued.
+  **The dispatch doorbells (pgq-17) are the one exception**: their queues
+  bound themselves (drop-head, TTL) instead of dead-lettering, because a
+  hint is not the work — the `job_outbox` row stays pending until the
+  broker confirms its doorbell, and a dropped hint costs the picker one
+  poll interval, never a job.
 
 ## Mailboxes (agent to agent)
 
