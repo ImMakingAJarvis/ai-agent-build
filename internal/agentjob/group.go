@@ -202,34 +202,32 @@ func (st State) NotBeforeTime() (time.Time, bool) {
 // the reason, and the step count. Non-ready jobs are left alone; a second
 // skip doubles the wait.
 func (s *Store) MarkBackoff(id, reason string, now time.Time) error {
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if j.Status != Ready {
+	_, err := s.update(id, Event{Kind: EventBackoff, Detail: map[string]any{"reason": reason}}, func(j *Job) error {
+		if j.Status != Ready {
+			return ErrNoChange
+		}
+		step := j.BackoffStep
+		j.State.NotBefore = now.Add(backoffDuration(step)).UTC().Format(time.RFC3339)
+		j.State.NotBeforeReason = reason
+		j.State.BackoffStep = step + 1
 		return nil
-	}
-	step := j.BackoffStep
-	j.State.NotBefore = now.Add(backoffDuration(step)).UTC().Format(time.RFC3339)
-	j.State.NotBeforeReason = reason
-	j.State.BackoffStep = step + 1
-	return s.setState(id, j.State)
+	})
+	return err
 }
 
 // ClearBackoff clears one job's back-off fields (manual clear, or its
 // resource came back).
 func (s *Store) ClearBackoff(id string) error {
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if j.NotBefore == "" && j.NotBeforeReason == "" && j.BackoffStep == 0 {
+	_, err := s.update(id, Event{Kind: EventBackoffCleared}, func(j *Job) error {
+		if j.NotBefore == "" && j.NotBeforeReason == "" && j.BackoffStep == 0 {
+			return ErrNoChange
+		}
+		j.State.NotBefore = ""
+		j.State.NotBeforeReason = ""
+		j.State.BackoffStep = 0
 		return nil
-	}
-	j.State.NotBefore = ""
-	j.State.NotBeforeReason = ""
-	j.State.BackoffStep = 0
-	return s.setState(id, j.State)
+	})
+	return err
 }
 
 // ClearBackoffs clears the back-off of every ready job whose reason is one

@@ -57,13 +57,12 @@ func (s *Store) Enqueue(id string) error {
 	if !ValidID(id) {
 		return fmt.Errorf("agentjob: bad job id %q", id)
 	}
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if j.Status != Parked {
-		return fmt.Errorf("agentjob: job %s is %s, not parked", id, j.Status)
-	}
-	j.Status = Ready
-	return s.setState(id, j.State)
+	_, err := s.update(id, Event{Kind: EventNightlyEnqueued}, func(j *Job) error {
+		if j.Status != Parked {
+			return fmt.Errorf("agentjob: job %s is %s, not parked", id, j.Status)
+		}
+		j.Status = Ready
+		return nil
+	})
+	return err
 }

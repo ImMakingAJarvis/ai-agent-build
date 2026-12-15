@@ -23,7 +23,7 @@ and photos are untouched.
 
 | Driver | Model | Where | Notes |
 |---|---|---|---|
-| `local` (default) | Qwen3.8-27B Q4_K_M (27.3B) | 4090, llama.cpp `:11434`, 128K ctx | the brain; everything else shares this GPU |
+| `local` (default) | qwen4-35b-a3b-ud-iq4_xs (MoE) | 4090, Strata `:11434`, 256K ctx | the brain; everything else shares this GPU |
 | `igpu` | Qwen2.5-3B Q4_K_M | Ryzen iGPU, `:11435`, 32K ctx | small always-on helper |
 | `sonnet` / `opus` | Anthropic frontier | API (opt-in, paid per token) | the existing "cloud is opt-in" path |
 

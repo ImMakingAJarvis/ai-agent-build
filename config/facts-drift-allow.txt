@@ -6,6 +6,15 @@ config/review.yaml:retired:qwen3.8-27b
 docker-compose.yml:brain.model
 docker-compose.yml:executor.local
 docs/agent-claude.md:users
+docs/agent-claude.md:brain.model
+docs/agent-claude.md:executor.local
+docs/agent-claude.md:planner.default
+docs/context-window.md:brain.model
+docs/context-window.md:executor.local
+docs/context-window.md:planner.default
+docs/modal-smarter-ai.md:brain.model
+docs/modal-smarter-ai.md:executor.local
+docs/modal-smarter-ai.md:planner.default
 docs/agent-loop.md:users
 docs/benchmarks/qwen4-35b-a3b-plan.md:brain.model
 docs/benchmarks/qwen4-35b-a3b-plan.md:executor.local
@@ -162,3 +171,24 @@ specs/dashboard.md:users
 specs/jarvis-jobs.md:users
 specs/jarvis-users.md:users
 specs/resourced.md:users
+
+# added 2026-12-15: `users` hits that landed after the 2026-12-14 pass —
+# comments in the chat/discord/resourced daemons that name the default
+# owner, test fixtures using the id as a sample user, the postgres LOGIN
+# role named for the owner (live DB; bash cannot call facts.Get), and spec
+# prose about default-owner behaviour. Per specs/facts.md these are
+# allowlist entries, not `assumes` — no code consumes the fact at runtime.
+
+# added 2026-12-15 (merge sweep): fact-literal hits in files the
+# jobs-db/jobops/plugin cards landed - test fixtures and comments that
+# spell the shared values; no runtime consumer of the fact.
+cmd/resourced/swapjournal_test.go:users
+docs/oss/scrub-report.md:users
+internal/agentjob/driver_test.go:brain.model
+internal/agentjob/driver_test.go:executor.local
+internal/agentjob/driver_test.go:planner.default
+internal/dashboard/resources_test.go:users
+internal/jobdb/schema_test.go:users
+internal/jobops/jobops.go:users
+internal/jobops/jobops_test.go:users
+internal/jobops/rules.go:users
