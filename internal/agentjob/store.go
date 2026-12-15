@@ -1481,10 +1481,21 @@ func (s *Store) DbFile(id string, which int) string {
 // file, then rename (writeFileAtomic) — so a reader never sees half-written
 // bytes, the same guarantee writeJSON has always given the job files.
 func (s *Store) WriteFile(id, name string, data []byte) error {
-	if err := os.MkdirAll(s.JobDir(id), 0o755); err != nil {
+	if !safeJobID(id) {
+		return fmt.Errorf("agentjob: refusing to write for unknown job %q", id)
+	}
+	root := s.JobDir(id)
+	p := filepath.Join(root, name)
+	// name may be a subpath of the job dir (the loop spills op results to
+	// ops/<opID>.full) but never above it: ".." segments clean away or the
+	// joined path leaves the job dir.
+	if p != root && !strings.HasPrefix(p, root+string(os.PathSeparator)) {
+		return fmt.Errorf("agentjob: refusing to write %q outside job %q", name, id)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(s.JobDir(id), name), data)
+	return writeFileAtomic(p, data)
 }
 
 // ReadFile loads a named artifact or coordination file (dbFiles) from a job
