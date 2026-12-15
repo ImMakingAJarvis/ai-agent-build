@@ -78,6 +78,8 @@ task, in the hundreds — definitions.json carries the shared queues.
   from the `rabbitmq-jarvis` secret. The compose edit that moved the 23
   consumers onto the env file left the broker's own 5672 behaviour
   untouched.
+- Tests: `bash scripts/jarvis-rabbit-env_test.sh` (fake broker, throwaway
+  secret store — it never touches the live one).
 
 ## Data
 
@@ -101,6 +103,7 @@ secret and creates the broker user on a cold volume.
 
     docker exec jarvis-rabbitmq rabbitmq-diagnostics -q ping
     curl -s -u <user>:<pass> 127.0.0.1:15672/api/queues | head -c 300
+    docker exec jarvis-rabbitmq rabbitmqctl -q list_permissions -p /
     # the LAN-only TLS listener, from this box:
     openssl s_client -connect 111.1.2.27:5671 -servername rabbitmq </dev/null 2>&1 | head -3
     # no consumer may carry an inline broker URL:

@@ -1,11 +1,5 @@
 {
-  "users": [
-    {
-      "name": "jarvis",
-      "password": "jarvis-local",
-      "tags": "administrator"
-    }
-  ],
+  "users": [],
   "vhosts": [
     {
       "name": "/"
@@ -186,15 +180,7 @@
       "arguments": {}
     }
   ],
-  "permissions": [
-    {
-      "user": "jarvis",
-      "vhost": "/",
-      "configure": ".*",
-      "write": ".*",
-      "read": ".*"
-    }
-  ],
+  "permissions": [],
   "bindings": [
     {
       "source": "tasks",

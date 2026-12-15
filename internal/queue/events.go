@@ -9,6 +9,11 @@
 //	window.<opened|closed>
 //	lease.<granted|released|denied>
 //	worker.<worker-id>.<heartbeat|loaded|unloaded>
+//	sched.<cadence>.<state>
+//	stream.<started|stopped>
+//	plugin.<plugin-id>.<pattern>       (a plugin's own event patterns)
+//	board.<channel>.<action>          (kanban/Plane board activity)
+//	github.<event>                    (webhook events, e.g. github.pull_request)
 //
 // Events are fire-and-forget and never the source of truth: a lost event
 // is acceptable, so publishing one must never fail or block the emitting
@@ -39,13 +44,16 @@ const (
 	WorkerKind = "worker" // worker.<worker-id>.<state>
 	SchedKind  = "sched"  // sched.<cadence>.<state>
 	StreamKind = "stream" // stream.<state> — the game/stream watchdog (EVB-29)
+	PluginKind = "plugin" // plugin.<plugin-id>.<pattern>
+	BoardKind  = "board"  // board.<channel>.<action>
+	GitHubKind = "github" // github.<event> — webhook events (github-bridge)
 )
 
 // Event is one lifecycle event. Kind/Subject/State are the routing key's
 // segments; the rest is payload for subscribers.
 type Event struct {
-	Kind    string `json:"kind"` // job | agent | window | lease
-	Subject string `json:"subject,omitempty"`
+	Kind    string         `json:"kind"` // one of the *Kind constants above
+	Subject string         `json:"subject,omitempty"`
 	State   string         `json:"state"`
 	JobID   string         `json:"job_id,omitempty"`
 	Source  string         `json:"source,omitempty"` // worker, task-runner, agent-run, ...
@@ -53,8 +61,9 @@ type Event struct {
 	Data    map[string]any `json:"data,omitempty"`
 }
 
-// RoutingKey is the topic routing key. job.* and agent.* carry a subject
-// (the capability or job id); window.* and lease.* do not.
+// RoutingKey is the topic routing key. job.*, agent.*, worker.*, plugin.*
+// and board.* carry a subject (the capability, job id, worker, plugin or
+// channel); window.*, lease.*, stream.* and github.* do not.
 func (e Event) RoutingKey() string {
 	if e.Subject == "" {
 		return e.Kind + "." + e.State
@@ -112,21 +121,81 @@ func WorkerEvent(workerID, state string, data map[string]any) Event {
 	return Event{Kind: WorkerKind, Subject: workerID, State: state, At: time.Now().UTC(), Data: data}
 }
 
+// Sources stamped on the events whose emitting subsystem is the kind
+// itself. EventPublisher still stamps its own source on events that
+// arrive with an empty one.
+const (
+	SourcePlugin = "plugin"
+	SourceBoard  = "board"
+)
+
+// PluginEvent builds a plugin.<plugin-id>.<pattern> event: a plugin's own
+// event on its pattern (e.g. PluginEvent("echo", "ping", ...) routes to
+// plugin.echo.ping). pluginID is the subject, pattern the state.
+func PluginEvent(pluginID, pattern string, body any) Event {
+	return Event{
+		Kind:    PluginKind,
+		Subject: pluginID,
+		State:   pattern,
+		Source:  SourcePlugin,
+		At:      time.Now().UTC(),
+		Data:    eventBody(body),
+	}
+}
+
+// BoardEvent builds a board.<channel>.<action> event for kanban/Plane
+// activity (e.g. BoardEvent("posts", "comment_created", ...) routes to
+// board.posts.comment_created). channel is the subject, action the state.
+func BoardEvent(channel, action string, body any) Event {
+	return Event{
+		Kind:    BoardKind,
+		Subject: channel,
+		State:   action,
+		Source:  SourceBoard,
+		At:      time.Now().UTC(),
+		Data:    eventBody(body),
+	}
+}
+
+// eventBody folds a builder's body into Event.Data. A map body is the
+// payload as-is; anything else (a string, a struct, a slice) is wrapped
+// under "body" so it still survives the wire.
+func eventBody(body any) map[string]any {
+	switch b := body.(type) {
+	case nil:
+		return nil
+	case map[string]any:
+		return b
+	default:
+		return map[string]any{"body": b}
+	}
+}
+
 // ParseEventRoutingKey splits a routing key into its kind, subject and
-// state segments. Only window.*, lease.* and stream.* keys have no
-// subject; job.* and agent.* need all three segments.
+// state segments. window.*, lease.*, stream.*, board.<channel> and
+// github.<event> keys have no subject; job.*, agent.*, worker.*, plugin.*
+// and board.<channel>.<action> need all three segments.
+//
+// The second segment of a two-segment key lands in the state slot — the
+// same place RoutingKey() reads it back from — so parsing is the inverse
+// of Event.RoutingKey for every accepted key.
 func ParseEventRoutingKey(key string) (kind, subject, state string, err error) {
 	parts := strings.Split(key, ".")
 	switch len(parts) {
 	case 3:
 		return parts[0], parts[1], parts[2], nil
 	case 2:
-		if parts[0] != WindowKind && parts[0] != LeaseKind && parts[0] != StreamKind {
-			return "", "", "", fmt.Errorf("events: routing key %q: %s events need a subject (job.<cap>.<state> or agent.<job-id>.<state>)", key, parts[0])
+		switch parts[0] {
+		case WindowKind, LeaseKind, StreamKind, BoardKind, GitHubKind:
+			// Subject-less two-segment forms: window.<state>,
+			// lease.<state>, stream.<state>, github.<event>
+			// (github.pull_request, github.push, ...) and the
+			// channel-scoped board.<channel>.
+			return parts[0], "", parts[1], nil
 		}
-		return parts[0], "", parts[1], nil
+		return "", "", "", fmt.Errorf("events: routing key %q: %s events need a subject (job.<cap>.<state> or agent.<job-id>.<state>)", key, parts[0])
 	}
-	return "", "", "", fmt.Errorf("events: routing key %q: want job.<cap>.<state>, agent.<job-id>.<state>, window.<state>, lease.<state> or stream.<state>", key)
+	return "", "", "", fmt.Errorf("events: routing key %q: want job.<cap>.<state>, agent.<job-id>.<state>, window.<state>, lease.<state>, stream.<state>, plugin.<id>.<pattern>, board.<channel>.<action> or github.<event>", key)
 }
 
 // DecodeEvent parses an event body (for subscribers and jarvis-mq tail).

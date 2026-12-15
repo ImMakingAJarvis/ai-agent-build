@@ -255,13 +255,13 @@ type Server struct {
 	amqpURL      string
 	rabbitConn   *queue.Conn // persistent connection for peeking at pending jobs
 	rabbitMu     sync.Mutex  // guards rabbitConn (lazy reconnect replaces it)
-	authOn       bool // DASHBOARD_AUTH=on — Discord OAuth login (mu-9)
+	authOn       bool        // DASHBOARD_AUTH=on — Discord OAuth login (mu-9)
 	kanban       *kanbanState
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
 	// planEvents publishes a plan upload's events (pf-5). Nil = publish
 	// through RabbitMQ (serverEvents); the tests install a stub.
-	planEvents planEvents
+	planEvents   planEvents
 	secrets      *secretsState
 	// logRedact scrubs secret values from everything the job-log serve
 	// path returns (redact.go). Swapped atomically: handlers read it
@@ -286,6 +286,12 @@ type Server struct {
 	engineAuthKey string // Bearer key for the Strata brain's /v1/* (empty = llama.cpp)
 	igpuURL       string
 	artURL        string
+	// The voice-call engines the Machine panel's voice card probes
+	// (machine.go): three alternatives, only one of which VOICE_CALL_ENGINE
+	// configures, so all three are probed and the one that answers is named.
+	voiceMoshiURL  string
+	voiceEngineURL string
+	voiceChatURL   string
 	nvidiaURL     string
 	resourcedURL  string // measured-VRAM overlay (EVB-28)
 	swapLog       string
@@ -322,6 +328,17 @@ type Server struct {
 	deniedAt    time.Time
 	recentCache []JobRecord
 	recentAt    time.Time
+}
+
+// metricsURL is the Grafana URL the shared nav's "Metrics" link points
+// at — the Home AI GPU / CPU / memory / model dashboard on :3000. The
+// LAN address by default (standing rule: never localhost in anything
+// user-visible); JARVIS_GRAFANA_URL overrides it.
+func metricsURL() string {
+	if u := strings.TrimSpace(os.Getenv("JARVIS_GRAFANA_URL")); u != "" {
+		return u
+	}
+	return "http://111.1.2.27:3000/d/home-ai-dashboard"
 }
 
 // New creates a dashboard server.
@@ -394,6 +411,20 @@ func New() *Server {
 	if artURL == "" {
 		artURL = "http://127.0.0.1:8120"
 	}
+	// The voice-call engines (Machine panel's voice card). Same shape as
+	// the others: a host default, overridden by the compose service names.
+	voiceMoshiURL := os.Getenv("VOICE_MOSHI_URL")
+	if voiceMoshiURL == "" {
+		voiceMoshiURL = "http://127.0.0.1:8124"
+	}
+	voiceEngineURL := os.Getenv("VOICE_ENGINE_URL")
+	if voiceEngineURL == "" {
+		voiceEngineURL = "http://127.0.0.1:11436"
+	}
+	voiceChatURL := os.Getenv("VOICECHAT_URL")
+	if voiceChatURL == "" {
+		voiceChatURL = "http://127.0.0.1:8125"
+	}
 	nvidiaURL := os.Getenv("NVIDIA_EXPORTER_URL")
 	if nvidiaURL == "" {
 		nvidiaURL = "http://127.0.0.1:3001"
@@ -446,6 +477,9 @@ func New() *Server {
 		engineAuthKey: engineAuthKey,
 		igpuURL:       igpuURL,
 		artURL:        artURL,
+		voiceMoshiURL:  voiceMoshiURL,
+		voiceEngineURL: voiceEngineURL,
+		voiceChatURL:   voiceChatURL,
 		nvidiaURL:     nvidiaURL,
 		resourcedURL:  resourcedURL,
 		swapLog:       filepath.Join(stateDir, "swap.log"),
@@ -591,6 +625,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/dead-letters", s.handleDeadLetters)
 	mux.HandleFunc("POST /api/dead-letters/{id}/requeue", s.handleDeadLetterRequeue)
 	mux.HandleFunc("POST /api/dead-letters/{id}/drop", s.handleDeadLetterDrop)
+	// The board outbox is the third dead-letter store (Plane writes that
+	// plane-bridge's syncer could not deliver); read-only, retry stays in
+	// the jarvis-board CLI.
+	mux.HandleFunc("GET /api/board-outbox", s.handleBoardOutbox)
 	mux.HandleFunc("GET /html/kafka-queues", s.handleKafkaQueuesHTML)
 	mux.HandleFunc("GET /html/kafka-history", s.handleKafkaHistoryHTML)
 	mux.HandleFunc("GET /api/kafka/topics", s.handleKafkaTopicsAPI)
@@ -712,18 +750,25 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 
 // handleSettingsPut validates the submitted settings against the model
 // registry (ids exist, enabled, right role), saves them to
-// <dataDir>/settings.json and returns the saved document. The registry
+// <dataDir>/settings.json and returns the saved document. Keys the body
+// omits keep their stored value (defaults on a fresh install). The registry
 // is loaded per request so a registry merge is picked up without a
 // restart; an unreadable registry is a 500, a rejected document a 400.
 func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
-	st := settings.Default() // keys the client omits keep their defaults
+	// Start from the stored settings, not the defaults: a client that
+	// omits keys keeps their stored value. A file that does not parse
+	// falls back to the defaults (GET answers the load error separately).
+	st, err := settings.Load(s.settingsPath)
+	if err != nil {
+		st = settings.Default()
+	}
 	if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
 		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	reg, err := registry.Load(s.modelsPath)
-	if err != nil {
-		http.Error(w, "model registry unavailable: "+err.Error(), http.StatusInternalServerError)
+	reg, regErr := registry.Load(s.modelsPath)
+	if regErr != nil {
+		http.Error(w, "model registry unavailable: "+regErr.Error(), http.StatusInternalServerError)
 		return
 	}
 	if err := st.Validate(reg); err != nil {

@@ -54,10 +54,18 @@ into memory.
   (`nobrakes:running:<lane>`) and signal dir; tag `needs-brain` keeps a
   cloud bench/gate exclusive with local rounds (`brain-hold` marker).
 - `jarvis-jobs workers --lane cloud [N]`: read/set the `cloud_workers`
-  setting (default 3, 1..6) — how many parallel loops agent-cloud runs
+  setting (default 1, 1..6) — how many parallel loops agent-cloud runs
   (card pq-1). `run -worker <n>` records the worker index in the job
-  state (`lane` + `worker`); claims are atomic under the per-job store
-  lock, so two cloud workers never run the same job.
+  state (`lane` + `worker`); a round excludes the job twice over — an atomic
+  claim under the per-job store lock, plus a flock on `<job>/round.lock`
+  held for the whole round (`Store.ClaimHeld`), so two cloud workers never
+  run the same job even if the job's status is reset underneath them.
+  When a round ends and its job reads `ready`, the job stays queued only
+  if this round's own restart signal fired, the round requeued its own job
+  (`JARVIS_JOB_ID` = the id; `<job>/self-requeue` marker), or it yielded
+  and was woken during the round. Any other mid-round reset is settled
+  (done/failed), never re-run. `requeue` refuses a job whose round lock is
+  held, except from that job's own round.
 - `jarvis-jobs workers --lane local [N]`: read/set the `local_workers`
   setting (default 1, clamped 1..build slots) — how many local rounds
   agent-run runs at once (card lw-4). `next -lane local` hands a job
@@ -66,6 +74,23 @@ into memory.
   ("all build slots are leased") leaves the job ready. `run -lane local
   -worker <n>` is the sidecar's round; `list running` shows each
   round's `[slot N, M round(s) at start]`.
+- `jarvis-jobs plan-deliver --job <plan job id> --tasks tasks.json`
+  [--registry config/models.yaml] [--prompts prompts] [--keep-executor]
+  [--dry-run] — files a finished plan's TaskList JSON into the store with
+  the same `planworker.Deliverer` cmd/worker uses, for the plan jobs the
+  worker does not serve (a local-driver plan, or cards filed by hand from
+  a plan document). It reads the plan job's instructions back out of the
+  store (epic record, board, trigger), validates the list against
+  `prompts/task.schema.json`, ingests one job per task as
+  `<plan job id>-t<n>` (deps mapped to sibling job ids, the task's
+  executor, its acceptance check, the epic record as parent and root),
+  then publishes one `task.submitted` loop event per task — which
+  `internal/planesync` mirrors into the board. It writes to Plane directly
+  never (pf-5). `--keep-executor` keeps each card's `executor_model` as
+  written; without it the default `ExecutorPolicy` overrides it the way
+  the worker does. `--dry-run` validates and prints the jobs it would
+  file, touching neither the store nor the queue. Ingest is idempotent by
+  job id, so a retry re-files the same jobs.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
@@ -104,6 +129,13 @@ into memory.
   (run.go `defaultCommand`; fixes the iGPU "Prompt is too long" stall, job
   `chat-1795017563-20e9`).
 
+- Plan worker runs are never picked by the agent lanes
+  (`agentjob.PlanWorkerOwned`): jobs tagged `plan-worker` (dashboard plan
+  uploads) or whose instructions are a planworker.Job JSON with a
+  `plan_epic`/`replan_epic` trigger. jarvis-worker runs them off the plan
+  queue; `next` skips them so a plan is never run twice. The task jobs
+  the planner files from them are picked normally.
+
 ## Data
 
 - `~/.local/share/jarvis/jobs/<id>/` — job.json (includes `owner`,
@@ -112,7 +144,7 @@ into memory.
   transcript.txt, continuation.md/json, results.json, wake.json.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
-  (1..6, default 3) is the parallel-loop count for the cloud lane;
+  (1..6, default 1) is the parallel-loop count for the cloud lane;
   `local_workers` (card lw-4, default 1, clamped 1..build slots) is the
   concurrent local-round count.
 - Per-round slot record on the job state (card lw-4): `brain_lease`
@@ -194,16 +226,24 @@ superagent jobs are unaffected (card ELR-117, M4.5b).
 A library over this store; no process of its own yet (the callers that
 file reports and run `Resolve`/`Sweep` are later cards). `errq.Submit`
 ingests `fix-<source>-<n>` (class fix, driver from the `error_fixer`
-setting, tag `error-fix`) and parks the failed job with
+setting, tag `error-fix`, `max_minutes` 60) and parks the failed job with
 `Store.ParkWaiting` (WaitReason `error-fix:<fix id>`, deadline
 `error_wait_minutes`). `Resolve` returns waiters to ready
-(`Store.Unpark`) when the fix is done, or fails them with the fixer's
-note; `Sweep` fails waiters past the deadline. Loop guards: an
+(`Store.Unpark`) when the fix is done. **Fixer ladder** (2026-12-13):
+`local → haiku → sonnet → opus`; `error_fixer` picks the starting rung
+(default the local brain). A fix job that fails, is killed at its
+60-minute time budget (`Spec.MaxMinutes`, enforced by the runner), or
+ends with a line starting `ESCALATE:` hands the problem to the next
+rung: a new `fix-<source>-<n>` on that driver carrying the failed
+attempt's notes, the waiters moved onto it (`Store.RepointWaiting`, a
+fresh `error_wait_minutes` wait). Only a failure on the top rung (opus),
+or a billing refusal on a paid rung (`errq.IsBilling`), fails the waiters
+with the fixer's note. `Sweep` fails waiters past the deadline. Loop guards: an
 `error-fix` job never reports; one fix per source job and fingerprint; a
 fingerprint seen again within 1 h attaches to the open fix. Report text
 is redacted (Authorization, bearer tokens, key/token/password values).
 Owner notices (eq-4): `Submit` sends `jarvis-discord notify` "error in
-<job>: <first line> — Opus is on it (fix-…), <job> waits up to 2 h" (or
+<job>: <first line> — Local is on it (fix-…), <job> waits up to 2 h" (or
 "same error already being fixed" when it attaches); `Resolve`/`Sweep` send
 one notice per waiter — resumed, fix failed, or timed out. `Record.Outcomes`
 keeps how each waiter ended, for the dashboard `/errors` page. The notice
@@ -275,6 +315,12 @@ across all owners; back-off is unchanged. The same order drives
 
 ## Failure modes
 
+- `plan-deliver` on a job that is not a planning job, or whose plan job
+  names no `epic_job`, refuses before ingesting anything: the cards would
+  have no parent to mirror under. A task whose executor is not an enabled
+  executor in the registry rejects the whole list (the Deliverer validates
+  every executor before the first ingest), so a bad card does not leave
+  half a plan filed — re-run after fixing the list; ingest is idempotent.
 - Installed from a feature branch that predated `requeue -driver`; the
   photo window then stranded the brain (2026-11-07).
 - `finish <id> 1` marks a job failed — the argument is the exit code, not
@@ -294,4 +340,20 @@ across all owners; back-off is unchanged. The same order drives
   via resourced, clear the record). resourced down or no brain-slot
   pool: the cap still applies but the round runs without a lease
   (fail-open — the queue never wedges on the broker).
-- **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
+
+- **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
+- **No silent second store (pgq-1, 2026-12-13).** Six plan jobs
+  (`dash-plan-1`, `dsh-plan-1`, `m1-plan-1`, `oss-plan-1`,
+  `plugin-arch-plan-1`, `rb-plan-1`) were enqueued under nathan's account
+  and written to `/home/nathan/.local/share/jarvis/jobs` — a second, empty
+  store that `agent-run` (agent user) never reads. They sat `ready` and
+  never ran. `Open` created the directory on demand, so the first command
+  run as another user silently made one. Now: `agentjob.OpenExisting`
+  refuses a missing store with `ErrNoStore` ("no job store at <dir>/jobs —
+  the job store belongs to the agent user: run `sudo -u agent jarvis-jobs …`
+  or set `JARVIS_DATA_DIR`") and creates nothing; `jarvis-jobs` (except the
+  new `init`) and `jarvis-migrate` use it and exit 2. The store is opened
+  lazily, so `fullauto`, `automode`, `keepgoing`, `message`, `running` and
+  `audit` still work for any user. Only `jarvis-jobs init` calls `Open`
+  (first install and tests). The stray store is left in place — Nathan
+  decides whether to import the six jobs.
