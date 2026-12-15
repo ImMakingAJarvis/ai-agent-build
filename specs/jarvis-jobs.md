@@ -99,6 +99,14 @@ into memory.
   (card ELR-114): a loopd that cannot be reached is an error (exit 1),
   not a silent store write. Any other job takes the old store path (the
   stop-signal file + poll, `Store.Pause`, the agent-run-restart helper).
+- `jarvis-jobs db mode [files|dual|db|dbonly]` — the job store's backend
+  write mode (card pgq-27). With no argument it prints the mode and its
+  source: `$JARVIS_JOBS_BACKEND`, `<dataDir>/settings/jobs_backend.json`,
+  or the built-in default `files`. With an argument it validates the value,
+  writes the settings file through `Store.SetMode` and prints
+  `mode: <old> -> <new>`. Leaving `dbonly` is refused without `-force`
+  (the rollback path is `jarvis-jobs db export`); other mode changes are
+  not guarded. `db export` itself lands with the database migration.
 - Statuses: ready, claimed, running, waiting, parked, done, failed, skipped.
 - `jarvis-migrate` — one-time TASKS.md → queue migration.
 

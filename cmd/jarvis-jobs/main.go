@@ -117,7 +117,7 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
+		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|db mode|plan-deliver|yield|waiting|wake")
 	}
 	store, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
@@ -131,6 +131,10 @@ func main() {
 		}
 	case "list":
 		if err := cmdList(store, args, os.Stdout); err != nil {
+			die("%v", err)
+		}
+	case "db":
+		if err := cmdDB(store, args, os.Stdout); err != nil {
 			die("%v", err)
 		}
 	case "plan-deliver":
