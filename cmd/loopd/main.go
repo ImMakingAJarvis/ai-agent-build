@@ -29,12 +29,13 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/approver"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/planein"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/fit"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planein"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
@@ -96,6 +97,11 @@ type deps struct {
 	drainer  *api.Drainer
 	redactor *redact.Redactor
 	loop     loopDriver
+	// claimWake is the scheduler wake the claim gate (card pgq-19) pokes
+	// when a dispatch doorbell rings or one of the loop's tasks ends: the
+	// scheduler's idle sleep ends and the next Step runs at once. nil in
+	// the fakeLoop-based tests (a nil channel never reads ready).
+	claimWake chan struct{}
 	// chat is the API's Deps.Chat (card m5-5i): a function that calls the
 	// loop's Chat and maps loop.ErrChatBusy to api.ErrChatBusy (wrapped
 	// with %w so the API's errors.Is matches). It is a *loop.Loop method
@@ -768,6 +774,11 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// and the overview's models hook reads it for ModelInfo.TPS. alpha
 	// is config.rate_alpha (default 0.3); NewRates normalizes it.
 	rates := sched.NewRates(cfg.RateAlpha)
+	// The claim wake (card pgq-19): the doorbell consumer and the loop's
+	// own task-done paths ring it, and the scheduler below stops sleeping
+	// on it — a doorbell leads to a claim in milliseconds, not after the
+	// idle sleep.
+	claimWake := make(chan struct{}, 1)
 	l = loop.New(loop.Deps{
 		Engine: eng,
 		Slots:  mgr,
@@ -806,11 +817,16 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		// Sched carries the same priorities the queue page reports
 		// (card m5-6k): Loop.Queue runs sched.Explain over it, so the
 		// daemon's GET /v1/queue shows the order the loop decides by.
-		Sched:   params,
-		Now:     time.Now,
-		Metrics: m,
-		Redact:  red.Apply,
-		Hooks:   hooksRunner,
+		Sched: params,
+		Now:   time.Now,
+		// ClaimPoll/ClaimWake: the claim gate (card pgq-19). loop_claim_poll
+		// (config/runtime.yaml) bounds the idle store polling; 0 keeps the
+		// pre-pgq-19 "attempt on every idle wake" behaviour.
+		ClaimPoll: cfg.LoopClaimPoll,
+		ClaimWake: claimWake,
+		Metrics:   m,
+		Redact:    red.Apply,
+		Hooks:     hooksRunner,
 		// Conn is the broker connection the loop's per-task cap consumer
 		// (card m6-4b) consumes capability Results on; nil when the
 		// broker was unreachable at start (card m6-4d), in which case a
@@ -854,6 +870,15 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		// before less recently used ones. nil when tiering is off.
 		SnapshotWaiting: waitingHook,
 	})
+	// The claim doorbells (card pgq-19): loopd's side of the dispatch
+	// exchange — jobsd relays outbox rows to dispatch.loop.any and
+	// dispatch.loop.box, and this consumer rings the claim gate
+	// (WantClaim) so a ready job is claimed at once instead of at the
+	// next loop_claim_poll. A hint, never the work: the truth stays in
+	// the job store, so a lost doorbell costs one poll interval.
+	if conn != nil && os.Getenv("RABBITMQ_URL") != "" {
+		go consumeDispatchDoorbells(processCtx, conn, l)
+	}
 	// chat is the API's Deps.Chat (card m5-5i): it calls the loop's Chat
 	// and maps loop.ErrChatBusy to api.ErrChatBusy, wrapped with %w so the
 	// API's errors.Is(err, api.ErrChatBusy) matches and answers 503 +
@@ -904,6 +929,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		drainer:        api.NewDrainer(),
 		redactor:       red,
 		loop:           l,
+		claimWake:      claimWake,
 		chat:           chat,
 		chatMaxBytes:   int64(cfg.ChatMaxPromptBytes),
 		metrics:        metrics,
@@ -1114,6 +1140,7 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 			select {
 			case <-ctx.Done():
 				return
+			case <-d.claimWake: // a doorbell rang (card pgq-19): step now.
 			case <-time.After(s):
 			}
 		}
@@ -1550,4 +1577,116 @@ func (j storeJobs) SetWarmSlot(id string, s *int) error {
 	}
 	job.WarmSlot = s
 	return j.store.SetStatus(id, job.State)
+}
+
+// dispatchDoorbells are the routing keys loopd listens on (card pgq-19):
+// jobsd's outbox relay publishes one hint per pending outbox row to the
+// dispatch exchange under "<pool>.<affinity>", and the loop pool's work
+// lands on these two keys. "loop.any" is every loop job, "loop.box" the
+// ones pinned to the box affinity.
+var dispatchDoorbells = []string{"loop.any", "loop.box"}
+
+// doorbellReconnectBackoff is how long the doorbell consumer waits before
+// redialing after a session ends (broker restart, closed channel). The
+// claim gate's poll interval bounds claim pressure while it is down, so a
+// missed doorbell only costs one loop_claim_poll — no hurry, no storm.
+const doorbellReconnectBackoff = 5 * time.Second
+
+// consumeDispatchDoorbells runs until ctx ends: each session consumes the
+// dispatch.loop.* queues and rings the loop's claim gate (WantClaim) per
+// doorbell, so a claimed job starts within milliseconds of jobsd writing
+// its outbox row instead of at the next loop_claim_poll. The doorbell is
+// a hint, never the work — ClaimNext reads the job store — so a lost
+// session loses time, not jobs. Any session failure is logged and retried
+// after doorbellReconnectBackoff.
+func consumeDispatchDoorbells(ctx context.Context, conn *queue.Conn, l *loop.Loop) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := doorbellSession(ctx, conn, l); err != nil && ctx.Err() == nil {
+			log.Printf("loopd: dispatch doorbell session ended: %v; retrying in %s", err, doorbellReconnectBackoff)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(doorbellReconnectBackoff):
+			}
+			if rerr := conn.Reconnect(); rerr != nil {
+				log.Printf("loopd: dispatch doorbell reconnect: %v", rerr)
+			}
+			continue
+		}
+		return
+	}
+}
+
+// doorbellSession is one connection's worth of doorbell consumption: one
+// fresh channel (the queue package's one-channel pattern), the dispatch
+// exchange and both loop queues declared (idempotent, args matching
+// jobsd's exactly — a mismatch is a PRECONDITION_FAILED), manual-ack
+// consumption of both queues merged into one loop, and an ack +
+// WantClaim per doorbell. It returns when the channel closes or ctx ends;
+// the caller decides whether that is a retry.
+func doorbellSession(ctx context.Context, conn *queue.Conn, l *loop.Loop) error {
+	ch, err := conn.NewChannel()
+	if err != nil {
+		return err
+	}
+	defer ch.Close()
+	for _, key := range dispatchDoorbells {
+		if err := queue.DeclareDispatch(ch, key); err != nil {
+			return err
+		}
+	}
+	if err := ch.Qos(16, 0, false); err != nil {
+		return err
+	}
+	closes := make(chan *amqp.Error, 1)
+	ch.NotifyClose(closes)
+
+	// One forwarder per queue, merged: the main loop stays a single
+	// select, and a delivery only lands on the merge after the channel is
+	// still alive (a closed channel yields on closes, never a nil read).
+	dels := make(chan amqp.Delivery, 2*len(dispatchDoorbells))
+	for _, key := range dispatchDoorbells {
+		q := queue.DispatchQueueName(key)
+		d, err := ch.Consume(q, "", false, false, false, false, nil) // manual ack
+		if err != nil {
+			return fmt.Errorf("consume %s: %w", q, err)
+		}
+		go func(d <-chan amqp.Delivery) {
+			for msg := range d {
+				select {
+				case dels <- msg:
+				case <-closes:
+					return
+				case <-ctx.Done():
+					return
+				}
+			}
+		}(d)
+	}
+	names := make([]string, 0, len(dispatchDoorbells))
+	for _, key := range dispatchDoorbells {
+		names = append(names, queue.DispatchQueueName(key))
+	}
+	log.Printf("dispatch: consuming %s — doorbells wake the claim gate (card pgq-19)", strings.Join(names, ", "))
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case cerr := <-closes:
+			if cerr != nil {
+				return fmt.Errorf("channel closed: %w", cerr)
+			}
+			return nil
+		case msg := <-dels:
+			// Ack first: a doorbell is a hint with a TTL and a 100-deep
+			// bound, and re-delivering one after a WantClaim would just
+			// ring an already-rung gate.
+			_ = msg.Ack(false)
+			l.WantClaim()
+		}
+	}
 }

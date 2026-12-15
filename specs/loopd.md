@@ -16,7 +16,7 @@ depends_on:
   - to: memory
     why: "the memory_search tool POSTs /search (MEMORY_URL, default http://jarvis-memory:8101)"
   - to: rabbitmq
-    why: "publishes the task lifecycle to the durable loop.events queue and consumes planetask events on plane.inbound (both gated on RABBITMQ_URL)"
+    why: "publishes the task lifecycle to the durable loop.events queue, consumes planetask events on plane.inbound and the claim doorbells on dispatch.loop.any/loop.box (all gated on RABBITMQ_URL; pgq-19)"
 ---
 
 ## Purpose
@@ -178,6 +178,20 @@ reason.
   publish alongside the SSE fan-out, and a consumer on the durable
   `plane.inbound` queue (bound `plane.#`, DLX) applying planetask
   events from plane-bridge; see Purpose.
+- The dispatch doorbell consumer (card pgq-19): also gated on
+  `RABBITMQ_URL`, a goroutine (`consumeDispatchDoorbells`) declares and
+  consumes the durable `dispatch.loop.any` and `dispatch.loop.box`
+  queues (the topic exchange `dispatch`, `x-max-length` 100 /
+  drop-head / 1h TTL — `queue.DeclareDispatch`, the same args jobsd's
+  outbox relay declares, idempotent). Each doorbell is acked and rings
+  the claim gate (`Loop.WantClaim`), which pokes the scheduler's wake
+  channel so the next `ClaimNext` runs at once; the log line
+  `dispatch: consuming dispatch.loop.any, dispatch.loop.box` marks a
+  live session. A session that ends (broker restart, closed channel) is
+  logged and retried after 5s with `conn.Reconnect()`. The hint is
+  never the work — the truth is the store — so a lost doorbell costs at
+  most one `loop_claim_poll` interval. Without `RABBITMQ_URL` the
+  consumer stays off and the gate falls back to the poll interval.
 - The review loop (cards l1-1..l1-8, L1): when a driver-loop task is
   marked done — the tick's finish, the acceptance pass, or Recover of
   a job already Done after a restart — the loop idempotently queues
@@ -921,6 +935,22 @@ reason.
   before a suspend preempts it; default 30000, 0 preempts at once,
   negative is rejected by `Validate`. The suspend request's `grace_ms`
   overrides it per call.
+- `loop_claim_poll` (card pgq-19) — how often the scheduler may take a
+  fresh claim from the store (`ClaimNext`) when no doorbell has rung;
+  the shipped `config/runtime.yaml` sets `30s`. A claim attempt runs
+  only when a dispatch doorbell has rung (`dispatch.loop.any` /
+  `dispatch.loop.box`, consumed in a goroutine — each one wakes the
+  scheduler via `Deps.ClaimWake` and sets the gate's wanted flag), when
+  this interval has passed since the last attempt, or on the first
+  attempt after a start (a daemon with ready jobs must not wait a whole
+  interval). Before this key the scheduler claimed on every idle wake —
+  the 200ms poll floor, up to 300 empty-handed store polls a minute.
+  `0` keeps that pre-pgq-19 behaviour; negative is rejected by
+  `Validate`. Every attempt that runs is counted in
+  `loopd_claim_attempts_total` (metrics below). In db mode the claims
+  carry the pgq-14 lease (`claimDB`), so `loop.lock` no longer gates
+  them — it remains the liveness signal for `runtime.hold` and the
+  file-mode claim path.
 - `engine.model` (card m6-2k) — the registry id (M6.1,
   `config/models.yaml`) of the model this runtime drives; default
   `brain`. Its suspend marker (Data) gates the loop's ticks, and it is
@@ -1312,7 +1342,24 @@ bind source root-owned, which the container's uid 1001 cannot write.
 ## Verify live
 
     docker compose build loopd && docker compose up -d loopd
+    docker logs jarvis-loopd 2>&1 | grep 'dispatch: consuming dispatch.loop'
+                                              # → the doorbell session line
+                                              #   (card pgq-19): "dispatch:
+                                              #   consuming dispatch.loop.any,
+                                              #   dispatch.loop.box — doorbells
+                                              #   wake the claim gate". Absent
+                                              #   only when RABBITMQ_URL is
+                                              #   unset or the broker is down.
     curl http://127.0.0.1:9110/healthz          # → ok
+    curl -s http://127.0.0.1:9110/metrics | grep '^loopd_claim_attempts_total'
+                                              # → the claim gate's counter
+                                              #   (card pgq-19): with
+                                              #   loop_claim_poll 30s it grows
+                                              #   at most ~2/minute while idle,
+                                              #   plus one per doorbell or
+                                              #   ended task. Before pgq-19 it
+                                              #   grew ~5/second (300/min) on
+                                              #   every idle wake.
     curl http://127.0.0.1:9110/metrics          # → 200, the loop's series
     curl -s http://127.0.0.1:9110/metrics | grep '^loopd_snapshot'
                                               # → the tier series (present
@@ -1498,6 +1545,17 @@ ignored. Never print the key.
 
 ## Failure modes
 
+- Doorbells lost or the broker down (card pgq-19). The dispatch queues
+  bound themselves (100 deep, drop-head, 1h TTL) and the consumer's
+  session may end on a broker restart: a doorbell published while no
+  session is consuming is simply shed, and jobsd's outbox row keeps
+  retrying its relay. The claim gate's `loop_claim_poll` interval is the
+  backstop — a lost doorbell delays a claim by at most one interval
+  (30s with the shipped config), never loses it. A PRECONDITION_FAILED
+  on declare means someone declared `dispatch.loop.*` with different
+  args than `queue.DispatchArgs()`; fix the args, do not delete the
+  queue by hand. Check: `loopd_claim_attempts_total` keeps growing at
+  the poll rate even with no broker (the gate is local).
 - agent-run starved behind parked loop jobs (2026-12-12, ~18:47 to
   the fix). Two loopctl benchmark jobs from that morning each had a fix
   side-task parked `waiting` on a `read_file` op stuck in
