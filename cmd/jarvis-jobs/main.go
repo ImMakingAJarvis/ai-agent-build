@@ -1,5 +1,10 @@
 // jarvis-jobs is how the agent-run loop works with queued agent jobs.
 //
+//	jarvis-jobs init                   create the job store (the first
+//	                               install); every other subcommand opens
+//	                               an existing one and fails with the fix
+//	                               when there is none (exit 2) — the flags
+//	                               and message commands work for any user
 //	jarvis-jobs list [-owner ID] [status]  all jobs, or only one status (e.g. failed);
 //	                                       -owner filters to one user's jobs
 //	jarvis-jobs tag <id> <tag>             add a tag to a job (e.g. needs-brain)
@@ -117,19 +122,40 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
+		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
 	}
 	store, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
 		die("%v", err)
 	}
 	cmd, args := os.Args[1], os.Args[2:]
+	// The store is opened lazily and never created by a subcommand: only
+	// the ones that read or write jobs call openStore. A user without a
+	// store still gets fullauto, automode, keepgoing, message, running and
+	// audit, and a store-using command fails with the fix (exit 2) instead
+	// of silently opening an empty second store (2026-12-13: six plan jobs
+	// written into a stray ~/.local/share/jarvis/jobs never ran).
+	openStore := func() *agentjob.Store {
+		s, err := agentjob.OpenExisting(agentjob.DataDir())
+		if err != nil {
+			die("%v", err)
+		}
+		return s
+	}
 	switch cmd {
+	case "init":
+		// The one command that creates the store: the first install.
+		if _, err := agentjob.Open(agentjob.DataDir()); err != nil {
+			die("%v", err)
+		}
+		fmt.Printf("job store ready at %s\n", agentjob.DataDir())
 	case "add":
+		store := openStore()
 		if err := cmdAdd(store, args, os.Stdin); err != nil {
 			die("%v", err)
 		}
 	case "list":
+		store := openStore()
 		if err := cmdList(store, args, os.Stdout); err != nil {
 			die("%v", err)
 		}
@@ -138,6 +164,7 @@ func main() {
 			die("%v", err)
 		}
 	case "next":
+		store := openStore()
 		fs := flag.NewFlagSet("next", flag.ExitOnError)
 		lane := fs.String("lane", "", "only jobs for this lane: local (local, igpu, superagent, photo) or cloud (sonnet, opus); empty = all")
 		fs.Parse(args)
@@ -153,6 +180,7 @@ func main() {
 		}
 		fmt.Printf("%s\t%s\n", j.ID, j.Title)
 	case "photo-ready":
+		store := openStore()
 		jobs, err := store.PhotoReady()
 		if err != nil {
 			die("%v", err)
@@ -165,6 +193,7 @@ func main() {
 		// empty line when the photo batch is empty.
 		fmt.Println(strings.Join(ids, ","))
 	case "show":
+		store := openStore()
 		if len(args) != 1 {
 			die("show <id>")
 		}
@@ -189,6 +218,7 @@ func main() {
 		fmt.Printf("%s — %s\nstatus: %s\nclass: %s\ndriver: %s\neffort: %s%s\n\n%s\n", j.ID, j.Title, j.Status,
 			agentjob.EffectiveClass(j.Class, j.Source), driver, queue.CanonicalEffort(j.ReasoningEffort, "coding"), tags, j.Instructions)
 	case "pause":
+		store := openStore()
 		if len(args) != 1 {
 			die("pause <id>")
 		}
@@ -196,6 +226,7 @@ func main() {
 			die("%v", err)
 		}
 	case "stop":
+		store := openStore()
 		if len(args) != 1 {
 			die("stop <id>")
 		}
@@ -203,6 +234,7 @@ func main() {
 			die("%v", err)
 		}
 	case "skip":
+		store := openStore()
 		if len(args) != 1 {
 			die("skip <id>")
 		}
@@ -210,26 +242,32 @@ func main() {
 			die("%v", err)
 		}
 	case "requeue":
+		store := openStore()
 		if err := cmdRequeue(store, args); err != nil {
 			die("%v", err)
 		}
 	case "mark-running":
+		store := openStore()
 		if err := cmdMarkRunning(store, args); err != nil {
 			die("%v", err)
 		}
 	case "yield":
+		store := openStore()
 		if err := cmdYield(store, args); err != nil {
 			die("%v", err)
 		}
 	case "waiting":
+		store := openStore()
 		if err := cmdWaiting(store, os.Stdout); err != nil {
 			die("%v", err)
 		}
 	case "wake":
+		store := openStore()
 		if err := cmdWake(store, args); err != nil {
 			die("%v", err)
 		}
 	case "run":
+		store := openStore()
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		driver := fs.String("driver", "local", "local, igpu, sonnet, opus or superagent")
 		round := fs.String("round", "", "round label")
@@ -288,6 +326,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "tag":
+		store := openStore()
 		if len(args) != 2 {
 			die("tag <id> <tag>")
 		}
@@ -296,6 +335,7 @@ func main() {
 		}
 		fmt.Printf("tagged %s: %s\n", args[0], args[1])
 	case "finish":
+		store := openStore()
 		if len(args) != 2 {
 			die("finish <id> <exit-code>")
 		}
@@ -304,6 +344,7 @@ func main() {
 		j, _ := runner(store).Finish(args[0], code, "")
 		fmt.Printf("==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
 	case "nightly":
+		store := openStore()
 		if err := cmdNightly(store); err != nil {
 			die("%v", err)
 		}
@@ -320,10 +361,12 @@ func main() {
 			die("%v", err)
 		}
 	case "autopause":
+		store := openStore()
 		if err := cmdAutoPause(store, args, discordNotify); err != nil {
 			die("%v", err)
 		}
 	case "failnote":
+		store := openStore()
 		if err := cmdFailNote(store, args, discordNotify); err != nil {
 			die("%v", err)
 		}
@@ -336,6 +379,7 @@ func main() {
 			die("%v", err)
 		}
 	case "enqueue":
+		store := openStore()
 		if len(args) != 1 {
 			die("enqueue <id>")
 		}
@@ -344,10 +388,12 @@ func main() {
 		}
 		fmt.Println(args[0])
 	case "order":
+		store := openStore()
 		if err := cmdOrder(store, args); err != nil {
 			die("%v", err)
 		}
 	case "workers":
+		store := openStore()
 		if err := cmdWorkers(store, args); err != nil {
 			die("%v", err)
 		}
@@ -356,6 +402,7 @@ func main() {
 			die("%v", err)
 		}
 	case "restart":
+		store := openStore()
 		if err := cmdRestart(store, args); err != nil {
 			die("%v", err)
 		}

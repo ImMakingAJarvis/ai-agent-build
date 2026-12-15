@@ -1274,9 +1274,10 @@ declared `engine.mlock`; `secrets.dir`/`key_file` under the writable
 job-store mount `~/.local/share/jarvis`, not the read-only rootfs)
 at `/etc/jarvis/runtime.yaml` via `LOOPD_CONFIG`, the model registry
 `config/models.yaml` at `/etc/jarvis/models.yaml` via `LOOPD_MODELS_FILE`,
-`RABBITMQ_URL=amqp://jarvis:jarvis-local@rabbitmq:5672` (the capability
-client's only broker setting; unset it dials localhost and the tool is
-off), and the line `loopd: primary engine (openai-compatible) at
+`RABBITMQ_URL` from the compose `env_file`
+`/home/agent/.config/jarvis/rabbitmq.env` — never inline in the compose
+file (the capability client's only broker setting; unset it dials
+localhost and the tool is off), and the line `loopd: primary engine (openai-compatible) at
 http://jarvis-engine:8080 with 2 slot(s), chat slot 1` at start (the
 `engine igpu at ...` line is only the review engine), and the shared
 mainline store `/var/lib/jarvis/repos` read-write at the same absolute

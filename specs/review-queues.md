@@ -44,6 +44,20 @@ waking it exactly as a reviewer answer would. CPU-only on purpose — a reviewer
 onto the 4090; `TestComposeReviewNoGPU` in cmd/review-worker fails if a
 review service block in docker-compose.yml gains a GPU.
 
+**Bot mode (rvb-4).** When a review message carries `mode: "bot"` (rvb-5
+adds the field; a message without it keeps the old interactive path), the
+worker runs the reviewer read-only and posts the verdict itself: it
+disables the worktree's push URL before anything runs, asks for a
+`review-verdict` block (`internal/reviewverdict`), checks afterwards that
+HEAD is still the record's head and the worktree clean — resetting and
+saying so when the reviewer changed files — and posts the parsed verdict
+with the review App's token via `internal/ghreview`. The reviewer model
+never sees a GitHub token. A failed gate is itself a
+`changes_requested` verdict quoting the gate output. The record gains
+`mode`, `last_verdict`, `last_reviewed_sha` and `last_review_id`; the
+short summary still goes to the Plane item so the board keeps the round
+history.
+
 ## Interfaces
 
 - Reviewers consume their queue; the sweep publishes jobs (same
@@ -72,6 +86,14 @@ review service block in docker-compose.yml gains a GPU.
   the reviewer containers; `/var/lib/jarvis/repos` is (rw: `git worktree
   add` writes the registration and the local branch into the mirror).
   `JARVIS_REVIEW_CFG=/config/review.yaml` (sweep).
+- Bot mode (rvb-4), on `review-sonnet` and `review-opus` only (fable is
+  not wired to it): `REVIEW_APP_CONF=/config/ghapp-review` (mounted
+  `ro` from `/home/agent/.config/ghapp-review`, holding `env` and
+  `key.pem` of the `jarvis-review-bot` GitHub App) and
+  `REVIEW_REPO_SLUG=ImMakingAJarvis/ai-agent-build`. The dir is read
+  only on purpose: the worker mints the App's installation token with
+  `internal/ghapp` and its best-effort token cache write fails there —
+  logged once, then ignored, so every call mints again.
 - Per-model Plane keys live in the local secrets store
   (`reviewplane.KeyName`, `~/.local/share/jarvis/secrets`).
 - The fable model id defaults to claude-fable-5-1; `AGENT_FABLE_MODEL`
@@ -113,6 +135,7 @@ shows an empty `HostConfig.DeviceRequests` on all four containers.
     docker logs --tail 50 jarvis-review-sonnet
     docker inspect jarvis-review-sonnet jarvis-review-opus jarvis-review-fable jarvis-review-sweep \
       --format '{{.Name}} {{json .HostConfig.DeviceRequests}}'   # all []
+    docker exec jarvis-review-sonnet ls /config/ghapp-review    # env key.pem
 
 A quiet `review-sweep` logs nothing beyond the startup line
 `review-sweep: merge listener ready (queue review-merge-github)`; a

@@ -23,12 +23,26 @@ services:
       # Home Assistant box on the LAN can subscribe. Authenticated with
       # the RabbitMQ user (RABBITMQ_DEFAULT_USER/PASS below).
       - "1883:1883"
+      # AMQP over TLS for callers outside this box. Bound to the LAN address
+      # only (never a bare 5671:5671, which would put it on every interface).
+      # Certificates are issued with:
+      #   jarvis-ca issue rabbitmq IP:111.1.2.27,DNS:rabbitmq \
+      #     /var/lib/jarvis/rabbitmq-tls 999:999
+      - "111.1.2.27:5671:5671"
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
       - ./rabbitmq:/etc/rabbitmq
+      # Broker TLS material, read-only: the container may read the cert/key
+      # but never write to the CA-managed directory on the host.
+      - /var/lib/jarvis/rabbitmq-tls:/etc/rabbitmq/tls:ro
     environment:
       - RABBITMQ_DEFAULT_USER=${RABBITMQ_USER:-jarvis}
-      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASS:-jarvis-local}
+      # No inline default any more: the password has exactly one source, the
+      # jarvis secret `rabbitmq-jarvis` turned into the 0600 env files by
+      # scripts/jarvis-rabbit-env (specs/rabbitmq.md). `:?` rather than an
+      # empty default so an unprovisioned box fails loudly at `compose config`
+      # instead of booting a broker with an empty password.
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASS:?set RABBITMQ_PASS, or run scripts/jarvis-rabbit-env}
 
   # ---------------- Kafka (RabbitMQ→Kafka shadow, plan phase 0) ----------------
   # KRaft single node, no Zookeeper. bitnamilegacy/kafka:3.7 is the same
@@ -124,8 +138,10 @@ services:
         condition: service_started
       kafka:
         condition: service_healthy
+    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       KAFKA_BROKERS: "kafka:9093"
       KSHADOW_STATE: /data/kshadow-state.json
     volumes:
@@ -495,6 +511,8 @@ services:
     pid: host
     env_file:
       - /home/agent/.config/jarvis/agent.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
@@ -504,7 +522,6 @@ services:
       # the key is mounted below and named by ENGINE_AUTH_FILE.
       ENGINE_URL: http://jarvis-engine:8080
       ENGINE_AUTH_FILE: /opt/strata-key/strata-api-key
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       DASHBOARD_ADDR: dashboard:8080
       # NoBrakes flag store (!automode / !fullauto) + job live streams.
       # Must be the compose service name: the StreamAddr() default
@@ -567,20 +584,27 @@ services:
     command: ["-queue", "review.sonnet", "-model", "sonnet"]
     env_file:
       - /home/agent/.config/jarvis/agent.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       # The shared mainline store's bare mirror (J4): review worktrees
       # are cut from it, never from a live checkout. The worktrees stay
       # on their own host dir — the store's trees root belongs to
       # worktreestore's instance-id lifecycle (and its age-based Prune).
       REVIEW_REPO: /var/lib/jarvis/repos/ai-agent-build.git
       REVIEW_WORKTREE_BASE: /worktrees
+      # Bot mode (rvb-4): the review App the worker posts verdicts with. The
+      # key dir is read-only on purpose — the worker writes only the token
+      # cache, and a failed cache write is logged once and ignored.
+      REVIEW_APP_CONF: /config/ghapp-review
+      REVIEW_REPO_SLUG: ImMakingAJarvis/ai-agent-build
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      - /home/agent/.config/ghapp-review:/config/ghapp-review:ro
       # The shared mainline store (rw: `git worktree add` writes the
       # worktree registration and the local branch into the mirror). The
       # reviewer pushes the PR branch from the worktree. The ghapp app key
@@ -602,16 +626,21 @@ services:
     command: ["-queue", "review.opus", "-model", "opus"]
     env_file:
       - /home/agent/.config/jarvis/agent.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       REVIEW_REPO: /var/lib/jarvis/repos/ai-agent-build.git
       REVIEW_WORKTREE_BASE: /worktrees
+      # Bot mode (rvb-4), as on review-sonnet.
+      REVIEW_APP_CONF: /config/ghapp-review
+      REVIEW_REPO_SLUG: ImMakingAJarvis/ai-agent-build
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      - /home/agent/.config/ghapp-review:/config/ghapp-review:ro
       - /var/lib/jarvis/repos:/var/lib/jarvis/repos
       - /home/agent/.gitconfig:/home/agent/.gitconfig:ro
       - /home/agent/.config/ghapp:/home/agent/.config/ghapp:ro
@@ -627,10 +656,11 @@ services:
     command: ["-queue", "review.fable", "-model", "fable"]
     env_file:
       - /home/agent/.config/jarvis/agent.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       REVIEW_REPO: /var/lib/jarvis/repos/ai-agent-build.git
       REVIEW_WORKTREE_BASE: /worktrees
     volumes:
@@ -655,10 +685,11 @@ services:
     env_file:
       - /home/agent/.config/jarvis/agent.env
       - /home/agent/.config/jarvis/discord.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       JARVIS_REVIEW_CFG: /config/review.yaml
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
@@ -689,6 +720,8 @@ services:
       # Off (the default) is the LAN bypass: every request runs as the
       # owner. /healthz stays open for the map probe either way.
       - /home/agent/.config/jarvis/dashboard.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
@@ -716,7 +749,6 @@ services:
       # Measured-VRAM overlay (EVB-28): resourced is a host systemd
       # service, reached through host-gateway.
       RESOURCED_URL: http://host.docker.internal:9104
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       # Kafka shadow tile (GET /html/kafka-shadow): parity report over
       # kshadow's state file + the management API + a Kafka scan.
       KAFKA_BROKERS: kafka:9093
@@ -760,6 +792,8 @@ services:
     env_file:
       - /home/agent/.config/jarvis/agent.env
       - /home/agent/.config/jarvis/ha.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       NVIDIA_VISIBLE_DEVICES: "all"
       HOME: /home/agent
@@ -770,7 +804,6 @@ services:
       # (ENGINE_AUTH_FILE, mounted below).
       HA_ENGINE_URL: http://jarvis-engine:8080
       ENGINE_AUTH_FILE: /opt/strata-key/strata-api-key
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
     volumes:
       - /usr/bin/nvidia-smi:/usr/bin/nvidia-smi:ro
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
@@ -961,6 +994,8 @@ services:
     restart: always
     env_file:
       - /home/agent/.config/jarvis/agent.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
@@ -972,7 +1007,6 @@ services:
       # port — the worker routes the registry's host-local 11435 endpoint
       # here instead of collapsing it into the brain (cmd/worker).
       IGPU_URL: http://jarvis-engine-igpu:11435
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       DASHBOARD_ADDR: dashboard:8080
       # B2 plan worker: the registry is read from the host config dir so
       # model changes do not need an image rebuild. ENGINE_URL already
@@ -1012,10 +1046,11 @@ services:
     restart: always
     env_file:
       - /home/agent/.config/jarvis/agent.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
@@ -1041,10 +1076,11 @@ services:
     restart: always
     env_file:
       - /home/agent/.config/jarvis/agent.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
       JARVIS_CONF: /home/agent/.config/jarvis
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       LISTEN_ADDR: ":9103"
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
@@ -1070,6 +1106,8 @@ services:
     restart: unless-stopped
     env_file:
       - /home/agent/.config/jarvis/agent.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       # The image has no /etc/passwd entry for uid 1001, so the runtime
       # leaves HOME at "/" and the job-store path would resolve to
@@ -1104,9 +1142,6 @@ services:
       JARVIS_REPO_DIR: /opt/jarvis
       JARVIS_AGENT_NOTES_DIR: /opt/jarvis/notes/agent
       MEMORY_URL: "http://memory:8101"
-      # The broker for the capability tool and the loop.events / plane.inbound
-      # legs: the rabbitmq service, not the localhost default.
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       # The model registry, mounted below (the default config/models.yaml
       # is relative to a cwd that has no config/).
       LOOPD_MODELS_FILE: /etc/jarvis/models.yaml
@@ -1194,12 +1229,13 @@ services:
       # PLANE_URL / PLANE_API_KEY (the bot key — the echo guard writes as
       # the bot); the rest have defaults in the binary.
       - /home/agent/.config/jarvis/agent.env
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       # The image has no /etc/passwd entry for uid 1001, so the runtime
       # leaves HOME at "/" and the map path would resolve to
       # /.local/share/jarvis — pin it at the mount point (loopd's case).
       HOME: /home/agent
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
     volumes:
       # The job-to-item map (~/.local/share/jarvis/plane-sync/map.json).
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
@@ -1220,9 +1256,11 @@ services:
     container_name: jarvis-cap-echo
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: always
+    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       ECHO_DELAY: "30s"
       # Lease gating (plan §3.6, task EVB-28): the worker's right to
       # consume is brokered by resourced (VRAM/RAM ledger + the brain's
@@ -1250,9 +1288,11 @@ services:
     image: jarvis/sched-tick:local
     container_name: jarvis-sched-tick
     restart: always
+    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       TZ: America/Los_Angeles
       SCHED_WEEK_DAY: "1" # Monday; must match sched-audit
 
@@ -1272,9 +1312,11 @@ services:
     image: jarvis/sched-audit:local
     container_name: jarvis-sched-audit
     restart: always
+    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       TZ: America/Los_Angeles
       SCHED_WEEK_DAY: "1" # Monday; must match sched-tick
     volumes:
@@ -1295,9 +1337,11 @@ services:
     container_name: jarvis-image-gen-worker
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: always
+    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       ART_URL: http://art:8120
       # its 12 GB VRAM lease is granted only once the brain's standing
       # lease has left the ledger (the swap window)
@@ -1328,10 +1372,12 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: always
     runtime: nvidia
+    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       NVIDIA_VISIBLE_DEVICES: "all"
       HOME: /home/agent
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       IDESC_MODE: gpu
       # CUDA 13.1 toolkit libs (cudart .so.13) bind-mounted below
       LD_LIBRARY_PATH: /usr/local/cuda-13.1/lib64
@@ -1355,10 +1401,12 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: always
     runtime: nvidia
+    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       NVIDIA_VISIBLE_DEVICES: "all"
       HOME: /home/agent
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       IDESC_MODE: cpu
       LD_LIBRARY_PATH: /usr/local/cuda-13.1/lib64
       # the bench's CPU numbers were taken at 16 threads
@@ -1392,9 +1440,11 @@ services:
     container_name: jarvis-audio-transcribe-worker
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: always
+    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       # the bench's numbers were taken at 16 threads
       AT_THREADS: "16"
       # the cpu placement's lease is on the shared RAM pool (resourced)
@@ -1429,10 +1479,12 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: always
     runtime: nvidia
+    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       NVIDIA_VISIBLE_DEVICES: "all"
       HOME: /home/agent
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       LMS_MODE: gpu
       # CUDA 13.1 toolkit libs (cudart .so.13) bind-mounted below
       LD_LIBRARY_PATH: /usr/local/cuda-13.1/lib64
@@ -1460,10 +1512,12 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: always
     runtime: nvidia
+    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       NVIDIA_VISIBLE_DEVICES: "all"
       HOME: /home/agent
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       LMS_MODE: cpu
       LD_LIBRARY_PATH: /usr/local/cuda-13.1/lib64
       # the bench's CPU numbers were taken at 16 threads
@@ -1505,9 +1559,11 @@ services:
     container_name: jarvis-bench-worker
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: always
+    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
     environment:
       HOME: /home/agent
-      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       # the consumer is a cpu process (the bench's device is per-request
       # input), so its lease is the cpu placement's RAM lease on the
       # shared pool — it can never take the brain's VRAM

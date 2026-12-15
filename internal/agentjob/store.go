@@ -470,10 +470,36 @@ func testDataDir() string {
 	return testDir
 }
 
-// Open creates the store under dir.
+// Open creates the store under dir. Only the first install and the tests
+// call it: `jarvis-jobs init` and `go test`.
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
 		return nil, err
+	}
+	return &Store{dir: dir}, nil
+}
+
+// ErrNoStore is the failure of OpenExisting when dir holds no job store.
+var ErrNoStore = errors.New("no job store")
+
+// OpenExisting opens the store under dir and never creates anything. A
+// user without a store (another account on the box, an unset HOME) gets
+// ErrNoStore with the fix in the message instead of a fresh, empty second
+// store that nothing reads and that hides the real queue — 2026-12-13:
+// six plan jobs were written into a stray ~/.local/share/jarvis/jobs and
+// never ran.
+func OpenExisting(dir string) (*Store, error) {
+	jobs := filepath.Join(dir, "jobs")
+	fi, err := os.Stat(jobs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w at %s — the job store belongs to the agent user: run %q or set JARVIS_DATA_DIR",
+				ErrNoStore, jobs, "sudo -u agent jarvis-jobs …")
+		}
+		return nil, err
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("%w: %s is not a directory", ErrNoStore, jobs)
 	}
 	return &Store{dir: dir}, nil
 }
