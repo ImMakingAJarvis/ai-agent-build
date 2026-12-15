@@ -15,6 +15,10 @@
 # livekit-api mints the browser room-join JWTs at GET /livekit/token
 # (card livekit-6 of the LiveKit voice plan); it is imported lazily inside
 # the route, so a missing package degrades to 503 instead of a dead service.
+# psycopg[binary] is the jobsdb database read path (scripts/jobsdb.py, card
+# jobsdb-python-reader): the worker-busy signal lists the queue through
+# jobsdb, which needs the data dir mounted so <dataDir>/tls/jarvis-ca.crt
+# and <dataDir>/settings/ (the backend mode file) are reachable.
 FROM python:3.14-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ffmpeg \
@@ -22,7 +26,7 @@ RUN apt-get update \
 RUN pip install --no-cache-dir \
     fastapi "uvicorn[standard]" faster-whisper edge-tts \
     soundfile numpy httpx pydantic python-multipart sphn websockets \
-    livekit-api
+    livekit-api "psycopg[binary]"
 USER 1001:1001
 WORKDIR /opt/jarvis-voice
 # No ENTRYPOINT: docker-compose.yml passes the full command, so an entrypoint

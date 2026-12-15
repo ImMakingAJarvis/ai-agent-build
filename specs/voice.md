@@ -20,7 +20,7 @@ depends_on:
   - to: memory
     why: "search_jobs tool"
   - to: jarvis-jobs
-    why: "schedule_job tool and the worker-busy signal (job store mount)"
+    why: "schedule_job tool and the worker-busy signal (queue read via jobsdb, job store mounted)"
   - to: home-assistant
     why: "the jarvis_voice HA integration posts here"
   - to: engine-voice
@@ -163,6 +163,14 @@ the voice-call session state machine (docs/voice-call.md).
 
 - Code is bind-mounted from the pinned deploy point `/opt/jarvis-voice`
   (`DEPLOYED_FROM` marker). Whisper models from `~/.cache/huggingface` (ro).
+- Job store (ro, narrow mounts under `~/.local/share/jarvis`): `jobs/`
+  feeds the worker-busy signal — `voice_service.py` reads the queue
+  through jobsdb (`scripts/jobsdb.py`, card jobsdb-python-reader), which
+  in files mode reads each job's `state.json` — plus `tls/`
+  (`jarvis-ca.crt`) and `settings/` (the `jobs_backend.json` mode file)
+  so a backend switch to postgres needs no per-service edit. The whole
+  data dir is deliberately NOT mounted: `secrets/` stays out (only the
+  loopd token file is exposed, as before).
 
 ## Deploy
 
@@ -171,9 +179,11 @@ Copy the service code to `/opt/jarvis-voice`, update `DEPLOYED_FROM`, then
     docker compose build voice && docker compose up -d voice
 
 The image needs ffmpeg (webm/opus decode and resampling), sphn (the Moshi
-bridge's opus codec), websockets (the /api/chat client) and livekit-api
+bridge's opus codec), websockets (the /api/chat client), livekit-api
 (minting the `/livekit/token` JWTs, card livekit-6 — imported lazily, so a
-missing package 503s the endpoint instead of killing the service).
+missing package 503s the endpoint instead of killing the service) and
+`psycopg[binary]` (jobsdb's database read path — only exercised in
+postgres mode, but the driver must be importable before the mode switch).
 
 ## Verify live
 
