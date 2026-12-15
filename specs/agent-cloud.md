@@ -8,7 +8,7 @@ status: active
 units: [agent-cloud.service]
 binaries: [scripts/agent-cloud]
 ports: ["— (no listener)"]
-docs: [docs/agent-lanes.md, docs/agent-run.md]
+docs: [docs/agent-cloud.md, docs/agent-lanes.md, docs/agent-run.md]
 depends_on:
   - to: jarvis-jobs
     why: "jarvis-jobs next -lane cloud / run -lane cloud -auto — the job store is its queue"
