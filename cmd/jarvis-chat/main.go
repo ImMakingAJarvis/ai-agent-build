@@ -157,7 +157,7 @@ func main() {
 	// one Discord client per user whose record carries a bot.secret (token
 	// read from the secrets store by its key name), reconciled on a 30s
 	// mtime poll and SIGHUP — plus the legacy env bot, which keeps running
-	// as nathan until Nathan's record carries a secret of its own. Chat
+	// as the default owner until Nathan's record carries a secret. Chat
 	// history is per user; capability replies go to the primary bot.
 	deps := &botDeps{
 		confDir:   confDir,
@@ -770,8 +770,8 @@ func photoErrorMessage(err error) string {
 var conversationLogMu sync.Mutex
 
 // logConversation appends the exchange to the day's Discord log. mu-5:
-// nathan keeps the historical "Nathan:" spelling; every other user is
-// tagged "[user:<id>]" (the log is append-only — earlier lines stay as
+// the default owner keeps the historical "Nathan:" spelling; every other
+// user is tagged "[user:<id>]" (the log is append-only — earlier lines stay as
 // they were written).
 func logConversation(owner, content, answer string) {
 	speaker := "Nathan"
