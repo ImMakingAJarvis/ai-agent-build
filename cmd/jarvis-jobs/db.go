@@ -45,6 +45,13 @@ const dbUsage = `usage: jarvis-jobs db <subcommand>
                                            mirrored back to the files
             jarvis-jobs db mode files      stop mirroring
             (dbonly: not available before pgq-22)
+  default-affinity
+            jarvis-jobs db default-affinity            print the setting
+            jarvis-jobs db default-affinity box        new jobs default to
+                                                       this box; every ready
+                                                       job follows (pgq-18)
+            jarvis-jobs db default-affinity any        any node may take
+                                                       ready jobs
   claim-as  claim a ready job as a named worker, with no lease keeper:
             jarvis-jobs db claim-as <worker> <id>
             the test tool for the claim path (pgq-20): races and the
@@ -65,6 +72,8 @@ func dbCmd(args []string) int {
 		return dbStatus()
 	case "mode":
 		return dbMode(args[1:])
+	case "default-affinity":
+		return dbDefaultAffinity(args[1:])
 	case "claim-as":
 		return dbClaimAs(args[1:])
 	case "help", "-h", "--help":
@@ -407,4 +416,43 @@ func dsnParam(dsn, name string) string {
 		return ""
 	}
 	return m[1]
+}
+
+// dbDefaultAffinity is "jarvis-jobs db default-affinity [box|any]" (card
+// pgq-18): with no argument it prints the store's default affinity; with
+// one it sets the default_affinity setting and recomputes the affinity of
+// every ready or waiting job that no "node:" tag pins. In files mode there
+// is no jobs table to rewrite — affinity is computed from the setting when
+// a row is written — and the count says so.
+func dbDefaultAffinity(args []string) int {
+	s, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		die("%v", err)
+	}
+	defer s.Close()
+	if len(args) == 0 {
+		fmt.Println(s.DefaultAffinity())
+		return 0
+	}
+	if len(args) > 1 {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs db default-affinity: expected at most one affinity, got %d arguments\n\n%s", len(args), dbUsage)
+		return 2
+	}
+	want := args[0]
+	cur := s.DefaultAffinity()
+	if want == cur {
+		fmt.Printf("default affinity is already %s — nothing to do\n", want)
+		return 0
+	}
+	n, err := s.SetDefaultAffinity(want)
+	if err != nil {
+		die("%v", err)
+	}
+	fmt.Printf("default affinity %s -> %s\n", cur, want)
+	if n > 0 {
+		fmt.Printf("recomputed affinity on %d ready job(s)\n", n)
+	} else {
+		fmt.Println("no rows rewritten: in files mode the affinity is computed from the setting on the next write")
+	}
+	return 0
 }

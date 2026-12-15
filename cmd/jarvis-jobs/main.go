@@ -3,7 +3,8 @@
 //	jarvis-jobs list [-owner ID] [status]  all jobs, or only one status (e.g. failed);
 //	                                       -owner filters to one user's jobs
 //	jarvis-jobs tag <id> <tag>             add a tag to a job (e.g. needs-brain)
-//	jarvis-jobs next [-lane local|cloud]   print "<id>\t<title>" of the next
+//	jarvis-jobs next [-lane local|cloud] [-pool p1,p2] [-wait D] [-worker N]
+//	                                       print "<id>\t<title>" of the next
 //	                                       ready job whose engine is up; a
 //	                                       job whose driver's engine is down
 //	                                       is skipped (left ready), so the
@@ -11,7 +12,16 @@
 //	                                       window (docs/brain-swap.md). Photo
 //	                                       jobs are exempt — they run as code
 //	                                       (the jarvis-photo executor), not on
-//	                                       a model engine
+//	                                       a model engine.
+//	                                       -lane picks the pools served ("":
+//	                                       brain,igpu,cloud; local: brain,igpu;
+//	                                       cloud: cloud); -pool overrides it;
+//	                                       -wait D drains, then listens on the
+//	                                       dispatch doorbells until D passes
+//	                                       (card pgq-18); -worker N names this
+//	                                       worker in the workers table
+//	jarvis-jobs nodes                     the workers table: worker, node,
+//	                                       pool, job, last seen, version
 //	jarvis-jobs photo-ready                comma-separated ids of the ready
 //	                                       photo-tagged batch — the set the
 //	                                       agent-run watcher brackets with one
@@ -121,7 +131,7 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs version|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db claim-as")
+		die("usage: jarvis-jobs version|list [status]|next|nodes|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db claim-as|db default-affinity")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	if cmd == "version" {
@@ -158,11 +168,34 @@ func main() {
 	case "next":
 		fs := flag.NewFlagSet("next", flag.ExitOnError)
 		lane := fs.String("lane", "", "only jobs for this lane: local (local, igpu, superagent, photo) or cloud (sonnet, opus); empty = all")
+		pools := fs.String("pool", "", "comma-separated pools to offer, overriding the lane's set (brain, igpu, cloud, ...) — for nodes and tests")
+		wait := fs.Duration("wait", 0, "when the queue is empty, wait up to this long for a dispatch doorbell (0 = return at once, exit 1)")
+		worker := fs.Int("worker", 1, "this worker's index within its lane; recorded in the workers row (`jarvis-jobs nodes`)")
 		fs.Parse(args)
 		if !validLane(*lane) {
 			die("bad -lane %q (local or cloud)", *lane)
 		}
-		j, err := nextRunnableLane(store, *lane)
+		if *worker < 0 {
+			die("bad -worker %d (0 or higher)", *worker)
+		}
+		// The pool set: `-pool` for a node or a test, the lane's table
+		// otherwise (card pgq-18).
+		set := parsePools(*pools)
+		if *pools != "" && len(set) == 0 {
+			die("bad -pool %q (no pool names)", *pools)
+		}
+		if len(set) == 0 {
+			set = lanePools(*lane)
+		}
+		// Every next says "I am here" (card pgq-18): the workers row is
+		// upserted before the pick, so an idle picker still shows up.
+		upsertWorkerRow(store, *lane, set, *worker)
+		var j *agentjob.Job
+		if *wait > 0 {
+			j, err = nextWait(store, *lane, set, *wait, brokerDoorbells{url: brokerURL()})
+		} else {
+			j, err = nextRunnableLane(store, *lane, set)
+		}
 		if err != nil {
 			die("%v", err)
 		}
@@ -170,6 +203,10 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Printf("%s\t%s\n", j.ID, j.Title)
+	case "nodes":
+		if err := cmdNodes(store, os.Stdout); err != nil {
+			die("%v", err)
+		}
 	case "photo-ready":
 		jobs, err := store.PhotoReady()
 		if err != nil {
@@ -975,7 +1012,7 @@ func confDir() string {
 // its loop.lock mean it has unfinished tasks, and a new local round
 // would start on slot 0 under the event loop (cards ELR-116/ELR-117).
 func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
-	return nextRunnableLane(store, "")
+	return nextRunnableLane(store, "", nil)
 }
 
 // nextRunnableLane is nextRunnable for one dispatch lane (docs/agent-lanes.md).
@@ -991,7 +1028,7 @@ func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
 // resourced has a build slot free for it. The count and the free slot are
 // checked once per poll (fail-open when resourced has no pool); the lease
 // itself is taken by the runner when the round starts, not here.
-func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error) {
+func nextRunnableLane(store *agentjob.Store, lane string, pools []string) (*agentjob.Job, error) {
 	exclude := map[string]bool{}
 	// Back-off clears (plan pq-2): a resource that is available again
 	// releases the jobs waiting on it (not_before cleared) instead of
@@ -1025,6 +1062,15 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 		j, err := store.NextExcluding(exclude)
 		if err != nil || j == nil {
 			return j, err
+		}
+		// Pool gate (card pgq-18): a lane offers only the pools it serves,
+		// so a job whose pool lives elsewhere — a test pool, a driver this
+		// machine does not have, another node's hardware — is skipped
+		// instead of being picked and dropped. `-pool` replaces the lane's
+		// set (nodes and tests); an empty set offers everything.
+		if p := jobPool(*j); !inPools(pools, p) {
+			exclude[j.ID] = true
+			continue
 		}
 		// Photo jobs run as code (the jarvis-photo executor), not on a model
 		// engine — they need the art service, not a brain or iGPU /health.
