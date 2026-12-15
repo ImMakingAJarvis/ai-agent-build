@@ -104,6 +104,17 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
 - Job history and metrics; agentjob store entries for ingested jobs;
   plan output (`tasks.json`, `plan.md`) per plan job.
+- **job_runs ledger mirror** (plan-jobs-db): before the consumer starts,
+  the worker installs a `jobdb.RunSink` on its job history when the job
+  store's backend mode (`agentjob.Store.Mode()` —
+  `$JARVIS_JOBS_BACKEND`, else `settings/jobs_backend.json`, default
+  `files`) is anything other than `files` (`dual`, `db`, `dbonly`):
+  every round the worker records then also writes an attempt-numbered
+  `job_runs` row (via the store's lazily-created pgxpool) while
+  jobs.jsonl keeps being written as the primary record; in `files` mode
+  the sink is nil and behaviour is unchanged. The active ledger is
+  logged at startup. A sink failure never fails a round:
+  `queue.History` logs it once and jobs.jsonl stays the ledger.
 
 ## Deploy
 

@@ -169,6 +169,16 @@ into memory.
   users.json — the two stores are independent.
 - `errq/<fix id>.json` — the error queue's record per fix job
   (fingerprint, every source that reported it, sources still waiting).
+- **job_runs ledger mirror** (plan-jobs-db): `runnerFor` installs a
+  `jobdb.RunSink` on the round history when the store's backend mode
+  (`agentjob.Store.Mode()` — `$JARVIS_JOBS_BACKEND`, else
+  `settings/jobs_backend.json`, default `files`) is anything other than
+  `files` (`dual`, `db`, `dbonly`): every round then also writes an
+  attempt-numbered `job_runs` row (via the store's lazily-created
+  pgxpool) while jobs.jsonl keeps being written as the primary record.
+  In `files` mode the sink is nil — no pool is opened and behaviour and
+  performance are unchanged. A sink failure never fails a round:
+  `queue.History` logs it once and jobs.jsonl stays the ledger.
 
 ## Deploy
 
