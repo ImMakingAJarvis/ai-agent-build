@@ -88,6 +88,14 @@ type Runner struct {
 	// Default: peeks it with `jarvis-mq inbox`. Return "" to omit it
 	// (empty inbox or tool missing — mail is durable, nothing is lost).
 	Mailbox func(driver string) string
+	// BoardBrief returns the message-board brief for the round prompt,
+	// injected directly after the MAILBOX section (plg-20): what the board
+	// (plugin message-board) holds that the round should see at start.
+	// Default: runs `jarvis-mq board brief` under the same 15 s timeout as
+	// the mailbox peek. Return "" to omit it — the plugin off, an empty
+	// board, a missing tool, an error or a timeout all yield no brief and
+	// the round proceeds without it.
+	BoardBrief func() string
 	// Tee, if set, also receives the agent's output live (agent.log).
 	Tee io.Writer
 	// SignalFile, if non-empty, is polled during job execution. When it
@@ -489,6 +497,69 @@ func (r *Runner) mailboxSection(driver string) string {
 	return b.String()
 }
 
+// boardBriefTimeout bounds the `jarvis-mq board brief` call — the same 15 s
+// as the mailbox peek (defaultMailbox): a slow or wedged board must never
+// stall round start. Overridable in tests.
+var boardBriefTimeout = 15 * time.Second
+
+// boardBriefBin overrides the jarvis-mq binary defaultBoardBrief runs
+// (tests); empty means the normal resolution.
+var boardBriefBin string
+
+// defaultBoardBrief fetches the message-board brief (plg-20) by running
+// `jarvis-mq board brief`. The CLI prints nothing when the message-board
+// plugin is off, so an idle board is prompt-identical to before. A timeout
+// yields no brief (the round proceeds), any other error is logged once and
+// the round continues without the brief — the board is a nicety, never a
+// blocker.
+func defaultBoardBrief() string {
+	bin := boardBriefBin
+	if bin == "" {
+		bin = "/usr/local/bin/jarvis-mq"
+		if _, err := os.Stat(bin); err != nil {
+			bin = "jarvis-mq"
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), boardBriefTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "board", "brief").CombinedOutput()
+	s := strings.TrimSpace(string(out))
+	if ctx.Err() == context.DeadlineExceeded {
+		log.Printf("agentjob: board brief timed out after %s — round proceeds without it", boardBriefTimeout)
+		return ""
+	}
+	if err != nil {
+		// A tool that is not installed stays quiet (same convention as the
+		// mailbox peek); anything else is logged once, the round continues.
+		if !errors.Is(err, exec.ErrNotFound) {
+			log.Printf("agentjob: board brief failed: %v", err)
+		}
+		return ""
+	}
+	return s
+}
+
+func (r *Runner) boardBrief() string {
+	if r.BoardBrief != nil {
+		return r.BoardBrief()
+	}
+	return defaultBoardBrief()
+}
+
+// boardBriefSection renders the round prompt's board block (plg-20),
+// placed directly after the MAILBOX section. Empty brief — plugin off, no
+// posts, error, or timeout — → no section; jobs already running when the
+// brief is added keep working, the section is simply absent for them.
+func (r *Runner) boardBriefSection() string {
+	brief := r.boardBrief()
+	if brief == "" {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nBOARD — message board brief (jarvis-mq board brief; plugin: message-board):\n%s\n", brief)
+	return b.String()
+}
+
 // continuationBlock renders the resume context for a woken round (plan
 // §3.5, EVB-16): the job's continuation.md — what it was doing, what is in
 // flight, the exact next step, written by the yielding round — plus the
@@ -589,6 +660,12 @@ func (r *Runner) Prompt(j Job, driver, note string) string {
 	// question, an fyi. Omitted when the inbox is empty, so an idle round is
 	// prompt-identical to before.
 	b.WriteString(r.mailboxSection(driver))
+	// The message-board brief (plg-20), directly after MAILBOX: the board's
+	// latest at round start. Omitted when the plugin is off, the board is
+	// empty, or the fetch errors or times out — round start never waits on
+	// the board, and jobs already running when this lands simply never see
+	// the section.
+	b.WriteString(r.boardBriefSection())
 	fmt.Fprintf(&b, "\n=== YOUR JOB THIS ROUND: %s — %s ===\n", j.ID, j.Title)
 	if j.Branch != "" {
 		fmt.Fprintf(&b, "Branch: %s\n", j.Branch)

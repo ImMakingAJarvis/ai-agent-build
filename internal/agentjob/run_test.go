@@ -554,3 +554,111 @@ func TestPublishAgentEventWithoutEvents(t *testing.T) {
 	r := &Runner{}
 	r.publishAgentEvent(Job{Spec: Spec{ID: "a.b"}}, "done", "")
 }
+
+// TestPromptBoardBrief: when the board has posts, the BOARD block appears
+// in the round prompt directly after the MAILBOX section (plg-20).
+func TestPromptBoardBrief(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "b1", Title: "b", Instructions: "do the thing", Priority: 5, CreatedAt: time.Now().UTC()})
+	j, err := s.Get("b1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		Store:        s,
+		Brief:        func(string) string { return "RULES" },
+		StackStatus:  func() string { return "" },
+		Capabilities: func() string { return "" },
+		Mailbox:      func(string) string { return "review_request from sonnet: PR #1" },
+		BoardBrief:   func() string { return "- [plg-19] state events live\n- [plg-15] board mirroring to Plane" },
+	}
+	p := r.Prompt(j, "local", "")
+	for _, w := range []string{
+		"BOARD — message board brief",
+		"- [plg-19] state events live",
+		"- [plg-15] board mirroring to Plane",
+	} {
+		if !strings.Contains(p, w) {
+			t.Errorf("prompt lacks %q:\n%s", w, p)
+		}
+	}
+	// Ordering: MAILBOX, then BOARD, then the job — the brief is injected
+	// directly after the mailbox section, before the round's work.
+	mi, bi, ji := strings.Index(p, "MAILBOX"), strings.Index(p, "BOARD — message board brief"), strings.Index(p, "=== YOUR JOB THIS ROUND")
+	if !(mi >= 0 && mi < bi && bi < ji) {
+		t.Errorf("bad ordering: mailbox=%d board=%d job=%d", mi, bi, ji)
+	}
+}
+
+// TestPromptBoardBriefPluginOff: the message-board plugin off (fetch
+// prints nothing) → the section is absent; an idle-board round is
+// prompt-identical to before plg-20.
+func TestPromptBoardBriefPluginOff(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "b2", Title: "b", Instructions: "do the thing", Priority: 5, CreatedAt: time.Now().UTC()})
+	j, err := s.Get("b2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		Store:        s,
+		Brief:        func(string) string { return "" },
+		StackStatus:  func() string { return "" },
+		Capabilities: func() string { return "" },
+		Mailbox:      func(string) string { return "" },
+		BoardBrief:   func() string { return "" },
+	}
+	p := r.Prompt(j, "local", "")
+	if strings.Contains(p, "BOARD —") {
+		t.Errorf("plugin-off prompt must not carry a board section:\n%s", p)
+	}
+	if !strings.Contains(p, "do the thing") {
+		t.Errorf("plugin-off prompt lost the job text:\n%s", p)
+	}
+}
+
+// TestBoardBriefTimeoutDoesNotFailRound: a wedged `jarvis-mq board brief`
+// (a script that sleeps, under a short timeout) yields no brief and the
+// round proceeds — round start is never stalled by the board (plg-20).
+func TestBoardBriefTimeoutDoesNotFailRound(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-jarvis-mq")
+	// exec: the sleep replaces the shell, so the context kill ends the
+	// only process holding the output pipe (a bare `sleep 30` child would
+	// keep the pipe open and Wait would block past the deadline).
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldBin, oldTo := boardBriefBin, boardBriefTimeout
+	boardBriefBin, boardBriefTimeout = bin, 150*time.Millisecond
+	t.Cleanup(func() { boardBriefBin, boardBriefTimeout = oldBin, oldTo })
+
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "b3", Title: "b", Instructions: "do the thing", Priority: 5, CreatedAt: time.Now().UTC()})
+	j, err := s.Get("b3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No BoardBrief stub: the default fetch runs, times out, and returns "".
+	r := &Runner{
+		Store:        s,
+		Brief:        func(string) string { return "" },
+		StackStatus:  func() string { return "" },
+		Capabilities: func() string { return "" },
+		Mailbox:      func(string) string { return "" },
+	}
+	start := time.Now()
+	p := r.Prompt(j, "local", "")
+	if el := time.Since(start); el > 10*time.Second {
+		t.Errorf("round start waited %s on the board (timeout must be short)", el)
+	}
+	if strings.Contains(p, "BOARD —") {
+		t.Errorf("timed-out brief leaked into the prompt:\n%s", p)
+	}
+	if !strings.Contains(p, "do the thing") {
+		t.Errorf("timeout lost the job text:\n%s", p)
+	}
+}
