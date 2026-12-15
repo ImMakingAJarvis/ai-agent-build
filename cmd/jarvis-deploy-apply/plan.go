@@ -76,14 +76,17 @@ type Input struct {
 
 // Target is one thing to (re)start.
 type Target struct {
-	Kind   string // "host" (a systemd unit) or "container" (a compose service)
-	Name   string // unit file name or compose service
-	Spec   string // owning spec id
-	Build  bool   // container: rebuild the image first
-	Bins   []string
-	Gate   bool   // wait for chat to be idle first
-	Health string // http probe the host can reach, "" if none
-	Why    []string
+	Kind  string // "host" (a systemd unit) or "container" (a compose service)
+	Name  string // unit file name or compose service
+	Spec  string // owning spec id
+	Build bool   // container: rebuild the image first
+	Bins  []string
+	Gate  bool // wait for chat to be idle first
+	// SwapGate: wait until resourced reports no brain swap in flight
+	// (GET /state swap.busy); still busy at the bound = skip the restart.
+	SwapGate bool
+	Health   string // http probe the host can reach, "" if none
+	Why      []string
 }
 
 // Manual is something a merge touched that must not be restarted by a script.
@@ -116,6 +119,13 @@ func never(name, specID string) bool {
 		}
 	}
 	return false
+}
+
+// swapGated: resourced runs jarvis-swap as its child; a restart mid-swap
+// kills it and strands the box with the brain stopped and no call engine
+// (incident 2026-12-14 16:44). It restarts only between swaps.
+func swapGated(name, specID string) bool {
+	return name == "resourced.service" || specID == "resourced"
 }
 
 // gated services restart only when no chat reply is in flight.
@@ -484,6 +494,7 @@ func BuildPlan(in Input) Plan {
 			p.notes = append(p.notes, fmt.Sprintf("%s: %s, spec says restart: never", t.Name, strings.Join(t.Why, "; ")))
 		default:
 			t.Gate = gated(t.Name, t.Spec)
+			t.SwapGate = swapGated(t.Name, t.Spec)
 			out = append(out, t)
 		}
 	}
@@ -567,6 +578,9 @@ func (p Plan) String() string {
 		gate := ""
 		if t.Gate {
 			gate = " (when chat idle)"
+		}
+		if t.SwapGate {
+			gate += " (when no swap in flight)"
 		}
 		fmt.Fprintf(&b, "  %-11s %-9s %s%s — %s\n", verb, t.Kind, t.Name, gate, strings.Join(t.Why, "; "))
 	}
