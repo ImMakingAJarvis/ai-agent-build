@@ -66,11 +66,11 @@ now_ms() {
 }
 log()  { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
-# state.json / wake.json are pretty-printed ("status": "waiting" — space after
-# the colon), so match with a flexible pattern and pull the value with sed.
-status_of() { # status_of <jobid> -> the state.json status (empty if gone)
-  grep -oE '"status"[[:space:]]*:[[:space:]]*"[a-z]+"' "$JOBS/$1/state.json" 2>/dev/null \
-    | head -1 | sed -E 's/.*:[[:space:]]*"([a-z]+)"/\1/'
+# The job status goes through the CLI (card pgq-21) so the script keeps working
+# when the store moves to the database; wake.json is a switchboard fixture, not
+# job state, and is still read from disk.
+status_of() { # status_of <jobid> -> the store status (empty if gone)
+  jarvis-jobs show -json "$1" 2>/dev/null | jq -r '.status // empty'
 }
 wake_reason_of() { # wake_reason_of <jobid> -> wake.json reason (empty if none)
   grep -oE '"reason"[[:space:]]*:[[:space:]]*"[a-z]+"' "$JOBS/$1/wake.json" 2>/dev/null \
@@ -79,12 +79,13 @@ wake_reason_of() { # wake_reason_of <jobid> -> wake.json reason (empty if none)
 
 track() { TRACKED_JOBS+=("$1"); }
 
-# finish_and_rm <jobid> — finish the stand-in job (best effort) and remove its
-# fixture dir so it never lingers in the live store.
+# finish_and_rm <jobid> — finish the stand-in job (best effort) and purge it
+# (card pgq-21: the purge guard keeps real jobs safe; these carry the e2e tag)
+# so it never lingers in the live store.
 finish_and_rm() {
   local id="$1"
   jarvis-jobs finish "$id" 0 >/dev/null 2>&1 || true
-  rm -rf "$JOBS/$id" 2>/dev/null || true
+  jarvis-jobs purge "$id" >/dev/null 2>&1 || true
 }
 
 # cleanup_scenario <jobid> <flow> — best-effort teardown of one scenario's
@@ -189,7 +190,7 @@ setup() {
   track "$id"
   local wy=()
   [ -n "$wait_until" ] && wy=(--wait-until "$wait_until")
-  jarvis-jobs add -id "$id" -title "Phase 2 gate: $cap" -driver local \
+  jarvis-jobs add -id "$id" -title "Phase 2 gate: $cap" -driver local -tags e2e \
     -instructions "stand-in round for the cap-echo gate" >/dev/null \
     || { log "add $id failed"; return 1; }
   jarvis-jobs mark-running "$id" >/dev/null || { log "mark-running $id failed"; return 1; }

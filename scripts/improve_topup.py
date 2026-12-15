@@ -38,6 +38,8 @@ import os
 import re
 import subprocess
 import sys
+
+import jobsdb  # the job-store read seam (card pgq-21); same directory
 from datetime import datetime, timezone
 
 REPO = os.environ.get("JARVIS_REPO_DIR", "/home/agent/ai-agent-build")
@@ -54,32 +56,20 @@ def log(msg):
     print(f"improve-topup: {msg}", flush=True)
 
 
-def job_dir(jid):
-    return os.path.join(DATA_DIR, "jobs", jid)
-
-
 def job_exists(jid):
-    return os.path.isdir(job_dir(jid))
+    return jobsdb.get_job(jid) is not None
 
 
 def count_active_improve():
-    """Improve-tagged jobs in an active state (the queue's improve depth)."""
+    """Improve-tagged jobs in an active state (the queue's improve depth).
+    Read through jobsdb (card pgq-21) — files, CLI or psycopg per the
+    store's backend mode."""
     n = 0
-    jobs = os.path.join(DATA_DIR, "jobs")
-    if not os.path.isdir(jobs):
-        return n
-    for d in os.listdir(jobs):
-        sj = os.path.join(jobs, d, "state.json")
-        jj = os.path.join(jobs, d, "job.json")
-        try:
-            with open(sj) as f:
-                if json.load(f).get("status") not in ACTIVE:
-                    continue
-            with open(jj) as f:
-                if "improve" in (json.load(f).get("tags") or []):
-                    n += 1
-        except (OSError, ValueError):
+    for j in jobsdb.list_jobs():
+        if j.get("status") not in ACTIVE:
             continue
+        if "improve" in (j.get("tags") or []):
+            n += 1
     return n
 
 
@@ -109,28 +99,19 @@ def backlog_entries():
 
 def active_refill_exists():
     """True while an improve-refill-* job is in an active state."""
-    jobs = os.path.join(DATA_DIR, "jobs")
-    if not os.path.isdir(jobs):
-        return False
-    for d in os.listdir(jobs):
-        if not d.startswith("improve-refill-"):
+    for j in jobsdb.list_jobs():
+        if not str(j.get("id", "")).startswith("improve-refill-"):
             continue
-        try:
-            with open(os.path.join(jobs, d, "state.json")) as f:
-                if json.load(f).get("status") in ACTIVE:
-                    return True
-        except (OSError, ValueError):
-            continue
+        if j.get("status") in ACTIVE:
+            return True
     return False
 
 
 def next_refill_id():
     """improve-refill-<YYYYMMDD>-<n>; n counts existing refills of the day."""
     day = datetime.now(timezone.utc).strftime("%Y%m%d")
-    jobs = os.path.join(DATA_DIR, "jobs")
-    n = 0
-    if os.path.isdir(jobs):
-        n = len([d for d in os.listdir(jobs) if d.startswith(f"improve-refill-{day}")])
+    n = len([j for j in jobsdb.list_jobs()
+             if str(j.get("id", "")).startswith(f"improve-refill-{day}")])
     return f"improve-refill-{day}-{n + 1}"
 
 

@@ -38,6 +38,8 @@ import time
 from datetime import datetime, timezone
 
 import numpy as np
+
+import jobsdb  # the job-store read seam (card pgq-21); same directory
 import onnxruntime as ort
 import tokenizers
 from fastapi import FastAPI, HTTPException
@@ -386,29 +388,35 @@ def read_capped(path: str, cap: int = FILE_CAP) -> str | None:
 
 
 def index_jobs(store: MemoryStore, embedder: Embedder) -> int:
-    """Job specs, state/summaries and transcripts from the job store."""
-    jobs_dir = os.path.join(DATA_DIR, "jobs")
+    """Job specs, state/summaries and transcripts from the job store.
+
+    The job documents come through scripts/jobsdb.py (card pgq-21): the
+    files backend yields the same job.json / state.json documents as
+    before; the cli and psycopg backends yield one merged document per
+    job. Transcripts stay a directory walk — they are sidecar files, not
+    store documents, and the mirror keeps them on disk in every mode."""
     n = 0
+    try:
+        job_docs = jobsdb.list_job_docs()
+    except Exception as e:  # a dead backend must not kill the reindex
+        logging.warning("index_jobs: job store read failed: %s", e)
+        job_docs = []
+    for job_id, spec, state in job_docs:
+        for name, text in (("job.json", spec), ("state.json", state)):
+            if not text or len(text.encode("utf-8", "replace")) > FILE_CAP:
+                continue
+            try:
+                meta = json.loads(text)
+            except json.JSONDecodeError:
+                meta = {}
+            n += store.upsert_doc("jobs", f"{job_id}/{name}", job_id, text, meta, embedder) or 1
+    jobs_dir = os.path.join(DATA_DIR, "jobs")
     if not os.path.isdir(jobs_dir):
-        return 0
+        return n
     for job_id in os.listdir(jobs_dir):
         jdir = os.path.join(jobs_dir, job_id)
         if not os.path.isdir(jdir):
             continue
-        spec = read_capped(os.path.join(jdir, "job.json"))
-        if spec:
-            try:
-                meta = json.loads(spec)
-            except json.JSONDecodeError:
-                meta = {}
-            n += store.upsert_doc("jobs", f"{job_id}/job.json", job_id, spec, meta, embedder) or 1
-        state = read_capped(os.path.join(jdir, "state.json"))
-        if state:
-            try:
-                meta = json.loads(state)
-            except json.JSONDecodeError:
-                meta = {}
-            n += store.upsert_doc("jobs", f"{job_id}/state.json", job_id, state, meta, embedder) or 1
         for name in ("transcript.txt", "output.txt"):
             text = read_capped(os.path.join(jdir, name))
             if text:

@@ -4,7 +4,7 @@
 #
 # Releases ONLY trees that pass all three gates:
 #   1. the tree is a per-job tree (instance-id matches a job in the agent
-#      job store, ~/.local/share/jarvis/jobs/<id>/state.json),
+#      job store, read through `jarvis-jobs show -json`, card pgq-21),
 #   2. that job is finished (status done or failed),
 #   3. the tree has been idle longer than OLDER_THAN_H (default 48h) —
 #      no file inside the tree (or its git admin dir) newer than the cutoff.
@@ -13,15 +13,15 @@
 # kept and logged — a dirty tree may hold uncommitted work and is left for
 # a human. Nothing outside /var/lib/jarvis/trees is ever touched.
 #
-# Env overrides: REPOS_ROOT, TREES_ROOT, JOBS_DIR, OLDER_THAN_H,
-#                DRY=1 (log what would be released, release nothing).
+# Env overrides: REPOS_ROOT, TREES_ROOT, OLDER_THAN_H, DRY=1 (log what
+#                would be released, release nothing). The job store is read
+#                through the jarvis-jobs CLI, which honours JARVIS_DATA_DIR.
 # Log: stdout (the systemd unit sends it to the journal). Every decision —
 # released, kept-and-why — is one line.
 set -uo pipefail
 
 REPOS_ROOT=${REPOS_ROOT:-/var/lib/jarvis/repos}
 TREES_ROOT=${TREES_ROOT:-/var/lib/jarvis/trees}
-JOBS_DIR=${JOBS_DIR:-$HOME/.local/share/jarvis/jobs}
 OLDER_H=${OLDER_H:-48}
 DRY=${DRY:-0}
 
@@ -52,18 +52,17 @@ for mirror in "$REPOS_ROOT"/*.git; do
       continue
     fi
 
-    # Gate 1: is this a per-job tree?
-    state_file="$JOBS_DIR/$id/state.json"
-    if [ ! -f "$state_file" ]; then
+    # Gate 1: is this a per-job tree? The store is read through the CLI
+    # (card pgq-21): a job the store does not know is not an agent-job tree.
+    doc=$(jarvis-jobs show -json "$id" 2>/dev/null) || doc=""
+    if [ -z "$doc" ]; then
       nojob=$((nojob + 1))
-      log "KEEP $slug/$id: no job state — not an agent-job tree (loopd/task-runner?), left alone"
+      log "KEEP $slug/$id: no job in the store — not an agent-job tree (loopd/task-runner?), left alone"
       continue
     fi
 
     # Gate 2: job finished?
-    status=$(python3 -c 'import json,sys
-try: print(json.load(open(sys.argv[1])).get("status",""))
-except Exception: print("")' "$state_file" 2>/dev/null)
+    status=$(printf '%s' "$doc" | jq -r '.status // ""')
     if [ "$status" != "done" ] && [ "$status" != "failed" ]; then
       kept=$((kept + 1))
       log "KEEP $slug/$id: job status '$status' — not finished"

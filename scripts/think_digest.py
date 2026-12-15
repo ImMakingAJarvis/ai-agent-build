@@ -25,6 +25,8 @@ import json
 import os
 import subprocess
 import sys
+
+import jobsdb  # the job-store read seam (card pgq-21); same directory
 import time
 
 REPO = os.environ.get("JARVIS_REPO_DIR", "/home/agent/ai-agent-build")
@@ -73,26 +75,24 @@ def first_heading(path):
 
 
 def think_results_since(marker):
-    """(done, failed) counts for think- jobs whose state.json changed after marker."""
+    """(done, failed) counts for think- jobs that changed after marker.
+    "Changed" is the job's last modification (jobsdb.job_mtime — the
+    state file's mtime in files mode, updated_at in the db backends)."""
     done = failed = 0
-    jobs = os.path.join(DATA_DIR, "jobs")
-    if not os.path.isdir(jobs):
-        return done, failed
-    for d in os.listdir(jobs):
-        if not d.startswith("think-"):
+    for j in jobsdb.list_jobs():
+        jid = str(j.get("id", ""))
+        if not jid.startswith("think-"):
             continue
-        sj = os.path.join(jobs, d, "state.json")
         try:
-            if os.path.getmtime(sj) <= marker:
+            if jobsdb.job_mtime(jid) <= marker:
                 continue
-            with open(sj) as f:
-                st = json.load(f).get("status")
-            if st == "done":
-                done += 1
-            elif st == "failed":
-                failed += 1
-        except (OSError, ValueError):
+        except Exception:
             continue
+        st = j.get("status")
+        if st == "done":
+            done += 1
+        elif st == "failed":
+            failed += 1
     return done, failed
 
 

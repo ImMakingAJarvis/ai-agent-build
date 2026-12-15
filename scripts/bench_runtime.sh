@@ -187,12 +187,14 @@ tok_after_p=$(counter 'llamacpp:prompt_tokens_total' || true)
 tok_after_g=$(counter 'llamacpp:tokens_predicted_total' || true)
 
 # --- checks + per-job store data --------------------------------------
-data_dir=${JARVIS_DATA_DIR:-$HOME/.local/share/jarvis}
 for id in $job_ids; do
   chk=$(jobfield "$id" check)
   if (cd "$ws/$id" && timeout "${BENCH_CHECK_TIMEOUT:-900}" bash -c "$chk") >"$state/$id.check.log" 2>&1; then echo true >"$state/$id.check"; else echo false >"$state/$id.check"; fi
-  sf=$data_dir/jobs/$(jid "$id")/state.json
-  if [ -f "$sf" ]; then cp "$sf" "$state/$id.state.json"; else echo '{}' >"$state/$id.state.json"; fi
+  # Card pgq-21: the job document comes from the CLI (works in every backend
+  # mode); the assembler reads state fields off the document top level.
+  if ! jarvis-jobs show -json "$(jid "$id")" >"$state/$id.store.json" 2>/dev/null; then
+    echo '{}' >"$state/$id.store.json"
+  fi
 done
 
 model_file=
@@ -235,7 +237,7 @@ jobs, intervals = [], []
 for i in ids:
     s, e = num(rd(i + ".start")), num(rd(i + ".end"))
     try:
-        sj = json.load(open(os.path.join(state, i + ".state.json")))
+        sj = json.load(open(os.path.join(state, i + ".store.json")))
     except Exception:
         sj = {}
     jobs.append({

@@ -118,7 +118,7 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs version|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|db migrate|db status")
+		die("usage: jarvis-jobs version|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|purge|db migrate|db status")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	if cmd == "version" {
@@ -298,6 +298,12 @@ func main() {
 		fmt.Sscan(args[1], &code)
 		j, _ := runner(store).Finish(args[0], code, "")
 		fmt.Printf("==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
+	case "purge":
+		// pgq-21: remove an e2e-tagged job's row, files, folder and
+		// unpublished outbox messages; the ledger keeps the history.
+		if err := cmdPurge(store, args, os.Stdout); err != nil {
+			die("%v", err)
+		}
 	case "nightly":
 		if err := cmdNightly(store); err != nil {
 			die("%v", err)

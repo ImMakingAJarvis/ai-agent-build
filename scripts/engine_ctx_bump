@@ -41,9 +41,11 @@ KEY="$(tr -d '[:space:]' < "$KEY_FILE")"
 command -v docker >/dev/null || { log "FATAL: docker not on PATH"; exit 1; }
 
 job_status() {
-  local f="$HOME/.local/share/jarvis/jobs/$JOB_ID/state.json"
-  [[ -r "$f" ]] || { echo "missing"; return; }
-  python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('status','?'))" "$f" 2>/dev/null || echo "?"
+  # Card pgq-21: the job store is read through the CLI, not by scraping
+  # state.json — `jarvis-jobs show -json` works in every backend mode.
+  local doc
+  doc=$(jarvis-jobs show -json "$JOB_ID" 2>/dev/null) || { echo "missing"; return; }
+  printf '%s' "$doc" | jq -r '.status // "?"'
 }
 
 estab_to_port() {

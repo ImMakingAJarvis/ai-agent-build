@@ -29,6 +29,8 @@ import os
 import re
 import subprocess
 import sys
+
+import jobsdb  # the job-store read seam (card pgq-21); same directory
 from datetime import datetime, timezone
 
 REPO = os.environ.get("JARVIS_REPO_DIR", "/home/agent/ai-agent-build")
@@ -50,32 +52,20 @@ def log(msg):
     print(f"think-topup: {msg}", flush=True)
 
 
-def job_dir(jid):
-    return os.path.join(DATA_DIR, "jobs", jid)
-
-
 def job_exists(jid):
-    return os.path.isdir(job_dir(jid))
+    return jobsdb.get_job(jid) is not None
 
 
 def count_active_think():
-    """Think-tagged jobs in an active state (the queue's think depth)."""
+    """Think-tagged jobs in an active state (the queue's think depth).
+    Read through jobsdb (card pgq-21) — files, CLI or psycopg per the
+    store's backend mode."""
     n = 0
-    jobs = os.path.join(DATA_DIR, "jobs")
-    if not os.path.isdir(jobs):
-        return n
-    for d in os.listdir(jobs):
-        sj = os.path.join(jobs, d, "state.json")
-        jj = os.path.join(jobs, d, "job.json")
-        try:
-            with open(sj) as f:
-                if json.load(f).get("status") not in ACTIVE:
-                    continue
-            with open(jj) as f:
-                if "think" in (json.load(f).get("tags") or []):
-                    n += 1
-        except (OSError, ValueError):
+    for j in jobsdb.list_jobs():
+        if j.get("status") not in ACTIVE:
             continue
+        if "think" in (j.get("tags") or []):
+            n += 1
     return n
 
 

@@ -102,9 +102,8 @@ now_ms() {
 }
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
-status_of() { # status_of <jobid> -> the state.json status (empty if gone)
-  grep -oE '"status"[[:space:]]*:[[:space:]]*"[a-z]+"' "$JOBS/$1/state.json" 2>/dev/null \
-    | head -1 | sed -E 's/.*:[[:space:]]*"([a-z]+)"/\1/'
+status_of() { # status_of <jobid> -> the store status (empty if gone; card pgq-21)
+  jarvis-jobs show -json "$1" 2>/dev/null | jq -r '.status // empty'
 }
 
 # resourced /state access (the broker contract: devices/leases/queued,
@@ -162,7 +161,7 @@ cleanup_scenario() { # cleanup_scenario <jobid> <flow...>
     jarvis-mq delete "$flow" >/dev/null 2>&1 || true
   done
   jarvis-jobs finish "$id" 0 >/dev/null 2>&1 || true
-  rm -rf "$JOBS/$id" 2>/dev/null || true
+  jarvis-jobs purge "$id" >/dev/null 2>&1 || true
 }
 
 fail() {
@@ -226,7 +225,7 @@ wait_job_ready() {
 setup_standin() {
   local id="$1" flow="$2" corr="$3" out="$4" cap="$5"
   track "$id"
-  jarvis-jobs add -id "$id" -title "Phase 4 gate: $cap" -driver local \
+  jarvis-jobs add -id "$id" -title "Phase 4 gate: $cap" -driver local -tags e2e \
     -instructions "scripted stand-in round for the e2e-event-flow gate" >/dev/null \
     || { log "add $id failed"; return 1; }
   jarvis-jobs mark-running "$id" >/dev/null || { log "mark-running $id failed"; return 1; }
@@ -405,7 +404,7 @@ s1_s2() {
   fi
   log "S1: $id woken to ready — the stand-in round resumes and finishes"
   jarvis-jobs finish "$id" 0 >/dev/null
-  rm -rf "$JOBS/$id" 2>/dev/null
+  jarvis-jobs purge "$id" >/dev/null 2>&1 || true
   jarvis-mq unlisten "$small_flow" >/dev/null 2>&1 || true
   jarvis-mq delete "$small_flow" >/dev/null 2>&1 || true
   jarvis-mq delete "$flow" >/dev/null 2>&1 || true
@@ -528,7 +527,7 @@ on_exit() {
     jarvis-mq delete "flow.$id" >/dev/null 2>&1 || true
     jarvis-mq delete "flow.$id-small" >/dev/null 2>&1 || true
     jarvis-jobs finish "$id" 0 >/dev/null 2>&1 || true
-    rm -rf "$JOBS/$id" 2>/dev/null || true
+    jarvis-jobs purge "$id" >/dev/null 2>&1 || true
   done
   rm -rf "$ART_ROOT" 2>/dev/null || true
   # Restore the caller's round job: it was paused so rule 3 could open the
@@ -538,7 +537,7 @@ on_exit() {
   # owner is gone does the job need to go back to ready for a later round.
   if [ -n "$ROUND_JOB" ] && [ "$(status_of "$ROUND_JOB")" = "paused" ]; then
     local opid
-    opid="$(python3 -c "import json;print(json.load(open('$JOBS/$ROUND_JOB/state.json')).get('pid',0))" 2>/dev/null || echo 0)"
+    opid="$(jarvis-jobs show -json "$ROUND_JOB" 2>/dev/null | jq -r '.pid // 0')"
     if [ "${opid:-0}" != "0" ] && kill -0 "$opid" 2>/dev/null; then
       log "cleanup: round job owner (pid $opid) still alive — leaving $ROUND_JOB paused for the round to finish it"
     else

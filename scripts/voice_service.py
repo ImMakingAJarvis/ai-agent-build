@@ -56,8 +56,6 @@ Environment:
                   engine on any failure (card m5-5m)
   RUNTIME_TOKEN_FILE  bearer token file for the runtime (read at call
                   time, never logged)
-  JOBS_DIR        job store scanned for the "worker busy" signal
-                  (default ~/.local/share/jarvis/jobs)
   VOICE_PROMPT    override: path to system prompt file
   TTS_VOICE       override: edge-tts voice (e.g. en-US-EmmaNeural)
   TTS_RATE        override: edge-tts rate (e.g. -10%)
@@ -117,6 +115,8 @@ import numpy as np
 import soundfile as sf
 import uvicorn
 
+import jobsdb  # the job-store read seam (card pgq-21); same directory
+
 from fastapi import FastAPI, Depends, File, UploadFile, Request, Form, HTTPException, WebSocket, WebSocketDisconnect, Body, status
 from starlette.requests import HTTPConnection
 from fastapi.responses import Response, JSONResponse, HTMLResponse
@@ -171,9 +171,6 @@ ENGINE_AUTH_TOKEN = _load_engine_auth()
 def _auth_headers():
     # llama.cpp engines (iGPU fallback, rollback brain) ignore the header.
     return {"Authorization": f"Bearer {ENGINE_AUTH_TOKEN}"} if ENGINE_AUTH_TOKEN else {}
-JOBS_DIR = os.getenv(
-    "JOBS_DIR", os.path.expanduser("~/.local/share/jarvis/jobs")
-)
 WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
 LISTEN_PORT = int(os.getenv("LISTEN_PORT", "8100"))
 VOICE_USER = os.getenv("VOICE_USER", "")
@@ -681,26 +678,21 @@ BRAIN_UP_TTL = 15.0
 _last_route = {"key": None}
 
 
-def _scan_worker_busy(jobs_dir: str) -> bool:
-    """True if any job in the store has state status == "running"."""
+def _scan_worker_busy() -> bool:
+    """True if any job in the store has status "running" (card pgq-21: the
+    job store is read through scripts/jobsdb.py — files, jarvis-jobs CLI or
+    psycopg depending on the backend mode — not by walking state.json)."""
     try:
-        entries = os.listdir(jobs_dir)
-    except OSError:
+        return bool(jobsdb.list_jobs(status="running"))
+    except Exception as e:  # a dead store must not wedge voice routing
+        logging.warning("worker-busy scan failed: %s", e)
         return False
-    for name in entries:
-        try:
-            with open(os.path.join(jobs_dir, name, "state.json")) as f:
-                if json.load(f).get("status") == "running":
-                    return True
-        except (OSError, json.JSONDecodeError):
-            continue
-    return False
 
 
 async def worker_busy() -> bool:
     now = time.monotonic()
     if now - _worker_busy_cache["at"] > WORKER_BUSY_TTL:
-        val = await asyncio.to_thread(_scan_worker_busy, JOBS_DIR)
+        val = await asyncio.to_thread(_scan_worker_busy)
         _worker_busy_cache.update(at=now, val=val)
     return _worker_busy_cache["val"]
 

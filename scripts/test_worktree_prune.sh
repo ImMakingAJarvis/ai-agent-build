@@ -12,6 +12,31 @@ bad()  { FAIL=$((FAIL+1)); echo "FAIL — $*"; }
 
 wt() { jarvis-worktree "$@" --repos-root "$T/repos" --trees-root "$T/trees"; }
 
+# Stub jarvis-jobs (card pgq-21): prune reads the store through
+# `jarvis-jobs show -json <id>`, which honours JARVIS_DATA_DIR. The stub
+# merges the fixture job.json + state.json the same way, so the test is
+# hermetic and passes before the new binary is deployed.
+mkdir -p "$T/bin"
+cat > "$T/bin/jarvis-jobs" <<'EOT'
+#!/usr/bin/env bash
+[ "$1" = "show" ] && [ "$2" = "-json" ] || exit 1
+python3 - "$JARVIS_DATA_DIR/jobs/$3" <<'PY'
+import json, os, sys
+d = sys.argv[1]
+try:
+    spec = json.load(open(os.path.join(d, "job.json")))
+except Exception:
+    sys.exit(1)
+try:
+    state = json.load(open(os.path.join(d, "state.json")))
+except Exception:
+    state = {}
+spec.update(state)
+print(json.dumps(spec))
+PY
+EOT
+chmod +x "$T/bin/jarvis-jobs"
+
 # --- fixture: origin repo with main ---
 mkdir -p "$T/repos"
 git -C "$T" init -q -b main origin-src
@@ -23,10 +48,14 @@ wt ensure sandbox --origin "$T/origin.git" >/dev/null 2>&1 \
 for id in job-done job-dirty job-running no-state; do
   wt get sandbox "$id" >/dev/null 2>&1 || { echo "setup: get $id failed"; exit 1; }
 done
-mkdir -p "$T/jobs/job-done" "$T/jobs/job-dirty" "$T/jobs/job-running"
-echo '{"status":"done"}'    > "$T/jobs/job-done/state.json"
-echo '{"status":"done"}'    > "$T/jobs/job-dirty/state.json"
-echo '{"status":"running"}' > "$T/jobs/job-running/state.json"
+# Job docs in a throwaway JARVIS_DATA_DIR: prune reads the store through
+# `jarvis-jobs show -json` (card pgq-21), which honours JARVIS_DATA_DIR.
+for jd in "job-done done" "job-dirty done" "job-running running"; do
+  set -- $jd
+  mkdir -p "$T/data/jobs/$1"
+  printf '{"title":"%s","tags":[]}' "$1"  > "$T/data/jobs/$1/job.json"
+  printf '{"status":"%s"}' "$2"          > "$T/data/jobs/$1/state.json"
+done
 echo "uncommitted work" > "$T/trees/sandbox/job-dirty/uncommitted.txt"
 
 # age everything past the 48h cutoff: tree files + git admin dirs
@@ -35,7 +64,8 @@ for d in "$T"/trees/sandbox/*/ "$T"/repos/sandbox.git/worktrees/*/; do
   [ -d "$d" ] && touch -d "72 hours ago" "$d" 2>/dev/null
 done
 
-run() { REPOS_ROOT="$T/repos" TREES_ROOT="$T/trees" JOBS_DIR="$T/jobs" \
+run() { PATH="$T/bin:$PATH" REPOS_ROOT="$T/repos" TREES_ROOT="$T/trees" \
+       JARVIS_DATA_DIR="$T/data" \
        OLDER_THAN_H=48 DRY="$1" bash "$(dirname "$0")/jarvis-worktree-prune"; }
 
 # --- dry run: says what it would do, changes nothing ---
@@ -46,7 +76,7 @@ echo "$out" | grep -q "KEEP sandbox/job-dirty.*DIRTY" \
   && ok "dry run keeps dirty tree" || bad "dirty tree not kept: $out"
 echo "$out" | grep -q "KEEP sandbox/job-running.*running" \
   && ok "dry run keeps running job" || bad "running job not kept: $out"
-echo "$out" | grep -q "KEEP sandbox/no-state.*no job state" \
+echo "$out" | grep -q "KEEP sandbox/no-state.*no job in the store" \
   && ok "dry run keeps jobless tree" || bad "jobless tree not kept: $out"
 [ -d "$T/trees/sandbox/job-done" ] && ok "dry run released nothing" \
   || bad "dry run deleted a tree"
@@ -68,8 +98,9 @@ echo "$out" | tail -1 | grep -q "errors=0" && ok "no errors" || bad "errors in s
 # --- recent activity protects a finished job (gate 3 keeps are silent
 #     by design — active trees are the common case; assert the tree
 #     survives and is not named for release) ---
-mkdir -p "$T/jobs/job-fresh"
-echo '{"status":"done"}' > "$T/jobs/job-fresh/state.json"
+mkdir -p "$T/data/jobs/job-fresh"
+printf '{"title":"job-fresh","tags":[]}' > "$T/data/jobs/job-fresh/job.json"
+echo '{"status":"done"}' > "$T/data/jobs/job-fresh/state.json"
 wt get sandbox job-fresh >/dev/null 2>&1 || { echo "setup: get job-fresh failed"; exit 1; }
 touch "$T/trees/sandbox/job-fresh/just-touched"
 out=$(run 0)
