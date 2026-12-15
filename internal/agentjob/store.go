@@ -442,7 +442,10 @@ type Job struct {
 }
 
 // Store keeps jobs under <dir>/jobs/<id>/.
-type Store struct{ dir string }
+type Store struct {
+	dir string
+	ps  *poolState // lazy pgxpool for dual/db modes; nil in files mode
+}
 
 // DataDir returns JARVIS_DATA_DIR or ~/.local/share/jarvis.
 //
@@ -488,7 +491,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir}, nil
+	return &Store{dir: dir, ps: &poolState{}}, nil
 }
 
 // ErrNoStore is the failure of OpenExisting when dir holds no job store.
