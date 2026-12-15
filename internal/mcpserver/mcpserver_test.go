@@ -21,21 +21,16 @@ func testServer() *Server {
 				Name:        "add",
 				Description: "add two numbers",
 				InputSchema: map[string]any{"type": "object"},
-				Handler: func(ctx context.Context, args json.RawMessage) (string, error) {
-					var a struct {
-						X int `json:"x"`
-						Y int `json:"y"`
-					}
-					if err := json.Unmarshal(args, &a); err != nil {
-						return "", err
-					}
-					return strconv.Itoa(a.X+a.Y), nil
+				Handler: func(ctx context.Context, args map[string]any) (string, error) {
+					x, _ := args["x"].(float64)
+					y, _ := args["y"].(float64)
+					return strconv.Itoa(int(x) + int(y)), nil
 				},
 			},
 			{
 				Name:        "boom",
 				Description: "always fails",
-				Handler: func(ctx context.Context, args json.RawMessage) (string, error) {
+				Handler: func(ctx context.Context, args map[string]any) (string, error) {
 					return "", errors.New("kaboom")
 				},
 			},
