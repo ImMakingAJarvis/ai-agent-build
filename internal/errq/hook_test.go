@@ -219,6 +219,8 @@ func TestJobEndedSkipsBillingFailures(t *testing.T) {
 	if IsBilling("connection refused") || IsBilling("agent exited with status 1") {
 		t.Fatal("IsBilling matched a non-billing error")
 	}
+}
+
 // TestRetryTransientRealEOF drives the real net/http path: the server
 // hijacks the connection and closes it without answering, which is what a
 // stopped engine container does. The client must see a bare EOF, the rule
