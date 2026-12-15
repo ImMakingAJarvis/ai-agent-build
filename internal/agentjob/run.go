@@ -39,9 +39,17 @@ type Runner struct {
 	// cloud lane runs up to cloud_workers parallel loops; each records its
 	// index here so the dashboard Stop button can target one worker. 0 =
 	// single-worker lane (agent-run, or cloud with cloud_workers=1).
-	Worker  int
-	Store   *Store
-	History *queue.History
+	Worker int
+	// DriverSpec and DriverReason are what the dispatcher resolved for this
+	// round: the job's own spec driver, and the closed-set reason
+	// agentjob.ResolveDriver picked RanWith. Recorded on the job state next
+	// to RanWith so a divergence is visible without auditing the store
+	// (imp-20261214-adb1d2). Empty when the caller did not resolve — an old
+	// agent-run, or a hand-run `jarvis-jobs run -driver`.
+	DriverSpec   string
+	DriverReason string
+	Store        *Store
+	History      *queue.History
 	// Command builds the agent command for a driver, full prompt, and reasoning
 	// effort level. The default is agent-local (local, and igpu pointed at the
 	// iGPU engine) or claude --model $AGENT_STAGE2_MODEL (sonnet) /
@@ -181,14 +189,10 @@ func readRestartSignal(path string) string {
 const ErrTimeBudget = "time budget used up"
 
 // IsPaidDriver reports whether driver runs on the paid Anthropic API (the
-// claude binary, the cloud lane) rather than on this machine.
-func IsPaidDriver(driver string) bool {
-	switch driver {
-	case "haiku", "sonnet", "opus":
-		return true
-	}
-	return false
-}
+// claude binary, the cloud lane) rather than on this machine. The answer is
+// the registry's: every location:cloud model is a driver (driver.go), so this
+// defers to IsCloudDriver rather than keeping its own list.
+func IsPaidDriver(driver string) bool { return IsCloudDriver(driver) }
 
 // ModelFor names the model a driver uses.
 func ModelFor(driver string) string {
@@ -211,6 +215,17 @@ func ModelFor(driver string) string {
 			return m
 		}
 		return "opus"
+	}
+	if driver == DriverFable {
+		// A registry cloud executor (claude-fable-5-1, the default split
+		// executor) with no driver alias until imp-20261214-adb1d2. Without
+		// this arm a fable job fell through to the bottom of the function
+		// and ran on the local brain — the same silent downgrade this job
+		// exists to end.
+		if m := os.Getenv("AGENT_FABLE_MODEL"); m != "" {
+			return m
+		}
+		return "fable"
 	}
 	if driver == "igpu" {
 		if m := os.Getenv("IGPU_MODEL"); m != "" {
@@ -825,6 +840,14 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		return j, err
 	}
 	defer rl.Release()
+	// Record the routing decision on the claim itself, so the photo path
+	// (which returns below, before the Running transition) carries it too.
+	// ClaimHeld replaced j.State wholesale, so this has to happen here.
+	if r.DriverSpec != "" || r.DriverReason != "" {
+		j.State.DriverSpec = r.DriverSpec
+		j.State.DriverReason = r.DriverReason
+		_ = r.Store.SetStatus(id, j.State)
+	}
 	// A self-requeue marker belongs to the round that wrote it; one left by
 	// an earlier round must not keep this round's job queued.
 	r.Store.takeSelfRequeue(id)

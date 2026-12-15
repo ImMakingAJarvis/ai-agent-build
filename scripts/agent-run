@@ -431,35 +431,64 @@ while :; do
   # !pause / !restart still work mid-run.
   fullauto=$(jarvis-jobs fullauto 2>/dev/null || echo off)
   auto_run=0   # NoBrakes 6/6: 1 when this round runs under the auto guard
+  # Routing record for this round (imp-20261214-adb1d2): what the job's spec
+  # asked for and why the driver it runs on is what it is. Passed to
+  # `jarvis-jobs run` and written to the job state, so a divergence between
+  # spec and reality is on the queue page instead of only in a store audit.
+  driver_spec=""; driver_reason=""
   if [[ "$fullauto" == "on" ]]; then
     if [[ -z "$job_id" ]]; then
       echo "==> full auto: queue empty, idle-polling (stop with !fullauto off)"
       sleep 60
       continue
     fi
-    # Honor the job's own spec driver (e.g. the sonnet-gated jobs);
-    # fall back to the driver of the last round (the $DRIVER file), then
-    # local. Anything else — an empty file, "agent", a stale value —
-    # normalizes to local.
-    # First line only: the resolved header. A body can carry stale
-    # "driver:" lines (jobs created from a pasted `jarvis-jobs show`).
-    d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
-    if ! [[ "$d" =~ ^(local|igpu|haiku|sonnet|opus|superagent)$ ]]; then
-      d=$(cat "$DRIVER" 2>/dev/null | tr -d '[:space:]')
+    # ONE resolver decides the driver: `jarvis-jobs driver`, which is
+    # internal/agentjob.ResolveDriver (driver.go). The loop no longer picks a
+    # driver itself. In particular it does NOT fall back to $DRIVER — that
+    # file is the LAST round's driver, and routing on it is what ran opus and
+    # sonnet jobs on the local brain with no notification at all
+    # (imp-20261214-adb1d2; 80 of 1382 jobs had a spec driver that differed
+    # from the driver they ran on). The resolver prints "<driver><TAB><reason>"
+    # and exits non-zero when it will not guess; that is a hard stop here.
+    if ! routing=$(jarvis-jobs driver "$job_id" 2>&1); then
+      if [[ "$job_id" != "$start_fail_job" ]]; then
+        start_fail_job="$job_id"; start_fail_n=0
+        notify "Full auto: cannot resolve the driver for ${job_title} (${job_id}): ${routing%%$'\n'*} No round was started and no driver was guessed — the job stays queued."
+      fi
+      start_fail_n=$((start_fail_n + 1))
+      backoff=$((30 * start_fail_n)); (( backoff > 600 )) && backoff=600
+      echo "==> full auto: ${job_id} driver unresolved; retry in ${backoff}s"
+      rm -f "$CONF/current-job"
+      sleep "$backoff"
+      continue
     fi
-    if ! [[ "$d" =~ ^(local|igpu|haiku|sonnet|opus|superagent)$ ]]; then
-      d=local
+    d=${routing%%$'\t'*}
+    rest=${routing#*$'\t'}
+    driver_reason=${rest%%$'\t'*}
+    driver_spec=${rest#*$'\t'}
+    # Fail safe: an empty driver would hand `jarvis-jobs run` its own
+    # default and quietly lose the spec. Treat a malformed resolver answer
+    # the same as no answer at all.
+    if ! [[ "$d" =~ ^(local|igpu|haiku|sonnet|opus|fable|superagent)$ ]]; then
+      if [[ "$job_id" != "$start_fail_job" ]]; then
+        start_fail_job="$job_id"; start_fail_n=0
+        notify "Full auto: the driver resolver returned nothing usable for ${job_title} (${job_id}). No round was started — the job stays queued."
+      fi
+      start_fail_n=$((start_fail_n + 1))
+      backoff=$((30 * start_fail_n)); (( backoff > 600 )) && backoff=600
+      rm -f "$CONF/current-job"
+      sleep "$backoff"
+      continue
     fi
-    # Cloud off: a sonnet/opus dispatch (the spec driver, or the last
-    # round's driver) runs on the local brain instead. Announce the swap
-    # once per job — the start-failure backoff re-enters this branch and
-    # must not re-notify on every retry.
-    if cloud_off && [[ "$d" =~ ^(haiku|sonnet|opus)$ ]]; then
+    # Cloud off: the resolver already applied the no-cloud flag and returned
+    # local with reason no-cloud-flag. Announce the swap once per job — the
+    # start-failure backoff above re-enters this branch and must not
+    # re-notify on every retry.
+    if [[ "$driver_reason" == "no-cloud-flag" ]]; then
       if [[ "$job_id" != "$cloud_remapped_job" ]]; then
-        notify "Cloud models are off (no-cloud flag): ${job_title} (${job_id}) is specced for the ${d} driver — running on local instead."
+        notify "Cloud models are off (no-cloud flag): ${job_title} (${job_id}) is specced for a cloud driver — running on local instead."
         cloud_remapped_job="$job_id"
       fi
-      d=local
     fi
     note=""
     auto_run=1
@@ -599,11 +628,22 @@ $q"); then
       shopt -u nocasematch
       # The spec driver is only authoritative in full-auto; when a supervised
       # dispatch diverges from it, say so — moe-bench-250 was specced for
-      # sonnet but ran on local and stopped its own brain (2026-11-04).
+      # sonnet but ran on local and stopped its own brain (2026-11-04). The
+      # divergence is also recorded on the job state as
+      # driver_spec/driver_ran/driver_reason=supervised-answer, so it is
+      # visible on the queue page without a Discord message.
       if [[ -n "$job_id" ]]; then
-        specd=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
-        if [[ "$specd" =~ ^(local|igpu|haiku|sonnet|opus|superagent)$ && "$specd" != "$d" ]]; then
-          notify "Note: ${job_title} is specced for the $specd driver, but this round runs on $d."
+        if spec_routing=$(jarvis-jobs driver "$job_id" 2>/dev/null); then
+          rest=${spec_routing#*$'\t'}
+          driver_spec=${rest#*$'\t'}
+          # The owner's answer only overrides the spec when the two differ;
+          # an answer that agrees with it is recorded as the spec itself, so
+          # driver_reason says why the round ran where it ran, not merely
+          # that someone answered.
+          if [[ -n "$driver_spec" && "$driver_spec" != "$d" ]]; then
+            driver_reason=supervised-answer
+            notify "Note: ${job_title} is specced for the $driver_spec driver, but this round runs on $d."
+          fi
         fi
       fi
     fi
@@ -650,7 +690,7 @@ $q"); then
   if (( auto_run )); then
     run_started=$SECONDS
     run_err="$CONF/auto-run.err"
-    jarvis-jobs run "$job_id" -driver "$d" -round "$(date +%s)-$round" -note "$note" -auto "${lane_worker_args[@]}" 2>"$run_err"; status=$?
+    jarvis-jobs run "$job_id" -driver "$d" -round "$(date +%s)-$round" -note "$note" -auto "${lane_worker_args[@]}" -driver-spec "$driver_spec" -driver-reason "$driver_reason" 2>"$run_err"; status=$?
     cat "$run_err" >&2 2>/dev/null || true
     # Exit 3 = another auto job holds the marker. Never run a second
     # one: idle-poll and retry next iteration (the holder's round
@@ -683,7 +723,7 @@ $q"); then
     fi
     start_fail_job=""; start_fail_n=0
   else
-    jarvis-jobs run "$job_id" -driver "$d" -round "$(date +%s)-$round" -note "$note" "${lane_worker_args[@]}"; status=$?
+    jarvis-jobs run "$job_id" -driver "$d" -round "$(date +%s)-$round" -note "$note" "${lane_worker_args[@]}" -driver-spec "$driver_spec" -driver-reason "$driver_reason"; status=$?
   fi
   stop_watcher
   exit_if_rebooting   # keep current-job: agent-resume records it after the reboot

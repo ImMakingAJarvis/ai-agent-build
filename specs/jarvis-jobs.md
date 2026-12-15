@@ -41,6 +41,19 @@ into memory.
 ## Interfaces
 
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
+- `jarvis-jobs driver <id>` — the routing resolver's CLI
+  (`internal/agentjob.ResolveDriver`): prints `<driver>\t<reason>\t
+  <spec-driver>` and exits non-zero printing nothing when the job's spec
+  driver is unknown or the store cannot be read. `agent-run` and
+  `agent-cloud` dispatch on its answer and record it; neither falls back
+  to the last round's driver (imp-20261214-adb1d2).
+- `run -driver-spec <d> -driver-reason <r>` — records the routing in
+  `state.json` (`driver_spec`, `driver_ran`, `driver_reason`). A round
+  whose `driver_ran` differs from `driver_spec` must carry a reason from
+  the closed set (`internal/agentjob.DivergenceReasons`: no-cloud-flag,
+  supervised-answer, owner-override, photo, engine-down,
+  last-round-driver); `run` exits non-zero otherwise, so a silent
+  downgrade cannot be written.
 - Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
   sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
   [status]` filters by owner and prints OWNER as the row's third field
@@ -165,6 +178,11 @@ into memory.
   `users.<id>.can_preempt_gpu` (bool), edited from the dashboard's
   /settings page (specs/dashboard.md). Override ids need not exist in
   users.json — the two stores are independent.
+- Per-round driver routing on the job state (imp-20261214-adb1d2):
+  `driver_spec` (the job's spec driver, empty when it names none),
+  `driver_ran` (what the round actually used) and `driver_reason` (why
+  they differ — see `run -driver-spec` above). `photo` appears in
+  `driver_ran` but is never a spec driver.
 - `errq/<fix id>.json` — the error queue's record per fix job
   (fingerprint, every source that reported it, sources still waiting).
 
