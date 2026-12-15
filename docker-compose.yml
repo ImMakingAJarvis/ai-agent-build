@@ -706,6 +706,12 @@ services:
       # exporter are compose services.
       IGPU_URL: http://jarvis-engine-igpu:11435
       ART_URL: http://art:8120
+      # The Machine panel's voice-call card (internal container ports —
+      # moshi is 8998 inside, 8124 on the LAN). All three are probed and
+      # the engine that answers is named, since VOICE_CALL_ENGINE picks one.
+      VOICE_MOSHI_URL: http://moshi:8998
+      VOICE_ENGINE_URL: http://engine-voice:11436
+      VOICECHAT_URL: http://voicechat:8125
       NVIDIA_EXPORTER_URL: http://nvidia-exporter:3001
       # Measured-VRAM overlay (EVB-28): resourced is a host systemd
       # service, reached through host-gateway.

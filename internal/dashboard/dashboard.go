@@ -286,6 +286,12 @@ type Server struct {
 	engineAuthKey string // Bearer key for the Strata brain's /v1/* (empty = llama.cpp)
 	igpuURL       string
 	artURL        string
+	// The voice-call engines the Machine panel's voice card probes
+	// (machine.go): three alternatives, only one of which VOICE_CALL_ENGINE
+	// configures, so all three are probed and the one that answers is named.
+	voiceMoshiURL  string
+	voiceEngineURL string
+	voiceChatURL   string
 	nvidiaURL     string
 	resourcedURL  string // measured-VRAM overlay (EVB-28)
 	swapLog       string
@@ -394,6 +400,20 @@ func New() *Server {
 	if artURL == "" {
 		artURL = "http://127.0.0.1:8120"
 	}
+	// The voice-call engines (Machine panel's voice card). Same shape as
+	// the others: a host default, overridden by the compose service names.
+	voiceMoshiURL := os.Getenv("VOICE_MOSHI_URL")
+	if voiceMoshiURL == "" {
+		voiceMoshiURL = "http://127.0.0.1:8124"
+	}
+	voiceEngineURL := os.Getenv("VOICE_ENGINE_URL")
+	if voiceEngineURL == "" {
+		voiceEngineURL = "http://127.0.0.1:11436"
+	}
+	voiceChatURL := os.Getenv("VOICECHAT_URL")
+	if voiceChatURL == "" {
+		voiceChatURL = "http://127.0.0.1:8125"
+	}
 	nvidiaURL := os.Getenv("NVIDIA_EXPORTER_URL")
 	if nvidiaURL == "" {
 		nvidiaURL = "http://127.0.0.1:3001"
@@ -446,6 +466,9 @@ func New() *Server {
 		engineAuthKey: engineAuthKey,
 		igpuURL:       igpuURL,
 		artURL:        artURL,
+		voiceMoshiURL:  voiceMoshiURL,
+		voiceEngineURL: voiceEngineURL,
+		voiceChatURL:   voiceChatURL,
 		nvidiaURL:     nvidiaURL,
 		resourcedURL:  resourcedURL,
 		swapLog:       filepath.Join(stateDir, "swap.log"),

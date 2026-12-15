@@ -50,6 +50,13 @@ During a call window:
     curl -s 127.0.0.1:11436/health
 
 Outside a window it is expected to be absent (the map shows it down).
+`jarvis-swap status` says so rather than leaving a bare "exited": the
+`call (11436)` line carries the exit code and age plus a note —
+`idle by design (compose profile "voice")` for a clean stop,
+`LAST EXIT FAILED (code N)` for a failed start, `UNEXPECTED — a voice
+window is open and this engine is not up` when the window asked for voice
+and nothing answered. The dashboard's Machine panel shows the same
+reading on its voice-call card (`/html/machine`).
 
 ## Failure modes
 
