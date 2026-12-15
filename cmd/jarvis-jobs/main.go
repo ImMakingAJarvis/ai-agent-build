@@ -37,6 +37,9 @@
 //	                                  into running without launching a round
 //	                                  (so a script can yield it — the Phase 2
 //	                                  wait/wake gate); refuses any other state
+//	jarvis-jobs drain-node <node>    requeue every job a node's workers still
+//	                                  hold a lease on (claimed/running/paused):
+//	                                  before taking a box down. db modes only.
 //	jarvis-jobs yield <id> --wait-on corr[,corr...] --note TEXT
 //	                   [--in-flight TEXT] [--next TEXT] [--results TEXT]
 //	                   [--gotchas TEXT] [--wait-until 2h|RFC3339]
@@ -118,7 +121,7 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs version|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|db migrate|db status")
+		die("usage: jarvis-jobs version|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db claim-as")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	if cmd == "version" {
@@ -210,6 +213,10 @@ func main() {
 		}
 	case "mark-running":
 		if err := cmdMarkRunning(store, args); err != nil {
+			die("%v", err)
+		}
+	case "drain-node":
+		if err := cmdDrainNode(store, args); err != nil {
 			die("%v", err)
 		}
 	case "yield":
@@ -1295,6 +1302,26 @@ func cmdRequeue(store *agentjob.Store, args []string) error {
 		}
 	}
 	return store.SetStatus(id, agentjob.State{Status: agentjob.Ready})
+}
+
+// cmdDrainNode is "jarvis-jobs drain-node <node>": every job a worker on
+// <node> still holds a lease on (claimed/running/paused) goes back to ready
+// (agentjob.Store.DrainNode, event node_drained) and is listed. Run it before
+// taking a box down so the jobs come back instead of waiting for the reaper.
+// db modes only — files mode has no leases to drain.
+func cmdDrainNode(store *agentjob.Store, args []string) error {
+	if len(args) != 1 || args[0] == "" {
+		return fmt.Errorf("usage: jarvis-jobs drain-node <node>")
+	}
+	ids, err := store.DrainNode(args[0])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		fmt.Printf("drained: %s\n", id)
+	}
+	fmt.Printf("drained node %s: %d job(s) requeued\n", args[0], len(ids))
+	return nil
 }
 
 // stopJob stops a running job: it writes the stop-signal file the runner's

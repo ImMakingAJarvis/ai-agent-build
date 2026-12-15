@@ -45,6 +45,10 @@ const dbUsage = `usage: jarvis-jobs db <subcommand>
                                            mirrored back to the files
             jarvis-jobs db mode files      stop mirroring
             (dbonly: not available before pgq-22)
+  claim-as  claim a ready job as a named worker, with no lease keeper:
+            jarvis-jobs db claim-as <worker> <id>
+            the test tool for the claim path (pgq-20): races and the
+            reaper can be watched without a runner holding the job
 `
 
 // dbCmd dispatches "jarvis-jobs db ...". It returns an exit code instead
@@ -61,6 +65,8 @@ func dbCmd(args []string) int {
 		return dbStatus()
 	case "mode":
 		return dbMode(args[1:])
+	case "claim-as":
+		return dbClaimAs(args[1:])
 	case "help", "-h", "--help":
 		fmt.Print(dbUsage)
 		return 0
@@ -113,6 +119,29 @@ func dbMode(args []string) int {
 		fmt.Println("Postgres, and every committed write is mirrored back to the files.")
 	}
 	fmt.Println("now run: scripts/jarvis-infra-restart postgres")
+	return 0
+}
+
+// dbClaimAs is "jarvis-jobs db claim-as <worker> <id>": claims a ready job
+// as the named worker with no lease keeper (agentjob.Store.ClaimAs). It is
+// the test tool for the claim path (pgq-20): the lease expires untouched by
+// any beat, so races, fencing and the reaper can be watched without a
+// runner holding the job.
+func dbClaimAs(args []string) int {
+	if len(args) != 2 || args[0] == "" || args[1] == "" {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs db claim-as: expected <worker> <id>\n\n%s", dbUsage)
+		return 2
+	}
+	s, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		die("%v", err)
+	}
+	defer s.Close()
+	j, err := s.ClaimAs(args[0], args[1])
+	if err != nil {
+		die("%v", err)
+	}
+	fmt.Printf("claimed %s as %s\n", j.ID, args[0])
 	return 0
 }
 
