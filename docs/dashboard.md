@@ -57,6 +57,16 @@ lookup, so scope resolution matches what the page renders.
 Long lists (approvals, the jobs fragment) first-paint **25 rows** and load more
 on demand. Older denied jobs stay in `jobs.jsonl`; the UI does not delete them.
 
+## Settings sections
+
+`/settings` is drawn from declarations, not from hand-written HTML:
+`internal/settingsui.All()` lists the cards, the dashboard renders them
+and the sections API saves them. A plugin adds one by declaring `Settings`
+in its manifest; a core feature whose value lives in `settings.json` adds
+a field plus one `Section` entry; a value behind its own API (the cloud
+lane's worker count, the Users page) becomes a widget card instead.
+`docs/settings-sections.md` walks all three with a worked example.
+
 ## Live view (worker thoughts, real time)
 
 `/jobs/<id>` streams the worker's progress while a job runs, as

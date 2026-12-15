@@ -10,7 +10,7 @@ units: [jarvis-dashboard.service]
 binaries: [cmd/dashboard, scripts/install_dashboard.sh]
 ports: ["8080 (LAN)"]
 health: http://127.0.0.1:8080/healthz
-docs: [docs/dashboard.md]
+docs: [docs/dashboard.md, docs/settings-sections.md]
 assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
   - to: jarvis-jobs
@@ -54,6 +54,12 @@ artifact index), and the **System map**
 `config/facts.yaml` and an edge from each spec that `assumes` one). The agent-jobs panel with live
 human-readable logs is retired (card m9-6f): loopd's `/ui/` and
 `/ui/task/{id}` serve the runtime's jobs now.
+
+The `/settings` cards are declared data, not hand-written HTML:
+`internal/settingsui` lists the sections (a plugin's manifest `Settings`,
+a core feature's `settings.json` keys, or a widget card for a value that
+lives behind another API), and the dashboard renders and saves them from
+that declaration. `docs/settings-sections.md` is how a feature adds one.
 
 ## Interfaces
 
