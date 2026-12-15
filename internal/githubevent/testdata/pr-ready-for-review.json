@@ -1,0 +1,39 @@
+{
+  "action": "ready_for_review",
+  "number": 43,
+  "pull_request": {
+    "number": 43,
+    "state": "open",
+    "draft": false,
+    "merged": false,
+    "title": "docs: a spec that was written as a draft",
+    "html_url": "https://github.com/ImMakingAJarvis/ai-agent-build/pull/43",
+    "user": {
+      "login": "ImMakingAJarvis",
+      "type": "User"
+    },
+    "head": {
+      "ref": "jarvis/docs-spec-draft",
+      "sha": "bbbb0000cccc0000dddd0000eeee0000ffff0000",
+      "repo": {
+        "full_name": "ImMakingAJarvis/ai-agent-build",
+        "name": "ai-agent-build"
+      }
+    },
+    "base": {
+      "ref": "main",
+      "sha": "357c56d4e5f60718293a4b5c6d7e8f9012345678",
+      "repo": {
+        "full_name": "ImMakingAJarvis/ai-agent-build",
+        "name": "ai-agent-build"
+      }
+    }
+  },
+  "repository": {
+    "full_name": "ImMakingAJarvis/ai-agent-build",
+    "name": "ai-agent-build"
+  },
+  "sender": {
+    "login": "ImMakingAJarvis"
+  }
+}

@@ -64,6 +64,9 @@ type gateway struct {
 	mu        sync.Mutex
 	modelID   string
 	modelSeen time.Time
+
+	healthImages   bool
+	healthSeen     time.Time
 }
 
 func envOr(key, def string) string {
@@ -302,12 +305,10 @@ func (g *gateway) gwOllamaPS(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"models": []any{}}
 	if loaded && model != "" {
 		out["models"] = []any{map[string]any{
-			"name":       model,
-			"model":      model,
-			"size":       0,
-			"size_vram":  0,
-			"details":    g.modelDetails(),
-			"expires_at": "0001-01-01T00:00:00Z",
+			"name":    model,
+			"model":   model,
+			"size":    0,
+			"details": g.modelDetails(),
 		}}
 	}
 	writeJSON(w, 200, out)
@@ -374,17 +375,52 @@ type usageStats struct {
 	CompletionTokens int `json:"completion_tokens"`
 }
 
+// toOpenAIContent converts an ollama message's content+images into the
+// shape the OpenAI /v1/chat/completions endpoint expects: a plain string
+// when there are no images, or an array of content parts when images are
+// present (multimodal).
+func toOpenAIContent(content string, images []any) any {
+	if len(images) == 0 {
+		return content
+	}
+	parts := make([]map[string]any, 0, len(images)+1)
+	if content != "" {
+		parts = append(parts, map[string]any{"type": "text", "text": content})
+	}
+	for _, img := range images {
+		s, ok := img.(string)
+		if !ok {
+			continue
+		}
+		url := s
+		if !strings.HasPrefix(url, "data:") {
+			url = "data:image/png;base64," + s
+		}
+		parts = append(parts, map[string]any{
+			"type":      "image_url",
+			"image_url": map[string]string{"url": url},
+		})
+	}
+	return parts
+}
+
 func (g *gateway) gwOllamaChat(w http.ResponseWriter, r *http.Request) {
 	var req ollamaChatReq
 	if err := decodeJSON(r, &req); err != nil {
 		writeOllamaError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	hasImages := false
 	for _, m := range req.Messages {
 		if len(m.Images) > 0 {
-			writeOllamaError(w, http.StatusBadRequest, "vision is disabled on this engine (VISION=off)")
-			return
+			hasImages = true
+			break
 		}
+	}
+	if hasImages && !g.hasVision(r.Context()) {
+		writeOllamaError(w, http.StatusBadRequest,
+			"vision is not available on this engine (upstream reports images:false)")
+		return
 	}
 	if len(req.Messages) == 0 {
 		writeOllamaError(w, http.StatusBadRequest, "messages is required")
@@ -393,9 +429,16 @@ func (g *gateway) gwOllamaChat(w http.ResponseWriter, r *http.Request) {
 	model, _ := g.resolveModel(r.Context(), req.Model)
 	stream := req.Stream == nil || *req.Stream
 
+	msgs := make([]map[string]any, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		msgs = append(msgs, map[string]any{
+			"role":    m.Role,
+			"content": toOpenAIContent(m.Content, m.Images),
+		})
+	}
 	openai := map[string]any{
 		"model":    model,
-		"messages": req.Messages,
+		"messages": msgs,
 		"stream":   stream,
 	}
 	applyOptions(openai, req.Options)
@@ -411,8 +454,9 @@ func (g *gateway) gwOllamaGenerate(w http.ResponseWriter, r *http.Request) {
 		writeOllamaError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if len(req.Images) > 0 {
-		writeOllamaError(w, http.StatusBadRequest, "vision is disabled on this engine (VISION=off)")
+	if len(req.Images) > 0 && !g.hasVision(r.Context()) {
+		writeOllamaError(w, http.StatusBadRequest,
+			"vision is not available on this engine (upstream reports images:false)")
 		return
 	}
 	if req.Prompt == "" {
@@ -422,11 +466,14 @@ func (g *gateway) gwOllamaGenerate(w http.ResponseWriter, r *http.Request) {
 	model, _ := g.resolveModel(r.Context(), req.Model)
 	stream := req.Stream == nil || *req.Stream
 
-	msgs := make([]ollamaMessage, 0, 2)
+	msgs := make([]map[string]any, 0, 2)
 	if req.System != "" {
-		msgs = append(msgs, ollamaMessage{Role: "system", Content: req.System})
+		msgs = append(msgs, map[string]any{"role": "system", "content": req.System})
 	}
-	msgs = append(msgs, ollamaMessage{Role: "user", Content: req.Prompt})
+	msgs = append(msgs, map[string]any{
+		"role":    "user",
+		"content": toOpenAIContent(req.Prompt, req.Images),
+	})
 
 	openai := map[string]any{
 		"model":    model,
@@ -657,6 +704,56 @@ func (g *gateway) upstreamGet(ctx context.Context, path string, timeout time.Dur
 	return body, nil
 }
 
+// upstreamHealth fetches the engine /health and caches the result
+// (model name + vision flag) for 5 minutes. Always fetches fresh; the
+// caller decides whether to use the cache first.
+func (g *gateway) upstreamHealth(ctx context.Context) ([]byte, error) {
+	body, err := g.upstreamGet(ctx, "/health", 5*time.Second, "")
+	if err != nil {
+		return nil, err
+	}
+	var h struct {
+		Model  string `json:"model"`
+		Loaded bool   `json:"loaded"`
+		Images bool   `json:"images"`
+	}
+	if json.Unmarshal(body, &h) == nil {
+		g.mu.Lock()
+		g.modelID, g.modelSeen = h.Model, time.Now()
+		g.healthImages = h.Images
+		g.mu.Unlock()
+	}
+	return body, nil
+}
+
+// healthFresh reports whether the cached /health result is still valid
+// (less than 5 minutes old and carries a model name).
+func (g *gateway) healthFresh() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.modelID != "" && time.Since(g.modelSeen) < 5*time.Minute
+}
+
+// hasVision reports whether the upstream engine declares image input.
+// Uses the cached health result when fresh; otherwise fetches. Defaults
+// to false when the engine is unreachable or does not report the field.
+func (g *gateway) hasVision(ctx context.Context) bool {
+	if g.healthFresh() {
+		g.mu.Lock()
+		v := g.healthImages
+		g.mu.Unlock()
+		return v
+	}
+	if _, err := g.upstreamHealth(ctx); err != nil {
+		log.Printf("engine-lan: vision check: /health failed (%v), assuming no vision", err)
+		return false
+	}
+	g.mu.Lock()
+	v := g.healthImages
+	g.mu.Unlock()
+	return v
+}
+
 // resolveModel maps a client-requested model name onto the model the
 // engine actually serves. The gateway is single-model: any name (or an
 // empty one) resolves to the loaded model, which is what ollama clients
@@ -668,7 +765,7 @@ func (g *gateway) resolveModel(ctx context.Context, requested string) (string, e
 	if cached != "" && time.Since(seen) < 5*time.Minute {
 		return cached, nil
 	}
-	body, err := g.upstreamGet(ctx, "/health", 5*time.Second, "")
+	body, err := g.upstreamHealth(ctx)
 	if err != nil {
 		if cached != "" {
 			log.Printf("engine-lan: /health failed (%v), using cached model %q", err, cached)
@@ -683,9 +780,6 @@ func (g *gateway) resolveModel(ctx context.Context, requested string) (string, e
 		Model string `json:"model"`
 	}
 	if json.Unmarshal(body, &h) == nil && h.Model != "" {
-		g.mu.Lock()
-		g.modelID, g.modelSeen = h.Model, time.Now()
-		g.mu.Unlock()
 		if requested != "" && requested != h.Model {
 			log.Printf("engine-lan: mapping requested model %q -> loaded %q", requested, h.Model)
 		}

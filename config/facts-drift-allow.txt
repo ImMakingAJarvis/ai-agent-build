@@ -6,6 +6,15 @@ config/review.yaml:retired:qwen3.8-27b
 docker-compose.yml:brain.model
 docker-compose.yml:executor.local
 docs/agent-claude.md:users
+docs/agent-claude.md:brain.model
+docs/agent-claude.md:executor.local
+docs/agent-claude.md:planner.default
+docs/context-window.md:brain.model
+docs/context-window.md:executor.local
+docs/context-window.md:planner.default
+docs/modal-smarter-ai.md:brain.model
+docs/modal-smarter-ai.md:executor.local
+docs/modal-smarter-ai.md:planner.default
 docs/agent-loop.md:users
 docs/benchmarks/qwen4-35b-a3b-plan.md:brain.model
 docs/benchmarks/qwen4-35b-a3b-plan.md:executor.local
