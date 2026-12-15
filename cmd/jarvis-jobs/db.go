@@ -35,6 +35,12 @@ const dbUsage = `usage: jarvis-jobs db <subcommand>
   migrate   apply every pending migration to the job store (as the owner)
   status    server version, schema version, row counts, backend mode,
             pending outbox rows and the tail of jobdb-errors.log
+  mode      print the store's backend mode, or set it:
+            jarvis-jobs db mode            print (files by default)
+            jarvis-jobs db mode dual       files stay the truth, every
+                                           write mirrors into Postgres
+            jarvis-jobs db mode files      stop mirroring
+            (db and dbonly: not available before pgq-13/pgq-22)
 `
 
 // dbCmd dispatches "jarvis-jobs db ...". It returns an exit code instead
@@ -49,6 +55,8 @@ func dbCmd(args []string) int {
 		return dbMigrate()
 	case "status":
 		return dbStatus()
+	case "mode":
+		return dbMode(args[1:])
 	case "help", "-h", "--help":
 		fmt.Print(dbUsage)
 		return 0
@@ -56,6 +64,48 @@ func dbCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "jarvis-jobs db: unknown subcommand %q\n\n%s", sub, dbUsage)
 		return 2
 	}
+}
+
+// dbMode is "jarvis-jobs db mode [files|dual]": with no argument it prints
+// the current mode; with one it sets it (agentjob.Store.SetMode, through
+// the settings seam — a dual-mode store mirrors the setting too) and tells
+// the owner what the change needs to take effect. db and dbonly are the
+// modes the store does not serve yet, and say so.
+func dbMode(args []string) int {
+	cur := jobsBackend()
+	if len(args) == 0 {
+		fmt.Println(cur)
+		return 0
+	}
+	if len(args) > 1 {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs db mode: expected at most one mode, got %d arguments\n\n%s", len(args), dbUsage)
+		return 2
+	}
+	want := args[0]
+	switch want {
+	case agentjob.ModeDB, agentjob.ModeDBOnly:
+		fmt.Printf("mode %s: %s\n", want, agentjob.ErrModeNotAvailable)
+		return 2
+	case agentjob.ModeFiles, agentjob.ModeDual:
+	default:
+		fmt.Fprintf(os.Stderr, "jarvis-jobs db mode: unknown mode %q (files|dual)\n", want)
+		return 2
+	}
+	if want == cur {
+		fmt.Printf("backend mode is already %s — nothing to do\n", want)
+		return 0
+	}
+	s, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		die("%v", err)
+	}
+	defer s.Close()
+	if err := s.SetMode(want); err != nil {
+		die("%v", err)
+	}
+	fmt.Printf("backend mode %s -> %s\n", cur, want)
+	fmt.Println("now run: scripts/jarvis-infra-restart postgres")
+	return 0
 }
 
 func dbMigrate() int {
