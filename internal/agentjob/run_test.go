@@ -347,6 +347,74 @@ func TestClaudeSessionFile(t *testing.T) {
 	}
 }
 
+// TestFinishMidRoundKeepsTheRoundsLastWords: `jarvis-jobs finish <id> 1`
+// runs while the round is still streaming its transcript, and the CLI passes
+// no output. Finish must read the live transcript back so the settled job
+// keeps a summary and the OnEnd (errq) report carries the round's last words
+// instead of a context-free "agent exited with status 1" with an empty log
+// tail (2026-12-15: a blocked jmc-8 round's honest finish 1 filed a fix job
+// the fixer had to reconstruct from the state files alone).
+func TestFinishMidRoundKeepsTheRoundsLastWords(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "ctx", Title: "T", Instructions: "do", Priority: 5, CreatedAt: time.Now().UTC()})
+	setRunning(t, s, "ctx")
+	tr := `{"type":"assistant","message":{"content":[{"type":"text","text":"blocked on the JMC chain merge — eight PRs open, nothing live to check"}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(s.JobDir("ctx"), "transcript.txt"), []byte(tr), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := runner(t, s, "true")
+	var endJob Job
+	var endOut string
+	r.OnEnd = func(j Job, out string) { endJob, endOut = j, out }
+	j, err := r.Finish("ctx", 1, "")
+	if err == nil || err.Error() != "agent exited with status 1" {
+		t.Fatalf("Finish err = %v, want the exit-status error", err)
+	}
+	if j.Status != Failed {
+		t.Fatalf("status = %s, want failed", j.Status)
+	}
+	if !strings.Contains(j.Summary, "blocked on the JMC chain merge") {
+		t.Fatalf("summary lost the round's last words: %q", j.Summary)
+	}
+	if endOut != tr {
+		t.Fatalf("OnEnd log tail = %q, want the transcript", endOut)
+	}
+	if endJob.Status != Failed {
+		t.Fatalf("OnEnd saw status %s, want failed", endJob.Status)
+	}
+	b, rerr := os.ReadFile(filepath.Join(s.JobDir("ctx"), "output.txt"))
+	if rerr != nil || !strings.Contains(string(b), "blocked") {
+		t.Fatalf("output.txt = %q (err %v), want the summary", b, rerr)
+	}
+}
+
+// TestFinishZeroKeepsAFailedVerdict: the round's own `finish <id> 1` settled
+// the job failed and the error queue did not park it on a fix (queue
+// disabled, billing failure, error-fix-tagged source); the agent process then
+// exits 0. The settle must keep the failed verdict and its error instead of
+// flipping the job to Done.
+func TestFinishZeroKeepsAFailedVerdict(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "verdict", Title: "T", Instructions: "do", Priority: 5, CreatedAt: time.Now().UTC()})
+	setRunning(t, s, "verdict")
+	if err := s.SetStatus("verdict", State{Status: Failed, Error: "agent exited with status 1"}); err != nil {
+		t.Fatal(err)
+	}
+	r := runner(t, s, "true")
+	j, err := r.Finish("verdict", 0, "round output")
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if j.Status != Failed {
+		t.Fatalf("status = %s, want the failed verdict kept", j.Status)
+	}
+	if j.Error != "agent exited with status 1" {
+		t.Fatalf("error = %q, want the settled verdict's error", j.Error)
+	}
+}
+
 // TestKillChildTakesWholeProcessGroup: a driver child started with
 // setChildSysProcAttr owns its process group, so killChild's SIGKILL to
 // -pgid takes the driver AND its spawned grandchild down together. This is

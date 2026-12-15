@@ -1238,7 +1238,8 @@ func (r *Runner) signalWatcher(id string, cmd *exec.Cmd) {
 }
 
 // Finish records the result of a round that ran outside Run (for example one
-// resumed after a reboot). exitCode 0 is done. No sampler ran in this
+// resumed after a reboot), and of a mid-round `jarvis-jobs finish <id> <code>`
+// — the CLI passes no output. exitCode 0 is done. No sampler ran in this
 // process, so the energy comes from whatever the previous sampler persisted
 // (power.json) before the reboot — at most one sampling interval is lost.
 func (r *Runner) Finish(id string, exitCode int, output string) (Job, error) {
@@ -1249,6 +1250,20 @@ func (r *Runner) Finish(id string, exitCode int, output string) (Job, error) {
 	var runErr error
 	if exitCode != 0 {
 		runErr = fmt.Errorf("agent exited with status %d", exitCode)
+	}
+	if output == "" {
+		// A mid-round finish: the round is still streaming to transcript.txt
+		// (Run tees the agent's output there live), so read it back. Without
+		// this the job settles with an empty summary and the error queue
+		// files a report whose Error is the bare "agent exited with status 1"
+		// and whose log tail is empty — 2026-12-15 a blocked round's honest
+		// finish 1 (jmc-8, waiting on eight unmerged PRs) filed a fix job the
+		// fixer had to reconstruct entirely from the state files. With the
+		// transcript the settled job keeps the round's last words: summary,
+		// PR lookup, and the errq report's log tail.
+		if b, rerr := os.ReadFile(filepath.Join(r.Store.JobDir(id), "transcript.txt")); rerr == nil {
+			output = string(b)
+		}
 	}
 	wh, _ := power.LoadPersisted(r.Store.JobDir(id))
 	return r.finish(j, nil, output, runErr, wh, r.treePath(id))
@@ -1344,6 +1359,15 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 		// stays waiting for its results — not done, not failed, and it has
 		// no FinishedAt (it is not finished).
 		j.Status = Waiting
+	case cur.Status == Failed && runErr == nil:
+		// The round's own `jarvis-jobs finish <id> 1` already settled this
+		// job failed — an honest verdict from inside the round (a blocked
+		// job, a dead end) — and the agent process then exited 0. Without
+		// this case the settle below reads "no runErr" as success and
+		// flips the verdict to Done whenever the error queue did not park
+		// the job on a fix (queue disabled, a billing failure, an
+		// error-fix-tagged source). Keep the failed verdict and its error.
+		j.Status, j.Error = Failed, cur.Error
 	case runErr != nil:
 		j.Status, j.Error = Failed, runErr.Error()
 	default:
@@ -1384,7 +1408,7 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 		}
 		rec.PRURL, rec.Summary = pr, j.Summary
 		rec.Kwh, rec.PowerCost = j.Kwh, j.PowerCost
-		if runErr != nil || photoFailed {
+		if runErr != nil || photoFailed || j.Status == Failed {
 			failErr := runErr
 			switch {
 			case photoFailed:
@@ -1393,6 +1417,10 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 				failErr = errors.New("restarted by owner")
 			case cur.Status == Parked:
 				failErr = errors.New("stopped by owner")
+			case j.Status == Failed:
+				// The round's own finish settled the job failed and the
+				// process exited 0 — record the verdict, not a nil error.
+				failErr = errors.New(j.Error)
 			}
 			r.History.Fail(rec, failErr)
 		} else {
