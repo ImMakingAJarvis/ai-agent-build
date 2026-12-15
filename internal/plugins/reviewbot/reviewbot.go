@@ -83,12 +83,13 @@ func New() *Plugin { return &Plugin{} }
 // github.pull_request_review, off by default (the opt-in switch is
 // Nathan's), and carries the repo allow-list, the reviewer, the daily
 // cap, the DM chat id, the review bot's login and who fixes a PR after
-// changes are requested.
+// changes are requested. The Help strings are the /settings text
+// (rvb-8); the plain-word guide they point at is docs/review-bot.md.
 func (*Plugin) Manifest() plugin.Manifest {
 	return plugin.Manifest{
 		ID:      ID,
 		Name:    "Review bot",
-		Summary: "opt-in trigger: ready PRs in the allow-listed repos request a review, capped per day",
+		Summary: "opt-in: ready PRs in the allow-listed repos request a review; the bot wakes the author on changes and hands approvals to the owner — docs/review-bot.md",
 		Listens: []string{githubevent.KeyPullRequest, githubevent.KeyPullRequestReview},
 		Settings: []plugin.Field{
 			{
@@ -103,7 +104,7 @@ func (*Plugin) Manifest() plugin.Manifest {
 			{
 				Key:     "reviewer",
 				Label:   "Reviewer",
-				Help:    "the reviewer queue the request lands on (config/review.yaml)",
+				Help:    "the reviewer queue the request lands on (config/review.yaml); local maps to sonnet until a local reviewer exists",
 				Type:    plugin.TypeEnum,
 				Default: "sonnet",
 				Options: []string{"sonnet", "opus", "local"},
@@ -126,14 +127,14 @@ func (*Plugin) Manifest() plugin.Manifest {
 			{
 				Key:     "bot_login",
 				Label:   "Review bot login",
-				Help:    "the GitHub login the review App posts its reviews as; a review from anyone else is ignored",
+				Help:    "the GitHub login the review App posts its reviews as (the App's real login, <slug>[bot]); a review from anyone else is ignored",
 				Type:    plugin.TypeString,
 				Default: "jarvis-review-bot[bot]",
 			},
 			{
 				Key:     "fix_driver",
 				Label:   "Fix driver",
-				Help:    "Who fixes a PR after changes are requested: the driver that wrote it, or always the local model.",
+				Help:    "who fixes a PR after changes are requested: same — the driver that wrote the branch (local when no job is found on it), or local — always the local model",
 				Type:    plugin.TypeEnum,
 				Default: "same",
 				Options: []string{"same", "local"},
