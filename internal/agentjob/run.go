@@ -90,7 +90,11 @@ type Runner struct {
 	// Default: peeks it with `jarvis-mq inbox`. Return "" to omit it
 	// (empty inbox or tool missing — mail is durable, nothing is lost).
 	Mailbox func(driver string) string
-	// Tee, if set, also receives the agent's output live (agent.log).
+	// Tee, if set, also receives the agent's raw round output live.
+	// The entry points (jarvis-jobs run / run -auto, behind the agent-run
+	// and agent-cloud units) deliberately leave it nil so the stream stays
+	// out of the service log; the durable copies are transcript.txt and
+	// the live stream below.
 	Tee io.Writer
 	// SignalFile, if non-empty, is polled during job execution. When it
 	// appears (written by the Discord watcher on an incoming user message),

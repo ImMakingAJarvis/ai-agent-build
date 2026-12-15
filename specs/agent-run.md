@@ -160,7 +160,10 @@ policy, like the photo window: the voice service's call session opens it
 
 ## Data
 
-- Log: `~/.local/state/jarvis/agent.log`.
+- Log: `~/.local/state/jarvis/agent.log` — the runner's own `==>` status
+  lines, its stderr and the wrapper's messages. The round's raw output
+  stream is *not* tee'd there (it used to be, and grew the file to ~23 GB);
+  its copies are the job transcript and the live stream below.
 - Last driver: `~/.config/jarvis/driver` — written each round, but NOT
   part of routing since imp-20261214-adb1d2: a job with no spec driver
   takes the `local` default (reason `no-spec-driver`) rather than
@@ -168,7 +171,9 @@ policy, like the photo window: the voice service's call session opens it
 - Per-round routing record in each job's `state.json`: `driver_spec`
   (what the job asked for), `driver_ran` (what the round used) and
   `driver_reason` (why they differ, from the closed set below).
-- Job transcripts: `~/.local/share/jarvis/jobs/<id>/transcript.txt`.
+- Job transcripts: `~/.local/share/jarvis/jobs/<id>/transcript.txt` (the
+  round's full stdout+stderr) and the job's Redis stream
+  (`jarvis:job:<id>`, 5k entries, TTL'd) for the live dashboard view.
 - Job notes (pgq-28): `~/.local/share/jarvis/jobs/<id>/job-notes.md`.
   Every round's closing instructions ask for a `job-notes.md` (exact name,
   at most 40 lines: decisions and why, discoveries a future round needs,
