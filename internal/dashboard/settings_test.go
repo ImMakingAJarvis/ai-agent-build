@@ -406,3 +406,61 @@ func TestSettingsPutUnreadableRegistryIs500(t *testing.T) {
 		t.Fatalf("body = %q", w.Body.String())
 	}
 }
+
+// TestSettingsPutPreservesStoredPlugins: the main settings form never
+// sends "plugins" (the per-plugin switches live on their own page), so a
+// PUT of that form must not wipe the stored plugin config — the handler
+// carries the stored Plugins map into the decoded document before Save.
+// Everything else in the body still updates as before.
+func TestSettingsPutPreservesStoredPlugins(t *testing.T) {
+	s := newTestServer(t)
+	settingsRegistry(t, s)
+
+	st := settings.Default()
+	st.DefaultPlanner = "plan-full"
+	st.DefaultExecutor = "exec-only"
+	off := false
+	st.SetPlugin("echo", &off, map[string]any{"limit": 3.0})
+	on := true
+	st.SetPlugin("photo", &on, nil)
+	if err := settings.Save(s.settingsPath, st); err != nil {
+		t.Fatal(err)
+	}
+
+	// A main-form PUT: no "plugins" key in the body at all.
+	body := `{"default_planner":"plan-full","default_executor":"exec-only",` +
+		`"cloud_executor":"plan-full","planner_effort":"high"}`
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, settingsRequest("PUT", body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+
+	saved, err := settings.Load(s.settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.PlannerEffort != "high" {
+		t.Errorf("planner_effort = %q, want the PUT value %q", saved.PlannerEffort, "high")
+	}
+	if len(saved.Plugins) != 2 {
+		t.Fatalf("stored plugins = %+v, want the two stored entries preserved", saved.Plugins)
+	}
+	if got := saved.Plugins["echo"]; got.Enabled == nil || *got.Enabled || got.Values["limit"] != 3.0 {
+		t.Errorf("plugins[echo] = %+v, want enabled=false limit=3 preserved", got)
+	}
+	if got := saved.Plugins["photo"]; got.Enabled == nil || !*got.Enabled {
+		t.Errorf("plugins[photo] = %+v, want enabled=true preserved", got)
+	}
+
+	// A later GET returns the preserved plugins too.
+	w2 := httptest.NewRecorder()
+	s.routes().ServeHTTP(w2, settingsRequest("GET", ""))
+	var got settings.Settings
+	if err := json.Unmarshal(w2.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Plugins, saved.Plugins) {
+		t.Fatalf("GET after PUT plugins = %+v, want %+v", got.Plugins, saved.Plugins)
+	}
+}
