@@ -34,11 +34,25 @@ const DSNEnv = "JARVIS_TEST_PG_DSN"
 // The schema is dropped when the test ends.
 func New(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool, _ := NewSchema(t)
+	pool, _ := NewFor(t)
+	return pool
+}
+
+// NewFor is New plus the DSN: it returns a pool on a fresh migrated schema
+// and a DSN that opens connections on the same schema. Tests that drive a
+// store which opens its own connection (agentjob's dual mode, through
+// JARVIS_PG_DSN) need the DSN, not just the pool.
+func NewFor(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	dsn := os.Getenv(DSNEnv)
+	if dsn == "" {
+		t.Skipf("%s is not set — run the tests with scripts/test-pg", DSNEnv)
+	}
+	pool, schema := NewSchema(t)
 	if err := jobdb.Migrate(context.Background(), pool); err != nil {
 		t.Fatalf("jobdbtest: migrate: %v", err)
 	}
-	return pool
+	return pool, withSearchPath(dsn, schema)
 }
 
 // NewSchema returns a pool on a fresh, empty, UNMIGRATED schema and the
