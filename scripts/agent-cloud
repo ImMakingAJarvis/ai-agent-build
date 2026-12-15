@@ -145,7 +145,17 @@ worker_loop() {
     if [[ "$(jarvis-jobs fullauto 2>/dev/null || echo off)" != on ]]; then idle "full auto is off" 60; continue; fi
 
     local next job_id job_title d driver_reason driver_spec routing
-    next=$(jarvis-jobs next -lane cloud 2>/dev/null) || { idle "no ready cloud job"; continue; }
+    # Doorbell dispatch (card agent-run-doorbells): `next -wait` drains
+    # the store first — a cloud job ready right now is handed out before
+    # this worker subscribes — then parks on the cloud lane's doorbells
+    # (dispatch.cloud.any and dispatch.cloud.<node>); the jobsd relay
+    # rings one when a job becomes ready, so a wake no longer waits for
+    # the next poll. The 30 s fallback poll lives inside `next`: with the
+    # broker down the same drain runs on a timer, so the queue is never
+    # stranded and a failed round is never the outcome. On a real wake
+    # with nothing left (another worker took it) this falls through to
+    # the idle path below.
+    next=$(jarvis-jobs next -wait -lane cloud 2>/dev/null) || { idle "no ready cloud job"; continue; }
     job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
     # The same resolver agent-run uses (internal/agentjob/driver.go). This
     # loop used to read the spec off `jarvis-jobs show` and then force

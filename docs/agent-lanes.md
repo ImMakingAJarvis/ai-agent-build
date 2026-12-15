@@ -3,6 +3,30 @@
 Audit 2026-11-30 (owner: "a lot of jobs running on Sonnet lately ... why
 isn't the local brain also working on something else at the same time?").
 
+## Lane/pool table (written here once)
+
+The lane/pool mapping the dispatchers rely on — implemented in
+`cmd/jarvis-jobs/lanes.go`, restated in specs/jarvis-jobs.md,
+specs/agent-run.md and specs/agent-cloud.md. A **lane** is what a loop
+asks for (`jarvis-jobs next -lane …`); a **pool** is what a job needs,
+derived from its driver and tags.
+
+| Lane (`-lane`) | Pools it can serve | Affinity | Who runs it |
+|---|---|---|---|
+| `""` (unset) | brain, igpu, cloud | any | agent-run (whole queue; agent-cloud idles) |
+| `local` | brain, igpu | box | agent-run under `AGENT_LANES=split` + its sidecars |
+| `cloud` | cloud | any | agent-cloud workers |
+
+**Doorbell flow** (card agent-run-doorbells): loops block on
+`jarvis-jobs next -wait` — drain the ready set, then park on
+`dispatch.<pool>.<affinity>` (the union of `any`, the lane's default
+affinity, and this node's id). The jobsd relay rings the pool's queue
+when a job becomes ready; the wake is a hint to re-check, never the work
+itself. A 30 s fallback poll runs inside `next`, so a dead broker degrades
+to polling. The round records its lane (`run -lane`) and worker index
+(`run -worker`) on the job state, so `jarvis-jobs list running` names the
+lane each round serves.
+
 ## What the audit found
 
 Numbers are from `jobs.jsonl` and `agent.log` on the box, 2026-11-25 to 11-30,

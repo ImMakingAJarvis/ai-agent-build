@@ -58,7 +58,7 @@ dispatch, so a change applies immediately; lowering it never stops a
 running round, it only means no new round starts until the count is
 under the cap). With the setting above 1 the loop starts sidecar
 subshells (one per extra worker); each polls
-`jarvis-jobs next -lane local` and runs
+`jarvis-jobs next -wait -lane local` and runs
 `jarvis-jobs run <id> -lane local -worker <n>`, so its lane signals land
 in `$JARVIS_CONF/lanes/local-<n>` and the dashboard's Stop button
 targets that one round. Every local round takes a build-slot lease from
@@ -75,6 +75,27 @@ marker and wait for the others to drain.
 - With `AGENT_LANES=split` it takes only local-lane jobs
   (`jarvis-jobs next -lane local`); `agent-cloud` runs sonnet/opus jobs
   beside it (docs/agent-lanes.md). Unset: it takes every job, as before.
+- **Doorbell dispatch (card agent-run-doorbells).** In full auto the
+  loop blocks on `jarvis-jobs next -wait` instead of polling: it drains
+  the ready set, then parks on the lane's doorbell queues
+  (`dispatch.<pool>.<affinity>` — table in specs/jarvis-jobs.md) and
+  wakes as soon as the jobsd relay rings one. The 30 s fallback poll
+  lives inside `next`, so a dead broker degrades to polling, not
+  idling-forever. The supervised path and the sidecar workers poll as
+  before (sidecars use `next -wait -lane local`).
+- **Lane recording.** Every auto round names the lane it runs in on
+  `run -auto`: `-lane local` in split mode; `-lane cloud` when full
+  auto takes a sonnet/opus dispatch while the split is off (the
+  cloud-driver remap — the round is a cloud-lane round even without
+  agent-cloud); no lane otherwise. The workers view
+  (`jarvis-jobs workers`) stays accurate about which loop serves which
+  lane.
+- **Restart discipline.** Never restart this service directly — the
+  loop holds the queue and a running round. Use `agent-run-restart`
+  (deferred until the round ends) so the new script/binary takes over.
+  `scripts/install_agent_run.sh` installs the scripts atomically
+  (temp file in `/usr/local/bin`, chmod to 755, then rename — the
+  final name never exists with the wrong mode).
 - Drivers: `local` (brain), `igpu`, `haiku`, `sonnet`, `opus`, `fable`,
   `superagent`. The loop never picks one itself: every dispatch asks
   `jarvis-jobs driver <id>`, which runs the one resolver
