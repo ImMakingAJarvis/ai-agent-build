@@ -44,6 +44,7 @@ func main() {
 	lockWait := flag.Duration("lock-wait", 30*time.Minute, "how long to wait for another deploy")
 	flag.Parse()
 	ensureGoOnPath()
+	ensureRabbitmqPass()
 
 	if err := mainErr(*tree, *oldC, *newC, *dry, *quiet, *lockWait); err != nil {
 		log.Printf("%v", err)
@@ -72,6 +73,34 @@ func ensureGoOnPath() {
 	for _, d := range goDirs {
 		if fi, err := os.Stat(filepath.Join(d, "go")); err == nil && !fi.IsDir() {
 			os.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+d)
+			return
+		}
+	}
+}
+
+// ensureRabbitmqPass loads RABBITMQ_PASS from ~/.config/jarvis/rabbitmq-pass.env
+// when the variable is not already set. docker-compose.yml interpolates it
+// with `${RABBITMQ_PASS:?…}` (specs/rabbitmq.md), and this binary is started
+// by jarvis-repo-refresh through systemd-run, which inherits no environment —
+// so before this every unattended deploy died at compose interpolation with
+// all image targets failing (2026-12-15: deploy 357c56d..dc1b45b). The file
+// is written 0600 by scripts/jarvis-rabbit-env; a missing file is left to
+// fail loudly at compose with its own actionable message.
+func ensureRabbitmqPass() {
+	if os.Getenv("RABBITMQ_PASS") != "" {
+		return
+	}
+	conf := os.Getenv("JARVIS_CONF")
+	if conf == "" {
+		conf = filepath.Join(os.Getenv("HOME"), ".config", "jarvis")
+	}
+	b, err := os.ReadFile(filepath.Join(conf, "rabbitmq-pass.env"))
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "RABBITMQ_PASS="); ok {
+			os.Setenv("RABBITMQ_PASS", strings.TrimRight(v, "\r"))
 			return
 		}
 	}

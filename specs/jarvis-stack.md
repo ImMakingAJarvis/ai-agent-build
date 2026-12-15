@@ -27,6 +27,11 @@ as a oneshot with `RemainAfterExit=yes`.
 
 - The compose file in the deploy tree `/home/agent/deploy/ai-agent-build` (BOX-11; refreshed on every merge by `jarvis-repo-refresh`, never the agent's working checkout); project name
   `ai-agent-build`.
+- `EnvironmentFile=-/home/agent/.config/jarvis/rabbitmq-pass.env` —
+  docker-compose.yml interpolates `RABBITMQ_PASS` (`:?`); the file is
+  written 0600 by `scripts/jarvis-rabbit-env` (specs/rabbitmq.md). The
+  optional `-` keeps the unit loadable unprovisioned; compose then fails
+  with the `:?` message.
 
 ## Data
 
