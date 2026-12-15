@@ -46,6 +46,23 @@ the Result to it by name through the request's `reply_to` property.
 They are intentionally absent from `definitions.json`: there is one per
 task, in the hundreds — definitions.json carries the shared queues.
 
+The `plugin.*` naming: one durable queue per plugin
+(`internal/queue/pluginq.go`), created on demand by `EnsurePluginQueue`
+with the standard dead-letter args and bound to the `events` exchange on
+every routing-key pattern the plugin's manifest declares
+(`plugin.<id>.<pattern>`), so a slow plugin backs up only its own queue.
+The patterns are re-synced on every start: the host hands back the set it
+bound last time and `EnsurePluginQueue` binds the new ones, unbinds the
+dropped ones and returns them. Deliveries go through `ConsumePlugin`
+(its own prefetch) and share the loop-events delivery budget —
+`applyRetryBudget` in `pluginq.go` is the one retry/dead-letter helper,
+called by both `ConsumePlugin` and `ConsumeLoopEvents`: under
+`MaxAttempts` a failed delivery is republished on the key it arrived on
+with `x-attempts` bumped, at `MaxAttempts` it is rejected without requeue
+and dead-letters. `PublishEventConfirmed` is the confirmed (broker-acked)
+sibling of `EventPublisher.Publish` for the publishers that must not lose
+an event — board posts, agent events, github-bridge.
+
 ## Interfaces
 
 - AMQP 5672, management UI/API 15672, Prometheus 15692, MQTT 1883.

@@ -1,9 +1,12 @@
 package specs
 
 import (
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -11,6 +14,7 @@ import (
 	yaml "go.yaml.in/yaml/v3"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugins"
 )
 
 // repoRoot is the module root (this package lives in <root>/specs).
@@ -135,6 +139,73 @@ func TestEveryCmdHasSpec(t *testing.T) {
 	coverage(t, "cmd package", cmds, claimed)
 }
 
+// TestPluginRegistryCrossCheck is the plugin side of the coverage rule:
+// every plugin the registry (internal/plugins.All()) returns is claimed by
+// exactly one spec, and every `plugins:` front-matter entry names a
+// registered plugin. Importing internal/plugins from the specs test is the
+// legal direction — TestPluginsNeverImportSpecs below proves the reverse
+// (plugins → specs) never happens; a cycle would fail the build anyway.
+func TestPluginRegistryCrossCheck(t *testing.T) {
+	claimed := map[string][]string{}
+	for _, s := range mustAll(t) {
+		for _, p := range s.Plugins {
+			claimed[p] = append(claimed[p], s.Path)
+		}
+	}
+	registered := map[string]bool{}
+	for _, pl := range plugins.All() {
+		id := pl.Manifest().ID
+		registered[id] = true
+		switch by := claimed[id]; len(by) {
+		case 0:
+			t.Errorf("plugin %q is registered (internal/plugins) but has no spec — add specs/plugin-%s.md (see specs/README.md)", id, id)
+		case 1:
+		default:
+			t.Errorf("plugin %q is claimed by %d specs (%v) — exactly one", id, len(by), by)
+		}
+	}
+	for p, by := range claimed {
+		if !registered[p] {
+			t.Errorf("%v claims plugin %q, which internal/plugins.All() does not register — update the spec or the registry", by, p)
+		}
+	}
+}
+
+// TestPluginsNeverImportSpecs guards the import direction the cross-check
+// relies on: the specs package (and its tests) may import internal/plugins,
+// but nothing under internal/plugins may import the specs package — that
+// would be an import cycle. Parsed here so the rule holds even for files
+// the test build never links.
+func TestPluginsNeverImportSpecs(t *testing.T) {
+	const specsImport = "github.com/ImMakingAJarvis/ai-agent-build/specs"
+	root := filepath.Join(repoRoot, "internal", "plugins")
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, im := range f.Imports {
+			p, err := strconv.Unquote(im.Path.Value)
+			if err != nil {
+				continue
+			}
+			if p == specsImport || strings.HasPrefix(p, specsImport+"/") {
+				t.Errorf("%s imports %s — internal/plugins must never depend on the specs package (import cycle)", path, specsImport)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk internal/plugins: %v", err)
+	}
+}
+
 // TestSpecDocsExist: a spec only points at docs that are in the repo.
 func TestSpecDocsExist(t *testing.T) {
 	for _, s := range mustAll(t) {
@@ -211,6 +282,96 @@ func TestCheckRejects(t *testing.T) {
 	}
 	if _, err := Parse("demo.md", []byte(strings.Replace(goodSpec, "name: Demo", "name: Demo\nbogus: 1", 1))); err == nil {
 		t.Error("Parse accepted an unknown front matter field")
+	}
+}
+
+// The plugin kind: exactly one plugins entry, the file is plugin-<id>.md,
+// and depends_on names the host (plugind).
+const goodPluginSpec = `---
+id: plugin-demo
+name: Demo plugin
+summary: a demo plugin
+group: plugins
+kind: plugin
+status: active
+plugins: [demo]
+depends_on:
+  - {to: plugind, why: the host that runs it}
+---
+## Purpose
+p
+## Interfaces
+i
+## Configuration
+c
+## Data
+d
+## Deploy
+d
+## Verify live
+v
+## Failure modes
+f
+`
+
+func TestCheckPluginKind(t *testing.T) {
+	s, err := Parse("plugin-demo.md", []byte(goodPluginSpec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := Check(s); len(errs) != 0 {
+		t.Fatalf("a well-formed plugin spec must pass Check: %v", errs)
+	}
+	cases := map[string]string{
+		"two plugin ids": strings.Replace(goodPluginSpec, "plugins: [demo]", "plugins: [demo, other]", 1),
+		"no plugin id":   strings.Replace(goodPluginSpec, "plugins: [demo]\n", "", 1),
+		"bad plugin id":  strings.Replace(goodPluginSpec, "plugins: [demo]", "plugins: [Demo]", 1),
+		"no plugind dep": strings.Replace(goodPluginSpec, "  - {to: plugind, why: the host that runs it}\n", "", 1),
+	}
+	for name, src := range cases {
+		s, err := Parse("plugin-demo.md", []byte(src))
+		if err != nil {
+			t.Fatalf("%s: parse: %v", name, err)
+		}
+		if len(Check(s)) == 0 {
+			t.Errorf("%s: Check accepted a bad plugin spec", name)
+		}
+	}
+	// The file name must be plugin-<that id>.md: id plugin-other.md
+	// carrying plugins: [demo] fails the plugin rule (the generic id
+	// rule alone would not catch this shape).
+	s, err = Parse("plugin-other.md", []byte(strings.Replace(goodPluginSpec, "id: plugin-demo", "id: plugin-other", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range Check(s) {
+		if strings.Contains(e.Error(), "kind plugin file name must be plugin-demo.md") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("a plugin spec whose file is not plugin-<id>.md must fail Check")
+	}
+}
+
+func TestPluginDoubleClaimFails(t *testing.T) {
+	fsys := fstest.MapFS{
+		"plugin-a.md": {Data: []byte(strings.Replace(goodPluginSpec, "id: plugin-demo", "id: plugin-a", 1))},
+		"plugin-b.md": {Data: []byte(strings.Replace(goodPluginSpec, "id: plugin-demo", "id: plugin-b", 1))},
+	}
+	all, err := Load(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range Validate(all) {
+		if strings.Contains(e.Error(), `plugin "demo" is claimed by both`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("two specs claiming the same plugin id must fail Validate")
 	}
 }
 

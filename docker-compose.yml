@@ -668,6 +668,42 @@ services:
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
       - /home/agent/ai-agent-build/config:/config:ro
 
+  # plugind: the shared plugin host (plg-5, docs/work-board/plugins-plan.md).
+  # One process runs every plugin in internal/plugins, each on queue
+  # plugin.<id>; the switches and values come from the dashboard's
+  # settings.json in the data dir. Port 9120 is NOT published — the
+  # dashboard and the health probes reach it as plugind:9120 on the compose
+  # network.
+  plugind:
+    build:
+      context: .
+      dockerfile: docker/plugind/Dockerfile
+    image: jarvis/plugind:local
+    container_name: jarvis-plugind
+    restart: unless-stopped
+    env_file:
+      - /home/agent/.config/jarvis/agent.env
+      - /home/agent/.config/jarvis/discord.env
+    environment:
+      HOME: /home/agent
+      JARVIS_CONF: /home/agent/.config/jarvis
+      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
+      JARVIS_REDIS: redis://redis:6379
+    volumes:
+      - /home/agent/.config/jarvis:/home/agent/.config/jarvis
+      # settings.json (the plugin switches and values) and the agent job
+      # store a plugin enqueues into.
+      - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      # The model registry, from the DEPLOY TREE and never the working
+      # checkout: model-typed settings validate against it, and a merge
+      # reaches this path within jarvis-repo-refresh's five minutes.
+      - /home/agent/deploy/ai-agent-build/config:/home/agent/deploy/ai-agent-build/config:ro
+    depends_on:
+      rabbitmq:
+        condition: service_started
+      redis:
+        condition: service_started
+
   dashboard:
     build:
       context: .
