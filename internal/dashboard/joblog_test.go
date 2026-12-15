@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -192,6 +193,65 @@ func TestJobLogPages(t *testing.T) {
 			t.Fatalf("expected missing, got %+v", page)
 		}
 	})
+}
+
+// TestJobLogResolvesOldHistoryRecord locks the fix for the jobs.jsonl drift:
+// a job whose only record sits outside the recent tail of jobs.jsonl still
+// resolves. The lookup used to read just the last 500 records (a ~1500-line
+// window), so every older history-only job answered 404 "No job with this ID
+// is on disk" while its record was on disk the whole time.
+func TestJobLogResolvesOldHistoryRecord(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := agentjob.Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	// Oldest first: the record under test, then enough filler to push it past
+	// the recent-tail window any bounded lookup would read.
+	old, _ := json.Marshal(JobRecord{ID: "old-bench", Type: "background", Title: "Old bench run", Status: "completed", Summary: "ran long ago"})
+	buf.Write(append(old, '\n'))
+	for i := 0; i < 1600; i++ {
+		rec, _ := json.Marshal(JobRecord{ID: fmt.Sprintf("filler-%04d", i), Type: "background", Status: "completed"})
+		buf.Write(append(rec, '\n'))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "jobs.jsonl"), buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl, err := template.New("").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{historyPath: filepath.Join(dir, "jobs.jsonl"), tmpl: tmpl}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /jobs/{id}", s.handleJobLog)
+	mux.HandleFunc("GET /html/jobs/{id}", s.handleJobLogHTML)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/jobs/old-bench", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("old history-only job answered %d, want 200: %s", rec.Code, rec.Body.String()[:min(200, len(rec.Body.String()))])
+	}
+	if !strings.Contains(rec.Body.String(), "Old bench run") {
+		t.Errorf("page does not show the history title:\n%s", rec.Body.String()[:min(400, len(rec.Body.String()))])
+	}
+	// The summary is all this job has — the content fragment must render it
+	// instead of the "no log for this job" empty state.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/html/jobs/old-bench", nil))
+	body := rec.Body.String()
+	if !strings.Contains(body, "ran long ago") {
+		t.Errorf("history summary did not render:\n%s", body[:min(400, len(body))])
+	}
+	if strings.Contains(body, "No log for this job") {
+		t.Error("job with a history summary rendered the empty state")
+	}
+	// A genuinely absent id still 404s.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/jobs/no-such-job", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("absent id answered %d, want 404", rec.Code)
+	}
 }
 
 func TestSectionsHaveLogLinks(t *testing.T) {

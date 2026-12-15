@@ -444,17 +444,17 @@ while :; do
     # First line only: the resolved header. A body can carry stale
     # "driver:" lines (jobs created from a pasted `jarvis-jobs show`).
     d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
-    if ! [[ "$d" =~ ^(local|igpu|sonnet|opus|superagent)$ ]]; then
+    if ! [[ "$d" =~ ^(local|igpu|haiku|sonnet|opus|superagent)$ ]]; then
       d=$(cat "$DRIVER" 2>/dev/null | tr -d '[:space:]')
     fi
-    if ! [[ "$d" =~ ^(local|igpu|sonnet|opus|superagent)$ ]]; then
+    if ! [[ "$d" =~ ^(local|igpu|haiku|sonnet|opus|superagent)$ ]]; then
       d=local
     fi
     # Cloud off: a sonnet/opus dispatch (the spec driver, or the last
     # round's driver) runs on the local brain instead. Announce the swap
     # once per job — the start-failure backoff re-enters this branch and
     # must not re-notify on every retry.
-    if cloud_off && [[ "$d" =~ ^(sonnet|opus)$ ]]; then
+    if cloud_off && [[ "$d" =~ ^(haiku|sonnet|opus)$ ]]; then
       if [[ "$job_id" != "$cloud_remapped_job" ]]; then
         notify "Cloud models are off (no-cloud flag): ${job_title} (${job_id}) is specced for the ${d} driver — running on local instead."
         cloud_remapped_job="$job_id"
@@ -602,7 +602,7 @@ $q"); then
       # sonnet but ran on local and stopped its own brain (2026-11-04).
       if [[ -n "$job_id" ]]; then
         specd=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
-        if [[ "$specd" =~ ^(local|igpu|sonnet|opus|superagent)$ && "$specd" != "$d" ]]; then
+        if [[ "$specd" =~ ^(local|igpu|haiku|sonnet|opus|superagent)$ && "$specd" != "$d" ]]; then
           notify "Note: ${job_title} is specced for the $specd driver, but this round runs on $d."
         fi
       fi

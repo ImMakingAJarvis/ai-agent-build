@@ -76,6 +76,51 @@ depends_on:
   undelivered board writes; do not delete it. `dead/` holds writes Plane
   rejected, each with its error; safe to delete once read.
 
+### The two board stores and which one wins
+
+There are two task stores on this box and neither is the source of truth
+for work (the loop's job queue is, ELR-69): the local kanban file store
+above and Plane. `board-migrate` copied the kanban board into Plane
+(2026-10-31, WBD P5) and the old board was to be retired then; it was
+not. Measured 2026-12-14 (`improve-kanban-plane-authority-check`),
+local store vs `111.1.2.222:8088`:
+
+| | local kanban | Plane |
+|---|---|---|
+| items | 133 tasks, 12 epics, 0 comments, 0 subtasks | 475 issues in 38 projects |
+| last write | 2026-11-20 (no write in 24 days) | same day as the measurement |
+| comments | none, ever (`comments/` empty) | 1-2 on the sampled completed items |
+
+- **Status: Plane wins.** Of the 46 kanban tasks that link to a Plane
+  issue (42 by the `migrated-from: old-board task=<uuid>` marker
+  `board-migrate` writes, 4 by exact title), 24 disagree on state and in
+  every case Plane is ahead (`P3: Go plane client package`,
+  `A1: config/models.yaml registry file`, `P5: migrate open items to
+  Plane, retire old board` — Plane `Done`, kanban still `backlog`). The
+  kanban copy stopped being updated the day the loop moved to events.
+- **Titles: the link is by marker, not by title.** 60 further kanban
+  tasks do have a Plane counterpart but under a renamed, prefixed title
+  (`EVB: reviewer flow — …` → `EVB-36 (plan 36): reviewer flow — …`,
+  `Reel: TMDB metadata + artwork cache` → `Reel -5: TMDB metadata +
+  artwork cache`), so a title match misses them. Only 27 tasks have no
+  Plane counterpart at all (Reel P0/Gates, the Queue dashboard 4-list
+  set, the NoBrakes seeds).
+- **Plane grows, the kanban does not.** 429 of Plane's 475 issues have no
+  kanban task: they are `plane-sync`'s `job <id>` items and the items of
+  the per-epic projects created after the migration. The local board is a
+  frozen snapshot, not a mirror.
+
+**Rule:** for a task present in both, Plane's state is the current one
+and the kanban file is stale — do not read status off it, and never write
+a state to it as the record of progress. For a task present only in the
+kanban, the kanban file is the only record, so the store cannot be
+deleted until those are reconciled (proposal `kanban-plane-authority-check`,
+filed 2026-12-14). Readers today: the dashboard `/kanban` page,
+`jarvis-kanban`, the hermes `kanban` builtin, and `internal/nobrakes`
+nightly, which auto-enqueues on the kanban task's `nightly` tag — that
+tag is one of the 27 unreconciled tasks, so retiring the store is not a
+delete.
+
 ## Deploy
 
     go build -o /tmp/jarvis-board ./cmd/jarvis-board && sudo install -m 755 /tmp/jarvis-board /usr/local/bin/jarvis-board

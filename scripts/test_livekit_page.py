@@ -38,6 +38,18 @@ class LiveKitPageTest(unittest.TestCase):
         self.assertIn('a.target = "_blank"', self.html)
         self.assertNotIn("innerHTML = msg", self.html)
 
+    def test_talk_opens_the_voice_window_first(self):
+        # Talk swaps the brain out (engine "brain" -> engine-voice), waits for
+        # state "active", keeps the session alive, and Hang up ends it.
+        html = self.html
+        self.assertIn('"/voice/session/start"', html)
+        self.assertIn('engine: "brain"', html)
+        self.assertIn('s.state === "active"', html)
+        self.assertIn('"/voice/session/touch"', html)
+        self.assertIn('"/voice/session/end"', html)
+        self.assertLess(html.index("await openVoiceWindow()"),
+                        html.index('fetch("/livekit/token'))
+
 
 if __name__ == "__main__":
     unittest.main()

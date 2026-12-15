@@ -22,6 +22,9 @@ Where every change lands as a PR. The agent authenticates as a GitHub App
 ## Configuration
 
 - App credentials on the box (never printed).
+- `internal/ghapp` library: reads `GHAPP_ID` and `GHAPP_ORG` from
+  `<dir>/env`, signs JWTs with `<dir>/key.pem`, caches installation
+  tokens in `<dir>/token.cache` (mode 0600, format: `<unix-exp> <token>`).
 
 ## Data
 

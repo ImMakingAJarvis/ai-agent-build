@@ -212,8 +212,14 @@ func readJobTail(st *agentjob.Store, id string, max int64) (raw, label string, t
 	return string(b), filepath.Base(path), truncated, nil
 }
 
+// historyRecord looks a job up in jobs.jsonl. It searches the whole history
+// file, not just its recent tail: the file keeps every record ever written
+// and is the documented history source, so an old job's link must still
+// resolve — a 500-record window answered "No job with this ID is on disk"
+// for ids that were on disk all along. uniqueRecentJobs reads the full file
+// and caches it for 10s, so this costs nothing when the dashboard is open.
 func (s *Server) historyRecord(id string) (JobRecord, bool) {
-	for _, rec := range s.readRecentJobs(500) {
+	for _, rec := range s.uniqueRecentJobs() {
 		if rec.ID == id {
 			return rec, true
 		}
