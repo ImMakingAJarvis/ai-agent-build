@@ -183,8 +183,30 @@ func chatIdle() bool {
 	return err != nil || strings.TrimSpace(o) == ""
 }
 
+// loadSpecs reads the deploy tree's specs. A tree newer than this binary can
+// carry front-matter fields this build has never seen; failing there aborts
+// the plan before a single binary is built, so the tool could never update
+// itself — on 2026-12-15 every deploy died on "field plugins not found in
+// type specs.Spec" until the binary was installed by hand. Plan leniently
+// instead, and say so loudly: the plan may miss a target the unknown field
+// describes, and the next deploy (with this binary installed) will not.
+func loadSpecs(tree string) ([]specs.Spec, error) {
+	fsys := os.DirFS(filepath.Join(tree, "specs"))
+	all, err := specs.Load(fsys)
+	if err == nil {
+		return all, nil
+	}
+	lenient, lerr := specs.LoadLenient(fsys)
+	if lerr != nil {
+		return nil, err // the strict error names the real problem
+	}
+	log.Printf("WARNING: specs: %v", err)
+	log.Printf("WARNING: planning leniently — this jarvis-deploy-apply does not know every front-matter field in %s/specs; the plan may miss a target", tree)
+	return lenient, nil
+}
+
 func gather(tree, oldC, newC string, files []string, git func(...string) (string, error)) (Input, error) {
-	all, err := specs.Load(os.DirFS(filepath.Join(tree, "specs")))
+	all, err := loadSpecs(tree)
 	if err != nil {
 		return Input{}, fmt.Errorf("specs: %w", err)
 	}

@@ -121,7 +121,18 @@ func All() ([]Spec, error) {
 }
 
 // Load parses every spec file in fsys (top level only).
-func Load(fsys fs.FS) ([]Spec, error) {
+func Load(fsys fs.FS) ([]Spec, error) { return load(fsys, true) }
+
+// LoadLenient is Load without the unknown-front-matter-field check. A tool
+// that rebuilds itself from the tree it reads (jarvis-deploy-apply) cannot
+// abort on a spec format it has never seen: the merge that adds the field is
+// the merge that would update the tool, and planning is what installs it —
+// failing there dead-locks the deploy (2026-12-15: "field plugins not found"
+// stopped every deploy until the binary was installed by hand). Use it as a
+// fallback after Load fails, and say so in the log.
+func LoadLenient(fsys fs.FS) ([]Spec, error) { return load(fsys, false) }
+
+func load(fsys fs.FS, strict bool) ([]Spec, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, err
@@ -137,7 +148,7 @@ func Load(fsys fs.FS) ([]Spec, error) {
 			errs = append(errs, err)
 			continue
 		}
-		s, err := Parse(e.Name(), b)
+		s, err := parseSpec(e.Name(), b, strict)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -149,7 +160,13 @@ func Load(fsys fs.FS) ([]Spec, error) {
 }
 
 // Parse reads one spec: a `---` YAML front matter block, then the body.
-func Parse(name string, b []byte) (Spec, error) {
+func Parse(name string, b []byte) (Spec, error) { return parseSpec(name, b, true) }
+
+// ParseLenient is Parse without the unknown-front-matter-field check (see
+// LoadLenient).
+func ParseLenient(name string, b []byte) (Spec, error) { return parseSpec(name, b, false) }
+
+func parseSpec(name string, b []byte, strict bool) (Spec, error) {
 	b = bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
 	if !bytes.HasPrefix(b, []byte("---\n")) {
 		return Spec{}, fmt.Errorf("%s: no front matter (the file must start with ---)", name)
@@ -161,7 +178,7 @@ func Parse(name string, b []byte) (Spec, error) {
 	}
 	var s Spec
 	dec := yaml.NewDecoder(bytes.NewReader(rest[:end]))
-	dec.KnownFields(true)
+	dec.KnownFields(strict)
 	if err := dec.Decode(&s); err != nil {
 		return Spec{}, fmt.Errorf("%s: front matter: %w", name, err)
 	}
