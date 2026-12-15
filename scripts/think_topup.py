@@ -24,12 +24,18 @@ backlog or repo is a logged no-op, never a failed unit — before the
 PR that ships this file is merged, the timer ticks and does nothing.
 """
 
-import json
 import os
 import re
 import subprocess
 import sys
 from datetime import datetime, timezone
+
+# jobsdb — the one read path for the agent job queue (scripts/jobsdb.py,
+# card jobsdb-python-reader). The top-up used to walk <dataDir>/jobs
+# itself; now it reads through jobsdb so a backend mode switch needs no
+# edit here.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import jobsdb  # noqa: E402
 
 REPO = os.environ.get("JARVIS_REPO_DIR", "/home/agent/ai-agent-build")
 BACKLOG = os.path.join(REPO, "config", "think-backlog.md")
@@ -50,32 +56,31 @@ def log(msg):
     print(f"think-topup: {msg}", flush=True)
 
 
-def job_dir(jid):
-    return os.path.join(DATA_DIR, "jobs", jid)
+def _store_ready():
+    """True once the job store exists. jobsdb raises on a missing store;
+    the original walk treated "no store yet" as "no jobs", so the readers
+    guard on this and come back empty instead of failing."""
+    return os.path.isdir(os.path.join(DATA_DIR, "jobs"))
 
 
 def job_exists(jid):
-    return os.path.isdir(job_dir(jid))
+    try:
+        jobsdb.get_job(jid)
+        return True
+    except jobsdb.JobNotFound:
+        return False
 
 
 def count_active_think():
     """Think-tagged jobs in an active state (the queue's think depth)."""
+    if not _store_ready():
+        return 0
     n = 0
-    jobs = os.path.join(DATA_DIR, "jobs")
-    if not os.path.isdir(jobs):
-        return n
-    for d in os.listdir(jobs):
-        sj = os.path.join(jobs, d, "state.json")
-        jj = os.path.join(jobs, d, "job.json")
-        try:
-            with open(sj) as f:
-                if json.load(f).get("status") not in ACTIVE:
-                    continue
-            with open(jj) as f:
-                if "think" in (json.load(f).get("tags") or []):
-                    n += 1
-        except (OSError, ValueError):
+    for row in jobsdb.list_jobs():
+        if row["status"] not in ACTIVE:
             continue
+        if "think" in (row["spec"].get("tags") or []):
+            n += 1
     return n
 
 

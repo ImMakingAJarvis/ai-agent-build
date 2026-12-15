@@ -44,6 +44,13 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 import uvicorn
 
+# jobsdb — the one read path for the agent job queue (scripts/jobsdb.py,
+# card jobsdb-python-reader). The indexer used to walk <dataDir>/jobs
+# itself; now it lists through jobsdb so the answer does not change when
+# the store's backend mode changes.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import jobsdb  # noqa: E402
+
 log = logging.getLogger("jarvis-memory")
 
 DATA_DIR = os.environ.get("JARVIS_DATA_DIR") or os.path.expanduser("~/.local/share/jarvis")
@@ -386,29 +393,36 @@ def read_capped(path: str, cap: int = FILE_CAP) -> str | None:
 
 
 def index_jobs(store: MemoryStore, embedder: Embedder) -> int:
-    """Job specs, state/summaries and transcripts from the job store."""
-    jobs_dir = os.path.join(DATA_DIR, "jobs")
+    """Job specs, state/summaries and transcripts from the job store.
+
+    Enumerated through jobsdb (the one read path), so a backend mode
+    switch needs no edit here. list_jobs rows are lite (no spec
+    instructions), so each job's full document is read with get_job;
+    transcript.txt / output.txt are job artifacts jobsdb does not carry
+    and are still read from the job directory.
+    """
     n = 0
-    if not os.path.isdir(jobs_dir):
+    try:
+        listed = jobsdb.list_jobs()
+    except jobsdb.JobsDBError as e:
+        log.warning("index_jobs: job store unreadable (%s); skipping", e)
         return 0
-    for job_id in os.listdir(jobs_dir):
-        jdir = os.path.join(jobs_dir, job_id)
-        if not os.path.isdir(jdir):
+    jobs_dir = os.path.join(DATA_DIR, "jobs")
+    for row in listed:
+        job_id = row["id"]
+        try:
+            full = jobsdb.get_job(job_id)
+        except jobsdb.JobNotFound:
             continue
-        spec = read_capped(os.path.join(jdir, "job.json"))
-        if spec:
-            try:
-                meta = json.loads(spec)
-            except json.JSONDecodeError:
-                meta = {}
-            n += store.upsert_doc("jobs", f"{job_id}/job.json", job_id, spec, meta, embedder) or 1
-        state = read_capped(os.path.join(jdir, "state.json"))
-        if state:
-            try:
-                meta = json.loads(state)
-            except json.JSONDecodeError:
-                meta = {}
-            n += store.upsert_doc("jobs", f"{job_id}/state.json", job_id, state, meta, embedder) or 1
+        except jobsdb.JobsDBError as e:
+            log.warning("index_jobs: job %s unreadable (%s); skipping", job_id, e)
+            continue
+        spec = json.dumps(full["spec"], ensure_ascii=False)
+        meta = full["spec"]
+        n += store.upsert_doc("jobs", f"{job_id}/job.json", job_id, spec, meta, embedder) or 1
+        state = json.dumps(full["state"], ensure_ascii=False)
+        n += store.upsert_doc("jobs", f"{job_id}/state.json", job_id, state, meta, embedder) or 1
+        jdir = os.path.join(jobs_dir, job_id)
         for name in ("transcript.txt", "output.txt"):
             text = read_capped(os.path.join(jdir, name))
             if text:

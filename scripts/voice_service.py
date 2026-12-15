@@ -56,8 +56,8 @@ Environment:
                   engine on any failure (card m5-5m)
   RUNTIME_TOKEN_FILE  bearer token file for the runtime (read at call
                   time, never logged)
-  JOBS_DIR        job store scanned for the "worker busy" signal
-                  (default ~/.local/share/jarvis/jobs)
+  JARVIS_DATA_DIR job store root read (via jobsdb) for the "worker busy"
+                  signal (default ~/.local/share/jarvis)
   VOICE_PROMPT    override: path to system prompt file
   TTS_VOICE       override: edge-tts voice (e.g. en-US-EmmaNeural)
   TTS_RATE        override: edge-tts rate (e.g. -10%)
@@ -106,6 +106,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
 import wave
 from datetime import datetime, timedelta, timezone
@@ -123,6 +124,13 @@ from fastapi.responses import Response, JSONResponse, HTMLResponse
 from fastapi.security import HTTPBasic
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+# jobsdb — the one read path for the agent job queue (scripts/jobsdb.py,
+# card jobsdb-python-reader). The worker-busy signal used to scan
+# <dataDir>/jobs/*/state.json by hand; now it lists through jobsdb so a
+# backend mode switch needs no edit here.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import jobsdb  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Config
@@ -171,9 +179,6 @@ ENGINE_AUTH_TOKEN = _load_engine_auth()
 def _auth_headers():
     # llama.cpp engines (iGPU fallback, rollback brain) ignore the header.
     return {"Authorization": f"Bearer {ENGINE_AUTH_TOKEN}"} if ENGINE_AUTH_TOKEN else {}
-JOBS_DIR = os.getenv(
-    "JOBS_DIR", os.path.expanduser("~/.local/share/jarvis/jobs")
-)
 WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
 LISTEN_PORT = int(os.getenv("LISTEN_PORT", "8100"))
 VOICE_USER = os.getenv("VOICE_USER", "")
@@ -669,9 +674,9 @@ SCHEDULE_CLAIM_RE = re.compile(
 # Worker-busy fallback routing
 # ---------------------------------------------------------------------------
 # The job store is the "is the worker deep in work" signal: agent-run marks
-# a job's state.json status "running" for the whole round. Scanning a few
-# hundred tiny files is cheap, so results are cached briefly instead of
-# polled per request.
+# a job's state status "running" for the whole round. Read through jobsdb
+# (the one read path), so a backend mode switch needs no edit here; the
+# result is cached briefly instead of polled per request.
 _worker_busy_cache = {"at": 0.0, "val": False}
 WORKER_BUSY_TTL = 5.0
 _fallback_up_cache = {"at": 0.0, "val": False}
@@ -681,26 +686,18 @@ BRAIN_UP_TTL = 15.0
 _last_route = {"key": None}
 
 
-def _scan_worker_busy(jobs_dir: str) -> bool:
+def _scan_worker_busy() -> bool:
     """True if any job in the store has state status == "running"."""
     try:
-        entries = os.listdir(jobs_dir)
-    except OSError:
+        return bool(jobsdb.list_jobs(state="running"))
+    except jobsdb.JobsDBError:
         return False
-    for name in entries:
-        try:
-            with open(os.path.join(jobs_dir, name, "state.json")) as f:
-                if json.load(f).get("status") == "running":
-                    return True
-        except (OSError, json.JSONDecodeError):
-            continue
-    return False
 
 
 async def worker_busy() -> bool:
     now = time.monotonic()
     if now - _worker_busy_cache["at"] > WORKER_BUSY_TTL:
-        val = await asyncio.to_thread(_scan_worker_busy, JOBS_DIR)
+        val = await asyncio.to_thread(_scan_worker_busy)
         _worker_busy_cache.update(at=now, val=val)
     return _worker_busy_cache["val"]
 

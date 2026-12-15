@@ -21,11 +21,17 @@ notes/ideas/ lives), JARVIS_DATA_DIR (job store), THINK_DIGEST_STATE
 """
 
 import glob
-import json
 import os
 import subprocess
 import sys
 import time
+
+# jobsdb — the one read path for the agent job queue (scripts/jobsdb.py,
+# card jobsdb-python-reader). The digest used to walk <dataDir>/jobs
+# itself; now it reads through jobsdb so a backend mode switch needs no
+# edit here.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import jobsdb  # noqa: E402
 
 REPO = os.environ.get("JARVIS_REPO_DIR", "/home/agent/ai-agent-build")
 IDEAS = os.path.join(REPO, "notes", "ideas")
@@ -72,27 +78,40 @@ def first_heading(path):
     return ""
 
 
+def _rfc3339_to_epoch(s):
+    """An RFC3339 timestamp (jobsdb's updated_at) as an epoch float;
+    None when it is empty or unparseable."""
+    if not s:
+        return None
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def think_results_since(marker):
-    """(done, failed) counts for think- jobs whose state.json changed after marker."""
+    """(done, failed) counts for think- jobs whose state changed after marker."""
     done = failed = 0
-    jobs = os.path.join(DATA_DIR, "jobs")
-    if not os.path.isdir(jobs):
+    # jobsdb raises on a missing store; the original walk treated "no
+    # store yet" as "no results", so guard on the store's existence.
+    if not os.path.isdir(os.path.join(DATA_DIR, "jobs")):
         return done, failed
-    for d in os.listdir(jobs):
-        if not d.startswith("think-"):
+    try:
+        rows = jobsdb.list_jobs()
+    except jobsdb.JobsDBError:
+        return done, failed
+    for row in rows:
+        if not row["id"].startswith("think-"):
             continue
-        sj = os.path.join(jobs, d, "state.json")
-        try:
-            if os.path.getmtime(sj) <= marker:
-                continue
-            with open(sj) as f:
-                st = json.load(f).get("status")
-            if st == "done":
-                done += 1
-            elif st == "failed":
-                failed += 1
-        except (OSError, ValueError):
+        ts = _rfc3339_to_epoch(row["updated_at"])
+        if ts is None or ts <= marker:
             continue
+        st = row["status"]
+        if st == "done":
+            done += 1
+        elif st == "failed":
+            failed += 1
     return done, failed
 
 

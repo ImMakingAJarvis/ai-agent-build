@@ -33,12 +33,18 @@ Runs as a oneshot from the jarvis-improve-topup timer (15 min). A missing
 backlog or store is a logged no-op, never a failed unit.
 """
 
-import json
 import os
 import re
 import subprocess
 import sys
 from datetime import datetime, timezone
+
+# jobsdb — the one read path for the agent job queue (scripts/jobsdb.py,
+# card jobsdb-python-reader). The top-up used to walk <dataDir>/jobs
+# itself; now it reads through jobsdb so a backend mode switch needs no
+# edit here.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import jobsdb  # noqa: E402
 
 REPO = os.environ.get("JARVIS_REPO_DIR", "/home/agent/ai-agent-build")
 BACKLOG = os.path.join(REPO, "config", "improve-backlog.md")
@@ -54,32 +60,31 @@ def log(msg):
     print(f"improve-topup: {msg}", flush=True)
 
 
-def job_dir(jid):
-    return os.path.join(DATA_DIR, "jobs", jid)
+def _store_ready():
+    """True once the job store exists. jobsdb raises on a missing store;
+    the original walk treated "no store yet" as "no jobs", so the readers
+    guard on this and come back empty instead of failing."""
+    return os.path.isdir(os.path.join(DATA_DIR, "jobs"))
 
 
 def job_exists(jid):
-    return os.path.isdir(job_dir(jid))
+    try:
+        jobsdb.get_job(jid)
+        return True
+    except jobsdb.JobNotFound:
+        return False
 
 
 def count_active_improve():
     """Improve-tagged jobs in an active state (the queue's improve depth)."""
+    if not _store_ready():
+        return 0
     n = 0
-    jobs = os.path.join(DATA_DIR, "jobs")
-    if not os.path.isdir(jobs):
-        return n
-    for d in os.listdir(jobs):
-        sj = os.path.join(jobs, d, "state.json")
-        jj = os.path.join(jobs, d, "job.json")
-        try:
-            with open(sj) as f:
-                if json.load(f).get("status") not in ACTIVE:
-                    continue
-            with open(jj) as f:
-                if "improve" in (json.load(f).get("tags") or []):
-                    n += 1
-        except (OSError, ValueError):
+    for row in jobsdb.list_jobs():
+        if row["status"] not in ACTIVE:
             continue
+        if "improve" in (row["spec"].get("tags") or []):
+            n += 1
     return n
 
 
@@ -109,28 +114,23 @@ def backlog_entries():
 
 def active_refill_exists():
     """True while an improve-refill-* job is in an active state."""
-    jobs = os.path.join(DATA_DIR, "jobs")
-    if not os.path.isdir(jobs):
+    if not _store_ready():
         return False
-    for d in os.listdir(jobs):
-        if not d.startswith("improve-refill-"):
+    for row in jobsdb.list_jobs():
+        if not row["id"].startswith("improve-refill-"):
             continue
-        try:
-            with open(os.path.join(jobs, d, "state.json")) as f:
-                if json.load(f).get("status") in ACTIVE:
-                    return True
-        except (OSError, ValueError):
-            continue
+        if row["status"] in ACTIVE:
+            return True
     return False
 
 
 def next_refill_id():
     """improve-refill-<YYYYMMDD>-<n>; n counts existing refills of the day."""
     day = datetime.now(timezone.utc).strftime("%Y%m%d")
-    jobs = os.path.join(DATA_DIR, "jobs")
     n = 0
-    if os.path.isdir(jobs):
-        n = len([d for d in os.listdir(jobs) if d.startswith(f"improve-refill-{day}")])
+    if _store_ready():
+        n = sum(1 for row in jobsdb.list_jobs()
+                if row["id"].startswith(f"improve-refill-{day}"))
     return f"improve-refill-{day}-{n + 1}"
 
 
