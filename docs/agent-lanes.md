@@ -179,3 +179,49 @@ Problems found (not fixed in this card):
    cloud round runs (`jarvis-jobs workers` shows them).
 4. `AGENT_LANES=split` stays on in `agent.env`; `agent-run` picks it up when
    the deferred restart fires.
+
+## Live check — jobs-DB dispatch (pgq-20, 2026-12-15)
+
+Run against the live `jarvis` Postgres with the pgq stack built from the
+pgq-18 branch tip (`dbd0381`, cards pgq-9…pgq-18; pgq-19 loopd not in it),
+backend mode `db` set only for the check (`~/.local/share/jarvis/settings/
+jobs_backend.json`; the deployed main `jarvis-jobs` does not read it, so the
+live stack stayed in files mode throughout). Test pool `pgqtest`
+(`-driver pgqtest`), standalone `jobsd` on :9113, jobs `pgq-live-1`/`pgq-live-2`,
+both skipped afterwards. No round ran, no paid model was called.
+
+| Check | Result |
+|---|---|
+| 1. Doorbell latency | **FAIL as shipped; PASS once the missing queue is declared by hand.** Waiter (`next -pool pgqtest -wait 120s`) never printed: it 404'd on `dispatch.pgqtest.any` and then never polled (finding 1+2). After manually declaring that queue and binding `pgqtest.#`: ingest 15:13:47.038 → waiter printed `pgq-live-2` 15:13:47.073 — **~34 ms** (< 2 s), ledger `ingested` → `dispatched` (+33 ms, jobsd relay), clean stderr. |
+| 2. Lease expiry | **PASS.** `db claim-as box/pgqtest/1 pgq-live-1` (lease 180 s); jobsd's reaper returned it to ready 14 s after expiry (lease_until 15:11:56 → `lease_expired` 15:12:10), ledger shows `lease_expired` then `dispatched` (reason `lease_expired`, plus a `slot_freed` doorbell). |
+| 3. Broker down | **FAIL.** stderr was right (`dispatch: broker unavailable (… 403 …), polling every 30s`), but after `requeue` at 07:12:28 the job was never printed: exit 1 at the 60 s deadline. The error path sleeps and re-waits instead of polling the table (finding 2). |
+| 4. Real traffic (ready→claimed median) | **NOT VERIFIED.** The live stack is in files mode and pgq-16 (Postgres becomes the truth) has no PR — there is no day of db-mode traffic to measure. Re-run this check after pgq-16. |
+
+Findings (all in unmerged PRs; nothing fixed here):
+
+1. **`dispatch.<pool>.any` is never declared.** jobsd (pgq-17, #627) declares a
+   queue only for a routing key that appears in `job_outbox`, and those keys are
+   `<pool>.<affinity>` (e.g. `pgqtest.box`). Workers (pgq-18, #632) consume
+   `dispatch.<pool>.any` **and** `dispatch.<pool>.<node>`. `WaitDoorbell`
+   (`internal/queue/dispatch.go`) aborts the whole wait on the first 404, so one
+   missing queue blinds the picker even when the hint it needs is sitting in
+   `dispatch.pgqtest.box` (observed: messages queued, never consumed).
+2. **The broker-down fallback does not poll.** `cmd/jarvis-jobs/wait.go` warns
+   once, sleeps 30 s, and `continue`s back to `Wait` — `pick()` is never called
+   on the error path, contradicting the file's own comment and this doc's
+   "a dead RabbitMQ costs latency, not work". During any broker outage no ready
+   job is ever dispatched (test 3 above).
+3. **Migration gap:** `jarvis_app`/`jarvis_worker` had no SELECT on
+   `schema_migrations`, so jobsd died at start with
+   `permission denied for table schema_migrations` even though it only reads the
+   schema version. Fixed on the live DB by the owner
+   (`GRANT SELECT ON schema_migrations TO jarvis_app, jarvis_worker`); the
+   migration should carry the grant so pgq-16 does not hit it.
+4. Minor: jobsd declares queues lazily (first relay for a key), so a waiter
+   started before the first job ever 404s once — with finding 2 fixed that is
+   just the documented one-line stderr message, but declaring `.any` at jobsd
+   startup would remove the race.
+
+Cleanup: both jobs skipped, mode file removed (back to files default), jobsd
+stopped, `dispatch.pgqtest.*` queues deleted. The `pgq-live-*` ledger rows stay
+in the DB (purge is pgq-21, unmerged).
