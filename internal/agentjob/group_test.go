@@ -31,15 +31,18 @@ func TestGroupDerivation(t *testing.T) {
 	}
 }
 
-// writeServed stamps settings/served.json directly, so the round-robin
-// clock is distinct even when the whole test runs inside one second.
+// writeServed stamps the round-robin clock, so it is distinct even when
+// the whole test runs inside one second. It goes through the settings seam
+// (putSetting), not the file alone: in db mode store_settings is the truth
+// and ServedTimes never sees a file-only stamp; in files mode putSetting
+// writes the same bytes the file stamp did.
 func writeServed(t *testing.T, s *Store, served map[string]time.Time) {
 	t.Helper()
 	raw := map[string]string{}
 	for g, ts := range served {
 		raw[g] = ts.UTC().Format(time.RFC3339)
 	}
-	if err := s.writeSettings(s.servedPath(), raw); err != nil {
+	if err := s.putSetting(settingServed, raw); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -120,8 +123,10 @@ func TestPickSkipsGroupAtCap(t *testing.T) {
 	if err != nil || j == nil || j.ID != "b-1" {
 		t.Fatalf("cap 1: want b-1, got %v (err %v)", j, err)
 	}
-	// An invalid cap file falls back to the default, never wedges.
-	if err := os.WriteFile(s.perEpicPath(), []byte("0"), 0o644); err != nil {
+	// An invalid cap falls back to the default, never wedges. Through the
+	// settings seam so the db modes corrupt store_settings too — a file-only
+	// stamp changes nothing they read.
+	if err := s.putSetting(settingPerEpicParallel, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.PerEpicParallel(); got != DefaultPerEpicParallel {

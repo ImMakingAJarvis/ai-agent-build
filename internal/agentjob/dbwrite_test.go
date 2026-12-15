@@ -261,13 +261,15 @@ func TestDualFilesAndSettingsMirror(t *testing.T) {
 // write still succeeds and one line lands in jobdb-errors.log — the mirror
 // is never the caller's problem.
 func TestDualBadDSNKeepsFiles(t *testing.T) {
+	// The mode env is set BEFORE Open: the suite may run with a global
+	// JARVIS_JOBS_BACKEND=db, and this test asserts dual behaviour.
+	t.Setenv("JARVIS_JOBS_BACKEND", ModeDual)
+	t.Setenv("JARVIS_PG_DSN", "postgres://nobody@127.0.0.1:1/nodb?sslmode=disable&connect_timeout=2")
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	defer s.Close()
-	t.Setenv("JARVIS_JOBS_BACKEND", ModeDual)
-	t.Setenv("JARVIS_PG_DSN", "postgres://nobody@127.0.0.1:1/nodb?sslmode=disable&connect_timeout=2")
 
 	added, err := s.Ingest(Spec{ID: "pgq9-bad", Title: "bad dsn"})
 	if err != nil || !added {
@@ -293,15 +295,18 @@ func TestDualBadDSNKeepsFiles(t *testing.T) {
 // TestDualModeSelection: the mode is the env, else the setting, else files;
 // a mode the store does not know answers as files and never connects.
 func TestDualModeSelection(t *testing.T) {
+	// Env cleared BEFORE Open: the suite may run with a global
+	// JARVIS_JOBS_BACKEND=db, and this test asserts the files default.
+	t.Setenv("JARVIS_JOBS_BACKEND", "")
+	t.Setenv("JARVIS_PG_DSN", "postgres://nobody@127.0.0.1:1/nodb?sslmode=disable&connect_timeout=1")
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	defer s.Close()
-	// SetMode in a store that just became dual mirrors the setting — point
-	// the mirror at a dead endpoint so the test never touches a live
-	// database (the failure is logged to the temp store, harmlessly).
-	t.Setenv("JARVIS_PG_DSN", "postgres://nobody@127.0.0.1:1/nodb?sslmode=disable&connect_timeout=1")
+	// SetMode in a store that just became dual mirrors the setting — the
+	// mirror points at the dead endpoint above, so the test never touches a
+	// live database (the failure is logged to the temp store, harmlessly).
 	if got := s.Mode(); got != ModeFiles {
 		t.Errorf("default mode = %q, want files", got)
 	}
@@ -312,8 +317,13 @@ func TestDualModeSelection(t *testing.T) {
 	if got := s.Mode(); got != ModeDual {
 		t.Errorf("setting mode = %q, want dual", got)
 	}
-	if err := s.SetMode("db"); err == nil {
-		t.Error("mode db accepted, want refusal before pgq-13")
+	// db became settable with the read path (card pgq-13); dbonly is the
+	// mode still refused (pgq-22 owns the write stop).
+	if err := s.SetMode(ModeDB); err != nil {
+		t.Errorf("set db: %v", err)
+	}
+	if err := s.SetMode(ModeDBOnly); err == nil {
+		t.Error("mode dbonly accepted, want refusal before pgq-22")
 	}
 	if err := s.SetMode("nonsense"); err == nil {
 		t.Error("unknown mode accepted")

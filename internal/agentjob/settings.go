@@ -7,12 +7,15 @@
 package agentjob
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"syscall"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
 )
 
 // settingCloudWorkers is the number of parallel cloud-lane workers (1..6).
@@ -67,7 +70,43 @@ func (s *Store) withSettingsLock(fn func() error) error {
 // getSetting reads one setting's raw JSON bytes. A missing setting answers
 // (nil, nil) — the caller applies its default. Lock-free by design (atomic
 // renames mean no torn read); the lock exists for the cycles.
+//
+// The db modes read the setting from store_settings (card pgq-13): the
+// database is the truth and the file is the mirror putSetting/updateSetting
+// keep beside it. files and dual keep reading the file.
 func (s *Store) getSetting(name string) ([]byte, error) {
+	if s.readsDB() {
+		return s.getSettingDB(name)
+	}
+	return s.settingRaw(name)
+}
+
+// getSettingDB reads one setting from store_settings. A missing row
+// answers (nil, nil), the same as a missing file.
+func (s *Store) getSettingDB(name string) ([]byte, error) {
+	pool, err := s.db()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dbReadTimeout)
+	defer cancel()
+	v, err := jobdb.GetSetting(ctx, pool, name)
+	if err != nil {
+		return nil, err
+	}
+	if v == "" {
+		return nil, nil
+	}
+	return []byte(v), nil
+}
+
+// settingRaw reads one setting from its file only — the mode bootstrap
+// needs it: Mode() resolves jobs_backend through this, never through
+// getSetting, because getSetting routes to the database according to the
+// mode and resolving the mode through it would recurse. In db mode the
+// file mirror carries jobs_backend too (putSetting writes both), so the
+// answer is the same either way.
+func (s *Store) settingRaw(name string) ([]byte, error) {
 	b, err := os.ReadFile(s.settingPath(name))
 	if err != nil {
 		if os.IsNotExist(err) {

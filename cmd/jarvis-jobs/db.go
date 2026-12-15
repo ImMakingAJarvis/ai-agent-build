@@ -39,8 +39,12 @@ const dbUsage = `usage: jarvis-jobs db <subcommand>
             jarvis-jobs db mode            print (files by default)
             jarvis-jobs db mode dual       files stay the truth, every
                                            write mirrors into Postgres
+            jarvis-jobs db mode db         Postgres is the truth: reads and
+                                           the write transaction live in the
+                                           database, every committed write is
+                                           mirrored back to the files
             jarvis-jobs db mode files      stop mirroring
-            (db and dbonly: not available before pgq-13/pgq-22)
+            (dbonly: not available before pgq-22)
 `
 
 // dbCmd dispatches "jarvis-jobs db ...". It returns an exit code instead
@@ -66,11 +70,11 @@ func dbCmd(args []string) int {
 	}
 }
 
-// dbMode is "jarvis-jobs db mode [files|dual]": with no argument it prints
-// the current mode; with one it sets it (agentjob.Store.SetMode, through
-// the settings seam — a dual-mode store mirrors the setting too) and tells
-// the owner what the change needs to take effect. db and dbonly are the
-// modes the store does not serve yet, and say so.
+// dbMode is "jarvis-jobs db mode [files|dual|db]": with no argument it
+// prints the current mode; with one it sets it (agentjob.Store.SetMode,
+// through the settings seam — a db-aware store mirrors the setting too)
+// and tells the owner what the change needs to take effect. dbonly is the
+// mode the store does not serve yet, and says so.
 func dbMode(args []string) int {
 	cur := jobsBackend()
 	if len(args) == 0 {
@@ -83,12 +87,12 @@ func dbMode(args []string) int {
 	}
 	want := args[0]
 	switch want {
-	case agentjob.ModeDB, agentjob.ModeDBOnly:
+	case agentjob.ModeDBOnly:
 		fmt.Printf("mode %s: %s\n", want, agentjob.ErrModeNotAvailable)
 		return 2
-	case agentjob.ModeFiles, agentjob.ModeDual:
+	case agentjob.ModeFiles, agentjob.ModeDual, agentjob.ModeDB:
 	default:
-		fmt.Fprintf(os.Stderr, "jarvis-jobs db mode: unknown mode %q (files|dual)\n", want)
+		fmt.Fprintf(os.Stderr, "jarvis-jobs db mode: unknown mode %q (files|dual|db)\n", want)
 		return 2
 	}
 	if want == cur {
@@ -104,6 +108,10 @@ func dbMode(args []string) int {
 		die("%v", err)
 	}
 	fmt.Printf("backend mode %s -> %s\n", cur, want)
+	if want == agentjob.ModeDB {
+		fmt.Println("the database is now the truth: reads and writes go through")
+		fmt.Println("Postgres, and every committed write is mirrored back to the files.")
+	}
 	fmt.Println("now run: scripts/jarvis-infra-restart postgres")
 	return 0
 }

@@ -47,3 +47,33 @@ func GetFile(ctx context.Context, q Querier, jobID, name string) ([]byte, error)
 	}
 	return body, nil
 }
+
+// FileRow is one coordination file of a job, as ListFiles returns it.
+type FileRow struct {
+	Name string
+	Body []byte
+}
+
+// ListFiles returns every coordination file of a job, ordered by name. The
+// db-mode mirror (card pgq-13) writes them back to the store's files after
+// a committed transaction; a job with none answers an empty slice.
+func ListFiles(ctx context.Context, q Querier, jobID string) ([]FileRow, error) {
+	rows, err := q.Query(ctx,
+		`SELECT name, body FROM job_files WHERE job_id = $1 ORDER BY name`, jobID)
+	if err != nil {
+		return nil, fmt.Errorf("jobdb: list files of job %s: %w", jobID, err)
+	}
+	defer rows.Close()
+	var out []FileRow
+	for rows.Next() {
+		var f FileRow
+		if err := rows.Scan(&f.Name, &f.Body); err != nil {
+			return nil, fmt.Errorf("jobdb: list files of job %s: %w", jobID, err)
+		}
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("jobdb: list files of job %s: %w", jobID, err)
+	}
+	return out, nil
+}

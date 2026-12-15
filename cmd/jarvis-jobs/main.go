@@ -95,6 +95,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -117,9 +118,17 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|db migrate|db status")
+		die("usage: jarvis-jobs version|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|db migrate|db status")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
+	if cmd == "version" {
+		// The build stamp (card pgq-13): which revision and when this
+		// binary was built — "is the running binary the new one" without
+		// guessing. Dispatched before the store opens: versioning the
+		// store must not require the store.
+		cmdVersion(os.Stdout)
+		return
+	}
 	if cmd == "db" {
 		// The db subcommands talk to PostgreSQL only. They are dispatched
 		// before the file store is opened: a store that will not open must
@@ -171,29 +180,9 @@ func main() {
 		// empty line when the photo batch is empty.
 		fmt.Println(strings.Join(ids, ","))
 	case "show":
-		if len(args) != 1 {
-			die("show <id>")
-		}
-		j, err := store.Get(args[0])
-		if err != nil {
+		if err := cmdShow(store, args, os.Stdout); err != nil {
 			die("%v", err)
 		}
-		tags := ""
-		if len(j.Tags) > 0 {
-			tags = fmt.Sprintf("\ntags: %s", strings.Join(j.Tags, ", "))
-		}
-		// The driver the loop should run this job on: the job's own spec
-		// driver when it names a valid one (e.g. a sonnet-gated job), the
-		// default "local" otherwise. The agent-run full-auto branch reads
-		// this line (see `fullauto` above).
-		driver := j.Driver
-		switch driver {
-		case "local", "igpu", "haiku", "sonnet", "opus", "superagent":
-		default:
-			driver = "local"
-		}
-		fmt.Printf("%s — %s\nstatus: %s\nclass: %s\ndriver: %s\neffort: %s%s\n\n%s\n", j.ID, j.Title, j.Status,
-			agentjob.EffectiveClass(j.Class, j.Source), driver, queue.CanonicalEffort(j.ReasoningEffort, "coding"), tags, j.Instructions)
 	case "pause":
 		if len(args) != 1 {
 			die("pause <id>")
@@ -1429,6 +1418,45 @@ func stopJob(store *agentjob.Store, id string) error {
 	return nil
 }
 
+// cmdShow prints one job: with -json the whole Job document as JSON — the
+// machine-readable show the dashboards and scripts read instead of scraping
+// the human lines (card pgq-13); otherwise the human lines: id, title,
+// status, class, driver, effort, tags, instructions.
+func cmdShow(store *agentjob.Store, args []string, w io.Writer) error {
+	showFS := flag.NewFlagSet("show", flag.ContinueOnError)
+	showJSON := showFS.Bool("json", false, "print the whole job document as JSON")
+	if err := showFS.Parse(args); err != nil {
+		return err
+	}
+	if showFS.NArg() != 1 {
+		return fmt.Errorf("show [-json] <id>")
+	}
+	j, err := store.Get(showFS.Arg(0))
+	if err != nil {
+		return err
+	}
+	if *showJSON {
+		return json.NewEncoder(w).Encode(j)
+	}
+	tags := ""
+	if len(j.Tags) > 0 {
+		tags = fmt.Sprintf("\ntags: %s", strings.Join(j.Tags, ", "))
+	}
+	// The driver the loop should run this job on: the job's own spec
+	// driver when it names a valid one (e.g. a sonnet-gated job), the
+	// default "local" otherwise. The agent-run full-auto branch reads
+	// this line (see `fullauto` above).
+	driver := j.Driver
+	switch driver {
+	case "local", "igpu", "haiku", "sonnet", "opus", "superagent":
+	default:
+		driver = "local"
+	}
+	fmt.Fprintf(w, "%s — %s\nstatus: %s\nclass: %s\ndriver: %s\neffort: %s%s\n\n%s\n", j.ID, j.Title, j.Status,
+		agentjob.EffectiveClass(j.Class, j.Source), driver, queue.CanonicalEffort(j.ReasoningEffort, "coding"), tags, j.Instructions)
+	return nil
+}
+
 // cmdList prints all jobs in queue order, optionally filtered to one status
 // (e.g. `jarvis-jobs list failed`) and/or one owner (`-owner nathan`, mu-3).
 // Rows are "<status> <id> <owner> <title> <pr-url>" — scripts that read the
@@ -1439,6 +1467,7 @@ func stopJob(store *agentjob.Store, id string) error {
 func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	ownerFilter := fs.String("owner", "", "only jobs owned by this user")
+	asJSON := fs.Bool("json", false, "print one Job document per line as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1456,6 +1485,25 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	var filter string
 	if rest := fs.Args(); len(rest) > 0 {
 		filter = rest[0]
+	}
+	if *asJSON {
+		// One Job per line, in List order, the status and owner filters
+		// applying as they do to the human rows (card pgq-13). The status
+		// tally line is human furniture and does not ride along: a JSON
+		// line is a whole document or nothing.
+		enc := json.NewEncoder(w)
+		for _, j := range jobs {
+			if filter != "" && j.Status != filter {
+				continue
+			}
+			if *ownerFilter != "" && j.Owner != *ownerFilter {
+				continue
+			}
+			if err := enc.Encode(j); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	counts := map[string]int{}
 	depBlocked := 0
@@ -1630,6 +1678,27 @@ func hasTag(tags []string, tag string) bool {
 		}
 	}
 	return false
+}
+
+// cmdVersion prints the build stamp (card pgq-13): the revision and time
+// the binary was built from, as the linker recorded them (debug.BuildInfo,
+// -buildvcs). A binary built outside a VCS checkout answers "unknown" for
+// both — the stamp proves the build, it is not a substitute for one.
+func cmdVersion(w io.Writer) {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		die("no build info")
+	}
+	rev, when := "unknown", "unknown"
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.time":
+			when = s.Value
+		}
+	}
+	fmt.Fprintf(w, "jarvis-jobs %s\nrevision: %s\ntime: %s\n", bi.Main.Version, rev, when)
 }
 
 // defaultOwner is the owner a job gets when `add -owner` is not passed:
