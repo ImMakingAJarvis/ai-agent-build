@@ -192,3 +192,4 @@ internal/jobdb/schema_test.go:users
 internal/jobops/jobops.go:users
 internal/jobops/jobops_test.go:users
 internal/jobops/rules.go:users
+internal/plugins/reviewbot/reviewbot_test.go:users
