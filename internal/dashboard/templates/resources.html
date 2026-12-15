@@ -1,0 +1,315 @@
+{{ define "resources.html" }}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS Resources</title>
+<style>
+  :root { --bg:#0d1117; --fg:#c9d1d9; --muted:#8b949e; --border:#30363d; --green:#3fb950; --red:#f85149; --yellow:#d29922; --blue:#58a6ff; --card:#161b22; --track:#21262d; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; background: var(--bg); color: var(--fg); }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 1.2rem; margin-bottom: 4px; }
+  .sub { color: var(--muted); font-size: 0.85rem; margin-bottom: 8px; }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .errline { color: var(--muted); font-size: 0.8rem; margin: 6px 0; }
+  .banner { border: 1px solid var(--yellow); color: var(--yellow); background: rgba(210,153,34,0.08);
+            border-radius: 8px; padding: 8px 12px; margin-top: 10px; font-size: 0.85rem; }
+  .stale { color: var(--yellow); font-size: 0.75rem; margin-left: 6px; }
+  .legend { color: var(--muted); font-size: 0.75rem; margin: 10px 0 4px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .legend .cdot { margin-right: 4px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-top: 12px; }
+  .card h2 { font-size: 0.95rem; display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
+  .dot.on { background: var(--green); }
+  .dot.off { background: #6e7681; }
+  .bucket { margin-top: 12px; }
+  .bucket-head { display: flex; justify-content: space-between; gap: 10px; font-size: 0.82rem; margin-bottom: 4px; }
+  .bucket-head .used { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; }
+  .bar { position: relative; display: flex; height: 28px; border-radius: 14px; background: var(--track);
+         border: 1px solid var(--border); overflow: hidden; }
+  .seg { flex: 0 0 auto; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .seg-label { font-size: 0.7rem; font-weight: 600; color: #0d1117; white-space: nowrap; padding: 0 6px; }
+  .seg.kind-untracked .seg-label { color: #c9d1d9; }
+  .seg.queued { background: transparent; border: 1px dashed #8b949e; }
+  .seg.queued .seg-label { color: var(--muted); }
+  .tick { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; opacity: 0.9; z-index: 2; }
+  .slices { margin-top: 6px; font-size: 0.75rem; color: var(--muted); }
+  .sl { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; padding: 1px 0; }
+  .sl .what { color: var(--fg); }
+  .cdot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
+  .cdot.queued-dot { background: transparent; border: 1px dashed #8b949e; }
+  .tick-demo { display: inline-block; width: 2px; height: 10px; background: #fff; margin-right: 4px; vertical-align: -1px; }
+  .tag { border: 1px solid var(--border); border-radius: 10px; padding: 0 6px; font-size: 0.7rem; }
+  .empty { color: var(--muted); padding: 10px 0; font-size: 0.85rem; }
+  .tip { position: fixed; z-index: 10; display: none; background: #1c2128; border: 1px solid var(--border);
+         border-radius: 6px; padding: 8px 10px; font-size: 0.78rem; max-width: 340px; line-height: 1.45;
+         box-shadow: 0 6px 18px rgba(0,0,0,0.5); }
+  .tip-what { font-weight: 600; color: var(--fg); margin-bottom: 2px; }
+  .tip-k { color: var(--muted); }
+  .tip-pre { color: var(--yellow); }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<div class="wrap">
+  <h1>Resources</h1>
+  <p class="sub">Who holds what memory, on every machine — the resourced ledger as bars.
+    Updated <span id="res-time">never</span><span id="res-stale" class="stale" style="display:none">stale</span></p>
+  <p class="legend">
+    <span><span class="cdot" style="background:#388bfd"></span>brain</span>
+    <span><span class="cdot" style="background:#3fb950"></span>worker</span>
+    <span><span class="cdot" style="background:#d29922"></span>job</span>
+    <span><span class="cdot" style="background:#6e7681"></span>untracked</span>
+    <span><span class="cdot queued-dot"></span>queued</span>
+    <span><span class="tick-demo"></span>measured</span>
+  </p>
+  <div id="res-errors" class="errline" hidden></div>
+  <div id="res-stream" class="banner" hidden>🎮 A game is streaming — the GPU is held.</div>
+  <div id="resources-root"><p class="empty">Loading…</p></div>
+</div>
+<div id="res-tip" class="tip"></div>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  // Slice kind → bar colour (uix-7: owner colours land later; until then
+  // the four kinds carry the palette).
+  var KIND_COLOR = { brain: "#388bfd", worker: "#3fb950", job: "#d29922", untracked: "#6e7681" };
+  var loaded = false;
+  var tipHideTimer = null;
+
+  // DivGB semantics, client-side: megabytes as gigabytes, one decimal.
+  function gb(mb) { return ((mb || 0) / 1024).toFixed(1); }
+  // The viewer's time zone, never raw UTC.
+  function fmtWhen(iso) {
+    var d = new Date(iso);
+    return isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
+  }
+  function kindOf(sl) { return KIND_COLOR[sl.kind] ? sl.kind : "untracked"; }
+
+  function tipLine(k, v) {
+    var d = document.createElement("div");
+    var s = document.createElement("span");
+    s.className = "tip-k";
+    s.textContent = k + ": ";
+    d.appendChild(s);
+    d.appendChild(document.createTextNode(v));
+    return d;
+  }
+
+  function showTip(sl, queued, anchor) {
+    clearTimeout(tipHideTimer);
+    var tip = $("res-tip");
+    tip.textContent = "";
+    var what = document.createElement("div");
+    what.className = "tip-what";
+    what.textContent = sl.what || "";
+    tip.appendChild(what);
+    var owner = sl.owner_name || sl.owner;
+    if (owner) tip.appendChild(tipLine("owner", owner));
+    if (sl.job_id) {
+      var d = document.createElement("div");
+      var a = document.createElement("a");
+      a.href = "/jobs/" + encodeURIComponent(sl.job_id);
+      a.textContent = sl.job_title ? sl.job_id + " — " + sl.job_title : sl.job_id;
+      d.appendChild(a);
+      tip.appendChild(d);
+    }
+    if (sl.model) tip.appendChild(tipLine("model", sl.model));
+    tip.appendChild(tipLine("size", (sl.mb || 0) + " MB"));
+    if (sl.since) tip.appendChild(tipLine("since", fmtWhen(sl.since)));
+    if (sl.preemptible) {
+      var p = document.createElement("div");
+      p.className = "tip-pre";
+      p.textContent = "preemptible";
+      tip.appendChild(p);
+    }
+    if (queued) {
+      var q = document.createElement("div");
+      q.className = "tip-pre";
+      q.textContent = "queued — not holding yet";
+      tip.appendChild(q);
+    }
+    tip.style.display = "block";
+    var r = anchor.getBoundingClientRect();
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var left = r.left + r.width / 2 - tw / 2;
+    left = Math.max(8, Math.min(left, window.innerWidth - tw - 8));
+    var top = r.top - th - 8;
+    if (top < 8) top = r.bottom + 8;
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+  }
+  function hideTipSoon() {
+    clearTimeout(tipHideTimer);
+    tipHideTimer = setTimeout(function () { $("res-tip").style.display = "none"; }, 200);
+  }
+  (function () {
+    var tip = $("res-tip");
+    // The tooltip carries a link (job id → /jobs/<id>), so it must survive
+    // the pointer travelling from the segment into it.
+    tip.addEventListener("mouseenter", function () { clearTimeout(tipHideTimer); });
+    tip.addEventListener("mouseleave", hideTipSoon);
+  })();
+
+  function makeSeg(sl, totalMB, queued) {
+    var seg = document.createElement("span");
+    var pct = totalMB > 0 ? Math.max(0, (sl.mb || 0) / totalMB * 100) : 0;
+    seg.className = "seg kind-" + kindOf(sl) + (queued ? " queued" : "");
+    seg.style.width = pct.toFixed(2) + "%";
+    if (!queued) seg.style.background = KIND_COLOR[kindOf(sl)];
+    var owner = sl.owner_name || sl.owner;
+    var titleBits = [sl.what];
+    if (owner) titleBits.push(owner);
+    titleBits.push((sl.mb || 0) + " MB");
+    seg.title = titleBits.join(" · ");
+    if (pct >= 8) {
+      var lab = document.createElement("span");
+      lab.className = "seg-label";
+      lab.textContent = sl.what || "";
+      seg.appendChild(lab);
+    }
+    seg.addEventListener("mouseenter", function () { showTip(sl, queued, seg); });
+    seg.addEventListener("mouseleave", hideTipSoon);
+    return seg;
+  }
+
+  function makeLine(sl, queued) {
+    var row = document.createElement("div");
+    row.className = "sl";
+    var dot = document.createElement("span");
+    dot.className = "cdot" + (queued ? " queued-dot" : "");
+    if (!queued) dot.style.background = KIND_COLOR[kindOf(sl)];
+    row.appendChild(dot);
+    var what = document.createElement("span");
+    what.className = "what";
+    what.textContent = sl.what || "";
+    row.appendChild(what);
+    var owner = sl.owner_name || sl.owner;
+    if (owner) row.appendChild(document.createTextNode("· " + owner));
+    row.appendChild(document.createTextNode("· " + (sl.mb || 0) + " MB"));
+    if (sl.since) row.appendChild(document.createTextNode("· " + fmtWhen(sl.since)));
+    if (sl.preemptible) {
+      var t = document.createElement("span");
+      t.className = "tag";
+      t.textContent = "preemptible";
+      row.appendChild(t);
+    }
+    if (queued) {
+      var q = document.createElement("span");
+      q.className = "tag";
+      q.textContent = "queued";
+      row.appendChild(q);
+    }
+    return row;
+  }
+
+  function renderBucket(bucket) {
+    var wrap = document.createElement("div");
+    wrap.className = "bucket";
+    var head = document.createElement("div");
+    head.className = "bucket-head";
+    var lbl = document.createElement("span");
+    lbl.className = "lbl";
+    lbl.textContent = bucket.label || bucket.device || "";
+    var used = document.createElement("span");
+    used.className = "used";
+    used.textContent = gb(bucket.used_mb) + " / " + gb(bucket.total_mb) + " GB";
+    head.appendChild(lbl);
+    head.appendChild(used);
+    wrap.appendChild(head);
+
+    var bar = document.createElement("div");
+    bar.className = "bar";
+    var total = bucket.total_mb || 0;
+    var slices = bucket.slices || [];
+    var queued = bucket.queued || [];
+    slices.forEach(function (sl) { bar.appendChild(makeSeg(sl, total, false)); });
+    // Queued slices follow the used part; the bar's overflow clips them at
+    // 100% when the ask exceeds what is left.
+    queued.forEach(function (sl) { bar.appendChild(makeSeg(sl, total, true)); });
+    if (bucket.measured_mb > 0 && total > 0) {
+      var tick = document.createElement("span");
+      tick.className = "tick";
+      var pct = Math.min(100, Math.max(0, bucket.measured_mb / total * 100));
+      tick.style.left = pct.toFixed(2) + "%";
+      tick.title = "measured " + bucket.measured_mb + " MB";
+      bar.appendChild(tick);
+    }
+    wrap.appendChild(bar);
+
+    var list = document.createElement("div");
+    list.className = "slices";
+    slices.forEach(function (sl) { list.appendChild(makeLine(sl, false)); });
+    queued.forEach(function (sl) { list.appendChild(makeLine(sl, true)); });
+    wrap.appendChild(list);
+    return wrap;
+  }
+
+  function renderMachine(m) {
+    var card = document.createElement("div");
+    card.className = "card machine";
+    var h2 = document.createElement("h2");
+    var dot = document.createElement("span");
+    dot.className = "dot " + (m.online ? "on" : "off");
+    h2.appendChild(dot);
+    h2.appendChild(document.createTextNode(" " + (m.label || m.id)));
+    card.appendChild(h2);
+    var buckets = m.buckets || [];
+    if (!buckets.length) {
+      var p = document.createElement("p");
+      p.className = "empty";
+      p.textContent = m.online ? "No buckets reporting." : "Machine offline.";
+      card.appendChild(p);
+    }
+    buckets.forEach(function (b) { card.appendChild(renderBucket(b)); });
+    return card;
+  }
+
+  function render(data) {
+    var root = $("resources-root");
+    root.textContent = "";
+    var errEl = $("res-errors");
+    if (data.errors && data.errors.length) {
+      errEl.hidden = false;
+      errEl.textContent = data.errors.join(" · ");
+    } else {
+      errEl.hidden = true;
+    }
+    $("res-stream").hidden = !data.stream_active;
+    var machines = data.machines || [];
+    if (!machines.length) {
+      var p = document.createElement("p");
+      p.className = "empty";
+      p.textContent = "No machines reporting.";
+      root.appendChild(p);
+    }
+    machines.forEach(function (m) { root.appendChild(renderMachine(m)); });
+    if (data.at) $("res-time").textContent = fmtWhen(data.at);
+    loaded = true;
+  }
+
+  function refresh() {
+    fetch("/api/resources", { cache: "no-store" }).then(function (res) {
+      if (!res.ok) throw new Error(res.statusText);
+      return res.json();
+    }).then(function (data) {
+      render(data);
+      $("res-stale").style.display = "none";
+    }).catch(function () {
+      // A failed fetch keeps the old view; the badge says it is stale.
+      $("res-stale").style.display = "inline";
+      if (!loaded) {
+        $("resources-root").innerHTML =
+          '<p class="empty">No data yet — /api/resources is unreachable.</p>';
+      }
+    });
+  }
+  refresh();
+  setInterval(refresh, 5000);
+})();
+</script>
+{{end}}
