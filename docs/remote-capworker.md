@@ -66,13 +66,11 @@ REMOTE_USER_PASSWORD=$(openssl rand -hex 12) \
 ```yaml
 node: node2                     # must match the provisioned node id
 broker:
-  url: amqp://remote-node2:<password>@<BROKER-HOST>:5672/   # inside the LAN
-  # off-LAN: amqps:// on 5671 with the shared CA:
-  # url: amqps://remote-node2:<password>@<BROKER-HOST>:5671/
-  # tls:
-  #   ca_file: /etc/jarvis/ca.pem
+  url: amqps://remote-node2:<password>@111.1.2.27:5671/
+  tls:
+    ca_file: /etc/jarvis/jarvis-ca.crt
 resourced:
-  url: http://<BOX-HOST>:9104   # self-report target; omit to turn it off
+  url: http://111.1.2.27:9104   # self-report target; omit to turn it off
 artifacts:
   dir: /mnt/nas/jarvis/artifacts  # the NAS share both machines mount
 heartbeat: 30s

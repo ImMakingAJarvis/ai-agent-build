@@ -30,8 +30,32 @@ custom grants (`remote-user.sh <username> <configure-regex>
 
 ## Configuration
 
-- A YAML config with the broker URL, user and capability names (see
-  docs/remote-capworker.md). Never commit it — it holds the password.
+A YAML config file (see docs/remote-capworker.md for the full layout).
+Never commit it — it holds the password.
+
+**Broker endpoint.** `amqps://node-<name>:<password>@111.1.2.27:5671/`.
+Server-TLS only: no client certificate is presented; the broker runs
+`verify = verify_none` / `fail_if_no_peer_cert = false`. The worker
+verifies the broker's certificate against the shared Jarvis CA.
+
+**CA file.** The worker reads `broker.tls.ca_file` and loads it into
+`tls.Config{RootCAs}` via `internal/queue` (`DialOpts.CACert`). Point it
+at the Jarvis CA cert published by `scripts/jarvis-ca`:
+
+- Host: `/etc/jarvis/jarvis-ca.crt`
+- Container-visible (data-dir mount): `/home/agent/.local/share/jarvis/tls/jarvis-ca.crt`
+
+A bad `ca_file` (unreadable, not PEM) fails the dial — it does not fall
+back to the system root pool.
+
+**Node credentials.** Created by `scripts/jarvis-node add <name>`. The
+password is stored in the secrets store as `rabbitmq-node-<name>` (and
+`postgres-node-<name>` for the database). Read with:
+
+    jarvis-secrets get rabbitmq-node-<name>
+
+**Revocation.** `scripts/jarvis-node revoke <name>` removes the
+broker user and secrets entry; the worker stops connecting immediately.
 
 ## Data
 
