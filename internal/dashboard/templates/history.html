@@ -1,0 +1,79 @@
+{{ define "history.html" }}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS &middot; Run history</title>
+<script src="https://unpkg.com/moment@2.30.1/moment.min.js"></script>
+<style>
+  body { background:#0d1117; color:#c9d1d9; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; margin:0; }
+  .wrap { max-width:1200px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:1.4em; margin:0 0 4px; }
+  .sub { color:#8b949e; font-size:.9em; margin:0 0 16px; }
+  a { color:#58a6ff; text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .section { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:16px; margin-bottom:16px; }
+  .section-title { font-size:1.05em; font-weight:600; margin-bottom:10px; }
+  .empty-state { color:#8b949e; }
+  details.sqlq { margin:0 0 10px; }
+  details.sqlq summary { cursor:pointer; color:#8b949e; font-size:.85em; }
+  details.sqlq pre { background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:10px; overflow-x:auto; font-size:.8em; color:#c9d1d9; }
+  table { border-collapse:collapse; width:100%; font-size:.9em; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid #30363d; vertical-align:top; }
+  th { color:#8b949e; font-weight:600; }
+  .good { color:#3fb950; } .warn { color:#d29922; } .bad { color:#f85149; }
+  td.err { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.85em; color:#f85149; max-width:360px; overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<div class="wrap">
+  <h1>Run history{{if .JobID}} &middot; {{.JobID}}{{end}}</h1>
+  <p class="sub">Every attempt at a job — attempt numbering, outcome, duration and cost. Read-only, from the job store's Postgres (jarvis_reader). Ask one: <code>/history?job=&lt;id&gt;</code> &middot; <a href="/ledger">ledger</a> &middot; <a href="/nodes">nodes</a> &middot; <a href="/stats">stats</a></p>
+  <div class="section">
+    <div class="section-title">Attempts{{if .JobID}} for {{.JobID}}{{end}}</div>
+    <details class="sqlq"><summary>SQL — history.sql</summary><pre>{{.HistorySQL}}</pre></details>
+    {{if .Err}}<p class="bad">{{.Err}}</p>
+    {{else if eq .JobID ""}}
+      <p class="empty-state">No job asked for — add <code>?job=&lt;id&gt;</code> (for example from a <a href="/ledger">ledger</a> row).</p>
+    {{else}}
+    <table>
+      <tr><th>attempt</th><th>worker</th><th>node</th><th>pool</th><th>driver / model</th><th>source</th><th>started</th><th>finished</th><th>outcome</th><th>duration</th><th>tokens in/out</th><th>cost $</th><th>error</th></tr>
+      {{range .Rows}}
+      <tr>
+        <td>{{.Attempt}}</td>
+        <td>{{if .Worker}}{{.Worker}}{{else}}&mdash;{{end}}</td>
+        <td>{{if .Node}}{{.Node}}{{else}}&mdash;{{end}}</td>
+        <td>{{if .Pool}}{{.Pool}}{{else}}&mdash;{{end}}</td>
+        <td>{{if .Driver}}{{.Driver}}{{end}}{{if .Model}} / {{.Model}}{{end}}</td>
+        <td>{{.Source}}</td>
+        <td data-ts="{{.StartedAt}}">{{.StartedAt}}</td>
+        {{if .FinishedAt}}<td data-ts="{{.FinishedAt}}">{{.FinishedAt}}</td>{{else}}<td>&mdash;</td>{{end}}
+        <td class="{{if eq .Outcome "done"}}good{{else if eq .Outcome "failed"}}bad{{else}}warn{{end}}">{{.Outcome}}</td>
+        {{if .DurationMS}}<td data-dur="{{.DurationMS}}">{{.DurationMS}}</td>{{else}}<td>&mdash;</td>{{end}}
+        <td>{{if .InputTokens}}{{.InputTokens}}{{else}}&mdash;{{end}} / {{if .OutputTokens}}{{.OutputTokens}}{{else}}&mdash;{{end}}</td>
+        <td>{{if .CostUSD}}{{printf "%.4f" .CostUSD}}{{else if .EstCostUSD}}{{printf "%.4f" .EstCostUSD}} (est){{else}}&mdash;{{end}}</td>
+        {{if .Error}}<td class="err">{{.Error}}</td>{{else}}<td>&mdash;</td>{{end}}
+      </tr>
+      {{end}}
+    </table>
+    {{if not .Rows}}<p class="empty-state">No runs recorded for this job.</p>{{end}}
+    {{end}}
+  </div>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('[data-ts]').forEach(function (el) {
+    var m = moment(el.getAttribute('data-ts'));
+    if (m.isValid()) el.textContent = m.format('YYYY-MM-DD HH:mm:ss z');
+  });
+  document.querySelectorAll('[data-dur]').forEach(function (el) {
+    var ms = parseInt(el.getAttribute('data-dur'), 10);
+    if (!isNaN(ms)) el.textContent = ms < 60000 ? (ms / 1000).toFixed(1) + 's'
+      : (ms / 60000).toFixed(1) + 'm';
+  });
+});
+</script>
+</body>
+</html>
+{{ end }}

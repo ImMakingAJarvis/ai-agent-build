@@ -37,7 +37,7 @@ SECRETS_DIR=${JARVIS_SECRETS_DIR:-$HOME/.local/share/jarvis/secrets}
 SECRET_FILE=$SECRETS_DIR/postgres-owner
 
 # Packages that talk to PostgreSQL. Later pgq cards add to this list.
-PKGS=(./internal/jobdb/... ./internal/agentjob/... ./cmd/jarvis-jobs/...)
+PKGS=(./internal/jobdb/... ./internal/agentjob/... ./cmd/jarvis-jobs/... ./internal/dashboard/...)
 
 if [ -n "${JARVIS_TEST_PG_DSN:-}" ]; then
   echo "test-pg: using JARVIS_TEST_PG_DSN as given (not creating $TEST_DB)"

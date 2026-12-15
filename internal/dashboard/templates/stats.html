@@ -1,0 +1,100 @@
+{{ define "stats.html" }}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS &middot; Job stats</title>
+<script src="https://unpkg.com/moment@2.30.1/moment.min.js"></script>
+<style>
+  body { background:#0d1117; color:#c9d1d9; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; margin:0; }
+  .wrap { max-width:1200px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:1.4em; margin:0 0 4px; }
+  .sub { color:#8b949e; font-size:.9em; margin:0 0 16px; }
+  a { color:#58a6ff; text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .wins { margin:0 0 16px; font-size:.9em; }
+  .wins a { margin-right:10px; }
+  .wins a.cur { color:#c9d1d9; font-weight:600; text-decoration:none; }
+  .section { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:16px; margin-bottom:16px; }
+  .section-title { font-size:1.05em; font-weight:600; margin-bottom:10px; }
+  .empty-state { color:#8b949e; }
+  details.sqlq { margin:0 0 10px; }
+  details.sqlq summary { cursor:pointer; color:#8b949e; font-size:.85em; }
+  details.sqlq pre { background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:10px; overflow-x:auto; font-size:.8em; color:#c9d1d9; }
+  table { border-collapse:collapse; width:100%; font-size:.9em; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid #30363d; }
+  th { color:#8b949e; font-weight:600; }
+  .bad { color:#f85149; }
+  .tiles { display:flex; gap:12px; flex-wrap:wrap; }
+  .tile { background:#0d1117; border:1px solid #30363d; border-radius:8px; padding:10px 16px; min-width:120px; }
+  .tile .k { color:#8b949e; font-size:.8em; }
+  .tile .v { font-size:1.3em; font-weight:600; }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<div class="wrap">
+  <h1>Job stats</h1>
+  <p class="sub">Counts by state and pool, run duration percentiles and cost — read-only, from the job store's Postgres (jarvis_reader). <a href="/ledger">ledger</a> &middot; <a href="/nodes">nodes</a> &middot; <a href="/history">history</a></p>
+  <p class="wins">
+    window:
+    <a href="?window=1h" class="{{if eq .Window "1h"}}cur{{end}}">1h</a>
+    <a href="?window=6h" class="{{if eq .Window "6h"}}cur{{end}}">6h</a>
+    <a href="?window=24h" class="{{if eq .Window "24h"}}cur{{end}}">24h</a>
+    <a href="?window=7d" class="{{if eq .Window "7d"}}cur{{end}}">7d</a>
+    <a href="?window=30d" class="{{if eq .Window "30d"}}cur{{end}}">30d</a>
+    &middot; <span data-ts="{{.From}}">{{.From}}</span> &ndash; <span data-ts="{{.To}}">{{.To}}</span> (your zone)
+  </p>
+  <div class="section">
+    <div class="section-title">Jobs by state <span class="sub">(created {{.From}} &ndash; {{.To}})</span></div>
+    <details class="sqlq"><summary>SQL — stats_by_state.sql</summary><pre>{{.StateSQL}}</pre></details>
+    {{if .ErrState}}<p class="bad">{{.ErrState}}</p>
+    {{else}}
+    <table>
+      <tr><th>state</th><th>jobs</th></tr>
+      {{range .ByState}}<tr><td>{{if .Key}}{{.Key}}{{else}}(none){{end}}</td><td>{{.Count}}</td></tr>{{end}}
+    </table>
+    {{if not .ByState}}<p class="empty-state">No jobs in this window.</p>{{end}}
+    {{end}}
+  </div>
+  <div class="section">
+    <div class="section-title">Jobs by pool</div>
+    <details class="sqlq"><summary>SQL — stats_by_pool.sql</summary><pre>{{.PoolSQL}}</pre></details>
+    {{if .ErrPool}}<p class="bad">{{.ErrPool}}</p>
+    {{else}}
+    <table>
+      <tr><th>pool</th><th>jobs</th></tr>
+      {{range .ByPool}}<tr><td>{{if .Key}}{{.Key}}{{else}}(none){{end}}</td><td>{{.Count}}</td></tr>{{end}}
+    </table>
+    {{if not .ByPool}}<p class="empty-state">No jobs in this window.</p>{{end}}
+    {{end}}
+  </div>
+  <div class="section">
+    <div class="section-title">Run duration and cost <span class="sub">(finished in window)</span></div>
+    <details class="sqlq"><summary>SQL — stats_duration.sql</summary><pre>{{.DurationSQL}}</pre></details>
+    {{if .ErrDuration}}<p class="bad">{{.ErrDuration}}</p>
+    {{else if .Duration}}
+    <div class="tiles">
+      <div class="tile"><div class="k">runs</div><div class="v">{{.Duration.Runs}}</div></div>
+      <div class="tile"><div class="k">p50 duration</div><div class="v">{{if .Duration.P50MS}}{{printf "%.0f" .Duration.P50MS}}{{else}}&mdash;{{end}} ms</div></div>
+      <div class="tile"><div class="k">p95 duration</div><div class="v">{{if .Duration.P95MS}}{{printf "%.0f" .Duration.P95MS}}{{else}}&mdash;{{end}} ms</div></div>
+      <div class="tile"><div class="k">p50 cost</div><div class="v">${{if .Duration.P50Cost}}{{printf "%.4f" .Duration.P50Cost}}{{else}}0{{end}}</div></div>
+      <div class="tile"><div class="k">p95 cost</div><div class="v">${{if .Duration.P95Cost}}{{printf "%.4f" .Duration.P95Cost}}{{else}}0{{end}}</div></div>
+      <div class="tile"><div class="k">total cost</div><div class="v">${{printf "%.4f" .Duration.TotalCostUSD}}</div></div>
+    </div>
+    {{else}}
+    <p class="empty-state">No finished runs in this window.</p>
+    {{end}}
+  </div>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('[data-ts]').forEach(function (el) {
+    var m = moment(el.getAttribute('data-ts'));
+    if (m.isValid()) el.textContent = m.format('YYYY-MM-DD HH:mm:ss z');
+  });
+});
+</script>
+</body>
+</html>
+{{ end }}

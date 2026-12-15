@@ -1,0 +1,69 @@
+{{ define "ledger.html" }}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS &middot; Job ledger</title>
+<script src="https://unpkg.com/moment@2.30.1/moment.min.js"></script>
+<style>
+  body { background:#0d1117; color:#c9d1d9; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; margin:0; }
+  .wrap { max-width:1200px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:1.4em; margin:0 0 4px; }
+  .sub { color:#8b949e; font-size:.9em; margin:0 0 16px; }
+  a { color:#58a6ff; text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .section { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:16px; margin-bottom:16px; }
+  .section-title { font-size:1.05em; font-weight:600; margin-bottom:10px; }
+  .empty-state { color:#8b949e; }
+  details.sqlq { margin:0 0 10px; }
+  details.sqlq summary { cursor:pointer; color:#8b949e; font-size:.85em; }
+  details.sqlq pre { background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:10px; overflow-x:auto; font-size:.8em; color:#c9d1d9; }
+  table { border-collapse:collapse; width:100%; font-size:.9em; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid #30363d; }
+  th { color:#8b949e; font-weight:600; }
+  .bad { color:#f85149; }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<div class="wrap">
+  <h1>Job ledger</h1>
+  <p class="sub">Recent job_events joined to their jobs, newest first — read-only, from the job store's Postgres (jarvis_reader). <a href="/nodes">nodes</a> &middot; <a href="/stats">stats</a> &middot; <a href="/history">history</a></p>
+  <div class="section">
+    <div class="section-title">Recent events (limit {{.Limit}} — <a href="?limit=200">more</a>)</div>
+    <details class="sqlq"><summary>SQL — ledger.sql</summary><pre>{{.LedgerSQL}}</pre></details>
+    {{if .Err}}<p class="bad">{{.Err}}</p>
+    {{else}}
+    <table>
+      <tr><th>seq</th><th>when</th><th>job</th><th>event</th><th>status</th><th>actor</th><th>title</th><th>job</th><th>pool</th></tr>
+      {{range .Rows}}
+      <tr>
+        <td>{{.Seq}}</td>
+        <td data-ts="{{.At}}">{{.At}}</td>
+        <td><a href="/jobs/{{.JobID}}/timeline">{{.JobID}}</a></td>
+        <td>{{.Event}}</td>
+        <td>{{if .FromStatus}}{{.FromStatus}}{{else}}&mdash;{{end}} &rarr; {{if .ToStatus}}{{.ToStatus}}{{else}}&mdash;{{end}}</td>
+        <td>{{.Actor}}</td>
+        <td>{{if .Title}}{{.Title}}{{else}}&mdash;{{end}}</td>
+        <td>{{if .JobStatus}}{{.JobStatus}}{{else}}&mdash;{{end}}</td>
+        <td>{{if .Pool}}{{.Pool}}{{else}}&mdash;{{end}}</td>
+      </tr>
+      {{end}}
+    </table>
+    {{if not .Rows}}<p class="empty-state">No events yet.</p>{{end}}
+    {{end}}
+  </div>
+</div>
+<script>
+// Times render in the viewer's zone (owner rule): the server sends
+// RFC3339 in [data-ts] cells; moment turns them into local time.
+document.addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('[data-ts]').forEach(function (el) {
+    var m = moment(el.getAttribute('data-ts'));
+    if (m.isValid()) el.textContent = m.format('YYYY-MM-DD HH:mm:ss z');
+  });
+});
+</script>
+</body>
+</html>
+{{ end }}

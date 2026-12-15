@@ -312,6 +312,11 @@ type Server struct {
 	kafkaSnap   kafkaSnapshot
 	kafkaSnapAt time.Time
 
+	// jobsdb (jobsdb.go): the read-only Postgres pool behind /ledger,
+	// /jobs/{id}/timeline, /history, /nodes and /stats. Nil when
+	// JARVIS_JOBSDB_DSN is unset; those pages then render a notice.
+	jobsdb *jobsDB
+
 	// Pre-compiled templates (parsed once at startup).
 	tmpl *template.Template
 
@@ -477,6 +482,10 @@ func New() *Server {
 		kafkaBrokers:  kafkaBrokers,
 		kshadowState:  kshadowState,
 	}
+	// The read-only job-store pool (jobsdb.go). Unset or unreachable
+	// leaves it nil; the five Postgres pages render a notice instead.
+	s.jobsdb = initJobsDB()
+
 	// The log serve path scrubs known secret values (redact.go); the
 	// secrets page refreshes it whenever the store changes.
 	s.secrets.onChange = s.refreshRedactor
@@ -604,6 +613,13 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /html/lightweight", s.handleLightweightHTML)
 	mux.HandleFunc("GET /html/machine", s.handleMachineHTML)
 	mux.HandleFunc("GET /kafka", s.handleKafkaPage)
+	// The job-store pages (jobsdb.go): read-only Postgres views of the
+	// jobs DB, each panel showing the SQL it ran.
+	mux.HandleFunc("GET /ledger", s.handleLedgerPage)
+	mux.HandleFunc("GET /jobs/{id}/timeline", s.handleJobTimelinePage)
+	mux.HandleFunc("GET /history", s.handleHistoryPage)
+	mux.HandleFunc("GET /nodes", s.handleNodesPage)
+	mux.HandleFunc("GET /stats", s.handleStatsPage)
 	mux.HandleFunc("GET /html/kafka-shadow", s.handleKafkaShadowHTML)
 	mux.HandleFunc("GET /html/jobs-section", s.handleJobsSectionHTML)
 	mux.HandleFunc("GET /html/recent-jobs", s.handleRecentJobsMore)

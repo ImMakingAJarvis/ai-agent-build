@@ -1,0 +1,69 @@
+{{ define "nodes.html" }}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS &middot; Nodes</title>
+<script src="https://unpkg.com/moment@2.30.1/moment.min.js"></script>
+<style>
+  body { background:#0d1117; color:#c9d1d9; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; margin:0; }
+  .wrap { max-width:1200px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:1.4em; margin:0 0 4px; }
+  .sub { color:#8b949e; font-size:.9em; margin:0 0 16px; }
+  a { color:#58a6ff; text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .section { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:16px; margin-bottom:16px; }
+  .section-title { font-size:1.05em; font-weight:600; margin-bottom:10px; }
+  .empty-state { color:#8b949e; }
+  details.sqlq { margin:0 0 10px; }
+  details.sqlq summary { cursor:pointer; color:#8b949e; font-size:.85em; }
+  details.sqlq pre { background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:10px; overflow-x:auto; font-size:.8em; color:#c9d1d9; }
+  table { border-collapse:collapse; width:100%; font-size:.9em; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid #30363d; }
+  th { color:#8b949e; font-weight:600; }
+  .good { color:#3fb950; } .warn { color:#d29922; } .bad { color:#f85149; }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<div class="wrap">
+  <h1>Nodes</h1>
+  <p class="sub">Workers, their last_seen and the lease state of the job they hold. A worker is <span class="good">alive</span> when it checked in within {{.AliveIn}} (default 90 seconds; <code>?alive=60 seconds</code> to change). Read-only, from the job store's Postgres (jarvis_reader). <a href="/ledger">ledger</a> &middot; <a href="/stats">stats</a></p>
+  <div class="section">
+    <div class="section-title">Workers</div>
+    <details class="sqlq"><summary>SQL — nodes.sql</summary><pre>{{.NodesSQL}}</pre></details>
+    {{if .Err}}<p class="bad" style="color:#f85149">{{.Err}}</p>
+    {{else}}
+    <table>
+      <tr><th>worker</th><th>node</th><th>pool</th><th>started</th><th>last seen</th><th>alive</th><th>job</th><th>lease owner</th><th>lease until</th><th>lease</th></tr>
+      {{range .Rows}}
+      <tr>
+        <td>{{.WorkerID}}</td>
+        <td>{{.Node}}</td>
+        <td>{{.Pool}}</td>
+        <td data-ts="{{.StartedAt}}">{{.StartedAt}}</td>
+        <td data-ts="{{.LastSeen}}">{{.LastSeen}}</td>
+        <td class="{{if .Alive}}good{{else}}bad{{end}}">{{if .Alive}}alive{{else}}stale{{end}}</td>
+        <td>{{if .JobID}}<a href="/jobs/{{.JobID}}/timeline">{{.JobID}}</a>{{else}}&mdash;{{end}}</td>
+        <td>{{if .LeaseOwner}}{{.LeaseOwner}}{{else}}&mdash;{{end}}</td>
+        {{if .LeaseUntil}}<td data-ts="{{.LeaseUntil}}">{{.LeaseUntil}}</td>{{else}}<td>&mdash;</td>{{end}}
+        <td class="{{if .LeaseActive}}good{{else}}warn{{end}}">{{if .LeaseActive}}active{{else}}none{{end}}</td>
+      </tr>
+      {{end}}
+    </table>
+    {{if not .Rows}}<p class="empty-state">No workers registered yet.</p>{{end}}
+    {{end}}
+  </div>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  document.querySelectorAll('[data-ts]').forEach(function (el) {
+    var m = moment(el.getAttribute('data-ts'));
+    if (m.isValid()) el.textContent = m.format('YYYY-MM-DD HH:mm:ss z');
+  });
+});
+</script>
+</body>
+</html>
+{{ end }}
