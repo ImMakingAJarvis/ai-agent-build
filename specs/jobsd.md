@@ -9,6 +9,7 @@ compose: [jobsd]
 binaries: [cmd/jobsd]
 ports: ["9113 metrics/healthz (compose network only)"]
 health: http://jobsd:9113/healthz
+docs: [docs/event-driven.md]
 depends_on:
   - to: postgres
     why: "the job_outbox rows, the v1 schema and the job documents the mirror writes"
@@ -23,10 +24,22 @@ by the job store (a `pg_notify` trigger fires per row) are turned into
 doorbell messages on the `dispatch` topic exchange — the signal that
 wakes a pool worker — with at-least-once semantics (a row is marked
 published only after the broker accepted its doorbell; a failed publish
-rolls the whole pass back). It also runs the relay housekeeping from
-`internal/jobdb`: expiry reaping, `backoff_over` transitions, the job
-document mirror and the event prune. Exactly one instance per node runs
-(`jobdb.RelayLoop` serialises passes and needs the LISTEN session).
+rolls the whole pass back). One `jobdb.RelayLoop` runs five mechanisms,
+exactly one instance per node (the loop serialises passes and owns the
+LISTEN session):
+
+- **outbox relay** — the dispatch pass: pending `job_outbox` rows →
+  `queue.PublishDoorbell` → `published_at`, woken immediately by
+  `LISTEN job_outbox` with a 2 s tick as backstop, batched at 100 rows.
+- **reaper** — deletes sent outbox rows past retention (every 15 s;
+  default 72 h, `JARVIS_JOBDB_OUTBOX_RETENTION`).
+- **back-off timer** — the `backoff_over` pass: jobs whose `not_before`
+  has come due are marked runnable and ring the doorbell (every 15 s).
+- **mirror pass** — re-reads jobs moved since the shared cursor
+  (`relay.mirror_cursor` in store settings) and writes the job-document
+  file mirror (every 5 s, `JARVIS_JOB_MIRROR_DIR`).
+- **housekeeping** — the `job_events` prune (hourly; default retention
+  30 d, `JARVIS_JOBDB_EVENT_RETENTION`).
 
 ## Interfaces
 
@@ -83,27 +96,42 @@ deploy tree.
 
 ## Verify live
 
-From inside the box (the service is not published, so use the compose
-network or the container):
+The port is **not published** — `curl -s localhost:9113/metrics` from the
+host fails, and the runtime image (`debian:trixie-slim`) carries no
+wget/curl of its own. Scrape from a container that is on the compose
+network and has wget (the prometheus image does):
 
-    docker exec jarvis-jobsd wget -qO- http://localhost:9113/healthz
-    docker exec jarvis-jobsd wget -qO- http://localhost:9113/metrics \
-      | grep -c "jobsd_outbox_pending\|jobsd_publish_total\|jobsd_mirror_errors_total\|jobsd_relay_pass_duration_seconds"
-    # a real doorbell: insert an outbox row and watch the log + counter
-    docker logs jarvis-jobsd --tail 20
+    docker exec jarvis-prometheus wget -qO- http://jarvis-jobsd:9113/metrics | grep jobsd_
+    # jobsd_outbox_pending, jobsd_publish_total{result="ok"|"error"},
+    # jobsd_mirror_errors_total, jobsd_relay_pass_duration_seconds_*
+    docker exec jarvis-prometheus wget -qO- http://jarvis-jobsd:9113/healthz
+    # the relay's own view: publishes ("published doorbell <key> (outbox …)"),
+    # passes, errors — URLs redacted through infra.Redact
+    docker compose logs jobsd --tail 20
+
+A real doorbell end-to-end: `INSERT` a `job_outbox` row (or move a job to
+ready through the store) and watch the log line, the `ok` counter climb
+and the pending gauge drop back; the message sits on
+`dispatch.<pool>.<affinity>` (`rabbitmqctl list_queues name messages`).
 
 Exit behaviour: with the database or broker unreachable at start the
-process exits non-zero (compose `restart: always` brings it back).
+process exits 1 (`log.Fatalf`); compose `restart: always` brings it back.
 
 ## Failure modes
 
-- **Postgres down at start** — `jobdb.Open` pings within 10 s and
-  exits; compose restarts. Postgres down mid-run — passes fail, are
-  logged, and retry on the next tick; the relay does not exit.
-- **Broker down at start** — `queue.NewConnOpts` dials eagerly and the
-  process exits. Broker restart mid-run — the publisher re-dials once
-  per failed publish (`Conn.Reconnect`); durable queues survive, so no
-  re-declaration is needed.
+- **Broker down** — the publish fails, the whole pass rolls back, so the
+  `job_outbox` rows **stay pending and are retried**: the next tick (or
+  the next NOTIFY) re-attempts them, and `jobsd_publish_total{result=error}`
+  climbs meanwhile. At-least-once — nothing is lost while the broker is
+  unreachable; `jobsd_outbox_pending` is the depth to watch. Broker down
+  at start — `queue.NewConnOpts` dials eagerly, the process exits 1 and
+  compose restarts it. Broker restart mid-run — the publisher re-dials
+  once per failed publish (`Conn.Reconnect`); durable queues survive, so
+  no re-declaration is needed.
+- **Database down at start** — `jobdb.Open` pings within 10 s and the
+  process **exits 1; compose `restart: always` restarts it** until
+  postgres answers. Postgres down mid-run — passes fail, are logged, and
+  retry on the next tick; the relay does not exit.
 - **A publish keeps failing** — the pass rolls back, the rows stay
   pending, `jobsd_publish_total{result=error}` climbs; at-least-once,
   never lost.

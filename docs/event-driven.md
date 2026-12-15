@@ -16,9 +16,10 @@ channel between agent identities ([Mailboxes](#mailboxes-agent-to-agent)).
 
 ## Queues
 
-Everything lives on vhost `/`: three durable exchanges and ten queue
-families. Every queue is durable; the only transient queues are the
-temporary auto-delete ones the CLI creates to `tail` an exchange.
+Everything lives on vhost `/`: four durable exchanges (`tasks`,
+`events`, `dispatch`, `jarvis.dlx`) and the queue families below. Every
+queue is durable; the only transient queues are the temporary auto-delete
+ones the CLI creates to `tail` an exchange.
 
 | Queue | Purpose | Owner — declares / consumes | Priority | DLX |
 |---|---|---|---|---|
@@ -38,6 +39,7 @@ temporary auto-delete ones the CLI creates to `tail` an exchange.
 | `plane.sync` | the plane-sync listener's own durable copy of the loop-event fan-out (bound `loop.events.#`): the outward syncer that writes the task lifecycle (task.submitted / task.ready / task.done / user.message) to Plane (ELR-1 M9.2) consumes its own queue, so it never steals deliveries from `loop.events` | plane-sync (`EnsurePlaneSyncQueue` / `ConsumePlaneSync`); published by loopd via the `tasks` exchange | — | `jarvis.dlx` |
 | `events` (topic) | lifecycle events: `job.<capability>.<started\|progress\|done\|failed>`, `agent.<job-id>.<yielded\|woken\|resumed>`, `window.<opened\|closed>`, `lease.<granted\|released\|denied>`, `stream.<started\|stopped>`, `plane.<item-or-plan>.<action>` (the planetask family: action `create\|schedule\|update\|cancel` — board effects from plane-bridge, plan events from the plan pipeline; ELR M9.2) | publishers: worker (the jobs it runs), task-runner (`job.run_task.*`), agent-run (`agent.*`), resourced (`window.*`, `lease.*`, `stream.*`), plane-bridge + planworker (`plane.*` via `internal/planetask`); declared by `definitions.json` + `EventPublisher` | — | — |
 | `plane.inbound` | the inward leg of M9.2: durable queue bound to the `events` exchange on `plane.#` — planetask events (`plane.<item-or-plan>.<action>`) published by plane-bridge (webhooks + catch-up) and the plan pipeline, applied by loopd's planein consumer (ingest/publish plan + run jobs, append comments, cancel), idempotent on the stable job id `plane-<trigger>-<item>` | loopd (`EnsurePlanetaskInboundQueue` / `ConsumePlanetaskInbound`); published via `internal/planetask` | — | `jarvis.dlx` |
+| `dispatch` (topic) + `dispatch.<pool>.<affinity>` | job doorbells (jobs-db plan): jobsd publishes one wake-up signal per pending `job_outbox` row, routed by `<pool>.<affinity>` (e.g. `default.box`) to that key's queue — durable, `x-max-length: 100`, `x-overflow: drop-head`, `x-message-ttl: 1 h`. A doorbell is a *hint*: the job itself lives in Postgres, message id `jobq-<outboxID>` dedupes redeliveries. No DLX — a shed or expired signal only delays a wake, the outbox row and the table are the truth. Full flow: [The job doorbell](#the-job-doorbell-outbox--dispatch-exchange) | jobsd declares + publishes (`internal/queue/dispatch.go`, `specs/jobsd.md`); consumers — pool-worker waits and loopd claims (pgq-18/pgq-19, stacked PRs) — bind and consume | — | — |
 | `jarvis.dlx` (fanout) | the dead-letter exchange — fanout, so every dead letter lands on its single bound queue, `dead` | `EnsureDLX` (called from every `flow.*`/`cap.*` declare and dead-letter operation) | — | — |
 
 Notes:
@@ -127,6 +129,55 @@ pointer for the current window only (`docs/brain-swap.md`); the
 continuations in the job store are the durable per-job record. When a
 result is recorded (`Store.RecordResult`), the store keeps the
 continuation's `result_refs` in step with `results.json`.
+
+## The job doorbell (outbox → dispatch exchange)
+
+Yield/wake above is the flow-queue half of parking a round. The
+agent-job-store half has its own wake path — the **doorbell** — so a
+round can park on a *job-state change* (a job became ready, a dependent
+unblocked, a back-off came due), not just on a correlation id. The flow
+end to end (jobs-db plan; at the time of writing the store and jobsd
+legs are open stacked PRs — not yet running in the live stack):
+
+1. **Store write.** A db-mode store commit (`internal/agentjob`)
+   upserts the `jobs` row, appends the `job_events` row and — by the
+   outbox rules — inserts `job_outbox` row(s): a job moving to `ready`,
+   a job whose `not_before` passed, a dependent unblocked by this job, a
+   freed group slot. One transaction: the doorbell is committed *with*
+   the state change, so it can never claim a transition that did not
+   happen.
+2. **`job_outbox` row.** `routing_key` (`<pool>.<affinity>`), `reason`,
+   `published_at NULL` — and an `AFTER INSERT` trigger fires
+   `pg_notify('job_outbox', id)`, the fast path for the relay.
+3. **jobsd relay** (`cmd/jobsd`, `internal/jobdb.RelayLoop`,
+   `specs/jobsd.md`). LISTEN wakes a dispatch pass immediately (a 2 s
+   tick is the backstop for a missed NOTIFY); the pass takes up to 100
+   pending rows and **publishes inside the same transaction that stamps
+   `published_at`** — at-least-once: a crash between publish and commit
+   redelivers the row, and consumers dedupe on the AMQP message id
+   `jobq-<outboxID>`. The same loop runs the housekeeping: the reaper
+   (sent rows past 72 h), the back-off timer (`backoff_over` — jobs
+   whose `not_before` came due), the mirror pass (job documents → the
+   file mirror) and the hourly `job_events` prune.
+4. **`dispatch.<pool>.<affinity>`.** The publish goes to the topic
+   exchange `dispatch` with routing key `<pool>.<affinity>` (e.g.
+   `default.box`, `default.photo`); the bound queue
+   `dispatch.<pool>.<affinity>` holds it. The queue is a **drop-head
+   doorbell**: `x-max-length: 100`, `x-overflow: drop-head`,
+   `x-message-ttl: 3600000` (1 h). That is deliberate — a doorbell is a
+   *signal*, the payload is the row in Postgres, so a backlog nobody
+   drains sheds its oldest messages and a stale signal expires instead
+   of waking a worker an hour late.
+5. **Consumer.** The pool worker (`jarvis-jobs next -wait`) and loopd's
+   claim wait on their doorbell queue and re-check the table when woken —
+   the queue is a hint, the table is the truth (pgq-18/pgq-19, stacked
+   PRs; a doorbell that was shed or expired only delays the wake, the
+   back-off timer and the pollers still see the state change).
+
+Metrics (Prometheus job `jobsd`, `jarvis-jobsd:9113`, compose-network
+only): `jobsd_outbox_pending` (the backlog depth — the number to watch),
+`jobsd_publish_total{result="ok"|"error"}`, `jobsd_mirror_errors_total`,
+`jobsd_relay_pass_duration_seconds`.
 
 ## Semantics
 
