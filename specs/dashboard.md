@@ -167,6 +167,14 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   every `htmx:afterSwap`, so paged-in rows are local too). The table also
   has an Owner column (mu-3): the job's user, `nathan` when the record
   carries no owner (read-time fallback, same rule as the job store).
+- **`/jobs/{id}` resolves from the whole history file, not a recent
+  window** (improve job `jobs-jsonl-spec-drift`, 2026-12-14): the store is
+  consulted first, then `jobs.jsonl` for ids with no job directory. That
+  lookup scans every distinct record (`uniqueRecentJobs`, cached 10 s) — it
+  used to read only the last 500 records, so every older history-only job
+  answered 404 “No job with this ID is on disk” while its record was on
+  disk. `jobVisibleFor` uses the same lookup, so the owner the scope check
+  resolves is the owner the page renders. A genuinely absent id still 404s.
 - The queue page carries the **Local workers** switch (card lw-5): one
   button per worker count up to the build-slot count, the running-round
   count and the free build slots, `POST /api/local-workers` on click,
