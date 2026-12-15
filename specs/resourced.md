@@ -116,7 +116,11 @@ depends_on:
 - Voice call duration (vc-3): `POST /window/voice` takes an optional
   JSON body `{"reason": "...", "minutes": N}` — the body is optional
   (the voice service sends `X-Reason` only; an empty body is not an
-  error). `minutes` clamps to 5..240, missing/0 means 60. The deadline
+  error). `minutes` clamps to 5..240, missing/0 means 60. Optional
+  `engine` (`moshi`|`voicechat`|`brain`, else 400) is passed to
+  `jarvis-swap out --voice --voice-engine`; missing = jarvis-swap's
+  default (`VOICE_CALL_ENGINE`, else moshi). A window already open for
+  voice is kept as is. The deadline
   is in-memory (`voice_until` shows in `GET /state`'s `window` field)
   and the watchdog maintain is armed at duration + 30 through
   `jarvis-swap out --voice --maintain`. `POST /window/voice/extend
