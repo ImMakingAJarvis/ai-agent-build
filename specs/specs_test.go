@@ -115,7 +115,15 @@ func TestEverySystemdUnitHasSpec(t *testing.T) {
 	}
 	units := listDir(t, "systemd", func(e os.DirEntry) bool {
 		n := e.Name()
-		return !e.IsDir() && (strings.HasSuffix(n, ".service") || strings.HasSuffix(n, ".timer"))
+		if e.IsDir() {
+			return false
+		}
+		for _, suf := range []string{".service", ".timer", ".mount", ".automount"} {
+			if strings.HasSuffix(n, suf) {
+				return true
+			}
+		}
+		return false
 	})
 	coverage(t, "systemd unit", units, claimed)
 }

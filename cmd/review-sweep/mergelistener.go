@@ -85,7 +85,15 @@ func runMergeListener(ctx context.Context, settler reviewmerge.Settler) error {
 			out, err := settler.Settle(e.Number)
 			if err != nil {
 				log.Printf("review-sweep: merge listener: settle PR %d: %v", e.Number, err)
-				d.Nack(false, true) // requeue on failure
+				// Bad PR number (<=0) is a malformed event, not a transient
+				// failure — reject it instead of requeueing to avoid an
+				// infinite loop. Transient failures (I/O, store errors) still
+				// requeue.
+				if e.Number <= 0 {
+					d.Nack(false, false) // reject, don't requeue
+				} else {
+					d.Nack(false, true) // requeue on failure
+				}
 				continue
 			}
 			log.Printf("review-sweep: merge listener: PR %d merged — review settled (record: settled=%v already=%v), results %v, woken %v",
