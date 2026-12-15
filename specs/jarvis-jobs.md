@@ -168,6 +168,24 @@ into memory.
   extends `lease_until` every TTL/6 while the round holds the job, and
   a lease expired past the 30 s restart-grace window makes the job
   claimable again (the DB twin of the files path's pid-dead claim rule).
+- Lease reaping and fencing (card agentjob-lease-reap-fence), database
+  modes only. `Recover` reaps a job whose `lease_until` is set and in the
+  past: it never touches an unleased row, and never reaps at all inside
+  `leaseRestartGrace` (30 s, package var — tests set it to 0) measured
+  from `SELECT pg_postmaster_start_time()`, so a database restart cannot
+  instantly kill every live round. Each reaped job's state jsonb is
+  rewritten to ready and its lease cleared in one guarded transaction
+  (`WHERE lease_until <= now()` still true — a keeper beat under the lock
+  wins); `status` is a generated column so the jsonb is the write.
+  Before any state write, `Store.FenceWrite(id)` answers `ErrLeaseLost`
+  when this worker no longer holds the job: the store appends a
+  `stale_write` event (`job_events`, append-only, the job row untouched)
+  and calls the `SetOnLeaseLost` hook so the runner aborts instead of
+  looping. Files mode is never fenced and a missing row is not a lost
+  lease. `ClaimLoop` returns `ErrLeaseLost` instead of claiming,
+  `claimDead` asks the lease instead of the PID (a failed probe is "not
+  dead" — never take over on an error), and `LocalRunning` counts a
+  locally-run job under someone else's live lease as running.
 - `settings.json` (the dashboard's settings document, mu-8) — a `users`
   map: per-user overrides `users.<id>.priority` (int) and
   `users.<id>.can_preempt_gpu` (bool), edited from the dashboard's

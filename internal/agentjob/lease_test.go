@@ -389,3 +389,285 @@ func TestLeaseGroupCap(t *testing.T) {
 		t.Fatalf("%d winners at cap 1, want exactly 1", winners)
 	}
 }
+
+// ---- reaping and fencing (card agentjob-lease-reap-fence) ----
+
+// leaseSetupDB is leaseSetup with the store in database mode: the reaper
+// and the fence only run there (files mode has no leases), and the mode is
+// read per call, so setting the env after the store is open is enough.
+func leaseSetupDB(t *testing.T) (*Store, *pgxpool.Pool) {
+	t.Helper()
+	s, pool := leaseSetup(t)
+	t.Setenv(EnvJobsBackend, string(ModeDB))
+	return s, pool
+}
+
+// leaseStamp sets the lease columns by hand: until == nil clears them, a
+// negative duration pushes lease_until into the past.
+func leaseStamp(t *testing.T, pool *pgxpool.Pool, id, owner string, until *time.Duration) {
+	t.Helper()
+	var sql string
+	var args []any
+	if until == nil {
+		sql = `UPDATE jobs SET lease_owner = NULL, lease_until = NULL WHERE id = $1`
+		args = []any{id}
+	} else {
+		sql = `UPDATE jobs
+		       SET lease_owner = $2,
+		           lease_until = now() + make_interval(secs => $3::double precision)
+		       WHERE id = $1`
+		args = []any{id, owner, until.Seconds()}
+	}
+	tag, err := pool.Exec(context.Background(), sql, args...)
+	if err != nil {
+		t.Fatalf("stamp lease of %s: %v", id, err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("stamp lease of %s matched %d rows, want 1 (seed the row first)",
+			id, tag.RowsAffected())
+	}
+}
+
+// leaseStatusAndDoc returns a row's status and its raw state document, so
+// a test can prove a fenced write changed nothing.
+func leaseStatusAndDoc(t *testing.T, pool *pgxpool.Pool, id string) (string, []byte) {
+	t.Helper()
+	var status string
+	var stateB []byte
+	err := pool.QueryRow(context.Background(),
+		`SELECT status, state FROM jobs WHERE id = $1`, id).Scan(&status, &stateB)
+	if err != nil {
+		t.Fatalf("read row %s: %v", id, err)
+	}
+	return status, stateB
+}
+
+// leaseEvents lists the event kinds recorded for one job, oldest first.
+func leaseEvents(t *testing.T, pool *pgxpool.Pool, id string) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(),
+		`SELECT event FROM job_events WHERE job_id = $1 ORDER BY seq`, id)
+	if err != nil {
+		t.Fatalf("read events of %s: %v", id, err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var ev string
+		if err := rows.Scan(&ev); err != nil {
+			t.Fatalf("scan event: %v", err)
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+func TestRecoverReapsExpiredLease(t *testing.T) {
+	s, pool := leaseSetupDB(t)
+	leaseSeed(t, pool, "reap-expired", "reapgrp", Running)
+	// A worker that died: its lease lapsed five seconds ago.
+	past := -5 * time.Second
+	leaseStamp(t, pool, "reap-expired", "dead/9/aa", &past)
+
+	if err := s.Recover(); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	status, _ := leaseStatusAndDoc(t, pool, "reap-expired")
+	if status != Ready {
+		t.Fatalf("expired lease not reaped: status %q", status)
+	}
+	owner, until := leaseRow(t, pool, "reap-expired")
+	if owner != nil || until != nil {
+		t.Fatalf("reaped job kept its lease: owner %v until %v", owner, until)
+	}
+}
+
+func TestRecoverKeepsFreshLease(t *testing.T) {
+	s, pool := leaseSetupDB(t)
+	leaseSeed(t, pool, "reap-fresh", "reapgrp-fresh", Running)
+	future := 60 * time.Second
+	leaseStamp(t, pool, "reap-fresh", "alive/9/aa", &future)
+
+	if err := s.Recover(); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	status, _ := leaseStatusAndDoc(t, pool, "reap-fresh")
+	if status != Running {
+		t.Fatalf("live lease reaped: status %q", status)
+	}
+	owner, until := leaseRow(t, pool, "reap-fresh")
+	if owner == nil || until == nil || *owner != "alive/9/aa" {
+		t.Fatalf("live lease altered: owner %v until %v", owner, until)
+	}
+}
+
+// TestRecoverKeepsUnleasedJob: the reaper only reaps a job whose
+// lease_until is SET and in the past. A claimed job with no lease has no
+// owner to judge, and in the database modes the PID rule is gone.
+func TestRecoverKeepsUnleasedJob(t *testing.T) {
+	s, pool := leaseSetupDB(t)
+	leaseSeed(t, pool, "reap-unleased", "reapgrp-unleased", Claimed)
+	leaseStamp(t, pool, "reap-unleased", "", nil)
+
+	if err := s.Recover(); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	status, _ := leaseStatusAndDoc(t, pool, "reap-unleased")
+	if status != Claimed {
+		t.Fatalf("unleased job reaped: status %q", status)
+	}
+}
+
+// TestRecoverPostmasterGrace: inside the restart grace window measured
+// from pg_postmaster_start_time() the reaper holds back entirely — a
+// database that just came back has every keeper failing at once, and
+// reaping then would queue every in-flight round at once. The shared test
+// server has been up for days, so the start time is pinned.
+func TestRecoverPostmasterGrace(t *testing.T) {
+	s, pool := leaseSetupDB(t)
+	leaseSeed(t, pool, "reap-grace", "reapgrp-grace", Running)
+	past := -5 * time.Second
+	leaseStamp(t, pool, "reap-grace", "blip/9/aa", &past)
+
+	old := postmasterStartTime
+	postmasterStartTime = func(context.Context, *pgxpool.Pool) (time.Time, error) {
+		return time.Now().Add(-10 * time.Second), nil // the server came up 10 s ago
+	}
+	t.Cleanup(func() { postmasterStartTime = old })
+	leaseRestartGrace = time.Hour // leaseSetup zeroed it; put a window back
+
+	if err := s.Recover(); err != nil {
+		t.Fatalf("recover inside the grace window: %v", err)
+	}
+	if status, _ := leaseStatusAndDoc(t, pool, "reap-grace"); status != Running {
+		t.Fatalf("reaped inside the post-restart grace window: status %q", status)
+	}
+
+	// Once the window has passed the very same job is reaped.
+	leaseRestartGrace = 0
+	if err := s.Recover(); err != nil {
+		t.Fatalf("recover after the grace window: %v", err)
+	}
+	if status, _ := leaseStatusAndDoc(t, pool, "reap-grace"); status != Ready {
+		t.Fatalf("expired lease not reaped after the grace window: status %q", status)
+	}
+}
+
+// TestRecoverLoopClaimsFilter: the loop-only Recover keeps its filter in
+// the database modes too — a host round is not the loop's to reap.
+func TestRecoverLoopClaimsFilter(t *testing.T) {
+	s, pool := leaseSetupDB(t)
+	leaseSeed(t, pool, "reap-loop-only", "reapgrp-loop", Running)
+	past := -5 * time.Second
+	leaseStamp(t, pool, "reap-loop-only", "dead/9/aa", &past)
+
+	if err := s.RecoverLoopClaims(); err != nil {
+		t.Fatalf("recover loop claims: %v", err)
+	}
+	if status, _ := leaseStatusAndDoc(t, pool, "reap-loop-only"); status != Running {
+		t.Fatalf("a non-loop job was reaped by RecoverLoopClaims: %q", status)
+	}
+}
+
+func TestLeaseLostFenceOwnLiveLease(t *testing.T) {
+	s, pool := leaseSetupDB(t)
+	leaseSeed(t, pool, "fence-own", "fencegrp-own", Running)
+	if _, _, err := s.ClaimLease(context.Background(), "fence-own"); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if err := s.FenceWrite("fence-own"); err != nil {
+		t.Fatalf("fence of our own live lease: %v", err)
+	}
+	if evs := leaseEvents(t, pool, "fence-own"); len(evs) != 0 {
+		t.Fatalf("a write under our own lease recorded events %v", evs)
+	}
+}
+
+func TestLeaseLostFenceOtherOwner(t *testing.T) {
+	s, pool := leaseSetupDB(t)
+	leaseSeed(t, pool, "fence-other", "fencegrp-other", Running)
+	// Somebody else claimed it: our write must be refused.
+	s.claimLeaseAs(context.Background(), "fence-other", "other/9/bb") //nolint:errcheck
+
+	err := s.FenceWrite("fence-other")
+	if !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("fence of a job leased to another worker: %v, want ErrLeaseLost", err)
+	}
+}
+
+// TestLeaseLostExpiredPastGrace: our own lease, expired past the restart
+// grace window, is lost too — anybody may have claimed the job since.
+func TestLeaseLostExpiredPastGrace(t *testing.T) {
+	s, pool := leaseSetupDB(t)
+	leaseSeed(t, pool, "fence-expired", "fencegrp-expired", Running)
+	past := -5 * time.Second
+	leaseStamp(t, pool, "fence-expired", WorkerID(), &past)
+
+	if err := s.FenceWrite("fence-expired"); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("fence of our own dead lease: %v, want ErrLeaseLost", err)
+	}
+}
+
+// TestStaleWriteEvent: a fenced write leaves the row exactly as it was and
+// records one stale_write event — the evidence that a worker wrote after
+// losing its job — and fires the OnLeaseLost hook so the runner aborts.
+func TestStaleWriteEvent(t *testing.T) {
+	s, pool := leaseSetupDB(t)
+	leaseSeed(t, pool, "stale-1", "stalegrp", Running)
+	s.claimLeaseAs(context.Background(), "stale-1", "other/9/bb") //nolint:errcheck
+	_, before := leaseStatusAndDoc(t, pool, "stale-1")
+
+	var fired []string
+	s.SetOnLeaseLost(func(id string) { fired = append(fired, id) })
+	t.Cleanup(func() { s.SetOnLeaseLost(nil) })
+
+	if err := s.FenceWrite("stale-1"); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("fenced write: %v, want ErrLeaseLost", err)
+	}
+	if len(fired) != 1 || fired[0] != "stale-1" {
+		t.Fatalf("OnLeaseLost hook: %v, want [stale-1]", fired)
+	}
+	status, after := leaseStatusAndDoc(t, pool, "stale-1")
+	if status != Running || string(after) != string(before) {
+		t.Fatalf("fenced write changed the row: status %q, state %s -> %s", status, before, after)
+	}
+	evs := leaseEvents(t, pool, "stale-1")
+	if len(evs) != 1 || evs[0] != string(EventStaleWrite) {
+		t.Fatalf("events after a fenced write: %v, want [stale_write]", evs)
+	}
+}
+
+// TestStaleWriteFilesModeNoFence: files mode has no leases, so a write is
+// never fenced and no event is ever recorded.
+func TestStaleWriteFilesModeNoFence(t *testing.T) {
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "fence-files", Title: "files", Priority: 5,
+		CreatedAt: time.Now().UTC()})
+	if err := s.FenceWrite("fence-files"); err != nil {
+		t.Fatalf("files-mode fence: %v, want nil", err)
+	}
+}
+
+// TestLeaseLostStopsClaimLoop wires the fence into ClaimLoop: when another
+// worker holds the lease the claim answers ErrLeaseLost and the caller must
+// stop, not retry — and the files it already has are untouched.
+func TestLeaseLostStopsClaimLoop(t *testing.T) {
+	s, pool := leaseSetupDB(t)
+	ingest(t, s, Spec{ID: "loop-fence", Title: "loop", Priority: 5,
+		CreatedAt: time.Now().UTC()})
+	leaseSeed(t, pool, "loop-fence", "loopgrp-fence", Ready)
+	future := 60 * time.Second
+	leaseStamp(t, pool, "loop-fence", "other/9/bb", &future)
+
+	_, err := s.ClaimLoop("loop-fence", "round-1")
+	if !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("ClaimLoop under another worker's lease: %v, want ErrLeaseLost", err)
+	}
+	j, err := s.Get("loop-fence")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if j.Status != Ready {
+		t.Fatalf("fenced ClaimLoop changed the job: status %q", j.Status)
+	}
+}

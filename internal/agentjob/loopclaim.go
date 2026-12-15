@@ -40,6 +40,14 @@ func (s *Store) ClaimLoop(id, round string) (Job, error) {
 	if j.Status != Ready {
 		return j, fmt.Errorf("job %s is %s, not ready", id, j.Status)
 	}
+	// The lease fence (card agentjob-lease-reap-fence): in the database
+	// modes this worker may only claim a job it still holds. When the
+	// lease is gone the answer is ErrLeaseLost — "someone else owns this
+	// now" — and the caller must stop, not retry the claim in a loop.
+	// Files mode has no lease and always passes.
+	if err := s.FenceWrite(id); err != nil {
+		return j, err
+	}
 	j.State = State{Status: Claimed, RanWith: DriverLoop, Round: round, PID: 0,
 		ClaimedAt: time.Now().UTC().Format(time.RFC3339)}
 	if err := s.setState(id, j.State); err != nil {
@@ -60,6 +68,19 @@ func (s *Store) ClaimLoop(id, round string) (Job, error) {
 // loopd dies. alive(PID) is not consulted for these jobs: the loop's
 // PID is 0 on purpose. Every other job keeps the PID rule unchanged.
 func (s *Store) claimDead(j Job) bool {
+	// In the database modes the lease decides, not the PID (card
+	// agentjob-lease-reap-fence): the round may be running on another node
+	// or in another PID namespace, where this process's alive() knows
+	// nothing. A job whose lease is live — ours or anybody's — is not dead,
+	// and a probe that cannot run is not dead either: never take over a
+	// claim on a failed question (the loopLockHeld rule below).
+	if s.readsDB() {
+		_, _, dead, err := s.leaseProbe(j.ID)
+		if err != nil {
+			return false
+		}
+		return dead
+	}
 	if j.RanWith == DriverLoop {
 		return !s.loopLockHeld()
 	}

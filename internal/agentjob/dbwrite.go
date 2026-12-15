@@ -195,6 +195,11 @@ const (
 	EventRequeued  EventKind = "requeued"
 	EventHeld      EventKind = "held"
 	EventReleased  EventKind = "released"
+	// EventStaleWrite is appended when a write arrives for a job whose
+	// lease this worker no longer holds (card agentjob-lease-reap-fence).
+	// It is the record of an attempt, not of a change: the job row is not
+	// written when it is appended.
+	EventStaleWrite EventKind = "stale_write"
 )
 
 // actor returns the actor string for the event log: the worker id or

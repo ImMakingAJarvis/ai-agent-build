@@ -5,6 +5,7 @@
 package agentjob
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
@@ -433,6 +438,12 @@ type Job struct {
 type Store struct {
 	dir string
 	ps  *poolState // lazy pgxpool for dual/db modes; nil in files mode
+
+	// fenceMu guards onLeaseLost, the abort hook the runner registers
+	// (SetOnLeaseLost). The hook is read on every fenced write, and a
+	// runner may register it from another goroutine than the one writing.
+	fenceMu     sync.Mutex
+	onLeaseLost func(jobID string)
 }
 
 // DataDir returns JARVIS_DATA_DIR or ~/.local/share/jarvis.
@@ -928,8 +939,15 @@ func (s *Store) RecoverLoopClaims() error {
 }
 
 // recover is Recover over the jobs for which only reports true (all jobs
-// when only is nil).
+// when only is nil). In the database modes the walk is the lease one
+// (recoverExpiredLeases): a lease, not a PID, decides who owns a job
+// there, and the PID rule would take over a round that is alive on
+// another node (or in another PID namespace). Files mode keeps the PID
+// walk unchanged.
 func (s *Store) recover(only func(Job) bool) error {
+	if s.readsDB() {
+		return s.recoverExpiredLeases(only)
+	}
 	jobs, err := s.List()
 	if err != nil {
 		return err
@@ -951,6 +969,316 @@ func (s *Store) recover(only func(Job) bool) error {
 		}
 	}
 	return nil
+}
+
+// leaseReapTimeout bounds one reaping pass: it is a handful of single-row
+// updates, and a pass that cannot finish in ten seconds is not going to
+// finish at all.
+const leaseReapTimeout = 10 * time.Second
+
+// postmasterStartTime reads the database's start time — the clock the
+// restart grace window is measured from. It is a package variable because
+// the tests cannot restart the shared test server: pinning it is the only
+// way to put a test inside the grace window and prove the reaper holds
+// back (see TestRecoverPostmasterGrace).
+var postmasterStartTime = func(ctx context.Context, pool *pgxpool.Pool) (time.Time, error) {
+	var ts time.Time
+	err := pool.QueryRow(ctx, `SELECT pg_postmaster_start_time()`).Scan(&ts)
+	return ts, err
+}
+
+// recoverExpiredLeases is the database half of Recover (card
+// agentjob-lease-reap-fence): a claimed or running job whose lease has
+// expired goes back to ready, because the worker that held it stopped
+// beating. Three rules keep it from killing a live round:
+//
+//   - Only rows whose lease_until is SET and in the past are candidates.
+//     A job with no lease (never claimed, or already released) has no
+//     owner to judge, so the reaper leaves it alone — in the database
+//     modes the PID rule is gone entirely, and a claimed job with no
+//     lease is somebody's business, not the reaper's.
+//   - The whole pass is skipped while the database is inside the restart
+//     grace window (leaseRestartGrace measured from
+//     pg_postmaster_start_time()). A database that just came back has
+//     every keeper's beats failing at once; reaping inside that window
+//     would put every in-flight round on the queue in one pass while its
+//     worker is still running.
+//   - The UPDATE re-checks the expiry under the row lock, so a keeper
+//     that beat between the SELECT and the UPDATE wins and the job stays
+//     where it is.
+//
+// The reaped row keeps its history: status goes to ready, the lease
+// columns are cleared, and the rest of the state document (round, times,
+// notes) is left as it was. In dual mode the state file mirrors the row.
+func (s *Store) recoverExpiredLeases(only func(Job) bool) error {
+	pool, err := PoolFor(s)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), leaseReapTimeout)
+	defer cancel()
+
+	// The grace window is measured on the database's own clock, beside
+	// the leases it protects — the same no-mixed-clocks rule the claim
+	// transaction follows.
+	pmStart, err := postmasterStartTime(ctx, pool)
+	if err != nil {
+		return fmt.Errorf("agentjob: recover: postmaster start time: %w", err)
+	}
+	if time.Since(pmStart) < leaseRestartGrace {
+		return nil // too soon after a database restart to judge any lease
+	}
+
+	rows, err := pool.Query(ctx, `
+		SELECT spec, state FROM jobs
+		WHERE status IN ($1, $2)
+		  AND lease_until IS NOT NULL
+		  AND lease_until <= now()`, Claimed, Running)
+	if err != nil {
+		return fmt.Errorf("agentjob: recover: expired leases: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var specB, stateB []byte
+		if err := rows.Scan(&specB, &stateB); err != nil {
+			return fmt.Errorf("agentjob: recover: scan: %w", err)
+		}
+		j, err := scanJob(specB, stateB)
+		if err != nil {
+			return err
+		}
+		if only != nil && !only(j) {
+			continue
+		}
+		if _, err := s.reapExpiredLease(ctx, pool, j); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("agentjob: recover: expired leases: %w", err)
+	}
+	return nil
+}
+
+// reapExpiredLease puts one expired-lease job back to ready and clears
+// its lease. It reports whether the row actually changed: false means the
+// lease was renewed (or the row went) between the reaper's SELECT and
+// this UPDATE, and the job was left as it is.
+func (s *Store) reapExpiredLease(ctx context.Context, pool *pgxpool.Pool, j Job) (bool, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("agentjob: recover %s: begin: %w", j.ID, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
+
+	var stateB []byte
+	err = tx.QueryRow(ctx, `SELECT state FROM jobs WHERE id = $1 FOR UPDATE`, j.ID).Scan(&stateB)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil // gone between the pass and now
+	}
+	if err != nil {
+		return false, fmt.Errorf("agentjob: recover %s: load: %w", j.ID, err)
+	}
+	st := j.State
+	st.Status = Ready
+	newState, err := json.Marshal(st)
+	if err != nil {
+		return false, fmt.Errorf("agentjob: recover %s: marshal: %w", j.ID, err)
+	}
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE jobs
+		SET state       = $2,
+		    lease_owner = NULL,
+		    lease_until = NULL,
+		    version     = version + 1,
+		    updated_at  = now()
+		WHERE id = $1
+		  AND lease_until IS NOT NULL
+		  AND lease_until <= now()`, j.ID, newState)
+	if err != nil {
+		return false, fmt.Errorf("agentjob: recover %s: reap: %w", j.ID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil // the lease came back to life under the lock
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("agentjob: recover %s: commit: %w", j.ID, err)
+	}
+	s.mirrorState(j.ID, st)
+	return true, nil
+}
+
+// mirrorState writes state.json for a job that has a directory in the
+// file store — the dual-mode mirror of a database-only write. A job that
+// exists only in the database (db/dbonly modes) has no directory and is
+// skipped.
+func (s *Store) mirrorState(id string, st State) {
+	if _, err := os.Stat(s.JobDir(id)); err != nil {
+		return
+	}
+	_ = writeJSON(filepath.Join(s.JobDir(id), "state.json"), st)
+}
+
+// ErrLeaseLost means the write arrived for a job this worker no longer
+// holds: the lease names somebody else, or it expired past the restart
+// grace window and any worker may have claimed it since. The caller must
+// not retry the write and must not keep running the round — another
+// worker owns the job now (card agentjob-lease-reap-fence).
+var ErrLeaseLost = errors.New("agentjob: lease lost, another worker owns this job")
+
+// leaseFenceTimeout bounds one fence check. A fence runs in front of a
+// write, so it is single-row work and it fails fast.
+const leaseFenceTimeout = 5 * time.Second
+
+// SetOnLeaseLost registers the hook the store calls when a write is
+// fenced: the runner aborts the round instead of writing on under a lease
+// it no longer holds. One hook per store, registered before the store is
+// used; passing nil clears it.
+func (s *Store) SetOnLeaseLost(fn func(jobID string)) {
+	s.fenceMu.Lock()
+	defer s.fenceMu.Unlock()
+	s.onLeaseLost = fn
+}
+
+// onLeaseLostHook reads the registered hook.
+func (s *Store) onLeaseLostHook() func(jobID string) {
+	s.fenceMu.Lock()
+	defer s.fenceMu.Unlock()
+	return s.onLeaseLost
+}
+
+// FenceWrite is the write guard (card agentjob-lease-reap-fence): a
+// caller that is about to write a job it believes it owns calls this
+// first. Files mode has no leases, so it always passes. In the database
+// modes it compares the row's lease against this process's WorkerID:
+//
+//   - the lease is ours and still live (or inside the restart grace
+//     window) — nil, write away;
+//   - the lease names another worker, or has expired past the grace
+//     window — ErrLeaseLost, and nothing was written.
+//
+// On ErrLeaseLost the store also records a stale_write event on the job's
+// ledger (the evidence that a worker wrote after losing its job) and
+// calls the OnLeaseLost hook so the runner can abort cleanly. The event
+// is the only thing written: the job's row is not touched, so a fenced
+// write leaves no trace but the record of the attempt.
+func (s *Store) FenceWrite(id string) error {
+	err := s.leaseFence(id)
+	if !errors.Is(err, ErrLeaseLost) {
+		return err
+	}
+	s.recordStaleWrite(id)
+	if hook := s.onLeaseLostHook(); hook != nil {
+		hook(id)
+	}
+	return err
+}
+
+// leaseProbe is the one round trip that answers the lease questions:
+//
+//	owner  who holds it (nil when nobody does)
+//	live   the lease is held and not dead — it is in the future, or it
+//	       lapsed less than the restart grace window ago, so the owner may
+//	       still be beating (the same expression the claim transaction
+//	       uses, so a missed beat during a database blip does not hand the
+//	       job to somebody else)
+//	dead   the lease is held and past that grace window — nobody is
+//	       beating for it and any worker may claim the job
+//
+// A missing row answers os.ErrNotExist. Any other error means the question
+// could not be asked; callers that decide "may I take this over" must
+// read that as no, never as yes.
+func (s *Store) leaseProbe(id string) (owner *string, live, dead bool, err error) {
+	pool, err := PoolFor(s)
+	if err != nil {
+		return nil, false, false, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), leaseFenceTimeout)
+	defer cancel()
+	var (
+		ownerB   *string
+		liveExpr bool
+		deadExpr bool
+	)
+	err = pool.QueryRow(ctx, `
+		SELECT lease_owner,
+		       lease_owner IS NOT NULL
+		         AND (lease_until IS NULL
+		              OR lease_until > now() - make_interval(secs => $2::double precision)),
+		       lease_owner IS NOT NULL
+		         AND lease_until <= now() - make_interval(secs => $2::double precision)
+		FROM jobs WHERE id = $1`, id, leaseRestartGrace.Seconds()).
+		Scan(&ownerB, &liveExpr, &deadExpr)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, false, os.ErrNotExist
+	}
+	if err != nil {
+		return nil, false, false, fmt.Errorf("agentjob: lease probe %s: %w", id, err)
+	}
+	return ownerB, liveExpr, deadExpr, nil
+}
+
+// leaseFence answers the ownership question for a write: the row's lease
+// must be this process's and still live.
+//
+// A job with no row, and a job with no lease at all, pass: there is no
+// lease to have lost. Files mode never gets here (FenceWrite gates on
+// readsDB), and a probe that cannot run is returned as an error — a write
+// that cannot ask is not silently allowed through.
+func (s *Store) leaseFence(id string) error {
+	if !s.readsDB() {
+		return nil
+	}
+	owner, live, _, err := s.leaseProbe(id)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if live && owner != nil && *owner == WorkerID() {
+		return nil
+	}
+	who := "<unleased>"
+	if owner != nil {
+		who = *owner
+	}
+	return fmt.Errorf("agentjob: job %s: %w (lease owner %s)", id, ErrLeaseLost, who)
+}
+
+// recordStaleWrite appends the stale_write event to the job's ledger —
+// event-only, no job row write, so the fence leaves the job exactly as
+// the losing worker left it. A database failure here is logged to
+// jobdb-errors.log and not returned: the caller is already failing the
+// write, and losing the evidence must not mask that.
+func (s *Store) recordStaleWrite(id string) {
+	pool, err := PoolFor(s)
+	if err != nil {
+		s.logDBError(id, "stale-write-pool", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), leaseFenceTimeout)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		s.logDBError(id, "stale-write-begin", err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
+	row := jobdb.EventRow{
+		JobID:  id,
+		Event:  string(EventStaleWrite),
+		Actor:  WorkerID(),
+		Detail: []byte(`{"reason":"lease_lost"}`),
+	}
+	if err := jobdb.AppendEvent(ctx, tx, row); err != nil {
+		s.logDBError(id, "stale-write-event", err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.logDBError(id, "stale-write-commit", err)
+	}
 }
 
 // DepsMet reports whether every job in j.DependsOn is done — the gate
