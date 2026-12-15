@@ -1,0 +1,105 @@
+// Package jobdbtest gives a test its own corner of the test database.
+//
+// Every test gets a schema named t_<8 hex>, created before it runs and
+// dropped after, with the pool's search_path pointing at it. That keeps
+// tests parallel-safe and independent of what is in the live database,
+// and it means a test never needs the live store: the database itself
+// (jarvis_test) is throwaway.
+//
+// Set JARVIS_TEST_PG_DSN (scripts/test-pg does) or every test that uses
+// this skips.
+package jobdbtest
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
+)
+
+// DSNEnv names the environment variable holding the owner DSN of the test
+// database. scripts/test-pg sets it; without it the tests skip.
+const DSNEnv = "JARVIS_TEST_PG_DSN"
+
+// New returns a pool on a fresh schema, migrated to the latest version.
+// The schema is dropped when the test ends.
+func New(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool, _ := NewSchema(t)
+	if err := jobdb.Migrate(context.Background(), pool); err != nil {
+		t.Fatalf("jobdbtest: migrate: %v", err)
+	}
+	return pool
+}
+
+// NewSchema returns a pool on a fresh, empty, UNMIGRATED schema and the
+// schema's name. Use it when the test is about Migrate itself.
+func NewSchema(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	dsn := os.Getenv(DSNEnv)
+	if dsn == "" {
+		t.Skipf("%s is not set — run the tests with scripts/test-pg", DSNEnv)
+	}
+	ctx := context.Background()
+
+	// admin is on the default search_path: it creates and drops schemas.
+	admin, err := jobdb.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("jobdbtest: connect to the test database: %v", err)
+	}
+	t.Cleanup(admin.Close)
+
+	schema := "t_" + randHex(4)
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatalf("jobdbtest: create schema %s: %v", schema, err)
+	}
+	t.Cleanup(func() {
+		dropCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if _, err := admin.Exec(dropCtx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
+			t.Errorf("jobdbtest: drop schema %s: %v", schema, err)
+		}
+	})
+
+	// The test pool carries search_path as a startup parameter, so every
+	// connection it hands out — including the ones Migrate acquires — is
+	// inside the schema.
+	pool, err := jobdb.Open(ctx, withSearchPath(dsn, schema))
+	if err != nil {
+		t.Fatalf("jobdbtest: connect on schema %s: %v", schema, err)
+	}
+	t.Cleanup(pool.Close)
+	return pool, schema
+}
+
+// withSearchPath appends search_path=<schema> to a DSN, in the form the
+// DSN already uses (URL query string, or libpq key/value pairs).
+func withSearchPath(dsn, schema string) string {
+	if strings.Contains(dsn, "://") {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		return dsn + sep + "search_path=" + url.QueryEscape(schema)
+	}
+	return dsn + " search_path=" + schema
+}
+
+// randHex returns n random bytes as 2*n lowercase hex chars — enough for
+// a schema name that cannot collide between parallel tests.
+func randHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(fmt.Sprintf("jobdbtest: rand: %v", err))
+	}
+	return hex.EncodeToString(b)
+}
