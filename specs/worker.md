@@ -23,6 +23,8 @@ depends_on:
     why: "delivers finished plans (page + sub-items)"
   - to: anthropic-api
     why: "cloud planner/reviewer models from the registry"
+  - to: postgres
+    why: "persists worker job results to the shared Postgres DB"
 ---
 
 ## Purpose

@@ -27,6 +27,8 @@ depends_on:
     why: "NoBrakes flags, live job stream, !fixnow resume context"
   - to: rabbitmq
     why: "mailbox peek, capability catalog, events"
+  - to: postgres
+    why: "reads job state from the Postgres agentjob store (pgq-2)"
 ---
 
 ## Purpose

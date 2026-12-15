@@ -31,6 +31,8 @@ depends_on:
     why: "writes the restart-signal to cut a running round when a game — or a voice call (vc-4) — needs the GPU"
   - to: loopd
     why: "suspend and resume around a window"
+  - to: postgres
+    why: "persists lease and window state to the shared Postgres DB"
 ---
 
 ## Purpose
