@@ -56,6 +56,21 @@ task, in the hundreds — definitions.json carries the shared queues.
 
 - `rabbitmq/` mounted at `/etc/rabbitmq` (definitions.json, config).
 - Default user from compose env (`RABBITMQ_USER`/`RABBITMQ_PASS`).
+- Consumers get the broker from `RABBITMQ_URL`; today it is set inline in
+  compose for every service. `scripts/jarvis-rabbit-env` writes the two
+  files meant to replace that, from the `rabbitmq-jarvis` secret in the
+  jarvis secret store (`jarvis-secrets`, the same store pgq-2 uses):
+  `~/.config/jarvis/rabbitmq.env` (`…@rabbitmq:5672/`, for compose
+  `env_file:`) and `~/.config/jarvis/rabbitmq-host.env`
+  (`…@127.0.0.1:5672/`, for systemd `EnvironmentFile=`), both 0600. On a
+  cold broker it also creates the `jarvis` user with the
+  configure/write/read `.*` permissions and the `administrator` tag that
+  definitions.json used to grant. The secret does not exist on the box
+  yet, so the script exits 1 with instructions until
+  `jarvis-secrets add rabbitmq-jarvis` has been run; nothing consumes the
+  two env files yet either.
+- Tests: `bash scripts/jarvis-rabbit-env_test.sh` (fake broker, throwaway
+  secret store — it never touches the live one).
 
 ## Data
 
@@ -72,6 +87,7 @@ same arguments (a different argument set fails with PRECONDITION_FAILED).
 
     docker exec jarvis-rabbitmq rabbitmq-diagnostics -q ping
     curl -s -u <user>:<pass> 127.0.0.1:15672/api/queues | head -c 300
+    docker exec jarvis-rabbitmq rabbitmqctl -q list_permissions -p /
 
 ## Failure modes
 

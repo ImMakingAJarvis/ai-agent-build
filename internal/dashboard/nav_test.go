@@ -17,7 +17,10 @@ var fullPages = []string{
 	"moebench.html",
 	"map.html",
 	"secrets.html",
+	"users.html",
 	"improvements.html",
+	"notes.html",
+	"notesfile.html",
 	"errors.html",
 	"failed.html",
 	"job-log.html",
@@ -39,8 +42,9 @@ func TestTopNavOnEveryPage(t *testing.T) {
 }
 
 // TestTopNavRendersAllLinks checks the partial itself: one link per main
-// page (every page one click from every other), relative hrefs only — no
-// localhost or loopback URLs in anything user-visible.
+// page (every page one click from every other), plus the external Grafana
+// link. Relative hrefs everywhere else — no localhost or loopback URLs in
+// anything user-visible.
 func TestTopNavRendersAllLinks(t *testing.T) {
 	tmpl, err := parseTemplates(t)
 	if err != nil {
@@ -60,8 +64,15 @@ func TestTopNavRendersAllLinks(t *testing.T) {
 		`href="/logs">Logs</a>`,
 		`href="/benchmarks">Benchmarks</a>`,
 		`href="/map">Map</a>`,
+		// External link to the Grafana dashboard (improve job
+		// grafana-dashboard-data-check, 2026-12-14): LAN address, new
+		// tab, never a loopback URL.
+		`href="http://111.1.2.27:3000/d/home-ai-dashboard"`,
+		`>Metrics</a>`,
 		`href="/secrets">Secrets</a>`,
+		`href="/users">Users</a>`,
 		`href="/improvements">Improvements</a>`,
+		`href="/notes">Notes</a>`,
 		`href="/errors">Errors</a>`,
 		`href="/failed">Failed</a>`,
 		`href="/kafka">Kafka</a>`,
@@ -98,5 +109,18 @@ func TestIndexAndLogsRenderWithTopNav(t *testing.T) {
 		if !strings.Contains(buf.String(), `class="sitenav"`) {
 			t.Errorf("%s rendered without the shared nav", p.name)
 		}
+	}
+}
+
+// TestMetricsURL: the nav's Metrics link defaults to the LAN Grafana
+// address (never loopback, standing rule) and honours JARVIS_GRAFANA_URL.
+func TestMetricsURL(t *testing.T) {
+	t.Setenv("JARVIS_GRAFANA_URL", "")
+	if got := metricsURL(); got != "http://111.1.2.27:3000/d/home-ai-dashboard" {
+		t.Errorf("default metricsURL = %q", got)
+	}
+	t.Setenv("JARVIS_GRAFANA_URL", "http://grafana.internal:3000/d/home-ai-dashboard")
+	if got := metricsURL(); got != "http://grafana.internal:3000/d/home-ai-dashboard" {
+		t.Errorf("override metricsURL = %q", got)
 	}
 }

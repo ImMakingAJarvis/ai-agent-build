@@ -15,7 +15,7 @@
 # and agent-run takes every job, exactly as before.
 #
 # Multi-worker: agent-cloud runs up to cloud_workers parallel loops
-# (setting, default 3, range 1..6; `jarvis-jobs workers [N]`). Each worker
+# (setting, default 1, range 1..6; `jarvis-jobs workers [N]`). Each worker
 # has its own worktree (`~/ai-agent-build-cloud-<n>`), its own NoBrakes
 # marker (`nobrakes:running:cloud:<n>`), and its own signal dir
 # (`~/.config/jarvis/lanes/cloud-<n>/`). Lowering cloud_workers stops
@@ -58,11 +58,12 @@ declare -A worker_pids
 notify() { jarvis-discord notify "$1" || true; }
 log() { echo "==> $(date '+%F %T') cloud: $*"; }
 
-# get_cloud_workers reads the current cloud_workers setting (default 3).
+# get_cloud_workers reads the current cloud_workers setting (default 1).
 get_cloud_workers() {
   local n
   n=$(jarvis-jobs workers 2>/dev/null | sed -n 's/cloud_workers: //p')
-  [[ -z "$n" ]] && n=3
+  # Unreadable -> ONE worker, never more: each worker is a paid round.
+  [[ "$n" =~ ^[1-6]$ ]] || n=1
   echo "$n"
 }
 
@@ -84,7 +85,16 @@ prepare_checkout() {
 
   if [[ ! -e "$wt/.git" ]]; then
     git -C "$REPO" fetch -q origin || return 1
-    git -C "$REPO" worktree add -q --detach "$wt" origin/main || return 1
+    # Every worker adds its worktree to the same repository, and git takes a
+    # shared lock per repository: concurrent adds fail. Retry a few times —
+    # the loser of the race usually wins on the second try.
+    local try
+    for try in 1 2 3 4 5; do
+      git -C "$REPO" worktree add -q --detach "$wt" origin/main && break
+      [[ -e "$wt/.git" ]] && break   # a concurrent worker finished it for us
+      (( try == 5 )) && return 1
+      sleep 2
+    done
   fi
   git -C "$wt" fetch -q origin || return 1
   if [[ -n "$(git -C "$wt" status --porcelain)" ]]; then
@@ -97,7 +107,10 @@ prepare_checkout() {
 job_status() { jarvis-jobs list 2>/dev/null | awk -v id="$1" '$2 == id {print $1}'; }
 
 credits_out() {
-  grep -qi "credit balance is too low" "$DATA/jobs/$1/output.txt" 2>/dev/null
+  # Out of credit, or the owner's monthly spend cap ("You have reached your
+  # specified API usage limits", 2026-12-13): either way every paid round
+  # fails until a human acts, so the lane stops instead of burning the queue.
+  grep -qiE "credit balance is too low|reached your specified API usage limits" "$DATA/jobs/$1/output.txt" 2>/dev/null
 }
 
 # worker_loop runs the dispatch loop for worker index n.
@@ -135,7 +148,7 @@ worker_loop() {
     next=$(jarvis-jobs next -lane cloud 2>/dev/null) || { idle "no ready cloud job"; continue; }
     job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
     d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p')
-    [[ "$d" =~ ^(sonnet|opus)$ ]] || d=sonnet
+    [[ "$d" =~ ^(haiku|sonnet|opus)$ ]] || d=sonnet
 
     if ! prepare_checkout "$n"; then idle "worker $n could not prepare $wt" 60; continue; fi
     idle_note=""
@@ -165,13 +178,16 @@ worker_loop() {
       # the store lock made the claim atomic, so we lost the race and the
       # job is running elsewhere. Re-pick, no backoff, no failure note.
       log "worker $n: job $job_id taken by another worker; re-picking"
+      # Brief pause: without it a job that keeps flip-flopping between ready
+      # and running spins next + show + a git fetch every few milliseconds.
+      sleep 5
       continue
     fi
 
     if [[ "$st" == failed ]] && credits_out "$job_id"; then
       touch "$CONF/no-cloud"
       jarvis-jobs requeue "$job_id" >/dev/null 2>&1 || true
-      notify "Cloud lane: the Anthropic credit balance is too low. Paid drivers are off (touched no-cloud) and ${job_title} is back in the queue. Top up, then: rm $CONF/no-cloud"
+      notify "Cloud lane: the Anthropic API refused for money (credit too low or the monthly spend cap). Paid drivers are off (touched no-cloud) and ${job_title} is back in the queue. Top up / raise the cap, then: rm $CONF/no-cloud"
       continue
     fi
     if [[ "$st" == failed ]]; then
@@ -210,9 +226,16 @@ trap cleanup_workers SIGTERM SIGINT
 log "agent-cloud starting (multi-worker mode)"
 
 # Supervisor loop: start and monitor workers
+# logged_workers remembers the last cloud_workers we announced. This loop runs
+# every 10 s, so logging the value unconditionally wrote ~8.6k identical lines
+# a day and buried the worker lines that actually matter.
+logged_workers=""
 while :; do
   max_workers=$(get_cloud_workers)
-  log "supervisor: cloud_workers=$max_workers"
+  if [[ "$max_workers" != "$logged_workers" ]]; then
+    log "supervisor: cloud_workers=$max_workers"
+    logged_workers="$max_workers"
+  fi
 
   # Start workers 1..max_workers that aren't already running
   for i in $(seq 1 "$max_workers"); do

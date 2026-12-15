@@ -7,7 +7,7 @@ kind: container
 status: active
 compose: [livekit-agent]
 units: []
-binaries: [scripts/livekit_agent.py]
+binaries: [scripts/livekit_agent.py, scripts/test_livekit_agent.py]
 ports: []   # none published — a WebSocket client of livekit:7880 and an HTTP client of voice:8100
 docs: [docs/work-board/livekit-voice-plan.md, docs/services.md]
 depends_on:
@@ -17,6 +17,8 @@ depends_on:
     why: "STT (/v1/audio/transcriptions), TTS (/v1/audio/speech) and the two tools (/tools/{schedule_job,search_jobs})"
   - to: engine
     why: "conversation LLM (AGENT_LLM_URL http://jarvis-engine:8080/v1, Bearer key from the strata key file)"
+  - to: engine-voice
+    why: "conversation LLM while the voice window is open (AGENT_CALL_LLM_URL http://engine-voice:11436/v1, probed per room)"
 ---
 
 ## Purpose
@@ -67,6 +69,10 @@ The system prompt is the voice-call persona prompt, read at startup from
 - `AGENT_LLM_URL` (default `http://jarvis-engine:8080/v1`) and
   `AGENT_LLM_MODEL` (default `jarvis-brain`) — the brain route + model id,
   mirroring the voice service's `OLLAMA_URL` + `LOCAL_MODEL`.
+- `AGENT_CALL_LLM_URL` (default `http://engine-voice:11436/v1`) — the call
+  engine. Each room job probes its `/health` (2 s) at start: 200 → replies
+  go there (the LiveKit page opens the voice window, which stops the brain
+  and starts engine-voice, before it joins), else `AGENT_LLM_URL`.
 - `VOICE_URL` (default `http://voice:8100`) — STT/TTS/tools base.
 - `JARVIS_VOICE` (default `jarvis`), `VOICE_PROMPT` (override path) —
   persona/profile resolution copied from `voice_service.py`.
@@ -93,6 +99,22 @@ The image is built from `docker/livekit-agent/Dockerfile`
 new service up after the merge (it creates image-only services).
 
 ## Verify live
+
+Before touching the file, run its unit tests — they need no LiveKit server,
+no room, no brain and no jarvis-voice (`livekit.agents` / `livekit.plugins`
+are stubbed in `sys.modules`; the tool forwards go to a throwaway loopback
+HTTP server):
+
+    python3 -m unittest scripts.test_livekit_agent      # 20 tests
+    python3 -m unittest discover -s scripts -p 'test_*.py'   # with the rest
+
+They pin the wiring that three blind fixes had to re-derive on the running
+system: `turn_handling={"turn_detection": ...}` (1.6.x), `tts model=
+"tts-1"` (#455 — the plugin default expects SSE and every turn died), the
+`class` key the tools send (#455/voice's argument name), the STT/TTS/LLM
+base URLs, and `download-files` exiting via `os._exit` (#458, the exit-134
+finalization race). What they cannot cover is the audio path itself — a turn
+Nathan actually hears still needs a client in the room, below.
 
     docker logs jarvis-livekit-agent 2>&1 | grep "registered worker"
 

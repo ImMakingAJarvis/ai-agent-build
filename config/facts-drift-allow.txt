@@ -42,6 +42,9 @@ internal/dashboard/improvements.go:users
 internal/dashboard/improvements_test.go:users
 internal/dashboard/kanban.go:users
 internal/dashboard/kanban_test.go:users
+internal/dashboard/settings_test.go:brain.model
+internal/dashboard/settings_test.go:executor.local
+internal/dashboard/settings_test.go:planner.default
 internal/facts/facts_test.go:users
 internal/improve/improve_test.go:users
 internal/kanban/model.go:users

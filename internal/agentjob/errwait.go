@@ -48,6 +48,31 @@ func (s *Store) ParkWaiting(id, reason string, until time.Time, note string) err
 	return s.setState(id, j.State)
 }
 
+// RepointWaiting moves a job waiting on reason from to reason to, with a
+// new deadline: the error queue's ladder hands a waiter from a fixer that
+// failed to the next one (internal/errq). A job that is not waiting on
+// from — the owner moved it by hand — is refused.
+func (s *Store) RepointWaiting(id, from, to string, until time.Time, note string) error {
+	if until.IsZero() || !until.After(time.Now()) {
+		return fmt.Errorf("agentjob: job %s needs a future wait deadline", id)
+	}
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if j.Status != Waiting || j.WaitReason != from {
+		return fmt.Errorf("agentjob: job %s is not waiting on %s", id, from)
+	}
+	j.WaitOn = []string{to}
+	j.WaitUntil = &until
+	if err := writeJSON(s.JobDir(id)+"/job.json", j.Spec); err != nil {
+		return err
+	}
+	j.WaitReason = to
+	j.WaitNote = note
+	return s.setState(id, j.State)
+}
+
 // Unpark returns a waiting job to ready without needing its WaitOn
 // results (the error queue's wake: the fix is in, retry). A job that is
 // not waiting is left alone and Unpark reports false.

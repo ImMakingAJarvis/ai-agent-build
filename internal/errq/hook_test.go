@@ -3,6 +3,11 @@ package errq
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +36,16 @@ func TestIsTransient(t *testing.T) {
 		{"dial tcp 1.2.3.4:11434: connection refused", false, true},
 		{"/api/generate returned 400: bad request", true, false},
 		{"model produced empty output", true, false},
+		// 2026-12-14: the brain container was stopped by a swap window
+		// while a plan step was on the wire. net/http answers with a bare
+		// EOF, which reConn did not match, so the retry never ran.
+		{`plan step: POST /v1/chat/completions: Post "http://jarvis-engine:8080/v1/chat/completions": EOF`, true, true},
+		{"GET /api/ps: EOF", false, true},
+		{"Post \"http://x/v1/chat\": read tcp 10.0.0.2:1: use of closed network connection", false, true},
+		{"Post \"http://x/v1/chat\": connection closed by peer", false, true},
+		// The same word in another sense must NOT count as a dead engine.
+		{"decode chat response: unexpected end of JSON input", true, false},
+		{"the prompt file ended with eof and the model said nothing", true, false},
 	}
 	for _, c := range cases {
 		if got := IsTransient(c.err, c.local); got != c.want {
@@ -61,6 +76,46 @@ func TestRetryTransientSecondFailureReturned(t *testing.T) {
 	})
 	if err == nil || calls != 2 {
 		t.Fatalf("err=%v calls=%d", err, calls)
+	}
+}
+
+// TestRetryTransientOnBareEOF is the 2026-12-14 incident as a test: the
+// brain was stopped mid-call, the call came back with a bare EOF, and the
+// plan job failed instead of waiting for the engine and resuming.
+func TestRetryTransientOnBareEOF(t *testing.T) {
+	calls := 0
+	err := RetryTransient(context.Background(), true, func() bool { return true }, 0, time.Millisecond, func() error {
+		calls++
+		if calls == 1 {
+			return errors.New(`plan step: POST /v1/chat/completions: Post "http://jarvis-engine:8080/v1/chat/completions": EOF`)
+		}
+		return nil
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("err=%v calls=%d — a stopped brain must be waited out, not reported", err, calls)
+	}
+}
+
+// TestTransientWaitBound: the local engine (the brain) gets the swap-window
+// bound, a cloud engine the short one, and a caller's override always wins.
+func TestTransientWaitBound(t *testing.T) {
+	cases := []struct {
+		local     bool
+		max, poll time.Duration
+		wantMax   time.Duration
+		wantPoll  time.Duration
+	}{
+		{true, 0, 0, TransientWaitMaxLocal, TransientWaitPoll},
+		{false, 0, 0, TransientWaitMax, TransientWaitPoll},
+		{true, time.Minute, time.Second, time.Minute, time.Second},
+		{false, time.Minute, 0, time.Minute, TransientWaitPoll},
+	}
+	for _, c := range cases {
+		gotMax, gotPoll := transientWait(c.local, c.max, c.poll)
+		if gotMax != c.wantMax || gotPoll != c.wantPoll {
+			t.Errorf("transientWait(%v,%v,%v)=(%v,%v) want (%v,%v)",
+				c.local, c.max, c.poll, gotMax, gotPoll, c.wantMax, c.wantPoll)
+		}
 	}
 }
 
@@ -143,4 +198,84 @@ func TestReportNewIngestsMissingSource(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("calls %d", len(calls))
 	}
+}
+
+// TestJobEndedSkipsBillingFailures: a round refused for money files no fix
+// job — the fix would run on a paid driver and fail the same way
+// (2026-12-13: five opus plan jobs and five opus fix jobs on the cap).
+func TestJobEndedSkipsBillingFailures(t *testing.T) {
+	s := setup(t, "a")
+	var calls []Report
+	rp := fakeReporter(s, &calls)
+	for _, msg := range []string{
+		"exit status 1: API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01",
+		"Credit balance is too low to access the Anthropic API",
+	} {
+		rp.JobEnded(agentjob.Job{Spec: agentjob.Spec{ID: "a"}, State: agentjob.State{Status: agentjob.Failed, Error: msg}}, "")
+	}
+	if len(calls) != 0 {
+		t.Fatalf("billing failures filed fix jobs: %+v", calls)
+	}
+	if IsBilling("connection refused") || IsBilling("agent exited with status 1") {
+		t.Fatal("IsBilling matched a non-billing error")
+	}
+// TestRetryTransientRealEOF drives the real net/http path: the server
+// hijacks the connection and closes it without answering, which is what a
+// stopped engine container does. The client must see a bare EOF, the rule
+// must call it transient, and the retry must run.
+func TestRetryTransientRealEOF(t *testing.T) {
+	var served int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if atomic.AddInt32(&served, 1) == 1 {
+			// First call: the engine goes away — close with no answer.
+			if conn, herr := hijack(w); herr == nil {
+				conn.Close()
+			}
+			return
+		}
+		// Second call: the engine is back.
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"PLAN"}}]}`))
+	}))
+	defer srv.Close()
+
+	c := &http.Client{Timeout: 2 * time.Second}
+	calls := 0
+	var firstErr error
+	err := RetryTransient(context.Background(), true, func() bool { return true }, time.Second, time.Millisecond,
+		func() error {
+			calls++
+			resp, rerr := c.Get(srv.URL + "/v1/chat/completions")
+			if rerr != nil {
+				if calls == 1 {
+					firstErr = rerr
+				}
+				return rerr
+			}
+			resp.Body.Close()
+			return nil
+		})
+	if firstErr == nil || !strings.Contains(firstErr.Error(), "EOF") {
+		t.Fatalf("first call error = %v — want the real bare EOF", firstErr)
+	}
+	if !IsTransient(firstErr.Error(), true) {
+		t.Fatalf("IsTransient(%q) = false — a dead engine must be retried", firstErr)
+	}
+	if err != nil || calls != 2 {
+		t.Fatalf("err=%v calls=%d — the retry did not run", err, calls)
+	}
+	if served != 2 {
+		t.Fatalf("server saw %d calls", served)
+	}
+}
+
+// hijack takes the connection off httptest's server so the handler can
+// close it without writing a response.
+func hijack(w http.ResponseWriter) (net.Conn, error) {
+	h, ok := w.(http.Hijacker)
+	if !ok {
+		return nil, errors.New("server does not support hijack")
+	}
+	conn, _, err := h.Hijack()
+	return conn, err
 }

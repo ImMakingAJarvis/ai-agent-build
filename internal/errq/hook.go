@@ -113,7 +113,14 @@ func (rp *Reporter) JobEnded(j agentjob.Job, logTail string) {
 	if rp == nil || rp.Store == nil {
 		return
 	}
-	if j.Status == agentjob.Failed && !j.HasTag(agentjob.TagErrorFix) {
+	// A round that hit the Anthropic spend cap or ran out of credit is not
+	// a bug to fix: a fix job would run on a paid driver too and fail the
+	// same way (2026-12-13: five opus plan jobs and their five opus fix
+	// jobs all died on "reached your specified API usage limits").
+	// agent-cloud turns the paid lane off for these instead.
+	if j.Status == agentjob.Failed && IsBilling(j.Error+" "+j.Summary) {
+		log.Printf("errq: %s failed on the API spend limit / credit — no fix job", j.ID)
+	} else if j.Status == agentjob.Failed && !j.HasTag(agentjob.TagErrorFix) {
 		// "agent exited with status 1" alone would make every failed round
 		// one fingerprint; the round's last words tell failures apart.
 		msg := j.Error
@@ -136,14 +143,29 @@ var (
 	reHTTPAuth = regexp.MustCompile(`(?i)(?:returned|status|http|code)[ :=]*\b(401|403)\b|\b(401|403) (?:unauthorized|forbidden)`)
 	reHTTP5xx  = regexp.MustCompile(`(?i)(?:returned|status|http|code)[ :=]*\b5\d\d\b|\b5\d\d (?:internal|bad gateway|service unavailable|gateway timeout)`)
 	reConn     = regexp.MustCompile(`(?i)connection (?:refused|reset)|dial tcp|no such host|broken pipe|unexpected eof|i/o timeout|server closed idle|engine (?:is )?(?:restarting|loading)|service unavailable`)
+	// reConnClosed matches what net/http returns when the peer goes away
+	// while a call is already on the wire: a bare EOF (the connection
+	// closed with no response at all), a socket the program itself closed,
+	// or a "connection closed" from the server. Case-sensitive on purpose:
+	// "EOF" from net/http is always this, while a lowercase "eof" inside
+	// prose (or "unexpected end of JSON input") is not an engine failure.
+	reConnClosed = regexp.MustCompile(`\bEOF\b|use of closed network connection|connection closed`)
 )
+
+var reBilling = regexp.MustCompile(`(?i)reached your specified API usage limits|credit balance is too low`)
+
+// IsBilling reports whether an error text is the Anthropic API refusing
+// for money — the owner's spend cap or an empty credit balance — rather
+// than anything a fix job could repair.
+func IsBilling(errText string) bool { return reBilling.MatchString(errText) }
 
 // IsTransient reports whether an error text looks like an engine that is
 // restarting rather than a real failure: a 5xx, a connection error, or —
 // only when the engine is local — a 401/403 (the brain answers those
 // while its key file or container is being replaced).
 func IsTransient(errText string, localEngine bool) bool {
-	if reHTTP5xx.MatchString(errText) || reConn.MatchString(errText) {
+	if reHTTP5xx.MatchString(errText) || reConn.MatchString(errText) ||
+		reConnClosed.MatchString(errText) {
 		return true
 	}
 	return localEngine && reHTTPAuth.MatchString(errText)
@@ -184,25 +206,46 @@ func WaitHealthy(ctx context.Context, probe func() bool, max, poll time.Duration
 const (
 	TransientWaitMax  = 5 * time.Minute
 	TransientWaitPoll = 5 * time.Second
+	// TransientWaitMaxLocal is the same wait for the LOCAL engine. The
+	// brain is the one engine that goes down on purpose: a swap window
+	// stops the container and `jarvis-swap in` waits up to 15 minutes for
+	// it to answer again (docs/brain-swap.md). A 5-minute bound gave up
+	// inside the window, so a job whose call was already on the wire when
+	// the window opened failed instead of resuming — 2026-12-14, a plan
+	// step got a bare EOF from a stopped brain and was reported. A window
+	// longer than this still fails the job; it is requeueable.
+	TransientWaitMaxLocal = 15 * time.Minute
 )
 
+// transientWait returns the health-wait bound and poll interval for an
+// engine: the longer local bound for the brain, the short one for a cloud
+// engine (whose outage is not a window and does not come back on a
+// schedule). max/poll are the caller's overrides; zero keeps the default.
+func transientWait(localEngine bool, max, poll time.Duration) (time.Duration, time.Duration) {
+	if max <= 0 {
+		max = TransientWaitMax
+		if localEngine {
+			max = TransientWaitMaxLocal
+		}
+	}
+	if poll <= 0 {
+		poll = TransientWaitPoll
+	}
+	return max, poll
+}
+
 // RetryTransient runs call; when it fails with a transient error it waits
-// for the engine's health (probe, up to TransientWaitMax) and calls once
-// more. Only the second error (or a non-transient first one) is returned,
-// so only that one is worth a report. sleepMax/poll override the defaults
-// when non-zero (tests).
+// for the engine's health (probe, up to the transientWait bound) and calls
+// once more. Only the second error (or a non-transient first one) is
+// returned, so only that one is worth a report. sleepMax/poll override the
+// defaults when non-zero (tests).
 func RetryTransient(ctx context.Context, localEngine bool, probe func() bool, max, poll time.Duration, call func() error) error {
 	err := call()
 	if err == nil || !IsTransient(err.Error(), localEngine) {
 		return err
 	}
-	if max <= 0 {
-		max = TransientWaitMax
-	}
-	if poll <= 0 {
-		poll = TransientWaitPoll
-	}
-	log.Printf("errq: transient failure (%s) — waiting for engine health, then retrying once", firstLine(err.Error()))
+	max, poll = transientWait(localEngine, max, poll)
+	log.Printf("errq: transient failure (%s) — waiting up to %v for engine health, then retrying once", firstLine(err.Error()), max)
 	if !WaitHealthy(ctx, probe, max, poll) {
 		return err
 	}

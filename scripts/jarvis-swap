@@ -423,6 +423,58 @@ window_state_line() {
   fi
 }
 
+# ctr_state <container> — the container's state with the two details that
+# tell an expected stop from a failed start: the exit code and how long ago.
+# `in` stops the voice engines cleanly (0), so a bare "exited" is the normal
+# idle reading — but a non-zero last exit means the engine failed to come up
+# (moshi's warmup crash, specs/moshi.md) and used to read exactly the same.
+ctr_state() {
+  local c="$1" st code fin fin_s age
+  st=$(docker inspect -f '{{.State.Status}}' "$c" 2>/dev/null) || { echo "absent"; return 0; }
+  if [[ "$st" == "running" ]]; then
+    echo "running"; return 0
+  fi
+  code=$(docker inspect -f '{{.State.ExitCode}}' "$c" 2>/dev/null)
+  fin=$(docker inspect -f '{{.State.FinishedAt}}' "$c" 2>/dev/null)
+  if fin_s=$(date -d "$fin" +%s 2>/dev/null); then
+    age=$(( $(date +%s) - fin_s ))
+    if (( age < 60 )); then
+      printf '%s (%s) %ds ago' "$st" "${code:-?}" "$age"
+    elif (( age < 3600 )); then
+      printf '%s (%s) %dm ago' "$st" "${code:-?}" $(( age / 60 ))
+    else
+      printf '%s (%s) %dh %dm ago' "$st" "${code:-?}" $(( age / 3600 )) $(( (age % 3600) / 60 ))
+    fi
+  else
+    printf '%s (%s)' "$st" "${code:-?}"
+  fi
+}
+
+# voice_idle_note <container> — whether this engine's state is the expected
+# one. Outside a window these are compose profile "voice" and never start on
+# their own, so "exited (0)" is idle by design; the two cases worth saying
+# out loud are a non-zero last exit and an engine that is not up while a
+# window that asked for voice is open.
+voice_idle_note() {
+  local c="$1" st code body for_list
+  st=$(docker inspect -f '{{.State.Status}}' "$c" 2>/dev/null) || { echo ""; return 0; }
+  [[ "$st" == "running" ]] && { echo ""; return 0; }
+  if [[ -f "$WINDOW_STATE" ]]; then
+    body=$(cat "$WINDOW_STATE")
+    for_list=$(printf '%s' "$body" | sed -n 's/.*"for":\[\([^]]*\)\].*/\1/p' | tr -d '"')
+    if printf '%s' "$for_list" | grep -qw voice; then
+      echo "UNEXPECTED — a voice window is open and this engine is not up"
+      return 0
+    fi
+  fi
+  code=$(docker inspect -f '{{.State.ExitCode}}' "$c" 2>/dev/null)
+  if [[ "$code" != "0" ]]; then
+    echo "LAST EXIT FAILED (code ${code:-?}) — the engine did not come up cleanly last window"
+  else
+    echo "idle by design (compose profile \"voice\")"
+  fi
+}
+
 ########################################
 # status
 ########################################
@@ -434,11 +486,20 @@ cmd_status() {
   echo "  VRAM         ${free:-?} MB free of $(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1) MB"
   echo "  art (8120)   $(http_probe "$ART_URL")  $(curl -s -m 3 "$ART_URL/health" 2>/dev/null | head -c 120)"
   echo "  bench (8121) $(http_probe "$BENCH_URL")  $(curl -s -m 3 "$BENCH_URL/health" 2>/dev/null | head -c 120)"
-  echo "  call (11436) $(http_probe "$VOICE_ENGINE_URL")  (voice window: $(docker inspect -f '{{.State.Status}}' jarvis-engine-voice 2>/dev/null || echo absent))"
-  local mcode; mcode=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "${MOSHI_URL}/" 2>/dev/null) || mcode=000
-  echo "  moshi (8124) ${mcode}  (container: $(docker inspect -f '{{.State.Status}}' jarvis-moshi 2>/dev/null || echo absent), engine: ${VOICE_CALL_ENGINE})"
-  local vcode; vcode=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "${VOICECHAT_URL}${VOICECHAT_HEALTH_PATH}" 2>/dev/null) || vcode=000
-  echo "  voicechat (8125) ${vcode}  (container: $(docker inspect -f '{{.State.Status}}' jarvis-voicechat 2>/dev/null || echo absent), engine: ${VOICE_CALL_ENGINE})"
+  # The three call engines: their state carries the exit code and age, and
+  # the note says whether that state is the expected one (see ctr_state).
+  local cstate cnote mcode vcode
+  cstate=$(ctr_state jarvis-engine-voice)
+  cnote=$(voice_idle_note jarvis-engine-voice)
+  echo "  call (11436) $(http_probe "$VOICE_ENGINE_URL")  (voice window: ${cstate}${cnote:+ — $cnote})"
+  mcode=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "${MOSHI_URL}/" 2>/dev/null) || mcode=000
+  cstate=$(ctr_state jarvis-moshi)
+  cnote=$(voice_idle_note jarvis-moshi)
+  echo "  moshi (8124) ${mcode}  (container: ${cstate}, engine: ${VOICE_CALL_ENGINE}${cnote:+ — $cnote})"
+  vcode=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "${VOICECHAT_URL}${VOICECHAT_HEALTH_PATH}" 2>/dev/null) || vcode=000
+  cstate=$(ctr_state jarvis-voicechat)
+  cnote=$(voice_idle_note jarvis-voicechat)
+  echo "  voicechat (8125) ${vcode}  (container: ${cstate}, engine: ${VOICE_CALL_ENGINE}${cnote:+ — $cnote})"
   echo "  maintenance  $(jarvis-watchdog maintain status 2>/dev/null)"
   window_state_line
   local hf="$REPO/notes/brain-handoff.md"

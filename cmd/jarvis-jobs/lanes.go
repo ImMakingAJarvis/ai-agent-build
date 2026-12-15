@@ -28,7 +28,7 @@ func validLane(l string) bool { return l == "" || l == laneLocal || l == laneClo
 // superagent, photo) on the local lane.
 func laneOf(driver string) string {
 	switch driver {
-	case "sonnet", "opus":
+	case "haiku", "sonnet", "opus":
 		return laneCloud
 	}
 	return laneLocal
