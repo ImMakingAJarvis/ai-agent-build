@@ -64,3 +64,48 @@ func TestErrorsPageOpenAndResolved(t *testing.T) {
 		t.Errorf("resolved page wrong:\n%s", body)
 	}
 }
+
+func TestErrorsPageQuotaBanner(t *testing.T) {
+	s, _ := newImprovementsServer(t)
+	st := jobStore(t, s)
+	for _, id := range []string{"job-a", "job-b"} {
+		if _, err := st.Ingest(agentjob.Spec{ID: id, Title: id, Instructions: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := settings.Default()
+	// One line, as the real report was: the fix job's title keeps only the
+	// error's first line, so the reset date must be on it.
+	quotaErr := "exit status 1: API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC"
+	if _, _, err := errq.Submit(st, set, errq.Report{SourceJob: "job-a", Source: "agent-round", Error: quotaErr}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := errq.Submit(st, set, errq.Report{SourceJob: "job-b", Source: "agent-round", Error: "HTTP 401 unauthorized"}); err != nil {
+		t.Fatal(err)
+	}
+	body := errorsPageBody(t, s)
+	for _, want := range []string{`id="quota-banner"`, "Cloud driver out of quota", "2027-01-01", `class="pill quota"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("quota banner missing %q", want)
+		}
+	}
+	// The banner counts only quota reports, not the 401.
+	if !strings.Contains(body, "1 error report matches") {
+		t.Errorf("banner count wrong (want 1, singular):\n%s", body)
+	}
+}
+
+func TestErrorsPageNoQuotaBanner(t *testing.T) {
+	s, _ := newImprovementsServer(t)
+	st := jobStore(t, s)
+	if _, err := st.Ingest(agentjob.Spec{ID: "job-a", Title: "job-a", Instructions: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := errq.Submit(st, settings.Default(), errq.Report{SourceJob: "job-a", Source: "worker", Error: "HTTP 429 too many requests"}); err != nil {
+		t.Fatal(err)
+	}
+	body := errorsPageBody(t, s)
+	if strings.Contains(body, "quota-banner") {
+		t.Errorf("banner shown without a quota failure:\n%s", body)
+	}
+}

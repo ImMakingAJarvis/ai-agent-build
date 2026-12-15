@@ -255,13 +255,13 @@ type Server struct {
 	amqpURL      string
 	rabbitConn   *queue.Conn // persistent connection for peeking at pending jobs
 	rabbitMu     sync.Mutex  // guards rabbitConn (lazy reconnect replaces it)
-	authOn       bool // DASHBOARD_AUTH=on — Discord OAuth login (mu-9)
+	authOn       bool        // DASHBOARD_AUTH=on — Discord OAuth login (mu-9)
 	kanban       *kanbanState
 	redis        *redis.Client // live job streams (nil = file-tail fallback)
 	plans        *plansState
 	// planEvents publishes a plan upload's events (pf-5). Nil = publish
 	// through RabbitMQ (serverEvents); the tests install a stub.
-	planEvents planEvents
+	planEvents   planEvents
 	secrets      *secretsState
 	// logRedact scrubs secret values from everything the job-log serve
 	// path returns (redact.go). Swapped atomically: handlers read it
