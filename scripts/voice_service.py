@@ -98,6 +98,7 @@ Call mode (docs/voice-call.md):
 import asyncio
 import base64
 import contextlib
+import contextvars
 import hmac
 import io
 import json
@@ -499,7 +500,10 @@ async def transcribe(audio_bytes: bytes) -> str:
 # LLM chat via the local brain (OpenAI-compatible API) with tools
 # ---------------------------------------------------------------------------
 chat_history: list[dict] = []
-MAX_HISTORY = 20
+# Latency-map #4 (notes/ideas/voice-latency-map.md, imp-20261212-bca0e7):
+# 20 -> 10 — a shorter history keeps the per-turn prompt prefix (and its
+# cold-start cost) down; voice replies do not need 20 past exchanges.
+MAX_HISTORY = 10
 
 # Memory-graph service: vector DB over every past job (spec, transcript,
 # output), the pending queue, and a snapshot of the repo docs.
@@ -752,6 +756,61 @@ def _log_route(key: str, detail: str) -> None:
         _last_route["key"] = key
 
 
+# ---------------------------------------------------------------------------
+# Per-turn stage timing (imp-20261212-bca0e7; notes/ideas/voice-latency-map.md
+# #3). One `turn:` log line per conversation turn on /voice, /voice/json and
+# the WebSocket: stt / llm (+ ttft when the answer streams) / tts in ms, the
+# resolved route on EVERY turn (not only on change — a stale route used to
+# hide behind _log_route), total seconds and the session state. The stages
+# are stamped into a per-task dict held in a ContextVar, so the deep helpers
+# (run_tool_loop, _stream_chat_round) can record what they measure without
+# threading arguments through every caller.
+# ---------------------------------------------------------------------------
+_turn_ctx: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "voice_turn", default=None)
+
+
+def turn_begin() -> dict:
+    """Start a fresh timing record for this turn (call at the top of one)."""
+    turn = {"t0": time.monotonic(), "stt_ms": None, "llm_ms": None,
+            "ttft_ms": None, "tts_ms": None, "tts_start": None,
+            "route": None}
+    _turn_ctx.set(turn)
+    return turn
+
+
+def _turn() -> dict | None:
+    """The current turn's timing record, or None outside a turn."""
+    return _turn_ctx.get()
+
+
+def _fmt_ms(value: float | None) -> str:
+    return f"{value:.0f}ms" if value is not None else "-"
+
+
+def log_turn(session_state: str) -> None:
+    """Emit the per-turn line: `turn: stt=.. llm=.. [ttft=..] tts=..
+    route=<base_url model> total=<s> session=<state>`. Stages that did not
+    run (no STT on /voice/json, no TTS with X-Audio: 0) log as `-`."""
+    turn = _turn()
+    if turn is None:
+        return
+    total = time.monotonic() - turn["t0"]
+    parts = [
+        f"stt={_fmt_ms(turn['stt_ms'])}",
+        f"llm={_fmt_ms(turn['llm_ms'])}",
+    ]
+    if turn["ttft_ms"] is not None:
+        parts.append(f"ttft={_fmt_ms(turn['ttft_ms'])}")
+    parts += [
+        f"tts={_fmt_ms(turn['tts_ms'])}",
+        f"route={turn['route'] or '?'}",
+        f"total={total:.1f}s",
+        f"session={session_state}",
+    ]
+    logger.info("turn: %s", " ".join(parts))
+
+
 async def resolve_llm(model: str | None) -> tuple[str, str]:
     """Pick (base_url, model_id) for a conversation LLM call.
 
@@ -822,6 +881,7 @@ async def _stream_chat_round(client, base_url, payload, on_sentence):
     content_parts = []
     tool_calls = {}  # index -> accumulated tool call
     buf = ""
+    stream_t0 = time.monotonic()  # TTFT reference (per-turn line, #3)
     async with client.stream(
         "POST", f"{base_url}/v1/chat/completions",
         json=payload, headers=_auth_headers()
@@ -852,6 +912,10 @@ async def _stream_chat_round(client, base_url, payload, on_sentence):
             c = delta.get("content")
             if not c:
                 continue
+            turn = _turn()
+            if turn is not None and turn["ttft_ms"] is None:
+                # Time to first token, measured from the stream request.
+                turn["ttft_ms"] = (time.monotonic() - stream_t0) * 1000
             content_parts.append(c)
             buf += c
             while True:
@@ -978,6 +1042,14 @@ async def run_tool_loop(client, messages, on_action=None, model=None,
         # first, at voice priority. The iGPU fallback route and a
         # pinned engine (a voice call) stay direct on the engine.
         use_runtime = bool(RUNTIME_URL) and base_url == OLLAMA_URL
+    # The resolved route goes on EVERY turn's log line (not only on change —
+    # _log_route fires once per route flip, which hid a stale route for a
+    # week; imp-20261212-bca0e7).
+    turn = _turn()
+    if turn is not None:
+        turn["route"] = (
+            f"{base_url} {model_id}" + (" via-runtime" if use_runtime else "")
+        )
     for rnd in range(MAX_TOOL_ROUNDS + 1):
         payload = {
             **chat_payload(messages),
@@ -2623,11 +2695,14 @@ async def voice_endpoint(file: UploadFile = File(...), model: str | None = Form(
     noise: {"status": "ignored", ...}, no audio, no idle-timer reset.
     """
     start = time.time()
+    turn = turn_begin()
     audio = await file.read()
 
     try:
         audio = ensure_wav(audio)
+        t_stt = time.monotonic()
         text = await transcribe(audio)
+        turn["stt_ms"] = (time.monotonic() - t_stt) * 1000
         if not text:
             return JSONResponse(
                 status_code=400,
@@ -2641,11 +2716,16 @@ async def voice_endpoint(file: UploadFile = File(...), model: str | None = Form(
                 "transcript": text,
             })
         if kind == "normal":
+            t_llm = time.monotonic()
             reply = await ask_ollama(text, model=model)
+            turn["llm_ms"] = (time.monotonic() - t_llm) * 1000
+        t_tts = time.monotonic()
         reply_audio = await synthesize(reply)
+        turn["tts_ms"] = (time.monotonic() - t_tts) * 1000
 
         elapsed = time.time() - start
         logger.info("Voice pipeline completed in %.1fs", elapsed)
+        log_turn(session.state)
         return Response(
             content=reply_audio,
             media_type="audio/wav",
@@ -2681,12 +2761,16 @@ async def voice_json_endpoint(req: TextRequest, request: Request):
     TTS per turn). A missing/other header keeps the old audio body.
     """
     start = time.time()
+    turn = turn_begin()
     try:
         kind, reply = await session.on_utterance(req.text, level_db=None)
         if kind == "normal":
+            t_llm = time.monotonic()
             reply = await ask_ollama(req.text, model=req.model)
+            turn["llm_ms"] = (time.monotonic() - t_llm) * 1000
         if request.headers.get("x-audio") == "0":
             elapsed = time.time() - start
+            log_turn(session.state)
             return JSONResponse(
                 content={
                     "transcript": req.text,
@@ -2700,8 +2784,11 @@ async def voice_json_endpoint(req: TextRequest, request: Request):
                     "X-Session": session.state,
                 },
             )
+        t_tts = time.monotonic()
         reply_audio = await synthesize(reply)
+        turn["tts_ms"] = (time.monotonic() - t_tts) * 1000
         elapsed = time.time() - start
+        log_turn(session.state)
         return Response(
             content=reply_audio,
             media_type="audio/wav",
@@ -2994,8 +3081,11 @@ async def voice_websocket(ws: WebSocket):
 
                     try:
                         # STT (the buffer is raw PCM16 — wrap it in a WAV first)
+                        turn = turn_begin()
                         utterance_wav = pcm16_to_wav(bytes(audio_buffer), declared_rate)
+                        t_stt = time.monotonic()
                         text = await transcribe(utterance_wav)
+                        turn["stt_ms"] = (time.monotonic() - t_stt) * 1000
                         if not text:
                             await ws.send_json({
                                 "type": "status", "state": "idle",
@@ -3051,6 +3141,11 @@ async def voice_websocket(ws: WebSocket):
                         speaking_sent = False
 
                         async def _sentence(sentence: str):
+                            if turn["tts_start"] is None:
+                                # First sentence queued: the TTS span starts
+                                # here (it overlaps the LLM — the turn line
+                                # reports the drain, not the whole reply).
+                                turn["tts_start"] = time.monotonic()
                             tts_queue.put_nowait(sentence)
 
                         async def _tts_worker():
@@ -3073,23 +3168,45 @@ async def voice_websocket(ws: WebSocket):
                                 await ws.send_bytes(pcm16_to_wav(pcm, 24000))
 
                         worker = asyncio.create_task(_tts_worker())
+                        pipeline_failed = False
                         try:
                             if kind == "normal":
+                                t_llm = time.monotonic()
                                 reply = await ask_brain(
                                     text, on_action=_action,
                                     on_sentence=_sentence,
                                 )
+                                turn["llm_ms"] = (time.monotonic() - t_llm) * 1000
                             else:
                                 # Session/call-mode replies are complete
                                 # when on_utterance returns: one chunk.
                                 _sentence(reply)
+                        except Exception:
+                            pipeline_failed = True
+                            raise
                         finally:
                             tts_queue.put_nowait(_TTS_SENTINEL)
-                            if worker.cancel():
-                                pass  # the pipeline failed mid-way: stop TTS
+                            if pipeline_failed:
+                                # The pipeline failed mid-way: stop TTS and
+                                # drop whatever is still queued.
+                                worker.cancel()
                             else:
+                                # Success: let the drain finish — the
+                                # sentinel stops the worker after the last
+                                # sentence. The old code called
+                                # worker.cancel() here unconditionally, so
+                                # a reply that arrived in one burst (the
+                                # fast fallback route) was cancelled before
+                                # the worker ran once: zero audio frames
+                                # (imp-20261212-bca0e7).
                                 with contextlib.suppress(Exception):
                                     await worker
+                            if turn["tts_start"] is not None:
+                                # The worker is done: the TTS drain finished.
+                                turn["tts_ms"] = (
+                                    time.monotonic() - turn["tts_start"]
+                                ) * 1000
+                        log_turn(session.state)
                         await ws.send_json({
                             "type": "status", "state": "idle",
                             "text": reply, "session": session.state,
