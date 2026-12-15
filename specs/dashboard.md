@@ -256,7 +256,9 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   plan-flow defaults `<dataDir>/settings.json` — the `internal/settings`
   package defaults when the file is missing; `PUT` validates the body
   against the model registry, saves and returns the saved document, 400
-  with the validation error otherwise). The plan upload (pf-5) reads
+  with the validation error otherwise. Keys the PUT body omits keep their
+  stored value (it decodes onto the stored settings), so a partial form
+  never resets the fields it does not send). The plan upload (pf-5) reads
   these defaults: `default_planner` (empty → the settings default) is the
   plan job's planworker `model_id`, and `planner_effort` is both its
   planworker effort and the job's `ReasoningEffort` (pf-3). The executor
