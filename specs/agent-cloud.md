@@ -8,7 +8,7 @@ status: active
 units: [agent-cloud.service]
 binaries: [scripts/agent-cloud]
 ports: ["— (no listener)"]
-docs: [docs/agent-lanes.md, docs/agent-run.md]
+docs: [docs/agent-cloud.md, docs/agent-lanes.md, docs/agent-run.md]
 depends_on:
   - to: jarvis-jobs
     why: "jarvis-jobs next -lane cloud / run -lane cloud -auto — the job store is its queue"
@@ -88,8 +88,12 @@ worktree, NoBrakes marker and signal directory.
 
 ## Data
 
-- Log: `~/.local/state/jarvis/agent-cloud.log`.
+- Log: `~/.local/state/jarvis/agent-cloud.log` — the runner's `==>` status
+  lines and stderr only; the round's raw output stream is not tee'd there.
 - Rounds' transcripts are in the job store, as for agent-run.
+- Rounds' job notes (`job-notes.md`, or the capped result text when the
+  round wrote none) are stored under the job the same way as agent-run
+  (pgq-28; `internal/runner.SaveRoundNotes`).
 
 ## Deploy
 

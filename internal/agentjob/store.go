@@ -103,6 +103,13 @@ type Spec struct {
 	Priority     int       `json:"priority"`         // higher runs first within the class
 	CreatedAt    time.Time `json:"created_at"`
 	Source       string    `json:"source,omitempty"`
+	// CreatedBy is the caller that put the job in the queue (card jmc-1,
+	// docs/work-board/jobs-mcp-plan.md): a jobops Caller.ID — "nathan-mac",
+	// "local", "sonnet", ... Empty on jobs that predate the field and on the
+	// paths that have no caller (migrate, chat, plane-bridge). jobops reads
+	// it to decide whether an agent may change a job: an agent may only
+	// touch the jobs it created.
+	CreatedBy    string    `json:"created_by,omitempty"`
 	// Owner is the user the job belongs to (mu-3, docs/multi-user.md).
 	// Empty on jobs created before the field existed — Store.Get reads
 	// those as DefaultOwner (no data migration). `jarvis-jobs add
@@ -448,7 +455,10 @@ type Job struct {
 }
 
 // Store keeps jobs under <dir>/jobs/<id>/.
-type Store struct{ dir string }
+type Store struct {
+	dir string
+	ps  *poolState // lazy pgxpool for dual/db modes; nil in files mode
+}
 
 // DataDir returns JARVIS_DATA_DIR or ~/.local/share/jarvis.
 //
@@ -494,7 +504,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir}, nil
+	return &Store{dir: dir, ps: &poolState{}}, nil
 }
 
 // ErrNoStore is the failure of OpenExisting when dir holds no job store.

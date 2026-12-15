@@ -33,8 +33,13 @@ hooks API, so registration is a **manual step for a human with repo admin**
 refresh) is verified with `scripts/verify_github_bridge.sh`; the GitHub →
 bridge leg is unverified until the hook exists and a delivery lands.
 
-The bridge is fire-and-forget: it publishes the event and returns; a broker
-outage is logged but does not block the webhook response (GitHub retries).
+The bridge publishes confirmed: every event goes out persistent
+(`delivery_mode: 2`) on a channel in confirm mode, and the handler waits for
+the broker's ack (10 s ceiling or the request context). The AMQP `MessageId`
+is the webhook's `X-GitHub-Delivery` id, so consumers can dedupe
+redeliveries. A publish the broker did not take (error, nack, or timeout)
+returns 500 — GitHub retries the webhook, so nothing is reported delivered
+that the broker did not accept.
 
 ## Interfaces
 
@@ -56,7 +61,12 @@ Environment (from `~/.config/jarvis/agent.env`):
 
 - Publishes raw webhook payloads to the events exchange (topic) with
   routing key `github.<event_type>` (e.g. `github.pull_request`,
-  `github.push`). The payload is the full GitHub webhook JSON body.
+  `github.push`). The payload is the full GitHub webhook JSON body — the
+  routing key and body are the wire contract with the consumers
+  (repo-refresh-listener, review-sweep, the plugin queues) and must not
+  change.
+- Messages are persistent (`delivery_mode: 2`) and carry `message_id` =
+  the webhook's `X-GitHub-Delivery` header (redeliveries keep the same id).
 - No local state; the bridge is stateless.
 
 ## Deploy
@@ -101,6 +111,11 @@ the secret value).
   the listener log it with a real title/repo.
 - RabbitMQ management UI (http://111.1.2.27:15672) → Events exchange →
   check message rates for `github.#` routing keys.
+- Persistent + id confirmed on the wire: bind a throwaway queue to
+  `github.#`, fire a webhook (or `jarvis-mq event github.pull_request`),
+  then the management API
+  (`/api/queues/%2F/<queue>/get`) shows `delivery_mode: 2` and a
+  `message_id`. Delete the throwaway queue after the check.
 
 ## Failure modes
 
@@ -108,6 +123,9 @@ the secret value).
   matches the GitHub webhook settings.
 - **RabbitMQ down**: publishes fail; the bridge logs the error and returns
   500 to GitHub (which retries). The bridge does not queue locally.
+- **Confirm never arrives** (broker nack or the 10 s ceiling): same path —
+  500, GitHub retries; the retry carries the same `X-GitHub-Delivery` id, so
+  a consumer that already saw the event can dedupe it.
 - **Port 8103 in use**: the service fails to start; check for conflicting
   services or change `GITHUB_BRIDGE_LISTEN`.
 - **Webhook not registered**: GitHub never sends events; verify the webhook

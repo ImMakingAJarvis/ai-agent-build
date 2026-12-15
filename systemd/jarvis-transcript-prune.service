@@ -1,0 +1,6 @@
+[Unit]
+Description=Jarvis transcript pruning — delete old .jsonl and .jsonl.zst files
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/jarvis-transcript-prune

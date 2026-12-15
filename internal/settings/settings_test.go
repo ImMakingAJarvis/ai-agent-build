@@ -93,6 +93,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		CloudExecutor:   "plan-full",
 		CloudTags:       []string{"benchmark"},
 		PlannerEffort:   "low",
+		Infra:           Default().Infra,
 	}
 	if err := Save(path, in); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -194,6 +195,7 @@ func TestValidateRejectsWrongRole(t *testing.T) {
 		ErrorFixer:        "claude-opus-5-5",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
+		Infra:             Default().Infra,
 	}
 	if err := s2.Validate(reg); err != nil {
 		t.Fatalf("planner+executor model as all three: %v", err)
@@ -309,6 +311,7 @@ func TestPluginsRoundTrip(t *testing.T) {
 		DefaultExecutor: "exec-only",
 		CloudExecutor:   "plan-full",
 		PlannerEffort:   "high",
+		Infra:           Default().Infra,
 		Plugins: map[string]PluginConfig{
 			"echo":      {Enabled: &yes, Values: map[string]any{"limit": float64(3)}},
 			"reviewbot": {Enabled: &no},

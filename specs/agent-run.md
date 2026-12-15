@@ -5,9 +5,9 @@ summary: The host loop that runs one queued job per round as a Claude Code sessi
 group: agent
 kind: host-service
 status: active
-units: [agent-run.service]
+units: [agent-run.service, jarvis-transcript-prune.service, jarvis-transcript-prune.timer]
 restart: manual
-binaries: [scripts/agent-run, scripts/agent-local, scripts/agent-resume, scripts/agent-reboot, scripts/agent-run-restart, scripts/install_agent_run.sh, scripts/notes-stop-hook.sh, scripts/owner-message-hook.sh, scripts/brain-guard-hook.sh, scripts/context-guard-hook.sh, scripts/gh-pr-wait, scripts/jarvis-stack-status, scripts/install_claude_md.sh]
+binaries: [scripts/agent-run, scripts/agent-local, scripts/agent-resume, scripts/agent-reboot, scripts/agent-run-restart, scripts/install_agent_run.sh, scripts/notes-stop-hook.sh, scripts/owner-message-hook.sh, scripts/brain-guard-hook.sh, scripts/context-guard-hook.sh, scripts/gh-pr-wait, scripts/jarvis-stack-status, scripts/jarvis-transcript-prune, scripts/install_claude_md.sh]
 ports: ["— (no listener)"]
 docs: [docs/agent-run.md, docs/agent-claude.md, docs/context-window.md, docs/nobrakes/safety.md]
 depends_on:
@@ -27,6 +27,8 @@ depends_on:
     why: "NoBrakes flags, live job stream, !fixnow resume context"
   - to: rabbitmq
     why: "mailbox peek, capability catalog, events"
+  - to: postgres
+    why: "reads job state from the Postgres agentjob store (pgq-2)"
 ---
 
 ## Purpose
@@ -158,7 +160,10 @@ policy, like the photo window: the voice service's call session opens it
 
 ## Data
 
-- Log: `~/.local/state/jarvis/agent.log`.
+- Log: `~/.local/state/jarvis/agent.log` — the runner's own `==>` status
+  lines, its stderr and the wrapper's messages. The round's raw output
+  stream is *not* tee'd there (it used to be, and grew the file to ~23 GB);
+  its copies are the job transcript and the live stream below.
 - Last driver: `~/.config/jarvis/driver` — written each round, but NOT
   part of routing since imp-20261214-adb1d2: a job with no spec driver
   takes the `local` default (reason `no-spec-driver`) rather than
@@ -166,7 +171,19 @@ policy, like the photo window: the voice service's call session opens it
 - Per-round routing record in each job's `state.json`: `driver_spec`
   (what the job asked for), `driver_ran` (what the round used) and
   `driver_reason` (why they differ, from the closed set below).
-- Job transcripts: `~/.local/share/jarvis/jobs/<id>/transcript.txt`.
+- Job transcripts: `~/.local/share/jarvis/jobs/<id>/transcript.txt` (the
+  round's full stdout+stderr) and the job's Redis stream
+  (`jarvis:job:<id>`, 5k entries, TTL'd) for the live dashboard view.
+- Job notes (pgq-28): `~/.local/share/jarvis/jobs/<id>/job-notes.md`.
+  Every round's closing instructions ask for a `job-notes.md` (exact name,
+  at most 40 lines: decisions and why, discoveries a future round needs,
+  gotchas, what is left — `runner.JobNotesSpec`, `internal/runner`). At
+  round end the runner stores it under the job; over 40 lines it is
+  truncated with a `…(truncated)` marker line and the truncation is
+  logged — never rejected. A round that wrote none gets its final result
+  text stored instead (capped at 200 lines, same marker), with
+  `job notes missing` logged. A store failure is logged
+  (`agentjob: <id>: job notes: …`) and never fails the round.
 - Context window: `~/.local/state/jarvis/context-window.json` (last
   measurement by the context-guard hook; read by `jarvis-stack-status`)
   and `context-window.log` (throttled history, rotates at 500 KB).
@@ -258,6 +275,7 @@ the release (or the fallback note if the CLI failed).
   them.
 
 - **Failed round is parked, not failed (eq-3).** When the error queue is enabled, a round that ends Failed is reported and its job reads `waiting` (error-fix) instead of `failed`, so the loop's "failed → pause auto" check no longer triggers for it; the fix job (tag `error-fix`) runs next and Resolve returns the job to ready, or fails it if the fix fails or times out.
+- **Mid-round `jarvis-jobs finish <id> 1` lost the round's context (2026-12-15).** The CLI's finish handler passes empty output, so a job a round settled failed from inside the round (an honest blocked verdict — `plan-jobs-mcp-plan-1797294450-t8`) stored an empty Summary and its transcript, and the error queue filed a fix job whose report read "agent exited with status 1" with no log tail; the fixer had to reconstruct the whole round from the state files. `Runner.Finish` now reads the live `transcript.txt` back when the output argument is empty, so the settled job keeps the round's last words in `output.txt` and in the errq report's tail — and a Failed verdict the round set itself stays Failed (the history records that error) even when the agent process then exits 0 and the error queue did not park the job.
 
 ## Driver routing record (imp-20261214-adb1d2)
 
@@ -278,3 +296,4 @@ the release (or the fallback note if the CLI failed).
 never divergences. Audit with `jarvis-jobs driver-audit`-style store
 scan: every job with a `driver_ran` should either agree or carry one of
 the reasons above.
+

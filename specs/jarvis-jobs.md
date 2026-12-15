@@ -17,6 +17,8 @@ depends_on:
     why: "jarvis-notes pushes notes into the vector graph"
   - to: resourced
     why: "build-slot leases (device brain-slot) gate local rounds — card lw-4"
+  - to: postgres
+    why: "job rows and state live in the Postgres agentjob store (pgq-2)"
 ---
 
 ## Purpose

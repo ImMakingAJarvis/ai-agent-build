@@ -42,6 +42,42 @@ type JobRecord struct {
 	// Owner is the user the agent job belonged to (mu-3); empty on records
 	// written before the field existed — readers fall back to nathan.
 	Owner string `json:"owner,omitempty"`
+	// Attempt is the delivery attempt this round belongs to (queue.Message
+	// .Attempt); 1 for a first delivery, 0 when the producer never set one.
+	Attempt int `json:"attempt,omitempty"`
+}
+
+// RunRecord is one round's entry in a run ledger (the job_runs table). It
+// carries the same values History writes to jobs.jsonl, in the shape a
+// database wants: real timestamps instead of RFC3339 strings, and a numeric
+// duration.
+type RunRecord struct {
+	JobID      string
+	Attempt    int
+	Lane       string
+	Model      string
+	StartedAt  time.Time
+	FinishedAt time.Time
+	Outcome    string // running, completed, failed, denied
+	DurationMS int64
+	CostUSD    float64
+	Error      string
+}
+
+// RunSink receives round lifecycle records so they can be stored outside
+// jobs.jsonl (e.g. a job_runs table). Start is called once when a round
+// begins; Finish once when it completes, fails or is denied.
+//
+// The sink is a mirror, never the ledger: jobs.jsonl stays the primary
+// record. A sink that errors is logged once and ignored — it must not fail
+// or abort the round. A nil RunSink (the default) means no ledger.
+//
+// Calls are made outside History's lock (a slow sink must not stall the
+// job loop), so an implementation shared by several lanes has to serialise
+// its own writes.
+type RunSink interface {
+	Start(RunRecord) error
+	Finish(RunRecord) error
 }
 
 // History records job lifecycle events to a JSONL file.
@@ -49,6 +85,10 @@ type History struct {
 	mu   sync.Mutex
 	file *os.File
 	dir  string
+	sink RunSink
+	// sinkErrSeen holds sink error messages already logged, so a sink that
+	// is down logs one line instead of one per job.
+	sinkErrSeen map[string]bool
 }
 
 // NewHistory opens (or creates) a JSONL file for job records.
@@ -96,9 +136,97 @@ func (h *History) Start(msg Message, model string, useLocal bool, queue string) 
 		Queue:     queue,
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
 		Status:    "running",
+		Attempt:   msg.Attempt,
 	}
 	h.write(rec)
+	h.sinkStart(&rec)
 	return &rec
+}
+
+// SetRunSink installs the run ledger the round lifecycle is mirrored to.
+// A nil sink clears it: History then only writes jobs.jsonl, as before.
+func (h *History) SetRunSink(s RunSink) {
+	h.mu.Lock()
+	h.sink = s
+	h.mu.Unlock()
+}
+
+// runRecord maps a JobRecord onto the ledger shape. The outcome defaults to
+// the record's own status; the caller may override it.
+func runRecord(rec *JobRecord, outcome string) RunRecord {
+	start, _ := time.Parse(time.RFC3339, rec.StartedAt)
+	finish, _ := time.Parse(time.RFC3339, rec.FinishedAt)
+	var ms int64
+	if !start.IsZero() && !finish.IsZero() {
+		ms = finish.Sub(start).Milliseconds()
+	}
+	lane := rec.Driver
+	if lane == "" {
+		lane = rec.Queue // no driver named: the queue is the only lane there is
+	}
+	cost := rec.ActualCost
+	if cost == 0 {
+		cost = rec.EstimatedCost // denied rounds are costed before dispatch
+	}
+	if outcome == "" {
+		outcome = rec.Status
+	}
+	return RunRecord{
+		JobID:      rec.ID,
+		Attempt:    rec.Attempt,
+		Lane:       lane,
+		Model:      rec.Model,
+		StartedAt:  start,
+		FinishedAt: finish,
+		Outcome:    outcome,
+		DurationMS: ms,
+		CostUSD:    cost,
+		Error:      rec.Error,
+	}
+}
+
+// sinkStart mirrors a round's opening record. Called with the record's own
+// status ("running").
+func (h *History) sinkStart(rec *JobRecord) {
+	s := h.currentSink()
+	if s == nil {
+		return
+	}
+	if err := s.Start(runRecord(rec, rec.Status)); err != nil {
+		h.noteSinkErr("start", err)
+	}
+}
+
+// sinkFinish mirrors a finished round (completed, failed or denied).
+func (h *History) sinkFinish(rec *JobRecord) {
+	s := h.currentSink()
+	if s == nil {
+		return
+	}
+	if err := s.Finish(runRecord(rec, rec.Status)); err != nil {
+		h.noteSinkErr("finish", err)
+	}
+}
+
+func (h *History) currentSink() RunSink {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sink
+}
+
+// noteSinkErr logs a sink failure once per distinct message. The round is
+// never failed over the ledger.
+func (h *History) noteSinkErr(op string, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.sinkErrSeen == nil {
+		h.sinkErrSeen = map[string]bool{}
+	}
+	if h.sinkErrSeen[err.Error()] {
+		return
+	}
+	h.sinkErrSeen[err.Error()] = true
+	log.Printf("history: run sink %s: %v (jobs.jsonl is still the ledger)", op, err)
 }
 
 // Complete records that a job finished successfully.
@@ -110,6 +238,7 @@ func (h *History) Complete(rec *JobRecord) {
 	rec.Status = "completed"
 	h.mu.Unlock()
 	h.write(*rec)
+	h.sinkFinish(rec)
 	log.Printf("history: job %s completed in %s (model=%s)", rec.ID, rec.Duration, rec.Model)
 }
 
@@ -125,6 +254,7 @@ func (h *History) Fail(rec *JobRecord, err error) {
 	}
 	h.mu.Unlock()
 	h.write(*rec)
+	h.sinkFinish(rec)
 	log.Printf("history: job %s failed after %s: %v", rec.ID, rec.Duration, err)
 }
 
@@ -139,6 +269,7 @@ func (h *History) Denied(rec *JobRecord, estimatedCost float64) {
 	rec.Error = "estimated cost exceeds threshold"
 	h.mu.Unlock()
 	h.write(*rec)
+	h.sinkFinish(rec)
 	log.Printf("history: job %s denied (estimated cost=$%.4f)", rec.ID, estimatedCost)
 }
 

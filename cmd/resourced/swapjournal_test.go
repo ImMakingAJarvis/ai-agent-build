@@ -23,10 +23,10 @@ type blockingSwap struct {
 	release chan struct{}
 }
 
-func (b *blockingSwap) OpenVoice(ctx context.Context, reason string, maintain time.Duration) error {
+func (b *blockingSwap) OpenVoice(ctx context.Context, reason, engine string, maintain time.Duration) error {
 	close(b.started)
 	<-b.release
-	return b.fakeSwap.OpenVoice(ctx, reason, maintain)
+	return b.fakeSwap.OpenVoice(ctx, reason, engine, maintain)
 }
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -79,7 +79,7 @@ func TestSwapJournalClearedOnFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "swap-inflight.json")
 	f := &fakeSwap{failOpenVoice: os.ErrPermission}
 	j := newJournaledSwap(f, path, quietLog())
-	if err := j.OpenVoice(context.Background(), "x", time.Hour); err == nil {
+	if err := j.OpenVoice(context.Background(), "x", "", time.Hour); err == nil {
 		t.Fatal("want the inner error")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -170,7 +170,7 @@ func TestSwapJournalKeptWhenInterrupted(t *testing.T) {
 				cancel()
 			}
 			defer cancel()
-			j.OpenVoice(ctx, "voice call session", time.Hour)
+			j.OpenVoice(ctx, "voice call session", "", time.Hour)
 			if _, err := os.Stat(path); err != nil {
 				t.Fatalf("journal gone after an interrupted swap: %v", err)
 			}

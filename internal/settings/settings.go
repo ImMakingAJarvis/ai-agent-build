@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/secrets"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
@@ -52,6 +53,60 @@ type Settings struct {
 	// it — manifests live in their own packages and correctness is
 	// enforced by plugin.ValidateValues at the API boundary.
 	Plugins map[string]PluginConfig `json:"plugins,omitempty"`
+
+	// Infra (pgq-3): where the two shared infrastructure endpoints live.
+	// The dashboard renders and edits them (/settings, GET /api/infra) and
+	// internal/infra turns them into a DSN / AMQP URL; neither the
+	// dashboard nor any other service holds the value itself — only the
+	// NAME of the secret that carries it.
+	Infra Infra `json:"infra"`
+}
+
+// Endpoint is one shared infrastructure endpoint: where it is, how to
+// reach it, and the NAME of the secret that holds its password.
+// PasswordSecret is a secrets-store name, never the value — the value is
+// read locally by the caller that needs it (internal/infra).
+type Endpoint struct {
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	TLS            bool   `json:"tls"`
+	Database       string `json:"database,omitempty"` // postgres
+	VHost          string `json:"vhost,omitempty"`    // rabbitmq
+	User           string `json:"user"`
+	PasswordSecret string `json:"password_secret"` // a secrets-store NAME
+}
+
+// Infra is the pair of shared endpoints the plan-flow jobs talk to.
+type Infra struct {
+	Postgres Endpoint `json:"postgres"`
+	RabbitMQ Endpoint `json:"rabbitmq"`
+}
+
+// DefaultPostgres returns the postgres endpoint every fresh install
+// starts from: the shared box, verified TLS, the app user and its
+// secret name.
+func DefaultPostgres() Endpoint {
+	return Endpoint{
+		Host:           "111.1.2.27",
+		Port:           5432,
+		TLS:            true,
+		Database:       "jarvis",
+		User:           "jarvis_app",
+		PasswordSecret: "postgres-app",
+	}
+}
+
+// DefaultRabbitMQ returns the rabbitmq endpoint. Host is empty on
+// purpose: "not set" means callers keep their RABBITMQ_URL or their own
+// default until the move (pgq-27) fills it in.
+func DefaultRabbitMQ() Endpoint {
+	return Endpoint{
+		Port:           5672,
+		TLS:            false,
+		VHost:          "/",
+		User:           "jarvis",
+		PasswordSecret: "rabbitmq-jarvis",
+	}
 }
 
 // PluginConfig is one plugin's stored settings: the on/off switch (a
@@ -119,6 +174,11 @@ func Default() Settings {
 			{Name: "capability"},
 			{Name: "round"},
 			{Name: "chat"},
+		},
+
+		Infra: Infra{
+			Postgres: DefaultPostgres(),
+			RabbitMQ: DefaultRabbitMQ(),
 		},
 	}
 }
@@ -269,7 +329,40 @@ func (s Settings) Validate(reg *registry.File) error {
 	if err := s.validateGPUPriority(); err != nil {
 		return err
 	}
+	if err := ValidateInfra(s.Infra); err != nil {
+		return err
+	}
 	return s.validateUsers()
+}
+
+// ValidateInfra checks the shared endpoints: postgres must say where it
+// is, both ports must be legal, and both secret names must be names the
+// secrets store would accept. RabbitMQ's host may be empty — that means
+// "not set yet" (pgq-27 fills it) and callers keep their own URL.
+func ValidateInfra(i Infra) error {
+	if i.Postgres.Host == "" {
+		return fmt.Errorf("settings: infra.postgres.host must be set")
+	}
+	if err := validateEndpoint("infra.postgres", i.Postgres, true); err != nil {
+		return err
+	}
+	return validateEndpoint("infra.rabbitmq", i.RabbitMQ, false)
+}
+
+// validateEndpoint checks one endpoint. requireHost is postgres' rule:
+// it must have somewhere to connect. A rabbitmq endpoint with no host is
+// the documented "not set" state and passes.
+func validateEndpoint(field string, e Endpoint, requireHost bool) error {
+	if requireHost && e.Host == "" {
+		return fmt.Errorf("settings: %s.host must be set", field)
+	}
+	if e.Port < 1 || e.Port > 65535 {
+		return fmt.Errorf("settings: %s.port %d (want 1-65535)", field, e.Port)
+	}
+	if err := secrets.ValidateName(e.PasswordSecret); err != nil {
+		return fmt.Errorf("settings: %s.%w", field, err)
+	}
+	return nil
 }
 
 // validateUsers is the light mu-8 check on the per-user overrides: an

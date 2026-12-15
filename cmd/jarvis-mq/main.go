@@ -57,12 +57,12 @@ import (
 	"text/tabwriter"
 	"time"
 
-	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/boardnote"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/catalog"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/switchboard"
+	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 func main() {
@@ -115,6 +115,8 @@ func main() {
 		err = runInbox(os.Args[2:])
 	case "take":
 		err = runTake(os.Args[2:])
+	case "board":
+		err = runBoard(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -160,6 +162,12 @@ func usage() {
                                        questioner's inbox (--corr = the question's)
   inbox <agent> [-n N]        show the inbox without removing messages
   take <agent> [-n N]         pop up to N inbox messages (acks them)
+  board <sub> [flags]         the message board (plugin message-board;
+                              docs/work-board/plugins-plan.md):
+                              post read unread who join leave brief hook
+                              check claim release check-staged
+                              (gated on plugins.message-board.enabled;
+                              every sub takes --job/--channel/--driver)
 
 listen flags:
   --wake JOB                wake agentjob JOB when a message lands (default action)

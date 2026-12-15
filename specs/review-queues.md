@@ -22,6 +22,8 @@ depends_on:
     why: "pushes the PR branch from the review worktree (reviewers only)"
   - to: jarvis-worktree
     why: "review worktrees are cut from its bare mirror /var/lib/jarvis/repos/ai-agent-build.git (J4), mounted rw into the reviewer containers"
+  - to: postgres
+    why: "persists review and sweep state to the shared Postgres DB"
 ---
 
 ## Purpose
@@ -32,15 +34,20 @@ review pull requests off `review.sonnet`, `review.opus`, `review.fable`
 (prefetch 1, manual ack, nack without requeue on error). `review-sweep`
 runs the five-minute check: it walks the review records, revives a
 missing review or author job, and at 18:00 Los Angeles sends the end of
-day digest. `review-sweep` also runs the **merge listener**
-(`cmd/review-sweep/mergelistener.go`, queue `review-merge-github` bound
-to `github.pull_request` on the `events` exchange): when a PR merges
-into main, the merge counts as the review approval (Nathan,
-2026-12-12) — `internal/reviewmerge` settles the PR's review record
-(`settled_at`/`settled_by` on `pr-<n>.json`, so the five-minute check
-never revives a merged PR) and records the PR's review corr
-(`rev-<pr>-…`) as a merge-as-approval result on any waiting author job,
-waking it exactly as a reviewer answer would. CPU-only on purpose — a reviewer must never load the 27B
+day digest. The **merge listener** that used to run here
+(`cmd/review-sweep/mergelistener.go`, queue `review-merge-github`) was
+cut over to the review-settle plugin (`internal/plugins/reviewsettle`)
+on 2026-12-15 so the two never run as double listeners: the plugin
+consumes the same `github.pull_request` stream (parsed with
+`internal/githubevent`) and keeps the merge-counts-as-the-review-
+approval semantics (Nathan, 2026-12-12) — `internal/reviewmerge`
+settles the PR's review record (`settled_at`/`settled_by` on
+`pr-<n>.json`, so the five-minute check never revives a merged PR) and
+records the PR's review corr (`rev-<pr>-…`) as a merge-as-approval
+result on any waiting author job, waking it exactly as a reviewer
+answer would. review-sweep no longer declares or consumes
+`review-merge-github`; the queue was retired at the live cutover with
+depth 0. CPU-only on purpose — a reviewer must never load the 27B
 onto the 4090; `TestComposeReviewNoGPU` in cmd/review-worker fails if a
 review service block in docker-compose.yml gains a GPU.
 
@@ -67,7 +74,9 @@ history.
   the stream `cmd/github-bridge` publishes and
   `cmd/repo-refresh-listener` consumes for refreshes. It settles review
   records and wakes parked authors (`internal/reviewmerge`); it never
-  runs a model.
+  runs a model. The review-settle plugin (plugind) listens on the same
+  pattern and does the same job with host retries — after the cutover
+  the listener block leaves `cmd/review-sweep/main.go`.
 - `rev-seed` is the one-shot seeder for the REV Plane board; re-runs
   match the `plan-task: <id>` marker in a card's description and do not
   create second cards.
@@ -137,13 +146,13 @@ shows an empty `HostConfig.DeviceRequests` on all four containers.
       --format '{{.Name}} {{json .HostConfig.DeviceRequests}}'   # all []
     docker exec jarvis-review-sonnet ls /config/ghapp-review    # env key.pem
 
-A quiet `review-sweep` logs nothing beyond the startup line
-`review-sweep: merge listener ready (queue review-merge-github)`; a
+A quiet `review-sweep` logs nothing beyond its startup lines; a
 `review-sweep: pass:` line is an error, and the 18:00 digest on Discord
-is the pass it was waiting for. Merge handling is verified by watching
-`docker logs jarvis-review-sweep` for a
-`merge listener: PR <n> merged — review settled` line after a real
-merge, and by the record's `settled_at` field.
+is the pass it was waiting for. Merge handling no longer lives in this
+service — it is verified on the review-settle plugin side, and after a
+real merge the record's `settled_at` field still appears in
+`pr-<n>.json`. The retired queue is gone from the broker:
+`jarvis-mq queues | grep review-merge-github` prints nothing.
 
 ## Failure modes
 
@@ -153,5 +162,8 @@ merge, and by the record's `settled_at` field.
   event. A missed event leaves the record live and the author parked on
   its 2h deadline — the five-minute check still revives per the old
   table, so a missed merge is visible as revivals for a merged PR.
+  The review-settle plugin fixes the no-retry loss: unparseable and
+  settle-failing deliveries retry through the host's attempt budget
+  before dead-lettering (`specs/plugin-review-settle.md`).
 - None yet: the services are defined but not brought up as of
   2026-11-19 (plan job 12 defers `docker compose up` to the merge).

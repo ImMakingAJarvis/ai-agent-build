@@ -11,6 +11,12 @@
 // "github.<event_type>" (e.g. github.pull_request, github.push). Downstream
 // consumers filter for what they need (e.g. repo-refresh-listener watches
 // github.pull_request with action=closed and merged=true for repo refreshes).
+//
+// Publishes are persistent (broker-queued) and confirm-waited, and carry the
+// webhook's X-GitHub-Delivery id as the AMQP MessageId so consumers can
+// dedupe redeliveries. The routing key and the raw payload body are the wire
+// contract with repo-refresh, review-sweep and the plugin queues: they must
+// not change.
 package main
 
 import (
@@ -91,84 +97,7 @@ func run(log *slog.Logger) error {
 	log.Info("github-bridge ready", "listen", listen, "exchange", "events")
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/webhook/github", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-
-		// Read body
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			log.Warn("read body", "err", err, "remote", r.RemoteAddr)
-			http.Error(w, "read error", http.StatusInternalServerError)
-			return
-		}
-		defer r.Body.Close()
-
-		// delivery (if present) ties a log line to the delivery entry in the
-		// GitHub hooks settings page — useful when a delivery fails.
-		delivery := r.Header.Get("X-GitHub-Delivery")
-		remote := r.RemoteAddr
-
-		// Verify HMAC
-		signature := r.Header.Get("X-Hub-Signature-256")
-		if signature == "" {
-			log.Warn("missing X-Hub-Signature-256", "remote", remote, "delivery", delivery)
-			http.Error(w, "missing signature", http.StatusBadRequest)
-			return
-		}
-
-		mac := hmac.New(sha256.New, secret)
-		mac.Write(body)
-		expected := "sha256=" + hex.EncodeToString(mac.Sum(nil))
-
-		if !hmac.Equal([]byte(signature), []byte(expected)) {
-			log.Warn("invalid signature", "remote", remote, "delivery", delivery)
-			http.Error(w, "invalid signature", http.StatusUnauthorized)
-			return
-		}
-
-		// Parse event type
-		eventType := r.Header.Get("X-GitHub-Event")
-		if eventType == "" {
-			log.Warn("missing X-GitHub-Event header", "remote", remote, "delivery", delivery)
-			http.Error(w, "missing event type", http.StatusBadRequest)
-			return
-		}
-
-		// Parse payload (minimal — we just need action for pull_request)
-		var payload map[string]any
-		if err := json.Unmarshal(body, &payload); err != nil {
-			log.Warn("parse payload", "err", err, "remote", remote, "delivery", delivery)
-			http.Error(w, "parse error", http.StatusBadRequest)
-			return
-		}
-
-		// Publish to events exchange
-		routingKey := "github." + eventType
-		err = ch.PublishWithContext(
-			r.Context(),
-			"events",   // exchange
-			routingKey, // routing key
-			false,      // mandatory
-			false,      // immediate
-			amqp.Publishing{
-				ContentType: "application/json",
-				Body:        body,
-				Timestamp:   time.Now(),
-			},
-		)
-		if err != nil {
-			log.Error("publish event", "type", eventType, "err", err, "remote", remote, "delivery", delivery)
-			http.Error(w, "publish error", http.StatusInternalServerError)
-			return
-		}
-
-		log.Info("published event", "type", eventType, "routing_key", routingKey, "remote", remote, "delivery", delivery)
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprintf(w, "ok\n")
-	})
+	mux.HandleFunc("/webhook/github", githubWebhook(log, secret, amqpPublisher{conn: conn}))
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -209,4 +138,128 @@ func run(log *slog.Logger) error {
 	}
 
 	return nil
+}
+
+// eventPublisher publishes one webhook event to the events exchange. The
+// amqp implementation waits for the broker's confirm; the test fake records
+// what was published.
+type eventPublisher interface {
+	publish(ctx context.Context, routingKey string, pub amqp.Publishing) error
+}
+
+// amqpPublisher publishes on a dedicated channel per event in confirm mode
+// and blocks until the broker acks (or the 10s ceiling / ctx fires) — the
+// same pattern as queue.PublishLoopEvent. A github event that the broker did
+// not take must not be reported as delivered, so publish returns an error and
+// the handler answers 500 (GitHub retries the webhook).
+type amqpPublisher struct {
+	conn *amqp.Connection
+}
+
+func (p amqpPublisher) publish(ctx context.Context, routingKey string, pub amqp.Publishing) error {
+	ch, err := p.conn.Channel()
+	if err != nil {
+		return fmt.Errorf("open channel: %w", err)
+	}
+	defer ch.Close()
+	if err := ch.Confirm(false); err != nil {
+		return fmt.Errorf("confirm mode: %w", err)
+	}
+	confirms := make(chan amqp.Confirmation, 1)
+	ch.NotifyPublish(confirms)
+	if err := ch.PublishWithContext(ctx, "events", routingKey, false, false, pub); err != nil {
+		return fmt.Errorf("publish %s: %w", routingKey, err)
+	}
+	select {
+	case cf := <-confirms:
+		if !cf.Ack {
+			return fmt.Errorf("broker nacked %s", routingKey)
+		}
+	case <-time.After(10 * time.Second):
+		return fmt.Errorf("timed out waiting for confirm of %s", routingKey)
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for confirm of %s: %w", routingKey, ctx.Err())
+	}
+	return nil
+}
+
+// githubWebhook is the POST /webhook/github handler: verify the HMAC, then
+// publish the raw payload to the events exchange under routing key
+// github.<event_type>, with persistent delivery and the webhook's
+// X-GitHub-Delivery id as the AMQP MessageId so redeliveries are dedupable.
+// The routing key and the body are the wire contract with the downstream
+// consumers (repo-refresh-listener, review-sweep, the plugin queues) and must
+// stay exactly as they are.
+func githubWebhook(log *slog.Logger, secret []byte, pub eventPublisher) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		// Read body
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			log.Warn("read body", "err", err)
+			http.Error(w, "read error", http.StatusInternalServerError)
+			return
+		}
+		defer r.Body.Close()
+
+		// Verify HMAC
+		signature := r.Header.Get("X-Hub-Signature-256")
+		if signature == "" {
+			log.Warn("missing X-Hub-Signature-256")
+			http.Error(w, "missing signature", http.StatusBadRequest)
+			return
+		}
+
+		mac := hmac.New(sha256.New, secret)
+		mac.Write(body)
+		expected := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+
+		if !hmac.Equal([]byte(signature), []byte(expected)) {
+			log.Warn("invalid signature")
+			http.Error(w, "invalid signature", http.StatusUnauthorized)
+			return
+		}
+
+		// Parse event type
+		eventType := r.Header.Get("X-GitHub-Event")
+		if eventType == "" {
+			log.Warn("missing X-GitHub-Event header")
+			http.Error(w, "missing event type", http.StatusBadRequest)
+			return
+		}
+
+		// Parse payload (minimal — validate the JSON, the body itself is
+		// published verbatim)
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			log.Warn("parse payload", "err", err)
+			http.Error(w, "parse error", http.StatusBadRequest)
+			return
+		}
+
+		// Publish to the events exchange: persistent, confirm-waited, with
+		// the delivery id as the message id.
+		routingKey := "github." + eventType
+		deliveryID := r.Header.Get("X-GitHub-Delivery")
+		err = pub.publish(r.Context(), routingKey, amqp.Publishing{
+			ContentType:  "application/json",
+			Body:         body,
+			DeliveryMode: amqp.Persistent,
+			MessageId:    deliveryID,
+			Timestamp:    time.Now(),
+		})
+		if err != nil {
+			log.Error("publish event", "type", eventType, "err", err)
+			http.Error(w, "publish error", http.StatusInternalServerError)
+			return
+		}
+
+		log.Info("published event", "type", eventType, "routing_key", routingKey, "delivery_id", deliveryID)
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintf(w, "ok\n")
+	}
 }
