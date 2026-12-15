@@ -51,7 +51,14 @@ the voice-call session state machine (docs/voice-call.md).
   livekit-proxy terminator), enables the mic, attaches remote audio tracks
   to hidden `<audio autoplay>` elements, shows connected / agent-speaking
   state and renders transcript data messages if the room sends any; "Hang
-  up" disconnects. `GET /livekit/token?identity=<id>` mints the room-join
+  up" disconnects. Talk first opens the voice window
+  (`POST /voice/session/start` `{"minutes": 60, "engine": "brain"}`; a 409
+  joins the running call), shows "Swapping the brain out…" while it polls
+  `GET /voice/session` until `state` is `active` (up to 6 min; `idle` or
+  an unreachable endpoint → it connects to the brain as it is), then
+  connects; while connected it pings `/voice/session/touch` every 60 s;
+  Hang up, a disconnect after joining, or closing the tab ends the window.
+  A failed connect keeps the window open for a retry. `GET /livekit/token?identity=<id>` mints the room-join
   JWT (`livekit-api` `AccessToken`, grants `room="jarvis", room_join=True`,
   1 h TTL, default publish/subscribe) and returns
   `{"token": <jwt>, "url": LIVEKIT_PUBLIC_URL}`. The page is auth-exempt
@@ -61,8 +68,13 @@ the voice-call session state machine (docs/voice-call.md).
 - Call-mode session (docs/voice-call.md): `GET /voice/session`,
   `POST /voice/session/force-end`, and `POST /voice/session/preempt`
   (card vc-4 — resourced calls it when a game takes the call's window; it
-  speaks `CALL_PREEMPTED_REPLY` into the live call through the bridge's
-  sinks (`Bridge.push_audio`) and ends the session).
+  speaks its goodbye into the live call through the bridge's sinks
+  (`Bridge.push_audio`) and ends the session). Body `{"reason", "notice"}`
+  (mu-8): when resourced sends a `notice` ("<display name> started a
+  game; your call ended" — the game preempts only per-user now, so the
+  call hears who took the GPU), the service speaks it in place of the
+  canned `CALL_PREEMPTED_REPLY`; empty or absent falls back to the canned
+  line.
 - Call control (card vc-6, same Basic auth as `/chat`, off in production):
   `POST /voice/session/start` `{"minutes": N, "engine": "voicechat"}` —
   starts a call as the trigger phrase does, with the time limit (clamped
@@ -72,7 +84,10 @@ the voice-call session state machine (docs/voice-call.md).
   the running call (local deadline + resourced's `POST
   /window/voice/extend`, best effort; capped at 240 total).
   `POST /voice/session/end` — ends the call (`/voice/session/force-end`
-  stays as an alias). `GET /voice/session` adds `engine`, and while a
+  stays as an alias). `POST /voice/session/touch` — marks the running
+  call addressed now (resets the idle watchdog; 409 with no call): the
+  LiveKit page's keepalive, since LiveKit speech never passes through the
+  session. `GET /voice/session` adds `engine`, and while a
   call runs `call_minutes`, `until` (RFC3339) and `minutes_left`. The
   `/voice/chat` page has the Start-call panel: minutes picker
   (15/30/60/120/240, default 60), status line ("swapping models…" while
@@ -199,7 +214,9 @@ streaming of run_tool_loop against a local fake SSE server.
 - `POST /voice/session/preempt` is best-effort by design: no live bridge
   or a failed synthesis skips the goodbye and hangs up anyway, because
   resourced waits only `VOICE_PREEMPT_GRACE` (10s) and takes the 4090 for
-  the game regardless.
+  the game regardless. (mu-8: resourced calls the endpoint only when the
+  per-user gate lets the game owner preempt the call's owner; a refused
+  preemption never reaches the voice service — the call keeps the GPU.)
 
 - Stale `/opt/jarvis-voice` (found 2026-12-07, m5-5p): the code is
   bind-mounted from the host, so a merged change does nothing until it is

@@ -19,8 +19,8 @@ func TestLoadMissingFileDefault(t *testing.T) {
 	if u.ID != DefaultOwner || u.Role != RoleOwner || u.Kind != KindHuman {
 		t.Errorf("default user = %+v, want nathan/owner/human", u)
 	}
-	if u.Priority != priorityOwner {
-		t.Errorf("default priority = %d, want %d", u.Priority, priorityOwner)
+	if u.Priority != PriorityOwner {
+		t.Errorf("default priority = %d, want %d", u.Priority, PriorityOwner)
 	}
 	if u.Bot == nil {
 		t.Error("default bot is nil, want an empty bot object")
@@ -61,8 +61,8 @@ func TestAddGetRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	if got := us[1].Priority; got != priorityMember {
-		t.Errorf("member priority = %d, want default %d", got, priorityMember)
+	if got := us[1].Priority; got != PriorityMember {
+		t.Errorf("member priority = %d, want default %d", got, PriorityMember)
 	}
 	if us[1].CreatedAt == "" {
 		t.Error("Add did not set created_at")

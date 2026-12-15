@@ -38,12 +38,12 @@ var deadMemory = memory.NewClient("http://127.0.0.1:1")
 // testDiscord mimics *chat.Discord for tests.
 // It records Notify and Typing calls so we can assert on them.
 type testDiscord struct {
-	mu          sync.Mutex
-	notifyMsgs  []string
-	typingCalls int
-	typingErr   error
-	notifyErr   error
-	photoMsgs   []photoSend
+	mu           sync.Mutex
+	notifyMsgs   []string
+	typingCalls  int
+	typingErr    error
+	notifyErr    error
+	photoMsgs    []photoSend
 	sendImageErr error
 }
 
@@ -130,7 +130,7 @@ func fakeOllamaServer(t *testing.T, reply string, delay time.Duration) *httptest
 			time.Sleep(delay)
 		}
 		var req struct {
-			Model    string           `json:"model"`
+			Model    string               `json:"model"`
 			Messages []models.ChatMessage `json:"messages"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -208,9 +208,9 @@ func TestHandleMessage_Reply(t *testing.T) {
 	hAgent := newTestHermesAgent(client)
 
 	d := &testDiscord{}
-	var history []string
+	hs := newHistoryStore()
 
-	handleMessage(d, hAgent, voices.Get(""), deadMemory, chat.Incoming{Content: "Hi Jarvis!"}, &history)
+	handleMessage(d, hAgent, voices.Get(""), deadMemory, chat.Incoming{Content: "Hi Jarvis!"}, hs)
 
 	// Should have typed at least once.
 	if d.typingCount() < 1 {
@@ -226,11 +226,12 @@ func TestHandleMessage_Reply(t *testing.T) {
 	}
 
 	// History should have user + assistant.
-	if len(history) != 2 {
-		t.Fatalf("history len = %d, want 2", len(history))
+	h0 := hs.Recent("nathan")
+	if len(h0) != 2 {
+		t.Fatalf("history len = %d, want 2", len(h0))
 	}
-	if history[0] != "Hi Jarvis!" {
-		t.Errorf("history[0] = %q", history[0])
+	if h0[0] != "Hi Jarvis!" {
+		t.Errorf("history[0] = %q", h0[0])
 	}
 
 	// The exchange should be recorded in the conversation log.
@@ -268,11 +269,11 @@ func TestHandleMessage_BusyNotice(t *testing.T) {
 	os.WriteFile(confDir+"/current-job", []byte("test-job-123"), 0o644)
 
 	d := &testDiscord{}
-	var history []string
+	hs := newHistoryStore()
 
 	// "What are you working on?" is fast-classified as check_status action,
 	// so use a message that's clearly conversational to exercise the chat path.
-	handleMessage(d, hAgent, voices.Get(""), deadMemory, chat.Incoming{Content: "Tell me a fun fact about robots"}, &history)
+	handleMessage(d, hAgent, voices.Get(""), deadMemory, chat.Incoming{Content: "Tell me a fun fact about robots"}, hs)
 
 	// Should have sent busy notice then the actual reply.
 	if n := d.notifyCount(); n != 2 {
@@ -316,9 +317,9 @@ func TestHandleMessage_Timeout(t *testing.T) {
 	os.WriteFile(confDir+"/current-job", []byte("long-task"), 0o644)
 
 	d := &testDiscord{}
-	var history []string
+	hs := newHistoryStore()
 
-	handleMessage(d, hAgent, voices.Get(""), deadMemory, chat.Incoming{Content: "Hello?"}, &history)
+	handleMessage(d, hAgent, voices.Get(""), deadMemory, chat.Incoming{Content: "Hello?"}, hs)
 
 	// Should have sent busy notice then timeout message.
 	if n := d.notifyCount(); n != 2 {
@@ -332,8 +333,8 @@ func TestHandleMessage_Timeout(t *testing.T) {
 	}
 
 	// History should be empty — no answer was received.
-	if len(history) != 0 {
-		t.Errorf("history should be empty on timeout, got %d entries", len(history))
+	if len(hs.Recent("nathan")) != 0 {
+		t.Errorf("history should be empty on timeout, got %d entries", len(hs.Recent("nathan")))
 	}
 }
 
@@ -417,13 +418,13 @@ func TestHandleMessage_PassesReplyContextToBrain(t *testing.T) {
 	hAgent := newTestHermesAgent(client)
 
 	d := &testDiscord{}
-	var history []string
+	hs := newHistoryStore()
 	in := chat.Incoming{
 		Content:     "what was that again?",
 		ReplyTo:     "how did we fix the redis flag store?",
 		ReplyAuthor: "Nathan",
 	}
-	handleMessage(d, hAgent, voices.Get(""), deadMemory, in, &history)
+	handleMessage(d, hAgent, voices.Get(""), deadMemory, in, hs)
 
 	mu.Lock()
 	if len(requests) != 1 {
@@ -446,11 +447,13 @@ func TestHandleMessage_PassesReplyContextToBrain(t *testing.T) {
 	}
 
 	// History keeps the owner's plain words, not the augmented turn.
-	if len(history) != 2 {
-		t.Fatalf("history len = %d, want 2", len(history))
+	h0 := hs.Recent("nathan")
+	if len(h0) != 2 {
+		t.Fatalf("history len = %d, want 2", len(h0))
 	}
-	if history[0] != "what was that again?" {
-		t.Errorf("history[0] = %q, want the plain user message", history[0])
+	h1 := hs.Recent("nathan")
+	if h1[0] != "what was that again?" {
+		t.Errorf("history[0] = %q, want the plain user message", h1[0])
 	}
 
 	// The conversation log records the plain exchange only.
@@ -584,8 +587,8 @@ func TestLogConversation_WritesExchange(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("JARVIS_NOTES_DIR", dir)
 
-	logConversation("hello there", "Hi! How can I help?")
-	logConversation("second", "ok")
+	logConversation("nathan", "hello there", "Hi! How can I help?")
+	logConversation("nathan", "second", "ok")
 
 	name := filepath.Join(dir, "discord-"+time.Now().Format("2006-01-02")+".md")
 	b, err := os.ReadFile(name)
@@ -607,7 +610,7 @@ func TestLogConversation_WritesExchange(t *testing.T) {
 func TestLogConversation_Disabled(t *testing.T) {
 	// Explicitly empty dir disables logging; must not panic or write.
 	t.Setenv("JARVIS_NOTES_DIR", "")
-	logConversation("a", "b")
+	logConversation("nathan", "a", "b")
 }
 
 // TestHandleMessage_MemoryContext verifies that chat replies get relevant
@@ -669,11 +672,11 @@ func TestHandleMessage_MemoryContext(t *testing.T) {
 	client := models.NewClient()
 	hAgent := newTestHermesAgent(client)
 	d := &testDiscord{}
-	var history []string
+	hs := newHistoryStore()
 
 	mem := memory.NewClient(memSrv.URL)
 	handleMessage(d, hAgent, voices.Get(""), mem,
-		chat.Incoming{Content: "what was the wake word latency again?"}, &history)
+		chat.Incoming{Content: "what was the wake word latency again?"}, hs)
 
 	mu.Lock()
 	if len(bodies) < 1 {
@@ -693,7 +696,7 @@ func TestHandleMessage_MemoryContext(t *testing.T) {
 	bodies = nil
 	mu.Unlock()
 	handleMessage(d, hAgent, voices.Get(""), deadMemory,
-		chat.Incoming{Content: "hello?"}, &history)
+		chat.Incoming{Content: "hello?"}, hs)
 	mu.Lock()
 	if len(bodies) < 1 {
 		t.Fatalf("want a chat call, got %d", len(bodies))
@@ -782,7 +785,7 @@ func TestCutPhotoCmd(t *testing.T) {
 		{"!photonow", "now", "", "", true},
 		{"!photoassistnow a red panda", "assistnow", "", "a red panda", true},
 		{"!photoassistnow", "assistnow", "", "", true},
-		{"!photo 1024 a red panda", "", "", "1024 a red panda", true}, // bare number is not a size
+		{"!photo 1024 a red panda", "", "", "1024 a red panda", true},         // bare number is not a size
 		{"!photo 16x99999 a red panda", "", "", "16x99999 a red panda", true}, // >4 digits is not a size
 		{"!photograph a sunset", "", "", "", false},
 		{"!photochecker a sunset", "", "", "", false},

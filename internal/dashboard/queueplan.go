@@ -13,6 +13,8 @@ package dashboard
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
@@ -53,13 +55,30 @@ type planJob struct {
 	// Waiting only:
 	Reasons []planReason `json:"reasons,omitempty"`
 	Reason  string       `json:"reason,omitempty"` // server-rendered text (HH:MM box-local)
+	// Blocked only: the dependency that parked this job (the store's
+	// dep_block field) — the link below it in its cascade.
+	BlockedBy string `json:"blocked_by,omitempty"`
+}
+
+// planChain is one dependency cascade: the jobs the dependency sweep
+// parked behind a single blocking root, nearest the root first. Root is
+// where the dep_block walk ends — a failed, skipped or missing dep, or
+// (transiently, until the next sweep unparks the chain) a dep that
+// already left the broken state. RootStatus is the root's current
+// status in the store, "missing" when it has no entry at all.
+type planChain struct {
+	Root       string    `json:"root"`
+	RootStatus string    `json:"root_status"`
+	RootTitle  string    `json:"root_title,omitempty"`
+	Jobs       []planJob `json:"jobs"`
 }
 
 // queuePlanResponse is the body of GET /api/queue/plan.
 type queuePlanResponse struct {
-	Running  []planJob `json:"running"`
-	Runnable []planJob `json:"runnable"`
-	Waiting  []planJob `json:"waiting"`
+	Running  []planJob   `json:"running"`
+	Runnable []planJob   `json:"runnable"`
+	Waiting  []planJob   `json:"waiting"`
+	Blocked  []planChain `json:"blocked"`
 }
 
 // planBase fills the fields every plan row shares.
@@ -137,11 +156,14 @@ func planReasonsFor(j agentjob.Job, status map[string]string, now time.Time) []p
 	return reasons
 }
 
-// handleQueuePlan returns the three plan sections. Running lists every
+// handleQueuePlan returns the four plan sections. Running lists every
 // claimed or running job (oldest start first) with its lane and worker;
 // Runnable now lists Store.PlanReady in picker order; Waiting lists the
-// remaining ready jobs with their reasons. Parked (waiting/held) jobs
-// are not part of this view — the page's other panels cover them.
+// remaining ready jobs with their reasons; Blocked lists the parked
+// dependency cascades — every parked job the sweep left out of the
+// queue with DepBlock set, grouped under the card that unblocks it.
+// Other parked (nightly, manual stop), waiting and held jobs are not
+// part of this view — the page's other panels cover them.
 func (s *Server) handleQueuePlan(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -163,7 +185,7 @@ func (s *Server) handleQueuePlan(w http.ResponseWriter, r *http.Request) {
 		status[j.ID] = j.Status
 	}
 
-	resp := queuePlanResponse{Running: []planJob{}, Runnable: []planJob{}, Waiting: []planJob{}}
+	resp := queuePlanResponse{Running: []planJob{}, Runnable: []planJob{}, Waiting: []planJob{}, Blocked: []planChain{}}
 
 	// Running: claimed/running, oldest start first (jobs without a start
 	// time keep List order and sort last).
@@ -235,6 +257,88 @@ func (s *Server) handleQueuePlan(w http.ResponseWriter, r *http.Request) {
 		resp.Waiting = append(resp.Waiting, pj)
 	}
 
+	// Blocked: the dependency cascades. Every parked job the sweep left
+	// out of the queue (DepBlock "<dep>:<reason>") is walked up its
+	// dep_block links to the root that blocks it — the failed, skipped or
+	// missing dep at the head of the cascade, or (transiently) a dep that
+	// already left the broken state, which the next sweep unparks. Jobs
+	// are grouped by root; within a chain they run nearest-root first.
+	byID := make(map[string]agentjob.Job, len(jobs))
+	for _, j := range jobs {
+		byID[j.ID] = j
+	}
+	type chainEntry struct {
+		job   planJob
+		depth int // links from the job down to its chain root
+	}
+	chains := map[string][]chainEntry{}
+	rootStatus := map[string]string{}
+	rootTitle := map[string]string{}
+	for _, j := range jobs {
+		if j.Status != agentjob.Parked || j.DepBlock == "" {
+			continue
+		}
+		dep, _, _ := strings.Cut(j.DepBlock, ":")
+		root, status, depth := dep, "", 1
+		visited := map[string]bool{j.ID: true, dep: true}
+		for {
+			dj, ok := byID[root]
+			if !ok {
+				status = "missing"
+				break
+			}
+			if dj.Status != agentjob.Parked || dj.DepBlock == "" {
+				status = dj.Status
+				break
+			}
+			// The root is itself dep-blocked: follow one link further,
+			// guarded against a corrupt cycle or a pathological depth.
+			next, _, _ := strings.Cut(dj.DepBlock, ":")
+			if visited[next] || depth > 64 {
+				status = dj.Status
+				break
+			}
+			visited[next] = true
+			root = next
+			depth++
+		}
+		pj := planBase(j)
+		pj.BlockedBy = dep
+		chains[root] = append(chains[root], chainEntry{pj, depth})
+		if _, ok := rootStatus[root]; !ok {
+			rootStatus[root] = status
+			if rj, ok := byID[root]; ok {
+				rootTitle[root] = rj.Title
+			}
+		}
+	}
+	for root, entries := range chains {
+		sort.SliceStable(entries, func(i, k int) bool {
+			if entries[i].depth != entries[k].depth {
+				return entries[i].depth < entries[k].depth
+			}
+			return entries[i].job.ID < entries[k].job.ID
+		})
+		ch := planChain{
+			Root:       root,
+			RootStatus: rootStatus[root],
+			RootTitle:  rootTitle[root],
+			Jobs:       make([]planJob, 0, len(entries)),
+		}
+		for _, e := range entries {
+			ch.Jobs = append(ch.Jobs, e.job)
+		}
+		resp.Blocked = append(resp.Blocked, ch)
+	}
+	// Biggest cascade first, then by root id — the page shows the damage
+	// an operator should look at first.
+	sort.SliceStable(resp.Blocked, func(i, k int) bool {
+		if len(resp.Blocked[i].Jobs) != len(resp.Blocked[k].Jobs) {
+			return len(resp.Blocked[i].Jobs) > len(resp.Blocked[k].Jobs)
+		}
+		return resp.Blocked[i].Root < resp.Blocked[k].Root
+	})
+
 	respondJSON(w, resp)
 }
 
@@ -250,7 +354,7 @@ func joinReasons(texts []string) string {
 }
 
 // handleCloudWorkers reads (GET) or sets (POST) the cloud-lane worker
-// count — the pq-1 setting (1..6, default 3) that tells the agent-cloud
+// count — the pq-1 setting (1..6, default 1) that tells the agent-cloud
 // supervisor how many parallel rounds to run. The queue page's Cloud
 // workers switch drives it; lowering the count never stops a running
 // round (a worker above the cap exits after its round).
@@ -262,7 +366,7 @@ func (s *Server) handleCloudWorkers(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		n, _ := st.CloudWorkers() // unreadable file falls back to the default
-		respondJSON(w, map[string]int{"workers": n, "min": 1, "max": 6, "default": 3})
+		respondJSON(w, map[string]int{"workers": n, "min": 1, "max": 6, "default": agentjob.DefaultCloudWorkers})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -281,5 +385,5 @@ func (s *Server) handleCloudWorkers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, _ := st.CloudWorkers()
-	respondJSON(w, map[string]int{"workers": n, "min": 1, "max": 6, "default": 3})
+	respondJSON(w, map[string]int{"workers": n, "min": 1, "max": 6, "default": agentjob.DefaultCloudWorkers})
 }

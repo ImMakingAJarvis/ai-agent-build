@@ -76,7 +76,7 @@ func (s *Store) BrainHolder(now time.Time) string {
 // brain. Everything else that is claimed or running counts as brain work:
 // agent-run's local rounds, loopd's loop jobs, and the task-runner's
 // cards, which record no RanWith at all.
-var offBrain = map[string]bool{"sonnet": true, "opus": true, "igpu": true, "photo": true}
+var offBrain = map[string]bool{"haiku": true, "sonnet": true, "opus": true, "igpu": true, "photo": true}
 
 // BrainJobRunning returns the id of a claimed or running job that uses
 // the brain (other than except), or "".
@@ -95,6 +95,81 @@ func (s *Store) BrainJobRunning(except string) string {
 		return j.ID
 	}
 	return ""
+}
+
+// LocalRounds lists the claimed or running jobs that are brain rounds —
+// the unit of parallelism the local lane counts (card lw-4). It is the
+// same notion as BrainJobRunning: everything that is not off-brain, which
+// covers agent-run's local rounds, loopd's loop jobs and the task-runner's
+// cards (which record no driver at all).
+func (s *Store) LocalRounds() ([]Job, error) {
+	jobs, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Job, 0, len(jobs))
+	for _, j := range jobs {
+		if j.Status != Running && j.Status != Claimed {
+			continue
+		}
+		if offBrain[j.RanWith] {
+			continue
+		}
+		out = append(out, j)
+	}
+	return out, nil
+}
+
+// StaleLeases lists the jobs whose brain-slot lease outlived its owner
+// (card lw-4): claimed or running, a lease recorded, and the owner process
+// gone — the same dead-owner rule claims follow. The dispatcher releases
+// those leases before it hands work out, so a crashed round does not keep
+// a build slot for the rest of the boot.
+func (s *Store) StaleLeases() ([]Job, error) {
+	jobs, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Job, 0, len(jobs))
+	for _, j := range jobs {
+		if j.BrainLease == "" || (j.Status != Running && j.Status != Claimed) {
+			continue
+		}
+		if s.claimDead(j) {
+			out = append(out, j)
+		}
+	}
+	return out, nil
+}
+
+// ClearBrainLease drops a job's lease record without touching anything
+// else of its state (card lw-4). Used when the lease is released: the job
+// goes back to ready or stays finished, and the slot is free again.
+func (s *Store) ClearBrainLease(id string) error {
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	if j.BrainLease == "" {
+		return nil
+	}
+	j.BrainLease = ""
+	j.Slot = nil
+	return s.setState(id, j.State)
+}
+
+// RecordBrainLease puts a round's slot lease on its state (card lw-4):
+// the lease id, the engine slot it drew, and how many local rounds were
+// already running when the round started.
+func (s *Store) RecordBrainLease(id, leaseID string, slot *int, atStart int) error {
+	j, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	j.BrainLease = leaseID
+	j.Slot = slot
+	j.RoundsAtStart = atStart
+	return s.setState(id, j.State)
 }
 
 // TakeBrainHold writes the marker for id (refreshing a reservation) and

@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JARVIS — LiveKit Voice</title>
-<!-- livekit-client UMD (card livekit-6). The global is LiveKitCloud. -->
-<script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+<!-- livekit-client UMD (card livekit-6), pinned to a 2.x release. The
+     global is LivekitClient (the bundle's rollup name) — not LiveKitCloud. -->
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.3/dist/livekit-client.umd.min.js"></script>
 <style>
   :root {
     --bg: #0d1117;
@@ -81,6 +82,7 @@
     font-size: 0.85rem;
     white-space: pre-wrap;
   }
+  #error a { color: var(--blue); font-weight: 600; }
   #transcripts {
     max-height: 260px;
     overflow-y: auto;
@@ -115,7 +117,7 @@
 <script>
 (function () {
   "use strict";
-  var LK = window.LiveKitCloud;           // livekit-client UMD global
+  var LK = window.LivekitClient;          // livekit-client UMD global
   var talkBtn = document.getElementById("talk");
   var hangupBtn = document.getElementById("hangup");
   var dot = document.getElementById("dot");
@@ -125,6 +127,10 @@
   var audioHost = document.getElementById("audioHost");
 
   var room = null;
+  var windowOwned = false;                // we hold the voice window (Hang up ends it)
+  var cancelled = false;                  // Hang up pressed while waiting for the swap
+  var touchTimer = null;                  // keepalive for the voice session's idle timer
+  var joined = false;                     // the room connected (vs. a failed attempt)
   var attached = new Set();               // tracks already wired to an <audio>
   var placeholderShown = true;
 
@@ -132,9 +138,21 @@
     dot.className = "dot " + state;
     statusText.textContent = text;
   }
-  function showError(msg) {
+  // showError(msg[, linkHref, linkText, after]): an optional link (opened in
+  // a new tab) follows msg, then the `after` text. Built with DOM nodes, so
+  // no part is parsed as HTML.
+  function showError(msg, linkHref, linkText, after) {
     errorBox.style.display = "block";
     errorBox.textContent = msg;
+    if (linkHref) {
+      var a = document.createElement("a");
+      a.href = linkHref;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = linkText || linkHref;
+      errorBox.appendChild(a);
+      if (after) errorBox.appendChild(document.createTextNode(after));
+    }
     setStatus("error", "Error");
   }
   function clearError() {
@@ -206,8 +224,13 @@
       return;
     }
     clearError();
-    setStatus("connecting", "Requesting token…");
     talkBtn.disabled = true;
+    cancelled = false;
+    joined = false;
+    hangupBtn.style.display = "block";    // also cancels the wait below
+    await openVoiceWindow();
+    if (cancelled) return;
+    setStatus("connecting", "Requesting token…");
 
     var identity = "browser-" + (crypto.randomUUID ? crypto.randomUUID().slice(0, 8)
                                                       : Math.random().toString(36).slice(2, 10));
@@ -222,12 +245,14 @@
       talkBtn.disabled = false;
       showError("Token request failed: " + e.message);
       setStatus("idle", "Not connected");
+      if (!windowOwned) hangupBtn.style.display = "none";
       return;
     }
     if (!data || !data.token) {
       talkBtn.disabled = false;
       showError("Token endpoint returned no token.");
       setStatus("idle", "Not connected");
+      if (!windowOwned) hangupBtn.style.display = "none";
       return;
     }
     // Resolve the WebSocket endpoint. The server's LIVEKIT_PUBLIC_URL wins
@@ -257,10 +282,15 @@
     room = new LK.Room();
     try {
       room.on(LK.RoomEvent.Connected, function () {
+        joined = true;
+        startTouch();
         setStatus("connected", "Connected — listening");
         hangupBtn.style.display = "block";
       });
       room.on(LK.RoomEvent.Disconnected, function (reason) {
+        // A failed connect also fires Disconnected: keep the window then, so
+        // a retry (e.g. after accepting the cert) needs no second swap.
+        if (joined) endVoiceWindow();
         cleanup();
         setStatus("idle", "Disconnected" + (reason ? " (" + reason + ")" : ""));
       });
@@ -297,9 +327,115 @@
     } catch (e) {
       var msg = (e && e.message) ? e.message : String(e);
       cleanup();
-      showError("Could not connect: " + msg);
-      setStatus("idle", "Not connected");
+      // The usual first-run failure on the LAN: the proxy's self-signed cert
+      // was never accepted in this browser. A failing wss:// handshake shows
+      // no prompt — the browser just fails — so the owner must open the
+      // proxy origin over https once (accept the warning) before the page
+      // can connect. Name that origin and the step instead of the bare error.
+      var proxyPage = "";
+      try { proxyPage = "https://" + new URL(wsUrl).host + "/"; } catch (e2) { /* no link */ }
+      if (proxyPage) {
+        showError("Could not connect: " + msg +
+                  "\n\nIf this browser does not trust the proxy certificate yet, open ",
+                  proxyPage, proxyPage,
+                  " (new tab), accept the self-signed-certificate warning, then press " +
+                  "Talk to Jarvis again.");
+      } else {
+        showError("Could not connect: " + msg);
+      }
+      setStatus("idle", windowOwned
+        ? "Not connected — the voice window stays open for a retry; Hang up ends it"
+        : "Not connected");
+      if (windowOwned) hangupBtn.style.display = "block";
     }
+  }
+
+  // ---- The voice window (docs/voice-call.md) ------------------------------
+  // POST /voice/session/start swaps the brain out and starts engine-voice,
+  // which livekit-agent then uses for its replies (it probes engine-voice
+  // when the room starts). The page waits for state "active" before it
+  // joins the room, shows the swap meanwhile, pings /voice/session/touch so
+  // the session's idle timer does not end a LiveKit call (its speech never
+  // passes through the session), and ends the window on Hang up.
+  var SWAP_WAIT_MS = 6 * 60 * 1000;       // the swap takes 1-3 min
+  var TOUCH_MS = 60 * 1000;
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function fmtElapsed(ms) {
+    var s = Math.floor(ms / 1000);
+    return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2);
+  }
+
+  async function sessionStatus() {
+    var r = await fetch("/voice/session");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.json();
+  }
+
+  async function openVoiceWindow() {
+    setStatus("connecting", "Asking for the voice window…");
+    windowOwned = false;
+    try {
+      var r = await fetch("/voice/session/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ minutes: 60, engine: "brain" })
+      });
+      // 409 = a call is already running (an earlier Talk, or one started by
+      // voice); join it and own it, since there is only one call at a time.
+      if (!r.ok && r.status !== 409) throw new Error("HTTP " + r.status);
+      windowOwned = true;
+    } catch (e) {
+      console.warn("voice window not started (" + e.message + ") — talking to the brain as it is");
+      return;
+    }
+    var t0 = Date.now();
+    while (!cancelled) {
+      var s = null;
+      try { s = await sessionStatus(); } catch (e) { /* keep waiting */ }
+      if (s && s.state === "active") {
+        if (s.window === "error") {
+          console.warn("voice window degraded: " + (s.window_error || "unknown"));
+        }
+        return;
+      }
+      if (s && s.state === "idle") {
+        // The window request ended the call (refused or failed): no swap.
+        windowOwned = false;
+        console.warn("voice window closed before it opened — talking to the brain as it is");
+        return;
+      }
+      if (Date.now() - t0 > SWAP_WAIT_MS) {
+        console.warn("voice window still opening after " + fmtElapsed(SWAP_WAIT_MS) + " — connecting anyway");
+        return;
+      }
+      setStatus("connecting", "Swapping the brain out for the call… " +
+                fmtElapsed(Date.now() - t0) + " (usually 1–3 min)");
+      await sleep(2000);
+    }
+  }
+
+  function startTouch() {
+    stopTouch();
+    if (!windowOwned) return;
+    touchTimer = setInterval(function () {
+      fetch("/voice/session/touch", { method: "POST" }).then(function (r) {
+        if (r.status === 409) stopTouch();   // the call ended elsewhere
+      }).catch(function () { /* next ping */ });
+    }, TOUCH_MS);
+  }
+
+  function stopTouch() {
+    if (touchTimer) { clearInterval(touchTimer); touchTimer = null; }
+  }
+
+  function endVoiceWindow() {
+    stopTouch();
+    if (!windowOwned) return;
+    windowOwned = false;
+    fetch("/voice/session/end", { method: "POST", keepalive: true })
+      .catch(function () { /* the idle watchdog ends it anyway */ });
   }
 
   function cleanup() {
@@ -314,10 +450,14 @@
 
   talkBtn.addEventListener("click", connect);
   hangupBtn.addEventListener("click", function () {
+    cancelled = true;                     // stops a swap wait in progress
     if (room) { try { room.disconnect(); } catch (e) {} }
+    endVoiceWindow();                     // brain back in
     cleanup();
     setStatus("idle", "Not connected");
   });
+  // Closing the tab ends the window too (keepalive fetch survives unload).
+  window.addEventListener("pagehide", function () { endVoiceWindow(); });
 })();
 </script>
 </body>

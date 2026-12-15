@@ -2,7 +2,8 @@
 // upgrades plan, docs/work-board/plan-flow-upgrades.md): which model
 // plans and tasks run on by default, which cloud executor the task
 // policy falls back to when local is not allowed, which task tags force
-// cloud, and the planner's reasoning effort.
+// cloud, and the planner's reasoning effort, plus each plugin's stored
+// switches and values (plg-3, docs/work-board/plugins-plan.md).
 //
 // The store is one JSON file, <dataDir>/settings.json (the dashboard's
 // data dir). The job store is the truth; Plane is never consulted for
@@ -19,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // Settings is the plan-flow defaults document.
@@ -31,12 +33,41 @@ type Settings struct {
 
 	// Error queue (eq-1, docs/plans errq): failed jobs go to a fixer
 	// while the failed job waits, up to ErrorWaitMinutes.
-	ErrorFixer        string `json:"error_fixer"`         // registry id or driver (opus, sonnet)
+	ErrorFixer        string `json:"error_fixer"`         // starting rung of the fixer ladder: registry id or driver (local, haiku, sonnet, opus)
 	ErrorWaitMinutes  int    `json:"error_wait_minutes"`  // 5-1440
 	ErrorQueueEnabled bool   `json:"error_queue_enabled"` // master switch
 
 	// GPUPriority (pf-7) orders who gets the 4090; index 0 = highest.
 	GPUPriority []GPUTenant `json:"gpu_priority"`
+
+	// Users (mu-8, docs/multi-user.md §5): per-user priority and
+	// GPU-preempt overrides, keyed by user id. An absent key keeps the
+	// role default; the settings page (/settings) edits them. Override
+	// ids need not exist in users.json — the two files are independent.
+	Users map[string]users.UserOverride `json:"users,omitempty"`
+
+	// Plugins (plg-3, docs/work-board/plugins-plan.md): per-plugin
+	// switches and values, keyed by plugin id. Validate does NOT look at
+	// it — manifests live in their own packages and correctness is
+	// enforced by plugin.ValidateValues at the API boundary.
+	Plugins map[string]PluginConfig `json:"plugins,omitempty"`
+}
+
+// PluginConfig is one plugin's stored settings: the on/off switch (a
+// pointer — nil means "not set, use the manifest default") and the
+// field values declared by the plugin's manifest.
+type PluginConfig struct {
+	Enabled *bool          `json:"enabled,omitempty"`
+	Values  map[string]any `json:"values,omitempty"`
+}
+
+// SetPlugin records the stored config for plugin id, creating the map
+// when needed. It is safe on a Settings whose Plugins is nil.
+func (s *Settings) SetPlugin(id string, enabled *bool, values map[string]any) {
+	if s.Plugins == nil {
+		s.Plugins = map[string]PluginConfig{}
+	}
+	s.Plugins[id] = PluginConfig{Enabled: enabled, Values: values}
 }
 
 // GPUTenant is one row of the GPU priority list.
@@ -74,7 +105,9 @@ func Default() Settings {
 		CloudTags:       []string{"benchmark", "self-test", "timing"},
 		PlannerEffort:   "high",
 
-		ErrorFixer:        "claude-opus-5-5",
+		// The error fixer's STARTING rung (internal/errq Ladder: local →
+		// haiku → sonnet → opus). Local first, for free (2026-12-13).
+		ErrorFixer:        "qwen4-35b-a3b",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 
@@ -166,7 +199,7 @@ func (s Settings) Validate(reg *registry.File) error {
 		if f.id == "" {
 			return fmt.Errorf("settings: %s must be set", f.field)
 		}
-		if err := checkRole(reg, f.field, f.id, f.role); err != nil {
+		if err := CheckRole(reg, f.field, f.id, f.role); err != nil {
 			return err
 		}
 	}
@@ -181,7 +214,22 @@ func (s Settings) Validate(reg *registry.File) error {
 	if s.ErrorFixer == "" {
 		return fmt.Errorf("settings: error_fixer must be set")
 	}
-	return s.validateGPUPriority()
+	if err := s.validateGPUPriority(); err != nil {
+		return err
+	}
+	return s.validateUsers()
+}
+
+// validateUsers is the light mu-8 check on the per-user overrides: an
+// override key must be a non-empty id. Whether the id exists in
+// users.json is NOT checked — settings and users are independent files.
+func (s Settings) validateUsers() error {
+	for id := range s.Users {
+		if id == "" {
+			return fmt.Errorf("settings: users has an override with an empty id")
+		}
+	}
+	return nil
 }
 
 // validateGPUPriority requires each tenant exactly once, game first.
@@ -209,8 +257,12 @@ func (s Settings) validateGPUPriority() error {
 	return nil
 }
 
-// checkRole verifies that id names an enabled registry model with role.
-func checkRole(reg *registry.File, field, id, role string) error {
+// CheckRole verifies that id names an enabled registry model with role.
+// It is the single definition of "this model id exists in the registry
+// with this role"; plugin model fields use it too (plg-1,
+// docs/work-board/plugins-plan.md). The registry and role come in as
+// arguments — this package holds no registry of its own.
+func CheckRole(reg *registry.File, field, id, role string) error {
 	for _, m := range reg.Models {
 		if m.ID != id {
 			continue

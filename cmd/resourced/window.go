@@ -54,6 +54,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/resources"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // ---------------- the swap runner ----------------
@@ -434,11 +435,19 @@ type windowController struct {
 	// not wired (tests, or a resourced without the job store / voice
 	// service): preemption then falls back to "fail the open", which is
 	// what resourced did before this card.
-	localRounds  func() []string                                // driver-local rounds in flight (nil = unknown)
-	requestYield func(rounds []string, reason string) error     // ask a round to yield
-	endCall      func(ctx context.Context, reason string) error // goodbye handoff to the voice service
-	signalDir    string                                         // agent-run's restart-signal dir (JARVIS_CONF)
-	voiceURL     string                                         // the voice service's base URL
+	localRounds  func() []string                                        // driver-local rounds in flight (nil = unknown)
+	requestYield func(rounds []string, reason string) error             // ask a round to yield
+	endCall      func(ctx context.Context, reason, notice string) error // goodbye handoff to the voice service
+	signalDir    string                                                 // agent-run's restart-signal dir (JARVIS_CONF)
+	voiceURL     string                                                 // the voice service's base URL
+
+	// Cross-user preemption (mu-8). userPreempt(from, to) reports whether
+	// the user starting a game may take the GPU from the user owning an
+	// open call; nil = the pre-mu-8 behavior (a game always preempts).
+	// userDisplay renders an owner id for the goodbye notice; nil = the
+	// id itself.
+	userPreempt func(from, to string) bool
+	userDisplay func(id string) string
 
 	yieldTries   int           // restart-signal asks before giving up on a round
 	yieldWait    time.Duration // how long between an ask and the retry
@@ -1034,7 +1043,20 @@ func canPreemptWindow(holderCaps []string, by string) bool {
 // place: the script stops the art service and rewrites the marker. The
 // round guard inside jarvis-swap still holds (invariant 1) — the call
 // fails while a round runs and the keepalive retries.
-func (wc *windowController) AcquireForGame(ctx context.Context, reason string) error {
+//
+// owner is the game's owner (resolved at acquire time, mu-8). When a
+// call is in progress, the cross-user gate (wc.userPreempt) decides: the
+// game owner may take the GPU only when it carries can_preempt_gpu and
+// its effective priority is strictly above the call owner's — equal or
+// lower and the game waits (the window is NOT touched; the keepalive
+// retries, FIFO). Same owner preempts as before (vc-4).
+// ErrGamePreemptDenied is returned by AcquireForGame when the open call's
+// owner may not be preempted by the game's owner (mu-8, docs/multi-user.md
+// §5: equal or higher priority, or the game's owner lacks can_preempt_gpu).
+// The window is left untouched — the game waits for the next keepalive.
+var ErrGamePreemptDenied = errors.New("game preemption denied")
+
+func (wc *windowController) AcquireForGame(ctx context.Context, reason, owner string) error {
 	wc.swapMu.Lock()
 	defer wc.swapMu.Unlock()
 	open, forCaps, _, err := wc.swap.State()
@@ -1049,9 +1071,18 @@ func (wc *windowController) AcquireForGame(ctx context.Context, reason string) e
 	// handoff (it speaks "a game started, I have to hang up" and hangs
 	// up, which releases the window through DELETE /window/voice) and the
 	// wait for that is BOUNDED: a call that does not hang up in time loses
-	// the 4090 anyway. A game always wins.
+	// the 4090 anyway. A game always wins — UNLESS the mu-8 gate says the
+	// game's owner may not preempt the call's owner (docs/multi-user.md
+	// §5): then the call keeps the GPU and the game waits.
 	if open && forContainsVoice(forCaps) {
-		wc.preemptVoiceCall(ctx, reason)
+		gameOwner := users.Resolve(owner)
+		callOwner := users.Resolve(wc.last.Owner)
+		if wc.userPreempt != nil && !wc.userPreempt(gameOwner, callOwner) {
+			return fmt.Errorf("%w: call in progress owned by %s is not preemptible by %s — game waits",
+				ErrGamePreemptDenied, callOwner, gameOwner)
+		}
+		notice := wc.displayName(gameOwner) + " started a game; your call ended"
+		wc.preemptVoiceCall(ctx, reason, notice)
 	}
 	if err := wc.swap.OpenGame(ctx, reason); err != nil {
 		return err
@@ -1300,6 +1331,7 @@ func (wc *windowController) recordVoiceOpen(ctx context.Context, reason, owner s
 	wc.voiceSince = now
 	wc.voiceUntil = until
 	wc.last.VoiceUntil = until
+	wc.last.Owner = owner // mu-8: cross-user preemption reads it
 	wc.mu.Unlock()
 	wc.opensTotal.WithLabelValues("voice").Inc()
 	wc.publish(ctx, queue.WindowEvent("opened", map[string]any{
@@ -1317,8 +1349,11 @@ func (wc *windowController) recordVoiceOpen(ctx context.Context, reason, owner s
 // told to say goodbye and hang up, its GPU lease leaves the ledger, and
 // resourced waits — bounded by callEndGrace — for the call to release the
 // window. Whatever happens, the caller goes on to OpenGame: a game always
-// wins, and a call that never answers must not strand the GPU.
-func (wc *windowController) preemptVoiceCall(ctx context.Context, reason string) {
+// wins, and a call that never answers must not strand the GPU. The notice
+// (mu-8) names the game's owner — "Nathan started a game; your call
+// ended" — and rides the goodbye handoff; empty falls back to the
+// voice service's default line.
+func (wc *windowController) preemptVoiceCall(ctx context.Context, reason, notice string) {
 	wc.publish(ctx, queue.WindowEvent("preempted", map[string]any{
 		"tenant": TenantVoice, "by": TenantGame, "reason": reason,
 	}))
@@ -1329,7 +1364,7 @@ func (wc *windowController) preemptVoiceCall(ctx context.Context, reason string)
 	wc.last.VoiceUntil = time.Time{}
 	wc.mu.Unlock()
 	if wc.endCall != nil {
-		if err := wc.endCall(ctx, reason); err != nil {
+		if err := wc.endCall(ctx, reason, notice); err != nil {
 			wc.log.Warn("voice: the goodbye handoff failed — the game takes the 4090 anyway", "err", err)
 		}
 	}
@@ -1345,6 +1380,17 @@ func (wc *windowController) preemptVoiceCall(ctx context.Context, reason string)
 	}
 	wc.log.Warn("voice: the call did not hang up in time — the game takes the 4090",
 		"grace", wc.callEndGrace.String())
+}
+
+// displayName renders an owner id for the goodbye notice (mu-8): the
+// wired userDisplay hook when present, the id itself otherwise.
+func (wc *windowController) displayName(id string) string {
+	if wc.userDisplay != nil {
+		if name := wc.userDisplay(id); name != "" {
+			return name
+		}
+	}
+	return id
 }
 
 // runningRounds lists the driver-local rounds in flight (nil when the

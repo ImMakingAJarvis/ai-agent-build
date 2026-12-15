@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // Job statuses.
@@ -96,7 +98,7 @@ type Spec struct {
 	Doc             string    `json:"doc,omitempty"` // path to job doc section
 	Branch          string    `json:"branch,omitempty"`
 	DependsOn       []string  `json:"depends_on,omitempty"`
-	Driver          string    `json:"driver,omitempty"` // local (default), sonnet, opus, superagent or igpu
+	Driver          string    `json:"driver,omitempty"` // local (default), haiku, sonnet, opus, superagent or igpu
 	Class           string    `json:"class,omitempty"`  // fix, build, background (see Class constants)
 	Priority        int       `json:"priority"`         // higher runs first within the class
 	CreatedAt       time.Time `json:"created_at"`
@@ -157,6 +159,11 @@ type Spec struct {
 	// PerEpicParallel of a group's jobs in flight. Empty falls back to
 	// the id prefix (Spec.Group).
 	Epic string `json:"epic,omitempty"`
+
+	// MaxMinutes is the round's time budget: a round still running after
+	// it is killed and the job fails with "time budget ... used up". 0 =
+	// no budget. The error queue gives each fixer tier 60 minutes.
+	MaxMinutes int `json:"max_minutes,omitempty"`
 }
 
 // DefaultOwner is the owner of every job that carries none (mu-3,
@@ -381,6 +388,20 @@ type State struct {
 	// lane (agent-run, or cloud with cloud_workers=1).
 	Worker int `json:"worker,omitempty"`
 
+	// Card lw-4 — local rounds in parallel on the brain's build slots.
+	// BrainLease is the resourced brain-slot lease the round runs under
+	// (released when the round ends: done, failed, killed, or reclaimed
+	// when its owner process dies). Slot is the engine slot that lease
+	// drew — nil when the round has no lease (resourced down, or a round
+	// that is not a brain round); Strata takes no per-request slot pin, so
+	// it records which slot the ledger handed out, not a guarantee.
+	// RoundsAtStart is how many local rounds were already running when
+	// this one started: lw-5's throughput panel splits 1-worker and
+	// 2-worker periods by it.
+	BrainLease    string `json:"brain_lease,omitempty"`
+	Slot          *int   `json:"slot,omitempty"`
+	RoundsAtStart int    `json:"rounds_at_start,omitempty"`
+
 	// ELR M1.2a — runtime fields. All optional: a state file written before
 	// they existed loads with them zero.
 	WaitReason string       `json:"wait_reason,omitempty"` // one of the Wait* constants
@@ -587,7 +608,10 @@ func pinKey(j Job) int {
 // List returns all jobs in queue order: ready pinned jobs first (by Pin
 // ascending, ELR M5.6c), then band (in the current runtime band order,
 // default fix, then build, then background — Store.BandOrder), then
-// priority desc within the band, oldest first, then ID.
+// owner round-robin (mu-8: the owner whose most recent started job is
+// oldest goes first, never-started owners first — fairnessFacts), then
+// effective priority desc (the job's priority plus the owner's
+// per-user bump), then age, then ID.
 func (s *Store) List() ([]Job, error) {
 	rank, err := s.bandRank()
 	if err != nil {
@@ -606,6 +630,7 @@ func (s *Store) List() ([]Job, error) {
 			jobs = append(jobs, j)
 		}
 	}
+	fair := fairnessFactsFor(jobs)
 	sort.Slice(jobs, func(a, b int) bool {
 		x, y := jobs[a], jobs[b]
 		if kx, ky := pinKey(x), pinKey(y); kx != ky {
@@ -614,8 +639,20 @@ func (s *Store) List() ([]Job, error) {
 		if rx, ry := rank[EffectiveClass(x.Class, x.Source)], rank[EffectiveClass(y.Class, y.Source)]; rx != ry {
 			return rx < ry
 		}
-		if x.Priority != y.Priority {
-			return x.Priority > y.Priority
+		// mu-8 (docs/multi-user.md §5): owner round-robin — the owner
+		// whose most recent started job is oldest goes first; a
+		// never-started owner (zero time) sorts before every started
+		// one. Owners with nothing ready never appear here, so a lone
+		// user is never slowed.
+		ox, oy := users.Resolve(x.Owner), users.Resolve(y.Owner)
+		if lx, ly := fair.lastStarted[ox], fair.lastStarted[oy]; !lx.Equal(ly) {
+			return lx.Before(ly)
+		}
+		// Then the effective priority: the job's priority plus the
+		// owner's bump (user priority − NeutralPriority), higher first.
+		// A bump never crosses the band — the class rank decided above.
+		if ex, ey := x.Priority+fair.bump[ox], y.Priority+fair.bump[oy]; ex != ey {
+			return ex > ey
 		}
 		if !x.CreatedAt.Equal(y.CreatedAt) {
 			return x.CreatedAt.Before(y.CreatedAt)
@@ -708,7 +745,7 @@ func (s *Store) SetDriver(id, driver string) error {
 		return fmt.Errorf("agentjob: bad job id %q", id)
 	}
 	switch driver {
-	case "local", "igpu", "sonnet", "opus", "superagent", DriverLoop:
+	case "local", "igpu", "haiku", "sonnet", "opus", "superagent", DriverLoop:
 	default:
 		return fmt.Errorf("agentjob: unknown driver %q", driver)
 	}
@@ -1046,6 +1083,31 @@ const RunTaskPrefix = "plane-run_task-"
 // neither agent-run (NextExcluding) nor loopd (NextLoop) may claim it.
 func TaskRunnerOwned(id string) bool { return strings.HasPrefix(id, RunTaskPrefix) }
 
+// TagPlanWorker marks a planning run the plan worker (jarvis-worker's
+// planworker) executes off the RabbitMQ plan queue. The store entry is its
+// record; no agent lane may claim it.
+const TagPlanWorker = "plan-worker"
+
+// planTriggerRe matches a planworker.Job JSON's plan_epic / replan_epic
+// trigger, for plan jobs ingested before TagPlanWorker existed.
+var planTriggerRe = regexp.MustCompile(`"trigger"\s*:\s*"(plan|replan)_epic"`)
+
+// PlanWorkerOwned reports whether the job is a planning run the plan
+// worker owns: tagged TagPlanWorker, or its instructions are a
+// planworker.Job JSON object with a plan_epic/replan_epic trigger. Neither
+// agent-run nor agent-cloud may claim it (NextExcluding): an uploaded plan
+// job sits ready in the store while the worker consumes the same job from
+// the plan queue, so a lane picking it ran the plan twice (2026-12-14).
+// The task jobs the planner files (Source "plan" too) are normal work and
+// are not matched: their instructions are the card text.
+func PlanWorkerOwned(j Job) bool {
+	if j.HasTag(TagPlanWorker) {
+		return true
+	}
+	in := strings.TrimSpace(j.Instructions)
+	return strings.HasPrefix(in, "{") && planTriggerRe.MatchString(in)
+}
+
 // NextExcluding is Next, but never returns a job whose id is in exclude.
 // The CLI uses it to skip jobs whose driver's engine is down (docs/brain-
 // swap.md): while the brain is off for a photo window, local jobs stay
@@ -1071,7 +1133,8 @@ func (s *Store) NextExcluding(exclude map[string]bool) (*Job, error) {
 	// Grouped pick (plan pq-2): epics round-robin by least-recently-served,
 	// a group at PerEpicParallel in flight is skipped, priority still wins
 	// across groups; backed-off jobs (not_before) wait their turn.
-	cands := s.readyCandidates(jobs, exclude, func(j Job) bool { return j.Driver != DriverLoop }, time.Now().UTC())
+	// Plan worker runs are skipped like loop jobs: the worker owns them.
+	cands := s.readyCandidates(jobs, exclude, func(j Job) bool { return j.Driver != DriverLoop && !PlanWorkerOwned(j) }, time.Now().UTC())
 	return s.pickGrouped(cands, jobs, time.Now().UTC())
 }
 
@@ -1174,7 +1237,7 @@ func (s *Store) Claim(id, round, driver string, worker int) (Job, error) {
 	// Round-robin clock (plan pq-2): record the group's last claim time.
 	// A failure is not fatal — the claim stands, the group's turn simply
 	// stays where it was.
-	_ = s.markServed(j.Group(), time.Now().UTC())
+	_ = s.markServed(j, time.Now().UTC())
 	return j, nil
 }
 

@@ -13,13 +13,6 @@
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
          background: var(--bg); color: var(--fg); }
-  .topbar { background: var(--card); border-bottom: 1px solid var(--border);
-            padding: 12px 24px; display: flex; align-items: center; gap: 16px;
-            position: sticky; top: 0; z-index: 100; }
-  .topbar h1 { font-size: 1.1rem; font-weight: 600; }
-  .topbar a { color: var(--muted); text-decoration: none; font-size: 0.85rem; }
-  .topbar a:hover { color: var(--fg); }
-  .spacer { flex: 1; }
   .wrap { max-width: 900px; margin: 0 auto; padding: 20px 24px 60px; }
   a { color: var(--blue); }
   .meta { color: var(--muted); font-size: 0.8rem; margin-bottom: 18px; }
@@ -43,20 +36,27 @@
 </style>
 </head>
 <body>
-<div class="topbar">
-  <h1>Notes</h1>
-  <div class="spacer"></div>
-  <a href="/notes">All notes</a>
-  <a href="/">Dashboard</a>
-</div>
+{{template "topnav"}}
 <div class="wrap">
-  <div class="meta">{{ .RelPath }}
-    {{ if .Mod }} &middot; {{ .Mod }}{{ end }}
+  <div class="meta"><a href="/notes">&laquo; All notes</a> &middot; {{ .RelPath }}
+    {{ if .Mod }} &middot; <span class="ts" data-ts="{{ .ModISO }}">{{ .Mod }}</span>{{ end }}
     {{ if .Size }} &middot; {{ .Size }} bytes{{ end }}
     &middot; <a href="{{ .Absolute }}">this link</a></div>
   {{ if .Err }}<div class="err">{{ .Err }}</div>{{ end }}
   <div class="doc">{{ .Body }}</div>
 </div>
+<script>
+// Show the note's time in the viewer's local timezone (standing rule: never
+// raw UTC). The server-side text stays as the no-JS fallback, labelled UTC.
+document.querySelectorAll('span.ts[data-ts]').forEach(function (el) {
+  var d = new Date(el.getAttribute('data-ts'));
+  if (isNaN(d.getTime())) return;
+  el.textContent = d.toLocaleString(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: '2-digit', minute: '2-digit'
+  });
+});
+</script>
 </body>
 </html>
 {{ end }}

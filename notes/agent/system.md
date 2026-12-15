@@ -565,4 +565,252 @@
 - 2026-12-13T20:58Z No local planner is enabled since 2026-12-12: qwen3.8-27b/qwen3.8-flash-next/glm5.3-flash are all enabled:false, and the live brain qwen4-35b-a3b is tagged [executor] only — so epic planning 404s/401s and the bridge logs 'not planning — model qwen4-35b-a3b is not a planner'. Strata does accept the bare registry id qwen4-35b-a3b (routes to qwen4-35b-a3b-ud-iq4_xs), so the D1 naming gap does not block a planner role there.
 
 
+
+
+- 2026-12-13T21:06Z livekit-api 2.0.1 mints room JWTs: AccessToken(key,secret).with_identity().with_grants(VideoGrants(room,room_join=True)).with_ttl(timedelta(hours=1)).to_jwt(); local.env LIVEKIT_KEYS value is quote-wrapped while LIVEKIT_API_KEY/SECRET are bare — strip quotes when comparing
+
+
+- 2026-12-13T21:41Z voice container: schedule_job tool 500s — jarvis-jobs CLI not in image and job store mounted :ro (compose). livekit-agents 1.6.10 openai TTS default model gpt-4o-mini-tts (SSE) does not work against raw-MP3 endpoints; use model=tts-1
+
+
+- 2026-12-13T21:42Z livekit-agents openai TTS plugin: model must be tts-1 for jarvis-voice /v1/audio/speech (default gpt-4o-mini-tts uses SSE and gets zero frames from raw MP3); patch lives only in the running container until #430 lands
+- 2026-12-13T21:53Z voice window maintain: resourced now arms jarvis-swap out --voice --maintain <call minutes + 30>; the old code passed no --maintain (script default 4h) and docs/voice-call.md's '2h' claim was stale; ExtendVoice re-arms via direct jarvis-watchdog maintain (stream.go precedent)
+
+
 - 2026-12-13T21:58Z resourced preemption knobs: JARVIS_CONF, VOICE_SERVICE_URL (default 127.0.0.1:8100), VOICE_PREEMPT_GRACE 10s, VOICE_PREEMPT_POLL 1s, VOICE_YIELD_TRIES 3, VOICE_YIELD_WAIT 5s
+
+
+- 2026-12-13T22:04Z resourced reads the dashboard's settings.json via SETTINGS_FILE (default ~/.local/share/jarvis/settings.json) for the GPU tenant priority list; missing/invalid file falls back to the vc-4 default order (game>voice>photo>capability>round>chat, game+voice locked), logged
+
+
+
+
+
+
+
+
+- 2026-12-13T22:17Z Agent jobs carry an owner (mu-3): job.json 'owner' field, empty reads as nathan via agentjob.Store.Get (lazy, no migration); jarvis-jobs add defaults owner to $JARVIS_USER
+
+
+
+
+
+
+- 2026-12-13T22:29Z jarvis-chat now runs a bot hub: one Discord client per users.json record with bot.secret (token by key name from ~/.local/share/jarvis/secrets), reconciled on 30s mtime + SIGHUP; legacy DISCORD_BOT_TOKEN bot runs as nathan until his record carries a secret
+
+
+- 2026-12-13T22:35Z dashboard /api/users/{id}/test probes Discord server-side (GET /users/@me, Bot header); the dashboard image has no curl, so container egress to discord.com can only be checked after merge
+
+
+- 2026-12-13T22:48Z jarvis-jobs order is now class → owner round-robin (last started_at) → effective priority (Spec.Priority + user priority − 50) → age (mu-8, PR #445)
+
+
+
+
+- 2026-12-13T22:56Z dashboard login (mu-9): DASHBOARD_AUTH=on -> Discord OAuth (secrets discord-oauth-client-id/-secret, session key dashboard-session-key auto-generated); basicAuth DASHBOARD_USER/PASS removed; JARVIS_DISCORD_API + DASHBOARD_PUBLIC_URL env knobs; memory_service.py /api/pending feed 401s once login is on
+
+
+
+
+
+
+
+
+- 2026-12-13T23:19Z host /usr/local/bin/jarvis-review (2026-12-13) is an older generation than scripts/jarvis-review.sh on main: host enqueues reviewer jobs via jarvis-jobs add (driver local, class fix, priority 100); main publishes to review.<model> queues (review build Job 3). No install script for jarvis-review in the repo — host copy needs manual update after merges.
+
+
+
+
+
+
+- 2026-12-13T23:34Z local throughput tokens come from Strata /metrics retained requests (~500), matched by time window; uncovered rounds report EngineOK=false and the guard never acts on unmeasured rounds
+
+
+
+- 2026-12-13T23:44Z go test ./specs TestFactsDriftLiterals is red on origin/main (2026-12-13): 39 pre-existing errors (mu-3 users, pf-3 planner.default literals); fc-5's fix (PR #449 stack) deletes the allowlist and moves code to internal/facts but has not reached main. Clean main worktree reproduces it — do not attribute to feature PRs.
+
+
+- 2026-12-13T23:47Z go test ./specs/ TestFactsDriftLiterals is RED on origin/main (d9cb14b, 2026-12-13): 42 drift hits (cmd/jarvis-jobs, dashboard, errq, resourced, models spell users/brain.model/executor.local/planner.default literals; plans.go allowlist lines stale). The fc-5 re-land (#449/#450) did not make it green. Needs a follow-up facts card.
+
+- 2026-12-13T23:47Z go test ./specs/ TestFactsDriftLiterals is RED on origin/main (d9cb14b, 2026-12-13): 42 drift hits (users/brain.model/executor.local/planner.default literals spelled in cmd/jarvis-jobs, dashboard, errq, resourced, models; plans.go allowlist lines stale). The fc-5 re-land (#449/#450) did not make it green. Needs a follow-up facts card.
+
+
+
+
+
+- 2026-12-13T23:58Z Strata engine (0.2.29-cuda13, qwen4-35b-a3b-ud-iq4_xs) now serves with vision ON: /health images:true, model declares image input, and it answers image questions correctly (red PNG -> 'Red'); the 'vision off' stable-fact note is stale as of 2026-12-13
+
+- 2026-12-14T00:01Z go test ./specs/ red on origin/main since fc-5/#449 merges (TestFactsDriftLiterals: 36 hits + stale allowlist lines); improve proposal imp-20261214-848208 filed 2026-12-13
+
+- 2026-12-14T00:17Z livekit-agent image build can abort 134 at interpreter exit (livekit FFI tokio thread vs finalization); download-files now os._exit's — re-run the build if it recurs
+
+- 2026-12-14T00:30Z Plane project MAC (epic MAC-1) = M1 Max MacBook node plan; M1 Max GPU cap is iogpu.wired_limit_mb (default ~48 GB of 64, reset on reboot); Docker on macOS has no Metal, so a Mac brain runs natively under launchd
+
+- 2026-12-14T00:37Z Strata v0.2.29 ships a macOS arm64 Metal engine (strata-q4-lite-0.1.77-macos-arm64-metal). The box image's control code (qwen4_family.metal_ud_hidden) does not refuse UD-IQ4_XS on a 64 GB Mac; on the Mac K/V is int8 only, and below macOS 26 prompt reading is ~10x slower. The box LAN link is a 1 GbE USB NIC (enxf44dad08206f).
+- 2026-12-14T00:37Z A job can be dispatched twice at once: m1-plan-1 ran in two Opus sessions on 2026-12-13, and the first one to finish removed the shared worktree /var/lib/jarvis/trees/ai-agent-build/m1-plan-1 under the other.
+
+
+
+
+- 2026-12-14T01:03Z plane-epic create takes its flags BEFORE the title positional (Go flag stops parsing at the first non-flag arg); 'plane-epic create "Title" --identifier X' prints usage and does nothing
+
+
+
+- 2026-12-14T01:06Z plane-epic takes flags BEFORE the positional title (Go flag stops at the first non-flag arg): plane-epic create --identifier XXX "title"
+- 2026-12-14T01:07Z jarvis-memory write path is broken: POST /index returns 500 (sqlite3.OperationalError: database is locked in upsert_doc) while /health, /stats and /search are fine — jarvis-notes pushes silently fall back to 'on disk, next reindex'. The only holder of ~/.local/share/jarvis/memory/memory.db is the jarvis-memory container's python3; the host jarvis-memory.service unit is inactive (do not start it). Fix queued as job mem-index-lock (2026-12-13).
+
+
+
+
+- 2026-12-14T01:22Z memory service: the API container and memory-reindex write one SQLite file; since 2026-12-13 the write path sets busy_timeout=15s, retries with a fresh connection, and embeds before the transaction — a colliding push waits instead of 500ing
+
+
+- 2026-12-14T03:00Z planworker: an openai-compatible (Strata) planner is resident — no /api/ps, no load/unload, never swapped; mismatch fails the job and swaps nothing
+
+- 2026-12-14T03:25Z agent-cloud cloud_workers=3: each worker has its own worktree ~/ai-agent-build-cloud-<n> and its own NoBrakes marker nobrakes:running:cloud-<n>, so the marker excludes a worker from itself, never two workers from a job. Cross-worker exclusion is the per-job flock only.
+
+- 2026-12-14T03:38Z worker container's /config,/prompts,/repo mounts pointed at the working checkout (stale registry, no qwen4-35b-a3b) — fixed to /home/agent/deploy/ai-agent-build in PR #468; until the worker is recreated after merge, dispatched plan jobs still fail 'model not in registry'
+- 2026-12-14T03:40Z plan-verify trims a trailing /v1 from registry endpoints for host runs — the models client appends its own paths; container worker unaffected (ENGINE_URL replaces the endpoint)
+
+- 2026-12-14T03:43Z jarvis-deploy-apply: a merge that adds a specs front-matter field bricks unattended deploys until the binary is hand-rebuilt (2026-12-13, 3 runs, recovered by owner); proposal imp-20261214-0bce41
+
+- 2026-12-14T03:54Z github-bridge + repo-refresh-listener (live since 2026-12-12) have never received a GitHub webhook delivery — the hook is not registered on GitHub (app token 403s on the hooks API); jarvis-repo-refresh.timer (5 min) is the only working refresh path; specs/repo-refresh-listener.md's 'replaces the timer' claim is false until verified (proposal imp-20261214-62b510)
+
+
+
+- 2026-12-14T04:10Z Cloud dispatch lanes: AGENT_LANES=split (agent.env) makes agent-run take -lane local only, so sonnet/opus jobs are consumed solely by agent-cloud.service — which is active but DISABLED at boot; a reboot leaves every cloud job ready with no consumer. jarvis-stack-status does not list agent-cloud.
+- 2026-12-14T04:10Z Driver routing has 4 unreconciled sources of truth: job.json.driver (intent), state.ran_with/state.model (what ran), $JARVIS_CONF/driver (last round's driver, used as fallback at scripts/agent-run:384), and config/models.yaml (registry cloud model ids). Store audit 2026-12-13: 80 of 1382 jobs diverge.
+
+
+
+
+
+
+
+- 2026-12-14T05:09Z [improve-verify-job-lifecycle] jarvis-jobs stop writes one lane-wide stop-signal file (no job id): with two sessions on a lane, stopping one job parks/kills the other (root cause of verify-local-planner-466 parking 2026-12-13); a job parked mid-run stays parked even after a clean finish — proposal imp-20261214-d93a9d
+
+
+
+
+
+
+
+
+
+- 2026-12-14T10:26Z the memory dir a round gets is derived from the cwd: job worktrees under /var/lib/jarvis/trees/... resolve to ~/.claude/projects/-var-lib-jarvis-repos-ai-agent-build-git/memory (EMPTY, no MEMORY.md); the 36 real memory files live under -home-agent-ai-agent-build/memory
+
+- 2026-12-14T10:31Z lw-5 panel/switch/guard are NOT live: live dashboard/resourced/jarvis-jobs lack the code; go live only after PR #451 merges + dashboard image rebuild + resourced/jarvis-jobs reinstall. The workers switch writes local_workers in settings.json but nothing enforces it yet. Strata /metrics content-negotiates: openmetrics Accept gives a Prometheus '#' stream, JSON needs application/json (or no Accept).
+
+
+- 2026-12-14T10:38Z [improve-photo-job-failure-triage] photo job failures 2026-11-08 root cause: jobs ran as iGPU 3B model rounds driving jarvis-photo CLI (no tool calls / wrong --job syntax / autocompact thrash); fixed by a94deff code executor (no model round), verified by photo-evb7
+
+
+
+
+- 2026-12-14T11:09Z copyBackNotes (internal/agentjob/notes.go) copies only notes/agent/*.md and notes/conversations/agent-*.md back from job worktrees — any other notes path a job writes (e.g. notes/audits/) is lost at tree release
+
+
+
+
+- 2026-12-14T11:40Z [improve-refill-20261214-3] RabbitMQ has 642 flow.*/cap.* queues with zero policies (no TTL/expiry); Prometheus has 10 targets up and zero alert rules
+
+
+
+
+
+- 2026-12-14T12:10Z 2026-12-14: parallel-queue concurrency verified live (jobs.jsonl overlaps: 4 sonnet pqtest jobs at once 12-13 23:50-23:53Z; 3 opus jobs 12-14 00:07-00:46Z via agent-cloud worktrees) — but AGENT_LANES=split is NOT in the running agent-run env (started 12-11, env file changed 12-13 17:02 PST, restart never fired), cloud_workers=1, agent-cloud.service disabled; proposal imp-20261214-2da65d
+
+
+
+
+- 2026-12-14T12:47Z go test ./specs/ TestFactsDriftLiterals is red on origin/main as of 2026-12-14 (hits: brain.model/executor.local/planner.default/users spelled in cmd/, docs/, docker-compose.yml) — pre-existing, unrelated to dashboard work; needs its own assumes/facts fix
+
+
+
+
+
+
+- 2026-12-14T13:20Z reviewer containers mount the host .gitconfig + main App key, so a reviewer can push to the PR branch; the worker's go gate runs PR code (docs/work-board/review-bot-plan.md rb-5 retires both)
+
+- 2026-12-14T13:24Z plane-epic: flags must come BEFORE the title positional (Go flag stops parsing at the first non-flag arg) — 'plane-epic create "title" --identifier X' prints usage instead of creating
+
+- 2026-12-14T13:28Z plane-epic create takes flags BEFORE the positional title: 'plane-epic create --identifier OSS "Title" --description ...'. Passing the title first makes Go's flag parser stop at the positional and the command prints usage and exits 0 (silently wrong).
+- 2026-12-14T13:28Z go test ./specs/ is red on main (2026-12-14): config/facts-drift-allow.txt still lists internal/dashboard/plans.go:brain.model, :planner.default, :planner.default_email which no longer have hits. Pre-existing, not caused by docs PRs.
+
+
+
+- 2026-12-14T13:39Z engine-lan gateway (:11440) is deliberately open on the LAN with NO client auth — it injects the Strata engine key for every caller (specs/engine-lan.md 'Failure modes'; proxy() in cmd/engine-lan/main.go overwrites Authorization). Host has no firewall: ufw inactive, iptables INPUT ACCEPT (0 rules), DOCKER-USER empty; 111.1.2.27 is a local interface in public IP space (111.1.2.0/24) with a default route to the internet, so the upstream router is the only isolation. Proposal imp-20261214-a0bf0b pending.
+
+
+- 2026-12-14T13:54Z [improve-loopd-plane-run-redispatch] loopd re-dispatch: plane-bridge 5m catch-up re-triggers terminal plane-run entries on Ready cards (consumer.go applySchedule) — 14 stuck cards looped 73x/6h on 2026-12-14; proposal imp-20261214-eb7cc3 bounds it (Done-filter, cooldown, cap, reconcile)
+
+
+
+
+
+- 2026-12-14T14:25Z improve refill runs must write notes/ideas/improve-refill-<date>-<run>.md (suffix the run number) — improve-refill-20261214.md was reused by run 1 and run 5, so run 5's note never reached the live checkout
+
+- 2026-12-14T14:42Z failed-job evidence lives in <job>/output.txt (bounded tail) beside state.json; run.go:1131 writes it — state.json's error is often just 'exit status 1'
+
+
+
+
+
+- 2026-12-14T15:14Z [improve-oss-release-redaction-audit] OSS scrub audit baseline (2026-12-14): code dirs are not clean — 6 functional hardcoded LAN-IP defaults (internal/art DefaultGallery, cmd/loopd LinkBase, dashboard auth.go defaultPublicURL, dashboard notes.go fallback, scripts/cast_audio.py HA_URL, scripts/jarvis-notes DASHBOARD_URL) plus jarvis-chat runtime 'Nathan:' log strings; owner name in 255 tracked files, box IP in 75. Checklist proposal imp-20261214-3253a8.
+
+
+- 2026-12-14T15:29Z [improve-voice-call-preemption-verify] LiveKit voice path (jarvis-livekit-agent) posts its LLM straight to the brain (AGENT_LLM_URL=http://jarvis-engine:8080/v1) with RUNTIME_URL empty — it bypasses loopd's reserved chat slot and never requests a resourced swap window. The swap-window preemption (vc-4) belongs to the voice-service call path (POST /voice/session/start / trigger phrase → Moshi, no tools). A round cut for a call is requeued via the restart-signal and re-runs cold (only !fixnow saves context).
+
+- 2026-12-14T15:40Z memory service (jarvis-memory) has no repo mount: compose gives it only /opt/jarvis-memory and ~/.local/share/jarvis, so index_repo_docs sees nothing and notes/conversations/ (verbatim discord-*.md + agent-*.md, 1.51 MB) has never been indexed. jarvis-notes add still works (POST /index). Proposal imp-20261214-57d7e8.
+
+
+
+- 2026-12-14T16:14Z Cloud API quota outage active 2026-12-14: opus/sonnet driver rounds die with 'API Error: 400 ... usage limits', regain access 2027-01-01; no fallback existed — proposal imp-20261214-a5b46e pending approval
+
+- 2026-12-14T16:17Z jarvis-image-freshness (-stale-only/-json) audits every built compose image against its newest source commit; RUNTIME-ONLY = code is bind-mounted, check the mount not the image
+
+
+
+
+
+
+- 2026-12-14T16:59Z job store ~/.local/share/jarvis/jobs: 19 GB / 1772 dirs (2026-12-14); transcript.txt = 18.9 GB of it (unbounded JSONL session streams); 95% is done jobs; nothing prunes job dirs (jarvis-worktree-prune = worktrees only); proposal imp-20261214-abfe1b: prune transcripts of done/failed/skipped jobs older than 14d, frees ~10.3 GB
+
+- 2026-12-14T17:12Z [improve-plan-chain-orphan-followthrough] jarvis-worker/chat/review-sweep mount config from /home/agent/ai-agent-build (working checkout, docker-compose.yml:542/669/985) — stale branch there breaks registry lookups; deploy tree is the rule
+
+- 2026-12-14T17:14Z Local kanban store is a frozen legacy snapshot: last write 2026-11-20, 133 tasks, 0 comments; Plane has 475 issues and is ahead on every linked pair. board-migrate's retire-old-board step (WBD P5) never happened. internal/nobrakes nightly auto-enqueues on a kanban 'nightly' tag that exists only there.
+
+
+
+
+
+
+
+
+
+- 2026-12-14T18:25Z engine rollback slots: cutover start_old_engine mounts host /dev/shm/jarvis-slots (RAM tier) at /var/lib/jarvis/slots-ram — not the compose disk tier /var/lib/jarvis/slots; /opt/jarvis-engine/models holds 38.8 GB unreferenced .bak.q4/.bak.q6 quants beside the 16.4 GB rollback GGUF
+
+- 2026-12-14T18:26Z mac-node readiness: 3 cards ready now (mac-1, mac-10, mac-11), 2 decisions open (DHCP, Remote Login), lw-4 #451 MERGEABLE unblocks mac-3/4/5/9
+
+
+- 2026-12-14T18:40Z notes/ideas/improve-refill-<date>.md collides across same-day refill jobs — refill-1's file overwrote later rounds'; write notes/ideas/<job-id>.md instead
+
+- 2026-12-14T18:55Z [improve-state-backup-coverage] 2026-12-14 backup audit: NO backup path exists for agent state. /mnt/win-backup (fstab) is the same-chassis Windows partition, ro, no jarvis data — not a destination. Repo+notes recover via GitHub; unique local-only: jobs/ 19G (1444 transcripts), kanban 612K/133 tasks, secrets 48K, improve store, /var/lib/jarvis/slots 12G, ~/.claude 1.4G, custom jarvis-* units + agent.env. memory.db is derived (reindexable). Pending proposals: imp-20261214-1ec121, imp-20261214-37cd16 (need Nathan: destination, scope, retention).
+
+- 2026-12-14T18:55Z secrets-store audit 2026-12-14: used = loopd-token (compose mounts), 5x plane-*-bot (reviewplane/keys.go), Claude-API-Key-9152027 (agent.env rotation source), Brave-API-key (hermes fallback, env-shadowed); orphans = influx-rw, odo-influx-token, ha-token. Proposal imp-20261214-ec15f6 pending approval.
+
+
+
+- 2026-12-14T19:27Z go test ./specs (TestFactsDriftLiterals) red on clean origin/main 2026-12-14: 54 un-allowed fact-literal hits + 6 stale config/facts-drift-allow.txt lines; needs a cleanup job
+
+
+- 2026-12-14T19:40Z [improve-planerun-dep-wait-stall] Plane dep chains can deadlock: bridge only schedules Ready sub-items; a dep in Backlog/Blocked never runs, so Ready waiters churn every 5 min (task-runner settles Skipped, card stays Ready). Check journalctl -u task-runner for repeated 'run_task waiting' with zero 'run_task done'.
+
+
+
+
+
+- 2026-12-14T20:26Z kshadow 'Offset Out Of Range' loop root cause: mirror.go:243 + kq/scan.go:43 use io.SeekStart, which kafka-go treats as relative-to-first-offset (absolute = kafka.SeekAbsolute); deterministic since events log-start passed 0 via retention. Proposal imp-20261214-2dcbc6; mirror writes themselves are fine.
+
+
+

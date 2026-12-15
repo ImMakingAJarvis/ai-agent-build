@@ -1,6 +1,9 @@
 package dashboard
 
 import (
+	"bytes"
+	"fmt"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,8 +52,8 @@ func TestModelDisplayName(t *testing.T) {
 	cases := map[string]string{
 		"/opt/jarvis-engine/models/jarvis-brain.gguf": "jarvis-brain",
 		"/opt/jarvis-igpu/models/jarvis-igpu.gguf":    "jarvis-igpu",
-		"qwen2.5:3b":                                  "qwen2.5:3b",
-		"jarvis-brain.gguf":                           "jarvis-brain",
+		"qwen2.5:3b":        "qwen2.5:3b",
+		"jarvis-brain.gguf": "jarvis-brain",
 	}
 	for in, want := range cases {
 		if got := modelDisplayName(in); got != want {
@@ -84,10 +87,10 @@ nvidia_gpu_temp_celsius {gpu="0"} 42
 
 func TestSwapEventDetail(t *testing.T) {
 	cases := map[string]string{
-		"IN (reason=photo window drained (queue watcher)) ===": "photo window drained (queue watcher)",
+		"IN (reason=photo window drained (queue watcher)) ===":                       "photo window drained (queue watcher)",
 		"OUT (maintain=0 jobs=chat-1,chat-2 reason=photo batch (queue watcher)) ===": "photo batch (queue watcher)",
-		"IN (reason=none) ===":                                 "",
-		"IN (reason=manual --force) ===":                       "manual --force",
+		"IN (reason=none) ===":           "",
+		"IN (reason=manual --force) ===": "manual --force",
 	}
 	for in, want := range cases {
 		if got := swapEventDetail(in); got != want {
@@ -214,8 +217,8 @@ func TestGatherMachineAllUp(t *testing.T) {
 	if st.VRAM == nil || st.VRAM.UsedMB != 20376 || st.VRAM.TotalMB != 24564 {
 		t.Errorf("VRAM = %+v, want 20376/24564", st.VRAM)
 	}
-	if len(st.Engines) != 3 {
-		t.Fatalf("len(Engines) = %d, want 3", len(st.Engines))
+	if len(st.Engines) != 4 {
+		t.Fatalf("len(Engines) = %d, want 4 (brain, igpu, art, voice)", len(st.Engines))
 	}
 	if st.Engines[0].State != "up" || st.Engines[0].Model != "jarvis-brain" {
 		t.Errorf("brain card = %+v, want up/jarvis-brain", st.Engines[0])
@@ -225,6 +228,16 @@ func TestGatherMachineAllUp(t *testing.T) {
 	}
 	if st.Engines[2].State != "idle" {
 		t.Errorf("art card = %+v, want idle", st.Engines[2])
+	}
+	// The voice card is on the panel now: nothing up, no window — closed,
+	// and its caption must not claim a loaded model.
+	if v := st.Engines[3]; v.State != "closed" || v.Label == "loaded model" {
+		t.Errorf("voice card = %+v, want closed with a non-'loaded model' label", v)
+	}
+	for _, e := range st.Engines {
+		if e.Label == "" {
+			t.Errorf("card %q has no label", e.Name)
+		}
 	}
 }
 
@@ -344,9 +357,12 @@ func TestProbeResourced(t *testing.T) {
 	}
 }
 
-// TestWaitingBrainJobs: only the waiting LOCAL jobs show, with their
-// wait age and what they wait on; a non-local driver and a ready job
-// are not brain waits.
+// TestWaitingBrainJobs: every waiting job shows — whatever driver parked it
+// — oldest wait first, each with its age, what it waits on and the deadline
+// left. The age falls back to the round's claim time when the park path did
+// not set waiting_since, marked approximate; a wait past waitStaleAfter is
+// flagged stale and sorts ahead; a band past waitingPanelMax ends in a
+// count row, not a silently dropped job.
 func TestWaitingBrainJobs(t *testing.T) {
 	now := time.Now()
 	since := now.Add(-45 * time.Second).UTC().Format(time.RFC3339)
@@ -358,11 +374,18 @@ func TestWaitingBrainJobs(t *testing.T) {
 		{Spec: agentjob.Spec{ID: "j3"}, State: agentjob.State{Status: agentjob.Ready}},
 	}
 	out := waitingBrainJobs(jobs, now)
-	if len(out) != 1 || out[0].ID != "j1" {
-		t.Fatalf("waitingBrainJobs = %+v, want only j1", out)
+	if len(out) != 2 {
+		t.Fatalf("waitingBrainJobs = %+v, want both waiting jobs (any driver), the ready one out", out)
 	}
 	if out[0].WaitAge != "45s" || out[0].WaitNote != "image in flight" {
 		t.Errorf("j1 row = %+v, want waited 45s with the note", out[0])
+	}
+	if out[0].AgeApprox {
+		t.Errorf("j1 age %q marked approximate, want the exact park time", out[0].WaitAge)
+	}
+	// A non-local driver is shown too, tagged with its driver.
+	if out[1].ID != "j2" || out[1].Driver != "sonnet" {
+		t.Errorf("j2 row = %+v, want the sonnet-driver wait shown and tagged", out[1])
 	}
 	if len(out[0].WaitOn) != 1 || out[0].WaitOn[0] != "j1-img-1" {
 		t.Errorf("j1 wait_on = %v", out[0].WaitOn)
@@ -374,18 +397,114 @@ func TestWaitingBrainJobs(t *testing.T) {
 	if len(blank) != 1 || len(blank[0].WaitOn) != 1 || blank[0].WaitOn[0] != "—" {
 		t.Errorf("no-wait_on job = %+v, want the — placeholder", blank)
 	}
-	if blank[0].WaitAge != "" {
-		t.Errorf("no-WaitingSince job = %+v, want an empty WaitAge (the row falls back to the deadline)", blank[0])
-	}
-	// A job parked without a WaitingSince but with a deadline: the age is
-	// empty and the remaining time carries the timing ("in 6d20h").
+	// No WaitingSince but a claim time — the loop driver's child/approval/
+	// operation waits park exactly like this: the age comes from the claim
+	// and says so, instead of the row carrying no age at all.
+	claimed := now.Add(-3 * time.Hour).UTC().Format(time.RFC3339)
 	dl := now.Add(7 * 24 * time.Hour)
 	parked := waitingBrainJobs([]agentjob.Job{
-		{Spec: agentjob.Spec{ID: "j8", WaitOn: []string{"c1"}, WaitUntil: &dl},
-			State: agentjob.State{Status: agentjob.Waiting}},
+		{Spec: agentjob.Spec{ID: "j8", Driver: "loop", WaitOn: []string{"c1"}, WaitUntil: &dl},
+			State: agentjob.State{Status: agentjob.Waiting, ClaimedAt: claimed, WaitReason: agentjob.WaitChild}},
 	}, now)
-	if len(parked) != 1 || parked[0].WaitAge != "" || !strings.HasPrefix(parked[0].WaitRemaining, "in ") {
-		t.Errorf("parked job = %+v, want empty age and a remaining time", parked)
+	if len(parked) != 1 {
+		t.Fatalf("parked job = %+v, want one row", parked)
+	}
+	if parked[0].WaitAge != "~3h0m" || !parked[0].AgeApprox {
+		t.Errorf("parked age = %q approx=%v, want ~3h0m marked approximate", parked[0].WaitAge, parked[0].AgeApprox)
+	}
+	if parked[0].Reason != agentjob.WaitChild || parked[0].Driver != "loop" {
+		t.Errorf("parked row = %+v, want the wait reason and driver carried", parked[0])
+	}
+	if !strings.HasPrefix(parked[0].WaitRemaining, "in ") {
+		t.Errorf("parked remaining = %q, want a time left", parked[0].WaitRemaining)
+	}
+
+	// Neither timestamp: the age is "?" — the row claims no timing.
+	mystery := waitingBrainJobs([]agentjob.Job{
+		{Spec: agentjob.Spec{ID: "j7"}, State: agentjob.State{Status: agentjob.Waiting}},
+	}, now)
+	if len(mystery) != 1 || mystery[0].WaitAge != "?" {
+		t.Errorf("no-timestamp job = %+v, want a ? age", mystery)
+	}
+
+	// Oldest wait first, and a wait past waitStaleAfter is flagged stale and
+	// sorts ahead of a newer one.
+	fresh := now.Add(-10 * time.Minute).UTC().Format(time.RFC3339)
+	stale := now.Add(-72 * time.Hour).UTC().Format(time.RFC3339)
+	band := waitingBrainJobs([]agentjob.Job{
+		{Spec: agentjob.Spec{ID: "new"}, State: agentjob.State{Status: agentjob.Waiting, WaitingSince: fresh}},
+		{Spec: agentjob.Spec{ID: "old"}, State: agentjob.State{Status: agentjob.Waiting, WaitingSince: stale}},
+	}, now)
+	if len(band) != 2 || band[0].ID != "old" || band[1].ID != "new" {
+		t.Fatalf("band = %+v, want the older wait first", band)
+	}
+	if !band[0].Stale || band[1].Stale {
+		t.Errorf("stale flags = %v/%v, want only the 72h wait flagged", band[0].Stale, band[1].Stale)
+	}
+
+	// A band past the cap ends in an "… and N more" count row.
+	many := make([]agentjob.Job, 0, waitingPanelMax+5)
+	for i := 0; i < waitingPanelMax+5; i++ {
+		many = append(many, agentjob.Job{
+			Spec:  agentjob.Spec{ID: fmt.Sprintf("job-%02d", i)},
+			State: agentjob.State{Status: agentjob.Waiting, WaitingSince: since},
+		})
+	}
+	capped := waitingBrainJobs(many, now)
+	if len(capped) != waitingPanelMax+1 {
+		t.Fatalf("capped band = %d rows, want %d (the cap plus the count row)", len(capped), waitingPanelMax+1)
+	}
+	if last := capped[waitingPanelMax]; !last.Overflow || last.WaitAge != "" {
+		t.Errorf("last row = %+v, want the overflow count", last)
+	}
+}
+
+// TestMachineWaitingCardRendersAge: the waiting card carries an age on every
+// row — the exact park time when the store has it, the round's claim time
+// marked "~" when it does not — and flags a wait past waitStaleAfter. The
+// card is the dashboard's only surface for jobs parked on work they cannot
+// finish themselves, so a row with no age is the row an operator cannot
+// judge ("has this been stuck an hour or a month?").
+func TestMachineWaitingCardRendersAge(t *testing.T) {
+	now := time.Now()
+	claimed := now.Add(-80 * time.Hour)
+	tmpl, err := template.New("machine-section").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := MachineState{
+		Swap: "brain running", SwapTone: "ok",
+		Waiting: waitingBrainJobs([]agentjob.Job{
+			{Spec: agentjob.Spec{ID: "stale-ask", Title: "verify TTS", Driver: "local", WaitOn: []string{"nathan-tts-ears"}},
+				State: agentjob.State{Status: agentjob.Waiting, ClaimedAt: claimed.Format(time.RFC3339), WaitReason: agentjob.WaitUser}},
+			{Spec: agentjob.Spec{ID: "fresh-child", Driver: "loop"},
+				State: agentjob.State{Status: agentjob.Waiting,
+					WaitingSince: now.Add(-5 * time.Minute).Format(time.RFC3339), WaitReason: agentjob.WaitChild}},
+		}, now),
+	}
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "machine-section", data); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"Waiting jobs",
+		"stale-ask · waited ~3d8h", // claim-time fallback, marked approximate
+		"fresh-child · waited 5m",  // exact park time
+		"· user (local) ·",         // the reason and the driver, so the band is readable
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("machine card lacks %q", want)
+		}
+	}
+	// Exactly one row is flagged stale: the 80h one, not the 5m one.
+	if n := strings.Count(out, "meas-stale"); n != 1 {
+		t.Errorf("meas-stale appears %d times, want 1 (only the 80h wait)", n)
+	}
+	// The stale row also carries the deadline state, so "no deadline" is
+	// visible rather than inferred from its absence.
+	if !strings.Contains(out, "no deadline") {
+		t.Errorf("machine card lacks the no-deadline state")
 	}
 }
 
@@ -436,10 +555,10 @@ func TestGatherMachineWithResourced(t *testing.T) {
 
 func TestShortDur(t *testing.T) {
 	cases := map[time.Duration]string{
-		-5 * time.Second: "0s",
-		45 * time.Second: "45s",
-		12 * time.Minute: "12m",
-		2*time.Hour + 3 * time.Minute: "2h3m",
+		-5 * time.Second:            "0s",
+		45 * time.Second:            "45s",
+		12 * time.Minute:            "12m",
+		2*time.Hour + 3*time.Minute: "2h3m",
 	}
 	for in, want := range cases {
 		if got := shortDur(in); got != want {
@@ -489,5 +608,100 @@ func TestProbeHost(t *testing.T) {
 	}
 	if h.DiskTotalGB <= 0 || h.DiskFreeGB <= 0 || h.DiskFreeGB > h.DiskTotalGB {
 		t.Errorf("disk = %+v, want free/total in (0, total]", h)
+	}
+}
+
+// TestVoiceCardState: the three readings of the voice-call engines. They
+// are compose profile "voice" — never started by `docker compose up -d` —
+// so closed is the normal idle state, and the only loud case is a voice
+// window open with no engine answering.
+func TestVoiceCardState(t *testing.T) {
+	up := &machineVoice{Up: true, Engine: "moshi"}
+	closed := &machineVoice{}
+
+	if c := voiceCardState(up, nil); c.State != "up" || c.Model != "moshi" {
+		t.Errorf("engine up: %+v, want up/moshi", c)
+	}
+	// No window at all: idle by design, not a failure.
+	if c := voiceCardState(closed, nil); c.State != "closed" {
+		t.Errorf("no window: %+v, want closed", c)
+	}
+	// A window open for something else (a photo batch) is not the voice
+	// path's business — still closed, not warn.
+	if c := voiceCardState(closed, []string{"image.generate"}); c.State != "closed" {
+		t.Errorf("photo window: %+v, want closed", c)
+	}
+	// The one bad case: a voice window is open and nothing answered.
+	if c := voiceCardState(closed, []string{"voice"}); c.State != "warn" {
+		t.Errorf("voice window, no engine: %+v, want warn", c)
+	}
+}
+
+// TestProbeVoiceNamesTheEngineThatAnswered: moshi has no /health, a 2xx on
+// "/" is its readiness signal, so the probe must not require one shape.
+func TestProbeVoiceNamesTheEngineThatAnswered(t *testing.T) {
+	moshi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("<html>moshi</html>"))
+	}))
+	defer moshi.Close()
+	conf := t.TempDir()
+	s := &Server{
+		historyPath:    filepath.Join(conf, "jobs.jsonl"),
+		voiceMoshiURL:  moshi.URL,
+		voiceEngineURL: "http://127.0.0.1:1", // refused
+		voiceChatURL:   "http://127.0.0.1:2", // refused
+		httpClient:     &http.Client{},
+	}
+	v := s.probeVoice()
+	if !v.Up || v.Engine != "moshi" {
+		t.Errorf("probeVoice = %+v, want up/moshi", v)
+	}
+
+	// Nothing up: closed, not an error.
+	s2 := &Server{
+		historyPath:    filepath.Join(conf, "jobs.jsonl"),
+		voiceMoshiURL:  "http://127.0.0.1:3",
+		voiceEngineURL: "http://127.0.0.1:1",
+		voiceChatURL:   "http://127.0.0.1:2",
+		httpClient:     &http.Client{},
+	}
+	if v := s2.probeVoice(); v.Up {
+		t.Errorf("probeVoice with nothing up = %+v, want down", v)
+	}
+}
+
+// TestMachineSectionRendersVoiceCard: the rendered section carries the voice
+// card and no card claims "loaded model" while it is not up.
+func TestMachineSectionRendersVoiceCard(t *testing.T) {
+	tmpl, err := template.New("index.html").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := MachineState{
+		Swap: "brain running", SwapTone: "ok",
+		Engines: []machineEngine{
+			{Name: "Brain (4090)", State: "up", Model: "jarvis-brain", Label: "loaded model"},
+			{Name: "Art (4090)", State: "idle", Label: "not loaded — idle outside a window"},
+			{Name: "Voice call", State: "closed", Model: "closed", Label: "idle by design"},
+		},
+		Hold: machineHold{},
+	}
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "machine-section", st); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, w := range []string{"Voice call", "machine-closed", "idle by design", "not loaded — idle outside a window", ">closed<"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("machine section lacks %q", w)
+		}
+	}
+	// The closed card must not render as a failure — "down" is the red
+	// state, and an engine that is idle by design is not one.
+	if strings.Contains(out, ">down<") {
+		t.Error("machine section renders a closed voice card as \"down\"")
+	}
+	if n := strings.Count(out, "loaded model"); n != 1 {
+		t.Errorf("\"loaded model\" appears %d times, want 1 (only the up card)", n)
 	}
 }

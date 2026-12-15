@@ -341,7 +341,69 @@ round=0
 # once per job, the failure once per streak, and the retry backs off.
 start_fail_job=""; start_fail_n=0
 cloud_remapped_job=""   # the job whose sonnet/opus→local remap was already announced
+
+# ---- Multiple local workers (card lw-4) -----------------------------------
+# The setting local_workers (jarvis-jobs workers --lane local [N]) says how
+# many local rounds run at once. Worker 0 is this loop, unchanged. For
+# workers 1..N-1 the loop starts background sidecar dispatchers: each polls
+# `jarvis-jobs next -lane local` (which refuses to hand out a job at the
+# cap) and runs it with `-lane local -worker <n>`, so its signals land in
+# $CONF/lanes/local-<n> and its Stop button targets only that round. With
+# the default of 1 no sidecar is ever started and nothing here changes.
+sidecar_pids=()
+# lane_worker_args is passed to every `jarvis-jobs run` below: in split
+# mode it names the lane, so a stop signal reaches this loop's round. The
+# default (no split) stays empty — today's behaviour exactly. (Sidecar
+# rounds never come through here; they run their own `jarvis-jobs run`
+# with -lane local -worker <n>.)
+lane_worker_args=()
+[[ "${AGENT_LANES:-}" == split ]] && lane_worker_args=(-lane local)
+local_workers() {
+  n=$(jarvis-jobs workers --lane local 2>/dev/null | sed -n 's/local_workers: \([0-9]*\).*/\1/p')
+  [[ "$n" =~ ^[0-9]+$ ]] || n=1
+  echo "$n"
+}
+# sync_sidecars starts or trims the dispatcher sidecars to match the
+# current local_workers setting. A sidecar is just a background loop; it
+# is killed when the count comes down (it exits on its own when the cap
+# drops below its index, but killing is immediate).
+sync_sidecars() {
+  local n
+  n=$(local_workers)
+  (( n <= 1 )) && return 0
+  # Drop finished sidecars first (a killed or exited one leaves a dead pid).
+  local alive=() p
+  for p in "${sidecar_pids[@]}"; do
+    kill -0 "$p" 2>/dev/null && alive+=("$p")
+  done
+  sidecar_pids=("${alive[@]+"${alive[@]}"}")
+  # Trim: kill sidecars above the cap.
+  while (( ${#sidecar_pids[@]} >= n )); do
+    kill "${sidecar_pids[-1]}" 2>/dev/null || true
+    unset 'sidecar_pids[-1]'
+  done
+  # Start: one sidecar per index up to the cap.
+  local i
+  for (( i = ${#sidecar_pids[@]}; i < n - 1; i++ )); do
+    (
+      while :; do
+        s=$(jarvis-jobs workers --lane local 2>/dev/null | sed -n 's/local_workers: \([0-9]*\).*/\1/p')
+        [[ "$s" =~ ^[0-9]+$ ]] || s=1
+        (( $i >= s - 1 )) && exit 0
+        if sjob=$(jarvis-jobs next -lane local 2>/dev/null); then
+          sid="${sjob%%$'\t'*}"
+          jarvis-jobs run "$sid" -lane local -worker "$i" -round "$(date +%s)-side$i" >/dev/null 2>&1 || true
+        else
+          sleep 10
+        fi
+      done
+    ) &
+    sidecar_pids+=($!)
+  done
+}
+sync_sidecars
 while :; do
+  sync_sidecars
   # NoBrakes (2/6): read the Redis auto_mode flag on every iteration.
   # When it is on and today's nightly window is unprocessed, parked
   # nightly-tagged jobs are auto-enqueued (no manual trigger); when off,
@@ -382,17 +444,17 @@ while :; do
     # First line only: the resolved header. A body can carry stale
     # "driver:" lines (jobs created from a pasted `jarvis-jobs show`).
     d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
-    if ! [[ "$d" =~ ^(local|igpu|sonnet|opus|superagent)$ ]]; then
+    if ! [[ "$d" =~ ^(local|igpu|haiku|sonnet|opus|superagent)$ ]]; then
       d=$(cat "$DRIVER" 2>/dev/null | tr -d '[:space:]')
     fi
-    if ! [[ "$d" =~ ^(local|igpu|sonnet|opus|superagent)$ ]]; then
+    if ! [[ "$d" =~ ^(local|igpu|haiku|sonnet|opus|superagent)$ ]]; then
       d=local
     fi
     # Cloud off: a sonnet/opus dispatch (the spec driver, or the last
     # round's driver) runs on the local brain instead. Announce the swap
     # once per job — the start-failure backoff re-enters this branch and
     # must not re-notify on every retry.
-    if cloud_off && [[ "$d" =~ ^(sonnet|opus)$ ]]; then
+    if cloud_off && [[ "$d" =~ ^(haiku|sonnet|opus)$ ]]; then
       if [[ "$job_id" != "$cloud_remapped_job" ]]; then
         notify "Cloud models are off (no-cloud flag): ${job_title} (${job_id}) is specced for the ${d} driver — running on local instead."
         cloud_remapped_job="$job_id"
@@ -540,7 +602,7 @@ $q"); then
       # sonnet but ran on local and stopped its own brain (2026-11-04).
       if [[ -n "$job_id" ]]; then
         specd=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
-        if [[ "$specd" =~ ^(local|igpu|sonnet|opus|superagent)$ && "$specd" != "$d" ]]; then
+        if [[ "$specd" =~ ^(local|igpu|haiku|sonnet|opus|superagent)$ && "$specd" != "$d" ]]; then
           notify "Note: ${job_title} is specced for the $specd driver, but this round runs on $d."
         fi
       fi
@@ -588,7 +650,7 @@ $q"); then
   if (( auto_run )); then
     run_started=$SECONDS
     run_err="$CONF/auto-run.err"
-    jarvis-jobs run "$job_id" -driver "$d" -round "$(date +%s)-$round" -note "$note" -auto 2>"$run_err"; status=$?
+    jarvis-jobs run "$job_id" -driver "$d" -round "$(date +%s)-$round" -note "$note" -auto "${lane_worker_args[@]}" 2>"$run_err"; status=$?
     cat "$run_err" >&2 2>/dev/null || true
     # Exit 3 = another auto job holds the marker. Never run a second
     # one: idle-poll and retry next iteration (the holder's round
@@ -621,7 +683,7 @@ $q"); then
     fi
     start_fail_job=""; start_fail_n=0
   else
-    jarvis-jobs run "$job_id" -driver "$d" -round "$(date +%s)-$round" -note "$note"; status=$?
+    jarvis-jobs run "$job_id" -driver "$d" -round "$(date +%s)-$round" -note "$note" "${lane_worker_args[@]}"; status=$?
   fi
   stop_watcher
   exit_if_rebooting   # keep current-job: agent-resume records it after the reboot

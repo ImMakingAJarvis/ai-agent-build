@@ -23,12 +23,15 @@
   .pill.resumed, .pill.done { color: var(--green); border-color: var(--green); }
   .pill.failed, .pill.skipped, .pill.timedout { color: var(--red); border-color: var(--red); }
   .pill.running, .pill.claimed, .pill.ready { color: var(--yellow); border-color: var(--yellow); }
+  .pill.quota { color: var(--yellow); border-color: var(--yellow); }
   .empty { color: var(--muted); padding: 14px 0; font-size: 0.9rem; }
   .err { color: var(--red); margin: 10px 0; }
   /* The tables below are 8 columns wide; on a phone they scroll inside the
      wrapper instead of dragging the whole page sideways (same pattern as the
      jobs table on the index page). */
   .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .banner { background: var(--card); border: 1px solid var(--yellow); border-radius: 8px; padding: 12px 14px; margin: 12px 0; font-size: 0.88rem; }
+  .banner b { color: var(--yellow); }
 </style>
 </head>
 <body>
@@ -37,6 +40,15 @@
   <h1>Errors</h1>
   <p class="sub">A failed job files a report, a fixer job works on it, and the failed job waits (then resumes, or fails for real at the deadline).</p>
   {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+  {{if .Quota}}
+  <div class="banner" id="quota-banner">
+    <b>⚠ Cloud driver out of quota.</b>
+    {{len .Quota}} error {{if eq (len .Quota) 1}}report matches{{else}}reports match{{end}}
+    the API's "usage limits" refusal{{if .QuotaReset}} — access regains on <b>{{.QuotaReset}}</b>{{end}}.
+    Jobs pinned to a cloud driver (sonnet, opus, fable) fail on their first call while the quota
+    is exhausted; local (brain) and iGPU jobs are unaffected.
+  </div>
+  {{end}}
 
   <h2>Open ({{len .Open}})</h2>
   {{if .Open}}
@@ -45,7 +57,7 @@
     <tr><th>Error</th><th>Fingerprint</th><th>Source job</th><th>First seen</th><th>Count</th><th>Fix job</th><th>Waiting</th><th>Deadline</th></tr>
     {{range .Open}}
     <tr>
-      <td>{{.FixTitle}}</td>
+      <td>{{.FixTitle}}{{if .IsQuota}}<br><span class="pill quota">quota</span>{{end}}</td>
       <td><code>{{printf "%.10s" .Fingerprint}}</code></td>
       <td><a href="/jobs/{{.SourceJob}}">{{.SourceJob}}</a></td>
       <td><time data-at="{{.FirstSeen.Format "2006-01-02T15:04:05Z07:00"}}">{{.FirstSeen.Format "2006-01-02 15:04"}} UTC</time></td>
@@ -66,7 +78,7 @@
     <tr><th>Error</th><th>Fingerprint</th><th>Source job</th><th>First seen</th><th>Count</th><th>Fix job</th><th>Outcome</th><th>Resolved</th></tr>
     {{range .Resolved}}
     <tr>
-      <td>{{.FixTitle}}{{if .FixSummary}}<br><span class="sub">{{.FixSummary}}</span>{{end}}</td>
+      <td>{{.FixTitle}}{{if .FixSummary}}<br><span class="sub">{{.FixSummary}}</span>{{end}}{{if .IsQuota}} <span class="pill quota">quota</span>{{end}}</td>
       <td><code>{{printf "%.10s" .Fingerprint}}</code></td>
       <td><a href="/jobs/{{.SourceJob}}">{{.SourceJob}}</a></td>
       <td><time data-at="{{.FirstSeen.Format "2006-01-02T15:04:05Z07:00"}}">{{.FirstSeen.Format "2006-01-02 15:04"}} UTC</time></td>

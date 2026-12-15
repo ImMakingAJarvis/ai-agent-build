@@ -20,6 +20,7 @@
   .topbar a { color: var(--muted); text-decoration: none; font-size: 0.85rem; }
   .topbar a:hover { color: var(--fg); }
   .spacer { flex: 1; }
+  h1 { font-size: 1.3rem; font-weight: 600; margin-bottom: 10px; }
   .wrap { max-width: 980px; margin: 0 auto; padding: 20px 24px 60px; }
   .hint { color: var(--muted); font-size: 0.82rem; margin-bottom: 16px; line-height: 1.5; }
   .hint code { background: var(--card); border: 1px solid var(--border);
@@ -40,13 +41,9 @@
 </style>
 </head>
 <body>
-<div class="topbar">
-  <h1>Notes</h1>
-  <div class="spacer"></div>
-  <a href="/">Dashboard</a>
-  <a href="/map">System map</a>
-</div>
+{{template "topnav"}}
 <div class="wrap">
+  <h1>Notes</h1>
   <div class="hint">
     The agent's own notes — the daily conversation log, the shipped/system/asked
     buckets and the audit notes — readable and linkable. A job that says
@@ -65,7 +62,7 @@
     <tr>
       <td><a href="/notes/{{ .Path }}">{{ .Title }}</a><br>
           <span style="color:var(--muted);font-size:0.78rem">{{ .Path }}</span></td>
-      <td class="num">{{ .ModText }}</td>
+      <td class="num"><span class="ts" data-ts="{{ .ModISO }}">{{ .ModText }}</span></td>
       <td class="num">{{ .Size }}</td>
     </tr>
     {{ end }}
@@ -75,6 +72,18 @@
     {{ len .Entries }} notes; older ones are on disk but not listed.</div>{{ end }}
   {{ end }}
 </div>
+<script>
+// Show note times in the viewer's local timezone (standing rule: never raw
+// UTC). The server-side text stays as the no-JS fallback, labelled UTC.
+document.querySelectorAll('span.ts[data-ts]').forEach(function (el) {
+  var d = new Date(el.getAttribute('data-ts'));
+  if (isNaN(d.getTime())) return;
+  el.textContent = d.toLocaleString(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: '2-digit', minute: '2-digit'
+  });
+});
+</script>
 </body>
 </html>
 {{ end }}

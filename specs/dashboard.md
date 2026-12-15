@@ -41,11 +41,14 @@ bands: drag to reorder, edit, photo band), **Workers** (per-driver: what each mo
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 **Cloud workers** (pq-1 setting switch, 1..6 parallel cloud-lane rounds),
-Talk box and Stop, machine panel (loaded models, host RAM/load/disk, swap
+Talk box and Stop, machine panel (loaded models **and the voice-call
+card**, host RAM/load/disk, swap
 window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
-(`/improvements`), MoE benchmarks, and the **System map**
+(`/improvements`), MoE benchmarks (the static doc report plus a live
+"Recent bench.run results" section scanned from the bench-worker
+artifact index), and the **System map**
 (`/map`), drawn from `specs/` (with a lane of shared facts from
 `config/facts.yaml` and an edge from each spec that `assumes` one). The agent-jobs panel with live
 human-readable logs is retired (card m9-6f): loopd's `/ui/` and
@@ -79,32 +82,52 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/benchmarks`, `/map`, `/kafka`, `/settings` (pf-2, the plan-flow
   defaults form — dropdowns for planner / executor / cloud executor
   built from the enabled registry models with that role, a comma box
-  for the cloud tags, an effort select, and the GPU priority list (pf-7: one draggable row per
+  for the cloud tags, an effort select, the GPU priority list (pf-7: one draggable row per
   tenant — game, voice, photo, capability, round, chat — with a "locked"
-  checkbox; game is pinned first); plus an **Errors** section
+  checkbox; game is pinned first), and the per-user table (mu-8: one row
+  per users.json record — role, a priority-override number input whose
+  placeholder is the user's effective value, and a can-preempt-GPU
+  checkbox at the effective right); plus an **Errors** section
   (eq-2) with an `error_fixer` dropdown — enabled executor-role models
-  plus the cloud drivers (a fixer may be planner-only, e.g. the default
+  plus the cloud drivers — the starting rung of the fixer ladder (a fixer may be planner-only, e.g.
   `claude-opus-5-5`) — a bounded `error_wait_minutes` box (5–1440) and
   the `error_queue_enabled` on/off checkbox; Save PUTs `/api/settings`
-  and shows "Saved" or the error; an unreadable registry or settings
-  file renders a banner instead of failing), `/errors` (the error queue: open
+  and shows "Saved" or the error; an unreadable registry, settings file
+  or users.json renders a banner instead of failing), `/errors` (the error queue: open
   reports — fingerprint, source job, first seen, count, fix job + status,
   waiters, deadline — and the last 50 resolved with each waiter's outcome
   resumed / failed / timed out; read-only, from the job store and
   `<store>/errq/*.json` via `errq.List`; times rendered in the viewer's
-  timezone; eq-4), `/improvements` (the improve-loop
-  proposal approval page — phase 2), `/notes` and `/notes/{path...}`
+  timezone; eq-4), `/failed` (the failed band on the Queue page is a
+  count with no way through it — this is where it goes: every job in the
+  agent store with status `failed`, newest `finished_at` first, capped at
+  50 rows, each with its id linked to `/jobs/{id}`, model, driver,
+  finished/duration, the recorded error, and a bounded tail of that
+  round's own output — the last 6 lines of ≤600 bytes of the job's
+  `output.txt`, falling back to `state.json`'s summary for jobs recorded
+  before that file existed. The header tallies how many failed jobs carry
+  only an exit status (`^exit status \d+$`), which is the triage question
+  this page answers. Read-only: it renders what the loop already wrote,
+  it does not change what a round records — see the improve proposal for
+  storing a stderr tail in `state.json`), `/improvements` (the improve-loop
+  proposal approval page — phase 2; pile banner with pending count / oldest
+  wait / last decision, per-card age, stale flag past 48 h), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below), (the Kafka lists — shadow parity,
   queues, history — moved off the main page here on the owner's ask,
   2026-12-09).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Secrets, Improvements, Notes, Errors, Kafka, Settings;
-  relative hrefs, active
+  Benchmarks, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Kafka,
+  Settings; relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
   not carry it. The `/logs` page moved from a Go string const to
-  `templates/logs.html` for this. `nav_test.go` locks both in.
+  `templates/logs.html` for this. **Metrics** is the one external link:
+  the Grafana "Home AI — GPU / CPU / Memory / Model" dashboard, in a new
+  tab, built from the `metricsURL` template func (default
+  `http://111.1.2.27:3000/d/home-ai-dashboard`, `JARVIS_GRAFANA_URL`
+  overrides — improve job grafana-dashboard-data-check, 2026-12-14).
+  `nav_test.go` locks both in.
 - **Retired (card m9-6f): the "Agent Jobs" section.** loopd's web UI at
   `/ui/` replaced it — the running and parked jobs, their logs and their
   approvals live at `http://<loopd>/ui/` and `http://<loopd>/ui/task/{id}`
@@ -119,7 +142,23 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   API, snapshot cached 20 s server-side) and `/html/kafka-history`
   (per-topic record table, click-through to the payload), `/html/workers`
   (the Workers panel — one row per driver, refreshed every 15 s), the
-  job sections.
+  job sections. A job the store holds with no title (a `spawn_task` child
+  carries only its brief) is shown by its job id in the panel, never as an
+  empty link (`displayTitle`, `internal/dashboard/displaytitle.go`); the
+  queue's edit form still prefills the stored empty title, so saving does
+  not silently write the id in as a title.
+- The machine section's "Waiting jobs" card (2026-12-13, backlog
+  `stale-waiting-jobs`) lists **every** job in the `waiting` status — any
+  driver, not only the brain's — oldest wait first, capped at
+  `waitingPanelMax` (12) rows plus an "… and N more" count row. Each row
+  carries the wait age, the deadline left, the wait reason and the driver.
+  The age is `State.WaitingSince` when the park path set it; several do not
+  (the loop driver's child / approval / operation waits set neither it nor a
+  deadline), so the row falls back to `State.ClaimedAt` — the time the round
+  that parked it was claimed — and marks the figure approximate with a
+  leading `~`. A wait older than `waitStaleAfter` (48 h) is flagged
+  `meas-stale` and sorts ahead of the rest. The card only *shows* age;
+  nothing nudges or expires a wait — that rule is proposed separately.
 - Job pages (2026-12-12, backlog `jobs-page`): the Recent Jobs section
   carries a counts strip — the agent job store's live tally (`JobCounts`,
   `internal/dashboard/pages.go`: ready / running / waiting / held / failed /
@@ -133,8 +172,29 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   every `htmx:afterSwap`, so paged-in rows are local too). The table also
   has an Owner column (mu-3): the job's user, `nathan` when the record
   carries no owner (read-time fallback, same rule as the job store).
+- **`/jobs/{id}` resolves from the whole history file, not a recent
+  window** (improve job `jobs-jsonl-spec-drift`, 2026-12-14): the store is
+  consulted first, then `jobs.jsonl` for ids with no job directory. That
+  lookup scans every distinct record (`uniqueRecentJobs`, cached 10 s) — it
+  used to read only the last 500 records, so every older history-only job
+  answered 404 “No job with this ID is on disk” while its record was on
+  disk. `jobVisibleFor` uses the same lookup, so the owner the scope check
+  resolves is the owner the page renders. A genuinely absent id still 404s.
+- The queue page carries the **Local workers** switch (card lw-5): one
+  button per worker count up to the build-slot count, the running-round
+  count and the free build slots, `POST /api/local-workers` on click,
+  and below it the **Local throughput** panel
+  (`/html/local-throughput`, refreshed every 30 s).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
-  grouped by effective driver), `/api/queue*`, `/api/queue/plan` (pq-3,
+  grouped by effective driver),
+  `/api/local-workers` `GET|POST` (card lw-4: the `local_workers`
+  setting, the engine's build slots, running local rounds, free/leased
+  build slots from resourced; `POST {"workers": N}` sets the setting —
+  clamped 1..build slots, never stops a running round),
+  `/api/local-throughput` + `/html/local-throughput` (card lw-5: the last
+  24 h of local rounds — wall time, tokens, decode tok/s from the brain's
+  `/metrics`, slot, concurrency — the hourly buckets, and the 1-worker vs
+  2-worker summary row; read-only), `/api/queue*`, `/api/queue/plan` (pq-3,
   read-only: `running` = every claimed/running job with lane, worker,
   driver and start time, oldest first; `runnable` = `agentjob.Store.
   PlanReady` in picker order, minus needs-brain jobs (the brain hold and
@@ -143,7 +203,16 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `deps` ("after <ids>"), `backoff` ("retry HH:MM: <reason>", RFC3339
   `at` so the page renders the viewer's timezone), `brain` ("waits for
   the brain"), `external` ("not offered to the picker", task-runner
-  owned) — plus a server-rendered `reason` text joined with " · "),
+  owned) — plus a server-rendered `reason` text joined with " · ");
+  `blocked` = the dependency cascades (improve-dep-blocked-cascade-ui):
+  every parked job the sweep left out of the queue with `dep_block` set,
+  grouped by chain root — the failed/skipped/missing dep at the head of
+  the cascade, found by walking the `dep_block` links (guarded against
+  cycles) — biggest cascade first; each chain carries the root's live
+  `root_status` ("missing" when it has no store entry) and its jobs
+  nearest-root first, each with `blocked_by` (the dep that parked it).
+  Other parked (nightly, manual stop), waiting and held jobs stay out
+  of the plan view),
   `/api/cloud-workers` (`GET` returns the pq-1 cloud-lane worker count
   with `min`/`max`/`default`; `POST {"workers": N}` sets it, 1..6,
   400 otherwise; lowering never stops a running round), `/api/jobs*` (records carry
@@ -163,7 +232,11 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/api/kafka/record?topic=&offset=`, `/api/kafka/dead` and
   `POST /api/kafka/dead/{offset}/requeue|drop` (the `dead` topic joins
   the AMQP dead letters in the Dead Letters section, with requeue/drop
-  buttons), `/api/improvements/{id}/decide` (the improve-loop approval
+  buttons), `/api/board-outbox` (read-only view of the board outbox
+  directory `internal/boardoutbox` reads — depth plus the pending and
+  dead-lettered Plane writes; it joins the same Dead Letters section,
+  retrying stays with `jarvis-board outbox requeue` in the CLI),
+  `/api/improvements/{id}/decide` (the improve-loop approval
   decision; approve auto-schedules the planning job),
   `POST /api/plans` (pf-5, internal-first epics: stores the file under
   `<dataDir>/plans/<plan-id>/`, then files it **without a model round** —
@@ -188,20 +261,47 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   planworker effort and the job's `ReasoningEffort` (pf-3). The executor
   policy (pf-4) reads them too; the job store is the truth, Plane is
   never consulted. The error queue keys
-  (eq-1) are `error_fixer` (default `claude-opus-5-5`),
+  (eq-1) are `error_fixer` (default `qwen4-35b-a3b`, the local brain —
+  the fixer ladder's bottom rung),
   `error_wait_minutes` (default 120, 5-1440) and `error_queue_enabled`
   (default true); keys a `PUT` omits keep their defaults. `gpu_priority` (pf-7) is the
   ordered tenant list `[{name, locked}]`, index 0 highest; `Validate`
   requires each of the six names once and `game` first (400 otherwise).
+  `users` (mu-8) is the per-user override map
+  `{<id>: {priority?, can_preempt_gpu?}}` (`internal/users.UserOverride`);
+  override ids need not exist in users.json — the two stores are
+  independent, and only an empty id is rejected. The /settings form posts
+  the map for every rendered row: `priority` only when its input is
+  non-empty (empty = no override), `can_preempt_gpu` always (an unchecked
+  box is a deliberate "no"; clearing it again needs a hand edit of
+  settings.json).
 
 ## Configuration
 
+- **The voice-call card** (Machine panel, 2026-12-14): the three call
+  engines are probed every 5 s like the others, and the card names the one
+  that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,
+  `VOICE_ENGINE_URL` → the 27B call engine on `:11436`, `VOICECHAT_URL` →
+  VoiceChat on `:8125/v1/realtime/health`; defaults are the `127.0.0.1`
+  ports). All three are probed rather than just `VOICE_CALL_ENGINE`'s, so
+  a leftover engine cannot pass for the configured one. The three readings:
+  an engine up → `up`, naming it; nothing up and no window → `closed`,
+  which is the **normal** idle state (compose profile `voice` — these
+  engines never start with `docker compose up -d`, only `jarvis-swap out
+  --voice` does); nothing up while a window whose `for` includes `voice` is
+  open → `warn` ("a voice window is open but no call engine answered"). A
+  window open for something else (a photo batch) leaves the card `closed`,
+  not `warn`. Card captions come from `engineLabel`, so an idle or down
+  card no longer reads "loaded model".
 - Compose env: `ENGINE_URL` (the Strata brain, `http://jarvis-engine:8080`),
   `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `ART_URL`,
+  `VOICE_MOSHI_URL`, `VOICE_ENGINE_URL`, `VOICECHAT_URL`,
   `JARVIS_REDIS`,
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
-  `RESOURCED_URL`, `JARVIS_CONF`;
+  `RESOURCED_URL`, `JARVIS_CONF`, and optionally `BENCH_ARTIFACTS_DIR`
+  (the bench-worker artifact root the live half of `/benchmarks` scans;
+  default `$HOME/.local/share/jarvis/artifacts`, matching `BW_OUT_DIR`);
   `env_file: agent.env` **and `dashboard.env`**;
   `extra_hosts: host.docker.internal:host-gateway`.
 - **Login: OFF by default — the LAN bypass.** `DASHBOARD_AUTH=on`
@@ -226,6 +326,10 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/var/lib/jarvis/engine`, ro).
 - Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
   (kshadow's bind-mounted `/data`); `KSHADOW_STATE` overrides.
+- `JARVIS_GRAFANA_URL` (default
+  `http://111.1.2.27:3000/d/home-ai-dashboard`) — the shared nav's
+  **Metrics** link target (the Grafana dashboard; new tab). Only set it
+  when Grafana lives somewhere else than the compose default.
 - `NOTES_DIR` (default `/home/agent/ai-agent-build/notes`) — the notes
   tree `/notes` serves; `JARVIS_DASHBOARD_URL` (default
   `http://111.1.2.27:8080`) — the base the page's copy-link uses. The
@@ -237,6 +341,11 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   tree, whose `config/` is bind-mounted read-only into the container at
   the same path). Reloaded per request, so a registry merge needs no
   restart; an unreadable registry makes PUT answer 500, never saves.
+- `JARVIS_USERS_FILE` (mu-8) — the users store the /settings per-user
+  section reads; default `<data dir>/users.json`
+  (`~/.local/share/jarvis/users.json`, bind-mounted like the rest of the
+  data dir). A missing file renders the default owner; a corrupt one
+  renders a banner.
 - Templates and specs are embedded at build time — a template or spec
   change needs an image rebuild.
 
@@ -252,12 +361,21 @@ lowercase with every run of non-`[a-z0-9]` collapsed to `-`, and is
 implemented twice — `noteAnchor()` here and `note_anchor()` in the CLI —
 so change both together. Notes are never committed in a job PR, so a
 GitHub link is not an option; this is the only URL that resolves while a
-job is still running.
+job is still running. Note times (the index's "Updated" column, the
+file page's meta line) are emitted as an RFC3339 `data-ts` attribute and
+reformatted client-side into the viewer's local timezone (standing rule:
+never show raw UTC); the server-rendered text is a `… UTC`-labelled
+no-JS fallback.
 
 ## Data
 
 - Reads `~/.local/share/jarvis` (job store, kanban, plans, secrets, photo
-  sidecars, `settings.json` — the plan-flow defaults, pf-1),
+  sidecars, the board outbox `board-outbox/` — pending/dead Plane writes,
+  read-only, `GET /api/board-outbox`, `settings.json` — the plan-flow
+  defaults, pf-1, plus its `users` override map, mu-8, `users.json` — the
+  users store the /settings per-user section reads, mu-8, and the
+  `artifacts/*/index.json` bench.run index the `/benchmarks` live section
+  lists — bounded scan, top-level dirs only, newest 12),
   `~/.local/state/jarvis` (swap-window state, logs), read-only the notes
   tree at `NOTES_DIR` and the deploy tree's `config/` (the model registry
   for settings validation).
@@ -288,6 +406,11 @@ The login is off, so pages answer without credentials (200):
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
     # the Errors page (eq-4): 200, "Open (N)" heading, nav link present
     curl -s http://111.1.2.27:8080/errors | grep -o 'Open ([0-9]*)'
+    # the Failed jobs page: 200, the store's failed tally, and the Queue
+    # page's failed chip links to it
+    curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
+    curl -s http://111.1.2.27:8080/html/jobs-section \
+        | grep -o 'class="jobcount jobcount-failed" href="/failed"'
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200
@@ -301,6 +424,8 @@ The login is off, so pages answer without credentials (200):
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/settings
     curl -s http://111.1.2.27:8080/settings | grep -c 'id="settings-form"'
     curl -s http://111.1.2.27:8080/settings | grep -o 'qwen4-35b-a3b' | head -1
+    # the per-user section (mu-8): one row per users.json record
+    curl -s http://111.1.2.27:8080/settings | grep -c 'data-uid='
     # the users page (mu-6): 200, the wizard's password field and the
     # portal checklist; the API lists the records without token values
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/users

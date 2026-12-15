@@ -15,13 +15,16 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/power"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 var prRe = regexp.MustCompile(`https://github\.com/[\w.-]+/[\w.-]+/pull/\d+`)
@@ -114,6 +117,10 @@ type Runner struct {
 	// cache and resume restores it. When empty (Ollama/vLLM), save/restore
 	// are no-ops.
 	EngineURL string
+	// Leases is the brain-slot client (internal/brainlease) the runner takes
+	// its build-slot lease with (card lw-4). nil uses the default
+	// (RESOURCED_URL, else resourced's listen address).
+	Leases *brainlease.Client
 	// WorkSlotID is the llama.cpp slot ID used for work jobs (default 0).
 	WorkSlotID int
 	// Pickup is called after a successful Claim (Discord parrot reaction).
@@ -170,6 +177,19 @@ func readRestartSignal(path string) string {
 	return strings.TrimSpace(string(b))
 }
 
+// ErrTimeBudget prefixes the error of a round killed at its time budget.
+const ErrTimeBudget = "time budget used up"
+
+// IsPaidDriver reports whether driver runs on the paid Anthropic API (the
+// claude binary, the cloud lane) rather than on this machine.
+func IsPaidDriver(driver string) bool {
+	switch driver {
+	case "haiku", "sonnet", "opus":
+		return true
+	}
+	return false
+}
+
 // ModelFor names the model a driver uses.
 func ModelFor(driver string) string {
 	if driver == "sonnet" {
@@ -177,6 +197,14 @@ func ModelFor(driver string) string {
 			return m
 		}
 		return "sonnet"
+	}
+	if driver == "haiku" {
+		// The cheapest paid tier: the error queue's second rung
+		// (local → haiku → sonnet → opus, internal/errq ladder).
+		if m := os.Getenv("AGENT_HAIKU_MODEL"); m != "" {
+			return m
+		}
+		return "haiku"
 	}
 	if driver == "opus" {
 		if m := os.Getenv("AGENT_OPUS_MODEL"); m != "" {
@@ -238,7 +266,7 @@ func defaultCommand(driver, prompt, effort string) *exec.Cmd {
 	}
 	bin := "agent-local"
 	args := []string{"--dangerously-skip-permissions"}
-	if driver == "sonnet" || driver == "opus" {
+	if IsPaidDriver(driver) {
 		// The paid API drivers run the claude binary pinned to their model
 		// (sonnet, or opus for the harder rounds the local model can't handle).
 		bin = "claude"
@@ -392,6 +420,8 @@ func MailboxIdentityFor(driver string) string {
 		return "igpu-helper"
 	case "sonnet":
 		return "sonnet"
+	case "haiku":
+		return "haiku"
 	case "opus":
 		return "planner"
 	default:
@@ -784,10 +814,32 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if r.StopSignalFile != "" {
 		_ = os.Remove(r.StopSignalFile)
 	}
-	j, err := r.Store.Claim(id, round, driver, r.Worker)
+	// ClaimHeld takes the durable round lock as well as the claim: the flock
+	// on <job>/round.lock is held until this round returns, so no second
+	// runner can start the same job even if something puts the job back to
+	// ready underneath us (2026-12-13: three cloud workers ran one job at
+	// once). It fails fast rather than blocking — a worker that loses the
+	// race picks another job instead of waiting out the round.
+	j, rl, err := r.Store.ClaimHeld(id, round, driver, r.Worker)
 	if err != nil {
 		return j, err
 	}
+	defer rl.Release()
+	// A self-requeue marker belongs to the round that wrote it; one left by
+	// an earlier round must not keep this round's job queued.
+	r.Store.takeSelfRequeue(id)
+	// Build-slot lease (card lw-4): a local round takes one of the engine's
+	// build slots before it starts, and gives it back when the round ends —
+	// done, failed, killed, or owner death (the next dispatch reclaims a
+	// lease whose owner is gone). A denial means the engine is full: put the
+	// claim back and let the dispatcher poll again. The deferred rl.Release()
+	// above drops the round lock on this error path too.
+	releaseSlot, err := r.TakeSlot(ctx, id, driver)
+	if err != nil {
+		_ = r.Store.Release(id)
+		return j, err
+	}
+	defer releaseSlot()
 	pickup := r.Pickup
 	if pickup == nil {
 		pickup = defaultDiscordPickup
@@ -876,7 +928,11 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	// is how a woken round reads them in full.
 	base = stripEnv(base, "JARVIS_JOB_ID")
 	base = stripEnv(base, "JARVIS_REPLY_QUEUE")
-	cmd.Env = append(base, "JARVIS_JOB_ID="+id, "JARVIS_REPLY_QUEUE="+queue.FlowQueueName(id))
+	// JARVIS_USER (mu-5, docs/multi-user.md §3): the job's owner, so the
+	// round's Discord notices (jarvis-discord) route to that user's bot.
+	base = stripEnv(base, "JARVIS_USER")
+	cmd.Env = append(base, "JARVIS_JOB_ID="+id, "JARVIS_REPLY_QUEUE="+queue.FlowQueueName(id),
+		"JARVIS_USER="+users.Resolve(j.Owner))
 	if treeDir != "" {
 		cmd.Env = append(cmd.Env, "JARVIS_WORKTREE="+treeDir)
 	}
@@ -909,9 +965,24 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if r.SignalFile != "" || r.RestartSignalFile != "" || r.StopSignalFile != "" {
 		go r.signalWatcher(j.ID, cmd)
 	}
+	// Time budget (Spec.MaxMinutes): kill a round that outlives it. The
+	// error queue relies on this to move a stuck fixer up its ladder.
+	var overBudget atomic.Bool
+	if j.MaxMinutes > 0 {
+		t := time.AfterFunc(time.Duration(j.MaxMinutes)*time.Minute, func() {
+			overBudget.Store(true)
+			if cmd.Process != nil {
+				cmd.Process.Kill()
+			}
+		})
+		defer t.Stop()
+	}
 	runErr := cmd.Wait()
 	if ctx.Err() != nil && runErr == nil {
 		runErr = ctx.Err()
+	}
+	if overBudget.Load() {
+		runErr = fmt.Errorf("%s: %d min", ErrTimeBudget, j.MaxMinutes)
 	}
 	out := buf.String()
 	// A !fixnow preemption cut this round off: save what it was working on
@@ -994,7 +1065,8 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	if base == nil {
 		base = os.Environ()
 	}
-	cmd.Env = append(stripEnv(base, "JARVIS_JOB_ID"), "JARVIS_JOB_ID="+id)
+	cmd.Env = append(stripEnv(stripEnv(base, "JARVIS_JOB_ID"), "JARVIS_USER"),
+		"JARVIS_JOB_ID="+id, "JARVIS_USER="+users.Resolve(j.Owner))
 	var buf bytes.Buffer
 	var w io.Writer = &buf
 	if r.Tee != nil {
@@ -1167,16 +1239,33 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	}
 	j.PRURL, j.Summary, j.PID = pr, Summary(streamResultText(out)), 0
 	restarted := false
+	selfRequeued := r.Store.takeSelfRequeue(id)
 	switch {
 	case cur.Status == Paused:
 		j.Status = Paused
 	case cur.Status == Parked:
 		// Stop: the watcher already took the job out of the queue.
 		j.Status = Parked
-	case cur.Status == Ready:
-		// !restart: the watcher already put the job back in the queue.
+	case cur.Status == Ready && r.restartSig() != "":
+		// !restart: THIS round's watcher saw the restart signal and put the
+		// job back in the queue.
 		j.Status = Ready
 		restarted = true
+	case cur.Status == Ready && selfRequeued:
+		// The round requeued its own job (a hand-off to another driver,
+		// MarkSelfRequeue): it ends on purpose and the job stays ready.
+		j.Status = Ready
+	case cur.Status == Ready && yieldedSince(cur.WaitingSince, j.StartedAt):
+		// This round yielded (Store.Yield) and its results came in before
+		// the runner got here: Wake already put it back in the queue to
+		// resume with them. Leave it ready.
+		j.Status = Ready
+	// A job that reads ready here without this round's restart signal was
+	// reset by someone else mid-round (a recovery sweep, a stray requeue).
+	// It is NOT a restart: fall through and settle the round's real
+	// outcome. Reading it as one left the job queued and ran it again — on
+	// 2026-12-13 worker 1 re-ran fix-deploy-74643f6-4711440-1 the moment
+	// its 18-minute opus round ended.
 	case yielded:
 		// The round yielded (Store.Yield): it ended on purpose and the job
 		// stays waiting for its results — not done, not failed, and it has

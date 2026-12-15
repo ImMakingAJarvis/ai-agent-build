@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/improve"
@@ -226,5 +228,87 @@ func TestImprovementsPageRenders(t *testing.T) {
 	// reaches the page inside data-ts attributes for the .ts script hook.
 	if !strings.Contains(body, `class="ts" data-ts="`) || !strings.Contains(body, "toLocaleString") {
 		t.Fatal("page lacks the viewer-local time hook")
+	}
+}
+
+// TestImprovementsPileAge: the page shows how old the undecided pile is —
+// a banner with the pending count and the oldest wait, a per-card age that
+// goes stale past staleAge, and the last decision once anything is decided.
+// A pile of proposals with no dates on it is what made the 2026-12-14 pile
+// unreadable (docs/improve-pile-triage-2026-12-14.md).
+func TestImprovementsPileAge(t *testing.T) {
+	s, st := newImprovementsServer(t)
+	old := addProposal(t, st, "old proposal")
+	fresh := addProposal(t, st, "fresh proposal")
+
+	// Age them by rewriting created_at — Store.Add stamps now.
+	age := func(p improve.Proposal, d time.Duration) {
+		t.Helper()
+		path := filepath.Join(st.Dir, p.ID+".json")
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["created_at"] = time.Now().Add(-d).UTC().Format(time.RFC3339)
+		out, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, out, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age(old, 72*time.Hour)
+	age(fresh, time.Hour)
+
+	get := func() string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.improvements.handleImprovementsPage(s)(w, httptest.NewRequest("GET", "/improvements", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("page: %d", w.Code)
+		}
+		return w.Body.String()
+	}
+
+	body := get()
+	for _, want := range []string{
+		"2</strong> proposals waiting on a decision",
+		"oldest <strong>3d</strong>",
+		"nothing decided yet",
+		"(3d waiting)",
+		"(1h waiting)",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing %q", want)
+		}
+	}
+	// The stale class only lands on the aged undecided proposal.
+	if !strings.Contains(body, `class="age stale">(3d waiting)`) {
+		t.Error("the 72h-old proposal is not flagged stale")
+	}
+	if strings.Contains(body, `class="age stale">(1h waiting)`) {
+		t.Error("a 1h-old proposal should not be stale")
+	}
+
+	if w := postDecide(t, s, fresh.ID, false, "not now"); w.Code != http.StatusOK {
+		t.Fatalf("reject fresh: %d", w.Code)
+	}
+	body = get()
+	if strings.Contains(body, "nothing decided yet") {
+		t.Error("a decided pile still says nothing decided yet")
+	}
+	if !strings.Contains(body, "last decision") {
+		t.Error("page lacks the last-decision marker")
+	}
+	if !strings.Contains(body, "1</strong> proposal waiting on a decision") {
+		t.Error("pending count did not drop after the decision")
+	}
+	if strings.Contains(body, "(1h waiting)") {
+		t.Error("a decided proposal should not carry a waiting age")
 	}
 }

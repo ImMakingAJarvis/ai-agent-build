@@ -706,6 +706,12 @@ services:
       # exporter are compose services.
       IGPU_URL: http://jarvis-engine-igpu:11435
       ART_URL: http://art:8120
+      # The Machine panel's voice-call card (internal container ports —
+      # moshi is 8998 inside, 8124 on the LAN). All three are probed and
+      # the engine that answers is named, since VOICE_CALL_ENGINE picks one.
+      VOICE_MOSHI_URL: http://moshi:8998
+      VOICE_ENGINE_URL: http://engine-voice:11436
+      VOICECHAT_URL: http://voicechat:8125
       NVIDIA_EXPORTER_URL: http://nvidia-exporter:3001
       # Measured-VRAM overlay (EVB-28): resourced is a host systemd
       # service, reached through host-gateway.
@@ -982,9 +988,15 @@ services:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
-      - /home/agent/ai-agent-build/config:/config:ro
-      - /home/agent/ai-agent-build/prompts:/prompts:ro
-      - /home/agent/ai-agent-build:/repo:ro
+      # Services read config only from the deploy tree (CLAUDE.md):
+      # jarvis-repo-refresh moves /home/agent/deploy/ai-agent-build to
+      # origin/main and never touches the working checkout, which sits
+      # on whatever feature branch a job left it on. Mounting the
+      # checkout here fed the worker a stale registry (verify-planner-466,
+      # 2026-12-13: no qwen4-35b-a3b entry → plan jobs could not run).
+      - /home/agent/deploy/ai-agent-build/config:/config:ro
+      - /home/agent/deploy/ai-agent-build/prompts:/prompts:ro
+      - /home/agent/deploy/ai-agent-build:/repo:ro
       # Strata brain's Bearer key (2026-12-08 swap) for brain /v1/* calls
       # (plan worker, LLM sub-tasks); the llama.cpp rollback ignores it.
       - /var/lib/jarvis/engine:/opt/strata-key:ro
@@ -1655,6 +1667,31 @@ services:
       interval: 30s
       timeout: 3s
       retries: 3
+
+  # --- PostgreSQL (pgq-2): the Jarvis database, LAN-only, TLS ------------
+  # Spec: specs/postgres.md. First run: sudo scripts/setup_postgres.sh
+  # (secrets, CA + server cert, roles, the jarvis database).
+  postgres:
+    image: postgres:18.7
+    container_name: jarvis-postgres
+    restart: unless-stopped
+    shm_size: 256mb
+    ports:
+      - "111.1.2.27:5432:5432"
+    volumes:
+      - /var/lib/jarvis/postgres:/var/lib/postgresql
+      - ./postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - /var/lib/jarvis/postgres-tls:/etc/postgresql/tls:ro
+      - /home/agent/.local/share/jarvis/secrets/postgres-superuser:/run/secrets/pg-superuser:ro
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg-superuser
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
   rabbitmq_data:

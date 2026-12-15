@@ -54,10 +54,14 @@
       <div class="model">idle</div>
       {{- else if eq .State "swapped" }}
       <div class="model">swapped out</div>
+      {{- else if eq .State "closed" }}
+      <div class="model">closed</div>
+      {{- else if eq .State "warn" }}
+      <div class="model">not up</div>
       {{- else }}
       <div class="model">down</div>
       {{- end }}
-      <div class="label">loaded model</div>
+      <div class="label">{{ .Label }}</div>
     </div>
     {{- end }}
     <div class="machine-card">
@@ -90,11 +94,11 @@
       <div class="meas-list">
         {{- range .Leases }}
         <div class="meas"><b>{{ .Device }}</b>:
-          {{- range $i, $l := .Leases }}{{ if $i }}<br>&nbsp;&nbsp;{{ end }}{{ $l.Holder }}{{ if $l.Capability }} ({{ $l.Capability }}){{ end }} · {{ divGB $l.VRAMMB }} GB · since <span class="js-local-time" data-at="{{ $l.Since.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.Since.UTC.Format "15:04" }}</span>{{ end }}
+          {{- range $i, $l := .Leases }}{{ if $i }}<br>&nbsp;&nbsp;{{ end }}{{ $l.Holder }}{{ if $l.Owner }} · {{ $l.Owner }}{{ end }}{{ if $l.Capability }} ({{ $l.Capability }}){{ end }} · {{ divGB $l.VRAMMB }} GB · since <span class="js-local-time" data-at="{{ $l.Since.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.Since.UTC.Format "15:04" }}</span>{{ end }}
         </div>
         {{- end }}
       </div>
-      <div class="label">holder (capability) · VRAM · since</div>
+      <div class="label">holder · owner (capability) · VRAM · since</div>
     </div>
     {{- end }}
     {{- if .CapDepths }}
@@ -110,13 +114,17 @@
     {{- end }}
     {{- if .Waiting }}
     <div class="machine-card">
-      <div class="name">Waiting brain jobs</div>
+      <div class="name">Waiting jobs</div>
       <div class="meas-list">
         {{- range .Waiting }}
-        <div class="meas">{{ .ID }} · {{ if .WaitAge }}waited {{ .WaitAge }} · {{ end }}{{ if .WaitRemaining }}{{ .WaitRemaining }} · {{ end }}for {{ range $i, $c := .WaitOn }}{{ if $i }}, {{ end }}{{ $c }}{{ end }}</div>
+        {{- if .Overflow }}
+        <div class="meas meas-muted">{{ .ID }}</div>
+        {{- else }}
+        <div class="meas{{ if .Stale }} meas-stale{{ end }}" title="{{ .ID }}{{ with .Title }} — {{ . }}{{ end }}{{ with .Reason }} · waiting on {{ . }}{{ end }}{{ with .WaitNote }} · {{ . }}{{ end }}">{{ if .Stale }}&#9888; {{ end }}{{ .ID }} · waited {{ .WaitAge }} ·{{ if .WaitRemaining }}{{ .WaitRemaining }} · {{ end }}{{ if .Reason }}{{ .Reason }}{{ else }}yield{{ end }}{{ with .Driver }} ({{ . }}){{ end }} · for {{ range $i, $c := .WaitOn }}{{ if $i }}, {{ end }}{{ $c }}{{ end }}</div>
+        {{- end }}
         {{- end }}
       </div>
-      <div class="label">job · waited / wakes in · waiting on (corr id)</div>
+      <div class="label">oldest wait first · job · waited (~ = from the round's claim time, not the park time) · wakes in · wait reason (driver) · waiting on (corr id)</div>
     </div>
     {{- end }}
     <div class="machine-card">
@@ -390,29 +398,32 @@ function esc(s) { if (!s) return ''; const d = document.createElement('div'); d.
 {{define "dead-section"}}
 <!-- Dead Letters: rejected/expired messages that nowhere else can go
      (EVB-10). Nothing disappears silently — every one is listed here
-     with its reason until it is requeued or dropped on purpose. -->
+     with its reason until it is requeued or dropped on purpose. The board
+     outbox (Plane writes plane-bridge delivers) is the third store: listed
+     read-only, retried with `jarvis-board outbox requeue`. -->
 <div class="section">
   <div class="section-title">
     Dead Letters
     <button class="btn" id="dead-refresh-btn" onclick="refreshDead()">Refresh</button>
   </div>
   <div id="dead-content">
-    <div class="empty-state">Click Refresh to load dead letters (AMQP dead queue + Kafka dead topic).</div>
+    <div class="empty-state">Click Refresh to load dead letters (AMQP dead queue + Kafka dead topic + board outbox).</div>
   </div>
 </div>
 
 <script>
-// Dead letters from both brokers: the AMQP dead queue and the Kafka `dead`
-// topic. Each source is fetched independently (allSettled) — either broker
-// may be down without hiding the other's letters.
+// Dead letters from all three stores: the AMQP dead queue, the Kafka `dead`
+// topic and the board outbox (Plane writes). Each source is fetched
+// independently (allSettled) — one being down never hides the others.
 async function refreshDead() {
   const container = document.getElementById('dead-content');
   const btn = document.getElementById('dead-refresh-btn');
   container.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
   btn.disabled = true;
-  const [amqp, kafka] = await Promise.allSettled([
+  const [amqp, kafka, board] = await Promise.allSettled([
     fetch('/api/dead-letters').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
     fetch('/api/kafka/dead').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
+    fetch('/api/board-outbox').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
   ]);
   let html = '', empty = true;
   if (amqp.status === 'fulfilled') {
@@ -454,7 +465,30 @@ async function refreshDead() {
   } else {
     html += '<div class="error-state">Kafka dead topic: ' + esc(kafka.reason && kafka.reason.message || kafka.reason) + '</div>';
   }
-  if (empty && amqp.status === 'fulfilled' && kafka.status === 'fulfilled') {
+  if (board.status === 'fulfilled') {
+    const b = board.value || {};
+    const dep = b.depth || {};
+    for (const d of (b.dead || [])) {
+      empty = false;
+      html += '<div class="pending-row">';
+      html += '<div><span class="pending-id">' + esc(d.item) + '</span>';
+      html += '<span class="pending-meta"> &middot; ' + esc(d.op) + (d.state ? ' &rarr; ' + esc(d.state) : '');
+      html += (d.project ? ' &middot; ' + esc(d.project) : '') + ' &middot; <b>BOARD OUTBOX</b></span></div>';
+      html += '<div class="pending-meta">' + esc(d.last_error);
+      if (d.attempts > 0) html += ' &middot; attempts=' + d.attempts;
+      if (d.created) html += ' &middot; queued ' + new Date(d.created).toLocaleString();
+      if (d.dead_at) html += ' &middot; dead-at ' + new Date(d.dead_at).toLocaleString();
+      html += '</div>';
+      html += '<div class="pending-meta">read-only here — retry: <code>jarvis-board outbox requeue</code> (dead writes go back to pending, the syncer delivers them)</div>';
+      html += '</div>';
+    }
+    if ((dep.pending || 0) > 0) {
+      html += '<div class="pending-meta">board outbox: ' + dep.pending + ' write(s) still pending (in flight)</div>';
+    }
+  } else {
+    html += '<div class="error-state">Board outbox: ' + esc(board.reason && board.reason.message || board.reason) + '</div>';
+  }
+  if (empty && amqp.status === 'fulfilled' && kafka.status === 'fulfilled' && board.status === 'fulfilled') {
     container.innerHTML = '<div class="empty-state">No dead letters — nothing has been rejected.</div>';
   } else {
     container.innerHTML = html;
@@ -658,7 +692,53 @@ function qRenderPlan(plan) {
     var reasons = (j.reasons || []).map(qpReasonText).join(' &middot; ');
     return qpRow(j, '<span class="qp-reason">' + reasons + '</span>');
   }, 'Nothing is waiting.');
+  html += qpBlockedChains(plan.blocked || []);
   el.innerHTML = html;
+}
+
+// qpBlockedChains renders the Blocked section: the dependency cascades
+// the sweep parked out of the queue, grouped under the card that
+// unblocks them. The chain head is the root (the failed / skipped /
+// missing dep at the head of the cascade) with its live status; the
+// rows below it are the parked jobs it holds, nearest the root first.
+function qpBlockedHint(c) {
+  if (c.root_status === 'failed' || c.root_status === 'skipped') return 'requeue the root to unpark the chain';
+  if (c.root_status === 'missing') return 'root missing from the store &mdash; chain orphaned';
+  return '';
+}
+
+function qpBlockedChains(blocked) {
+  var total = 0;
+  for (var i = 0; i < blocked.length; i++) total += (blocked[i].jobs || []).length;
+  var html = '<div class="qp-sec qp-blocked"><div class="qp-head">&#9940; Blocked'
+    + ' <span class="qp-count">(' + total + ')</span></div>';
+  if (!blocked.length) {
+    return html + '<div class="qp-empty">Nothing is blocked &mdash; no dep cascades in the queue.</div></div>';
+  }
+  html += '<div class="qp-hint">Parked behind a broken dependency &mdash; each chain runs from the card that unblocks it.</div>';
+  for (var i = 0; i < blocked.length; i++) {
+    var c = blocked[i];
+    var jobs = c.jobs || [];
+    var title = c.root_title || c.root;
+    html += '<div class="qp-row qp-chain-head">'
+      + '<span class="qp-chip qp-root-status">' + qEsc(c.root_status) + '</span>'
+      + '<span class="qp-id">' + qEsc(c.root) + '</span>'
+      + '<span class="qp-title" title="' + qEsc(title) + '">' + qEsc(title) + '</span>'
+      + '<span class="qp-meta"><span class="qp-reason">unblocks ' + jobs.length + '</span>'
+      + (qpBlockedHint(c) ? ' &middot; ' + qpBlockedHint(c) : '')
+      + ' &middot; <a href="/jobs/' + qEsc(c.root) + '">Log</a></span>'
+      + '</div>';
+    for (var k = 0; k < jobs.length; k++) {
+      var j = jobs[k];
+      html += '<div class="qp-row qp-chain-job">'
+        + '<span class="qp-id">' + qEsc(j.id) + '</span>'
+        + '<span class="qp-title" title="' + qEsc(j.title) + '">' + qEsc(j.title) + '</span>'
+        + '<span class="qp-meta">after ' + qEsc(j.blocked_by || '?')
+        + ' &middot; <a href="/jobs/' + qEsc(j.id) + '">Log</a></span>'
+        + '</div>';
+    }
+  }
+  return html + '</div>';
 }
 
 function qJobCard(j, draggable) {
@@ -1021,4 +1101,55 @@ setInterval(function () { if (!qDragged && !qBusy && !qEditing) qLoad(false); },
 {{ else }}
 <div class="empty-state">No plans uploaded yet.</div>
 {{ end }}
+{{end}}
+
+{{define "local-throughput-section"}}
+<!-- Local throughput (card lw-5): the last 24 h of local (brain) rounds and
+     the 1-worker vs 2-worker comparison that decides whether the second
+     worker is worth it. Read-only; refreshed on a timer. The worker count
+     itself is the Local workers switch above (it lives in the page shell so a
+     refresh cannot wipe a click). Tokens come from the engine's /metrics,
+     which only keeps recent requests, so an older round with no engine numbers
+     shows "-" rather than a fake zero (internal/throughput). -->
+<div class="section" id="local-throughput">
+  <div class="section-title">Local throughput</div>
+  <p class="subtitle">The last 24 h of local (brain) rounds: wall time, tokens, decode speed, the slot each leased and how many rounds overlapped it. <strong>1 worker vs 2 workers</strong> compares the median round speed when rounds ran alone against the combined speed when they shared the engine &mdash; the guard drops the count to 1 when two rounds together do no more work than one.</p>
+  {{ if .Note }}<p class="subtitle" style="color:var(--yellow)">{{ .Note }}</p>{{ end }}
+  <table class="tp-summary">
+    <thead><tr><th></th><th>Rounds</th><th>Median tok/s</th><th>Combined tok/s</th><th>Jobs/hour</th><th>Total wall</th></tr></thead>
+    <tbody>
+      <tr><td>1 worker</td><td>{{ .One.Rounds }}{{ if .One.Measured }} ({{ .One.Measured }} measured){{ end }}</td><td>{{ if .One.Measured }}{{ printf "%.0f" .One.MedianTokS }}{{ else }}-{{ end }}</td><td>-</td><td>{{ printf "%.1f" .One.JobsPerHour }}</td><td>{{ wallText .One.Wall }}</td></tr>
+      <tr><td>2 workers</td><td>{{ .Two.Rounds }}{{ if .Two.Measured }} ({{ .Two.Measured }} measured){{ end }}</td><td>{{ if .Two.Measured }}{{ printf "%.0f" .Two.MedianTokS }}{{ else }}-{{ end }}</td><td>{{ if .Two.Measured }}{{ printf "%.0f" .Two.CombinedTokS }}{{ else }}-{{ end }}</td><td>{{ printf "%.1f" .Two.JobsPerHour }}</td><td>{{ wallText .Two.Wall }}</td></tr>
+    </tbody>
+  </table>
+  <p class="subtitle">1-worker baseline: median {{ if gt .Baseline.Samples 0 }}{{ printf "%.0f" .Baseline.MedianTokS }} tok/s over {{ .Baseline.Samples }} round(s){{ else }}no measured rounds in the last 7 days{{ end }}.</p>
+  <div class="tp-cols">
+    <div>
+      <div class="tp-head">Hourly</div>
+      <table class="tp-table">
+        <thead><tr><th>Hour</th><th>Jobs</th><th>Tokens out</th><th>Parallel</th></tr></thead>
+        <tbody>
+        {{ range .Hours }}<tr><td>{{ .At.Format "15:04" }}</td><td>{{ .Jobs }}</td><td>{{ .OutputTokens }}</td><td>{{ if gt .Parallel 1 }}{{ .Parallel }}&times;{{ else }}&ndash;{{ end }}</td></tr>{{ end }}
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <div class="tp-head">Rounds</div>
+      <table class="tp-table">
+        <thead><tr><th>Job</th><th>Wall</th><th>Tokens out</th><th>tok/s</th><th>Slot</th><th>&times;</th></tr></thead>
+        <tbody>
+        {{ range .Rounds }}<tr>
+          <td><a href="/jobs/{{ .ID }}" title="{{ .Title }}">{{ .ID }}</a></td>
+          <td>{{ wallText .Wall }}</td>
+          <td>{{ if .EngineOK }}{{ .OutputTokens }}{{ else }}-{{ end }}</td>
+          <td>{{ if .EngineOK }}{{ printf "%.0f" .TokS }}{{ else }}-{{ end }}</td>
+          <td>{{ if .Slot }}{{ .Slot }}{{ else }}-{{ end }}</td>
+          <td>{{ if gt .Concurrency 1 }}{{ .Concurrency }}{{ else }}1{{ end }}</td>
+        </tr>{{ end }}
+        </tbody>
+      </table>
+      {{ if not .Rounds }}<div class="empty-state">No local rounds finished in the last 24 h.</div>{{ end }}
+    </div>
+  </div>
+</div>
 {{end}}

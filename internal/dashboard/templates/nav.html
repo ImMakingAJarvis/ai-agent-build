@@ -1,7 +1,7 @@
 {{- /* Shared top navigation strip, included at the top of <body> on every
-     full page (index, kanban, kafka, logs, benchmarks, map, secrets,
-     improvements, job log). One nav, same links everywhere, so every page
-     is one click from every other; the active link is marked by the small
+     full page (index, kanban, kafka, logs, benchmarks, map, secrets, users,
+     improvements, notes, notesfile, errors, job log). One nav, same links
+     everywhere, so every page is one click from every other; the active link is marked by the small
      script below (exact path match — detail pages keep no active link).
      Self-contained styling: every dashboard page uses the same dark
      GitHub-style palette, but each declares its own CSS variables, so the
@@ -38,11 +38,13 @@
   <a href="/logs">Logs</a>
   <a href="/benchmarks">Benchmarks</a>
   <a href="/map">Map</a>
+  <a href="{{metricsURL}}" target="_blank" rel="noopener" title="Grafana — GPU / CPU / memory / model metrics (opens in a new tab)">Metrics</a>
   <a href="/secrets">Secrets</a>
   <a href="/users">Users</a>
   <a href="/improvements">Improvements</a>
   <a href="/notes">Notes</a>
   <a href="/errors">Errors</a>
+  <a href="/failed">Failed</a>
   <a href="/kafka">Kafka</a>
   <a href="/settings">Settings</a>
 </nav>

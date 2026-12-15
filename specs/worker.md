@@ -78,8 +78,11 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
   `ENGINE_AUTH_FILE` (its Bearer key), `IGPU_URL`, `RABBITMQ_URL`,
   `WORKER_MODELS_FILE=/config/models.yaml`, `WORKER_PROMPTS_DIR`,
   `WORKER_REPO_ROOT`, `DASHBOARD_ADDR`; `env_file: agent.env`.
-- Mounts the repo's `config/`, `prompts/` and the repo itself read-only,
-  plus the brain key file at `/opt/strata-key/strata-api-key` (host
+- Mounts the **deploy tree's** `config/`, `prompts/` and the repo itself
+  read-only (`/home/agent/deploy/ai-agent-build` — the checkout
+  `jarvis-repo-refresh` keeps at origin/main; never the working
+  checkout, which sits on whatever branch a job left it on), plus the
+  brain key file at `/opt/strata-key/strata-api-key` (host
   `/var/lib/jarvis/engine`, ro).
 - The registry may also carry the optional M6.1 fields `load_seconds`,
   `capabilities`, `arch`, `kv_type`, `tool_protocol` and `start`/`stop`;
@@ -112,6 +115,8 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
 
     docker logs --tail 20 jarvis-worker
     enqueue --type=fix --id=check-$(date +%s) --prompt="Say ok"   # then watch the log
+    # the plan_epic path (planner dispatch, resident check, stub delivery):
+    /tmp/plan-verify -job cmd/plan-verify/testdata/sample-job.json   # specs/plan-verify.md
     # consumer survival across a broker restart:
     rabbitmqctl -q list_queues name consumers  # (or management API) shows 1
     # consumer on voice/fix/image/coding/background; after
@@ -134,4 +139,4 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
   triggers `Consumer.resubscribe` — Reconnect + declare/bind/qos/consume —
   backing off 5 s while the broker is down.
 
-- **Error queue (eq-3).** A text or plan job that fails is first retried once if the error is transient (401/403 from the local engine, 5xx, connection error): the worker polls the engine `/health` until 200 (max 5 min), then repeats the call. Only a second failure reports to `internal/errq` (source `worker`, redacted tail); a text job is acked and parked as an anchor entry until the fix lands. Needs the job store and `settings.json` under `~/.local/share/jarvis` (already mounted); with the queue disabled the old failure path is unchanged.
+- **Error queue (eq-3).** A text or plan job that fails is first retried once if the error is transient (401/403 from the local engine, 5xx, connection error — including a bare `EOF`/`use of closed network connection`, what net/http answers when a swap window stops the brain mid-call): the worker polls the engine `/health` until 200, then repeats the call. The wait is **15 min for the local engine** (`TransientWaitMaxLocal` — a swap window can hold the brain out that long; `jarvis-swap in` waits up to 15 min for it) and **5 min for a cloud engine** (`TransientWaitMax`); a window longer than the bound still fails the job, which is requeueable. Only a second failure reports to `internal/errq` (source `worker`, redacted tail); a text job is acked and parked as an anchor entry until the fix lands. Needs the job store and `settings.json` under `~/.local/share/jarvis` (already mounted); with the queue disabled the old failure path is unchanged.

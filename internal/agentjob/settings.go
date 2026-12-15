@@ -52,22 +52,29 @@ func (s *Store) SetSetting(name, value string) error {
 	return writeJSON(s.settingPath(name), value)
 }
 
+// DefaultCloudWorkers is the cloud-lane worker count when none is set, or
+// the setting is unreadable. It is 1 on purpose: every cloud worker is a
+// paid sonnet/opus round, and on 2026-12-13 three parallel workers ran one
+// opus job at once (~$50). More workers is an explicit owner choice
+// (`jarvis-jobs workers N`, the dashboard), never a fallback.
+const DefaultCloudWorkers = 1
+
 // CloudWorkers returns the number of parallel cloud-lane workers (1..6).
-// A missing or invalid file falls back to 3 (the default) so a bad file
-// can never wedge the lane.
+// A missing or invalid file falls back to DefaultCloudWorkers (1) so a bad
+// file can never wedge the lane — nor widen it.
 func (s *Store) CloudWorkers() (int, error) {
 	v, err := s.GetSetting(settingCloudWorkers)
 	if err != nil {
 		// Unreadable or corrupt: fall back to the default, so a bad file
 		// can never wedge the lane.
-		return 3, nil
+		return DefaultCloudWorkers, nil
 	}
 	if v == "" {
-		return 3, nil
+		return DefaultCloudWorkers, nil
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 1 || n > 6 {
-		return 3, nil // invalid: fall back to default
+		return DefaultCloudWorkers, nil // invalid: fall back to default
 	}
 	return n, nil
 }
@@ -78,4 +85,62 @@ func (s *Store) SetCloudWorkers(n int) error {
 		return fmt.Errorf("agentjob: cloud_workers must be 1..6, got %d", n)
 	}
 	return s.SetSetting(settingCloudWorkers, strconv.Itoa(n))
+}
+
+// settingLocalWorkers is how many local (brain) rounds run at once
+// (card lw-4, docs/agent-lanes.md step 3). The default is 1 — Nathan,
+// 2026-12-12: "I'd rather do one thing fast than two things slow" — and
+// lw-6 sets the default from the 1-vs-2 measurements. Only the owner
+// raises it: the auto guard (lw-5) puts it back to 1 and never above.
+const settingLocalWorkers = "local_workers"
+
+// LocalWorkersHardMax is the ceiling when the build-slot count is unknown
+// (resourced down and no runtime config): a file that says more than the
+// engine has slots is clamped on read, so the setting can never promise
+// rounds the engine cannot run.
+const LocalWorkersHardMax = 8
+
+// LocalWorkers returns how many local rounds may run at once, clamped to
+// 1..maxSlots. maxSlots <= 0 means the build-slot count is unknown; the
+// value is then clamped to LocalWorkersHardMax instead. A missing, empty
+// or unreadable file falls back to DefaultLocalWorkers, so a bad file can
+// never wedge the lane.
+func (s *Store) LocalWorkers(maxSlots int) (int, error) {
+	max := maxSlots
+	if max < 1 {
+		max = LocalWorkersHardMax
+	}
+	v, err := s.GetSetting(settingLocalWorkers)
+	if err != nil || v == "" {
+		return DefaultLocalWorkers, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return DefaultLocalWorkers, nil
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > max {
+		n = max
+	}
+	return n, nil
+}
+
+// DefaultLocalWorkers is the worker count when nothing is set.
+const DefaultLocalWorkers = 1
+
+// SetLocalWorkers persists the local worker count, clamped to
+// 1..maxSlots. Lowering it never stops a running round — the dispatcher
+// simply hands out nothing new until the count is under the cap (the
+// rounds in flight keep their leases).
+func (s *Store) SetLocalWorkers(n, maxSlots int) error {
+	max := maxSlots
+	if max < 1 {
+		max = LocalWorkersHardMax
+	}
+	if n < 1 || n > max {
+		return fmt.Errorf("agentjob: local_workers must be 1..%d, got %d", max, n)
+	}
+	return s.SetSetting(settingLocalWorkers, strconv.Itoa(n))
 }

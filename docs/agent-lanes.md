@@ -55,7 +55,7 @@ Opt-in with `AGENT_LANES=split` in `agent.env`:
     (`~/.config/jarvis/lanes/cloud/`), and its own checkout (`~/ai-agent-build-cloud`,
     detached at `origin/main`; leftovers are stashed, never deleted).
   - Since the parallel-queue plan (pq-1, 2026-12-12) it runs up to
-    `cloud_workers` workers (default 3, range 1..6, `jarvis-jobs workers
+    `cloud_workers` workers (default 1, range 1..6, `jarvis-jobs workers
     --lane cloud [N]`): one loop per index, each with its own worktree
     (`~/ai-agent-build-cloud-<n>`), NoBrakes marker
     (`nobrakes:running:cloud:<n>`) and signal dir (`lanes/cloud-<n>/`).

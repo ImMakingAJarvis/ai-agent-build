@@ -33,8 +33,13 @@ import (
 // machineEngine is one loaded-model card: what is running where.
 type machineEngine struct {
 	Name  string `json:"name"`
-	State string `json:"state"` // up | down | idle | swapped
+	State string `json:"state"` // up | down | idle | swapped | closed | warn
 	Model string `json:"model,omitempty"`
+	// Label is the card's bottom caption. It used to be the literal
+	// "loaded model" on every card, which read as a claim on the idle and
+	// down ones too ("Art (4090) / idle / loaded model"); each state now
+	// says what it is.
+	Label string `json:"label,omitempty"`
 }
 
 // machineVRAM is the 4090's video memory and power from the nvidia
@@ -119,16 +124,34 @@ type machineCapDepth struct {
 	Depth int    `json:"depth"`
 }
 
-// machineWaiting is a brain job in the waiting status: what it waits on
-// (the continuation's correlation ids), how long, and the note its
-// round left.
+// machineWaiting is a job in the waiting status: what it waits on (the
+// continuation's correlation ids), how long it has been waiting, and the
+// note its round left.
+//
+// Every waiting job shows here, whatever driver parked it: the band is
+// where a round leaves work it cannot finish itself, and an operator
+// scanning the dashboard needs to see the whole band, not just the brain
+// slice of it. Driver and Reason say whose wait it is and what it is
+// blocked on.
 type machineWaiting struct {
-	ID            string   `json:"id"`
-	Title         string   `json:"title,omitempty"`
-	WaitOn        []string `json:"wait_on"`
-	WaitNote      string   `json:"wait_note,omitempty"`
-	WaitAge       string   `json:"wait_age"`
-	WaitRemaining string   `json:"wait_remaining,omitempty"`
+	ID     string   `json:"id"`
+	Title  string   `json:"title,omitempty"`
+	Driver string   `json:"driver,omitempty"`
+	Reason string   `json:"reason,omitempty"` // State.WaitReason: child, approval, operation, model, user
+	WaitOn []string `json:"wait_on"`
+	// WaitAge is how long the job has waited. AgeApprox marks a figure that
+	// is not the park time but the claim time of the round that parked it
+	// (rendered with a leading "~") — see waitAgeOf.
+	WaitAge       string `json:"wait_age"`
+	AgeApprox     bool   `json:"age_approx,omitempty"`
+	WaitRemaining string `json:"wait_remaining,omitempty"`
+	// Stale marks a wait older than waitStaleAfter: parked longer than two
+	// days on something that has not moved.
+	Stale    bool   `json:"stale,omitempty"`
+	WaitNote string `json:"wait_note,omitempty"`
+	// Overflow is the "… and N more" row that ends a capped band; it carries
+	// no wait data of its own.
+	Overflow bool `json:"overflow,omitempty"`
 }
 
 // MachineState is the body of the machine section (GET /html/machine).
@@ -189,6 +212,24 @@ func engineState(up, windowOpen bool) string {
 		return "swapped"
 	}
 	return "down"
+}
+
+// engineLabel is the caption under a card's state. The panel used to print
+// "loaded model" on every card, which was a false claim on the idle, swapped
+// and down ones; each state now says what it actually is.
+func engineLabel(state string) string {
+	switch state {
+	case "up":
+		return "loaded model"
+	case "swapped":
+		return "swapped out for the window"
+	case "closed":
+		return "idle by design — starts only in a window"
+	case "idle":
+		return "not loaded — idle outside a window"
+	default:
+		return "not running"
+	}
 }
 
 // modelDisplayName turns a /v1/models name into a card label: llama.cpp
@@ -310,17 +351,26 @@ func parseSwapLog(path string) string {
 // counts as open: it was written early by `out`, and a truncated read
 // should read "window", not "brain down".
 func swapWindowState(path string) (open bool, detail string) {
+	open, detail, _ = readSwapWindow(path)
+	return open, detail
+}
+
+// readSwapWindow is swapWindowState plus the capabilities the window
+// serves, which the voice-call card needs (a window open for a photo batch
+// is not a voice window).
+func readSwapWindow(path string) (open bool, detail string, forList []string) {
 	b, err := os.ReadFile(path)
 	if err != nil || len(bytes.TrimSpace(b)) == 0 {
-		return false, ""
+		return false, "", nil
 	}
 	var st struct {
 		For      []string `json:"for"`
 		OpenedAt string   `json:"opened_at"`
 	}
 	if err := json.Unmarshal(b, &st); err != nil {
-		return true, ""
+		return true, "", nil
 	}
+	forList = st.For
 	if t, err := time.Parse(time.RFC3339, st.OpenedAt); err == nil {
 		// opened_at is a UTC instant written by the controller (date -u).
 		// Label it — this degraded-path string has no data-at hook, and an
@@ -333,7 +383,7 @@ func swapWindowState(path string) (open bool, detail string) {
 		}
 		detail += "for " + strings.Join(st.For, ", ")
 	}
-	return true, detail
+	return true, detail, forList
 }
 
 // holdCounts sums the ready/running/failed jobs by kind; photo-tagged ready
@@ -449,6 +499,94 @@ func (s *Server) probeEngine(base string) (up bool, model string) {
 		return true, modelDisplayName(out.Data[0].ID)
 	}
 	return false, ""
+}
+
+// machineVoiceEndpoint is one voice-call engine the Machine panel probes.
+// The three are alternatives — VOICE_CALL_ENGINE picks one per call — but
+// the panel reports which one actually answered rather than guessing from
+// the env, so a leftover engine cannot masquerade as the configured one.
+type machineVoiceEndpoint struct {
+	Name string // as shown on the card
+	URL  string // readiness URL, per the engine's own spec
+}
+
+// machineVoice is the voice-call card. The call engines (moshi, the 27B
+// call engine, VoiceChat) are compose profile "voice": they never start
+// with `docker compose up -d`, only inside a voice window
+// (docs/voice-call.md). So "closed" is their normal idle state — and the
+// panel used to hide them entirely, which read two ways wrong: during a
+// voice window the engine holding ~16 GB of the 4090 was invisible while
+// the brain sat there "swapped out", and idle there was nothing saying the
+// voice path is armed-but-closed rather than broken.
+type machineVoice struct {
+	Up     bool   `json:"up"`
+	Engine string `json:"engine,omitempty"` // the engine that answered
+}
+
+// voiceEndpoints are the three call engines and their readiness URLs, the
+// same probes jarvis-swap status uses (scripts/jarvis-swap cmd_status).
+func (s *Server) voiceEndpoints() []machineVoiceEndpoint {
+	return []machineVoiceEndpoint{
+		{Name: "moshi", URL: s.voiceMoshiURL + "/"},
+		{Name: "call engine", URL: s.voiceEngineURL + "/health"},
+		{Name: "VoiceChat", URL: s.voiceChatURL + voiceChatHealthPath},
+	}
+}
+
+// voiceChatHealthPath is VoiceChat's readiness endpoint (specs/voicechat.md);
+// it has no plain "/" readiness like moshi.
+const voiceChatHealthPath = "/v1/realtime/health"
+
+// probeVoice asks the call engines. moshi has no /health — a 2xx on "/"
+// after load is its readiness signal (specs/moshi.md).
+func (s *Server) probeVoice() *machineVoice {
+	for _, ep := range s.voiceEndpoints() {
+		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.URL, nil)
+		if err == nil {
+			if resp, err := s.httpClient.Do(req); err == nil {
+				resp.Body.Close()
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					cancel()
+					return &machineVoice{Up: true, Engine: ep.Name}
+				}
+			}
+		}
+		cancel()
+	}
+	return &machineVoice{}
+}
+
+// voiceCardState turns the probe plus the window into the card's three
+// honest readings: an engine up (a voice window is running), nothing up
+// with no window (the expected idle — profile "voice", never auto-started)
+// and nothing up while a window that asked for voice is open (the one case
+// worth being loud about).
+func voiceCardState(v *machineVoice, windowFor []string) machineEngine {
+	if v != nil && v.Up {
+		return machineEngine{
+			Name:  "Voice call",
+			State: "up",
+			Model: v.Engine,
+			Label: "call engine on the 4090 — brain is out for it",
+		}
+	}
+	for _, f := range windowFor {
+		if f == "voice" {
+			return machineEngine{
+				Name:  "Voice call",
+				State: "warn",
+				Model: "not up",
+				Label: "a voice window is open but no call engine answered",
+			}
+		}
+	}
+	return machineEngine{
+		Name:  "Voice call",
+		State: "closed",
+		Model: "closed",
+		Label: "idle by design — compose profile \"voice\", starts only in a call window",
+	}
 }
 
 // probeArt asks the art service's /health; it is only up in a photo window.
@@ -588,32 +726,113 @@ func shortDur(d time.Duration) string {
 	return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
 }
 
-// waitingBrainJobs picks the waiting (yielded) local jobs out of the
-// cached job list — the ones a window serves and the panel must show
-// waiting, with what each waits on.
+// waitStaleAfter is how long a job may sit in the waiting band before the
+// panel flags it. The band is where a round parks on work it cannot finish
+// itself — a capability result, an owner's answer, a child task, an
+// approval. A park older than this has not moved and needs a look; the
+// nudge/expiry rule that would act on it is a separate proposal.
+const waitStaleAfter = 48 * time.Hour
+
+// waitingPanelMax caps the band's rows so a large waiting band cannot push
+// the rest of the machine section off the page. The row past the cap is an
+// "… and N more" count, not a dropped job.
+const waitingPanelMax = 12
+
+// waitingBrainJobs lists every job in the waiting status out of the cached
+// job list, oldest wait first, with how long it has waited, what it waits
+// on and the deadline left. Every driver is included (see machineWaiting):
+// the loop driver's child/approval/operation waits are as stale-able as a
+// brain yield, and hiding them left the band invisible on the dashboard.
 func waitingBrainJobs(jobs []agentjob.Job, now time.Time) []machineWaiting {
-	var out []machineWaiting
+	type row struct {
+		w      machineWaiting
+		waited time.Duration // for the oldest-first sort
+		stale  bool
+	}
+	var rows []row
 	for _, j := range jobs {
-		if j.Status != agentjob.Waiting || (j.Driver != "" && j.Driver != "local") {
+		if j.Status != agentjob.Waiting {
 			continue
 		}
+		waited := waitDuration(j.WaitingSince, now)
+		if waited == 0 {
+			waited = waitDuration(j.ClaimedAt, now)
+		}
 		w := machineWaiting{
-			ID: j.ID, Title: j.Title, WaitOn: j.WaitOn, WaitNote: j.WaitNote,
-			WaitAge:       agentjob.WaitAge(j, now),
+			ID: j.ID, Title: j.Title, Driver: j.Driver, Reason: j.WaitReason,
+			WaitOn: j.WaitOn, WaitNote: j.WaitNote,
 			WaitRemaining: agentjob.WaitRemaining(j, now),
 		}
-		if w.WaitAge == "?" {
-			// The store carries no WaitingSince for this job (parked before
-			// the field existed, or by a path that does not set it): drop the
-			// placeholder and let the row's deadline carry the timing.
-			w.WaitAge = ""
-		}
+		w.WaitAge, w.AgeApprox = waitAgeOf(j, now)
+		w.Stale = waited >= waitStaleAfter
 		if len(w.WaitOn) == 0 {
 			w.WaitOn = []string{"—"}
 		}
-		out = append(out, w)
+		rows = append(rows, row{w: w, waited: waited, stale: w.Stale})
+	}
+	// Oldest wait first, stale waits ahead of the rest at the same age: the
+	// point of the band is to show what has been stuck longest.
+	sort.SliceStable(rows, func(a, b int) bool {
+		if rows[a].stale != rows[b].stale {
+			return rows[a].stale
+		}
+		return rows[a].waited > rows[b].waited
+	})
+
+	out := make([]machineWaiting, 0, len(rows)+1)
+	for i, r := range rows {
+		if i == waitingPanelMax {
+			out = append(out, machineWaiting{
+				ID:       fmt.Sprintf("… and %d more waiting", len(rows)-waitingPanelMax),
+				Overflow: true,
+			})
+			break
+		}
+		out = append(out, r.w)
 	}
 	return out
+}
+
+// waitAgeOf renders how long a waiting job has been waiting, and whether
+// that figure is exact.
+//
+// State.WaitingSince is the park time and is exact. Not every park path
+// sets it — the loop driver's child/approval/operation waits do not, and
+// jobs parked before the field existed do not either — and a row with no
+// age is exactly the row an operator cannot judge ("has this been stuck
+// for an hour or a month?"). For those the claim time of the round that
+// parked it is the best figure available and is marked approximate with a
+// leading "~", so the row never overstates its precision. With neither,
+// the age is "?" and the row's deadline carries the timing.
+func waitAgeOf(j agentjob.Job, now time.Time) (age string, approx bool) {
+	if _, err := parseWaitTime(j.WaitingSince); err == nil {
+		return humanAge(j.WaitingSince, now), false
+	}
+	if _, err := parseWaitTime(j.ClaimedAt); err == nil {
+		return "~" + humanAge(j.ClaimedAt, now), true
+	}
+	return "?", false
+}
+
+// parseWaitTime parses one of the job's RFC3339 timestamps.
+func parseWaitTime(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, fmt.Errorf("agentjob: empty timestamp")
+	}
+	return time.Parse(time.RFC3339, s)
+}
+
+// waitDuration is how long ago a timestamp was, or 0 when it is empty,
+// unparseable or in the future.
+func waitDuration(since string, now time.Time) time.Duration {
+	t, err := parseWaitTime(since)
+	if err != nil {
+		return 0
+	}
+	if d := now.Sub(t); d > 0 {
+		return d
+	}
+	return 0
 }
 
 // parseMemInfoKB pulls MemTotal and MemAvailable (kB) out of /proc/meminfo.
@@ -700,11 +919,13 @@ func (s *Server) gatherMachine() MachineState {
 	var brainUp, igpuUp, artUp bool
 	var brainModel, igpuModel, artModel string
 	var rsProbe *resourcedProbe
+	var voiceUp *machineVoice
 	var wg sync.WaitGroup
-	wg.Add(7)
+	wg.Add(8)
 	go func() { defer wg.Done(); brainUp, brainModel = s.probeEngine(s.engineURL) }()
 	go func() { defer wg.Done(); igpuUp, igpuModel = s.probeEngine(s.igpuURL) }()
 	go func() { defer wg.Done(); artUp, artModel = s.probeArt() }()
+	go func() { defer wg.Done(); voiceUp = s.probeVoice() }()
 	go func() { defer wg.Done(); st.VRAM = s.probeVRAM() }()
 	go func() { defer wg.Done(); st.Measured = s.probeMeasured() }()
 	go func() { defer wg.Done(); rsProbe = s.probeResourced() }()
@@ -714,7 +935,7 @@ func (s *Server) gatherMachine() MachineState {
 	// The window is open when jarvis-swap's state file exists; art being up
 	// with no state file is the closing edge (file removed, art still
 	// loading out).
-	windowOpen, windowDetail := swapWindowState(s.windowPath)
+	windowOpen, windowDetail, windowFor := readSwapWindow(s.windowPath)
 	if !windowOpen && artUp {
 		windowOpen = true
 	}
@@ -725,6 +946,9 @@ func (s *Server) gatherMachine() MachineState {
 		st.Leases = rsProbe.Leases
 		st.CapDepths = rsProbe.CapDepths
 		windowOpen = windowOpen || rsProbe.Window.Open
+		if len(rsProbe.Window.For) > 0 {
+			windowFor = rsProbe.Window.For
+		}
 		if rsProbe.Window.Open {
 			d := "for " + strings.Join(rsProbe.Window.For, ", ")
 			if rsProbe.Window.Reason != "" {
@@ -741,11 +965,16 @@ func (s *Server) gatherMachine() MachineState {
 		{Name: "Brain (4090)", State: engineState(brainUp, windowOpen), Model: brainModel},
 		{Name: "iGPU helper", State: engineState(igpuUp, false), Model: igpuModel},
 	}
+	for i := range st.Engines {
+		st.Engines[i].Label = engineLabel(st.Engines[i].State)
+	}
 	if artUp {
 		st.Engines = append(st.Engines, machineEngine{Name: "Art (4090)", State: "up", Model: artModel})
 	} else {
 		st.Engines = append(st.Engines, machineEngine{Name: "Art (4090)", State: "idle"})
 	}
+	st.Engines[len(st.Engines)-1].Label = engineLabel(st.Engines[len(st.Engines)-1].State)
+	st.Engines = append(st.Engines, voiceCardState(voiceUp, windowFor))
 
 	jobs := s.getCachedJobData().agentJobs
 	st.Hold = holdCounts(jobs)
