@@ -22,7 +22,8 @@ them to the RabbitMQ "events" topic exchange with routing key
 `github.<event_type>`. Downstream consumers filter for what they need:
 `repo-refresh-listener` watches `github.pull_request` with `action=closed`
 and `merged=true` to trigger `jarvis-repo-refresh` when a PR merges into
-main, replacing the unconditional 5-minute timer.
+main early. That is optional: the 5-minute `jarvis-repo-refresh.timer`
+is the deploy cadence and batches merges (see `specs/repo-refresh-listener.md`).
 
 The bridge is fire-and-forget: it publishes the event and returns; a broker
 outage is logged but does not block the webhook response (GitHub retries).

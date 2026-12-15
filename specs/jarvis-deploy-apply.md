@@ -12,8 +12,8 @@ ports: []
 health: ""
 docs: []
 depends_on:
-  - to: repo-refresh-listener
-    why: "jarvis-repo-refresh, which the listener triggers on a merge, calls it with the old and new commit"
+  - to: jarvis-repo-refresh
+    why: "jarvis-repo-refresh (the 5-minute timer) calls it with the old and new commit of the deploy tree"
 ---
 
 ## Purpose

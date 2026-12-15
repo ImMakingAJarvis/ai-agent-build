@@ -27,6 +27,11 @@ only from there, and hands the old..new range to `jarvis-deploy-apply`
 (BOX-16) when it is installed. Plan: `docs/shared-mainline-workers.md` §1
 (job J2); the store itself is spec'd in `specs/jarvis-worktree.md` (J1).
 
+This timer is the deploy cadence (Nathan, 2026-12-14): one run deploys
+everything merged since the last run, so a burst of merges is built and
+restarted once. `repo-refresh-listener` can trigger a run early on a merge
+event, but it is optional and currently receives no events.
+
 ## Interfaces
 
 - `jarvis-repo-refresh.timer` — `OnBootSec=2min`, `OnUnitActiveSec=5min`,
