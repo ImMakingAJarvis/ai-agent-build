@@ -296,4 +296,11 @@ func TestResourcesPage(t *testing.T) {
 	if !strings.Contains(body, "/api/resources") {
 		t.Error("page never fetches /api/resources")
 	}
+	// uix-8: the clickable owners legend and its hash-persisted filter.
+	if !strings.Contains(body, `id="res-owners"`) {
+		t.Error("page lacks the owners legend container")
+	}
+	if !strings.Contains(body, "owner=") {
+		t.Error("page lacks the #owner= hash filter")
+	}
 }
