@@ -24,6 +24,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/power"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	jobrunner "github.com/ImMakingAJarvis/ai-agent-build/internal/runner"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
@@ -606,6 +607,12 @@ func (r *Runner) Prompt(j Job, driver, note string) string {
 	if msgs, err := inbox.Drain(); err == nil && strings.TrimSpace(msgs) != "" {
 		fmt.Fprintf(&b, "\n\nMessages from me sent while the agent was idle (they take priority):\n%s\n", msgs)
 	}
+	// The job-notes spec (pgq-28): every round's closing instructions end
+	// with the job-notes.md requirement, so the round that did the work
+	// writes what a future round needs before its context dies. finish()
+	// stores the file (or the result text when none was written) under the
+	// job.
+	b.WriteString("\n\n" + jobrunner.JobNotesSpec)
 	return b.String()
 }
 
@@ -1202,6 +1209,21 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	// With stream-json the tail of out is a result event; keep summaries
 	// human-readable by showing the agent's final answer instead.
 	r.Store.WriteFile(id, "output.txt", []byte(Summary(streamResultText(out))+"\n"))
+
+	// Job notes (pgq-28): the round's job-notes.md — or, when it wrote
+	// none, its final result text capped at 200 lines — stored under the
+	// job. Read from the round's working directory (the per-job worktree
+	// when trees are on, the inherited cwd otherwise), before the tree is
+	// released at the end of this function. A long note is truncated, a
+	// missing one falls back; neither fails the round — a store failure is
+	// logged and the round settles normally.
+	notesDir := treeDir
+	if notesDir == "" {
+		notesDir, _ = os.Getwd()
+	}
+	if err := jobrunner.SaveRoundNotes(r.Store, id, notesDir, streamResultText(out), log.Printf); err != nil {
+		log.Printf("agentjob: %s: job notes: %v", id, err)
+	}
 
 	// Local job cost: sampled energy at the configured $/kWh rate.
 	if kwh := power.Kwh(wh); kwh > 0 {
