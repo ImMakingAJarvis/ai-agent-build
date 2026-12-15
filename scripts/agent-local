@@ -65,9 +65,11 @@ if [[ -r /var/lib/jarvis/engine/strata-api-key ]]; then
 else
   export ANTHROPIC_AUTH_TOKEN=ollama
 fi
-# Match live jarvis-engine --max-context 262144 (256k). Override with LOCAL_CONTEXT_TOKENS / LOCAL_OUTPUT_TOKENS.
-# Output defaults to the model's hard limit (Qwen3.8 32768): one response must
-# never be able to push a hot window past --ctx-size on its own.
+# Match the live brain's /health max_context 262144 (256k). Override with
+# LOCAL_CONTEXT_TOKENS / LOCAL_OUTPUT_TOKENS.
+# Output defaults to 32768 as an overflow guard, not the model's hard limit
+# (qwen4-35b-a3b allows 262136): one response must never be able to push a
+# hot window past --max-context on its own.
 export CLAUDE_CODE_MAX_CONTEXT_TOKENS="${LOCAL_CONTEXT_TOKENS:-262144}"
 export CLAUDE_CODE_MAX_OUTPUT_TOKENS="${LOCAL_OUTPUT_TOKENS:-${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-32768}}"
 export CLAUDE_CODE_AUTO_COMPACT_WINDOW="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-${LOCAL_CONTEXT_TOKENS:-262144}}"

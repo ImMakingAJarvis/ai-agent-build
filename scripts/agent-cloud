@@ -144,7 +144,7 @@ worker_loop() {
     if [[ -f "$CONF/no-cloud" ]]; then idle "paid drivers are off ($CONF/no-cloud)" 60; continue; fi
     if [[ "$(jarvis-jobs fullauto 2>/dev/null || echo off)" != on ]]; then idle "full auto is off" 60; continue; fi
 
-    local next job_id job_title d
+    local next job_id job_title d driver_reason driver_spec routing
     # Doorbell dispatch (card agent-run-doorbells): `next -wait` drains
     # the store first — a cloud job ready right now is handed out before
     # this worker subscribes — then parks on the cloud lane's doorbells
@@ -157,8 +157,27 @@ worker_loop() {
     # the idle path below.
     next=$(jarvis-jobs next -wait -lane cloud 2>/dev/null) || { idle "no ready cloud job"; continue; }
     job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
-    d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p')
-    [[ "$d" =~ ^(haiku|sonnet|opus)$ ]] || d=sonnet
+    # The same resolver agent-run uses (internal/agentjob/driver.go). This
+    # loop used to read the spec off `jarvis-jobs show` and then force
+    # anything it did not recognise to sonnet — so a job the cloud lane should
+    # never have handed out ran on a paid model with no record of why
+    # (imp-20261214-adb1d2: 22 local-spec jobs ran on Sonnet). A job whose
+    # resolved driver is not a paid one goes back to the queue untouched.
+    if ! routing=$(jarvis-jobs driver "$job_id" 2>&1); then
+      log "worker $n: job $job_id — driver unresolved (${routing%%$'\n'*}); leaving it queued"
+      idle "driver unresolved for $job_id" 60
+      continue
+    fi
+    d=${routing%%$'\t'*}
+    local rest=${routing#*$'\t'}
+    driver_reason=${rest%%$'\t'*}
+    driver_spec=${rest#*$'\t'}
+    if [[ ! "$d" =~ ^(haiku|sonnet|opus|fable)$ ]]; then
+      log "worker $n: job $job_id resolves to driver '$d', not a cloud driver; returning it to the queue"
+      jarvis-jobs requeue "$job_id" >/dev/null 2>&1 || true
+      idle "job $job_id is not a cloud job" 5
+      continue
+    fi
 
     if ! prepare_checkout "$n"; then idle "worker $n could not prepare $wt" 60; continue; fi
     idle_note=""
@@ -169,7 +188,7 @@ worker_loop() {
     t0=$(date +%s)
 
     # Run the job with worker index recorded
-    (cd "$wt" && jarvis-jobs run "$job_id" -driver "$d" -round "cloud-$n-$t0" -lane cloud -worker "$n" -auto)
+    (cd "$wt" && jarvis-jobs run "$job_id" -driver "$d" -driver-spec "$driver_spec" -driver-reason "$driver_reason" -round "cloud-$n-$t0" -lane cloud -worker "$n" -auto)
     local status=$?
 
     if (( status == 3 )); then

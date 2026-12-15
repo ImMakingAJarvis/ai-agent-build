@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly transcript pruning (03:30)
+
+[Timer]
+OnCalendar=03:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

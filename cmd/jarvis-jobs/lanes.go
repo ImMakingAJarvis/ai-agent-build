@@ -27,8 +27,12 @@ func validLane(l string) bool { return l == "" || l == laneLocal || l == laneClo
 // cloud lane; everything that runs on this machine (local, igpu,
 // superagent, photo) on the local lane.
 func laneOf(driver string) string {
-	switch driver {
-	case "haiku", "sonnet", "opus":
+	// The paid drivers are the registry's location:cloud models
+	// (agentjob.IsCloudDriver). This used to be a hand-written list of
+	// three, so fable — a registry cloud executor since PR #363 — mapped to
+	// the local lane and its jobs waited for a consumer that would run them
+	// on the wrong model (imp-20261214-adb1d2).
+	if agentjob.IsCloudDriver(driver) {
 		return laneCloud
 	}
 	return laneLocal
