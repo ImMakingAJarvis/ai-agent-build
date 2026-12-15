@@ -21,6 +21,7 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/power"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
@@ -188,6 +189,25 @@ func IsPaidDriver(driver string) bool {
 		return true
 	}
 	return false
+}
+
+// RunSinkFor returns the run-ledger mirror for the store's backend mode
+// (plan-jobs-db): a jobdb.RunSink on the store's lazily-created pool when
+// the mode is dual, db or dbonly, and nil in files mode — files mode keeps
+// jobs.jsonl as the only ledger, with no pool and no database anywhere on
+// the round's path. A mode that wants the ledger but a pool that cannot be
+// opened returns the error with a nil sink: the caller logs it and runs
+// without the mirror. The ledger never fails a round — queue.History
+// treats a sink error the same way (log once, keep jobs.jsonl the ledger).
+func RunSinkFor(s *Store) (queue.RunSink, error) {
+	if s == nil || s.Mode() == ModeFiles {
+		return nil, nil
+	}
+	pool, err := PoolFor(s)
+	if err != nil {
+		return nil, err
+	}
+	return jobdb.NewRunSink(pool), nil
 }
 
 // ModelFor names the model a driver uses.

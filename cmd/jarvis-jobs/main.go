@@ -919,6 +919,16 @@ func runnerFor(store *agentjob.Store, lane string, worker int) *agentjob.Runner 
 	if err != nil {
 		die("history: %v", err)
 	}
+	// Run-ledger mirror (plan-jobs-db): in dual/db modes every round also
+	// writes a job_runs row while jobs.jsonl keeps being written; files
+	// mode gets a nil sink, so behaviour and performance are unchanged. A
+	// pool that cannot be opened costs the mirror only — a sink failure
+	// never fails a round.
+	if sink, serr := agentjob.RunSinkFor(store); serr != nil {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs: run ledger unavailable (mode %s): %v — jobs.jsonl only\n", store.Mode(), serr)
+	} else if sink != nil {
+		h.SetRunSink(sink)
+	}
 	r := &agentjob.Runner{Store: store, History: h, Lane: lane, Worker: worker,
 		Leases: &brainlease.Client{}}
 	// Error queue (eq-3): a failed round files a report and waits for its

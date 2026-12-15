@@ -184,6 +184,21 @@ func run() error {
 		return fmt.Errorf("job store: %w", err)
 	}
 
+	// Run-ledger mirror (plan-jobs-db): in dual/db modes every round the
+	// worker records also writes a job_runs row while jobs.jsonl keeps
+	// being written; files mode gets a nil sink, so behaviour and
+	// performance are unchanged. Installed before the consumer starts, so
+	// no round can be claimed without it. A sink failure never fails a
+	// job — queue.History logs it once and keeps going.
+	if sink, serr := agentjob.RunSinkFor(jobStore); serr != nil {
+		log.Printf("worker: run ledger unavailable (mode %s): %v — jobs.jsonl only", jobStore.Mode(), serr)
+	} else if sink != nil {
+		history.SetRunSink(sink)
+		log.Printf("worker: run ledger job_runs active (mode %s), jobs.jsonl still written", jobStore.Mode())
+	} else {
+		log.Printf("worker: run ledger off (mode files) — jobs.jsonl only")
+	}
+
 	errReporter := errq.NewReporter(jobStore)
 
 	// Plan worker (B2): plan_epic jobs are dispatched here to the planner
