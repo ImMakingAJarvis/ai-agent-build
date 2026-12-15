@@ -63,7 +63,22 @@ func (s *Store) Checkpoint(id string, cp Checkpoint) error {
 		return errInjected
 	}
 	cp.State.LoopSchema = LoopSchemaVersion
-	return s.SetStatus(id, cp.State)
+	// The state write goes through the seam (card pgq-8). The event is
+	// `checkpoint` only when the status changes; with no status change the
+	// kind derives as "" — no event, nothing for the ledger, and nothing
+	// written at all when the state bytes are the same too.
+	ev := Event{}
+	if job.Status != cp.State.Status {
+		ev.Kind = EventCheckpoint
+	}
+	if _, err := s.update(id, ev, func(j *Job) error {
+		j.State = cp.State
+		return nil
+	}); err != nil {
+		return err
+	}
+	_, err = s.SweepDeps() // SetStatus's dependency sweep, as before
+	return err
 }
 
 // RecoverLoop puts a job back on the rails after a crash mid-checkpoint
@@ -158,16 +173,47 @@ func (s *Store) RecoverLoop(id string) error {
 	}
 
 	// Only a running or waiting job needs putting back; in any other
-	// state the loop already left it where it belongs.
+	// state the loop already left it where it belongs. The decision runs
+	// twice: once on the pre-read job (to choose the event — `checkpoint`
+	// only when the status changes) and again inside fn, against the job as
+	// it reads it under the lock. A decision that changes nothing is
+	// ErrNoChange: no write, no event, no ledger entry.
+	unanswered := len(calls) > answered
 	j, err := s.Get(id)
 	if err != nil {
 		return err
 	}
-	if j.Status != Running && j.Status != Waiting {
+	ev := Event{}
+	if target, changed := loopRecoverTarget(&j, unanswered); changed && target.Status != j.Status {
+		ev.Kind = EventCheckpoint
+	}
+	if _, err := s.update(id, ev, func(j *Job) error {
+		target, changed := loopRecoverTarget(j, unanswered)
+		if !changed {
+			return ErrNoChange
+		}
+		j.State = target
 		return nil
+	}); err != nil {
+		return err
+	}
+	if _, changed := loopRecoverTarget(&j, unanswered); changed {
+		_, err = s.SweepDeps() // SetStatus's dependency sweep, as before
+	}
+	return err
+}
+
+// loopRecoverTarget decides where a job whose checkpoint crashed mid-write
+// should land: waiting on its unanswered tool calls when any remain, ready
+// when all are answered. changed is false when the job is not running or
+// waiting (the loop already left it where it belongs) or it already sits at
+// the target — nothing to write.
+func loopRecoverTarget(j *Job, unanswered bool) (State, bool) {
+	if j.Status != Running && j.Status != Waiting {
+		return j.State, false
 	}
 	target := j.State
-	if len(calls) > answered {
+	if unanswered {
 		target.Status = Waiting
 		target.WaitReason = WaitOperation
 	} else {
@@ -175,7 +221,7 @@ func (s *Store) RecoverLoop(id string) error {
 		target.WaitReason = ""
 	}
 	if target.Status == j.Status && target.WaitReason == j.WaitReason {
-		return nil // nothing changes
+		return j.State, false
 	}
-	return s.SetStatus(id, target)
+	return target, true
 }

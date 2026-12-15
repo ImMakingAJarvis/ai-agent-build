@@ -494,7 +494,7 @@ func (r *Runner) continuationBlock(j Job) string {
 	if r.Store == nil {
 		return ""
 	}
-	md, err := os.ReadFile(r.Store.ContinuationMDPath(j.ID))
+	md, err := r.Store.ReadFile(j.ID, "continuation.md")
 	if err != nil {
 		return ""
 	}
@@ -852,12 +852,29 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if j.HasTag(photo.Tag) {
 		return r.runPhoto(ctx, j)
 	}
-	j.Model = ModelFor(driver)
-	j.State.Model = j.Model
-	j.Status = Running
-	j.Lane = r.Lane
-	j.StartedAt = time.Now().UTC().Format(time.RFC3339)
-	r.Store.SetStatus(id, j.State)
+	// The start write goes through the seam (card pgq-8): a `started` event
+	// carries what this round needs to know about itself, and fn sets the
+	// fields on the job as it reads it under the lock. The error was always
+	// tolerated (the round runs even if the bookkeeping write fails), so the
+	// seam keeps that: log, carry on. SetStatus's dependency sweep stays.
+	model := ModelFor(driver)
+	j.Model = model // local copy: History.Start below records it
+	if nj, err := r.Store.update(id, Event{Kind: EventStarted, Detail: map[string]any{
+		"model": model, "lane": r.Lane, "worker": Actor(), "round": round,
+	}}, func(j *Job) error {
+		j.State.Model = model
+		j.Status = Running
+		j.Lane = r.Lane
+		j.StartedAt = time.Now().UTC().Format(time.RFC3339)
+		return nil
+	}); err != nil {
+		log.Printf("agentjob: %s: record start: %v", id, err)
+	} else {
+		j = nj // the round's local copy carries the started state (finish reads StartedAt)
+	}
+	if _, err := r.Store.SweepDeps(); err != nil {
+		log.Printf("agentjob: %s: sweep deps: %v", id, err)
+	}
 
 	// Sample GPU power for the whole run (nil disables it).
 	var stopPower func() float64
@@ -1017,7 +1034,11 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if stopPower != nil {
 		wh = stopPower()
 	}
-	return r.finish(j, rec, out, runErr, wh, treeDir)
+	exit := -1
+	if cmd.ProcessState != nil {
+		exit = cmd.ProcessState.ExitCode()
+	}
+	return r.finish(j, rec, out, runErr, wh, treeDir, exit)
 }
 
 // defaultPhotoCommand is the code executor for a photo job.
@@ -1034,12 +1055,26 @@ func defaultPhotoCommand(jobID string) *exec.Cmd {
 // the photo marker check — a done run without <id>.sent is a failure).
 func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	id := j.ID
-	j.Model = "jarvis-photo"
-	j.State.Model = j.Model
-	j.State.RanWith = "photo"
-	j.Status = Running
-	j.StartedAt = time.Now().UTC().Format(time.RFC3339)
-	r.Store.SetStatus(id, j.State)
+	// Start write through the seam (card pgq-8), as in Run: `started`
+	// event, fields set under the lock, error tolerated (the run goes on).
+	model := "jarvis-photo"
+	j.Model = model // local copy: History.Start below records it
+	if nj, err := r.Store.update(id, Event{Kind: EventStarted, Detail: map[string]any{
+		"model": model, "lane": r.Lane, "worker": Actor(), "round": j.State.Round,
+	}}, func(j *Job) error {
+		j.State.Model = model
+		j.State.RanWith = "photo"
+		j.Status = Running
+		j.StartedAt = time.Now().UTC().Format(time.RFC3339)
+		return nil
+	}); err != nil {
+		log.Printf("agentjob: %s: record start: %v", id, err)
+	} else {
+		j = nj
+	}
+	if _, err := r.Store.SweepDeps(); err != nil {
+		log.Printf("agentjob: %s: sweep deps: %v", id, err)
+	}
 
 	// Sample GPU power for the whole run (nil disables it).
 	var stopPower func() float64
@@ -1105,7 +1140,11 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	if stopPower != nil {
 		wh = stopPower()
 	}
-	return r.finish(j, rec, buf.String(), runErr, wh, "")
+	exit := -1
+	if cmd.ProcessState != nil {
+		exit = cmd.ProcessState.ExitCode()
+	}
+	return r.finish(j, rec, buf.String(), runErr, wh, "", exit)
 }
 
 // signalWatcher polls SignalFile, RestartSignalFile and StopSignalFile
@@ -1193,10 +1232,24 @@ func (r *Runner) Finish(id string, exitCode int, output string) (Job, error) {
 		runErr = fmt.Errorf("agent exited with status %d", exitCode)
 	}
 	wh, _ := power.LoadPersisted(r.Store.JobDir(id))
-	return r.finish(j, nil, output, runErr, wh, r.treePath(id))
+	return r.finish(j, nil, output, runErr, wh, r.treePath(id), exitCode)
 }
 
-func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, wh float64, treeDir string) (Job, error) {
+// truncateRunes caps s at n runes for the finish event's detail (the card's
+// summary ≤ 500 / error ≤ 2000 caps). Rune-safe: a multibyte character is
+// never split.
+func truncateRunes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, wh float64, treeDir string, exit int) (Job, error) {
 	id := j.ID
 	r.Store.WriteFile(id, "transcript.txt", []byte(out))
 	// With stream-json the tail of out is a result event; keep summaries
@@ -1204,8 +1257,10 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	r.Store.WriteFile(id, "output.txt", []byte(Summary(streamResultText(out))+"\n"))
 
 	// Local job cost: sampled energy at the configured $/kWh rate.
-	if kwh := power.Kwh(wh); kwh > 0 {
-		j.Kwh, j.PowerCost = kwh, power.Cost(wh, power.Rate())
+	kwh := power.Kwh(wh)
+	var powerCost float64
+	if kwh > 0 {
+		powerCost = power.Cost(wh, power.Rate())
 	}
 
 	pr := ""
@@ -1224,75 +1279,98 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	yielded := cur.Status == Waiting
 	// A round that yielded leaves its session id in continuation.json so a
 	// resume can re-attach it (plan tasks 16/18 — the EVB-18 experiment
-	// measures whether a re-attached session is worth it).
+	// measures whether a re-attached session is worth it). recordSessionID
+	// takes the job's flock itself, so it runs OUTSIDE the update fn below.
 	if yielded {
 		if sid := streamSessionID(out); sid != "" {
 			r.recordSessionID(id, sid)
 		}
 	}
-	now := time.Now().UTC()
-	if !yielded {
-		j.FinishedAt = now.Format(time.RFC3339)
-		if st, err := time.Parse(time.RFC3339, j.StartedAt); err == nil {
-			j.Duration = now.Sub(st).Round(time.Second).String()
-		}
-	}
-	j.PRURL, j.Summary, j.PID = pr, Summary(streamResultText(out)), 0
-	restarted := false
 	selfRequeued := r.Store.takeSelfRequeue(id)
-	switch {
-	case cur.Status == Paused:
-		j.Status = Paused
-	case cur.Status == Parked:
-		// Stop: the watcher already took the job out of the queue.
-		j.Status = Parked
-	case cur.Status == Ready && r.restartSig() != "":
-		// !restart: THIS round's watcher saw the restart signal and put the
-		// job back in the queue.
-		j.Status = Ready
-		restarted = true
-	case cur.Status == Ready && selfRequeued:
-		// The round requeued its own job (a hand-off to another driver,
-		// MarkSelfRequeue): it ends on purpose and the job stays ready.
-		j.Status = Ready
-	case cur.Status == Ready && yieldedSince(cur.WaitingSince, j.StartedAt):
-		// This round yielded (Store.Yield) and its results came in before
-		// the runner got here: Wake already put it back in the queue to
-		// resume with them. Leave it ready.
-		j.Status = Ready
-	// A job that reads ready here without this round's restart signal was
-	// reset by someone else mid-round (a recovery sweep, a stray requeue).
-	// It is NOT a restart: fall through and settle the round's real
-	// outcome. Reading it as one left the job queued and ran it again — on
-	// 2026-12-13 worker 1 re-ran fix-deploy-74643f6-4711440-1 the moment
-	// its 18-minute opus round ended.
-	case yielded:
-		// The round yielded (Store.Yield): it ended on purpose and the job
-		// stays waiting for its results — not done, not failed, and it has
-		// no FinishedAt (it is not finished).
-		j.Status = Waiting
-	case runErr != nil:
-		j.Status, j.Error = Failed, runErr.Error()
-	default:
-		j.Status, j.Error = Done, ""
+	restartSig := r.restartSig()
+	summary := Summary(streamResultText(out))
+
+	// The final write goes through the seam (card pgq-8): one `update` under
+	// the job lock settles the status and carries the round's outcome as the
+	// event — `finished` or `failed`, derived from the status change (an
+	// empty Kind). The watcher rule ("don't overwrite a status the watcher
+	// already changed") lives inside fn, against the job as fn reads it under
+	// the lock, so a pause/restart/yield landing mid-decision is honoured
+	// instead of raced.
+	detail := map[string]any{"pr_url": pr, "summary": truncateRunes(summary, 500), "exit": exit}
+	if runErr != nil {
+		detail["error"] = truncateRunes(runErr.Error(), 2000)
 	}
-	// Photo jobs: the code executor (jarvis-photo) exits 0 only when the
-	// image was generated AND delivered — and the marker is what makes that
-	// guarantee checkable after the fact. So a photo run that ends done
-	// without the delivery marker is a failure, not a done job: the image
-	// was never sent, and the job must stay re-queueable instead of being
-	// silently lost.
+	restarted := false
 	photoFailed := false
-	if j.Status == Done && j.HasTag(photo.Tag) {
-		if _, err := os.Stat(photo.SentPath(r.Store.Dir(), id)); err != nil {
-			j.Status, j.Error = Failed, "photo round ended but no delivery marker ("+
-				filepath.Base(photo.SentPath(r.Store.Dir(), id))+"): the image was not sent — re-queue to retry"
-			photoFailed = true
+	nj, err := r.Store.update(id, Event{Detail: detail}, func(j *Job) error {
+		if kwh > 0 {
+			j.Kwh, j.PowerCost = kwh, powerCost
 		}
+		if !yielded {
+			now := time.Now().UTC()
+			j.FinishedAt = now.Format(time.RFC3339)
+			if st, err := time.Parse(time.RFC3339, j.StartedAt); err == nil {
+				j.Duration = now.Sub(st).Round(time.Second).String()
+			}
+		}
+		j.PRURL, j.Summary, j.PID = pr, summary, 0
+		switch {
+		case j.Status == Paused:
+			j.Status = Paused
+		case j.Status == Parked:
+			// Stop: the watcher already took the job out of the queue.
+			j.Status = Parked
+		case j.Status == Ready && restartSig != "":
+			// !restart: THIS round's watcher saw the restart signal and put the
+			// job back in the queue.
+			j.Status = Ready
+			restarted = true
+		case j.Status == Ready && selfRequeued:
+			// The round requeued its own job (a hand-off to another driver,
+			// MarkSelfRequeue): it ends on purpose and the job stays ready.
+			j.Status = Ready
+		case j.Status == Ready && yieldedSince(j.WaitingSince, j.StartedAt):
+			// This round yielded (Store.Yield) and its results came in before
+			// the runner got here: Wake already put it back in the queue to
+			// resume with them. Leave it ready.
+			j.Status = Ready
+		// A job that reads ready here without this round's restart signal was
+		// reset by someone else mid-round (a recovery sweep, a stray requeue).
+		// It is NOT a restart: fall through and settle the round's real
+		// outcome. Reading it as one left the job queued and ran it again — on
+		// 2026-12-13 worker 1 re-ran fix-deploy-74643f6-4711440-1 the moment
+		// its 18-minute opus round ended.
+		case yielded:
+			// The round yielded (Store.Yield): it ended on purpose and the job
+			// stays waiting for its results — not done, not failed, and it has
+			// no FinishedAt (it is not finished).
+			j.Status = Waiting
+		case runErr != nil:
+			j.Status, j.Error = Failed, runErr.Error()
+		default:
+			j.Status, j.Error = Done, ""
+		}
+		// Photo jobs: the code executor (jarvis-photo) exits 0 only when the
+		// image was generated AND delivered — and the marker is what makes that
+		// guarantee checkable after the fact. So a photo run that ends done
+		// without the delivery marker is a failure, not a done job: the image
+		// was never sent, and the job must stay re-queueable instead of being
+		// silently lost.
+		if j.Status == Done && j.HasTag(photo.Tag) {
+			if _, err := os.Stat(photo.SentPath(r.Store.Dir(), id)); err != nil {
+				j.Status, j.Error = Failed, "photo round ended but no delivery marker ("+
+					filepath.Base(photo.SentPath(r.Store.Dir(), id))+"): the image was not sent — re-queue to retry"
+				photoFailed = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nj, err
 	}
-	if err := r.Store.SetStatus(id, j.State); err != nil {
-		return j, err
-	}
+	j = nj                     // the settled job: everything below reads the status fn decided
+	_, _ = r.Store.SweepDeps() // SetStatus's dependency sweep, as before
 	// Terminal statuses release the per-job worktree (J5): notes the round
 	// wrote inside the tree are copied back to the live checkout first, then
 	// the tree goes. Waiting/Paused/Parked/Ready keep it — the job may come

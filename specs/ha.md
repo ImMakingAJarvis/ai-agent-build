@@ -11,6 +11,8 @@ binaries: [cmd/jarvis-ha]
 ports: ["— (MQTT out)"]
 docs: [docs/system-frame.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "MQTT 1883 (the rabbitmq_mqtt plugin) and queue depths"
   - to: engine

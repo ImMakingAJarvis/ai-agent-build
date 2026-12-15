@@ -10,6 +10,8 @@ binaries: [cmd/review-worker, cmd/review-sweep, cmd/rev-seed]
 ports: ["— (no listener)"]
 docs: [docs/pr-review-build-plan.md, docs/event-driven.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "consumes review.<model>; sweep publishes review and author jobs"
   - to: anthropic-api

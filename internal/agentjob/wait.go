@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 )
 
@@ -56,22 +55,18 @@ func (s *Store) Yield(id string, waitOn []string, waitUntil time.Time, note stri
 	if waitUntil.IsZero() || !waitUntil.After(time.Now()) {
 		return fmt.Errorf("agentjob: job %s needs a future wait deadline (every waiting job has one)", id)
 	}
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if j.Status != Running {
-		return fmt.Errorf("agentjob: job %s is %s, not running", id, j.Status)
-	}
-	j.WaitOn = waitOn
-	j.WaitUntil = &waitUntil
-	if err := writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec); err != nil {
-		return err
-	}
-	j.Status = Waiting
-	j.WaitingSince = time.Now().UTC().Format(time.RFC3339)
-	j.WaitNote = note
-	return s.setState(id, j.State)
+	_, err := s.update(id, Event{Kind: EventYielded}, func(j *Job) error {
+		if j.Status != Running {
+			return fmt.Errorf("agentjob: job %s is %s, not running", id, j.Status)
+		}
+		j.WaitOn = waitOn
+		j.WaitUntil = &waitUntil
+		j.Status = Waiting
+		j.WaitingSince = time.Now().UTC().Format(time.RFC3339)
+		j.WaitNote = note
+		return nil
+	})
+	return err
 }
 
 // RecordResult records that the result for correlation id corr has arrived;
@@ -86,6 +81,9 @@ func (s *Store) RecordResult(id, corr, ref string) error {
 	if corr == "" {
 		return fmt.Errorf("agentjob: empty correlation id for job %s", id)
 	}
+	if _, err := s.Get(id); err != nil {
+		return err // an unknown job is an error, not a write
+	}
 	res, err := s.results(id)
 	if err != nil {
 		return err
@@ -94,7 +92,11 @@ func (s *Store) RecordResult(id, corr, ref string) error {
 		res = map[string]Result{}
 	}
 	res[corr] = Result{Corr: corr, Ref: ref, At: time.Now().UTC()}
-	if err := writeJSON(filepath.Join(s.JobDir(id), "results.json"), res); err != nil {
+	b, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := s.WriteFile(id, "results.json", b); err != nil {
 		return err
 	}
 	// Keep the continuation's result refs in step (plan §3.5): the woken
@@ -114,7 +116,7 @@ func (s *Store) RecordResult(id, corr, ref string) error {
 // results loads the job's results sidecar. A missing file is not an error:
 // no results have arrived yet.
 func (s *Store) results(id string) (map[string]Result, error) {
-	b, err := os.ReadFile(filepath.Join(s.JobDir(id), "results.json"))
+	b, err := s.ReadFile(id, "results.json")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -158,50 +160,63 @@ func (s *Store) Wake(id, resultRef string) (WakeRecord, error) {
 		}
 		return rec, err
 	}
-	res, err := s.results(id)
-	if err != nil {
-		return WakeRecord{}, err
-	}
-	now := time.Now().UTC()
-	reason := WakeAll
-	for _, corr := range j.WaitOn {
-		if _, ok := res[corr]; !ok {
-			if dl := j.WaitDeadline(); !dl.IsZero() && now.After(dl) {
-				reason = WakeTimeout
-				break
-			}
-			return WakeRecord{}, ErrWaitOnUnmet
+	var rec WakeRecord
+	_, err = s.update(id, Event{Kind: EventWoken}, func(j *Job) error {
+		if j.Status != Waiting {
+			// Woken between the read above and the lock: a no-op.
+			return ErrNoChange
 		}
-	}
-	// Priority bump: the resumed job must run before new work.
-	j.Priority = s.bumpPriority(id, j.Priority)
-	if err := writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec); err != nil {
-		return WakeRecord{}, err
-	}
-	rec := WakeRecord{At: now.Format(time.RFC3339), Reason: reason, Trigger: resultRef}
-	if reason == WakeAll {
-		rec.Results = map[string]string{}
+		res, err := s.results(id)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		reason := WakeAll
 		for _, corr := range j.WaitOn {
-			rec.Results[corr] = res[corr].Ref
+			if _, ok := res[corr]; !ok {
+				if dl := j.WaitDeadline(); !dl.IsZero() && now.After(dl) {
+					reason = WakeTimeout
+					break
+				}
+				return ErrWaitOnUnmet
+			}
 		}
-	}
-	// The record lands before the status flips: a crash in between leaves a
-	// waiting job with a wake record, and the next Wake repeats it.
-	if err := writeJSON(filepath.Join(s.JobDir(id), "wake.json"), rec); err != nil {
-		return WakeRecord{}, err
-	}
-	j.Status = Ready
-	if err := s.setState(id, j.State); err != nil {
+		// Priority bump: the resumed job must run before new work.
+		j.Priority = s.bumpPriority(id, j.Priority)
+		r := WakeRecord{At: now.Format(time.RFC3339), Reason: reason, Trigger: resultRef}
+		if reason == WakeAll {
+			r.Results = map[string]string{}
+			for _, corr := range j.WaitOn {
+				r.Results[corr] = res[corr].Ref
+			}
+		}
+		// The record lands before the status flips: a crash in between leaves
+		// a waiting job with a wake record, and the next Wake repeats it.
+		// WriteFile is atomic and takes no job lock, so writing the sidecar
+		// inside fn is safe (seam rule: sidecar writers are fine in fn).
+		wb, err := json.MarshalIndent(r, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := s.WriteFile(id, "wake.json", wb); err != nil {
+			return err
+		}
+		j.Status = Ready
+		rec = r
+		return nil
+	})
+	if err != nil {
 		return WakeRecord{}, err
 	}
 	return rec, nil
 }
 
-// ReadWake loads the wake record (wake.json) written by Wake. It returns
-// os.ErrNotExist when the job has never been woken.
+// ReadWake loads the wake record (wake.json) written by Wake, through the
+// store's ReadFile seam. It returns os.ErrNotExist when the job has never
+// been woken.
 func (s *Store) ReadWake(id string) (WakeRecord, error) {
 	var rec WakeRecord
-	b, err := os.ReadFile(filepath.Join(s.JobDir(id), "wake.json"))
+	b, err := s.ReadFile(id, "wake.json")
 	if err != nil {
 		return rec, err
 	}
