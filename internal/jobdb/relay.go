@@ -88,6 +88,14 @@ type RelayOptions struct {
 	// empty means MirrorDirEnv, falling back to
 	// ~/.local/share/jarvis/jobs — the live file store's layout.
 	MirrorDir string
+	// OnPass, when set, is called once per pass with the pass duration,
+	// the number of rows published and the pass error (nil on success).
+	// The relay itself does not act on the result — it is the hook a
+	// metrics collector (cmd/jobsd) hangs its histogram on.
+	OnPass func(d time.Duration, published int, err error)
+	// OnMirrorErr, when set, is called for every job whose mirror write
+	// fails, before the pass aborts. Like OnPass it is observation only.
+	OnMirrorErr func(err error)
 }
 
 // MirrorDirEnv names the environment variable holding the mirror
@@ -287,6 +295,15 @@ func period(d, def time.Duration) time.Duration {
 // That is deliberate — a partial pass would publish the tail of a batch
 // while the head that failed sits unpublished and unlogged.
 func RelayPass(ctx context.Context, pool *pgxpool.Pool, opts RelayOptions, publish Publisher) (int, error) {
+	start := time.Now()
+	n, err := relayPass(ctx, pool, opts, publish)
+	if opts.OnPass != nil {
+		opts.OnPass(time.Since(start), n, err)
+	}
+	return n, err
+}
+
+func relayPass(ctx context.Context, pool *pgxpool.Pool, opts RelayOptions, publish Publisher) (int, error) {
 	if pool == nil {
 		return 0, errors.New("jobdb: RelayPass: nil pool")
 	}
@@ -487,7 +504,11 @@ func MirrorPass(ctx context.Context, pool *pgxpool.Pool, opts RelayOptions) (str
 		if err := write(ctx, m.id, m.spec, m.state); err != nil {
 			// Nothing is committed: the cursor stays put and the next
 			// pass re-reads the same jobs.
-			return "", fmt.Errorf("jobdb: mirror: write job %s: %w", m.id, err)
+			err = fmt.Errorf("jobdb: mirror: write job %s: %w", m.id, err)
+			if opts.OnMirrorErr != nil {
+				opts.OnMirrorErr(err)
+			}
+			return "", err
 		}
 	}
 
