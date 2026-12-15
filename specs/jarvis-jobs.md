@@ -328,6 +328,19 @@ the append-only `job_events` ledger, `job_runs`, `job_outbox` (with a
 `jobs_v`/`runs_v` views and the grants to `jarvis_read` / `jarvis_app` /
 `jarvis_worker`.
 
+`jobdb.RunSink` (`runs.go`) is the ledger's write seam: it satisfies
+`queue.RunSink`, so `History` mirrors every round's Start/Finish into
+`job_runs` (jobs.jsonl stays the primary record). Start numbers the attempt
+inside its transaction (`count(*)+1` per job, serialised by a per-job
+`pg_advisory_xact_lock`), and a replayed record collides on
+`UNIQUE (job_id, started_at)` and inserts nothing. Finish closes the
+`(job_id, attempt)` row with outcome, finished_at, duration_ms and cost_usd
+and appends one `finished` (or `failed`) row to `job_events`; a record
+whose delivery was never numbered (attempt 0) closes the job's most recent
+running attempt. Both operations are idempotent — a repeated Finish leaves
+the closed row and its single event untouched — and a Finish for an unknown
+job id is a no-op, not an error.
+
 `jarvis-jobs db` is the owner-side half, dispatched before the file store
 is opened so a broken store cannot hide it:
 
