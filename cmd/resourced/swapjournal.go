@@ -144,9 +144,9 @@ func (j *journaledSwap) OpenGame(ctx context.Context, reason string) error {
 	return err
 }
 
-func (j *journaledSwap) OpenVoice(ctx context.Context, reason string, maintain time.Duration) error {
+func (j *journaledSwap) OpenVoice(ctx context.Context, reason, engine string, maintain time.Duration) error {
 	j.begin("out --voice", reason)
-	err := j.inner.OpenVoice(ctx, reason, maintain)
+	err := j.inner.OpenVoice(ctx, reason, engine, maintain)
 	j.end(ctx, err)
 	return err
 }

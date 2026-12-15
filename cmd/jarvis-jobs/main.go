@@ -125,10 +125,6 @@ func main() {
 	if len(os.Args) < 2 {
 		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
 	}
-	store, err := agentjob.Open(agentjob.DataDir())
-	if err != nil {
-		die("%v", err)
-	}
 	cmd, args := os.Args[1], os.Args[2:]
 	// The store is opened lazily and never created by a subcommand: only
 	// the ones that read or write jobs call openStore. A user without a
@@ -161,7 +157,7 @@ func main() {
 			die("%v", err)
 		}
 	case "plan-deliver":
-		if err := cmdPlanDeliver(store, args, os.Stdin); err != nil {
+		if err := cmdPlanDeliver(openStore(), args, os.Stdin); err != nil {
 			die("%v", err)
 		}
 	case "next":
@@ -194,7 +190,7 @@ func main() {
 		// empty line when the photo batch is empty.
 		fmt.Println(strings.Join(ids, ","))
 	case "driver":
-		if err := cmdDriver(store, os.Stdout, args); err != nil {
+		if err := cmdDriver(openStore(), os.Stdout, args); err != nil {
 			die("%v", err)
 		}
 	case "show":

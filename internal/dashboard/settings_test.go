@@ -124,6 +124,7 @@ func TestSettingsPutSavesAndReturns(t *testing.T) {
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 		GPUPriority:       settings.Default().GPUPriority,
+		Infra:             settings.Default().Infra,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("PUT response = %+v, want %+v", got, want)

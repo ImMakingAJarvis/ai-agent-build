@@ -60,7 +60,7 @@ func (s *Store) logDBError(jobID, operation string, err error) {
 // failure is logged to jobdb-errors.log and the function returns nil.
 // In db or dbonly mode, the error is returned (the database is the
 // source of truth and the caller must know).
-func (s *Store) DualWrite(jobID string, spec, state []byte, event EventKind, fromStatus, toStatus string, detail any) error {
+func (s *Store) DualWrite(jobID string, spec, state []byte, event string, fromStatus, toStatus string, detail any) error {
 	pool, err := PoolFor(s)
 	if err != nil {
 		return s.handleDBError(jobID, "pool", err)
@@ -104,7 +104,7 @@ func (s *Store) DualWrite(jobID string, spec, state []byte, event EventKind, fro
 		Event:      string(event),
 		FromStatus: fromStatus,
 		ToStatus:   toStatus,
-		Actor:      actor(),
+		Actor:      Actor(),
 		Detail:     detailJSON,
 	}
 	if err := jobdb.AppendEvent(ctx, tx, eventRow); err != nil {
@@ -179,28 +179,5 @@ func affinityFromJob(job Job) string {
 	return "box"
 }
 
-// EventKind is the kind of event appended to the ledger.
-type EventKind string
-
-const (
-	EventIngested  EventKind = "ingested"
-	EventClaimed   EventKind = "claimed"
-	EventStarted   EventKind = "started"
-	EventFinished  EventKind = "finished"
-	EventFailed    EventKind = "failed"
-	EventSkipped   EventKind = "skipped"
-	EventParked    EventKind = "parked"
-	EventWaiting   EventKind = "waiting"
-	EventWoken     EventKind = "woken"
-	EventRequeued  EventKind = "requeued"
-	EventHeld      EventKind = "held"
-	EventReleased  EventKind = "released"
-)
-
-// actor returns the actor string for the event log: the worker id or
-// "<bin>:<user>@<host>".
-func actor() string {
-	// A real implementation would read $JARVIS_WORKER_ID or build from
-	// the binary name and user. For now, a placeholder.
-	return "agentjob"
-}
+// Event kinds are the Event* vocabulary in event.go (card pgq-7); DualWrite
+// takes the kind as a plain string and records it verbatim.
