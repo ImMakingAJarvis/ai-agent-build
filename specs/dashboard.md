@@ -468,6 +468,15 @@ binary on a spare port with the switch on and a fake Discord (the
 
 ## Failure modes
 
+- **No broker named = the dashboard does not start** (JDB t6). The
+  broker URL comes from `queue.ResolveURL()` — `$RABBITMQ_URL`, else the
+  shared settings' RabbitMQ endpoint. The old hard-coded
+  `amqp://jarvis:jarvis-local@localhost:5672` fallback is gone, so a
+  stack that names neither source fails at startup with the resolver's
+  own message on stderr and exit 1, rather than serving a queue tile and
+  a kshadow tile pointed at a broker nobody configured. Compose sets
+  `RABBITMQ_URL` inline for this service, so the deployed dashboard is
+  unaffected.
 - **The login switch without the OAuth secrets is a setup page, not an
   illusion.** `DASHBOARD_AUTH=on` with `discord-oauth-client-id` /
   `-secret` missing from the secrets store: gated pages answer a 503

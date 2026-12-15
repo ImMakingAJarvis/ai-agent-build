@@ -331,7 +331,10 @@ type Server struct {
 }
 
 // New creates a dashboard server.
-func New() *Server {
+// New builds the dashboard server. It fails when the stack names no
+// broker: the queue resolver's error is returned unchanged so the caller
+// can print it verbatim (JDB t6).
+func New() (*Server, error) {
 	addr := os.Getenv("DASHBOARD_ADDR")
 	if addr == "" {
 		addr = defaultAddr
@@ -363,9 +366,13 @@ func New() *Server {
 		usersPath = filepath.Join(historyDir, "users.json")
 	}
 
-	amqpURL := os.Getenv("RABBITMQ_URL")
-	if amqpURL == "" {
-		amqpURL = "amqp://jarvis:jarvis-local@localhost:5672"
+	// The broker URL is resolved by internal/queue — the same source the
+	// connection dials — so the dashboard cannot silently fall back to a
+	// broker nobody configured (JDB t6). An unconfigured stack fails to
+	// start with the resolver's own message instead.
+	amqpURL, err := queue.ResolveURL()
+	if err != nil {
+		return nil, err
 	}
 
 	// Kafka shadow tile (kshadow.go). Inside the compose stack the broker is
@@ -481,7 +488,7 @@ func New() *Server {
 	// secrets page refreshes it whenever the store changes.
 	s.secrets.onChange = s.refreshRedactor
 	s.refreshRedactor()
-	return s
+	return s, nil
 }
 
 // connectRedis dials the Redis that carries live job output

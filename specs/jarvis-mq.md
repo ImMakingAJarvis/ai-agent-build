@@ -30,7 +30,11 @@ depends_on:
 
 ## Configuration
 
-- `RABBITMQ_URL` (host default `127.0.0.1:5672`), `CAPABILITIES_FILE`.
+- `RABBITMQ_URL`, then the shared settings' RabbitMQ endpoint
+  (`internal/infra`, pgq-3) — resolved by `queue.ResolveURL()`, the same
+  source `NewConn` dials. **There is no built-in default** (JDB t6): with
+  neither source naming a broker every subcommand fails with the
+  resolver's message. `CAPABILITIES_FILE`.
 
 ## Data
 

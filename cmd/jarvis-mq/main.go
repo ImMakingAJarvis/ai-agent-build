@@ -884,13 +884,16 @@ func runDepth(args []string) error {
 	return nil
 }
 
-// mgmtAPIURL derives the management HTTP URL from RABBITMQ_URL (the
+// mgmtAPIURL derives the management HTTP URL from the broker URL (the
 // broker's standard companion: amqp port 5672 → management 15672, same
-// user and password).
+// user and password). The URL comes from queue.ResolveURL — the same
+// source NewConn dials — so the tile and the connection cannot disagree;
+// when no broker is configured the resolver's error is returned unchanged
+// rather than a new default being invented (JDB t6).
 func mgmtAPIURL() (string, error) {
-	u := os.Getenv("RABBITMQ_URL")
-	if u == "" {
-		u = "amqp://jarvis:jarvis-local@localhost:5672"
+	u, err := queue.ResolveURL()
+	if err != nil {
+		return "", err
 	}
 	p, err := url.Parse(u)
 	if err != nil {

@@ -411,3 +411,24 @@ func TestCatalogDefaultPathFallback(t *testing.T) {
 		t.Errorf("reachable repo path: got %q, want %q", got, repo)
 	}
 }
+
+// TestMgmtAPIURLNeedsBroker pins the JDB t6 contract for the queue
+// tile: the management URL comes from queue.ResolveURL, so with no broker
+// named by either source the command fails with the resolver's own message
+// instead of dialing a default the operator never set.
+func TestMgmtAPIURLNeedsBroker(t *testing.T) {
+	// Silence every source the resolver consults: the environment, an
+	// explicit settings file that does not exist, the data dir's cache and
+	// the settings endpoint.
+	t.Setenv("RABBITMQ_URL", "")
+	t.Setenv("JARVIS_SETTINGS_FILE", filepath.Join(t.TempDir(), "settings.json"))
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	t.Setenv("JARVIS_SETTINGS_URL", "")
+	_, err := mgmtAPIURL()
+	if err == nil {
+		t.Fatal("mgmtAPIURL() must fail when no broker is configured")
+	}
+	if !strings.Contains(err.Error(), "RABBITMQ_URL is not set") {
+		t.Fatalf("error must be the resolver's own, got: %v", err)
+	}
+}
