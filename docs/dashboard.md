@@ -11,6 +11,16 @@ Web UI for queue and job history. systemd unit, same shape as `jarvis-chat` and 
 - The `jobs.jsonl` fallback reads the **whole** history file, not a recent window, so a job whose record is the only trace it has still resolves however old it is (the store is looked up first; the history file is the fallback for ids with no job directory). It used to scan only the last 500 records, which 404'd every older history-only job with “No job with this ID is on disk” while its record was on disk. The per-job owner check (`jobVisibleFor`) uses the same lookup, so scope resolution matches what the page renders.
 - Unbounded lists (approvals, agent jobs, recent jobs) first-paint **25 rows** and load more on demand. Older denied jobs stay in `jobs.jsonl`; the UI does not delete them.
 
+## Settings sections
+
+`/settings` is drawn from declarations, not from hand-written HTML:
+`internal/settingsui.All()` lists the cards, the dashboard renders them
+and the sections API saves them. A plugin adds one by declaring `Settings`
+in its manifest; a core feature whose value lives in `settings.json` adds
+a field plus one `Section` entry; a value behind its own API (the cloud
+lane's worker count, the Users page) becomes a widget card instead.
+`docs/settings-sections.md` walks all three with a worked example.
+
 ## Live view (worker thoughts, real time)
 
 `/jobs/<id>` streams the worker's progress while a job runs, as
