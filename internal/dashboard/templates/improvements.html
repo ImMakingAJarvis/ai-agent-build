@@ -130,6 +130,13 @@
   .empty { color: var(--muted); font-size: 0.9rem; padding: 24px; text-align: center; }
   .msg { font-size: 0.85rem; margin-top: 8px; }
   .msg.err { color: var(--red); }
+  /* Phones: the filter chips and approve/reject buttons are the page's
+     main tap targets — give them thumb-sized padding. */
+  @media (max-width: 640px) {
+    .filters a { padding: 10px 12px; }
+    .btn { padding: 10px 14px; }
+    .actions input[type=text] { min-width: 0; }
+  }
   .pile-banner {
     background: var(--card);
     border: 1px solid var(--border);

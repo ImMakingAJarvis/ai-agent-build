@@ -2,10 +2,14 @@ package agentjob
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -408,5 +412,57 @@ func TestFinishZeroKeepsAFailedVerdict(t *testing.T) {
 	}
 	if j.Error != "agent exited with status 1" {
 		t.Fatalf("error = %q, want the settled verdict's error", j.Error)
+	}
+}
+
+// TestKillChildTakesWholeProcessGroup: a driver child started with
+// setChildSysProcAttr owns its process group, so killChild's SIGKILL to
+// -pgid takes the driver AND its spawned grandchild down together. This is
+// the orphan fix: Pdeathsig alone would only ever kill the direct child.
+func TestKillChildTakesWholeProcessGroup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("process-group kill is Linux-only (run_linux.go)")
+	}
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	cmd := exec.Command("sh", "-c",
+		fmt.Sprintf("sleep 300 & echo $! > %s; wait", pidFile))
+	attr := &syscall.SysProcAttr{}
+	setChildSysProcAttr(attr)
+	cmd.SysProcAttr = attr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	driverPid := cmd.Process.Pid
+	// Wait for the grandchild to publish its pid.
+	var gpid int
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && gpid == 0 {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				gpid = n
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if gpid == 0 {
+		t.Fatal("grandchild pid never appeared")
+	}
+	killChild(cmd)
+	_ = cmd.Wait()
+	// Both the driver and the group's grandchild must be gone; poll briefly
+	// because the orphan is reaped by init, not by this process.
+	for _, pid := range []int{driverPid, gpid} {
+		gone := false
+		deadline = time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && !gone {
+			if err := syscall.Kill(pid, 0); err != nil {
+				gone = true
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !gone {
+			t.Errorf("pid %d still alive after killChild (group kill leaked)", pid)
+		}
 	}
 }

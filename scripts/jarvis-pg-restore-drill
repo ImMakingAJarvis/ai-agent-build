@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# jarvis-pg-restore-drill [dump] — monthly restore verification (pgq-5).
+#
+# Restores a dump into a scratch database (jarvis_restore_drill) inside
+# jarvis-postgres and checks it really came back: the user-table set must be
+# identical to the live jarvis db, per-table row counts are printed
+# (drill vs live), and the jobs table must hold >= 90% of the live count.
+# The jobs ratio check is skipped with a note while the jobs table does not
+# exist yet (schema not migrated) — the table-set check still applies.
+#
+# The dump defaults to the newest jarvis-*.dump in the NAS or local backup
+# dir; pass a path as $1 to drill a specific one. The scratch db is dropped
+# on every exit path. PASS -> exit 0; FAIL -> Discord notify + exit 1.
+#
+# Runs as agent (docker group) from jarvis-pg-restore-drill.timer (monthly)
+# or by hand.
+set -uo pipefail
+
+CONTAINER=jarvis-postgres
+LIVE_DB=jarvis
+DRILL_DB=jarvis_restore_drill
+NAS=/mnt/jarvis/backups/jarvis-db
+LOCAL=/var/lib/jarvis/backups/jarvis-db
+
+fail() {
+  echo "jarvis-pg-restore-drill: FAIL: $1" >&2
+  jarvis-discord notify "pg restore drill failed: $1" || true
+  exit 1
+}
+
+# The scratch db goes away on every exit path, pass or fail.
+drop_drill() {
+  docker exec -u postgres "$CONTAINER" dropdb --if-exists "$DRILL_DB" >/dev/null 2>&1 || true
+}
+trap drop_drill EXIT
+
+# 1. The dump: the argument, or the newest in NAS/local.
+dump=${1:-}
+if [ -z "$dump" ]; then
+  dump=$(
+    { timeout 15 find "$NAS" -maxdepth 1 -name 'jarvis-*.dump' -printf '%T@ %p\n' 2>/dev/null || true
+      timeout 15 find "$LOCAL" -maxdepth 1 -name 'jarvis-*.dump' -printf '%T@ %p\n' 2>/dev/null || true
+    } | sort -rn | head -1 | cut -d' ' -f2-
+  )
+fi
+[ -n "$dump" ] || fail "no jarvis-*.dump found in $NAS or $LOCAL"
+[ -f "$dump" ] || fail "dump not readable: $dump"
+echo "jarvis-pg-restore-drill: using $dump"
+
+# 2. Fresh scratch db, restore into it (--no-owner: roles differ; the
+#    comparison is names and counts, not ownership).
+docker exec -u postgres "$CONTAINER" dropdb --if-exists "$DRILL_DB" >/dev/null \
+  || fail "dropdb $DRILL_DB"
+docker exec -u postgres "$CONTAINER" createdb "$DRILL_DB" >/dev/null \
+  || fail "createdb $DRILL_DB"
+if ! docker exec -i -u postgres "$CONTAINER" pg_restore -d "$DRILL_DB" \
+      --no-owner --exit-on-error < "$dump"; then
+  fail "pg_restore of $dump failed"
+fi
+
+# 3. User-table sets must be equal (any non-system schema).
+Q_TABLES="select schemaname||'.'||tablename from pg_tables
+           where schemaname not in ('pg_catalog','information_schema','pg_toast')
+           order by 1"
+live_tables=$(docker exec -u postgres "$CONTAINER" psql -At -d "$LIVE_DB" -c "$Q_TABLES") \
+  || fail "cannot list tables in $LIVE_DB"
+drill_tables=$(docker exec -u postgres "$CONTAINER" psql -At -d "$DRILL_DB" -c "$Q_TABLES") \
+  || fail "cannot list tables in $DRILL_DB"
+if [ "$live_tables" != "$drill_tables" ]; then
+  echo "table sets differ (< live only, > drill only):" >&2
+  diff <(printf '%s\n' "$live_tables") <(printf '%s\n' "$drill_tables") >&2 || true
+  fail "table sets differ between $LIVE_DB and the restored drill db"
+fi
+
+# Row counts, drill vs live (a count that errors on either side is a FAIL).
+count_ok=1
+while IFS= read -r t; do
+  [ -n "$t" ] || continue
+  lc=$(docker exec -u postgres "$CONTAINER" psql -At -d "$LIVE_DB" -c "select count(*) from $t" 2>/dev/null || echo ERR)
+  dc=$(docker exec -u postgres "$CONTAINER" psql -At -d "$DRILL_DB" -c "select count(*) from $t" 2>/dev/null || echo ERR)
+  printf '%-40s drill=%s live=%s\n' "$t" "$dc" "$lc"
+  if [ "$dc" = ERR ] || [ "$lc" = ERR ]; then
+    count_ok=0
+  fi
+done <<< "$live_tables"
+[ "$count_ok" = 1 ] || fail "row count query failed on one side"
+
+# jobs ratio: drill >= 90% of live. Skipped while live has no jobs table
+# (schema not migrated yet); the table-set check above still applied.
+jobs_tbl=$(printf '%s\n' "$live_tables" | grep -E '\.jobs$' | head -1 || true)
+if [ -n "$jobs_tbl" ]; then
+  lj=$(docker exec -u postgres "$CONTAINER" psql -At -d "$LIVE_DB" -c "select count(*) from $jobs_tbl") \
+    || fail "cannot count $jobs_tbl in live"
+  dj=$(docker exec -u postgres "$CONTAINER" psql -At -d "$DRILL_DB" -c "select count(*) from $jobs_tbl") \
+    || fail "cannot count $jobs_tbl in drill"
+  # drill < 90% of live (exact integer math: dj*10 < lj*9)
+  if [ $(( dj * 10 )) -lt $(( lj * 9 )) ]; then
+    fail "drill $jobs_tbl count $dj is below 90% of live $lj"
+  fi
+  echo "$jobs_tbl: drill=$dj live=$lj (>= 90% ok)"
+else
+  echo "jobs: no jobs table in live yet — ratio check skipped (table sets still matched)"
+fi
+
+echo "jarvis-pg-restore-drill: PASS ($dump restored; tables and row counts verified)"
+exit 0
