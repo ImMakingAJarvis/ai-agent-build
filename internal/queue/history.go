@@ -142,6 +142,22 @@ func (h *History) Denied(rec *JobRecord, estimatedCost float64) {
 	log.Printf("history: job %s denied (estimated cost=$%.4f)", rec.ID, estimatedCost)
 }
 
+// Parked records that a job was put back on its queue without completing —
+// typically because its engine is down (a swap window or a redeploy), so
+// the failure is not the job's. The republished copy runs later; a Parked
+// record is not a failure.
+func (h *History) Parked(rec *JobRecord, err error, park int) {
+	h.mu.Lock()
+	rec.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	start, _ := time.Parse(time.RFC3339, rec.StartedAt)
+	rec.Duration = time.Since(start).Round(time.Millisecond).String()
+	rec.Status = "parked"
+	rec.Error = fmt.Sprintf("parked (%d): %v", park, err)
+	h.mu.Unlock()
+	h.write(*rec)
+	log.Printf("history: job %s parked after %s (park %d): %v", rec.ID, rec.Duration, park, err)
+}
+
 func (h *History) write(rec JobRecord) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
