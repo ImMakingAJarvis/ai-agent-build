@@ -145,6 +145,42 @@ func TestNextWaitPollsWithoutBroker(t *testing.T) {
 	}
 }
 
+// A job that becomes ready while the broker is down is picked up on the
+// next poll: the broker is an optimisation, and a dead one costs latency,
+// not work. (pgq-20 finding — the error path used to sleep and re-wait
+// without ever looking at the jobs table, so a requeued job sat until the
+// broker came back.)
+func TestNextWaitPollsTableWithoutBroker(t *testing.T) {
+	s := laneStore(t)
+	src := newFakeDoorbell()
+	src.failNow.Store(1 << 30) // the broker never comes back
+	old := pollInterval
+	pollInterval = 50 * time.Millisecond
+	t.Cleanup(func() { pollInterval = old })
+
+	ch, done := startNextWait(s, laneLocal, lanePools(laneLocal), 10*time.Second, src)
+	defer done()
+
+	// The picker is in its poll loop; the job becomes ready mid-wait.
+	time.Sleep(100 * time.Millisecond)
+	seedWithDriver(t, s, "polled", "local", 10)
+
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if r.j == nil || r.j.ID != "polled" {
+			t.Fatalf("got %v, want the job picked while the broker was down", r.j)
+		}
+		if n := src.calls.Load(); n < 1 {
+			t.Fatal("the wait never touched the broker at all")
+		}
+	case <-time.After(12 * time.Second):
+		t.Fatal("next -wait never polled the table with the broker down")
+	}
+}
+
 // A dead broker must not stretch the wait past its deadline: the poll
 // interval is capped by the time left.
 func TestNextWaitDeadlineWinsOverPollInterval(t *testing.T) {

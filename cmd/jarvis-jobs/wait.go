@@ -15,8 +15,9 @@ package main
 // "no job" branch is unchanged.
 //
 // The broker is an optimisation, never a dependency. If it is down the
-// wait says so once on stderr and polls every 30 s until the deadline, so
-// a dead RabbitMQ costs latency, not work.
+// wait says so once on stderr and polls the jobs table every 30 s until
+// the deadline — the poll is a table read, not a broker call — so a dead
+// RabbitMQ costs latency, not work.
 
 import (
 	"context"
@@ -32,8 +33,9 @@ import (
 )
 
 // pollInterval is how often a picker retries when the broker is unavailable
-// (the spec's 30 s), capped by the wait's remaining time.
-const pollInterval = 30 * time.Second
+// (the spec's 30 s), capped by the wait's remaining time. A var so the
+// tests can shorten it; production never changes it.
+var pollInterval = 30 * time.Second
 
 // doorbellSource waits for a dispatch hint. The broker implementation is
 // brokerDoorbells; tests substitute a channel so the wait can be checked
@@ -111,6 +113,18 @@ func nextWait(store *agentjob.Store, lane string, pools []string, d time.Duratio
 			}
 			if sleepFor(time.Now().Add(pollInterval), deadline) {
 				return nil, nil
+			}
+			// The poll is a table read, not a broker call: a job that became
+			// ready while the broker was down is picked up here. Skipping
+			// this is what made "a dead RabbitMQ costs latency, not work"
+			// false — the loop slept and re-waited without ever looking at
+			// the table (pgq-20 finding).
+			j, err := pick()
+			if err != nil {
+				return nil, err
+			}
+			if j != nil {
+				return j, nil
 			}
 			continue
 		}

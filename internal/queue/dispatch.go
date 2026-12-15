@@ -149,11 +149,21 @@ func PublishDoorbell(ch *amqp.Channel, key string, d Doorbell) error {
 // "dispatch.<pool>.<node>" for every pool it serves).
 //
 // The call is the picker's doorbell wait (card pgq-18): one short-lived
-// connection, one channel, prefetch 1, and a consumer on each queue. The
-// first delivery is acked before the function returns — the hint is a nudge
-// to look at the jobs table, never the work, so nothing is lost by acking
-// it unread. ctx ends the wait (the caller's deadline); a closed link
-// answers as an error so the caller can fall back to polling.
+// connection, one channel PER queue (prefetch 1 each), and a consumer on
+// each queue. The first delivery is acked before the function returns —
+// the hint is a nudge to look at the jobs table, never the work, so
+// nothing is lost by acking it unread. ctx ends the wait (the caller's
+// deadline); a closed link answers as an error so the caller can fall
+// back to polling.
+//
+// A queue that does not exist answers 404 NOT_FOUND, and in AMQP a 404
+// closes the channel it arrived on — which is why each queue gets its own
+// channel (pgq-20 finding: one shared channel let the first missing queue
+// kill every consumer, and jobsd only declares a dispatch.<pool>.any
+// queue once an outbox row has named it). A 404 drops just that queue and
+// the wait carries on with the rest; only when EVERY queue 404s does the
+// call return ErrQueueNotDeclared, and a link error that is not a 404
+// ends the wait so the caller degrades to polling.
 //
 // A shared queue means one hint wakes one consumer: the other pickers on
 // the same pool learn of the work on their next poll, which is why the
@@ -182,53 +192,110 @@ func WaitDoorbell(ctx context.Context, url string, queues []string) error {
 		return fmt.Errorf("queue: dispatch dial: %w", err)
 	}
 	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		return fmt.Errorf("queue: dispatch channel: %w", err)
+
+	// done closes on every return path; the per-queue goroutines watch it,
+	// so a wait that ends on one queue leaves none of the others running.
+	done := make(chan struct{})
+	defer close(done)
+
+	// outcome is one queue's report: a delivery (err nil), a 404 (err
+	// wraps ErrQueueNotDeclared), or a link error.
+	type outcome struct {
+		delivery amqp.Delivery
+		err      error
 	}
-	defer ch.Close()
-	// prefetch 1: one unacked hint at a time, so a picker that is busy
-	// picking does not sit on hints the next picker could use.
-	if err := ch.Qos(1, 0, false); err != nil {
-		return fmt.Errorf("queue: dispatch qos: %w", err)
-	}
-	closes := ch.NotifyClose(make(chan *amqp.Error, 1))
-	merged := make(chan amqp.Delivery)
-	for _, q := range queues {
-		// The queue is declared by jobsd (DeclareDispatch); a consumer on a
-		// queue that does not exist yet is an error the broker reports on
-		// the channel, which NotifyClose turns into a link error and the
-		// caller's poll fallback covers.
-		deliveries, err := ch.Consume(q, "", false, false, false, false, nil)
-		if err != nil {
-			var aerr *amqp.Error
-			if errors.As(err, &aerr) && aerr.Code == 404 {
-				return fmt.Errorf("%w: %s: %w", ErrQueueNotDeclared, q, err)
-			}
-			return fmt.Errorf("queue: consume %s: %w", q, err)
+	// report never blocks: once the wait has returned, the goroutines
+	// still finishing their teardown drop their outcome on the floor.
+	outcomes := make(chan outcome, len(queues)+1)
+	report := func(o outcome) {
+		select {
+		case outcomes <- o:
+		case <-done:
 		}
-		go func(deliveries <-chan amqp.Delivery) {
-			for d := range deliveries {
+	}
+
+	for _, q := range queues {
+		q := q
+		go func() {
+			ch, err := conn.Channel()
+			if err != nil {
+				report(outcome{err: fmt.Errorf("queue: dispatch channel for %s: %w", q, err)})
+				return
+			}
+			// The channel is deliberately NOT closed when this goroutine
+			// returns: the delivery it reports may need one more Ack, and
+			// conn.Close (deferred above) tears the channels down when the
+			// wait ends.
+			// prefetch 1: one unacked hint at a time, so a picker that is
+			// busy picking does not sit on hints the next picker could use.
+			if err := ch.Qos(1, 0, false); err != nil {
+				report(outcome{err: fmt.Errorf("queue: dispatch qos: %w", err)})
+				return
+			}
+			closes := ch.NotifyClose(make(chan *amqp.Error, 1))
+			// The queue is declared by jobsd (DeclareDispatch); a consumer on
+			// a queue that does not exist yet answers 404 and closes the
+			// channel — this queue only, which is why it has its own.
+			deliveries, err := ch.Consume(q, "", false, false, false, false, nil)
+			if err != nil {
+				var aerr *amqp.Error
+				if errors.As(err, &aerr) && aerr.Code == 404 {
+					report(outcome{err: fmt.Errorf("%w: %s: %w", ErrQueueNotDeclared, q, err)})
+				} else {
+					report(outcome{err: fmt.Errorf("queue: consume %s: %w", q, err)})
+				}
+				return
+			}
+			for {
 				select {
-				case merged <- d:
+				case d := <-deliveries:
+					report(outcome{delivery: d})
 					return
-				case <-ctx.Done():
+				case cerr := <-closes:
+					// The queue vanished after the consumer registered: same
+					// treatment as a 404 on consume — drop this queue, keep
+					// the others.
+					if cerr != nil && cerr.Code == 404 {
+						report(outcome{err: fmt.Errorf("%w: %s: %w", ErrQueueNotDeclared, q, cerr)})
+					} else {
+						report(outcome{err: fmt.Errorf("queue: dispatch link closed for %s: %v", q, cerr)})
+					}
+					return
+				case <-done:
 					return
 				}
 			}
-		}(deliveries)
+		}()
 	}
-	select {
-	case d := <-merged:
-		// Ack before returning: the hint has served its purpose.
-		_ = d.Ack(false)
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-closes:
-		if err != nil {
-			return fmt.Errorf("queue: dispatch link closed: %s", err)
+
+	// Wait for the first delivery. A 404 drops one queue and the wait
+	// carries on; only when every queue has answered 404 does the call say
+	// ErrQueueNotDeclared, so the caller can tell "nothing declared yet"
+	// from "broker unavailable".
+	missing, total := 0, len(queues)
+	var firstMissing error
+	for missing < total {
+		select {
+		case o := <-outcomes:
+			if o.err == nil {
+				// Ack before returning: the hint has served its purpose.
+				_ = o.delivery.Ack(false)
+				return nil
+			}
+			if errors.Is(o.err, ErrQueueNotDeclared) {
+				missing++
+				if firstMissing == nil {
+					firstMissing = o.err
+				}
+				continue
+			}
+			return o.err
+		case <-ctx.Done():
+			if missing == total {
+				return firstMissing
+			}
+			return ctx.Err()
 		}
-		return fmt.Errorf("queue: dispatch link closed")
 	}
+	return firstMissing
 }
