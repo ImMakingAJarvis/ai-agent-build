@@ -161,9 +161,9 @@ func TestRestartListComesFromSpecs(t *testing.T) {
 		t.Errorf("agent-run does not appear in the rabbitmq list: %+v", mq)
 	}
 
-	// postgres has no spec yet, so nothing declares the dependency; the
-	// answer is an empty list, not an error. (When a postgres spec lands
-	// and dependents name it, this row count stops being zero.)
+	// specs/postgres.md exists, but no spec declares a dependency on it
+	// yet, so the list is empty — not an error. When a dependent names
+	// it, this stops being zero.
 	pg, err := restartList("postgres")
 	if err != nil {
 		t.Fatal(err)

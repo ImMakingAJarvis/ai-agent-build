@@ -7,7 +7,7 @@ kind: container
 status: active
 compose: [dashboard]
 units: [jarvis-dashboard.service]
-binaries: [cmd/dashboard, scripts/install_dashboard.sh]
+binaries: [cmd/dashboard, scripts/install_dashboard.sh, scripts/jarvis-infra-restart]
 ports: ["8080 (LAN)"]
 health: http://127.0.0.1:8080/healthz
 docs: [docs/dashboard.md]
@@ -93,7 +93,14 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `claude-opus-5-5`) — a bounded `error_wait_minutes` box (5–1440) and
   the `error_queue_enabled` on/off checkbox; Save PUTs `/api/settings`
   and shows "Saved" or the error; an unreadable registry, settings file
-  or users.json renders a banner instead of failing), `/errors` (the error queue: open
+  or users.json renders a banner instead of failing), an **Infrastructure**
+  section (pgq-3: the twelve `infra` fields — host, port, database, user,
+  password *secret name* and TLS for postgres, and host, port, vhost,
+  user, password secret name and TLS for rabbitmq — plus "Takes effect
+  after a restart of", drawn from the embedded specs: every spec whose
+  `depends_on` names `postgres` (resp. `rabbitmq`), with its compose
+  services and units, the same list `scripts/jarvis-infra-restart`
+  prints), `/errors` (the error queue: open
   reports — fingerprint, source job, first seen, count, fix job + status,
   waiters, deadline — and the last 50 resolved with each waiter's outcome
   resumed / failed / timed out; read-only, from the job store and
@@ -223,6 +230,12 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   the stored token and probes `https://discord.com/api/v10/users/@me`
   with it, answering `{online, username, reason}` — never the token),
   `/api/photo/*`, `/api/map`, `/api/map/health`, `/api/map/spec/{id}`,
+  `/api/infra` (pgq-3, the shared `infra` block from `settings.json` —
+  the postgres and rabbitmq endpoints. **Public on the LAN like
+  `/healthz`**, which is safe because the block carries secret *names*
+  and connection facts, never a value: `settings.Endpoint` has no field
+  a password can land in and nothing here reads the secrets store. Other
+  nodes resolve their endpoints from it — `internal/infra` step 3),
   `/api/kafka/topics`, `/api/kafka/history?topic=&n=`,
   `/api/kafka/record?topic=&offset=`, `/api/kafka/dead` and
   `POST /api/kafka/dead/{offset}/requeue|drop` (the `dead` topic joins
@@ -392,6 +405,11 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/api/queue/plan | head -c 300
     curl -s http://111.1.2.27:8080/api/cloud-workers
     curl -s http://111.1.2.27:8080/api/map | head -c 200
+    # the shared infra endpoints (pgq-3) — secret NAMES only, no values;
+    # and the Infrastructure section is on the settings page
+    curl -s http://111.1.2.27:8080/api/infra
+    curl -s http://111.1.2.27:8080/settings | grep -c 'Infrastructure'
+    scripts/jarvis-infra-restart rabbitmq   # the same list, from the CLI
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/html/kafka-queues
     # the notes pages, and that a section anchor exists in the rendered file
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
