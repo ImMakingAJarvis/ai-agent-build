@@ -28,6 +28,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photomind"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/voices"
 )
 
@@ -226,7 +227,7 @@ func TestHandleMessage_Reply(t *testing.T) {
 	}
 
 	// History should have user + assistant.
-	h0 := hs.Recent("nathan")
+	h0 := hs.Recent(users.DefaultOwner)
 	if len(h0) != 2 {
 		t.Fatalf("history len = %d, want 2", len(h0))
 	}
@@ -333,8 +334,8 @@ func TestHandleMessage_Timeout(t *testing.T) {
 	}
 
 	// History should be empty — no answer was received.
-	if len(hs.Recent("nathan")) != 0 {
-		t.Errorf("history should be empty on timeout, got %d entries", len(hs.Recent("nathan")))
+	if len(hs.Recent(users.DefaultOwner)) != 0 {
+		t.Errorf("history should be empty on timeout, got %d entries", len(hs.Recent(users.DefaultOwner)))
 	}
 }
 
@@ -447,11 +448,11 @@ func TestHandleMessage_PassesReplyContextToBrain(t *testing.T) {
 	}
 
 	// History keeps the owner's plain words, not the augmented turn.
-	h0 := hs.Recent("nathan")
+	h0 := hs.Recent(users.DefaultOwner)
 	if len(h0) != 2 {
 		t.Fatalf("history len = %d, want 2", len(h0))
 	}
-	h1 := hs.Recent("nathan")
+	h1 := hs.Recent(users.DefaultOwner)
 	if h1[0] != "what was that again?" {
 		t.Errorf("history[0] = %q, want the plain user message", h1[0])
 	}
@@ -587,8 +588,8 @@ func TestLogConversation_WritesExchange(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("JARVIS_NOTES_DIR", dir)
 
-	logConversation("nathan", "hello there", "Hi! How can I help?")
-	logConversation("nathan", "second", "ok")
+	logConversation(users.DefaultOwner, "hello there", "Hi! How can I help?")
+	logConversation(users.DefaultOwner, "second", "ok")
 
 	name := filepath.Join(dir, "discord-"+time.Now().Format("2006-01-02")+".md")
 	b, err := os.ReadFile(name)
@@ -610,7 +611,7 @@ func TestLogConversation_WritesExchange(t *testing.T) {
 func TestLogConversation_Disabled(t *testing.T) {
 	// Explicitly empty dir disables logging; must not panic or write.
 	t.Setenv("JARVIS_NOTES_DIR", "")
-	logConversation("nathan", "a", "b")
+	logConversation(users.DefaultOwner, "a", "b")
 }
 
 // TestHandleMessage_MemoryContext verifies that chat replies get relevant

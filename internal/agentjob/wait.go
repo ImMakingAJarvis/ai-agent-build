@@ -56,22 +56,18 @@ func (s *Store) Yield(id string, waitOn []string, waitUntil time.Time, note stri
 	if waitUntil.IsZero() || !waitUntil.After(time.Now()) {
 		return fmt.Errorf("agentjob: job %s needs a future wait deadline (every waiting job has one)", id)
 	}
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if j.Status != Running {
-		return fmt.Errorf("agentjob: job %s is %s, not running", id, j.Status)
-	}
-	j.WaitOn = waitOn
-	j.WaitUntil = &waitUntil
-	if err := writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec); err != nil {
-		return err
-	}
-	j.Status = Waiting
-	j.WaitingSince = time.Now().UTC().Format(time.RFC3339)
-	j.WaitNote = note
-	return s.setState(id, j.State)
+	_, err := s.update(id, Event{Kind: EventYielded}, func(j *Job) error {
+		if j.Status != Running {
+			return fmt.Errorf("agentjob: job %s is %s, not running", id, j.Status)
+		}
+		j.WaitOn = waitOn
+		j.WaitUntil = &waitUntil
+		j.Status = Waiting
+		j.WaitingSince = time.Now().UTC().Format(time.RFC3339)
+		j.WaitNote = note
+		return nil
+	})
+	return err
 }
 
 // RecordResult records that the result for correlation id corr has arrived;
@@ -158,40 +154,46 @@ func (s *Store) Wake(id, resultRef string) (WakeRecord, error) {
 		}
 		return rec, err
 	}
-	res, err := s.results(id)
-	if err != nil {
-		return WakeRecord{}, err
-	}
-	now := time.Now().UTC()
-	reason := WakeAll
-	for _, corr := range j.WaitOn {
-		if _, ok := res[corr]; !ok {
-			if dl := j.WaitDeadline(); !dl.IsZero() && now.After(dl) {
-				reason = WakeTimeout
-				break
-			}
-			return WakeRecord{}, ErrWaitOnUnmet
+	var rec WakeRecord
+	_, err = s.update(id, Event{Kind: EventWoken}, func(j *Job) error {
+		if j.Status != Waiting {
+			// Woken between the read above and the lock: a no-op.
+			return ErrNoChange
 		}
-	}
-	// Priority bump: the resumed job must run before new work.
-	j.Priority = s.bumpPriority(id, j.Priority)
-	if err := writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec); err != nil {
-		return WakeRecord{}, err
-	}
-	rec := WakeRecord{At: now.Format(time.RFC3339), Reason: reason, Trigger: resultRef}
-	if reason == WakeAll {
-		rec.Results = map[string]string{}
+		res, err := s.results(id)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		reason := WakeAll
 		for _, corr := range j.WaitOn {
-			rec.Results[corr] = res[corr].Ref
+			if _, ok := res[corr]; !ok {
+				if dl := j.WaitDeadline(); !dl.IsZero() && now.After(dl) {
+					reason = WakeTimeout
+					break
+				}
+				return ErrWaitOnUnmet
+			}
 		}
-	}
-	// The record lands before the status flips: a crash in between leaves a
-	// waiting job with a wake record, and the next Wake repeats it.
-	if err := writeJSON(filepath.Join(s.JobDir(id), "wake.json"), rec); err != nil {
-		return WakeRecord{}, err
-	}
-	j.Status = Ready
-	if err := s.setState(id, j.State); err != nil {
+		// Priority bump: the resumed job must run before new work.
+		j.Priority = s.bumpPriority(id, j.Priority)
+		r := WakeRecord{At: now.Format(time.RFC3339), Reason: reason, Trigger: resultRef}
+		if reason == WakeAll {
+			r.Results = map[string]string{}
+			for _, corr := range j.WaitOn {
+				r.Results[corr] = res[corr].Ref
+			}
+		}
+		// The record lands before the status flips: a crash in between leaves
+		// a waiting job with a wake record, and the next Wake repeats it.
+		if err := writeJSON(filepath.Join(s.JobDir(id), "wake.json"), r); err != nil {
+			return err
+		}
+		j.Status = Ready
+		rec = r
+		return nil
+	})
+	if err != nil {
 		return WakeRecord{}, err
 	}
 	return rec, nil
