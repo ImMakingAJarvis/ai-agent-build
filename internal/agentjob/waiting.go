@@ -46,7 +46,17 @@ func (s *Store) ListReadyLoop(limit int) []Job {
 // (card ELR-125, M4.8b). The wait fields the pages group and display —
 // WaitReason, WaitingSince and the snapshot ref — are on State. Store
 // errors answer the empty list, for the same reason as ListReadyLoop.
+// In the database modes the generated status column answers directly
+// (dbWaiting, card agentjob-db-mirror); ListReadyLoop needs no dispatch
+// of its own — it reads through List, which is already routed.
 func (s *Store) WaitingJobs() []Job {
+	if s.dbAuthoritative() {
+		jobs, err := s.dbWaiting()
+		if err != nil {
+			return []Job{}
+		}
+		return jobs
+	}
 	jobs, err := s.List()
 	if err != nil {
 		return nil

@@ -85,11 +85,38 @@ func (s *Store) Mode() Mode {
 	return resolveMode(s.dir)
 }
 
-// SetMode persists the backend mode to the settings file. It validates
-// the mode before writing.
+// dbAuthoritative reports whether the database is the store's source of
+// truth for reads AND writes: the db and dbonly modes. files and dual keep
+// the files path for reads — in dual the files are what callers read and
+// the database write beside them is best-effort (DualWrite).
+func (s *Store) dbAuthoritative() bool {
+	m := s.Mode()
+	return m == ModeDB || m == ModeDBOnly
+}
+
+// SetMode persists the backend mode and validates it before writing.
+// The mode setting is the store's bootstrap: resolveMode reads it from the
+// settings FILE whatever the mode is (a dbonly store still has to resolve
+// its own mode before it knows there is no files path), so SetMode always
+// writes the file — and writes the database too when the database is
+// authoritative, bypassing SetSetting's dbonly no-files rule.
 func (s *Store) SetMode(m Mode) error {
 	if !validMode(m) {
 		return fmt.Errorf("agentjob: invalid backend mode %q", m)
 	}
-	return s.SetSetting(settingJobsBackend, string(m))
+	if err := os.MkdirAll(s.settingsDir(), 0o755); err != nil {
+		return err
+	}
+	if err := writeJSON(s.settingPath(settingJobsBackend), string(m)); err != nil {
+		return err
+	}
+	if s.dbAuthoritative() {
+		// Best-effort: resolveMode reads the FILE, so the file write above
+		// is the switch. The database copy keeps DB-side readers in sync;
+		// a database that cannot take it is logged, never a failed toggle.
+		if err := s.dbSetSetting(settingJobsBackend, string(m)); err != nil {
+			s.logDBError("settings", "set-mode-db", err)
+		}
+	}
+	return nil
 }

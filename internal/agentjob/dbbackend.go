@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
@@ -259,4 +260,185 @@ func (s *Store) dbStalledWaiting(now time.Time) ([]Job, error) {
 		}
 	}
 	return out, nil
+}
+// dbWriteTimeout bounds one FOR UPDATE write transaction: it holds the
+// row lock for its whole life, so it gets the DualWrite budget, not the
+// read budget.
+const dbWriteTimeout = 10 * time.Second
+
+// writeThroughDB is the database mode's write (card agentjob-db-mirror):
+// it takes SELECT ... FOR UPDATE on the job's row inside one transaction,
+// hands the row to mutate, writes the changed documents back, commits —
+// and only then calls mirrorJob, which rewrites the job's files from the
+// committed row under the job's flock.
+//
+// A mutate error rolls the transaction back and is returned: the row is
+// untouched. A database failure is returned (in db/dbonly modes the
+// database is the source of truth — handleDBError returns it; the caller's
+// write did NOT happen). A MIRROR failure never is: the write is already
+// committed, and mirrorJob logs and swallows.
+func (s *Store) writeThroughDB(jobID string, mutate func(j *Job) error) error {
+	pool, err := PoolFor(s)
+	if err != nil {
+		return s.handleDBError(jobID, "pool", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dbWriteTimeout)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return s.handleDBError(jobID, "begin", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+
+	// FOR UPDATE: the row lock every other writeThroughDB on this job
+	// waits on, so two mutators cannot interleave a read-modify-write.
+	var specB, stateB []byte
+	err = tx.QueryRow(ctx,
+		`SELECT spec, state FROM jobs WHERE id = $1 FOR UPDATE`, jobID).
+		Scan(&specB, &stateB)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The same "job absent" answer the files path gives through
+		// os.ReadFile, so callers that map the sentinel keep working.
+		return fmt.Errorf("agentjob: job %s: %w", jobID, os.ErrNotExist)
+	}
+	if err != nil {
+		return s.handleDBError(jobID, "lock row", err)
+	}
+	j, err := scanJob(specB, stateB)
+	if err != nil {
+		return s.handleDBError(jobID, "scan", err)
+	}
+	if err := mutate(&j); err != nil {
+		return err // rollback: the row is untouched
+	}
+	specOut, err := json.Marshal(j.Spec)
+	if err != nil {
+		return s.handleDBError(jobID, "marshal spec", err)
+	}
+	stateOut, err := json.Marshal(j.State)
+	if err != nil {
+		return s.handleDBError(jobID, "marshal state", err)
+	}
+	row := jobdb.JobRow{
+		ID:       jobID,
+		Spec:     specOut,
+		State:    stateOut,
+		Pool:     "default",
+		Grp:      j.Spec.Epic,
+		Affinity: affinityFromJob(j),
+	}
+	if err := jobdb.UpsertJob(ctx, tx, row); err != nil {
+		return s.handleDBError(jobID, "upsert", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return s.handleDBError(jobID, "commit", err)
+	}
+	// The write is committed. The mirror is best-effort and must never
+	// turn a committed write into a failure for the caller.
+	s.mirrorJob(jobID)
+	return nil
+}
+
+// writeState is the mode-routed state write (card agentjob-db-mirror):
+// the database modes commit through writeThroughDB (row locked FOR
+// UPDATE, then mirrored), files and dual keep the plain file write.
+// Mutators not yet wired keep calling setState directly — the follow-up
+// write-wiring covers them — but SweepDeps is routed, because SetStatus
+// and Hold follow it and a sweep that only rewrote files would leave the
+// committed rows stale.
+func (s *Store) writeState(id string, st State) error {
+	if s.dbAuthoritative() {
+		return s.writeThroughDB(id, func(j *Job) error {
+			j.State = st
+			return nil
+		})
+	}
+	return s.setState(id, st)
+}
+
+// ingestDB is the database mode's Ingest (card agentjob-db-mirror): the
+// row goes in first — insert-if-missing, the SQL twin of the files path's
+// "Mkdir said it exists" — and only then are the files mirrored from the
+// committed row under the job's flock. A duplicate id changes nothing and
+// answers (false, nil), exactly as the files path.
+func (s *Store) ingestDB(sp Spec) (bool, error) {
+	status := Ready
+	if sp.HasTag(TagNightly) {
+		status = Parked
+	}
+	st := State{Status: status}
+	specB, err := json.Marshal(sp)
+	if err != nil {
+		return false, err
+	}
+	stateB, err := json.Marshal(st)
+	if err != nil {
+		return false, err
+	}
+	pool, err := PoolFor(s)
+	if err != nil {
+		return false, s.handleDBError(sp.ID, "pool", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dbWriteTimeout)
+	defer cancel()
+	job := Job{Spec: sp, State: st}
+	row := jobdb.JobRow{
+		ID:       sp.ID,
+		Spec:     specB,
+		State:    stateB,
+		Pool:     "default",
+		Grp:      sp.Epic,
+		Affinity: affinityFromJob(job),
+	}
+	added, err := jobdb.InsertJobIfMissing(ctx, pool, row)
+	if err != nil {
+		return false, s.handleDBError(sp.ID, "insert", err)
+	}
+	if !added {
+		// A redelivered message or a second migration run: the row is
+		// already there and nothing changes.
+		return false, nil
+	}
+	s.mirrorJob(sp.ID)
+	return true, nil
+}
+
+// dbWaiting is the database answer to the waiting page's list
+// (card agentjob-db-mirror): every job whose generated status column says
+// waiting, in queue order. The lite select keeps the instructions out —
+// the waiting page reports, it never runs the jobs — and
+// sortQueueOrders gives the same order the files mode's List-then-filter
+// leaves.
+func (s *Store) dbWaiting() ([]Job, error) {
+	pool, err := PoolFor(s)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dbReadTimeout)
+	defer cancel()
+	rows, err := pool.Query(ctx,
+		`SELECT spec - 'instructions' AS spec, state FROM jobs WHERE status = 'waiting'`)
+	if err != nil {
+		return nil, fmt.Errorf("agentjob: db waiting jobs: %w", err)
+	}
+	defer rows.Close()
+	var jobs []Job
+	for rows.Next() {
+		var specB, stateB []byte
+		if err := rows.Scan(&specB, &stateB); err != nil {
+			return nil, fmt.Errorf("agentjob: db waiting jobs: %w", err)
+		}
+		j, err := scanJob(specB, stateB)
+		if err != nil {
+			return nil, fmt.Errorf("agentjob: db waiting jobs: %w", err)
+		}
+		jobs = append(jobs, j)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("agentjob: db waiting jobs: %w", err)
+	}
+	if err := s.sortQueueOrders(jobs); err != nil {
+		return nil, err
+	}
+	return jobs, nil
 }

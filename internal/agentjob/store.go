@@ -192,6 +192,12 @@ func (sp Spec) WaitDeadline() time.Time {
 // owner reply whose deadline already passed is stalled on purpose — the
 // wake re-runs the round, which re-parks with a longer deadline.)
 func (s *Store) StalledWaiting(now time.Time) ([]Job, error) {
+	if s.dbAuthoritative() {
+		// The generated status column does the waiting half in SQL; the
+		// deadline comparison stays in Go against the caller's clock —
+		// the same answer the walk below produces (card agentjob-db-mirror).
+		return s.dbStalledWaiting(now)
+	}
 	jobs, err := s.List()
 	if err != nil {
 		return nil, err
@@ -510,14 +516,20 @@ func (s *Store) Ingest(sp Spec) (added bool, err error) {
 	if sp.ID == "" || filepath.Base(sp.ID) != sp.ID {
 		return false, fmt.Errorf("agentjob: bad job id %q", sp.ID)
 	}
+	if sp.CreatedAt.IsZero() {
+		sp.CreatedAt = time.Now().UTC()
+	}
+	if s.dbAuthoritative() {
+		// The database modes: the row goes in first (insert-if-missing),
+		// then the files are mirrored from the committed row under the
+		// job's flock (card agentjob-db-mirror).
+		return s.ingestDB(sp)
+	}
 	if err := os.Mkdir(s.JobDir(sp.ID), 0o755); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return false, nil
 		}
 		return false, err
-	}
-	if sp.CreatedAt.IsZero() {
-		sp.CreatedAt = time.Now().UTC()
 	}
 	status := Ready
 	if sp.HasTag(TagNightly) {
@@ -567,8 +579,13 @@ func (s *Store) Refresh(sp Spec) error {
 	return s.setState(sp.ID, j.State)
 }
 
-// Get loads one job.
+// Get loads one job. In the database modes (db, dbonly) the row answers —
+// the full documents, the same Job value the files path rebuilds (card
+// agentjob-db-mirror); files and dual keep reading the files store.
 func (s *Store) Get(id string) (Job, error) {
+	if s.dbAuthoritative() {
+		return s.dbGet(id)
+	}
 	var j Job
 	b, err := os.ReadFile(filepath.Join(s.JobDir(id), "job.json"))
 	if err != nil {
@@ -616,6 +633,12 @@ func pinKey(j Job) int {
 // effective priority desc (the job's priority plus the owner's
 // per-user bump), then age, then ID.
 func (s *Store) List() ([]Job, error) {
+	if s.dbAuthoritative() {
+		// The lite select (no instructions) sorted into the same queue
+		// order the walk below produces — TestDBBackendListParity pins
+		// the two against each other (card agentjob-db-mirror).
+		return s.dbList()
+	}
 	rank, err := s.bandRank()
 	if err != nil {
 		return nil, err
@@ -663,42 +686,6 @@ func (s *Store) List() ([]Job, error) {
 		return x.ID < y.ID
 	})
 	return jobs, nil
-}
-
-// Children returns every job whose Spec.ParentID is parentID, sorted by
-// ID; nil and nil when there are none. (ELR M8.1a: the store answers the
-// task tree — which jobs are a given job's children.)
-func (s *Store) Children(parentID string) ([]Job, error) {
-	jobs, err := s.List()
-	if err != nil {
-		return nil, err
-	}
-	var out []Job
-	for _, j := range jobs {
-		if j.ParentID == parentID {
-			out = append(out, j)
-		}
-	}
-	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
-	return out, nil
-}
-
-// OpenChildren counts the parentID children that are still open — status
-// ready, claimed, running or waiting. Terminal (done, failed, skipped)
-// and parked children are closed.
-func (s *Store) OpenChildren(parentID string) (int, error) {
-	children, err := s.Children(parentID)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, c := range children {
-		switch c.Status {
-		case Ready, Claimed, Running, Waiting:
-			n++
-		}
-	}
-	return n, nil
 }
 
 // SetOrder updates a job's class and within-class priority (higher priority
@@ -1043,7 +1030,7 @@ func (s *Store) SweepDeps() ([]Job, error) {
 					j.Status = Parked
 					j.DepBlock = dep + ":" + reason
 					j.Summary = "dep-blocked: " + dep + " is " + reason
-					if err := s.setState(j.ID, j.State); err != nil {
+					if err := s.writeState(j.ID, j.State); err != nil {
 						return changed, err
 					}
 					status[j.ID] = Parked
@@ -1056,7 +1043,7 @@ func (s *Store) SweepDeps() ([]Job, error) {
 					j.Status = Ready
 					j.DepBlock = ""
 					j.Summary = ""
-					if err := s.setState(j.ID, j.State); err != nil {
+					if err := s.writeState(j.ID, j.State); err != nil {
 						return changed, err
 					}
 					status[j.ID] = Ready
@@ -1249,7 +1236,10 @@ func (s *Store) Claim(id, round, driver string, worker int) (Job, error) {
 // done) or block them (failed, skipped), and the queue has to reflect that
 // immediately rather than on the next poll.
 func (s *Store) SetStatus(id string, st State) error {
-	if err := s.setState(id, st); err != nil {
+	// writeState routes by mode: the database modes commit through the
+	// FOR UPDATE transaction and mirror the files from the committed row
+	// (card agentjob-db-mirror); files and dual write the file as before.
+	if err := s.writeState(id, st); err != nil {
 		return err
 	}
 	_, err := s.SweepDeps()
@@ -1267,6 +1257,26 @@ func (s *Store) SetStatus(id string, st State) error {
 func (s *Store) Hold(id, reason string) error {
 	if !ValidID(id) {
 		return fmt.Errorf("agentjob: bad job id %q", id)
+	}
+	if s.dbAuthoritative() {
+		// The database modes (card agentjob-db-mirror): the check and the
+		// mutation happen in ONE FOR UPDATE transaction, so the status
+		// read under the lock is the status written — a concurrent
+		// SetStatus cannot sneak a non-ready job into the queue.
+		if err := s.writeThroughDB(id, func(j *Job) error {
+			if j.Status != Ready {
+				return fmt.Errorf("agentjob: job %s is %s, only a ready job can be held", id, j.Status)
+			}
+			j.State.Status = Parked
+			j.State.Held = true
+			j.State.HeldReason = strings.TrimSpace(reason)
+			j.Spec.Pin = 0
+			return nil
+		}); err != nil {
+			return err
+		}
+		_, err := s.SweepDeps()
+		return err
 	}
 	j, err := s.Get(id)
 	if err != nil {
@@ -1313,7 +1323,7 @@ func (s *Store) Release(id string) error {
 // is already paused nothing changes and nil is returned. The paused job can
 // later be resumed back to ready with SetStatus(Ready).
 func (s *Store) Pause(id string) error {
-	j, err := s.Get(id)
+	j, err := s.Get(id) // routed by mode (dbAuthoritative)
 	if err != nil {
 		return err
 	}
@@ -1324,7 +1334,7 @@ func (s *Store) Pause(id string) error {
 		return fmt.Errorf("job %s is %s, not running", id, j.Status)
 	}
 	j.Status = Paused
-	return s.setState(id, j.State)
+	return s.writeState(id, j.State)
 }
 
 // Stop parks a running job: the round is killed and the job is taken out

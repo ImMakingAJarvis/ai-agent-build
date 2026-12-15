@@ -7,11 +7,14 @@
 package agentjob
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
 )
 
 // settingCloudWorkers is the number of parallel cloud-lane workers (1..6).
@@ -27,9 +30,17 @@ func (s *Store) settingPath(name string) string {
 	return filepath.Join(s.settingsDir(), name+".json")
 }
 
-// GetSetting returns a setting value as a string. A missing file returns
-// "" and no error (the caller applies the default).
+// GetSetting returns a setting value as a string. A missing setting
+// returns "" and no error (the caller applies the default). In the
+// database modes the store_settings table answers (card
+// agentjob-db-mirror); a database failure is returned — the callers
+// (CloudWorkers, LocalWorkers) fall back to their defaults on error, so a
+// dead database never wedges the lane. files and dual keep reading the
+// settings files.
 func (s *Store) GetSetting(name string) (string, error) {
+	if s.dbAuthoritative() {
+		return s.dbGetSetting(name)
+	}
 	b, err := os.ReadFile(s.settingPath(name))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -44,12 +55,62 @@ func (s *Store) GetSetting(name string) (string, error) {
 	return v, nil
 }
 
-// SetSetting persists a setting value.
+// SetSetting persists a setting value. In the database modes the
+// database is the source of truth: a database failure is returned and the
+// setting did NOT stick. In db mode (not dbonly) the settings file is
+// kept as a best-effort mirror for tools that still read it — a mirror
+// failure is logged (MirrorLogPrefix) and never fails the write. files
+// and dual keep the files path.
 func (s *Store) SetSetting(name, value string) error {
+	if s.dbAuthoritative() {
+		if err := s.dbSetSetting(name, value); err != nil {
+			return err
+		}
+		if s.Mode() == ModeDB {
+			if err := s.setSettingFile(name, value); err != nil {
+				s.logDBError("settings", "mirror-setting",
+					fmt.Errorf("%s %w", MirrorLogPrefix, err))
+			}
+		}
+		return nil
+	}
+	return s.setSettingFile(name, value)
+}
+
+// setSettingFile is the files half of SetSetting: the settings dir plus
+// one JSON file, atomic by temp+rename (writeJSON).
+func (s *Store) setSettingFile(name, value string) error {
 	if err := os.MkdirAll(s.settingsDir(), 0o755); err != nil {
 		return err
 	}
 	return writeJSON(s.settingPath(name), value)
+}
+
+// dbGetSetting reads one setting from the store_settings table. A
+// missing setting answers ("", nil) — jobdb.GetSetting's contract, the
+// same answer the missing file gives.
+func (s *Store) dbGetSetting(name string) (string, error) {
+	pool, err := PoolFor(s)
+	if err != nil {
+		return "", fmt.Errorf("agentjob: setting %s: %w", name, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dbReadTimeout)
+	defer cancel()
+	return jobdb.GetSetting(ctx, pool, name)
+}
+
+// dbSetSetting writes one setting to the store_settings table.
+func (s *Store) dbSetSetting(name, value string) error {
+	pool, err := PoolFor(s)
+	if err != nil {
+		return fmt.Errorf("agentjob: setting %s: %w", name, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dbReadTimeout)
+	defer cancel()
+	if err := jobdb.PutSetting(ctx, pool, name, value); err != nil {
+		return fmt.Errorf("agentjob: setting %s: %w", name, err)
+	}
+	return nil
 }
 
 // DefaultCloudWorkers is the cloud-lane worker count when none is set, or
