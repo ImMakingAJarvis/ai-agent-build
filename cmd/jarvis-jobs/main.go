@@ -33,6 +33,11 @@
 //	                               loop skips to the next work
 //	jarvis-jobs skip <id> | requeue [-driver local|igpu|sonnet|opus|superagent]
 //	                   [-class fix|build|background] [-priority N] <id> | show <id>
+//	jarvis-jobs hold <id> [-reason TEXT]
+//	                   take a ready job out of the active queue with the
+//	                   reason (the picker skips it until released)
+//	jarvis-jobs release <id>
+//	                   put a held job back to ready
 //	jarvis-jobs mark-running <id>    stand-in round: put a ready job straight
 //	                                  into running without launching a round
 //	                                  (so a script can yield it — the Phase 2
@@ -103,6 +108,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/errq"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobops"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/kanban"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/nobrakes"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
@@ -115,9 +121,30 @@ func die(format string, a ...any) {
 	os.Exit(2)
 }
 
+// cliCaller is the jobops caller the CLI's job operations run as (card
+// jmc-2): whoever can run the binary as this user already has full access,
+// so the CLI keeps today's power — RoleOwner. JobID carries JARVIS_JOB_ID
+// so a round handing its own job to another driver is the one requeue a
+// live round lock allows (PR #467). Tests swap it to pin that jobops —
+// not the CLI — enforces the role rules.
+var cliCaller = func() jobops.Caller {
+	return jobops.Caller{
+		ID:    "cli:" + os.Getenv("USER"),
+		Role:  jobops.RoleOwner,
+		JobID: os.Getenv("JARVIS_JOB_ID"),
+	}
+}
+
+// opsFor is the jobops surface for the CLI's job operations. Audit stays
+// nil until jmc-3 adds the audit log (internal/jobops/audit.go); writes
+// are not recorded anywhere yet.
+func opsFor(store *agentjob.Store) *jobops.Ops {
+	return &jobops.Ops{Store: store}
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
+		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|hold|release|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
 	}
 	store, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
@@ -203,10 +230,15 @@ func main() {
 			die("%v", err)
 		}
 	case "skip":
-		if len(args) != 1 {
-			die("skip <id>")
+		if err := cmdSkip(store, args); err != nil {
+			die("%v", err)
 		}
-		if err := store.SetStatus(args[0], agentjob.State{Status: agentjob.Skipped}); err != nil {
+	case "hold":
+		if err := cmdHold(store, args); err != nil {
+			die("%v", err)
+		}
+	case "release":
+		if err := cmdRelease(store, args); err != nil {
 			die("%v", err)
 		}
 	case "requeue":
@@ -1248,6 +1280,59 @@ func healthUp(url string) bool {
 // re-setting its driver, class and priority. The brain-swap window uses it
 // to flip queued photo jobs to the iGPU driver and push them to the front
 // of their band (docs/brain-swap.md).
+// cmdSkip marks a job skipped (card jmc-2: through jobops, so the write is
+// one of the operations the dashboard and the MCP server share). Prints
+// nothing on success, as before.
+func cmdSkip(store *agentjob.Store, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("skip <id>")
+	}
+	return opsFor(store).Skip(cliCaller(), args[0])
+}
+
+// cmdHold takes a ready job out of the active queue with the caller's
+// reason (card ELR-1 M5.6d's Store.Hold, exposed on the CLI at last —
+// card jmc-2 routes it through jobops like every other write).
+func cmdHold(store *agentjob.Store, args []string) error {
+	fs := flag.NewFlagSet("hold", flag.ContinueOnError)
+	reason := fs.String("reason", "", "why the job is held (shown by list, kept in the job state)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("hold <id> [-reason TEXT]")
+	}
+	id := fs.Arg(0)
+	if err := opsFor(store).Hold(cliCaller(), id, *reason); err != nil {
+		return err
+	}
+	if *reason != "" {
+		fmt.Printf("held %s: %s\n", id, *reason)
+	} else {
+		fmt.Printf("held %s\n", id)
+	}
+	return nil
+}
+
+// cmdRelease puts a held job back to ready (the undo of Store.Hold; card
+// jmc-2 routes it through jobops).
+func cmdRelease(store *agentjob.Store, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("release <id>")
+	}
+	id := args[0]
+	if err := opsFor(store).Release(cliCaller(), id); err != nil {
+		return err
+	}
+	fmt.Printf("released %s\n", id)
+	return nil
+}
+
+// cmdRequeue puts a job back in the queue, optionally re-setting its
+// driver, class and priority. The body is jobops.Requeue (card jmc-2):
+// including the live-round refusal — a job whose round.lock is held (PR
+// #467) is not put back by anyone else, and the round itself may hand its
+// own job off (JARVIS_JOB_ID rides on the caller).
 func cmdRequeue(store *agentjob.Store, args []string) error {
 	fs := flag.NewFlagSet("requeue", flag.ContinueOnError)
 	driver := fs.String("driver", "", "re-set the job's driver: local, igpu, sonnet, opus, superagent or loop")
@@ -1259,48 +1344,22 @@ func cmdRequeue(store *agentjob.Store, args []string) error {
 	if fs.NArg() != 1 {
 		return fmt.Errorf("requeue [-driver local|igpu|sonnet|opus|superagent|loop] [-class fix|build|background] [-priority N] <id>")
 	}
-	id := fs.Arg(0)
-	// A job whose round is still live (its round.lock is held) is not put
-	// back in the queue by anyone else: the round would finish and a second
-	// one would start on it (2026-12-13). Stop or !restart it instead. The
-	// round itself may hand its job off (JARVIS_JOB_ID is its own id — the
-	// model, or a hook it ran): that is marked so the finish keeps it ready.
-	if store.RoundLocked(id) {
-		if os.Getenv("JARVIS_JOB_ID") != id {
-			return fmt.Errorf("job %s is in flight in a live round — stop it first (jarvis-jobs stop %s) or send !restart", id, id)
-		}
-		if err := store.MarkSelfRequeue(id); err != nil {
-			return err
-		}
+	opts := jobops.RequeueOpts{Driver: *driver, Class: *class}
+	if *priority >= 0 {
+		opts.Priority = priority
 	}
-	if *driver != "" {
-		if err := store.SetDriver(id, *driver); err != nil {
-			return err
-		}
-	}
-	if *class != "" || *priority >= 0 {
-		switch *class {
-		case "", agentjob.ClassFix, agentjob.ClassBuild, agentjob.ClassBackground:
-		default:
-			return fmt.Errorf("bad class %q (fix, build or background)", *class)
-		}
-		j, err := store.Get(id)
-		if err != nil {
-			return err
-		}
-		c, p := *class, *priority
-		if c == "" {
-			c = j.Class
-		}
-		if p < 0 {
-			p = j.Priority
-		}
-		if err := store.SetOrder(id, c, p); err != nil {
-			return err
-		}
-	}
-	return store.SetStatus(id, agentjob.State{Status: agentjob.Ready})
+	return opsFor(store).Requeue(cliCaller(), fs.Arg(0), opts)
 }
+
+// stopJob's park-wait: how long to wait for the runner's signal watcher to
+// park the job after the stop-signal file is written, and how often to
+// poll. Variables, not constants, so a test can reach the fallback park
+// without waiting out the deadline (card jmc-2); the defaults are
+// today's behaviour.
+var (
+	stopParkGrace    = 20 * time.Second
+	stopPollInterval = 500 * time.Millisecond
+)
 
 // stopJob stops a running job: it writes the stop-signal file the runner's
 // signal watcher polls, then waits for the job to be parked. If the watcher
@@ -1402,7 +1461,7 @@ func stopJob(store *agentjob.Store, id string) error {
 	if err := os.WriteFile(conf+"/stop-signal", nil, 0o644); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(stopParkGrace)
 	for {
 		if j, err := store.Get(id); err == nil && j.Status == agentjob.Parked {
 			fmt.Printf("stopped: %s — parked (re-queue with: jarvis-jobs requeue %s)\n", j.ID, j.ID)
@@ -1411,11 +1470,13 @@ func stopJob(store *agentjob.Store, id string) error {
 		if time.Now().After(deadline) {
 			break
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(stopPollInterval)
 	}
-	// The watcher did not act: park the store entry directly. If the job
-	// has finished meanwhile, Stop refuses and the stale signal is cleared.
-	if err := store.Stop(id); err != nil {
+	// The watcher did not act: park the store entry through jobops (card
+	// jmc-2 — the same write the dashboard and the MCP server make). If
+	// the job has finished meanwhile, Stop refuses and the stale signal is
+	// cleared.
+	if err := opsFor(store).Stop(cliCaller(), id); err != nil {
 		os.Remove(conf + "/stop-signal")
 		return err
 	}
@@ -1601,13 +1662,16 @@ func cmdAdd(store *agentjob.Store, args []string, stdin io.Reader) error {
 		KanbanTaskID:    *kanbanTask,
 		Tags:            tagList,
 	}
-	added, err := store.Ingest(sp)
-	if err != nil {
+	// Through jobops (card jmc-2): the caller is recorded on the job
+	// (Spec.CreatedBy), so an agent-role caller (jmc-6's MCP surface) may
+	// change the job it created later. "exists" keeps today's output for a
+	// duplicate id.
+	if _, err := opsFor(store).Add(cliCaller(), sp); err != nil {
+		if errors.Is(err, jobops.ErrExists) {
+			fmt.Println("exists")
+			return nil
+		}
 		return err
-	}
-	if !added {
-		fmt.Println("exists")
-		return nil
 	}
 	fmt.Println(*id)
 	if sp.HasTag(agentjob.TagNightly) {

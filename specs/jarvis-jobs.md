@@ -40,7 +40,7 @@ into memory.
 
 ## Interfaces
 
-- `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
+- `jarvis-jobs add|show|list|next|run|finish|requeue|skip|hold|release|edit|message|tag`
 - Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
   sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
   [status]` filters by owner and prints OWNER as the row's third field
@@ -99,6 +99,24 @@ into memory.
   (card ELR-114): a loopd that cannot be reached is an error (exit 1),
   not a silent store write. Any other job takes the old store path (the
   stop-signal file + poll, `Store.Pause`, the agent-run-restart helper).
+- `jarvis-jobs hold <id> [-reason TEXT]` / `release <id>` (card jmc-2):
+  hold parks a **ready** job out of the active queue with the caller's
+  reason (`Store.Hold`; the picker skips it, `list` shows it parked and
+  held); release puts a held job back to ready and clears the reason. The
+  CLI never exposed the pair until jmc-2; output is `held <id>` (with the
+  reason when given) and `released <id>`, errors exit 2.
+- The CLI's job operations — `add`, `skip`, `requeue`, `stop` (the
+  fallback park), `hold`, `release` — run through `internal/jobops`
+  (card jmc-2), the same operation layer the dashboard and the MCP server
+  (jmc-5/6) use, so the role rules cannot drift between front doors. The
+  CLI's caller is `cli:$USER` with `RoleOwner` (whoever can run the binary
+  as this user already has full access), and `JARVIS_JOB_ID` rides along
+  as the caller's job for the live-round requeue exception. `message` is
+  deliberately **not** routed through jobops — it queues on the agent
+  inbox, it is not a job operation. Audit is not wired yet (jmc-3 adds
+  the log); one deliberate tightening: jobops loads the job before every
+  write, so `skip`/`requeue` on a missing id now fails with an error
+  (exit 2) instead of writing a stray state file.
 - Statuses: ready, claimed, running, waiting, parked, done, failed, skipped.
 - `jarvis-migrate` — one-time TASKS.md → queue migration.
 
