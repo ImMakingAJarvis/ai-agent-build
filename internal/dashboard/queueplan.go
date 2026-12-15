@@ -354,7 +354,7 @@ func joinReasons(texts []string) string {
 }
 
 // handleCloudWorkers reads (GET) or sets (POST) the cloud-lane worker
-// count — the pq-1 setting (1..6, default 3) that tells the agent-cloud
+// count — the pq-1 setting (1..6, default 1) that tells the agent-cloud
 // supervisor how many parallel rounds to run. The queue page's Cloud
 // workers switch drives it; lowering the count never stops a running
 // round (a worker above the cap exits after its round).
@@ -366,7 +366,7 @@ func (s *Server) handleCloudWorkers(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		n, _ := st.CloudWorkers() // unreadable file falls back to the default
-		respondJSON(w, map[string]int{"workers": n, "min": 1, "max": 6, "default": 3})
+		respondJSON(w, map[string]int{"workers": n, "min": 1, "max": 6, "default": agentjob.DefaultCloudWorkers})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -385,5 +385,5 @@ func (s *Server) handleCloudWorkers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, _ := st.CloudWorkers()
-	respondJSON(w, map[string]int{"workers": n, "min": 1, "max": 6, "default": 3})
+	respondJSON(w, map[string]int{"workers": n, "min": 1, "max": 6, "default": agentjob.DefaultCloudWorkers})
 }

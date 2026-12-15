@@ -243,7 +243,7 @@ func errqBase() Settings {
 
 func TestErrorQueueDefaultsAndRange(t *testing.T) {
 	d := Default()
-	if d.ErrorFixer != "claude-opus-5-5" || d.ErrorWaitMinutes != 120 || !d.ErrorQueueEnabled {
+	if d.ErrorFixer != "qwen4-35b-a3b" || d.ErrorWaitMinutes != 120 || !d.ErrorQueueEnabled {
 		t.Fatalf("defaults: %+v", d)
 	}
 	reg := testReg(t)
@@ -291,6 +291,104 @@ func TestErrorQueueFixerRequired(t *testing.T) {
 	s.ErrorFixer = "opus"
 	if err := s.Validate(reg); err != nil {
 		t.Errorf("driver-valued error_fixer %q rejected: %v", s.ErrorFixer, err)
+	}
+}
+
+// TestPluginsRoundTrip (plg-3) checks the plugins key survives a marshal
+// and unmarshal with its pointer semantics intact: an Enabled of true,
+// of false, and absent all come back as the right *bool, and Values
+// survive. Also: Default() leaves Plugins nil, and SetPlugin works on a
+// nil map.
+func TestPluginsRoundTrip(t *testing.T) {
+	if Default().Plugins != nil {
+		t.Fatalf("Default().Plugins = %+v, want nil", Default().Plugins)
+	}
+	yes, no := true, false
+	in := Settings{
+		DefaultPlanner:  "plan-full",
+		DefaultExecutor: "exec-only",
+		CloudExecutor:   "plan-full",
+		PlannerEffort:   "high",
+		Plugins: map[string]PluginConfig{
+			"echo":      {Enabled: &yes, Values: map[string]any{"limit": float64(3)}},
+			"reviewbot": {Enabled: &no},
+			"quiet":     {}, // Enabled absent, Values nil
+		},
+	}
+	data, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var out Settings
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(out.Plugins) != 3 {
+		t.Fatalf("Plugins = %+v, want 3 entries", out.Plugins)
+	}
+	if got := out.Plugins["echo"]; got.Enabled == nil || !*got.Enabled {
+		t.Errorf("echo Enabled = %v, want &true", got.Enabled)
+	}
+	if got := out.Plugins["echo"].Values["limit"]; got != float64(3) {
+		t.Errorf("echo values[limit] = %v (%T), want float64(3)", got, got)
+	}
+	if got := out.Plugins["reviewbot"]; got.Enabled == nil || *got.Enabled {
+		t.Errorf("reviewbot Enabled = %v, want &false", got.Enabled)
+	}
+	if got := out.Plugins["quiet"]; got.Enabled != nil || got.Values != nil {
+		t.Errorf("quiet = %+v, want both nil (absent stays absent)", got)
+	}
+	// The whole document round-trips too.
+	if !reflect.DeepEqual(out, in) {
+		t.Fatalf("round trip = %+v, want %+v", out, in)
+	}
+	// SetPlugin on a nil map allocates and updates.
+	var s Settings
+	s.SetPlugin("echo", &yes, map[string]any{"limit": 3})
+	s.SetPlugin("echo", &no, nil) // update, not duplicate
+	if len(s.Plugins) != 1 {
+		t.Fatalf("Plugins = %+v, want one entry after the update", s.Plugins)
+	}
+	if e := s.Plugins["echo"].Enabled; e == nil || *e {
+		t.Fatalf("echo Enabled = %v, want &false", e)
+	}
+	// A file on disk with plugins loads back the same way.
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := Save(path, in); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !reflect.DeepEqual(loaded, in) {
+		t.Fatalf("loaded = %+v, want %+v", loaded, in)
+	}
+}
+
+// TestCheckRole checks the exported registry check: a known model id
+// with the role passes, an unknown id or a missing role is rejected.
+func TestCheckRole(t *testing.T) {
+	reg := testReg(t)
+	if err := CheckRole(reg, "default_planner", "plan-full", "planner"); err != nil {
+		t.Errorf("CheckRole(known id, planner) = %v, want nil", err)
+	}
+	if err := CheckRole(reg, "default_executor", "exec-only", "executor"); err != nil {
+		t.Errorf("CheckRole(known id, executor) = %v, want nil", err)
+	}
+	if err := CheckRole(reg, "default_planner", "exec-only", "planner"); err == nil {
+		t.Error("CheckRole accepted a model without the role")
+	}
+	if err := CheckRole(reg, "default_planner", "off-model", "planner"); err == nil {
+		t.Error("CheckRole accepted a disabled model")
+	}
+	err := CheckRole(reg, "default_planner", "no-such-model", "planner")
+	if err == nil {
+		t.Fatal("CheckRole accepted an unknown model id")
+	}
+	if !strings.Contains(err.Error(), "no-such-model") ||
+		!strings.Contains(err.Error(), "not a registry model id") {
+		t.Errorf("error = %q", err)
 	}
 }
 

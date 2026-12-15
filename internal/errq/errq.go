@@ -64,6 +64,10 @@ type Record struct {
 	Sources     []string  `json:"sources"`            // every job that reported this fingerprint to this fix
 	Waiters     []Waiter  `json:"waiters"`            // still waiting
 	Outcomes    []Outcome `json:"outcomes,omitempty"` // how each waiter ended (the Errors page)
+	// Driver is the fixer rung this fix job runs on; EscalatedTo the fix
+	// job that took over when it failed (the ladder).
+	Driver      string `json:"driver,omitempty"`
+	EscalatedTo string `json:"escalated_to,omitempty"`
 }
 
 var mu sync.Mutex // serialises record read-modify-write within a process
@@ -107,12 +111,30 @@ func Fingerprint(r Report) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// Ladder is the error fixer's escalation order (Nathan, 2026-12-13): the
+// local brain tries first, for free; a fix job that fails, runs out of its
+// time budget or gives up (EscalateMarker) is handed to the next rung with
+// what it learned. settings.ErrorFixer picks the starting rung.
+var Ladder = []string{"local", "haiku", "sonnet", "opus"}
+
+// FixTierMinutes is each fixer rung's time budget (Spec.MaxMinutes).
+const FixTierMinutes = 60
+
+// EscalateMarker is how a fixer that cannot find the cause hands the
+// problem up: its final message carries a line starting with it.
+const EscalateMarker = "ESCALATE:"
+
 // FixerDriver maps settings.ErrorFixer (a registry id or a driver) to a
-// job driver.
+// job driver. Empty means the bottom of the ladder (local).
 func FixerDriver(fixer string) string {
 	f := strings.ToLower(strings.TrimSpace(fixer))
 	switch {
-	case f == "", strings.Contains(f, "opus"):
+	case f == "", f == "local", strings.Contains(f, "qwen"), strings.Contains(f, "glm"),
+		strings.Contains(f, "brain"):
+		return "local"
+	case strings.Contains(f, "haiku"):
+		return "haiku"
+	case strings.Contains(f, "opus"):
 		return "opus"
 	case strings.Contains(f, "sonnet"):
 		return "sonnet"
@@ -120,6 +142,17 @@ func FixerDriver(fixer string) string {
 		return "fable"
 	}
 	return f
+}
+
+// nextRung is the driver after driver on the Ladder, or "" at the top (or
+// for a driver that is not on it).
+func nextRung(driver string) string {
+	for i, d := range Ladder {
+		if d == driver && i+1 < len(Ladder) {
+			return Ladder[i+1]
+		}
+	}
+	return ""
 }
 
 func recDir(store *agentjob.Store) string { return filepath.Join(store.Dir(), "errq") }
@@ -202,7 +235,13 @@ const instructions = `An error was reported to the error queue. Find the root ca
   a report; the text below is already redacted — keep it that way.
 - When done, report what you did (root cause, change, how you checked it)
   in the job result. Job %s is waiting on you and is retried when this job
-  finishes OK; if this job fails, it fails too with your note.
+  finishes OK.
+- Time budget: ` + "%d" + ` minutes; the round is stopped when it runs out.
+  If you cannot find and fix the cause in that time, do not guess and do
+  not keep trying: stop, and end your final message with one line
+  starting "` + EscalateMarker + `" followed by what you tried, what you
+  ruled out and your best lead. A stronger model picks the problem up
+  with those notes.
 
 Source job: %s
 Source: %s
@@ -295,19 +334,21 @@ func Submit(store *agentjob.Store, set settings.Settings, r Report) (fixID strin
 			added, err := store.Ingest(agentjob.Spec{
 				ID:    id,
 				Title: fmt.Sprintf("Fix error in %s (%s): %s", r.SourceJob, r.Source, first),
-				Instructions: fmt.Sprintf(instructions, r.SourceJob, r.SourceJob, r.Source,
+				Instructions: fmt.Sprintf(instructions, r.SourceJob, FixTierMinutes, r.SourceJob, r.Source,
 					r.Owner, now.UTC().Format(time.RFC3339), fp, r.Error, r.LogTail),
-				Driver:    FixerDriver(set.ErrorFixer),
-				Class:     agentjob.ClassFix,
-				Tags:      []string{agentjob.TagErrorFix},
-				Source:    "errq",
-				CreatedAt: now,
+				Driver:     FixerDriver(set.ErrorFixer),
+				MaxMinutes: FixTierMinutes,
+				Class:      agentjob.ClassFix,
+				Tags:       []string{agentjob.TagErrorFix},
+				Source:     "errq",
+				CreatedAt:  now,
 			})
 			if err != nil {
 				return "", false, err
 			}
 			if added {
 				rec.FixID = id
+				rec.Driver = FixerDriver(set.ErrorFixer)
 				break
 			}
 		}
@@ -380,6 +421,9 @@ func Resolve(store *agentjob.Store, fixID string) error {
 	if !ended(fj.Status) {
 		return fmt.Errorf("errq: fix job %s is %s, not ended", fixID, fj.Status)
 	}
+	if next := escalation(rec, fj); next != "" {
+		return escalate(store, rec, fj, next)
+	}
 	var firstErr error
 	for _, w := range rec.Waiters {
 		if !stillWaiting(store, w.Job, fixID) {
@@ -414,6 +458,109 @@ func Resolve(store *agentjob.Store, fixID string) error {
 	}
 	rec.Waiters = nil
 	return writeRecord(store, rec)
+}
+
+// escalation is the fixer rung the ended fix job fj hands its problem to,
+// or "" when it does not escalate: it succeeded, a human skipped it, it was
+// refused for money (every paid rung would be too), or it was the top rung.
+// A fixer that failed, ran out of its time budget, or finished with the
+// EscalateMarker escalates.
+func escalation(rec Record, fj agentjob.Job) string {
+	gaveUp := fj.Status == agentjob.Done && strings.Contains(fj.Summary, EscalateMarker)
+	if fj.Status != agentjob.Failed && !gaveUp {
+		return ""
+	}
+	if IsBilling(fj.Error + " " + fj.Summary) {
+		return ""
+	}
+	d := rec.Driver
+	if d == "" {
+		d = fj.Driver
+	}
+	if d == "" {
+		d = "local"
+	}
+	return nextRung(d)
+}
+
+// escalate files the next fix job (driver next) with the failed attempt's
+// notes, moves every waiter onto it with a fresh wait, and closes rec.
+// Caller holds mu.
+func escalate(store *agentjob.Store, rec Record, fj agentjob.Job, next string) error {
+	note := strings.TrimSpace(fj.Summary)
+	if fj.Status == agentjob.Failed && fj.Error != "" {
+		note = strings.TrimSpace(fj.Error + "\n" + note)
+	}
+	if note == "" {
+		note = fj.Status
+	}
+	note = Redact(tail(note, 3000))
+	from := rec.Driver
+	if from == "" {
+		from = fj.Driver
+	}
+
+	title := fj.Title
+	if i := strings.Index(title, " — escalated to "); i >= 0 {
+		title = title[:i]
+	}
+	prefix := fj.ID
+	if i := strings.LastIndex(prefix, "-"); i > 0 {
+		prefix = prefix[:i]
+	}
+	now := time.Now().UTC()
+	var newID string
+	for n := 1; ; n++ {
+		id := fmt.Sprintf("%s-%d", prefix, n)
+		added, err := store.Ingest(agentjob.Spec{
+			ID:    id,
+			Title: title + " — escalated to " + next,
+			Instructions: fj.Instructions + fmt.Sprintf(
+				"\n\nEarlier attempt (%s, job %s) did not fix it. Its notes:\n%s\n", from, fj.ID, note),
+			Driver:     next,
+			Class:      agentjob.ClassFix,
+			Tags:       []string{agentjob.TagErrorFix},
+			Source:     "errq",
+			MaxMinutes: FixTierMinutes,
+			CreatedAt:  now,
+		})
+		if err != nil {
+			return err
+		}
+		if added {
+			newID = id
+			break
+		}
+	}
+
+	nrec := Record{FixID: newID, Fingerprint: rec.Fingerprint, CreatedAt: now,
+		Sources: rec.Sources, Driver: next}
+	var firstErr error
+	for _, w := range rec.Waiters {
+		if !stillWaiting(store, w.Job, rec.FixID) {
+			continue
+		}
+		deadline := now.Add(time.Duration(w.Minutes) * time.Minute)
+		if err := store.RepointWaiting(w.Job, agentjob.WaitErrorFixPrefix+rec.FixID,
+			agentjob.WaitErrorFixPrefix+newID, deadline, "waiting for error fix "+newID); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		w.Deadline = deadline
+		nrec.Waiters = append(nrec.Waiters, w)
+		rec.addOutcome(w.Job, OutcomeEscalated, fmt.Sprintf("%s gave up; %s takes over as %s", from, next, newID))
+	}
+	if err := writeRecord(store, nrec); err != nil {
+		return err
+	}
+	rec.Waiters = nil
+	rec.EscalatedTo = newID
+	if err := writeRecord(store, rec); err != nil {
+		return err
+	}
+	return firstErr
 }
 
 // Sweep fails every waiter whose deadline has passed ("error fix timed

@@ -21,7 +21,14 @@ in the swap window alongside art.
 
 ## Interfaces
 
+- `GET /` — self-contained HTML status page (model/prompt counts,
+  status breakdown, last run, config errors, grid of recent bench
+  images). No external assets; timestamps render in the viewer's local
+  zone. Loopback-only like the port binding.
 - `GET /health` (includes GPU free VRAM), `GET /api/status`.
+- `GET /api/images` — recent generated PNGs in `/var/lib/jarvis/bench/imgs`
+  (name, size, mtime; newest first, `limit` ≤ 200).
+- `GET /img/{name}` — one generated PNG (basename-safe regex, no traversal).
 
 ## Configuration
 
@@ -41,6 +48,10 @@ in the swap window alongside art.
 ## Verify live
 
     curl -s 127.0.0.1:8121/health
+    # the status page, checked from inside the container (the art image
+    # has no curl):
+    docker exec jarvis-bench python3 -c \
+      "import urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8121/'); print(r.status, r.headers['content-type'])"
 
 ## Failure modes
 

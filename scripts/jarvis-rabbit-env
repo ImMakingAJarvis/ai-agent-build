@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# scripts/jarvis-rabbit-env — the broker's credentials, in one place.
+#
+# RabbitMQ no longer carries the `jarvis` user in rabbitmq/definitions.json:
+# the password lives in the jarvis secret store as `rabbitmq-jarvis` (the
+# same store pgq-2 uses for Postgres, read with jarvis-secrets), and this
+# script is what turns that one secret into the two env files the stack
+# consumes plus the broker user itself.
+#
+#   /home/agent/.config/jarvis/rabbitmq.env       RABBITMQ_URL=…@rabbitmq:5672/
+#                                                 for containers — docker
+#                                                 compose `env_file:`
+#   /home/agent/.config/jarvis/rabbitmq-host.env  same URL on 127.0.0.1:5672
+#                                                 for host processes —
+#                                                 systemd EnvironmentFile=
+#
+# Both are 0600 and are written through a temp file, so the URL with the
+# password is never world-readable, not even briefly. The password itself is
+# only ever on stdin: it is never echoed, never interpolated into a command
+# line, and never in this box's process list.
+#
+# On a cold broker (a fresh volume, or one whose definitions.json no longer
+# defines the user) the script also creates the `jarvis` user and gives it
+# the permissions the old definitions.json permissions block granted. An
+# existing user is left alone — re-running is a no-op for it.
+#
+# Nothing here starts, stops or restarts anything: the broker must already be
+# up for the user half to work (the env files are written either way).
+#
+# Usage: scripts/jarvis-rabbit-env
+#   $JARVIS_CONF          conf dir (default /home/agent/.config/jarvis)
+#   $RABBITMQ_CONTAINER   broker container (default jarvis-rabbitmq)
+
+set -euo pipefail
+
+SECRET=rabbitmq-jarvis
+CONTAINER=${RABBITMQ_CONTAINER:-jarvis-rabbitmq}
+CONF_DIR=${JARVIS_CONF:-/home/agent/.config/jarvis}
+USER=jarvis
+VHOST=/
+PORT=5672
+
+# What definitions.json's permissions block gave `jarvis` on vhost / before
+# the user moved out of the file: everything, on all three regexes.
+RE_CONFIGURE='.*'
+RE_WRITE='.*'
+RE_READ='.*'
+# …and the tag it was created with, which the management API (the dashboard's
+# queue page, kshadow's admin client) needs to read queues over HTTP.
+TAGS=administrator
+
+die() { echo "jarvis-rabbit-env: $*" >&2; exit 1; }
+
+# ---- the password ----------------------------------------------------------
+
+# Command substitution strips the trailing newline, so $pw is the bare value.
+if ! pw=$(jarvis-secrets get "$SECRET" 2>/dev/null); then
+  die "no secret named '$SECRET'. Add it first (value on stdin, never argv):
+  printf '%s' '<broker password>' | jarvis-secrets add $SECRET"
+fi
+[ -n "$pw" ] || die "secret '$SECRET' is empty"
+
+# A password holding URL-reserved characters (@ : / % ? # …) would silently
+# produce an AMQP URL no client can parse, so refuse rather than write a file
+# that looks right and fails everywhere.
+if [[ $pw =~ [^A-Za-z0-9._~-] ]]; then
+  die "secret '$SECRET' has a character that is not safe in an AMQP URL
+  (only A-Z a-z 0-9 . _ - ~ are). Set a URL-safe password:
+  printf '%s' '<new password>' | jarvis-secrets add $SECRET"
+fi
+
+CONTAINER_URL="amqp://${USER}:${pw}@rabbitmq:${PORT}/"
+HOST_URL="amqp://${USER}:${pw}@127.0.0.1:${PORT}/"
+
+# ---- the two env files -----------------------------------------------------
+
+TMP_FILE=
+trap '[ -n "${TMP_FILE:-}" ] && rm -f "$TMP_FILE" || true' EXIT
+
+mkdir -p "$CONF_DIR"
+
+write_env() {
+  local dest=$1 url=$2 tmp
+  tmp=$(mktemp "$CONF_DIR/.$(basename "$dest").XXXXXX")
+  TMP_FILE=$tmp
+  # umask 077 so the file is 0600 from the first byte; the explicit chmod is
+  # belt-and-braces for a umask that cannot mask a mode this tight.
+  ( umask 077
+    printf 'RABBITMQ_URL=%s\n' "$url" >"$tmp"
+    chmod 600 "$tmp"
+  )
+  # Same directory as the destination, so the mv is an atomic replace.
+  chown --reference="$CONF_DIR" "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$dest"
+  chmod 600 "$dest"
+  TMP_FILE=
+}
+
+write_env "$CONF_DIR/rabbitmq.env" "$CONTAINER_URL"
+write_env "$CONF_DIR/rabbitmq-host.env" "$HOST_URL"
+
+# ---- the broker user -------------------------------------------------------
+
+# rabbitmqctl natively when it is on this box, otherwise inside the broker
+# container. Neither path ever puts the password in argv.
+if command -v rabbitmqctl >/dev/null 2>&1; then
+  IN_CONTAINER=no
+else
+  IN_CONTAINER=yes
+fi
+
+rmq() { # rabbitmqctl with arguments only — never a password
+  if [ "$IN_CONTAINER" = yes ]; then
+    docker exec "$CONTAINER" rabbitmqctl "$@"
+  else
+    rabbitmqctl "$@"
+  fi
+}
+
+rmq_sh() { # a shell that can see our stdin, running where rabbitmqctl is
+  local script=$1
+  shift
+  if [ "$IN_CONTAINER" = yes ]; then
+    docker exec -i "$CONTAINER" sh -c "$script" sh "$@"
+  else
+    sh -c "$script" sh "$@"
+  fi
+}
+
+if ! users=$(rmq -q list_users); then
+  die "rabbitmqctl list_users failed — is the broker up? (docker compose up -d rabbitmq).
+  The env files were still written."
+fi
+
+if printf '%s\n' "$users" | awk 'NF {print $1}' | grep -qx -- "$USER"; then
+  user_state="already existed"
+else
+  # add_user takes the password positionally, so it reaches rabbitmqctl on
+  # stdin instead: the short-lived sh reads it and execs rabbitmqctl, and the
+  # password appears in no command line on this box.
+  printf '%s' "$pw" | rmq_sh '
+    IFS= read -r __pw || true
+    exec rabbitmqctl add_user "$1" "$__pw" "$2"' "$USER" "$TAGS" >/dev/null
+  rmq set_permissions -p "$VHOST" "$USER" \
+    "$RE_CONFIGURE" "$RE_WRITE" "$RE_READ" >/dev/null
+  user_state="created"
+fi
+
+# ---- confirmation (no secret in any of it) ---------------------------------
+
+echo "wrote $CONF_DIR/rabbitmq.env      (0600, docker-compose env_file:)"
+echo "wrote $CONF_DIR/rabbitmq-host.env (0600, systemd EnvironmentFile=)"
+echo "broker user '$USER': $user_state"
