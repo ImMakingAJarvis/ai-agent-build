@@ -90,6 +90,9 @@ worktree, NoBrakes marker and signal directory.
 
 - Log: `~/.local/state/jarvis/agent-cloud.log`.
 - Rounds' transcripts are in the job store, as for agent-run.
+- Rounds' job notes (`job-notes.md`, or the capped result text when the
+  round wrote none) are stored under the job the same way as agent-run
+  (pgq-28; `internal/runner.SaveRoundNotes`).
 
 ## Deploy
 
