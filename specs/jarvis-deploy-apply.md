@@ -41,6 +41,7 @@ probed. Started by `systemd-run` with a bare PATH, it adds
 - Spec hints: `restart_on: [paths]` adds triggers; `restart: never|manual` opts out.
 - Never auto-restarted: engine, engine-voice, kafka*, jarvis-stack; Discord gets "merge X needs a manual restart of <svc>".
 - chat and loopd wait until no reply is in flight (up to 2 min), one at a time.
+- resourced waits until no brain swap is in flight (up to 15 min): it polls resourced's `GET /state` (`http://172.17.0.1:9104/state`) every 5 s for `swap.busy`. Unreachable, or a body without the field, counts as idle. Still busy at 15 min: resourced is NOT restarted (the new binary stays installed), the target is reported FAILED without a rollback and the range stays `pending_old`, so the next deploy restarts it. The plan shows it as `(when no swap in flight)`.
 
 ## Configuration
 
@@ -70,4 +71,5 @@ prints the plan. A real run on a no-op change to one host service must rebuild a
 - Verify fails after a restart: binary restored from `.bak-<ts>` / previous image retagged, service restarted, Discord alert, non-zero exit.
 - Another deploy holds the lock: waits `-lock-wait`, then exits non-zero.
 - A compose service with no container yet (new in the merge, image-only, no `build:`) is created with `up -d --no-deps`; `compose restart` on it is a silent no-op. Before this, deploy ec755e6 left livekit uncreated ("verify: no container for livekit") and the rollback failed with "no previous image recorded" — a new service has nothing to roll back to.
+- A restart of resourced mid-swap killed its `jarvis-swap out --voice` child (2026-12-14 16:44, commit 2c39a64 touched `scripts/jarvis-swap`): the brain was stopped, the call engine never started, and the 90 min watchdog maintain kept the box without a brain until a hand `DELETE /window/voice`. Fixed by the swap gate above; resourced's own startup recovery (specs/resourced.md) is the second line.
 - **Error queue (eq-3).** A failed deploy range (Apply returned an error) is reported to `internal/errq` (source `deploy-apply`, anchor entry `deploy-<old>-<new>`, tail = the apply log). The pending range is still retried on the next merge. A job store that will not open is logged, never fatal.

@@ -45,6 +45,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -81,8 +83,11 @@ type SwapRunner interface {
 	// window's length (vc-3: the call's duration + 30 min) — the failsafe
 	// that re-arms the brain if the call wedges. It never converts a
 	// window it does not own (jarvis-swap returns an error then); the
-	// voice session degrades to the normal path.
-	OpenVoice(ctx context.Context, reason string, maintain time.Duration) error
+	// voice session degrades to the normal path. engine, when non-empty,
+	// is passed as --voice-engine (moshi | voicechat | brain): which call
+	// engine the window starts; empty = jarvis-swap's own default
+	// (VOICE_CALL_ENGINE, else moshi).
+	OpenVoice(ctx context.Context, reason, engine string, maintain time.Duration) error
 	// Close runs `jarvis-swap in --reason <r>` and blocks until the
 	// brain is back (started, healthy, real completion check).
 	Close(ctx context.Context, reason string) error
@@ -123,9 +128,23 @@ func (r *shellSwapRunner) OpenGame(ctx context.Context, reason string) error {
 	return r.run(ctx, "out", "--game", "--reason", reason, "--force")
 }
 
-func (r *shellSwapRunner) OpenVoice(ctx context.Context, reason string, maintain time.Duration) error {
-	return r.run(ctx, "out", "--voice", "--reason", reason, "--maintain", formatMaintain(maintain), "--force")
+func (r *shellSwapRunner) OpenVoice(ctx context.Context, reason, engine string, maintain time.Duration) error {
+	return r.run(ctx, voiceOutArgs(reason, engine, maintain)...)
 }
+
+// voiceOutArgs is the jarvis-swap argv for a voice window; --voice-engine
+// only when the call named one.
+func voiceOutArgs(reason, engine string, maintain time.Duration) []string {
+	args := []string{"out", "--voice", "--reason", reason, "--maintain", formatMaintain(maintain)}
+	if engine != "" {
+		args = append(args, "--voice-engine", engine)
+	}
+	return append(args, "--force")
+}
+
+// voiceEngines are the call engines a voice window may name (the voice
+// service's CALL_ENGINES); "brain" makes jarvis-swap start engine-voice.
+var voiceEngines = map[string]bool{"moshi": true, "voicechat": true, "brain": true}
 
 // formatMaintain renders a duration the way jarvis-watchdog's parse_dur
 // reads it (<n>m / <n>s / <n>h / plain seconds). The voice call's
@@ -154,10 +173,18 @@ func (r *shellSwapRunner) run(ctx context.Context, args ...string) error {
 		err = fmt.Errorf("timed out after %s", r.timeout)
 	}
 	out := tail(buf.String())
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			// Killed mid-way (a resourced stop/restart signals the whole
+			// unit cgroup): the swap journal must survive for recovery.
+			err = fmt.Errorf("%w: %v", errSwapKilled, err)
+		}
+	}
 	if err != nil {
 		// The journal gets the tail of jarvis-swap's own output so a
 		// failed swap is diagnosable without tailing its log file.
-		return fmt.Errorf("%s %s: %v (%s)", r.cmd, strings.Join(args, " "), err, out)
+		return fmt.Errorf("%s %s: %w (%s)", r.cmd, strings.Join(args, " "), err, out)
 	}
 	r.log.Info("window: jarvis-swap finished", "cmd", r.cmd, "args", strings.Join(args, " "), "output", out)
 	return nil
@@ -421,9 +448,12 @@ type windowController struct {
 	opensTotal  *prometheus.CounterVec // resourced_window_opens_total{trigger}
 	closesTotal *prometheus.CounterVec // resourced_window_closes_total{reason}
 
-	swapMu sync.Mutex // serializes every jarvis-swap operation (see openWindow/closeWindow)
-	mu     sync.Mutex
-	last   windowInfo
+	swapMu sync.Mutex // serializes every jarvis-swap operation (see openWindow/closeWindow); take it with lockSwap
+	// swapHeld is true while a swap section holds swapMu (lockSwap) —
+	// GET /state's swap.busy, which jarvis-deploy-apply waits on.
+	swapHeld atomic.Bool
+	mu       sync.Mutex
+	last     windowInfo
 	// brainBackAt (M6.3b): when the last closeWindow brought the brain
 	// back, under mu with last. In memory only — a resourced restart
 	// drops it, and a lost min_residency hold is the safe direction.
@@ -701,8 +731,7 @@ func (wc *windowController) tick(ctx context.Context) {
 // tick's open/close can never run jarvis-swap concurrently — a double
 // `in` would race the brain's health check.
 func (wc *windowController) openWindow(ctx context.Context, forCaps []string, reason, trigger string) error {
-	wc.swapMu.Lock()
-	defer wc.swapMu.Unlock()
+	defer wc.lockSwap()()
 	if err := wc.swap.Open(ctx, forCaps, reason); err != nil {
 		return err
 	}
@@ -717,8 +746,7 @@ func (wc *windowController) openWindow(ctx context.Context, forCaps []string, re
 // the call is a no-op — a second `jarvis-swap in` against a running
 // brain is what the mutex exists to prevent.
 func (wc *windowController) closeWindow(ctx context.Context, reason, cls string) error {
-	wc.swapMu.Lock()
-	defer wc.swapMu.Unlock()
+	defer wc.lockSwap()()
 	open, forCaps, _, err := wc.swap.State()
 	if err != nil {
 		return err
@@ -1057,8 +1085,7 @@ func canPreemptWindow(holderCaps []string, by string) bool {
 var ErrGamePreemptDenied = errors.New("game preemption denied")
 
 func (wc *windowController) AcquireForGame(ctx context.Context, reason, owner string) error {
-	wc.swapMu.Lock()
-	defer wc.swapMu.Unlock()
+	defer wc.lockSwap()()
 	open, forCaps, _, err := wc.swap.State()
 	if err != nil {
 		return err
@@ -1104,8 +1131,7 @@ func (wc *windowController) AcquireForGame(ctx context.Context, reason, owner st
 // for the whole game, so nothing is stale by the time the brain comes
 // home.
 func (wc *windowController) ReleaseFromGame(ctx context.Context, reason string) error {
-	wc.swapMu.Lock()
-	defer wc.swapMu.Unlock()
+	defer wc.lockSwap()()
 	open, forCaps, _, err := wc.swap.State()
 	if err != nil {
 		return err
@@ -1197,9 +1223,17 @@ func (wc *windowController) dropVoiceLease(ctx context.Context, reason string) {
 // deadline — a repeated request must not keep a call alive forever.
 // owner (mu-4) is stamped on the window event and the voice GPU lease.
 func (wc *windowController) AcquireForVoice(ctx context.Context, reason, owner string, minutes int) error {
+	return wc.AcquireForVoiceEngine(ctx, reason, owner, minutes, "")
+}
+
+// AcquireForVoiceEngine is AcquireForVoice with the call engine the
+// window should start (engine: moshi | voicechat | brain; "" =
+// jarvis-swap's default). The LiveKit page asks for "brain" because its
+// agent needs engine-voice's chat API, not Moshi. A window already open
+// for voice is kept as is (steady state), whatever engine it runs.
+func (wc *windowController) AcquireForVoiceEngine(ctx context.Context, reason, owner string, minutes int, engine string) error {
 	mins := clampVoiceMinutes(minutes)
-	wc.swapMu.Lock()
-	defer wc.swapMu.Unlock()
+	defer wc.lockSwap()()
 	open, forCaps, _, err := wc.swap.State()
 	if err != nil {
 		return err
@@ -1230,7 +1264,7 @@ func (wc *windowController) AcquireForVoice(ctx context.Context, reason, owner s
 			}
 		}
 	}
-	return wc.openVoiceWindow(ctx, reason, owner, mins)
+	return wc.openVoiceWindow(ctx, reason, owner, engine, mins)
 }
 
 // preemptWindow clears a window the caller outranks (vc-4). The lease
@@ -1279,8 +1313,8 @@ func (wc *windowController) preemptWindow(ctx context.Context, forCaps []string,
 // finish on its own (vc-4). The cut round is back in the ready queue in a
 // second and `jarvis-jobs next` skips driver-local jobs while the brain
 // is out, so it resumes after the call.
-func (wc *windowController) openVoiceWindow(ctx context.Context, reason, owner string, mins int) error {
-	err := wc.swap.OpenVoice(ctx, reason, voiceMaintain(mins))
+func (wc *windowController) openVoiceWindow(ctx context.Context, reason, owner, engine string, mins int) error {
+	err := wc.swap.OpenVoice(ctx, reason, engine, voiceMaintain(mins))
 	if err == nil {
 		wc.recordVoiceOpen(ctx, reason, owner, mins)
 		return nil
@@ -1313,7 +1347,7 @@ func (wc *windowController) openVoiceWindow(ctx context.Context, reason, owner s
 			break // the round is gone: retry the open below
 		}
 	}
-	if err2 := wc.swap.OpenVoice(ctx, reason, voiceMaintain(mins)); err2 != nil {
+	if err2 := wc.swap.OpenVoice(ctx, reason, engine, voiceMaintain(mins)); err2 != nil {
 		return fmt.Errorf("%w — local round(s) %v still in flight after %d yield ask(s)",
 			err2, rounds, wc.yieldTries)
 	}
@@ -1479,8 +1513,7 @@ func (wc *windowController) ExtendVoice(minutes int) (time.Time, error) {
 // the call is over, but that work still wants the brain out. No lease
 // revocation here: voice capabilities do not lease the photo services.
 func (wc *windowController) ReleaseFromVoice(ctx context.Context, reason string) error {
-	wc.swapMu.Lock()
-	defer wc.swapMu.Unlock()
+	defer wc.lockSwap()()
 	open, forCaps, _, err := wc.swap.State()
 	if err != nil {
 		return err
@@ -1575,6 +1608,9 @@ func closeClass(reason string) string {
 // restarted resourced adopts a window that is already open (its state
 // file survived the restart) instead of double-opening.
 func windowTickLoop(ctx context.Context, wc *windowController, interval time.Duration) {
+	// A swap the previous process never finished (a restart mid-swap)
+	// comes first: bring the brain back before the tick decides anything.
+	wc.recoverInterruptedSwap(ctx)
 	wc.tick(ctx)
 	t := time.NewTicker(interval)
 	defer t.Stop()

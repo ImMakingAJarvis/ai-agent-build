@@ -25,6 +25,15 @@
             "command": "bash scripts/owner-message-hook.sh"
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/board-hook.sh"
+          }
+        ]
       }
     ],
     "Stop": [
@@ -41,6 +50,14 @@
           {
             "type": "command",
             "command": "bash scripts/owner-message-hook.sh"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/board-hook.sh"
           }
         ]
       }
