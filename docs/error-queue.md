@@ -20,7 +20,8 @@ fakes) through the three scenarios below; `go test ./...` passes.
 | Fix done → source `ready`; it fails again → no second fix, source `failed` | same | pass |
 | Fixer fails ("cannot fix") → source `failed` with the fixer's note | `TestE2EFixerCannotFix` | pass |
 | `error_wait_minutes: 5`, fixer silent → source `failed` at the deadline ("error fix timed out after 5 min") | `TestE2EDeadlineFailsSource` | pass |
-| Transient (5xx / refused / local 401) → wait for `/health`, retry once, no report | `TestRetryTransient*`, `TestIsTransient` | pass |
+| Transient (5xx / refused / bare `EOF` / local 401) → wait for `/health`, retry once, no report | `TestRetryTransient*`, `TestIsTransient` | pass |
+| Local engine waits 15 min (`TransientWaitMaxLocal`, a swap window), cloud 5 min | `TestTransientWaitBound` | pass |
 
 ### Live on the box: NOT RUN
 
