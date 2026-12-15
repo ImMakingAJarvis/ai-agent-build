@@ -11,6 +11,7 @@ import (
 // partials swapped into a page and do not carry navigation.
 var fullPages = []string{
 	"index.html",
+	"resources.html",
 	"kanban.html",
 	"kafka.html",
 	"logs.html",
@@ -59,6 +60,7 @@ func TestTopNavRendersAllLinks(t *testing.T) {
 	}
 	for _, want := range []string{
 		`href="/">Queue</a>`,
+		`href="/resources">Resources</a>`,
 		`href="/kanban">Kanban</a>`,
 		`href="/logs">Logs</a>`,
 		`href="/benchmarks">Benchmarks</a>`,
