@@ -41,6 +41,15 @@ into memory.
 ## Interfaces
 
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
+- `jarvis-jobs mcp-token add|list|revoke` — manage MCP (Model Context Protocol)
+  tokens for the MCP server (card jmc-5). `add <caller> <owner|agent|reader>`
+  generates a 32-byte hex token, stores its SHA256 in
+  `~/.config/jarvis/mcp-tokens.json` (0600), and prints the token once with a
+  warning that it is not shown again. `list` shows callers, roles and creation
+  times (never the hashes). `revoke <caller>` removes all tokens for that
+  caller. The token store is read by the MCP server to authenticate requests;
+  each request carries a bearer token, which is hashed and looked up in
+  constant time.
 - Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
   sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
   [status]` filters by owner and prints OWNER as the row's third field
@@ -93,6 +102,14 @@ into memory.
   job id, so a retry re-files the same jobs.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
+- `jarvis-jobs audit [n]` — show the last `n` entries of the job operations
+  audit log (`<dataDir>/jobops-audit.jsonl`, JSONL, 0600). The audit log is
+  written by `internal/jobops` (card jmc-1): every attempted write operation
+  (queue, add, requeue, skip, hold, release, stop, message) is recorded with
+  the caller identity, role, operation, job ID, arguments, success/failure,
+  and error message. Refusals (forbidden operations) are audited too — they
+  are the ones worth reading back. `ReadAudit` returns entries newest first
+  when `n > 0`.
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
   (driver `loop`, status claimed or running) is signalled through
   loopd's `POST /v1/tasks/<id>/cancel` with `{"then": stop|pause|restart}`

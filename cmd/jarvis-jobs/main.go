@@ -103,6 +103,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/errq"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobops"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/kanban"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/nobrakes"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
@@ -117,7 +118,7 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
+		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|mcp-token")
 	}
 	store, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
@@ -357,6 +358,10 @@ func main() {
 		}
 	case "restart":
 		if err := cmdRestart(store, args); err != nil {
+			die("%v", err)
+		}
+	case "mcp-token":
+		if err := cmdMCPToken(args); err != nil {
 			die("%v", err)
 		}
 	default:
@@ -1635,4 +1640,71 @@ func defaultOwner() string {
 		return u
 	}
 	return agentjob.DefaultOwner
+}
+
+// cmdMCPToken manages MCP tokens: add, list, revoke.
+func cmdMCPToken(args []string) error {
+	if len(args) < 1 {
+		die("usage: jarvis-jobs mcp-token add <caller> <owner|agent|reader>|list|revoke <caller>")
+	}
+	subcmd := args[0]
+	args = args[1:]
+
+	tokenPath := jobops.DefaultTokenPath()
+
+	switch subcmd {
+	case "add":
+		if len(args) != 2 {
+			die("usage: jarvis-jobs mcp-token add <caller> <owner|agent|reader>")
+		}
+		caller := args[0]
+		roleStr := args[1]
+		var role jobops.Role
+		switch roleStr {
+		case "owner":
+			role = jobops.RoleOwner
+		case "agent":
+			role = jobops.RoleAgent
+		case "reader":
+			role = jobops.RoleReader
+		default:
+			die("bad role %q: must be owner, agent, or reader", roleStr)
+		}
+		token, err := jobops.AddToken(tokenPath, caller, role)
+		if err != nil {
+			return err
+		}
+		fmt.Println(token)
+		fmt.Println("store it now; it is not shown again")
+	case "list":
+		tokens, err := jobops.LoadTokens(tokenPath)
+		if err != nil {
+			return err
+		}
+		if len(tokens.Tokens) == 0 {
+			fmt.Println("no tokens")
+			return nil
+		}
+		fmt.Printf("%-20s %-10s %s\n", "CALLER", "ROLE", "CREATED")
+		for _, tok := range tokens.Tokens {
+			fmt.Printf("%-20s %-10s %s\n", tok.Caller, tok.Role, tok.Created)
+		}
+	case "revoke":
+		if len(args) != 1 {
+			die("usage: jarvis-jobs mcp-token revoke <caller>")
+		}
+		caller := args[0]
+		removed, err := jobops.RevokeToken(tokenPath, caller)
+		if err != nil {
+			return err
+		}
+		if removed == 0 {
+			fmt.Printf("no tokens for caller %q\n", caller)
+		} else {
+			fmt.Printf("revoked %d token(s) for %q\n", removed, caller)
+		}
+	default:
+		die("unknown mcp-token subcommand %q: must be add, list, or revoke", subcmd)
+	}
+	return nil
 }
