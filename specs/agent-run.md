@@ -68,6 +68,43 @@ pin, so the lease caps concurrency rather than pinning a slot; jobs
 tagged `needs-brain` still take the whole brain via the `brain-hold`
 marker and wait for the others to drain.
 
+## Job lease — the contract a round lives by (card jobs-lease-cmds)
+
+In the database backend modes a claim stamps `lease_owner`/`lease_until`
+on the job's row (TTL `job_lease_seconds`, default 180 s) and the runner's
+keeper extends it every TTL/6 while the round holds the job. **A worker
+must stop as soon as it loses its lease and must not write again.** The
+lease is the only authority on who owns the job: past `lease_until`
+(the reaper's 30 s restart-grace window excepted) the job is claimable by
+someone else, and a round that keeps going past that point is running
+against a job it no longer owns — its writes land on a job another worker
+has already taken.
+
+The store enforces half of this and the worker owes the rest:
+
+- `Store.FenceWrite(id)` answers `ErrLeaseLost` when the writing worker
+  no longer holds the job. The store appends a `stale_write` event and
+  calls the `SetOnLeaseLost` hook; the runner aborts the round rather than
+  looping. That is the floor, not the licence — a round that only finds
+  out at its next state write has already spent the interval writing.
+- A round that is refused its lease, or that sees `ErrLeaseLost`, stops:
+  no further state write, no requeue, no driver call. Its successor owns
+  the job.
+- The lease is per worker, so a drain is a handoff, not a kill:
+  `jarvis-jobs drain-node --worker <id> --release` clears a node's leases
+  so its jobs become claimable at once, and
+  `jarvis-jobs mark-running <id> --worker <id>` / `db claim-as <id>
+  --worker <id>` take ownership of a round that is already in flight
+  during a mode switch (specs/jarvis-jobs.md). Neither steals a LIVE
+  lease — both are refused while someone else's heartbeat is alive, which
+  is how a round mid-flight survives a mode switch untouched.
+- Nothing beats a lease stamped for a foreign worker: an operator claim
+  credits the worker that will actually run the job, and that worker's own
+  runner is responsible for the heartbeat.
+
+Files mode has no lease and is never fenced; the pid-dead claim rule is
+the old owner check.
+
 ## Interfaces
 
 - With `AGENT_LANES=split` it takes only local-lane jobs

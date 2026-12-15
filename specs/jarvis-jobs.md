@@ -92,6 +92,35 @@ into memory.
   file, touching neither the store nor the queue. Ingest is idempotent by
   job id, so a retry re-files the same jobs.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
+- Lease commands (card jobs-lease-cmds), database modes only — each one
+  refuses in files mode with "leases need the database backend" rather
+  than passing the pool's raw error through:
+  - `mark-running <id> --worker <id> [-json]` takes ownership of a round
+    that is ALREADY in flight — the mode-switch case. It stamps the lease
+    for `--worker` and only then flips the status to running, so a refused
+    claim never mutates the job; it prints `lease_owner` and `lease_until`
+    (with the TTL) or one JSON object. The lease decides claimability here
+    (a ready job, or a claimed/running one whose lease has died), so the
+    plain path's ready-only rule does not apply. A live lease held by
+    another worker is refused. Without `--worker` the command is unchanged:
+    the ready-only stand-in status flip used by scripted rounds.
+  - `drain-node [--worker <id>] [--release] [-json]` lists the leases one
+    worker holds (every worker's when no `--worker` is named), soonest to
+    expire first, each marked live or dead — a dead lease stays listed, so
+    an operator draining a node sees what it left behind. `--release` is
+    the drain: each listed job's lease columns go back to NULL and the job
+    is claimable at once, instead of waiting out the restart-grace window
+    and the reaper. The job's status is left alone (a drained job is
+    claimable, not re-queued), and a lease that has already moved on to
+    another owner is reported as a failure, not overwritten; any failure
+    exits non-zero.
+  - `db claim-as <id> --worker <id> [-json]` runs the advisory-lock claim
+    transaction as an operator (`Store.ClaimLeaseAs` — the same cluster
+    lock, group-cap recount and row stamp the loop uses) and prints the
+    resulting lease. It exits non-zero when the job is already claimed by
+    a live lease, which is the answer a queue-steering script branches on.
+    No keeper beats the lease for a foreign worker — the round holding it
+    must keep its own heartbeat.
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
   (driver `loop`, status claimed or running) is signalled through

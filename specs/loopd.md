@@ -146,6 +146,34 @@ message and the task keeps going, and after `max_stop_blocks`
 consecutive blocks the task is finished as failed with the last
 reason.
 
+## The job lease (card jobs-lease-cmds)
+
+A task that runs as an agent job holds a database lease while it does
+(`lease_owner`/`lease_until` on the jobs row, TTL `job_lease_seconds`,
+beaten every TTL/6 by the holder's keeper). **A worker must stop as soon
+as it loses its lease and must not write again.** Once `lease_until` has
+passed — outside the reaper's 30 s restart-grace window — the job is
+claimable by another worker, and a task that keeps ticking is writing to
+a job it no longer owns.
+
+- `Store.FenceWrite(id)` is the floor: it answers `ErrLeaseLost` when the
+  writing worker no longer holds the job, records a `stale_write` event,
+  and calls the `SetOnLeaseLost` hook. A loop task that gets `ErrLeaseLost`
+  finishes — it does not retry the write, requeue, or start another op.
+- An operator can take ownership of a round that is already in flight:
+  `jarvis-jobs mark-running <id> --worker <id>` or `jarvis-jobs db claim-as
+  <id> --worker <id>` (specs/jarvis-jobs.md). Both are refused against a
+  LIVE lease held by another worker — a mode switch does not steal a
+  running task — and neither starts a keeper for a foreign owner, so the
+  worker named still owes the heartbeat.
+- `jarvis-jobs drain-node [--worker <id>] [--release]` lists one worker's
+  leases and clears them, making the jobs claimable at once instead of
+  waiting out the grace window. The task's status is left alone; the loop
+  re-claims the job on its next tick.
+
+Files mode carries no lease and never fences; the pid check is the old
+liveness rule.
+
 ## Interfaces
 
 - External plugins talk to loopd only through the HTTP API and the

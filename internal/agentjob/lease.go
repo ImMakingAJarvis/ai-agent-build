@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -304,6 +305,142 @@ func (s *Store) ReleaseLease(ctx context.Context, id string) error {
 		return fmt.Errorf("agentjob: release %s: %w", id, err)
 	}
 	s.leaseKeeperFor().untrack(id)
+	return nil
+}
+
+// ---- Operator commands (card jobs-lease-cmds) ----
+//
+// The three functions below exist for the operational CLI, not for the
+// round path: an operator taking ownership of a round that is already in
+// flight (ClaimLeaseAs, mark-running --worker), draining a node that is
+// going away (Leases, ReleaseLeaseAs), and re-running a claim by
+// hand (db claim-as). They are the same transaction and the same columns
+// the keeper uses — no second write path.
+
+// ClaimLeaseAs is ClaimLease with the owner named explicitly. It runs the
+// same advisory-lock transaction, the same cap recount and the same
+// stamp; the only difference is who gets credited on the row.
+//
+// It is the operator's entry point (jarvis-jobs db claim-as, and
+// mark-running --worker): the owner is a worker id the caller supplies,
+// typically the id a stuck round printed, so a takeover is recorded
+// against the worker that will actually beat the lease. A lease this
+// owner already holds live is re-stamped (idempotent); one another worker
+// holds live is ErrLeaseHeld.
+//
+// No keeper starts for a foreign owner: the beating stays with the
+// process that claimed, and an operator stamping a lease for someone
+// else's round does not silently become its heartbeat.
+func (s *Store) ClaimLeaseAs(ctx context.Context, id, owner string) (Job, time.Time, error) {
+	if strings.TrimSpace(owner) == "" {
+		return Job{}, time.Time{}, fmt.Errorf("agentjob: claim %s: worker id is empty", id)
+	}
+	job, until, err := s.claimLeaseAs(ctx, id, owner)
+	if err != nil || owner != WorkerID() {
+		return job, until, err
+	}
+	// claimLeaseAs only tracks its own leases; spell it out so a future
+	// change there cannot leave our own operator claim un-beaten.
+	s.leaseKeeperFor().track(id)
+	return job, until, nil
+}
+
+// LeaseInfo is one held lease as an operator sees it: which job, its
+// status, who holds it, until when, and whether it is still live.
+type LeaseInfo struct {
+	ID     string    `json:"id"`
+	Status string    `json:"status"`
+	Owner  string    `json:"lease_owner"`
+	Until  time.Time `json:"lease_until"`
+	Live   bool      `json:"live"`
+}
+
+// Leases lists the jobs carrying a lease, soonest to expire first. An
+// empty owner lists every worker's; a non-empty one lists that worker's
+// alone. It is the read half of drain-node: what does this worker still
+// hold, and is any of it still inside the restart grace window.
+//
+// Dead leases are included and marked Live=false — a node that died
+// leaves its leases behind until the reaper takes them, and an operator
+// draining that node needs to see them, not have them hidden.
+func (s *Store) Leases(ctx context.Context, owner string) ([]LeaseInfo, error) {
+	pool, err := PoolFor(s)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, leaseClaimTimeout)
+	defer cancel()
+	// An empty owner is the all-workers listing: the predicate drops out
+	// rather than matching nothing, so `drain-node` with no --worker can
+	// answer "who holds what" with the same query.
+	where := "lease_owner IS NOT NULL"
+	args := []any{leaseRestartGrace.Seconds()}
+	if owner != "" {
+		where = "lease_owner = $1"
+		args = append([]any{owner}, args...)
+	}
+	rows, err := pool.Query(ctx, fmt.Sprintf(`
+		SELECT id, status, lease_owner, lease_until,
+		       lease_until IS NOT NULL
+		         AND lease_until > now() - make_interval(secs => $%d::double precision)
+		FROM jobs
+		WHERE %s
+		ORDER BY lease_until NULLS FIRST, id`, len(args), where), args...)
+	if err != nil {
+		return nil, fmt.Errorf("agentjob: leases %q: %w", owner, err)
+	}
+	defer rows.Close()
+	var out []LeaseInfo
+	for rows.Next() {
+		var (
+			l     LeaseInfo
+			until *time.Time
+		)
+		if err := rows.Scan(&l.ID, &l.Status, &l.Owner, &until, &l.Live); err != nil {
+			return nil, fmt.Errorf("agentjob: leases %s: scan: %w", owner, err)
+		}
+		if until != nil {
+			l.Until = *until
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// ReleaseLeaseAs clears the lease on job id held by owner, whatever
+// process holds it. ReleaseLease only ever clears this process's own
+// lease; this is the operator's (drain-node --release): a node is going
+// away and its jobs must become claimable again now, not when the grace
+// window and the reaper get to them.
+//
+// It writes nothing but the lease columns — the job's status is left as
+// it is, so the job is claimable rather than silently re-queued — and
+// records a stale_write-free bump of version like any other lease write.
+// A job whose lease has already moved on (owner no longer matches) is
+// reported as such rather than overwritten.
+func (s *Store) ReleaseLeaseAs(ctx context.Context, id, owner string) error {
+	pool, err := PoolFor(s)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, leaseBeatTimeout)
+	defer cancel()
+	tag, err := pool.Exec(ctx, `
+		UPDATE jobs
+		SET lease_owner = NULL,
+		    lease_until = NULL,
+		    version     = version + 1,
+		    updated_at  = now()
+		WHERE id = $1 AND lease_owner = $2`, id, owner)
+	if err != nil {
+		return fmt.Errorf("agentjob: release %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("agentjob: job %s: no lease held by %s", id, owner)
+	}
+	if owner == WorkerID() {
+		s.leaseKeeperFor().untrack(id)
+	}
 	return nil
 }
 

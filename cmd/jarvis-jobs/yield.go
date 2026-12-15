@@ -9,6 +9,8 @@ package main
 // otherwise."
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -196,18 +198,43 @@ func cmdYield(store *agentjob.Store, args []string) error {
 	return nil
 }
 
-// cmdMarkRunning puts a ready job straight into the running state without
+// cmdMarkRunning puts a job straight into the running state without
 // launching a round. The real loop does ready → claimed (Store.Claim) →
 // running inside Runner.Run, but a scripted stand-in round — the Phase 2
 // wait/wake gate (plan task 17) — needs a job in the running state so it can
 // yield, and it must not actually start a round (on this box the local driver
 // is the brain itself). It refuses any state other than ready so a done,
 // failed or waiting job cannot be resurrected by a typo.
+//
+// With --worker <id> (card jobs-lease-cmds) it does the other job: it takes
+// ownership of a round that is ALREADY in flight, the way a mode switch
+// needs — the operator names the worker the round now belongs to, the
+// lease is stamped for job_lease_seconds, and the resulting lease_owner
+// and lease_until are printed. The lease is claimed first and the status
+// only flips once the claim succeeded, so a refused claim never mutates
+// the job; the claim transaction is what decides claimability there (a
+// ready job, or a claimed/running one whose lease has died), so the
+// ready-only rule above does not apply on this path. A live lease held by
+// another worker is refused — that is the whole point of taking a lease.
 func cmdMarkRunning(store *agentjob.Store, args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: jarvis-jobs mark-running <id>")
+	if len(args) < 1 {
+		return fmt.Errorf("usage: jarvis-jobs mark-running <id> [--worker <id>] [-json]")
 	}
 	id := args[0]
+	fs := flag.NewFlagSet("mark-running", flag.ContinueOnError)
+	worker := fs.String("worker", "", "stamp the job as running under this worker id, taking its lease")
+	jsonOut := fs.Bool("json", false, "print the result as JSON")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("usage: jarvis-jobs mark-running <id> [--worker <id>] [-json]")
+	}
+
+	if *worker != "" {
+		return markRunningLeased(store, id, *worker, *jsonOut)
+	}
+
 	j, err := store.Get(id)
 	if err != nil {
 		return err
@@ -221,6 +248,44 @@ func cmdMarkRunning(store *agentjob.Store, args []string) error {
 		return err
 	}
 	fmt.Printf("marked running: %s\n", id)
+	return nil
+}
+
+// markRunningLeased is the --worker path: claim the lease for owner, then
+// stamp the job running under it. The claim runs before any write so a
+// job another worker owns is never touched.
+func markRunningLeased(store *agentjob.Store, id, owner string, jsonOut bool) error {
+	if err := requireDBMode(store); err != nil {
+		return err
+	}
+	job, until, err := store.ClaimLeaseAs(context.Background(), id, owner)
+	if err != nil {
+		return err
+	}
+	job.State.Status = agentjob.Running
+	job.State.StartedAt = time.Now().UTC().Format(time.RFC3339)
+	if err := store.SetStatus(id, job.State); err != nil {
+		// The lease is stamped and the status write failed: hand the job
+		// back rather than leaving the operator owning a job they did not
+		// manage to mark. Best-effort — the status error is the one to see.
+		if rerr := store.ReleaseLeaseAs(context.Background(), id, owner); rerr != nil {
+			return fmt.Errorf("%w (and releasing the lease failed: %v — clear it with `jarvis-jobs drain-node --worker %s --release`)", err, rerr, owner)
+		}
+		return err
+	}
+	res := claimResult{
+		ID:         id,
+		Worker:     owner,
+		Until:      until.UTC().Format(time.RFC3339),
+		TTLSeconds: store.JobLeaseSeconds(),
+		Status:     agentjob.Running,
+	}
+	if jsonOut {
+		return json.NewEncoder(os.Stdout).Encode(res)
+	}
+	fmt.Printf("marked running: %s\n", id)
+	fmt.Printf("  lease_owner: %s\n", res.Worker)
+	fmt.Printf("  lease_until: %s (%ds lease)\n", res.Until, res.TTLSeconds)
 	return nil
 }
 
