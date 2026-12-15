@@ -145,6 +145,16 @@ policy, like the photo window: the voice service's call session opens it
 - Log: `~/.local/state/jarvis/agent.log`.
 - Last driver: `~/.config/jarvis/driver` (a reboot resumes on it).
 - Job transcripts: `~/.local/share/jarvis/jobs/<id>/transcript.txt`.
+- Job notes (pgq-28): `~/.local/share/jarvis/jobs/<id>/job-notes.md`.
+  Every round's closing instructions ask for a `job-notes.md` (exact name,
+  at most 40 lines: decisions and why, discoveries a future round needs,
+  gotchas, what is left — `runner.JobNotesSpec`, `internal/runner`). At
+  round end the runner stores it under the job; over 40 lines it is
+  truncated with a `…(truncated)` marker line and the truncation is
+  logged — never rejected. A round that wrote none gets its final result
+  text stored instead (capped at 200 lines, same marker), with
+  `job notes missing` logged. A store failure is logged
+  (`agentjob: <id>: job notes: …`) and never fails the round.
 - Context window: `~/.local/state/jarvis/context-window.json` (last
   measurement by the context-guard hook; read by `jarvis-stack-status`)
   and `context-window.log` (throttled history, rotates at 500 KB).
