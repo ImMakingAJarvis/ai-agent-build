@@ -174,6 +174,14 @@ type settingsPageData struct {
 	LoadErr     string            // non-empty when the settings file could not be parsed
 	Users       []settingsUserRow // mu-8: the per-user priority / GPU-preempt rows
 	UsersErr    string            // non-empty when users.json could not be read
+
+	// pgq-3: the shared endpoints and what has to be restarted when one
+	// moves. The restart lists come from the embedded specs, so they name
+	// the services that actually declare the dependency.
+	Infra    settings.Infra
+	InfraPG  []restartRow
+	InfraMQ  []restartRow
+	InfraErr string // non-empty when the specs could not be read
 }
 
 // settingsUserRow is one row of the /settings per-user table (mu-8,
@@ -206,6 +214,18 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	}
 	data.Current = st
 	data.TagsText = strings.Join(st.CloudTags, ", ")
+
+	// pgq-3: the shared endpoints, and the services that must be restarted
+	// when one moves. A spec-read failure is a banner, not a page failure.
+	data.Infra = st.Infra
+	data.InfraPG, err = restartList("postgres")
+	if err != nil {
+		data.InfraErr = err.Error()
+	}
+	data.InfraMQ, err = restartList("rabbitmq")
+	if err != nil && data.InfraErr == "" {
+		data.InfraErr = err.Error()
+	}
 
 	reg, err := registry.Load(s.modelsPath)
 	if err != nil {

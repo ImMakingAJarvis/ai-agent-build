@@ -11,6 +11,8 @@ binaries: [scripts/agent-run, scripts/agent-local, scripts/agent-resume, scripts
 ports: ["— (no listener)"]
 docs: [docs/agent-run.md, docs/agent-claude.md, docs/context-window.md, docs/nobrakes/safety.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: jarvis-jobs
     why: "jarvis-jobs next/run/finish — the job store is its queue"
   - to: engine
