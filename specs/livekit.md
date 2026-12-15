@@ -53,9 +53,12 @@ shipped as card livekit-5, `specs/livekit-proxy.md`).
 - No `node_ip` in the config: livekit-server does NOT expand `${VAR}`
   inside the yaml (it parses the literal as an IP and refuses to start —
   tested 2026-12-12), and the box IP must not be hardcoded into a repo
-  file. Until a later card sets it (env or config), the node advertises
-  its container IP (172.30.0.2) in ICE candidates — fine for on-box
-  clients; LAN browser media needs the host IP (proxy/LAN card).
+  file. Set it per box instead: `NODE_IP=<box LAN IP>` in local.env
+  (livekit-server reads `$NODE_IP`, same as `--node-ip`), then
+  `docker compose up -d --force-recreate livekit`. Unset, the node
+  advertises its container IP (172.18.0.x) in ICE candidates — fine for
+  on-box clients, but LAN browsers fail with "could not establish pc
+  connection" (signaling works, media does not; seen 2026-12-14).
 
 ## Data
 
@@ -101,5 +104,6 @@ localhost:7880` → `OK`) passed on 2026-12-12: server log shows
   failed this way and the local queue stalled ~14 h.)
 - env_file changes need `docker compose up -d --force-recreate livekit`
   (or down/up) — a plain `restart` keeps the old environment.
-- Node advertises the container IP until `node_ip` is set: LAN browsers
-  get unreachable ICE candidates for media (signaling still works).
+- Node advertises the container IP until `NODE_IP` is set in local.env:
+  LAN browsers get unreachable ICE candidates for media (signaling still
+  works; the page says "could not establish pc connection").

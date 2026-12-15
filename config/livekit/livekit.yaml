@@ -11,6 +11,8 @@ rtc:
   # No node_ip: livekit-server does NOT expand ${VAR} in this file (it
   # parses the literal as an IP and refuses to start — tested 2026-12-12),
   # and the LAN IP cannot be hardcoded here without a per-box edit.
-  # Until a later card sets it, the server advertises its container IP.
+  # Set NODE_IP=<box LAN IP> in local.env instead (the server reads
+  # $NODE_IP); unset, it advertises its container IP and LAN browsers
+  # fail with "could not establish pc connection".
 logging:
   level: info
