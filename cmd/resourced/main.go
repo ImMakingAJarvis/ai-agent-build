@@ -94,6 +94,9 @@
 //	                   are the queues the window drains). Default
 //	                   config/capabilities.yaml.
 //	SWAP_CMD           the swap script. Default jarvis-swap.
+//	SWAP_JOURNAL_FILE  the swap journal (the jarvis-swap in flight; one
+//	                   left at startup = recover with `in`). Default
+//	                   ~/.local/state/jarvis/swap-inflight.json.
 //	SWAP_STATE_FILE    the window state file jarvis-swap keeps. Default
 //	                   ~/.local/state/jarvis/swap-window.json.
 //	MEASUREMENTS_FILE  the measured-VRAM overlay (EVB-28). Default
@@ -407,6 +410,9 @@ func (s *service) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.window != nil {
 		resp["window"] = s.window.State()
+		// jarvis-deploy-apply restarts resourced only when swap.busy is
+		// false (incident 2026-12-14: a restart killed `out --voice`).
+		resp["swap"] = s.window.SwapStatus()
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -438,6 +444,7 @@ func (s *service) handleWindowVoicePost(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Reason  string `json:"reason"`
 		Minutes int    `json:"minutes"`
+		Engine  string `json:"engine"` // moshi | voicechat | brain; "" = jarvis-swap's default
 	}
 	if r.Body != nil {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -456,7 +463,11 @@ func (s *service) handleWindowVoicePost(w http.ResponseWriter, r *http.Request) 
 	if owner == "" {
 		owner = "nathan" // default owner for voice windows
 	}
-	if err := s.window.AcquireForVoice(r.Context(), reason, owner, req.Minutes); err != nil {
+	if req.Engine != "" && !voiceEngines[req.Engine] {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "engine must be moshi, voicechat or brain"})
+		return
+	}
+	if err := s.window.AcquireForVoiceEngine(r.Context(), reason, owner, req.Minutes, req.Engine); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
@@ -674,7 +685,9 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 		"min_residency", cfg.MinResidency.String())
 	wc := newWindowController(
 		cfg,
-		newShellSwapRunner(envOr("SWAP_CMD", "jarvis-swap"), os.Getenv("SWAP_STATE_FILE"), 0, log),
+		// The journal records the jarvis-swap in flight (GET /state
+		// swap.busy, and the startup recovery of an interrupted swap).
+		newJournaledSwap(newShellSwapRunner(envOr("SWAP_CMD", "jarvis-swap"), os.Getenv("SWAP_STATE_FILE"), 0, log), defaultSwapJournalPath(), log),
 		caps,
 		cat.SortedNames(), // the /state depth snapshot covers the whole catalog (EVB-30)
 		func(ctx context.Context, name string) (int, error) { return conn.QueueDepth(name) },

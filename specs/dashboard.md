@@ -43,7 +43,8 @@ shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 **Cloud workers** (pq-1 setting switch, 1..6 parallel cloud-lane rounds),
 Talk box and Stop, machine panel (loaded models **and the voice-call
 card**, host RAM/load/disk, swap
-window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
+window, VRAM, leases incl. the resourced FIFO queue — waiters marked with
+their wait age, waiting jobs; instants rendered viewer-localised from `data-at`), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
 (`/improvements`), MoE benchmarks (the static doc report plus a live
@@ -124,12 +125,17 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   2026-12-09).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Secrets, Users, Improvements, Notes, Errors, Kafka, Settings;
-  relative hrefs, active
+  Benchmarks, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Kafka,
+  Settings; relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
   not carry it. The `/logs` page moved from a Go string const to
-  `templates/logs.html` for this. `nav_test.go` locks both in.
+  `templates/logs.html` for this. **Metrics** is the one external link:
+  the Grafana "Home AI — GPU / CPU / Memory / Model" dashboard, in a new
+  tab, built from the `metricsURL` template func (default
+  `http://111.1.2.27:3000/d/home-ai-dashboard`, `JARVIS_GRAFANA_URL`
+  overrides — improve job grafana-dashboard-data-check, 2026-12-14).
+  `nav_test.go` locks both in.
 - **Retired (card m9-6f): the "Agent Jobs" section.** loopd's web UI at
   `/ui/` replaced it — the running and parked jobs, their logs and their
   approvals live at `http://<loopd>/ui/` and `http://<loopd>/ui/task/{id}`
@@ -189,6 +195,24 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   (`/html/local-throughput`, refreshed every 30 s).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
   grouped by effective driver),
+  `/api/resources` (uix-6: the machines → buckets → slices memory view.
+  Every logged-in user may read it — it is registered inside `requireLogin`,
+  not behind `requireOwner`. `GET` returns `{machines, stream_active, at,
+  errors?}`: one `homeai` machine plus every `remote:<host>` node, each with
+  buckets (the 4090 `vram` pool, one `unified` System RAM bucket covering the
+  cpu and igpu devices together, and a `ram` bucket per remote node) and, per
+  bucket, its slices (the `brain`, `worker` `<cap>@<device>/<service>` leases,
+  `job` holders, and — on the GPU only — a grey `untracked` "Not in the
+  ledger" slice when the nvidia exporter's used MB exceeds the leased sum by
+  more than 512 MB) plus the `queued` leases waiting on that bucket. Sources
+  are gathered in parallel and a failed one appends a line to `errors` while
+  the rest still renders (resourced down → no buckets, error "resourced
+  down"): **resourced** `GET /state` (the ledger devices,
+  leases and queue), the **nvidia exporter** `s.nvidiaURL/metrics` (the live
+  used VRAM), the **engine** probe (the loaded brain model, naming the brain
+  slice), the **agent job store** (the one running local round, attributing
+  the brain slice's job and owner), and the **users** store (`s.usersPath`,
+  resolving each lease owner to a display name).),
   `/api/local-workers` `GET|POST` (card lw-4: the `local_workers`
   setting, the engine's build slots, running local rounds, free/leased
   build slots from resourced; `POST {"workers": N}` sets the setting —
@@ -263,7 +287,9 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   plan-flow defaults `<dataDir>/settings.json` — the `internal/settings`
   package defaults when the file is missing; `PUT` validates the body
   against the model registry, saves and returns the saved document, 400
-  with the validation error otherwise). The plan upload (pf-5) reads
+  with the validation error otherwise. Keys the PUT body omits keep their
+  stored value (it decodes onto the stored settings), so a partial form
+  never resets the fields it does not send). The plan upload (pf-5) reads
   these defaults: `default_planner` (empty → the settings default) is the
   plan job's planworker `model_id`, and `planner_effort` is both its
   planworker effort and the job's `ReasoningEffort` (pf-3). The executor
@@ -334,6 +360,10 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `/var/lib/jarvis/engine`, ro).
 - Kafka shadow tile state path: `~/.local/share/jarvis/kshadow/kshadow-state.json`
   (kshadow's bind-mounted `/data`); `KSHADOW_STATE` overrides.
+- `JARVIS_GRAFANA_URL` (default
+  `http://111.1.2.27:3000/d/home-ai-dashboard`) — the shared nav's
+  **Metrics** link target (the Grafana dashboard; new tab). Only set it
+  when Grafana lives somewhere else than the compose default.
 - `NOTES_DIR` (default `/home/agent/ai-agent-build/notes`) — the notes
   tree `/notes` serves; `JARVIS_DASHBOARD_URL` (default
   `http://111.1.2.27:8080`) — the base the page's copy-link uses. The
