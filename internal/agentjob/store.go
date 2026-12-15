@@ -485,13 +485,32 @@ func (s *Store) Dir() string { return s.dir }
 // output.txt) live.
 func (s *Store) JobDir(id string) string { return filepath.Join(s.dir, "jobs", id) }
 
+// writeJSON writes v to path atomically (temp file in the same directory,
+// then rename). The temp name is unique (os.CreateTemp), so two writers of
+// different jobs — or two writers of one job that raced before the write
+// seam — never share a scratch file and truncate each other's bytes.
 func writeJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	// CreateTemp makes 0600; the store's files have always been 0644.
+	if err := os.Chmod(tmp, 0o644); err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -507,12 +526,6 @@ func (s *Store) Ingest(sp Spec) (added bool, err error) {
 	if sp.ID == "" || filepath.Base(sp.ID) != sp.ID {
 		return false, fmt.Errorf("agentjob: bad job id %q", sp.ID)
 	}
-	if err := os.Mkdir(s.JobDir(sp.ID), 0o755); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return false, nil
-		}
-		return false, err
-	}
 	if sp.CreatedAt.IsZero() {
 		sp.CreatedAt = time.Now().UTC()
 	}
@@ -520,11 +533,7 @@ func (s *Store) Ingest(sp Spec) (added bool, err error) {
 	if sp.HasTag(TagNightly) {
 		status = Parked
 	}
-	if err := writeJSON(filepath.Join(s.JobDir(sp.ID), "state.json"), State{Status: status}); err != nil {
-		return false, err
-	}
-	// job.json is written last: a job without it is not yet visible.
-	return true, writeJSON(filepath.Join(s.JobDir(sp.ID), "job.json"), sp)
+	return s.create(sp, State{Status: status}, Event{Kind: EventIngested})
 }
 
 // Refresh re-triggers a finished job with new instructions (B5's
@@ -535,33 +544,30 @@ func (s *Store) Ingest(sp Spec) (added bool, err error) {
 // instructions under an in-flight runner would be wrong, and the
 // caller is expected to have checked the status anyway.
 func (s *Store) Refresh(sp Spec) error {
-	j, err := s.Get(sp.ID)
-	if err != nil {
-		return err
-	}
-	switch j.Status {
-	case Done, Failed, Skipped:
-	default:
-		return fmt.Errorf("agentjob: job %s is %s, not finished", sp.ID, j.Status)
-	}
-	if sp.CreatedAt.IsZero() {
-		sp.CreatedAt = time.Now().UTC()
-	}
-	// A re-trigger keeps the job's owner unless the caller names one
-	// (mu-3): Refresh replaces the instructions, not who the job is for.
-	if sp.Owner == "" {
-		sp.Owner = j.Owner
-	}
-	if err := writeJSON(filepath.Join(s.JobDir(sp.ID), "job.json"), sp); err != nil {
-		return err
-	}
-	// A re-triggered nightly job waits for the next nightly gate, not for
-	// the queue.
-	j.Status = Ready
-	if sp.HasTag(TagNightly) {
-		j.Status = Parked
-	}
-	return s.setState(sp.ID, j.State)
+	_, err := s.update(sp.ID, Event{Kind: EventRefreshed}, func(j *Job) error {
+		switch j.Status {
+		case Done, Failed, Skipped:
+		default:
+			return fmt.Errorf("agentjob: job %s is %s, not finished", sp.ID, j.Status)
+		}
+		if sp.CreatedAt.IsZero() {
+			sp.CreatedAt = time.Now().UTC()
+		}
+		// A re-trigger keeps the job's owner unless the caller names one
+		// (mu-3): Refresh replaces the instructions, not who the job is for.
+		if sp.Owner == "" {
+			sp.Owner = j.Owner
+		}
+		j.Spec = sp
+		// A re-triggered nightly job waits for the next nightly gate, not for
+		// the queue.
+		j.Status = Ready
+		if sp.HasTag(TagNightly) {
+			j.Status = Parked
+		}
+		return nil
+	})
+	return err
 }
 
 // Get loads one job.
@@ -586,10 +592,6 @@ func (s *Store) Get(id string) (Job, error) {
 		return j, err
 	}
 	return j, json.Unmarshal(b, &j.State)
-}
-
-func (s *Store) setState(id string, st State) error {
-	return writeJSON(filepath.Join(s.JobDir(id), "state.json"), st)
 }
 
 // pinKey is the first key of List order (ELR M5.6c): a ready job with
@@ -711,9 +713,13 @@ func (s *Store) SetOrder(id, class string, priority int) error {
 	if err != nil {
 		return err
 	}
-	j.Class = class
-	j.Priority = priority
-	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+	_, err = s.update(id, specEvent("class,priority",
+		[]any{j.Class, j.Priority}, []any{class, priority}), func(j *Job) error {
+		j.Class = class
+		j.Priority = priority
+		return nil
+	})
+	return err
 }
 
 // AddTag adds tag to a job's spec (job.json "tags") without touching its
@@ -733,8 +739,14 @@ func (s *Store) AddTag(id, tag string) error {
 	if j.HasTag(tag) {
 		return nil
 	}
-	j.Tags = append(j.Tags, tag)
-	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+	_, err = s.update(id, specEvent("tag", "", tag), func(j *Job) error {
+		if j.HasTag(tag) {
+			return ErrNoChange
+		}
+		j.Tags = append(j.Tags, tag)
+		return nil
+	})
+	return err
 }
 
 // SetDriver rewrites a job's driver (job.json "driver") without touching
@@ -753,8 +765,11 @@ func (s *Store) SetDriver(id, driver string) error {
 	if err != nil {
 		return err
 	}
-	j.Driver = driver
-	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+	_, err = s.update(id, specEvent("driver", j.Driver, driver), func(j *Job) error {
+		j.Driver = driver
+		return nil
+	})
+	return err
 }
 
 // SetWorkspace records the path of a job's worktree on its spec. The
@@ -773,8 +788,11 @@ func (s *Store) SetWorkspace(id, path string) error {
 	if err != nil {
 		return err
 	}
-	j.Spec.Workspace = path
-	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+	_, err = s.update(id, specEvent("workspace", j.Spec.Workspace, path), func(j *Job) error {
+		j.Spec.Workspace = path
+		return nil
+	})
+	return err
 }
 
 // SetRouting records the router's decision on the job's spec (capability
@@ -790,13 +808,18 @@ func (s *Store) SetRouting(id, capability, wantModel string) error {
 	if err != nil {
 		return err
 	}
-	if capability != "" {
-		j.Capability = capability
-	}
-	if wantModel != "" {
-		j.WantModel = wantModel
-	}
-	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+	ev := specEvent("capability,want_model",
+		[]any{j.Capability, j.WantModel}, []any{capability, wantModel})
+	_, err = s.update(id, ev, func(j *Job) error {
+		if capability != "" {
+			j.Capability = capability
+		}
+		if wantModel != "" {
+			j.WantModel = wantModel
+		}
+		return nil
+	})
+	return err
 }
 
 // ApplyOrder rewrites the class and priority of each listed job so that,
@@ -856,14 +879,20 @@ func (s *Store) SetPins(ids []string) error {
 		if j.Pin == 0 || seen[j.ID] {
 			continue
 		}
-		j.Pin = 0
-		if err := writeJSON(filepath.Join(s.JobDir(j.ID), "job.json"), j.Spec); err != nil {
+		from := j.Pin
+		if _, err := s.update(j.ID, specEvent("pin", from, 0), func(j *Job) error {
+			j.Pin = 0
+			return nil
+		}); err != nil {
 			return err
 		}
 	}
 	for i := range saved {
-		saved[i].Pin = i + 1
-		if err := writeJSON(filepath.Join(s.JobDir(saved[i].ID), "job.json"), saved[i]); err != nil {
+		pos := i + 1
+		if _, err := s.update(saved[i].ID, specEvent("pin", 0, pos), func(j *Job) error {
+			j.Pin = pos
+			return nil
+		}); err != nil {
 			return err
 		}
 	}
@@ -890,20 +919,19 @@ func (s *Store) Edit(id, title, instructions string) error {
 	if title == "" && instructions == "" {
 		return fmt.Errorf("agentjob: nothing to edit for job %s", id)
 	}
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if j.Status != Ready {
-		return fmt.Errorf("agentjob: job %s is %s, not ready", id, j.Status)
-	}
-	if title != "" {
-		j.Title = title
-	}
-	if instructions != "" {
-		j.Instructions = instructions
-	}
-	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+	_, err := s.update(id, Event{Kind: EventEdited}, func(j *Job) error {
+		if j.Status != Ready {
+			return fmt.Errorf("agentjob: job %s is %s, not ready", id, j.Status)
+		}
+		if title != "" {
+			j.Title = title
+		}
+		if instructions != "" {
+			j.Instructions = instructions
+		}
+		return nil
+	})
+	return err
 }
 
 // Recover puts claimed/running jobs whose owner process is gone (crash or
@@ -935,16 +963,21 @@ func (s *Store) recover(only func(Job) bool) error {
 		if only != nil && !only(j) {
 			continue
 		}
-		if (j.Status == Claimed || j.Status == Running) && s.claimDead(j) {
-			if err := s.setState(j.ID, State{Status: Ready}); err != nil {
-				return err
-			}
-		}
+		// A dead owner's job goes back to ready with its state cleared (a
+		// crashed round's timing fields are not worth carrying).
+		dead := (j.Status == Claimed || j.Status == Running) && s.claimDead(j)
 		// Paused jobs whose owner is gone are resumed to ready.
-		if j.Status == Paused && !alive(j.PID) {
-			if err := s.setState(j.ID, State{Status: Ready}); err != nil {
-				return err
-			}
+		if !dead {
+			dead = j.Status == Paused && !alive(j.PID)
+		}
+		if !dead {
+			continue
+		}
+		if _, err := s.update(j.ID, Event{Kind: EventRecovered}, func(j *Job) error {
+			j.State = State{Status: Ready}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1009,8 +1042,8 @@ func DepBlocker(j Job, status, depBlock map[string]string) (string, string) {
 // branch keeps a held job parked until Release even if a state file ever
 // carries a stale DepBlock. The pass runs to a fixpoint, so a chain
 // A <- B <- C behind a failed head parks at every link, not only the one
-// next to the head. It uses setState directly so that sweeping never
-// re-enters itself through SetStatus. It does not reap dead owners
+// next to the head. It writes through the update seam (seam.go) and never
+// through SetStatus, so sweeping cannot re-enter itself. It does not reap dead owners
 // (Recover): the sweep only looks at dependency health, and a stand-in
 // round (mark-running) legitimately holds a running job with no live PID.
 // The poll paths (NextExcluding, PhotoReady) recover before sweeping.
@@ -1040,7 +1073,13 @@ func (s *Store) SweepDeps() ([]Job, error) {
 					j.Status = Parked
 					j.DepBlock = dep + ":" + reason
 					j.Summary = "dep-blocked: " + dep + " is " + reason
-					if err := s.setState(j.ID, j.State); err != nil {
+					if _, err := s.update(j.ID, Event{Kind: EventDepBlocked,
+						Detail: map[string]any{"dep": dep, "reason": reason}}, func(j *Job) error {
+						j.Status = Parked
+						j.DepBlock = dep + ":" + reason
+						j.Summary = "dep-blocked: " + dep + " is " + reason
+						return nil
+					}); err != nil {
 						return changed, err
 					}
 					status[j.ID] = Parked
@@ -1053,7 +1092,12 @@ func (s *Store) SweepDeps() ([]Job, error) {
 					j.Status = Ready
 					j.DepBlock = ""
 					j.Summary = ""
-					if err := s.setState(j.ID, j.State); err != nil {
+					if _, err := s.update(j.ID, Event{Kind: EventDepUnblocked}, func(j *Job) error {
+						j.Status = Ready
+						j.DepBlock = ""
+						j.Summary = ""
+						return nil
+					}); err != nil {
 						return changed, err
 					}
 					status[j.ID] = Ready
@@ -1207,31 +1251,30 @@ func (s *Store) PhotoReady() ([]Job, error) {
 }
 
 // Claim marks a ready job as claimed by this process. It fails if the job
-// is not ready, which is what stops two runners taking the same job.
+// is not ready, which is what stops two runners taking the same job: the
+// read-modify-write happens under the job's flock (the update seam), so two
+// Claim calls on one job serialise and only the first sees it ready.
 func (s *Store) Claim(id, round, driver string, worker int) (Job, error) {
-	lock, err := os.OpenFile(filepath.Join(s.JobDir(id), "lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	// The lane the job's state names ("" for a first claim) — read here so
+	// the event can carry it; the claim itself resets the state.
+	lane := ""
+	if j, err := s.Get(id); err == nil {
+		lane = j.Lane
+	}
+	j, err := s.update(id, Event{Kind: EventClaimed, Detail: map[string]any{
+		"worker": worker, "lane": lane, "round": round,
+	}}, func(j *Job) error {
+		if (j.Status == Claimed || j.Status == Running) && s.claimDead(*j) {
+			j.Status = Ready
+		}
+		if j.Status != Ready {
+			return fmt.Errorf("job %s is %s, not ready", id, j.Status)
+		}
+		j.State = State{Status: Claimed, RanWith: driver, Round: round, PID: os.Getpid(),
+			ClaimedAt: time.Now().UTC().Format(time.RFC3339), Worker: worker}
+		return nil
+	})
 	if err != nil {
-		return Job{}, err
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return Job{}, err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-
-	j, err := s.Get(id)
-	if err != nil {
-		return j, err
-	}
-	if (j.Status == Claimed || j.Status == Running) && s.claimDead(j) {
-		j.Status = Ready
-	}
-	if j.Status != Ready {
-		return j, fmt.Errorf("job %s is %s, not ready", id, j.Status)
-	}
-	j.State = State{Status: Claimed, RanWith: driver, Round: round, PID: os.Getpid(),
-		ClaimedAt: time.Now().UTC().Format(time.RFC3339), Worker: worker}
-	if err := s.setState(id, j.State); err != nil {
 		return j, err
 	}
 	// Round-robin clock (plan pq-2): record the group's last claim time.
@@ -1246,10 +1289,14 @@ func (s *Store) Claim(id, round, driver string, worker int) (Job, error) {
 // done) or block them (failed, skipped), and the queue has to reflect that
 // immediately rather than on the next poll.
 func (s *Store) SetStatus(id string, st State) error {
-	if err := s.setState(id, st); err != nil {
+	_, err := s.update(id, Event{}, func(j *Job) error {
+		j.State = st
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	_, err := s.SweepDeps()
+	_, err = s.SweepDeps()
 	return err
 }
 
@@ -1265,22 +1312,24 @@ func (s *Store) Hold(id, reason string) error {
 	if !ValidID(id) {
 		return fmt.Errorf("agentjob: bad job id %q", id)
 	}
-	j, err := s.Get(id)
+	held := strings.TrimSpace(reason)
+	_, err := s.update(id, Event{Kind: EventHeld, Detail: map[string]any{"reason": held}}, func(j *Job) error {
+		if j.Status != Ready {
+			return fmt.Errorf("agentjob: job %s is %s, only a ready job can be held", id, j.Status)
+		}
+		j.Status = Parked
+		j.Held = true
+		j.HeldReason = held
+		j.Pin = 0
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if j.Status != Ready {
-		return fmt.Errorf("agentjob: job %s is %s, only a ready job can be held", id, j.Status)
-	}
-	st := j.State
-	st.Status = Parked
-	st.Held = true
-	st.HeldReason = strings.TrimSpace(reason)
-	if err := s.SetStatus(id, st); err != nil {
-		return err
-	}
-	j.Pin = 0
-	return writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec)
+	// As SetStatus does: the dependency sweep follows the write so the queue
+	// is honest immediately, not on the next poll.
+	_, err = s.SweepDeps()
+	return err
 }
 
 // Release puts a held job back to ready (card ELR-1 M5.6d). It undoes
@@ -1292,36 +1341,37 @@ func (s *Store) Release(id string) error {
 	if !ValidID(id) {
 		return fmt.Errorf("agentjob: bad job id %q", id)
 	}
-	j, err := s.Get(id)
+	_, err := s.update(id, Event{Kind: EventReleased}, func(j *Job) error {
+		if j.Status != Parked || !j.Held {
+			return fmt.Errorf("agentjob: job %s is not held", id)
+		}
+		j.Status = Ready
+		j.Held = false
+		j.HeldReason = ""
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if j.Status != Parked || !j.Held {
-		return fmt.Errorf("agentjob: job %s is not held", id)
-	}
-	st := j.State
-	st.Status = Ready
-	st.Held = false
-	st.HeldReason = ""
-	return s.SetStatus(id, st)
+	_, err = s.SweepDeps()
+	return err
 }
 
 // Pause transitions a running job to paused. It is idempotent: if the job
 // is already paused nothing changes and nil is returned. The paused job can
 // later be resumed back to ready with SetStatus(Ready).
 func (s *Store) Pause(id string) error {
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if j.Status == Paused {
+	_, err := s.update(id, Event{Kind: EventPaused}, func(j *Job) error {
+		if j.Status == Paused {
+			return ErrNoChange
+		}
+		if j.Status != Running {
+			return fmt.Errorf("job %s is %s, not running", id, j.Status)
+		}
+		j.Status = Paused
 		return nil
-	}
-	if j.Status != Running {
-		return fmt.Errorf("job %s is %s, not running", id, j.Status)
-	}
-	j.Status = Paused
-	return s.setState(id, j.State)
+	})
+	return err
 }
 
 // Stop parks a running job: the round is killed and the job is taken out
@@ -1334,34 +1384,34 @@ func (s *Store) Pause(id string) error {
 // ELR-108) stops too: its awaiting_approval ops are closed as cancelled
 // first, so nothing waits on a decision that will never come.
 func (s *Store) Stop(id string) error {
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if j.Status == Parked {
-		return nil
-	}
-	approvalWait := j.Status == Waiting && j.WaitReason == WaitApproval
-	if j.Status != Running && !approvalWait {
-		return fmt.Errorf("job %s is %s, not running", id, j.Status)
-	}
-	if approvalWait {
-		ops, err := s.Ops(id)
-		if err != nil {
-			return err
+	_, err := s.update(id, Event{Kind: EventStopped}, func(j *Job) error {
+		if j.Status == Parked {
+			return ErrNoChange
 		}
-		for _, op := range ops {
-			if op.Status != OpAwaitingApproval {
-				continue
-			}
-			op.Status = OpCancelled
-			if err := s.PutOp(id, op); err != nil {
+		approvalWait := j.Status == Waiting && j.WaitReason == WaitApproval
+		if j.Status != Running && !approvalWait {
+			return fmt.Errorf("job %s is %s, not running", id, j.Status)
+		}
+		if approvalWait {
+			// The ops live in their own files and take no job lock.
+			ops, err := s.Ops(id)
+			if err != nil {
 				return err
 			}
+			for _, op := range ops {
+				if op.Status != OpAwaitingApproval {
+					continue
+				}
+				op.Status = OpCancelled
+				if err := s.PutOp(id, op); err != nil {
+					return err
+				}
+			}
 		}
-	}
-	j.Status = Parked
-	return s.setState(id, j.State)
+		j.Status = Parked
+		return nil
+	})
+	return err
 }
 
 // Restart puts a running job back to ready for a fresh run (the "!restart"
@@ -1369,15 +1419,14 @@ func (s *Store) Stop(id string) error {
 // Pause, but a no-op when the job is not running: a signal that lands after
 // a clean finish must not re-run a done or skipped job.
 func (s *Store) Restart(id string) error {
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if j.Status != Running {
+	_, err := s.update(id, Event{Kind: EventRestarted}, func(j *Job) error {
+		if j.Status != Running {
+			return ErrNoChange
+		}
+		j.Status = Ready
 		return nil
-	}
-	j.Status = Ready
-	return s.setState(id, j.State)
+	})
+	return err
 }
 
 // WriteFile stores a named artifact (output.txt, transcript.txt) for a job.
