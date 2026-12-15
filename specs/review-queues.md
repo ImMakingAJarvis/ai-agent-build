@@ -22,6 +22,8 @@ depends_on:
     why: "pushes the PR branch from the review worktree (reviewers only)"
   - to: jarvis-worktree
     why: "review worktrees are cut from its bare mirror /var/lib/jarvis/repos/ai-agent-build.git (J4), mounted rw into the reviewer containers"
+  - to: postgres
+    why: "persists review and sweep state to the shared Postgres DB"
 ---
 
 ## Purpose
@@ -49,6 +51,20 @@ depth 0. CPU-only on purpose — a reviewer must never load the 27B
 onto the 4090; `TestComposeReviewNoGPU` in cmd/review-worker fails if a
 review service block in docker-compose.yml gains a GPU.
 
+**Bot mode (rvb-4).** When a review message carries `mode: "bot"` (rvb-5
+adds the field; a message without it keeps the old interactive path), the
+worker runs the reviewer read-only and posts the verdict itself: it
+disables the worktree's push URL before anything runs, asks for a
+`review-verdict` block (`internal/reviewverdict`), checks afterwards that
+HEAD is still the record's head and the worktree clean — resetting and
+saying so when the reviewer changed files — and posts the parsed verdict
+with the review App's token via `internal/ghreview`. The reviewer model
+never sees a GitHub token. A failed gate is itself a
+`changes_requested` verdict quoting the gate output. The record gains
+`mode`, `last_verdict`, `last_reviewed_sha` and `last_review_id`; the
+short summary still goes to the Plane item so the board keeps the round
+history.
+
 ## Interfaces
 
 - Reviewers consume their queue; the sweep publishes jobs (same
@@ -58,7 +74,9 @@ review service block in docker-compose.yml gains a GPU.
   the stream `cmd/github-bridge` publishes and
   `cmd/repo-refresh-listener` consumes for refreshes. It settles review
   records and wakes parked authors (`internal/reviewmerge`); it never
-  runs a model.
+  runs a model. The review-settle plugin (plugind) listens on the same
+  pattern and does the same job with host retries — after the cutover
+  the listener block leaves `cmd/review-sweep/main.go`.
 - `rev-seed` is the one-shot seeder for the REV Plane board; re-runs
   match the `plan-task: <id>` marker in a card's description and do not
   create second cards.
@@ -77,6 +95,14 @@ review service block in docker-compose.yml gains a GPU.
   the reviewer containers; `/var/lib/jarvis/repos` is (rw: `git worktree
   add` writes the registration and the local branch into the mirror).
   `JARVIS_REVIEW_CFG=/config/review.yaml` (sweep).
+- Bot mode (rvb-4), on `review-sonnet` and `review-opus` only (fable is
+  not wired to it): `REVIEW_APP_CONF=/config/ghapp-review` (mounted
+  `ro` from `/home/agent/.config/ghapp-review`, holding `env` and
+  `key.pem` of the `jarvis-review-bot` GitHub App) and
+  `REVIEW_REPO_SLUG=ImMakingAJarvis/ai-agent-build`. The dir is read
+  only on purpose: the worker mints the App's installation token with
+  `internal/ghapp` and its best-effort token cache write fails there —
+  logged once, then ignored, so every call mints again.
 - Per-model Plane keys live in the local secrets store
   (`reviewplane.KeyName`, `~/.local/share/jarvis/secrets`).
 - The fable model id defaults to claude-fable-5-1; `AGENT_FABLE_MODEL`
@@ -118,6 +144,7 @@ shows an empty `HostConfig.DeviceRequests` on all four containers.
     docker logs --tail 50 jarvis-review-sonnet
     docker inspect jarvis-review-sonnet jarvis-review-opus jarvis-review-fable jarvis-review-sweep \
       --format '{{.Name}} {{json .HostConfig.DeviceRequests}}'   # all []
+    docker exec jarvis-review-sonnet ls /config/ghapp-review    # env key.pem
 
 A quiet `review-sweep` logs nothing beyond its startup lines; a
 `review-sweep: pass:` line is an error, and the 18:00 digest on Discord
@@ -135,5 +162,8 @@ real merge the record's `settled_at` field still appears in
   event. A missed event leaves the record live and the author parked on
   its 2h deadline — the five-minute check still revives per the old
   table, so a missed merge is visible as revivals for a merged PR.
+  The review-settle plugin fixes the no-retry loss: unparseable and
+  settle-failing deliveries retry through the host's attempt budget
+  before dead-lettering (`specs/plugin-review-settle.md`).
 - None yet: the services are defined but not brought up as of
   2026-11-19 (plan job 12 defers `docker compose up` to the merge).

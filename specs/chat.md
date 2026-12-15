@@ -10,6 +10,7 @@ units: [jarvis-chat.service]
 binaries: [cmd/jarvis-chat, scripts/install_chat.sh]
 ports: ["— (Discord gateway, outbound)"]
 docs: [docs/discord.md, docs/system-frame.md]
+assumes: [users]
 depends_on:
   - to: discord
     why: "bot gateway and DMs"
@@ -31,6 +32,8 @@ depends_on:
     why: "!build/!fix/!igpu/!opus/!photo enqueue into the agentjob store"
   - to: agent-run
     why: "!restart/!fixnow signal files; liveness check via pgrep"
+  - to: postgres
+    why: "persists conversation logs and DM state to the shared Postgres DB"
 ---
 
 ## Purpose

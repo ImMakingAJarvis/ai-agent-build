@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,6 +208,18 @@ func TestHealthUp(t *testing.T) {
 	dead := httptest.NewServer(nil)
 	deadURL := dead.URL
 	dead.Close()
+	// A single transient failure recovers on retry: the engine counts as down
+	// only after 2 consecutive failed probes (postmortem: under load 5-8 a
+	// slow /health read as down and local jobs backed off engine-down:local).
+	var flakyCalls int32
+	flaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&flakyCalls, 1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(flaky.Close)
 
 	if !healthUp(ok.URL + "/health") {
 		t.Error("200 should count as up")
@@ -216,6 +229,12 @@ func TestHealthUp(t *testing.T) {
 	}
 	if healthUp(deadURL + "/health") {
 		t.Error("connection refused should count as down")
+	}
+	if !healthUp(flaky.URL + "/health") {
+		t.Error("a transient first failure should recover on the retry probe")
+	}
+	if got := atomic.LoadInt32(&flakyCalls); got != 2 {
+		t.Errorf("flaky probe made %d requests, want 2 (one failed, one recovered)", got)
 	}
 }
 
