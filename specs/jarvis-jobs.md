@@ -313,6 +313,18 @@ of a user with one. `per_epic_parallel` counts an epic's in-flight jobs
 across all owners; back-off is unchanged. The same order drives
 `ListReadyLoop`.
 
+## Runtime bench (ELR-78)
+
+`scripts/bench_runtime.sh` runs the fixed runtime benchmark suite
+(`docs/runtime/bench/`): it queues the six suite jobs with
+`jarvis-jobs add -tags bench` into the real store and reads each job's
+document with `jarvis-jobs show -json <id> | jq` — never by walking the
+job folder — so the bench works in every job-store backend mode (card
+pgq-21 read seam). A job the store does not know yields an empty
+document and the runner degrades to "no store data" for it.
+`scripts/bench_runtime_test.sh` exercises the same path with the `fake`
+driver against a throwaway store.
+
 ## Failure modes
 
 - `plan-deliver` on a job that is not a planning job, or whose plan job

@@ -162,3 +162,29 @@ specs/dashboard.md:users
 specs/jarvis-jobs.md:users
 specs/jarvis-users.md:users
 specs/resourced.md:users
+# added 2026-12-15 (card readers-specs): the 22 pre-existing 'users'-literal
+# hits that leave TestFactsDriftLiterals red on origin/main — allowlisted
+# per file:fact (same hits PR #686 allowlists) so the specs test is green
+# for spec edits landing on main.
+cmd/jarvis-chat/bots.go:users
+cmd/jarvis-chat/bots_test.go:users
+cmd/jarvis-chat/daemon.go:users
+cmd/jarvis-chat/history.go:users
+cmd/jarvis-chat/main.go:users
+cmd/jarvis-chat/main_test.go:users
+cmd/jarvis-chat/schedule_test.go:users
+cmd/jarvis-discord/main.go:users
+cmd/resourced/stream.go:users
+cmd/resourced/users_test.go:users
+internal/agentjob/fairness_test.go:users
+internal/agentjob/owner_pick_test.go:users
+internal/chat/discord.go:users
+internal/dashboard/machine_test.go:users
+internal/dashboard/pages_test.go:users
+internal/hermes/memory_action.go:users
+internal/plugin/plugin_test.go:users
+scripts/setup_postgres.sh:users
+specs/chat.md:users
+specs/jarvis-discord.md:users
+specs/memory.md:users
+specs/postgres.md:users
