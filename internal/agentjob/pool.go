@@ -48,8 +48,12 @@ func PoolFor(s *Store) (*pgxpool.Pool, error) {
 	if s.ps.pool != nil {
 		return s.ps.pool, nil
 	}
-	if s.ps.inited {
-		// Already tried and failed — return the sticky error.
+	if s.ps.inited && !classify(s.ps.err) {
+		// A hard failure (no DSN, bad DSN, schema behind) stays sticky:
+		// re-dialling would fail the same way forever. A connection
+		// failure is NOT sticky — the settle-write retry loop (and
+		// `jarvis-jobs db replay`) re-dials on every attempt, because the
+		// database may come back inside the retry window.
 		return nil, s.ps.err
 	}
 	s.ps.inited = true

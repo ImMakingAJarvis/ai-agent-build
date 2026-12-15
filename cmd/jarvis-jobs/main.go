@@ -137,17 +137,17 @@ func failErr(err error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|db mode|version")
+		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|db mode|replay|status|version")
 	}
 	store, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
-		die("%v", err)
+		failErr(err)
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	switch cmd {
 	case "add":
 		if err := cmdAdd(store, args, os.Stdin); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "list":
 		if err := cmdList(store, args, os.Stdout); err != nil {
@@ -161,11 +161,11 @@ func main() {
 		fmt.Printf("backend mode: %s\n", store.Mode())
 	case "db":
 		if err := cmdDB(store, args, os.Stdout); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "plan-deliver":
 		if err := cmdPlanDeliver(store, args, os.Stdin); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "next":
 		fs := flag.NewFlagSet("next", flag.ExitOnError)
@@ -174,6 +174,10 @@ func main() {
 		if !validLane(*lane) {
 			die("bad -lane %q (local or cloud)", *lane)
 		}
+		// Spooled writes from a database outage are applied before the
+		// queue serves (card jobs-spool-cmd), so a round that finished
+		// while Postgres was down lands in the database first.
+		replaySpool(store)
 		j, err := nextRunnableLane(store, *lane)
 		if err != nil {
 			failErr(err)
@@ -185,7 +189,7 @@ func main() {
 	case "photo-ready":
 		jobs, err := store.PhotoReady()
 		if err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 		ids := make([]string, 0, len(jobs))
 		for _, j := range jobs {
@@ -198,7 +202,7 @@ func main() {
 		fs := flag.NewFlagSet("show", flag.ContinueOnError)
 		asJSON := fs.Bool("json", false, "print one JSON object — the stable machine contract (card jobs-show-list-json)")
 		if err := fs.Parse(args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 		if fs.NArg() != 1 {
 			die("show [-json] <id>")
@@ -216,7 +220,7 @@ func main() {
 		}
 		if *asJSON {
 			if err := writeJobJSON(os.Stdout, store, j, false); err != nil {
-				die("%v", err)
+				failErr(err)
 			}
 			break
 		}
@@ -241,41 +245,41 @@ func main() {
 			die("pause <id>")
 		}
 		if err := pauseJob(store, args[0]); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "stop":
 		if len(args) != 1 {
 			die("stop <id>")
 		}
 		if err := stopJob(store, args[0]); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "skip":
 		if len(args) != 1 {
 			die("skip <id>")
 		}
 		if err := store.SetStatus(args[0], agentjob.State{Status: agentjob.Skipped}); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "requeue":
 		if err := cmdRequeue(store, args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "mark-running":
 		if err := cmdMarkRunning(store, args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "yield":
 		if err := cmdYield(store, args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "waiting":
 		if err := cmdWaiting(store, os.Stdout); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "wake":
 		if err := cmdWake(store, args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "run":
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
@@ -315,7 +319,7 @@ func main() {
 					fmt.Fprintf(os.Stderr, "jarvis-jobs: run -auto %s: %v\n", args[0], err)
 					os.Exit(3)
 				}
-				die("%v", err)
+				failErr(err)
 			}
 			return
 		}
@@ -323,7 +327,7 @@ func main() {
 		r.Tee = os.Stdout
 		release, held, herr := takeBrainHold(store, args[0], *lane)
 		if herr != nil {
-			die("%v", herr)
+			failErr(herr)
 		}
 		if held != "" {
 			fmt.Fprintf(os.Stderr, "jarvis-jobs: run %s: needs the brain, waiting for %s to finish (reserved; it stays ready)\n", args[0], held)
@@ -340,7 +344,7 @@ func main() {
 			die("tag <id> <tag>")
 		}
 		if err := store.AddTag(args[0], args[1]); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 		fmt.Printf("tagged %s: %s\n", args[0], args[1])
 	case "finish":
@@ -353,59 +357,59 @@ func main() {
 		fmt.Printf("==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
 	case "nightly":
 		if err := cmdNightly(store); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "fullauto":
 		if err := cmdFullAuto(os.Stdout, args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "automode":
 		if err := cmdAutoMode(os.Stdout, args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "keepgoing":
 		if err := cmdKeepGoing(os.Stdout, args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "autopause":
 		if err := cmdAutoPause(store, args, discordNotify); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "failnote":
 		if err := cmdFailNote(store, args, discordNotify); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "running":
 		if err := cmdRunning(os.Stdout, args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "audit":
 		if err := cmdAudit(args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "enqueue":
 		if len(args) != 1 {
 			die("enqueue <id>")
 		}
 		if err := store.Enqueue(args[0]); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 		fmt.Println(args[0])
 	case "order":
 		if err := cmdOrder(store, args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "workers":
 		if err := cmdWorkers(store, args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "message":
 		if err := cmdMessage(args, os.Stdin); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	case "restart":
 		if err := cmdRestart(store, args); err != nil {
-			die("%v", err)
+			failErr(err)
 		}
 	default:
 		die("unknown command %q", cmd)

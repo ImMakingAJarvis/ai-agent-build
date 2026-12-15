@@ -162,3 +162,5 @@ specs/dashboard.md:users
 specs/jarvis-jobs.md:users
 specs/jarvis-users.md:users
 specs/resourced.md:users
+internal/agentjob/dbbackend_test.go:users
+internal/jobdb/schema_test.go:users

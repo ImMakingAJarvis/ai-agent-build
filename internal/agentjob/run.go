@@ -1293,6 +1293,16 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	if err := r.Store.SetStatus(id, j.State); err != nil {
 		return j, err
 	}
+	// Settle the job in the database through the spool policy (card
+	// jobs-spool-cmd): the write retries for spoolRetryWindow (15 min)
+	// while the failure is a connection failure, then spools the full
+	// record to disk — `jarvis-jobs db replay` (and `next`, before it
+	// serves) apply the spool when the database is back. Files mode has
+	// no database to settle: the files are the record.
+	var settleErr error
+	if r.Store.Mode() != ModeFiles {
+		settleErr = r.settleDB(j, cur.Status)
+	}
 	// Terminal statuses release the per-job worktree (J5): notes the round
 	// wrote inside the tree are copied back to the live checkout first, then
 	// the tree goes. Waiting/Paused/Parked/Ready keep it — the job may come
@@ -1333,5 +1343,97 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	if photoFailed {
 		return j, errors.New(j.Error)
 	}
+	// A spooled settle is not a failed round: the record is safe on disk
+	// and Replay applies it (settleDB logged it). A hard database error
+	// fails the round only where the database is the source of truth —
+	// the handleDBError philosophy: db/dbonly return, dual swallow (the
+	// error is in jobdb-errors.log either way).
+	if settleErr != nil {
+		switch r.Store.Mode() {
+		case ModeDB, ModeDBOnly:
+			return j, settleErr
+		}
+	}
 	return j, runErr
+}
+
+// settleDB mirrors one settled job into the database through SettleWrite
+// (card jobs-spool-cmd): the write retries for spoolRetryWindow (15 min)
+// while classify says the failure is a connection failure; when the window
+// closes the full record is spooled to disk for Replay. The payload is the
+// job's two documents exactly as the store wrote them (job.json,
+// state.json) plus the ledger event for this round, so a replayed write is
+// byte-identical to a live one.
+//
+// Errors: nil on success, and nil when the write was spooled (the record
+// is safe — the round is not failed by an outage; the event is logged to
+// jobdb-errors.log either way). A hard error (missing DSN, schema behind,
+// bad data) is logged and returned: the caller decides by mode whether it
+// fails the round.
+func (r *Runner) settleDB(j Job, fromStatus string) error {
+	id := j.ID
+	specB, err := r.Store.ReadFile(id, "job.json")
+	if err != nil {
+		r.Store.logDBError(id, "settle", err)
+		return err
+	}
+	stateB, err := r.Store.ReadFile(id, "state.json")
+	if err != nil {
+		r.Store.logDBError(id, "settle", err)
+		return err
+	}
+	detail, _ := json.Marshal(map[string]any{
+		"status": j.Status,
+		"pr":     j.PRURL,
+		"error":  j.Error,
+	})
+	if len(detail) > maxDetailBytes {
+		detail = append(detail[:maxDetailBytes-3], "..."...)
+	}
+	w := SpooledWrite{
+		JobID:      id,
+		Op:         "finish",
+		Spec:       specB,
+		State:      stateB,
+		Event:      string(finishEvent(j.Status)),
+		FromStatus: fromStatus,
+		ToStatus:   j.Status,
+		Detail:     detail,
+	}
+	err = SettleWrite(context.Background(), w, func(ctx context.Context) error {
+		pool, perr := PoolFor(r.Store)
+		if perr != nil {
+			return perr
+		}
+		return applySpooledWrite(ctx, pool, w)
+	})
+	if err == nil {
+		return nil
+	}
+	r.Store.logDBError(id, "settle", err)
+	if errors.Is(err, ErrSpooled) {
+		return nil // spooled: safe on disk, Replay applies it
+	}
+	return err
+}
+
+// finishEvent maps a job's settled status to its ledger event kind. The
+// event column is free text (no CHECK constraint), so "paused" is written
+// inline until dbwrite.go grows the constant.
+func finishEvent(status string) EventKind {
+	switch status {
+	case Done:
+		return EventFinished
+	case Failed:
+		return EventFailed
+	case Waiting:
+		return EventWaiting
+	case Ready:
+		return EventRequeued
+	case Parked:
+		return EventParked
+	case Paused:
+		return EventKind("paused")
+	}
+	return EventFinished
 }

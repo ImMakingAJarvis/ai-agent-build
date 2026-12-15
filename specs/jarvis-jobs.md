@@ -56,10 +56,26 @@ into memory.
   read path exists (internal/agentjob/dbbackend.go); the switch writes
   `<dataDir>/settings/jobs_backend.json` and warns when the env override
   would mask it.
+- `jarvis-jobs db replay` — apply the spool directory's pending writes
+  (card jobs-spool-cmd), oldest first, each file deleted only after its
+  transaction committed; prints `replayed: N`. A dead database surfaces
+  through the unreachable-postgres line below (exit 1); an apply failure
+  keeps the files for the next attempt. `next` replays the spool before
+  it starts serving, so a round that finished during an outage lands in
+  the database before the next claim (best-effort there: in files/dual
+  mode a replay failure is a stderr note, never a refusal to serve).
+- `jarvis-jobs db status` — the backend mode plus the spool line: how
+  many writes are waiting in
+  `~/.local/state/jarvis/jobdb-spool/` (`$JARVIS_SPOOL_DIR` overrides)
+  and the age of the oldest, plus any quarantined `*.bad` files. It
+  never touches the database — during an outage it is the command an
+  operator reaches for.
 - Postgres unreachable: any subcommand that opens a jobdb pool prints
   `jobdb: cannot reach postgres at <host:port>` (a
   `jobdb.UnreachableError`) to stderr and exits 1 — it never falls back
-  to an empty list.
+  to an empty list. This is a contract, not a nicety: every error path
+  in `cmd/jarvis-jobs` routes through `failErr`, so a connection error
+  is never reported as an empty result a script reads as "no jobs".
 - Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
   sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
   [status]` filters by owner and prints OWNER as the row's third field
@@ -361,5 +377,51 @@ across all owners; back-off is unchanged. The same order drives
   via resourced, clear the record). resourced down or no brain-slot
   pool: the cap still applies but the round runs without a lease
   (fail-open — the queue never wedges on the broker).
+
+### Database down mid-round (card jobs-spool-cmd)
+
+- The round's last write (the finish-path settle of `job.json`/
+  `state.json` plus the ledger event into the database) goes through
+  `SettleWrite`: a connection failure is retried with exponential
+  backoff for 15 minutes (`spoolRetryWindow`; a failed dial counts as a
+  connection failure — pgx v5.13's `ConnectError` carries no
+  `SafeToRetry` method, so `classify` also matches `*net.OpError` with
+  Op `dial`). When the window closes the full payload is spooled to
+  `~/.local/state/jarvis/jobdb-spool/` as one 0600 file per write. The
+  round is **not** failed by an outage: the record is safe on disk, the
+  event goes to `<dataDir>/jobdb-errors.log`, and in files/dual mode a
+  hard database error is logged and swallowed (the handleDBError
+  philosophy); only db/dbonly modes surface it.
+- A hard error (missing/bad DSN, schema behind, bad data) is never
+  spooled — retrying or replaying it would fail the same way forever.
+  The pool's sticky-error cache does not stick connection failures:
+  every retry re-dials, so a database that comes back inside the window
+  is actually reached.
+- Recovery is automatic on the read side: `next` replays the spool
+  before serving; `jarvis-jobs db replay` is the operator command
+  (prints `replayed: N`).
+
+### Spool growth (operator remedy)
+
+- If Postgres stays down, the spool grows by one file per settled round
+  (a round that finishes during the outage spools its settle). Watch it
+  with `jarvis-jobs db status` (pending count + age of the oldest);
+  `jarvis-jobs next` also notes skipped/incomplete replays on stderr.
+- Remedy: restore Postgres, then `jarvis-jobs db replay` (or just let
+  `next` do it). Replay applies oldest first and deletes each file only
+  after a confirmed commit, so order per job is kept and a file is never
+  lost to a partial apply. A corrupt (unparseable) file is quarantined
+  to `<name>.bad` and replay continues — one bad file must not block the
+  rest; `.bad` files are inspected by a human, not retried.
+
+### A connection error is never an empty result
+
+- Rule: no subcommand may return an empty list (or any success-shaped
+  output) because of a connection error. Every error path in
+  `cmd/jarvis-jobs` routes through `failErr`: a `jobdb.UnreachableError`
+  prints exactly `jobdb: cannot reach postgres at <host:port>` to stderr
+  and exits 1; anything else exits 2 as before. A script that sees exit
+  1 knows the database did not answer; a script that sees `[]` knows the
+  queue is really empty.
 
 - **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
