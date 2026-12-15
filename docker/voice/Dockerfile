@@ -22,7 +22,8 @@ RUN apt-get update \
 RUN pip install --no-cache-dir \
     fastapi "uvicorn[standard]" faster-whisper edge-tts \
     soundfile numpy httpx pydantic python-multipart sphn websockets \
-    livekit-api
+    livekit-api \
+    "psycopg[binary]"  # jobsdb db-mode read path (card pgq-21)
 USER 1001:1001
 WORKDIR /opt/jarvis-voice
 # No ENTRYPOINT: docker-compose.yml passes the full command, so an entrypoint

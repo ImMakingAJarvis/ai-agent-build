@@ -829,9 +829,17 @@ services:
       # engines ignore it, so the iGPU fallback and rollback are unaffected).
       - /var/lib/jarvis/engine:/opt/strata-key:ro
       - /home/agent/.cache/huggingface:/home/agent/.cache/huggingface:ro
-      # "Worker busy" signal: each job's state.json (status: running while
-      # the agent round is in progress).
+      # "Worker busy" signal: read through scripts/jobsdb.py (card pgq-21) —
+      # the jobs folder in files mode, the jarvis-jobs CLI / Postgres in db
+      # mode. The store-mode setting, the reader credential and the TLS CA
+      # below are what the db-mode path of jobsdb needs; in files mode they
+      # are simply unread.
       - /home/agent/.local/share/jarvis/jobs:/home/agent/.local/share/jarvis/jobs:ro
+      - /home/agent/.local/share/jarvis/settings:/home/agent/.local/share/jarvis/settings:ro
+      # jobsdb db mode: read-only Postgres role credential (one file, not the
+      # whole secrets dir) and the CA for verify-full.
+      - /home/agent/.local/share/jarvis/secrets/postgres-reader:/home/agent/.local/share/jarvis/secrets/postgres-reader:ro
+      - /home/agent/.local/share/jarvis/tls:/home/agent/.local/share/jarvis/tls:ro
       # self-signed TLS cert for the 8443 listener (voice_service.py's default
       # path ~/.config/jarvis/tls/voice.{crt,key}, HOME is /home/agent here);
       # regenerate with scripts/gen_voice_cert.sh after the IP changes
