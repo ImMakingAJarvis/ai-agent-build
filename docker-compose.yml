@@ -716,6 +716,9 @@ services:
       # Measured-VRAM overlay (EVB-28): resourced is a host systemd
       # service, reached through host-gateway.
       RESOURCED_URL: http://host.docker.internal:9104
+      # GPU history sparkline (uix-10, GET /api/resources/history): the
+      # metrics store on the compose network.
+      PROMETHEUS_URL: http://prometheus:9090
       RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       # Kafka shadow tile (GET /html/kafka-shadow): parity report over
       # kshadow's state file + the management API + a Kafka scan.

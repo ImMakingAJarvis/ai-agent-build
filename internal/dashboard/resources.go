@@ -9,8 +9,11 @@ package dashboard
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -372,4 +375,107 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 		view.Errors = append(view.Errors, "vram probe failed")
 	}
 	respondJSON(w, view)
+}
+
+// ResourcesHistory is the body of GET /api/resources/history (uix-10): the
+// last hour of measured GPU memory for the sparkline under the GPU bar on
+// /resources. Points are [unix seconds, MB] pairs at 60 s steps; total_mb is
+// the gpu device's total from resourced's /state (0 when resourced is down).
+type ResourcesHistory struct {
+	Points  [][]int64 `json:"points"`
+	TotalMB int64     `json:"total_mb"`
+}
+
+// prometheusRangeQuery runs one Prometheus /api/v1/query_range (through
+// getBody, so the probe's 2 s timeout applies) and returns the first series'
+// samples as [unix seconds, value] pairs. ok is false when Prometheus is down
+// or the body is not a successful range result with a series.
+func (s *Server) prometheusRangeQuery(query string, start, end time.Time, step string) ([][]int64, bool) {
+	q := url.Values{}
+	q.Set("query", query)
+	q.Set("start", strconv.FormatInt(start.Unix(), 10))
+	q.Set("end", strconv.FormatInt(end.Unix(), 10))
+	q.Set("step", step)
+	body, err := s.getBody(s.prometheusURL + "/api/v1/query_range?" + q.Encode())
+	if err != nil {
+		return nil, false
+	}
+	// The wire form is {"status":"success","data":{"resultType":"matrix",
+	// "result":[{"metric":{...},"values":[["<unix>","<value>"],...]}}]}.
+	// Sample components are strings on the wire; jsonNum also accepts
+	// numbers so a fixture (or a future Prometheus) need not be pedantic.
+	var resp struct {
+		Status string `json:"status"`
+		Data   struct {
+			Result []struct {
+				Values [][]any `json:"values"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
+		return nil, false
+	}
+	if resp.Status != "success" || len(resp.Data.Result) == 0 {
+		return nil, false
+	}
+	out := make([][]int64, 0, len(resp.Data.Result[0].Values))
+	for _, v := range resp.Data.Result[0].Values {
+		if len(v) != 2 {
+			continue
+		}
+		ts, ok1 := jsonNum(v[0])
+		val, ok2 := jsonNum(v[1])
+		if !ok1 || !ok2 {
+			continue
+		}
+		out = append(out, []int64{int64(ts), int64(math.Round(val))})
+	}
+	return out, true
+}
+
+// jsonNum reads a Prometheus sample component as a float64, from either a
+// JSON string or a JSON number.
+func jsonNum(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case string:
+		f, err := strconv.ParseFloat(x, 64)
+		return f, err == nil
+	}
+	return 0, false
+}
+
+// handleResourcesHistory serves GET /api/resources/history?device=gpu (uix-10):
+// the last hour of measured VRAM — the nvidia exporter's
+// nvidia_gpu_mem_used_mb, one sample per 60 s — for the sparkline under the
+// GPU bar on /resources, which refreshes it every 60 s rather than with the
+// page's 5 s poll. total_mb comes from resourced's /state (the gpu device's
+// total; 0 when resourced is down — the history still renders). 502 with
+// {"error":"prometheus down"} when Prometheus does not answer.
+func (s *Server) handleResourcesHistory(w http.ResponseWriter, r *http.Request) {
+	device := r.URL.Query().Get("device")
+	if device == "" {
+		device = "gpu"
+	}
+	if device != "gpu" {
+		respondJSONStatus(w, map[string]string{"error": "unsupported device — only gpu has a history metric"}, http.StatusBadRequest)
+		return
+	}
+	end := time.Now()
+	points, ok := s.prometheusRangeQuery("nvidia_gpu_mem_used_mb", end.Add(-time.Hour), end, "60")
+	if !ok {
+		respondJSONStatus(w, map[string]string{"error": "prometheus down"}, http.StatusBadGateway)
+		return
+	}
+	var total int64
+	if st, stOK := s.probeResourcesState(); stOK {
+		for _, d := range st.Devices {
+			if d.Name == resources.DeviceGPU {
+				total = d.VRAMTotalMB
+				break
+			}
+		}
+	}
+	respondJSON(w, ResourcesHistory{Points: points, TotalMB: total})
 }

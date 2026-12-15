@@ -126,7 +126,12 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   (`toLocaleString()`), "preemptible" when true. Under the bars a compact
   one-line-per-slice list of the same slices for phones and copy/paste.
   `stream_active` shows a "A game is streaming — the GPU is held" banner;
-  `errors[]` one muted line at the top. The page shell carries no data:
+  `errors[]` one muted line at the top. Under the GPU bar a 40 px
+  sparkline of the last hour's measured VRAM (uix-10): an inline SVG
+  polyline, stroke `#388bfd`, no axes, "1 h" on the left and the hour's
+  max MB on the right, fed by `GET /api/resources/history?device=gpu` on
+  its own 60 s clock (not the page's 5 s poll); a failed history fetch
+  keeps the last line drawn. The page shell carries no data:
   it fetches `GET /api/resources` (uix-6) every 5 s and, when a fetch
   fails, keeps the last good view with a "stale" badge next to the time),
   (the Kafka lists — shadow parity,
@@ -217,6 +222,16 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   slice), the **agent job store** (the one running local round, attributing
   the brain slice's job and owner), and the **users** store (`s.usersPath`,
   resolving each lease owner to a display name).),
+  `/api/resources/history?device=gpu` (uix-10: the last hour of measured
+  GPU memory for the `/resources` sparkline. Range-queries **Prometheus**
+  (`PROMETHEUS_URL`, default `http://prometheus:9090`) at
+  `/api/v1/query_range?query=nvidia_gpu_mem_used_mb&start=now-1h&end=now
+  &step=60` through the shared 2 s probe; returns
+  `{points: [[unix, mb], ...], total_mb}` where `total_mb` is the gpu
+  device's total from resourced `/state` (0 when resourced is down — the
+  history still answers). Prometheus down or a non-success range result →
+  **502** `{"error":"prometheus down"}`; any device other than `gpu` →
+  400. Read-only, same auth as `/api/resources`.),
   `/api/local-workers` `GET|POST` (card lw-4: the `local_workers`
   setting, the engine's build slots, running local rounds, free/leased
   build slots from resourced; `POST {"workers": N}` sets the setting —
@@ -329,7 +344,9 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `JARVIS_REDIS`,
   `RABBITMQ_URL`, `KAFKA_BROKERS` (kshadow + the Kafka queues/history/
   dead tiles; default `kafka:9093`), `NVIDIA_EXPORTER_URL`,
-  `RESOURCED_URL`, `JARVIS_CONF`, and optionally `BENCH_ARTIFACTS_DIR`
+  `RESOURCED_URL`, `PROMETHEUS_URL` (the GPU history sparkline's metrics
+  store, uix-10; `http://prometheus:9090`, the compose service),
+  `JARVIS_CONF`, and optionally `BENCH_ARTIFACTS_DIR`
   (the bench-worker artifact root the live half of `/benchmarks` scans;
   default `$HOME/.local/share/jarvis/artifacts`, matching `BW_OUT_DIR`);
   `env_file: agent.env` **and `dashboard.env`**;
@@ -441,6 +458,9 @@ The login is off, so pages answer without credentials (200):
     # the nav link (the bars themselves need /api/resources — uix-6)
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/resources
     curl -s http://111.1.2.27:8080/resources | grep -c 'id="resources-root"'
+    # the GPU history sparkline's source (uix-10): 200 with points, or 502
+    # when Prometheus is down (then the sparkline just keeps its last line)
+    curl -s 'http://111.1.2.27:8080/api/resources/history?device=gpu' | head -c 200; echo
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     curl -s http://111.1.2.27:8080/api/kafka/topics | head -c 200
