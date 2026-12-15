@@ -398,29 +398,32 @@ function esc(s) { if (!s) return ''; const d = document.createElement('div'); d.
 {{define "dead-section"}}
 <!-- Dead Letters: rejected/expired messages that nowhere else can go
      (EVB-10). Nothing disappears silently — every one is listed here
-     with its reason until it is requeued or dropped on purpose. -->
+     with its reason until it is requeued or dropped on purpose. The board
+     outbox (Plane writes plane-bridge delivers) is the third store: listed
+     read-only, retried with `jarvis-board outbox requeue`. -->
 <div class="section">
   <div class="section-title">
     Dead Letters
     <button class="btn" id="dead-refresh-btn" onclick="refreshDead()">Refresh</button>
   </div>
   <div id="dead-content">
-    <div class="empty-state">Click Refresh to load dead letters (AMQP dead queue + Kafka dead topic).</div>
+    <div class="empty-state">Click Refresh to load dead letters (AMQP dead queue + Kafka dead topic + board outbox).</div>
   </div>
 </div>
 
 <script>
-// Dead letters from both brokers: the AMQP dead queue and the Kafka `dead`
-// topic. Each source is fetched independently (allSettled) — either broker
-// may be down without hiding the other's letters.
+// Dead letters from all three stores: the AMQP dead queue, the Kafka `dead`
+// topic and the board outbox (Plane writes). Each source is fetched
+// independently (allSettled) — one being down never hides the others.
 async function refreshDead() {
   const container = document.getElementById('dead-content');
   const btn = document.getElementById('dead-refresh-btn');
   container.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
   btn.disabled = true;
-  const [amqp, kafka] = await Promise.allSettled([
+  const [amqp, kafka, board] = await Promise.allSettled([
     fetch('/api/dead-letters').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
     fetch('/api/kafka/dead').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
+    fetch('/api/board-outbox').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
   ]);
   let html = '', empty = true;
   if (amqp.status === 'fulfilled') {
@@ -462,7 +465,30 @@ async function refreshDead() {
   } else {
     html += '<div class="error-state">Kafka dead topic: ' + esc(kafka.reason && kafka.reason.message || kafka.reason) + '</div>';
   }
-  if (empty && amqp.status === 'fulfilled' && kafka.status === 'fulfilled') {
+  if (board.status === 'fulfilled') {
+    const b = board.value || {};
+    const dep = b.depth || {};
+    for (const d of (b.dead || [])) {
+      empty = false;
+      html += '<div class="pending-row">';
+      html += '<div><span class="pending-id">' + esc(d.item) + '</span>';
+      html += '<span class="pending-meta"> &middot; ' + esc(d.op) + (d.state ? ' &rarr; ' + esc(d.state) : '');
+      html += (d.project ? ' &middot; ' + esc(d.project) : '') + ' &middot; <b>BOARD OUTBOX</b></span></div>';
+      html += '<div class="pending-meta">' + esc(d.last_error);
+      if (d.attempts > 0) html += ' &middot; attempts=' + d.attempts;
+      if (d.created) html += ' &middot; queued ' + new Date(d.created).toLocaleString();
+      if (d.dead_at) html += ' &middot; dead-at ' + new Date(d.dead_at).toLocaleString();
+      html += '</div>';
+      html += '<div class="pending-meta">read-only here — retry: <code>jarvis-board outbox requeue</code> (dead writes go back to pending, the syncer delivers them)</div>';
+      html += '</div>';
+    }
+    if ((dep.pending || 0) > 0) {
+      html += '<div class="pending-meta">board outbox: ' + dep.pending + ' write(s) still pending (in flight)</div>';
+    }
+  } else {
+    html += '<div class="error-state">Board outbox: ' + esc(board.reason && board.reason.message || board.reason) + '</div>';
+  }
+  if (empty && amqp.status === 'fulfilled' && kafka.status === 'fulfilled' && board.status === 'fulfilled') {
     container.innerHTML = '<div class="empty-state">No dead letters — nothing has been rejected.</div>';
   } else {
     container.innerHTML = html;

@@ -614,6 +614,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/dead-letters", s.handleDeadLetters)
 	mux.HandleFunc("POST /api/dead-letters/{id}/requeue", s.handleDeadLetterRequeue)
 	mux.HandleFunc("POST /api/dead-letters/{id}/drop", s.handleDeadLetterDrop)
+	// The board outbox is the third dead-letter store (Plane writes that
+	// plane-bridge's syncer could not deliver); read-only, retry stays in
+	// the jarvis-board CLI.
+	mux.HandleFunc("GET /api/board-outbox", s.handleBoardOutbox)
 	mux.HandleFunc("GET /html/kafka-queues", s.handleKafkaQueuesHTML)
 	mux.HandleFunc("GET /html/kafka-history", s.handleKafkaHistoryHTML)
 	mux.HandleFunc("GET /api/kafka/topics", s.handleKafkaTopicsAPI)
