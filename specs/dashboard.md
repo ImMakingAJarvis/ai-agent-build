@@ -121,7 +121,10 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   land — free space `#21262d`; the segment's what text shows inside when
   it is ≥8% of the bar, queued slices follow the used part as dashed-
   outline segments clipped at 100%, and a thin white tick marks
-  measured_mb. Hover tooltip: what, owner name, job id + title linked to
+  measured_mb (uix-9: a yellow tick marks a mac node's `wired_limit_mb`,
+  labelled "GPU wired limit", and a machine that is not online renders
+  greyed with "away since <time>" next to its label). Hover tooltip: what,
+  owner name, job id + title linked to
   `/jobs/{id}`, model, MB, since in the viewer's time zone
   (`toLocaleString()`), "preemptible" when true. Under the bars a compact
   one-line-per-slice list of the same slices for phones and copy/paste.
@@ -204,7 +207,12 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   not behind `requireOwner`. `GET` returns `{machines, stream_active, at,
   errors?}`: one `homeai` machine plus every `remote:<host>` node, each with
   buckets (the 4090 `vram` pool, one `unified` System RAM bucket covering the
-  cpu and igpu devices together, and a `ram` bucket per remote node) and, per
+  cpu and igpu devices together — uix-9: each `remote:<host>` node machine
+  instead carries one `unified` "Unified memory" bucket: total = the node's
+  `ram_total_mb`, `measured_mb` = its self-reported usage
+  (`ram_total_mb − ram_free_mb`, when free > 0), and its slices are the
+  leases on that device, drawn against `ram_mb` or `vram_mb` when `ram_mb`
+  is 0) and, per
   bucket, its slices (the `brain`, `worker` `<cap>@<device>/<service>` leases,
   `job` holders, and — on the GPU only — a grey `untracked` "Not in the
   ledger" slice when the nvidia exporter's used MB exceeds the leased sum by
@@ -216,7 +224,17 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   used VRAM), the **engine** probe (the loaded brain model, naming the brain
   slice), the **agent job store** (the one running local round, attributing
   the brain slice's job and owner), and the **users** store (`s.usersPath`,
-  resolving each lease owner to a display name).),
+  resolving each lease owner to a display name). A machine's `online`
+  means the device is present and its `last_report` landed within the last
+  3 minutes (resourced's `ExpireRemotes` window, uix-9); an offline machine
+  carries `last_report` so the page can grey it out with "away since
+  <time>", and `node_state` is the node's own state string. The mac node
+  fields (uix-9 — decoded from the raw `/state` body into a local
+  `macNode` struct, `internal/resources` unchanged; mac-9 asks for nodes
+  on this page): `wired_limit_mb`, `slots_total`/`slots_used` ride the
+  remote bucket — the slot counts fold into its label as "… · slots
+  used/total" and the wired limit draws as a yellow "GPU wired limit"
+  tick on the bar.),
   `/api/local-workers` `GET|POST` (card lw-4: the `local_workers`
   setting, the engine's build slots, running local rounds, free/leased
   build slots from resourced; `POST {"workers": N}` sets the setting —

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/resources"
@@ -55,7 +56,7 @@ func TestResourcesFixtureShape(t *testing.T) {
 	us := []users.User{{ID: "nathan", DisplayName: "Nathan", Role: "owner"}}
 	gpu := &machineVRAM{UsedMB: 26000}
 
-	view := buildResources(st, gpu, "qwen4-35b", running, us)
+	view := buildResources(st, gpu, "qwen4-35b", running, us, nil)
 
 	if len(view.Machines) != 1 {
 		t.Fatalf("want 1 machine, got %d", len(view.Machines))
@@ -160,7 +161,7 @@ func TestResourcesFixtureShape(t *testing.T) {
 // TestResourcesResourcedDown: an empty state yields homeai with no buckets
 // (the handler then appends the "resourced down" error).
 func TestResourcesResourcedDown(t *testing.T) {
-	view := buildResources(resources.State{}, &machineVRAM{UsedMB: 1000}, "", nil, nil)
+	view := buildResources(resources.State{}, &machineVRAM{UsedMB: 1000}, "", nil, nil, nil)
 	if len(view.Machines) != 1 {
 		t.Fatalf("want 1 machine, got %d", len(view.Machines))
 	}
@@ -172,7 +173,7 @@ func TestResourcesResourcedDown(t *testing.T) {
 // TestResourcesNoModel: with no brain model the brain slice says just "Brain".
 func TestResourcesNoModel(t *testing.T) {
 	st := loadResFixture(t)
-	view := buildResources(st, nil, "", nil, nil)
+	view := buildResources(st, nil, "", nil, nil, nil)
 	gpub, _ := bucketByKind(view.Machines[0], "vram")
 	brain, _ := sliceByLease(gpub, "lease-brain")
 	if brain.What != "Brain" {
@@ -183,5 +184,156 @@ func TestResourcesNoModel(t *testing.T) {
 		if s.Kind == "untracked" {
 			t.Errorf("unexpected untracked slice with nil gpu probe")
 		}
+	}
+}
+
+// loadResRemoteFixture reads the remote-node /state fixture (uix-9) both
+// ways the handler decodes it: the ledger State and the per-device mac node
+// fields off the raw body.
+func loadResRemoteFixture(t *testing.T) (resources.State, map[string]macNode) {
+	t.Helper()
+	b, err := os.ReadFile("testdata/resources-state-remote.json")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var st resources.State
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+	nodes := macNodesFromState(b)
+	if _, ok := nodes["remote:mac-m1"]; !ok {
+		t.Fatal("fixture body did not decode node fields for remote:mac-m1")
+	}
+	return st, nodes
+}
+
+// machineByID finds a machine in the view by id.
+func machineByID(v ResourcesView, id string) (ResMachine, bool) {
+	for _, m := range v.Machines {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return ResMachine{}, false
+}
+
+// TestResourcesRemoteMachine: the remote:mac-m1 device becomes machine
+// mac-m1 with one unified bucket — total 65536, measured 45536 (65536 −
+// 20000 free), one slice of 30000 MB owned by nathan — and the wired limit
+// rides on the bucket. A report 10 minutes old flips it offline with
+// last_report kept for the "away since" line.
+func TestResourcesRemoteMachine(t *testing.T) {
+	st, nodes := loadResRemoteFixture(t)
+
+	// A fresh self-report → online.
+	st.Devices[0].LastReport = time.Now().Add(-30 * time.Second)
+	view := buildResources(st, nil, "", nil, nil, nodes)
+	mac, ok := machineByID(view, "mac-m1")
+	if !ok {
+		t.Fatal("no mac-m1 machine in view")
+	}
+	if !mac.Online {
+		t.Error("machine online = false, want true with a 30 s old report")
+	}
+	if mac.NodeState != "up" {
+		t.Errorf("node_state = %q, want up", mac.NodeState)
+	}
+	if !mac.LastReport.IsZero() {
+		t.Errorf("last_report = %v on an online machine, want empty", mac.LastReport)
+	}
+	if len(mac.Buckets) != 1 {
+		t.Fatalf("want 1 bucket on mac-m1, got %d", len(mac.Buckets))
+	}
+	b := mac.Buckets[0]
+	if b.Kind != "unified" {
+		t.Errorf("bucket kind = %q, want unified", b.Kind)
+	}
+	if b.Label != "Unified memory" {
+		t.Errorf("bucket label = %q, want %q", b.Label, "Unified memory")
+	}
+	if b.TotalMB != 65536 {
+		t.Errorf("bucket total_mb = %d, want 65536", b.TotalMB)
+	}
+	if b.MeasuredMB != 45536 {
+		t.Errorf("bucket measured_mb = %d, want 45536 (65536 - 20000 free)", b.MeasuredMB)
+	}
+	if b.UsedMB != 30000 {
+		t.Errorf("bucket used_mb = %d, want 30000 (the lease sum)", b.UsedMB)
+	}
+	if b.WiredLimitMB != 49152 {
+		t.Errorf("bucket wired_limit_mb = %d, want 49152", b.WiredLimitMB)
+	}
+	if len(b.Slices) != 1 {
+		t.Fatalf("want 1 slice, got %d", len(b.Slices))
+	}
+	sl := b.Slices[0]
+	if sl.MB != 30000 {
+		t.Errorf("slice mb = %d, want 30000", sl.MB)
+	}
+	if sl.Owner != "nathan" {
+		t.Errorf("slice owner = %q, want nathan", sl.Owner)
+	}
+
+	// A report 10 minutes old → offline, last_report kept for "away since".
+	st.Devices[0].LastReport = time.Now().Add(-10 * time.Minute)
+	view = buildResources(st, nil, "", nil, nil, nodes)
+	mac, ok = machineByID(view, "mac-m1")
+	if !ok {
+		t.Fatal("no mac-m1 machine in view")
+	}
+	if mac.Online {
+		t.Error("machine online = true, want false with a 10 min old report")
+	}
+	if mac.LastReport.IsZero() {
+		t.Error("last_report empty on an offline machine, want the stale report time")
+	}
+}
+
+// TestResourcesRemoteSlots: with slot counts on the node, the bucket label
+// shows "slots used/total" and the counts ride on the bucket.
+func TestResourcesRemoteSlots(t *testing.T) {
+	st, _ := loadResRemoteFixture(t)
+	st.Devices[0].LastReport = time.Now().Add(-30 * time.Second)
+	nodes := map[string]macNode{
+		"remote:mac-m1": {NodeState: "up", WiredLimitMB: 49152, SlotsTotal: 4, SlotsUsed: 2},
+	}
+	view := buildResources(st, nil, "", nil, nil, nodes)
+	mac, _ := machineByID(view, "mac-m1")
+	if len(mac.Buckets) != 1 {
+		t.Fatalf("want 1 bucket, got %d", len(mac.Buckets))
+	}
+	b := mac.Buckets[0]
+	if b.Label != "Unified memory · slots 2/4" {
+		t.Errorf("bucket label = %q, want %q", b.Label, "Unified memory · slots 2/4")
+	}
+	if b.SlotsTotal != 4 || b.SlotsUsed != 2 {
+		t.Errorf("slots = %d/%d, want 2/4", b.SlotsUsed, b.SlotsTotal)
+	}
+}
+
+// TestResourcesRemoteVramFallback: a lease on a remote node draws ram_mb,
+// or vram_mb when ram_mb is 0.
+func TestResourcesRemoteVramFallback(t *testing.T) {
+	now := time.Now()
+	st := resources.State{
+		Devices: []resources.Device{{
+			Name: "remote:mac-m1", Present: true, RAMTotalMB: 65536,
+			RAMFreeMB: 20000, LastReport: now.Add(-30 * time.Second),
+		}},
+		Leases: []resources.Lease{{
+			ID: "l-vram", Holder: "brain", Device: "remote:mac-m1",
+			VRAMMB: 8000, Owner: "nathan", Since: now,
+		}},
+	}
+	view := buildResources(st, nil, "", nil, nil, nil)
+	mac, ok := machineByID(view, "mac-m1")
+	if !ok {
+		t.Fatal("no mac-m1 machine in view")
+	}
+	if len(mac.Buckets) != 1 || len(mac.Buckets[0].Slices) != 1 {
+		t.Fatalf("want 1 bucket with 1 slice, got %+v", mac.Buckets)
+	}
+	if got := mac.Buckets[0].Slices[0].MB; got != 8000 {
+		t.Errorf("slice mb = %d, want 8000 (vram_mb fallback)", got)
 	}
 }

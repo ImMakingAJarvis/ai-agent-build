@@ -9,6 +9,7 @@ package dashboard
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -25,6 +26,13 @@ import (
 // slice (something is on the GPU that no lease accounts for). Below it the
 // difference is noise (driver overhead, another process's sliver).
 const untrackedThresholdMB = 512
+
+// remoteOnlineWindow is the liveness window for a remote machine (uix-9):
+// online means the device is present AND its last self-report landed within
+// the last 3 minutes — the same window resourced's ExpireRemotes uses to
+// expire a silent remote (mac-node-plan, "Today"). A machine outside it
+// renders greyed with "away since <last report>".
+const remoteOnlineWindow = 3 * time.Minute
 
 // ResSlice is one memory holder drawn against a bucket: the brain, a
 // capability worker, an unattributed job holder, or the grey "not in the
@@ -45,7 +53,7 @@ type ResSlice struct {
 }
 
 // ResBucket is one memory pool on a machine: the 4090's VRAM, the shared
-// system RAM (CPU + iGPU), or a remote node's RAM.
+// system RAM (CPU + iGPU), or a remote node's unified memory.
 type ResBucket struct {
 	Device     string     `json:"device"`
 	Kind       string     `json:"kind"` // vram | ram | unified
@@ -55,15 +63,26 @@ type ResBucket struct {
 	MeasuredMB int64      `json:"measured_mb,omitempty"`
 	Slices     []ResSlice `json:"slices"`
 	Queued     []ResSlice `json:"queued,omitempty"`
+	// The mac node's extra facts (uix-9, macNode below), set only when the
+	// node reports them: a tick on the bar at the GPU wired limit, and the
+	// brain slot counts folded into the label ("… · slots used/total").
+	WiredLimitMB int64 `json:"wired_limit_mb,omitempty"`
+	SlotsTotal   int   `json:"slots_total,omitempty"`
+	SlotsUsed    int   `json:"slots_used,omitempty"`
 }
 
 // ResMachine is one box: the local one ("homeai") plus every remote node
 // the ledger has heard a self-report from.
 type ResMachine struct {
-	ID      string      `json:"id"`
-	Label   string      `json:"label"`
-	Online  bool        `json:"online"`
-	Buckets []ResBucket `json:"buckets"`
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Online bool   `json:"online"`
+	// NodeState is the remote node's own state string (mac-node-plan §8)
+	// when it reports one; LastReport is set for a machine that is not
+	// online, so the page can say "away since <time>".
+	NodeState  string      `json:"node_state,omitempty"`
+	LastReport time.Time   `json:"last_report,omitempty"`
+	Buckets    []ResBucket `json:"buckets"`
 }
 
 // ResourcesView is the body of GET /api/resources.
@@ -78,8 +97,10 @@ type ResourcesView struct {
 // (no network, no disk) so the test feeds it a fixture. gpu is nil when the
 // nvidia exporter did not answer (measured_mb then stays empty and no
 // untracked slice is drawn); running is the store's claimed/running jobs;
-// us is the users store (may be nil — owner_name then falls back to the id).
-func buildResources(st resources.State, gpu *machineVRAM, brainModel string, running []agentjob.Job, us []users.User) ResourcesView {
+// us is the users store (may be nil — owner_name then falls back to the id);
+// nodes is the per-device mac node fields decoded from the raw /state body
+// (may be nil — the node fields then simply do not render).
+func buildResources(st resources.State, gpu *machineVRAM, brainModel string, running []agentjob.Job, us []users.User, nodes map[string]macNode) ResourcesView {
 	view := ResourcesView{StreamActive: st.StreamActive, At: time.Now().UTC()}
 
 	byName := make(map[string]resources.Device, len(st.Devices))
@@ -106,25 +127,122 @@ func buildResources(st resources.State, gpu *machineVRAM, brainModel string, run
 	}
 	view.Machines = append(view.Machines, home)
 
+	// Remote machines (uix-9). mac-9 (docs/work-board/mac-node-plan.md §8,
+	// "Seen by the dashboard and the stack status") asks for nodes on this
+	// page: one card per machine showing the node's memory, slots and who
+	// holds them. These remote:<host> machines are that rendering — the
+	// unified memory bucket with the self-reported measured tick, the
+	// wired-limit tick and the slot counts from macNode — and mac-9's
+	// /api/resources/nodes pass-through builds on the same fields.
 	for _, rd := range remotes {
 		host := strings.TrimPrefix(rd.Name, resources.RemotePrefix)
-		m := ResMachine{ID: host, Label: host, Online: rd.Present}
+		// Online = present AND a self-report within the last 3 minutes
+		// (remoteOnlineWindow); anything else is away, and the page greys
+		// the card out with "away since" the last report.
+		online := rd.Present && time.Since(rd.LastReport) <= remoteOnlineWindow
+		m := ResMachine{ID: host, Label: host, Online: online}
+		nf := nodes[rd.Name]
+		m.NodeState = nf.NodeState
+		if !online {
+			m.LastReport = rd.LastReport
+		}
 		if rd.RAMTotalMB > 0 {
-			used := rd.RAMTotalMB - rd.RAMFreeMB
-			if used < 0 {
-				used = 0
-			}
-			m.Buckets = append(m.Buckets, ResBucket{
-				Device:  host,
-				Kind:    "ram",
-				Label:   host + " RAM",
-				TotalMB: rd.RAMTotalMB,
-				UsedMB:  used,
-			})
+			m.Buckets = append(m.Buckets, remoteBucket(st, rd, nf, brainModel, us))
 		}
 		view.Machines = append(view.Machines, m)
 	}
 	return view
+}
+
+// remoteBucket is the single unified memory pool of a remote:<host> device:
+// the node self-reports its total and free RAM, so measured_mb is that
+// self-reported usage (total − free, when free > 0) and the slices are the
+// leases on the device — drawn against ram_mb, or vram_mb when ram_mb is 0
+// (a node may account its pools either way). The mac node's extra facts
+// (wired limit, slot counts) ride along when present.
+func remoteBucket(st resources.State, rd resources.Device, nf macNode, brainModel string, us []users.User) ResBucket {
+	b := ResBucket{
+		Device:  rd.Name,
+		Kind:    "unified",
+		Label:   "Unified memory",
+		TotalMB: rd.RAMTotalMB,
+	}
+	if rd.RAMFreeMB > 0 {
+		used := rd.RAMTotalMB - rd.RAMFreeMB
+		if used < 0 {
+			used = 0
+		}
+		b.MeasuredMB = used
+	}
+	// A lease on a remote draws ram_mb; vram_mb stands in when ram_mb is 0.
+	mbOf := func(l resources.Lease) int64 {
+		if l.RAMMB != 0 {
+			return l.RAMMB
+		}
+		return l.VRAMMB
+	}
+	var used int64
+	for _, l := range st.Leases {
+		if l.Device != rd.Name {
+			continue
+		}
+		b.Slices = append(b.Slices, leaseToSlice(l, brainModel, nil, us, mbOf(l)))
+		used += mbOf(l)
+	}
+	for _, l := range st.Queued {
+		if l.Device != rd.Name {
+			continue
+		}
+		b.Queued = append(b.Queued, leaseToSlice(l, brainModel, nil, us, mbOf(l)))
+	}
+	b.UsedMB = used
+	b.WiredLimitMB = nf.WiredLimitMB
+	if nf.SlotsTotal > 0 {
+		b.SlotsTotal = nf.SlotsTotal
+		b.SlotsUsed = nf.SlotsUsed
+		b.Label = fmt.Sprintf("%s · slots %d/%d", b.Label, nf.SlotsUsed, nf.SlotsTotal)
+	}
+	sortSlices(b.Slices)
+	return b
+}
+
+// macNode is the per-device fact set a mac node self-reports on top of the
+// ledger (mac-node-plan §8, card mac-9): node_state, wired_limit_mb,
+// slots_total, slots_used. internal/resources.Device does not carry them
+// yet and this card must not change internal/resources, so the handler
+// decodes the same /state body a second time into this local struct: when
+// resourced grows the fields they show up here by themselves; until then
+// the map entry is zero and nothing renders differently.
+type macNode struct {
+	NodeState    string `json:"node_state,omitempty"`
+	WiredLimitMB int64  `json:"wired_limit_mb,omitempty"`
+	SlotsTotal   int    `json:"slots_total,omitempty"`
+	SlotsUsed    int    `json:"slots_used,omitempty"`
+}
+
+// rawStateWithNodes is the /state body decoded just far enough to pick the
+// mac node fields off every device (see macNode).
+type rawStateWithNodes struct {
+	Devices []struct {
+		Name string `json:"name"`
+		macNode
+	} `json:"devices"`
+}
+
+// macNodesFromState extracts the per-device mac node fields from the raw
+// /state body, keyed by device name. A body that does not parse yields nil
+// — the ledger decode is what decides whether resourced is up at all, and
+// a half-readable body then renders without node fields.
+func macNodesFromState(body []byte) map[string]macNode {
+	var raw rawStateWithNodes
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil
+	}
+	out := make(map[string]macNode, len(raw.Devices))
+	for _, d := range raw.Devices {
+		out[d.Name] = d.macNode
+	}
+	return out
 }
 
 // gpuBucket is the 4090's VRAM pool: slices are the leases on the gpu device
@@ -308,18 +426,20 @@ func sortSlices(s []ResSlice) {
 	sort.SliceStable(s, func(i, j int) bool { return s[i].MB > s[j].MB })
 }
 
-// probeResourcesState reads the broker's /state into the ledger State. The
-// second result is false when resourced is down or the body did not parse.
-func (s *Server) probeResourcesState() (resources.State, bool) {
+// probeResourcesState reads the broker's /state into the ledger State, and
+// the same body a second time into the per-device mac node fields (uix-9 —
+// internal/resources.Device does not carry them yet). The last result is
+// false when resourced is down or the body did not parse.
+func (s *Server) probeResourcesState() (resources.State, map[string]macNode, bool) {
 	body, err := s.getBody(s.resourcedURL + "/state")
 	if err != nil {
-		return resources.State{}, false
+		return resources.State{}, nil, false
 	}
 	var st resources.State
 	if err := json.Unmarshal([]byte(body), &st); err != nil {
-		return resources.State{}, false
+		return resources.State{}, nil, false
 	}
-	return st, true
+	return st, macNodesFromState([]byte(body)), true
 }
 
 // runningAgentJobs is the job store's claimed/running jobs — the candidates
@@ -349,6 +469,7 @@ func (s *Server) runningAgentJobs() []agentjob.Job {
 func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 	var (
 		st         resources.State
+		nodes      map[string]macNode
 		stOK       bool
 		gpu        *machineVRAM
 		brainModel string
@@ -357,14 +478,14 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 	)
 	var wg sync.WaitGroup
 	wg.Add(5)
-	go func() { defer wg.Done(); st, stOK = s.probeResourcesState() }()
+	go func() { defer wg.Done(); st, nodes, stOK = s.probeResourcesState() }()
 	go func() { defer wg.Done(); gpu = s.probeVRAM() }()
 	go func() { defer wg.Done(); _, brainModel = s.probeEngine(s.engineURL) }()
 	go func() { defer wg.Done(); running = s.runningAgentJobs() }()
 	go func() { defer wg.Done(); us, _ = users.Load(s.usersPath) }()
 	wg.Wait()
 
-	view := buildResources(st, gpu, brainModel, running, us)
+	view := buildResources(st, gpu, brainModel, running, us, nodes)
 	if !stOK {
 		view.Errors = append(view.Errors, "resourced down")
 	}
