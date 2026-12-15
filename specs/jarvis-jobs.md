@@ -50,9 +50,21 @@ into memory.
   callers that pass no owner (voice, chat, plan upload, plane-bridge)
   read as `nathan` until mu-5 gives chat per-user bots.
 - `next -lane local|cloud`, `run -lane cloud`: split dispatch lanes
-  (docs/agent-lanes.md); a lane has its own NoBrakes marker
-  (`nobrakes:running:<lane>`) and signal dir; tag `needs-brain` keeps a
-  cloud bench/gate exclusive with local rounds (`brain-hold` marker).
+  (docs/agent-lanes.md; the lane/pool table is in "Lanes and pools"
+  below); a lane has its own NoBrakes marker (`nobrakes:running:<lane>`)
+  and signal dir; tag `needs-brain` keeps a cloud bench/gate exclusive
+  with local rounds (`brain-hold` marker).
+- `next -wait [-lane …]` — doorbell dispatch (card agent-run-doorbells,
+  PR #680): drains the ready set, then subscribes to the lane's
+  doorbell queues (`dispatch.<pool>.<affinity>`) instead of returning
+  "nothing" — it prints `ID<TAB>Title` the moment a wake or the fallback
+  poll finds a job, and exits 0 only when it hands one out. The 30 s
+  fallback poll runs **inside** `next` beside the subscription; with the
+  broker down it logs "doorbells unavailable (…) — polling every 30s"
+  once per streak and keeps polling, so the queue is never stranded.
+  `next -wait` does not claim — claiming is still `run`'s job.
+  agent-run uses it in full auto (and for its sidecar workers);
+  agent-cloud uses it on the cloud lane.
 - `jarvis-jobs workers --lane cloud [N]`: read/set the `cloud_workers`
   setting (default 1, 1..6) — how many parallel loops agent-cloud runs
   (card pq-1). `run -worker <n>` records the worker index in the job
@@ -313,8 +325,46 @@ of a user with one. `per_epic_parallel` counts an epic's in-flight jobs
 across all owners; back-off is unchanged. The same order drives
 `ListReadyLoop`.
 
+## Lanes and pools (card agent-run-doorbells)
+
+A **lane** is what a dispatch loop asks for (`-lane`); a **pool** is what a
+job actually needs (derived from its driver and tags). The table is the
+single source of the mapping — `docs/agent-lanes.md` repeats it, and
+`cmd/jarvis-jobs/lanes.go` implements it:
+
+| Lane (`-lane`) | Pools it can serve | Affinity (`-lane` default) | Who runs it |
+|---|---|---|---|
+| `""` (unset) | brain, igpu, cloud | any | agent-run (whole queue; agent-cloud idles unless split) |
+| `local` | brain, igpu | box | agent-run under `AGENT_LANES=split`; its sidecar workers |
+| `cloud` | cloud | any | agent-cloud workers (`-worker <n>`) |
+
+Affinity is who may serve the doorbell: `any` (any node), `box` (this
+node only), or the node's own id. `next -wait` subscribes the union —
+`dispatch.<pool>.any`, the lane's default affinity, and
+`dispatch.<pool>.<node>` (node = `$JARVIS_NODE` or the hostname) — so a
+wake reaches a local worker on this box, a cloud worker anywhere, and
+broadcast jobs everywhere. A pool outside the table (a test lane) is
+never offered to a lane worker.
+
+**Doorbell flow.** A job becomes `ready` → the relay (jobsd, cmd/jobsd)
+publishes `dispatch.<pool>.<affinity>` for the job's pool → every `next
+-wait` parked on that queue re-scans its ready set and hands out a job.
+No ready set change, no ring: a wake is a hint to re-check, never the
+work itself. The loop workers (agent-run full auto, agent-cloud) call
+`next -wait` instead of polling; the 30 s fallback poll inside `next`
+keeps the drain running when the broker is down. The round's lane and
+worker index are recorded on the job state (`run -lane`, `run -worker`),
+so `jarvis-jobs list running` and the workers view name the lane each
+round serves.
+
 ## Failure modes
 
+- **`next -wait` on an old binary.** The flag arrives with PR #680; an
+  installed `jarvis-jobs` that predates it exits 2 on the unknown flag.
+  The loop scripts read a non-zero exit as "no job", so a doorbell script
+  installed ahead of the binary idles as if the queue were empty. Install
+  order: binary (`scripts/install_agent_run.sh` builds it from the tree)
+  first, scripts restart after.
 - `plan-deliver` on a job that is not a planning job, or whose plan job
   names no `epic_job`, refuses before ingesting anything: the cards would
   have no parent to mirror under. A task whose executor is not an enabled
