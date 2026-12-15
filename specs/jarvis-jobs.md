@@ -108,8 +108,14 @@ into memory.
   (queue, add, requeue, skip, hold, release, stop, message) is recorded with
   the caller identity, role, operation, job ID, arguments, success/failure,
   and error message. Refusals (forbidden operations) are audited too — they
-  are the ones worth reading back. `ReadAudit` returns entries newest first
-  when `n > 0`.
+  are the ones worth reading back. `ReadAudit(path, n)` returns all entries
+  oldest-first when `n <= 0`, and only when `n` is positive **and smaller
+  than the file** does it take the last `n` newest-first — a log shorter than
+  `n` comes back whole and oldest-first. Callers that promise "newest first"
+  sort the slice themselves rather than trusting `n` to do it (the dashboard's
+  `GET /api/jobops/audit` does, card jmc-7). Since jmc-7 the same log is also
+  read by the dashboard's Settings → Job changes card
+  (`GET /api/jobops/audit`, owner only, last 100); see `docs/jobs-mcp.md`.
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
   (driver `loop`, status claimed or running) is signalled through
   loopd's `POST /v1/tasks/<id>/cancel` with `{"then": stop|pause|restart}`

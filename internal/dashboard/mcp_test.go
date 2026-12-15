@@ -8,11 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 	"testing"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobops"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // mcpFixture is a dashboard Server pointed at a temp job store and a temp
@@ -420,6 +421,216 @@ func TestMCPBearerParsing(t *testing.T) {
 		got, ok := bearerToken(req)
 		if ok != c.ok || (ok && got != c.token) {
 			t.Errorf("bearerToken(%q) = (%q,%v), want (%q,%v)", c.header, got, ok, c.token, c.ok)
+		}
+	}
+}
+
+// --- card jmc-7: the audit card's endpoint and its doc -------------------
+
+// auditPathFor is the audit log the fixture's jobops writes to. The fixture
+// points JOBOPS_AUDIT here so a test never touches the real log.
+func auditPathFor(f *mcpFixture) string {
+	return filepath.Join(f.storeDir, "jobops-audit.jsonl")
+}
+
+// pointAuditAt sends the handler's audit log into the fixture's temp dir,
+// the way TestMCPOwnerRequeuePaidDriverIsAudited does — without it the
+// handler reads the real default path and the test writes nowhere it looks.
+func pointAuditAt(t *testing.T, f *mcpFixture) {
+	t.Helper()
+	t.Setenv("JOBOPS_AUDIT", auditPathFor(f))
+}
+
+func writeAudit(t *testing.T, f *mcpFixture, entries ...jobops.Entry) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(auditPathFor(f)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	buf := &bytes.Buffer{}
+	for _, e := range entries {
+		line, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	if err := os.WriteFile(auditPathFor(f), buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func getJobopsAudit(t *testing.T, f *mcpFixture, url string) (jobopsAuditResp, *httptest.ResponseRecorder) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	f.srv.handleJobopsAudit(rec, httptest.NewRequest(http.MethodGet, url, nil))
+	var got jobopsAuditResp
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decoding audit response: %v (body %q)", err, rec.Body.String())
+		}
+	}
+	return got, rec
+}
+
+// A missing log file is an empty list, not an error: no job operation has
+// run yet, and the card must still render.
+func TestJobopsAuditMissingFileIsEmpty(t *testing.T) {
+	f := newMCPFixture(t)
+	pointAuditAt(t, f)
+	got, rec := getJobopsAudit(t, f, "/api/jobops/audit")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got.Entries == nil {
+		t.Error("entries is nil; the card wants an empty JSON array")
+	}
+	if len(got.Entries) != 0 {
+		t.Errorf("entries = %d, want 0", len(got.Entries))
+	}
+	if got.Path == "" {
+		t.Error("path is empty; the card shows where it read from")
+	}
+}
+
+// The last hundred, newest first, and the refusals are in there: a caller
+// that was told no is the point of the card.
+func TestJobopsAuditNewestFirstWithRefusals(t *testing.T) {
+	f := newMCPFixture(t)
+	pointAuditAt(t, f)
+	now := time.Now()
+	writeAudit(t, f,
+		jobops.Entry{At: now.Add(-2 * time.Minute), Caller: "agent-bots", Role: jobops.RoleAgent, Op: "job_add", Job: "a", OK: true},
+		jobops.Entry{At: now.Add(-time.Minute), Caller: "agent-bots", Role: jobops.RoleAgent, Op: "job_stop", Job: "b", OK: false, Error: "agent may change only the jobs it created"},
+		jobops.Entry{At: now, Caller: "nathan-mac", Role: jobops.RoleOwner, Op: "job_hold", Job: "c", OK: true},
+	)
+
+	got, rec := getJobopsAudit(t, f, "/api/jobops/audit")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200", rec.Code)
+	}
+	if len(got.Entries) != 3 {
+		t.Fatalf("entries = %d, want 3", len(got.Entries))
+	}
+	if got.Entries[0].Op != "job_hold" || got.Entries[0].Caller != "nathan-mac" {
+		t.Errorf("newest first broken: first is %+v", got.Entries[0])
+	}
+	// The refusal is the middle entry by time; find it rather than index it,
+	// so the assertion is about the entry and not about the sort.
+	var refused *jobops.Entry
+	for i := range got.Entries {
+		if got.Entries[i].Op == "job_stop" {
+			refused = &got.Entries[i]
+		}
+	}
+	if refused == nil {
+		t.Fatal("the refused job_stop is missing from the list — refusals must be kept")
+	}
+	if refused.OK {
+		t.Error("the refusal came back as ok")
+	}
+	if !strings.Contains(refused.Error, "only the jobs it created") {
+		t.Errorf("the refusal's reason was dropped or altered: %q", refused.Error)
+	}
+}
+
+// ?n= caps at 100 and rejects nonsense rather than returning everything.
+func TestJobopsAuditNClamps(t *testing.T) {
+	f := newMCPFixture(t)
+	pointAuditAt(t, f)
+	now := time.Now()
+	var many []jobops.Entry
+	for i := 0; i < 150; i++ {
+		many = append(many, jobops.Entry{
+			At: now.Add(time.Duration(i) * time.Second), Caller: "c", Role: jobops.RoleAgent,
+			Op: "job_message", OK: true,
+		})
+	}
+	writeAudit(t, f, many...)
+
+	got, rec := getJobopsAudit(t, f, "/api/jobops/audit?n=1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200", rec.Code)
+	}
+	if len(got.Entries) != jobopsAuditLimit {
+		t.Errorf("entries = %d, want the %d cap", len(got.Entries), jobopsAuditLimit)
+	}
+	if got.Entries[0].At.Before(many[149].At) {
+		t.Error("the capped list is not the newest 100")
+	}
+
+	for _, bad := range []string{"?n=0", "?n=-5", "?n=abc"} {
+		rec := httptest.NewRecorder()
+		f.srv.handleJobopsAudit(rec, httptest.NewRequest(http.MethodGet, "/api/jobops/audit"+bad, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: code = %d, want 400", bad, rec.Code)
+		}
+	}
+}
+
+// The endpoint is owner-only like the rest of the settings page: a member
+// gets 403 JSON, not somebody else's record of who called what. With the
+// login off the viewer is the default owner, so that request passes — the
+// same two cases TestRequireOwnerGates covers for /api/settings.
+func TestJobopsAuditIsOwnerOnly(t *testing.T) {
+	s := testAuthServer(t)
+	h := s.requireOwner(s.handleJobopsAudit)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/jobops/audit", nil))
+	if rec.Code != http.StatusOK {
+		t.Errorf("owner (login off) code = %d, want 200", rec.Code)
+	}
+
+	member := users.User{ID: "partner", Role: users.RoleMember}
+	rec = httptest.NewRecorder()
+	withViewer(member, h).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/jobops/audit", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("member code = %d, want 403", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "owner only") {
+		t.Errorf("member body = %q, want the owner-only error", rec.Body.String())
+	}
+}
+
+// The doc is the setup instructions Nathan follows. A registered tool that
+// the doc never names is a tool nobody can find, so the tool list is read
+// from the server — not hardcoded here — and every name must appear.
+func TestJobsMCPDocNamesEveryTool(t *testing.T) {
+	f := newMCPFixture(t)
+	doc, err := os.ReadFile(filepath.Join("../..", "docs", "jobs-mcp.md"))
+	if err != nil {
+		t.Fatalf("reading docs/jobs-mcp.md: %v", err)
+	}
+	srv := f.srv.mcpServer()
+	if len(srv.Tools) == 0 {
+		t.Fatal("no tools registered — the fixture or mcpServer is broken")
+	}
+	for _, tool := range srv.Tools {
+		if !strings.Contains(string(doc), tool.Name) {
+			t.Errorf("docs/jobs-mcp.md does not name the tool %q", tool.Name)
+		}
+	}
+}
+
+// The doc has to carry the four things the card asks for: the role table,
+// the paid-driver rule, the audit file and both setups.
+func TestJobsMCPDocCoversRolesRulesAuditAndSetups(t *testing.T) {
+	doc, err := os.ReadFile(filepath.Join("../..", "docs", "jobs-mcp.md"))
+	if err != nil {
+		t.Fatalf("reading docs/jobs-mcp.md: %v", err)
+	}
+	text := string(doc)
+	for _, want := range []string{
+		"owner", "agent", "reader", // the three roles
+		"sonnet", "opus", "haiku", // the paid drivers, named
+		"jobops-audit.jsonl",             // the audit file
+		"mcp-token add nathan-mac owner", // Nathan's Mac setup
+		"mcp-token add agent-bots agent", // the on-box agent setup
+		"http://111.1.2.27:8080/mcp",     // the LAN address, never localhost
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("docs/jobs-mcp.md is missing %q", want)
 		}
 	}
 }

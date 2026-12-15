@@ -14,6 +14,7 @@ docs/brain-swap.md:executor.local
 docs/chromecast-audio.md:users
 docs/engine-choice.md:brain.model
 docs/engine-choice.md:executor.local
+docs/jobs-mcp.md:users
 docs/jobs/j1-jobs-database.md:users
 docs/local-brain.md:brain.model
 docs/local-brain.md:executor.local
@@ -42,6 +43,7 @@ internal/dashboard/improvements.go:users
 internal/dashboard/improvements_test.go:users
 internal/dashboard/kanban.go:users
 internal/dashboard/kanban_test.go:users
+internal/dashboard/mcp_test.go:users
 internal/dashboard/settings_test.go:brain.model
 internal/dashboard/settings_test.go:executor.local
 internal/dashboard/settings_test.go:planner.default

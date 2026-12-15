@@ -422,6 +422,30 @@ Caveats: the working MCP endpoint is `/api/mcp` (streamable HTTP) — the
 old `/api/mcp_server/sse` path 404s on this HA version. The Jarvis headline
 sensors published via MQTT are documented in `ha/README.md`.
 
+## Jarvis jobs MCP (the queue as tools)
+
+The dashboard serves the job queue as MCP tools at `POST /mcp` — four read
+tools (`queue`, `job_show`, `job_log`, `jobs_recent`) and nine write tools
+(`job_add`, `job_requeue`, `job_skip`, `job_hold`, `job_release`,
+`job_stop`, `job_message`, `plan_upload`, `board_comment`). It authenticates
+with its own bearer token, not the Discord session.
+
+On the box, as `agent`:
+
+    jarvis-jobs mcp-token add agent-bots agent     # prints the token once
+    claude mcp add --transport http --scope user jarvis-jobs \
+      http://127.0.0.1:8080/mcp -H "Authorization: Bearer <token>"
+
+**The paid-driver rule:** `sonnet`, `opus` and `haiku` spend Nathan's money
+per round, and only an `owner` token may put a job on one. An `agent` token
+also may **change only the jobs it created** — a job with no recorded
+creator belongs to nobody an agent may change. A refusal is not a bug to
+work around; ask with `jarvis-mq ask nathan`.
+
+Every attempted write — refusals included — lands in
+`<dataDir>/jobops-audit.jsonl`, shown on Settings → Job changes. Full
+mechanics, the role table and Nathan's Mac setup: `docs/jobs-mcp.md`.
+
 ## Before you call a PR done
 
 A PR is not done while it conflicts with main. Before finishing any
