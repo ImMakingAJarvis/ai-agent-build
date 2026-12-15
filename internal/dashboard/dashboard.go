@@ -214,6 +214,12 @@ type LightweightState struct {
 	RabbitMQHealthy bool         `json:"rabbitmq_healthy"`
 	Queues          []QueueDepth `json:"queues"`
 	VoiceChatURL    string       `json:"voice_chat_url"`
+	// SwapOpen / SwapDetail carry the brain-swap window state (the same
+	// swap-window.json the machine panel reads) so the lightweight header can
+	// render "Engine paused — swap window open" in a warn tone instead of a
+	// false red "Engine unreachable" while the brain is intentionally out.
+	SwapOpen   bool   `json:"swap_open"`
+	SwapDetail string `json:"swap_detail"`
 }
 
 // Voice service ports (scripts/voice_service.py): 8100 is plain HTTP (used
@@ -832,6 +838,14 @@ func (s *Server) gatherLightweight() LightweightState {
 	go func() { defer wg.Done(); st.OllamaHealthy = s.ollama.Healthcheck() }()
 	go func() { defer wg.Done(); st.RabbitMQHealthy = s.checkRabbitMQ() }()
 	wg.Wait()
+	// Swap-window context for the header engine dot (same swap-window.json the
+	// machine panel reads). A local file read, not a network probe — cheap enough
+	// to do inline. Without it the header renders a false red "Engine unreachable"
+	// while the brain is intentionally out for a window (the 2026-12-13/14
+	// postmortem); with it the header shows a warn "Engine paused — swap window
+	// open". A file that exists but does not parse still counts as open (see
+	// readSwapWindow): a truncated read should say "window", not "brain down".
+	st.SwapOpen, st.SwapDetail, _ = readSwapWindow(s.windowPath)
 	return st
 }
 

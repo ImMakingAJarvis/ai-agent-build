@@ -1,7 +1,15 @@
 {{define "lightweight-content"}}
 <p class="subtitle">
-  <span class="status-dot {{ if .OllamaHealthy }}healthy{{ else }}unhealthy{{ end }}"></span>
-  Engine {{ if .OllamaHealthy }}healthy{{ else }}unreachable{{ end }}
+  {{- if .OllamaHealthy }}
+  <span class="status-dot healthy"></span>
+  Engine healthy
+  {{- else if .SwapOpen }}
+  <span class="status-dot warn"></span>
+  Engine paused — swap window open{{ if .SwapDetail }} ({{ .SwapDetail }}){{ end }}
+  {{- else }}
+  <span class="status-dot unhealthy"></span>
+  Engine unreachable
+  {{- end }}
   &nbsp;&nbsp;&middot;&nbsp;&nbsp;
   <span class="status-dot {{ if .RabbitMQHealthy }}healthy{{ else }}unhealthy{{ end }}"></span>
   RabbitMQ {{ if .RabbitMQHealthy }}healthy{{ else }}unreachable{{ end }}

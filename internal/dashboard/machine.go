@@ -173,9 +173,13 @@ type MachineState struct {
 	Waiting   []machineWaiting      `json:"waiting,omitempty"`
 }
 
-// probeTimeout bounds one machine probe: the section refreshes every 5 s, so
-// a dead endpoint must not hold the rest of the panel up.
-const probeTimeout = 2 * time.Second
+// probeTimeout bounds one machine probe. It was 2 s, but under host load 5-8
+// (the 2026-12-13/14 swap-failure postmortem) a healthy-but-busy /health could
+// not answer inside 2 s and the panel briefly read the engine as down. 5 s gives
+// a loaded endpoint time to answer while still bounding a dead one (the section
+// refreshes every 5 s and all probes run in parallel, so a dead endpoint holds
+// at most one refresh, not the whole panel).
+const probeTimeout = 5 * time.Second
 
 // DivGB renders a megabyte count as gigabytes with one decimal (the VRAM
 // card).
