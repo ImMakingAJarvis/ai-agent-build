@@ -966,6 +966,12 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if treeDir != "" {
 		cmd.Env = append(cmd.Env, "JARVIS_WORKTREE="+treeDir)
 	}
+	// Own process group + death signal (run_linux.go / run_darwin.go): a
+	// cancelled or aborted round takes its whole process tree with it
+	// instead of orphaning the driver's grandchildren.
+	attr := &syscall.SysProcAttr{}
+	setChildSysProcAttr(attr)
+	cmd.SysProcAttr = attr
 	var buf bytes.Buffer
 	var w io.Writer = &buf
 	if r.Tee != nil {
@@ -995,19 +1001,31 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if r.SignalFile != "" || r.RestartSignalFile != "" || r.StopSignalFile != "" {
 		go r.signalWatcher(j.ID, cmd)
 	}
+	// Context cancellation kills the round's whole process group too
+	// (run_linux.go) — the watcher is stopped the moment Wait returns
+	// below, so a finished round is never signalled.
+	stopCtxWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			killChild(cmd)
+		case <-stopCtxWatch:
+		}
+	}()
 	// Time budget (Spec.MaxMinutes): kill a round that outlives it. The
 	// error queue relies on this to move a stuck fixer up its ladder.
+	// killChild takes the whole group, so a budget-killed round cannot
+	// leave its driver's tool subprocesses running.
 	var overBudget atomic.Bool
 	if j.MaxMinutes > 0 {
 		t := time.AfterFunc(time.Duration(j.MaxMinutes)*time.Minute, func() {
 			overBudget.Store(true)
-			if cmd.Process != nil {
-				cmd.Process.Kill()
-			}
+			killChild(cmd)
 		})
 		defer t.Stop()
 	}
 	runErr := cmd.Wait()
+	close(stopCtxWatch)
 	if ctx.Err() != nil && runErr == nil {
 		runErr = ctx.Err()
 	}
@@ -1097,6 +1115,12 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	}
 	cmd.Env = append(stripEnv(stripEnv(base, "JARVIS_JOB_ID"), "JARVIS_USER"),
 		"JARVIS_JOB_ID="+id, "JARVIS_USER="+users.Resolve(j.Owner))
+	// Own process group + death signal, same as a model round: the Stop
+	// button's kill (signalWatcher -> killChild) takes the executor's
+	// whole tree, not just its pid.
+	attr := &syscall.SysProcAttr{}
+	setChildSysProcAttr(attr)
+	cmd.SysProcAttr = attr
 	var buf bytes.Buffer
 	var w io.Writer = &buf
 	if r.Tee != nil {
@@ -1159,10 +1183,10 @@ func (r *Runner) signalWatcher(id string, cmd *exec.Cmd) {
 				r.setRestartSig(readRestartSignal(r.RestartSignalFile))
 				// Kill first, then re-queue: if the command already exited,
 				// Restart() is a no-op on a non-running job, so a late
-				// signal can never re-run a finished job.
-				if cmd.Process != nil {
-					cmd.Process.Kill()
-				}
+				// signal can never re-run a finished job. killChild takes
+				// the whole process group (run_linux.go) so the round's
+				// subprocesses die with it.
+				killChild(cmd)
 				_ = r.Store.Restart(id)
 				_ = os.Remove(r.RestartSignalFile) // consume; don't kill the next round
 				return
@@ -1175,8 +1199,8 @@ func (r *Runner) signalWatcher(id string, cmd *exec.Cmd) {
 				// that is already Parked keeps it instead of showing up
 				// as failed. The file is consumed so a stale stop never
 				// hits the next round.
-				if err := r.Store.Stop(id); err == nil && cmd.Process != nil {
-					cmd.Process.Kill()
+				if err := r.Store.Stop(id); err == nil {
+					killChild(cmd)
 				}
 				_ = os.Remove(r.StopSignalFile)
 				return
@@ -1200,8 +1224,8 @@ func (r *Runner) signalWatcher(id string, cmd *exec.Cmd) {
 			// is already Failed would refuse the Pause and show up as
 			// failed instead of paused.
 			_ = r.saveSlot(id) // best-effort; don't fail if engine is down
-			if err := r.Store.Pause(id); err == nil && cmd.Process != nil {
-				cmd.Process.Kill()
+			if err := r.Store.Pause(id); err == nil {
+				killChild(cmd)
 			}
 			return
 		}
