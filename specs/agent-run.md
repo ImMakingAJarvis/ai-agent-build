@@ -73,11 +73,17 @@ marker and wait for the others to drain.
 - With `AGENT_LANES=split` it takes only local-lane jobs
   (`jarvis-jobs next -lane local`); `agent-cloud` runs sonnet/opus jobs
   beside it (docs/agent-lanes.md). Unset: it takes every job, as before.
-- Drivers: `local` (brain), `igpu`, `sonnet`, `opus`, `superagent`.
+- Drivers: `local` (brain), `igpu`, `haiku`, `sonnet`, `opus`, `fable`,
+  `superagent`. The loop never picks one itself: every dispatch asks
+  `jarvis-jobs driver <id>`, which runs the one resolver
+  (`internal/agentjob/driver.go`, `ResolveDriver`) and prints
+  `<driver>\t<reason>\t<spec-driver>`. A driver the resolver cannot
+  produce (unknown spec value, unreadable store) stops the round — the
+  job stays queued and the owner is notified once; it is never guessed.
   While `~/.config/jarvis/no-cloud` exists, the paid drivers are off:
-  a sonnet/opus dispatch is remapped to `local` with a Discord note,
-  and the supervised "Who runs it?" question hides the Sonnet/Opus
-  buttons.
+  a sonnet/opus dispatch is remapped to `local` with the recorded reason
+  `no-cloud-flag` and a Discord note, and the supervised "Who runs it?"
+  question hides the Sonnet/Opus buttons.
 - Jobs tagged `igpu-direct` / `opus-direct` (queued by `!igpu` /
   `!opus`/`!opusfix` in jarvis-chat) are dispatched on their spec
   driver without the "Who runs it?" question; the tag check runs
@@ -95,6 +101,15 @@ marker and wait for the others to drain.
 
 - Unit `EnvironmentFile`: `~/.config/jarvis/agent.env`; drop-ins in
   `systemd/agent-run.service.d/` (effort, output tokens).
+- `output-tokens.conf` pins the harness context window:
+  `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+  both **262144**, matching the Strata brain's `/health max_context`
+  (256K). They must move with the engine's `CONTEXT` — a stale value
+  makes the guard trim/block/auto-compact at half the real window.
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS` stays **32768** as an overflow guard
+  (not the model's hard limit). A drop-in change needs `daemon-reload`
+  and applies at the next `agent-run` start. Note these apply to every
+  driver, local and cloud alike.
 - `ANTHROPIC_API_KEY` in `agent.env` authenticates the paid drivers
   (sonnet/opus run the `claude` binary with it; the unit reads the file
   once at start). The value is the Claude API key secret in the store —
@@ -109,10 +124,11 @@ marker and wait for the others to drain.
   (installed from `docs/agent-claude.md` by `scripts/install_claude_md.sh`).
 - `~/.config/jarvis/no-cloud` — while this file exists, cloud (paid-API)
   drivers are off (owner 2026-11-30: "stop running jobs on Sonnet. Only
-  local for the time being"). The loop remaps a sonnet/opus dispatch to
-  `local` (full auto: spec or last-round driver; supervised: a typed
-  "sonnet" answer) and drops the Sonnet button from the "Who runs it?"
-  question. Read on every loop iteration, so removing the file re-enables
+  local for the time being"). The resolver remaps a sonnet/opus/fable
+  dispatch to `local` and records `no-cloud-flag` as the divergence
+  reason; the supervised "sonnet" answer records `supervised-answer`
+  only when it differs from the spec. The Sonnet button is dropped from
+  the "Who runs it?" question. Read on every loop iteration, so removing the file re-enables
   the paid drivers on the next iteration — no rebuild, and an
   `agent-run-restart` only matters for a question already on Discord.
 
@@ -143,7 +159,13 @@ policy, like the photo window: the voice service's call session opens it
 ## Data
 
 - Log: `~/.local/state/jarvis/agent.log`.
-- Last driver: `~/.config/jarvis/driver` (a reboot resumes on it).
+- Last driver: `~/.config/jarvis/driver` — written each round, but NOT
+  part of routing since imp-20261214-adb1d2: a job with no spec driver
+  takes the `local` default (reason `no-spec-driver`) rather than
+  inheriting whatever ran last.
+- Per-round routing record in each job's `state.json`: `driver_spec`
+  (what the job asked for), `driver_ran` (what the round used) and
+  `driver_reason` (why they differ, from the closed set below).
 - Job transcripts: `~/.local/share/jarvis/jobs/<id>/transcript.txt`.
 - Context window: `~/.local/state/jarvis/context-window.json` (last
   measurement by the context-guard hook; read by `jarvis-stack-status`)
@@ -236,3 +258,23 @@ the release (or the fallback note if the CLI failed).
   them.
 
 - **Failed round is parked, not failed (eq-3).** When the error queue is enabled, a round that ends Failed is reported and its job reads `waiting` (error-fix) instead of `failed`, so the loop's "failed → pause auto" check no longer triggers for it; the fix job (tag `error-fix`) runs next and Resolve returns the job to ready, or fails it if the fix fails or times out.
+
+## Driver routing record (imp-20261214-adb1d2)
+
+`driver_ran != driver_spec` must carry a reason from a closed set
+(`internal/agentjob.DivergenceReasons`), which `jarvis-jobs run
+-driver-spec <d> -driver-reason <r>` refuses to write otherwise:
+
+| reason | meaning |
+| --- | --- |
+| `no-cloud-flag` | a paid spec driver ran on `local` — `$CONF/no-cloud` exists |
+| `supervised-answer` | the owner's typed driver differs from the spec |
+| `owner-override` | a human forced a driver |
+| `photo` | photo-tagged job, ran as code in the swap window |
+| `engine-down` | the spec's engine was unreachable |
+| `last-round-driver` | an explicit resume on the previous driver |
+
+`spec` and `no-spec-driver` are the agreeing/default reasons and are
+never divergences. Audit with `jarvis-jobs driver-audit`-style store
+scan: every job with a `driver_ran` should either agree or carry one of
+the reasons above.

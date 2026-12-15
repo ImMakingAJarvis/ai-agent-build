@@ -10,6 +10,7 @@ units: [jarvis-chat.service]
 binaries: [cmd/jarvis-chat, scripts/install_chat.sh]
 ports: ["— (Discord gateway, outbound)"]
 docs: [docs/discord.md, docs/system-frame.md]
+assumes: [users]
 depends_on:
   - to: discord
     why: "bot gateway and DMs"

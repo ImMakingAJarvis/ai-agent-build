@@ -86,7 +86,7 @@ func effectiveDriver(j agentjob.Job) string {
 // machine on the local lane (agent-run). Mirrors cmd/jarvis-jobs laneOf.
 func laneForDriver(driver string) string {
 	switch driver {
-	case "sonnet", "opus":
+	case "haiku", "sonnet", "opus":
 		return "cloud"
 	default:
 		return "local"

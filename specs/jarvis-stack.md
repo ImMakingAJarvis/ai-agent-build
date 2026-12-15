@@ -8,7 +8,7 @@ status: active
 units: [jarvis-stack.service]
 binaries: [scripts/install_stack.sh]
 ports: ["— (oneshot)"]
-docs: [docs/services.md]
+docs: [docs/services.md, scripts/oss-inventory, scripts/oss-scrub-scan, scripts/oss-deadcode]
 depends_on: []
 ---
 

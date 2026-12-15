@@ -2,7 +2,8 @@
 // upgrades plan, docs/work-board/plan-flow-upgrades.md): which model
 // plans and tasks run on by default, which cloud executor the task
 // policy falls back to when local is not allowed, which task tags force
-// cloud, and the planner's reasoning effort.
+// cloud, and the planner's reasoning effort, plus each plugin's stored
+// switches and values (plg-3, docs/work-board/plugins-plan.md).
 //
 // The store is one JSON file, <dataDir>/settings.json (the dashboard's
 // data dir). The job store is the truth; Plane is never consulted for
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -32,7 +34,7 @@ type Settings struct {
 
 	// Error queue (eq-1, docs/plans errq): failed jobs go to a fixer
 	// while the failed job waits, up to ErrorWaitMinutes.
-	ErrorFixer        string `json:"error_fixer"`         // registry id or driver (opus, sonnet)
+	ErrorFixer        string `json:"error_fixer"`         // starting rung of the fixer ladder: registry id or driver (local, haiku, sonnet, opus)
 	ErrorWaitMinutes  int    `json:"error_wait_minutes"`  // 5-1440
 	ErrorQueueEnabled bool   `json:"error_queue_enabled"` // master switch
 
@@ -44,6 +46,29 @@ type Settings struct {
 	// role default; the settings page (/settings) edits them. Override
 	// ids need not exist in users.json — the two files are independent.
 	Users map[string]users.UserOverride `json:"users,omitempty"`
+
+	// Plugins (plg-3, docs/work-board/plugins-plan.md): per-plugin
+	// switches and values, keyed by plugin id. Validate does NOT look at
+	// it — manifests live in their own packages and correctness is
+	// enforced by plugin.ValidateValues at the API boundary.
+	Plugins map[string]PluginConfig `json:"plugins,omitempty"`
+}
+
+// PluginConfig is one plugin's stored settings: the on/off switch (a
+// pointer — nil means "not set, use the manifest default") and the
+// field values declared by the plugin's manifest.
+type PluginConfig struct {
+	Enabled *bool          `json:"enabled,omitempty"`
+	Values  map[string]any `json:"values,omitempty"`
+}
+
+// SetPlugin records the stored config for plugin id, creating the map
+// when needed. It is safe on a Settings whose Plugins is nil.
+func (s *Settings) SetPlugin(id string, enabled *bool, values map[string]any) {
+	if s.Plugins == nil {
+		s.Plugins = map[string]PluginConfig{}
+	}
+	s.Plugins[id] = PluginConfig{Enabled: enabled, Values: values}
 }
 
 // GPUTenant is one row of the GPU priority list.
@@ -81,7 +106,9 @@ func Default() Settings {
 		CloudTags:       []string{"benchmark", "self-test", "timing"},
 		PlannerEffort:   "high",
 
-		ErrorFixer:        "claude-opus-5-5",
+		// The error fixer's STARTING rung (internal/errq Ladder: local →
+		// haiku → sonnet → opus). Local first, for free (2026-12-13).
+		ErrorFixer:        "qwen4-35b-a3b",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 
@@ -114,6 +141,57 @@ func Load(path string) (Settings, error) {
 		return Settings{}, fmt.Errorf("parse settings %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// Patch loads the stored settings, replaces only the given top-level keys
+// with the given JSON values, validates against the registry and saves
+// atomically. Unknown keys are an error. It returns the saved settings.
+// Keys the patch omits keep their stored value (defaults where the file
+// has none), so a client may send a single field of the document.
+func Patch(path string, reg *registry.File, keys map[string]json.RawMessage) (Settings, error) {
+	st, err := Load(path)
+	if err != nil {
+		return Settings{}, err
+	}
+	doc, err := json.Marshal(st)
+	if err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &fields); err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	// omitempty fields (users) vanish from the document when empty but
+	// remain patchable keys, so the struct tags join the known set.
+	for _, f := range reflect.VisibleFields(reflect.TypeOf(Settings{})) {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			if _, ok := fields[name]; !ok {
+				fields[name] = nil
+			}
+		}
+	}
+	for k, v := range keys {
+		if _, ok := fields[k]; !ok {
+			return Settings{}, fmt.Errorf("unknown settings key %q", k)
+		}
+		fields[k] = v
+	}
+	doc, err = json.Marshal(fields)
+	if err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	out := Default()
+	if err := json.Unmarshal(doc, &out); err != nil {
+		return Settings{}, fmt.Errorf("parse patched settings: %w", err)
+	}
+	if err := out.Validate(reg); err != nil {
+		return Settings{}, err
+	}
+	if err := Save(path, out); err != nil {
+		return Settings{}, err
+	}
+	return out, nil
 }
 
 // Save writes s to path atomically: a temp file in the same directory,
@@ -173,7 +251,7 @@ func (s Settings) Validate(reg *registry.File) error {
 		if f.id == "" {
 			return fmt.Errorf("settings: %s must be set", f.field)
 		}
-		if err := checkRole(reg, f.field, f.id, f.role); err != nil {
+		if err := CheckRole(reg, f.field, f.id, f.role); err != nil {
 			return err
 		}
 	}
@@ -231,8 +309,12 @@ func (s Settings) validateGPUPriority() error {
 	return nil
 }
 
-// checkRole verifies that id names an enabled registry model with role.
-func checkRole(reg *registry.File, field, id, role string) error {
+// CheckRole verifies that id names an enabled registry model with role.
+// It is the single definition of "this model id exists in the registry
+// with this role"; plugin model fields use it too (plg-1,
+// docs/work-board/plugins-plan.md). The registry and role come in as
+// arguments — this package holds no registry of its own.
+func CheckRole(reg *registry.File, field, id, role string) error {
 	for _, m := range reg.Models {
 		if m.ID != id {
 			continue

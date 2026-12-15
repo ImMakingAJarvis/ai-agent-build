@@ -76,7 +76,7 @@ func (s *Store) BrainHolder(now time.Time) string {
 // brain. Everything else that is claimed or running counts as brain work:
 // agent-run's local rounds, loopd's loop jobs, and the task-runner's
 // cards, which record no RanWith at all.
-var offBrain = map[string]bool{"sonnet": true, "opus": true, "igpu": true, "photo": true}
+var offBrain = map[string]bool{"haiku": true, "sonnet": true, "opus": true, "igpu": true, "photo": true}
 
 // BrainJobRunning returns the id of a claimed or running job that uses
 // the brain (other than except), or "".
@@ -146,30 +146,30 @@ func (s *Store) StaleLeases() ([]Job, error) {
 // else of its state (card lw-4). Used when the lease is released: the job
 // goes back to ready or stays finished, and the slot is free again.
 func (s *Store) ClearBrainLease(id string) error {
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if j.BrainLease == "" {
+	_, err := s.update(id, Event{Kind: EventReleased}, func(j *Job) error {
+		if j.BrainLease == "" {
+			return ErrNoChange
+		}
+		j.BrainLease = ""
+		j.Slot = nil
 		return nil
-	}
-	j.BrainLease = ""
-	j.Slot = nil
-	return s.setState(id, j.State)
+	})
+	return err
 }
 
 // RecordBrainLease puts a round's slot lease on its state (card lw-4):
 // the lease id, the engine slot it drew, and how many local rounds were
 // already running when the round started.
 func (s *Store) RecordBrainLease(id, leaseID string, slot *int, atStart int) error {
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	j.BrainLease = leaseID
-	j.Slot = slot
-	j.RoundsAtStart = atStart
-	return s.setState(id, j.State)
+	_, err := s.update(id, Event{Kind: EventDispatched, Detail: map[string]any{
+		"lease": leaseID, "rounds_at_start": atStart,
+	}}, func(j *Job) error {
+		j.BrainLease = leaseID
+		j.Slot = slot
+		j.RoundsAtStart = atStart
+		return nil
+	})
+	return err
 }
 
 // TakeBrainHold writes the marker for id (refreshing a reservation) and

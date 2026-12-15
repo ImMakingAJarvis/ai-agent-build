@@ -77,15 +77,31 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
 ## Data
 
 - Model + prepared packs + presets: `/mnt/ssd1t/strata-brain`
-  (bind-mounted at `/data`; Strata keeps state under `Strata-data/` —
-  ~50 GB: the UD-IQ4_XS trunk ~19.9 GB, a Q4_K_XL shard ~11.5 GB, the
-  prepared pack with dense weights, tokenizer and expert profile).
+  (bind-mounted at `/data`; ~120 GB measured 2026-12-14: the model
+  shards 31 GB — UD-IQ4_XS trunk ~19.9 GB, Q4_K_XL shard ~11.5 GB —
+  plus `Strata-data/` ~89 GB of prepared pack, dense weights,
+  tokenizer, expert profile and run state).
 - API key: `/var/lib/jarvis/engine/strata-api-key`.
 - VRAM: holds ~17–20 GB of the 4090's 24.5 GB at idle — photo
   generation still runs in the brain's swap window (the resourced
   window controller is unchanged).
-- Rollback assets (llama.cpp era): model, binary and chat template in
-  `/opt/jarvis-engine`, slots in `/var/lib/jarvis/slots`.
+- Rollback assets (llama.cpp era), inspected intact 2026-12-14:
+  - `/opt/jarvis-engine/models/jarvis-brain.gguf` — Qwen3.8-27B,
+    GGUF v3 magic, 16.4 GB, dated 2026-10-23 (the cutover's
+    `OLD_MODEL`). Two unreferenced older quants sit beside it:
+    `.bak.q4` (16.8 GB) and `.bak.q6` (22.0 GB) — no script or spec
+    uses them (cleanup proposed via the improve loop).
+  - `/opt/jarvis-engine/bin/llama-server` and
+    `/opt/jarvis-engine/templates/qwen3.8-chat-template.jinja`
+    (the cutover's `OLD_TEMPLATE`; a `-nothink` variant is beside it).
+  - The old image `jarvis/engine:local` is still in the local docker
+    store — `start_old_engine` runs it, not the `bin/` binary.
+  - Slot state: the cutover mounts the host RAM tier
+    `/dev/shm/jarvis-slots` at the container path
+    `/var/lib/jarvis/slots-ram` — captured from the then-running
+    standalone container (2026-12-08), **not** the compose disk tier
+    `/var/lib/jarvis/slots` (tiers per specs/loopd.md; the disk tier
+    keeps working as loopd's write-behind store).
 
 ## Deploy
 
@@ -146,6 +162,14 @@ loaded (BOX-13). Full vision smoke: POST a small PNG to
 - **Rollback asymmetry**: after a rollback, prometheus still targets
   `jarvis-engine:8080` while the old engine serves 11434 — engine
   metrics are missing until the PR is reverted; the brain itself works.
+- **Rollback leaves a standalone container (compose drift)**:
+  `rollback()` runs `docker rm -f jarvis-engine` + a plain `docker run`
+  of the old llama.cpp spec. Since mu-7 (2026-12-13) the live Strata
+  container is compose-managed under that same name, so after a
+  rollback the name is held by a container compose does not know and a
+  later `docker compose up -d engine` clashes on the name. To put the
+  Strata brain back after a rollback:
+  `docker rm -f jarvis-engine && docker compose up -d engine`.
 - **Watchdog**: probes the keyless `/health` and re-arms a dead brain
   with `docker start/restart jarvis-engine` (by container name, so it
   drives whichever engine holds the name); only when the container is
