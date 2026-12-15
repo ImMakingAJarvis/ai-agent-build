@@ -160,6 +160,14 @@ into memory.
 - `settings/owners_served.json` — last claim time per owner (the owner
   round-robin clock, written by the same claims as `served.json`;
   mu-8 × pq-2).
+- `settings/job_lease_seconds.json` — database-lease TTL (card
+  jobdb-lease-claim; default 180, must be ≥ 1 — missing or invalid
+  answers the default). In database mode a claim stamps
+  `lease_owner`/`lease_until` on the jobs row in one advisory-lock
+  transaction (`Store.ClaimLease`, key 7710002), a per-store keeper
+  extends `lease_until` every TTL/6 while the round holds the job, and
+  a lease expired past the 30 s restart-grace window makes the job
+  claimable again (the DB twin of the files path's pid-dead claim rule).
 - `settings.json` (the dashboard's settings document, mu-8) — a `users`
   map: per-user overrides `users.<id>.priority` (int) and
   `users.<id>.can_preempt_gpu` (bool), edited from the dashboard's
@@ -268,7 +276,11 @@ chooses the group served least recently (`settings/served.json`;
 never-served goes first). Across groups the better band wins, then
 priority ("urgent fix > build" even when round-robin favours the other
 group), then last-served time; within the group, List order (band →
-priority → age). A claim stamps the group's clock.
+priority → age). A claim stamps the group's clock. The database claim
+path (card jobdb-lease-claim) enforces the same cap inside its claim
+transaction: it re-counts the group's live leases under the advisory
+lock and refuses with `ErrGroupFull` at the cap, so a race cannot put a
+group over `per_epic_parallel`.
 
 **Back-off**: a job `next` skips because its *resource* is down —
 `engine-down:<driver>` (engine health probe failed), `game-hold`, or
