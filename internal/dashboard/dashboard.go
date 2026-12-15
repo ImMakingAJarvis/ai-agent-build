@@ -330,6 +330,17 @@ type Server struct {
 	recentAt    time.Time
 }
 
+// metricsURL is the Grafana URL the shared nav's "Metrics" link points
+// at — the Home AI GPU / CPU / memory / model dashboard on :3000. The
+// LAN address by default (standing rule: never localhost in anything
+// user-visible); JARVIS_GRAFANA_URL overrides it.
+func metricsURL() string {
+	if u := strings.TrimSpace(os.Getenv("JARVIS_GRAFANA_URL")); u != "" {
+		return u
+	}
+	return "http://111.1.2.27:3000/d/home-ai-dashboard"
+}
+
 // New creates a dashboard server.
 func New() *Server {
 	addr := os.Getenv("DASHBOARD_ADDR")
@@ -638,6 +649,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /html/workers", s.handleWorkersHTML)
 	mux.HandleFunc("GET /api/local-workers", s.handleLocalWorkers)
 	mux.HandleFunc("POST /api/local-workers", s.handleLocalWorkersPost)
+	mux.HandleFunc("GET /api/resources", s.handleResources)
 	mux.HandleFunc("GET /api/local-throughput", s.handleLocalThroughput)
 	mux.HandleFunc("GET /html/local-throughput", s.handleLocalThroughputHTML)
 	// Reorder and band-order act on the whole queue (they must account
@@ -739,18 +751,25 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 
 // handleSettingsPut validates the submitted settings against the model
 // registry (ids exist, enabled, right role), saves them to
-// <dataDir>/settings.json and returns the saved document. The registry
+// <dataDir>/settings.json and returns the saved document. Keys the body
+// omits keep their stored value (defaults on a fresh install). The registry
 // is loaded per request so a registry merge is picked up without a
 // restart; an unreadable registry is a 500, a rejected document a 400.
 func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
-	st := settings.Default() // keys the client omits keep their defaults
+	// Start from the stored settings, not the defaults: a client that
+	// omits keys keeps their stored value. A file that does not parse
+	// falls back to the defaults (GET answers the load error separately).
+	st, err := settings.Load(s.settingsPath)
+	if err != nil {
+		st = settings.Default()
+	}
 	if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
 		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	reg, err := registry.Load(s.modelsPath)
-	if err != nil {
-		http.Error(w, "model registry unavailable: "+err.Error(), http.StatusInternalServerError)
+	reg, regErr := registry.Load(s.modelsPath)
+	if regErr != nil {
+		http.Error(w, "model registry unavailable: "+regErr.Error(), http.StatusInternalServerError)
 		return
 	}
 	if err := st.Validate(reg); err != nil {

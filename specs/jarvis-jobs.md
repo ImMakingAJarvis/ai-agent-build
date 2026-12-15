@@ -342,3 +342,18 @@ across all owners; back-off is unchanged. The same order drives
   (fail-open — the queue never wedges on the broker).
 
 - **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
+- **No silent second store (pgq-1, 2026-12-13).** Six plan jobs
+  (`dash-plan-1`, `dsh-plan-1`, `m1-plan-1`, `oss-plan-1`,
+  `plugin-arch-plan-1`, `rb-plan-1`) were enqueued under nathan's account
+  and written to `/home/nathan/.local/share/jarvis/jobs` — a second, empty
+  store that `agent-run` (agent user) never reads. They sat `ready` and
+  never ran. `Open` created the directory on demand, so the first command
+  run as another user silently made one. Now: `agentjob.OpenExisting`
+  refuses a missing store with `ErrNoStore` ("no job store at <dir>/jobs —
+  the job store belongs to the agent user: run `sudo -u agent jarvis-jobs …`
+  or set `JARVIS_DATA_DIR`") and creates nothing; `jarvis-jobs` (except the
+  new `init`) and `jarvis-migrate` use it and exit 2. The store is opened
+  lazily, so `fullauto`, `automode`, `keepgoing`, `message`, `running` and
+  `audit` still work for any user. Only `jarvis-jobs init` calls `Open`
+  (first install and tests). The stray store is left in place — Nathan
+  decides whether to import the six jobs.
