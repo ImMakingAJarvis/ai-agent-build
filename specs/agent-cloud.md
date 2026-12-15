@@ -72,7 +72,12 @@ worktree, NoBrakes marker and signal directory.
 - `AGENT_CLOUD_CHECKOUT_BASE` (default `~/ai-agent-build-cloud`):
   worker <n> prepares its own detached worktree at `<base>-<n>` from
   `AGENT_CLOUD_REPO` (default `~/ai-agent-build`); leftovers are stashed,
-  never deleted. `AGENT_CLOUD_POLL` (default 10 s).
+  never deleted. `AGENT_CLOUD_POLL` (default 10 s) is also the doorbell
+  wait: each worker's pick is `jarvis-jobs next -lane cloud -worker <n>
+  -wait "${AGENT_CLOUD_POLL}s"`, which drains the queue first and then
+  listens on `dispatch.cloud.any` / `dispatch.cloud.<node>` until the wait
+  expires (card pgq-18) — a queued job starts a round on the hint instead
+  of up to a poll later. `JARVIS_WORKER_ID` names the worker row it writes.
 - Idles while `~/.config/jarvis/no-cloud` exists or full auto is off.
 
 ## Data
@@ -103,6 +108,9 @@ worktree, NoBrakes marker and signal directory.
   failures, 2026-11-30).
 - A failed cloud round runs `jarvis-jobs autopause` like agent-run, which
   turns full auto off for both lanes (unless keep-going is on).
+- `dispatch: broker unavailable (…)`, then a 30 s poll inside the wait:
+  RabbitMQ down makes cloud rounds start late, never fail. The credentials
+  in the message are redacted.
 - Lowering `cloud_workers` below a running worker: nothing is killed —
   the worker notices at its next loop top and exits after its round.
 - **Same job run by several workers (2026-12-13).** With `cloud_workers=3`,

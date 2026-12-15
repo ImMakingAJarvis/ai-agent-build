@@ -145,7 +145,12 @@ worker_loop() {
     if [[ "$(jarvis-jobs fullauto 2>/dev/null || echo off)" != on ]]; then idle "full auto is off" 60; continue; fi
 
     local next job_id job_title d
-    next=$(jarvis-jobs next -lane cloud 2>/dev/null) || { idle "no ready cloud job"; continue; }
+    # The pick waits (card pgq-18): it drains the cloud queue first, then
+    # listens on dispatch.cloud.{any,<node>} for up to AGENT_CLOUD_POLL
+    # seconds, so a job queued mid-idle starts within a second instead of
+    # after the next poll. An empty result means the wait ran out with no
+    # cloud work — idle for 1s and ask again (the wait is the sleep now).
+    next=$(jarvis-jobs next -lane cloud -worker "$n" -wait "${POLL}s" 2>/dev/null) || { idle "no ready cloud job" 1; continue; }
     job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
     d=$(jarvis-jobs show "$job_id" 2>/dev/null | sed -n 's/^driver: //p')
     [[ "$d" =~ ^(haiku|sonnet|opus)$ ]] || d=sonnet

@@ -29,12 +29,27 @@ cmd="$1"; shift
 case "$cmd" in
   nightly) exit 0 ;;
   next)
+    wait=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        -wait) wait="$2"; shift 2 ;;
+        -lane|-pool|-worker) shift 2 ;;
+        *) shift ;;
+      esac
+    done
     while IFS= read -r line; do
       [[ -n "$line" ]] || continue
       id="${line%%$'\t'*}"
       grep -qx "$id" "$STUB/done" 2>/dev/null && continue
       printf '%s\n' "$line"; exit 0
     done < "$STUB/queue"
+    # Nothing ready and the caller asked to wait (card pgq-18): the wait
+    # stands in for the loop's old idle sleep, so hand it to the stub
+    # sleep - it returns at once and, at 60, turns full auto off.
+    if [[ -n "$wait" ]]; then
+      echo "wait $wait" >> "$STUB/log"
+      sleep "${wait%s}"
+    fi
     exit 1 ;;
   fullauto)
     if [[ $# -gt 0 ]]; then echo "$1" > "$STUB/fullauto"; echo "jobs fullauto $1" >> "$STUB/log"; fi

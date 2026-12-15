@@ -3,7 +3,8 @@
 //	jarvis-jobs list [-owner ID] [status]  all jobs, or only one status (e.g. failed);
 //	                                       -owner filters to one user's jobs
 //	jarvis-jobs tag <id> <tag>             add a tag to a job (e.g. needs-brain)
-//	jarvis-jobs next [-lane local|cloud]   print "<id>\t<title>" of the next
+//	jarvis-jobs next [-lane local|cloud] [-pool p1,p2] [-wait D] [-worker N]
+//	                                       print "<id>\t<title>" of the next
 //	                                       ready job whose engine is up; a
 //	                                       job whose driver's engine is down
 //	                                       is skipped (left ready), so the
@@ -11,7 +12,16 @@
 //	                                       window (docs/brain-swap.md). Photo
 //	                                       jobs are exempt — they run as code
 //	                                       (the jarvis-photo executor), not on
-//	                                       a model engine
+//	                                       a model engine.
+//	                                       -lane picks the pools served ("":
+//	                                       brain,igpu,cloud; local: brain,igpu;
+//	                                       cloud: cloud); -pool overrides it;
+//	                                       -wait D drains, then listens on the
+//	                                       dispatch doorbells until D passes
+//	                                       (card pgq-18); -worker N names this
+//	                                       worker in the workers table
+//	jarvis-jobs nodes                     the workers table: worker, node,
+//	                                       pool, job, last seen, version
 //	jarvis-jobs photo-ready                comma-separated ids of the ready
 //	                                       photo-tagged batch — the set the
 //	                                       agent-run watcher brackets with one
@@ -37,6 +47,9 @@
 //	                                  into running without launching a round
 //	                                  (so a script can yield it — the Phase 2
 //	                                  wait/wake gate); refuses any other state
+//	jarvis-jobs drain-node <node>    requeue every job a node's workers still
+//	                                  hold a lease on (claimed/running/paused):
+//	                                  before taking a box down. db modes only.
 //	jarvis-jobs yield <id> --wait-on corr[,corr...] --note TEXT
 //	                   [--in-flight TEXT] [--next TEXT] [--results TEXT]
 //	                   [--gotchas TEXT] [--wait-until 2h|RFC3339]
@@ -95,6 +108,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -117,13 +131,27 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
+		die("usage: jarvis-jobs version|list [status]|next|nodes|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db claim-as|db default-affinity")
+	}
+	cmd, args := os.Args[1], os.Args[2:]
+	if cmd == "version" {
+		// The build stamp (card pgq-13): which revision and when this
+		// binary was built — "is the running binary the new one" without
+		// guessing. Dispatched before the store opens: versioning the
+		// store must not require the store.
+		cmdVersion(os.Stdout)
+		return
+	}
+	if cmd == "db" {
+		// The db subcommands talk to PostgreSQL only. They are dispatched
+		// before the file store is opened: a store that will not open must
+		// not hide the command that looks after the database.
+		os.Exit(dbCmd(args))
 	}
 	store, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
 		die("%v", err)
 	}
-	cmd, args := os.Args[1], os.Args[2:]
 	switch cmd {
 	case "add":
 		if err := cmdAdd(store, args, os.Stdin); err != nil {
@@ -140,11 +168,34 @@ func main() {
 	case "next":
 		fs := flag.NewFlagSet("next", flag.ExitOnError)
 		lane := fs.String("lane", "", "only jobs for this lane: local (local, igpu, superagent, photo) or cloud (sonnet, opus); empty = all")
+		pools := fs.String("pool", "", "comma-separated pools to offer, overriding the lane's set (brain, igpu, cloud, ...) — for nodes and tests")
+		wait := fs.Duration("wait", 0, "when the queue is empty, wait up to this long for a dispatch doorbell (0 = return at once, exit 1)")
+		worker := fs.Int("worker", 1, "this worker's index within its lane; recorded in the workers row (`jarvis-jobs nodes`)")
 		fs.Parse(args)
 		if !validLane(*lane) {
 			die("bad -lane %q (local or cloud)", *lane)
 		}
-		j, err := nextRunnableLane(store, *lane)
+		if *worker < 0 {
+			die("bad -worker %d (0 or higher)", *worker)
+		}
+		// The pool set: `-pool` for a node or a test, the lane's table
+		// otherwise (card pgq-18).
+		set := parsePools(*pools)
+		if *pools != "" && len(set) == 0 {
+			die("bad -pool %q (no pool names)", *pools)
+		}
+		if len(set) == 0 {
+			set = lanePools(*lane)
+		}
+		// Every next says "I am here" (card pgq-18): the workers row is
+		// upserted before the pick, so an idle picker still shows up.
+		upsertWorkerRow(store, *lane, set, *worker)
+		var j *agentjob.Job
+		if *wait > 0 {
+			j, err = nextWait(store, *lane, set, *wait, brokerDoorbells{url: brokerURL()})
+		} else {
+			j, err = nextRunnableLane(store, *lane, set)
+		}
 		if err != nil {
 			die("%v", err)
 		}
@@ -152,6 +203,10 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Printf("%s\t%s\n", j.ID, j.Title)
+	case "nodes":
+		if err := cmdNodes(store, os.Stdout); err != nil {
+			die("%v", err)
+		}
 	case "photo-ready":
 		jobs, err := store.PhotoReady()
 		if err != nil {
@@ -165,29 +220,9 @@ func main() {
 		// empty line when the photo batch is empty.
 		fmt.Println(strings.Join(ids, ","))
 	case "show":
-		if len(args) != 1 {
-			die("show <id>")
-		}
-		j, err := store.Get(args[0])
-		if err != nil {
+		if err := cmdShow(store, args, os.Stdout); err != nil {
 			die("%v", err)
 		}
-		tags := ""
-		if len(j.Tags) > 0 {
-			tags = fmt.Sprintf("\ntags: %s", strings.Join(j.Tags, ", "))
-		}
-		// The driver the loop should run this job on: the job's own spec
-		// driver when it names a valid one (e.g. a sonnet-gated job), the
-		// default "local" otherwise. The agent-run full-auto branch reads
-		// this line (see `fullauto` above).
-		driver := j.Driver
-		switch driver {
-		case "local", "igpu", "haiku", "sonnet", "opus", "superagent":
-		default:
-			driver = "local"
-		}
-		fmt.Printf("%s — %s\nstatus: %s\nclass: %s\ndriver: %s\neffort: %s%s\n\n%s\n", j.ID, j.Title, j.Status,
-			agentjob.EffectiveClass(j.Class, j.Source), driver, queue.CanonicalEffort(j.ReasoningEffort, "coding"), tags, j.Instructions)
 	case "pause":
 		if len(args) != 1 {
 			die("pause <id>")
@@ -215,6 +250,10 @@ func main() {
 		}
 	case "mark-running":
 		if err := cmdMarkRunning(store, args); err != nil {
+			die("%v", err)
+		}
+	case "drain-node":
+		if err := cmdDrainNode(store, args); err != nil {
 			die("%v", err)
 		}
 	case "yield":
@@ -973,7 +1012,7 @@ func confDir() string {
 // its loop.lock mean it has unfinished tasks, and a new local round
 // would start on slot 0 under the event loop (cards ELR-116/ELR-117).
 func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
-	return nextRunnableLane(store, "")
+	return nextRunnableLane(store, "", nil)
 }
 
 // nextRunnableLane is nextRunnable for one dispatch lane (docs/agent-lanes.md).
@@ -989,7 +1028,7 @@ func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
 // resourced has a build slot free for it. The count and the free slot are
 // checked once per poll (fail-open when resourced has no pool); the lease
 // itself is taken by the runner when the round starts, not here.
-func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error) {
+func nextRunnableLane(store *agentjob.Store, lane string, pools []string) (*agentjob.Job, error) {
 	exclude := map[string]bool{}
 	// Back-off clears (plan pq-2): a resource that is available again
 	// releases the jobs waiting on it (not_before cleared) instead of
@@ -1023,6 +1062,15 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 		j, err := store.NextExcluding(exclude)
 		if err != nil || j == nil {
 			return j, err
+		}
+		// Pool gate (card pgq-18): a lane offers only the pools it serves,
+		// so a job whose pool lives elsewhere — a test pool, a driver this
+		// machine does not have, another node's hardware — is skipped
+		// instead of being picked and dropped. `-pool` replaces the lane's
+		// set (nodes and tests); an empty set offers everything.
+		if p := jobPool(*j); !inPools(pools, p) {
+			exclude[j.ID] = true
+			continue
 		}
 		// Photo jobs run as code (the jarvis-photo executor), not on a model
 		// engine — they need the art service, not a brain or iGPU /health.
@@ -1302,6 +1350,26 @@ func cmdRequeue(store *agentjob.Store, args []string) error {
 	return store.SetStatus(id, agentjob.State{Status: agentjob.Ready})
 }
 
+// cmdDrainNode is "jarvis-jobs drain-node <node>": every job a worker on
+// <node> still holds a lease on (claimed/running/paused) goes back to ready
+// (agentjob.Store.DrainNode, event node_drained) and is listed. Run it before
+// taking a box down so the jobs come back instead of waiting for the reaper.
+// db modes only — files mode has no leases to drain.
+func cmdDrainNode(store *agentjob.Store, args []string) error {
+	if len(args) != 1 || args[0] == "" {
+		return fmt.Errorf("usage: jarvis-jobs drain-node <node>")
+	}
+	ids, err := store.DrainNode(args[0])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		fmt.Printf("drained: %s\n", id)
+	}
+	fmt.Printf("drained node %s: %d job(s) requeued\n", args[0], len(ids))
+	return nil
+}
+
 // stopJob stops a running job: it writes the stop-signal file the runner's
 // signal watcher polls, then waits for the job to be parked. If the watcher
 // never acts (an old runner binary, or the round already ending), it parks
@@ -1423,6 +1491,45 @@ func stopJob(store *agentjob.Store, id string) error {
 	return nil
 }
 
+// cmdShow prints one job: with -json the whole Job document as JSON — the
+// machine-readable show the dashboards and scripts read instead of scraping
+// the human lines (card pgq-13); otherwise the human lines: id, title,
+// status, class, driver, effort, tags, instructions.
+func cmdShow(store *agentjob.Store, args []string, w io.Writer) error {
+	showFS := flag.NewFlagSet("show", flag.ContinueOnError)
+	showJSON := showFS.Bool("json", false, "print the whole job document as JSON")
+	if err := showFS.Parse(args); err != nil {
+		return err
+	}
+	if showFS.NArg() != 1 {
+		return fmt.Errorf("show [-json] <id>")
+	}
+	j, err := store.Get(showFS.Arg(0))
+	if err != nil {
+		return err
+	}
+	if *showJSON {
+		return json.NewEncoder(w).Encode(j)
+	}
+	tags := ""
+	if len(j.Tags) > 0 {
+		tags = fmt.Sprintf("\ntags: %s", strings.Join(j.Tags, ", "))
+	}
+	// The driver the loop should run this job on: the job's own spec
+	// driver when it names a valid one (e.g. a sonnet-gated job), the
+	// default "local" otherwise. The agent-run full-auto branch reads
+	// this line (see `fullauto` above).
+	driver := j.Driver
+	switch driver {
+	case "local", "igpu", "haiku", "sonnet", "opus", "superagent":
+	default:
+		driver = "local"
+	}
+	fmt.Fprintf(w, "%s — %s\nstatus: %s\nclass: %s\ndriver: %s\neffort: %s%s\n\n%s\n", j.ID, j.Title, j.Status,
+		agentjob.EffectiveClass(j.Class, j.Source), driver, queue.CanonicalEffort(j.ReasoningEffort, "coding"), tags, j.Instructions)
+	return nil
+}
+
 // cmdList prints all jobs in queue order, optionally filtered to one status
 // (e.g. `jarvis-jobs list failed`) and/or one owner (`-owner nathan`, mu-3).
 // Rows are "<status> <id> <owner> <title> <pr-url>" — scripts that read the
@@ -1433,6 +1540,7 @@ func stopJob(store *agentjob.Store, id string) error {
 func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	ownerFilter := fs.String("owner", "", "only jobs owned by this user")
+	asJSON := fs.Bool("json", false, "print one Job document per line as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1450,6 +1558,25 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	var filter string
 	if rest := fs.Args(); len(rest) > 0 {
 		filter = rest[0]
+	}
+	if *asJSON {
+		// One Job per line, in List order, the status and owner filters
+		// applying as they do to the human rows (card pgq-13). The status
+		// tally line is human furniture and does not ride along: a JSON
+		// line is a whole document or nothing.
+		enc := json.NewEncoder(w)
+		for _, j := range jobs {
+			if filter != "" && j.Status != filter {
+				continue
+			}
+			if *ownerFilter != "" && j.Owner != *ownerFilter {
+				continue
+			}
+			if err := enc.Encode(j); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	counts := map[string]int{}
 	depBlocked := 0
@@ -1624,6 +1751,27 @@ func hasTag(tags []string, tag string) bool {
 		}
 	}
 	return false
+}
+
+// cmdVersion prints the build stamp (card pgq-13): the revision and time
+// the binary was built from, as the linker recorded them (debug.BuildInfo,
+// -buildvcs). A binary built outside a VCS checkout answers "unknown" for
+// both — the stamp proves the build, it is not a substitute for one.
+func cmdVersion(w io.Writer) {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		die("no build info")
+	}
+	rev, when := "unknown", "unknown"
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.time":
+			when = s.Value
+		}
+	}
+	fmt.Fprintf(w, "jarvis-jobs %s\nrevision: %s\ntime: %s\n", bi.Main.Version, rev, when)
 }
 
 // defaultOwner is the owner a job gets when `add -owner` is not passed:

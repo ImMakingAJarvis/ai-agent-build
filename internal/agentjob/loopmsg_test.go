@@ -13,6 +13,7 @@ func TestAppendMessagesAssignsSeq(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	got, err := s.AppendMessages("j1",
 		LoopMessage{Role: "user", Content: json.RawMessage(`"hi"`)},
 		LoopMessage{Role: "assistant", Content: json.RawMessage(`"yo"`)},
@@ -52,6 +53,7 @@ func TestMessagesMissingFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	msgs, err := s.Messages("nope")
 	if err != nil {
 		t.Fatalf("missing file: err = %v, want nil", err)
@@ -105,6 +107,7 @@ func TestMessagesLongLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	big := strings.Repeat("a", 200*1024)
 	content := json.RawMessage(`"` + big + `"`)
 	if _, err := s.AppendMessages("j3",
@@ -133,6 +136,7 @@ func TestReplaceMessagesRewritesLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if _, err := s.AppendMessages("j4",
 		LoopMessage{Role: "user", Content: json.RawMessage(`"old-one"`)},
 		LoopMessage{Role: "assistant", Content: json.RawMessage(`"old-two"`)},
@@ -171,6 +175,7 @@ func TestReplaceMessagesEmptyTruncates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if _, err := s.AppendMessages("j5",
 		LoopMessage{Role: "user", Content: json.RawMessage(`"one"`)},
 		LoopMessage{Role: "user", Content: json.RawMessage(`"two"`)},
@@ -196,6 +201,7 @@ func TestReplaceMessagesStampsZeroAt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if err := s.ReplaceMessages("j6",
 		[]LoopMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}}); err != nil {
 		t.Fatal(err)
@@ -218,6 +224,7 @@ func TestReplaceMessagesInvalidID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if err := s.ReplaceMessages("../evil",
 		[]LoopMessage{{Role: "user", Content: json.RawMessage(`"x"`)}}); err == nil {
 		t.Fatal("bad id: err = nil, want error")

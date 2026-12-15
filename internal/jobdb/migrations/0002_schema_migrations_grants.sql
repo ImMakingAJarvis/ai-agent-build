@@ -1,0 +1,14 @@
+-- pgq-20 finding: 0001 granted the data tables to the service roles but
+-- not schema_migrations, which the runner creates. Services never migrate
+-- themselves, but they do READ the table: jobdb.Require (jobsd, and every
+-- db-mode entry point) runs SELECT coalesce(max(version),0) FROM
+-- schema_migrations, and a permission-denied — as opposed to
+-- undefined-table — is fatal at startup. The t20 live dispatch check hit
+-- exactly that and hand-granted on the live database; this migration makes
+-- the grant permanent for fresh schemas and re-applies it idempotently
+-- where it was fixed by hand.
+--
+-- SELECT only: the table stays the owner's to write (only Migrate touches
+-- it, and only as jarvis_owner). Explicit table list, same rule as 0001:
+-- "ALL TABLES IN SCHEMA public" would also hit the test schemas.
+GRANT SELECT ON schema_migrations TO jarvis_read, jarvis_app, jarvis_worker;

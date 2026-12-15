@@ -85,6 +85,7 @@ func TestLoopFieldsRoundTrip(t *testing.T) {
 // still loads, and every new field is zero.
 func TestLoopFieldsOldJobLoads(t *testing.T) {
 	s := newStore(t)
+	skipUnlessFiles(t, s)
 	oldSpec := `{"id":"lf-old","title":"old job","instructions":"do it","priority":7,"created_at":"2026-10-01T00:00:00Z","class":"build"}`
 	oldState := `{"status":"ready","ran_with":"local"}`
 	dir := s.JobDir("lf-old")

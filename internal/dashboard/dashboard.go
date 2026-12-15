@@ -261,13 +261,13 @@ type Server struct {
 	plans        *plansState
 	// planEvents publishes a plan upload's events (pf-5). Nil = publish
 	// through RabbitMQ (serverEvents); the tests install a stub.
-	planEvents   planEvents
-	secrets      *secretsState
+	planEvents planEvents
+	secrets    *secretsState
 	// logRedact scrubs secret values from everything the job-log serve
 	// path returns (redact.go). Swapped atomically: handlers read it
 	// concurrently, a secret add/remove refreshes it.
-	logRedact atomic.Pointer[logRedactor]
-	users     *usersState // the /users page and its API (mu-6)
+	logRedact    atomic.Pointer[logRedactor]
+	users        *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState
 	notes        *notesState
 
@@ -292,11 +292,11 @@ type Server struct {
 	voiceMoshiURL  string
 	voiceEngineURL string
 	voiceChatURL   string
-	nvidiaURL     string
-	resourcedURL  string // measured-VRAM overlay (EVB-28)
-	swapLog       string
-	windowPath    string
-	httpClient    *http.Client
+	nvidiaURL      string
+	resourcedURL   string // measured-VRAM overlay (EVB-28)
+	swapLog        string
+	windowPath     string
+	httpClient     *http.Client
 
 	// Kafka shadow tile (kshadow.go): the parity report's sources and its
 	// 60s cache.
@@ -445,37 +445,37 @@ func New() *Server {
 	}
 
 	s := &Server{
-		addr:          addr,
-		ollama:        models.NewClient(),
-		engineClient:  engineClient,
-		historyPath:   historyPath,
-		amqpURL:       amqpURL,
-		authOn:        os.Getenv("DASHBOARD_AUTH") == "on",
-		tmpl:          tmpl,
-		kanban:        initKanban(historyDir),
-		redis:         redisClient,
-		plans:         initPlans(historyDir),
-		secrets:       initSecrets(historyDir),
-		users:         initUsers(historyDir),
-		improvements:  initImprovements(historyDir),
-		notes:         initNotes(),
-		settingsPath:  filepath.Join(historyDir, "settings.json"),
-		modelsPath:    modelsPath,
-		usersPath:     usersPath,
-		engineURL:     engineURL,
-		engineAuthKey: engineAuthKey,
-		igpuURL:       igpuURL,
-		artURL:        artURL,
+		addr:           addr,
+		ollama:         models.NewClient(),
+		engineClient:   engineClient,
+		historyPath:    historyPath,
+		amqpURL:        amqpURL,
+		authOn:         os.Getenv("DASHBOARD_AUTH") == "on",
+		tmpl:           tmpl,
+		kanban:         initKanban(historyDir),
+		redis:          redisClient,
+		plans:          initPlans(historyDir),
+		secrets:        initSecrets(historyDir),
+		users:          initUsers(historyDir),
+		improvements:   initImprovements(historyDir),
+		notes:          initNotes(),
+		settingsPath:   filepath.Join(historyDir, "settings.json"),
+		modelsPath:     modelsPath,
+		usersPath:      usersPath,
+		engineURL:      engineURL,
+		engineAuthKey:  engineAuthKey,
+		igpuURL:        igpuURL,
+		artURL:         artURL,
 		voiceMoshiURL:  voiceMoshiURL,
 		voiceEngineURL: voiceEngineURL,
 		voiceChatURL:   voiceChatURL,
-		nvidiaURL:     nvidiaURL,
-		resourcedURL:  resourcedURL,
-		swapLog:       filepath.Join(stateDir, "swap.log"),
-		windowPath:    filepath.Join(stateDir, "swap-window.json"),
-		httpClient:    &http.Client{Timeout: probeTimeout},
-		kafkaBrokers:  kafkaBrokers,
-		kshadowState:  kshadowState,
+		nvidiaURL:      nvidiaURL,
+		resourcedURL:   resourcedURL,
+		swapLog:        filepath.Join(stateDir, "swap.log"),
+		windowPath:     filepath.Join(stateDir, "swap-window.json"),
+		httpClient:     &http.Client{Timeout: probeTimeout},
+		kafkaBrokers:   kafkaBrokers,
+		kshadowState:   kshadowState,
 	}
 	// The log serve path scrubs known secret values (redact.go); the
 	// secrets page refreshes it whenever the store changes.
@@ -594,6 +594,10 @@ func (s *Server) Serve() error {
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	// Shared infra endpoints (pgq-3). Public on the LAN like /healthz:
+	// the block holds secret names, never values, and a node without the
+	// settings file resolves its endpoints from here (internal/infra).
+	mux.HandleFunc("GET /api/infra", s.handleInfra)
 	// Login (mu-9): Discord OAuth code flow, logout, and the nav chip's
 	// /api/me. requireLogin leaves all four open.
 	mux.HandleFunc("GET /auth/login", s.handleAuthLogin)
@@ -651,6 +655,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /html/plans-section", func(w http.ResponseWriter, r *http.Request) { s.plans.handlePlanListHTML(s, w, r) })
 	mux.HandleFunc("GET /logs", s.handleLogsPage)
 	mux.HandleFunc("GET /benchmarks", s.handleMoeBenchPage)
+	mux.HandleFunc("GET /stats", s.handleStatsPage)
 	mux.HandleFunc("GET /map", s.handleMapPage)
 	mux.HandleFunc("GET /api/map", s.handleMapAPI)
 	mux.HandleFunc("GET /api/map/health", s.handleMapHealth)

@@ -11,6 +11,7 @@ package main
 import (
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
@@ -99,4 +100,53 @@ func otherBrainUse(store *agentjob.Store, id string) string {
 		return h
 	}
 	return ""
+}
+
+// lanePools returns the pools a lane serves (card pgq-18, Design §3). A
+// pool outside the set is never offered to that lane, which is how a test
+// pool (driver "pgqtest", or any driver no machine serves) stays out of
+// agent-run's queue:
+//
+//	""      every pool — the pre-split loop and one-off tooling
+//	local   brain, igpu — this machine's two engines
+//	cloud   cloud — the paid API drivers
+//
+// `-pool` overrides the table for nodes and tests.
+func lanePools(lane string) []string {
+	switch lane {
+	case laneLocal:
+		return []string{agentjob.PoolBrain, agentjob.PoolIGPU}
+	case laneCloud:
+		return []string{agentjob.PoolCloud}
+	default:
+		return []string{agentjob.PoolBrain, agentjob.PoolIGPU, agentjob.PoolCloud}
+	}
+}
+
+// parsePools splits a `-pool p1,p2` list into pool names. Empty entries are
+// dropped; an empty list means "no override".
+func parsePools(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// jobPool is the pool a job needs (agentjob.PoolFor: driver and tags).
+func jobPool(j agentjob.Job) string { return agentjob.PoolFor(j.Spec) }
+
+// inPools reports whether pool is in the set (a nil or empty set is "any").
+func inPools(pools []string, pool string) bool {
+	if len(pools) == 0 {
+		return true
+	}
+	for _, p := range pools {
+		if p == pool {
+			return true
+		}
+	}
+	return false
 }

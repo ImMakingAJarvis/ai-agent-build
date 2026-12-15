@@ -10,6 +10,8 @@ binaries: [cmd/sched-audit]
 ports: ["— (no listener)"]
 docs: [docs/scheduled-work.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "consumes sched.weekly"
   - to: jarvis-jobs

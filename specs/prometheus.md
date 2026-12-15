@@ -1,7 +1,7 @@
 ---
 id: prometheus
 name: Prometheus
-summary: Scrapes the engines, workers, exporters, switchboard, resourced and token ledger; 180-day retention.
+summary: Scrapes the engines, workers, exporters, switchboard, jobsd, resourced and token ledger; 180-day retention.
 group: monitoring
 kind: container
 status: active
@@ -20,6 +20,8 @@ depends_on:
     why: "all-time token counters"
   - to: switchboard
     why: "switchboard_* metrics"
+  - to: jobsd
+    why: "jobsd_* metrics (outbox backlog, doorbells, leases, mirror)"
   - to: resourced
     why: "lease and window metrics"
   - to: kafka
