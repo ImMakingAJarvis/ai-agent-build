@@ -1,7 +1,7 @@
 ---
 id: rabbitmq
 name: RabbitMQ broker
-summary: AMQP broker for every queue (worker, location, cap.*, flow.*, mailboxes, cadence, events, dead letters) plus MQTT for Home Assistant.
+summary: AMQP broker for every queue (worker, location, cap.*, flow.*, mailboxes, cadence, dispatch doorbells, events, dead letters) plus MQTT for Home Assistant.
 group: plumbing
 kind: container
 status: active
@@ -38,6 +38,30 @@ consumer), cadence queues `sched.<cadence>`, the
 `tasks` and `events` topic exchanges, and the `jarvis.dlx` → `dead`
 dead-letter path. The MQTT plugin on 1883 carries the Home Assistant
 sensors.
+
+**The dispatch exchange and the doorbell queues** (plan task
+queue-dispatch, `internal/queue/dispatch.go`): the durable topic
+exchange `dispatch` carries one doorbell per pending job-store event —
+published by jobsd (`specs/jobsd.md`) from `job_outbox` rows, routing
+key `<pool>.<affinity>` (`queue.DoorbellKey`). Every key has its own
+queue `dispatch.<key>` (e.g. `dispatch.default.box`,
+`dispatch.default.photo`), durable, declared with
+
+- `x-max-length: 100`,
+- `x-overflow: drop-head` — the oldest doorbell is shed when the cap is
+  hit, and
+- `x-message-ttl: 3600000` (1 h) — an unconsumed doorbell expires on
+  its own.
+
+That is the point of the arguments: a doorbell is a *wake-up signal*, not
+the work itself (the job lives in the database), so a backlog nobody is
+draining can never grow without bound and a stale signal dies instead of
+waking a worker an hour late. Messages carry the AMQP message id
+`jobq-<outboxID>` so consumers dedupe redeliveries. Queues are declared
+on demand by whoever publishes or waits (jobsd up front for
+`JARVIS_JOBSD_DOORBELL_KEYS`, lazily per key on first publish) — they
+are not in `definitions.json`. Full flow: docs/event-driven.md, "The job
+doorbell".
 
 The `taskreplies.*` naming: one per loop task, created on demand by
 `EnsureTaskReplyQueue` (durable, with the standard dead-letter args),

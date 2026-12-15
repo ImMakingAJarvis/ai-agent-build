@@ -1,7 +1,7 @@
 ---
 id: prometheus
 name: Prometheus
-summary: Scrapes the engines, workers, exporters, switchboard, resourced and token ledger; 180-day retention.
+summary: Scrapes the engines, workers, exporters, switchboard, resourced, token ledger and jobsd; 180-day retention.
 group: monitoring
 kind: container
 status: active
@@ -22,6 +22,8 @@ depends_on:
     why: "switchboard_* metrics"
   - to: resourced
     why: "lease and window metrics"
+  - to: jobsd
+    why: "jobsd_* metrics (jarvis-jobsd:9113 — outbox pending, doorbell publishes, mirror errors, relay pass duration)"
   - to: kafka
     why: "kafka_* exporter metrics (jarvis-kafka-exporter:9308)"
 ---
@@ -38,7 +40,9 @@ per-month buckets; the all-time token total lives in the token ledger).
 ## Configuration
 
 - `docker/monitoring/prometheus/prometheus.yml` (mounted). Scrape targets
-  use **container names**, not compose aliases.
+  use **container names**, not compose aliases. The `jobsd` job scrapes
+  `jarvis-jobsd:9113` — jobsd publishes no host port, so the scrape is
+  compose-network only (same for its `/healthz`).
 - The brain job (`llama_engine`, jarvis-engine:8080) sends a Bearer key:
   Strata gates `/metrics`. The key file is mounted read-only from
   `/var/lib/jarvis/engine/strata-api-key` to `/etc/strata-key/` and
