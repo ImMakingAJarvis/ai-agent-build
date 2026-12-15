@@ -9,7 +9,7 @@ compose: []
 units: []
 binaries: []
 ports: ["— (no listener)"]
-docs: [docs/work-board/review-bot-plan.md, docs/work-board/plugins-plan.md, docs/plugin-contract.md]
+docs: [docs/review-bot.md, docs/work-board/review-bot-plan.md, docs/work-board/plugins-plan.md, docs/plugin-contract.md]
 depends_on:
   - to: github
     why: "the trigger and the loop read github.pull_request / github.pull_request_review deliveries from github-bridge"
@@ -33,7 +33,12 @@ allow-listed repo gets a review; a reviewer that asks for changes wakes
 the author to fix them; three rounds and it is over to Nathan.
 
 It is opt-in — `DefaultEnabled: false` — until Nathan switches it on at
-`/settings` (plg-3/plg-7 render the settings from the manifest).
+`/settings` (plg-3/plg-7 render the settings from the manifest). The
+plain-word guide — what triggers a review, the skip reasons, the round
+loop and its cap, the review App setup and how to read a stuck PR — is
+`docs/review-bot.md`; the test
+`internal/plugin/spec_manifest_test.go` keeps this file naming every
+`Listens` pattern and every setting key of the manifest.
 
 ## Interfaces
 
