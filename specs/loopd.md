@@ -111,7 +111,13 @@ Default off: approvals stay on the API until the owner opts in.
 The scheduler takes jobs off the store itself (card ELR-113, M4.4c):
 when Step reports no job with work, `ClaimNext` picks the next ready
 loop job (`Store.NextLoop`), claims it (`Store.ClaimLoop`, under the
-store lock) and submits it — nothing ready, it claims nothing. The
+store lock) and submits it — nothing ready, it claims nothing. In the db
+modes ClaimLoop routes to the same advisory-lock claim + lease as
+`Store.Claim` (card pgq-14, `via: loop`, keeper on): the store's lease
+keeper renews the loop job's lease while the daemon lives, and the
+reaper (`RecoverLoopClaims`, run by Recover before the first claim and by
+`ListReadyLoop`) puts an expired lease's job back to ready — no PID or
+`loop.lock` checks there. The
 first claim of a start runs Recover over the loop jobs before it claims
 anything, so a restart never offers a job whose last tick left an op in
 flight. When a job finishes (its tick answers with a summary and no
@@ -121,16 +127,20 @@ to 500 chars, the first GitHub PR link found in the task's messages
 (else empty), the loop as its driver, and `finished_at` plus the
 duration.
 Slot 0 is shared with agent-run until M5 (card ELR-118, M4.5c): while a
-live local job runs — `Store.LocalRunning`, a claimed or running job
-whose RanWith is `local` with an alive PID, the same alive rule `Claim`
-uses to recover dead claims — Step claims nothing and starts no tick,
+live local job runs — `Store.LocalRunning`, in files mode a claimed or
+running job whose RanWith is `local` with an alive PID (the same alive
+rule `Claim` uses to recover dead claims); in the db modes the lease
+(card pgq-14): a local-driver job is live while claimed or running with
+`lease_until > now()` — loopd runs in a container, so the host PID table
+is blind to its rounds — Step claims nothing and starts no tick,
 so the scheduler sleeps the growing idle and the runtime hold marker
 (above) is the only thing agent-run's side sees. Ops already running
 keep going and their results still land through `HandleOpDone`, which
 the gate does not touch; once the local job finishes, the next step
 claims or ticks as usual. Failure mode: a local job stuck claimed or
-running with a live PID starves the runtime indefinitely — the daemon
-idles forever, never fails over; a dead-PID local job does not count,
+running with a live lease starves the runtime indefinitely — the daemon
+idles forever, never fails over; a dead-PID local job does not count in
+files mode and an expired-lease local claim does not count in db mode,
 so a crashed agent-run round releases the slot on its own.
 The loop runs the hook layer (cards ELR-131, ELR-132; M4.9b/c):
 `Deps.Hooks` is the `runtime/hooks` runner built from the daemon's
@@ -1122,6 +1132,10 @@ reason.
   the host), and in `Claim` and `Recover` such a claim is dead exactly
   when nobody holds `loop.lock` — a non-blocking flock probe, never a
   PID — while every other claim keeps the `alive(PID)` rule unchanged.
+  This rule is files mode's; the db modes reap expired leases instead
+  (pgq-14 — a loop claim whose lease lapsed goes back to ready with a
+  `lease_expired` event, and a loop claim with no lease is left alone as
+  pre-switch; specs/jarvis-jobs.md, "Job leases, reaper and fencing").
 - Runtime hold marker (card ELR-116, M4.5a): while the daemon has
   unfinished work it leaves `<store>/runtime.hold` (or the file at
   `$JARVIS_RUNTIME_HOLD_FILE`, when set) — `Loop.syncHold` writes it

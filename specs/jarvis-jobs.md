@@ -101,7 +101,15 @@ into memory.
   machine-readable reads: the whole Job document as JSON, and one Job per
   line in List order (the status and `-owner` filters apply as they do to
   the human rows; the `# N jobs:` tally does not ride along).
-- `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
+- `jarvis-jobs yield|waiting|wake|mark-running` (park on a result).
+  `mark-running` also stamps a stand-in lease in the db modes (pgq-14):
+  `lease_owner = standin:<user>`, `lease_until = now()+6h`, no keeper —
+  the row does not look ownerless while the scripted round runs. No-op
+  in files/dual.
+- `jarvis-jobs drain-node <node>` (pgq-14) — requeue every claimed,
+  running or paused job whose `lease_owner` starts `<node>/` (each with a
+  `node_drained` event, back to ready) and print the ids. For taking a
+  box down without stranding its rounds.
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
   (driver `loop`, status claimed or running) is signalled through
@@ -167,10 +175,15 @@ into memory.
   the stop/pause/restart signal for a claimed or running loop job goes
   to loopd's cancel endpoint, with the bearer token read from that file
   when set (card ELR-114).
+- `JARVIS_WORKER_ID` (pgq-14) — the lease owner name for this process;
+  it wins over the default `<node>/<binary>/<pid>` (`Store.WorkerID`).
+  The Runner sets it for every round it launches (`box/local/1`,
+  `box/cloud/<n>` — `<node>/<lane>/<worker>`), so the round's own claims
+  and its lease renewals carry the same id.
 - Round env it sets: `JARVIS_JOB_ID`, `JARVIS_REPLY_QUEUE`, `JARVIS_MODEL`,
   `JARVIS_USER` (the job's owner, resolved — mu-5; `jarvis-discord` in the
-  round routes through that user's own bot), plus the driver's own env
-  (must not be dropped — PR #191). For the `igpu`
+  round routes through that user's own bot), `JARVIS_WORKER_ID` (pgq-14),
+  plus the driver's own env (must not be dropped — PR #191). For the `igpu`
   driver specifically: `ENGINE_URL` (the iGPU, :11435),
   `LOCAL_MODEL=jarvis-igpu`, `LOCAL_CONTEXT_TOKENS=32768`,
   `CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384`, and
@@ -202,7 +215,9 @@ into memory.
   `local_workers` (card lw-4, default 1, clamped 1..build slots) is the
   concurrent local-round count; `jobs_backend.json` (pgq-9) is the
   `{"mode":"files"|"dual"}` backend switch; `default_affinity` (pgq-9)
-  overrides the `box` affinity jobs get without a `node:` tag.
+  overrides the `box` affinity jobs get without a `node:` tag;
+  `job_lease_seconds` (pgq-14) is the claim lease TTL (default 180,
+  accepted 60..1800; `SetJobLeaseSeconds` refuses outside the range).
 - `jobdb-errors.log` (pgq-9) — one `<RFC3339>\t<id>\t<op>\t<error>` line
   per failed dual-write mirror; the files stay authoritative either way.
 - Per-round slot record on the job state (card lw-4): `brain_lease`
@@ -400,6 +415,10 @@ is opened so a broken store cannot hide it:
   and file mirror, next section); `db mode dbonly` refuses until pgq-22.
   After a mode change the CLI prints
   `now run: scripts/jarvis-infra-restart postgres`.
+- `db claim-as <worker> <id>` (pgq-14) — claim a ready job as a named
+  worker with no lease keeper (nothing renews the lease, so the reaper
+  takes it back once it expires). The test tool for the claim path
+  (pgq-20); no-op in files/dual.
 
 Services never migrate: they open a pool, call `jobdb.Require` at start and
 send the owner to `db migrate`. `scripts/test-pg` runs the SQL-backed
@@ -486,9 +505,8 @@ the 20-goroutine `ClaimLoop` test. After the commit the file mirror
 writes `job.json`/`state.json` and the coordination blobs back into
 `jobs/<id>/`. A mirror failure is logged to `jobdb-errors.log`, never
 returned — the row is the truth. `Ingest` still creates `jobs/<id>/` in
-every mode. Claims keep today's PID rule inside the same transaction
-shape until pgq-14 gives them a SQL form; `dbonly` (no mirror at all) is
-pgq-22.
+every mode. Claims carry a lease in the db modes (pgq-14, next section);
+`dbonly` (no mirror at all) is pgq-22.
 
 Tests: in a test binary a db-mode `Open` wires a fresh per-store-dir
 schema through `jobdbtest`, so `JARVIS_JOBS_BACKEND=db scripts/test-pg`
@@ -497,6 +515,66 @@ settings goes through the settings seam (`putSetting`) — file-only writes
 are invisible to db-mode reads — and hand-written job.json/state.json
 fixtures are files-mode-only (skipped in db mode: ingest is the only way
 rows come to be).
+
+## Job leases, reaper and fencing (pgq-14)
+
+In `db`/`dbonly` the claim is a lease, not a PID (files/dual keep the
+PID + `round.lock` rules). `internal/agentjob/lease.go` owns it all.
+
+**Claim** (`claimDB`, one transaction): `pg_advisory_xact_lock(7710002)`
+serialises claims store-wide, then `SELECT … FOR UPDATE` on the job, the
+ready/reclaim check, a re-count of the group's in-flight jobs
+(`grp = $1 AND status IN ('claimed','running')`) — at `per_epic_parallel`
+the claim refuses with `ErrGroupAtCap` and the caller re-picks — then
+`UPDATE jobs SET lease_owner = $worker, lease_until = now() + ttl`, the
+`claimed` event (detail `{worker, via}`) and the outbox rules. The served
+clock advances after the commit. `Store.Claim` runs this in db modes;
+`ClaimAs` is the same with a caller-named worker and no keeper.
+
+**Lease**: `job_lease_seconds` setting (default 180, range 60..1800).
+Worker id: `$JARVIS_WORKER_ID` wins, else `<node>/<binary>/<pid>`; the
+Runner sets it for its rounds (`<node>/<lane>/<worker>`). The first claim
+of a Store starts its **keeper** — one goroutine beating every
+`ttl/6` (floor 100ms): renew `lease_until` for the ids it still holds
+(`WHERE lease_owner = me AND status IN ('claimed','running','paused')
+RETURNING id`), upsert the `workers` row (last_seen, job_id, info
+`{version, pid}`), and for each id the renewal missed: re-read — a
+foreign `lease_owner` or `ready` calls the registered `OnLeaseLost`
+(the Runner kills the round the way the stop signal does, and leaves the
+status alone), anything else (yielded/waiting, finished, stopped) drops
+the id silently. A keeper keeps a lease-lost id held, so the fencing
+check stays armed.
+
+**Reaper** (`reapDB`, from `Recover`/`RecoverLoopClaims`):
+`status IN ('claimed','running','paused') AND lease_owner IS NOT NULL
+AND lease_until < now()` — gated on `now() - pg_postmaster_start_time() >
+ttl` so a fresh cluster never reaps. Each id goes through `update` with a
+`lease_expired` event (detail `{owner, lease_until}`) and lands ready.
+No PID or `loop.lock` checks; a claim with a NULL lease (written by
+`SetStatus` behind the claim path's back) is left alone as pre-switch.
+`LocalRunning` (loopd's view) reads the same rule in db modes: claimed or
+running with `lease_until > now()` — it no longer depends on the host
+PID table, which is blind to container PIDs.
+
+**Fencing**: in `updateDB`, when the keeper holds the id and the row's
+`lease_owner` is someone else, the write is refused with `ErrLeaseLost`
+and a `stale_write` event (own transaction, detail = the attempted status
+and summary) records what it tried; the row is untouched.
+
+**Drain**: `DrainNode(<node>)` (CLI `drain-node`) requeues every job
+whose `lease_owner LIKE '<node>/%'` is still in flight (`node_drained`
+event → ready, lease columns cleared).
+
+Tests (`lease_test.go`, db modes only; the 1s TTL and the dropped
+postmaster grace go through the card's package vars `leaseTTLOverride`
+and `leaseReapGrace`): 2×50 claim races on one id (exactly one winner),
+10 ready jobs / cap 2 / 4 claimers (never over 2 in flight, the rest get
+`ErrGroupAtCap`), expired-lease reap (`lease_expired` + outbox row, live
+lease survives a `Recover`), stale finish fenced (`stale_write`), keeper
+extends `lease_until`, renewal miss calls `OnLeaseLost` for a foreign
+lease but not for a `waiting` job. The files-mode PID/`loop.lock`
+reclamation tests skip in db modes (`skipUnlessPIDRecovery`) — the lease
+is the only truth there.
 
 ## Failure modes
 
@@ -535,4 +613,10 @@ rows come to be).
   pool: the cap still applies but the round runs without a lease
   (fail-open — the queue never wedges on the broker).
 
+- A round whose lease was taken over (the reaper reaped it, or
+  `drain-node` moved the job) has its late writes refused with
+  `ErrLeaseLost` and a `stale_write` event (pgq-14) — that is the fencing
+  working, not a bug: the Runner kills the round the way the stop signal
+  does and leaves the status to the new owner. Check `job_events` for
+  `lease_expired` / `stale_write` on the job.
 - **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
