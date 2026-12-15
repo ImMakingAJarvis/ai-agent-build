@@ -175,6 +175,26 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   answered 404 “No job with this ID is on disk” while its record was on
   disk. `jobVisibleFor` uses the same lookup, so the owner the scope check
   resolves is the owner the page renders. A genuinely absent id still 404s.
+- **`/jobs/{id}` shows the round's notes and the transcript sidecar link**
+  (plan-jobs-db-part2, cards `runner-job-notes` / `runner-transcript-ref`,
+  2026-12-15): above the log controls the page renders a **Round notes**
+  block — the round's stored `job-notes.md` (the file the runner puts under
+  the job, `internal/runner.SaveRoundNotes`), read from the job's files and
+  shown as preformatted text. A job with no stored notes (pre-card jobs, a
+  failed store write) falls back to its result text, capped at the runner's
+  200 lines with the `…(truncated)` marker and labelled as the fallback;
+  the fallback is the already-scrubbed summary, so a secret pasted into a
+  result never reaches the page. Notes over the runner's 40-line cap —
+  which should not happen — render verbatim inside a collapsible
+  `<details>` block; the view truncates nothing itself. Below it, a
+  **Transcript sidecar** block shows `jobs.transcript_ref` (migration
+  0002, written by `jarvis-jobs` on the pg backend): the sidecar path only,
+  never contents — there is no route that serves them — with a copy button
+  (the LAN dashboard is plain http, where `navigator.clipboard` is
+  unavailable, so the copy falls back to `execCommand` and the path is
+  click-selectable). A NULL column, a missing row, a failing lookup or no
+  `JARVIS_PG_DSN` all render **nothing**: no block, no placeholder
+  (`internal/dashboard/jobnotes.go`).
 - The queue page carries the **Local workers** switch (card lw-5): one
   button per worker count up to the build-slot count, the running-round
   count and the free build slots, `POST /api/local-workers` on click,
@@ -326,6 +346,14 @@ human-readable logs is retired (card m9-6f): loopd's `/ui/` and
   `http://111.1.2.27:8080`) — the base the page's copy-link uses. The
   notes tree is bind-mounted **read-only** from the live checkout; a
   missing mount degrades to a page that says so, it does not fail.
+- `JARVIS_PG_DSN` (optional, runner-transcript-ref) — a PostgreSQL DSN for
+  the job store's `jobs` table. Set: the dashboard opens a small pool
+  (`internal/jobdb`, MaxConns 8) and the job page resolves
+  `jobs.transcript_ref` per request (2 s timeout). Unset, or unreachable at
+  start: transcript links are off (the page renders no block) and the
+  dashboard starts anyway — a dead Postgres never gates the dashboard. The
+  live container sets no DSN yet, so the block stays dormant until the ops
+  wiring lands.
 - `DASHBOARD_MODELS_FILE` — the model registry `PUT /api/settings`
   validates against (default
   `/home/agent/deploy/ai-agent-build/config/models.yaml`, the deploy
@@ -526,3 +554,9 @@ binary on a spare port with the switch on and a fake Discord (the
   "users store unreadable, not touching it" and writes neither the
   secret nor the record. The file is never overwritten until it parses
   (mu-6).
+- **No Postgres, no transcript link — never a broken job page.**
+  `JARVIS_PG_DSN` unset, the database down at start, a per-request query
+  timeout or error: the lookup answers "" (the failure is logged) and
+  `/jobs/{id}` renders without the transcript block. The Round notes block
+  reads the job's files only and is unaffected; the transcript contents are
+  never read or served from the dashboard either way.
