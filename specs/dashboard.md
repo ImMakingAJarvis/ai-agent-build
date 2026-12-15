@@ -43,7 +43,8 @@ shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 **Cloud workers** (pq-1 setting switch, 1..6 parallel cloud-lane rounds),
 Talk box and Stop, machine panel (loaded models **and the voice-call
 card**, host RAM/load/disk, swap
-window, VRAM, waiting jobs; instants rendered viewer-localised from `data-at`), the
+window, VRAM, leases incl. the resourced FIFO queue — waiters marked with
+their wait age, waiting jobs; instants rendered viewer-localised from `data-at`), the
 Kafka lists (on `/kafka`), kanban board + comments, plan upload, dead
 letters, secrets (write-only), the improve-loop approval page
 (`/improvements`), MoE benchmarks (the static doc report plus a live
