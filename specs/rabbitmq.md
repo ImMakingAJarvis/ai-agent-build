@@ -56,21 +56,62 @@ task, in the hundreds — definitions.json carries the shared queues.
 
 - `rabbitmq/` mounted at `/etc/rabbitmq` (definitions.json, config).
 - Default user from compose env (`RABBITMQ_USER`/`RABBITMQ_PASS`).
-- Consumers get the broker from `RABBITMQ_URL`; today it is set inline in
-  compose for every service. `scripts/jarvis-rabbit-env` writes the two
-  files meant to replace that, from the `rabbitmq-jarvis` secret in the
-  jarvis secret store (`jarvis-secrets`, the same store pgq-2 uses):
-  `~/.config/jarvis/rabbitmq.env` (`…@rabbitmq:5672/`, for compose
-  `env_file:`) and `~/.config/jarvis/rabbitmq-host.env`
-  (`…@127.0.0.1:5672/`, for systemd `EnvironmentFile=`), both 0600. On a
-  cold broker it also creates the `jarvis` user with the
-  configure/write/read `.*` permissions and the `administrator` tag that
-  definitions.json used to grant. The secret does not exist on the box
-  yet, so the script exits 1 with instructions until
-  `jarvis-secrets add rabbitmq-jarvis` has been run; nothing consumes the
-  two env files yet either.
-- Tests: `bash scripts/jarvis-rabbit-env_test.sh` (fake broker, throwaway
-  secret store — it never touches the live one).
+- **Env files** — consumers get the broker from `RABBITMQ_URL`. Two env
+  files are rendered by `scripts/jarvis-rabbit-env` from the `rabbitmq-jarvis`
+  secret (the same jarvis-secrets store pgq-2 uses for Postgres):
+  - `/home/agent/.config/jarvis/rabbitmq.env` — `RABBITMQ_URL=amqp://jarvis:<pw>@rabbitmq:5672/`
+    for docker-compose services via `env_file:`.
+  - `/home/agent/.config/jarvis/rabbitmq-host.env` — the same URL with
+    `127.0.0.1:5672` instead of `rabbitmq:5672`, for host processes via
+    systemd `EnvironmentFile=`.
+
+  Both files are mode 0600. The secret is written only to stdin (never in
+  argv or process list). Today, compose still sets `RABBITMQ_URL` inline
+  for every service; the env files are the path forward.
+
+- **Cold start** — `rabbitmq/definitions.json` no longer defines the
+  `users` or `permissions` blocks (they are empty arrays). The `jarvis`
+  broker user is created **only** by `scripts/jarvis-rabbit-env` from the
+  secret, when `rabbitmqctl list_users` shows it is absent. The script
+  grants configure/write/read `.*` permissions and the `administrator`
+  tag (which definitions.json used to grant). If the secret does not
+  exist, the script exits 1 with instructions until
+  `jarvis-secrets add rabbitmq-jarvis` has been run.
+
+- **TLS listener** — the broker runs a TLS listener on port 5671 for
+  off-LAN connections: `listeners.tcp.default = 5672` plus
+  `listeners.ssl.default = 5671` in `rabbitmq.conf`. The certificate is
+  issued with `jarvis-ca issue rabbitmq IP:111.1.2.27,DNS:rabbitmq
+  /var/lib/jarvis/rabbitmq-tls 999:999`, bind-mounted read-only at
+  `/etc/rabbitmq/tls`, and readable by the broker uid. Verification is
+  `verify = verify_none` and `fail_if_no_peer_cert = false` (server auth
+  only, no client certificates). The port is bound to 111.1.2.27 only.
+
+- **Per-node users** — remote capworker nodes use least-privilege users
+  named `node-<name>`, created **only** by `scripts/jarvis-node add`.
+  Each user gets inbox-scoped permission regexes (the node can write to
+  its own inbox and read/write its assigned capability queues, but not
+  admin queues or other nodes' inboxes). See `docs/remote-capworker.md`
+  for the full permission model.
+
+- **Password rotation and rollback** — a single-window operation:
+  1. Audit `rabbitmqctl list_connections user peer_host protocol` for
+     external `jarvis` clients (remote nodes, not localhost).
+  2. Confirm `resourced /state` shows no open voice call.
+  3. Write both env files (`scripts/jarvis-rabbit-env` with the new
+     password already in the secret).
+  4. `docker exec -i jarvis-rabbitmq rabbitmqctl change_password jarvis`
+     with the new password on stdin.
+  5. `scripts/jarvis-infra-restart rabbitmq --yes` (or `docker compose
+     restart rabbitmq` from the deploy tree).
+  6. Restart consumers (compose services pick up the new env file; host
+     services reload their `EnvironmentFile=`).
+  7. Verify with `jarvis-mq caps` (the health check submits a job and
+     waits for a result).
+
+  **Rollback**: `change_password` back to the old secret
+  `rabbitmq-jarvis-old` (kept for 7 days after a rotation), revert the
+  env files, restart the same list.
 
 ## Data
 
