@@ -85,7 +85,7 @@ func connectWithRetry(ctx context.Context) (*queue.Conn, error) {
 		if err == nil {
 			return conn, nil
 		}
-		log.Printf("plugind: broker not ready: %v", err)
+		log.Printf("broker not ready: %v", err)
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -153,7 +153,7 @@ func (s amqpSource) Consume(ctx context.Context, id string, prefetch int) (<-cha
 					// Undecodable: reject without requeue, so it dead-letters
 					// with the reason instead of looping on the same body.
 					del.Nack(false, false)
-					log.Printf("plugind: %s: undecodable delivery %d: %v", id, del.DeliveryTag, err)
+					log.Printf("%s: undecodable delivery %d: %v", id, del.DeliveryTag, err)
 					continue
 				}
 				d := plugin.Delivery{
@@ -215,10 +215,10 @@ func loadSettings(path string) settings.Settings {
 	s, err := settings.Load(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			log.Printf("plugind: no settings file at %s (manifest defaults)", path)
+			log.Printf("no settings file at %s (manifest defaults)", path)
 			return settings.Settings{}
 		}
-		log.Printf("plugind: settings %s unreadable, using defaults: %v", path, err)
+		log.Printf("settings %s unreadable, using defaults: %v", path, err)
 		return settings.Settings{}
 	}
 	return s
@@ -238,7 +238,7 @@ func validateStored(plugs []plugin.Plugin, s settings.Settings, reg *registry.Fi
 			continue
 		}
 		if err := plugin.ValidateValues(m.Settings, stored, reg); err != nil {
-			log.Printf("plugind: %s: stored settings rejected, starting it disabled: %v", m.ID, err)
+			log.Printf("%s: stored settings rejected, starting it disabled: %v", m.ID, err)
 			bad = append(bad, m.ID)
 		}
 	}
@@ -261,7 +261,7 @@ func main() {
 	// without one still runs the rest.
 	reg, err := registry.Load(cfg.modelsFile)
 	if err != nil {
-		log.Printf("plugind: model registry %s not loaded (%v) — model settings cannot validate", cfg.modelsFile, err)
+		log.Printf("model registry %s not loaded (%v) — model settings cannot validate", cfg.modelsFile, err)
 		reg = nil
 	}
 
@@ -270,17 +270,17 @@ func main() {
 
 	jobs, err := agentjob.Open(cfg.dataDir)
 	if err != nil {
-		log.Fatalf("plugind: open job store: %v", err)
+		log.Fatalf("open job store: %v", err)
 	}
 	conn, err := connectWithRetry(ctx)
 	if err != nil {
-		log.Fatalf("plugind: broker: %v", err)
+		log.Fatalf("broker: %v", err)
 	}
 
 	// Redis is best effort: a plugin that needs it checks Env.Redis for nil.
 	rdb, err := host.NewRedisClient()
 	if err != nil {
-		log.Printf("plugind: redis not available (%v) — plugins see a nil Env.Redis", err)
+		log.Printf("redis not available (%v) — plugins see a nil Env.Redis", err)
 		rdb = nil
 	}
 	// One notifier for the whole process: the breaker's tripped DM and the
@@ -308,20 +308,20 @@ func main() {
 		Notify:  notify,
 	})
 	if err != nil {
-		log.Fatalf("plugind: host: %v", err)
+		log.Fatalf("host: %v", err)
 	}
 
 	go func() {
 		if err := h.Run(ctx); err != nil && ctx.Err() == nil {
-			log.Fatalf("plugind: host stopped: %v", err)
+			log.Fatalf("host stopped: %v", err)
 		}
 	}()
 
 	srv := &http.Server{Addr: cfg.addr, Handler: newMux(h)}
 	go func() {
-		log.Printf("plugind: %d plugin(s) registered, http on %s", len(plugs), cfg.addr)
+		log.Printf("%d plugin(s) registered, http on %s", len(plugs), cfg.addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("plugind: http: %v", err)
+			log.Fatalf("http: %v", err)
 		}
 	}()
 
@@ -329,7 +329,7 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Printf("plugind: http shutdown: %v", err)
+		log.Printf("http shutdown: %v", err)
 	}
 }
 
@@ -346,8 +346,11 @@ func newMux(h *host.Host) *http.ServeMux {
 		writeJSON(w, h.Status())
 	})
 	mux.HandleFunc("/plugins/", func(w http.ResponseWriter, r *http.Request) {
-		id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/plugins/"), "/")
-		if id == "" || strings.Contains(id, "/") {
+		// The only route under /plugins/ is /plugins/<id>/health: nothing
+		// else may hang off an id, and an id may not carry a slash.
+		rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/plugins/"), "/")
+		id, suffix, ok := strings.Cut(rest, "/")
+		if !ok || suffix != "health" || id == "" {
 			http.NotFound(w, r)
 			return
 		}
@@ -374,7 +377,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(v); err != nil {
-		log.Printf("plugind: encode: %v", err)
+		log.Printf("encode: %v", err)
 	}
 }
 
@@ -437,12 +440,12 @@ var (
 func buildNotifier() func(context.Context, string) error {
 	cfg, err := config.Load()
 	if err != nil {
-		log.Printf("plugind: config: %v (notify disabled)", err)
+		log.Printf("config: %v (notify disabled)", err)
 		return nil
 	}
 	p := cfg.Primary()
 	if p == nil || p.Token == "" || len(p.AllowedUsers) == 0 || p.AllowedUsers[0] == "" {
-		log.Printf("plugind: no Discord bot configured (notify is logged, not sent)")
+		log.Printf("no Discord bot configured (notify is logged, not sent)")
 		return nil
 	}
 	var (

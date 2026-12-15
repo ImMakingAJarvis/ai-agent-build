@@ -95,12 +95,18 @@ delivery it receives.
 
 ## Verify live
 
-    docker exec jarvis-plugind wget -qO- localhost:9120/healthz
-    docker exec jarvis-dashboard wget -qO- http://plugind:9120/plugins
+    sudo docker run --rm --network ai-agent-build_default curlimages/curl:latest \
+        -s http://plugind:9120/healthz
+    sudo docker run --rm --network ai-agent-build_default curlimages/curl:latest \
+        -s http://plugind:9120/plugins
 
-The second prints `[]` while the registry is empty and one row per plugin
-afterwards. The port is not published, so the probe runs from inside the
-compose network — the dashboard container is the path the system map uses.
+Both must run from a container on the compose network: the port is never
+published, so the host cannot reach it (`curl http://111.1.2.27:9120`
+times out — that is the point). The image ships without an HTTP client, so
+`docker exec jarvis-plugind wget` does not work either.
+
+`/plugins` prints `[]` while the registry is empty and one row per plugin
+afterwards; `/plugins/<id>/health` 503s while that plugin's breaker is open.
 
 ## Failure modes
 
@@ -116,5 +122,9 @@ compose network — the dashboard container is the path the system map uses.
 - Bindings are reconciled from the bindings file, not from the broker: delete
   `<data>/plugins/<id>.bindings.json` and a plugin whose manifest dropped a
   pattern re-binds cleanly on the next start.
-- Not verified live yet: the host runtime and the production `Env` this
-  builds on are PRs #575 and #583, unmerged at the time of writing.
+- Not deployed yet: the host runtime and the production `Env` this builds
+  on are PRs #575 and #583, unmerged at the time of writing. The service was
+  run live on the compose network with the empty registry (2026-12-14) —
+  it connects to rabbitmq and redis, serves all four routes, and prints no
+  plugin rows — so what is unproven is the delivery path, which needs a
+  plugin (plg-6) to exercise.
