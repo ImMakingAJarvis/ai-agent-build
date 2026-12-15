@@ -27,11 +27,21 @@ only from there, and hands the old..new range to `jarvis-deploy-apply`
 (BOX-16) when it is installed. Plan: `docs/shared-mainline-workers.md` §1
 (job J2); the store itself is spec'd in `specs/jarvis-worktree.md` (J1).
 
-This timer is the deploy cadence (Nathan, 2026-12-14): one run deploys
-everything merged since the last run, so a burst of merges is built and
-restarted once. `repo-refresh-listener` can trigger a run early, once per batch
-of merge events, but it is disabled until GitHub can reach the box
-(2026-12-14).
+**This timer is the deploy cadence and stays at 5 minutes** (Nathan,
+2026-12-14): one run deploys everything merged since the last run, so a
+burst of merges is built and restarted once. Five minutes is short
+enough to wait for and long enough to batch several merges. Do not
+disable it or stretch it.
+
+Current state (2026-12-14, also imp-20261214-62b510): it is the ONLY
+working refresh path. The event-driven path (`github-bridge` →
+`repo-refresh-listener`) is installed and locally verified, but the
+GitHub webhook was never registered (the app token gets 403 on the hooks
+API; a manual step for Nathan) and homeai is LAN-only, so no real merge
+events arrive. If that path is ever connected, the listener only
+triggers a run early, once per batch of merges. GitHub auto-disables
+hooks after repeated delivery failures, and this timer is what catches
+that.
 
 ## Interfaces
 

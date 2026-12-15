@@ -35,6 +35,17 @@ func ingest(t *testing.T, s *Store, sp Spec) {
 	}
 }
 
+func TestMain(m *testing.M) {
+	// Isolate the whole package from the live resourced pool unless a test
+	// overrides it: on a real box the build slots may all be leased, and
+	// TakeSlot would deny the round under test ("no build slot"). A closed
+	// port makes Pool() fail, which is the documented fail-open path — the
+	// round runs without a lease. slotlease_test.go points RESOURCED_URL at
+	// its own stub server per test with t.Setenv, which overrides this.
+	os.Setenv("RESOURCED_URL", "http://127.0.0.1:1")
+	os.Exit(m.Run())
+}
+
 func runner(t *testing.T, s *Store, script string) *Runner {
 	h, err := queue.NewHistory()
 	if err != nil {

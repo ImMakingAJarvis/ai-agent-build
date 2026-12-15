@@ -8,7 +8,7 @@ status: active
 units: [agent-cloud.service]
 binaries: [scripts/agent-cloud]
 ports: ["— (no listener)"]
-docs: [docs/agent-lanes.md, docs/agent-run.md]
+docs: [docs/agent-cloud.md, docs/agent-lanes.md, docs/agent-run.md]
 depends_on:
   - to: jarvis-jobs
     why: "jarvis-jobs next -lane cloud / run -lane cloud -auto — the job store is its queue"
@@ -30,18 +30,25 @@ and a local round never overlapped (9.3 h of sonnet rounds in the week to
 2026-11-30, the brain idle the whole time). With `AGENT_LANES=split`,
 agent-run takes the local lane and this loop takes sonnet/opus jobs in
 full auto only. The cloud lane runs up to `cloud_workers` parallel loops
-(default 3, range 1..6; `jarvis-jobs workers [N]`), each with its own
+(default 1, range 1..6; `jarvis-jobs workers [N]`), each with its own
 worktree, NoBrakes marker and signal directory.
 
 ## Interfaces
 
-- Picks with `jarvis-jobs next -lane cloud`, runs with
-  `jarvis-jobs run <id> -lane cloud -worker <n> -auto` (exit 3 = the
+- Picks with `jarvis-jobs next -lane cloud`, resolves the driver with
+  `jarvis-jobs driver <id>` (the same resolver agent-run uses,
+  `internal/agentjob/driver.go`), runs with
+  `jarvis-jobs run <id> -driver-spec <d> -driver-reason <r> -lane cloud -worker <n> -auto` (exit 3 = the
   worker's lane marker held or the job needs the brain while a local
-  round runs; it stays ready). Claim is atomic under the store's per-job
-  lock: two workers never return the same job.
+  round runs; it stays ready). A job is excluded two ways: the claim is
+  atomic under the store's per-job `lock`, and the round holds a durable
+  flock on `<job>/round.lock` for its whole life (`agentjob.Store.ClaimHeld`).
+  Two workers never run the same job — even if something puts a live job back
+  to `ready`, the second claim is refused with "in flight in another round".
+  The kernel drops the flock when the round's process dies, so a killed round
+  needs no recovery sweep.
 - `jarvis-jobs workers [N]` reads/sets the `cloud_workers` setting
-  (default 3, range 1..6); agent-cloud's supervisor re-reads it every
+  (default 1, range 1..6); agent-cloud's supervisor re-reads it every
   loop. Raising N starts new workers on the next tick; lowering N stops
   nothing immediately — a worker above the new N exits after its current
   round.
@@ -62,18 +69,30 @@ worktree, NoBrakes marker and signal directory.
 
 - `EnvironmentFile: ~/.config/jarvis/agent.env`: `AGENT_LANES=split`
   turns it on (and switches agent-run to `-lane local`).
-- `cloud_workers` setting: `<store>/settings/cloud_workers` (default 3,
+- `cloud_workers` setting: `<store>/settings/cloud_workers` (default 1,
   1..6; set with `jarvis-jobs workers [N]`). One worker per index.
 - `AGENT_CLOUD_CHECKOUT_BASE` (default `~/ai-agent-build-cloud`):
   worker <n> prepares its own detached worktree at `<base>-<n>` from
   `AGENT_CLOUD_REPO` (default `~/ai-agent-build`); leftovers are stashed,
   never deleted. `AGENT_CLOUD_POLL` (default 10 s).
 - Idles while `~/.config/jarvis/no-cloud` exists or full auto is off.
+- Enabled at boot (`systemctl enable agent-cloud`): with
+  `AGENT_LANES=split` a disabled unit means the cloud lane never starts
+  after a reboot and every paid job waits for agent-run. Checked live
+  2026-12-14 (imp-20261214-adb1d2): it was disabled; it is enabled now.
+- A job whose resolved driver is not `haiku|sonnet|opus|fable` is
+  requeued and left alone — this lane never forces a driver. Before
+  imp-20261214-adb1d2 it read the spec off `jarvis-jobs show` and forced
+  anything unrecognised to `sonnet`, which is how 22 local-spec jobs ran
+  on a paid model with no record.
 
 ## Data
 
 - Log: `~/.local/state/jarvis/agent-cloud.log`.
 - Rounds' transcripts are in the job store, as for agent-run.
+- Rounds' job notes (`job-notes.md`, or the capped result text when the
+  round wrote none) are stored under the job the same way as agent-run
+  (pgq-28; `internal/runner.SaveRoundNotes`).
 
 ## Deploy
 
@@ -91,7 +110,8 @@ worktree, NoBrakes marker and signal directory.
 
 ## Failure modes
 
-- Credit balance too low: the worker that sees it touches `no-cloud`
+- Credit balance too low, or the owner's monthly spend cap reached ("You
+  have reached your specified API usage limits"): the worker that sees it touches `no-cloud`
   (lane-wide, not per worker), re-queues the job and notifies once;
   before the lanes, every queued sonnet job failed in turn (118 instant
   failures, 2026-11-30).
@@ -99,3 +119,18 @@ worktree, NoBrakes marker and signal directory.
   turns full auto off for both lanes (unless keep-going is on).
 - Lowering `cloud_workers` below a running worker: nothing is killed —
   the worker notices at its next loop top and exits after its round.
+- **Same job run by several workers (2026-12-13).** With `cloud_workers=3`,
+  `fix-deploy-74643f6-4711440-1` was picked four times and four opus rounds
+  ran it; three overlapped for ~16 minutes, sharing one per-job worktree, one
+  `state.json` and one transcript, so the first two rounds' outcomes were
+  clobbered (~50 min of opus billed on one job). Cause: the only exclusion was
+  the job's status field, and something returned the job to `ready` while its
+  round was live; `Store.Claim` then saw `ready` and handed it to another
+  worker. The NoBrakes marker never helped — it is per worker
+  (`nobrakes:running:cloud:<n>`) by design. Fixed by the durable round lock
+  above (`internal/agentjob/roundlock.go`, taken in `Runner.Run`). The
+  fourth round (worker 1 again at 16:17) was the finish reading the reset
+  `ready` as a `!restart` and leaving the job queued; the finish now
+  settles an unexplained mid-round reset instead. `cloud_workers` now
+  defaults (and falls back on an unreadable setting) to 1 — more paid
+  workers is an explicit owner choice.

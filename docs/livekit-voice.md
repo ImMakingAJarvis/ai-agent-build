@@ -119,8 +119,9 @@ persistent; a restart empties rooms.
    (or give voice a queue API). The agent handled the 500 gracefully
    ("the scheduler returned an internal error, nothing's queued").
 3. **No wss path for browsers** until livekit-proxy (#433) is deployed; the
-   node also advertises its container IP in ICE candidates (specs/livekit.md)
-   — LAN media needs the proxy/LAN card.
+   node also advertises its container IP in ICE candidates unless
+   `NODE_IP=<box LAN IP>` is in local.env (specs/livekit.md) — without it
+   LAN browsers fail with "could not establish pc connection".
 4. **Room linger / ghost agent**: after a client leaves, the agent session
    closes but the room stays ~20 s; joining while the old agent participant
    is present dispatches nothing. Wait for "room closed"

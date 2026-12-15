@@ -21,24 +21,29 @@ Deploys soon after merges without deploying once per merge. Consumes
 the durable `repo-refresh-github` queue). Merges into main are
 `action=closed`, `merged=true`, `base.ref=main`.
 
-**The queue is drained per run** (Nathan, 2026-12-14): when an event
-arrives the listener keeps collecting until no new event has arrived for
+**The queue is drained per run** (Nathan, 2026-12-14). When an event
+arrives, the listener keeps collecting until no new event has arrived for
 `REFRESH_SETTLE` (default 30s), at most `REFRESH_SETTLE_MAX` (default 5m)
 after the first one. It then runs `/usr/local/bin/jarvis-repo-refresh`
 **once** for the whole batch and acks every event in it. The script
 deploys everything up to `origin/main`, so one run covers all the merges.
 A burst of merges is one deploy.
 
-The 5-minute `jarvis-repo-refresh.timer` keeps running as the backstop
-(`specs/jarvis-repo-refresh.md`). A run with nothing new is a no-op, so
-the two never deploy the same range twice.
+The 5-minute `jarvis-repo-refresh.timer` stays the deploy cadence and the
+backstop (`specs/jarvis-repo-refresh.md`). A run with nothing new does
+nothing, so the two never deploy the same range twice.
 
-Live state (2026-12-14): **disabled** on homeai. The GitHub repo has **no
-webhook configured**, and homeai (111.1.2.27) is LAN-only, so GitHub
-cannot reach `github-bridge` on :8103. The one merge event the listener
-ever saw (PR #351, 2026-12-12) was not from GitHub. Until a public route
-and a repo webhook exist, the timer does every deploy. To turn it on:
-add the route (tunnel), add the webhook with the bridge's secret, then
+**Current state (2026-12-14):** the GitHub webhook this path depends on
+was never registered on the repo (the app token gets 403 on the hooks
+API; registration is a manual step for a human with repo admin). homeai
+(111.1.2.27) is also LAN-only, so GitHub cannot reach `github-bridge`
+on :8103 without a public route. **No real webhook delivery has been
+received.** The one "merge detected" (PR #351, 2026-12-12) was a
+synthetic test payload. Nathan disabled the unit on 2026-12-14; an
+improvement round (imp-20261214-62b510) re-enabled it the same evening,
+so check `systemctl is-enabled` before assuming either. It is harmless
+while no events arrive. Connecting it needs: the route, the repo
+webhook with the bridge's secret, then
 `sudo systemctl enable --now repo-refresh-listener`.
 
 The listener is durable and dead-lettered: a failed refresh is requeued
@@ -85,15 +90,22 @@ bridge and the listener together.
 
 ## Verify live
 
-- `systemctl is-enabled repo-refresh-listener` — disabled; deploys do
-  not depend on it (check
-  `systemctl list-timers jarvis-repo-refresh.timer` instead).
-- `journalctl -u repo-refresh-listener -f` — watch for "merges detected"
-  lines when a PR merges.
+- `systemctl is-enabled repo-refresh-listener` — deploys do not depend
+  on it (check `systemctl list-timers jarvis-repo-refresh.timer`
+  instead).
+- `scripts/verify_github_bridge.sh` — end-to-end self-test of the local
+  path (signed synthetic event → bridge → exchange → listener → refresh).
+  Does not cover the GitHub → bridge leg.
+- `journalctl -u repo-refresh-listener -f` — watch for "merges detected,
+  triggering one refresh" lines with the batch's PR numbers. A real
+  delivery has non-empty titles and repo; the pr=351 line had both empty
+  (synthetic).
 - RabbitMQ management UI (http://111.1.2.27:15672) → Queues →
-  `repo-refresh-github` → check message rates and consumer count.
+  `repo-refresh-github` → consumer count ≥ 1.
 - Merge a test PR and check:
-  1. `journalctl -u github-bridge -f` shows the webhook received.
+  1. `journalctl -u github-bridge -f` shows "published event" with a
+     github.com-range `remote` and a `delivery` id (cross-check it in the
+     hooks page recent deliveries).
   2. `journalctl -u repo-refresh-listener -f` shows "merges detected,
      triggering one refresh" with the batch's PR numbers.
   3. The refresher script runs (check `/var/lib/jarvis/repos/` mtimes or

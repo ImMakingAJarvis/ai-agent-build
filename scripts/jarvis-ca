@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# jarvis-ca — the Jarvis LAN certificate authority and leaf issuer (pgq-2).
+#
+# Run as root. Idempotent: `init` leaves an existing CA alone; `issue` writes
+# a fresh server key+cert signed by the CA.
+#
+# Usage:
+#   jarvis-ca init
+#   jarvis-ca issue <name> <SAN,...> <outdir> [owner]
+#
+# The CA is a self-signed EC P-256 key, CN=Jarvis LAN CA, 10 years, key 0600
+# (root). Leaves are EC P-256 keys, 825 days, serverAuth, with the given
+# subjectAltName, written to <outdir>/server.{key,crt}; the key is 0600 and
+# both files are chowned to <owner> (e.g. 999:999, the postgres uid) when one
+# is given.
+#
+# The public CA cert is copied to /etc/jarvis/jarvis-ca.crt and
+# /home/agent/.local/share/jarvis/tls/jarvis-ca.crt (the second path is what
+# containers see through the data-dir mount), both 0644.
+
+set -euo pipefail
+
+CA_DIR=/var/lib/jarvis/tls
+CA_KEY="$CA_DIR/jarvis-ca.key"
+CA_CRT="$CA_DIR/jarvis-ca.crt"
+CA_CN="Jarvis LAN CA"
+CA_DAYS=3650          # 10 years
+LEAF_DAYS=825         # ~27 months, under the 39-month browser/OS ceiling
+EC_CURVE=P-256
+
+# Where the public CA cert is published (clients + containers trust these).
+PUB_COPIES=(
+  /etc/jarvis/jarvis-ca.crt
+  /home/agent/.local/share/jarvis/tls/jarvis-ca.crt
+)
+
+log() { printf 'jarvis-ca: %s\n' "$*" >&2; }
+die() { printf 'jarvis-ca: %s\n' "$*" >&2; exit 1; }
+
+need_root() { [ "$(id -u)" -eq 0 ] || die "must run as root (sudo $0 ...)"; }
+
+# Publish the public CA cert to every path, 0644, creating parent dirs.
+publish_ca() {
+  local dest
+  for dest in "${PUB_COPIES[@]}"; do
+    install -d -m 0755 "$(dirname "$dest")"
+    install -m 0644 "$CA_CRT" "$dest"
+  done
+}
+
+cmd_init() {
+  need_root
+  install -d -m 0700 "$CA_DIR"
+  if [ -f "$CA_KEY" ] && [ -f "$CA_CRT" ]; then
+    log "CA already present in $CA_DIR — leaving it alone"
+  else
+    log "creating CA (EC $EC_CURVE, ${CA_DAYS}d, CN=$CA_CN)"
+    openssl genpkey -algorithm EC -pkeyopt "ec_paramgen_curve:$EC_CURVE" -out "$CA_KEY"
+    chmod 0600 "$CA_KEY"
+    openssl req -new -x509 -key "$CA_KEY" -subj "/CN=$CA_CN" \
+      -days "$CA_DAYS" -sha256 -out "$CA_CRT"
+    chmod 0644 "$CA_CRT"
+  fi
+  publish_ca
+}
+
+cmd_issue() {
+  need_root
+  local name=${1:-} sans=${2:-} outdir=${3:-} owner=${4:-}
+  if [ -z "$name" ] || [ -z "$sans" ] || [ -z "$outdir" ]; then
+    die "usage: jarvis-ca issue <name> <SAN,...> <outdir> [owner]"
+  fi
+  if [ ! -f "$CA_KEY" ] || [ ! -f "$CA_CRT" ]; then
+    die "CA not found in $CA_DIR — run 'jarvis-ca init' first"
+  fi
+
+  install -d -m 0755 "$outdir"
+  local key="$outdir/server.key" crt="$outdir/server.crt"
+  local tmp; tmp="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" RETURN
+
+  openssl genpkey -algorithm EC -pkeyopt "ec_paramgen_curve:$EC_CURVE" -out "$key"
+  chmod 0600 "$key"
+  openssl req -new -key "$key" -subj "/CN=$name" -out "$tmp/leaf.csr"
+
+  cat > "$tmp/ext.cnf" <<EOF
+subjectAltName = $sans
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+EOF
+
+  # -CAcreateserial bootstraps the serial file; later issues advance it.
+  local serial_opts=(-CAcreateserial)
+  if [ -f "$CA_DIR/jarvis-ca.srl" ]; then
+    serial_opts=(-CAserial "$CA_DIR/jarvis-ca.srl")
+  fi
+  openssl x509 -req -in "$tmp/leaf.csr" \
+    -CA "$CA_CRT" -CAkey "$CA_KEY" "${serial_opts[@]}" \
+    -out "$crt" -days "$LEAF_DAYS" -sha256 -extfile "$tmp/ext.cnf"
+  chmod 0644 "$crt"
+
+  if [ -n "$owner" ]; then
+    chown "$owner" "$key" "$crt"
+  fi
+  log "issued leaf CN=$name SAN=$sans -> $outdir/server.{key,crt}"
+}
+
+case "${1:-}" in
+  init)  shift; cmd_init "$@" ;;
+  issue) shift; cmd_issue "$@" ;;
+  *) die "usage: jarvis-ca {init|issue <name> <SAN,...> <outdir> [owner]}" ;;
+esac

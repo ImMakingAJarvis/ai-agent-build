@@ -295,8 +295,28 @@ wait_http_path() {
   return 1
 }
 
+# art_health_ok <body> — rc 0 only when art's /health JSON shows the pipeline
+# is resident AND healthy: "loaded":true, "status":"ok", and no non-empty
+# "error". 2026-12-10 incident: art returned {"status":"ok","loaded":true,
+# "error":"pipeline load failed: CUDA error: out of memory"} and the old
+# '"loaded":true'-only check reported success on a dead pipeline. Whitespace-
+# tolerant (FastAPI emits compact JSON, but the check does not depend on it);
+# "error":null and "error":"" are healthy, "error":"..." is not.
+art_health_ok() {
+  local body="$1"
+  printf '%s' "$body" | grep -Eq '"loaded"[[:space:]]*:[[:space:]]*true' || return 1
+  printf '%s' "$body" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' || return 1
+  if printf '%s' "$body" | grep -Eq '"error"[[:space:]]*:[[:space:]]*"[^"]'; then
+    return 1
+  fi
+  return 0
+}
+
 # wait_art_loaded — art's /health JSON reports loaded:true once the pipeline
 # is resident; the model load takes a few minutes after container start.
+# Success requires art_health_ok (loaded:true AND status:"ok" AND no non-empty
+# error); a loaded-but-errored or not-ok health keeps waiting and ultimately
+# aborts the OUT, so a failed window is never reported as successful.
 wait_art_loaded() {
   local max="${1:-$ART_LOAD_WAIT_S}" i body
   if [[ "$DRY_RUN" == 1 ]]; then
@@ -306,9 +326,14 @@ wait_art_loaded() {
   log "waiting for art model to load (up to ${max} s) ..."
   for (( i = 0; i < max; i += 10 )); do
     body=$(curl -s -m 5 "$ART_URL/health" 2>/dev/null) || body=""
-    if printf '%s' "$body" | grep -q '"loaded":true'; then
+    if art_health_ok "$body"; then
       log "art model loaded: $(printf '%s' "$body" | head -c 160)"
       return 0
+    fi
+    # loaded:true but the health says it is not actually ok (non-empty error or
+    # status!=ok) — surface it so a dead pipeline is never mistaken for success.
+    if printf '%s' "$body" | grep -Eq '"loaded"[[:space:]]*:[[:space:]]*true'; then
+      log "WARNING: art reports loaded:true but is not ok — $(printf '%s' "$body" | head -c 200)"
     fi
     sleep 10
   done
@@ -777,7 +802,14 @@ cmd_out() {
       log "[DRY-RUN] would run: docker compose up -d art bench"
     fi
     wait_health "$ART_URL" "art" 60 || return 1
-    wait_art_loaded || return 1
+    # The brain is already stopped and the window state written by here, so a
+    # failed art load must be reported as the failure it is — never fall through
+    # to the success notify below (2026-12-10: a dead pipeline was announced as
+    # "art model loaded" + swap success).
+    wait_art_loaded || {
+      notify "swap OUT aborted: the art pipeline failed to load (see $LOG) — the window does not open; the watchdog re-arms the brain at the deadline"
+      return 1
+    }
     wait_health "$BENCH_URL" "bench" 120 || return 1
   fi
 

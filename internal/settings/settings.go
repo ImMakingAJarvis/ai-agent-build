@@ -16,10 +16,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/secrets"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
@@ -33,7 +35,7 @@ type Settings struct {
 
 	// Error queue (eq-1, docs/plans errq): failed jobs go to a fixer
 	// while the failed job waits, up to ErrorWaitMinutes.
-	ErrorFixer        string `json:"error_fixer"`         // registry id or driver (opus, sonnet)
+	ErrorFixer        string `json:"error_fixer"`         // starting rung of the fixer ladder: registry id or driver (local, haiku, sonnet, opus)
 	ErrorWaitMinutes  int    `json:"error_wait_minutes"`  // 5-1440
 	ErrorQueueEnabled bool   `json:"error_queue_enabled"` // master switch
 
@@ -51,6 +53,60 @@ type Settings struct {
 	// it — manifests live in their own packages and correctness is
 	// enforced by plugin.ValidateValues at the API boundary.
 	Plugins map[string]PluginConfig `json:"plugins,omitempty"`
+
+	// Infra (pgq-3): where the two shared infrastructure endpoints live.
+	// The dashboard renders and edits them (/settings, GET /api/infra) and
+	// internal/infra turns them into a DSN / AMQP URL; neither the
+	// dashboard nor any other service holds the value itself — only the
+	// NAME of the secret that carries it.
+	Infra Infra `json:"infra"`
+}
+
+// Endpoint is one shared infrastructure endpoint: where it is, how to
+// reach it, and the NAME of the secret that holds its password.
+// PasswordSecret is a secrets-store name, never the value — the value is
+// read locally by the caller that needs it (internal/infra).
+type Endpoint struct {
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	TLS            bool   `json:"tls"`
+	Database       string `json:"database,omitempty"` // postgres
+	VHost          string `json:"vhost,omitempty"`    // rabbitmq
+	User           string `json:"user"`
+	PasswordSecret string `json:"password_secret"` // a secrets-store NAME
+}
+
+// Infra is the pair of shared endpoints the plan-flow jobs talk to.
+type Infra struct {
+	Postgres Endpoint `json:"postgres"`
+	RabbitMQ Endpoint `json:"rabbitmq"`
+}
+
+// DefaultPostgres returns the postgres endpoint every fresh install
+// starts from: the shared box, verified TLS, the app user and its
+// secret name.
+func DefaultPostgres() Endpoint {
+	return Endpoint{
+		Host:           "111.1.2.27",
+		Port:           5432,
+		TLS:            true,
+		Database:       "jarvis",
+		User:           "jarvis_app",
+		PasswordSecret: "postgres-app",
+	}
+}
+
+// DefaultRabbitMQ returns the rabbitmq endpoint. Host is empty on
+// purpose: "not set" means callers keep their RABBITMQ_URL or their own
+// default until the move (pgq-27) fills it in.
+func DefaultRabbitMQ() Endpoint {
+	return Endpoint{
+		Port:           5672,
+		TLS:            false,
+		VHost:          "/",
+		User:           "jarvis",
+		PasswordSecret: "rabbitmq-jarvis",
+	}
 }
 
 // PluginConfig is one plugin's stored settings: the on/off switch (a
@@ -105,7 +161,9 @@ func Default() Settings {
 		CloudTags:       []string{"benchmark", "self-test", "timing"},
 		PlannerEffort:   "high",
 
-		ErrorFixer:        "claude-opus-5-5",
+		// The error fixer's STARTING rung (internal/errq Ladder: local →
+		// haiku → sonnet → opus). Local first, for free (2026-12-13).
+		ErrorFixer:        "qwen4-35b-a3b",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 
@@ -116,6 +174,11 @@ func Default() Settings {
 			{Name: "capability"},
 			{Name: "round"},
 			{Name: "chat"},
+		},
+
+		Infra: Infra{
+			Postgres: DefaultPostgres(),
+			RabbitMQ: DefaultRabbitMQ(),
 		},
 	}
 }
@@ -138,6 +201,57 @@ func Load(path string) (Settings, error) {
 		return Settings{}, fmt.Errorf("parse settings %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// Patch loads the stored settings, replaces only the given top-level keys
+// with the given JSON values, validates against the registry and saves
+// atomically. Unknown keys are an error. It returns the saved settings.
+// Keys the patch omits keep their stored value (defaults where the file
+// has none), so a client may send a single field of the document.
+func Patch(path string, reg *registry.File, keys map[string]json.RawMessage) (Settings, error) {
+	st, err := Load(path)
+	if err != nil {
+		return Settings{}, err
+	}
+	doc, err := json.Marshal(st)
+	if err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &fields); err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	// omitempty fields (users) vanish from the document when empty but
+	// remain patchable keys, so the struct tags join the known set.
+	for _, f := range reflect.VisibleFields(reflect.TypeOf(Settings{})) {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			if _, ok := fields[name]; !ok {
+				fields[name] = nil
+			}
+		}
+	}
+	for k, v := range keys {
+		if _, ok := fields[k]; !ok {
+			return Settings{}, fmt.Errorf("unknown settings key %q", k)
+		}
+		fields[k] = v
+	}
+	doc, err = json.Marshal(fields)
+	if err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	out := Default()
+	if err := json.Unmarshal(doc, &out); err != nil {
+		return Settings{}, fmt.Errorf("parse patched settings: %w", err)
+	}
+	if err := out.Validate(reg); err != nil {
+		return Settings{}, err
+	}
+	if err := Save(path, out); err != nil {
+		return Settings{}, err
+	}
+	return out, nil
 }
 
 // Save writes s to path atomically: a temp file in the same directory,
@@ -215,7 +329,40 @@ func (s Settings) Validate(reg *registry.File) error {
 	if err := s.validateGPUPriority(); err != nil {
 		return err
 	}
+	if err := ValidateInfra(s.Infra); err != nil {
+		return err
+	}
 	return s.validateUsers()
+}
+
+// ValidateInfra checks the shared endpoints: postgres must say where it
+// is, both ports must be legal, and both secret names must be names the
+// secrets store would accept. RabbitMQ's host may be empty — that means
+// "not set yet" (pgq-27 fills it) and callers keep their own URL.
+func ValidateInfra(i Infra) error {
+	if i.Postgres.Host == "" {
+		return fmt.Errorf("settings: infra.postgres.host must be set")
+	}
+	if err := validateEndpoint("infra.postgres", i.Postgres, true); err != nil {
+		return err
+	}
+	return validateEndpoint("infra.rabbitmq", i.RabbitMQ, false)
+}
+
+// validateEndpoint checks one endpoint. requireHost is postgres' rule:
+// it must have somewhere to connect. A rabbitmq endpoint with no host is
+// the documented "not set" state and passes.
+func validateEndpoint(field string, e Endpoint, requireHost bool) error {
+	if requireHost && e.Host == "" {
+		return fmt.Errorf("settings: %s.host must be set", field)
+	}
+	if e.Port < 1 || e.Port > 65535 {
+		return fmt.Errorf("settings: %s.port %d (want 1-65535)", field, e.Port)
+	}
+	if err := secrets.ValidateName(e.PasswordSecret); err != nil {
+		return fmt.Errorf("settings: %s.%w", field, err)
+	}
+	return nil
 }
 
 // validateUsers is the light mu-8 check on the per-user overrides: an

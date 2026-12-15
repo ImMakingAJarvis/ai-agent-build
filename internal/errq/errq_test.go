@@ -43,7 +43,7 @@ func TestNewReportMakesFixAndWaits(t *testing.T) {
 		t.Fatalf("fix=%q att=%v err=%v", fix, att, err)
 	}
 	fj := status(t, s, fix)
-	if fj.Class != agentjob.ClassFix || fj.Driver != "opus" || !fj.HasTag(agentjob.TagErrorFix) || fj.Status != agentjob.Ready {
+	if fj.Class != agentjob.ClassFix || fj.Driver != "local" || fj.MaxMinutes != FixTierMinutes || !fj.HasTag(agentjob.TagErrorFix) || fj.Status != agentjob.Ready {
 		t.Fatalf("bad fix job: %+v", fj.Spec)
 	}
 	if !strings.Contains(fj.Instructions, "HTTP 401") || !strings.Contains(fj.Instructions, "root cause") {
@@ -127,7 +127,10 @@ func TestResolveDoneWakesWaiters(t *testing.T) {
 
 func TestResolveFailedFailsWaiters(t *testing.T) {
 	s := setup(t, "a")
-	fix, _, _ := Submit(s, settings.Default(), rep("a", "boom"))
+	// Started on the ladder's top rung: a failure has nowhere to go.
+	set := settings.Default()
+	set.ErrorFixer = "claude-opus-5-5"
+	fix, _, _ := Submit(s, set, rep("a", "boom"))
 	s.SetStatus(fix, agentjob.State{Status: agentjob.Failed, Summary: "no root cause found"})
 	if err := Resolve(s, fix); err != nil {
 		t.Fatal(err)

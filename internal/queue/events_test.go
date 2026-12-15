@@ -20,6 +20,8 @@ func TestEventRoutingKey(t *testing.T) {
 		{"window", WindowEvent("opened", nil), "window.opened"},
 		{"lease", LeaseEvent("denied", nil), "lease.denied"},
 		{"stream", StreamEvent("started", nil), "stream.started"},
+		{"plugin", PluginEvent("echo", "ping", nil), "plugin.echo.ping"},
+		{"board", BoardEvent("posts", "comment_created", nil), "board.posts.comment_created"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -44,7 +46,15 @@ func TestParseEventRoutingKey(t *testing.T) {
 		{"lease.denied", "lease", "", "denied", false},
 		{"stream.started", "stream", "", "started", false},
 		{"stream.stopped", "stream", "", "stopped", false},
+		{"plugin.echo.ping", "plugin", "echo", "ping", false},
+		{"board.posts.comment_created", "board", "posts", "comment_created", false},
+		{"board.posts", "board", "", "posts", false},
+		{"github.pull_request", "github", "", "pull_request", false},
+		{"github.push", "github", "", "push", false},
 		{"job.photo", "", "", "", true},
+		{"plugin.echo", "", "", "", true},
+		// a single-segment key is still malformed — the two-segment
+		// forms added for github/board/plugin changed nothing here.
 		{"not-dotted", "", "", "", true},
 		{"a.b.c.d", "", "", "", true},
 	}
@@ -96,6 +106,71 @@ func TestEventJSONRoundTrip(t *testing.T) {
 	}
 	if out2.Subject != "" || out2.RoutingKey() != "window.closed" {
 		t.Errorf("window round-trip: %+v", out2)
+	}
+}
+
+// plugin.* and board.* builders: routing key, subject, source and a body
+// that survives the wire.
+func TestPluginAndBoardEvents(t *testing.T) {
+	tests := []struct {
+		name        string
+		e           Event
+		wantKey     string
+		wantSubject string
+		wantState   string
+		wantSource  string
+	}{
+		{"plugin", PluginEvent("echo", "ping", map[string]any{"n": "one"}), "plugin.echo.ping", "echo", "ping", SourcePlugin},
+		{"board", BoardEvent("posts", "comment_created", map[string]any{"task": "t1"}), "board.posts.comment_created", "posts", "comment_created", SourceBoard},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.e.RoutingKey(); got != tt.wantKey {
+				t.Errorf("RoutingKey() = %q, want %q", got, tt.wantKey)
+			}
+			if tt.e.Subject != tt.wantSubject || tt.e.State != tt.wantState {
+				t.Errorf("subject/state = %q/%q, want %q/%q", tt.e.Subject, tt.e.State, tt.wantSubject, tt.wantState)
+			}
+			if tt.e.Source != tt.wantSource {
+				t.Errorf("Source = %q, want %q", tt.e.Source, tt.wantSource)
+			}
+			if tt.e.At.IsZero() {
+				t.Error("At not stamped")
+			}
+			// the key parses back to the same three segments.
+			kind, subject, state, err := ParseEventRoutingKey(tt.wantKey)
+			if err != nil || kind != tt.e.Kind || subject != tt.wantSubject || state != tt.wantState {
+				t.Errorf("ParseEventRoutingKey(%q) = (%q,%q,%q,%v)", tt.wantKey, kind, subject, state, err)
+			}
+			// round trip through the wire.
+			body, err := json.Marshal(tt.e)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			out, err := DecodeEvent(body)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if out.RoutingKey() != tt.wantKey || out.Source != tt.e.Source {
+				t.Errorf("round trip: %+v", out)
+			}
+		})
+	}
+}
+
+// a body that is not a map is wrapped under "body" so it still arrives.
+func TestEventBodyWrapping(t *testing.T) {
+	e := BoardEvent("posts", "comment_created", "hello")
+	if got := e.Data["body"]; got != "hello" {
+		t.Errorf("wrapped body: %v", e.Data)
+	}
+	body, _ := json.Marshal(PluginEvent("echo", "ping", nil))
+	out, err := DecodeEvent(body)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Data != nil {
+		t.Errorf("nil body should stay empty, got %v", out.Data)
 	}
 }
 
