@@ -56,6 +56,12 @@ scrape_configs:
     static_configs:
       - targets: ["jarvis-switchboard:9103"]
 
+  # The queue daemon (card pgq-17): outbox backlog, doorbells published,
+  # leases reaped, mirror errors.
+  - job_name: "jobsd"
+    static_configs:
+      - targets: ["jarvis-jobsd:9113"]
+
   # VRAM/RAM ledger (plan task EVB-25): leases per device (count + MB),
   # the wait queue depth, lease decisions and wait times, live capacities.
   - job_name: "resourced"

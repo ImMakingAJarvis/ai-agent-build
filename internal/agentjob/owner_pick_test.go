@@ -12,15 +12,17 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
-// writeOwnersServed stamps settings/owners_served.json directly (claims in
-// one second would tie at RFC3339 resolution).
+// writeOwnersServed stamps the owner clock (claims in one second would tie
+// at RFC3339 resolution). Through the settings seam, like writeServed: in
+// db mode store_settings is the truth and a file-only stamp is invisible to
+// OwnerServedTimes.
 func writeOwnersServed(t *testing.T, s *Store, served map[string]time.Time) {
 	t.Helper()
 	raw := map[string]string{}
 	for o, ts := range served {
 		raw[o] = ts.UTC().Format(time.RFC3339)
 	}
-	if err := s.writeSettings(s.ownersServedPath(), raw); err != nil {
+	if err := s.putSetting(settingOwnersServed, raw); err != nil {
 		t.Fatal(err)
 	}
 }

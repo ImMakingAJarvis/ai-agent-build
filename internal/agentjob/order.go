@@ -11,12 +11,16 @@ package agentjob
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 )
 
 // bandOrderFile holds the runtime band order, next to the jobs.
 const bandOrderFile = "band_order.json"
+
+// settingBandOrder is the band order's name in the settings seam (card
+// pgq-8): the file stays band_order.json at the store root — settingPath
+// resolves this name to bandOrderPath, so the on-disk layout is unchanged.
+const settingBandOrder = "band_order"
 
 // DefaultBandOrder is the built-in band priority (highest first): fix, build,
 // background. A store without a band_order.json file sorts by this.
@@ -29,16 +33,16 @@ func (s *Store) bandOrderPath() string {
 	return filepath.Join(s.dir, bandOrderFile)
 }
 
-// BandOrder returns the current runtime band order (highest priority first).
-// A missing or corrupt file falls back to DefaultBandOrder so a bad file
-// can never wedge the queue.
+// BandOrder returns the current runtime band order (highest priority first),
+// through the settings seam (card pgq-8). A missing or corrupt file falls
+// back to DefaultBandOrder so a bad file can never wedge the queue.
 func (s *Store) BandOrder() ([]string, error) {
-	b, err := os.ReadFile(s.bandOrderPath())
+	b, err := s.getSetting(settingBandOrder)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return DefaultBandOrder(), nil
-		}
 		return nil, err
+	}
+	if b == nil {
+		return DefaultBandOrder(), nil
 	}
 	var order []string
 	if err := json.Unmarshal(b, &order); err != nil || !isBandPermutation(order) {
@@ -47,15 +51,15 @@ func (s *Store) BandOrder() ([]string, error) {
 	return order, nil
 }
 
-// SetBandOrder persists a new runtime band order (highest priority first).
-// order must be a permutation of the three job classes; anything else is
-// rejected and the stored order is left unchanged.
+// SetBandOrder persists a new runtime band order (highest priority first)
+// through the settings seam. order must be a permutation of the three job
+// classes; anything else is rejected and the stored order is left unchanged.
 func (s *Store) SetBandOrder(order []string) error {
 	if !isBandPermutation(order) {
 		return fmt.Errorf("agentjob: band order %v must list %v exactly once each",
 			order, DefaultBandOrder())
 	}
-	return writeJSON(s.bandOrderPath(), order)
+	return s.putSetting(settingBandOrder, order)
 }
 
 // isBandPermutation reports whether order names each job class exactly once.

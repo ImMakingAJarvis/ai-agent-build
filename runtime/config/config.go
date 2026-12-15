@@ -73,9 +73,16 @@ type Config struct {
 	// SuspendGraceMs is how long a running tick may finish before a
 	// suspend preempts it (card M6.2a): 0 preempts at once.
 	SuspendGraceMs int `yaml:"suspend_grace_ms"`
-	SpillBytes     int `yaml:"spill_bytes"`
-	MaxTicks       int `yaml:"max_ticks"`
-	MaxTaskTokens  int `yaml:"max_task_tokens"`
+	// LoopClaimPoll is how often the loop runtime's scheduler may take a
+	// fresh claim from the store when no doorbell has rung (card pgq-19):
+	// ClaimNext runs only on a dispatch doorbell (dispatch.loop.*), when
+	// this long has passed since the last attempt, or when one of the
+	// loop's own tasks ended. 0 = the pre-pgq-19 behaviour, a claim
+	// attempt on every idle scheduler wake (the 200ms poll floor).
+	LoopClaimPoll time.Duration `yaml:"loop_claim_poll"`
+	SpillBytes    int           `yaml:"spill_bytes"`
+	MaxTicks      int           `yaml:"max_ticks"`
+	MaxTaskTokens int           `yaml:"max_task_tokens"`
 	// Compaction of long-lived conversations (card m8-3a, M8.3): CompactAt
 	// switches it on and CompactKeep sizes its keep window.
 	CompactAt     int `yaml:"compact_at"`   // context tokens a long-lived conversation may reach before it is compacted; 0 = off
@@ -685,6 +692,11 @@ func (c Config) Validate() error {
 	// is not.
 	if c.SuspendGraceMs < 0 {
 		return fmt.Errorf("suspend_grace_ms: %d is negative", c.SuspendGraceMs)
+	}
+	// Claim poll (card pgq-19): 0 is legal (a claim attempt on every idle
+	// wake, the pre-pgq-19 behaviour); negative is not.
+	if c.LoopClaimPoll < 0 {
+		return fmt.Errorf("loop_claim_poll: %s is negative", c.LoopClaimPoll)
 	}
 	if c.SpillBytes < 0 {
 		return fmt.Errorf("spill_bytes: %d is negative", c.SpillBytes)

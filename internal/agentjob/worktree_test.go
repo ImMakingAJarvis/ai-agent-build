@@ -128,7 +128,7 @@ func TestFinishReleaseStatuses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = r.finish(j, nil, "out", tc.runErr, 0, "tree-"+id)
+		_, _ = r.finish(j, nil, "out", tc.runErr, 0, "tree-"+id, 0)
 		if tc.release && released != id {
 			t.Errorf("%s: tree not released", id)
 		}

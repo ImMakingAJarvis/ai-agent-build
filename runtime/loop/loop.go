@@ -112,9 +112,19 @@ type Deps struct {
 	// every chat stream it runs, the serving model's measured tokens per
 	// second land here via Note. nil = no recording; callers that do not
 	// set it are unchanged.
-	Rates   *sched.Rates
-	Now     func() time.Time
-	Metrics *Metrics
+	Rates *sched.Rates
+	Now   func() time.Time
+	// ClaimPoll bounds how often ClaimNext runs when the ready list is
+	// empty (card pgq-19): an attempt only on a doorbell (WantClaim), per
+	// interval, or when one of the loop's tasks ended. 0 = gate off — an
+	// attempt on every idle wake, the pre-pgq-19 behaviour.
+	ClaimPoll time.Duration
+	// ClaimWake is the optional scheduler wake (card pgq-19): a buffered
+	// (1) channel the claim gate pokes when a doorbell rings, so the
+	// daemon's scheduler stops sleeping and claims at once. nil = the
+	// doorbell only takes effect on the next scheduled Step.
+	ClaimWake chan struct{}
+	Metrics   *Metrics
 	// Redact scrubs secrets from a finished op's output and error
 	// before they are stored or shown (card ELR-91); nil means no
 	// redaction.
@@ -225,6 +235,10 @@ type Loop struct {
 	// (card m5-5d); New sets the 50ms default and tests shorten it.
 	chatPoll time.Duration
 
+	// gate bounds the claim attempts ClaimNext runs (card pgq-19); New
+	// configures it from Deps.ClaimPoll / Deps.ClaimWake.
+	gate claimGate
+
 	// opsMu guards opsLive: the set of op ids THIS process started in
 	// the Runner. markOpFinished moves the ops gauge only for them — an
 	// adopted op (M3.1b) or an unknown-tool failure finishes an op this
@@ -294,7 +308,8 @@ func New(d Deps) *Loop {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Loop{deps: d, chatPoll: 50 * time.Millisecond}
+	return &Loop{deps: d, chatPoll: 50 * time.Millisecond,
+		gate: claimGate{poll: d.ClaimPoll, now: d.Now, wake: d.ClaimWake}}
 }
 
 // backendFor resolves the engine and slot manager that serve a model:
@@ -978,6 +993,9 @@ func (l *Loop) failGuard(jobID string, j agentjob.Job, reason string) (bool, err
 	l.deps.Metrics.setReadyJobs(len(l.ready))
 	l.mu.Unlock()
 	l.emitTaskDone(jobID, j, agentjob.Failed)
+	// A task ended (card pgq-19): ring the claim doorbell like every
+	// other done path.
+	l.gate.want()
 	return true, nil
 }
 
@@ -1146,6 +1164,9 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 		l.deps.Metrics.setReadyJobs(len(l.ready))
 		l.mu.Unlock()
 		l.emitTaskDone(jobID, j, agentjob.Failed)
+		// A task ended (card pgq-19): whatever waited on it may be ready
+		// now — ring the claim doorbell.
+		l.gate.want()
 		return true, nil
 	}
 
@@ -1211,6 +1232,11 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 		if j, err := l.deps.Store.Get(jobID); err == nil && j.State.Status == agentjob.Ready {
 			_ = l.Submit(jobID)
 		}
+		// The tick ended (card pgq-19): the job is waiting or done, a
+		// child or dependant may have become ready — ring the claim
+		// doorbell so the next idle Step claims without waiting for the
+		// poll interval.
+		l.gate.want()
 		return true, nil
 	}
 }

@@ -5,7 +5,7 @@ summary: The file-based job queue agent-run pulls from — add, next, run, yield
 group: agent
 kind: cli
 status: active
-binaries: [cmd/jarvis-jobs, cmd/jarvis-migrate, scripts/jarvis-notes]
+binaries: [cmd/jarvis-jobs, cmd/jarvis-migrate, scripts/jarvis-notes, scripts/test-pg]
 ports: ["— (files under ~/.local/share/jarvis)"]
 docs: [docs/agent-jobs.md, docs/event-driven.md, docs/agent-notes.md]
 depends_on:
@@ -17,6 +17,8 @@ depends_on:
     why: "jarvis-notes pushes notes into the vector graph"
   - to: resourced
     why: "build-slot leases (device brain-slot) gate local rounds — card lw-4"
+  - to: postgres
+    why: "`jarvis-jobs db migrate|status|mode` and the job store's SQL seam, dual write and db-mode read path (internal/jobdb, internal/agentjob backend, pgq-6/pgq-9/pgq-13)"
 ---
 
 ## Purpose
@@ -91,7 +93,23 @@ into memory.
   the worker does. `--dry-run` validates and prints the jobs it would
   file, touching neither the store nor the queue. Ingest is idempotent by
   job id, so a retry re-files the same jobs.
-- `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
+- `jarvis-jobs version` — the build stamp (card pgq-13): `vcs.revision`
+  and `vcs.time` from `debug.ReadBuildInfo` ("unknown" for a binary built
+  outside a VCS checkout). Dispatched before the store opens — versioning
+  the build must not require the store.
+- `show -json <id>` / `list -json [status]` (card pgq-13) — the
+  machine-readable reads: the whole Job document as JSON, and one Job per
+  line in List order (the status and `-owner` filters apply as they do to
+  the human rows; the `# N jobs:` tally does not ride along).
+- `jarvis-jobs yield|waiting|wake|mark-running` (park on a result).
+  `mark-running` also stamps a stand-in lease in the db modes (pgq-14):
+  `lease_owner = standin:<user>`, `lease_until = now()+6h`, no keeper —
+  the row does not look ownerless while the scripted round runs. No-op
+  in files/dual.
+- `jarvis-jobs drain-node <node>` (pgq-14) — requeue every claimed,
+  running or paused job whose `lease_owner` starts `<node>/` (each with a
+  `node_drained` event, back to ready) and print the ids. For taking a
+  box down without stranding its rounds.
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
   (driver `loop`, status claimed or running) is signalled through
@@ -101,6 +119,46 @@ into memory.
   stop-signal file + poll, `Store.Pause`, the agent-run-restart helper).
 - Statuses: ready, claimed, running, waiting, parked, done, failed, skipped.
 - `jarvis-migrate` — one-time TASKS.md → queue migration.
+- **One write path** (card pgq-7): every mutation of a job goes through
+  `Store.create` / `Store.update` (`internal/agentjob/seam.go`). `update`
+  takes the per-job flock (`jobs/<id>/lock`, `LOCK_EX` — flock is per open
+  file description, so a mutator must never take it twice from one
+  process), reads the job, runs its change function, and writes
+  `job.json` and/or `state.json` only when that half actually changed. A
+  change function that returns `ErrNoChange` writes nothing. Mutators that
+  took the lock and rewrote `job.json` themselves (AddTag and friends) lost
+  concurrent writes — two writers appending tags kept half of them; the
+  seam serialises that. Each mutation carries an `Event` (`event.go`:
+  kind + detail, e.g. `spec_changed` with field/from/to, `claimed` with
+  worker/lane/round); the events are carried but not stored yet — the log
+  that records them hangs off the same seam without touching a mutator
+  again.
+- **Runner, loop and checkpoint writes go through the seam** (card pgq-8):
+  `Run` starts with a `started` event (detail: model, lane, worker, round)
+  and ends with `finished` / `failed` (detail: pr_url, summary ≤ 500
+  chars, error ≤ 2000, exit); `finish`'s "keep a status the watcher
+  already changed" rule reads the job under the lock, inside the change
+  function. `Checkpoint` / `RecoverLoop` raise `checkpoint` only when the
+  status actually changes — no status change means no event, and no write
+  at all when the state bytes are the same too. `ClaimLoop` raises
+  `claimed` naming the loop runtime as the worker.
+- **Coordination files go through the file seam** (card pgq-8): the four
+  per-job files — `continuation.md`, `continuation.json`, `results.json`,
+  `wake.json` (the `dbFiles` list, store.go) — are read and written only
+  through `Store.WriteFile` / `Store.ReadFile`. Writes are atomic (unique
+  temp file + rename), so a reader never sees half-written bytes, and
+  `WriteFile` refuses ids or names that would leave the job's directory
+  (subpaths like the loop's `ops/<opID>.full` are allowed).
+- **Store settings go through one seam** (card pgq-8): `cloud_workers`,
+  `settings/served.json`, `settings/per_epic_parallel.json` and
+  `band_order.json` are read and written via `getSetting` / `putSetting` /
+  `updateSetting` (`settings.go`); `updateSetting`'s read-modify-write
+  holds a flock on `settings/.lock`, so concurrent claims never lose a
+  group's clock. The on-disk layout is unchanged.
+- **Outside readers go through the store** (card pgq-8): jarvis-chat's
+  worker-busy scan is `Store.List` (`cmd/jarvis-chat/fallback.go`), not a
+  glob over `jobs/*/state.json`; the window controller's ready-job wait is
+  `Store.ReadySince(id)` (state.json's mtime), not a stat of the layout.
 
 ## Configuration
 
@@ -117,10 +175,15 @@ into memory.
   the stop/pause/restart signal for a claimed or running loop job goes
   to loopd's cancel endpoint, with the bearer token read from that file
   when set (card ELR-114).
+- `JARVIS_WORKER_ID` (pgq-14) — the lease owner name for this process;
+  it wins over the default `<node>/<binary>/<pid>` (`Store.WorkerID`).
+  The Runner sets it for every round it launches (`box/local/1`,
+  `box/cloud/<n>` — `<node>/<lane>/<worker>`), so the round's own claims
+  and its lease renewals carry the same id.
 - Round env it sets: `JARVIS_JOB_ID`, `JARVIS_REPLY_QUEUE`, `JARVIS_MODEL`,
   `JARVIS_USER` (the job's owner, resolved — mu-5; `jarvis-discord` in the
-  round routes through that user's own bot), plus the driver's own env
-  (must not be dropped — PR #191). For the `igpu`
+  round routes through that user's own bot), `JARVIS_WORKER_ID` (pgq-14),
+  plus the driver's own env (must not be dropped — PR #191). For the `igpu`
   driver specifically: `ENGINE_URL` (the iGPU, :11435),
   `LOCAL_MODEL=jarvis-igpu`, `LOCAL_CONTEXT_TOKENS=32768`,
   `CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384`, and
@@ -141,12 +204,22 @@ into memory.
 - `~/.local/share/jarvis/jobs/<id>/` — job.json (includes `owner`,
   mu-3; absent on pre-mu-3 jobs, read as `nathan`, persisted by the
   first mutation), state.json,
-  transcript.txt, continuation.md/json, results.json, wake.json.
+  transcript.txt, continuation.md/json, results.json, wake.json,
+  `lock` (the flock the write seam holds for one mutation). The four
+  coordination files (continuation.md/json, results.json, wake.json)
+  are read and written only through `Store.WriteFile` / `Store.ReadFile`
+  (card pgq-8) — atomically, and never by path from outside the store.
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
   (1..6, default 1) is the parallel-loop count for the cloud lane;
   `local_workers` (card lw-4, default 1, clamped 1..build slots) is the
-  concurrent local-round count.
+  concurrent local-round count; `jobs_backend.json` (pgq-9) is the
+  `{"mode":"files"|"dual"}` backend switch; `default_affinity` (pgq-9)
+  overrides the `box` affinity jobs get without a `node:` tag;
+  `job_lease_seconds` (pgq-14) is the claim lease TTL (default 180,
+  accepted 60..1800; `SetJobLeaseSeconds` refuses outside the range).
+- `jobdb-errors.log` (pgq-9) — one `<RFC3339>\t<id>\t<op>\t<error>` line
+  per failed dual-write mirror; the files stay authoritative either way.
 - Per-round slot record on the job state (card lw-4): `brain_lease`
   (the resourced lease id), `slot` (the build slot number),
   `rounds_at_start` (concurrent local rounds when the round started,
@@ -180,6 +253,7 @@ from PATH every round, so the next round uses the new binary.
     jarvis-jobs list | head
     jarvis-jobs next          # what runs next, in grouped order
     jarvis-jobs show <id>
+    jarvis-jobs db mode       # files | dual (pgq-9); db status tails jobdb-errors.log
     cat ~/.local/share/jarvis/settings/served.json   # round-robin clock per epic
 
 Error queue live check (throwaway failing job, fix, resume, deadline,
@@ -313,8 +387,206 @@ of a user with one. `per_epic_parallel` counts an epic's in-flight jobs
 across all owners; back-off is unchanged. The same order drives
 `ListReadyLoop`.
 
+## Job store in PostgreSQL (plan-jobs-db, pgq-6)
+
+`internal/jobdb` is the SQL seam: `Open` (a pool, ceiling 8 connections),
+`Migrate` (the embedded `migrations/NNNN_*.sql`, each applied in one
+transaction together with its `schema_migrations` row, the whole run under
+`pg_advisory_lock(7710001)`), `Version` and `Require`. Migration 0001
+creates `jobs` (job.json/state.json as jsonb, with GENERATED columns for
+status, title, driver, class, owner, epic, priority and the timestamps),
+the append-only `job_events` ledger, `job_runs`, `job_outbox` (with a
+`pg_notify` trigger), `job_files`, `store_settings`, `workers`, the
+`jobs_v`/`runs_v` views and the grants to `jarvis_read` / `jarvis_app` /
+`jarvis_worker`.
+
+`jarvis-jobs db` is the owner-side half, dispatched before the file store
+is opened so a broken store cannot hide it:
+
+- `db migrate` — apply every pending migration (connects as `jarvis_owner`,
+  the only role with DDL rights).
+- `db status` — server version, schema version, row count per table, the
+  `jobs_backend` mode (`JARVIS_JOBS_BACKEND`, else
+  `<dataDir>/settings/jobs_backend.json`, else `files`), pending outbox
+  rows, and the last 5 lines of `<dataDir>/jobdb-errors.log`.
+- `db mode` — print the current mode, or `db mode files|dual|db` to set
+  it (written to `<dataDir>/settings/jobs_backend.json`, mirrored to
+  `store_settings` in dual). `db` is allowed since pgq-13 (the read path
+  and file mirror, next section); `db mode dbonly` refuses until pgq-22.
+  After a mode change the CLI prints
+  `now run: scripts/jarvis-infra-restart postgres`.
+- `db claim-as <worker> <id>` (pgq-14) — claim a ready job as a named
+  worker with no lease keeper (nothing renews the lease, so the reaper
+  takes it back once it expires). The test tool for the claim path
+  (pgq-20); no-op in files/dual.
+
+Services never migrate: they open a pool, call `jobdb.Require` at start and
+send the owner to `db migrate`. `scripts/test-pg` runs the SQL-backed
+suites against the throwaway `jarvis_test` database, each test in its own
+`t_<8 hex>` schema that is dropped afterwards; without `JARVIS_TEST_PG_DSN`
+they skip, so `go test ./...` stays green on a box with no PostgreSQL.
+
+The store runs in `files` mode by default; the backend switch, the dual
+write and the doorbells are the next section (pgq-9).
+
+## Dual write and backend mode (pgq-9)
+
+`internal/agentjob/backend.go` holds the mode: `JARVIS_JOBS_BACKEND`
+overrides the `<dataDir>/settings/jobs_backend.json` `{"mode":"..."}`
+setting, which defaults to `files`. `dual` writes files first and mirrors
+every mutation into Postgres; `db` turns Postgres into the truth with a
+file mirror behind it (pgq-13, next section); `dbonly` is refused until
+pgq-22. The connection is lazy — the first mirrored write opens it from
+`infra.PostgresDSN()` (`JARVIS_PG_DSN` wins) and calls
+`jobdb.Require(pool, 1)`; a failed connect is not cached, so fixing the
+database needs no restart.
+
+In dual mode every create/update (the write seam, cards pgq-7/pgq-8)
+mirrors after the file write and still under the job's flock, in ONE
+transaction: the row upsert (version = jobs.version + 1), the event
+(actor `Actor()`, detail capped at 8 KB — bigger details are replaced by a
+size marker), and the doorbells of Design §2 rules 1-4:
+
+1. the status became ready from anything else → a doorbell for the job;
+2. a ready job's `not_before` was cleared → a doorbell;
+3. the job became done → doorbells for every ready job whose
+   `spec->'depends_on'` names it (`dep_unblocked`);
+4. the job left claimed/running/paused → doorbells for each distinct
+   (pool, affinity) with ready jobs in the same group (`slot_freed`).
+
+Routing keys are `<pool>.<affinity>`. The pool comes from `PoolFor`
+(tag `photo` → photo; driver ""/local/superagent → brain; igpu → igpu;
+sonnet/opus/fable → cloud; loop → loop; any other driver is its own
+pool) and the affinity from `AffinityFor` (tag `node:<n>` pins n, tag
+`anywhere` frees, else the `default_affinity` setting — default `box`);
+`internal/agentjob/pool.go` owns both.
+
+The coordination files (continuation.md/json, results.json, wake.json)
+written through `Store.WriteFile` go to `job_files`, and every setting
+written through the settings seam to `store_settings` — the same text the
+file holds.
+
+A mirror failure is never the caller's: dual mode keeps the files as the
+store the runner trusts, and appends one line
+`<RFC3339>\t<id>\t<op>\t<error>` to `<dataDir>/jobdb-errors.log` (the
+`db status` tail; the failed transaction rolls back whole, so a row is
+never half-mirrored). Rule 3 and 4 drain their query results before
+inserting outbox rows — pgx carries one query per connection at a time,
+so a write on an open result set fails "conn busy" (found in test,
+pgq-9).
+
+## Postgres read path and the file mirror (pgq-13)
+
+`db` mode makes Postgres the truth, with the files behind it as a mirror.
+`internal/agentjob/dbbackend.go` owns the reads: `Get`, `List`,
+`Children`, `OpenChildren` and `StalledWaiting` answer from the
+database, settings read `store_settings`, and `ReadFile` of a `dbFiles`
+name (the four coordination files) reads `job_files`; a missing job
+answers the same `os.ErrNotExist` the files walk answers. The
+ready/dependency walk (`Recover`, `SweepDeps`, the pickers' candidate
+scan, group order, `photo-ready`, `StalledWaiting`) uses `listLite` —
+`SELECT spec - 'instructions'` plus a plan-worker flag computed in SQL —
+then sorts with the same Go sorter `List` uses (Postgres hands rows back
+in no particular order and the picker's contract is List order).
+`hydrate` re-reads the picked job's full document, so the round runs the
+job with its instructions; `List` keeps its Go sort.
+
+Writes are one transaction per mutation (the pgq-7 seam):
+`SELECT spec, state, version FROM jobs WHERE id=$1 FOR UPDATE` — the row
+lock is the flock's db-mode counterpart — then the change function, the
+`UPDATE` (version+1), the event and outbox rules 1-4, all on one
+connection. **Settings resolve before `Begin`:** reading a setting is a
+pool query on a new connection, and doing it inside the transaction asks
+for a second connection while holding one and the row lock — under
+contention that self-deadlocks (eight transactions exhaust the 8-connection
+pool; the lock holder waits for a ninth until its 5s timeout). Found by
+the 20-goroutine `ClaimLoop` test. After the commit the file mirror
+(`mirror.go`) runs: under the job's flock it re-selects the row and
+writes `job.json`/`state.json` and the coordination blobs back into
+`jobs/<id>/`. A mirror failure is logged to `jobdb-errors.log`, never
+returned — the row is the truth. `Ingest` still creates `jobs/<id>/` in
+every mode. Claims carry a lease in the db modes (pgq-14, next section);
+`dbonly` (no mirror at all) is pgq-22.
+
+Tests: in a test binary a db-mode `Open` wires a fresh per-store-dir
+schema through `jobdbtest`, so `JARVIS_JOBS_BACKEND=db scripts/test-pg`
+runs the whole suite against the throwaway database. Test seeding of
+settings goes through the settings seam (`putSetting`) — file-only writes
+are invisible to db-mode reads — and hand-written job.json/state.json
+fixtures are files-mode-only (skipped in db mode: ingest is the only way
+rows come to be).
+
+## Job leases, reaper and fencing (pgq-14)
+
+In `db`/`dbonly` the claim is a lease, not a PID (files/dual keep the
+PID + `round.lock` rules). `internal/agentjob/lease.go` owns it all.
+
+**Claim** (`claimDB`, one transaction): `pg_advisory_xact_lock(7710002)`
+serialises claims store-wide, then `SELECT … FOR UPDATE` on the job, the
+ready/reclaim check, a re-count of the group's in-flight jobs
+(`grp = $1 AND status IN ('claimed','running')`) — at `per_epic_parallel`
+the claim refuses with `ErrGroupAtCap` and the caller re-picks — then
+`UPDATE jobs SET lease_owner = $worker, lease_until = now() + ttl`, the
+`claimed` event (detail `{worker, via}`) and the outbox rules. The served
+clock advances after the commit. `Store.Claim` runs this in db modes;
+`ClaimAs` is the same with a caller-named worker and no keeper.
+
+**Lease**: `job_lease_seconds` setting (default 180, range 60..1800).
+Worker id: `$JARVIS_WORKER_ID` wins, else `<node>/<binary>/<pid>`; the
+Runner sets it for its rounds (`<node>/<lane>/<worker>`). The first claim
+of a Store starts its **keeper** — one goroutine beating every
+`ttl/6` (floor 100ms): renew `lease_until` for the ids it still holds
+(`WHERE lease_owner = me AND status IN ('claimed','running','paused')
+RETURNING id`), upsert the `workers` row (last_seen, job_id, info
+`{version, pid}`), and for each id the renewal missed: re-read — a
+foreign `lease_owner` or `ready` calls the registered `OnLeaseLost`
+(the Runner kills the round the way the stop signal does, and leaves the
+status alone), anything else (yielded/waiting, finished, stopped) drops
+the id silently. A keeper keeps a lease-lost id held, so the fencing
+check stays armed.
+
+**Reaper** (`reapDB`, from `Recover`/`RecoverLoopClaims`):
+`status IN ('claimed','running','paused') AND lease_owner IS NOT NULL
+AND lease_until < now()` — gated on `now() - pg_postmaster_start_time() >
+ttl` so a fresh cluster never reaps. Each id goes through `update` with a
+`lease_expired` event (detail `{owner, lease_until}`) and lands ready.
+No PID or `loop.lock` checks; a claim with a NULL lease (written by
+`SetStatus` behind the claim path's back) is left alone as pre-switch.
+`LocalRunning` (loopd's view) reads the same rule in db modes: claimed or
+running with `lease_until > now()` — it no longer depends on the host
+PID table, which is blind to container PIDs.
+
+**Fencing**: in `updateDB`, when the keeper holds the id and the row's
+`lease_owner` is someone else, the write is refused with `ErrLeaseLost`
+and a `stale_write` event (own transaction, detail = the attempted status
+and summary) records what it tried; the row is untouched.
+
+**Drain**: `DrainNode(<node>)` (CLI `drain-node`) requeues every job
+whose `lease_owner LIKE '<node>/%'` is still in flight (`node_drained`
+event → ready, lease columns cleared).
+
+Tests (`lease_test.go`, db modes only; the 1s TTL and the dropped
+postmaster grace go through the card's package vars `leaseTTLOverride`
+and `leaseReapGrace`): 2×50 claim races on one id (exactly one winner),
+10 ready jobs / cap 2 / 4 claimers (never over 2 in flight, the rest get
+`ErrGroupAtCap`), expired-lease reap (`lease_expired` + outbox row, live
+lease survives a `Recover`), stale finish fenced (`stale_write`), keeper
+extends `lease_until`, renewal miss calls `OnLeaseLost` for a foreign
+lease but not for a `waiting` job. The files-mode PID/`loop.lock`
+reclamation tests skip in db modes (`skipUnlessPIDRecovery`) — the lease
+is the only truth there.
+
 ## Failure modes
 
+- `jobdb: schema N, need M: run jarvis-jobs db migrate` — a process started
+  against a schema behind the version it requires. Run `jarvis-jobs db
+  migrate`; nothing migrates itself. A migration that fails halfway leaves
+  the schema at the last good version (one transaction each), so the next
+  run resumes instead of re-applying.
+- `scripts/test-pg` gets SQLSTATE 28000 (`pg_hba.conf rejects connection`)
+  for `jarvis_test`: the server is running an older `postgres/pg_hba.conf`,
+  which only names the databases it lists. Set `JARVIS_TEST_PG_DSN` to run
+  the suites against a server or database this script does not create.
 - `plan-deliver` on a job that is not a planning job, or whose plan job
   names no `epic_job`, refuses before ingesting anything: the cards would
   have no parent to mirror under. A task whose executor is not an enabled
@@ -341,4 +613,10 @@ across all owners; back-off is unchanged. The same order drives
   pool: the cap still applies but the round runs without a lease
   (fail-open — the queue never wedges on the broker).
 
+- A round whose lease was taken over (the reaper reaped it, or
+  `drain-node` moved the job) has its late writes refused with
+  `ErrLeaseLost` and a `stale_write` event (pgq-14) — that is the fencing
+  working, not a bug: the Runner kills the round the way the stop signal
+  does and leaves the status to the new owner. Check `job_events` for
+  `lease_expired` / `stale_write` on the job.
 - **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.

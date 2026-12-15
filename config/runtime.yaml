@@ -7,6 +7,11 @@
 # the shared-context budget is off (docs/engine-choice.md, "Strata parallelism").
 slots: [0, 1, 2, 3]
 chat_slot: 1
+# How often the scheduler may take a claim from the store when no doorbell
+# has rung (card pgq-19). Doorbells (dispatch.loop.any / dispatch.loop.box)
+# and ended tasks wake the claim immediately; this bounds the idle store
+# polling (was: an attempt on every 200ms idle wake). 0 = old behaviour.
+loop_claim_poll: 30s
 sched:
   slots: 4
   shared_context: false

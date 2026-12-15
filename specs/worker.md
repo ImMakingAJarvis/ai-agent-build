@@ -11,6 +11,8 @@ ports: ["9101 metrics (compose network)"]
 docs: [docs/agent-jobs.md, docs/work-board/PLAN.md]
 assumes: [planner.default, executor.local, brain.model]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "consumes the worker queues, emits job.* events"
   - to: engine
