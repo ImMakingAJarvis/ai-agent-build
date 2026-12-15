@@ -137,7 +137,7 @@ func failErr(err error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|db mode|replay|status|version")
+		die("usage: jarvis-jobs list [status]|next [-wait]|nodes|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|db mode|replay|status|default-affinity|version")
 	}
 	store, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
@@ -170,6 +170,7 @@ func main() {
 	case "next":
 		fs := flag.NewFlagSet("next", flag.ExitOnError)
 		lane := fs.String("lane", "", "only jobs for this lane: local (local, igpu, superagent, photo) or cloud (sonnet, opus); empty = all")
+		wait := fs.Bool("wait", false, "block until a job is offerable: drain the store first, then wait on the lane's dispatch doorbells (polling every 30s when the broker is down)")
 		fs.Parse(args)
 		if !validLane(*lane) {
 			die("bad -lane %q (local or cloud)", *lane)
@@ -178,6 +179,15 @@ func main() {
 		// queue serves (card jobs-spool-cmd), so a round that finished
 		// while Postgres was down lands in the database first.
 		replaySpool(store)
+		if *wait {
+			// Card jobs-lanes-and-next-wait: the drain runs before the
+			// first subscribe, so a doorbell published and lost while
+			// this worker was busy can never strand its job.
+			if err := cmdNextWait(store, *lane, os.Stdout); err != nil {
+				failErr(err)
+			}
+			return
+		}
 		j, err := nextRunnableLane(store, *lane)
 		if err != nil {
 			failErr(err)
@@ -401,6 +411,10 @@ func main() {
 		}
 	case "workers":
 		if err := cmdWorkers(store, args); err != nil {
+			failErr(err)
+		}
+	case "nodes":
+		if err := cmdNodes(store, args, os.Stdout); err != nil {
 			failErr(err)
 		}
 	case "message":

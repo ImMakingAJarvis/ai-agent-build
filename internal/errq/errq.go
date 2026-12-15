@@ -78,6 +78,12 @@ var (
 	reKV     = regexp.MustCompile(`(?i)\b([A-Za-z0-9_]*(?:api[_-]?key|secret|token|passw(?:or)?d|credential)[A-Za-z0-9_]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',;]+)`)
 	reSK     = regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|xox[abp]-[A-Za-z0-9-]{10,})`)
 
+	// reURLUser matches the password half of a URL's userinfo — the
+	// "amqp://jarvis:secret@host" a broker dial error carries verbatim.
+	// The username stays: it is an account name, not a credential, and
+	// keeping it is what makes the redacted line diagnosable.
+	reURLUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://[^/\s@:]+:)[^@\s]+(@)`)
+
 	reTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?`)
 	reUUID = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 	reJob  = regexp.MustCompile(`(?i)\b[a-z][a-z0-9]*-\d{6,}(?:-[0-9a-f]+)*\b`)
@@ -87,12 +93,16 @@ var (
 )
 
 // Redact removes credentials from s: Authorization headers, bearer
-// tokens, key/token/password assignments and well-known key shapes.
+// tokens, key/token/password assignments, well-known key shapes, and the
+// password half of a URL's userinfo (the "amqp://user:pass@host" a broker
+// or database dial error carries back verbatim — it is the one credential
+// shape an error message always arrives holding).
 func Redact(s string) string {
 	s = reBearer.ReplaceAllString(s, "${1}[REDACTED]")
 	s = reBare.ReplaceAllString(s, "Bearer [REDACTED]")
 	s = reKV.ReplaceAllString(s, "${1}${2}[REDACTED]")
 	s = reSK.ReplaceAllString(s, "[REDACTED]")
+	s = reURLUser.ReplaceAllString(s, "${1}[REDACTED]${2}")
 	return s
 }
 

@@ -61,7 +61,7 @@ func backendModeWithSource(s *agentjob.Store) (agentjob.Mode, string) {
 // cmdDB dispatches the `db` subcommands.
 func cmdDB(store *agentjob.Store, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: jarvis-jobs db mode|replay|status")
+		return fmt.Errorf("usage: jarvis-jobs db mode|replay|status|default-affinity")
 	}
 	switch args[0] {
 	case "mode":
@@ -70,9 +70,43 @@ func cmdDB(store *agentjob.Store, args []string, out io.Writer) error {
 		return cmdDBReplay(store, args[1:], out)
 	case "status":
 		return cmdDBStatus(store, out)
+	case "default-affinity":
+		return cmdDBDefaultAffinity(args[1:], out)
 	default:
-		return fmt.Errorf("unknown db subcommand %q (want: mode, replay, status)", args[0])
+		return fmt.Errorf("unknown db subcommand %q (want: mode, replay, status, default-affinity)", args[0])
 	}
+}
+
+// cmdDBDefaultAffinity prints the affinity key a lane maps to (card
+// jobs-lanes-and-next-wait): the affinity half of the doorbell routing
+// key "<pool>.<affinity>" that a worker on the lane binds beside "any"
+// and its own node. It reads the lane table in lanes.go and nothing else
+// — no store, no database — so it answers the same way in every mode.
+//
+//	jarvis-jobs db default-affinity local   # -> box
+func cmdDBDefaultAffinity(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("db default-affinity", flag.ContinueOnError)
+	fs.SetOutput(out)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: jarvis-jobs db default-affinity <lane>")
+	}
+	lane := fs.Arg(0)
+	if !validLane(lane) {
+		return fmt.Errorf("bad lane %q (empty, local or cloud)", lane)
+	}
+	aff, ok := DefaultAffinityForLane(lane)
+	if !ok {
+		return fmt.Errorf("lane %q has no affinity", lane)
+	}
+	name := lane
+	if name == "" {
+		name = "(default)"
+	}
+	fmt.Fprintf(out, "%s\t%s\n", name, aff)
+	return nil
 }
 
 // spoolStats counts the pending writes (*.json) and quarantined files
