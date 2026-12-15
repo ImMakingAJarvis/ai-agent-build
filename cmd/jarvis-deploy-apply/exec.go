@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -31,6 +33,10 @@ type Exec struct {
 	Sleep    func(time.Duration)
 	Idle     func() bool // no chat reply in flight
 	GateWait time.Duration
+	// SwapIdle reports that resourced has no brain swap in flight;
+	// SwapWait bounds the wait (nil SwapIdle = no wait).
+	SwapIdle func() bool
+	SwapWait time.Duration
 	Settle   time.Duration
 	Timeout  time.Duration // verify budget per target
 	Probe    func(url string) error
@@ -167,6 +173,13 @@ func (e *Exec) Apply(p Plan) (Result, error) {
 		if t.Gate {
 			e.waitIdle(t.Name)
 		}
+		if t.SwapGate && !e.waitSwapIdle(t.Name) {
+			// Never kill a swap mid-way. The new binary is installed but
+			// not running; Apply fails so the range stays pending and the
+			// next deploy restarts it. No rollback: nothing was restarted.
+			e.fail(&res, t.Name, "brain swap still in flight after %s — not restarted, the next deploy retries", e.SwapWait)
+			continue
+		}
 		var err error
 		switch t.Kind {
 		case "host":
@@ -227,6 +240,27 @@ func (e *Exec) waitIdle(name string) {
 		}
 		e.Sleep(5 * time.Second)
 	}
+}
+
+// waitSwapIdle waits (bounded by SwapWait) until no brain swap is in
+// flight. It reports false when one still is at the deadline.
+func (e *Exec) waitSwapIdle(name string) bool {
+	if e.SwapIdle == nil {
+		return true
+	}
+	deadline := e.Now().Add(e.SwapWait)
+	logged := false
+	for !e.SwapIdle() {
+		if !e.Now().Before(deadline) {
+			return false
+		}
+		if !logged {
+			e.Log("%s: brain swap in flight, waiting up to %s", name, e.SwapWait)
+			logged = true
+		}
+		e.Sleep(5 * time.Second)
+	}
+	return true
 }
 
 func (e *Exec) restartHost(t Target) error {
@@ -340,6 +374,46 @@ func tail(s string) string {
 }
 
 // httpProbe is the real Probe: 2xx/3xx = up.
+// resourcedStateURL is resourced's GET /state on the docker bridge
+// gateway (it listens only there).
+const resourcedStateURL = "http://" + dockerGateway + ":9104/state"
+
+// swapIdleFrom reads resourced's GET /state body: false only when it
+// says a swap is busy. A body without the field (a resourced from before
+// the field existed) or one that does not parse counts as idle.
+func swapIdleFrom(body []byte) bool {
+	var st struct {
+		Swap *struct {
+			Busy bool `json:"busy"`
+		} `json:"swap"`
+	}
+	if json.Unmarshal(body, &st) != nil || st.Swap == nil {
+		return true
+	}
+	return !st.Swap.Busy
+}
+
+// resourcedSwapIdle asks the live resourced. Unreachable = idle: a
+// resourced that does not answer is not running a swap we could save.
+func resourcedSwapIdle() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, resourcedStateURL, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return true
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return true
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return true
+	}
+	return swapIdleFrom(b)
+}
+
 func httpProbe(url string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
