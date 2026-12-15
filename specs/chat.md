@@ -78,6 +78,10 @@ through the primary bot (nathan's, else the first running).
   the legacy env bot as `nathan`; each DMs only its own user).
 - Writes jobs into the agentjob store; writes
   `~/.config/jarvis/restart-signal` for `!restart`/`!fixnow`/`!photonow`.
+- The fallback routing's "worker busy" signal reads the queue through the
+  store itself (`Store.List`, `cmd/jarvis-chat/fallback.go` — `JOBS_DIR`
+  or the default jobs root), not by globbing `jobs/*/state.json`
+  (card pgq-8); a missing store reads as idle, never an error.
 - Publishes `image.describe` capability requests on `cap.image.describe`
   and waits for the Result on RabbitMQ's direct reply queue
   (`internal/hermes.CallCapability`, 90 s budget per DM).

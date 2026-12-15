@@ -10,9 +10,10 @@ import (
 // mutator names the event it raises (the Store's create/update seam, card
 // pgq-7); the kind says what happened, Detail carries the specifics.
 //
-// In this card the events are carried but not stored: pgq-8 turns them into
-// the job's event log. They exist here so every write path already has the
-// one event to emit, and the log lands without touching a mutator again.
+// The events are carried but not stored: the event log that records them
+// hangs off the same seam (a later card). They exist here so every write
+// path already has the one event to emit, and the log lands without
+// touching a mutator again.
 const (
 	// Arrival and re-work.
 	EventIngested    = "ingested"     // job landed in the store
