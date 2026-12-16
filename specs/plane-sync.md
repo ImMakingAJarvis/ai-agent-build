@@ -16,6 +16,8 @@ depends_on:
     why: "consumes the durable plane.sync queue (bound loop.events.#)"
   - to: plane
     why: "creates the work items and moves their states and comments"
+  - to: postgres
+    why: "persists the plane sync cursor and item state to the shared Postgres DB"
 ---
 
 ## Purpose

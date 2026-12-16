@@ -307,6 +307,10 @@
       </label>
 
       <h3>RabbitMQ</h3>
+      <p class="hint">Remote / LAN clients connect to <b>{{.InfraAdvertised}}</b>
+      (<code>amqps://</code>). That is what this box advertises — it is not
+      edited here. Services on the box keep dialing whatever
+      <code>RABBITMQ_URL</code> names.</p>
       <label for="f-mq-host">Host</label>
       <input type="text" id="f-mq-host" name="infra_rabbitmq_host" value="{{.Infra.RabbitMQ.Host}}">
       <span class="hint">Empty means "not set": callers keep their

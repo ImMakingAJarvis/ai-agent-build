@@ -30,14 +30,13 @@ func backfillStore(t *testing.T) (*Store, *pgxpool.Pool) {
 	t.Helper()
 	pool, dsn := jobdbtest.NewFor(t)
 	t.Setenv("JARVIS_PG_DSN", dsn)
-	t.Setenv("JARVIS_JOBS_BACKEND", ModeDual)
+	t.Setenv("JARVIS_JOBS_BACKEND", string(ModeDual))
 	dir := t.TempDir()
 	copyTree(t, filepath.Join("testdata", "backfill", "store"), dir)
 	s, err := Open(dir)
 	if err != nil {
 		t.Fatalf("open fixture store: %v", err)
 	}
-	t.Cleanup(s.Close)
 	return s, pool
 }
 
@@ -407,9 +406,28 @@ func TestExportWritesEveryRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open exported store: %v", err)
 	}
-	defer s2.Close()
 	j, err := s2.Get("pgq10-done-1")
 	if err != nil || j.Status != Done {
 		t.Errorf("Get after export = %+v, %v, want the done fixture", j, err)
 	}
+}
+
+// dbEvents reads a job's event ledger back, in seq order.
+func dbEvents(t *testing.T, pool *pgxpool.Pool, jobID string) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(),
+		`SELECT event FROM job_events WHERE job_id = $1 ORDER BY seq`, jobID)
+	if err != nil {
+		t.Fatalf("events query: %v", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var e string
+		if err := rows.Scan(&e); err != nil {
+			t.Fatalf("events scan: %v", err)
+		}
+		out = append(out, e)
+	}
+	return out
 }

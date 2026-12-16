@@ -27,6 +27,19 @@ only from there, and hands the old..new range to `jarvis-deploy-apply`
 (BOX-16) when it is installed. Plan: `docs/shared-mainline-workers.md` §1
 (job J2); the store itself is spec'd in `specs/jarvis-worktree.md` (J1).
 
+**Current state (2026-12-14, imp-20261214-62b510): this timer is the ONLY
+working refresh path.** The event-driven path
+(`github-bridge` → `repo-refresh-listener`, specs for both) is installed,
+running and locally verified, but the GitHub webhook was never registered
+on the repo (manual step pending with the repo owner — the app token gets
+403 on the hooks API), so no real merge events arrive. Once a real webhook
+delivery is proven (bridge logs "published event" from a github.com remote
+and the listener logs "merge detected" with a real title/repo), stretch
+this timer from 5 min to ~30 min as a safety net — do NOT disable it:
+GitHub auto-disables hooks after repeated delivery failures, and the timer
+is what catches that. Edit `systemd/jarvis-repo-refresh.timer`
+(`OnUnitActiveSec=30min`) and reinstall.
+
 ## Interfaces
 
 - `jarvis-repo-refresh.timer` — `OnBootSec=2min`, `OnUnitActiveSec=5min`,

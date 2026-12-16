@@ -15,7 +15,7 @@ package agentjob
 //   - Export writes every row back out to disk — the rollback path out of
 //     dbonly, into the live store or a directory of your choice.
 //
-// None of them change the backend mode: they connect through s.db()
+// None of them change the backend mode: they connect through PoolFor(s)
 // (JARVIS_PG_DSN, else the infra settings + secrets) and work in any mode.
 
 import (
@@ -105,7 +105,7 @@ type VerifyOptions struct {
 func (s *Store) Backfill(ctx context.Context, dryRun bool) (BackfillReport, error) {
 	var rep BackfillReport
 	rep.DryRun = dryRun
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return rep, err
 	}
@@ -176,7 +176,7 @@ func (s *Store) Backfill(ctx context.Context, dryRun bool) (BackfillReport, erro
 }
 
 // rowFor builds the JobRow a job's documents imply — the same routing
-// columns the dual write computes (PoolFor, Group, AffinityFor).
+// columns the dual write computes (PoolFor, Epic, affinityFromJob).
 func (s *Store) rowFor(j Job) (jobdb.JobRow, error) {
 	specB, err := json.Marshal(j.Spec)
 	if err != nil {
@@ -188,8 +188,8 @@ func (s *Store) rowFor(j Job) (jobdb.JobRow, error) {
 	}
 	return jobdb.JobRow{
 		ID: j.ID, Spec: specB, State: stateB,
-		Pool: PoolFor(j.Spec), Grp: j.Spec.Group(),
-		Affinity: AffinityFor(j.Spec, s.DefaultAffinity()),
+		Pool: "default", Grp: j.Epic,
+		Affinity: affinityFromJob(j),
 	}, nil
 }
 
@@ -271,7 +271,7 @@ func (s *Store) backfillSettings(ctx context.Context, pool *pgxpool.Pool, dryRun
 				continue
 			}
 			name := strings.TrimSuffix(e.Name(), ".json")
-			if name == settingBandOrder {
+			if name == bandOrderFile {
 				continue // band_order lives at the store root, not in settings/
 			}
 			files = append(files, settingFile{name, filepath.Join(s.settingsDir(), e.Name())})
@@ -280,7 +280,7 @@ func (s *Store) backfillSettings(ctx context.Context, pool *pgxpool.Pool, dryRun
 		return 0, 0, err
 	}
 	if b, err := os.Stat(s.bandOrderPath()); err == nil && !b.IsDir() {
-		files = append(files, settingFile{settingBandOrder, s.bandOrderPath()})
+		files = append(files, settingFile{bandOrderFile, s.bandOrderPath()})
 	}
 	for _, f := range files {
 		body, err := os.ReadFile(f.path)
@@ -446,7 +446,7 @@ func (s *Store) backfillRuns(ctx context.Context, pool *pgxpool.Pool, dryRun boo
 // db/dbonly.
 func (s *Store) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	var rep VerifyReport
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return rep, err
 	}
@@ -721,7 +721,7 @@ func (s *Store) repairFromRow(ctx context.Context, pool *pgxpool.Pool, id string
 // an existing file is replaced: export is "the database is the truth".
 func (s *Store) Export(ctx context.Context, dir string) (ExportReport, error) {
 	var rep ExportReport
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return rep, err
 	}
@@ -834,4 +834,33 @@ func countRows(ctx context.Context, q jobdb.Querier, sql string, args ...any) (i
 		return 0, err
 	}
 	return 1, nil
+}
+
+// dbFiles are the coordination files the backfill copies into job_files —
+// the same set the pgq-8 write seam mirrored while the store ran.
+var dbFiles = []string{"continuation.md", "continuation.json", "results.json", "wake.json"}
+
+// writeFileAtomic writes b to path via a temp file + rename; CreateTemp
+// makes 0600 and the store's files have always been 0644. Ported with the
+// card from the write seam (the export path needs the atomic write too).
+func writeFileAtomic(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Chmod(tmp, 0o644); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
 }

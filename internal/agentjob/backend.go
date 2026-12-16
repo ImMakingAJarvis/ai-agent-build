@@ -1,133 +1,95 @@
+// backend.go — mode selection for the job store's write path.
+//
+// The store can write to files only (the default, "files"), to both files
+// and the database ("dual"), to the database only ("db"), or to the
+// database with no file fallback ("dbonly"). The mode is read from
+// <dataDir>/settings/jobs_backend.json (a JSON string), overridden by the
+// environment variable JARVIS_JOBS_BACKEND. The default is "files" so
+// the store works with no database present.
 package agentjob
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/infra"
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
+	"path/filepath"
+	"strings"
 )
 
-// The store's backend mode (plan-jobs-db, pgq-9): which store the runner
-// trusts and what the store writes beside it.
-//
-//	files   (default) the files under <dir>/jobs — today's behaviour, no
-//	        database connection at all.
-//	dual    the files stay the truth; every write is mirrored into
-//	        Postgres (one transaction per job write, card pgq-9) and the
-//	        outbox rings the doorbell for jobsd (pgq-17).
-//	db      the mirror is the truth and the files stop — NOT BUILT: the
-//	        read path lands in pgq-13, the write stop in pgq-22.
-//	dbonly  the files stop entirely — NOT BUILT until pgq-22.
+// Mode is the backend write mode for the job store.
+type Mode string
+
 const (
-	ModeFiles  = "files"
-	ModeDual   = "dual"
-	ModeDB     = "db"
-	ModeDBOnly = "dbonly"
+	// ModeFiles writes to the file store only (the default).
+	ModeFiles Mode = "files"
+	// ModeDual writes to the file store first, then to the database in
+	// the same flock. A database error is swallowed and logged to
+	// <dataDir>/jobdb-errors.log — the caller never sees it.
+	ModeDual Mode = "dual"
+	// ModeDB writes to the database only. The file store is still
+	// written for compatibility, but the database is the source of truth.
+	ModeDB Mode = "db"
+	// ModeDBOnly writes to the database only, with no file fallback.
+	ModeDBOnly Mode = "dbonly"
 )
 
-// ErrModeNotAvailable is the answer for the modes the store does not serve
-// yet: the message names the cards that unblock them.
-const ErrModeNotAvailable = "not available before pgq-13/pgq-22"
-
-// settingJobsBackend names the mode setting: <dir>/settings/
-// jobs_backend.json, e.g. {"mode":"dual"}. "jarvis-jobs db mode [files|
-// dual]" writes it (Store.SetMode); JARVIS_JOBS_BACKEND overrides it for
-// one machine at a time.
-const settingJobsBackend = "jobs_backend"
-
-// Mode returns the store's backend mode: $JARVIS_JOBS_BACKEND when set,
-// else the jobs_backend setting, else files. A mode the store does not
-// know answers as files — an unreadable preference must never connect to a
-// database.
-func (s *Store) Mode() string {
-	if m := os.Getenv("JARVIS_JOBS_BACKEND"); m != "" {
-		return m
-	}
-	b, err := s.getSetting(settingJobsBackend)
-	if err != nil || b == nil {
-		return ModeFiles
-	}
-	var doc struct {
-		Mode string `json:"mode"`
-	}
-	if json.Unmarshal(b, &doc) != nil || doc.Mode == "" {
-		return ModeFiles
-	}
-	return doc.Mode
-}
-
-// SetMode persists the backend mode. Only files and dual are settable: db
-// and dbonly answer ErrModeNotAvailable (pgq-13/pgq-22 own them), and any
-// other name is refused. The write goes through the settings seam, so a
-// dual-mode store mirrors the change into store_settings too.
-func (s *Store) SetMode(mode string) error {
-	switch mode {
-	case ModeFiles, ModeDual:
-	case ModeDB, ModeDBOnly:
-		return fmt.Errorf("agentjob: mode %s: %s", mode, ErrModeNotAvailable)
-	default:
-		return fmt.Errorf("agentjob: unknown backend mode %q (files|dual)", mode)
-	}
-	return s.putSetting(settingJobsBackend, map[string]string{"mode": mode})
-}
-
-// wantsDB reports whether writes go to the database as well as the files:
-// every mode but files (and every mode files does not recognise).
-func (s *Store) wantsDB() bool {
-	switch s.Mode() {
-	case ModeDual, ModeDB, ModeDBOnly:
+// validMode reports whether m is one of the four valid modes.
+func validMode(m Mode) bool {
+	switch m {
+	case ModeFiles, ModeDual, ModeDB, ModeDBOnly:
 		return true
 	}
 	return false
 }
 
-// dbConnTimeout bounds the lazy dial: a Postgres that does not answer must
-// cost a write at most this long, never wedge the queue (outage handling —
-// retry, spool, replay — is pgq-15's).
-const dbConnTimeout = 10 * time.Second
+// settingJobsBackend is the settings key for the backend mode.
+const settingJobsBackend = "jobs_backend"
 
-// db returns the store's Postgres pool, connecting lazily on the first
-// write that needs it (card pgq-9): infra.PostgresDSN for the endpoint,
-// jobdb.Open to connect, jobdb.Require for the schema contract — services
-// never migrate themselves. A failed connect is returned, not cached: the
-// next write tries again.
-func (s *Store) db() (*pgxpool.Pool, error) {
-	s.dbMu.Lock()
-	defer s.dbMu.Unlock()
-	if s.dbPool != nil {
-		return s.dbPool, nil
+// EnvJobsBackend is the environment variable that overrides the file
+// setting. When set and valid, it wins over the file.
+const EnvJobsBackend = "JARVIS_JOBS_BACKEND"
+
+// resolveMode returns the effective backend mode. Resolution order:
+//  1. $JARVIS_JOBS_BACKEND (if set and a valid mode)
+//  2. <dataDir>/settings/jobs_backend.json (if it holds a valid mode)
+//  3. ModeFiles (the default)
+func resolveMode(dataDir string) Mode {
+	// 1. Environment wins.
+	if env := os.Getenv(EnvJobsBackend); env != "" {
+		m := Mode(strings.TrimSpace(strings.ToLower(env)))
+		if validMode(m) {
+			return m
+		}
+		// Invalid env value: fall through to the file (or default).
 	}
-	dsn, err := infra.PostgresDSN()
+
+	// 2. Settings file.
+	path := filepath.Join(dataDir, "settings", settingJobsBackend+".json")
+	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("agentjob: postgres endpoint: %w", err)
+		return ModeFiles
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), dbConnTimeout)
-	defer cancel()
-	pool, err := jobdb.Open(ctx, dsn)
-	if err != nil {
-		return nil, err
+	var v string
+	if err := json.Unmarshal(b, &v); err != nil {
+		return ModeFiles
 	}
-	if err := jobdb.Require(ctx, pool, 1); err != nil {
-		pool.Close()
-		return nil, err
+	m := Mode(strings.TrimSpace(strings.ToLower(v)))
+	if validMode(m) {
+		return m
 	}
-	s.dbPool = pool
-	return pool, nil
+	return ModeFiles
 }
 
-// Close releases the lazily connected pool. The files need no closing; a
-// store that never connected has nothing to do here.
-func (s *Store) Close() {
-	s.dbMu.Lock()
-	defer s.dbMu.Unlock()
-	if s.dbPool != nil {
-		s.dbPool.Close()
-		s.dbPool = nil
+// Mode returns the store's effective backend mode.
+func (s *Store) Mode() Mode {
+	return resolveMode(s.dir)
+}
+
+// SetMode persists the backend mode to the settings file. It validates
+// the mode before writing.
+func (s *Store) SetMode(m Mode) error {
+	if !validMode(m) {
+		return fmt.Errorf("agentjob: invalid backend mode %q", m)
 	}
+	return s.SetSetting(settingJobsBackend, string(m))
 }

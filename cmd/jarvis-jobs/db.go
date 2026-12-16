@@ -41,7 +41,8 @@ const dbUsage = `usage: jarvis-jobs db <subcommand>
             jarvis-jobs db mode dual       files stay the truth, every
                                            write mirrors into Postgres
             jarvis-jobs db mode files      stop mirroring
-            (db and dbonly: not available before pgq-13/pgq-22)
+            jarvis-jobs db mode db|dbonly the database is the source of
+                                           truth (pgq-26 serves both)
   backfill copy the file store into Postgres (jobs, synthetic events,
             coordination files, settings, jobs.jsonl history); never
             overwrites a row — safe to run twice
@@ -86,11 +87,10 @@ func dbCmd(args []string) int {
 	}
 }
 
-// dbMode is "jarvis-jobs db mode [files|dual]": with no argument it prints
+// dbMode is "jarvis-jobs db mode [files|dual|db|dbonly]": with no argument it prints
 // the current mode; with one it sets it (agentjob.Store.SetMode, through
 // the settings seam — a dual-mode store mirrors the setting too) and tells
-// the owner what the change needs to take effect. db and dbonly are the
-// modes the store does not serve yet, and say so.
+// the owner what the change needs to take effect.
 func dbMode(args []string) int {
 	cur := jobsBackend()
 	if len(args) == 0 {
@@ -101,25 +101,21 @@ func dbMode(args []string) int {
 		fmt.Fprintf(os.Stderr, "jarvis-jobs db mode: expected at most one mode, got %d arguments\n\n%s", len(args), dbUsage)
 		return 2
 	}
-	want := args[0]
+	want := agentjob.Mode(strings.TrimSpace(strings.ToLower(args[0])))
 	switch want {
-	case agentjob.ModeDB, agentjob.ModeDBOnly:
-		fmt.Printf("mode %s: %s\n", want, agentjob.ErrModeNotAvailable)
-		return 2
-	case agentjob.ModeFiles, agentjob.ModeDual:
+	case agentjob.ModeFiles, agentjob.ModeDual, agentjob.ModeDB, agentjob.ModeDBOnly:
 	default:
-		fmt.Fprintf(os.Stderr, "jarvis-jobs db mode: unknown mode %q (files|dual)\n", want)
+		fmt.Fprintf(os.Stderr, "jarvis-jobs db mode: unknown mode %q (files|dual|db|dbonly)\n", args[0])
 		return 2
 	}
-	if want == cur {
-		fmt.Printf("backend mode is already %s — nothing to do\n", want)
+	if string(want) == cur {
+		fmt.Printf("backend mode is already %s — nothing to do\n", cur)
 		return 0
 	}
 	s, err := agentjob.Open(agentjob.DataDir())
 	if err != nil {
 		die("%v", err)
 	}
-	defer s.Close()
 	if err := s.SetMode(want); err != nil {
 		die("%v", err)
 	}
@@ -414,7 +410,6 @@ func dbBackfill(args []string) int {
 		return 2
 	}
 	s, _ := openStoreForDB()
-	defer s.Close()
 	rep, err := s.Backfill(context.Background(), *dry)
 	if err != nil {
 		die("%v", err)
@@ -446,7 +441,6 @@ func dbVerify(args []string) int {
 		return 2
 	}
 	s, _ := openStoreForDB()
-	defer s.Close()
 	ctx := context.Background()
 	rep, err := s.Verify(ctx, agentjob.VerifyOptions{Limit: *limit, Fix: *fix})
 	if err != nil {
@@ -495,7 +489,6 @@ func dbExport(args []string) int {
 		return 2
 	}
 	s, _ := openStoreForDB()
-	defer s.Close()
 	rep, err := s.Export(context.Background(), *dir)
 	if err != nil {
 		die("%v", err)

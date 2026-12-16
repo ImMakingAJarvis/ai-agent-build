@@ -22,6 +22,9 @@ change, no restart needed.
 ## Interfaces
 
 - UI/API on :3000.
+- Linked from the :8080 dashboard shell's shared top nav (**Metrics**,
+  opens in a new tab; the dashboard builds the URL from
+  `JARVIS_GRAFANA_URL`, LAN default — see `specs/dashboard.md`).
 
 ## Configuration
 
@@ -29,6 +32,14 @@ change, no restart needed.
   dashboards `grafana/` (both mounted ro). The Prometheus datasource URL
   must be `http://prometheus:9090` — `localhost` resolves inside the
   Grafana container.
+- **Edit `grafana/dashboard.json`, not the stale duplicate.** The only
+  dashboard provider is `provisioning/dashboards/monitoring.yml`, whose
+  path is `/etc/grafana/dashboards` (= the repo `grafana/` dir). The
+  copy under `provisioning/dashboards/dashboards/` is loaded by nothing
+  and has drifted (fewer panels, older time range) while carrying the
+  **same uid** `home-ai-dashboard` — a trap for anyone provisioning
+  from that dir (noted 2026-12-14, improve job
+  grafana-dashboard-data-check).
 - Anonymous read-only access is enabled (compose `environment`:
   `GF_AUTH_ANONYMOUS_ENABLED=true`, `GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer`).
   Anyone on the LAN can view without a session; editing still requires
