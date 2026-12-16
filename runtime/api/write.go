@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -302,6 +303,14 @@ func (s *Server) handleAddMessage(w http.ResponseWriter, r *http.Request) {
 	// Card m9-2a: the user message is part of the task's lifecycle feed.
 	if s.deps.PublishEvent != nil {
 		s.deps.PublishEvent("user.message", id, map[string]string{"text": body.Text})
+	}
+	// Card C1: the message may wake a job waiting on the user. The hook
+	// only logs: the message is already stored and published, so a
+	// failed wake must not fail the request.
+	if s.deps.OnUserMessage != nil {
+		if err := s.deps.OnUserMessage(id); err != nil {
+			log.Printf("loopd: act on user message %s: %v", id, err)
+		}
 	}
 	s.writeJSON(w, map[string]any{"seq": msgs[0].Seq})
 }
