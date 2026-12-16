@@ -36,7 +36,9 @@ func (f *fake) run(dir, name string, args ...string) (string, error) {
 		}
 		return "cid\n", nil
 	case strings.Contains(line, "docker inspect"):
-		return "running|\n", nil
+		return "running||0\n", nil
+	case strings.Contains(line, "docker logs"):
+		return "connect: connection refused\n", nil
 	}
 	return "", nil
 }
@@ -145,6 +147,59 @@ func TestRollbackOnFailedVerify(t *testing.T) {
 	}
 	if !alert {
 		t.Fatalf("no alert: %v", f.notes)
+	}
+}
+
+// A container in docker's restart backoff is not a failed deploy: verify
+// keeps polling through it. ha sat in backoff for over 90 s on
+// 2026-12-16 and the old 90 s budget rolled the whole deploy back.
+func TestVerifyWaitsOutRestartBackoff(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	e.Timeout = 3 * time.Minute
+	tgt := Target{Kind: "container", Name: "web"}
+	// restarting for the first two minutes, then running.
+	deadline := e.Now().Add(2 * time.Minute)
+	e.Run = func(dir, name string, args ...string) (string, error) {
+		line := name + " " + strings.Join(args, " ")
+		if strings.Contains(line, "docker inspect") && e.Now().Before(deadline) {
+			return "restarting||7\n", nil
+		}
+		return f.run(dir, name, args...)
+	}
+	if err := e.verify(tgt); err != nil {
+		t.Fatalf("verify gave up on a backoff: %v", err)
+	}
+}
+
+// The failure names the state, the restart count and the last logs, with
+// any broker password in a URL redacted.
+func TestVerifyFailureExplains(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	e.Timeout = 4 * time.Second
+	e.Run = func(dir, name string, args ...string) (string, error) {
+		line := name + " " + strings.Join(args, " ")
+		switch {
+		case strings.Contains(line, "docker inspect"):
+			return "restarting||15\n", nil
+		case strings.Contains(line, "docker logs"):
+			return "mqtt connect mqtt://rabbitmq:supersecret@rabbitmq:1883: refused\n", nil
+		}
+		return f.run(dir, name, args...)
+	}
+	err := e.verify(Target{Kind: "container", Name: "ha"})
+	if err == nil {
+		t.Fatal("want failure")
+	}
+	msg := err.Error()
+	for _, want := range []string{"ha is restarting", "restarts: 15", "last logs:", "refused"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message %q lacks %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "supersecret") {
+		t.Fatalf("password in the failure message: %q", msg)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -337,16 +338,40 @@ func (e *Exec) check(t Target) error {
 	if err != nil || id == "" {
 		return fmt.Errorf("no container for %s", t.Name)
 	}
-	o, err := e.Run("", "docker", "inspect", "-f", "{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}", id)
+	o, err := e.Run("", "docker", "inspect", "-f", "{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.RestartCount}}", id)
 	if err != nil {
 		return err
 	}
-	st, health, _ := strings.Cut(strings.TrimSpace(o), "|")
-	if st != "running" || (health != "" && health != "healthy") {
-		return fmt.Errorf("%s is %s/%s", t.Name, st, health)
+	st, rest, _ := strings.Cut(strings.TrimSpace(o), "|")
+	health, _, _ := strings.Cut(rest, "|")
+	if st == "running" && (health == "" || health == "healthy") {
+		return nil
 	}
-	return nil
+	// Say why, not just the state: "ha is restarting/" on its own told the
+	// reader nothing about the crash-loop behind it (2026-12-16). The last
+	// log lines name the failing dependency; redact, they may carry a URL
+	// with the broker password in it.
+	msg := fmt.Sprintf("%s is %s/%s", t.Name, st, health)
+	if n := strings.TrimSpace(strings.SplitN(rest, "|", 2)[1]); n != "" && n != "0" {
+		msg += fmt.Sprintf(" (restarts: %s)", n)
+	}
+	return fmt.Errorf("%s%s", msg, redact(tail(e.containerLogs(id))))
 }
+
+// containerLogs is the last few lines of a container, for a failure message.
+func (e *Exec) containerLogs(id string) string {
+	o, err := e.Run("", "docker", "logs", "--tail", "3", id)
+	if err != nil {
+		return ""
+	}
+	return "\nlast logs: " + strings.TrimSpace(o)
+}
+
+// redact blanks the password of an amqp://user:pass@ or https://user:pass@
+// URL, so a log line quoted into the error queue or a PR cannot leak it.
+var redactURL = regexp.MustCompile(`([a-z][a-z0-9+.-]*://[^:/@\s]+:)[^@\s]+(@)`)
+
+func redact(s string) string { return redactURL.ReplaceAllString(s, "${1}…${2}") }
 
 func (e *Exec) rollback(t Target, binBak, unitBak map[string]string, oldImage string) error {
 	if t.Kind == "container" {

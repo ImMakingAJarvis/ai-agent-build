@@ -185,7 +185,13 @@ func mainErr(tree, oldC, newC string, dry, quiet bool, lockWait time.Duration) e
 		Tree: tree, Project: "ai-agent-build", BinDir: "/usr/local/bin", UnitDir: "/etc/systemd/system",
 		TmpDir: tmp, Sudo: os.Geteuid() != 0, Run: run, Compose: in.Compose, ComposeFile: composeFile, Notify: notify,
 		Log: log.Printf, Now: time.Now, Sleep: time.Sleep, Idle: chatIdle,
-		GateWait: 2 * time.Minute, SwapIdle: resourcedSwapIdle, SwapWait: 15 * time.Minute, Settle: 3 * time.Second, Timeout: 90 * time.Second, Probe: httpProbe,
+		GateWait: 2 * time.Minute, SwapIdle: resourcedSwapIdle, SwapWait: 15 * time.Minute, Settle: 3 * time.Second,
+			// 3 min, not 90 s: a container whose dependency is coming up
+			// crash-loops through docker's restart backoff (10s doubling to
+			// 60s), so one backoff cycle plus a healthy start is over 90 s.
+			// Verify only runs after a successful restart, so the extra wait
+			// costs nothing when the target is fine.
+			Timeout: 3 * time.Minute, Probe: httpProbe,
 	}
 	var tw tailWriter
 	e.Log = func(format string, a ...any) {
