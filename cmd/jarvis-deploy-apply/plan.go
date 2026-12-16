@@ -133,6 +133,102 @@ func gated(name, specID string) bool {
 	return name == "chat" || name == "loopd" || specID == "chat" || specID == "loopd"
 }
 
+// byDepRestart orders targets so a target comes after every target whose
+// spec it depends on: a service is never brought up while the thing it
+// talks to is mid-restart. Alphabetical order restarted ha next to
+// rabbitmq (deploy 357c56d..92aad64, 2026-12-16): the broker went down
+// under ha, its publisher crash-looped on the dead MQTT link and sat in
+// docker's restart backoff, and verify gave up on it.
+//
+// Edges come from the specs' depends_on (spec id -> spec id) and apply to
+// whatever targets those specs own — compose service, unit file or none.
+// Unknown and self edges are dropped, and a cycle keeps the alphabetical
+// order it started from rather than deadlocking the deploy.
+func byDepRestart(targets []Target, all []specs.Spec) []Target {
+	present := map[string]bool{}
+	for _, t := range targets {
+		present[t.Spec] = true
+	}
+	// depsOf[id] = the planned spec ids that must come before id.
+	depsOf := map[string][]string{}
+	for _, s := range all {
+		if !present[s.ID] {
+			continue
+		}
+		for _, e := range s.DependsOn {
+			if e.To != s.ID && present[e.To] {
+				depsOf[s.ID] = append(depsOf[s.ID], e.To)
+			}
+		}
+	}
+	// dependents[id] = planned spec ids waiting on id (deduplicated).
+	dependents := map[string][]string{}
+	for _, t := range targets {
+		for _, d := range depsOf[t.Spec] {
+			if !has(dependents[d], t.Spec) {
+				dependents[d] = append(dependents[d], t.Spec)
+			}
+		}
+	}
+	// Kahn: take the earliest target in the alphabetical order whose
+	// dependencies are already out.
+	// left[x] = how many of x's own dependencies are still to come.
+	left := map[string]int{}
+	taken := map[string]bool{}
+	for _, t := range targets {
+		left[t.Spec] = len(depsOf[t.Spec])
+	}
+	var out []Target
+	for len(out) < len(targets) {
+		// The ready target that unblocks the most goes first, so a broker and
+		// its publisher are not split by an unrelated service; a tie keeps the
+		// alphabetical order.
+		best := -1
+		for i, t := range targets {
+			if taken[t.Spec] || left[t.Spec] > 0 {
+				continue
+			}
+			if best < 0 || unblocks(dependents, t.Spec) > unblocks(dependents, targets[best].Spec) {
+				best = i
+			}
+		}
+		if best < 0 {
+			// Cycle: the rest keep their alphabetical order.
+			for _, t := range targets {
+				if !taken[t.Spec] {
+					taken[t.Spec] = true
+					out = append(out, t)
+				}
+			}
+			break
+		}
+		t := targets[best]
+		taken[t.Spec] = true
+		out = append(out, t)
+		for _, dep := range dependents[t.Spec] {
+			left[dep]--
+		}
+	}
+	return out
+}
+
+// unblocks counts the planned targets waiting on specID, directly or
+// through a chain of targets that only this one holds up.
+func unblocks(dependents map[string][]string, specID string) int {
+	seen := map[string]bool{specID: true}
+	var walk func(id string)
+	walk = func(id string) {
+		for _, d := range dependents[id] {
+			if !seen[d] {
+				seen[d] = true
+				walk(d)
+			}
+		}
+	}
+	walk(specID)
+	return len(seen) - 1
+}
+
 var cmdRef = regexp.MustCompile(`cmd/[A-Za-z0-9._-]+`)
 
 // dockerfileWatch returns the repo paths a compose service's image is built
@@ -504,6 +600,11 @@ func BuildPlan(in Input) Plan {
 		}
 		return out[i].Kind+out[i].Name < out[j].Kind+out[j].Name
 	})
+	// …then pull dependencies forward, keeping the order above within each
+	// dependency tier. The gated-last rule survives: a stable re-sort on
+	// Gate alone undoes nothing but pushing gated targets back down.
+	out = byDepRestart(out, p.in.Specs)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Gate != out[j].Gate && !out[i].Gate })
 
 	// binaries of specs that are neither manual nor never.
 	var bins []string

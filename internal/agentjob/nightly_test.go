@@ -14,6 +14,7 @@ func TestIngestNightlyTaggedIsParked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	now := time.Now().UTC()
 	plain := Spec{ID: "p1", Title: "plain", CreatedAt: now}
 	nightly := Spec{ID: "n1", Title: "nightly", Tags: []string{TagNightly}, CreatedAt: now}
@@ -52,6 +53,7 @@ func TestNextNeverReturnsParked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	now := time.Now().UTC()
 	if _, err := s.Ingest(Spec{ID: "n1", Title: "nightly", Tags: []string{TagNightly}, CreatedAt: now}); err != nil {
 		t.Fatal(err)
@@ -75,6 +77,7 @@ func TestParkedNightly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	now := time.Now().UTC()
 	if _, err := s.Ingest(Spec{ID: "n1", Title: "low", Tags: []string{TagNightly}, Priority: 1, CreatedAt: now}); err != nil {
 		t.Fatal(err)
@@ -117,6 +120,7 @@ func TestEnqueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	now := time.Now().UTC()
 	if _, err := s.Ingest(Spec{ID: "n1", Title: "nightly", Tags: []string{TagNightly}, CreatedAt: now}); err != nil {
 		t.Fatal(err)
@@ -150,6 +154,7 @@ func TestRefreshNightlyTagParks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	now := time.Now().UTC()
 	sp := Spec{ID: "n1", Title: "nightly", CreatedAt: now}
 	if _, err := s.Ingest(sp); err != nil {

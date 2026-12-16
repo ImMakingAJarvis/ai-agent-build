@@ -2,8 +2,11 @@ package dashboard
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -169,6 +172,86 @@ func TestResourcesResourcedDown(t *testing.T) {
 	if len(view.Machines[0].Buckets) != 0 {
 		t.Errorf("want 0 buckets with empty state, got %d", len(view.Machines[0].Buckets))
 	}
+}
+
+// TestResourcesHistoryTwoPoints (uix-10): a fake Prometheus answering with
+// two samples makes GET /api/resources/history return those two points;
+// total_mb comes from the fake resourced /state's gpu device.
+func TestResourcesHistoryTwoPoints(t *testing.T) {
+	prom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/query_range" {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if got := q.Get("query"); got != "nvidia_gpu_mem_used_mb" {
+			t.Errorf("query = %q, want nvidia_gpu_mem_used_mb", got)
+		}
+		if got := q.Get("step"); got != "60" {
+			t.Errorf("step = %q, want 60", got)
+		}
+		start, _ := parseUnix(q.Get("start"))
+		end, _ := parseUnix(q.Get("end"))
+		if end-start != 3600 {
+			t.Errorf("range = %d s, want 3600", end-start)
+		}
+		w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"gpu":"0"},"values":[["1734217200","22000.4"],["1734217260","22600"]]}]}}`))
+	}))
+	defer prom.Close()
+	res := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/state" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"devices":[{"name":"gpu","present":true,"vram_total_mb":24576},{"name":"cpu","ram_total_mb":131072}]}`))
+	}))
+	defer res.Close()
+
+	s := &Server{prometheusURL: prom.URL, resourcedURL: res.URL, httpClient: &http.Client{}}
+	rec := httptest.NewRecorder()
+	s.handleResourcesHistory(rec, httptest.NewRequest("GET", "/api/resources/history?device=gpu", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	var h ResourcesHistory
+	if err := json.Unmarshal(rec.Body.Bytes(), &h); err != nil {
+		t.Fatalf("decode body: %v (%s)", err, rec.Body.String())
+	}
+	if len(h.Points) != 2 {
+		t.Fatalf("points = %d, want 2 (%v)", len(h.Points), h.Points)
+	}
+	if h.Points[0][0] != 1734217200 || h.Points[0][1] != 22000 {
+		t.Errorf("point 0 = %v, want [1734217200 22000]", h.Points[0])
+	}
+	if h.Points[1][0] != 1734217260 || h.Points[1][1] != 22600 {
+		t.Errorf("point 1 = %v, want [1734217260 22600]", h.Points[1])
+	}
+	if h.TotalMB != 24576 {
+		t.Errorf("total_mb = %d, want 24576 (from /state)", h.TotalMB)
+	}
+}
+
+// TestResourcesHistoryPrometheusDown (uix-10): an unreachable Prometheus is
+// 502 with {"error":"prometheus down"}, not an empty 200.
+func TestResourcesHistoryPrometheusDown(t *testing.T) {
+	s := &Server{prometheusURL: "http://127.0.0.1:1", resourcedURL: "http://127.0.0.1:1", httpClient: &http.Client{}}
+	rec := httptest.NewRecorder()
+	s.handleResourcesHistory(rec, httptest.NewRequest("GET", "/api/resources/history?device=gpu", nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v (%s)", err, rec.Body.String())
+	}
+	if body["error"] != "prometheus down" {
+		t.Errorf("error = %q, want \"prometheus down\"", body["error"])
+	}
+}
+
+// parseUnix reads a unix-seconds query parameter for the range assertions.
+func parseUnix(s string) (int64, error) {
+	return strconv.ParseInt(s, 10, 64)
 }
 
 // TestResourcesNoModel: with no brain model the brain slice says just "Brain".

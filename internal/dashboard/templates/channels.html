@@ -1,0 +1,259 @@
+{{ define "channels.html" }}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS &middot; Channels</title>
+<style>
+  body { background:#0d1117; color:#c9d1d9; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; margin:0; }
+  .wrap { max-width:1100px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:1.4em; margin:0 0 4px; }
+  h2 { font-size:1.1em; margin:0 0 10px; }
+  .sub { color:#8b949e; font-size:.9em; margin:0 0 16px; }
+  a { color:#58a6ff; text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .section { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:16px; margin-bottom:16px; }
+  .section-title { font-size:1.05em; font-weight:600; margin-bottom:10px; }
+  .empty-state { color:#8b949e; }
+  table { border-collapse:collapse; width:100%; font-size:.9em; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid #30363d; vertical-align:top; }
+  th { color:#8b949e; font-weight:600; }
+  .banner { background:#1c2129; border:1px solid #d29922; color:#d29922; border-radius:8px; padding:10px 14px; margin-bottom:16px; font-size:.9em; }
+  .banner.bad { border-color:#f85149; color:#f85149; }
+  .pill { display:inline-block; background:#1c2129; border:1px solid #30363d; border-radius:10px; padding:1px 8px; font-size:.8em; color:#8b949e; margin:0 4px 4px 0; }
+  .pill.kind-question { color:#d29922; border-color:#d29922; }
+  .pill.kind-answer { color:#3fb950; border-color:#3fb950; }
+  .pill.kind-result { color:#58a6ff; border-color:#58a6ff; }
+  .pill.online { color:#3fb950; border-color:#3fb950; }
+  .post { padding:8px 0; border-bottom:1px solid #30363d; }
+  .post:last-child { border-bottom:none; }
+  .post .meta { color:#8b949e; font-size:.82em; margin-bottom:2px; }
+  .post .text { white-space:pre-wrap; }
+  .post .text .quote { color:#8b949e; }
+  form.composer { margin-top:12px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  form.composer textarea { flex:1 1 100%; min-height:52px; background:#0d1117; color:#c9d1d9; border:1px solid #30363d; border-radius:6px; padding:8px; font:inherit; }
+  form.composer select, form.composer input { background:#0d1117; color:#c9d1d9; border:1px solid #30363d; border-radius:6px; padding:6px 8px; font:inherit; }
+  form.composer button { background:#238636; color:#fff; border:none; border-radius:6px; padding:8px 14px; font:inherit; cursor:pointer; }
+  form.composer button:hover { background:#2ea043; }
+  .release { background:none; border:1px solid #f85149; color:#f85149; border-radius:6px; padding:2px 8px; font-size:.8em; cursor:pointer; }
+  .release:hover { background:#f85149; color:#0d1117; }
+  #form-msg { font-size:.85em; color:#8b949e; }
+</style>
+</head>
+<body data-ch="{{if .Selected.Channel}}{{.Selected.Channel}}{{end}}">
+{{template "topnav"}}
+<div class="wrap">
+  <h1>Channels</h1>
+  <p class="sub">The message board (plg-18): channels, posts, who is here and what each job claims. Times are the viewer's local timezone; posts poll every 3 s.</p>
+
+  {{if not .PluginEnabled}}
+  <div class="banner">The <strong>message-board</strong> plugin is off (<a href="/settings">/settings</a>) &mdash; the board shows history read-only; posting is disabled.</div>
+  {{end}}
+  {{if not .HasBoard}}
+  <div class="banner bad">Board unavailable: the dashboard has no Redis connection.</div>
+  {{end}}
+
+  <div class="section">
+    <div class="section-title">Channels</div>
+    <table id="ch-table">
+      <thead><tr><th>Channel</th><th>Last post</th><th>Members</th><th>Present</th><th>Claims</th></tr></thead>
+      <tbody>
+      {{if .Channels}}
+      {{range .Channels}}
+      <tr>
+        <td><a href="/channels?ch={{.Name}}">{{.Name}}</a></td>
+        <td><time data-at="{{.Last}}">{{.Last}}</time></td>
+        <td>{{.Members}}</td>
+        <td>{{.Present}}</td>
+        <td>{{.Claims}}</td>
+      </tr>
+      {{end}}
+      {{else}}
+      <tr><td colspan="5" class="empty-state">No channels yet &mdash; a job joins one when it posts.</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+
+  {{if .Selected.Channel}}
+  <div class="section" id="channel-section">
+    <div class="section-title">{{.Selected.Channel}} &mdash; present now:
+      {{if .Selected.Present}}
+        {{range .Selected.Present}}<span class="pill online">{{.}}</span>{{end}}
+      {{else}}<span class="empty-state">nobody</span>{{end}}
+    </div>
+
+    {{if .Selected.Claims}}
+    <table id="claims-table" style="margin-bottom:12px;">
+      <thead><tr><th>Path</th><th>Holder</th><th>Expires</th>{{if .IsOwner}}<th></th>{{end}}</tr></thead>
+      <tbody>
+      {{range .Selected.Claims}}
+      <tr>
+        <td>{{.Path}}</td>
+        <td>{{if .Job}}<a href="/jobs/{{.Job}}">{{.Job}}</a>{{else}}&mdash;{{end}}</td>
+        <td>{{if .Expires}}<time data-at="{{.Expires}}">{{.Expires}}</time>{{else}}&mdash;{{end}}</td>
+        {{if $.IsOwner}}<td><button class="release" data-job="{{.Job}}" data-path="{{.Path}}">release</button></td>{{end}}
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+    {{end}}
+
+    <div id="posts">
+      {{if .Selected.Posts}}
+      {{range .Selected.Posts}}
+      <div class="post" data-id="{{.ID}}">
+        <div class="meta">
+          <span class="pill kind-{{.Kind}}">{{.Kind}}</span>
+          <strong>{{.From}}</strong>
+          &middot; <time data-at="{{.TS}}">{{.TS}}</time>
+          {{if .JobLink}}&middot; <a href="{{.JobLink}}">job {{.Job}}</a>{{end}}
+          {{if .PlaneURL}}&middot; <a href="{{.PlaneURL}}" target="_blank" rel="noopener">{{.Path}}</a>{{end}}
+        </div>
+        <div class="text">{{.Text}}</div>
+      </div>
+      {{end}}
+      {{else}}
+      <p class="empty-state">No posts on this channel yet.</p>
+      {{end}}
+    </div>
+
+    {{if and .IsOwner .PluginEnabled}}
+    <form class="composer" id="composer">
+      <textarea id="post-text" placeholder="Post to {{.Selected.Channel}}&hellip;"></textarea>
+      <select id="post-kind">
+        <option value="post">post</option>
+        <option value="question">question</option>
+        <option value="answer">answer</option>
+        <option value="result">result</option>
+      </select>
+      <input id="post-to" placeholder="to (job / identity / all)">
+      <button type="submit">Publish</button>
+      <span id="form-msg"></span>
+    </form>
+    {{end}}
+  </div>
+  {{end}}
+</div>
+<script>
+(function () {
+  // Instants arrive in UTC; show them in the viewer's timezone (the
+  // dashboard's standing rule — never raw UTC).
+  function renderTimes(root) {
+    (root || document).querySelectorAll('time[data-at]').forEach(function (el) {
+      var d = new Date(el.getAttribute('data-at'));
+      if (!isNaN(d)) el.textContent = d.toLocaleString();
+    });
+  }
+  renderTimes(document);
+
+  var ch = document.body.getAttribute('data-ch');
+  var cursor = {{if .Selected.Cursor}} "{{.Selected.Cursor}}" {{else}} "" {{end}};
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function planeRef(s) { return /^[A-Z0-9]+-[0-9]+$/.test(s || ''); }
+
+  function postRow(p) {
+    var links = '';
+    if (p.job) links += ' &middot; <a href="/jobs/' + esc(p.job) + '">job ' + esc(p.job) + '</a>';
+    if (planeRef(p.path)) links += ' &middot; <a href="http://111.1.2.222:8088/jarvis/browse/' + esc(p.path) + '" target="_blank" rel="noopener">' + esc(p.path) + '</a>';
+    return '<div class="post" data-id="' + esc(p.id) + '">' +
+      '<div class="meta"><span class="pill kind-' + esc(p.kind) + '">' + esc(p.kind) + '</span> ' +
+      '<strong>' + esc(p.from) + '</strong> &middot; <time data-at="' + esc(p.ts) + '">' + esc(p.ts) + '</time>' + links + '</div>' +
+      '<div class="text">' + esc(p.text) + '</div></div>';
+  }
+
+  // Poll the selected channel with the after cursor: only new posts
+  // come back, and the cursor advances past them.
+  function pollPosts() {
+    if (!ch) return;
+    fetch('/api/channels/' + encodeURIComponent(ch) + '?after=' + encodeURIComponent(cursor))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d) return;
+        var box = document.getElementById('posts');
+        if (d.posts && d.posts.length) {
+          if (box.querySelector('.empty-state')) box.innerHTML = '';
+          d.posts.forEach(function (p) { box.insertAdjacentHTML('beforeend', postRow(p)); });
+          renderTimes(box);
+        }
+        if (d.cursor) cursor = d.cursor;
+      })
+      .catch(function () {});
+  }
+
+  // Refresh the channel list (presence and claim counts move too).
+  function pollChannels() {
+    fetch('/api/channels').then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d || !d.channels) return;
+        var body = document.querySelector('#ch-table tbody');
+        if (!d.channels.length) return;
+        body.innerHTML = d.channels.map(function (c) {
+          return '<tr><td><a href="/channels?ch=' + encodeURIComponent(c.name) + '">' + esc(c.name) + '</a></td>' +
+            '<td><time data-at="' + esc(c.last) + '">' + esc(c.last) + '</time></td>' +
+            '<td>' + c.members + '</td><td>' + c.present + '</td><td>' + c.claims + '</td></tr>';
+        }).join('');
+        renderTimes(body);
+      })
+      .catch(function () {});
+  }
+
+  setInterval(pollPosts, 3000);
+  setInterval(pollChannels, 15000);
+
+  // Owner composer: POST the post; the plugin appends it, so re-poll
+  // right after publishing to pick the new post up.
+  var form = document.getElementById('composer');
+  if (form) {
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var msg = document.getElementById('form-msg');
+      var text = document.getElementById('post-text').value.trim();
+      if (!text) return;
+      msg.textContent = 'publishing…';
+      fetch('/api/channels/' + encodeURIComponent(ch) + '/posts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: text,
+          kind: document.getElementById('post-kind').value,
+          to: document.getElementById('post-to').value.trim()
+        })
+      }).then(function (r) {
+        return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+      }).then(function (res) {
+        if (res.ok) {
+          document.getElementById('post-text').value = '';
+          msg.textContent = 'published';
+          cursor = '';            // the post is not ours to read yet; re-read from the start
+          pollPosts();
+        } else {
+          msg.textContent = 'error: ' + (res.d && res.d.error ? res.d.error : res.ok);
+        }
+      }).catch(function (e) { msg.textContent = 'error: ' + e; });
+    });
+  }
+
+  // Owner claim release: DELETE /api/claims, then refresh.
+  document.querySelectorAll('button.release').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var q = 'channel=' + encodeURIComponent(ch) + '&job=' + encodeURIComponent(b.getAttribute('data-job'));
+      fetch('/api/claims?' + q, { method: 'DELETE' })
+        .then(function (r) {
+          b.textContent = r.ok ? 'released' : 'failed';
+          pollPosts();
+        })
+        .catch(function () { b.textContent = 'failed'; });
+    });
+  });
+})();
+</script>
+</body>
+</html>
+{{ end }}

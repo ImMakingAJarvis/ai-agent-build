@@ -249,3 +249,64 @@ Findings (all in unmerged PRs; nothing fixed here):
 Cleanup: both jobs skipped, mode file removed (back to files default), jobsd
 stopped, `dispatch.pgqtest.*` queues deleted. The `pgq-live-*` ledger rows stay
 in the DB (purge is pgq-21, unmerged).
+
+## Live check — doorbell latency gate (live-dispatch-latency-gate, 2026-12-15)
+
+Gate for the dispatch path, run on the `pgqtest` pool only — no production
+pool, no round, no paid inference. Stack: `cmd/jobsd` + `next -wait` don't
+exist on main, so the stack was built from the pgq lineage tip `36d457a`
+(cards pgq-9…pgq-21; carries #643's fixes: the broker-down path polls the
+table and calls `pick()`, and a missing `dispatch.<pool>.<node>` queue is
+skipped, not fatal) — a branch-tip build, same precedent as pgq-20 above.
+Isolation: scratch `JARVIS_DATA_DIR=/tmp/pgq-gate-t61/data` (the real file
+store was never touched), backend `db` via env only, explicit `JARVIS_PG_DSN`
+/ `RABBITMQ_URL`, standalone jobsd on :9113 (`/metrics` served
+`jobsd_outbox_pending`). Jobs tagged `anywhere` so affinity is `any` and
+jobsd's relay declares exactly the queue the waiter consumes
+(`dispatch.pgqtest.any`); the waiter's `dispatch.pgqtest.HomeAI` subscription
+404s silently, as designed.
+
+Method: 20 iterations. Per iteration a waiter (`jarvis-jobs next -pool
+pgqtest -wait 60s`) is started and given 1.2 s to subscribe, then t0 is
+taken just before `jarvis-jobs add -driver pgqtest -tags anywhere` (the
+store write → `job_outbox` → relay → notify), and t1 is the instant the
+waiter's stdout line is read; it must print the id just added. Latency =
+t1 − t0. Percentiles by linear interpolation.
+
+| Measure | Result (n=20) |
+|---|---|
+| min | **32.1 ms** |
+| p50 (median) | **38.9 ms** |
+| p95 | **42.6 ms** |
+| max | **45.4 ms** |
+| mean | 38.1 ms |
+
+All 20 wakeups came through the doorbell (no poll fallback), every waiter
+exited 0 with clean stderr. The pgq-20 single measurement (~34 ms, needed a
+hand-declared queue) is confirmed and generalised: **dispatch-to-waiter is
+~30–45 ms end to end** when the broker is up.
+
+Broker-down fallback: with the waiter subscribed, `docker stop
+jarvis-rabbitmq`; the waiter warned once —
+`dispatch: broker unavailable (queue: dispatch link closed for
+dispatch.pgqtest.any: Exception (320) Reason: "CONNECTION_FORCED …
+'shutdown'"), polling every 30s` — then added `pgq-fallback-1` was picked up
+by the table poll in **28.5 s** (exit 0). The warning carries no credentials
+(no password, no `amqp://` URL in stderr — the error text quotes neither, and
+`infra.Redact` masks any URL that appears). Broker restored
+(`docker start`), verified via the mgmt API (`whoami` → jarvis, admin) and
+port 5672, and a post-restore doorbell job was dispatched normally.
+
+Cleanup: all 25 `pgq-*` jobs **purged** (`purge -force`, built from open PR
+#686 — purge is t53/pgq-21, not on main yet; it deleted each job's
+`jobs`/`job_files`/`job_runs`/`job_outbox` rows and appended a `purged`
+tombstone), `dispatch.pgqtest.*` queues deleted, jobsd stopped by PID, build
+worktree removed. `jarvis-jobs list running` is byte-identical before and
+after (this gate job is the only running job), and the real file store holds
+no `pgq-` entries. Nothing on brain, igpu or cloud was touched.
+
+Findings: none new — the two pgq-20 dispatch bugs (#643) are confirmed
+fixed on this stack (fallback picked the job up; the missing node queue did
+not blind the waiter), and doorbell latency is stable well under a second
+with the broker up. The pgq-20 note "ledger rows stay in the DB (purge
+unmerged)" is now moot: purge exists in #686 and removed these rows.

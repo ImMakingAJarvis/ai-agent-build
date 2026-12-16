@@ -28,6 +28,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/art"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/msgboard"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
@@ -261,9 +262,20 @@ type Server struct {
 	rabbitConn   *queue.Conn // persistent connection for peeking at pending jobs
 	rabbitMu     sync.Mutex  // guards rabbitConn (lazy reconnect replaces it)
 	authOn       bool        // DASHBOARD_AUTH=on — Discord OAuth login (mu-9)
-	kanban       *kanbanState
-	redis        *redis.Client // live job streams (nil = file-tail fallback)
-	plans        *plansState
+	// mcpTokens is the bearer token file POST /mcp authenticates against
+	// (jmc-5, card jmc-3's file). Re-read on mtime change; nil falls back
+	// to the default path so a dashboard built without the env var still
+	// works when the file is where jmc-3 puts it.
+	mcpTokens *tokenCache
+	mcpOnce   sync.Once
+	kanban    *kanbanState
+	redis     *redis.Client // live job streams (nil = file-tail fallback)
+	// Message board (channels.go, plg-18): the read model over Redis
+	// (nil = the board is unavailable, the endpoints answer 503) and the
+	// owner-post publisher stub the tests install.
+	board       *msgboard.Board
+	boardEvents boardEvents
+	plans       *plansState
 	// planEvents publishes a plan upload's events (pf-5). Nil = publish
 	// through RabbitMQ (serverEvents); the tests install a stub.
 	planEvents planEvents
@@ -275,12 +287,21 @@ type Server struct {
 	users        *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState
 	notes        *notesState
+	// transcriptRefs resolves jobs.transcript_ref for the job page
+	// (runner-transcript-ref). Nil = no JARVIS_PG_DSN: no transcript link.
+	transcriptRefs transcriptLooker
 
 	// Settings API (pf-1, plan-flow upgrades): the plan-flow defaults
 	// file (<dataDir>/settings.json) and the model registry PUT
 	// validates the submitted settings against ($DASHBOARD_MODELS_FILE).
 	settingsPath string
 	modelsPath   string
+	// Plugin host (plg-7): the base URL of plugind ($PLUGIND_URL; empty =
+	// not configured, every host call answers 502) and the publisher the
+	// config PUT announces through (nil = the broker path in plugins.go;
+	// tests install a stub).
+	plugindURL   string
+	pluginEvents pluginEvents
 	// usersPath (mu-8): the users store the /settings per-user section
 	// reads — $JARVIS_USERS_FILE, else <dataDir>/users.json.
 	usersPath string
@@ -299,9 +320,12 @@ type Server struct {
 	voiceChatURL   string
 	nvidiaURL      string
 	resourcedURL   string // measured-VRAM overlay (EVB-28)
-	swapLog        string
-	windowPath     string
-	httpClient     *http.Client
+	// prometheusURL (uix-10): the metrics store behind the /resources GPU
+	// sparkline — GET /api/resources/history range-queries it.
+	prometheusURL string
+	swapLog       string
+	windowPath    string
+	httpClient    *http.Client
 
 	// Pre-compiled templates (parsed once at startup).
 	tmpl *template.Template
@@ -361,6 +385,12 @@ func New() (*Server, error) {
 		modelsPath = "/home/agent/deploy/ai-agent-build/config/models.yaml"
 	}
 
+	// The plugin host (plg-7). No default on purpose: an unset
+	// PLUGIND_URL makes /api/plugins answer 502 rather than guess a
+	// host that may not exist; the compose service sets
+	// http://plugind:9120.
+	plugindURL := os.Getenv("PLUGIND_URL")
+
 	// The users store the /settings per-user section (mu-8) reads:
 	// $JARVIS_USERS_FILE, else the data dir's users.json.
 	usersPath := os.Getenv("JARVIS_USERS_FILE")
@@ -417,6 +447,14 @@ func New() (*Server, error) {
 	if resourcedURL == "" {
 		resourcedURL = "http://127.0.0.1:9104"
 	}
+	// The GPU history sparkline (uix-10) range-queries Prometheus. Inside
+	// the compose stack it is the `prometheus` service on :9090 (the default
+	// and what docker-compose.yml sets); elsewhere PROMETHEUS_URL points at
+	// it — a wrong URL just makes /api/resources/history answer 502.
+	prometheusURL := os.Getenv("PROMETHEUS_URL")
+	if prometheusURL == "" {
+		prometheusURL = "http://prometheus:9090"
+	}
 	stateDir := os.Getenv("JARVIS_STATE_DIR")
 	if stateDir == "" {
 		stateDir = filepath.Join(home, ".local", "state", "jarvis")
@@ -428,6 +466,13 @@ func New() (*Server, error) {
 	// agent output line). Unreachable or disabled leaves it nil and the
 	// live view falls back to tailing the transcript file.
 	redisClient := connectRedis()
+
+	// Message board read model (channels.go): the same Redis carries the
+	// board's streams, presence and claims; nil when Redis is off.
+	var boardStore *msgboard.Board
+	if redisClient != nil {
+		boardStore = msgboard.New(redisClient, historyDir)
+	}
 
 	// Pre-compile templates once at startup.
 	// One shared function map (joblog.go) so a template that parses the
@@ -449,13 +494,16 @@ func New() (*Server, error) {
 		tmpl:           tmpl,
 		kanban:         initKanban(historyDir),
 		redis:          redisClient,
+		board:          boardStore,
 		plans:          initPlans(historyDir),
 		secrets:        initSecrets(historyDir),
 		users:          initUsers(historyDir),
 		improvements:   initImprovements(historyDir),
 		notes:          initNotes(),
+		transcriptRefs: openTranscriptLooker(),
 		settingsPath:   filepath.Join(historyDir, "settings.json"),
 		modelsPath:     modelsPath,
+		plugindURL:     plugindURL,
 		usersPath:      usersPath,
 		engineURL:      engineURL,
 		engineAuthKey:  engineAuthKey,
@@ -464,11 +512,12 @@ func New() (*Server, error) {
 		voiceMoshiURL:  voiceMoshiURL,
 		voiceEngineURL: voiceEngineURL,
 		voiceChatURL:   voiceChatURL,
-		nvidiaURL:     nvidiaURL,
-		resourcedURL:  resourcedURL,
-		swapLog:       filepath.Join(stateDir, "swap.log"),
-		windowPath:    filepath.Join(stateDir, "swap-window.json"),
-		httpClient:    &http.Client{Timeout: probeTimeout},
+		nvidiaURL:      nvidiaURL,
+		resourcedURL:   resourcedURL,
+		prometheusURL:  prometheusURL,
+		swapLog:        filepath.Join(stateDir, "swap.log"),
+		windowPath:     filepath.Join(stateDir, "swap-window.json"),
+		httpClient:     &http.Client{Timeout: probeTimeout},
 	}
 	// The log serve path scrubs known secret values (redact.go); the
 	// secrets page refreshes it whenever the store changes.
@@ -626,6 +675,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/local-workers", s.handleLocalWorkers)
 	mux.HandleFunc("POST /api/local-workers", s.handleLocalWorkersPost)
 	mux.HandleFunc("GET /api/resources", s.handleResources)
+	// The GPU history behind the /resources sparkline (uix-10): a
+	// Prometheus range query, refreshed client-side every 60 s.
+	mux.HandleFunc("GET /api/resources/history", s.handleResourcesHistory)
 	mux.HandleFunc("GET /api/local-throughput", s.handleLocalThroughput)
 	mux.HandleFunc("GET /html/local-throughput", s.handleLocalThroughputHTML)
 	// Reorder and band-order act on the whole queue (they must account
@@ -637,6 +689,13 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/plans", func(w http.ResponseWriter, r *http.Request) { s.plans.handlePlanUpload(s, w, r) })
 	mux.HandleFunc("GET /api/plans", func(w http.ResponseWriter, r *http.Request) { s.plans.handlePlanList(s, w, r) })
 	mux.HandleFunc("GET /html/plans-section", func(w http.ResponseWriter, r *http.Request) { s.plans.handlePlanListHTML(s, w, r) })
+	// Message board (plg-18): the /channels human panel. Reads are for
+	// any logged-in viewer; posting and releasing claims are owner-only.
+	mux.HandleFunc("GET /channels", s.handleChannelsPage)
+	mux.HandleFunc("GET /api/channels", s.handleChannelsList)
+	mux.HandleFunc("GET /api/channels/{ch}", s.handleChannelDetail)
+	mux.Handle("POST /api/channels/{ch}/posts", s.requireOwner(s.handleChannelPost))
+	mux.Handle("DELETE /api/claims", s.requireOwner(s.handleClaimRelease))
 	mux.HandleFunc("GET /logs", s.handleLogsPage)
 	mux.HandleFunc("GET /benchmarks", s.handleMoeBenchPage)
 	mux.HandleFunc("GET /map", s.handleMapPage)
@@ -697,6 +756,12 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/kanban/models", s.kanban.apiListModels)
 	mux.HandleFunc("GET /api/nobrakes/audit", s.handleNobrakesAudit)
 
+	// Job operations audit (jmc-7): what the MCP write tools and the
+	// jarvis-jobs CLI attempted, who attempted it and whether jobops said
+	// yes. Owner only — it is a record of other people's calls, and the
+	// /settings "Job changes" card reads it.
+	mux.Handle("GET /api/jobops/audit", s.requireOwner(s.handleJobopsAudit))
+
 	// Plan-flow defaults (pf-1): GET returns <dataDir>/settings.json
 	// (the package defaults when the file is missing), PUT validates
 	// the body against the model registry, saves and returns it.
@@ -709,6 +774,11 @@ func (s *Server) routes() http.Handler {
 	// The settings page (pf-2): the plan-flow defaults form, whose Save
 	// posts to PUT /api/settings above.
 	mux.Handle("GET /settings", s.requireOwner(s.handleSettingsPage))
+	// Plugin host (plg-7): the manifests+status passthrough and one
+	// plugin's switch/values PUT (the /settings Plugins section saves
+	// through it, not through the whole-form PUT above).
+	mux.Handle("GET /api/plugins", s.requireOwner(s.handlePluginsProxy))
+	mux.Handle("PUT /api/settings/plugins/{id}", s.requireOwner(s.handlePluginConfigPut))
 
 	// Photo pipeline for the gallery page (the art service's page, on its
 	// own origin): expand a basic prompt with the thinking mind, and queue
@@ -750,6 +820,15 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	// The main settings form never sends "plugins" (the per-plugin
+	// switches are edited on their own page), so without this the save
+	// would wipe the stored plugin config. Carry the stored map into the
+	// decoded document; a body that does include "plugins" wins.
+	if st.Plugins == nil {
+		if stored, err := settings.Load(s.settingsPath); err == nil {
+			st.Plugins = stored.Plugins
+		}
+	}
 	reg, regErr := registry.Load(s.modelsPath)
 	if regErr != nil {
 		http.Error(w, "model registry unavailable: "+regErr.Error(), http.StatusInternalServerError)
@@ -788,7 +867,24 @@ func (s *Server) authStartupNote() string {
 // it injects the default owner (the LAN bypass of docs/multi-user.md §7)
 // and nothing else changes.
 func (s *Server) handler() http.Handler {
-	return s.requireLogin(s.routes())
+	mux := http.NewServeMux()
+	// POST /mcp is registered outside requireLogin on purpose: an MCP
+	// client is a program with no Discord session and no cookies, so the
+	// session gate would only ever redirect it. The route carries its own
+	// bearer check (requireMcpToken) instead.
+	mux.Handle("POST /mcp", s.requireMcpToken(s.mcpServer()))
+	mux.Handle("/", s.requireLogin(s.routes()))
+	return mux
+}
+
+// mcpTokenCache returns the token file cache, built on first use.
+func (s *Server) mcpTokenCache() *tokenCache {
+	s.mcpOnce.Do(func() {
+		if s.mcpTokens == nil {
+			s.mcpTokens = newTokenCache(mcpTokenPath())
+		}
+	})
+	return s.mcpTokens
 }
 
 // handleHealthz reports liveness without credentials (see basicAuth). It

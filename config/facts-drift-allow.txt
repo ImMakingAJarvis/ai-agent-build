@@ -40,6 +40,7 @@ docs/context-window.md:executor.local
 docs/context-window.md:planner.default
 docs/engine-choice.md:brain.model
 docs/engine-choice.md:executor.local
+docs/jobs-mcp.md:users
 docs/engine-choice.md:planner.default
 docs/jobs/j1-jobs-database.md:users
 docs/local-brain.md:brain.model
@@ -77,6 +78,8 @@ internal/chat/reply_test.go:users
 internal/chat/worker_reply_test.go:users
 internal/dashboard/auth.go:users
 internal/dashboard/auth_test.go:users
+internal/dashboard/channels.go:users
+internal/dashboard/channels_test.go:users
 internal/dashboard/dashboard.go:users
 internal/dashboard/enginelogs_test.go:brain.model
 internal/dashboard/enginelogs_test.go:executor.local
@@ -85,6 +88,8 @@ internal/dashboard/improvements.go:users
 internal/dashboard/improvements_test.go:users
 internal/dashboard/kanban.go:users
 internal/dashboard/kanban_test.go:users
+internal/dashboard/mcp_test.go:users
+internal/dashboard/mcp_write_test.go:users
 internal/dashboard/owner_test.go:users
 internal/dashboard/resources_test.go:users
 internal/dashboard/scope.go:users
@@ -120,6 +125,7 @@ internal/planeassign/planeassign_test.go:brain.model
 internal/planeassign/planeassign_test.go:executor.local
 internal/planeassign/planeassign_test.go:planner.default
 internal/planeassign/planeassign_test.go:users
+internal/plugins/reviewbot/fix_test.go:users
 internal/plane/plane_test.go:retired:qwen3.8-27b
 internal/planworker/card_test.go:retired:qwen3.8-27b
 internal/planworker/deliver_test.go:retired:qwen3.8-27b

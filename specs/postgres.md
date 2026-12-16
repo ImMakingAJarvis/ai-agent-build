@@ -106,6 +106,14 @@ plan-jobs-db epic (pgq-2); the nightly backup and monthly restore drill
 - **Roles** — LOGIN: `jarvis_owner` (database owner), `jarvis_app`,
   `nathan`, `jarvis_reader`; NOLOGIN groups: `jarvis_read`, `jarvis_worker`
   (`jarvis_read` granted to nathan and jarvis_reader).
+- **Node roles** — remote capworker nodes use `node_<name>` roles (LOGIN,
+  member of `jarvis_worker`). The password is stored as secret
+  `postgres-node-<name>` (the same jarvis-secrets store). These roles are
+  created and revoked **only** by `scripts/jarvis-node add|revoke` — no
+  manual `CREATE ROLE` / `DROP ROLE`. A `node_` role can connect with TLS
+  `verify-full`, has read/write access to the job queue tables (via
+  `jarvis_worker` group membership), but cannot alter schema or read
+  secrets.
 
 ## Data
 
