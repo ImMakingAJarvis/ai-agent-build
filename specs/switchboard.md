@@ -11,6 +11,8 @@ ports: ["9103 metrics (compose network)"]
 health: http://switchboard:9103/metrics
 docs: [docs/event-driven.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "peeks every listened queue"
   - to: jarvis-jobs
@@ -19,6 +21,8 @@ depends_on:
     why: "notify listeners"
   - to: plane-bridge
     why: "yield/wake comments on board-mapped jobs, queued in the board outbox (ELR-69) that the bridge delivers"
+  - to: postgres
+    why: "persists durable listener records and results to the shared Postgres DB"
 ---
 
 ## Purpose

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/url"
 	"os"
@@ -35,6 +36,28 @@ const dbUsage = `usage: jarvis-jobs db <subcommand>
   migrate   apply every pending migration to the job store (as the owner)
   status    server version, schema version, row counts, backend mode,
             pending outbox rows and the tail of jobdb-errors.log
+  mode      print the store's backend mode, or set it:
+            jarvis-jobs db mode            print (files by default)
+            jarvis-jobs db mode dual       files stay the truth, every
+                                           write mirrors into Postgres
+            jarvis-jobs db mode files      stop mirroring
+            jarvis-jobs db mode db|dbonly the database is the source of
+                                           truth (pgq-26 serves both)
+  backfill copy the file store into Postgres (jobs, synthetic events,
+            coordination files, settings, jobs.jsonl history); never
+            overwrites a row — safe to run twice
+            jarvis-jobs db backfill [-dry-run]
+  verify   compare the files and the jobs table, document by document;
+            prints missing|differs|extra <id> <fields>, exits 1 if
+            anything differs
+            jarvis-jobs db verify [-fix] [-limit N]
+            (-fix repairs from the files in files/dual, from the row
+             in db/dbonly)
+  export   write every row back out to disk (job.json, state.json,
+            job_files) — the rollback path out of dbonly
+            jarvis-jobs db export [-dir D]   (default: the live store)
+  claim-as claim a ready job in the database AS a named worker (pgq-14):
+            jarvis-jobs db claim-as <worker> <id>
 `
 
 // dbCmd dispatches "jarvis-jobs db ...". It returns an exit code instead
@@ -49,6 +72,16 @@ func dbCmd(args []string) int {
 		return dbMigrate()
 	case "status":
 		return dbStatus()
+	case "mode":
+		return dbMode(args[1:])
+	case "backfill":
+		return dbBackfill(args[1:])
+	case "verify":
+		return dbVerify(args[1:])
+	case "export":
+		return dbExport(args[1:])
+	case "claim-as":
+		return dbClaimAs(args[1:])
 	case "help", "-h", "--help":
 		fmt.Print(dbUsage)
 		return 0
@@ -56,6 +89,65 @@ func dbCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "jarvis-jobs db: unknown subcommand %q\n\n%s", sub, dbUsage)
 		return 2
 	}
+}
+
+// dbMode is "jarvis-jobs db mode [files|dual|db|dbonly]": with no argument it prints
+// the current mode; with one it sets it (agentjob.Store.SetMode, through
+// the settings seam — a dual-mode store mirrors the setting too) and tells
+// the owner what the change needs to take effect.
+func dbMode(args []string) int {
+	cur := jobsBackend()
+	if len(args) == 0 {
+		fmt.Println(cur)
+		return 0
+	}
+	if len(args) > 1 {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs db mode: expected at most one mode, got %d arguments\n\n%s", len(args), dbUsage)
+		return 2
+	}
+	want := agentjob.Mode(strings.TrimSpace(strings.ToLower(args[0])))
+	switch want {
+	case agentjob.ModeFiles, agentjob.ModeDual, agentjob.ModeDB, agentjob.ModeDBOnly:
+	default:
+		fmt.Fprintf(os.Stderr, "jarvis-jobs db mode: unknown mode %q (files|dual|db|dbonly)\n", args[0])
+		return 2
+	}
+	if string(want) == cur {
+		fmt.Printf("backend mode is already %s — nothing to do\n", cur)
+		return 0
+	}
+	s, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		die("%v", err)
+	}
+	if err := s.SetMode(want); err != nil {
+		die("%v", err)
+	}
+	fmt.Printf("backend mode %s -> %s\n", cur, want)
+	fmt.Println("now run: scripts/jarvis-infra-restart postgres")
+	return 0
+}
+
+// dbClaimAs is "jarvis-jobs db claim-as <worker> <id>" (card pgq-14): the
+// database-side claim — a ready job is claimed in Postgres AS <worker> (a
+// named stand-in worker), taking a lease. No-op guard: it errors unless the
+// store reads the database.
+func dbClaimAs(args []string) int {
+	if len(args) != 2 || args[0] == "" || args[1] == "" {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs db claim-as: expected <worker> <id>\n\n%s", dbUsage)
+		return 2
+	}
+	s, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		die("%v", err)
+	}
+	defer s.Close()
+	j, err := s.ClaimAs(args[0], args[1])
+	if err != nil {
+		die("%v", err)
+	}
+	fmt.Printf("claimed %s as %s\n", j.ID, args[0])
+	return 0
 }
 
 func dbMigrate() int {
@@ -320,4 +412,113 @@ func dsnParam(dsn, name string) string {
 		return ""
 	}
 	return m[1]
+}
+
+// openStoreForDB opens the file store (for its documents and its lazy
+// Postgres pool — s.db() reads JARVIS_PG_DSN, else the infra settings) for
+// the backfill/verify/export subcommands. The pool is released by Close.
+func openStoreForDB() (*agentjob.Store, int) {
+	s, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		die("%v", err)
+	}
+	return s, 0
+}
+
+// dbBackfill is "jarvis-jobs db backfill [-dry-run]" (card pgq-10): copy
+// the file store into Postgres without ever overwriting a row. It prints
+// what a pass found — jobs inserted/existing/bad and runs inserted/
+// existing, plus the events, files and settings that follow.
+func dbBackfill(args []string) int {
+	fs := flag.NewFlagSet("db backfill", flag.ContinueOnError)
+	dry := fs.Bool("dry-run", false, "count what a real pass would write; write nothing")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	s, _ := openStoreForDB()
+	rep, err := s.Backfill(context.Background(), *dry)
+	if err != nil {
+		die("%v", err)
+	}
+	if *dry {
+		fmt.Println("(dry run — nothing written)")
+	}
+	fmt.Printf("jobs      inserted %d  existing %d  bad %d\n",
+		rep.JobsInserted, rep.JobsExisting, rep.JobsBad)
+	fmt.Printf("events    inserted %d\n", rep.EventsInserted)
+	fmt.Printf("files     inserted %d\n", rep.FilesInserted)
+	fmt.Printf("settings  inserted %d  existing %d\n",
+		rep.SettingsInserted, rep.SettingsExisting)
+	fmt.Printf("runs      inserted %d  existing %d\n",
+		rep.RunsInserted, rep.RunsExisting)
+	return 0
+}
+
+// dbVerify is "jarvis-jobs db verify [-fix] [-limit N]" (card pgq-10):
+// compare both sides document by document, print missing|differs|extra
+// <id> <fields>, exit 1 if anything differs. -fix repairs from the side
+// the mode calls the truth, then re-verifies: the exit code reports the
+// final state.
+func dbVerify(args []string) int {
+	fs := flag.NewFlagSet("db verify", flag.ContinueOnError)
+	fix := fs.Bool("fix", false, "repair from the files (files/dual) or from the row (db/dbonly)")
+	limit := fs.Int("limit", 0, "examine at most N ids (0 = all)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	s, _ := openStoreForDB()
+	ctx := context.Background()
+	rep, err := s.Verify(ctx, agentjob.VerifyOptions{Limit: *limit, Fix: *fix})
+	if err != nil {
+		die("%v", err)
+	}
+	printVerifyReport(rep)
+	if *fix {
+		if rep.Fixed > 0 {
+			fmt.Printf("fixed %d — re-verifying\n", rep.Fixed)
+			after, err := s.Verify(ctx, agentjob.VerifyOptions{Limit: *limit})
+			if err != nil {
+				die("%v", err)
+			}
+			printVerifyReport(after)
+			rep = after
+		}
+	}
+	if !rep.Clean() {
+		return 1
+	}
+	fmt.Printf("verify: clean (%d ids examined)\n", rep.Checked)
+	return 0
+}
+
+// printVerifyReport prints one finding per line, in the card's shape:
+// missing <id>, differs <id> <fields...>, extra <id>.
+func printVerifyReport(rep agentjob.VerifyReport) {
+	for _, id := range rep.Missing {
+		fmt.Printf("missing %s\n", id)
+	}
+	for _, d := range rep.Differs {
+		fmt.Printf("differs %s %s\n", d.ID, strings.Join(d.Fields, " "))
+	}
+	for _, id := range rep.Extra {
+		fmt.Printf("extra %s\n", id)
+	}
+}
+
+// dbExport is "jarvis-jobs db export [-dir D]" (card pgq-10): write every
+// row back out to disk — the rollback path out of dbonly. Without -dir it
+// exports into the live store.
+func dbExport(args []string) int {
+	fs := flag.NewFlagSet("db export", flag.ContinueOnError)
+	dir := fs.String("dir", "", "write into this directory instead of the live store")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	s, _ := openStoreForDB()
+	rep, err := s.Export(context.Background(), *dir)
+	if err != nil {
+		die("%v", err)
+	}
+	fmt.Printf("exported %d jobs (%d files) into %s\n", rep.Jobs, rep.Files, rep.Dir)
+	return 0
 }

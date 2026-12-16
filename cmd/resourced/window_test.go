@@ -39,6 +39,7 @@ type fakeSwap struct {
 	lastClose             string
 	lastOpenGame          string
 	lastOpenVoice         string
+	lastOpenVoiceEngine   string        // --voice-engine the call asked for ("" = default)
 	lastOpenVoiceMaintain time.Duration // the maintain window jarvis-swap was asked to arm (vc-3)
 	failOpen              error
 	failClose             error
@@ -91,10 +92,11 @@ func (f *fakeSwap) OpenGame(ctx context.Context, reason string) error {
 	return nil
 }
 
-func (f *fakeSwap) OpenVoice(ctx context.Context, reason string, maintain time.Duration) error {
+func (f *fakeSwap) OpenVoice(ctx context.Context, reason, engine string, maintain time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.openVoiceCalls++
+	f.lastOpenVoiceEngine = engine
 	if f.openVoiceGuard != nil && f.openVoiceGuard() {
 		return errors.New("a local round is in flight")
 	}
@@ -1618,5 +1620,41 @@ func TestStateCapDepths(t *testing.T) {
 	}
 	if got := depths["audio.transcribe"]; got != float64(0) {
 		t.Fatalf("audio.transcribe depth = %v, want 0 (present, empty)", got)
+	}
+}
+
+// TestAcquireForVoiceEngine: the call's engine reaches jarvis-swap as
+// --voice-engine (the LiveKit page asks for "brain" so engine-voice, not
+// Moshi, serves its agent); AcquireForVoice passes none (the default).
+func TestAcquireForVoiceEngine(t *testing.T) {
+	ctx := context.Background()
+
+	swap := &fakeSwap{}
+	wc := newTestWindowController(t, swap, &world{}, &fakePub{})
+	if err := wc.AcquireForVoiceEngine(ctx, "livekit call", "nathan", 0, "brain"); err != nil {
+		t.Fatalf("AcquireForVoiceEngine: %v", err)
+	}
+	if swap.lastOpenVoiceEngine != "brain" {
+		t.Fatalf("engine = %q, want brain", swap.lastOpenVoiceEngine)
+	}
+
+	swap2 := &fakeSwap{}
+	wc2 := newTestWindowController(t, swap2, &world{}, &fakePub{})
+	if err := wc2.AcquireForVoice(ctx, "voice call session", "nathan", 0); err != nil {
+		t.Fatalf("AcquireForVoice: %v", err)
+	}
+	if swap2.lastOpenVoiceEngine != "" {
+		t.Fatalf("engine = %q, want empty (jarvis-swap default)", swap2.lastOpenVoiceEngine)
+	}
+}
+
+func TestVoiceOutArgs(t *testing.T) {
+	got := strings.Join(voiceOutArgs("call", "brain", 90*time.Minute), " ")
+	if want := "out --voice --reason call --maintain 90m --voice-engine brain --force"; got != want {
+		t.Fatalf("args = %q, want %q", got, want)
+	}
+	got = strings.Join(voiceOutArgs("call", "", 90*time.Minute), " ")
+	if want := "out --voice --reason call --maintain 90m --force"; got != want {
+		t.Fatalf("args = %q, want %q", got, want)
 	}
 }
