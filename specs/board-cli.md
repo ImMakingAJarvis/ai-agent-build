@@ -24,9 +24,18 @@ depends_on:
 - Plane is a view and assignment UI, not the source of truth (ELR-69,
   2026-11-30): `comment`, `state` and `done` make no Plane call. They
   append the write to the board outbox (one JSON file per write, renamed
-  into place atomically), print `<REF> … queued (<id>) <link>` and exit 0.
-  plane-bridge's syncer delivers it. `--sync` (or `JARVIS_BOARD_SYNC=1`)
-  keeps the old blocking call for a caller that needs Plane's answer.
+  into place atomically), print `<REF> … queued <link>` — `state`/`done`
+  add the outbox id, `comment` does not, since it queues through
+  `internal/boardout` — and exit 0. plane-bridge's syncer delivers it.
+  `--sync` (or `JARVIS_BOARD_SYNC=1`) keeps the old blocking call for a
+  caller that needs Plane's answer.
+- `internal/boardout` is the one writer of a comment write:
+  `boardout.Comment(ref, text, model)` builds the `OpComment` write
+  (model-prefixed HTML, `source: jarvis-board`, project from `--project` /
+  `$PLANE_PROJECT` / `AAB`) and appends it to the outbox. The `comment`
+  subcommand and the MCP `board_comment` tool both call it, so a comment
+  queued from a round and one from the CLI cannot drift in shape.
+  `state`/`done` still build their writes in the CLI (`buildWrites`).
 - `jarvis-board outbox` lists pending and dead-lettered writes with their
   last error; `jarvis-board outbox requeue` moves the dead ones back to
   pending; `jarvis-board outbox drain` runs one delivery pass from the
@@ -55,6 +64,8 @@ depends_on:
   `tmp/` under `$JARVIS_BOARD_OUTBOX` or `$JARVIS_DATA_DIR/board-outbox`
   (default `~/.local/share/jarvis/board-outbox`; jarvis-loopd and
   switchboard mount that tree at the same path).
+- Comment writer (`internal/boardout`): `Comment(ref, text, model)` and
+  `CommentHTML(model, msg)`; no ports, no Plane call.
 - Plane API v1 (`X-Api-Key`) and session API (pages, webhooks).
 - Kanban file store `~/.local/share/jarvis/kanban/`.
 

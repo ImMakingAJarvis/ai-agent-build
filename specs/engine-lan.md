@@ -54,7 +54,11 @@ Hermes on the Mac was the first ask (job chat-1797065343-2a2c,
   (single-model gateway). The model's hidden reasoning streams as
   `delta.reasoning_content` upstream and is NOT surfaced in the ollama
   translation (content only) — a small `num_predict` budget can be
-  consumed entirely by reasoning, leaving empty content.
+  consumed entirely by reasoning, leaving empty content. **Vision**: when
+  the engine's `/health` reports `images:true`, Ollama `images` arrays
+  (base64 or data URLs) are translated to OpenAI multimodal `image_url`
+  content parts and forwarded; when `images:false` or absent, image
+  requests are rejected with 400.
 - `POST /api/embed`, `/api/embeddings` — 501 (the engine serves no
   embeddings). `/api/pull|push|copy|delete` — 404 (no model management).
 - `GET /` — small JSON index.
@@ -125,5 +129,9 @@ the running stack's project name (`docker compose -p ai-agent-build up
 - **Key file missing/moved:** gateway logs at startup and continues;
   `/v1/*` gets the engine's 401, `/api/tags` 502s. Fix the mount or
   `/var/lib/jarvis/engine/strata-api-key`.
-- **Vision requests** (`images` in chat/generate) get a clean 400 — the
-  engine runs `VISION=off`. Embeddings get 501.
+- **Vision requests** (`images` in chat/generate) are gated on the
+  engine's `/health` `images` flag: when `true`, images are translated to
+  OpenAI multimodal `image_url` parts and forwarded; when `false` or
+  absent, requests are rejected with 400. The gateway caches the health
+  result for 5 minutes, so a vision request may see a stale flag for up
+  to that long after the engine restarts. Embeddings get 501.

@@ -114,7 +114,11 @@ submit() { # submit <id>
     -tags bench -source bench -class build -priority 50 -instructions "$instr" >/dev/null
 }
 
-jstatus() { "$JJ" show "$(jid "$1")" 2>/dev/null | awk '/^status:/ {print $2; exit}'; }
+# The status goes through the documented JSON contract (card
+# jobs-show-list-json): show -json prints one object with a top-level
+# .status. A job the store does not know (or a CLI without -json) yields
+# empty — wait_job then runs out its BENCH_TIMEOUT, as before; never fatal.
+jstatus() { "$JJ" show -json "$(jid "$1")" 2>/dev/null | jq -r '.status // empty'; }
 finished() { case $1 in done | failed | parked | skipped) return 0 ;; *) return 1 ;; esac; }
 
 wait_job() { # wait_job <id>  (records .end and .status)

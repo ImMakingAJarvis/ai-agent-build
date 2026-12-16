@@ -6,7 +6,7 @@ group: brain
 kind: container
 status: active
 compose: [engine]
-binaries: [scripts/engine_cutover, scripts/install_engine.sh]
+binaries: [scripts/engine_cutover, scripts/engine_ctx_bump, scripts/install_engine.sh]
 ports: ["11434 (127.0.0.1; container jarvis-engine, internal port 8080)"]
 health: http://jarvis-engine:8080/health
 docs: [docs/local-brain.md, docs/worker-moe-incident-2026-11-04.md, docs/brain-swap.md, docs/engine-choice.md]
@@ -122,6 +122,20 @@ swap PR is merged, formalize it between rounds with
 `docker rm -f jarvis-engine && docker compose up -d engine` (same image
 and env). Rollback by hand: `docker rm -f jarvis-engine` and start the
 old spec (the cutover's `start_old_engine` is the reference).
+
+The sibling watcher `scripts/engine_ctx_bump [JOB_ID] [NEW_CONTEXT]`
+(changes only the brain's `CONTEXT` env — default target 256k — removing
+and re-creating the container; ~15 s of downtime while Strata loads) runs
+the same gates as the cutover — the launching round over, the brain idle,
+no swap window open — minus the model swap, verifies the new context live
+and rolls back to the previous `CONTEXT` on any failure. Log:
+`/var/lib/jarvis/engine-ctx.log`, exit 0 only when the new context is
+serving and verified. Its round-status gate reads
+`jarvis-jobs show -json <JOB_ID> | jq -r .status` instead of scraping the
+job folder's `state.json` (card pgq-21 read seam), so it works in every
+job-store backend mode; a job the store does not know reads as `missing`,
+which is not `running` — gate 1 passes, as it always did for an
+unreadable state file.
 
 ## Verify live
 

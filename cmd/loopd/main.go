@@ -115,6 +115,16 @@ type deps struct {
 	// slots is the slot manager (card ELR-125): its Warm map feeds the
 	// overview's slots.
 	slots *slot.Manager
+	// claimGate is the doorbell claim gate (card loopd-doorbell-claim):
+	// the scheduler's idle sleep also wakes on its WaitCh, so a
+	// dispatch doorbell shortens the wait for the next claim. newDeps
+	// always sets it (listener-less without a broker); tests that build
+	// deps directly leave it nil.
+	claimGate *loop.ClaimGate
+	// taskDone marks the claim state's "a task loopd is running just
+	// ended" trigger (card loopd-doorbell-claim) — the runner's OnDone
+	// calls it. nil means no signal (tests).
+	taskDone func()
 	// reviewEngine and reviewSlots are the review backend newDeps built
 	// (card L1.8): the engine and slot manager for the cfg.Engines entry
 	// cfg.ReviewModel names. Both nil when ReviewModel is empty — review
@@ -335,6 +345,45 @@ func buildRunner(reg *ops.Registry, cfg config.Config) (*ops.Runner, *lease.Ledg
 	return runner, nil, nil
 }
 
+// claimGateState joins the three claim triggers of card
+// loopd-doorbell-claim into the ClaimAllowed hook loop.Deps carries:
+// loopd claims a task only when (1) a dispatch doorbell raised the
+// gate's claimWanted flag, (2) the loop_claim_poll timeout has expired
+// since the last allowed claim, or (3) a task loopd is running just
+// ended. allow() consumes whichever trigger fired and restarts the poll
+// clock; taskDone() is the OnDone feed's signal. poll 0 claims on every
+// step (the pre-gate behaviour).
+type claimGateState struct {
+	mu       sync.Mutex
+	gate     *loop.ClaimGate
+	poll     time.Duration
+	last     time.Time
+	finished bool
+}
+
+func (s *claimGateState) allow() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gate.Wanted() || s.finished {
+		s.last = time.Now()
+		s.finished = false
+		return true
+	}
+	if time.Since(s.last) >= s.poll {
+		s.last = time.Now()
+		return true
+	}
+	return false
+}
+
+// taskDone records that a task loopd is running just ended, so the next
+// claim decision does not wait for the poll timeout.
+func (s *claimGateState) taskDone() {
+	s.mu.Lock()
+	s.finished = true
+	s.mu.Unlock()
+}
+
 // newDeps builds the runtime pieces run drives: the store, the engine,
 // the slot manager, the tool registry, the op runner, the broker and the
 // drainer, the redactor, and the loop with its private metrics.
@@ -546,6 +595,24 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	} else {
 		conn = c
 	}
+
+	// The claim gate (card loopd-doorbell-claim): the pool's dispatch
+	// doorbells — dispatch.<pool>.any and dispatch.<pool>.<node> — wake
+	// the scheduler's claims; loop_claim_poll is the fallback. Without a
+	// broker the gate is listener-less and the claim rule degrades to
+	// the poll timeout. LOOPD_POOL names the worker class (default
+	// "loop"); LOOPD_NODE names this daemon (default the hostname).
+	pool := os.Getenv("LOOPD_POOL")
+	if pool == "" {
+		pool = "loop"
+	}
+	node := os.Getenv("LOOPD_NODE")
+	if node == "" {
+		node, _ = os.Hostname()
+	}
+	claimGate := loop.NewClaimGate(processCtx, pool, node, conn)
+	claimState := &claimGateState{gate: claimGate, poll: cfg.LoopClaimPoll, last: time.Now()}
+	log.Printf("loopd: claim gate on (pool %q, node %q, poll %v)", pool, node, cfg.LoopClaimPoll)
 
 	// The durable event publisher (card m9-2a): every loop event that
 	// goes to the SSE broker also lands on the durable loop.events
@@ -816,6 +883,10 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		// broker was unreachable at start (card m6-4d), in which case a
 		// capability op fails with EnsureCapConsumer's clear error.
 		Conn: conn,
+		// ClaimAllowed is the claim gate (card loopd-doorbell-claim):
+		// Step claims only on a doorbell, the loop_claim_poll timeout or
+		// a finished task — the three triggers claimGateState joins.
+		ClaimAllowed: claimState.allow,
 		// Publish is the loop's event fan-out (card m9-2a): the SSE
 		// broker always, the durable loop.events queue when it is on.
 		// (The deps value is not built yet — the loop is — so the closure
@@ -909,6 +980,8 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		metrics:        metrics,
 		ownerDiscord:   cfg.OwnerDiscordID,
 		slots:          mgr,
+		claimGate:      claimGate,
+		taskDone:       claimState.taskDone,
 		reviewEngine:   reviewEng,
 		reviewSlots:    reviewSlots,
 		fixMemory:      fixMem,
@@ -1008,6 +1081,12 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 		d.publishEvent(queue.EvOpDone, jobID, opID, map[string]string{"status": res.Status})
 		if err := l.HandleOpDone(jobID, opID, res); err != nil {
 			log.Printf("loopd: HandleOpDone(%s, %s): %v", jobID, opID, err)
+		}
+		// A task loopd is running just ended (card loopd-doorbell-
+		// claim): the claim gate's finished-task trigger fires, so the
+		// next claim decision does not wait for the poll timeout.
+		if d.taskDone != nil {
+			d.taskDone()
 		}
 	}
 	// The stall rule (card m8-5a) is config-driven: timeouts.stall_minutes
@@ -1111,9 +1190,19 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 			if s < pollFloor {
 				s = pollFloor
 			}
+			// The claim gate's wake (card loopd-doorbell-claim): a
+			// dispatch doorbell arriving during the sleep ends it, so
+			// the claim happens when the doorbell says work arrived,
+			// not at the next poll. A nil channel (no gate) never
+			// fires — the sleep runs to its timeout as before.
+			var wake <-chan struct{}
+			if d.claimGate != nil {
+				wake = d.claimGate.WaitCh()
+			}
 			select {
 			case <-ctx.Done():
 				return
+			case <-wake:
 			case <-time.After(s):
 			}
 		}

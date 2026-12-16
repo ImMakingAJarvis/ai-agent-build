@@ -91,8 +91,8 @@ type Incoming struct {
 	// Owner is the user id this message is handled as (mu-5,
 	// docs/multi-user.md §4): the daemon stamps it from the user record
 	// bound to the bot client that received the DM. Empty resolves to
-	// nathan (users.Resolve) — every pre-mu-5 caller and test leaves it
-	// unset.
+	// the default owner (users.Resolve) — every pre-mu-5 caller and test
+	// leaves it unset.
 	Owner string
 	// OwnerRole is the Owner user's role ("owner" / "member"); the daemon
 	// stamps it beside Owner. Privacy scoping (memory search) and the
