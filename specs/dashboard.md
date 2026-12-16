@@ -855,3 +855,13 @@ binary on a spare port with the switch on and a fake Discord (the
   `/jobs/{id}` renders without the transcript block. The Round notes block
   reads the job's files only and is unaffected; the transcript contents are
   never read or served from the dashboard either way.
+
+## Waiting page
+
+`GET /waiting` (linked from the nav) shows how many local worker places
+are in use, then every job that is not moving: working jobs that hold a
+place, loop claims nobody is working, waiting jobs with what they wait
+for, and parked or blocked jobs. `POST /api/waiting/resolve`
+`{action: requeue|park|cancel, jobs: [{id, from}]}` acts on them —
+owner only, JSON body only; a job whose status changed since the page
+loaded is refused (409) and the rest still apply.
