@@ -92,6 +92,9 @@ board"). `queue.ParseEventRoutingKey` enforces the segment counts.
 ## Configuration
 
 - `rabbitmq/` mounted at `/etc/rabbitmq` (definitions.json, config).
+- `consumer_timeout` is 4 hours (default 30 minutes): a task card holds
+  its delivery unacked for up to three 45-minute attempts. A change here
+  needs a broker restart.
 - `/var/lib/jarvis/rabbitmq-tls` mounted at `/etc/rabbitmq/tls:ro` —
   the TLS material for 5671, read-only (the container must not write
   into the CA-managed directory). Issued with:
