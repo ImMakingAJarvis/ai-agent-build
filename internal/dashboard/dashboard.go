@@ -281,6 +281,9 @@ type Server struct {
 	users        *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState
 	notes        *notesState
+	// transcriptRefs resolves jobs.transcript_ref for the job page
+	// (runner-transcript-ref). Nil = no JARVIS_PG_DSN: no transcript link.
+	transcriptRefs transcriptLooker
 
 	// Settings API (pf-1, plan-flow upgrades): the plan-flow defaults
 	// file (<dataDir>/settings.json) and the model registry PUT
@@ -471,6 +474,7 @@ func New() (*Server, error) {
 		users:          initUsers(historyDir),
 		improvements:   initImprovements(historyDir),
 		notes:          initNotes(),
+		transcriptRefs: openTranscriptLooker(),
 		settingsPath:   filepath.Join(historyDir, "settings.json"),
 		modelsPath:     modelsPath,
 		usersPath:      usersPath,
