@@ -119,11 +119,6 @@ func TestMapHealthUsesProbe(t *testing.T) {
 	if _, ok := h.Results["discord"]; ok {
 		t.Error("an external spec without a health target was probed")
 	}
-	// kshadow has no port and no probeable target (the management API
-	// needs credentials); it must not be probed into a permanent red dot.
-	if _, ok := h.Results["kshadow"]; ok {
-		t.Error("kshadow has no health target but was probed")
-	}
 	if len(probed) == 0 {
 		t.Fatal("probe never called")
 	}

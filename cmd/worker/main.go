@@ -184,6 +184,14 @@ func run() error {
 		return fmt.Errorf("job store: %w", err)
 	}
 
+	// Runs ledger (pgq-11): outside files mode the job lifecycle is also
+	// mirrored into job_runs (attempt rows at start, outcome/costs at
+	// finish). Files mode leaves the sink nil — jsonl only.
+	if sink := agentjob.RunSinkFor(jobStore); sink != nil {
+		history.SetRunSink(sink)
+		log.Printf("worker: job_runs sink enabled (store mode=%s)", jobStore.Mode())
+	}
+
 	errReporter := errq.NewReporter(jobStore)
 
 	// Plan worker (B2): plan_epic jobs are dispatched here to the planner
@@ -248,13 +256,32 @@ func run() error {
 		// a 5xx or a connection error waits for the engine's /health and
 		// retries the plan once; only the second failure is reported.
 		var res *planworker.Result
-		err := errq.RetryTransient(context.Background(), local,
-			errq.HealthProbe(planEngineBase(planHandler, job.ModelID)+"/health"), 0, 0,
+		probe := errq.HealthProbe(planEngineBase(planHandler, job.ModelID) + "/health")
+		err := errq.RetryTransient(context.Background(), local, probe, 0, 0,
 			func() (rerr error) {
 				res, rerr = planHandler.Run(context.Background(), job)
 				return rerr
 			})
 		if err != nil {
+			// Engine-down park: the failure is transient and the engine
+			// still does not answer /health after the wait — the brain is
+			// out (voice window, redeploy, maintenance), the job is not
+			// broken. Put it back on the queue so it runs when the engine
+			// returns; bounded by maxEngineDownParks (cmd/worker/park.go).
+			parks := engineDownParks(msg)
+			if shouldParkEngineDown(err, local, probe(), parks) {
+				perr := reparkPlanJob(conn, msg, parks+1)
+				if perr == nil {
+					log.Printf("worker: plan job %s parked — engine down (park %d/%d): %v",
+						msg.ID, parks+1, maxEngineDownParks, err)
+					history.Parked(rec, err, parks+1)
+					emitEvent(queue.JobEvent(msg, "parked", map[string]any{
+						"reason": "engine-down", "park": parks + 1, "error": err.Error(),
+					}))
+					return nil // acked: the republished copy retries it
+				}
+				log.Printf("worker: plan job %s: park republish failed (%v) — reporting the failure", msg.ID, perr)
+			}
 			log.Printf("worker: plan job %s failed: %v", msg.ID, err)
 			history.Fail(rec, err)
 			emitEvent(queue.JobEvent(msg, "failed", map[string]any{"error": err.Error()}))

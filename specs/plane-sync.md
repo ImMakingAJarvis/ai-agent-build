@@ -10,10 +10,14 @@ binaries: [cmd/plane-sync]
 ports: ["— (no listener)"]
 docs: [docs/event-driven.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "consumes the durable plane.sync queue (bound loop.events.#)"
   - to: plane
     why: "creates the work items and moves their states and comments"
+  - to: postgres
+    why: "persists the plane sync cursor and item state to the shared Postgres DB"
 ---
 
 ## Purpose

@@ -11,6 +11,8 @@ binaries: [cmd/jarvis-ha]
 ports: ["— (MQTT out)"]
 docs: [docs/system-frame.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "MQTT 1883 (the rabbitmq_mqtt plugin) and queue depths"
   - to: engine
@@ -19,6 +21,8 @@ depends_on:
     why: "current-job sensor from the job store"
   - to: home-assistant
     why: "auto-discovered \"Jarvis Agent\" device"
+  - to: postgres
+    why: "reads job state from the shared Postgres DB for the current-job sensor"
 ---
 
 ## Purpose
