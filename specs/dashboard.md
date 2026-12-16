@@ -139,15 +139,22 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `/resources` (uix-7: the memory view — one card per machine (label plus
   a green/grey online dot), one bar row per bucket: the label with used /
   total GB (one decimal), then a 28 px rounded bar whose segments are the
-  slices, width = mb / total_mb, coloured by kind — brain `#388bfd`,
-  worker `#3fb950`, job `#d29922`, untracked `#6e7681` until owner colours
-  land — free space `#21262d`; the segment's what text shows inside when
-  it is ≥8% of the bar, queued slices follow the used part as dashed-
-  outline segments clipped at 100%, and a thin white tick marks
-  measured_mb. Hover tooltip: what, owner name, job id + title linked to
-  `/jobs/{id}`, model, MB, since in the viewer's time zone
+  slices, width = mb / total_mb, **coloured by owner** (uix-8): the segment
+  takes the colour of its slice's owner from the response's `owners`
+  legend; the untracked slice and the slices hidden from this viewer as
+  "another user" are grey `#6e7681` — free space `#21262d`; the segment's
+  what text shows inside when it is ≥8% of the bar, queued slices follow
+  the used part as dashed-outline segments clipped at 100%, and a thin
+  white tick marks measured_mb. Hover tooltip: what, owner name, job id +
+  title linked to `/jobs/{id}`, model, MB, since in the viewer's time zone
   (`toLocaleString()`), "preemptible" when true. Under the bars a compact
   one-line-per-slice list of the same slices for phones and copy/paste.
+  Above the machines sits the **owners legend** (uix-8): one clickable
+  coloured dot + name per entry of `owners`; clicking a name toggles an
+  owner filter that dims every other owner's segments and list rows to 25%
+  opacity, kept in `location.hash` as `#owner=<id>` (so it survives a
+  reload and the 5 s refresh; the grey "another user"/untracked slices
+  group under the id `another`).
   `stream_active` shows a "A game is streaming — the GPU is held" banner;
   `errors[]` one muted line at the top. The page shell carries no data:
   it fetches `GET /api/resources` (uix-6) every 5 s and, when a fetch
@@ -221,8 +228,9 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   grouped by effective driver),
   `/api/resources` (uix-6: the machines → buckets → slices memory view.
   Every logged-in user may read it — it is registered inside `requireLogin`,
-  not behind `requireOwner`. `GET` returns `{machines, stream_active, at,
-  errors?}`: one `homeai` machine plus every `remote:<host>` node, each with
+  not behind `requireOwner`. `GET` returns `{machines, owners,
+  stream_active, at, errors?}`: one `homeai` machine plus every
+  `remote:<host>` node, each with
   buckets (the 4090 `vram` pool, one `unified` System RAM bucket covering the
   cpu and igpu devices together, and a `ram` bucket per remote node) and, per
   bucket, its slices (the `brain`, `worker` `<cap>@<device>/<service>` leases,
@@ -236,7 +244,22 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   used VRAM), the **engine** probe (the loaded brain model, naming the brain
   slice), the **agent job store** (the one running local round, attributing
   the brain slice's job and owner), and the **users** store (`s.usersPath`,
-  resolving each lease owner to a display name).),
+  resolving each lease owner to a display name).
+  **Per-viewer scoping (uix-8)**: the viewer comes from the session (the
+  same `s.viewer(r)` helper `/api/me` uses) and every slice whose owner the
+  viewer cannot see (`users.CanSee` false) keeps its `mb`, `since` and
+  `kind` but loses its identity — `job_id`, `job_title`, `model` and
+  `capability` are cleared and `what` and `owner_name` become "another
+  user"; the `untracked` slice has no owner and is never hidden.
+  **`owners`** is the legend for the response: one `{id, name, colour}`
+  per owner present in the visible slices (nathan first, then by id, name
+  from the users store falling back to the id), plus one grey
+  `{id:"another", name:"another user", colour:"#6e7681"}` entry when the
+  viewer had slices hidden. Colours come from the fixed 8-colour palette
+  `#388bfd #3fb950 #d29922 #db61a2 #a371f7 #39c5cf #f0883e #8b949e`:
+  nathan always takes the first, every other owner the stable slot
+  `palette[1+fnv32(id)%7]`; "another user" and untracked slices are grey
+  `#6e7681`.),
   `/api/local-workers` `GET|POST` (card lw-4: the `local_workers`
   setting, the engine's build slots, running local rounds, free/leased
   build slots from resourced; `POST {"workers": N}` sets the setting —
