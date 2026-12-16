@@ -40,12 +40,11 @@ Be brief: the direct answer, then the command(s) if any. Max ~10 lines.
 | memory-reindex | — | re-scans memory sources every 15 min |
 | rabbitmq | 5672, 1883 (MQTT), 15672 (mgmt) | message broker (events + cap.* + flow.* + sched.* queues) |
 | redis | 6379 (127.0.0.1) | live job streams (the dashboard tails them) + flag store |
-| kafka | 127.0.0.1:9092 | **inert shadow** — the RabbitMQ→Kafka migration was halted 2026-12-12 (Nathan): RabbitMQ is the broker going forward; kafka stays up, **kafka-exporter** (127.0.0.1:9308) feeds Prometheus, **kshadow** is the dual-write mirror (also inert) |
 | worker | — | consumes the raw RabbitMQ job queue |
 | switchboard | — | routes capability results back to waiting jobs (the wake mechanism) |
 | loopd | 127.0.0.1:9110 | event-loop agent runtime daemon: the scheduler for driver-loop jobs, runtime API behind a bearer token |
 | plane-sync | — | syncs the loop's task-lifecycle events (task.submitted etc.) out to Plane (M9.2/ELR-1); board comments are plane-bridge's job |
-| sched-tick / sched-audit | — | cadence queues: sched-tick fires sched.<cadence>.tick on hour/day/week/month boundaries; sched-audit enqueues the weekly notes-audit brain round |
+| sched-tick / plugind | — | cadence queues: sched-tick fires sched.<cadence>.tick on hour/day/week/month boundaries; the weekly-audit plugin on plugind enqueues the weekly notes-audit brain round |
 | cap workers | — | capability workers on the cap.* queues: image-gen-worker, audio-transcribe-worker, image-describe-worker-{cpu,gpu}, llm-small-worker-{cpu,gpu}, bench-worker, cap-echo |
 | review workers | — | review-sonnet / review-opus / review-fable (+ review-sweep): CPU containers running the claude CLI against the Anthropic API to review PRs off the review.* queues |
 | sim-racetrack | 8200 | race-car simulator (RAC) |

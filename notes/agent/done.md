@@ -1177,3 +1177,195 @@
 
 - 2026-12-14T20:43Z improve gpu lease stall: machine panel shows the resourced lease FIFO with wait age (PR #500); system side -> proposal imp-20261214-e509ad
 
+- 2026-12-14T20:45Z [improve-notes-only-persistence-gap] notes-only persistence: PR #501 persists the 11-21..12-14 working-tree record (189 files); mechanism proposal imp-20261214-628be1
+
+- 2026-12-14T21:01Z [improve-secrets-writeonly-audit] secrets write-only audit: verified documented paths clean, fixed the transcript serve path with serve-time redaction (PR #502)
+
+- 2026-12-14T21:02Z [improve-watchdog-container-coverage] watchdog coverage boundary documented in specs/jarvis-watchdog.md + container-sweep proposal imp-20261214-e7ef07 (PR #503)
+
+- 2026-12-14T21:10Z improve-target-dedupe: no-op — the #478/#496 Grafana duplicate is already proposed twice (imp-20261214-7a5a27, imp-20261214-10b279); 1 true collision across 28 open improve PRs
+
+- 2026-12-14T21:13Z [improve-jobs-jsonl-spec-drift] dashboard: /jobs/<id> resolves from the whole jobs.jsonl history, not a 500-record window — 87 history-only jobs were 404ing 'not on disk' while their records existed (PR #504)
+
+
+- 2026-12-14T21:42Z [improve-refill-20261214-10] improve refill 20261214: appended 7 new backlog entries (review-job-failure-triage, redis-dependency-audit, sim-racetrack-purpose, morning-digest-firing, helper-context-brief-freshness, swap-controller-inflight-abort, jarvis-worker-role)
+
+
+- 2026-12-14T21:55Z triaged the 7 failed review-* jobs: empty-reply checkpoint poisons the log, guard discards a produced VERDICT, requeue cannot re-drive (proposal imp-20261214-3b9e92)
+
+- 2026-12-14T21:56Z [improve-redis-dependency-audit] redis-dependency-audit: KEEP verdict — live job streams + NoBrakes flags verified in use, RabbitMQ migration unrelated, no changes (no PR)
+
+
+
+
+- 2026-12-14T22:43Z [plan-jobs-db-plan-part1-1797287312] JDB plan part 1 filed: 25 cards pgq-1..pgq-25 as jobs <plan>-t1..t25 under the epic, mirrored to Plane; added jarvis-jobs plan-deliver to file them (PR #514)
+
+- 2026-12-14T23:13Z Resolved merge conflicts on all 9 open PRs (#467 #479 #485 #487 #489 #495 #496 #500 #505) — all MERGEABLE; job chat-1797288161-204a
+
+- 2026-12-14T23:17Z [fix-plan-dashboard-friendly-plan-1797287312-1] errq: a bare EOF from a stopped engine is transient + 15m local health wait — plan job died on a voice swap window (PR #516)
+
+- 2026-12-14T23:23Z [fix-plan-review-bot-plan-1797287312-1] worker: engine-down parking for plan jobs — republish instead of failing into the error queue when the brain is out (PR #517)
+
+- 2026-12-14T23:31Z [plan-dashboard-friendly-plan-1797287312] UIX epic delivered: 11 task jobs plan-dashboard-friendly-plan-1797287312-t1..t11 via new cmd/plandeliver (PR #518)
+
+- 2026-12-14T23:36Z [plan-review-bot-plan-1797287312] RVB plan job: committed docs/work-board/review-bot-plan-rvb.md and ingested its 10 cards as plan-review-bot-plan-1797287312-t1..t10 (PR #519)
+
+- 2026-12-14T23:41Z scripts/jarvis-rabbit-env: both broker env files from the rabbitmq-jarvis secret + cold-broker user (PR #520)
+
+- 2026-12-14T23:44Z [plan-plugins-plan-part1-1797287312-t1] settings: Plugins config + exported CheckRole (plg-3 settings half) (PR #521)
+
+- 2026-12-14T23:47Z [plan-oss-release-plan-1797287312-t1] scripts/oss-inventory: spec classifier core/personal/external/dead + unittest + jarvis-stack claim (PR #522)
+
+- 2026-12-14T23:52Z [plan-jobs-db-plan-part1-1797287312-t1] pgq-1: no silent second store — agentjob.OpenExisting/ErrNoStore, lazy store open in jarvis-jobs (+ new init), jarvis-migrate refuses; PR #523
+
+- 2026-12-14T23:55Z settings.Patch by key + /api/settings PUT keeps omitted keys (PR #524)
+
+
+- 2026-12-14T23:57Z rabbitmq: dropped jarvis user/permissions from definitions.json so re-import can't reset the broker password (PR #526)
+
+- 2026-12-15T00:00Z [plan-plugins-plan-part1-1797287312-t2] plugins plg-1: internal/plugin declaration layer — Manifest/Values/validation, model check via exported settings.CheckRole, JSON round-trip tests (PR #527, stacked on #521)
+
+
+- 2026-12-15T00:09Z [plan-jobs-db-plan-part1-1797287312-t2] pgq-2 Postgres service: compose postgres:18.7 (LAN 111.1.2.27:5432, TLS, scram) + jarvis-ca + setup_postgres.sh (roles, jarvis db, .pgpass, profile.d); all 6 acceptance checks live; PR #529
+
+- 2026-12-15T00:15Z [improveplan-imp-20261212-cf0541] improve plan imp-20261212-cf0541: bench (:8121) self-contained HTML status page at GET / + /api/images + /img/{name} (basename-safe, no external assets, local-zone timestamps); verified in throwaway container incl. kill-switch path (PR #530)
+
+- 2026-12-15T00:19Z [plan-dashboard-friendly-plan-1797287312-t2] uix-2: internal/settingsui — the /settings section declaration (Section, Groups, Values, ToKeys, Validate, All() with plan-flow/cloud-lane/errors/gpu-priority/users) and 16 tests (PR #531, stacked on #521 and #527)
+
+- 2026-12-15T00:23Z rvb-2: internal/ghreview — GitHub REST client for review bot (PostReview w/ 422 folded-body retry, ListOpenPRs, ListReviews), httptest-covered (PR #532)
+
+- 2026-12-15T00:25Z [plan-jobs-db-plan-part2-1797287312-t3] compose: 23 consumers off inline broker creds onto env_file rabbitmq.env; LAN-only 5671 TLS port + read-only tls mount (PR #533)
+
+- 2026-12-15T00:28Z [plan-plugins-plan-part1-1797287312-t3] queue: plugin/board/github event kinds, builders, github.<event> parse (PR #535)
+
+- 2026-12-15T00:38Z [plan-jobs-mcp-plan-1797294450] JMC plan: docs/work-board/jobs-mcp-plan.md checked against main (5 corrections), 8 cards filed as plan-jobs-mcp-plan-1797294450-t1..-t8, jmc-1 gated on the 4 JDB seam cards (PR #537)
+
+- 2026-12-15T00:42Z oss-scrub-scan: masked personal-data/secret scanner + unittest, claimed in jarvis-stack spec (PR #539)
+
+
+- 2026-12-15T02:17Z [plan-review-bot-plan-1797287312-t3] rvb-3: internal/reviewverdict — Parse (last review-verdict block, validation, 20-comment cap, invalid-comment drop), Event(), Instructions; PR #543
+
+- 2026-12-15T02:22Z [plan-jobs-db-plan-part2-1797287312-t4] JDB t4: resourced systemd unit broker URL via EnvironmentFile=rabbitmq-host.env, specs updated; repaired #467 merge brace in errq hook_test (PR #544)
+
+- 2026-12-15T02:25Z [plan-plugins-plan-part1-1797287312-t4] plugin queues: plugin.<id> queue + bindings re-sync, shared retry/DL budget, PublishEventConfirmed (PR #545)
+
+- 2026-12-15T02:28Z internal/mcpserver: minimal MCP over HTTP endpoint, jmc-4 (PR #546)
+
+
+- 2026-12-15T02:34Z [plan-jobs-db-plan-part1-1797287312-t3] pgq-3: shared infra endpoints (settings Infra block, internal/infra Load/PostgresDSN/RabbitURL/Redact, dashboard /api/infra + Infrastructure section, scripts/jarvis-infra-restart) (PR #548)
+
+- 2026-12-15T02:41Z improve plan imp-20261212-bca0e7: voice per-turn turn: log lines (stt/llm/tts/ttft + route on every turn), MAX_HISTORY 20→10, WS TTS cancel-race fix (PR #549)
+
+
+- 2026-12-15T02:47Z rvb-4: review-worker bot mode — read-only run, verdict posted with the review App (PR #550, stacked on #543)
+
+- 2026-12-15T02:50Z [plan-jobs-db-plan-part2-1797287312-t5] queue: ResolveURL (env→settings→exact error), amqps:// trusts infra CA; dropped jarvis-local fallback; errq brace fix for main's vet (JDB t5)
+
+
+- 2026-12-15T02:54Z [plan-jobs-mcp-plan-1797294450-t11] internal/mcpserver: hand-rolled JSON-RPC dispatcher over []Tool — POST-only, 1MiB cap, initialize/ping/tools-list/tools-call, handler error+panic→isError text, ErrCode* constants (PR #554, job mcpserver-core t11)
+
+- 2026-12-15T02:56Z [plan-oss-release-plan-1797287312-t5] scripts/oss-deadcode (osr-3): dead-code candidate finder + jarvis-stack docs: claim (PR #555)
+
+- 2026-12-15T02:59Z [plan-jobs-db-plan-part1-1797287312-t4] pgq-4: NAS automount for backups at /mnt/jarvis — cifs JarvissFolder, soft/30s/nofail fail-fast, automount 600s idle, install script + spec; verified live (findmnt cifs, agent write OK). PR #556
+
+- 2026-12-15T03:01Z [improveplan-imp-20261212-151cdf] improve plan imp-20261212-151cdf: docs/dashboard.md rewritten to match the live dashboard (compose deploy, no Agent Jobs panel, compose Inhibit, /jobs/<id> rows) + scripts/install_dashboard.sh marked LEGACY (PR #557)
+
+- 2026-12-15T03:07Z [plan-dashboard-friendly-plan-1797287312-t6] dashboard GET /api/resources: machines→buckets→slices view, pure buildResources + 5 parallel sources; tests ok (PR #558)
+
+- 2026-12-15T03:08Z [plan-review-bot-plan-1797287312-t10] rvb-10: docs/github-app-repo-create.md — why the bot cannot create a repo (403, permission gap), the one-time fix checklist, and the risk note (PR #559)
+
+- 2026-12-15T03:13Z [plan-jobs-db-plan-part2-1797287312-t6] JDB t6: dashboard + jarvis-mq drop the inline amqp://jarvis:jarvis-local@ default, use queue.ResolveURL and propagate its error (PR #560, stacked on #552)
+
+- 2026-12-15T03:16Z internal/msgboard: Redis board read model — streams MAXLEN ~1000 + EXPIRE 14d, activity index, flock single-writer JSONL log, cursors, membership; miniredis tests (PR #561)
+
+- 2026-12-15T03:18Z mcpserver httptest suite: 12 JSON-RPC cases over two-tool Server, stacked on #554 (PR #562)
+
+
+- 2026-12-15T03:22Z [plan-jobs-db-plan-part1-1797287312-t5] pgq-5: nightly pg_dump backup (NAS/local, verify+prune+last.json) + monthly restore drill (table-set/row-count/jobs-ratio), units+timers installed, PR #564
+
+- 2026-12-15T03:24Z [improveplan-imp-20261213-7a132e] improve plan imp-20261213-7a132e: engine-lan dynamic vision gate — translate images when engine supports them (PR #565)
+
+
+- 2026-12-15T03:29Z [plan-jobs-db-plan-part2-1797287312-t7] rabbitmq.conf: AMQPS listener 5671 + server-auth TLS options, 5672 kept explicit; verified in throwaway container (PR #567)
+
+- 2026-12-15T03:32Z [plan-plugins-plan-part1-1797287312-t7] msgboard presence + claims: 30s throttle, atomic Lua claims, prefix conflict detection (PR #568)
+
+- 2026-12-15T03:32Z [plan-jobs-mcp-plan-1797294450-t14] dashboard: MCP token file read-only mount + JOBOPS_TOKENS (PR #569)
+
+- 2026-12-15T03:34Z [plan-oss-release-plan-1797287312-t7] docs/oss/lessons.md hand-written: 41 lessons, 8 subsystem sections, sourced from work-board plans + incident docs (PR #570)
+
+- 2026-12-15T03:42Z pgq-6 internal/jobdb — pool, migration runner, schema 0001, jarvis-jobs db migrate|status, scripts/test-pg (PR #571)
+
+- 2026-12-15T03:45Z [improveplan-imp-20261214-c2ead7] improve plan imp-20261214-c2ead7: brain guarded at 128K while engine served 256K — drop-in + installed agent-local + brief + test fixture bumped to 262144, Strata facts merged into docs/agent-claude.md (PR #572)
+
+- 2026-12-15T03:49Z [plan-dashboard-friendly-plan-1797287312-t8] dashboard /resources multi-user: owner colours + legend filter + per-viewer hidden details (PR #573, uix-8, stacked on #558/#566)
+
+- 2026-12-15T03:53Z [plan-jobs-db-plan-part2-1797287312-t8] remote-user.sh: permission-regex mode + stdin passwords, secret-safe output (PR #574)
+
+- 2026-12-15T03:59Z [plan-plugins-plan-part1-1797287312-t8] plugin/host runtime plg-4: per-plugin goroutines, breaker, bindings file, status (PR #575)
+
+- 2026-12-15T04:03Z [plan-jobs-mcp-plan-1797294450-t16] dashboard: extracted uploadPlan + maxPlanBytes const from handlePlanUpload with handler regression tests; cap stays 20MB per corrected jmc-6 (PR #576)
+
+- 2026-12-15T04:04Z [plan-oss-release-plan-1797287312-t8] osr-5: docs/oss/architecture.md target-architecture draft (PR #577)
+
+- 2026-12-15T04:11Z pgq-7 store write seam: Store.create/update with events, lost-update race fixed (PR #578)
+
+- 2026-12-15T04:46Z [improveplan-imp-20261214-62b510] improve plan imp-20261214-62b510: github-bridge webhook state corrected in specs, delivery-id diagnostics deployed, end-to-end self-test script shipped, listener found down+disabled and re-enabled, events.live-test queue deleted — PR #579
+
+
+- 2026-12-15T05:12Z [specs-facts-drift-red] specs: clear facts-drift literals for users fact — assumes: front matter + users.DefaultOwner refs + setup_postgres.sh allow glob; ./specs/ green (PR #581)
+
+- 2026-12-15T05:17Z [plan-jobs-db-plan-part2-1797287312-t9] scripts/jarvis-node: add|revoke|list provisions a LAN node's Postgres role (node_<name>, member of jarvis_worker) and broker user (node-<name>) together; passwords only via stdin/secret store; PR #582
+
+- 2026-12-15T05:23Z [plan-plugins-plan-part1-1797287312-t9] plg-4: production plugin.Env in internal/plugin/host (injected deps, confirmed publish, record-then-wake) — PR #583
+
+- 2026-12-15T05:26Z internal/boardout: one Comment() shared by jarvis-board CLI and the future MCP board_comment tool; outbox writes byte-identical to the old CLI (PR #584)
+
+- 2026-12-15T05:30Z [plan-oss-release-plan-1797287312-t9] OSR-6: docs/oss/decisions.md — licence/name/packaging/secrets/gate sections (PR #585)
+
+- 2026-12-15T05:48Z [plan-jobs-db-plan-part1-1797287312-t8] pgq-8 store seam 2: runner/loop/checkpoint writes, coordination-file seam, settings seam, outside readers via store; seam tests; specs updated (PR #586, stacked on #578)
+
+- 2026-12-15T06:09Z [improveplan-imp-20261214-fe29e2] improve plan imp-20261214-fe29e2: Fixed infinite requeue loop in merge listener (52M+ bad messages cleared), PR #587 open
+
+- 2026-12-15T06:11Z [plan-dashboard-friendly-plan-1797287312-t5] docs/settings-sections.md: how a feature adds a /settings section, three paths + worked example, linked from specs/dashboard.md and docs/dashboard.md (PR #588)
+
+- 2026-12-15T06:18Z plugind (plg-5): the shared plugin host service — cmd/plugind + image + empty registry, :9120 compose-only, live-verified on the compose network (PR #589)
+
+- 2026-12-15T06:34Z [plan-jobs-db-plan-part1-1797287312-t9] pgq-9: jobdb row seam + agentjob dual write + jarvis-jobs db mode; PR #590 (MERGEABLE)
+
+
+- 2026-12-15T06:44Z [improveplan-imp-20261214-adb1d2] improve plan imp-20261214-adb1d2: one driver resolver (internal/agentjob/driver.go), driver_spec/driver_ran/driver_reason recorded per round with a closed reason set, agent-cloud enabled + added to jarvis-stack-status, fable added to the paid/lane checks (PR #591)
+
+
+- 2026-12-15T09:46Z uix-9: remote machines on /resources — remote:<host> → machine card with unified bucket, 3-min online window + away-since, wired-limit tick, slot counts, local macNode decode, mac-9 pointers, spec updated (PR #593, stacked on #558/#566)
+
+- 2026-12-15T09:50Z [plan-jobs-db-plan-part2-1797287312-t10] settings/status advertise the broker as 111.1.2.27:5671, tls on for remote clients; /api/infra advertised_rabbitmq + /settings line + jarvis-mq broker: help (PR #594)
+
+- 2026-12-15T09:52Z [plan-plugins-plan-part1-1797287312-t11] echo probe plugin (plugin.echo.ping → plugin.echo.pong, prefix default pong) + internal/plugins/registry.go All() (PR #595)
+
+- 2026-12-15T10:04Z [plan-jobs-db-plan-part1-1797287312-t10] pgq-10: jarvis-jobs db backfill/verify/export against a JSON-only live copy — 2009 jobs backfilled, verify clean, idempotent (PR #596)
+
+- 2026-12-15T10:14Z [improveplan-imp-20261214-744218] improve plan imp-20261214-744218: swap-state honesty — window-aware engine dot, art-load error check (aborts OUT on loaded-but-errored pipeline), engine probe grace (5s, 2 attempts) (PR #597)
+
+- 2026-12-15T10:18Z [plan-dashboard-friendly-plan-1797287312-t10] uix-10: GPU history sparkline — /api/resources/history + 1 h VRAM line under the GPU bar (PR #598, stacked on #558/#566)
+
+
+- 2026-12-15T10:22Z plg-10: weekly-audit plugin — sched-audit tick logic moved to internal/plugins/weeklyaudit, registered in All(); PR #600 (stacked on #595)
+
+- 2026-12-15T10:26Z pgq-11: runs ledger — History mirrors job lifecycle into job_runs via RunSink seam; PR #601 (stacked on #590)
+
+- 2026-12-15T10:30Z improve plan imp-20261214-57e8d5: facts-drift gate green — allowlisted 22 new users-fact hits + restored brace dropped by merge 95ec58e in internal/errq/hook_test.go (PR #602, go build/vet/test ./... green)
+
+
+
+
+- 2026-12-15T10:38Z [plan-plugins-plan-part1-1797287312-t13] internal/githubevent: shared PR webhook parse (PR/Parse/ErrNotPR) + 9 fixtures + tests for review-settle & review-bot (plg-9) (PR #605)
+
+
+- 2026-12-15T10:42Z [plan-jobs-db-plan-part2-1797287312-t13] pgq-13: migration 0002 nullable jobs.transcript_ref, stacked on pgq-6 (PR #606); verified vs throwaway postgres
+
+- 2026-12-15T10:44Z Re-set the 6 active Sonnet-specced jobs (plan-jobs-db-plan-part1 t16,t22,t59,t60,t61,t62) to driver local; verified cloud lane empty (job chat-1797331217-d75b)
+
+- 2026-12-15T10:48Z [plan-plugins-plan-part1-1797287312-t14] github-bridge: persistent confirmed publishes with MessageId = X-GitHub-Delivery, routing key/body unchanged; live-verified against the broker (delivery_mode 2, message_id). PR #607 open, deploy after merge.
+
+- 2026-12-15T11:11Z [plan-jobs-db-plan-part1-1797287312-t13] pgq-13 shipped: Postgres read path + file mirror for agentjob db modes, version/show -json/list -json CLI; PR #608 open (stacks on #590), both files+db test gates green

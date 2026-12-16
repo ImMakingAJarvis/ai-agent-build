@@ -1,0 +1,12 @@
+[Unit]
+Description=Jarvis PostgreSQL monthly restore drill (restore newest dump to a scratch db, compare)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=agent
+Group=agent
+Environment=HOME=/home/agent
+ExecStart=/usr/local/bin/jarvis-pg-restore-drill
+TimeoutStartSec=3600

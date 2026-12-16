@@ -5,7 +5,7 @@ import "sync"
 // historyStore is the per-user chat history (mu-5, docs/multi-user.md §4):
 // alternating user/assistant turns, kept separately per owner so two users
 // talking to their own bots never see each other's history. The legacy
-// single-bot behaviour (one shared []string) becomes the "nathan" entry.
+// single-bot behaviour (one shared []string) becomes the default-owner entry.
 type historyStore struct {
 	mu       sync.Mutex
 	turns    map[string][]string

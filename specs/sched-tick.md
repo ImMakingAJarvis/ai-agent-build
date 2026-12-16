@@ -20,6 +20,14 @@ Polls the wall clock (30 s) and fires one tick per crossed boundary into
 the durable `sched.{hourly,daily,weekly,monthly}` queues. No catch-up and
 no replay on startup. Any service may subscribe to a cadence queue.
 
+The weekly cadence's subscriber is the **weekly-audit plugin** on plugind
+(the `sched-audit` container was cut over to it): its `plugin.weekly-audit`
+queue binds the `sched.weekly` routing key on the `events` exchange, so
+ticks keep reaching the plugin after the old `sched.weekly` queue was
+removed from `rabbitmq/definitions.json`. The plugin enqueues the same
+idempotent `audit-weekly-<week>` brain round `sched-audit` used to.
+`sched.hourly` and `sched.daily` still have no consumer (follow-up).
+
 ## Interfaces
 
 - Publishes `sched.<cadence>.tick` (routing key) to `events`.

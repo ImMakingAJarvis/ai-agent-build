@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -92,6 +93,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		CloudExecutor:   "plan-full",
 		CloudTags:       []string{"benchmark"},
 		PlannerEffort:   "low",
+		Infra:           Default().Infra, // pgq-3: the saved document carries the endpoints
 	}
 	if err := Save(path, in); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -184,15 +186,15 @@ func TestValidateRejectsWrongRole(t *testing.T) {
 	}
 	// And the reverse: a planner-only model as executor.
 	s2 := Settings{
-		DefaultPlanner:  "plan-full",
-		DefaultExecutor: "plan-full",
-		CloudExecutor:   "plan-full",
-		PlannerEffort:   "high",
-		GPUPriority:     Default().GPUPriority,
-
+		DefaultPlanner:    "plan-full",
+		DefaultExecutor:   "plan-full",
+		CloudExecutor:     "plan-full",
+		PlannerEffort:     "high",
+		GPUPriority:       Default().GPUPriority,
 		ErrorFixer:        "claude-opus-5-5",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
+		Infra:             Default().Infra,
 	}
 	if err := s2.Validate(reg); err != nil {
 		t.Fatalf("planner+executor model as all three: %v", err)
@@ -313,6 +315,11 @@ func TestPluginsRoundTrip(t *testing.T) {
 			"reviewbot": {Enabled: &no},
 			"quiet":     {}, // Enabled absent, Values nil
 		},
+		// pgq-3: Infra carries no omitempty on the block itself, so a
+		// saved document holds the endpoints it was saved with. The
+		// fixture says what a dashboard save looks like rather than a
+		// hand-built zero value the loader would fill in.
+		Infra: Default().Infra,
 	}
 	data, err := json.Marshal(in)
 	if err != nil {
@@ -429,5 +436,152 @@ func TestGPUPriorityDefaultAndValidation(t *testing.T) {
 	err := mut(func(s *Settings) { s.GPUPriority[0], s.GPUPriority[1] = s.GPUPriority[1], s.GPUPriority[0] })
 	if err == nil || !strings.Contains(err.Error(), "game first") {
 		t.Errorf("game not first: %v", err)
+	}
+}
+
+// TestValidateInfraAcceptsDefault: the shipped endpoints pass the check
+// as they are.
+func TestValidateInfraAcceptsDefault(t *testing.T) {
+	if err := ValidateInfra(Default().Infra); err != nil {
+		t.Fatalf("ValidateInfra(default): %v", err)
+	}
+}
+
+// TestValidateInfraRejectsBad: a port outside 1-65535, an empty postgres
+// host, or a secret name the store would refuse each fail.
+func TestValidateInfraRejectsBad(t *testing.T) {
+	for name, mutate := range map[string]func(Infra) Infra{
+		"postgres port high": func(i Infra) Infra { i.Postgres.Port = 65536; return i },
+		"postgres port zero": func(i Infra) Infra { i.Postgres.Port = 0; return i },
+		"rabbit port high":   func(i Infra) Infra { i.RabbitMQ.Port = 70000; return i },
+		"empty pg host":      func(i Infra) Infra { i.Postgres.Host = ""; return i },
+		"bad secret name":    func(i Infra) Infra { i.Postgres.PasswordSecret = "-nope"; return i },
+		"empty secret name":  func(i Infra) Infra { i.RabbitMQ.PasswordSecret = ""; return i },
+	} {
+		if err := ValidateInfra(mutate(Default().Infra)); err == nil {
+			t.Errorf("%s: ValidateInfra accepted it", name)
+		}
+	}
+}
+
+// TestValidateInfraRabbitHostOptional: an empty rabbitmq host is the
+// documented "not set" state (pgq-27 fills it) and must pass.
+func TestValidateInfraRabbitHostOptional(t *testing.T) {
+	i := Default().Infra
+	i.RabbitMQ.Host = ""
+	if err := ValidateInfra(i); err != nil {
+		t.Fatalf("empty rabbitmq host rejected: %v", err)
+	}
+}
+
+// TestValidateCarriesInfra: a bad endpoint fails Settings.Validate too,
+// so the dashboard PUT /api/settings refuses to save it.
+func TestValidateCarriesInfra(t *testing.T) {
+	reg := &registry.File{Models: []registry.Model{
+		{ID: "qwen4-35b-a3b", Enabled: true, Roles: []string{"executor", "planner"}},
+	}}
+	s := Default()
+	s.Infra.Postgres.Port = 0
+	if err := s.Validate(reg); err == nil {
+		t.Fatal("Validate accepted a zero postgres port")
+	}
+}
+
+// TestAdvertisedRabbitMQ pins JDB t10: the endpoint this box TELLS other
+// clients to use is the LAN address on the AMQPS listener, and it is
+// separate from the stored rabbitmq endpoint — which stays "not set" so a
+// box-local service keeps dialling its own RABBITMQ_URL.
+func TestAdvertisedRabbitMQ(t *testing.T) {
+	if got, want := AdvertisedRabbitMQ(), "111.1.2.27:5671, tls on"; got != want {
+		t.Errorf("AdvertisedRabbitMQ() = %q, want %q", got, want)
+	}
+	e := AdvertisedRabbitMQEndpoint()
+	if e.Host != "111.1.2.27" || e.Port != 5671 || !e.TLS {
+		t.Errorf("advertised endpoint = %+v", e)
+	}
+	// Advertising must not leak into the resolved settings: a caller that
+	// builds its URL from Default().Infra.RabbitMQ has to keep seeing
+	// "not set" (empty host, the local port, no TLS).
+	d := Default().Infra.RabbitMQ
+	if d.Host != "" || d.Port != 5672 || d.TLS {
+		t.Errorf("default rabbitmq endpoint changed: %+v", d)
+	}
+}
+
+func TestPatchChangesOnlyGivenKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	base := errqBase()
+	base.ErrorWaitMinutes = 30
+	if err := Save(path, base); err != nil {
+		t.Fatal(err)
+	}
+	reg := testReg(t)
+	out, err := Patch(path, reg, map[string]json.RawMessage{
+		"planner_effort": json.RawMessage(`"low"`),
+	})
+	if err != nil {
+		t.Fatalf("Patch: %v", err)
+	}
+	if out.PlannerEffort != "low" {
+		t.Errorf("PlannerEffort = %q, want low", out.PlannerEffort)
+	}
+	if out.ErrorWaitMinutes != 30 {
+		t.Errorf("ErrorWaitMinutes = %d, want 30 (untouched)", out.ErrorWaitMinutes)
+	}
+	// The saved file agrees.
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.PlannerEffort != "low" || s.ErrorWaitMinutes != 30 {
+		t.Fatalf("reloaded = %+v, want effort low, wait 30", s)
+	}
+}
+
+func TestPatchUnknownKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := Save(path, errqBase()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Patch(path, testReg(t), map[string]json.RawMessage{
+		"nope": json.RawMessage(`1`),
+	})
+	if err == nil || !strings.Contains(err.Error(), `unknown settings key "nope"`) {
+		t.Fatalf("Patch = %v, want unknown-key error", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("a rejected Patch modified the file")
+	}
+}
+
+func TestPatchValidates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := Save(path, errqBase()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Patch(path, testReg(t), map[string]json.RawMessage{
+		"error_wait_minutes": json.RawMessage(`1`), // below MinErrorWaitMinutes
+	})
+	if err == nil || !strings.Contains(err.Error(), "error_wait_minutes") {
+		t.Fatalf("Patch = %v, want a validation error on error_wait_minutes", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("a rejected Patch modified the file")
 	}
 }

@@ -284,58 +284,15 @@ func (c *Conn) handleLoopEvent(ctx context.Context, del amqp.Delivery, handle fu
 	del.Ack(false)
 }
 
-// retryOrDeadLetter burns an attempt on a handler error (the shared
-// delivery budget, dlx.go). Under the budget: republish the event with
-// the bumped x-attempts header — the copy is confirmed by the broker
-// before the failed delivery is acked, so the event cannot be lost. At
-// the budget: nack without requeue, which dead-letters the message
-// (reason "rejected"). A republish that cannot be confirmed is requeued,
-// exactly as the cap worker's retry does.
+// retryOrDeadLetter burns an attempt on a handler error through the
+// shared delivery budget (pluginq.go, applyRetryBudget — the same code the
+// plugin consumers run). Under the budget: republish the event with the
+// bumped x-attempts header — the copy is confirmed by the broker before the
+// failed delivery is acked, so the event cannot be lost. At the budget:
+// nack without requeue, which dead-letters the message (reason
+// "rejected"). A republish that cannot be confirmed is requeued.
 func (c *Conn) retryOrDeadLetter(ctx context.Context, del amqp.Delivery, herr error) {
-	n := AttemptCount(del) + 1
-	if n >= MaxAttempts {
-		del.Nack(false, false)
-		return
-	}
-	ch, err := c.NewChannel()
-	if err != nil {
-		// Leave the delivery unacked: the channel close requeues it on
-		// the broker and the event is retried.
-		return
-	}
-	defer ch.Close()
-	if err := ch.Confirm(false); err != nil {
-		return
-	}
-	confirms := make(chan amqp.Confirmation, 1)
-	ch.NotifyPublish(confirms)
-	pub := amqp.Publishing{
-		Body:          del.Body,
-		ContentType:   del.ContentType,
-		CorrelationId: del.CorrelationId,
-		ReplyTo:       del.ReplyTo,
-		DeliveryMode:  amqp.Persistent,
-		Timestamp:     time.Now(),
-		Headers:       BumpAttempt(del),
-	}
 	// The queue is bound to the tasks exchange on loop.events.# (see
 	// EnsureLoopEventsQueue); .default is the key PublishLoopEvent uses.
-	routingKey := LoopEventsQueue + ".default"
-	if err := ch.PublishWithContext(ctx, c.Exchange(), routingKey, false, false, pub); err != nil {
-		del.Nack(false, true)
-		return
-	}
-	select {
-	case cf := <-confirms:
-		if !cf.Ack {
-			del.Nack(false, true)
-			return
-		}
-	case <-time.After(10 * time.Second):
-		del.Nack(false, true)
-		return
-	case <-ctx.Done():
-		return // leaving it unacked; the channel close requeues it
-	}
-	del.Ack(false)
+	c.retryOrDeadLetterOn(ctx, del, c.Exchange(), LoopEventsQueue+".default")
 }
