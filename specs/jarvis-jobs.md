@@ -344,6 +344,19 @@ stop — no `dep_block`) are never touched; their dependents simply wait
 for them as for any unmet dep. `list` appends `[dep-blocked: <dep>:<reason>]`
 to such parked jobs and counts them in the trailing totals line.
 
+## What counts as using the brain
+
+A job holds a local worker place (`local_workers`) and the brain while it
+is claimed or running on a brain driver. Loop jobs are the exception:
+loopd marks one running only while it ticks, so a claimed loop job is
+waiting and counts for nothing (15 idle review claims stopped agent-run
+for hours on 2026-12-16).
+
+The dashboard's `/waiting` page resolves stuck jobs through
+`Store.Resolve`: requeue, park or cancel, only on a ready, waiting,
+parked or claimed-loop job, and only if its status is still the one the
+page showed.
+
 ## Loop jobs (driver loop)
 
 `next` never returns a job whose spec driver is `loop` (card ELR-112,

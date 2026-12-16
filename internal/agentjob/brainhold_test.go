@@ -42,7 +42,7 @@ func TestBrainHolderReservationExpires(t *testing.T) {
 	}
 }
 
-// Only off-brain drivers are ignored; loop jobs and driverless cards count.
+// Off-brain drivers are ignored; a loop job counts only while it ticks.
 func TestBrainJobRunningKinds(t *testing.T) {
 	s := brainStore(t)
 	for id, ran := range map[string]string{"son": "sonnet", "ig": "igpu", "ph": "photo"} {
@@ -58,8 +58,14 @@ func TestBrainJobRunningKinds(t *testing.T) {
 	if err := s.SetStatus("lp", State{Status: Claimed, RanWith: "loop"}); err != nil {
 		t.Fatal(err)
 	}
+	if b := s.BrainJobRunning(""); b != "" {
+		t.Fatalf("idle loop claim counted: %q", b)
+	}
+	if err := s.SetStatus("lp", State{Status: Running, RanWith: "loop"}); err != nil {
+		t.Fatal(err)
+	}
 	if b := s.BrainJobRunning(""); b != "lp" {
-		t.Fatalf("loop claim: %q", b)
+		t.Fatalf("ticking loop job: %q", b)
 	}
 }
 

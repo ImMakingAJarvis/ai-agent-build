@@ -1,0 +1,197 @@
+// The Waiting page: GET /waiting lists every job that is not moving, says
+// why in words, and offers the way out (POST /api/waiting/resolve). It
+// also shows how full the local lane is, because a full lane is why ready
+// jobs sit still.
+package dashboard
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+)
+
+// waitingRow is one job on the page.
+type waitingRow struct {
+	ID, Title, Status, Why, Since string
+	Act                           bool // the Resolve buttons apply
+}
+
+type waitingSection struct {
+	Title, Help string
+	Rows        []waitingRow
+	Bulk        bool // offer "requeue all" / "park all"
+}
+
+type waitingPage struct {
+	Running, Cap, Ready int
+	Full                bool
+	Sections            []waitingSection
+	Err                 string
+}
+
+func (s *Server) handleWaitingPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := s.tmpl.ExecuteTemplate(w, "waiting.html", s.waitingPage(r, time.Now())); err != nil {
+		http.Error(w, "render error", http.StatusInternalServerError)
+	}
+}
+
+func (s *Server) waitingPage(r *http.Request, now time.Time) waitingPage {
+	page := waitingPage{}
+	st, err := s.openAgentJobStore()
+	if err != nil {
+		page.Err = "job store: " + err.Error()
+		return page
+	}
+	jobs, err := st.List()
+	if err != nil {
+		page.Err = "job store: " + err.Error()
+		return page
+	}
+	// The lane numbers count every job; the rows only the viewer's own.
+	rounds, err := st.LocalRounds()
+	if err != nil {
+		page.Err = "job store: " + err.Error()
+		return page
+	}
+	page.Running = len(rounds)
+	if page.Cap, err = st.LocalWorkers(0); err != nil {
+		page.Err = "job store: " + err.Error()
+		return page
+	}
+	page.Full = page.Running >= page.Cap
+
+	status := make(map[string]string, len(jobs))
+	for _, j := range jobs {
+		status[j.ID] = j.Status
+	}
+	holding := make(map[string]bool, len(rounds))
+	for _, j := range rounds {
+		holding[j.ID] = true
+	}
+	busy := waitingSection{Title: "Using a local worker place",
+		Help: "These are working. To stop one, open its job page."}
+	idle := waitingSection{Title: "Claimed, not working", Bulk: true,
+		Help: "loopd took these and is not working on them right now. They use no worker place."}
+	waiting := waitingSection{Title: "Waiting on something",
+		Help: "Requeue runs one now, without the results it was waiting for."}
+	held := waitingSection{Title: "Parked or blocked",
+		Help: "Out of the queue until someone acts."}
+	for _, j := range s.filterAgentJobs(jobs, r) {
+		if j.Status == agentjob.Ready {
+			page.Ready++
+		}
+		row := waitingRow{ID: j.ID, Title: displayTitle(j.Title, j.ID), Status: j.Status,
+			Act: agentjob.Resolvable(j)}
+		switch {
+		case holding[j.ID]:
+			row.Why, row.Since, row.Act = "running on "+effectiveDriver(j), age(now, j.StartedAt, j.ClaimedAt), false
+			busy.Rows = append(busy.Rows, row)
+		case j.Status == agentjob.Claimed && j.RanWith == agentjob.DriverLoop:
+			row.Why, row.Since = "waiting for loopd's next turn", age(now, j.ClaimedAt)
+			idle.Rows = append(idle.Rows, row)
+		case j.Status == agentjob.Waiting:
+			row.Why, row.Since = waitReason(j, status), age(now, j.WaitingSince)
+			waiting.Rows = append(waiting.Rows, row)
+		case j.Status == agentjob.Parked:
+			row.Why = parkReason(j)
+			held.Rows = append(held.Rows, row)
+		}
+	}
+	page.Sections = []waitingSection{busy, idle, waiting, held}
+	return page
+}
+
+// waitReason says what a waiting job is waiting for.
+func waitReason(j agentjob.Job, status map[string]string) string {
+	var on []string
+	for _, id := range j.WaitOn {
+		if st := status[id]; st != "" {
+			id += " (" + st + ")"
+		}
+		on = append(on, id)
+	}
+	why := j.WaitNote
+	if len(on) > 0 {
+		why = strings.TrimSpace("waits for " + strings.Join(on, ", ") + ". " + why)
+	}
+	if why == "" {
+		return "no reason recorded"
+	}
+	return why
+}
+
+func parkReason(j agentjob.Job) string {
+	switch {
+	case j.DepBlock != "":
+		return "blocked by " + j.DepBlock
+	case j.HeldReason != "":
+		return "held: " + j.HeldReason
+	case j.Error != "":
+		return j.Error
+	}
+	return "parked"
+}
+
+// age renders how long ago the first parsable stamp was ("" when none).
+func age(now time.Time, stamps ...string) string {
+	for _, v := range stamps {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			continue
+		}
+		d := now.Sub(t)
+		switch {
+		case d < time.Hour:
+			return fmt.Sprintf("%dm", int(d.Minutes()))
+		case d < 48*time.Hour:
+			return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+		}
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+	return ""
+}
+
+// handleWaitingResolve applies one action to the listed jobs. The body
+// must be JSON, which a cross-site form cannot send.
+func (s *Server) handleWaitingResolve(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		http.Error(w, "want application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+	var req struct {
+		Action string `json:"action"`
+		Jobs   []struct {
+			ID   string `json:"id"`
+			From string `json:"from"`
+		} `json:"jobs"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || len(req.Jobs) == 0 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	st, err := s.openAgentJobStore()
+	if err != nil {
+		http.Error(w, "store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var failed []string
+	for _, j := range req.Jobs {
+		if err := st.Resolve(j.ID, req.Action, j.From); err != nil {
+			if errors.Is(err, agentjob.ErrChanged) {
+				err = errors.New("it changed since the page loaded")
+			}
+			failed = append(failed, j.ID+": "+err.Error())
+		}
+	}
+	code := http.StatusOK
+	if len(failed) > 0 {
+		code = http.StatusConflict
+	}
+	respondJSONStatus(w, map[string]any{"done": len(req.Jobs) - len(failed), "failed": failed}, code)
+}
