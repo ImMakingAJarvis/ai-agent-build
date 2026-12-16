@@ -10,7 +10,7 @@ units: [jarvis-dashboard.service]
 binaries: [cmd/dashboard, scripts/install_dashboard.sh, scripts/jarvis-infra-restart]
 ports: ["8080 (LAN)"]
 health: http://127.0.0.1:8080/healthz
-docs: [docs/dashboard.md, docs/settings-sections.md]
+docs: [docs/dashboard.md, docs/jobs-mcp.md, docs/settings-sections.md]
 assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
   - to: postgres
@@ -111,7 +111,9 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `claude-opus-5-5`) — a bounded `error_wait_minutes` box (5–1440) and
   the `error_queue_enabled` on/off checkbox; Save PUTs `/api/settings`
   and shows "Saved" or the error; an unreadable registry, settings file
-  or users.json renders a banner instead of failing), an **Infrastructure**
+  or users.json renders a banner instead of failing), plus a read-only
+  **Job changes** card (jmc-7) below the form — the last 100 attempted job
+  operations from `GET /api/jobops/audit`, refusals included — and an **Infrastructure**
   section (pgq-3: the twelve `infra` fields — host, port, database, user,
   password *secret name* and TLS for postgres, and host, port, vhost,
   user, password secret name and TLS for rabbitmq — plus "Takes effect
@@ -469,6 +471,36 @@ A refusal is an error like any other: the tool does not soften it, and
 `jobops` audits it (a failed entry, with its message) exactly like a
 successful one.
 
+### The job-changes audit card (`GET /api/jobops/audit`, card jmc-7)
+
+Owner-only (`requireOwner`, so a member gets the same
+`403 {"error":"owner only"}` the rest of the settings API gives), reading
+the `JOBOPS_AUDIT` file and nothing else — the dashboard never writes it
+and has no way to delete an entry.
+
+The response is `{entries: [...], path}`. `entries` is the last
+**100** attempted job operations, **newest first**; `?n=` asks for fewer
+(400 on a non-positive or non-numeric value, clamped above 100). A missing
+log file is `{"entries":[]}`, not an error — no job operation has run yet.
+
+`jobops.ReadAudit` reverses only when it actually truncated the file, so a
+log shorter than `n` arrives oldest-first; `handleJobopsAudit` sorts by
+`at` descending itself so the documented order holds either way. The slice
+is at most `n` entries in both branches, so the sort is cheap.
+
+The **Settings → Job changes** card renders it. It sits *outside* the
+settings form on purpose: saving the plan-flow defaults must never touch
+the audit log, and the audit log has no form. It fetches the endpoint on
+load, builds the table with `textContent` (an argument is a caller-supplied
+string and an error is whatever `jobops` returned — never markup), shows
+instants with `toLocaleString()` in the viewer's timezone, and prints the
+log path under the count. Refusals are shown in the list rather than
+filtered out: a caller that was told no is more worth reading than one that
+was helped.
+
+Full mechanics — the tools, the role table, the paid-driver rule, both
+setups — are in `docs/jobs-mcp.md`.
+
 ## Configuration
 
 - **`JOBOPS_TOKENS`** (jmc-5): the MCP token file `POST /mcp`
@@ -480,7 +512,9 @@ successful one.
   `jobops.FileAudit` — one JSON line per attempt, ok or refused, with the
   caller, the op, the job and the error. Default
   `<agentjob data dir>/jobops-audit.jsonl` (`jobops.DefaultAuditPath()`);
-  the tests point it at a temp file with this variable.
+  the tests point it at a temp file with this variable. Since jmc-7 it is
+  also what `GET /api/jobops/audit` reads for the Settings → Job changes
+  card, so the same variable moves both.
 - **The voice-call card** (Machine panel, 2026-12-14): the three call
   engines are probed every 5 s like the others, and the card names the one
   that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,

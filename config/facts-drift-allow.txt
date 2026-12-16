@@ -40,6 +40,7 @@ docs/context-window.md:executor.local
 docs/context-window.md:planner.default
 docs/engine-choice.md:brain.model
 docs/engine-choice.md:executor.local
+docs/jobs-mcp.md:users
 docs/engine-choice.md:planner.default
 docs/jobs/j1-jobs-database.md:users
 docs/local-brain.md:brain.model
@@ -85,6 +86,8 @@ internal/dashboard/improvements.go:users
 internal/dashboard/improvements_test.go:users
 internal/dashboard/kanban.go:users
 internal/dashboard/kanban_test.go:users
+internal/dashboard/mcp_test.go:users
+internal/dashboard/mcp_write_test.go:users
 internal/dashboard/owner_test.go:users
 internal/dashboard/resources_test.go:users
 internal/dashboard/scope.go:users

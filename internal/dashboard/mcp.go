@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -917,4 +918,56 @@ func (s *Server) mcpToolBoardComment(ctx context.Context, args map[string]any) (
 func mcpBoardHTML(model, text string) string {
 	escaped := html.EscapeString(strings.TrimSpace(model + ": " + text))
 	return "<p>" + strings.ReplaceAll(escaped, "\n", "<br>") + "</p>"
+}
+
+// jobopsAuditResp is GET /api/jobops/audit (card jmc-7): the last hundred
+// attempted job operations, newest first, plus the log file they came from.
+// The dashboard only reads the durable JSONL jobops appends to — it never
+// writes it, and it has no way to delete an entry.
+type jobopsAuditResp struct {
+	Entries []jobops.Entry `json:"entries"`
+	Path    string         `json:"path"`
+}
+
+// jobopsAuditLimit is how many entries the card shows. The endpoint honours
+// ?n= for anything else that wants to look further back, but never more
+// than this — the log grows without bound and the page is a glance, not a
+// search.
+const jobopsAuditLimit = 100
+
+// handleJobopsAudit serves GET /api/jobops/audit, owner only (the /settings
+// card reads it). A missing log file is an empty list, not an error: no job
+// operation has run yet. Refusals are in here too and are the point of the
+// card — a bot that was told no is more worth reading than one that was
+// helped.
+func (s *Server) handleJobopsAudit(w http.ResponseWriter, r *http.Request) {
+	n := jobopsAuditLimit
+	if q := r.URL.Query().Get("n"); q != "" {
+		v, err := strconv.Atoi(q)
+		if err != nil || v <= 0 {
+			http.Error(w, "n must be a positive number", http.StatusBadRequest)
+			return
+		}
+		if v > jobopsAuditLimit {
+			v = jobopsAuditLimit
+		}
+		n = v
+	}
+	path := mcpAuditPath()
+	entries, err := jobops.ReadAudit(path, n)
+	if err != nil {
+		http.Error(w, "audit log: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if entries == nil {
+		entries = []jobops.Entry{}
+	}
+	// jobops.ReadAudit reverses only when it actually truncated the file, so
+	// a log shorter than n arrives oldest-first. The card says "newest
+	// first" and means it, so sort here rather than word around it. The
+	// slice is at most n entries either way, so this is cheap.
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].At.After(entries[j].At)
+	})
+	respondJSON(w, jobopsAuditResp{Entries: entries, Path: path})
 }

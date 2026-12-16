@@ -722,6 +722,12 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/kanban/models", s.kanban.apiListModels)
 	mux.HandleFunc("GET /api/nobrakes/audit", s.handleNobrakesAudit)
 
+	// Job operations audit (jmc-7): what the MCP write tools and the
+	// jarvis-jobs CLI attempted, who attempted it and whether jobops said
+	// yes. Owner only — it is a record of other people's calls, and the
+	// /settings "Job changes" card reads it.
+	mux.Handle("GET /api/jobops/audit", s.requireOwner(s.handleJobopsAudit))
+
 	// Plan-flow defaults (pf-1): GET returns <dataDir>/settings.json
 	// (the package defaults when the file is missing), PUT validates
 	// the body against the model registry, saves and returns it.
