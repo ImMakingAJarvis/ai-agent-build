@@ -293,6 +293,33 @@ func TestCheckRejects(t *testing.T) {
 	}
 }
 
+// The lenient read: a spec written by a newer tree carries a front-matter
+// field this build does not know. Parse/Load reject it (above); ParseLenient
+// and LoadLenient read it anyway, which is what keeps a tool that rebuilds
+// itself from the tree — jarvis-deploy-apply — from dead-locking on a spec
+// format it has never seen.
+func TestLenientReadIgnoresUnknownField(t *testing.T) {
+	src := strings.Replace(goodSpec, "name: Demo", "name: Demo\nbogus: 1", 1)
+	s, err := ParseLenient("demo.md", []byte(src))
+	if err != nil {
+		t.Fatalf("ParseLenient: %v", err)
+	}
+	if s.ID == "" || s.Body == "" {
+		t.Errorf("ParseLenient lost the spec: %+v", s)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "demo.md"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	all, err := LoadLenient(os.DirFS(dir))
+	if err != nil || len(all) != 1 {
+		t.Fatalf("LoadLenient: %v (%d specs)", err, len(all))
+	}
+	if _, err := Load(os.DirFS(dir)); err == nil {
+		t.Error("Load stopped being strict about unknown fields")
+	}
+}
+
 // The plugin kind: exactly one plugins entry, the file is plugin-<id>.md,
 // and depends_on names the host (plugind).
 const goodPluginSpec = `---
