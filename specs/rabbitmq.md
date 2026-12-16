@@ -6,7 +6,7 @@ group: plumbing
 kind: container
 status: active
 compose: [rabbitmq]
-ports: ["5672 AMQP, 15672 mgmt, 15692 metrics (127.0.0.1)", "1883 MQTT (LAN)"]
+ports: ["5672 AMQP, 15672 mgmt, 15692 metrics (127.0.0.1)", "1883 MQTT (LAN)", "5671 AMQPS (111.1.2.27 only)"]
 health: tcp://rabbitmq:5672
 docs: [docs/event-driven.md, docs/scheduled-work.md]
 depends_on: []
@@ -15,8 +15,8 @@ depends_on: []
 ## Purpose
 
 **The broker going forward** — the RabbitMQ→Kafka migration was halted
-2026-12-12 (Nathan's decision); RabbitMQ is permanent unless he says
-otherwise. Seeing inside the queues (his condition for keeping it):
+2026-12-12 and Kafka was retired 2026-12-15 (Nathan's decision on
+Discord); RabbitMQ is permanent unless he says otherwise. Seeing inside the queues (his condition for keeping it):
 the dashboard at :8080 shows every queue's depth and pending messages
 with dead-letter requeue (`/api/queues`, the queue page), over a
 persistent broker connection that reconnects after a dead link, and the
@@ -65,29 +65,91 @@ an event — board posts, agent events, github-bridge.
 
 ## Interfaces
 
-- AMQP 5672, management UI/API 15672, Prometheus 15692, MQTT 1883.
+- AMQP 5672 (127.0.0.1), management UI/API 15672, Prometheus 15692,
+  MQTT 1883 (all interfaces, for the HA box), AMQPS 5671 bound to
+  `111.1.2.27` only — never a bare `5671:5671`, which would expose it on
+  every interface including the WAN-facing ones.
 - Every queue is listed with owner/purpose in docs/event-driven.md,
   "Queues".
 
 ## Configuration
 
 - `rabbitmq/` mounted at `/etc/rabbitmq` (definitions.json, config).
-- Default user from compose env (`RABBITMQ_USER`/`RABBITMQ_PASS`).
-- Consumers get the broker from `RABBITMQ_URL`; today it is set inline in
-  compose for every service. `scripts/jarvis-rabbit-env` writes the two
-  files meant to replace that, from the `rabbitmq-jarvis` secret in the
-  jarvis secret store (`jarvis-secrets`, the same store pgq-2 uses):
-  `~/.config/jarvis/rabbitmq.env` (`…@rabbitmq:5672/`, for compose
-  `env_file:`) and `~/.config/jarvis/rabbitmq-host.env`
-  (`…@127.0.0.1:5672/`, for systemd `EnvironmentFile=`), both 0600. On a
-  cold broker it also creates the `jarvis` user with the
-  configure/write/read `.*` permissions and the `administrator` tag that
-  definitions.json used to grant. The secret does not exist on the box
-  yet, so the script exits 1 with instructions until
-  `jarvis-secrets add rabbitmq-jarvis` has been run; nothing consumes the
-  two env files yet either.
+- `/var/lib/jarvis/rabbitmq-tls` mounted at `/etc/rabbitmq/tls:ro` —
+  the TLS material for 5671, read-only (the container must not write
+  into the CA-managed directory). Issued with:
+
+      jarvis-ca issue rabbitmq IP:111.1.2.27,DNS:rabbitmq \
+          /var/lib/jarvis/rabbitmq-tls 999:999
+
+- Default user from compose env (`RABBITMQ_USER`/`RABBITMQ_PASS`);
+  `RABBITMQ_PASS` has **no inline default** — `docker compose config`
+  fails with `:?` if it is unset, so a box that has not been provisioned
+  says so instead of booting a broker with a known password.
+- Client credentials are **never inline in the compose file**. Every
+  consumer reads `RABBITMQ_URL` from `env_file:
+  /home/agent/.config/jarvis/rabbitmq.env` (0600, pointing at
+  `rabbitmq:5672`); host processes read
+  `/home/agent/.config/jarvis/rabbitmq-host.env` (same URL on
+  `127.0.0.1:5672`). Both are written by `scripts/jarvis-rabbit-env`
+  from the `rabbitmq-jarvis` secret. The compose edit that moved the 23
+  consumers onto the env file left the broker's own 5672 behaviour
+  untouched.
+- The compose interpolation variable itself: `scripts/jarvis-rabbit-env`
+  also writes `/home/agent/.config/jarvis/rabbitmq-pass.env` (0600,
+  `RABBITMQ_PASS=…`). Two consumers run compose outside a login shell
+  and read it: `jarvis-stack.service` (`EnvironmentFile=-…`) and
+  `jarvis-deploy-apply` (`ensureRabbitmqPass`, specs/jarvis-deploy-apply.md
+  — systemd-run inherits no environment). The same run merges the
+  variable into the deploy tree's `.env` (`JARVIS_DEPLOY_TREE`, default
+  `/home/agent/deploy/ai-agent-build/.env`, 0600, other keys preserved),
+  which is how a plain `docker compose …` there — or an older
+  deploy-apply binary — interpolates too.
 - Tests: `bash scripts/jarvis-rabbit-env_test.sh` (fake broker, throwaway
-  secret store — it never touches the live one).
+  secret store — it never touches the live one or the real deploy tree).
+
+- **Cold start** — `rabbitmq/definitions.json` no longer defines the
+  `users` or `permissions` blocks (they are empty arrays). The `jarvis`
+  broker user is created **only** by `scripts/jarvis-rabbit-env` from the
+  secret, when `rabbitmqctl list_users` shows it is absent. The script
+  grants configure/write/read `.*` permissions and the `administrator`
+  tag (which definitions.json used to grant). If the secret does not
+  exist, the script exits 1 with instructions until
+  `jarvis-secrets add rabbitmq-jarvis` has been run.
+
+- **TLS listener** — the broker runs a TLS listener on port 5671 for
+  off-LAN connections: `listeners.tcp.default = 5672` plus
+  `listeners.ssl.default = 5671` in `rabbitmq.conf`. The certificate is
+  the one the mount bullet above issues, bind-mounted read-only at
+  `/etc/rabbitmq/tls`, and readable by the broker uid. Verification is
+  `verify = verify_none` and `fail_if_no_peer_cert = false` (server auth
+  only, no client certificates). The port is bound to 111.1.2.27 only.
+
+- **Per-node users** — remote capworker nodes use least-privilege users
+  named `node-<name>`, created **only** by `scripts/jarvis-node add`.
+  Each user gets inbox-scoped permission regexes (the node can write to
+  its own inbox and read/write its assigned capability queues, but not
+  admin queues or other nodes' inboxes). See `docs/remote-capworker.md`
+  for the full permission model.
+
+- **Password rotation and rollback** — a single-window operation:
+  1. Audit `rabbitmqctl list_connections user peer_host protocol` for
+     external `jarvis` clients (remote nodes, not localhost).
+  2. Confirm `resourced /state` shows no open voice call.
+  3. Write both env files (`scripts/jarvis-rabbit-env` with the new
+     password already in the secret).
+  4. `docker exec -i jarvis-rabbitmq rabbitmqctl change_password jarvis`
+     with the new password on stdin.
+  5. `scripts/jarvis-infra-restart rabbitmq --yes` (or `docker compose
+     restart rabbitmq` from the deploy tree).
+  6. Restart consumers (compose services pick up the new env file; host
+     services reload their `EnvironmentFile=`).
+  7. Verify with `jarvis-mq caps` (the health check submits a job and
+     waits for a result).
+
+  **Rollback**: `change_password` back to the old secret
+  `rabbitmq-jarvis-old` (kept for 7 days after a rotation), revert the
+  env files, restart the same list.
 
 ## Data
 
@@ -100,13 +162,45 @@ an event — board posts, agent events, github-bridge.
 Definitions change → restart the broker; consumers re-declare with the
 same arguments (a different argument set fails with PRECONDITION_FAILED).
 
+Provisioning is one command, `scripts/jarvis-rabbit-env`: it reads the
+`rabbitmq-jarvis` secret and writes `rabbitmq.env`,
+`rabbitmq-host.env` and `rabbitmq-pass.env` (all 0600), merges
+`RABBITMQ_PASS` into the deploy tree's `.env`, and creates the broker
+user on a cold volume. Before the first `up` all three must exist —
+the two URL files are `env_file:` inputs (compose refuses to start the
+whole project when one is missing) and compose cannot even parse the
+file without `RABBITMQ_PASS`. Re-running is idempotent; an existing
+broker user keeps its password (rotating it is a separate, deliberate
+job: change the secret, `rabbitmqctl change_password`, recreate every
+consumer and restart the host services).
+
 ## Verify live
 
     docker exec jarvis-rabbitmq rabbitmq-diagnostics -q ping
     curl -s -u <user>:<pass> 127.0.0.1:15672/api/queues | head -c 300
     docker exec jarvis-rabbitmq rabbitmqctl -q list_permissions -p /
+    # the LAN-only TLS listener, from this box:
+    openssl s_client -connect 111.1.2.27:5671 -servername rabbitmq </dev/null 2>&1 | head -3
+    # no consumer may carry an inline broker URL:
+    ! grep -q 'jarvis-local' docker-compose.yml
 
 ## Failure modes
+
+- `docker compose up` refuses the whole project when
+  `/home/agent/.config/jarvis/rabbitmq.env` is absent — by design (a
+  consumer starting without `RABBITMQ_URL` would silently fall back to
+  `localhost`), but it means provisioning the env files precedes any
+  deploy of a compose file that names them.
+
+- The same class of failure hit unattended deploys on 2026-12-15: the
+  compose edit that made `RABBITMQ_PASS` mandatory (e3327bf) was merged
+  before the box was provisioned, and `jarvis-deploy-apply` — started
+  through systemd-run with no environment — failed every image target
+  of deploy 357c56d..dc1b45b at interpolation. Fixed by
+  `ensureRabbitmqPass` + the unit's `EnvironmentFile` + the deploy
+  tree `.env` merge, all from `scripts/jarvis-rabbit-env`; a re-clone
+  of the deploy tree or an unprovisioned box still fails loudly until
+  the script runs.
 
 - A 0-byte MQTT retained dets file made every boot fail (3,300+
   restarts, 2026-11-04) — the watchdog escalates this; a human deletes it.

@@ -24,6 +24,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/power"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	jobrunner "github.com/ImMakingAJarvis/ai-agent-build/internal/runner"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
@@ -39,9 +40,17 @@ type Runner struct {
 	// cloud lane runs up to cloud_workers parallel loops; each records its
 	// index here so the dashboard Stop button can target one worker. 0 =
 	// single-worker lane (agent-run, or cloud with cloud_workers=1).
-	Worker  int
-	Store   *Store
-	History *queue.History
+	Worker int
+	// DriverSpec and DriverReason are what the dispatcher resolved for this
+	// round: the job's own spec driver, and the closed-set reason
+	// agentjob.ResolveDriver picked RanWith. Recorded on the job state next
+	// to RanWith so a divergence is visible without auditing the store
+	// (imp-20261214-adb1d2). Empty when the caller did not resolve — an old
+	// agent-run, or a hand-run `jarvis-jobs run -driver`.
+	DriverSpec   string
+	DriverReason string
+	Store        *Store
+	History      *queue.History
 	// Command builds the agent command for a driver, full prompt, and reasoning
 	// effort level. The default is agent-local (local, and igpu pointed at the
 	// iGPU engine) or claude --model $AGENT_STAGE2_MODEL (sonnet) /
@@ -96,8 +105,20 @@ type Runner struct {
 	// board, a missing tool, an error or a timeout all yield no brief and
 	// the round proceeds without it.
 	BoardBrief func() string
-	// Tee, if set, also receives the agent's output live (agent.log).
+	// Tee, if set, also receives the agent's raw round output live.
+	// The entry points (jarvis-jobs run / run -auto, behind the agent-run
+	// and agent-cloud units) deliberately leave it nil so the stream stays
+	// out of the service log; the durable copies are transcript.txt and
+	// the live stream below.
 	Tee io.Writer
+	// SetTranscriptRef, if set, is called at the round end with the path of
+	// the round's compressed transcript sidecar — the raw event stream of
+	// <transcript-dir>/<job>-<round>.jsonl, zstd-compressed to .zst (see
+	// internal/runner and jobs.transcript_ref, migration 0002). The
+	// jarvis-jobs CLI wires it to the jobdb store when the pg backend is
+	// on. Transcript failures are logged inside the sidecar and never fail
+	// the round; when unset or failed, jobs.transcript_ref stays NULL.
+	SetTranscriptRef func(jobID, ref string)
 	// SignalFile, if non-empty, is polled during job execution. When it
 	// appears (written by the Discord watcher on an incoming user message),
 	// the running command is cancelled and the job is paused so the agent
@@ -192,18 +213,21 @@ func readRestartSignal(path string) string {
 	return strings.TrimSpace(string(b))
 }
 
+// sidecarLogf is the logf the transcript sidecar (internal/runner) logs
+// through: every transcript failure carries the agentjob prefix like the
+// rest of the round's log lines.
+func sidecarLogf(format string, args ...any) {
+	log.Printf("agentjob: "+format, args...)
+}
+
 // ErrTimeBudget prefixes the error of a round killed at its time budget.
 const ErrTimeBudget = "time budget used up"
 
 // IsPaidDriver reports whether driver runs on the paid Anthropic API (the
-// claude binary, the cloud lane) rather than on this machine.
-func IsPaidDriver(driver string) bool {
-	switch driver {
-	case "haiku", "sonnet", "opus":
-		return true
-	}
-	return false
-}
+// claude binary, the cloud lane) rather than on this machine. The answer is
+// the registry's: every location:cloud model is a driver (driver.go), so this
+// defers to IsCloudDriver rather than keeping its own list.
+func IsPaidDriver(driver string) bool { return IsCloudDriver(driver) }
 
 // ModelFor names the model a driver uses.
 func ModelFor(driver string) string {
@@ -226,6 +250,17 @@ func ModelFor(driver string) string {
 			return m
 		}
 		return "opus"
+	}
+	if driver == DriverFable {
+		// A registry cloud executor (claude-fable-5-1, the default split
+		// executor) with no driver alias until imp-20261214-adb1d2. Without
+		// this arm a fable job fell through to the bottom of the function
+		// and ran on the local brain — the same silent downgrade this job
+		// exists to end.
+		if m := os.Getenv("AGENT_FABLE_MODEL"); m != "" {
+			return m
+		}
+		return "fable"
 	}
 	if driver == "igpu" {
 		if m := os.Getenv("IGPU_MODEL"); m != "" {
@@ -690,6 +725,12 @@ func (r *Runner) Prompt(j Job, driver, note string) string {
 	if msgs, err := inbox.Drain(); err == nil && strings.TrimSpace(msgs) != "" {
 		fmt.Fprintf(&b, "\n\nMessages from me sent while the agent was idle (they take priority):\n%s\n", msgs)
 	}
+	// The job-notes spec (pgq-28): every round's closing instructions end
+	// with the job-notes.md requirement, so the round that did the work
+	// writes what a future round needs before its context dies. finish()
+	// stores the file (or the result text when none was written) under the
+	// job.
+	b.WriteString("\n\n" + jobrunner.JobNotesSpec)
 	return b.String()
 }
 
@@ -909,6 +950,14 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		return j, err
 	}
 	defer rl.Release()
+	// Record the routing decision on the claim itself, so the photo path
+	// (which returns below, before the Running transition) carries it too.
+	// ClaimHeld replaced j.State wholesale, so this has to happen here.
+	if r.DriverSpec != "" || r.DriverReason != "" {
+		j.State.DriverSpec = r.DriverSpec
+		j.State.DriverReason = r.DriverReason
+		_ = r.Store.SetStatus(id, j.State)
+	}
 	// A self-requeue marker belongs to the round that wrote it; one left by
 	// an earlier round must not keep this round's job queued.
 	r.Store.takeSelfRequeue(id)
@@ -1024,6 +1073,12 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if treeDir != "" {
 		cmd.Env = append(cmd.Env, "JARVIS_WORKTREE="+treeDir)
 	}
+	// Own process group + death signal (run_linux.go / run_darwin.go): a
+	// cancelled or aborted round takes its whole process tree with it
+	// instead of orphaning the driver's grandchildren.
+	attr := &syscall.SysProcAttr{}
+	setChildSysProcAttr(attr)
+	cmd.SysProcAttr = attr
 	var buf bytes.Buffer
 	var w io.Writer = &buf
 	if r.Tee != nil {
@@ -1034,6 +1089,13 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		defer tf.Close()
 		w = io.MultiWriter(w, tf)
 	}
+	// Transcript sidecar (runner-transcript-ref): the raw event stream also
+	// goes to <transcript-dir>/<job>-<round>.jsonl; at the round end it is
+	// zstd-compressed and the .zst path is handed to SetTranscriptRef
+	// (jobs.transcript_ref). The sidecar's Write never errors, so a dead
+	// transcript directory can never break this chain or fail the round.
+	sidecar := jobrunner.StartSidecar(id, round, sidecarLogf)
+	w = io.MultiWriter(w, sidecar)
 	// Live stream: publish each output line to the job's Redis stream so
 	// the dashboard can show the worker's thoughts and progress as they
 	// happen. The transcript file above stays the durable copy; a missing
@@ -1053,19 +1115,31 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	if r.SignalFile != "" || r.RestartSignalFile != "" || r.StopSignalFile != "" {
 		go r.signalWatcher(j.ID, cmd)
 	}
+	// Context cancellation kills the round's whole process group too
+	// (run_linux.go) — the watcher is stopped the moment Wait returns
+	// below, so a finished round is never signalled.
+	stopCtxWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			killChild(cmd)
+		case <-stopCtxWatch:
+		}
+	}()
 	// Time budget (Spec.MaxMinutes): kill a round that outlives it. The
 	// error queue relies on this to move a stuck fixer up its ladder.
+	// killChild takes the whole group, so a budget-killed round cannot
+	// leave its driver's tool subprocesses running.
 	var overBudget atomic.Bool
 	if j.MaxMinutes > 0 {
 		t := time.AfterFunc(time.Duration(j.MaxMinutes)*time.Minute, func() {
 			overBudget.Store(true)
-			if cmd.Process != nil {
-				cmd.Process.Kill()
-			}
+			killChild(cmd)
 		})
 		defer t.Stop()
 	}
 	runErr := cmd.Wait()
+	close(stopCtxWatch)
 	if ctx.Err() != nil && runErr == nil {
 		runErr = ctx.Err()
 	}
@@ -1073,6 +1147,12 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		runErr = fmt.Errorf("%s: %d min", ErrTimeBudget, j.MaxMinutes)
 	}
 	out := buf.String()
+	// Round end: compress the sidecar and record its path. Best-effort by
+	// contract — Finish returns "" when anything failed (logged inside),
+	// and jobs.transcript_ref simply stays NULL for this round.
+	if ref := sidecar.Finish(); ref != "" && r.SetTranscriptRef != nil {
+		r.SetTranscriptRef(id, ref)
+	}
 	// A !fixnow preemption cut this round off: save what it was working on
 	// (fixnow.go) so the job's re-run picks up where it stopped instead of
 	// starting cold. A plain !restart is a deliberate fresh start and saves
@@ -1159,6 +1239,12 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	}
 	cmd.Env = append(stripEnv(stripEnv(base, "JARVIS_JOB_ID"), "JARVIS_USER"),
 		"JARVIS_JOB_ID="+id, "JARVIS_USER="+users.Resolve(j.Owner))
+	// Own process group + death signal, same as a model round: the Stop
+	// button's kill (signalWatcher -> killChild) takes the executor's
+	// whole tree, not just its pid.
+	attr := &syscall.SysProcAttr{}
+	setChildSysProcAttr(attr)
+	cmd.SysProcAttr = attr
 	var buf bytes.Buffer
 	var w io.Writer = &buf
 	if r.Tee != nil {
@@ -1169,6 +1255,11 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 		defer tf.Close()
 		w = io.MultiWriter(w, tf)
 	}
+	// Transcript sidecar (runner-transcript-ref), same as Run: the photo
+	// executor's raw output lands in <job>-<round>.jsonl too, compressed at
+	// the round end. Never fails the round.
+	sidecar := jobrunner.StartSidecar(id, j.State.Round, sidecarLogf)
+	w = io.MultiWriter(w, sidecar)
 	// Live stream: publish each output line to the job's Redis stream so
 	// the dashboard can show the executor's progress as it happens.
 	if addr := StreamAddr(); addr != "off" && addr != "none" {
@@ -1192,6 +1283,11 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	runErr := cmd.Wait()
 	if ctx.Err() != nil && runErr == nil {
 		runErr = ctx.Err()
+	}
+	// Round end: compress the sidecar and record its path (best-effort —
+	// a failed transcript only leaves jobs.transcript_ref NULL).
+	if ref := sidecar.Finish(); ref != "" && r.SetTranscriptRef != nil {
+		r.SetTranscriptRef(id, ref)
 	}
 	var wh float64
 	if stopPower != nil {
@@ -1221,10 +1317,10 @@ func (r *Runner) signalWatcher(id string, cmd *exec.Cmd) {
 				r.setRestartSig(readRestartSignal(r.RestartSignalFile))
 				// Kill first, then re-queue: if the command already exited,
 				// Restart() is a no-op on a non-running job, so a late
-				// signal can never re-run a finished job.
-				if cmd.Process != nil {
-					cmd.Process.Kill()
-				}
+				// signal can never re-run a finished job. killChild takes
+				// the whole process group (run_linux.go) so the round's
+				// subprocesses die with it.
+				killChild(cmd)
 				_ = r.Store.Restart(id)
 				_ = os.Remove(r.RestartSignalFile) // consume; don't kill the next round
 				return
@@ -1237,8 +1333,8 @@ func (r *Runner) signalWatcher(id string, cmd *exec.Cmd) {
 				// that is already Parked keeps it instead of showing up
 				// as failed. The file is consumed so a stale stop never
 				// hits the next round.
-				if err := r.Store.Stop(id); err == nil && cmd.Process != nil {
-					cmd.Process.Kill()
+				if err := r.Store.Stop(id); err == nil {
+					killChild(cmd)
 				}
 				_ = os.Remove(r.StopSignalFile)
 				return
@@ -1262,8 +1358,8 @@ func (r *Runner) signalWatcher(id string, cmd *exec.Cmd) {
 			// is already Failed would refuse the Pause and show up as
 			// failed instead of paused.
 			_ = r.saveSlot(id) // best-effort; don't fail if engine is down
-			if err := r.Store.Pause(id); err == nil && cmd.Process != nil {
-				cmd.Process.Kill()
+			if err := r.Store.Pause(id); err == nil {
+				killChild(cmd)
 			}
 			return
 		}
@@ -1339,7 +1435,8 @@ func (r *Runner) publishAgentEvent(j Job, state, treeDir string) {
 }
 
 // Finish records the result of a round that ran outside Run (for example one
-// resumed after a reboot). exitCode 0 is done. No sampler ran in this
+// resumed after a reboot), and of a mid-round `jarvis-jobs finish <id> <code>`
+// — the CLI passes no output. exitCode 0 is done. No sampler ran in this
 // process, so the energy comes from whatever the previous sampler persisted
 // (power.json) before the reboot — at most one sampling interval is lost.
 func (r *Runner) Finish(id string, exitCode int, output string) (Job, error) {
@@ -1351,6 +1448,20 @@ func (r *Runner) Finish(id string, exitCode int, output string) (Job, error) {
 	if exitCode != 0 {
 		runErr = fmt.Errorf("agent exited with status %d", exitCode)
 	}
+	if output == "" {
+		// A mid-round finish: the round is still streaming to transcript.txt
+		// (Run tees the agent's output there live), so read it back. Without
+		// this the job settles with an empty summary and the error queue
+		// files a report whose Error is the bare "agent exited with status 1"
+		// and whose log tail is empty — 2026-12-15 a blocked round's honest
+		// finish 1 (jmc-8, waiting on eight unmerged PRs) filed a fix job the
+		// fixer had to reconstruct entirely from the state files. With the
+		// transcript the settled job keeps the round's last words: summary,
+		// PR lookup, and the errq report's log tail.
+		if b, rerr := os.ReadFile(filepath.Join(r.Store.JobDir(id), "transcript.txt")); rerr == nil {
+			output = string(b)
+		}
+	}
 	wh, _ := power.LoadPersisted(r.Store.JobDir(id))
 	return r.finish(j, nil, output, runErr, wh, r.treePath(id))
 }
@@ -1361,6 +1472,21 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	// With stream-json the tail of out is a result event; keep summaries
 	// human-readable by showing the agent's final answer instead.
 	r.Store.WriteFile(id, "output.txt", []byte(Summary(streamResultText(out))+"\n"))
+
+	// Job notes (pgq-28): the round's job-notes.md — or, when it wrote
+	// none, its final result text capped at 200 lines — stored under the
+	// job. Read from the round's working directory (the per-job worktree
+	// when trees are on, the inherited cwd otherwise), before the tree is
+	// released at the end of this function. A long note is truncated, a
+	// missing one falls back; neither fails the round — a store failure is
+	// logged and the round settles normally.
+	notesDir := treeDir
+	if notesDir == "" {
+		notesDir, _ = os.Getwd()
+	}
+	if err := jobrunner.SaveRoundNotes(r.Store, id, notesDir, streamResultText(out), log.Printf); err != nil {
+		log.Printf("agentjob: %s: job notes: %v", id, err)
+	}
 
 	// Local job cost: sampled energy at the configured $/kWh rate.
 	if kwh := power.Kwh(wh); kwh > 0 {
@@ -1430,6 +1556,15 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 		// stays waiting for its results — not done, not failed, and it has
 		// no FinishedAt (it is not finished).
 		j.Status = Waiting
+	case cur.Status == Failed && runErr == nil:
+		// The round's own `jarvis-jobs finish <id> 1` already settled this
+		// job failed — an honest verdict from inside the round (a blocked
+		// job, a dead end) — and the agent process then exited 0. Without
+		// this case the settle below reads "no runErr" as success and
+		// flips the verdict to Done whenever the error queue did not park
+		// the job on a fix (queue disabled, a billing failure, an
+		// error-fix-tagged source). Keep the failed verdict and its error.
+		j.Status, j.Error = Failed, cur.Error
 	case runErr != nil:
 		j.Status, j.Error = Failed, runErr.Error()
 	default:
@@ -1474,7 +1609,7 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 		}
 		rec.PRURL, rec.Summary = pr, j.Summary
 		rec.Kwh, rec.PowerCost = j.Kwh, j.PowerCost
-		if runErr != nil || photoFailed {
+		if runErr != nil || photoFailed || j.Status == Failed {
 			failErr := runErr
 			switch {
 			case photoFailed:
@@ -1483,6 +1618,10 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 				failErr = errors.New("restarted by owner")
 			case cur.Status == Parked:
 				failErr = errors.New("stopped by owner")
+			case j.Status == Failed:
+				// The round's own finish settled the job failed and the
+				// process exited 0 — record the verdict, not a nil error.
+				failErr = errors.New(j.Error)
 			}
 			r.History.Fail(rec, failErr)
 		} else {

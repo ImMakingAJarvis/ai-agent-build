@@ -1,0 +1,10 @@
+{
+  "id": "selftest-nostate",
+  "title": "Selftest fixture: job.json with no state.json",
+  "instructions": "The store's Get errors on this shape: list skips it, get_job raises JobNotFound.",
+  "class": "build",
+  "priority": 0,
+  "created_at": "2026-12-14T23:30:00.000000000Z",
+  "owner": "nathan",
+  "source": "plan"
+}

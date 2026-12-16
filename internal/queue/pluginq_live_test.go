@@ -85,8 +85,12 @@ func TestPluginMessageDeadLettersInsteadOfLooping(t *testing.T) {
 	default:
 	}
 
-	// It is on the dead queue, attributed to this plugin's queue.
-	dead, err := c.ListDead(200)
+	// It is on the dead queue, attributed to this plugin's queue. ListDead
+	// peeks the oldest max entries of the shared dead queue — on a box with
+	// a full dead queue (real records the owner has not cleared) a fresh
+	// probe lands behind them, so the limit has to clear the pile, not be
+	// the 200 the dashboard page shows.
+	dead, err := c.ListDead(5000)
 	if err != nil {
 		t.Fatalf("list dead: %v", err)
 	}

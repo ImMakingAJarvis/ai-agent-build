@@ -77,11 +77,15 @@ Every check (that measured a usage) writes, atomically:
 
 A single response must never be able to push a hot window past
 `--ctx-size` on its own. `CLAUDE_CODE_MAX_OUTPUT_TOKENS` is therefore
-capped at the model's hard output limit (Qwen3.8: 32768) — in
-`scripts/agent-local` (default when unset) and in the `agent-run`
-systemd drop-in `systemd/agent-run.service.d/output-tokens.conf`.
-It used to be 262144 (256K — twice the window), which was the actual
-overflow vector. The iGPU driver caps output itself (16384) in
+capped at 32768 — in `scripts/agent-local` (default when unset) and in
+the `agent-run` systemd drop-in
+`systemd/agent-run.service.d/output-tokens.conf`. It used to be 262144
+(256K — twice the window when the window was 128K), which was the actual
+overflow vector. The cap is a deliberate guard, not the model's hard
+limit: the Strata brain's qwen4-35b-a3b allows 262136 output tokens per
+`/v1/models`, so with the window now at 256K the cap is what stops one
+long response from overflowing a hot window. Raising it is an owner
+decision. The iGPU driver caps output itself (16384) in
 `internal/agentjob/run.go`.
 
 ## Fail-open
