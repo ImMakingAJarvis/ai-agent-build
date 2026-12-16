@@ -299,6 +299,9 @@ type Server struct {
 	voiceChatURL   string
 	nvidiaURL      string
 	resourcedURL   string // measured-VRAM overlay (EVB-28)
+	// prometheusURL (uix-10): the metrics store behind the /resources GPU
+	// sparkline — GET /api/resources/history range-queries it.
+	prometheusURL string
 	swapLog        string
 	windowPath     string
 	httpClient     *http.Client
@@ -417,6 +420,14 @@ func New() (*Server, error) {
 	if resourcedURL == "" {
 		resourcedURL = "http://127.0.0.1:9104"
 	}
+	// The GPU history sparkline (uix-10) range-queries Prometheus. Inside
+	// the compose stack it is the `prometheus` service on :9090 (the default
+	// and what docker-compose.yml sets); elsewhere PROMETHEUS_URL points at
+	// it — a wrong URL just makes /api/resources/history answer 502.
+	prometheusURL := os.Getenv("PROMETHEUS_URL")
+	if prometheusURL == "" {
+		prometheusURL = "http://prometheus:9090"
+	}
 	stateDir := os.Getenv("JARVIS_STATE_DIR")
 	if stateDir == "" {
 		stateDir = filepath.Join(home, ".local", "state", "jarvis")
@@ -466,6 +477,7 @@ func New() (*Server, error) {
 		voiceChatURL:   voiceChatURL,
 		nvidiaURL:     nvidiaURL,
 		resourcedURL:  resourcedURL,
+		prometheusURL: prometheusURL,
 		swapLog:       filepath.Join(stateDir, "swap.log"),
 		windowPath:    filepath.Join(stateDir, "swap-window.json"),
 		httpClient:    &http.Client{Timeout: probeTimeout},
@@ -626,6 +638,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/local-workers", s.handleLocalWorkers)
 	mux.HandleFunc("POST /api/local-workers", s.handleLocalWorkersPost)
 	mux.HandleFunc("GET /api/resources", s.handleResources)
+	// The GPU history behind the /resources sparkline (uix-10): a
+	// Prometheus range query, refreshed client-side every 60 s.
+	mux.HandleFunc("GET /api/resources/history", s.handleResourcesHistory)
 	mux.HandleFunc("GET /api/local-throughput", s.handleLocalThroughput)
 	mux.HandleFunc("GET /html/local-throughput", s.handleLocalThroughputHTML)
 	// Reorder and band-order act on the whole queue (they must account

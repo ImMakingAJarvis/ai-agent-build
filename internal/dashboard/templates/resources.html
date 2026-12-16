@@ -47,6 +47,10 @@
   .tick { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; opacity: 0.9; z-index: 2; }
   /* uix-9: the mac node's GPU wired limit — a yellow tick at wired_limit_mb. */
   .tick.wired { background: var(--yellow); }
+  /* uix-10: the GPU history sparkline under the GPU bar. */
+  .spark { display: flex; align-items: center; gap: 8px; margin-top: 6px; height: 40px; }
+  .spark .rng { color: var(--muted); font-size: 0.7rem; flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .spark svg { flex: 1 1 auto; height: 40px; display: block; }
   .slices { margin-top: 6px; font-size: 0.75rem; color: var(--muted); }
   .sl { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; padding: 1px 0; }
   .sl .what { color: var(--fg); }
@@ -334,6 +338,32 @@
     }
     wrap.appendChild(bar);
 
+    // The GPU bar carries the last-hour sparkline (uix-10): a 40 px inline
+    // SVG under the bar, fed by /api/resources/history on its own 60 s
+    // clock (not the page's 5 s poll). render() rebuilds this DOM every 5 s,
+    // so drawSpark() re-fills the fresh element from the cached points.
+    if (bucket.kind === "vram") {
+      var spark = document.createElement("div");
+      spark.className = "spark";
+      spark.id = "gpu-spark";
+      spark.title = "GPU memory used, last hour (Prometheus, 60 s steps)";
+      var rngL = document.createElement("span");
+      rngL.className = "rng";
+      rngL.textContent = "1 h";
+      var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 600 40");
+      svg.setAttribute("preserveAspectRatio", "none");
+      svg.setAttribute("role", "img");
+      svg.setAttribute("aria-label", "GPU memory used, last hour");
+      var rngR = document.createElement("span");
+      rngR.className = "rng";
+      rngR.id = "gpu-spark-max";
+      spark.appendChild(rngL);
+      spark.appendChild(svg);
+      spark.appendChild(rngR);
+      wrap.appendChild(spark);
+    }
+
     var list = document.createElement("div");
     list.className = "slices";
     slices.forEach(function (sl) { list.appendChild(makeLine(sl, false)); });
@@ -393,7 +423,58 @@
     applyOwnerFilter();
     if (data.at) $("res-time").textContent = fmtWhen(data.at);
     loaded = true;
+    drawSpark();
   }
+
+  // --- GPU history sparkline (uix-10) -------------------------------------
+  // [unix, mb] pairs from GET /api/resources/history?device=gpu, cached so
+  // the 5 s re-render of the bars can redraw the line without a fetch. The
+  // history itself refreshes every 60 s — measured VRAM moves slower than
+  // the ledger, and Prometheus keeps an hour of 60 s samples.
+  var sparkPts = null;
+
+  function drawSpark() {
+    var holder = $("gpu-spark");
+    if (!holder || !sparkPts) return;
+    var svg = holder.querySelector("svg");
+    var maxEl = $("gpu-spark-max");
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    if (maxEl) maxEl.textContent = "";
+    if (!sparkPts.length) return;
+    var vals = sparkPts.map(function (p) { return p[1]; });
+    var max = Math.max.apply(null, vals);
+    var min = Math.min.apply(null, vals);
+    var span = max - min;
+    if (span <= 0) span = 1; // flat hour: draw it mid-height
+    var n = sparkPts.length, W = 600, H = 40, pad = 4;
+    var pts = sparkPts.map(function (p, i) {
+      var x = n > 1 ? (i / (n - 1)) * W : W / 2;
+      var y = H - pad - ((p[1] - min) / span) * (H - 2 * pad);
+      return x.toFixed(1) + "," + y.toFixed(1);
+    }).join(" ");
+    var poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    poly.setAttribute("points", pts);
+    poly.setAttribute("fill", "none");
+    poly.setAttribute("stroke", "#388bfd");
+    poly.setAttribute("stroke-width", "1.5");
+    poly.setAttribute("vector-effect", "non-scaling-stroke");
+    svg.appendChild(poly);
+    if (maxEl) maxEl.textContent = max + " MB";
+  }
+
+  function refreshSpark() {
+    fetch("/api/resources/history?device=gpu", { cache: "no-store" }).then(function (res) {
+      if (!res.ok) throw new Error(res.statusText);
+      return res.json();
+    }).then(function (d) {
+      sparkPts = d.points || [];
+      drawSpark();
+    }).catch(function () {
+      // Prometheus down or the query failed: keep the last line drawn.
+    });
+  }
+  refreshSpark();
+  setInterval(refreshSpark, 60000);
 
   function refresh() {
     fetch("/api/resources", { cache: "no-store" }).then(function (res) {
