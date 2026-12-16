@@ -1,5 +1,15 @@
 # RabbitMQ → Kafka: investigation and plan
 
+> **RETIRED 2026-12-15** — Kafka is gone from the stack (Nathan's
+> "Retire" on Discord, job plan-jobs-db-plan-part1-1797287312-t63). The
+> broker, kafka-init, kafka-exporter, kshadow, the `jarvis-kq` CLI,
+> internal/kq + internal/kshadow, the dashboard's /kafka page and its
+> Prometheus scrape job were removed. The `kafka_data` volume stays on
+> disk for 30 days from the merge (deletion date in the PR); RabbitMQ is
+> the broker, full stop. This document is kept as history only.
+> 
+
+
 > **HALTED — 2026-12-12, Nathan's decision** (job
 > chat-1796941581-0c28). The migration is not to be worked on. RabbitMQ
 > is the broker going forward; the condition Nathan set — a reliable way
