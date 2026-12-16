@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"time"
 
@@ -15,12 +14,16 @@ import (
 
 // RunSink is the queue.RunSink implementation: the job lifecycle mirrored
 // into the job_runs table (card pgq-11). Start inserts the attempt row
-// when the job begins; Finish closes it by (job_id, started_at) with the
-// outcome, duration, tokens, costs and (truncated) error.
+// when the round begins; Finish closes it by (job_id, started_at) with the
+// outcome, duration, cost and (truncated) error.
 //
-// Nothing here returns an error to the caller — History calls the sink
-// after the jsonl write and a failed mirror must never fail the job.
-// Every error is logged with the job id and dropped.
+// Errors are returned, never logged here: History owns sink error handling
+// (logged once per message via noteSinkErr), and the jsonl stays the
+// primary record either way — a failed mirror never fails the round.
+//
+// RunRecord carries what History projects from the jsonl record; columns
+// it does not carry (token counts, estimated cost, power) stay NULL rather
+// than guessing.
 type RunSink struct {
 	pool   *pgxpool.Pool // fixed pool (NewRunSink); nil when poolFn is used
 	poolFn func() (*pgxpool.Pool, error)
@@ -29,7 +32,7 @@ type RunSink struct {
 }
 
 // runSinkTimeout bounds one sink operation: Postgres that does not answer
-// costs the job at most this long, never the queue.
+// costs the write at most this long, never the queue.
 const runSinkTimeout = 5 * time.Second
 
 // NewRunSink returns a sink on a fixed pool. worker and node come from
@@ -62,77 +65,63 @@ func envOr(key, def string) string {
 	return def
 }
 
-// Start inserts the attempt row: attempt = 1 + the runs already recorded
-// for the job, so a requeued job gets attempt 2. (job_id, started_at) is
+// Start inserts the attempt row. Attempt is the record's own attempt
+// number when History carries one, else 1 + the runs already recorded for
+// the job id, so a requeued job gets attempt 2. (job_id, started_at) is
 // unique; a redelivered Start within the same second is a no-op, not an
-// error.
-func (s *RunSink) Start(rec queue.JobRecord) {
-	if rec.ID == "" {
-		return
+// error. The lane goes in the driver column (History's RunRecord projects
+// driver-or-queue into Lane); pool stays empty — the record does not carry
+// the dispatch pool.
+func (s *RunSink) Start(rec queue.RunRecord) error {
+	if rec.JobID == "" {
+		return nil
 	}
 	pool, err := s.conn()
 	if err != nil {
-		log.Printf("jobdb: runs start %s: %v", rec.ID, err)
-		return
+		return fmt.Errorf("runs start %s: %w", rec.JobID, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runSinkTimeout)
 	defer cancel()
 
-	var existing int
-	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM job_runs WHERE job_id = $1`, rec.ID,
-	).Scan(&existing); err != nil {
-		log.Printf("jobdb: runs start %s: count attempts: %v", rec.ID, err)
-		return
-	}
-	startedAt, err := parseRunTime(rec.StartedAt)
-	if err != nil {
-		log.Printf("jobdb: runs start %s: started_at: %v", rec.ID, err)
-		return
-	}
-	source := "text"
-	if rec.Kind == queue.KindAgent || rec.Source == "agent-run" {
-		source = "round"
+	attempt := rec.Attempt
+	if attempt == 0 {
+		var existing int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM job_runs WHERE job_id = $1`, rec.JobID,
+		).Scan(&existing); err != nil {
+			return fmt.Errorf("runs start %s: count attempts: %w", rec.JobID, err)
+		}
+		attempt = existing + 1
 	}
 	_, err = pool.Exec(ctx, `
 		INSERT INTO job_runs
 			(job_id, attempt, worker, node, pool, driver, model, source, started_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (job_id, started_at) DO NOTHING`,
-		rec.ID, existing+1, s.worker, s.node, runPool(rec), rec.Driver,
-		rec.Model, source, startedAt)
+		rec.JobID, attempt, s.worker, s.node, "", rec.Lane,
+		rec.Model, "round", rec.StartedAt.UTC())
 	if err != nil {
-		log.Printf("jobdb: runs start %s: insert: %v", rec.ID, err)
+		return fmt.Errorf("runs start %s: insert: %w", rec.JobID, err)
 	}
+	return nil
 }
 
 // Finish closes the row Start opened: matched by (job_id, started_at),
-// the pair that identifies one attempt. duration_ms is finished_at minus
-// the record's own started_at (not wall clock here), so a record written
-// from a buffered or replayed event lands with the truth.
-func (s *RunSink) Finish(rec queue.JobRecord) {
-	if rec.ID == "" {
-		return
+// the pair that identifies one attempt. duration_ms is the record's own
+// duration (History computes finished_at minus started_at), so a record
+// written from a buffered or replayed event lands with the truth.
+func (s *RunSink) Finish(rec queue.RunRecord) error {
+	if rec.JobID == "" {
+		return nil
 	}
 	pool, err := s.conn()
 	if err != nil {
-		log.Printf("jobdb: runs finish %s: %v", rec.ID, err)
-		return
+		return fmt.Errorf("runs finish %s: %w", rec.JobID, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runSinkTimeout)
 	defer cancel()
 
-	startedAt, err := parseRunTime(rec.StartedAt)
-	if err != nil {
-		log.Printf("jobdb: runs finish %s: started_at: %v", rec.ID, err)
-		return
-	}
-	finishedAt, err := parseRunTime(rec.FinishedAt)
-	if err != nil {
-		log.Printf("jobdb: runs finish %s: finished_at: %v", rec.ID, err)
-		return
-	}
-	outcome := rec.Status
+	outcome := rec.Outcome
 	if outcome == "" {
 		outcome = "completed"
 	}
@@ -140,22 +129,16 @@ func (s *RunSink) Finish(rec queue.JobRecord) {
 		UPDATE job_runs SET
 			finished_at    = $3,
 			outcome        = $4,
-			duration_ms    = GREATEST(EXTRACT(EPOCH FROM ($3 - started_at)) * 1000, 0)::bigint,
-			input_tokens   = $5,
-			output_tokens  = $6,
-			est_cost_usd   = $7,
-			cost_usd       = $8,
-			kwh            = $9,
-			power_cost_usd = $10,
-			error          = NULLIF($11, '')
+			duration_ms    = GREATEST($5, 0),
+			cost_usd       = $6,
+			error          = NULLIF($7, '')
 		WHERE job_id = $1 AND started_at = $2`,
-		rec.ID, startedAt, finishedAt, outcome,
-		rec.InputTokens, rec.OutputTokens,
-		rec.EstimatedCost, rec.ActualCost, rec.Kwh, rec.PowerCost,
-		truncateRunes(rec.Error, 2000))
+		rec.JobID, rec.StartedAt.UTC(), rec.FinishedAt.UTC(), outcome,
+		rec.DurationMS, rec.CostUSD, truncateRunes(rec.Error, 2000))
 	if err != nil {
-		log.Printf("jobdb: runs finish %s: update: %v", rec.ID, err)
+		return fmt.Errorf("runs finish %s: update: %w", rec.JobID, err)
 	}
+	return nil
 }
 
 // conn resolves the pool: the fixed one, or the lazy function's answer.
@@ -167,27 +150,6 @@ func (s *RunSink) conn() (*pgxpool.Pool, error) {
 		return nil, errors.New("jobdb: runs: no pool")
 	}
 	return s.poolFn()
-}
-
-// runPool picks the pool column from the record: the queue it ran on, or
-// the driver when the record carries none (the worker's text jobs have
-// the message type in Queue; agent rounds have the dispatch lane).
-func runPool(rec queue.JobRecord) string {
-	if rec.Queue != "" {
-		return rec.Queue
-	}
-	return rec.Driver
-}
-
-func parseRunTime(s string) (time.Time, error) {
-	if s == "" {
-		return time.Time{}, errors.New("empty timestamp")
-	}
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("parse %q: %w", s, err)
-	}
-	return t.UTC(), nil
 }
 
 // truncateRunes caps s at n runes without splitting a rune (the error

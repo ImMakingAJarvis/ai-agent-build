@@ -31,8 +31,8 @@ import (
 )
 
 // The old bridge's job id shapes, kept verbatim: the live store and the
-// runner's dry-run exclusion both match on them (kshadow excludes
-// "plane-run_task-"), so a rename would orphan running jobs.
+// runner's dry-run exclusion both match on them, so a rename would
+// orphan running jobs.
 const (
 	triggerPlan        = "plan_epic"
 	triggerReplan      = "replan_epic"

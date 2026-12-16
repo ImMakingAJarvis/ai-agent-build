@@ -15,19 +15,15 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
-// agentRec is a record shaped like an agent round (run.go): Kind agent,
-// source agent-run, a driver and the cost fields the ledger cares about.
-func agentRec(id string, started time.Time) queue.JobRecord {
-	return queue.JobRecord{
-		ID:        id,
-		Type:      queue.KindAgent,
-		Source:    "agent-run",
-		Kind:      queue.KindAgent,
-		Queue:     queue.BackgroundQueue,
-		Driver:    "local",
+// agentRec is a round record shaped like what History projects for an
+// agent round: the lane names the driver, the model the brain.
+func agentRec(id string, started time.Time) queue.RunRecord {
+	return queue.RunRecord{
+		JobID:     id,
+		Lane:      "local",
 		Model:     "jarvis-brain",
-		StartedAt: started.Format(time.RFC3339),
-		Status:    "running",
+		StartedAt: started,
+		Outcome:   "running",
 	}
 }
 
@@ -39,19 +35,20 @@ func TestRunSinkStartThenComplete(t *testing.T) {
 
 	started := time.Now().UTC().Truncate(time.Second)
 	rec := agentRec("run-sink-1", started)
-	sink.Start(rec)
+	if err := sink.Start(rec); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
 
-	// Finish as History.Complete would: status, finished_at, duration, costs.
-	rec.Status = "completed"
-	rec.FinishedAt = started.Add(90 * time.Second).Format(time.RFC3339)
-	rec.Duration = "1m30s"
-	rec.InputTokens = 1200
-	rec.OutputTokens = 340
-	rec.EstimatedCost = 0.01
-	rec.ActualCost = 0.02
-	rec.Kwh = 0.05
-	rec.PowerCost = 0.0075
-	sink.Finish(rec)
+	// Finish as History.Complete would: the record's own outcome,
+	// finished_at and duration; RunRecord carries no token or power
+	// breakdown, so those columns stay NULL.
+	rec.Outcome = "completed"
+	rec.FinishedAt = started.Add(90 * time.Second)
+	rec.DurationMS = 90_000
+	rec.CostUSD = 0.02
+	if err := sink.Finish(rec); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
 
 	var (
 		n          int
@@ -63,12 +60,12 @@ func TestRunSinkStartThenComplete(t *testing.T) {
 		source     string
 		outcome    string
 		durMs      int64
-		inTok      int64
-		outTok     int64
-		cost       float64
-		estCost    float64
-		kwh        float64
-		powerCost  float64
+		inTok      *int64
+		outTok     *int64
+		cost       *float64
+		estCost    *float64
+		kwh        *float64
+		powerCost  *float64
 		errText    *string
 		finishedAt time.Time
 	)
@@ -95,8 +92,8 @@ func TestRunSinkStartThenComplete(t *testing.T) {
 	if node != "box" {
 		t.Errorf("node = %q, want box (JARVIS_NODE unset)", node)
 	}
-	if poolCol != queue.BackgroundQueue {
-		t.Errorf("pool = %q, want %q (from the record's queue)", poolCol, queue.BackgroundQueue)
+	if poolCol != "" {
+		t.Errorf("pool = %q, want empty (RunRecord carries no pool)", poolCol)
 	}
 	if driver != "local" || source != "round" {
 		t.Errorf("driver/source = %q/%q, want local/round", driver, source)
@@ -107,14 +104,12 @@ func TestRunSinkStartThenComplete(t *testing.T) {
 	if durMs < 89_000 || durMs > 91_000 {
 		t.Errorf("duration_ms = %d, want ~90000", durMs)
 	}
-	if inTok != 1200 || outTok != 340 {
-		t.Errorf("tokens = %d/%d, want 1200/340", inTok, outTok)
+	if cost == nil || *cost != 0.02 {
+		t.Errorf("cost_usd = %v, want 0.02", cost)
 	}
-	if cost != 0.02 || estCost != 0.01 {
-		t.Errorf("costs = %v/%v, want 0.02/0.01", cost, estCost)
-	}
-	if kwh != 0.05 || powerCost != 0.0075 {
-		t.Errorf("power = %v/%v, want 0.05/0.0075", kwh, powerCost)
+	if inTok != nil || outTok != nil || estCost != nil || kwh != nil || powerCost != nil {
+		t.Errorf("token/power columns = %v/%v/%v/%v/%v, want all NULL (not on RunRecord)",
+			inTok, outTok, estCost, kwh, powerCost)
 	}
 	if errText != nil {
 		t.Errorf("error = %q, want NULL", *errText)
@@ -131,7 +126,9 @@ func TestRunSinkAttemptIncrements(t *testing.T) {
 	base := time.Now().UTC().Truncate(time.Millisecond)
 	for i := 0; i < 3; i++ {
 		rec := agentRec("run-sink-2", base.Add(time.Duration(i)*time.Second))
-		sink.Start(rec)
+		if err := sink.Start(rec); err != nil {
+			t.Fatalf("Start %d: %v", i, err)
+		}
 	}
 	var attempts []int
 	rows, err := pool.Query(context.Background(),
@@ -152,17 +149,55 @@ func TestRunSinkAttemptIncrements(t *testing.T) {
 	}
 }
 
+func TestRunSinkExplicitAttemptAndNegativeDuration(t *testing.T) {
+	pool := jobdbtest.New(t)
+	sink := jobdb.NewRunSink(pool)
+
+	// A record that carries its own attempt number wins over the count,
+	// and a negative duration (clock skew) clamps to 0.
+	started := time.Now().UTC().Truncate(time.Second)
+	rec := agentRec("run-sink-6", started)
+	rec.Attempt = 7
+	if err := sink.Start(rec); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	rec.Outcome = "failed"
+	rec.FinishedAt = started.Add(time.Second)
+	rec.DurationMS = -5
+	if err := sink.Finish(rec); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	var attempt int
+	var durMs int64
+	err := pool.QueryRow(context.Background(),
+		`SELECT attempt, duration_ms FROM job_runs WHERE job_id = 'run-sink-6'`).
+		Scan(&attempt, &durMs)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if attempt != 7 {
+		t.Errorf("attempt = %d, want 7 (the record's own)", attempt)
+	}
+	if durMs != 0 {
+		t.Errorf("duration_ms = %d, want 0 (negative clamped)", durMs)
+	}
+}
+
 func TestRunSinkFinishFailedTruncatesError(t *testing.T) {
 	pool := jobdbtest.New(t)
 	sink := jobdb.NewRunSink(pool)
 
 	started := time.Now().UTC().Truncate(time.Second)
 	rec := agentRec("run-sink-3", started)
-	sink.Start(rec)
-	rec.Status = "failed"
-	rec.FinishedAt = started.Add(time.Second).Format(time.RFC3339)
+	if err := sink.Start(rec); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	rec.Outcome = "failed"
+	rec.FinishedAt = started.Add(time.Second)
 	rec.Error = strings.Repeat("x", 2500) + "é尾"
-	sink.Finish(rec)
+	if err := sink.Finish(rec); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
 
 	var got string
 	var outcome string
@@ -179,43 +214,18 @@ func TestRunSinkFinishFailedTruncatesError(t *testing.T) {
 	}
 }
 
-func TestRunSinkTextSourceAndPoolFallback(t *testing.T) {
-	pool := jobdbtest.New(t)
-	sink := jobdb.NewRunSink(pool)
-
-	// A worker text job: no Kind, no queue — the driver names the pool.
-	started := time.Now().UTC().Truncate(time.Second)
-	rec := queue.JobRecord{
-		ID:        "run-sink-4",
-		Type:      "fix",
-		Source:    "discord",
-		Driver:    "igpu",
-		StartedAt: started.Format(time.RFC3339),
-		Status:    "running",
-	}
-	sink.Start(rec)
-
-	var source, poolCol string
-	err := pool.QueryRow(context.Background(),
-		`SELECT source, pool FROM job_runs WHERE job_id = 'run-sink-4'`).Scan(&source, &poolCol)
-	if err != nil {
-		t.Fatalf("query: %v", err)
-	}
-	if source != "text" {
-		t.Errorf("source = %q, want text", source)
-	}
-	if poolCol != "igpu" {
-		t.Errorf("pool = %q, want igpu (driver fallback)", poolCol)
-	}
-}
-
-func TestRunSinkNoPoolIsLoggedNotFatal(t *testing.T) {
-	// The lazy path (agentjob's store): a pool that cannot be resolved is
-	// logged and dropped — Start/Finish must not panic or block.
+func TestRunSinkNoPoolReturnsError(t *testing.T) {
+	// The lazy path (agentjob's store): a pool that cannot be resolved
+	// comes back as an error — History logs it once; the sink must not
+	// panic or block, and the round is not failed by the mirror.
 	sink := jobdb.NewRunSinkFunc(func() (*pgxpool.Pool, error) {
 		return nil, errors.New("postgres down")
 	})
 	rec := agentRec("run-sink-5", time.Now().UTC())
-	sink.Start(rec) // returns without panic
-	sink.Finish(rec)
+	if err := sink.Start(rec); err == nil {
+		t.Error("Start with a dead pool = nil error, want an error")
+	}
+	if err := sink.Finish(rec); err == nil {
+		t.Error("Finish with a dead pool = nil error, want an error")
+	}
 }

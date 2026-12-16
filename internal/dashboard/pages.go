@@ -182,6 +182,11 @@ type settingsPageData struct {
 	InfraPG  []restartRow
 	InfraMQ  []restartRow
 	InfraErr string // non-empty when the specs could not be read
+
+	// InfraAdvertised is the broker endpoint remote/LAN clients are told
+	// to use ("111.1.2.27:5671, tls on"). Read-only: it is a fact about
+	// this box's listener, not an editable setting (JDB t10).
+	InfraAdvertised string
 }
 
 // settingsUserRow is one row of the /settings per-user table (mu-8,
@@ -218,6 +223,7 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	// pgq-3: the shared endpoints, and the services that must be restarted
 	// when one moves. A spec-read failure is a banner, not a page failure.
 	data.Infra = st.Infra
+	data.InfraAdvertised = settings.AdvertisedRabbitMQ()
 	data.InfraPG, err = restartList("postgres")
 	if err != nil {
 		data.InfraErr = err.Error()
@@ -256,6 +262,15 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.renderPage(w, "settings.html", data)
+}
+
+// handleResourcesPage renders the resources page (uix-7): one card per
+// machine with the VRAM/RAM bars, slice lists and tooltips. The server
+// sends no data — the page fetches GET /api/resources (uix-6) every 5 s
+// and draws the view itself, so a dead source shows the last good view
+// with a "stale" badge instead of an error page.
+func (s *Server) handleResourcesPage(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, "resources.html", nil)
 }
 
 // roleOptions lists the enabled registry models with role as dropdown

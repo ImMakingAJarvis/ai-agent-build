@@ -53,6 +53,31 @@ The PR body needs an `## Impact checked` section: each hit listed as
 `config/facts.yaml` and move the old value to `retired:`. The reviewer
 flags a PR with no such section or with a hit left unaddressed.
 
+## Stacked PRs — retarget before the base merges
+
+A PR stacked on another unmerged PR's head branch (its `base` is that
+branch, not `main`) is killed by the base's merge: GitHub deletes the
+head branch and **auto-closes every PR whose base branch was deleted**.
+A closed PR cannot have its base changed, and GitHub refuses to reopen
+it while the base branch is gone — the only recovery is a fresh PR from
+the same head branch against `main`. This bit the repo on 2026-12-15:
+#676 merged → #683 auto-closed (the loopd claim gate, with its verify
+job failing on it); #658/#665/#667/#685 died the same way.
+
+Rules:
+
+- Before merging a PR that other open PRs are stacked on, retarget each
+  child to `main` first: find them with
+  `gh pr list --state open --json number,baseRefName --jq '.[] | select(.baseRefName != "main")'`,
+  then `gh pr edit <n> --base main`. Re-check mergeability after.
+- If a stacked PR was already auto-closed, replace it: open a new PR
+  from the same head branch against `main`, comment the cross-reference
+  on the closed one, and re-point any queued job that references the old
+  number (`~/.local/share/jarvis/jobs/<id>/job.json` `instructions`).
+- A PR closed seconds after a merge, by the bot account, with no comment,
+  is a base-branch deletion — check for it instead of assuming the work
+  was withdrawn.
+
 ## Service specs (required)
 
 Every service has a spec in `specs/<id>.md` (standard: `specs/README.md`).

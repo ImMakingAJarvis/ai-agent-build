@@ -9,22 +9,6 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/boardoutbox"
 )
 
-func TestCommentHTML(t *testing.T) {
-	cases := []struct {
-		model, msg, want string
-	}{
-		{"jarvis-brain", "moved to In Progress", "<p>jarvis-brain: moved to In Progress</p>"},
-		{"Qwen", `a <b> "quoted" & 'single'`, `<p>Qwen: a &lt;b&gt; &#34;quoted&#34; &amp; &#39;single&#39;</p>`},
-		{"jarvis-brain", "line one\nline two", "<p>jarvis-brain: line one<br>line two</p>"},
-	}
-	for _, tc := range cases {
-		got := commentHTML(tc.model, tc.msg)
-		if got != tc.want {
-			t.Errorf("commentHTML(%q, %q) = %q, want %q", tc.model, tc.msg, got, tc.want)
-		}
-	}
-}
-
 func TestFirstNonEmpty(t *testing.T) {
 	if got := firstNonEmpty("", "  ", "AAB", "B"); got != "AAB" {
 		t.Errorf("firstNonEmpty = %q, want AAB", got)
@@ -60,13 +44,7 @@ func TestBuildWrites(t *testing.T) {
 	if len(ws) != 1 || ws[0].State != "In Progress" {
 		t.Fatalf("state writes = %+v", ws)
 	}
-	ws, _ = buildWrites("comment", o, []string{"ELR-1", "hi"}, noStdin)
-	if len(ws) != 1 || ws[0].Op != boardoutbox.OpComment {
-		t.Fatalf("comment writes = %+v", ws)
-	}
-	if _, err := buildWrites("comment", o, []string{"ELR-1"}, noStdin); err == nil {
-		t.Fatal("empty comment queued")
-	}
+	// A bare comment is queued by boardout.Comment, not built here.
 	if _, err := buildWrites("state", o, []string{"ELR-1"}, noStdin); err == nil {
 		t.Fatal("state without a target queued")
 	}
@@ -74,6 +52,40 @@ func TestBuildWrites(t *testing.T) {
 
 // The default path never touches Plane: with no Plane config at all the
 // command queues the writes and exits 0.
+// The comment subcommand queues through internal/boardout: one pending
+// write, model-prefixed, and the confirmation line carries the board link.
+func TestCommentQueuesViaBoardout(t *testing.T) {
+	dir := t.TempDir()
+	bin := dir + "/jarvis-board"
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin, "comment", "--model", "m", "ELR-69", "hello", "board")
+	cmd.Env = []string{
+		"HOME=" + dir, "JARVIS_BOARD_OUTBOX=" + dir + "/ob", "PLANE_ENV_FILE=" + dir + "/none",
+		"PLANE_URL=http://111.1.2.222:8088", "PATH=" + os.Getenv("PATH"),
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("comment: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "ELR-69 comment queued") || !strings.Contains(string(out), "/browse/ELR-69") {
+		t.Errorf("output = %q, want the queued line and the board link", out)
+	}
+	ob, err := boardoutbox.Open(dir + "/ob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := ob.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ws) != 1 || ws[0].Op != boardoutbox.OpComment || ws[0].Item != "ELR-69" ||
+		ws[0].HTML != "<p>m: hello board</p>" || ws[0].Source != "jarvis-board" {
+		t.Fatalf("queued = %+v", ws)
+	}
+}
+
 func TestQueueWithoutPlane(t *testing.T) {
 	dir := t.TempDir()
 	bin := dir + "/jarvis-board"

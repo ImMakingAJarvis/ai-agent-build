@@ -3,6 +3,8 @@ package agentjob
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -157,33 +159,25 @@ func ContinuationMDFilled(md string) (inFlight, next bool) {
 	return filled(SectionFlight), filled(SectionNext)
 }
 
-// ContinuationMDPath is the path of a job's continuation.md — one of the
-// coordination files (dbFiles). Reads and writes go through the store's
-// WriteFile/ReadFile; the path serves tools that stat or remove the file.
+// ContinuationMDPath is the path of a job's continuation.md.
 func (s *Store) ContinuationMDPath(id string) string {
-	return s.DbFile(id, DBContinuationMD)
+	return filepath.Join(s.JobDir(id), "continuation.md")
 }
 
 // ContinuationJSONPath is the path of a job's continuation.json.
 func (s *Store) ContinuationJSONPath(id string) string {
-	return s.DbFile(id, DBContinuationJSON)
+	return filepath.Join(s.JobDir(id), "continuation.json")
 }
 
-// WriteContinuation writes the continuation.json sidecar through the store's
-// atomic WriteFile seam (dbFiles).
+// WriteContinuation writes the continuation.json sidecar.
 func (s *Store) WriteContinuation(c *Continuation) error {
-	b, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
-	return s.WriteFile(c.JobID, "continuation.json", b)
+	return writeJSON(s.ContinuationJSONPath(c.JobID), c)
 }
 
-// ReadContinuation loads the continuation.json sidecar through the store's
-// ReadFile seam. It returns os.ErrNotExist when the job has no continuation
-// (never yielded).
+// ReadContinuation loads the continuation.json sidecar. It returns
+// os.ErrNotExist when the job has no continuation (never yielded).
 func (s *Store) ReadContinuation(id string) (*Continuation, error) {
-	b, err := s.ReadFile(id, "continuation.json")
+	b, err := os.ReadFile(s.ContinuationJSONPath(id))
 	if err != nil {
 		return nil, err
 	}

@@ -4,13 +4,35 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
 
-// testHistory returns a History on a throwaway data dir.
-func testHistory(t *testing.T) *History {
+// fakeSink is an in-memory RunSink: it keeps every record it is handed.
+type fakeSink struct {
+	mu       sync.Mutex
+	started  []RunRecord
+	finished []RunRecord
+	err      error // returned by both methods when set
+}
+
+func (s *fakeSink) Start(rec RunRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.started = append(s.started, rec)
+	return s.err
+}
+
+func (s *fakeSink) Finish(rec RunRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.finished = append(s.finished, rec)
+	return s.err
+}
+
+// newTestHistory returns a History writing into a temp dir.
+func newTestHistory(t *testing.T) *History {
 	t.Helper()
 	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
 	h, err := NewHistory()
@@ -21,128 +43,180 @@ func testHistory(t *testing.T) *History {
 	return h
 }
 
-// recordingSink is a RunSink that keeps every record it was given.
-type recordingSink struct {
-	mu        sync.Mutex
-	starts    []JobRecord
-	finishes  []JobRecord
-	panicOnFn func(op string)
-}
-
-func (s *recordingSink) Start(rec JobRecord) {
-	if s.panicOnFn != nil {
-		s.panicOnFn("start")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.starts = append(s.starts, rec)
-}
-
-func (s *recordingSink) Finish(rec JobRecord) {
-	if s.panicOnFn != nil {
-		s.panicOnFn("finish")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.finishes = append(s.finishes, rec)
-}
-
-func TestHistoryRunSinkStartComplete(t *testing.T) {
-	h := testHistory(t)
-	sink := &recordingSink{}
-	h.SetRunSink(sink)
-
-	rec := h.Start(Message{ID: "j1", Type: KindAgent, Source: "agent-run"}, "m", true, BackgroundQueue)
-	h.Complete(rec)
-
-	sink.mu.Lock()
-	defer sink.mu.Unlock()
-	if len(sink.starts) != 1 || len(sink.finishes) != 1 {
-		t.Fatalf("sink calls: starts=%d finishes=%d, want 1/1", len(sink.starts), len(sink.finishes))
-	}
-	if sink.starts[0].ID != "j1" || sink.starts[0].Status != "running" {
-		t.Errorf("start record = %+v, want j1/running", sink.starts[0])
-	}
-	f := sink.finishes[0]
-	if f.Status != "completed" || f.FinishedAt == "" || f.Duration == "" {
-		t.Errorf("finish record = %+v, want completed with FinishedAt/Duration", f)
-	}
-
-	// The jsonl still holds both lines: the sink is a mirror, not a move.
+// readRecords reads back the JSONL History wrote.
+func readRecords(t *testing.T, h *History) []JobRecord {
+	t.Helper()
 	data, err := os.ReadFile(h.Path())
 	if err != nil {
-		t.Fatalf("read jsonl: %v", err)
+		t.Fatalf("read %s: %v", h.Path(), err)
 	}
-	var lines []JobRecord
-	for _, line := range splitLines(string(data)) {
+	var recs []JobRecord
+	for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
 		var r JobRecord
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
-			t.Fatalf("jsonl line %q: %v", line, err)
+			t.Fatalf("unmarshal %q: %v", line, err)
 		}
-		lines = append(lines, r)
+		recs = append(recs, r)
 	}
-	if len(lines) != 2 {
-		t.Fatalf("jsonl lines = %d, want 2", len(lines))
-	}
+	return recs
 }
 
-func TestHistoryRunSinkFailAndDenied(t *testing.T) {
-	h := testHistory(t)
-	sink := &recordingSink{}
+// TestRunSink asserts one Start/Complete cycle reaches the sink as exactly
+// one Start and one Finish carrying the same job id and attempt as the
+// jobs.jsonl line.
+func TestRunSink(t *testing.T) {
+	h := newTestHistory(t)
+	sink := &fakeSink{}
 	h.SetRunSink(sink)
 
-	rec := h.Start(Message{ID: "j2", Type: "fix"}, "m", false, FixQueue)
-	h.Fail(rec, errors.New("boom"))
-	rec2 := h.Start(Message{ID: "j3", Type: "fix"}, "m", false, FixQueue)
-	h.Denied(rec2, 0.5)
-
-	sink.mu.Lock()
-	defer sink.mu.Unlock()
-	if len(sink.finishes) != 2 {
-		t.Fatalf("finishes = %d, want 2", len(sink.finishes))
-	}
-	if sink.finishes[0].Status != "failed" || sink.finishes[0].Error != "boom" {
-		t.Errorf("fail record = %+v", sink.finishes[0])
-	}
-	if sink.finishes[1].Status != "denied" || sink.finishes[1].EstimatedCost != 0.5 {
-		t.Errorf("denied record = %+v", sink.finishes[1])
-	}
-}
-
-func TestHistoryRunSinkPanicIsContained(t *testing.T) {
-	h := testHistory(t)
-	h.SetRunSink(&recordingSink{panicOnFn: func(string) { panic("sink down") }})
-
-	// A panicking sink must not take the worker down, and the jsonl write
-	// (which happens before the sink call) still lands.
-	rec := h.Start(Message{ID: "j4", Type: "fix"}, "m", false, FixQueue)
-	h.Fail(rec, errors.New("boom"))
-
-	if _, err := os.Stat(h.Path()); err != nil {
-		t.Fatalf("jsonl missing after sink panic: %v", err)
-	}
-}
-
-func TestHistoryNoSinkIsFine(t *testing.T) {
-	h := testHistory(t)
-	rec := h.Start(Message{ID: "j5", Type: "fix"}, "m", false, FixQueue)
+	msg := Message{ID: "job-1", Type: "fix", Source: "cli", Attempt: 2}
+	rec := h.Start(msg, "jarvis-brain", false, "fix")
 	h.Complete(rec)
-	if _, err := os.Stat(filepath.Join(h.Dir(), "jobs.jsonl")); err != nil {
-		t.Fatalf("jsonl: %v", err)
+
+	if len(sink.started) != 1 {
+		t.Fatalf("sink got %d Start calls, want 1", len(sink.started))
+	}
+	if len(sink.finished) != 1 {
+		t.Fatalf("sink got %d Finish calls, want 1", len(sink.finished))
+	}
+
+	got := sink.started[0]
+	if got.JobID != rec.ID || got.JobID != "job-1" {
+		t.Errorf("Start job id = %q, want %q", got.JobID, "job-1")
+	}
+	if got.Attempt != msg.Attempt {
+		t.Errorf("Start attempt = %d, want %d", got.Attempt, msg.Attempt)
+	}
+	if got.Outcome != "running" {
+		t.Errorf("Start outcome = %q, want running", got.Outcome)
+	}
+	if got.Model != "jarvis-brain" {
+		t.Errorf("Start model = %q, want jarvis-brain", got.Model)
+	}
+	if got.StartedAt.IsZero() {
+		t.Error("Start has a zero StartedAt")
+	}
+
+	fin := sink.finished[0]
+	if fin.JobID != got.JobID || fin.Attempt != got.Attempt {
+		t.Errorf("Finish job/attempt = %q/%d, want %q/%d", fin.JobID, fin.Attempt, got.JobID, got.Attempt)
+	}
+	if fin.Outcome != "completed" {
+		t.Errorf("Finish outcome = %q, want completed", fin.Outcome)
+	}
+	if fin.StartedAt.IsZero() || fin.FinishedAt.IsZero() {
+		t.Errorf("Finish timestamps not set: start=%v finish=%v", fin.StartedAt, fin.FinishedAt)
+	}
+	if fin.FinishedAt.Before(fin.StartedAt) {
+		t.Errorf("Finish before Start: %v < %v", fin.FinishedAt, fin.StartedAt)
+	}
+	if fin.DurationMS < 0 {
+		t.Errorf("Finish duration = %dms, want >= 0", fin.DurationMS)
+	}
+
+	// The ledger file still holds both lines, with the same fields.
+	recs := readRecords(t, h)
+	if len(recs) != 2 {
+		t.Fatalf("jobs.jsonl has %d records, want 2", len(recs))
+	}
+	if recs[0].ID != got.JobID || recs[1].ID != got.JobID {
+		t.Errorf("jobs.jsonl ids = %q,%q, want %q", recs[0].ID, recs[1].ID, got.JobID)
+	}
+	if recs[1].Attempt != msg.Attempt {
+		t.Errorf("jobs.jsonl attempt = %d, want %d", recs[1].Attempt, msg.Attempt)
+	}
+	if recs[0].Status != "running" || recs[1].Status != "completed" {
+		t.Errorf("jobs.jsonl statuses = %q,%q", recs[0].Status, recs[1].Status)
 	}
 }
 
-func splitLines(s string) []string {
-	var out []string
-	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			out = append(out, s[start:i])
-			start = i + 1
-		}
+// TestRunSinkErrorIsNonFatal asserts a sink that fails never breaks History:
+// the round still completes, jobs.jsonl still gets its lines, and the error
+// is logged once.
+func TestRunSinkErrorIsNonFatal(t *testing.T) {
+	h := newTestHistory(t)
+	sink := &fakeSink{err: errors.New("ledger down")}
+	h.SetRunSink(sink)
+
+	msg := Message{ID: "job-2", Type: "voice", Source: "discord", Attempt: 1}
+	rec := h.Start(msg, "local", true, "voice")
+	h.Complete(rec)
+
+	if len(sink.started) != 1 || len(sink.finished) != 1 {
+		t.Fatalf("sink saw %d Start / %d Finish, want 1/1", len(sink.started), len(sink.finished))
 	}
-	if start < len(s) {
-		out = append(out, s[start:])
+	recs := readRecords(t, h)
+	if len(recs) != 2 {
+		t.Fatalf("jobs.jsonl has %d records, want 2", len(recs))
 	}
-	return out
+	if recs[1].Status != "completed" {
+		t.Errorf("jobs.jsonl status = %q, want completed", recs[1].Status)
+	}
+
+	// A failing round reaches the sink too.
+	rec2 := h.Start(Message{ID: "job-3", Type: "fix"}, "local", true, "fix")
+	h.Fail(rec2, errors.New("boom"))
+	if len(sink.finished) != 2 {
+		t.Fatalf("sink saw %d Finish calls, want 2", len(sink.finished))
+	}
+	if sink.finished[1].Outcome != "failed" || sink.finished[1].Error != "boom" {
+		t.Errorf("Fail record = outcome %q error %q, want failed/boom",
+			sink.finished[1].Outcome, sink.finished[1].Error)
+	}
+
+	// The same sink error is logged once, not once per job.
+	h.mu.Lock()
+	seen := len(h.sinkErrSeen)
+	h.mu.Unlock()
+	if seen != 1 {
+		t.Errorf("sink error messages logged = %d distinct, want 1", seen)
+	}
+}
+
+// TestRunSinkNilIsNoOp and the denied path round out the sink contract.
+func TestRunSinkNilIsNoOp(t *testing.T) {
+	h := newTestHistory(t)
+	h.SetRunSink(nil) // explicit clear must not panic
+	rec := h.Start(Message{ID: "job-4", Type: "fix"}, "local", true, "fix")
+	h.Denied(rec, 1.25)
+
+	recs := readRecords(t, h)
+	if len(recs) != 2 {
+		t.Fatalf("jobs.jsonl has %d records, want 2", len(recs))
+	}
+	if recs[1].Status != "denied" {
+		t.Errorf("jobs.jsonl status = %q, want denied", recs[1].Status)
+	}
+}
+
+// TestRunSinkDeniedCarriesEstimate checks the denied round mirrors its cost
+// estimate (no actual spend happened) and lane falls back to the queue.
+func TestRunSinkDeniedCarriesEstimate(t *testing.T) {
+	h := newTestHistory(t)
+	sink := &fakeSink{}
+	h.SetRunSink(sink)
+
+	rec := h.Start(Message{ID: "job-5", Type: "coding"}, "opus", true, "coding")
+	rec.Driver = "sonnet" // set by the runner once the lane is known, as agentjob does
+	h.Denied(rec, 2.5)
+
+	if len(sink.started) != 1 || len(sink.finished) != 1 {
+		t.Fatalf("sink saw %d Start / %d Finish, want 1/1", len(sink.started), len(sink.finished))
+	}
+	fin := sink.finished[0]
+	if fin.Outcome != "denied" {
+		t.Errorf("outcome = %q, want denied", fin.Outcome)
+	}
+	if fin.CostUSD != 2.5 {
+		t.Errorf("CostUSD = %v, want 2.5", fin.CostUSD)
+	}
+	if fin.Lane != "sonnet" {
+		t.Errorf("Lane = %q, want sonnet", fin.Lane)
+	}
+
+	rec2 := h.Start(Message{ID: "job-6", Type: "fix"}, "local", true, "fix")
+	h.Complete(rec2)
+	if sink.finished[1].Lane != "fix" {
+		t.Errorf("Lane = %q, want the queue name when no driver is set", sink.finished[1].Lane)
+	}
 }

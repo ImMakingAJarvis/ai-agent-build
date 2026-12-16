@@ -44,6 +44,7 @@ func main() {
 	lockWait := flag.Duration("lock-wait", 30*time.Minute, "how long to wait for another deploy")
 	flag.Parse()
 	ensureGoOnPath()
+	ensureRabbitmqPass()
 
 	if err := mainErr(*tree, *oldC, *newC, *dry, *quiet, *lockWait); err != nil {
 		log.Printf("%v", err)
@@ -72,6 +73,34 @@ func ensureGoOnPath() {
 	for _, d := range goDirs {
 		if fi, err := os.Stat(filepath.Join(d, "go")); err == nil && !fi.IsDir() {
 			os.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+d)
+			return
+		}
+	}
+}
+
+// ensureRabbitmqPass loads RABBITMQ_PASS from ~/.config/jarvis/rabbitmq-pass.env
+// when the variable is not already set. docker-compose.yml interpolates it
+// with `${RABBITMQ_PASS:?…}` (specs/rabbitmq.md), and this binary is started
+// by jarvis-repo-refresh through systemd-run, which inherits no environment —
+// so before this every unattended deploy died at compose interpolation with
+// all image targets failing (2026-12-15: deploy 357c56d..dc1b45b). The file
+// is written 0600 by scripts/jarvis-rabbit-env; a missing file is left to
+// fail loudly at compose with its own actionable message.
+func ensureRabbitmqPass() {
+	if os.Getenv("RABBITMQ_PASS") != "" {
+		return
+	}
+	conf := os.Getenv("JARVIS_CONF")
+	if conf == "" {
+		conf = filepath.Join(os.Getenv("HOME"), ".config", "jarvis")
+	}
+	b, err := os.ReadFile(filepath.Join(conf, "rabbitmq-pass.env"))
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "RABBITMQ_PASS="); ok {
+			os.Setenv("RABBITMQ_PASS", strings.TrimRight(v, "\r"))
 			return
 		}
 	}
@@ -156,7 +185,7 @@ func mainErr(tree, oldC, newC string, dry, quiet bool, lockWait time.Duration) e
 		Tree: tree, Project: "ai-agent-build", BinDir: "/usr/local/bin", UnitDir: "/etc/systemd/system",
 		TmpDir: tmp, Sudo: os.Geteuid() != 0, Run: run, Compose: in.Compose, Notify: notify,
 		Log: log.Printf, Now: time.Now, Sleep: time.Sleep, Idle: chatIdle,
-		GateWait: 2 * time.Minute, Settle: 3 * time.Second, Timeout: 90 * time.Second, Probe: httpProbe,
+		GateWait: 2 * time.Minute, SwapIdle: resourcedSwapIdle, SwapWait: 15 * time.Minute, Settle: 3 * time.Second, Timeout: 90 * time.Second, Probe: httpProbe,
 	}
 	var tw tailWriter
 	e.Log = func(format string, a ...any) {
@@ -183,8 +212,30 @@ func chatIdle() bool {
 	return err != nil || strings.TrimSpace(o) == ""
 }
 
+// loadSpecs reads the deploy tree's specs. A tree newer than this binary can
+// carry front-matter fields this build has never seen; failing there aborts
+// the plan before a single binary is built, so the tool could never update
+// itself — on 2026-12-15 every deploy died on "field plugins not found in
+// type specs.Spec" until the binary was installed by hand. Plan leniently
+// instead, and say so loudly: the plan may miss a target the unknown field
+// describes, and the next deploy (with this binary installed) will not.
+func loadSpecs(tree string) ([]specs.Spec, error) {
+	fsys := os.DirFS(filepath.Join(tree, "specs"))
+	all, err := specs.Load(fsys)
+	if err == nil {
+		return all, nil
+	}
+	lenient, lerr := specs.LoadLenient(fsys)
+	if lerr != nil {
+		return nil, err // the strict error names the real problem
+	}
+	log.Printf("WARNING: specs: %v", err)
+	log.Printf("WARNING: planning leniently — this jarvis-deploy-apply does not know every front-matter field in %s/specs; the plan may miss a target", tree)
+	return lenient, nil
+}
+
 func gather(tree, oldC, newC string, files []string, git func(...string) (string, error)) (Input, error) {
-	all, err := specs.Load(os.DirFS(filepath.Join(tree, "specs")))
+	all, err := loadSpecs(tree)
 	if err != nil {
 		return Input{}, fmt.Errorf("specs: %w", err)
 	}

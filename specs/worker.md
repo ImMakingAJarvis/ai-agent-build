@@ -25,6 +25,8 @@ depends_on:
     why: "delivers finished plans (page + sub-items)"
   - to: anthropic-api
     why: "cloud planner/reviewer models from the registry"
+  - to: postgres
+    why: "persists worker job results to the shared Postgres DB"
 ---
 
 ## Purpose
@@ -145,5 +147,10 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
   background job sat undelivered for a week). Fixed: a closed channel now
   triggers `Consumer.resubscribe` — Reconnect + declare/bind/qos/consume —
   backing off 5 s while the broker is down.
+- Failed a plan job into the error queue during a voice swap window
+  (2026-12-14): the brain was out 22:51:58–22:58:57Z, the job's 5-minute
+  transient health wait expired 89 s before the brain came back, and the
+  fix round found nothing broken. Fixed: engine-down parking (below).
 
 - **Error queue (eq-3).** A text or plan job that fails is first retried once if the error is transient (401/403 from the local engine, 5xx, connection error — including a bare `EOF`/`use of closed network connection`, what net/http answers when a swap window stops the brain mid-call): the worker polls the engine `/health` until 200, then repeats the call. The wait is **15 min for the local engine** (`TransientWaitMaxLocal` — a swap window can hold the brain out that long; `jarvis-swap in` waits up to 15 min for it) and **5 min for a cloud engine** (`TransientWaitMax`); a window longer than the bound still fails the job, which is requeueable. Only a second failure reports to `internal/errq` (source `worker`, redacted tail); a text job is acked and parked as an anchor entry until the fix lands. Needs the job store and `settings.json` under `~/.local/share/jarvis` (already mounted); with the queue disabled the old failure path is unchanged.
+- **Engine-down parking (plan jobs).** When a local plan job's failure is transient and the engine still does not answer `/health` after the eq-3 wait, the worker does not report it: it republishes the message to its queue with an `engine_down_parks` payload counter and acks the original, so the job runs when the engine returns (voice swap window, redeploy, maintenance). Bounded at 3 parks (`maxEngineDownParks`, `cmd/worker/park.go` — each park costs one ~5-min health wait); past the cap, or when the broker or the queue name is unusable, the job fails into the error queue as before. A parked attempt writes a `parked` history record (`History.Parked`) and a `parked` job event; it is not a failure. This follows the agent-run convention of keeping a job ready while its driver's engine is down (`BackoffEngineDown`).
