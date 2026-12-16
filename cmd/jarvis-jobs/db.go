@@ -56,6 +56,8 @@ const dbUsage = `usage: jarvis-jobs db <subcommand>
   export   write every row back out to disk (job.json, state.json,
             job_files) — the rollback path out of dbonly
             jarvis-jobs db export [-dir D]   (default: the live store)
+  claim-as claim a ready job in the database AS a named worker (pgq-14):
+            jarvis-jobs db claim-as <worker> <id>
 `
 
 // dbCmd dispatches "jarvis-jobs db ...". It returns an exit code instead
@@ -78,6 +80,8 @@ func dbCmd(args []string) int {
 		return dbVerify(args[1:])
 	case "export":
 		return dbExport(args[1:])
+	case "claim-as":
+		return dbClaimAs(args[1:])
 	case "help", "-h", "--help":
 		fmt.Print(dbUsage)
 		return 0
@@ -121,6 +125,28 @@ func dbMode(args []string) int {
 	}
 	fmt.Printf("backend mode %s -> %s\n", cur, want)
 	fmt.Println("now run: scripts/jarvis-infra-restart postgres")
+	return 0
+}
+
+// dbClaimAs is "jarvis-jobs db claim-as <worker> <id>" (card pgq-14): the
+// database-side claim — a ready job is claimed in Postgres AS <worker> (a
+// named stand-in worker), taking a lease. No-op guard: it errors unless the
+// store reads the database.
+func dbClaimAs(args []string) int {
+	if len(args) != 2 || args[0] == "" || args[1] == "" {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs db claim-as: expected <worker> <id>\n\n%s", dbUsage)
+		return 2
+	}
+	s, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		die("%v", err)
+	}
+	defer s.Close()
+	j, err := s.ClaimAs(args[0], args[1])
+	if err != nil {
+		die("%v", err)
+	}
+	fmt.Printf("claimed %s as %s\n", j.ID, args[0])
 	return 0
 }
 

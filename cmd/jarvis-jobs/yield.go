@@ -220,6 +220,11 @@ func cmdMarkRunning(store *agentjob.Store, args []string) error {
 	if err := store.SetStatus(id, j.State); err != nil {
 		return err
 	}
+	// A stand-in round has no keeper: give it a standin lease (pgq-14) so
+	// the row does not look ownerless while it runs. No-op in files/dual.
+	if err := store.MarkStandinLease(id); err != nil {
+		return err
+	}
 	fmt.Printf("marked running: %s\n", id)
 	return nil
 }

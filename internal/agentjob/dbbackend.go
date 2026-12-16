@@ -194,7 +194,7 @@ func (s *Store) createDB(sp Spec, st State, ev Event) (bool, error) {
 	}
 	row := jobdb.JobRow{
 		ID: sp.ID, Spec: specB, State: stateB,
-		Pool: "default", Grp: sp.Epic,
+		Pool: "default", Grp: sp.Group(),
 		Affinity: affinityFromJob(Job{Spec: sp}),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dbTxTimeout)
@@ -272,9 +272,10 @@ func (s *Store) updateDB(id string, ev Event, fn func(*Job) error) (Job, error) 
 
 	var specB, stateB []byte
 	var version int64
+	var leaseOwner *string
 	err = tx.QueryRow(ctx,
-		`SELECT spec, state, version FROM jobs WHERE id = $1 FOR UPDATE`, id).
-		Scan(&specB, &stateB, &version)
+		`SELECT spec, state, version, lease_owner FROM jobs WHERE id = $1 FOR UPDATE`, id).
+		Scan(&specB, &stateB, &version, &leaseOwner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, fmt.Errorf("agentjob: job %s: %w", id, os.ErrNotExist)
 	}
@@ -302,6 +303,17 @@ func (s *Store) updateDB(id string, ev Event, fn func(*Job) error) (Job, error) 
 		}
 		return next, err
 	}
+	// Fencing (card pgq-14): this store's lease keeper still holds the id,
+	// and the row's lease belongs to ANOTHER worker — this write comes from
+	// a round that lost its lease (the reaper put the job back, or a new
+	// owner claimed it). Refuse it, and record what it tried to do as a
+	// stale_write in its own transaction: the row is the truth, and the
+	// truth says this worker no longer holds the job.
+	if s.keeperHolds(id) && leaseOwner != nil && *leaseOwner != "" && *leaseOwner != s.WorkerID() {
+		_ = tx.Rollback(context.Background())
+		s.writeStaleWrite(id, before.Status, next.State)
+		return next, ErrLeaseLost
+	}
 	newSpec, err := json.Marshal(next.Spec)
 	if err != nil {
 		return next, err
@@ -314,7 +326,7 @@ func (s *Store) updateDB(id string, ev Event, fn func(*Job) error) (Job, error) 
 	if wrote {
 		row := jobdb.JobRow{
 			ID: id, Spec: newSpec, State: newState,
-			Pool: "default", Grp: next.Spec.Epic,
+			Pool: "default", Grp: next.Spec.Group(),
 			Affinity: affinityFromJob(Job{Spec: next.Spec}),
 		}
 		_, err := tx.Exec(ctx, `
@@ -343,7 +355,7 @@ func (s *Store) updateDB(id string, ev Event, fn func(*Job) error) (Job, error) 
 		}
 		row := jobdb.JobRow{
 			ID: id, Spec: newSpec, State: newState,
-			Pool: "default", Grp: next.Spec.Epic,
+			Pool: "default", Grp: next.Spec.Group(),
 			Affinity: affinityFromJob(Job{Spec: next.Spec}),
 		}
 		if err := s.outboxRules(ctx, tx, row, &before.State, next.State, ev, from); err != nil {

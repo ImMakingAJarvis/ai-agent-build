@@ -22,10 +22,17 @@ func TestRoundLockExcludesAJobWhoseStatusWasReset(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Worker 1 claims and holds the round for the life of its round.
-	if _, _, err := store.ClaimHeld("job-a", "cloud-1", "opus", 1); err != nil {
+	// Worker 1 claims and holds the round for the life of its round. The
+	// lock must stay reachable for the whole test: os.File's GC finalizer
+	// closes the fd, and a collected RoundLock drops the flock — worker 2
+	// would then take the "lock" (pgq-14's db-mode claim timing exposed
+	// this; the test always meant to hold it, per the comment).
+	_, rl1, err := store.ClaimHeld("job-a", "cloud-1", "opus", 1)
+	if err != nil {
 		t.Fatalf("first claim: %v", err)
-	} else if !store.RoundLocked("job-a") {
+	}
+	defer rl1.Release()
+	if !store.RoundLocked("job-a") {
 		t.Fatal("job-a is not reported as locked while worker 1 holds it")
 	}
 

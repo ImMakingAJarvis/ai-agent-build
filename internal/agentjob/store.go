@@ -468,6 +468,17 @@ type Store struct {
 	dir       string
 	ps        *poolState // lazy pgxpool for dual/db modes; nil in files mode
 	dbRelease func()
+	// keeper is the db modes' lease keeper (card pgq-14): one goroutine per
+	// Store, started at the first claim, renewing the held leases and
+	// keeping the workers row fresh. Stopped by Close. keeperMu guards the
+	// pointer; the keeper guards its own id set.
+	keeperMu sync.Mutex
+	keeper   *leaseKeeper
+	// lostFns are the per-job OnLeaseLost callbacks (card pgq-14): the
+	// Runner registers the round's kill path, the keeper calls it when a
+	// renewal says the lease is no longer ours.
+	lostMu  sync.Mutex
+	lostFns map[string]func()
 }
 
 // DataDir returns JARVIS_DATA_DIR or ~/.local/share/jarvis.
@@ -1036,7 +1047,14 @@ func (s *Store) RecoverLoopClaims() error {
 
 // recover is Recover over the jobs for which only reports true (all jobs
 // when only is nil).
+//
+// The db modes route to reapDB (card pgq-14): expiry of the lease is the
+// dead-owner rule there — no PID, no loop.lock — and claims with no lease
+// (pre-switch) are left alone.
 func (s *Store) recover(only func(Job) bool) error {
+	if s.readsDB() {
+		return s.reapDB(only)
+	}
 	jobs, err := s.scanJobs()
 	if err != nil {
 		return err
@@ -1357,7 +1375,14 @@ func (s *Store) PhotoReady() ([]Job, error) {
 // is not ready, which is what stops two runners taking the same job: the
 // read-modify-write happens under the job's flock (the update seam), so two
 // Claim calls on one job serialise and only the first sees it ready.
+//
+// The db modes route to claimDB (card pgq-14): the same rules in one
+// transaction under an advisory lock, plus the lease — and ErrGroupAtCap
+// when the job's group is at its parallel cap.
 func (s *Store) Claim(id, round, driver string, worker int) (Job, error) {
+	if s.readsDB() {
+		return s.claimDB(id, round, driver, worker, os.Getpid(), "", "runner", true)
+	}
 	// The lane the job's state names ("" for a first claim) — read here so
 	// the event can carry it; the claim itself resets the state.
 	lane := ""

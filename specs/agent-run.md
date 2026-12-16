@@ -43,14 +43,16 @@ MACHINE SNAPSHOT + CAPABILITIES + MAILBOX + the job (plus CONTINUATION or
 RESUME blocks when the job was parked or preempted).
 Slot 0 is shared with the loop runtime until M5 (card ELR-118, M4.5c):
 while a local job this loop started is claimed or running with a live
-PID, loopd's scheduler idles over it — it claims nothing and starts no
-tick (`Store.LocalRunning` gates `Step`) — and the runtime hold marker
-(`specs/loopd.md`) is what marks the runtime's own unfinished work on
-the other side of the same slot. A dead-PID local job does not hold the
-slot, so a crashed round releases it. Failure mode from this side: a
-local job stuck running with a live PID starves the loop runtime —
-loopd idles forever rather than taking the engine away, so the stuck
-job must be finished or killed for runtime work to resume.
+PID (files mode; in the db modes with a live lease — `lease_until > now()`,
+card pgq-14), loopd's scheduler idles over it — it claims nothing and
+starts no tick (`Store.LocalRunning` gates `Step`) — and the runtime hold
+marker (`specs/loopd.md`) is what marks the runtime's own unfinished work
+on the other side of the same slot. A dead-PID local job does not hold
+the slot, so a crashed round releases it (in db mode, an expired lease
+reaps the job to ready the same way). Failure mode from this side: a
+local job stuck running with a live PID (or live lease) starves the loop
+runtime — loopd idles forever rather than taking the engine away, so the
+stuck job must be finished or killed for runtime work to resume.
 
 ## Two local workers (card lw-4)
 
@@ -120,6 +122,16 @@ marker and wait for the others to drain.
   context-heavy tools, `docs/context-window.md`).
 - Signal files in `~/.config/jarvis/`: `restart-signal`, pause/stop;
   inhibit file `/var/lib/jarvis/agent-run.disabled`.
+- **Rounds carry a lease** (card pgq-14): `jarvis-jobs run` claims the
+  job with a worker id (`JARVIS_WORKER_ID`, set for the round:
+  `<node>/<lane>/<worker>`, e.g. `box/local/1`) and the store's keeper
+  renews it while the round lives. If another worker takes the lease
+  (`OnLeaseLost`), the Runner kills the round the way the stop signal
+  does and leaves the status to the new owner — no double-run. The
+  driver child runs in its own process group with `Pdeathsig SIGTERM`
+  (linux; `setDriverProcAttr`, run_linux.go), so a killed Runner cannot
+  orphan its round. Fencing refuses the killed round's late writes
+  (`ErrLeaseLost` + `stale_write` event; specs/jarvis-jobs.md).
 - `agent-run-restart [--now]` — restart now if idle, else after the round.
 
 ## Configuration
