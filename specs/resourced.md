@@ -140,6 +140,13 @@ depends_on:
   call start), re-arms the maintain to the new total + 30, and returns
   `{"until": "<RFC3339>"}`. The 30 s tick releases a voice window past
   its deadline with reason "call time limit reached".
+- `POST /lease` accepts optional `kind` and `link` string fields
+  (resourced-lease-kind-link): `kind` must be empty or one of `brain`,
+  `chat`, `voice`, `job`, `worker`, `game` — anything else is a 400 with
+  body `unknown kind "<x>"` (`resources.ValidateKind`). Both are copied
+  verbatim from the request onto the lease at queue time and grant time,
+  serialise with `omitempty` (absent when unset), and never affect
+  ordering or grant logic.
 - Lease requests and voice windows carry an `owner` field (multi-user
   Jarvis, card mu-4): `POST /lease` accepts `{holder, owner, ...}`,
   `POST /window/voice` reads the owner from the `X-Owner` header
