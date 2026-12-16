@@ -28,7 +28,7 @@ depends_on:
   - to: redis
     why: "NoBrakes flags, live job stream, !fixnow resume context"
   - to: rabbitmq
-    why: "mailbox peek, capability catalog, events"
+    why: "mailbox peek, board brief, capability catalog, events"
   - to: postgres
     why: "reads job state from the Postgres agentjob store (pgq-2)"
 ---
@@ -39,8 +39,8 @@ depends_on:
 pulls the next job, asks Nathan on Discord who runs it (or, in full-auto,
 uses the job spec's driver), and runs one Claude Code round through
 `jarvis-jobs run`. Each round prompt = the stage-3 brief for the driver +
-MACHINE SNAPSHOT + CAPABILITIES + MAILBOX + the job (plus CONTINUATION or
-RESUME blocks when the job was parked or preempted).
+MACHINE SNAPSHOT + CAPABILITIES + MAILBOX + BOARD + the job (plus
+CONTINUATION or RESUME blocks when the job was parked or preempted).
 Slot 0 is shared with the loop runtime until M5 (card ELR-118, M4.5c):
 while a local job this loop started is claimed or running with a live
 PID (files mode; in the db modes with a live lease — `lease_until > now()`,
@@ -133,6 +133,22 @@ marker and wait for the others to drain.
   orphan its round. Fencing refuses the killed round's late writes
   (`ErrLeaseLost` + `stale_write` event; specs/jarvis-jobs.md).
 - `agent-run-restart [--now]` — restart now if idle, else after the round.
+- **Outbound events** (plg-8): a round publishes `agent.<job>.started` when
+  it begins and `agent.<job>.<done|failed|yielded>` on the status it
+  settles on, on the `events` exchange (`queue.AgentEvent`, published with
+  `Conn.PublishEventConfirmed`, 5 s). The routing-key job segment is the
+  id with `.` → `_`; `job_id`, `driver`, `model`, `epic`, `branch` and
+  `worktree` ride in the payload. A round that ends paused, parked or
+  requeued publishes nothing. The publisher is `Runner.Events`
+  (`agentjob.ConnEvents(conn)` wires it); unwired, nothing is published,
+  and a publish error logs one line and never fails the round.
+- **Board brief** (plg-20): directly after the MAILBOX section, the round
+  prompt carries a BOARD block from `jarvis-mq board brief` (message-board
+  plugin). `Runner.BoardBrief` overrides the fetch; the default runs the
+  CLI under the same 15 s timeout as the mailbox peek. The plugin off, an
+  empty board, a missing tool, an error or a timeout all yield no section
+  and the round proceeds — a slow board never stalls round start, and jobs
+  already running when this lands simply never see the section.
 
 ## Configuration
 
