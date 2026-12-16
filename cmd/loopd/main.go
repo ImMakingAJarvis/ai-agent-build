@@ -85,6 +85,10 @@ type loopDriver interface {
 	// (card ELR-109): an approval starts the parked op, a denial finishes
 	// it as a failed op.
 	HandleApprovalDecided(jobID, approvalID string) error
+	// HandleUserMessage acts on a user message the API appended to a job
+	// (card C1, chat-first): a job waiting on the user wakes back to
+	// ready; every other state is unchanged.
+	HandleUserMessage(jobID string) error
 }
 
 // deps is what run drives: the pieces of the runtime, built by newDeps in
@@ -1351,6 +1355,7 @@ func (d deps) handler(token, listen string) http.Handler {
 		Drainer:           d.drainer,
 		OwnerDiscordID:    d.ownerDiscord,
 		OnApprovalDecided: d.loop.HandleApprovalDecided,
+		OnUserMessage:     d.loop.HandleUserMessage,
 		Slots:             slotsFn,
 		Models:            modelsFn,
 		Alerts:            alertsFn,
