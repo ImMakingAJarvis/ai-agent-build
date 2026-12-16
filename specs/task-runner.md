@@ -22,6 +22,8 @@ depends_on:
     why: "pushes the epic branch; opens its draft PR and marks it ready (gh + ghapp-token)"
   - to: jarvis-worktree
     why: "epic/task trees are its worktrees: cut from the bare mirror in /var/lib/jarvis/repos, kept under /var/lib/jarvis/trees/<slug> (J4)"
+  - to: postgres
+    why: "persists card and task state to the shared Postgres DB"
 ---
 
 ## Purpose

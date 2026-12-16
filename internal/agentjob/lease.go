@@ -182,7 +182,6 @@ func (s *Store) claimDB(id, round, driver string, worker, pid int, as, via strin
 	// holding one and the row lock).
 	ttl := s.JobLeaseSeconds()
 	capN := s.PerEpicParallel()
-	defAff := s.DefaultAffinity()
 	workerID := as
 	if workerID == "" {
 		workerID = s.WorkerID()
@@ -194,7 +193,7 @@ func (s *Store) claimDB(id, round, driver string, worker, pid int, as, via strin
 		lane = j.Lane
 	}
 
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return Job{}, err
 	}
@@ -286,8 +285,8 @@ func (s *Store) claimDB(id, round, driver string, worker, pid int, as, via strin
 	}
 	row := jobdb.JobRow{
 		ID: id, Spec: newSpec, State: newState,
-		Pool: PoolFor(j.Spec), Grp: j.Spec.Group(),
-		Affinity: AffinityFor(j.Spec, defAff),
+		Pool: "default", Grp: j.Spec.Group(),
+		Affinity: affinityFromJob(j),
 	}
 	if err := s.outboxRules(ctx, tx, row, &before, j.State, Event{Kind: EventClaimed}, before.Status); err != nil {
 		return j, err
@@ -336,7 +335,7 @@ func (s *Store) MarkStandinLease(id string) error {
 	if u, err := user.Current(); err == nil && u.Username != "" {
 		owner = "standin:" + u.Username
 	}
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return err
 	}
@@ -364,7 +363,7 @@ func (s *Store) DrainNode(node string) ([]string, error) {
 	if node == "" {
 		return nil, fmt.Errorf("agentjob: drain-node: empty node")
 	}
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return nil, err
 	}
@@ -416,7 +415,7 @@ func (s *Store) DrainNode(node string) ([]string, error) {
 // left alone. The postmaster-start grace keeps a freshly restarted server
 // from instantly reaping every live lease; tests turn it off.
 func (s *Store) reapDB(only func(Job) bool) error {
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return err
 	}
@@ -599,7 +598,7 @@ func (k *leaseKeeper) beat() {
 	}
 	k.mu.Unlock()
 
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return // already logged by db()
 	}
@@ -676,7 +675,7 @@ func (s *Store) touchWorker(workerID, jobID string) {
 	if !s.readsDB() {
 		return
 	}
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return
 	}
@@ -758,7 +757,7 @@ func (s *Store) OnLeaseLost(id string) {
 // write's transaction is already rolled back, and the ledger must outlive
 // it.
 func (s *Store) writeStaleWrite(id, from string, attempted State) {
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		s.dbError(id, "stale_write", err)
 		return

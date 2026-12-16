@@ -1,0 +1,39 @@
+{
+  "action": "opened",
+  "number": 7,
+  "pull_request": {
+    "number": 7,
+    "state": "open",
+    "draft": false,
+    "merged": false,
+    "title": "Fix a typo in the README",
+    "html_url": "https://github.com/ImMakingAJarvis/ai-agent-build/pull/7",
+    "user": {
+      "login": "external-contributor",
+      "type": "User"
+    },
+    "head": {
+      "ref": "typo-fix",
+      "sha": "dead0000dead0000dead0000dead0000dead0000",
+      "repo": {
+        "full_name": "external-contributor/ai-agent-build",
+        "name": "ai-agent-build"
+      }
+    },
+    "base": {
+      "ref": "main",
+      "sha": "357c56d4e5f60718293a4b5c6d7e8f9012345678",
+      "repo": {
+        "full_name": "ImMakingAJarvis/ai-agent-build",
+        "name": "ai-agent-build"
+      }
+    }
+  },
+  "repository": {
+    "full_name": "ImMakingAJarvis/ai-agent-build",
+    "name": "ai-agent-build"
+  },
+  "sender": {
+    "login": "external-contributor"
+  }
+}

@@ -28,17 +28,17 @@ func dbStore(t *testing.T) (*Store, *pgxpool.Pool) {
 		t.Skipf("no %s; run scripts/test-pg", jobdbtest.DSNEnv)
 	}
 	t.Setenv("JARVIS_PG_DSN", "")
-	t.Setenv("JARVIS_JOBS_BACKEND", ModeDB)
+	t.Setenv("JARVIS_JOBS_BACKEND", string(ModeDB))
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("open db store: %v", err)
 	}
-	if s.dbPool == nil {
+	if s.ps == nil || s.ps.pool == nil {
 		s.Close()
 		t.Fatal("db-mode Open did not wire the test schema")
 	}
 	t.Cleanup(s.Close)
-	return s, s.dbPool
+	return s, s.ps.pool
 }
 
 // skipUnlessFiles skips tests that hand-write job documents into a store

@@ -7,6 +7,10 @@
 # the shared-context budget is off (docs/engine-choice.md, "Strata parallelism").
 slots: [0, 1, 2, 3]
 chat_slot: 1
+# Claim gate (card loopd-doorbell-claim): loopd claims a task only on a
+# dispatch doorbell (dispatch.<pool>.any / dispatch.<pool>.<node>), a
+# finished task, or this poll fallback — 0 claims on every step.
+loop_claim_poll: 30s
 sched:
   slots: 4
   shared_context: false

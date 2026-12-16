@@ -55,7 +55,7 @@ func (s *Store) OpenChildren(parentID string) (int, error) {
 // is no index on it yet — the tree is small per parent, and a migration
 // that indexes it belongs with the query-plan cards, not this one.
 func (s *Store) childrenDB(parentID string) ([]Job, error) {
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return nil, err
 	}

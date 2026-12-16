@@ -48,6 +48,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/boardout"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/boardoutbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planeepic"
@@ -190,7 +191,7 @@ func main() {
 		if msg == "" {
 			fail("empty comment")
 		}
-		cm, err := c.AddComment(ctx, p.ID, wi.ID, commentHTML(o.model, msg))
+		cm, err := c.AddComment(ctx, p.ID, wi.ID, boardout.CommentHTML(o.model, msg))
 		if err != nil {
 			fail(err.Error())
 		}
@@ -264,22 +265,16 @@ func isDisplayID(ref string) bool {
 	return true
 }
 
-// buildWrites turns comment/state/done into outbox writes. done (and
-// state with a message) is a state move then a comment, in that order.
+// buildWrites turns state/done into outbox writes. done (and state with a
+// message) is a state move then a comment, in that order. A bare comment is
+// not built here: it goes through boardout.Comment so the CLI and the MCP
+// board_comment tool queue the same write (internal/boardout).
 func buildWrites(cmd string, o *opts, args []string, msgOf func([]string) string) ([]boardoutbox.Write, error) {
 	item := args[0]
-	base := boardoutbox.Write{Item: item, Project: o.project, Source: "jarvis-board"}
+	base := boardoutbox.Write{Item: item, Project: o.project, Source: boardout.Source}
 	var ws []boardoutbox.Write
 	var msgArgs []string
 	switch cmd {
-	case "comment":
-		msg := msgOf(args[1:])
-		if msg == "" {
-			return nil, fmt.Errorf("empty comment")
-		}
-		w := base
-		w.Op, w.HTML = boardoutbox.OpComment, commentHTML(o.model, msg)
-		return []boardoutbox.Write{w}, nil
 	case "state":
 		if len(args) < 2 {
 			return nil, fmt.Errorf("%s", usage)
@@ -294,7 +289,7 @@ func buildWrites(cmd string, o *opts, args []string, msgOf func([]string) string
 	}
 	if msg := msgOf(msgArgs); msg != "" {
 		w := base
-		w.Op, w.HTML = boardoutbox.OpComment, commentHTML(o.model, msg)
+		w.Op, w.HTML = boardoutbox.OpComment, boardout.CommentHTML(o.model, msg)
 		ws = append(ws, w)
 	}
 	return ws, nil
@@ -302,6 +297,17 @@ func buildWrites(cmd string, o *opts, args []string, msgOf func([]string) string
 
 // queueWrites appends the command's writes to the outbox and returns.
 func queueWrites(cmd string, o *opts, args []string) {
+	if cmd == "comment" {
+		msg := message(args[1:])
+		if msg == "" {
+			fail("empty comment")
+		}
+		if err := boardout.Comment(args[0], msg, o.model, o.project); err != nil {
+			fail(err.Error() + " (use --sync to call Plane directly)")
+		}
+		fmt.Println(queuedLine(args[0], "comment", ""))
+		return
+	}
 	ws, err := buildWrites(cmd, o, args, message)
 	if err != nil {
 		fail(err.Error())
@@ -319,14 +325,23 @@ func queueWrites(cmd string, o *opts, args []string) {
 		if w.Op == boardoutbox.OpState {
 			what = "-> " + w.State
 		}
-		line := fmt.Sprintf("%s %s queued (%s)", strings.ToUpper(w.Item), what, w.ID)
-		if isDisplayID(w.Item) {
-			if u := plane.BrowseURL(w.Item); u != "" {
-				line += " " + u
-			}
-		}
-		fmt.Println(line)
+		fmt.Println(queuedLine(w.Item, what, w.ID))
 	}
+}
+
+// queuedLine is the confirmation a queued write prints: the ref, what was
+// queued, the outbox id when the caller has one, and the item's board link.
+func queuedLine(item, what, id string) string {
+	line := fmt.Sprintf("%s %s queued", strings.ToUpper(item), what)
+	if id != "" {
+		line += " (" + id + ")"
+	}
+	if isDisplayID(item) {
+		if u := plane.BrowseURL(item); u != "" {
+			line += " " + u
+		}
+	}
+	return line
 }
 
 // outboxCmd shows the outbox, or requeues its dead letters.
@@ -418,7 +433,7 @@ func moveState(ctx context.Context, c *plane.Client, p *plane.Project, wi *plane
 		fail(err.Error())
 	}
 	if msg := message(msgArgs); msg != "" {
-		if _, err := c.AddComment(ctx, p.ID, wi.ID, commentHTML(model, msg)); err != nil {
+		if _, err := c.AddComment(ctx, p.ID, wi.ID, boardout.CommentHTML(model, msg)); err != nil {
 			fail(err.Error())
 		}
 	}
@@ -464,14 +479,6 @@ func assignItem(ctx context.Context, c *plane.Client, p *plane.Project, wi *plan
 		fail(err.Error())
 	}
 	fmt.Printf("%s assigned %s %s\n", ref, email, link)
-}
-
-// commentHTML wraps a model-prefixed message in the comment_html
-// convention used on the board: one <p>, text escaped. Newlines become
-// <br> so stdin messages keep their shape.
-func commentHTML(model, msg string) string {
-	escaped := html.EscapeString(model + ": " + strings.TrimSpace(msg))
-	return "<p>" + strings.ReplaceAll(escaped, "\n", "<br>") + "</p>"
 }
 
 // stateName resolves a state id to its name ("" when unknown).

@@ -14,6 +14,11 @@ Type=oneshot
 RemainAfterExit=yes
 Restart=on-failure
 TimeoutStartSec=300
+# docker-compose.yml interpolates RABBITMQ_PASS (`${RABBITMQ_PASS:?…}`,
+# specs/rabbitmq.md); scripts/jarvis-rabbit-env writes this 0600 file. The
+# leading "-" keeps the unit loadable on an unprovisioned box — compose then
+# fails with the `:?` message, which is the designed loud failure.
+EnvironmentFile=-/home/agent/.config/jarvis/rabbitmq-pass.env
 ExecStart=/usr/bin/docker compose -p ai-agent-build -f /home/agent/deploy/ai-agent-build/docker-compose.yml up -d
 ExecStop=/usr/bin/docker compose -p ai-agent-build -f /home/agent/deploy/ai-agent-build/docker-compose.yml stop
 

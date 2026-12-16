@@ -47,7 +47,7 @@ func (s *Store) LocalRunning() bool {
 // same rule the reaper uses. A database failure answers false: loopd must
 // not sit on the engine slot forever over a read it cannot make.
 func (s *Store) localRunningDB() bool {
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return false
 	}

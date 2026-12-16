@@ -16,6 +16,8 @@ depends_on:
     why: "consumes sched.weekly"
   - to: jarvis-jobs
     why: "enqueues audit-weekly-<week> into the agentjob store"
+  - to: postgres
+    why: "persists audit job state to the shared Postgres DB"
 ---
 
 ## Purpose

@@ -203,3 +203,54 @@ func TestManualPostsNote(t *testing.T) {
 		t.Fatalf("%v %+v %v %v", err, res, f.cmds, f.notes)
 	}
 }
+
+// Incident 2026-12-14 16:44: a restart of resourced mid-swap killed
+// `jarvis-swap out --voice` and stranded the box. The swap gate waits.
+func TestSwapGateWaitsForSwapToFinish(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	e.SwapWait = 10 * time.Minute
+	polls := 0
+	e.SwapIdle = func() bool { polls++; return polls > 3 }
+	_, err := e.Apply(Plan{New: "bbbbbbb2", Targets: []Target{{Kind: "host", Name: "resourced.service", SwapGate: true}}})
+	if err != nil || polls != 4 || !f.ran("restart resourced.service") {
+		t.Fatalf("err %v polls %d cmds %v", err, polls, f.cmds)
+	}
+}
+
+func TestSwapGateSkipsRestartWhenStillBusy(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	e.SwapWait = time.Minute
+	e.SwapIdle = func() bool { return false }
+	res, err := e.Apply(Plan{New: "bbbbbbb2", Targets: []Target{{Kind: "host", Name: "resourced.service", SwapGate: true}}})
+	if err == nil || f.ran("restart resourced.service") || len(res.Failed) != 1 || len(res.RolledBack) != 0 {
+		t.Fatalf("want a failed, un-restarted target: err %v res %+v cmds %v", err, res, f.cmds)
+	}
+}
+
+func TestSwapGateIgnoredForOtherTargets(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	e.SwapWait = time.Minute
+	e.SwapIdle = func() bool { t.Fatal("polled resourced for an ungated target"); return true }
+	if _, err := e.Apply(hostPlan()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSwapIdleFrom(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		want bool
+	}{
+		{`{"swap":{"busy":true,"op":"out --voice"}}`, false},
+		{`{"swap":{"busy":false}}`, true},
+		{`{"devices":[]}`, true}, // a resourced from before the field
+		{`not json`, true},
+	} {
+		if got := swapIdleFrom([]byte(c.body)); got != c.want {
+			t.Errorf("%s: got %v want %v", c.body, got, c.want)
+		}
+	}
+}

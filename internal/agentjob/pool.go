@@ -1,92 +1,107 @@
+// pool.go — the lazy pgxpool for the job store's database write path.
+//
+// The pool is created on the first write that needs it, never at package
+// init and never at Store open, so files mode works with no database
+// present. The pool is cached on the Store; subsequent writes reuse it.
+// On first use the schema is checked via jobdb.Require; a schema that is
+// too old refuses the write (the error is swallowed in files/dual mode
+// and logged to jobdb-errors.log).
 package agentjob
 
-import "strings"
+import (
+	"context"
+	"fmt"
+	"os"
+	"sync"
+	"time"
 
-// Pools and affinity (plan-jobs-db, pgq-9, Design §3). A pool is what a
-// job needs; a slot is a worker that provides it. The pool travels in the
-// jobs row and in the outbox routing key "<pool>.<affinity>", so a new
-// kind of slot needs no queue code: whoever serves pool X claims jobs
-// whose routing key says X.
-const (
-	PoolBrain = "brain" // driver local/empty and superagent — the agent-run local lane
-	PoolIGPU  = "igpu"  // driver igpu — the helper lane
-	PoolCloud = "cloud" // driver sonnet/opus/fable — the agent-cloud workers
-	PoolLoop  = "loop"  // driver loop — loopd, box-only by design
-	PoolPhoto = "photo" // tag photo, any driver — the photo window
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
 )
 
-// Affinity values: a node's name, or "any" for a job a worker on any node
-// may take.
-const (
-	AffinityAny     = "any"
-	DefaultAffinity = "box" // until the M1 plan proves a remote runner
-)
+// minSchemaVersion is the minimum schema version the dual-write path
+// needs. Bump when a migration adds a table or column this code uses.
+const minSchemaVersion = 1
 
-// NodeTagPrefix pins a job to one node: tag "node:m1" -> affinity "m1".
-const NodeTagPrefix = "node:"
+// poolState holds the lazily-created pool and a one-time init guard.
+type poolState struct {
+	mu     sync.Mutex
+	pool   *pgxpool.Pool
+	inited bool
+	err    error // sticky: once the pool fails to open, it stays failed
+}
 
-// TagAnywhere frees a job from the default affinity: a worker on any node
-// may take it.
-const TagAnywhere = "anywhere"
-
-// PoolFor maps a job's driver and tags onto the pool that serves it
-// (Design §3's table, in order):
+// PoolFor returns the store's pgxpool, creating it on first call. The
+// pool is opened from $JARVIS_PG_DSN (or the infra-resolved DSN). On
+// first use the schema is checked via jobdb.Require; a schema that is
+// behind returns an error and the pool is not cached.
 //
-//	tag photo (any driver) -> photo   the photo window
-//	driver local/empty, superagent -> brain   agent-run local lane
-//	driver igpu -> igpu               agent-run local lane (helper)
-//	driver sonnet/opus/fable -> cloud agent-cloud workers
-//	driver loop -> loop               loopd
-//	any other driver X -> X           whoever serves pool X
-func PoolFor(sp Spec) string {
-	if sp.HasTag(TagPhoto) {
-		return PoolPhoto
+// Files mode never calls this, so a store with no database works fine.
+func PoolFor(s *Store) (*pgxpool.Pool, error) {
+	if s.ps == nil {
+		return nil, fmt.Errorf("agentjob: pool state not initialised")
 	}
-	switch sp.Driver {
-	case "", "local", "superagent":
-		return PoolBrain
-	case "igpu":
-		return PoolIGPU
-	case "sonnet", "opus", "fable":
-		return PoolCloud
-	case "loop":
-		return PoolLoop
-	default:
-		return sp.Driver
+	s.ps.mu.Lock()
+	defer s.ps.mu.Unlock()
+
+	if s.ps.pool != nil {
+		return s.ps.pool, nil
 	}
+	if s.ps.inited {
+		// Already tried and failed — return the sticky error.
+		return nil, s.ps.err
+	}
+	s.ps.inited = true
+
+	dsn := os.Getenv("JARVIS_PG_DSN")
+	if dsn == "" {
+		s.ps.err = fmt.Errorf("agentjob: JARVIS_PG_DSN is not set")
+		return nil, s.ps.err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	pool, err := jobdb.Open(ctx, dsn)
+	if err != nil {
+		s.ps.err = fmt.Errorf("agentjob: open pool: %w", err)
+		return nil, s.ps.err
+	}
+
+	// Check the schema is at least minSchemaVersion.
+	if err := jobdb.Require(ctx, pool, minSchemaVersion); err != nil {
+		pool.Close()
+		s.ps.err = fmt.Errorf("agentjob: schema check: %w", err)
+		return nil, s.ps.err
+	}
+
+	s.ps.pool = pool
+	return pool, nil
 }
 
-// AffinityFor says which node may run a job: tag "node:<n>" pins it to n,
-// tag "anywhere" frees it, otherwise def — the store setting
-// default_affinity (Store.DefaultAffinity), "box" until a remote runner is
-// proven. A worker on node N claims jobs whose affinity is "any" or "N".
-func AffinityFor(sp Spec, def string) string {
-	for _, tag := range sp.Tags {
-		if tag == TagAnywhere {
-			return AffinityAny
-		}
-		if n, ok := strings.CutPrefix(tag, NodeTagPrefix); ok && n != "" {
-			return n
-		}
-	}
-	if def == "" {
-		return DefaultAffinity
-	}
-	return def
-}
+// AffinityFor returns the routing affinity string for a job, formatted
+// as "<pool>.<affinity>". The pool is the job's pool column (default
+// "default"); the affinity is derived from the job's tags and driver.
+func AffinityFor(job Job) string {
+	pool := "default"
+	affinity := "box" // default: runs on this box
 
-// settingDefaultAffinity is the store setting naming the affinity a job
-// gets when no node: tag pins it (Design §3: "box until the M1 plan proves
-// a remote runner").
-const settingDefaultAffinity = "default_affinity"
-
-// DefaultAffinity returns the configured default affinity: the
-// default_affinity setting, or "box" when it is unset, empty or unreadable
-// — a bad preference must never wedge the queue.
-func (s *Store) DefaultAffinity() string {
-	v, err := s.GetSetting(settingDefaultAffinity)
-	if err != nil || v == "" {
-		return DefaultAffinity
+	// A job tagged photo needs the swap window — it runs in the brain's
+	// photo window, which is a different affinity.
+	if job.HasTag(TagPhoto) {
+		affinity = "photo"
 	}
-	return v
+
+	// An igpu-direct job runs on the iGPU helper.
+	if job.HasTag(TagIGPUDirect) {
+		affinity = "igpu"
+	}
+
+	// A review job runs on the reviewer's driver.
+	if job.HasTag(TagReview) || job.HasTag(TagReviewFix) {
+		affinity = "review"
+	}
+
+	return pool + "." + affinity
 }

@@ -80,21 +80,21 @@ func fairReady(t *testing.T, s *Store) []string {
 
 func fairIDs(ids ...string) []string { return ids }
 
-// TestFairRoundRobinTwoOwners: nathan started a job recently, partner's
+// TestFairRoundRobinTwoOwners: the owner started a job recently, partner's
 // last start is older — partner's ready job runs first even though it
 // was created later (the round-robin key beats age, and the equal
 // priorities do not separate them).
 func TestFairRoundRobinTwoOwners(t *testing.T) {
 	s, usersPath, _ := fairEnv(t)
 	writeFairUsers(t, usersPath,
-		users.User{ID: "nathan", DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
+		users.User{ID: users.DefaultOwner, DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
 		users.User{ID: "partner", DisplayName: "Partner", Kind: users.KindHuman, Role: users.RoleMember, Priority: 50},
 	)
 	now := time.Now()
-	fairStarted(t, s, "n-done", "nathan", now.Add(-time.Minute))      // nathan started recently
-	fairStarted(t, s, "p-done", "partner", now.Add(-3*time.Hour))     // partner's last start is older
-	fairJob(t, s, "n-ready", "nathan", "", 50, now.Add(-2*time.Hour)) // created EARLY
-	fairJob(t, s, "p-ready", "partner", "", 50, now.Add(-time.Hour))  // created later
+	fairStarted(t, s, "n-done", users.DefaultOwner, now.Add(-time.Minute))      // the owner started recently
+	fairStarted(t, s, "p-done", "partner", now.Add(-3*time.Hour))               // partner's last start is older
+	fairJob(t, s, "n-ready", users.DefaultOwner, "", 50, now.Add(-2*time.Hour)) // created EARLY
+	fairJob(t, s, "p-ready", "partner", "", 50, now.Add(-time.Hour))            // created later
 	got := fairReady(t, s)
 	want := fairIDs("p-ready", "n-ready")
 	if len(got) != len(want) {
@@ -135,12 +135,12 @@ func TestFairLoneOwnerUnaffected(t *testing.T) {
 func TestFairClassStillFirst(t *testing.T) {
 	s, usersPath, _ := fairEnv(t)
 	writeFairUsers(t, usersPath,
-		users.User{ID: "nathan", DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
+		users.User{ID: users.DefaultOwner, DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
 		users.User{ID: "guest", DisplayName: "Guest", Kind: users.KindHuman, Role: users.RoleMember, Priority: 50},
 	)
 	now := time.Now()
-	fairStarted(t, s, "n-done", "nathan", now) // nathan started recently
-	fairJob(t, s, "n-fix", "nathan", ClassFix, 1, now.Add(-time.Hour))
+	fairStarted(t, s, "n-done", users.DefaultOwner, now) // the owner started recently
+	fairJob(t, s, "n-fix", users.DefaultOwner, ClassFix, 1, now.Add(-time.Hour))
 	fairJob(t, s, "g-bg", "guest", ClassBackground, 100, now.Add(-2*time.Hour)) // never started
 	got := fairReady(t, s)
 	want := fairIDs("n-fix", "g-bg")
@@ -161,12 +161,12 @@ func TestFairClassStillFirst(t *testing.T) {
 func TestFairEffectivePriority(t *testing.T) {
 	s, usersPath, _ := fairEnv(t)
 	writeFairUsers(t, usersPath,
-		users.User{ID: "nathan", DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
+		users.User{ID: users.DefaultOwner, DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
 		users.User{ID: "partner", DisplayName: "Partner", Kind: users.KindHuman, Role: users.RoleMember, Priority: 50},
 	)
-	now := time.Now()                                              // both owners never started: the round-robin key ties
-	fairJob(t, s, "p60", "partner", "", 60, now.Add(-2*time.Hour)) // created EARLIER
-	fairJob(t, s, "n20", "nathan", "", 20, now.Add(-time.Hour))    // effective 70
+	now := time.Now()                                                     // both owners never started: the round-robin key ties
+	fairJob(t, s, "p60", "partner", "", 60, now.Add(-2*time.Hour))        // created EARLIER
+	fairJob(t, s, "n20", users.DefaultOwner, "", 20, now.Add(-time.Hour)) // effective 70
 	got := fairReady(t, s)
 	want := fairIDs("n20", "p60")
 	if len(got) != len(want) {
@@ -185,11 +185,11 @@ func TestFairEffectivePriority(t *testing.T) {
 func TestFairBumpNeverCrossesClass(t *testing.T) {
 	s, usersPath, _ := fairEnv(t)
 	writeFairUsers(t, usersPath,
-		users.User{ID: "nathan", DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
+		users.User{ID: users.DefaultOwner, DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
 		users.User{ID: "partner", DisplayName: "Partner", Kind: users.KindHuman, Role: users.RoleMember, Priority: 50},
 	)
 	now := time.Now()
-	fairJob(t, s, "n-fix", "nathan", ClassFix, 1, now.Add(-time.Hour))
+	fairJob(t, s, "n-fix", users.DefaultOwner, ClassFix, 1, now.Add(-time.Hour))
 	fairJob(t, s, "p1000-bg", "partner", ClassBackground, 1000, now.Add(-2*time.Hour))
 	got := fairReady(t, s)
 	want := fairIDs("n-fix", "p1000-bg")
@@ -209,12 +209,12 @@ func TestFairBumpNeverCrossesClass(t *testing.T) {
 func TestFairNeverStartedOwnerFirst(t *testing.T) {
 	s, usersPath, _ := fairEnv(t)
 	writeFairUsers(t, usersPath,
-		users.User{ID: "nathan", DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
+		users.User{ID: users.DefaultOwner, DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
 		users.User{ID: "guest", DisplayName: "Guest", Kind: users.KindHuman, Role: users.RoleMember, Priority: 50},
 	)
 	now := time.Now()
-	fairStarted(t, s, "n-done", "nathan", now) // nathan started recently
-	fairJob(t, s, "n-ready", "nathan", "", 50, now.Add(-time.Hour))
+	fairStarted(t, s, "n-done", users.DefaultOwner, now) // the owner started recently
+	fairJob(t, s, "n-ready", users.DefaultOwner, "", 50, now.Add(-time.Hour))
 	fairJob(t, s, "g-ready", "guest", "", 50, now.Add(-30*time.Minute))
 	got := fairReady(t, s)
 	want := fairIDs("g-ready", "n-ready")
@@ -234,7 +234,7 @@ func TestFairNeverStartedOwnerFirst(t *testing.T) {
 func TestFairSettingsOverrideBump(t *testing.T) {
 	s, usersPath, settingsPath := fairEnv(t)
 	writeFairUsers(t, usersPath,
-		users.User{ID: "nathan", DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
+		users.User{ID: users.DefaultOwner, DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
 		users.User{ID: "partner", DisplayName: "Partner", Kind: users.KindHuman, Role: users.RoleMember, Priority: 50},
 	)
 	st := settings.Default()
@@ -243,9 +243,9 @@ func TestFairSettingsOverrideBump(t *testing.T) {
 	if err := settings.Save(settingsPath, st); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()                                             // both never started: the round-robin key ties
-	fairJob(t, s, "p1", "partner", "", 1, now.Add(-time.Hour))    // effective 151
-	fairJob(t, s, "n50", "nathan", "", 50, now.Add(-2*time.Hour)) // effective 100
+	now := time.Now()                                                       // both never started: the round-robin key ties
+	fairJob(t, s, "p1", "partner", "", 1, now.Add(-time.Hour))              // effective 151
+	fairJob(t, s, "n50", users.DefaultOwner, "", 50, now.Add(-2*time.Hour)) // effective 100
 	got := fairReady(t, s)
 	want := fairIDs("p1", "n50")
 	if len(got) != len(want) {
@@ -270,8 +270,8 @@ func TestFairCorruptFilesNeverFailList(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	fairJob(t, s, "hi", "nathan", "", 20, now.Add(-time.Hour))
-	fairJob(t, s, "lo", "nathan", "", 10, now.Add(-2*time.Hour))
+	fairJob(t, s, "hi", users.DefaultOwner, "", 20, now.Add(-time.Hour))
+	fairJob(t, s, "lo", users.DefaultOwner, "", 10, now.Add(-2*time.Hour))
 	got := fairReady(t, s) // List inside: must not fail
 	want := fairIDs("hi", "lo")
 	if len(got) != len(want) {

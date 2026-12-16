@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -81,9 +82,6 @@ func (s *Store) RecordResult(id, corr, ref string) error {
 	if corr == "" {
 		return fmt.Errorf("agentjob: empty correlation id for job %s", id)
 	}
-	if _, err := s.Get(id); err != nil {
-		return err // an unknown job is an error, not a write
-	}
 	res, err := s.results(id)
 	if err != nil {
 		return err
@@ -92,11 +90,7 @@ func (s *Store) RecordResult(id, corr, ref string) error {
 		res = map[string]Result{}
 	}
 	res[corr] = Result{Corr: corr, Ref: ref, At: time.Now().UTC()}
-	b, err := json.MarshalIndent(res, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := s.WriteFile(id, "results.json", b); err != nil {
+	if err := writeJSON(filepath.Join(s.JobDir(id), "results.json"), res); err != nil {
 		return err
 	}
 	// Keep the continuation's result refs in step (plan §3.5): the woken
@@ -116,7 +110,7 @@ func (s *Store) RecordResult(id, corr, ref string) error {
 // results loads the job's results sidecar. A missing file is not an error:
 // no results have arrived yet.
 func (s *Store) results(id string) (map[string]Result, error) {
-	b, err := s.ReadFile(id, "results.json")
+	b, err := os.ReadFile(filepath.Join(s.JobDir(id), "results.json"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -192,13 +186,7 @@ func (s *Store) Wake(id, resultRef string) (WakeRecord, error) {
 		}
 		// The record lands before the status flips: a crash in between leaves
 		// a waiting job with a wake record, and the next Wake repeats it.
-		// WriteFile is atomic and takes no job lock, so writing the sidecar
-		// inside fn is safe (seam rule: sidecar writers are fine in fn).
-		wb, err := json.MarshalIndent(r, "", "  ")
-		if err != nil {
-			return err
-		}
-		if err := s.WriteFile(id, "wake.json", wb); err != nil {
+		if err := writeJSON(filepath.Join(s.JobDir(id), "wake.json"), r); err != nil {
 			return err
 		}
 		j.Status = Ready
@@ -211,12 +199,11 @@ func (s *Store) Wake(id, resultRef string) (WakeRecord, error) {
 	return rec, nil
 }
 
-// ReadWake loads the wake record (wake.json) written by Wake, through the
-// store's ReadFile seam. It returns os.ErrNotExist when the job has never
-// been woken.
+// ReadWake loads the wake record (wake.json) written by Wake. It returns
+// os.ErrNotExist when the job has never been woken.
 func (s *Store) ReadWake(id string) (WakeRecord, error) {
 	var rec WakeRecord
-	b, err := s.ReadFile(id, "wake.json")
+	b, err := os.ReadFile(filepath.Join(s.JobDir(id), "wake.json"))
 	if err != nil {
 		return rec, err
 	}
