@@ -665,6 +665,9 @@ func (r *Runner) continuationBlock(j Job) string {
 // docs/archive/e2e-event-flow-gate-2026-11-12.md).
 const capsCostModel = "Cost model: submitting a capability that is \"needs brain out\" costs ~2 min of swap (the window bracket, shared); batch requests — if you will need several such capabilities, submit them all before yielding (one window, one wake). Capabilities that \"run alongside you\" cost no window; prefer a cpu/igpu placement when it is good enough."
 
+// askOwnerNote tells a round how to get an answer it cannot do without.
+const askOwnerNote = "\n\nIf you cannot go on without the owner's answer, run `jarvis-jobs ask $JARVIS_JOB_ID \"<one clear question>\" --done \"<what you finished>\"` and end the round: the job waits, the owner is told, and the next round gets the answer. Do not use jarvis-discord ask or a task comment for that.\n"
+
 // Prompt is the stage-3 rules, the machine snapshot, the capability
 // catalog (the event toolbox), the driver's waiting mailbox mail (the
 // mailbox drain step, plan §3.8), and the job text (plus any typed note).
@@ -708,6 +711,10 @@ func (r *Runner) Prompt(j Job, driver, note string) string {
 		b.WriteString(fixNowResumeBlock(fc))
 	}
 	b.WriteString(j.Instructions)
+	if r.Store != nil {
+		b.WriteString(r.Store.answersBlock(j.ID))
+	}
+	b.WriteString(askOwnerNote)
 	if note != "" {
 		fmt.Fprintf(&b, "\n\nInstructions from me for this round (they take priority): %s\n", note)
 	}

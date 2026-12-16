@@ -30,6 +30,7 @@ type waitingSection struct {
 type waitingPage struct {
 	Running, Cap, Ready int
 	Full                bool
+	Questions           []agentjob.Question
 	Sections            []waitingSection
 	Err                 string
 }
@@ -66,6 +67,15 @@ func (s *Server) waitingPage(r *http.Request, now time.Time) waitingPage {
 	}
 	page.Full = page.Running >= page.Cap
 
+	if page.Questions, err = s.openQuestions(r, st); err != nil {
+		page.Err = "questions: " + err.Error()
+		return page
+	}
+	asking := make(map[string]bool, len(page.Questions))
+	for _, q := range page.Questions {
+		asking[q.Job] = true
+	}
+
 	status := make(map[string]string, len(jobs))
 	for _, j := range jobs {
 		status[j.ID] = j.Status
@@ -89,6 +99,7 @@ func (s *Server) waitingPage(r *http.Request, now time.Time) waitingPage {
 		row := waitingRow{ID: j.ID, Title: displayTitle(j.Title, j.ID), Status: j.Status,
 			Act: agentjob.Resolvable(j)}
 		switch {
+		case asking[j.ID]: // shown at the top, with its question
 		case holding[j.ID]:
 			row.Why, row.Since, row.Act = "running on "+effectiveDriver(j), age(now, j.StartedAt, j.ClaimedAt), false
 			busy.Rows = append(busy.Rows, row)
