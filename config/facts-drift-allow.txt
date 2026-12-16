@@ -120,6 +120,7 @@ internal/planeassign/planeassign_test.go:brain.model
 internal/planeassign/planeassign_test.go:executor.local
 internal/planeassign/planeassign_test.go:planner.default
 internal/planeassign/planeassign_test.go:users
+internal/plugins/reviewbot/fix_test.go:users
 internal/plane/plane_test.go:retired:qwen3.8-27b
 internal/planworker/card_test.go:retired:qwen3.8-27b
 internal/planworker/deliver_test.go:retired:qwen3.8-27b
