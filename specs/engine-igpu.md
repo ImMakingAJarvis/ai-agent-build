@@ -17,9 +17,10 @@ depends_on: []
 ## Purpose
 
 Vulkan llama.cpp on the 7800X3D iGPU serving Qwen3.5-4B (Unsloth UD-Q4_K_XL, thinking off) with a
-64K context. `models/jarvis-igpu.gguf` is a symlink; Qwen2.5-3B stays
-beside it as `models/qwen2.5-3b.gguf` (point the link back and restart to
-switch). Benchmark 2026-12-16 (llama.cpp 8c0ed85): 7.4 tok/s replies,
+64K context. Compose names the model file
+(`models/qwen3.5-4b.gguf`); Qwen2.5-3B stays beside it as
+`models/qwen2.5-3b.gguf` (switch back by changing `-m`, the chat template
+and the context together). Benchmark 2026-12-16 (llama.cpp 8c0ed85): 7.4 tok/s replies,
 5/5 tool calls; Qwen2.5-3B 12.6 tok/s, 5/5. It never touches the 4090, so it stays up through swap
 windows. Uses: chat and voice fallback while a job is running, the `igpu`
 round driver (jobs that need the 4090 free), and the `jarvis-helper` CLI
@@ -44,7 +45,7 @@ round driver (jobs that need the 4090 free), and the `jarvis-helper` CLI
 ## Data
 
 - Binary + model: `/opt/jarvis-igpu` (read-only); the model file is
-  `/opt/jarvis-igpu/models/jarvis-igpu.gguf`.
+  `/opt/jarvis-igpu/models/qwen3.5-4b.gguf`.
 - Helper brief: `/opt/jarvis-helper/context.md` (installed from the repo).
 
 ## Deploy

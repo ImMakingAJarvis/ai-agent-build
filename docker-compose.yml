@@ -292,7 +292,7 @@ services:
     # -dev Vulkan0: with only the iGPU's nodes visible the helper's iGPU is
     # device 0 (on the host it is Vulkan1, the NVIDIA card taking index 0).
     command:
-      [ "-m", "/opt/jarvis-igpu/models/jarvis-igpu.gguf",
+      [ "-m", "/opt/jarvis-igpu/models/qwen3.5-4b.gguf",
         "--host", "0.0.0.0",
         "--port", "11435",
         "-dev", "Vulkan0",
