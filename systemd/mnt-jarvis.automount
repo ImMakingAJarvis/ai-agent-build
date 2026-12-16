@@ -1,0 +1,13 @@
+# mnt-jarvis.automount — mounts //111.1.2.222/JarvissFolder at /mnt/jarvis
+# on first access, unmounts after 10 idle minutes (TimeoutIdleSec=600).
+# The unit that gets enabled; the .mount itself is pulled in on access.
+[Unit]
+Description=Auto-mount the Jarvis NAS backup share at /mnt/jarvis
+Documentation=man:systemd.automount(5)
+
+[Automount]
+Where=/mnt/jarvis
+TimeoutIdleSec=600
+
+[Install]
+WantedBy=multi-user.target

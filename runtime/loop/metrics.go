@@ -63,6 +63,10 @@ type Metrics struct {
 	OpsRunning prometheus.Gauge
 	// ReadyJobs is the number of jobs waiting in the ready list.
 	ReadyJobs prometheus.Gauge
+	// ClaimAttempts counts every claim attempt the scheduler makes
+	// (card loopd-doorbell-claim) — one per Step that passed the claim
+	// gate and went to the store for the next ready loop job.
+	ClaimAttempts prometheus.Counter
 	// ChatTotal is one chat request per Chat call, labelled by the
 	// class ("chat" or "voice") and the outcome (ok, busy, canceled,
 	// error) — card m5-5f.
@@ -141,6 +145,10 @@ func NewMetrics() (*Metrics, *prometheus.Registry) {
 			Name: "loopd_ready_jobs",
 			Help: "Jobs waiting in the ready list.",
 		}),
+		ClaimAttempts: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "loopd_claim_attempts_total",
+			Help: "Claim attempts the scheduler made: doorbell, poll timeout or finished task each pass the claim gate once.",
+		}),
 		ChatTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "jarvis_loop_chat_total",
 			Help: "Chat requests answered by the loop, by class and outcome: ok, busy, canceled, error.",
@@ -183,7 +191,7 @@ func NewMetrics() (*Metrics, *prometheus.Registry) {
 	m.reg.MustRegister(
 		m.IdleWhileReadySeconds, m.TicksTotal, m.TickSeconds,
 		m.PromptTokens, m.OutputTokens, m.SnapshotSaves, m.SnapshotRestores,
-		m.WarmHits, m.OpsRunning, m.ReadyJobs,
+		m.WarmHits, m.OpsRunning, m.ReadyJobs, m.ClaimAttempts,
 		m.ChatTotal, m.ChatWaitSeconds, m.ChatPreemptTotal,
 		m.ModelSuspended, m.SuspendSeconds,
 		m.SuspendPreemptionsTotal, m.SuspendSnapshotsTotal,
@@ -228,6 +236,15 @@ func (m *Metrics) setReadyJobs(n int) {
 		return
 	}
 	m.ReadyJobs.Set(float64(n))
+}
+
+// claimAttempt counts one claim attempt (card loopd-doorbell-claim). A
+// nil receiver records nothing.
+func (m *Metrics) claimAttempt() {
+	if m == nil {
+		return
+	}
+	m.ClaimAttempts.Inc()
 }
 
 // countSnapshotSave records one saved KV-cache snapshot. A nil receiver

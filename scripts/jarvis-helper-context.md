@@ -40,7 +40,6 @@ Be brief: the direct answer, then the command(s) if any. Max ~10 lines.
 | memory-reindex | — | re-scans memory sources every 15 min |
 | rabbitmq | 5672, 1883 (MQTT), 15672 (mgmt) | message broker (events + cap.* + flow.* + sched.* queues) |
 | redis | 6379 (127.0.0.1) | live job streams (the dashboard tails them) + flag store |
-| kafka | 127.0.0.1:9092 | **inert shadow** — the RabbitMQ→Kafka migration was halted 2026-12-12 (Nathan): RabbitMQ is the broker going forward; kafka stays up, **kafka-exporter** (127.0.0.1:9308) feeds Prometheus, **kshadow** is the dual-write mirror (also inert) |
 | worker | — | consumes the raw RabbitMQ job queue |
 | switchboard | — | routes capability results back to waiting jobs (the wake mechanism) |
 | loopd | 127.0.0.1:9110 | event-loop agent runtime daemon: the scheduler for driver-loop jobs, runtime API behind a bearer token |

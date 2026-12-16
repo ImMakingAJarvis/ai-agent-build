@@ -106,6 +106,14 @@ brain round (class `background`, driver `local`) that audits every note and
 file the brain uses and writes a report: what is still needed, what could
 use changing, and what should be removed.
 
+**It is moving to a plugin.** The **weekly-audit** plugin
+([specs/plugin-weekly-audit.md](../specs/plugin-weekly-audit.md)) runs
+inside plugind on `plugin.weekly-audit`, bound to the same
+`sched.weekly.tick`, and enqueues the identical job. The retirement of
+the `sched-audit` container is the plugin's cutover (steps in its spec);
+until it happens both consumers run, and the per-week idempotent job id
+makes the overlap a logged no-op.
+
 It does not call the model itself. Enqueuing a job is the established way to
 have the brain do work, so the existing `agent-run` loop picks the job up and
 runs the round — the audit is a normal brain round, not a side-channel model

@@ -33,9 +33,12 @@ func main() {
 	specs := agentjob.Plan(".", string(md), time.Now().UTC(), strings.Split(*skip, ","))
 
 	dir := agentjob.DataDir()
-	store, err := agentjob.Open(dir)
+	// Never create the store: a migrate run under the wrong user would
+	// publish every task into an empty second store (2026-12-13).
+	store, err := agentjob.OpenExisting(dir)
 	if err != nil {
-		log.Fatal(err)
+		fmt.Fprintf(os.Stderr, "jarvis-migrate: %v\n", err)
+		os.Exit(2)
 	}
 	ledger := filepath.Join(dir, "migrated.txt")
 	done := map[string]bool{}
