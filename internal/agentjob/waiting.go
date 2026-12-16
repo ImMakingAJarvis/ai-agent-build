@@ -27,7 +27,7 @@ func (s *Store) ListReadyLoop(limit int) []Job {
 	if _, err := s.SweepDeps(); err != nil {
 		return nil
 	}
-	jobs, err := s.List()
+	jobs, err := s.scanJobs()
 	if err != nil {
 		return nil
 	}
@@ -47,7 +47,7 @@ func (s *Store) ListReadyLoop(limit int) []Job {
 // WaitReason, WaitingSince and the snapshot ref — are on State. Store
 // errors answer the empty list, for the same reason as ListReadyLoop.
 func (s *Store) WaitingJobs() []Job {
-	jobs, err := s.List()
+	jobs, err := s.scanJobs()
 	if err != nil {
 		return nil
 	}

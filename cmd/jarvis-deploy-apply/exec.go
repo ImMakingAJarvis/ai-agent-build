@@ -20,20 +20,27 @@ type Runner func(dir, name string, args ...string) (string, error)
 // Exec carries out a Plan: build everything, then install and restart one
 // target at a time, verify each, roll a failed one back.
 type Exec struct {
-	Tree     string // deploy tree
-	Project  string // compose project
-	BinDir   string // /usr/local/bin
-	UnitDir  string // /etc/systemd/system
-	TmpDir   string
-	Sudo     bool
-	Run      Runner
-	Compose  map[string]Svc
-	Notify   func(msg string)
-	Log      func(format string, a ...any)
-	Now      func() time.Time
-	Sleep    func(time.Duration)
-	Idle     func() bool // no chat reply in flight
-	GateWait time.Duration
+	Tree    string // deploy tree
+	Project string // compose project
+	BinDir  string // /usr/local/bin
+	UnitDir string // /etc/systemd/system
+	TmpDir  string
+	Sudo    bool
+	Run     Runner
+	Compose map[string]Svc
+	// ComposeFile is the docker-compose.yml compose commands execute
+	// against; empty means the tree's live file. main sets it to the
+	// gather-time snapshot the plan was built from — the tree can move to
+	// a newer merge while Apply runs, and the live file then lacks
+	// services the plan has ("no such service: kshadow", deploy
+	// 357c56d..d9884d5, 2026-12-15).
+	ComposeFile string
+	Notify      func(msg string)
+	Log         func(format string, a ...any)
+	Now         func() time.Time
+	Sleep       func(time.Duration)
+	Idle        func() bool // no chat reply in flight
+	GateWait    time.Duration
 	// SwapIdle reports that resourced has no brain swap in flight;
 	// SwapWait bounds the wait (nil SwapIdle = no wait).
 	SwapIdle func() bool
@@ -57,8 +64,16 @@ func (e *Exec) sudo(name string, args ...string) (string, error) {
 	return e.Run("", name, args...)
 }
 
+// compose runs docker compose against the snapshot the plan was built from
+// (e.ComposeFile; the tree's live file when unset). --project-directory keeps
+// build contexts, .env and relative paths resolving against the deploy tree
+// exactly as they did when -f pointed inside it.
 func (e *Exec) compose(args ...string) (string, error) {
-	return e.Run(e.Tree, "docker", append([]string{"compose", "-p", e.Project, "-f", filepath.Join(e.Tree, "docker-compose.yml")}, args...)...)
+	f := e.ComposeFile
+	if f == "" {
+		f = filepath.Join(e.Tree, "docker-compose.yml")
+	}
+	return e.Run(e.Tree, "docker", append([]string{"compose", "--project-directory", e.Tree, "-p", e.Project, "-f", f}, args...)...)
 }
 
 func (e *Exec) fail(res *Result, name, format string, a ...any) {

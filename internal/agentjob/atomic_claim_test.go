@@ -16,6 +16,7 @@ func TestAtomicClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(store.Close)
 
 	// Add two ready jobs.
 	for _, id := range []string{"job-a", "job-b"} {

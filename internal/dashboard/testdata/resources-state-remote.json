@@ -1,0 +1,28 @@
+{
+  "devices": [
+    {
+      "name": "remote:mac-m1",
+      "present": true,
+      "vram_total_mb": 0,
+      "ram_total_mb": 65536,
+      "ram_free_mb": 20000,
+      "last_report": "2026-12-15T09:00:00Z",
+      "node_state": "up",
+      "wired_limit_mb": 49152
+    }
+  ],
+  "leases": [
+    {
+      "id": "lease-mac-brain",
+      "holder": "brain",
+      "device": "remote:mac-m1",
+      "vram_mb": 0,
+      "ram_mb": 30000,
+      "owner": "nathan",
+      "preemptible": false,
+      "since": "2026-12-15T08:50:00Z"
+    }
+  ],
+  "queued": [],
+  "stream_active": false
+}
