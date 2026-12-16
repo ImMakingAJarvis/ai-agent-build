@@ -164,6 +164,43 @@ func TestGatedLast(t *testing.T) {
 	}
 }
 
+// A dependent target must restart after what it talks to (deploy
+// 357c56d..92aad64: ha came up while rabbitmq was mid-restart).
+func TestDepRestartOrder(t *testing.T) {
+	in := fixture()
+	in.Specs = append(in.Specs,
+		specs.Spec{ID: "broker", Kind: "container", Status: "active", Compose: []string{"broker"}},
+		specs.Spec{ID: "publisher", Kind: "container", Status: "active", Compose: []string{"publisher"},
+			DependsOn: []specs.Edge{{To: "broker", Why: "MQTT"}}},
+		specs.Spec{ID: "loner", Kind: "container", Status: "active", Compose: []string{"loner"}},
+	)
+	for _, n := range []string{"broker", "publisher", "loner"} {
+		in.Compose[n] = Svc{Name: n, Image: "jarvis/" + n + ":local"}
+	}
+	in.Files = []string{"docker-compose.yml", "specs/broker.md", "specs/publisher.md", "specs/loner.md"}
+	p := BuildPlan(in)
+	got := names(p.Targets)
+	// broker must precede its dependent; the unrelated service keeps its
+	// alphabetical place.
+	if !strings.Contains(got, "c:broker") || strings.Index(got, "c:broker") > strings.Index(got, "c:publisher") {
+		t.Fatalf("broker after publisher: %q", got)
+	}
+	if !strings.Contains(got, "c:broker") || !strings.Contains(got, "c:publisher") || !strings.Contains(got, "c:loner") {
+		t.Fatalf("lost a target: %q", got)
+	}
+	// A dependency outside the plan is not an edge; a cycle must not hang.
+	in.Specs = append(in.Specs, specs.Spec{ID: "cycle-a", Kind: "container", Status: "active",
+		Compose: []string{"cycle-a"}, DependsOn: []specs.Edge{{To: "cycle-b", Why: "x"}}})
+	in.Specs = append(in.Specs, specs.Spec{ID: "cycle-b", Kind: "container", Status: "active",
+		Compose: []string{"cycle-b"}, DependsOn: []specs.Edge{{To: "cycle-a", Why: "x"}}})
+	in.Compose["cycle-a"], in.Compose["cycle-b"] = Svc{Name: "cycle-a"}, Svc{Name: "cycle-b"}
+	in.Files = append(in.Files, "specs/cycle-a.md", "specs/cycle-b.md")
+	p = BuildPlan(in)
+	if len(p.Targets) != 5 {
+		t.Fatalf("cycle lost targets: %s", names(p.Targets))
+	}
+}
+
 // The 2026-12-14 incident commit touched scripts/jarvis-swap: resourced's
 // restart must wait for any swap in flight; nothing else carries the gate.
 func TestResourcedSwapGated(t *testing.T) {

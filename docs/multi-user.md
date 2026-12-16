@@ -85,8 +85,8 @@ that exists today is touched and everything reads as Nathan's.
 Rules:
 - A job's owner never changes after creation. A child job (a split, a
   review, a follow-up) inherits the parent's owner.
-- Machine-originated jobs (scheduler, sched-audit, improve loop,
-  reviews of the owner's own PRs) are `nathan`'s, as today.
+- Machine-originated jobs (scheduler, the weekly-audit plugin, improve
+  loop, reviews of the owner's own PRs) are `nathan`'s, as today.
 - The owner field is data, not authority: authorization is decided at the
   entry point from the authenticated user (§3), never from a client-sent
   `owner` — except the CLI and trusted in-box callers (§3).

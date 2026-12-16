@@ -11,6 +11,8 @@ ports: ["9101 metrics (compose network)"]
 docs: [docs/agent-jobs.md, docs/work-board/PLAN.md]
 assumes: [planner.default, executor.local, brain.model]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "consumes the worker queues, emits job.* events"
   - to: engine
@@ -131,6 +133,11 @@ Three worker families share this stack; do not mix them up:
 
 - Job history and metrics; agentjob store entries for ingested jobs;
   plan output (`tasks.json`, `plan.md`) per plan job.
+- Outside the store's `files` mode, the job lifecycle is also mirrored
+  into Postgres `job_runs` (the runs ledger, pgq-11): one attempt row at
+  start (`JARVIS_WORKER_ID`/`JARVIS_NODE` name the worker), outcome,
+  duration, tokens and costs at finish. Mirror failures are logged and
+  never fail a job.
 
 ## Deploy
 

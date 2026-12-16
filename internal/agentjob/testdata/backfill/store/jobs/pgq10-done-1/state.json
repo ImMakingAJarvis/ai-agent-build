@@ -1,0 +1,10 @@
+{
+  "status": "done",
+  "ran_with": "local",
+  "model": "jarvis-brain",
+  "claimed_at": "2026-12-01T10:00:00Z",
+  "started_at": "2026-12-01T10:00:05Z",
+  "finished_at": "2026-12-01T10:05:00Z",
+  "duration": "4m55s",
+  "summary": "fixture done"
+}

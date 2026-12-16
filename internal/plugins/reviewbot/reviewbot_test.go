@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,12 +19,12 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
-// fakeRequester records the RequestReview calls (the fake the plan's
-// fixture table asks for: the success path asserts it was called once
-// with the parsed PR).
+// fakeRequester records the RequestReviewMode calls (the fake the
+// plan's fixture table asks for: the success path asserts it was
+// called once with the parsed PR, in bot mode).
 type fakeRequester struct {
 	calls []reviewCall
-	jobID string // what RequestReview returns as the job id
+	jobID string // what RequestReviewMode returns as the job id
 	held  bool
 	err   error
 }
@@ -34,10 +35,11 @@ type reviewCall struct {
 	reviewer string
 	plane    string
 	head     string
+	mode     string
 }
 
-func (f *fakeRequester) RequestReview(_ context.Context, pr int, branch, reviewer, planeItem, head string) (string, bool, error) {
-	f.calls = append(f.calls, reviewCall{pr, branch, reviewer, planeItem, head})
+func (f *fakeRequester) RequestReviewMode(_ context.Context, pr int, branch, reviewer, planeItem, head, mode string) (string, bool, error) {
+	f.calls = append(f.calls, reviewCall{pr, branch, reviewer, planeItem, head, mode})
 	return f.jobID, f.held, f.err
 }
 
@@ -48,14 +50,28 @@ type fakeEnv struct {
 	values   plugin.Values
 	notified []string
 	logs     *bytes.Buffer
+	// store, when set, is where Enqueue and Job go: the real store
+	// semantics (Ingest is idempotent on the id, Get misses with
+	// os.ErrNotExist), which is what the review-loop tests assert.
+	store *agentjob.Store
 }
 
 func (f *fakeEnv) Values() plugin.Values                      { return f.values }
 func (f *fakeEnv) Publish(context.Context, queue.Event) error { return nil }
-func (f *fakeEnv) Enqueue(agentjob.Spec) (bool, error)        { return false, nil }
-func (f *fakeEnv) Job(string) (agentjob.Job, error)           { return agentjob.Job{}, nil }
-func (f *fakeEnv) Wake(string, string) error                  { return nil }
-func (f *fakeEnv) BoardComment(string, string) error          { return nil }
+func (f *fakeEnv) Enqueue(sp agentjob.Spec) (bool, error) {
+	if f.store == nil {
+		return false, nil
+	}
+	return f.store.Ingest(sp)
+}
+func (f *fakeEnv) Job(id string) (agentjob.Job, error) {
+	if f.store == nil {
+		return agentjob.Job{}, os.ErrNotExist
+	}
+	return f.store.Get(id)
+}
+func (f *fakeEnv) Wake(string, string) error         { return nil }
+func (f *fakeEnv) BoardComment(string, string) error { return nil }
 func (f *fakeEnv) Notify(_ context.Context, text string) error {
 	f.notified = append(f.notified, text)
 	return nil
@@ -122,8 +138,9 @@ func TestManifest(t *testing.T) {
 	if m.ID != "review-bot" {
 		t.Errorf("id = %q, want review-bot", m.ID)
 	}
-	if len(m.Listens) != 1 || m.Listens[0] != "github.pull_request" {
-		t.Errorf("listens = %v, want [github.pull_request]", m.Listens)
+	if len(m.Listens) != 3 || m.Listens[0] != "github.pull_request" ||
+		m.Listens[1] != "github.pull_request_review" || m.Listens[2] != "sched.hourly.tick" {
+		t.Errorf("listens = %v, want [github.pull_request github.pull_request_review sched.hourly.tick]", m.Listens)
 	}
 	if m.DefaultEnabled {
 		t.Error("defaultEnabled = true, want false (opt-in)")
@@ -132,10 +149,17 @@ func TestManifest(t *testing.T) {
 	for _, f := range m.Settings {
 		keys[f.Key] = f
 	}
-	for _, key := range []string{"repos", "reviewer", "max_reviews_per_day", "dm_chat_id"} {
+	for _, key := range []string{"repos", "reviewer", "max_reviews_per_day", "dm_chat_id", "bot_login", "fix_driver"} {
 		if _, ok := keys[key]; !ok {
 			t.Errorf("settings missing field %q", key)
 		}
+	}
+	if keys["fix_driver"].Default != "same" || !slices.Equal(keys["fix_driver"].Options, []string{"same", "local"}) {
+		t.Errorf("fix_driver = default %q options %v, want same / [same local]",
+			keys["fix_driver"].Default, keys["fix_driver"].Options)
+	}
+	if keys["bot_login"].Default != "jarvis-review-bot[bot]" {
+		t.Errorf("bot_login default = %q", keys["bot_login"].Default)
 	}
 	if keys["max_reviews_per_day"].Type != plugin.TypeInt {
 		t.Errorf("max_reviews_per_day type = %q, want int", keys["max_reviews_per_day"].Type)
@@ -227,7 +251,7 @@ func TestHandleFilters(t *testing.T) {
 				t.Fatalf("Handle: %v", err)
 			}
 			if len(req.calls) != tc.wantReq {
-				t.Errorf("RequestReview called %d times, want %d", len(req.calls), tc.wantReq)
+				t.Errorf("RequestReviewMode called %d times, want %d", len(req.calls), tc.wantReq)
 			}
 			lines := skipLines(t, env)
 			if tc.reason != "" {
@@ -248,8 +272,9 @@ func TestHandleFilters(t *testing.T) {
 }
 
 // TestSuccessRequestsParsedPR asserts the success path calls
-// RequestReview once with the parsed PR: number, head ref as the
-// branch, the configured reviewer, no Plane item, the head SHA.
+// RequestReviewMode once with the parsed PR: number, head ref as the
+// branch, the configured reviewer, no Plane item, the head SHA, and
+// mode "bot" (rvb-5 — the plugin always asks for bot mode).
 func TestSuccessRequestsParsedPR(t *testing.T) {
 	env, p := newEnv(t, map[string]any{"repos": []string{"test/repo"}})
 	req := p.request.(*fakeRequester)
@@ -259,12 +284,12 @@ func TestSuccessRequestsParsedPR(t *testing.T) {
 		t.Fatalf("Handle: %v", err)
 	}
 	if len(req.calls) != 1 {
-		t.Fatalf("RequestReview called %d times, want 1", len(req.calls))
+		t.Fatalf("RequestReviewMode called %d times, want 1", len(req.calls))
 	}
 	got := req.calls[0]
-	want := reviewCall{pr: 7, branch: "jarvis/feature", reviewer: "sonnet", plane: "", head: "sha-xyz"}
+	want := reviewCall{pr: 7, branch: "jarvis/feature", reviewer: "sonnet", plane: "", head: "sha-xyz", mode: "bot"}
 	if got != want {
-		t.Errorf("RequestReview call = %+v, want %+v", got, want)
+		t.Errorf("RequestReviewMode call = %+v, want %+v", got, want)
 	}
 	// The pass records the PR and bumps the daily count.
 	if _, err := os.Stat(filepath.Join(p.stateDir, "reviewed-7")); err != nil {
@@ -307,12 +332,13 @@ func TestCapDMSentOncePerPR(t *testing.T) {
 		t.Errorf("capped marker not written: %v", err)
 	}
 	if req := p.request.(*fakeRequester); len(req.calls) != 0 {
-		t.Errorf("RequestReview called %d times at the cap, want 0", len(req.calls))
+		t.Errorf("RequestReviewMode called %d times at the cap, want 0", len(req.calls))
 	}
 }
 
 // TestDupLogsSkipWithoutBumpingCount: an empty job id from
-// RequestReview means the review is already in flight at this head.
+// RequestReviewMode means the review is already in flight at this
+// head (the dedupe is unchanged by the mode).
 func TestDupLogsSkipWithoutBumpingCount(t *testing.T) {
 	env, p := newEnv(t, map[string]any{"repos": []string{"test/repo"}})
 	p.request = &fakeRequester{jobID: "", held: false}

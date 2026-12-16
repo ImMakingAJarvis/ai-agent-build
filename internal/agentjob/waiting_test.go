@@ -13,6 +13,7 @@ func TestListReadyLoopOrderAndLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	mustIngest := func(id, title string, pr int) {
 		t.Helper()
 		if _, err := s.Ingest(Spec{ID: id, Title: title, Driver: DriverLoop, Class: "build", Priority: pr}); err != nil {
@@ -69,6 +70,7 @@ func TestWaitingJobsListsWaitingOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	for _, id := range []string{"w1", "w2", "r1"} {
 		if _, err := s.Ingest(Spec{ID: id, Title: id, Driver: DriverLoop}); err != nil {
 			t.Fatalf("Ingest %s: %v", id, err)
