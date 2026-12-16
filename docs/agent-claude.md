@@ -130,9 +130,9 @@ Stable facts (trust them; re-verify only when a job says otherwise):
   serving this conversation — never stop or kill it (the round brief
   explains why and what to do when a job needs the 4090 free: requeue
   it on its spec driver).
-- **iGPU helper**: Qwen2.5-3B Q4_K_M (3.4B), llama.cpp in its own
+- **iGPU helper**: Qwen3.5-4B UD-Q4_K_XL, llama.cpp in its own
   container `jarvis-engine-igpu` (compose service `engine-igpu`), port
-  **11435**, 32K ctx, Vulkan. It stays up through photo swap windows —
+  **11435**, 64K ctx, Vulkan. It stays up through photo swap windows —
   only the brain container stops. Containers reach it by name
   (`http://jarvis-engine-igpu:11435`); the old host unit of the same
   name is disabled (rollback path).
@@ -146,7 +146,7 @@ Stable facts (trust them; re-verify only when a job says otherwise):
 ## Helper model — small, always-on, on the iGPU
 
 When you need to change your own setup or restart something, ask the
-**helper** first: a small always-on model (Qwen2.5-3B Q4_K_M) running on
+**helper** first: a small always-on model (Qwen3.5-4B) running on
 the Ryzen iGPU (Vulkan, port 11435, container `jarvis-engine-igpu`) — it
 costs zero CPU cores. It knows a curated setup brief (services, ports, restart
 procedures, key paths — `scripts/jarvis-helper-context.md`) plus a live
@@ -494,7 +494,7 @@ flags a PR with no such section or with a hit left unaddressed.
 ## Context window guard — what the block means
 
 Local-brain rounds run inside the engine's fixed window (256K brain,
-32K iGPU). A PreToolUse hook
+64K iGPU). A PreToolUse hook
 (`scripts/context-guard-hook.sh`, `docs/context-window.md`) measures
 the real prompt size before every tool call. At ≥65% and ≥75% of the
 window it nudges you (small reads, pipe output through head/tail, write

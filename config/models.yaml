@@ -280,7 +280,7 @@ models:
   # after the idle window. The endpoint is the coprocess's in-container
   # API port (LMS_PORT, default 11520) while it is up; enabled: false
   # keeps it out of the model selector. BOUNDARY: the iGPU helper
-  # (Qwen2.5-3B on :11435) stays the CONVERSATION fallback during
+  # (Qwen3.5-4B on :11435) stays the CONVERSATION fallback during
   # windows — llm.small is for batch sub-tasks only.
   #
   # Sourcing: huggingface.co is IP-blocked from this box (401), so the

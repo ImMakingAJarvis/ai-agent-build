@@ -26,7 +26,7 @@ Assistant box (**111.1.2.200**) and Plane (**111.1.2.222:8088**).
    │        ┌─ brain: llama.cpp "jarvis-brain" 127.0.0.1:11434               ─┼─┐
    │        │   (qwen3.8, 128k ctx, 2 slots, ~22 GB VRAM; container          │ │
    │        │    jarvis-engine)                                              │ │
-   │        └─ iGPU helper: Qwen2.5-3B 127.0.0.1:11435 (container            │ │
+   │        └─ iGPU helper: Qwen3.5-4B 127.0.0.1:11435 (container            │ │
    │            jarvis-engine-igpu; jarvis-helper, chat/voice fallback       │ │
    │            while a job is running; stays up through swap windows)       │ │
    │                                                                         ▼ │
@@ -78,9 +78,9 @@ Layers, top to bottom:
 | Model | Where | Serves | Notes |
 |---|---|---|---|
 | **jarvis-brain** — qwen3.8 GGUF, 128k ctx, 2 parallel slots, q4_0 KV | llama.cpp on the 4090, **127.0.0.1:11434** (docker container `jarvis-engine`) | the agent's rounds, chat, voice, Hermes classification, `jarvis-discord ask` reasoning | ~22 GB VRAM resident; slots saved under `/var/lib/jarvis/slots`. Binary/model/templates pinned at `/opt/jarvis-engine` |
-| **jarvis-igpu** — Qwen2.5-3B Q4_K_M, Vulkan on the Ryzen iGPU, 32k ctx | llama.cpp, **127.0.0.1:11435** (docker container `jarvis-engine-igpu`, compose service `engine-igpu`) | `jarvis-helper` CLI (setup questions, self-restart), **worker-busy fallback** for chat/voice LLM calls, `igpu` driver rounds | costs zero CPU cores; containers reach it by container name on the compose network (`http://jarvis-engine-igpu:11435`), the host via the published port. Own container + port, `restart: unless-stopped` — stays up through photo swap windows. Model: `/opt/jarvis-igpu/models/jarvis-igpu.gguf` |
+| **jarvis-igpu** — Qwen3.5-4B UD-Q4_K_XL, Vulkan on the Ryzen iGPU, 64k ctx | llama.cpp, **127.0.0.1:11435** (docker container `jarvis-engine-igpu`, compose service `engine-igpu`) | `jarvis-helper` CLI (setup questions, self-restart), **worker-busy fallback** for chat/voice LLM calls, `igpu` driver rounds | costs zero CPU cores; containers reach it by container name on the compose network (`http://jarvis-engine-igpu:11435`), the host via the published port. Own container + port, `restart: unless-stopped` — stays up through photo swap windows. Model: `/opt/jarvis-igpu/models/qwen3.5-4b.gguf` |
 | **jarvis-brain** — qwen3.8 GGUF, 128k ctx, 2 parallel slots, q4_0 KV | llama.cpp on the 4090, **127.0.0.1:11434** (compose container `jarvis-engine` — the only brain deployment; host unit removed 2026-11-06, PR #184) | the agent's rounds, chat, voice, Hermes classification, `jarvis-discord ask` reasoning | ~22 GB VRAM resident; slots saved under `/var/lib/jarvis/slots`. Binary/model/templates pinned at `/opt/jarvis-engine` |
-| **jarvis-igpu** — Qwen2.5-3B Q4_K_M, Vulkan on the Ryzen iGPU, 32k ctx | llama.cpp, **0.0.0.0:11435** (compose container `jarvis-engine-igpu`; old host unit disabled) | `jarvis-helper` CLI (setup questions, self-restart), **worker-busy fallback** for chat/voice LLM calls, `igpu` driver rounds | costs zero CPU cores; containers reach it by name (`jarvis-engine-igpu:11435`) or via `host.docker.internal:11435`. Model: `/opt/jarvis-igpu/models/jarvis-igpu.gguf` |
+| **jarvis-igpu** — Qwen3.5-4B UD-Q4_K_XL, Vulkan on the Ryzen iGPU, 64k ctx | llama.cpp, **0.0.0.0:11435** (compose container `jarvis-engine-igpu`; old host unit disabled) | `jarvis-helper` CLI (setup questions, self-restart), **worker-busy fallback** for chat/voice LLM calls, `igpu` driver rounds | costs zero CPU cores; containers reach it by name (`jarvis-engine-igpu:11435`) or via `host.docker.internal:11435`. Model: `/opt/jarvis-igpu/models/qwen3.5-4b.gguf` |
 | **MoE bench engine** | unit `jarvis-moe-engine` (**disabled**) | VRAM-sweep benchmark rounds | started per-sweep by the benchmark driver |
 | **ollama** | host unit (**disabled**, `Conflicts=jarvis-engine`) | — | superseded by the llama.cpp engine; kept as rollback option |
 
@@ -114,7 +114,7 @@ timestamps** — the box is PST).
 | `!build <title…>` | Enqueue a build job into the agentjob store (first line = title, rest = instructions). Replies with the job id. |
 | `!fix <title…>` | Same, class `fix`. |
 | `!fixnow <title…>` | A fix that runs before anything else: interrupts the current round (like `!photonow`) and queues the job at the top of the fix band. The interrupted job's context is saved to Redis (24 h TTL) so it picks up right where it was cut off. |
-| `!igpu <task…>` | Recovery: queue the task straight onto the **iGPU worker** — an agent job with driver `igpu` (the 3B helper, no 4090), top of the fix band, tag `igpu-direct`. Runs when the brain is down or held for a game, and is handled even while a checkpoint question is open. Does not interrupt a running round. Replies with the job id; the round DMs the result. Give it literal commands. See docs/discord.md, "`!igpu`". |
+| `!igpu <task…>` | Recovery: queue the task straight onto the **iGPU worker** — an agent job with driver `igpu` (the 4B helper, no 4090), top of the fix band, tag `igpu-direct`. Runs when the brain is down or held for a game, and is handled even while a checkpoint question is open. Does not interrupt a running round. Replies with the job id; the round DMs the result. Give it literal commands. See docs/discord.md, "`!igpu`". |
 | `!photo <prompt>` | Generate a photo with the local art model (brain expands the prompt first — "thinking mind"), send it back as a DM attachment. |
 | `!photoassist <prompt>` | Photo generation with iterative prompt assistance. |
 | `!photocheck <prompt>` | Two passes: generate, critique, improve the prompt, regenerate. |
@@ -212,7 +212,7 @@ and stays stopped; `touch /var/lib/jarvis/agent-run.disabled` inhibits it):
 2. Pick the **driver** (recorded in `~/.config/jarvis/driver`; a reboot
    mid-round resumes on it via `agent-resume`):
    - `local` (default) — Claude Code on the 27B brain (:11434);
-   - `igpu` — the same path on the 3B iGPU model (frees the 4090);
+   - `igpu` — the same path on the 4B iGPU model (frees the 4090);
    - `sonnet` — the API `claude` binary, for rounds the local models are
      stuck on.
    A job that needs the 4090 free belongs on another driver — the spec's

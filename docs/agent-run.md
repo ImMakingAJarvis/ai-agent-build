@@ -18,8 +18,8 @@ the job spec in full-auto). The three below are the common ones; `opus`
 (docs/superagent.md) are also valid:
 
 - **Local model** (default): `agent-local` on the 27B brain (port 11434).
-- **Igpu model**: the same `agent-local` path pointed at the 3B helper
-  on the Ryzen iGPU (port 11435) with a 32K context — no 4090, no API.
+- **Igpu model**: the same `agent-local` path pointed at the 4B helper
+  on the Ryzen iGPU (port 11435) with a 64K context — no 4090, no API.
   Right choice for rounds that must free the GPU (MoE VRAM sweeps).
   `IGPU_MODEL` / `IGPU_URL` / `IGPU_CONTEXT_TOKENS` override the
   defaults. Details in docs/local-brain.md.

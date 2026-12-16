@@ -240,12 +240,11 @@ into memory.
   round routes through that user's own bot), `JARVIS_WORKER_ID` (pgq-14),
   plus the driver's own env (must not be dropped — PR #191). For the `igpu`
   driver specifically: `ENGINE_URL` (the iGPU, :11435),
-  `LOCAL_MODEL=jarvis-igpu`, `LOCAL_CONTEXT_TOKENS=32768`,
-  `CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384`, and
-  `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` — the last skips the repo + global
-  CLAUDE.md files (~13K tokens) so the slim round fits the 3B's 32K window
-  (run.go `defaultCommand`; fixes the iGPU "Prompt is too long" stall, job
-  `chat-1795017563-20e9`).
+  `LOCAL_MODEL=jarvis-igpu`, `LOCAL_CONTEXT_TOKENS=65536`,
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192` (run.go `defaultCommand`). iGPU
+  rounds load the repo + global CLAUDE.md files like any other round
+  (~11K tokens of the 64K window). The 32K window they overflowed (job
+  `chat-1795017563-20e9`) is why they were skipped until 2026-12-16.
 
 - Plan worker runs are never picked by the agent lanes
   (`agentjob.PlanWorkerOwned`): jobs tagged `plan-worker` (dashboard plan

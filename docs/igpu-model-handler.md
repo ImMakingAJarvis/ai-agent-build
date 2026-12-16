@@ -3,6 +3,10 @@
 Job chat-1793010774-0126. Question: can the integrated GPU of the Ryzen
 chip serve as another model handler, alongside the 4090 engine?
 
+**Update (2026-12-16):** the helper is now Qwen3.5-4B (UD-Q4_K_XL) with a
+64K context, so iGPU rounds can load the same CLAUDE.md files as the brain.
+See `specs/engine-igpu.md`. What follows is the earlier history.
+
 **Status (2026-10-28, job chat-1793124710-b1cf): adopted.** The iGPU now
 runs the always-on **helper model** — Qwen2.5-3B Q4_K_M
 (`qwen2.5-3b-instruct-q4_k_m.gguf` from `Qwen/Qwen2.5-3B-Instruct-GGUF`).

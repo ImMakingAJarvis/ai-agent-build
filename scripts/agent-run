@@ -94,8 +94,8 @@ run_claude() {
     # agent-local honours the pre-set values over its local.env.
     cmd=(env ENGINE_URL="${IGPU_URL:-http://localhost:11435}" \
          LOCAL_MODEL="${IGPU_MODEL:-jarvis-igpu}" \
-         LOCAL_CONTEXT_TOKENS="${IGPU_CONTEXT_TOKENS:-32768}" \
-         CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384 agent-local)
+         LOCAL_CONTEXT_TOKENS="${IGPU_CONTEXT_TOKENS:-65536}" \
+         CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192 agent-local)
   fi
   (( cont )) && args+=(--continue)
   echo "==> $(date '+%F %T') $model continue=$cont"

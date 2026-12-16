@@ -276,8 +276,8 @@ func TestDefaultCommandIgpuDriver(t *testing.T) {
 	for _, want := range []string{
 		"ENGINE_URL=http://localhost:11435",
 		"LOCAL_MODEL=jarvis-igpu",
-		"LOCAL_CONTEXT_TOKENS=32768",
-		"CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384",
+		"LOCAL_CONTEXT_TOKENS=65536",
+		"CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192",
 	} {
 		if !strings.Contains(env, "\n"+want+"\n") && !strings.HasPrefix(env, want+"\n") && !strings.HasSuffix(env, "\n"+want) {
 			t.Errorf("env lacks %q in %s", want, env)
