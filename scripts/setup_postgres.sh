@@ -14,15 +14,22 @@
 #   7. ~/.pgpass for nathan and agent              (0600, own-user)
 #   8. /etc/profile.d/jarvis-pg.sh — libpq env for login shells
 #
+#   setup_postgres.sh --profile-only
+#       re-write step 8 only and stop (pgq-3). scripts/
+#       jarvis-infra-restart postgres --yes runs this after the endpoint
+#       moves, so the libpq env follows it.
+#
 # Env overrides (mainly for testing from a feature branch):
 #   COMPOSE_DIR  compose project dir (default /home/agent/deploy/ai-agent-build)
 #   PG_LAN_IP    LAN address to bind/advertise      (default 111.1.2.27)
+#   PG_SSLMODE   sslmode the profile.d env advertises (default verify-full)
 
 set -euo pipefail
 
 COMPOSE_DIR=${COMPOSE_DIR:-/home/agent/deploy/ai-agent-build}
 PG_LAN_IP=${PG_LAN_IP:-111.1.2.27}
 PG_PORT=5432
+PG_SSLMODE=verify-full   # what the profile.d env advertises to clients
 PG_IMAGE=postgres:18.7
 PG_UID=999          # the postgres user inside the image (docker run --rm <img> id postgres)
 
@@ -39,6 +46,41 @@ log() { printf 'setup_postgres: %s\n' "$*"; }
 die() { printf 'setup_postgres: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run with sudo (this script installs packages and writes system paths)"
+
+# --profile-only (pgq-3): re-write just step 8 and stop. scripts/
+# jarvis-infra-restart calls this after an endpoint moves, so the libpq
+# env tracks the endpoint instead of the values baked in at first setup.
+# An unknown argument is an error rather than a silent full setup: a typo
+# must not re-run roles, the database and compose.
+PROFILE_ONLY=0
+case "${1:-}" in
+  "")             ;;
+  --profile-only) PROFILE_ONLY=1 ;;
+  *)              die "unknown argument '${1}' (only --profile-only is supported)" ;;
+esac
+
+# write_profile writes /etc/profile.d/jarvis-pg.sh from the current
+# endpoint variables. Values come from the env overrides above, so a run
+# with PG_LAN_IP/PG_PORT set records the moved endpoint.
+write_profile() {
+  log "writing /etc/profile.d/jarvis-pg.sh"
+  cat > /etc/profile.d/jarvis-pg.sh <<EOF
+# Jarvis PostgreSQL client env — written by scripts/setup_postgres.sh (pgq-2).
+# Re-written by scripts/jarvis-infra-restart postgres --yes (--profile-only).
+export PGHOST=$PG_LAN_IP
+export PGPORT=$PG_PORT
+export PGSSLMODE=$PG_SSLMODE
+export PGSSLROOTCERT=/etc/jarvis/jarvis-ca.crt
+EOF
+  chmod 0644 /etc/profile.d/jarvis-pg.sh
+}
+
+if [ "$PROFILE_ONLY" -eq 1 ]; then
+  write_profile
+  log "done (--profile-only)."
+  exit 0
+fi
+
 [ -x "$JARVIS_CA" ] || die "missing $JARVIS_CA"
 
 # ---------------------------------------------------------------- 1. client
@@ -161,17 +203,6 @@ chown agent:agent  /home/agent/.pgpass
 chmod 0600 /home/nathan/.pgpass /home/agent/.pgpass
 
 # ------------------------------------------------------------- 8. profile.d
-log "writing /etc/profile.d/jarvis-pg.sh"
-# pgq-3 will re-write just this file from internal/infra (--profile-only);
-# until then the values are fixed here.
-cat > /etc/profile.d/jarvis-pg.sh <<'EOF'
-# Jarvis PostgreSQL client env — written by scripts/setup_postgres.sh (pgq-2).
-# pgq-3 re-writes this file from internal/infra (--profile-only).
-export PGHOST=111.1.2.27
-export PGPORT=5432
-export PGSSLMODE=verify-full
-export PGSSLROOTCERT=/etc/jarvis/jarvis-ca.crt
-EOF
-chmod 0644 /etc/profile.d/jarvis-pg.sh
+write_profile
 
 log "done. Quick check:  sudo -iu nathan psql jarvis -c 'select current_user'"

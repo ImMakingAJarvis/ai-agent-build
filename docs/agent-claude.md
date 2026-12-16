@@ -84,7 +84,9 @@ and the template are `specs/README.md` and `specs/_template.md`.
   (`111.1.2.27`), never `localhost` or `127.0.0.1`.
 - **Dates and times** in a UI are rendered with moment in the viewer's
   local timezone, never raw UTC.
-- **The brain runs in docker only** (compose service `engine`). There
+- **The brain runs in docker only** (compose service `engine`; the live
+  container was created 2026-12-08 by `scripts/engine_cutover` and the
+  compose service now matches it). There
   is no systemd brain; do not create or start one.
 - **A game gets the GPU.** A running Steam game takes the 4090 from the
   brain; a Sunshine desktop stream does not.
@@ -97,8 +99,9 @@ and the template are `specs/README.md` and `specs/_template.md`.
 
 Every round prompt starts with a **MACHINE SNAPSHOT** taken at round start
 by `jarvis-stack-status` — the one command that tells you the state of
-the machine: docker containers, loaded llama.cpp engines (model, quant,
-context, VRAM, health), host RAM/load/uptime/disk, systemd services
+the machine: docker containers, loaded model engines (Strata brain,
+llama.cpp iGPU helper — model, quant, context, VRAM, health), host
+RAM/load/uptime/disk, systemd services
 (agent-run, jarvis-watchdog, plane-bridge, task-runner), agent-job queue
 counts, and the swap-window state. Exit 1 means something is down (the
 report still prints). If your round prompt has no snapshot (the running
@@ -115,12 +118,18 @@ deeper (`journalctl`, `nvidia-smi`, `ps`) only when the job's evidence
 contradicts the snapshot, or while debugging a specific failure.
 
 Stable facts (trust them; re-verify only when a job says otherwise):
-- **Brain**: Qwen3.8-27B Q4_K_M (27.3B, 15.3 GiB), llama.cpp in the
-  `jarvis-engine` container, port **11434**, 256K ctx. Holds ~18.5 GB of
-  the 4090's 24.5 GB at idle → ~6 GB free; 1.5–2.7 GB free while it is
-  in a conversation. This engine is serving this conversation — never
-  stop or kill it (the round brief explains why and what to do when a
-  job needs the 4090 free: requeue it on its spec driver).
+- **Brain**: Strata (`ghcr.io/niko1221/strata:0.2.29-cuda13`) serving
+  qwen4-35b-a3b-ud-iq4_xs (MoE, MTP drafting, vision off) in the
+  `jarvis-engine` container, port **11434**, 256K ctx, q4_0 KV. Since
+  the 2026-12-08 cutover (`scripts/engine_cutover`; model store
+  `/mnt/ssd1t/strata-brain`, rollback GGUF `/opt/jarvis-engine/models/
+  jarvis-brain.gguf`). Holds ~22.6 GB of the 4090's 24.0 GB → ~1.4 GB
+  free. `/v1/*` and `/metrics` need `Authorization: Bearer $(cat
+  /var/lib/jarvis/engine/strata-api-key)`; `/health` is keyless.
+  Canonical: `docs/engine-choice.md`, `specs/engine.md`. This engine is
+  serving this conversation — never stop or kill it (the round brief
+  explains why and what to do when a job needs the 4090 free: requeue
+  it on its spec driver).
 - **iGPU helper**: Qwen2.5-3B Q4_K_M (3.4B), llama.cpp in its own
   container `jarvis-engine-igpu` (compose service `engine-igpu`), port
   **11435**, 32K ctx, Vulkan. It stays up through photo swap windows —
@@ -161,7 +170,8 @@ Investigation + benchmarks: docs/igpu-model-handler.md.
 ## Brain swap — photo window (mechanical, do not re-plan)
 
 Photo generation (art :8120 / bench :8121) needs 12 GB free of the 4090's
-VRAM; the brain holds ~17.6 GB, so photos run in a swap window: the brain
+VRAM; the Strata brain holds ~22.6 GB of the 24.0, so photos run in a
+swap window: the brain
 stops, photo jobs run as code (the `jarvis-photo` executor, no model
 round at all), the brain comes back. The
 bracket is **automatic**: the resourced window controller (host systemd
@@ -421,6 +431,30 @@ WebSocket API (logbook/events): `ws://111.1.2.200/api/websocket`, auth with
 Caveats: the working MCP endpoint is `/api/mcp` (streamable HTTP) — the
 old `/api/mcp_server/sse` path 404s on this HA version. The Jarvis headline
 sensors published via MQTT are documented in `ha/README.md`.
+
+## Jarvis jobs MCP (the queue as tools)
+
+The dashboard serves the job queue as MCP tools at `POST /mcp` — four read
+tools (`queue`, `job_show`, `job_log`, `jobs_recent`) and nine write tools
+(`job_add`, `job_requeue`, `job_skip`, `job_hold`, `job_release`,
+`job_stop`, `job_message`, `plan_upload`, `board_comment`). It authenticates
+with its own bearer token, not the Discord session.
+
+On the box, as `agent`:
+
+    jarvis-jobs mcp-token add agent-bots agent     # prints the token once
+    claude mcp add --transport http --scope user jarvis-jobs \
+      http://127.0.0.1:8080/mcp -H "Authorization: Bearer <token>"
+
+**The paid-driver rule:** `sonnet`, `opus` and `haiku` spend Nathan's money
+per round, and only an `owner` token may put a job on one. An `agent` token
+also may **change only the jobs it created** — a job with no recorded
+creator belongs to nobody an agent may change. A refusal is not a bug to
+work around; ask with `jarvis-mq ask nathan`.
+
+Every attempted write — refusals included — lands in
+`<dataDir>/jobops-audit.jsonl`, shown on Settings → Job changes. Full
+mechanics, the role table and Nathan's Mac setup: `docs/jobs-mcp.md`.
 
 ## Before you call a PR done
 

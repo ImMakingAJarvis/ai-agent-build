@@ -49,6 +49,7 @@ func loopJobIngested(t *testing.T, id string) *agentjob.Store {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	t.Cleanup(store.Close)
 	if _, err := store.Ingest(agentjob.Spec{ID: id, Title: "j", Instructions: "i", Driver: "loop"}); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
@@ -110,6 +111,7 @@ func TestStopLocalJobUsesStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	t.Cleanup(store.Close)
 	if _, err := store.Ingest(agentjob.Spec{ID: "lj2", Title: "j", Instructions: "i"}); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}

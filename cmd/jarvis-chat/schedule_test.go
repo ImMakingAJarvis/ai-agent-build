@@ -15,6 +15,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/voices"
 )
 
@@ -500,7 +501,7 @@ func TestNoTestTouchesRealStoreOrLog(t *testing.T) {
 	os.Unsetenv("JARVIS_DATA_DIR")
 	os.Unsetenv("JARVIS_NOTES_DIR")
 	applySchedule("Sure.\ntitle: leak probe\ninstructions: nothing\n", chat.Incoming{ChannelID: "c", MessageID: "m"})
-	logConversation("nathan", "leak probe", "ok")
+	logConversation(users.DefaultOwner, "leak probe", "ok")
 	var hits []string
 	filepath.Walk(home, func(p string, info os.FileInfo, err error) error {
 		if err == nil && !info.IsDir() {
@@ -515,7 +516,7 @@ func TestNoTestTouchesRealStoreOrLog(t *testing.T) {
 
 // mu-5: a job enqueued from a user's bot carries that user as owner
 // (docs/multi-user.md §2). An empty incoming owner enqueues with no owner
-// on the spec; the store resolves it lazily to nathan.
+// on the spec; the store resolves it lazily to the default owner.
 func TestEnqueueFromChatStampsOwner(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("JARVIS_DATA_DIR", dir)
@@ -547,7 +548,7 @@ func TestEnqueueFromChatStampsOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j2.Owner != "" && j2.Owner != "nathan" {
-		t.Fatalf("owner = %q, want empty or nathan", j2.Owner)
+	if j2.Owner != "" && j2.Owner != users.DefaultOwner {
+		t.Fatalf("owner = %q, want empty or the default owner", j2.Owner)
 	}
 }
