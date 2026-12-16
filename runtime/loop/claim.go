@@ -31,6 +31,9 @@ func (l *Loop) ClaimNext() (string, error) {
 	if err := l.bootRecover(); err != nil {
 		return "", err
 	}
+	if err := l.requeueOrphans(); err != nil {
+		return "", err
+	}
 	j, err := l.deps.Store.NextLoop()
 	if err != nil {
 		return "", err
@@ -69,6 +72,50 @@ func (l *Loop) ClaimNext() (string, error) {
 		return "", err
 	}
 	return j.ID, nil
+}
+
+// maxReclaims is how often one job's claim may be lost before the job
+// fails: a claim that breaks every time (no worktree, say) must not loop.
+const maxReclaims = 3
+
+// requeueOrphans puts lost claims back to ready. A claim is held by being
+// in the ready list until its first tick marks the job running, so while
+// the list is empty and no tick runs, a claimed loop job is one nobody
+// will ever tick: left by a restart, or by a claim that failed half way.
+// The db modes have leases for this (RecoverLoopClaims).
+func (l *Loop) requeueOrphans() error {
+	l.mu.Lock()
+	busy := len(l.ready) > 0 || l.inTick
+	l.mu.Unlock()
+	if busy {
+		return nil
+	}
+	jobs, err := l.deps.Store.List()
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		if j.Status != agentjob.Claimed || j.RanWith != agentjob.DriverLoop {
+			continue
+		}
+		st := agentjob.State{Status: agentjob.Ready}
+		l.mu.Lock()
+		if l.reclaims == nil {
+			l.reclaims = make(map[string]int)
+		}
+		l.reclaims[j.ID]++
+		lost := l.reclaims[j.ID]
+		l.mu.Unlock()
+		if lost > maxReclaims {
+			st = agentjob.State{Status: agentjob.Failed, RanWith: agentjob.DriverLoop,
+				Error: fmt.Sprintf("claim lost %d times without a tick; see the loopd log", lost)}
+		}
+		if err := l.deps.Store.SetStatus(j.ID, st); err != nil {
+			return err
+		}
+		log.Printf("loopd: claim on %s was lost: now %s", j.ID, st.Status)
+	}
+	return nil
 }
 
 // bootDone tracks which Loop values have run their startup Recover. The

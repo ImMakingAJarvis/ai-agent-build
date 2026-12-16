@@ -143,7 +143,11 @@ modes ClaimLoop routes to the same advisory-lock claim + lease as
 keeper renews the loop job's lease while the daemon lives, and the
 reaper (`RecoverLoopClaims`, run by Recover before the first claim and by
 `ListReadyLoop`) puts an expired lease's job back to ready — no PID or
-`loop.lock` checks there. The
+`loop.lock` checks there. A claim is never
+left behind: with nothing in its ready list, loopd puts any `claimed` loop
+job back to `ready` (lost to a restart or a half-failed claim) and takes it
+again, failing it after 3 losses. RabbitMQ only rings the doorbell; the
+claim itself is this store write. The
 first claim of a start runs Recover over the loop jobs before it claims
 anything, so a restart never offers a job whose last tick left an op in
 flight. When a job finishes (its tick answers with a summary and no

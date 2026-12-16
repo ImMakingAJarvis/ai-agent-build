@@ -306,8 +306,7 @@ func (l *Loop) parkReadyForModel() ([]string, error) {
 }
 
 // removeReadyLocked removes id from the ready list and forgets when it
-// became ready (as dropFirstLocked does for the FIFO head): the job is
-// parked, and a later Submit starts a fresh ready interval. The caller
+// became ready: the job left the list (ticked or parked), and a later Submit starts a fresh ready interval. The caller
 // holds l.mu.
 func (l *Loop) removeReadyLocked(id string) {
 	for i, rid := range l.ready {
