@@ -20,6 +20,10 @@
   .stale { color: var(--yellow); font-size: 0.75rem; margin-left: 6px; }
   .legend { color: var(--muted); font-size: 0.75rem; margin: 10px 0 4px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
   .legend .cdot { margin-right: 4px; }
+  .owners-legend .owner { cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+  .owners-legend .owner .oname { border-bottom: 1px dotted transparent; }
+  .owners-legend .owner.active .oname { border-bottom-color: var(--fg); font-weight: 700; color: var(--fg); }
+  .seg.dim, .sl.dim { opacity: 0.25; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-top: 12px; }
   /* uix-9: a machine whose last self-report is older than 3 min renders
      greyed with "away since <time>" (the laptop leaving the house is
@@ -67,14 +71,13 @@
   <p class="sub">Who holds what memory, on every machine — the resourced ledger as bars.
     Updated <span id="res-time">never</span><span id="res-stale" class="stale" style="display:none">stale</span></p>
   <p class="legend">
-    <span><span class="cdot" style="background:#388bfd"></span>brain</span>
-    <span><span class="cdot" style="background:#3fb950"></span>worker</span>
-    <span><span class="cdot" style="background:#d29922"></span>job</span>
-    <span><span class="cdot" style="background:#6e7681"></span>untracked</span>
     <span><span class="cdot queued-dot"></span>queued</span>
     <span><span class="tick-demo"></span>measured</span>
     <span><span class="tick-demo wired"></span>GPU wired limit</span>
   </p>
+  <!-- The owners legend (uix-8): one coloured dot + name per owner present,
+       built from the response's owners; clicking a name filters the bars. -->
+  <p class="legend owners-legend" id="res-owners" hidden></p>
   <div id="res-errors" class="errline" hidden></div>
   <div id="res-stream" class="banner" hidden>🎮 A game is streaming — the GPU is held.</div>
   <div id="resources-root"><p class="empty">Loading…</p></div>
@@ -84,11 +87,51 @@
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
-  // Slice kind → bar colour (uix-7: owner colours land later; until then
-  // the four kinds carry the palette).
-  var KIND_COLOR = { brain: "#388bfd", worker: "#3fb950", job: "#d29922", untracked: "#6e7681" };
+  // Owner colours (uix-8): segments and list dots take the colour of the
+  // slice's owner from the response's owners legend. The untracked slice and
+  // the slices hidden from this viewer as "another user" are grey.
+  var GREY = "#6e7681";
+  var ownersById = {};
   var loaded = false;
   var tipHideTimer = null;
+
+  // ownerKey groups a slice for the legend filter: its owner id, or
+  // "another" for untracked and hidden slices (the grey ones).
+  function ownerKey(sl) {
+    if (sl.kind === "untracked" || sl.owner_name === "another user") return "another";
+    return sl.owner || "another";
+  }
+  function ownerColor(sl) {
+    var o = ownersById[ownerKey(sl)];
+    return o ? o.colour : GREY;
+  }
+
+  // The owner filter lives in the URL hash (#owner=<id>) so it survives a
+  // reload and the 5 s refresh; clicking a legend name toggles it.
+  function filterFromHash() {
+    var m = location.hash.match(/[#&]owner=([^&]*)/);
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+  function applyOwnerFilter() {
+    var f = filterFromHash();
+    var els = document.querySelectorAll("#resources-root .seg, #resources-root .sl");
+    Array.prototype.forEach.call(els, function (el) {
+      el.classList.toggle("dim", !!f && el.getAttribute("data-owner") !== f);
+    });
+    var names = document.querySelectorAll("#res-owners .owner");
+    Array.prototype.forEach.call(names, function (sp) {
+      sp.classList.toggle("active", sp.getAttribute("data-owner") === f);
+    });
+  }
+  function toggleOwnerFilter(id) {
+    if (filterFromHash() === id) {
+      history.replaceState(null, "", location.pathname + location.search);
+    } else {
+      location.hash = "owner=" + encodeURIComponent(id);
+    }
+    applyOwnerFilter();
+  }
+  window.addEventListener("hashchange", applyOwnerFilter);
 
   // DivGB semantics, client-side: megabytes as gigabytes, one decimal.
   function gb(mb) { return ((mb || 0) / 1024).toFixed(1); }
@@ -97,7 +140,8 @@
     var d = new Date(iso);
     return isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
   }
-  function kindOf(sl) { return KIND_COLOR[sl.kind] ? sl.kind : "untracked"; }
+  var KINDS = { brain: 1, worker: 1, job: 1, untracked: 1 };
+  function kindOf(sl) { return KINDS[sl.kind] ? sl.kind : "untracked"; }
 
   function tipLine(k, v) {
     var d = document.createElement("div");
@@ -169,7 +213,8 @@
     var pct = totalMB > 0 ? Math.max(0, (sl.mb || 0) / totalMB * 100) : 0;
     seg.className = "seg kind-" + kindOf(sl) + (queued ? " queued" : "");
     seg.style.width = pct.toFixed(2) + "%";
-    if (!queued) seg.style.background = KIND_COLOR[kindOf(sl)];
+    seg.setAttribute("data-owner", ownerKey(sl));
+    if (!queued) seg.style.background = ownerColor(sl);
     var owner = sl.owner_name || sl.owner;
     var titleBits = [sl.what];
     if (owner) titleBits.push(owner);
@@ -189,9 +234,10 @@
   function makeLine(sl, queued) {
     var row = document.createElement("div");
     row.className = "sl";
+    row.setAttribute("data-owner", ownerKey(sl));
     var dot = document.createElement("span");
     dot.className = "cdot" + (queued ? " queued-dot" : "");
-    if (!queued) dot.style.background = KIND_COLOR[kindOf(sl)];
+    if (!queued) dot.style.background = ownerColor(sl);
     row.appendChild(dot);
     var what = document.createElement("span");
     what.className = "what";
@@ -214,6 +260,35 @@
       row.appendChild(q);
     }
     return row;
+  }
+
+  // renderOwnersLegend draws the clickable owner legend above the machines:
+  // one coloured dot + name per entry of data.owners. It also fills the
+  // ownersById map the segment colours read from.
+  function renderOwnersLegend(data) {
+    var el = $("res-owners");
+    el.textContent = "";
+    ownersById = {};
+    var owners = data.owners || [];
+    owners.forEach(function (o) { ownersById[o.id] = o; });
+    if (!owners.length) { el.hidden = true; return; }
+    el.hidden = false;
+    owners.forEach(function (o) {
+      var span = document.createElement("span");
+      span.className = "owner";
+      span.setAttribute("data-owner", o.id);
+      span.title = "click to filter to " + (o.name || o.id);
+      var dot = document.createElement("span");
+      dot.className = "cdot";
+      dot.style.background = o.colour;
+      span.appendChild(dot);
+      var name = document.createElement("span");
+      name.className = "oname";
+      name.textContent = o.name || o.id;
+      span.appendChild(name);
+      span.addEventListener("click", function () { toggleOwnerFilter(o.id); });
+      el.appendChild(span);
+    });
   }
 
   function renderBucket(bucket) {
@@ -314,6 +389,8 @@
       root.appendChild(p);
     }
     machines.forEach(function (m) { root.appendChild(renderMachine(m)); });
+    renderOwnersLegend(data);
+    applyOwnerFilter();
     if (data.at) $("res-time").textContent = fmtWhen(data.at);
     loaded = true;
   }

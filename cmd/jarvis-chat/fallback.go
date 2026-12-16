@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"log"
 	"net/http"
 	"os"
@@ -9,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
 )
 
@@ -73,9 +73,12 @@ func (f *fallbackClient) Chat(model string, messages []models.ChatMessage) (stri
 }
 
 // workerBusy reports whether any job in the store has status "running".
-// The scan result is cached for fallbackBusyTTL. A missing store is not an
-// error (treated as idle): routing is a latency optimization, not a
-// correctness dependency.
+// The read goes through the store (card pgq-8) — Store.List — instead of
+// globbing jobs/*/state.json here, so the busy signal follows the store's
+// own notion of a job. dir is the jobs root (JOBS_DIR or the default),
+// which lives under the store's data directory. The result is cached for
+// fallbackBusyTTL. A missing store is not an error (treated as idle):
+// routing is a latency optimization, not a correctness dependency.
 func (f *fallbackClient) workerBusy() (bool, error) {
 	dir := f.jobsDir
 	if dir == "" {
@@ -93,23 +96,17 @@ func (f *fallbackClient) workerBusy() (bool, error) {
 	}
 	f.mu.Unlock()
 
-	entries, err := os.ReadDir(dir)
+	store, err := agentjob.Open(filepath.Dir(dir))
+	if err != nil {
+		return false, err
+	}
+	jobs, err := store.List()
 	if err != nil {
 		return false, err
 	}
 	busy := false
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(dir, e.Name(), "state.json"))
-		if err != nil {
-			continue
-		}
-		var st struct {
-			Status string `json:"status"`
-		}
-		if json.Unmarshal(b, &st) == nil && st.Status == "running" {
+	for _, j := range jobs {
+		if j.Status == agentjob.Running {
 			busy = true
 			break
 		}

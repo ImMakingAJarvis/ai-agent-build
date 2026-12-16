@@ -10,6 +10,7 @@ package dashboard
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"sort"
 	"strings"
@@ -85,9 +86,38 @@ type ResMachine struct {
 	Buckets    []ResBucket `json:"buckets"`
 }
 
+// ResOwner is one entry of the view's owners legend (uix-8): the owner id
+// the slices carry, the display name and the palette colour the page draws
+// that owner's segments in.
+type ResOwner struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Colour string `json:"colour"`
+}
+
+// ownerPalette is the fixed eight-colour owner palette (uix-8): the default
+// owner always takes the first slot, every other owner a stable slot from fnv32 of the id.
+var ownerPalette = [8]string{"#388bfd", "#3fb950", "#d29922", "#db61a2", "#a371f7", "#39c5cf", "#f0883e", "#8b949e"}
+
+// ownerHidden is the grey for slices with no attributable owner to draw: the
+// untracked ledger gap and the slices hidden from a viewer as "another user".
+const ownerHidden = "#6e7681"
+
+// ownerColour is the palette colour for an owner id: the default owner is
+// always palette[0], any other id the stable slot palette[1+fnv32(id)%7].
+func ownerColour(id string) string {
+	if id == users.DefaultOwner {
+		return ownerPalette[0]
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(id))
+	return ownerPalette[1+int(h.Sum32()%7)]
+}
+
 // ResourcesView is the body of GET /api/resources.
 type ResourcesView struct {
 	Machines     []ResMachine `json:"machines"`
+	Owners       []ResOwner   `json:"owners"`
 	StreamActive bool         `json:"stream_active"`
 	At           time.Time    `json:"at"`
 	Errors       []string     `json:"errors,omitempty"`
@@ -100,7 +130,9 @@ type ResourcesView struct {
 // us is the users store (may be nil — owner_name then falls back to the id);
 // nodes is the per-device mac node fields decoded from the raw /state body
 // (may be nil — the node fields then simply do not render).
-func buildResources(st resources.State, gpu *machineVRAM, brainModel string, running []agentjob.Job, us []users.User, nodes map[string]macNode) ResourcesView {
+// viewer is the request's authenticated user — the slices are scoped to what
+// the viewer may see (uix-8, scopeOwners).
+func buildResources(st resources.State, gpu *machineVRAM, brainModel string, running []agentjob.Job, us []users.User, nodes map[string]macNode, viewer users.User) ResourcesView {
 	view := ResourcesView{StreamActive: st.StreamActive, At: time.Now().UTC()}
 
 	byName := make(map[string]resources.Device, len(st.Devices))
@@ -151,6 +183,7 @@ func buildResources(st resources.State, gpu *machineVRAM, brainModel string, run
 		}
 		view.Machines = append(view.Machines, m)
 	}
+	view.Owners = scopeOwners(&view, viewer, us)
 	return view
 }
 
@@ -243,6 +276,66 @@ func macNodesFromState(body []byte) map[string]macNode {
 		out[d.Name] = d.macNode
 	}
 	return out
+}
+
+// scopeOwners applies the per-viewer privacy rule (uix-8, docs/multi-user.md
+// §6) to every slice in the view and returns the owners legend. A slice whose
+// owner the viewer cannot see (users.CanSee false) keeps its size and timing
+// — mb, since and kind — but loses its identity: job id, job title, model and
+// capability are cleared and what and owner_name become "another user". The
+// untracked slice has no owner and is never hidden.
+//
+// The legend lists the owners present in the visible slices — the default
+// owner first,
+// then by id, each with the display name and the palette colour — plus one
+// grey "another user" entry (id "another") when the viewer had slices hidden,
+// so the page can offer a filter for the grey segments too.
+func scopeOwners(view *ResourcesView, viewer users.User, us []users.User) []ResOwner {
+	seen := make(map[string]bool)
+	var owners []ResOwner
+	another := false
+	scope := func(slices []ResSlice) {
+		for i := range slices {
+			sl := &slices[i]
+			if sl.Kind == "untracked" {
+				continue
+			}
+			if !users.CanSee(viewer, sl.Owner) {
+				sl.JobID, sl.JobTitle, sl.Model, sl.Capability = "", "", "", ""
+				sl.What = "another user"
+				sl.OwnerName = "another user"
+				another = true
+				continue
+			}
+			if !seen[sl.Owner] {
+				seen[sl.Owner] = true
+				owners = append(owners, ResOwner{
+					ID:     sl.Owner,
+					Name:   ownerNameFor(us, sl.Owner),
+					Colour: ownerColour(sl.Owner),
+				})
+			}
+		}
+	}
+	for i := range view.Machines {
+		for j := range view.Machines[i].Buckets {
+			scope(view.Machines[i].Buckets[j].Slices)
+			scope(view.Machines[i].Buckets[j].Queued)
+		}
+	}
+	sort.SliceStable(owners, func(i, j int) bool {
+		if owners[i].ID == users.DefaultOwner {
+			return true
+		}
+		if owners[j].ID == users.DefaultOwner {
+			return false
+		}
+		return owners[i].ID < owners[j].ID
+	})
+	if another {
+		owners = append(owners, ResOwner{ID: "another", Name: "another user", Colour: ownerHidden})
+	}
+	return owners
 }
 
 // gpuBucket is the 4090's VRAM pool: slices are the leases on the gpu device
@@ -464,8 +557,11 @@ func (s *Server) runningAgentJobs() []agentjob.Job {
 
 // handleResources serves GET /api/resources: the machines → buckets → slices
 // tree. Every logged-in user may read it (it is registered inside
-// requireLogin, not behind requireOwner). Sources are gathered in parallel;
-// a failed one appends a line to errors and the rest still renders.
+// requireLogin, not behind requireOwner); the slices are scoped to the
+// viewer's session (uix-8) — what another user holds keeps its size, kind and
+// since but loses its job, model and capability details. Sources are gathered
+// in parallel; a failed one appends a line to errors and the rest still
+// renders.
 func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 	var (
 		st         resources.State
@@ -485,7 +581,7 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 	go func() { defer wg.Done(); us, _ = users.Load(s.usersPath) }()
 	wg.Wait()
 
-	view := buildResources(st, gpu, brainModel, running, us, nodes)
+	view := buildResources(st, gpu, brainModel, running, us, nodes, s.viewer(r))
 	if !stOK {
 		view.Errors = append(view.Errors, "resourced down")
 	}
