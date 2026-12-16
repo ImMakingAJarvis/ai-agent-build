@@ -124,6 +124,12 @@ const FixTierMinutes = 60
 // problem up: its final message carries a line starting with it.
 const EscalateMarker = "ESCALATE:"
 
+// BlockedMarker is how a round says "there is nothing to fix — the job
+// cannot run yet because a precondition outside the repo is unmet"
+// (IsBlocked). Unlike EscalateMarker it does not climb the ladder: a
+// stronger model on a busier driver meets the same unmet precondition.
+const BlockedMarker = "BLOCKED:"
+
 // FixerDriver maps settings.ErrorFixer (a registry id or a driver) to a
 // job driver. Empty means the bottom of the ladder (local).
 func FixerDriver(fixer string) string {
@@ -242,6 +248,11 @@ const instructions = `An error was reported to the error queue. Find the root ca
   starting "` + EscalateMarker + `" followed by what you tried, what you
   ruled out and your best lead. A stronger model picks the problem up
   with those notes.
+- If the source job is not broken but simply cannot run yet — a
+  prerequisite outside this repo is unmet (predecessor PRs unmerged, a
+  binary without the subcommand it needs, a store still in the old mode) —
+  say so on one line starting "` + BlockedMarker + `" instead of climbing
+  the ladder: no driver can merge a PR for you.
 
 Source job: %s
 Source: %s
@@ -462,7 +473,8 @@ func Resolve(store *agentjob.Store, fixID string) error {
 
 // escalation is the fixer rung the ended fix job fj hands its problem to,
 // or "" when it does not escalate: it succeeded, a human skipped it, it was
-// refused for money (every paid rung would be too), or it was the top rung.
+// refused for money (every paid rung would be too), it found the job blocked
+// on a precondition no rung can supply, or it was the top rung.
 // A fixer that failed, ran out of its time budget, or finished with the
 // EscalateMarker escalates.
 func escalation(rec Record, fj agentjob.Job) string {
@@ -471,6 +483,9 @@ func escalation(rec Record, fj agentjob.Job) string {
 		return ""
 	}
 	if IsBilling(fj.Error + " " + fj.Summary) {
+		return ""
+	}
+	if IsBlocked(fj.Error + " " + fj.Summary) {
 		return ""
 	}
 	d := rec.Driver

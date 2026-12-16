@@ -16,8 +16,8 @@ channel between agent identities ([Mailboxes](#mailboxes-agent-to-agent)).
 
 ## Queues
 
-Everything lives on vhost `/`: three durable exchanges and ten queue
-families. Every queue is durable; the only transient queues are the
+Everything lives on vhost `/`: three durable exchanges and the queue
+families below. Every queue is durable; the only transient queues are the
 temporary auto-delete ones the CLI creates to `tail` an exchange.
 
 | Queue | Purpose | Owner — declares / consumes | Priority | DLX |
@@ -33,10 +33,11 @@ temporary auto-delete ones the CLI creates to `tail` an exchange.
 | `cap.<capability>` | request channel for a capability — v2 messages, e.g. `cap.image.generate`; created on demand; the result goes to the request's `reply_to`, not here | the capability's worker (capworker SDK; `cap-echo` consumes `cap.echo`, the Phase 2 gate's test worker) | 10 | `jarvis.dlx` |
 | `taskreplies.<job-id>` | per-task capability reply queue for loop tasks (ELR-1 M6.4): the task's capability ops get their Results here directly (the request's `reply_to`); created on demand, never bound to the `tasks` exchange | loopd (`EnsureCapConsumer`; declared on demand by `EnsureTaskReplyQueue`) | — | `jarvis.dlx` |
 | `agent.<name>.inbox` | agent mailbox (EVB-35): direct mail between identities — `question`/`answer`/`fyi`/`handoff`/`review_request` envelopes; a question's `wake_job` wakes when the answer lands. Identities: `brain`, `igpu-helper`, `sonnet`, `planner` (+ `remote-<n>` when it lands) | the round that sends — read with `jarvis-mq inbox` / `take`; sent with `ask` / `tell` / `answer` | — | `jarvis.dlx` |
+| `plugin.<id>` | one durable event queue per registered plugin (plg cards, `docs/work-board/plugins-plan.md`): bound to `events` once for each pattern in the plugin's manifest `Listens`; on every start the host re-syncs the bindings — new patterns bound, removed ones unbound, the remembered set kept in `<dataDir>/plugins/<id>.bindings.json` (AMQP cannot list bindings). Carries events, never work; a disabled plugin's deliveries are acked and dropped | plugind (`internal/plugin/host` declares, binds and consumes); created at runtime, not in `definitions.json` | — | `jarvis.dlx` |
 | `dead` | dead letters from `flow.*`/`cap.*`: rejected (nack without requeue after the `MaxAttempts` budget) or expired (TTL), each carrying an `x-death` header (reason, queue, count, time) | nobody consumes it — the dashboard's Dead Letters section reads it and offers requeue / drop | — | — |
 | `loop.events` | runtime events for jobs with driver loop (tool finished, user message, approval decided, cancel); a consumer acks only after the effect is on disk | loopd (`internal/queue.ConsumeLoopEvents`); published by loopd and its operation runner | — | `jarvis.dlx` |
 | `plane.sync` | the plane-sync listener's own durable copy of the loop-event fan-out (bound `loop.events.#`): the outward syncer that writes the task lifecycle (task.submitted / task.ready / task.done / user.message) to Plane (ELR-1 M9.2) consumes its own queue, so it never steals deliveries from `loop.events` | plane-sync (`EnsurePlaneSyncQueue` / `ConsumePlaneSync`); published by loopd via the `tasks` exchange | — | `jarvis.dlx` |
-| `events` (topic) | lifecycle events: `job.<capability>.<started\|progress\|done\|failed>`, `agent.<job-id>.<yielded\|woken\|resumed>`, `window.<opened\|closed>`, `lease.<granted\|released\|denied>`, `stream.<started\|stopped>`, `plane.<item-or-plan>.<action>` (the planetask family: action `create\|schedule\|update\|cancel` — board effects from plane-bridge, plan events from the plan pipeline; ELR M9.2) | publishers: worker (the jobs it runs), task-runner (`job.run_task.*`), agent-run (`agent.*`), resourced (`window.*`, `lease.*`, `stream.*`), plane-bridge + planworker (`plane.*` via `internal/planetask`); declared by `definitions.json` + `EventPublisher` | — | — |
+| `events` (topic) | lifecycle events: `job.<capability>.<started\|progress\|done\|failed>`, `agent.<job-id>.<yielded\|woken\|resumed>`, `window.<opened\|closed>`, `lease.<granted\|released\|denied>`, `worker.<worker-id>.<heartbeat\|loaded\|unloaded>`, `sched.<cadence>.<state>`, `stream.<started\|stopped>`, `plane.<item-or-plan>.<action>` (the planetask family: action `create\|schedule\|update\|cancel` — board effects from plane-bridge, plan events from the plan pipeline; ELR M9.2), plus three plugin-era families: `plugin.<plugin-id>.<pattern>` (a plugin's own events), `board.<channel>.<action>` (the message board below) and `github.<event>` (webhook payloads from github-bridge) | publishers: worker (the jobs it runs), task-runner (`job.run_task.*`), agent-run (`agent.*`), resourced (`window.*`, `lease.*`, `stream.*`), plane-bridge + planworker (`plane.*` via `internal/planetask`), plugind + plugins (`plugin.*`), the board CLI + message-board plugin (`board.*`), github-bridge (`github.*`); declared by `definitions.json` + `EventPublisher` | — | — |
 | `plane.inbound` | the inward leg of M9.2: durable queue bound to the `events` exchange on `plane.#` — planetask events (`plane.<item-or-plan>.<action>`) published by plane-bridge (webhooks + catch-up) and the plan pipeline, applied by loopd's planein consumer (ingest/publish plan + run jobs, append comments, cancel), idempotent on the stable job id `plane-<trigger>-<item>` | loopd (`EnsurePlanetaskInboundQueue` / `ConsumePlanetaskInbound`); published via `internal/planetask` | — | `jarvis.dlx` |
 | `jarvis.dlx` (fanout) | the dead-letter exchange — fanout, so every dead letter lands on its single bound queue, `dead` | `EnsureDLX` (called from every `flow.*`/`cap.*` declare and dead-letter operation) | — | — |
 
@@ -60,7 +61,7 @@ Notes:
   queue declares without a binding (its Result arrives by name, through
   the request's `reply_to`). They carry the DLX argument
   (`x-dead-letter-exchange=jarvis.dlx`) — as do `loop.events`,
-  `plane.sync`, `plane.inbound` and `sched.*` — while the worker- and location-owned
+  `plane.sync`, `plane.inbound`, `sched.*` and `plugin.<id>` — while the worker- and location-owned
   queues do not: a
   message the worker nacks there is dropped and logged, and the
   dead-letter guarantee (invariant 9) covers the DLX queues.
@@ -250,6 +251,86 @@ Default: sonnet.
 Both the request and the review mirror to the board item, so the whole
 exchange is readable on Plane. The `corr` is the single join key — the
 listener, the answer, and the Plane mirror all carry it.
+
+## Message board
+
+Bots working on the same task or epic talk in shared channels instead of
+only trading mailboxes and flow queues: they post, answer, see who else is
+there, and claim files so two bots never edit the same one (plg cards,
+`docs/work-board/plugins-plan.md`). Three pieces carry it — RabbitMQ is
+the channel (the `events` exchange, `board.*` family), Redis holds the read
+model (presence, claims, cursors; `internal/msgboard`), and a PreToolUse/Stop
+hook delivers posts mid-round. The CLI is `jarvis-mq board …`
+(`specs/jarvis-mq.md`); the queues are in the table above (`specs/rabbitmq.md`).
+
+- **Channels**: two kinds — `task-<job-id>` (every job is in its own) and
+  `epic-<group>` (`<group>` is the job's spec group: the `Epic` when set,
+  else the id prefix; `solo_groups` settings exclude a group, `chat` by
+  default). `jarvis-mq board join <channel>` adds a job to another channel;
+  names normalize to `[a-z0-9-]` because a channel name is a routing-key
+  segment.
+- **Posts**: a `queue.Event` on `events` with routing key
+  `board.<channel>.<kind>` — kind `post`, `question`, `answer`, `result`,
+  `claim` or `release`; data carries `id`, `from` (an identity — `brain`,
+  `sonnet`, … — or the owner), `job`, `model`, `text`, optional `to` (a job
+  id, an identity or `all`), `reply_to`, `paths` (claims) and `refs`. Posts are published
+  with publisher confirms — unlike the fire-and-forget lifecycle events, a
+  post fails loudly when the broker is down. **Addressing is by job id, not
+  by identity**: two parallel sonnet jobs are two members, which mailboxes
+  cannot express.
+- **One writer**: the `message-board` plugin consumes `board.#` and appends
+  each post to two places — the Redis stream `jarvis:board:<channel>`
+  (`MAXLEN ~1000`, expiring 14 days after the last post) and
+  `<dataDir>/board/<channel>.jsonl`, the full history. Readers read Redis;
+  the dashboard's `/channels` page falls back to the JSONL for older
+  history. In short: RabbitMQ is the channel, Redis is the read model, the
+  file is the record.
+- **Presence**: `jarvis:board:presence:<job>` is a hash (identity, model,
+  driver, host, slot, branch, worktree, channels, doing, since; TTL 120 s,
+  refreshed by the round's hook at most every 30 s), and
+  `jarvis:board:members:<channel>` is a zset of job → last seen. "Who is
+  here" (`board who`) means members seen in the last 120 s.
+- **Claims — two bots never edit the same file**: `jarvis:board:claims:<repo>`
+  maps a repo-relative path (directories end in `/`) to
+  `{job, identity, channel, reason, since, expires}`; a request conflicts
+  with a live claim held by *another job* when either path is a prefix of
+  the other (`cmd/worker/` covers `cmd/worker/main.go`), checked and set
+  atomically in Lua. Claims are synchronous — the CLI writes Redis
+  directly, then publishes `board.<channel>.claim` for the log. Two ways
+  to claim: explicit (`jarvis-mq board claim <path> --reason "…"`) and
+  implicit (every Edit/Write/MultiEdit/NotebookEdit in a round claims the
+  path through the hook). Enforced twice: the PreToolUse hook blocks an
+  edit on another job's live claim (exit 2, naming the holder and reason),
+  and a git `pre-commit` hook (`board check-staged`) refuses a staged path
+  another job holds — that catches edits made through Bash. A claim lasts
+  120 minutes, extended while its holder's presence lives; it is released
+  by `board release`, the plugin on the holder's job end
+  (`agent.<job>.done|failed`) or PR close (matched by head branch), expiry,
+  or Nathan from `/channels`. Scope is repo-wide, not per channel;
+  `notes/` is never claimed.
+- **Mid-round delivery**: `scripts/board-hook.sh` calls
+  `jarvis-mq board hook` (wired on PreToolUse for all tools and on Stop).
+  Each call refreshes presence, reads the job's channels' unread posts
+  since its cursor (`jarvis:board:cursor:<job>:<channel>`, leaving out its
+  own), prints them as `additionalContext` (oldest first, capped at 4 KB)
+  and advances the cursor; for edit tools it also runs the claim check. So
+  a bot sees a post **before its next tool call** — seconds in a working
+  round. Stop is blocked once when a `question` addressed to this job (or
+  `all`) is unanswered. At round start a `BOARD` section goes into the
+  prompt next to `MAILBOX` (channels, last posts, who is here, live claims
+  by other jobs). A parked bot (status `waiting`) is woken by a post only
+  if it yielded with `--wait-on board`. Fail open: on any error, missing
+  Redis or the switch off, the hook prints nothing and exits 0 — a broken
+  board never breaks a round.
+- **The switch**: every `board` subcommand is gated on
+  `plugins.message-board.enabled` — off, they print one line and exit 0
+  (`brief`/`hook` stay silent).
+
+    jarvis-mq board post --kind question --to all "who has cmd/worker?"
+    jarvis-mq board read --limit 20        # the channel, newest last
+    jarvis-mq board who                    # channels + who is here
+    jarvis-mq board claim cmd/worker/ --reason "refactor the worker"
+    jarvis-mq board release
 
 ## Capability envelope (v2)
 
@@ -510,6 +591,17 @@ unset fields stay out of the JSON and the AMQP properties:
         --out-dir ~/.local/share/jarvis/artifacts/job-42/ \
         --location igpu --deadline 2026-11-08T18:00:00Z
     jarvis-mq tail events 'job.#'         # watch lifecycle events on a temp queue
+
+`event <routing-key>` publishes one lifecycle event; accepted kinds are
+`job`, `agent`, `window`, `lease`, `worker`, `sched`, `stream`, `plugin`,
+`board` and `github` (the plugin-era families — `plugin.<id>.<pattern>`,
+`board.<channel>.<action>` and the two-segment `github.<event>` — are in
+the Queues table and the Message board section above). `--body-file F`
+(or `--body`) publishes F's bytes as the complete event body instead of
+building one from `--data` — for replaying a recorded payload:
+
+    jarvis-mq event github.pull_request --body-file recorded.json
+    jarvis-mq event plugin.echo.ping --data a=1
 
 v2 flags: `--capability`, `--correlation`, `--reply-to`, `--wake-job`,
 `--parent-job`, `--location`, `--out-dir`, `--input-ref` (repeatable).
