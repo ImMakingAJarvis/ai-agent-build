@@ -15,9 +15,11 @@ NOTES_DIR=/var/lib/jarvis
 cd "$REPO_ROOT"
 
 echo "==> Installing agent-run script atomically"
+# chmod to the target mode BEFORE the rename: the file must never exist at
+# its final name with the wrong mode, even briefly (card agent-run-doorbells).
 sudo cp "$REPO_ROOT/scripts/agent-run" "$BIN_DIR/agent-run.tmp"
+sudo chmod 755 "$BIN_DIR/agent-run.tmp"
 sudo mv -f "$BIN_DIR/agent-run.tmp" "$BIN_DIR/agent-run"
-sudo chmod 755 "$BIN_DIR/agent-run"
 
 echo "==> Installing jarvis-swap atomically (agent-run's photo-window bracket calls it)"
 sudo cp "$REPO_ROOT/scripts/jarvis-swap" "$BIN_DIR/jarvis-swap.tmp"
@@ -53,8 +55,8 @@ rm -f /tmp/jarvis-jobs.build.$$
 
 echo "==> Installing agent-cloud atomically (the cloud lane; idles unless AGENT_LANES=split)"
 sudo cp "$REPO_ROOT/scripts/agent-cloud" "$BIN_DIR/agent-cloud.tmp"
+sudo chmod 755 "$BIN_DIR/agent-cloud.tmp"   # mode before rename, as above
 sudo mv -f "$BIN_DIR/agent-cloud.tmp" "$BIN_DIR/agent-cloud"
-sudo chmod 755 "$BIN_DIR/agent-cloud"
 sudo cp systemd/agent-cloud.service "$SYSTEMD_DIR/agent-cloud.service"
 # Not enabled here: turning the cloud lane on is a deliberate step
 # (docs/agent-lanes.md — set AGENT_LANES=split, then enable --now).

@@ -73,9 +73,9 @@ func main() {
 	}
 	// mu-5 (docs/multi-user.md §3/§4): route through the owner's own bot.
 	// Identity: -owner <id> flag, else $JARVIS_USER (exported into every
-	// round by agentjob.Run), else nathan. A user whose record carries a
-	// bot.secret DMs through that bot; everyone else (and any failure to
-	// read the secret) falls back to the legacy env bot.
+	// round by agentjob.Run), else the default owner. A user whose record
+	// carries a bot.secret DMs through that bot; everyone else (and any
+	// failure to read the secret) falls back to the legacy env bot.
 	d, err := resolveBot(signalFile)
 	if err != nil {
 		fail(err.Error())
@@ -278,7 +278,7 @@ func writeAskOpenMarker() (cleanup func(), err error) {
 
 // resolveBot builds the Discord client for the invoking user (mu-5,
 // docs/multi-user.md §3/§4). Identity is the -owner <id> flag, else
-// $JARVIS_USER, else nathan. A record with a bot.secret routes the
+// $JARVIS_USER, else the default owner. A record with a bot.secret routes the
 // message through that user's own bot and DM target; anything else —
 // no record, no secret, unreadable secret, no discord_user_id — falls
 // back to the legacy env bot (DISCORD_BOT_TOKEN / DISCORD_OWNER_ID),

@@ -14,6 +14,7 @@ func TestEventsApplied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 
 	// Not applied: the file does not exist yet.
 	applied, err := s.EventApplied("j1", "ev-1")
@@ -118,6 +119,7 @@ func TestMarkEventAppliedLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if err := s.MarkEventApplied("j4", "ev-x", "timer.fired"); err != nil {
 		t.Fatal(err)
 	}

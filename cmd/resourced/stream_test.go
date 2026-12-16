@@ -754,8 +754,8 @@ func (f *fakeFlipSwap) Close(ctx context.Context, reason string) error {
 	return f.inner.Close(ctx, reason)
 }
 
-func (f *fakeFlipSwap) OpenVoice(ctx context.Context, reason string, maintain time.Duration) error {
-	return f.inner.OpenVoice(ctx, reason, maintain)
+func (f *fakeFlipSwap) OpenVoice(ctx context.Context, reason, engine string, maintain time.Duration) error {
+	return f.inner.OpenVoice(ctx, reason, engine, maintain)
 }
 
 func (f *fakeFlipSwap) State() (bool, []string, time.Time, error) {

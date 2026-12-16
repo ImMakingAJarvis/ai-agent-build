@@ -124,6 +124,7 @@ func TestSettingsPutSavesAndReturns(t *testing.T) {
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 		GPUPriority:       settings.Default().GPUPriority,
+		Infra:             settings.Default().Infra,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("PUT response = %+v, want %+v", got, want)
@@ -404,5 +405,53 @@ func TestSettingsPutUnreadableRegistryIs500(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "model registry unavailable") {
 		t.Fatalf("body = %q", w.Body.String())
+	}
+}
+
+// TestSettingsPutKeepsOmittedKeys checks a partial PUT does not reset the
+// keys the body omits: the PUT decodes onto the stored settings, so a form
+// that only edits one field leaves the rest as they were saved.
+func TestSettingsPutKeepsOmittedKeys(t *testing.T) {
+	s := newTestServer(t)
+	settingsRegistry(t, s)
+
+	stored := settings.Default()
+	stored.DefaultPlanner = "plan-full"
+	stored.DefaultExecutor = "exec-only"
+	stored.CloudExecutor = "plan-full"
+	stored.ErrorFixer = "exec-only"
+	stored.ErrorWaitMinutes = 30
+	if err := settings.Save(s.settingsPath, stored); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, settingsRequest("PUT", `{"planner_effort":"low"}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	var got settings.Settings
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.PlannerEffort != "low" {
+		t.Errorf("PlannerEffort = %q, want low", got.PlannerEffort)
+	}
+	if got.ErrorWaitMinutes != 30 {
+		t.Errorf("ErrorWaitMinutes = %d, want 30 (kept from the stored settings)", got.ErrorWaitMinutes)
+	}
+
+	// And the GET agrees.
+	w2 := httptest.NewRecorder()
+	s.routes().ServeHTTP(w2, settingsRequest("GET", ""))
+	if w2.Code != http.StatusOK {
+		t.Fatalf("GET status = %d, body %s", w2.Code, w2.Body.String())
+	}
+	var got2 settings.Settings
+	if err := json.Unmarshal(w2.Body.Bytes(), &got2); err != nil {
+		t.Fatal(err)
+	}
+	if got2.ErrorWaitMinutes != 30 || got2.PlannerEffort != "low" {
+		t.Fatalf("GET = %+v, want effort low, wait 30", got2)
 	}
 }
