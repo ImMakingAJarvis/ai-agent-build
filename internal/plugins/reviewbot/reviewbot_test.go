@@ -138,8 +138,9 @@ func TestManifest(t *testing.T) {
 	if m.ID != "review-bot" {
 		t.Errorf("id = %q, want review-bot", m.ID)
 	}
-	if len(m.Listens) != 2 || m.Listens[0] != "github.pull_request" || m.Listens[1] != "github.pull_request_review" {
-		t.Errorf("listens = %v, want [github.pull_request github.pull_request_review]", m.Listens)
+	if len(m.Listens) != 3 || m.Listens[0] != "github.pull_request" ||
+		m.Listens[1] != "github.pull_request_review" || m.Listens[2] != "sched.hourly.tick" {
+		t.Errorf("listens = %v, want [github.pull_request github.pull_request_review sched.hourly.tick]", m.Listens)
 	}
 	if m.DefaultEnabled {
 		t.Error("defaultEnabled = true, want false (opt-in)")
