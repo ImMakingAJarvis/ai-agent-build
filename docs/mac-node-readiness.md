@@ -1,26 +1,29 @@
 # M1 Max MacBook node: readiness checklist
 
-Last checked: 2026-12-14
+Last checked: 2026-12-16
 
 ## Decisions for Nathan (status)
 
-All four decisions from [mac-node-plan.md](work-board/mac-node-plan.md) are still open:
+Decisions 1 and 2 are resolved (2026-12-16); 3 and 4 stay at their defaults.
 
-1. **DHCP reservation + `mac.host` fact** — OPEN
-   - The Mac's LAN address is unknown, so `config/nodes.yaml` and all
-     `<mac-ip>` references stay unresolved.
-   - **Blocks**: mac-3 (node registry), and the Mac hardware cards (mac-2,
-     mac-7, mac-8, mac-13, mac-14).
-   - **Action needed**: Nathan gives the Mac a DHCP reservation and tells
-     the agent the IP. The IP becomes `mac.host` in `config/facts.yaml`.
+1. **DHCP reservation + `mac.host` fact** — RESOLVED 2026-12-16
+   - The Mac has a DHCP reservation at **111.1.2.83** (Nathan, 2026-12-16).
+     Verified: `ssh mac-m1` works from Nathan's Mac (dedicated key
+     `~/.ssh/id_ed25519_mac_m1`), and the box reaches it (ping + port 22).
+   - Hardware confirmed on the network: MacBookPro18,2 (M1 Max), 64 GB,
+     macOS 15.3, on AC power — matches the plan's sizing.
+   - Remaining: mac-3 writes `mac.host: 111.1.2.83` into
+     `config/facts.yaml` and `config/nodes.yaml`; the `<mac-ip>`
+     placeholders resolve to it.
 
-2. **Remote Login (SSH from the box to the Mac)** — OPEN
-   - **Yes**: the sonnet cards (mac-2, mac-7, mac-8, mac-13, mac-14) run
-     their Mac commands themselves over SSH.
-   - **No**: each card writes the exact commands, Nathan runs them on the
-     Mac, and pastes the output back. Slower, but no SSH needed.
-   - **Action needed**: Nathan decides whether the box's agent may SSH into
-     the Mac (a key restricted to Nathan's user).
+2. **Remote Login (SSH from the box to the Mac)** — RESOLVED 2026-12-16: YES
+   - Remote Login is on at 111.1.2.83. The sonnet cards (mac-2, mac-7,
+     mac-8, mac-13, mac-14) may SSH into the Mac themselves.
+   - Key: a dedicated `~/.ssh/id_ed25519_mac_m1` on Nathan's Mac
+     (`ssh mac-m1`, `IdentitiesOnly yes`), authorized in the Mac's
+     `~/.ssh/authorized_keys` on 2026-12-16. The box needs its own key
+     added to that file before the sonnet cards can use it from there —
+     mac-2 should carry that step.
 
 3. **Serve on battery?** — default NO
    - The node drains on battery. No action needed unless Nathan wants the
@@ -48,15 +51,16 @@ do not need the Mac to be present.
 `docker-bake.hcl`, `cmd/redis-lan`) and update existing Dockerfiles. All
 build and test on the box. No Mac hardware or Remote Login needed.
 
-### Blocked by lw-4 (PR #451, MERGEABLE)
+### Ready once queued (lw-4 merged 2026-12-14)
 
-lw-4 adds per-slot build leases (`Ledger.SetBrainSlots`, `brain-slot` lease
-type). mac-4 needs it. The other cards in this group build on mac-3.
+lw-4 added per-slot build leases (`Ledger.SetBrainSlots`, `brain-slot`
+lease type) and is **merged** (#451, 2026-12-14), so mac-4's dependency is
+gone. These cards build on mac-3.
 
 | card | title | depends | blocked by |
 |---|---|---|---|
-| **mac-3** | `config/nodes.yaml` + resourced LAN listener + node tokens + node states | none (once DHCP done) | Decision 1 |
-| **mac-4** | resourced per-node brain-slot pools (remote slots leaseable) | mac-3, lw-4 | lw-4 #451, mac-3 |
+| **mac-3** | `config/nodes.yaml` + resourced LAN listener + node tokens + node states | none | nothing (Decision 1 resolved 2026-12-16: mac.host = 111.1.2.83) |
+| **mac-4** | resourced per-node brain-slot pools (remote slots leaseable) | mac-3, lw-4 | mac-3 only (lw-4 #451 merged) |
 | **mac-5** | `cmd/jarvis-node`: darwin/arm64 heartbeat agent | mac-3 | mac-3 |
 | **mac-9** | Nodes in `jarvis-stack-status` + dashboard resources page | mac-3 | mac-3 |
 
@@ -68,54 +72,55 @@ type). mac-4 needs it. The other cards in this group build on mac-3.
 - `cmd/jarvis-node/` does not exist (mac-5 creates it).
 - `jarvis-stack-status` has no `nodes` field in `--json` output.
 
-### Blocked until Mac hardware arrives
+### Needs Mac hardware (on the LAN now) — gated on code deps
 
-These cards run commands **on the Mac** (arm64, macOS, Metal). They need
-the physical M1 Max MacBook, Remote Login (or Nathan to run the commands),
-and the decisions above.
+These cards run commands **on the Mac** (arm64, macOS, Metal). The M1 Max
+is on the LAN at 111.1.2.83 with Remote Login on (verified 2026-12-16), so
+hardware is no longer the blocker — their code dependencies are.
 
 | card | title | depends | blocked by |
 |---|---|---|---|
-| **mac-2** | bring up the brain on the Mac, measure, pick the engine flags | mac-1 | Decision 2 (SSH), mac-1 |
-| **mac-4** | resourced per-node brain-slot pools | mac-3, lw-4 | mac-3, lw-4 #451 |
+| **mac-2** | bring up the brain on the Mac, measure, pick the engine flags | mac-1 | mac-1 (script); SSH from the box needs the box key added to the Mac's authorized_keys |
+| **mac-4** | resourced per-node brain-slot pools | mac-3, lw-4 | mac-3 (lw-4 merged) |
 | **mac-6** | local lane runs on any node's slot; lease watchdog + requeue | mac-4 | mac-4 |
 | **mac-6b** | 4090 gates count only box-slot rounds | mac-6 | mac-6 |
-| **mac-7** | live: first queue jobs on the Mac brain, leave and lid-close | mac-2, mac-5, mac-6, mac-6b | all above + Mac hardware |
-| **mac-8** | bench 8 slots: per-slot ctx, KV type, 1×P8 vs 2×P4 | mac-7 | mac-7 + Mac hardware |
+| **mac-7** | live: first queue jobs on the Mac brain, leave and lid-close | mac-2, mac-5, mac-6, mac-6b | all above |
+| **mac-8** | bench 8 slots: per-slot ctx, KV type, 1×P8 vs 2×P4 | mac-7 | mac-7 |
 | **mac-12** | `mac/compose.yml`: bots on the Mac with slot leases | mac-4, mac-10, mac-11 | mac-4, mac-10, mac-11 |
-| **mac-13** | live: bots and queue jobs on 8 slots, leave mid-run | mac-8, mac-12 | mac-8, mac-12 + Mac hardware |
-| **mac-14** | research + bench MLX speech models on the Mac | mac-2 | mac-2 + Mac hardware |
+| **mac-13** | live: bots and queue jobs on 8 slots, leave mid-run | mac-8, mac-12 | mac-8, mac-12 |
+| **mac-14** | research + bench MLX speech models on the Mac | mac-2 | mac-2 |
 
 ## Recommended next steps
 
 ### For Nathan (decisions)
 
-1. **Answer Decision 1**: give the Mac a DHCP reservation (e.g.,
-   `111.1.2.XXX`) and tell the agent the IP. This unblocks mac-3.
-2. **Answer Decision 2**: decide whether the box's agent may SSH into the
-   Mac. This determines how the sonnet cards run.
-3. **Merge PR #451** (lw-4): it is MERGEABLE. This unblocks mac-4 and the
-   node registry cards.
+1. ~~**Answer Decision 1**~~ — done 2026-12-16: DHCP reservation at
+   111.1.2.83; mac-3 writes it as `mac.host`.
+2. ~~**Answer Decision 2**~~ — done 2026-12-16: Remote Login yes. The box
+   still needs its own key in the Mac's `~/.ssh/authorized_keys` before
+   the sonnet cards can SSH from there (mac-2 carries that step).
+3. ~~**Merge PR #451** (lw-4)~~ — merged 2026-12-14.
 
 ### Queue these cards now (no hardware needed)
 
 These are box-side code and scripts. They can be built and merged before
-the Mac arrives:
+anything else on the Mac:
 
 - **mac-1**: `scripts/mac-node` + launchd plists
 - **mac-10**: multi-arch Dockerfiles + `docker-bake.hcl`
 - **mac-11**: RabbitMQ LAN + `cmd/redis-lan` proxy
 
-### After lw-4 merges + DHCP done
+### Unblocked (lw-4 merged, Decision 1 resolved)
 
 - **mac-3**: `config/nodes.yaml` + resourced LAN listener
 - **mac-5**: `cmd/jarvis-node` heartbeat agent
 - **mac-9**: Nodes in stack-status + dashboard
 
-### When the Mac arrives
+### Mac hardware cards
 
 Follow the cards in order: mac-2 → mac-7 → mac-8 → mac-12 → mac-13.
-Each step verifies live on the Mac hardware.
+Each step verifies live on the Mac hardware (M1 Max at 111.1.2.83, on the
+LAN, Remote Login on).
 
 ## What can be verified on the box today
 
@@ -127,18 +132,22 @@ Each step verifies live on the Mac hardware.
 - `go test ./internal/resources/ ./cmd/resourced/` — unit tests for the
   node registry and slot pools (once mac-3/mac-4 are built).
 
-**NOT VERIFIED LIVE**: none of the Mac behaviour can be seen working on the
-running stack until the M1 Max arrives and the cards above are deployed.
+**NOT VERIFIED LIVE**: the Mac is on the LAN (111.1.2.83, SSH verified from
+both this Mac and the box on 2026-12-16), but no node software is deployed
+yet — none of the Mac behaviour can be seen working on the running stack
+until the cards above are built and deployed.
 
 ## Summary
 
-- **3 cards ready now**: mac-1, mac-10, mac-11 (box-side code).
-- **2 decisions block progress**: DHCP reservation (blocks mac-3), Remote
-  Login (determines how sonnet cards run).
-- **1 PR blocks the slot pool**: lw-4 (#451) is MERGEABLE, waiting for
-  review/merge.
-- **9 cards need Mac hardware**: mac-2, mac-4, mac-6, mac-6b, mac-7, mac-8,
-  mac-12, mac-13, mac-14.
+- **Decisions resolved 2026-12-16**: mac.host = 111.1.2.83 (DHCP
+  reservation), Remote Login = yes (dedicated key
+  `id_ed25519_mac_m1` from Nathan's Mac; the box needs its own key added
+  to the Mac's authorized_keys before mac-2). Battery and GPU-cap stay at
+  defaults.
+- **lw-4 (#451) merged 2026-12-14** — mac-4's blocker is gone.
+- **3 cards ready to queue**: mac-1, mac-10, mac-11 (box-side code).
+- **Unblocked behind them**: mac-3, mac-5, mac-9, then mac-4, mac-6/6b.
+- **Hardware cards gated on code deps only**: mac-2, mac-7, mac-8, mac-12,
+  mac-13, mac-14 (the M1 Max is on the network).
 
-Nathan's next action: answer the two open decisions, merge lw-4, and queue
-the three ready cards.
+Next action: queue mac-1, mac-10 and mac-11; then mac-3/mac-5.
