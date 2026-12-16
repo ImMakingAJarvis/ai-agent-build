@@ -44,7 +44,7 @@ func main() {
 	lockWait := flag.Duration("lock-wait", 30*time.Minute, "how long to wait for another deploy")
 	flag.Parse()
 	ensureGoOnPath()
-	sourceRabbitPassEnv()
+	ensureRabbitmqPass()
 
 	if err := mainErr(*tree, *oldC, *newC, *dry, *quiet, *lockWait); err != nil {
 		log.Printf("%v", err)
@@ -78,40 +78,30 @@ func ensureGoOnPath() {
 	}
 }
 
-// sourceRabbitPassEnv makes RABBITMQ_PASS visible to every child process
-// (docker compose interpolates it with `:?` in docker-compose.yml — unset,
-// the interpolation of the whole project fails, so every image build dies
-// with "required variable RABBITMQ_PASS is missing a value") from the 0600
-// env file scripts/jarvis-rabbit-env writes from the rabbitmq-jarvis secret.
-// jarvis-stack.service reads the same file via EnvironmentFile; here it is
-// needed because jarvis-repo-refresh launches deploy-apply through a bare
-// systemd-run unit with no shell environment at all (2026-12-15: deploy
-// 357c56d..615402d failed that way on all 21 image targets). A variable
-// already in the environment wins; a missing file is fine — an unprovisioned
-// box should still fail loudly, at compose itself.
-func sourceRabbitPassEnv() {
-	loadEnvFile(filepath.Join(os.Getenv("HOME"), ".config", "jarvis", "rabbitmq-pass.env"))
-}
-
-// loadEnvFile sets the KEY=VALUE entries of path that are not already in
-// the environment. Blank lines, comments and malformed lines are skipped.
-// A missing file is a no-op.
-func loadEnvFile(path string) {
-	b, err := os.ReadFile(path)
+// ensureRabbitmqPass loads RABBITMQ_PASS from ~/.config/jarvis/rabbitmq-pass.env
+// when the variable is not already set. docker-compose.yml interpolates it
+// with `${RABBITMQ_PASS:?…}` (specs/rabbitmq.md), and this binary is started
+// by jarvis-repo-refresh through systemd-run, which inherits no environment —
+// so before this every unattended deploy died at compose interpolation with
+// all image targets failing (2026-12-15: deploy 357c56d..dc1b45b). The file
+// is written 0600 by scripts/jarvis-rabbit-env; a missing file is left to
+// fail loudly at compose with its own actionable message.
+func ensureRabbitmqPass() {
+	if os.Getenv("RABBITMQ_PASS") != "" {
+		return
+	}
+	conf := os.Getenv("JARVIS_CONF")
+	if conf == "" {
+		conf = filepath.Join(os.Getenv("HOME"), ".config", "jarvis")
+	}
+	b, err := os.ReadFile(filepath.Join(conf, "rabbitmq-pass.env"))
 	if err != nil {
 		return
 	}
 	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok || k == "" {
-			continue
-		}
-		if _, exists := os.LookupEnv(k); !exists {
-			os.Setenv(k, v)
+		if v, ok := strings.CutPrefix(line, "RABBITMQ_PASS="); ok {
+			os.Setenv("RABBITMQ_PASS", strings.TrimRight(v, "\r"))
+			return
 		}
 	}
 }
@@ -222,8 +212,30 @@ func chatIdle() bool {
 	return err != nil || strings.TrimSpace(o) == ""
 }
 
+// loadSpecs reads the deploy tree's specs. A tree newer than this binary can
+// carry front-matter fields this build has never seen; failing there aborts
+// the plan before a single binary is built, so the tool could never update
+// itself — on 2026-12-15 every deploy died on "field plugins not found in
+// type specs.Spec" until the binary was installed by hand. Plan leniently
+// instead, and say so loudly: the plan may miss a target the unknown field
+// describes, and the next deploy (with this binary installed) will not.
+func loadSpecs(tree string) ([]specs.Spec, error) {
+	fsys := os.DirFS(filepath.Join(tree, "specs"))
+	all, err := specs.Load(fsys)
+	if err == nil {
+		return all, nil
+	}
+	lenient, lerr := specs.LoadLenient(fsys)
+	if lerr != nil {
+		return nil, err // the strict error names the real problem
+	}
+	log.Printf("WARNING: specs: %v", err)
+	log.Printf("WARNING: planning leniently — this jarvis-deploy-apply does not know every front-matter field in %s/specs; the plan may miss a target", tree)
+	return lenient, nil
+}
+
 func gather(tree, oldC, newC string, files []string, git func(...string) (string, error)) (Input, error) {
-	all, err := specs.Load(os.DirFS(filepath.Join(tree, "specs")))
+	all, err := loadSpecs(tree)
 	if err != nil {
 		return Input{}, fmt.Errorf("specs: %w", err)
 	}

@@ -27,12 +27,11 @@ as a oneshot with `RemainAfterExit=yes`.
 
 - The compose file in the deploy tree `/home/agent/deploy/ai-agent-build` (BOX-11; refreshed on every merge by `jarvis-repo-refresh`, never the agent's working checkout); project name
   `ai-agent-build`.
-- `EnvironmentFile=-/home/agent/.config/jarvis/rabbitmq-pass.env` — supplies
-  `RABBITMQ_PASS` for the compose file's `RABBITMQ_PASS:?` interpolation
-  (the broker's `RABBITMQ_DEFAULT_PASS`); without it compose refuses the
-  whole project. Written 0600 by `scripts/jarvis-rabbit-env` from the
-  `rabbitmq-jarvis` secret; the `-` prefix lets an unprovisioned box start
-  the unit anyway (compose then fails loudly on its own).
+- `EnvironmentFile=-/home/agent/.config/jarvis/rabbitmq-pass.env` —
+  docker-compose.yml interpolates `RABBITMQ_PASS` (`:?`); the file is
+  written 0600 by `scripts/jarvis-rabbit-env` (specs/rabbitmq.md). The
+  optional `-` keeps the unit loadable unprovisioned; compose then fails
+  with the `:?` message.
 
 ## Data
 

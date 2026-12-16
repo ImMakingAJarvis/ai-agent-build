@@ -32,6 +32,30 @@ M4.1f). Card ELR-6 (M1.1a) created the homes (`runtime/`, `cmd/loopd`,
 `cmd/loopctl`); since ELR-100 (M4.1h) it is a normal compose service —
 it starts with the stack, published on 127.0.0.1:9110 only.
 
+**Claim gating** (card loopd-doorbell-claim, on the dispatch contract of
+`internal/queue/dispatch.go`): the scheduler no longer polls the store
+for the next ready loop job on every idle step. `Step` consults
+`Deps.ClaimAllowed` before `ClaimNext`, and claims only when one of
+three triggers holds:
+
+1. **Doorbell** — a message arrived on one of the pool's dispatch
+   doorbell queues, `dispatch.<pool>.any` or `dispatch.<pool>.<node>`
+   (`LOOPD_POOL`, default `loop`; `LOOPD_NODE`, default the hostname).
+   `runtime/loop`'s `ClaimGate` consumes both queues (one goroutine
+   each, autoAck — a doorbell is a signal, not the work), raises an
+   atomic `claimWanted` flag, and signals the scheduler's idle sleep via
+   `WaitCh` so the wake is acted on promptly.
+2. **Poll timeout** — `loop_claim_poll` (default 30s) has expired since
+   the last claim, so a lost doorbell costs at most a late claim.
+3. **Finished task** — a task loopd is running just ended (the runner's
+   op-done feed), freeing a slot for the next claim.
+
+Whichever trigger fires is consumed and restarts the poll clock; every
+attempt Step makes past the gate counts on `loopd_claim_attempts_total`
+(served on `/metrics`). With no broker connection at start the gate is
+listener-less and the rule degrades to the poll timeout alone — the same
+liveness contract the capability tool keeps (card m6-4d).
+
 Since ELR M9.2 the task lifecycle is also published as durable loop
 events: every published event fans out to the SSE stream and — when
 `RABBITMQ_URL` is set and the broker connection opened — to the durable
@@ -803,6 +827,12 @@ reason.
 
 - `LOOPD_ADDR` — the old env override (ELR-6): when set, it wins over
   `loopd.listen`.
+- `LOOPD_POOL` (card loopd-doorbell-claim) — the dispatch pool this
+  daemon belongs to: its doorbells are `dispatch.<pool>.any` and
+  `dispatch.<pool>.<node>` on the `dispatch` topic exchange. Default
+  `loop`.
+- `LOOPD_NODE` (card loopd-doorbell-claim) — the node half of the
+  doorbell key; default the container hostname.
 - `LOOPD_REPO` — the git repo the task worktrees are cut from (ELR-104,
   M4.2d); unset, `NewSubmit`'s `ws.Create` fails and `POST /v1/tasks`
   answers 500. Since shared-mainline J3 the deploy points it at the
@@ -1009,6 +1039,12 @@ reason.
   heartbeat watchdog off, and a negative value is rejected by
   `Validate`. A Long op is exempt from the watchdog (the stall rule,
   `timeouts.stall_minutes`, covers it).
+- `loop_claim_poll` (card loopd-doorbell-claim) — the claim gate's poll
+  fallback: loopd claims a task only on a dispatch doorbell, a finished
+  task, or this timeout since the last claim; default 30s (the shipped
+  `config/runtime.yaml` sets it explicitly), 0 claims on every step
+  (the pre-gate behaviour, an escape hatch), and a negative value is
+  rejected by `Validate`. See Purpose ("Claim gating") for the rule.
 - `timeouts.stall_minutes` (cards m8-5a, m8-5d) — how long a Class
   Long op may make no progress before the runner's stall watchdog
   kills it; default 10, 0 turns the stall rule off (a Long op runs
@@ -1485,6 +1521,15 @@ ignored. Never print the key.
 
 ## Failure modes
 
+- Broker unreachable at start, or a doorbell consumer dies
+  (card loopd-doorbell-claim): loopd stays up — the gate is built
+  listener-less (no broker) or logs `loopd: claim gate
+  dispatch.<key>: … (retrying)` and re-attaches every 5 s with an
+  idempotent re-declare of the queue. In both cases claims still happen
+  on the `loop_claim_poll` timeout (default 30s) and on finished tasks,
+  so a lost doorbell costs at most a late claim — doorbells are signals,
+  the store stays the source of truth (the dispatch contract's own
+  guarantee).
 - agent-run starved behind parked loop jobs (2026-12-12, ~18:47 to
   the fix). Two loopctl benchmark jobs from that morning each had a fix
   side-task parked `waiting` on a `read_file` op stuck in

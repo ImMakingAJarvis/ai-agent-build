@@ -15,8 +15,8 @@ depends_on: []
 ## Purpose
 
 **The broker going forward** — the RabbitMQ→Kafka migration was halted
-2026-12-12 (Nathan's decision); RabbitMQ is permanent unless he says
-otherwise. Seeing inside the queues (his condition for keeping it):
+2026-12-12 and Kafka was retired 2026-12-15 (Nathan's decision on
+Discord); RabbitMQ is permanent unless he says otherwise. Seeing inside the queues (his condition for keeping it):
 the dashboard at :8080 shows every queue's depth and pending messages
 with dead-letter requeue (`/api/queues`, the queue page), over a
 persistent broker connection that reconnects after a dead link, and the
@@ -95,16 +95,18 @@ an event — board posts, agent events, github-bridge.
   from the `rabbitmq-jarvis` secret. The compose edit that moved the 23
   consumers onto the env file left the broker's own 5672 behaviour
   untouched.
-- The same script also writes `/home/agent/.config/jarvis/rabbitmq-pass.env`
-  (0600, `RABBITMQ_PASS=<password>` only) — the bare value compose
-  interpolates with `:?` for the broker's own `RABBITMQ_DEFAULT_PASS`.
-  It is read via `EnvironmentFile=` by `jarvis-stack.service`, and loaded
-  into the environment by `jarvis-deploy-apply`, which runs through a bare
-  `systemd-run` unit and would otherwise have no `RABBITMQ_PASS` at all
-  (2026-12-15: every image build failed with "required variable
-  RABBITMQ_PASS is missing a value").
+- The compose interpolation variable itself: `scripts/jarvis-rabbit-env`
+  also writes `/home/agent/.config/jarvis/rabbitmq-pass.env` (0600,
+  `RABBITMQ_PASS=…`). Two consumers run compose outside a login shell
+  and read it: `jarvis-stack.service` (`EnvironmentFile=-…`) and
+  `jarvis-deploy-apply` (`ensureRabbitmqPass`, specs/jarvis-deploy-apply.md
+  — systemd-run inherits no environment). The same run merges the
+  variable into the deploy tree's `.env` (`JARVIS_DEPLOY_TREE`, default
+  `/home/agent/deploy/ai-agent-build/.env`, 0600, other keys preserved),
+  which is how a plain `docker compose …` there — or an older
+  deploy-apply binary — interpolates too.
 - Tests: `bash scripts/jarvis-rabbit-env_test.sh` (fake broker, throwaway
-  secret store — it never touches the live one).
+  secret store — it never touches the live one or the real deploy tree).
 
 ## Data
 
@@ -117,14 +119,17 @@ an event — board posts, agent events, github-bridge.
 Definitions change → restart the broker; consumers re-declare with the
 same arguments (a different argument set fails with PRECONDITION_FAILED).
 
-Before the first `up`: `/home/agent/.config/jarvis/rabbitmq.env` and
-`rabbitmq-host.env` must exist (they are `env_file:` inputs — compose
-refuses to start the whole project when one is missing) and
-`RABBITMQ_PASS` must be reachable — `scripts/jarvis-rabbit-env` writes it
-as `rabbitmq-pass.env` next to them, `jarvis-stack.service` reads that
-file via `EnvironmentFile=` and `jarvis-deploy-apply` loads it itself.
-`scripts/jarvis-rabbit-env` writes all three from the `rabbitmq-jarvis`
-secret and creates the broker user on a cold volume.
+Provisioning is one command, `scripts/jarvis-rabbit-env`: it reads the
+`rabbitmq-jarvis` secret and writes `rabbitmq.env`,
+`rabbitmq-host.env` and `rabbitmq-pass.env` (all 0600), merges
+`RABBITMQ_PASS` into the deploy tree's `.env`, and creates the broker
+user on a cold volume. Before the first `up` all three must exist —
+the two URL files are `env_file:` inputs (compose refuses to start the
+whole project when one is missing) and compose cannot even parse the
+file without `RABBITMQ_PASS`. Re-running is idempotent; an existing
+broker user keeps its password (rotating it is a separate, deliberate
+job: change the secret, `rabbitmqctl change_password`, recreate every
+consumer and restart the host services).
 
 ## Verify live
 
@@ -143,6 +148,16 @@ secret and creates the broker user on a cold volume.
   consumer starting without `RABBITMQ_URL` would silently fall back to
   `localhost`), but it means provisioning the env files precedes any
   deploy of a compose file that names them.
+
+- The same class of failure hit unattended deploys on 2026-12-15: the
+  compose edit that made `RABBITMQ_PASS` mandatory (e3327bf) was merged
+  before the box was provisioned, and `jarvis-deploy-apply` — started
+  through systemd-run with no environment — failed every image target
+  of deploy 357c56d..dc1b45b at interpolation. Fixed by
+  `ensureRabbitmqPass` + the unit's `EnvironmentFile` + the deploy
+  tree `.env` merge, all from `scripts/jarvis-rabbit-env`; a re-clone
+  of the deploy tree or an unprovisioned box still fails loudly until
+  the script runs.
 
 - A 0-byte MQTT retained dets file made every boot fail (3,300+
   restarts, 2026-11-04) — the watchdog escalates this; a human deletes it.

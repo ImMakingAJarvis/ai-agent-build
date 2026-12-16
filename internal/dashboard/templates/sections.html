@@ -160,8 +160,8 @@
   {{- end }}
   <script>
     // Localise every data-at instant for the viewer (the container runs
-    // UTC; the owner reads local time). Same pattern as the kafka queues
-    // section — HTMX re-executes this script on each 5 s refresh.
+    // UTC; the owner reads local time). HTMX re-executes this script on
+    // each 5 s refresh.
     (function () {
       var sec = document.getElementById('machine-section');
       if (!sec) return;
@@ -179,160 +179,6 @@
       }
     })();
   </script>
-</div>
-{{end}}
-
-{{define "kafka-shadow-section"}}
-<!-- Kafka shadow: phase-1 dual-write mirror parity (AMQP tap → Kafka).
-     Refreshes every 60s; the expensive Kafka scan is cached server-side. -->
-<div class="section kafka-shadow-section">
-  <div class="section-title">Kafka shadow</div>
-  <div class="machine-swap machine-tone-{{ .StatusClass }}">
-    <span class="machine-dot"></span>{{ .Status }}
-    {{- if .Report }}<span class="machine-detail"> — {{ len .Report.Rows }} queues{{ if .UpFor }} · up {{ .UpFor }}{{ end }}</span>{{ end }}
-    {{- if .Err }}<span class="machine-detail"> — {{ .Err }}</span>{{ end }}
-  </div>
-  {{- if .Report }}
-  {{- if .Report.Rows }}
-  <table>
-    <tr><th>queue</th><th>exchange</th><th>published</th><th>mirrored</th><th>written</th><th>consumed</th><th>dropped</th><th>mismatch</th><th>lag</th></tr>
-    {{- range .Report.Rows }}
-    <tr{{ if or (gt .Dropped 0) (gt .Mismatch 0) }} class="kshadow-bad"{{ end }}>
-      <td>{{ .Queue }}</td><td>{{ .Exchange }}</td>
-      <td>{{ minus .Published }}</td><td>{{ minus .Mirrored }}</td><td>{{ .Written }}</td><td>{{ minus .Consumed }}</td>
-      <td{{ if gt .Dropped 0 }} class="kshadow-bad"{{ end }}>{{ minus .Dropped }}</td>
-      <td{{ if gt .Mismatch 0 }} class="kshadow-bad"{{ end }}>{{ .Mismatch }}</td>
-      <td>{{ .Lag }}</td>
-    </tr>
-    {{- end }}
-  </table>
-  <div class="machine-detail">published/consumed since kshadow's first sight of each queue · mirrored = source=amqp records scanned on the Kafka topic · lag = time since the last mirrored message</div>
-  {{- else }}
-  <div class="machine-detail">no queues mirrored yet — waiting for first traffic on the tasks and events exchanges</div>
-  {{- end }}
-  {{- if .Report.DryRun }}
-  <div class="machine-detail"{{ if ne .Report.DryRun.Gate "ok" }} style="color:#e05252"{{ end }}>dry-run gate (phase 2): {{ .Report.DryRun.Gate }} · dead-letter since start: {{ .Report.DryRun.DeadNew }} — full table: <code>jarvis-kq parity</code></div>
-  {{- end }}
-  {{- else if not .Err }}
-  <div class="machine-detail">kshadow has not started (no state file)</div>
-  {{- end }}
-</div>
-{{end}}
-
-{{define "kafka-queues-section"}}
-<!-- Kafka queues: topics/depth/lag from the Kafka Admin API (plan §4).
-     Refreshes every 30s; the snapshot is cached 20s server-side. -->
-<div class="section kafka-queues-section" id="kafka-queues-data"
-     {{- if .At }} data-at="{{ .At.UTC.Format "2006-01-02T15:04:05Z07:00" }}"{{ end }}>
-  <div class="section-title">Kafka queues <span class="machine-detail" id="kafka-queues-at"></span></div>
-  {{- if .Err }}
-  <div class="error-state">Kafka: {{ .Err }}</div>
-  {{- else }}
-  {{- if .Topics }}
-  <table>
-    <tr><th>topic</th><th>first</th><th>last</th><th>depth</th></tr>
-    {{- range .Topics }}
-    <tr><td>{{ .Name }}</td><td>{{ .First }}</td><td>{{ .Last }}</td><td>{{ .Depth }}</td></tr>
-    {{- end }}
-  </table>
-  {{- else }}
-  <div class="machine-detail">no topics yet</div>
-  {{- end }}
-  {{- if .Groups }}
-  <table>
-    <tr><th>group</th><th>lag</th></tr>
-    {{- range .Groups }}
-    <tr><td>{{ .Group }}</td><td>{{ .Lag }}</td></tr>
-    {{- end }}
-  </table>
-  {{- end }}
-  <div class="machine-detail">depth = log end − first offset (retention may make first &gt; 0) · group lag = uncommitted records</div>
-  {{- end }}
-  <script>
-    (function () {
-      var el = document.getElementById('kafka-queues-data');
-      var at = el && el.getAttribute('data-at');
-      var span = el && document.getElementById('kafka-queues-at');
-      if (at && span) span.textContent = new Date(at).toLocaleString();
-    })();
-  </script>
-</div>
-{{end}}
-
-{{define "kafka-history-section"}}
-<!-- Kafka history: per-topic record table with click-through to the
-     payload (plan §4). Loads once per page load; the Load button re-fetches. -->
-<div class="section kafka-history-section">
-  <div class="section-title">Kafka history</div>
-  {{- if .Err }}
-  <div class="error-state">Kafka: {{ .Err }}</div>
-  {{- else }}
-  <div class="pending-meta">
-    topic
-    <select id="kafka-history-topic">
-      {{- range .Topics }}
-      <option value="{{ . }}">{{ . }}</option>
-      {{- else }}
-      <option value="">no topics</option>
-      {{- end }}
-    </select>
-    <button class="btn" onclick="loadKafkaHistory()">Load</button>
-  </div>
-  <div id="kafka-history-table"><div class="machine-detail">pick a topic to see its last records</div></div>
-  <div class="machine-detail">click a row for the full record (headers + payload)</div>
-  <script>
-  async function loadKafkaHistory() {
-    var sel = document.getElementById('kafka-history-topic');
-    var out = document.getElementById('kafka-history-table');
-    if (!sel || !sel.value) { out.innerHTML = '<div class="machine-detail">no topics</div>'; return; }
-    out.innerHTML = '<div class="machine-detail">loading…</div>';
-    try {
-      var resp = await fetch('/api/kafka/history?topic=' + encodeURIComponent(sel.value) + '&n=20');
-      if (!resp.ok) { out.innerHTML = '<div class="error-state">load failed: ' + esc(resp.status) + '</div>'; return; }
-      var rows = await resp.json();
-      if (!rows.length) { out.innerHTML = '<div class="machine-detail">no records</div>'; return; }
-      var html = '<table><tr><th>offset</th><th>time</th><th>key</th><th>value</th></tr>';
-      for (var i = 0; i < rows.length; i++) {
-        var r = rows[i];
-        var t = r.time ? new Date(r.time).toLocaleString() : '';
-        html += '<tr style="cursor:pointer" onclick="kafkaHistoryClick(\'' + esc(sel.value) + '\', '
-              + r.offset + ', this)">'
-              + '<td>' + r.offset + '</td><td>' + t + '</td>'
-              + '<td>' + esc(r.key || '') + '</td>'
-              + '<td class="pending-id">' + esc(String(r.value || '').slice(0, 120)) + '</td></tr>';
-      }
-      out.innerHTML = html + '</table>';
-    } catch (e) { out.innerHTML = '<div class="error-state">' + esc(String(e)) + '</div>'; }
-  }
-  async function kafkaHistoryClick(topic, offset, row) {
-    var open = document.querySelector('.kafka-hist-payload');
-    if (open) {
-      if (open.closest('tr').previousElementSibling === row) { open.closest('tr').remove(); return; }
-      open.closest('tr').remove();
-    }
-    var tr = document.createElement('tr');
-    var td = document.createElement('td');
-    td.colSpan = 4;
-    td.innerHTML = '<pre class="kafka-hist-payload">loading…</pre>';
-    tr.appendChild(td);
-    row.after(tr);
-    try {
-      var resp = await fetch('/api/kafka/record?topic=' + encodeURIComponent(topic) + '&offset=' + offset);
-      if (!resp.ok) throw new Error('record fetch failed: ' + resp.status);
-      var rec = await resp.json();
-      var pre = td.querySelector('pre');
-      var h = Object.keys(rec.headers || {});
-      var head = h.length ? 'headers:\n' + h.map(function (k) { return '  ' + k + ': ' + rec.headers[k]; }).join('\n') + '\n' : 'headers: (none)\n';
-      pre.textContent = head + 'payload:\n' + rec.value;
-    } catch (e) {
-      var pre2 = td.querySelector('pre');
-      pre2.textContent = 'error: ' + e;
-      pre2.classList.add('error-state');
-    }
-  }
-  (function () { var sel = document.getElementById('kafka-history-topic'); if (sel && sel.value) loadKafkaHistory(); })();
-  </script>
-  {{- end }}
 </div>
 {{end}}
 
@@ -407,7 +253,7 @@ function esc(s) { if (!s) return ''; const d = document.createElement('div'); d.
 <!-- Dead Letters: rejected/expired messages that nowhere else can go
      (EVB-10). Nothing disappears silently — every one is listed here
      with its reason until it is requeued or dropped on purpose. The board
-     outbox (Plane writes plane-bridge delivers) is the third store: listed
+     outbox (Plane writes plane-bridge delivers) is the second store: listed
      read-only, retried with `jarvis-board outbox requeue`. -->
 <div class="section">
   <div class="section-title">
@@ -415,22 +261,21 @@ function esc(s) { if (!s) return ''; const d = document.createElement('div'); d.
     <button class="btn" id="dead-refresh-btn" onclick="refreshDead()">Refresh</button>
   </div>
   <div id="dead-content">
-    <div class="empty-state">Click Refresh to load dead letters (AMQP dead queue + Kafka dead topic + board outbox).</div>
+    <div class="empty-state">Click Refresh to load dead letters (AMQP dead queue + board outbox).</div>
   </div>
 </div>
 
 <script>
-// Dead letters from all three stores: the AMQP dead queue, the Kafka `dead`
-// topic and the board outbox (Plane writes). Each source is fetched
-// independently (allSettled) — one being down never hides the others.
+// Dead letters from both stores: the AMQP dead queue and the board outbox
+// (Plane writes). Each source is fetched independently (allSettled) — one
+// being down never hides the others.
 async function refreshDead() {
   const container = document.getElementById('dead-content');
   const btn = document.getElementById('dead-refresh-btn');
   container.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
   btn.disabled = true;
-  const [amqp, kafka, board] = await Promise.allSettled([
+  const [amqp, board] = await Promise.allSettled([
     fetch('/api/dead-letters').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
-    fetch('/api/kafka/dead').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
     fetch('/api/board-outbox').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
   ]);
   let html = '', empty = true;
@@ -452,26 +297,6 @@ async function refreshDead() {
     }
   } else {
     html += '<div class="error-state">AMQP dead queue: ' + esc(amqp.reason && amqp.reason.message || amqp.reason) + '</div>';
-  }
-  if (kafka.status === 'fulfilled') {
-    for (const d of (kafka.value || [])) {
-      empty = false;
-      html += '<div class="pending-row">';
-      html += '<div><span class="pending-id">offset ' + d.offset + '</span>';
-      html += '<span class="pending-meta"> &middot; ' + esc(d.queue) + ' &middot; <b>KAFKA</b></span></div>';
-      html += '<div class="pending-meta">reason=' + esc(d.reason);
-      if (d.attempts > 0) html += ' &middot; attempts=' + d.attempts;
-      if (d.time) html += ' &middot; ' + new Date(d.time).toLocaleString();
-      if (d.at) html += ' &middot; dead-at ' + esc(d.at);
-      html += '</div>';
-      if (d.value) html += '<div class="pending-prompt" title="' + esc(d.value) + '">' + esc(d.value.slice(0, 200)) + '</div>';
-      html += '<div class="pending-meta">';
-      html += '<button class="btn" onclick="kafkaDeadAction(' + d.offset + ', \'requeue\')">Requeue</button> ';
-      html += '<button class="btn" onclick="kafkaDeadAction(' + d.offset + ', \'drop\')">Drop</button>';
-      html += '</div></div>';
-    }
-  } else {
-    html += '<div class="error-state">Kafka dead topic: ' + esc(kafka.reason && kafka.reason.message || kafka.reason) + '</div>';
   }
   if (board.status === 'fulfilled') {
     const b = board.value || {};
@@ -496,7 +321,7 @@ async function refreshDead() {
   } else {
     html += '<div class="error-state">Board outbox: ' + esc(board.reason && board.reason.message || board.reason) + '</div>';
   }
-  if (empty && amqp.status === 'fulfilled' && kafka.status === 'fulfilled' && board.status === 'fulfilled') {
+  if (empty && amqp.status === 'fulfilled' && board.status === 'fulfilled') {
     container.innerHTML = '<div class="empty-state">No dead letters — nothing has been rejected.</div>';
   } else {
     container.innerHTML = html;
@@ -508,17 +333,6 @@ async function deadAction(id, action) {
   btns.forEach(b => b.disabled = true);
   try {
     const resp = await fetch('/api/dead-letters/' + encodeURIComponent(id) + '/' + action, {method: 'POST'});
-    if (!resp.ok) alert('Failed: ' + resp.status + ' ' + (await resp.text()));
-  } catch (e) {
-    alert('Failed: ' + e.message);
-  }
-  refreshDead();
-}
-async function kafkaDeadAction(offset, action) {
-  const btns = document.querySelectorAll('#dead-content .btn');
-  btns.forEach(b => b.disabled = true);
-  try {
-    const resp = await fetch('/api/kafka/dead/' + offset + '/' + action, {method: 'POST'});
     if (!resp.ok) alert('Failed: ' + resp.status + ' ' + (await resp.text()));
   } catch (e) {
     alert('Failed: ' + e.message);
