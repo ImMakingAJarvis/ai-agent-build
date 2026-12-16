@@ -239,6 +239,55 @@ func TestSwapGateIgnoredForOtherTargets(t *testing.T) {
 	}
 }
 
+// The tree moves to the next merge while Apply runs (repo-refresh checks out
+// every 5 min; a build phase takes minutes). Compose must execute against the
+// gather-time snapshot the plan was built from, pinned with
+// --project-directory so contexts and .env still resolve against the tree.
+// Deploy 357c56d..d9884d5 (2026-12-15) planned kshadow, the Kafka retire
+// landed mid-Apply, and `compose restart kshadow` against the moved tree's
+// file died with "no such service: kshadow".
+func TestComposeRunsTheSnapshotFile(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	snap := filepath.Join(e.TmpDir, "docker-compose.yml")
+	if err := os.WriteFile(snap, []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.ComposeFile = snap
+	if _, err := e.Apply(Plan{New: "bbbbbbb2", Targets: []Target{{Kind: "container", Name: "web"}}}); err != nil {
+		t.Fatal(err)
+	}
+	composeCmds := 0
+	for _, c := range f.cmds {
+		if !strings.Contains(c, "docker compose") {
+			continue
+		}
+		composeCmds++
+		if !strings.Contains(c, "-f "+snap) || !strings.Contains(c, "--project-directory "+e.Tree) {
+			t.Fatalf("compose not pinned to the snapshot: %q", c)
+		}
+		if strings.Contains(c, filepath.Join(e.Tree, "docker-compose.yml")) {
+			t.Fatalf("compose used the live tree file: %q", c)
+		}
+	}
+	if composeCmds == 0 {
+		t.Fatalf("no compose commands ran: %v", f.cmds)
+	}
+}
+
+// No snapshot set (tests, and any caller that did not go through gather):
+// the tree's own docker-compose.yml, as before.
+func TestComposeDefaultIsTheTreeFile(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	if _, err := e.Apply(Plan{New: "bbbbbbb2", Targets: []Target{{Kind: "container", Name: "web"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !f.ran("-f " + filepath.Join(e.Tree, "docker-compose.yml")) {
+		t.Fatalf("want the tree's compose file: %v", f.cmds)
+	}
+}
+
 func TestSwapIdleFrom(t *testing.T) {
 	for _, c := range []struct {
 		body string
