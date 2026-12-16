@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -195,5 +196,59 @@ func TestRestartListComesFromSpecs(t *testing.T) {
 	}
 	if len(none) != 0 {
 		t.Fatalf("unknown endpoint returned %d rows: %+v", len(none), none)
+	}
+}
+// TestInfraAdvertisesBrokerEndpoint pins JDB t10: GET /api/infra answers
+// the endpoint remote/LAN clients are told to use, rendered by the one
+// renderer in internal/settings, alongside the endpoints this box itself
+// dials. The advertised line is a deployment fact, never a stored setting,
+// so a settings document that names another broker cannot move it.
+func TestInfraAdvertisesBrokerEndpoint(t *testing.T) {
+	s := newTestServer(t)
+	t.Setenv("JARVIS_SETTINGS_FILE", filepath.Join(t.TempDir(), "settings.json"))
+
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, httptest.NewRequest("GET", "/api/infra", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/infra = %d, want 200", rec.Code)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	want := settings.AdvertisedRabbitMQ()
+	if got, _ := body["advertised_rabbitmq"].(string); got != want {
+		t.Errorf("advertised_rabbitmq = %q, want %q", got, want)
+	}
+	// The advertised endpoint is the AMQPS listener on the LAN address —
+	// not the local one the box dials, and not a plaintext port.
+	if want != "111.1.2.27:5671, tls on" {
+		t.Errorf("advertised endpoint = %q, want %q", want, "111.1.2.27:5671, tls on")
+	}
+	// The stored block still answers under its own keys: adding the
+	// advertised line did not restructure the answer internal/infra reads.
+	for _, k := range []string{"postgres", "rabbitmq"} {
+		if _, ok := body[k].(map[string]any); !ok {
+			t.Errorf("response lost the %q block", k)
+		}
+	}
+}
+
+// TestSettingsPageAdvertisesBrokerEndpoint: the /settings form shows the
+// same advertised line, read-only, above the editable rabbitmq fields.
+func TestSettingsPageAdvertisesBrokerEndpoint(t *testing.T) {
+	s := newTestServer(t)
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, httptest.NewRequest("GET", "/settings", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /settings = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, settings.AdvertisedRabbitMQ()) {
+		t.Errorf("/settings does not advertise %q", settings.AdvertisedRabbitMQ())
+	}
+	if !strings.Contains(body, "111.1.2.27:5671") {
+		t.Errorf("/settings does not name the advertised host:port")
 	}
 }
