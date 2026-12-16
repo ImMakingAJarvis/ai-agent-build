@@ -166,3 +166,10 @@ consumer and restart the host services).
 - Publish racing a bind is dropped as NO_ROUTE (2026-11-09) — wait for
   consumers or publish mandatory.
 - A reply to a non-`flow.*` queue name is confirmed and then dropped.
+- `rabbitmqctl add_user` takes only `<username> [<password>]` — a tag
+  passed as a third argument fails with "too many arguments", and the
+  usage error echoes every argument including the password. The script
+  creates the user via the stdin-password path with two arguments only
+  and sets tags in a separate `set_user_tags` call (fixed 2026-12-15
+  after a live failure on jarvis-rabbitmq; the user had to be created
+  by hand).
