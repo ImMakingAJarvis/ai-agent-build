@@ -141,6 +141,22 @@
   .users input[type=number]:focus { outline: none; border-color: var(--blue); }
   .users .role { color: var(--muted); font-size: 0.8rem; }
   .users input[type=checkbox] { accent-color: var(--green); }
+  /* jmc-7: the read-only "Job changes" audit card */
+  .audit { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  .audit th { text-align: left; color: var(--muted); font-size: 0.75rem; font-weight: 500;
+              text-transform: uppercase; letter-spacing: 0.04em; padding: 6px 8px;
+              border-bottom: 1px solid var(--border); }
+  .audit td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .audit tr:last-child td { border-bottom: none; }
+  .audit .at { white-space: nowrap; color: var(--muted); }
+  .audit .caller { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .audit .role { color: var(--muted); font-size: 0.78rem; }
+  .audit .job { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
+  .audit .op { font-weight: 500; }
+  .audit .ok { color: var(--green); }
+  .audit .bad { color: var(--red); }
+  .audit .err { display: block; color: var(--red); font-size: 0.78rem; margin-top: 2px; }
+  .audit-empty { color: var(--muted); padding: 8px 0; }
 </style>
 </head>
 <body>
@@ -271,9 +287,92 @@
       job waits for one.</span>
   </div>
 
+  <div class="card">
+    <h2>Infrastructure</h2>
+      <div class="note">The two endpoints the shared services connect to.
+      Only the <b>name</b> of the secret that holds each password is kept
+      here — the value lives in the secrets store and is never served.
+      Endpoints are served at <code>/api/infra</code> so a node without
+      the settings file can resolve them.</div>
+      {{if .InfraErr}}
+      <div class="banner"><b>Service specs could not be read:</b>
+      {{.InfraErr}} — the restart lists are empty.</div>
+      {{end}}
+
+      <h3>Postgres</h3>
+      <label for="f-pg-host">Host</label>
+      <input type="text" id="f-pg-host" name="infra_postgres_host" value="{{.Infra.Postgres.Host}}">
+      <span class="hint">Where postgres listens. Must be set.</span>
+
+      <label for="f-pg-port">Port</label>
+      <input type="number" id="f-pg-port" name="infra_postgres_port" value="{{.Infra.Postgres.Port}}" min="1" max="65535" step="1">
+
+      <label for="f-pg-db">Database</label>
+      <input type="text" id="f-pg-db" name="infra_postgres_database" value="{{.Infra.Postgres.Database}}">
+
+      <label for="f-pg-user">User</label>
+      <input type="text" id="f-pg-user" name="infra_postgres_user" value="{{.Infra.Postgres.User}}">
+
+      <label for="f-pg-secret">Password secret</label>
+      <input type="text" id="f-pg-secret" name="infra_postgres_password_secret" value="{{.Infra.Postgres.PasswordSecret}}">
+      <span class="hint">The name in the secrets store, not the value.</span>
+
+      <label class="check" for="f-pg-tls">
+        <input type="checkbox" id="f-pg-tls" name="infra_postgres_tls" {{if .Infra.Postgres.TLS}}checked{{end}}>
+        TLS (verify-full against the Jarvis CA)
+      </label>
+
+      <h3>RabbitMQ</h3>
+      <p class="hint">Remote / LAN clients connect to <b>{{.InfraAdvertised}}</b>
+      (<code>amqps://</code>). That is what this box advertises — it is not
+      edited here. Services on the box keep dialing whatever
+      <code>RABBITMQ_URL</code> names.</p>
+      <label for="f-mq-host">Host</label>
+      <input type="text" id="f-mq-host" name="infra_rabbitmq_host" value="{{.Infra.RabbitMQ.Host}}">
+      <span class="hint">Empty means "not set": callers keep their
+      <code>RABBITMQ_URL</code> or their own default.</span>
+
+      <label for="f-mq-port">Port</label>
+      <input type="number" id="f-mq-port" name="infra_rabbitmq_port" value="{{.Infra.RabbitMQ.Port}}" min="1" max="65535" step="1">
+
+      <label for="f-mq-vhost">Virtual host</label>
+      <input type="text" id="f-mq-vhost" name="infra_rabbitmq_vhost" value="{{.Infra.RabbitMQ.VHost}}">
+
+      <label for="f-mq-user">User</label>
+      <input type="text" id="f-mq-user" name="infra_rabbitmq_user" value="{{.Infra.RabbitMQ.User}}">
+
+      <label for="f-mq-secret">Password secret</label>
+      <input type="text" id="f-mq-secret" name="infra_rabbitmq_password_secret" value="{{.Infra.RabbitMQ.PasswordSecret}}">
+      <span class="hint">The name in the secrets store, not the value.</span>
+
+      <label class="check" for="f-mq-tls">
+        <input type="checkbox" id="f-mq-tls" name="infra_rabbitmq_tls" {{if .Infra.RabbitMQ.TLS}}checked{{end}}>
+        TLS (amqps)
+      </label>
+
+      <h3>Takes effect after a restart of</h3>
+      <span class="hint">Changing an endpoint does nothing until the
+      services below reconnect. <code>scripts/jarvis-infra-restart
+      postgres|rabbitmq --yes</code> restarts them.</span>
+      <p><b>Postgres:</b>
+      {{if .InfraPG}}{{range .InfraPG}}<code>{{.Spec}}</code>{{if .Compose}} (compose: {{range .Compose}}<code>{{.}}</code> {{end}}){{end}}{{if .Units}} (units: {{range .Units}}<code>{{.}}</code> {{end}}){{end}}<br>{{end}}{{else}}none declared{{end}}</p>
+      <p><b>RabbitMQ:</b>
+      {{if .InfraMQ}}{{range .InfraMQ}}<code>{{.Spec}}</code>{{if .Compose}} (compose: {{range .Compose}}<code>{{.}}</code> {{end}}){{end}}{{if .Units}} (units: {{range .Units}}<code>{{.}}</code> {{end}}){{end}}<br>{{end}}{{else}}none declared{{end}}</p>
+  </div>
+
     <button type="submit" class="btn btn-primary" id="save-btn">Save</button>
     <div class="msg" id="msg"></div>
   </form>
+
+  <div class="card">
+    <h2>Job changes</h2>
+    <span class="hint">Every job operation the MCP tools and <code>jarvis-jobs</code>
+    attempted — the last 100, newest first. Read-only: this page cannot change a
+    job, and nothing here can be deleted. <b>Refusals are in the list on purpose</b> —
+    a caller that was told no is worth more to read than one that was helped.</span>
+    <div id="audit-status" class="hint" style="margin-top:8px">Loading…</div>
+    <div id="audit-body"></div>
+  </div>
 </div>
 <script>
 (function () {
@@ -346,6 +445,30 @@
         ov.can_preempt_gpu = tr.querySelector(".upreempt").checked;
         usersMap[id] = ov;
       });
+      // pgq-3: the shared endpoints. The form posts flat field names;
+      // the API takes the nested settings.Infra block.
+      var infra = {
+        postgres: {
+          host: $("f-pg-host").value.trim(),
+          port: parseInt($("f-pg-port").value, 10),
+          tls: $("f-pg-tls").checked,
+          database: $("f-pg-db").value.trim(),
+          user: $("f-pg-user").value.trim(),
+          password_secret: $("f-pg-secret").value.trim()
+        },
+        rabbitmq: {
+          host: $("f-mq-host").value.trim(),
+          port: parseInt($("f-mq-port").value, 10),
+          tls: $("f-mq-tls").checked,
+          vhost: $("f-mq-vhost").value,
+          user: $("f-mq-user").value.trim(),
+          password_secret: $("f-mq-secret").value.trim()
+        }
+      };
+      if (isNaN(infra.postgres.port) || isNaN(infra.rabbitmq.port)) {
+        show("Error: infra ports must be numbers", "err");
+        return;
+      }
       var body = {
         default_planner: $("f-planner").value,
         default_executor: $("f-executor").value,
@@ -360,7 +483,8 @@
         gpu_priority: Array.prototype.map.call(prio.children, function (li) {
           return { name: li.dataset.name, locked: li.querySelector(".locked").checked };
         }),
-        users: usersMap
+        users: usersMap,
+        infra: infra
       };
       var res = await fetch("/api/settings", {
         method: "PUT",
@@ -379,6 +503,83 @@
       saveBtn.disabled = false;
     }
   });
+})();
+
+// jmc-7: the read-only "Job changes" card. It is outside the settings form
+// on purpose — saving the plan-flow defaults must never touch the audit log,
+// and the audit log has no form at all.
+(function () {
+  var status = document.getElementById("audit-status");
+  var body = document.getElementById("audit-body");
+  if (!body) { return; }
+
+  // Everything from the API goes in as text, never as markup: an argument is
+  // a caller-supplied string and an error is whatever jobops returned.
+  function cell(cls, text) {
+    var td = document.createElement("td");
+    if (cls) { td.className = cls; }
+    td.textContent = text;
+    return td;
+  }
+
+  function render(entries) {
+    body.textContent = "";
+    if (!entries.length) {
+      var p = document.createElement("div");
+      p.className = "audit-empty";
+      p.textContent = "No job operations recorded yet.";
+      body.appendChild(p);
+      return;
+    }
+    var table = document.createElement("table");
+    table.className = "audit";
+    var head = table.createTHead().insertRow();
+    ["When", "Caller", "Role", "Op", "Job", "Result"].forEach(function (h) {
+      var th = document.createElement("th");
+      th.textContent = h;
+      head.appendChild(th);
+    });
+    var tbody = table.createTBody();
+    entries.forEach(function (e) {
+      var tr = tbody.insertRow();
+      var at = new Date(e.at);
+      tr.appendChild(cell("at", isNaN(at) ? e.at : at.toLocaleString()));
+      tr.appendChild(cell("caller", e.caller || "—"));
+      tr.appendChild(cell("role", e.role || "—"));
+      var opTd = document.createElement("td");
+      var opSpan = document.createElement("span");
+      opSpan.className = "op";
+      opSpan.textContent = e.op || "—";
+      opTd.appendChild(opSpan);
+      if (e.error) {
+        var err = document.createElement("span");
+        err.className = "err";
+        err.textContent = e.error;
+        opTd.appendChild(err);
+      }
+      tr.appendChild(opTd);
+      tr.appendChild(cell("job", e.job || "—"));
+      tr.appendChild(cell(e.ok ? "ok" : "bad", e.ok ? "ok" : "refused"));
+    });
+    body.appendChild(table);
+  }
+
+  fetch("/api/jobops/audit")
+    .then(function (res) {
+      if (!res.ok) { throw new Error("HTTP " + res.status); }
+      return res.json();
+    })
+    .then(function (data) {
+      var entries = data.entries || [];
+      status.textContent = entries.length
+        ? entries.length + " of the last 100 attempted operations — " + data.path
+        : "The audit log is empty — " + data.path;
+      render(entries);
+    })
+    .catch(function (err) {
+      status.textContent = "Could not read the audit log: " + err.message;
+      body.textContent = "";
+    });
 })();
 </script>
 </body>

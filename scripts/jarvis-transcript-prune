@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+#
+# jarvis-transcript-prune — delete old transcript files from the JDB store
+#
+# Deletes .jsonl and .jsonl.zst files older than TRANSCRIPT_KEEP_DAYS (default
+# 30) from /var/lib/jarvis/transcripts/ (override with JARVIS_TRANSCRIPT_DIR).
+# Exits 0 when the directory does not exist. Never follows symlinks, never
+# touches anything outside the target directory.
+#
+set -euo pipefail
+
+DIR=${JARVIS_TRANSCRIPT_DIR:-/var/lib/jarvis/transcripts}
+DAYS=${TRANSCRIPT_KEEP_DAYS:-30}
+
+# Treat empty as unset
+[ -z "$DAYS" ] && DAYS=30
+
+if [ ! -d "$DIR" ]; then
+  echo "transcript dir does not exist: $DIR"
+  exit 0
+fi
+
+log() {
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"
+}
+
+# find files older than $DAYS days, print each path and delete it
+# -print before -delete so the log shows what is being removed
+deleted_count=0
+
+while IFS= read -r file; do
+  log "deleting old transcript: $file"
+  rm -f "$file"
+  deleted_count=$((deleted_count + 1))
+done < <(find "$DIR" -type f \( -name '*.jsonl.zst' -o -name '*.jsonl' \) -mtime +"$DAYS" -print)
+
+if [ $deleted_count -eq 0 ]; then
+  log "no old transcripts to prune (keep days=$DAYS)"
+else
+  log "pruned $deleted_count old transcript(s) (keep days=$DAYS)"
+fi
+
+exit 0

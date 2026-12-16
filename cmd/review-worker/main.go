@@ -92,9 +92,13 @@ func main() {
 	}
 	// Defaults run the real commands; tests substitute fakes.
 	w.Load = reviewstate.Load
+	w.Save = reviewstate.Save
 	w.Worktree = w.makeWorktree
 	w.Gate = w.defaultGate
 	w.Claude = w.runClaude
+	w.Git = w.runGit
+	w.Post = w.postReview
+	w.PostPlane = w.postPlaneSummary
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

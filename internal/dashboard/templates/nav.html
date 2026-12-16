@@ -1,5 +1,5 @@
 {{- /* Shared top navigation strip, included at the top of <body> on every
-     full page (index, kanban, kafka, logs, benchmarks, map, secrets, users,
+     full page (index, resources, kanban, logs, benchmarks, map, secrets, users,
      improvements, notes, notesfile, errors, job log). One nav, same links
      everywhere, so every page is one click from every other; the active link is marked by the small
      script below (exact path match — detail pages keep no active link).
@@ -24,22 +24,28 @@
   }
   .sitenav a:hover { color: #c9d1d9; background: #1c2129; }
   .sitenav a.sitenav-active { color: #58a6ff; background: #1c2129; }
+  /* Phones: bigger tap targets (~40px) — the 3px vertical padding above is
+     fine with a mouse, too small for a thumb (Nathan reads the dashboard
+     from his phone). The strip wraps, so the extra height costs no width. */
+  @media (max-width: 640px) {
+    .sitenav a { padding: 10px 12px; font-size: 0.88rem; }
+  }
 </style>
 <nav class="sitenav" aria-label="Dashboard sections">
   <a class="sitenav-brand" href="/">JARVIS</a>
   <a href="/">Queue</a>
+  <a href="/resources">Resources</a>
   <a href="/kanban">Kanban</a>
   <a href="/logs">Logs</a>
   <a href="/benchmarks">Benchmarks</a>
   <a href="/map">Map</a>
-  <a href="http://111.1.2.27:3000" target="_blank" rel="noopener">Grafana</a>
+  <a href="{{metricsURL}}" target="_blank" rel="noopener" title="Grafana — GPU / CPU / memory / model metrics (opens in a new tab)">Metrics</a>
   <a href="/secrets">Secrets</a>
   <a href="/users">Users</a>
   <a href="/improvements">Improvements</a>
   <a href="/notes">Notes</a>
   <a href="/errors">Errors</a>
   <a href="/failed">Failed</a>
-  <a href="/kafka">Kafka</a>
   <a href="/settings">Settings</a>
 </nav>
 <script>
