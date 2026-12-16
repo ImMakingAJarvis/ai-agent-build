@@ -75,6 +75,13 @@ type Runner struct {
 	// files a report; an error-fix job resolves its waiters). It runs
 	// after the status is stored, so it may park the job again.
 	OnEnd func(j Job, out string)
+	// Events, if set, publishes the round's lifecycle events on the
+	// events exchange: agent.<job>.started when a round begins and
+	// agent.<job>.<done|failed|yielded> when it settles (plg-8). nil
+	// (the zero value) publishes nothing — wire it with
+	// ConnEvents(conn) in the caller. A publish error is logged and
+	// otherwise ignored: an event never fails a round.
+	Events func(ctx context.Context, e queue.Event) error
 	// Brief returns the stage-3 rules for a driver. The default reads
 	// $JARVIS_CONF/stage3-<driver>.txt.
 	Brief func(driver string) string
@@ -93,12 +100,28 @@ type Runner struct {
 	// Default: peeks it with `jarvis-mq inbox`. Return "" to omit it
 	// (empty inbox or tool missing — mail is durable, nothing is lost).
 	Mailbox func(driver string) string
+	// BoardBrief returns the message-board brief for the round prompt,
+	// injected directly after the MAILBOX section (plg-20): what the board
+	// (plugin message-board) holds that the round should see at start.
+	// Default: runs `jarvis-mq board brief` under the same 15 s timeout as
+	// the mailbox peek. Return "" to omit it — the plugin off, an empty
+	// board, a missing tool, an error or a timeout all yield no brief and
+	// the round proceeds without it.
+	BoardBrief func() string
 	// Tee, if set, also receives the agent's raw round output live.
 	// The entry points (jarvis-jobs run / run -auto, behind the agent-run
 	// and agent-cloud units) deliberately leave it nil so the stream stays
 	// out of the service log; the durable copies are transcript.txt and
 	// the live stream below.
 	Tee io.Writer
+	// SetTranscriptRef, if set, is called at the round end with the path of
+	// the round's compressed transcript sidecar — the raw event stream of
+	// <transcript-dir>/<job>-<round>.jsonl, zstd-compressed to .zst (see
+	// internal/runner and jobs.transcript_ref, migration 0002). The
+	// jarvis-jobs CLI wires it to the jobdb store when the pg backend is
+	// on. Transcript failures are logged inside the sidecar and never fail
+	// the round; when unset or failed, jobs.transcript_ref stays NULL.
+	SetTranscriptRef func(jobID, ref string)
 	// SignalFile, if non-empty, is polled during job execution. When it
 	// appears (written by the Discord watcher on an incoming user message),
 	// the running command is cancelled and the job is paused so the agent
@@ -193,6 +216,13 @@ func readRestartSignal(path string) string {
 	return strings.TrimSpace(string(b))
 }
 
+// sidecarLogf is the logf the transcript sidecar (internal/runner) logs
+// through: every transcript failure carries the agentjob prefix like the
+// rest of the round's log lines.
+func sidecarLogf(format string, args ...any) {
+	log.Printf("agentjob: "+format, args...)
+}
+
 // ErrTimeBudget prefixes the error of a round killed at its time budget.
 const ErrTimeBudget = "time budget used up"
 
@@ -271,7 +301,7 @@ func igpuContextTokens() string {
 	if v := os.Getenv("IGPU_CONTEXT_TOKENS"); v != "" {
 		return v
 	}
-	return "32768"
+	return "65536"
 }
 
 func defaultCommand(driver, prompt, effort string) *exec.Cmd {
@@ -317,16 +347,9 @@ func defaultCommand(driver, prompt, effort string) *exec.Cmd {
 			"ENGINE_URL="+igpuURL(),
 			"LOCAL_MODEL="+ModelFor("igpu"),
 			"LOCAL_CONTEXT_TOKENS="+igpuContextTokens(),
-			"CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384",
-			// The repo + global CLAUDE.md files cost ~13K tokens of the
-			// 32K iGPU window; with them, the round prompt (brief +
-			// snapshot + caps + job) plus the conversation overflowed the
-			// 3B's context — "Prompt is too long" in ~2 s (job
-			// chat-1795017563-20e9, 2026-11-19; MoE 128K suite stall).
-			// The stage3-igpu brief is self-contained and carries the
-			// standing rules the CLAUDE.md files would have provided, so
-			// iGPU rounds run without them.
-			"CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
+			// 8K of output leaves room for the CLAUDE.md files (~11K),
+			// which iGPU rounds load like any other round.
+			"CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192",
 		)
 	}
 	if canon == queue.EffortOff {
@@ -505,6 +528,69 @@ func (r *Runner) mailboxSection(driver string) string {
 	return b.String()
 }
 
+// boardBriefTimeout bounds the `jarvis-mq board brief` call — the same 15 s
+// as the mailbox peek (defaultMailbox): a slow or wedged board must never
+// stall round start. Overridable in tests.
+var boardBriefTimeout = 15 * time.Second
+
+// boardBriefBin overrides the jarvis-mq binary defaultBoardBrief runs
+// (tests); empty means the normal resolution.
+var boardBriefBin string
+
+// defaultBoardBrief fetches the message-board brief (plg-20) by running
+// `jarvis-mq board brief`. The CLI prints nothing when the message-board
+// plugin is off, so an idle board is prompt-identical to before. A timeout
+// yields no brief (the round proceeds), any other error is logged once and
+// the round continues without the brief — the board is a nicety, never a
+// blocker.
+func defaultBoardBrief() string {
+	bin := boardBriefBin
+	if bin == "" {
+		bin = "/usr/local/bin/jarvis-mq"
+		if _, err := os.Stat(bin); err != nil {
+			bin = "jarvis-mq"
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), boardBriefTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "board", "brief").CombinedOutput()
+	s := strings.TrimSpace(string(out))
+	if ctx.Err() == context.DeadlineExceeded {
+		log.Printf("agentjob: board brief timed out after %s — round proceeds without it", boardBriefTimeout)
+		return ""
+	}
+	if err != nil {
+		// A tool that is not installed stays quiet (same convention as the
+		// mailbox peek); anything else is logged once, the round continues.
+		if !errors.Is(err, exec.ErrNotFound) {
+			log.Printf("agentjob: board brief failed: %v", err)
+		}
+		return ""
+	}
+	return s
+}
+
+func (r *Runner) boardBrief() string {
+	if r.BoardBrief != nil {
+		return r.BoardBrief()
+	}
+	return defaultBoardBrief()
+}
+
+// boardBriefSection renders the round prompt's board block (plg-20),
+// placed directly after the MAILBOX section. Empty brief — plugin off, no
+// posts, error, or timeout — → no section; jobs already running when the
+// brief is added keep working, the section is simply absent for them.
+func (r *Runner) boardBriefSection() string {
+	brief := r.boardBrief()
+	if brief == "" {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nBOARD — message board brief (jarvis-mq board brief; plugin: message-board):\n%s\n", brief)
+	return b.String()
+}
+
 // continuationBlock renders the resume context for a woken round (plan
 // §3.5, EVB-16): the job's continuation.md — what it was doing, what is in
 // flight, the exact next step, written by the yielding round — plus the
@@ -582,6 +668,9 @@ func (r *Runner) continuationBlock(j Job) string {
 // docs/archive/e2e-event-flow-gate-2026-11-12.md).
 const capsCostModel = "Cost model: submitting a capability that is \"needs brain out\" costs ~2 min of swap (the window bracket, shared); batch requests — if you will need several such capabilities, submit them all before yielding (one window, one wake). Capabilities that \"run alongside you\" cost no window; prefer a cpu/igpu placement when it is good enough."
 
+// askOwnerNote tells a round how to get an answer it cannot do without.
+const askOwnerNote = "\n\nIf you cannot go on without the owner's answer, run `jarvis-jobs ask $JARVIS_JOB_ID \"<one clear question>\" --done \"<what you finished>\"` and end the round: the job waits, the owner is told, and the next round gets the answer. Do not use jarvis-discord ask or a task comment for that.\n"
+
 // Prompt is the stage-3 rules, the machine snapshot, the capability
 // catalog (the event toolbox), the driver's waiting mailbox mail (the
 // mailbox drain step, plan §3.8), and the job text (plus any typed note).
@@ -605,6 +694,12 @@ func (r *Runner) Prompt(j Job, driver, note string) string {
 	// question, an fyi. Omitted when the inbox is empty, so an idle round is
 	// prompt-identical to before.
 	b.WriteString(r.mailboxSection(driver))
+	// The message-board brief (plg-20), directly after MAILBOX: the board's
+	// latest at round start. Omitted when the plugin is off, the board is
+	// empty, or the fetch errors or times out — round start never waits on
+	// the board, and jobs already running when this lands simply never see
+	// the section.
+	b.WriteString(r.boardBriefSection())
 	fmt.Fprintf(&b, "\n=== YOUR JOB THIS ROUND: %s — %s ===\n", j.ID, j.Title)
 	if j.Branch != "" {
 		fmt.Fprintf(&b, "Branch: %s\n", j.Branch)
@@ -620,6 +715,10 @@ func (r *Runner) Prompt(j Job, driver, note string) string {
 	}
 	b.WriteString(j.Instructions)
 	b.WriteString(r.acceptancePromptBlock(j))
+	if r.Store != nil {
+		b.WriteString(r.Store.answersBlock(j.ID))
+	}
+	b.WriteString(askOwnerNote)
 	if note != "" {
 		fmt.Fprintf(&b, "\n\nInstructions from me for this round (they take priority): %s\n", note)
 	}
@@ -920,6 +1019,10 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		treeDir = dir
 	}
 
+	// agent.<job>.started (plg-8): the round is claimed, its slot and tree
+	// are in hand, and the agent command is about to run.
+	r.publishAgentEvent(j, "started", treeDir)
+
 	var rec *queue.JobRecord
 	if r.History != nil {
 		rec = r.History.Start(queue.Message{ID: id, Type: queue.KindAgent, Source: "agent-run"}, j.Model, driver == "local", queue.BackgroundQueue)
@@ -990,6 +1093,13 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		defer tf.Close()
 		w = io.MultiWriter(w, tf)
 	}
+	// Transcript sidecar (runner-transcript-ref): the raw event stream also
+	// goes to <transcript-dir>/<job>-<round>.jsonl; at the round end it is
+	// zstd-compressed and the .zst path is handed to SetTranscriptRef
+	// (jobs.transcript_ref). The sidecar's Write never errors, so a dead
+	// transcript directory can never break this chain or fail the round.
+	sidecar := jobrunner.StartSidecar(id, round, sidecarLogf)
+	w = io.MultiWriter(w, sidecar)
 	// Live stream: publish each output line to the job's Redis stream so
 	// the dashboard can show the worker's thoughts and progress as they
 	// happen. The transcript file above stays the durable copy; a missing
@@ -1041,6 +1151,12 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		runErr = fmt.Errorf("%s: %d min", ErrTimeBudget, j.MaxMinutes)
 	}
 	out := buf.String()
+	// Round end: compress the sidecar and record its path. Best-effort by
+	// contract — Finish returns "" when anything failed (logged inside),
+	// and jobs.transcript_ref simply stays NULL for this round.
+	if ref := sidecar.Finish(); ref != "" && r.SetTranscriptRef != nil {
+		r.SetTranscriptRef(id, ref)
+	}
 	// A !fixnow preemption cut this round off: save what it was working on
 	// (fixnow.go) so the job's re-run picks up where it stopped instead of
 	// starting cold. A plain !restart is a deliberate fresh start and saves
@@ -1097,6 +1213,10 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	j.StartedAt = time.Now().UTC().Format(time.RFC3339)
 	r.Store.SetStatus(id, j.State)
 
+	// agent.<job>.started (plg-8): the executor runs as code, but the round
+	// is a round — subscribers see the same started/terminal pair.
+	r.publishAgentEvent(j, "started", "")
+
 	// Sample GPU power for the whole run (nil disables it).
 	var stopPower func() float64
 	if r.Power != nil {
@@ -1139,6 +1259,11 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 		defer tf.Close()
 		w = io.MultiWriter(w, tf)
 	}
+	// Transcript sidecar (runner-transcript-ref), same as Run: the photo
+	// executor's raw output lands in <job>-<round>.jsonl too, compressed at
+	// the round end. Never fails the round.
+	sidecar := jobrunner.StartSidecar(id, j.State.Round, sidecarLogf)
+	w = io.MultiWriter(w, sidecar)
 	// Live stream: publish each output line to the job's Redis stream so
 	// the dashboard can show the executor's progress as it happens.
 	if addr := StreamAddr(); addr != "off" && addr != "none" {
@@ -1162,6 +1287,11 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	runErr := cmd.Wait()
 	if ctx.Err() != nil && runErr == nil {
 		runErr = ctx.Err()
+	}
+	// Round end: compress the sidecar and record its path (best-effort —
+	// a failed transcript only leaves jobs.transcript_ref NULL).
+	if ref := sidecar.Finish(); ref != "" && r.SetTranscriptRef != nil {
+		r.SetTranscriptRef(id, ref)
 	}
 	var wh float64
 	if stopPower != nil {
@@ -1238,6 +1368,73 @@ func (r *Runner) signalWatcher(id string, cmd *exec.Cmd) {
 			return
 		}
 		time.Sleep(time.Second)
+	}
+}
+
+// eventTimeout bounds one lifecycle publish. A confirmed publish waits for
+// the broker's ack; a broker that never answers must not hold a round up
+// (plg-8: 5 s).
+const eventTimeout = 5 * time.Second
+
+// agentEventState maps the status a round settles on to the state segment
+// of the agent.<job>.<state> event. "" means no event: a round that ends
+// paused, parked or back in the queue settled nothing.
+func agentEventState(status string) string {
+	switch status {
+	case Done:
+		return "done"
+	case Failed:
+		return "failed"
+	case Waiting:
+		// The round yielded: it parks on its own corrs and resumes later.
+		return "yielded"
+	}
+	return ""
+}
+
+// ConnEvents adapts a broker connection to Runner.Events — the confirmed
+// publish (persistent, awaits the broker's ack) of one event. nil stays
+// nil, so an unwired runner publishes nothing.
+func ConnEvents(conn *queue.Conn) func(context.Context, queue.Event) error {
+	if conn == nil {
+		return nil
+	}
+	return conn.PublishEventConfirmed
+}
+
+// agentEventData is the event payload: the real job id plus where the
+// round ran. Empty fields are left out.
+func agentEventData(j Job, treeDir string) map[string]any {
+	m := map[string]any{"job_id": j.ID}
+	for k, v := range map[string]string{
+		"driver":   j.RanWith,
+		"model":    j.Model,
+		"epic":     j.Epic,
+		"branch":   j.Branch,
+		"worktree": treeDir,
+	} {
+		if v != "" {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+// publishAgentEvent publishes one agent.<job>.<state> event for job j.
+// The routing key's job segment is the id with "." replaced by "_" — a
+// topic segment cannot carry a dot — while JobID and the payload keep the
+// real id. A publish error logs exactly one line and stops there: an event
+// is never worth failing a round over.
+func (r *Runner) publishAgentEvent(j Job, state, treeDir string) {
+	if r.Events == nil || state == "" {
+		return
+	}
+	e := queue.AgentEvent(j.ID, state, agentEventData(j, treeDir))
+	e.Subject = strings.ReplaceAll(j.ID, ".", "_")
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	if err := r.Events(ctx, e); err != nil {
+		log.Printf("agentjob: %s: publish %s: %v", j.ID, e.RoutingKey(), err)
 	}
 }
 
@@ -1416,6 +1613,10 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	if err := r.Store.SetStatus(id, j.State); err != nil {
 		return j, err
 	}
+	// agent.<job>.<done|failed|yielded> (plg-8), next to the error-queue
+	// hook below: the status the round settled on, published before OnEnd
+	// can park the job again.
+	r.publishAgentEvent(j, agentEventState(j.Status), treeDir)
 	// Terminal statuses release the per-job worktree (J5): notes the round
 	// wrote inside the tree are copied back to the live checkout first, then
 	// the tree goes. Waiting/Paused/Parked/Ready keep it — the job may come

@@ -26,7 +26,7 @@ agent-local                    # interactive
 
 ## The igpu driver (rounds on the small iGPU model)
 
-`agent-run` can run a stage-3 round on the 3B helper on the Ryzen iGPU
+`agent-run` can run a stage-3 round on the 4B helper on the Ryzen iGPU
 (container `jarvis-engine-igpu`, port 11435, see docs/igpu-model-handler.md)
 instead of the Strata brain or the API. Pick **"IGPU model"** in the round
 checkpoint, or run a job directly:
@@ -42,9 +42,9 @@ igpu round runs — that is expected.
 
 Mechanics: the driver runs the same `agent-local` path as the local
 driver, with `ENGINE_URL` pointed at `http://localhost:11435`,
-`LOCAL_MODEL=jarvis-igpu`, `LOCAL_CONTEXT_TOKENS=32768` (the engine's
-`--ctx-size`) and `CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384` (a single
-response must never overflow the 32K window). `agent-local` honours
+`LOCAL_MODEL=jarvis-igpu`, `LOCAL_CONTEXT_TOKENS=65536` (the engine's
+`--ctx-size`) and `CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192` (a single
+response must never crowd the 64K window). `agent-local` honours
 pre-set values over `~/.config/jarvis/local.env`. Overrides:
 `IGPU_MODEL` (model name), `IGPU_URL` (engine URL — e.g. to point at a
 bigger deep-helper engine later), `IGPU_CONTEXT_TOKENS` (keep in sync

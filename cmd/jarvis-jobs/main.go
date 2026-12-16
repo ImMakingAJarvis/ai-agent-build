@@ -36,12 +36,13 @@
 //	jarvis-jobs stop <id>            stop a running job: kill the round
 //	                               and park the job out of the queue — the
 //	                               loop skips to the next work
-//	jarvis-jobs skip <id> | requeue [-driver local|igpu|sonnet|opus|superagent]
+//	jarvis-jobs skip <id> [reason...] | requeue [-driver local|igpu|sonnet|opus|superagent]
 //	                   [-class fix|build|background] [-priority N] <id> | show <id>
 //	jarvis-jobs mark-running <id>    stand-in round: put a ready job straight
 //	                                  into running without launching a round
 //	                                  (so a script can yield it — the Phase 2
 //	                                  wait/wake gate); refuses any other state
+//	jarvis-jobs ask <id> "question" [--done TEXT]
 //	jarvis-jobs yield <id> --wait-on corr[,corr...] --note TEXT
 //	                   [--in-flight TEXT] [--next TEXT] [--results TEXT]
 //	                   [--gotchas TEXT] [--wait-until 2h|RFC3339]
@@ -108,6 +109,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/errq"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobops"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/kanban"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/nobrakes"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
@@ -123,7 +125,7 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
+		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db claim-as|mcp-token")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	// The store is opened lazily and never created by a subcommand: only
@@ -138,6 +140,12 @@ func main() {
 			die("%v", err)
 		}
 		return s
+	}
+	if cmd == "db" {
+		// The db subcommands talk to PostgreSQL only. They are dispatched
+		// before the file store is opened: a store that will not open must
+		// not hide the command that looks after the database.
+		os.Exit(dbCmd(args))
 	}
 	switch cmd {
 	case "init":
@@ -239,10 +247,7 @@ func main() {
 		}
 	case "skip":
 		store := openStore()
-		if len(args) != 1 {
-			die("skip <id>")
-		}
-		if err := store.SetStatus(args[0], agentjob.State{Status: agentjob.Skipped}); err != nil {
+		if err := cmdSkip(store, args); err != nil {
 			die("%v", err)
 		}
 	case "requeue":
@@ -253,6 +258,15 @@ func main() {
 	case "mark-running":
 		store := openStore()
 		if err := cmdMarkRunning(store, args); err != nil {
+			die("%v", err)
+		}
+	case "drain-node":
+		store := openStore()
+		if err := cmdDrainNode(store, args); err != nil {
+			die("%v", err)
+		}
+	case "ask":
+		if err := cmdAsk(openStore(), args); err != nil {
 			die("%v", err)
 		}
 	case "yield":
@@ -362,14 +376,9 @@ func main() {
 		}
 		fmt.Printf("tagged %s: %s\n", args[0], args[1])
 	case "finish":
-		store := openStore()
-		if len(args) != 2 {
-			die("finish <id> <exit-code>")
+		if err := cmdFinish(openStore(), args); err != nil {
+			die("%v", err)
 		}
-		var code int
-		fmt.Sscan(args[1], &code)
-		j, _ := runner(store).Finish(args[0], code, "")
-		fmt.Printf("==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
 	case "nightly":
 		store := openStore()
 		if err := cmdNightly(store); err != nil {
@@ -431,6 +440,10 @@ func main() {
 	case "restart":
 		store := openStore()
 		if err := cmdRestart(store, args); err != nil {
+			die("%v", err)
+		}
+	case "mcp-token":
+		if err := cmdMCPToken(args); err != nil {
 			die("%v", err)
 		}
 	default:
@@ -976,6 +989,37 @@ func brainSlotPool() brainlease.PoolState {
 	return c.Pool(ctx)
 }
 
+// cmdFinish settles a round that ran OUTSIDE Runner.Run — the resume path
+// after a reboot, where no runner process is left to record the outcome.
+//
+//	jarvis-jobs finish <id> <exit-code>     # 0 = done, non-zero = failed
+//
+// A round that is still live holds the job's round lock, and finishing it
+// from inside is refused. Finish would settle the job early, fire the error
+// queue on a round that has not ended, and release the job's worktree out
+// from under the live round — every command the round runs afterwards lands
+// in a deleted directory. The runner settles a live round itself when the
+// round ends, so the refusal costs the caller nothing.
+//
+// 2026-12-15, job plan-jobs-db-plan-part1-1797287312-t61: the round found
+// its dependencies unmerged, its `yield` failed (no --wait-on), and it ran
+// `jarvis-jobs finish <id> 1` on itself. The job went failed, the error
+// queue spawned a fix job for it, and the worktree was deleted while the
+// round was still in it.
+func cmdFinish(store *agentjob.Store, args []string) error {
+	if len(args) != 2 {
+		return fmt.Errorf("usage: finish <id> <exit-code>")
+	}
+	var code int
+	fmt.Sscan(args[1], &code)
+	if store.RoundLocked(args[0]) {
+		return fmt.Errorf("finish %s: a round is live on this job — the runner settles it when the round ends, so do not finish your own job from inside it", args[0])
+	}
+	j, _ := runner(store).Finish(args[0], code, "")
+	fmt.Printf("==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
+	return nil
+}
+
 func runner(store *agentjob.Store) *agentjob.Runner { return runnerFor(store, "", 0, "", "") }
 
 // runnerFor is runner for one dispatch lane: the cloud lane polls its own
@@ -988,11 +1032,18 @@ func runnerFor(store *agentjob.Store, lane string, worker int, spec, reason stri
 	if err != nil {
 		die("history: %v", err)
 	}
+	// Runs ledger (pgq-11): dual/db modes mirror every round's lifecycle
+	// into job_runs; files mode keeps the sink nil (jsonl only).
+	if sink := agentjob.RunSinkFor(store); sink != nil {
+		h.SetRunSink(sink)
+	}
 	r := &agentjob.Runner{Store: store, History: h, Lane: lane, Worker: worker,
 		DriverSpec: spec, DriverReason: reason, Leases: &brainlease.Client{}}
 	// Error queue (eq-3): a failed round files a report and waits for its
 	// fix; a finished error-fix job wakes its waiters.
-	r.OnEnd = errq.NewReporter(store).JobEnded
+	errqReporter := errq.NewReporter(store).JobEnded
+	// Agent lifecycle events (plg-8): publish agent.<job>.<state> on round end.
+	r.OnEnd = withAgentEventPublisher(errqReporter, r)
 	// Per-job worktrees (shared mainline J5, docs/shared-mainline-workers.md):
 	// rounds run in /var/lib/jarvis/trees/<slug>/<job-id> instead of the live
 	// checkout. JARVIS_NO_TREES=1 in an agent-run drop-in is the kill switch.
@@ -1015,7 +1066,72 @@ func runnerFor(store *agentjob.Store, lane string, worker int, spec, reason stri
 		s.Start()
 		return s.Stop
 	}
+	// jobs.transcript_ref via jobdb (runner-transcript-ref): nil unless the
+	// pg backend is on; the sidecar write/compress failures are logged in
+	// internal/runner and never fail a round (transcript.go).
+	r.SetTranscriptRef = transcriptRefSetter()
 	return r
+}
+
+// withAgentEventPublisher wraps an OnEnd handler to also publish agent.<job>.<state>
+// events (plg-8). The event is published with broker confirmation (5s timeout);
+// on any error, it logs one line and carries on — a round never fails because of
+// an event.
+func withAgentEventPublisher(onEnd func(agentjob.Job, string), r *agentjob.Runner) func(agentjob.Job, string) {
+	return func(j agentjob.Job, out string) {
+		// Publish the event (best-effort, never fails the job).
+		publishAgentEvent(j, r)
+		// Call the original handler (error queue reporter).
+		if onEnd != nil {
+			onEnd(j, out)
+		}
+	}
+}
+
+// publishAgentEvent publishes an agent.<job>.<state> event for a finished job.
+// The subject is the job id with '.' replaced by '_' (routing-key segment).
+// JobID and Data carry the real id, plus driver, model, epic, branch and worktree.
+func publishAgentEvent(j agentjob.Job, r *agentjob.Runner) {
+	// Determine the state from the job status.
+	state := "done"
+	if j.Status == agentjob.Failed {
+		state = "failed"
+	}
+	// Subject is the job id with dots replaced by underscores (routing-key segment).
+	subject := strings.ReplaceAll(j.ID, ".", "_")
+	// Build the event data with driver, model, epic, branch and worktree.
+	data := map[string]any{
+		"job_id": j.ID,
+		"driver": j.Spec.Driver,
+		"model":  j.State.Model,
+		"epic":   j.Spec.Epic,
+		"branch": j.Spec.Branch,
+	}
+	// Add the worktree path if trees are enabled.
+	if r.TreeSlug != "" && os.Getenv("JARVIS_NO_TREES") == "" {
+		worktreePath := filepath.Join("/var/lib/jarvis/trees", r.TreeSlug, j.ID)
+		if fi, err := os.Stat(worktreePath); err == nil && fi.IsDir() {
+			data["worktree"] = worktreePath
+		}
+	}
+	// Build the event with the real job id (for JobID), then override Subject
+	// with the sanitized version (dots -> underscores) for the routing key.
+	event := queue.AgentEvent(j.ID, state, data)
+	event.Subject = subject
+	// Conn.PublishEventConfirmed does not stamp a source (only
+	// EventPublisher.Publish does); name the emitter explicitly.
+	event.Source = "jarvis-jobs"
+	conn, err := queue.NewConn()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs: event publish: connect: %v (job %s, state %s)\n", err, j.ID, state)
+		return
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := conn.PublishEventConfirmed(ctx, event); err != nil {
+		fmt.Fprintf(os.Stderr, "jarvis-jobs: event publish: %v (job %s, state %s)\n", err, j.ID, state)
+	}
 }
 
 // confDir returns JARVIS_CONF, defaulting to ~/.config/jarvis — the same
@@ -1529,6 +1645,25 @@ func cmdRequeue(store *agentjob.Store, args []string) error {
 // signal watcher polls, then waits for the job to be parked. If the watcher
 // never acts (an old runner binary, or the round already ending), it parks
 // the job directly so the loop skips it either way.
+// cmdDrainNode is "jarvis-jobs drain-node <node>" (card pgq-14): every job
+// a worker on <node> still holds is requeued to ready (agentjob.Store.DrainNode,
+// event node_drained) and listed. Run it before handing a node back so its
+// half-claimed work is not stranded behind a dead lease.
+func cmdDrainNode(store *agentjob.Store, args []string) error {
+	if len(args) != 1 || args[0] == "" {
+		return fmt.Errorf("usage: jarvis-jobs drain-node <node>")
+	}
+	ids, err := store.DrainNode(args[0])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		fmt.Printf("drained: %s\n", id)
+	}
+	fmt.Printf("drained node %s: %d job(s) requeued\n", args[0], len(ids))
+	return nil
+}
+
 // loopdURL is loopd's API address (card ELR-114): $LOOPD_URL, or the
 // default http://127.0.0.1:9110 (the docker-compose publish).
 func loopdURL() string {
@@ -1858,4 +1993,71 @@ func defaultOwner() string {
 		return u
 	}
 	return agentjob.DefaultOwner
+}
+
+// cmdMCPToken manages MCP tokens: add, list, revoke.
+func cmdMCPToken(args []string) error {
+	if len(args) < 1 {
+		die("usage: jarvis-jobs mcp-token add <caller> <owner|agent|reader>|list|revoke <caller>")
+	}
+	subcmd := args[0]
+	args = args[1:]
+
+	tokenPath := jobops.DefaultTokenPath()
+
+	switch subcmd {
+	case "add":
+		if len(args) != 2 {
+			die("usage: jarvis-jobs mcp-token add <caller> <owner|agent|reader>")
+		}
+		caller := args[0]
+		roleStr := args[1]
+		var role jobops.Role
+		switch roleStr {
+		case "owner":
+			role = jobops.RoleOwner
+		case "agent":
+			role = jobops.RoleAgent
+		case "reader":
+			role = jobops.RoleReader
+		default:
+			die("bad role %q: must be owner, agent, or reader", roleStr)
+		}
+		token, err := jobops.AddToken(tokenPath, caller, role)
+		if err != nil {
+			return err
+		}
+		fmt.Println(token)
+		fmt.Println("store it now; it is not shown again")
+	case "list":
+		tokens, err := jobops.LoadTokens(tokenPath)
+		if err != nil {
+			return err
+		}
+		if len(tokens.Tokens) == 0 {
+			fmt.Println("no tokens")
+			return nil
+		}
+		fmt.Printf("%-20s %-10s %s\n", "CALLER", "ROLE", "CREATED")
+		for _, tok := range tokens.Tokens {
+			fmt.Printf("%-20s %-10s %s\n", tok.Caller, tok.Role, tok.Created)
+		}
+	case "revoke":
+		if len(args) != 1 {
+			die("usage: jarvis-jobs mcp-token revoke <caller>")
+		}
+		caller := args[0]
+		removed, err := jobops.RevokeToken(tokenPath, caller)
+		if err != nil {
+			return err
+		}
+		if removed == 0 {
+			fmt.Printf("no tokens for caller %q\n", caller)
+		} else {
+			fmt.Printf("revoked %d token(s) for %q\n", removed, caller)
+		}
+	default:
+		die("unknown mcp-token subcommand %q: must be add, list, or revoke", subcmd)
+	}
+	return nil
 }

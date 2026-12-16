@@ -44,109 +44,6 @@ services:
       # instead of booting a broker with an empty password.
       - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASS:?set RABBITMQ_PASS, or run scripts/jarvis-rabbit-env}
 
-  # ---------------- Kafka (RabbitMQ→Kafka shadow, plan phase 0) ----------------
-  # KRaft single node, no Zookeeper. bitnamilegacy/kafka:3.7 is the same
-  # bitnami/kafka:3.7 image — bitnami moved its Docker Hub org to
-  # "bitnamilegacy" in 2025 and the old name no longer resolves.
-  kafka:
-    image: bitnamilegacy/kafka:3.7
-    container_name: jarvis-kafka
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:9092:9092"
-    volumes:
-      - kafka_data:/bitnami/kafka
-    environment:
-      - KAFKA_CFG_NODE_ID=0
-      - KAFKA_CFG_PROCESS_ROLES=broker,controller
-      # Two client-facing listeners: clients follow the *advertised* host for
-      # partition leaders and group queries, so one name cannot serve both
-      # sides of the compose boundary. EXTERNAL advertises 127.0.0.1:9092 for
-      # host clients (jarvis-kq, go tests); PLAINTEXT advertises kafka:9093
-      # for in-container clients (kafka-exporter, kafka-init). CONTROLLER is
-      # the KRaft quorum port, never a client path.
-      - KAFKA_CFG_CONTROLLER_QUORUM_VOTERS=0@kafka:9094
-      - KAFKA_CFG_LISTENERS=PLAINTEXT://:9093,CONTROLLER://:9094,EXTERNAL://:9092
-      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9093,EXTERNAL://127.0.0.1:9092
-      - KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
-      - KAFKA_CFG_CONTROLLER_LISTENER_NAMES=CONTROLLER
-      - KAFKA_CFG_INTER_BROKER_LISTENER_NAME=PLAINTEXT
-      # docs/kafka-migration-plan.md §3.1
-      - KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE=true
-      - KAFKA_CFG_DELETE_TOPIC_ENABLE=true
-      - KAFKA_CFG_LOG_RETENTION_HOURS=168
-      - KAFKA_CFG_MIN_INSYNC_REPLICAS=1
-      - KAFKA_CFG_NUM_PARTITIONS=1
-      - KAFKA_HEAP_OPTS=-Xms1g -Xmx1g
-    healthcheck:
-      test: ["CMD", "/opt/bitnami/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "127.0.0.1:9092"]
-      interval: 10s
-      timeout: 10s
-      retries: 18
-      start_period: 30s
-  # One-shot: creates the static topic set (idempotent) after the broker is
-  # healthy. Re-runs on every `up` because restart is "no".
-  kafka-init:
-    image: bitnamilegacy/kafka:3.7
-    container_name: jarvis-kafka-init
-    restart: "no"
-    depends_on:
-      kafka:
-        condition: service_healthy
-    volumes:
-      - ./docker/kafka:/opt/jarvis-kafka-init:ro
-    entrypoint: ["/bin/bash", "/opt/jarvis-kafka-init/init-topics.sh"]
-  # In-repo exporter: the usual kafka-exporter images (danielmtaylor, dpkp,
-  # landoop) are unavailable on this box (Docker Hub pull denied), so
-  # cmd/kafka-exporter serves the same metric names on :9308.
-  kafka-exporter:
-    build:
-      context: .
-      dockerfile: docker/jarvis-go/Dockerfile
-      args: { BIN: cmd/kafka-exporter }
-    image: jarvis/kafka-exporter:local
-    container_name: jarvis-kafka-exporter
-    restart: unless-stopped
-    depends_on:
-      kafka:
-        condition: service_healthy
-    environment:
-      KAFKA_BROKERS: "kafka:9093"
-      LISTEN_ADDR: ":9308"
-      POLL_INTERVAL: 15s
-    ports:
-      - "127.0.0.1:9308:9308"
-
-  # Kafka shadow phase 1 (docs/kafka-migration-plan.md §5): the dual-write
-  # mirror. kq.mirror is bound "#" on the tasks and events exchanges — the
-  # exchange fan-out is the tap, no publisher changes. Every delivery is
-  # written to the same-named Kafka topic with header source=amqp and a
-  # per-queue watermark goes to kq.watermark (the rollback path, plan §7).
-  # The state file is bind-mounted so host-side `jarvis-kq parity` and the
-  # dashboard tile read the same accounting. A stuck mirror only holds
-  # kq.mirror: the live AMQP consumer path is upstream of the tap.
-  kshadow:
-    build:
-      context: .
-      dockerfile: docker/jarvis-go/Dockerfile
-      args: { BIN: cmd/kshadow }
-    image: jarvis/kshadow:local
-    container_name: jarvis-kshadow
-    restart: unless-stopped
-    depends_on:
-      rabbitmq:
-        condition: service_started
-      kafka:
-        condition: service_healthy
-    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
-    env_file:
-      - /home/agent/.config/jarvis/rabbitmq.env
-    environment:
-      KAFKA_BROKERS: "kafka:9093"
-      KSHADOW_STATE: /data/kshadow-state.json
-    volumes:
-      - /home/agent/.local/share/jarvis/kshadow:/data
-
   # Live job stream: the agent runner XADDs the agent's stream-json output
   # as it happens (internal/agentjob/stream.go); the dashboard tails it for
   # GET /jobs/{id} live views (internal/dashboard/live.go). It is also the
@@ -348,7 +245,8 @@ services:
       - /opt/jarvis-voicechat/hf:/root/.cache/huggingface
 
   # ---------------- the iGPU helper (port 11435) ---------------------------
-  # The small always-on model (Qwen2.5-3B Q4_K_M) on the Ryzen iGPU,
+  # The small always-on model (Qwen3.5-4B UD-Q4_K_XL; Qwen2.5-3B kept
+  # beside it as models/qwen2.5-3b.gguf) on the Ryzen iGPU,
   # Vulkan. Its own container and its own port: containers reach it by
   # name (jarvis-engine-igpu:11435 on the compose net), the host at
   # 127.0.0.1:11435. It stays up almost the whole time — photo swap
@@ -382,6 +280,7 @@ services:
       - "127.0.0.1:11435:11435"
     volumes:
       - /opt/jarvis-igpu:/opt/jarvis-igpu:ro
+      - ./models/qwen3.5-chat-template.jinja:/templates/qwen3.5-chat-template.jinja:ro
     devices:
       - /dev/dri
     # The iGPU is PCI 0000:0c:00.0 (card2 + renderD129); the 4090 is
@@ -393,13 +292,19 @@ services:
     # -dev Vulkan0: with only the iGPU's nodes visible the helper's iGPU is
     # device 0 (on the host it is Vulkan1, the NVIDIA card taking index 0).
     command:
-      [ "-m", "/opt/jarvis-igpu/models/jarvis-igpu.gguf",
+      [ "-m", "/opt/jarvis-igpu/models/qwen3.5-4b.gguf",
         "--host", "0.0.0.0",
         "--port", "11435",
         "-dev", "Vulkan0",
         "-ngl", "99",
-        "--ctx-size", "32768",
+        "--ctx-size", "65536",
         "--jinja",
+        # The GGUF's own template rejects the mid-conversation system
+        # messages Claude Code sends; this copy renders them.
+        "--chat-template-file", "/templates/qwen3.5-chat-template.jinja",
+        # Qwen3.5 thinks before every reply unless told not to; a fallback
+        # reply must be fast. Models without the switch ignore it.
+        "--chat-template-kwargs", "{\"enable_thinking\":false}",
         "--metrics",
         "--log-disable" ]
 
@@ -431,6 +336,8 @@ services:
     volumes:
       - /opt/jarvis-art:/opt/jarvis-art
       - /var/lib/jarvis/art:/var/lib/jarvis/art
+      # Model storage (the 2 TB drive): Ideogram 4.6 Dev fp8 lives here.
+      - /mnt/data2t/models:/mnt/data2t/models:ro
 
   # ---------------- t2i model benchmark (port 8121) ---------------------
   # Bench harness for picking the next art model: candidate t2i models
@@ -533,6 +440,8 @@ services:
       # Photo generation for the !photo Discord command.
       ART_URL: http://art:8120
       ART_GALLERY_URL: http://111.1.2.27:8120
+      # Linked from a job's NEEDS-REPLY message.
+      DASHBOARD_URL: http://111.1.2.27:8080
       # While the worker is deep in a job the brain is saturated, so
       # classify/chat LLM calls route to the iGPU helper engine (its own
       # container, its own port). The worker-busy signal is the job
@@ -785,9 +694,10 @@ services:
       # Measured-VRAM overlay (EVB-28): resourced is a host systemd
       # service, reached through host-gateway.
       RESOURCED_URL: http://host.docker.internal:9104
-      # Kafka shadow tile (GET /html/kafka-shadow): parity report over
-      # kshadow's state file + the management API + a Kafka scan.
-      KAFKA_BROKERS: kafka:9093
+      # GPU history sparkline (uix-10, GET /api/resources/history): the
+      # metrics store on the compose network.
+      PROMETHEUS_URL: http://prometheus:9090
+      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
       # Live job streams (see the redis service above); unset means the
       # dashboard falls back to tailing transcript files.
       JARVIS_REDIS: redis://redis:6379
@@ -795,6 +705,11 @@ services:
       # the address links in notifications are built from.
       NOTES_DIR: /home/agent/ai-agent-build/notes
       JARVIS_DASHBOARD_URL: http://111.1.2.27:8080
+      # The plugin host (plg-5): GET /api/plugins proxies its /plugins
+      # manifest list and PUT /api/settings/plugins/{id} validates against
+      # it. Until the plugind service lands, the address does not resolve
+      # and both answer 502 — the settings page shows its banner.
+      PLUGIND_URL: http://plugind:9120
       # MCP token file (jobops.TokensPath): read-only bind mount below.
       JOBOPS_TOKENS: /home/agent/.config/jarvis/mcp-tokens.json
     volumes:
@@ -913,6 +828,18 @@ services:
       # source file and :ro mechanism as the loopd service's own mount
       # (card m5-5l).
       - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/secrets/loopd-token:ro
+
+  # ---------------- kokoro-tts (Home Assistant voice, CPU only, :10210) -----
+  # Neural TTS for Home Assistant over the Wyoming protocol. No GPU is
+  # reserved or visible to it, so it takes no VRAM from the brain.
+  kokoro-tts:
+    image: nordwestt/kokoro-wyoming:1.1.0
+    container_name: jarvis-kokoro-tts
+    restart: unless-stopped
+    cpus: 4
+    mem_limit: 4g
+    ports:
+      - "10210:10210"
 
   # ---------------- livekit (LiveKit server for the voice agent, :7880) -----
   # Card livekit-3 of the LiveKit voice plan. Keys are NOT in
@@ -1203,7 +1130,9 @@ services:
     # mirror's worktrees dir) for git to work in them.
     read_only: true
     tmpfs:
-      - /tmp
+      # exec: Docker mounts a tmpfs noexec, and `go test` runs the binary
+      # it builds under /tmp.
+      - /tmp:exec
     volumes:
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
       - /var/lib/jarvis/workspaces:/var/lib/jarvis/workspaces
@@ -1316,10 +1245,13 @@ services:
   # ---------------- sched-tick (cron publisher for the cadence queues) ----
   # Publishes a sched.<cadence>.tick event to the events exchange each time a
   # cadence boundary is crossed (hourly / daily / weekly / monthly), which
-  # routes to the durable sched.<cadence> queue (docs/scheduled-work.md). Any
-  # service may subscribe to a cadence queue to run scheduled work. Polls the
-  # clock every SCHED_POLL (default 30s); a boundary crossed while down is not
-  # replayed (cron-like, no catch-up).
+  # routes to the durable sched.<cadence> queue (docs/scheduled-work.md). The
+  # weekly cadence is consumed by the weekly-audit plugin (plugind; its
+  # plugin.weekly-audit queue binds the sched.weekly routing key), so the old
+  # sched-audit container is gone. Any service may subscribe to a cadence
+  # queue to run scheduled work. Polls the clock every SCHED_POLL (default
+  # 30s); a boundary crossed while down is not replayed (cron-like, no
+  # catch-up).
   sched-tick:
     build:
       context: .
@@ -1334,33 +1266,7 @@ services:
     environment:
       HOME: /home/agent
       TZ: America/Los_Angeles
-      SCHED_WEEK_DAY: "1" # Monday; must match sched-audit
-
-  # ---------------- sched-audit (weekly cadence subscriber) ---------------
-  # Consumes sched.weekly and enqueues one brain round (agentjob, class
-  # background, driver local) that audits the notes and files the brain uses
-  # and writes a report: still needed / could use changing / should be removed
-  # (docs/scheduled-work.md). Idempotent per week. Writes to the agentjob
-  # store (the share dir mounted below), which the existing agent-run loop
-  # picks up and runs — so the audit is a normal brain round, not a model call
-  # from this service.
-  sched-audit:
-    build:
-      context: .
-      dockerfile: docker/jarvis-go/Dockerfile
-      args: { BIN: cmd/sched-audit }
-    image: jarvis/sched-audit:local
-    container_name: jarvis-sched-audit
-    restart: always
-    # Broker credentials — never inline (scripts/jarvis-rabbit-env)
-    env_file:
-      - /home/agent/.config/jarvis/rabbitmq.env
-    environment:
-      HOME: /home/agent
-      TZ: America/Los_Angeles
-      SCHED_WEEK_DAY: "1" # Monday; must match sched-tick
-    volumes:
-      - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      SCHED_WEEK_DAY: "1" # Monday; the weekly-audit plugin's anchor defaults to the same day
 
   # ---------------- image-gen-worker (image.generate capability) ---------
   # The GPU worker behind cap.image.generate (plan task EVB-20): consumes
@@ -1502,7 +1408,7 @@ services:
   # 6.5 GB free, i.e. only in the brain's co-scheduling window) or cpu
   # (the same 7B in host RAM, --n-gpu-layers 0 — the fallback the broker
   # picks whenever the brain has eaten the spare). BOUNDARY: the iGPU
-  # helper (Qwen2.5-3B on :11435) stays the CONVERSATION fallback during
+  # helper (Qwen3.5-4B on :11435) stays the CONVERSATION fallback during
   # windows; llm.small is for batch sub-tasks only (capabilities.yaml).
   # Each runs llama-server as its own coprocess (internal/vlmserver),
   # unloading it after the idle window; the engine/model/CUDA mounts
@@ -1791,7 +1697,6 @@ services:
 
 volumes:
   rabbitmq_data:
-  kafka_data:
   redis_data:
   prometheus_data:
   grafana_data:

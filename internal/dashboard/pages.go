@@ -1,12 +1,14 @@
 package dashboard
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/plugin"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
@@ -174,6 +176,27 @@ type settingsPageData struct {
 	LoadErr     string            // non-empty when the settings file could not be parsed
 	Users       []settingsUserRow // mu-8: the per-user priority / GPU-preempt rows
 	UsersErr    string            // non-empty when users.json could not be read
+
+	// Plugins (plg-7): PluginsData is the JSON payload the page's JS
+	// renders the Plugins section from — {"plugins": the manifests and
+	// live status fetched from plugind, "current": the stored settings.
+	// plugins map, "modelRoles": role → dropdown options}. PluginsErr is
+	// non-empty when the host was unreachable at render time; the section
+	// then shows one banner line and no cards.
+	PluginsData string
+	PluginsErr  string
+	// pgq-3: the shared endpoints and what has to be restarted when one
+	// moves. The restart lists come from the embedded specs, so they name
+	// the services that actually declare the dependency.
+	Infra    settings.Infra
+	InfraPG  []restartRow
+	InfraMQ  []restartRow
+	InfraErr string // non-empty when the specs could not be read
+
+	// InfraAdvertised is the broker endpoint remote/LAN clients are told
+	// to use ("111.1.2.27:5671, tls on"). Read-only: it is a fact about
+	// this box's listener, not an editable setting (JDB t10).
+	InfraAdvertised string
 }
 
 // settingsUserRow is one row of the /settings per-user table (mu-8,
@@ -207,6 +230,19 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	data.Current = st
 	data.TagsText = strings.Join(st.CloudTags, ", ")
 
+	// pgq-3: the shared endpoints, and the services that must be restarted
+	// when one moves. A spec-read failure is a banner, not a page failure.
+	data.Infra = st.Infra
+	data.InfraAdvertised = settings.AdvertisedRabbitMQ()
+	data.InfraPG, err = restartList("postgres")
+	if err != nil {
+		data.InfraErr = err.Error()
+	}
+	data.InfraMQ, err = restartList("rabbitmq")
+	if err != nil && data.InfraErr == "" {
+		data.InfraErr = err.Error()
+	}
+
 	reg, err := registry.Load(s.modelsPath)
 	if err != nil {
 		data.RegistryErr = err.Error()
@@ -215,6 +251,52 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		data.Executors = roleOptions(reg, "executor", st.DefaultExecutor)
 		data.Clouds = cloudExecutorOptions(reg, st.CloudExecutor)
 		data.Fixers = fixerOptions(reg, st.ErrorFixer)
+	}
+
+	// plg-7: the Plugins section. The manifests come from the plugin host
+	// (the one declaration source — a new plugin needs no dashboard
+	// change); when the host is down the section renders as one banner and
+	// no switches, because nothing is running to switch. Model-typed fields
+	// get their dropdown options from the same registry the page already
+	// reads, keyed by the field's role.
+	statuses, perr := s.fetchPlugins(r.Context())
+	if perr != nil {
+		data.PluginsErr = perr.Error()
+	} else {
+		roles := map[string]bool{}
+		for _, st := range statuses {
+			for _, f := range st.Settings {
+				if f.Type == plugin.TypeModel && f.Role != "" {
+					roles[f.Role] = true
+				}
+			}
+		}
+		modelRoles := map[string][]modelOption{}
+		if reg != nil {
+			for role := range roles {
+				models, rerr := reg.ByRole(role)
+				if rerr != nil {
+					continue // ByRole only errors on an unknown role; an empty select is honest
+				}
+				opts := make([]modelOption, 0, len(models))
+				for _, m := range models {
+					opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
+				}
+				modelRoles[role] = opts
+			}
+		}
+		payload, merr := json.Marshal(map[string]any{
+			"plugins":    statuses,
+			"current":    st.Plugins,
+			"modelRoles": modelRoles,
+		})
+		if merr != nil {
+			data.PluginsErr = merr.Error()
+		} else {
+			// json.Marshal escapes <, > and &, so the payload is safe
+			// inside the page's <script type="application/json"> tag.
+			data.PluginsData = string(payload)
+		}
 	}
 
 	// mu-8: the per-user rows. A missing users.json yields the default
@@ -236,6 +318,15 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.renderPage(w, "settings.html", data)
+}
+
+// handleResourcesPage renders the resources page (uix-7): one card per
+// machine with the VRAM/RAM bars, slice lists and tooltips. The server
+// sends no data — the page fetches GET /api/resources (uix-6) every 5 s
+// and draws the view itself, so a dead source shows the last good view
+// with a "stale" badge instead of an error page.
+func (s *Server) handleResourcesPage(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, "resources.html", nil)
 }
 
 // roleOptions lists the enabled registry models with role as dropdown

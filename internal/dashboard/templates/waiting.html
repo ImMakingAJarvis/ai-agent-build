@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Waiting — Jarvis</title>
+<style>
+  body { margin: 0; background: #0d1117; color: #c9d1d9; font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  main { max-width: 1000px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.3rem; } h2 { font-size: 1rem; margin: 24px 0 4px; }
+  a { color: #58a6ff; text-decoration: none; }
+  .muted { color: #8b949e; font-size: 0.82rem; }
+  .lane { border: 1px solid #30363d; border-radius: 8px; padding: 10px 14px; background: #161b22; }
+  .lane.full { border-color: #d29922; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; border-bottom: 1px solid #21262d; padding: 8px 0; }
+  .what { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+  button { background: #21262d; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 5px 11px; cursor: pointer; }
+  button:hover { border-color: #8b949e; }
+  button.danger { color: #f85149; }
+  .ask { border: 2px solid #f85149; border-radius: 8px; background: #1f1315; padding: 10px 14px; margin: 10px 0; }
+  .ask .tag { color: #f85149; font-weight: 700; }
+  .ask p { white-space: pre-wrap; overflow-wrap: anywhere; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 64px; background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 8px; font: inherit; }
+  @media (max-width: 640px) { button { padding: 10px 14px; } }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<main>
+<h1>Waiting</h1>
+{{if .Err}}<p class="lane full">{{.Err}}</p>{{else}}
+<div class="lane{{if .Full}} full{{end}}">
+  <strong>{{.Running}} of {{.Cap}}</strong> local worker places in use · ready jobs: {{.Ready}}.
+  {{if .Full}}No new local job starts until one of the working jobs finishes.{{end}}
+</div>
+{{if .Questions}}
+<h2>🔴 Needs your reply ({{len .Questions}})</h2>
+<div class="muted">Answer here, or use Discord's Reply on the NEEDS-REPLY message. Only the job that asked gets it.</div>
+{{range .Questions}}
+<div class="ask">
+  <div><span class="tag">NEEDS-REPLY</span> <code>{{.ID}}</code> · <a href="/jobs/{{.Job}}">{{.Title}}</a></div>
+  <p>{{.Text}}</p>
+  <textarea data-q="{{.ID}}" placeholder="Your answer"></textarea>
+  <p><button data-answer="{{.ID}}">Send answer</button></p>
+</div>
+{{end}}
+{{end}}
+{{range .Sections}}
+<section>
+  <h2>{{.Title}} ({{len .Rows}})</h2>
+  <div class="muted">{{.Help}}</div>
+  {{if and .Bulk .Rows}}<p><button data-all="requeue">Requeue all</button> <button data-all="park">Park all</button></p>{{end}}
+  {{range .Rows}}
+  <div class="row" data-id="{{.ID}}" data-from="{{.Status}}">
+    <div class="what"><a href="/jobs/{{.ID}}">{{.Title}}</a>
+      <div class="muted">{{.ID}} · {{.Why}}{{if .Since}} · {{.Since}}{{end}}</div></div>
+    {{if .Act}}<div>
+      {{if ne .Status "ready"}}<button data-act="requeue">Requeue</button>{{end}}
+      {{if ne .Status "parked"}}<button data-act="park">Park</button>{{end}}
+      <button data-act="cancel" class="danger">Cancel</button>
+    </div>{{end}}
+  </div>
+  {{end}}
+</section>
+{{end}}
+{{end}}
+</main>
+<script>
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.answer) {
+      var box = b.closest('.ask').querySelector('textarea');
+      if (!box.value.trim()) { box.focus(); return; }
+      b.disabled = true;
+      fetch('/api/questions/answer', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({id: b.dataset.answer, answer: box.value})
+      }).then(function (res) {
+        return res.text().then(function (t) { if (!res.ok) { alert(t); b.disabled = false; return; } location.reload(); });
+      }).catch(function (err) { alert(err); b.disabled = false; });
+      return;
+    }
+    var act = b.dataset.act || b.dataset.all;
+    var rows = b.dataset.act ? [b.closest('.row')] : Array.from(b.closest('section').querySelectorAll('.row'));
+    if ((act === 'cancel' || rows.length > 1) &&
+        !confirm(act + ' ' + rows.length + ' job(s)?' + (act === 'cancel' ? ' Cancelled jobs never run.' : ''))) return;
+    b.disabled = true;
+    fetch('/api/waiting/resolve', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action: act, jobs: rows.map(function (r) { return {id: r.dataset.id, from: r.dataset.from}; })})
+    }).then(function (res) {
+      return res.text().then(function (t) { if (!res.ok) alert(t); location.reload(); });
+    }).catch(function (err) { alert(err); b.disabled = false; });
+  });
+  setInterval(function () {
+    var typing = Array.from(document.querySelectorAll('textarea')).some(function (t) { return t.value || t === document.activeElement; });
+    if (!document.hidden && !typing) location.reload();
+  }, 30000);
+</script>
+</body>
+</html>

@@ -12,6 +12,8 @@ ports: ["— (Discord gateway, outbound)"]
 docs: [docs/discord.md, docs/system-frame.md]
 assumes: [users]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: discord
     why: "bot gateway and DMs"
   - to: engine
@@ -81,6 +83,10 @@ through the primary bot (nathan's, else the first running).
   the legacy env bot as `nathan`; each DMs only its own user).
 - Writes jobs into the agentjob store; writes
   `~/.config/jarvis/restart-signal` for `!restart`/`!fixnow`/`!photonow`.
+- The fallback routing's "worker busy" signal reads the queue through the
+  store itself (`Store.List`, `cmd/jarvis-chat/fallback.go` — `JOBS_DIR`
+  or the default jobs root), not by globbing `jobs/*/state.json`
+  (card pgq-8); a missing store reads as idle, never an error.
 - Publishes `image.describe` capability requests on `cap.image.describe`
   and waits for the Result on RabbitMQ's direct reply queue
   (`internal/hermes.CallCapability`, 90 s budget per DM).
@@ -218,3 +224,16 @@ container:
   redeploy (`docker compose build chat && docker compose up -d chat`)
   from a compose that sets `ENGINE_URL=http://jarvis-engine:8080` +
   `ENGINE_AUTH_FILE`; `docker restart` keeps the old env.
+
+## Jobs' questions (NEEDS-REPLY)
+
+A round that cannot go on runs `jarvis-jobs ask <id> "question" [--done
+TEXT]`: the job yields (status waiting, up to 14 days) and the question is
+stored in `<data>/questions/<q-id>.json`. This daemon posts it as one DM
+headed `🔴 **NEEDS-REPLY q-…**` — search Discord for `NEEDS-REPLY` to find
+every open one. A Discord reply to it (or the answer box on the
+dashboard's `/waiting` page) goes to the asking job only: never to a
+pending `jarvis-discord ask`, the agent inbox or chat. The message is then
+edited to `ANSWERED` (or `CLOSED` if the job moved on) and the exchange is
+appended to the Discord conversation log. `DASHBOARD_URL` is the link in
+the message. Replies to other bot messages still go to the agent inbox.

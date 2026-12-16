@@ -94,8 +94,8 @@ run_claude() {
     # agent-local honours the pre-set values over its local.env.
     cmd=(env ENGINE_URL="${IGPU_URL:-http://localhost:11435}" \
          LOCAL_MODEL="${IGPU_MODEL:-jarvis-igpu}" \
-         LOCAL_CONTEXT_TOKENS="${IGPU_CONTEXT_TOKENS:-32768}" \
-         CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384 agent-local)
+         LOCAL_CONTEXT_TOKENS="${IGPU_CONTEXT_TOKENS:-65536}" \
+         CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192 agent-local)
   fi
   (( cont )) && args+=(--continue)
   echo "==> $(date '+%F %T') $model continue=$cont"
@@ -358,6 +358,15 @@ sidecar_pids=()
 # with -lane local -worker <n>.)
 lane_worker_args=()
 [[ "${AGENT_LANES:-}" == split ]] && lane_worker_args=(-lane local)
+# Lane this loop runs in, recorded on every `run -auto` so the workers
+# table (`jarvis-jobs nodes`) is accurate: local in split mode, cloud
+# (the unset-lane remap) when full auto takes a sonnet/opus job, and ""
+# (the default lane) otherwise. `run -lane` refuses a worker index with
+# no lane, so the worker flag rides along only when a lane is set.
+run_lane=""
+[[ "${AGENT_LANES:-}" == split ]] && run_lane="local"
+run_worker_args=()
+[[ -n "$run_lane" ]] && run_worker_args=(-lane "$run_lane")
 local_workers() {
   n=$(jarvis-jobs workers --lane local 2>/dev/null | sed -n 's/local_workers: \([0-9]*\).*/\1/p')
   [[ "$n" =~ ^[0-9]+$ ]] || n=1
@@ -390,7 +399,12 @@ sync_sidecars() {
         s=$(jarvis-jobs workers --lane local 2>/dev/null | sed -n 's/local_workers: \([0-9]*\).*/\1/p')
         [[ "$s" =~ ^[0-9]+$ ]] || s=1
         (( $i >= s - 1 )) && exit 0
-        if sjob=$(jarvis-jobs next -lane local 2>/dev/null); then
+        # Doorbell dispatch (card agent-run-doorbells): `next -wait`
+        # drains the store first, then parks on the local lane's
+        # doorbells — the jobsd relay rings one when a job becomes
+        # ready, so the sidecar wakes the moment work lands instead of
+        # polling. The 30 s fallback poll lives inside `next`.
+        if sjob=$(jarvis-jobs next -wait -lane local 2>/dev/null); then
           sid="${sjob%%$'\t'*}"
           jarvis-jobs run "$sid" -lane local -worker "$i" -round "$(date +%s)-side$i" >/dev/null 2>&1 || true
         else
@@ -415,10 +429,26 @@ while :; do
   # Split lanes (AGENT_LANES=split, docs/agent-lanes.md): this loop takes
   # only local-lane jobs and scripts/agent-cloud runs the sonnet/opus ones
   # beside it. Unset, this loop takes every job as before.
+  fullauto=$(jarvis-jobs fullauto 2>/dev/null || echo off)
   lane_args=()
   [[ "${AGENT_LANES:-}" == split ]] && lane_args=(-lane local)
-  if next=$(jarvis-jobs next "${lane_args[@]}" 2>/dev/null); then
-    job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
+  # Doorbell dispatch (card agent-run-doorbells): in full auto mode this
+  # loop blocks on `next -wait` instead of polling. It drains the store
+  # first (a job ready right now is handed out before it subscribes),
+  # then parks on the lane's dispatch doorbells — the jobsd relay rings
+  # one when a job becomes ready, so a wake no longer waits for the next
+  # poll. The 30 s fallback poll lives inside `next` (the timer runs
+  # beside the subscription; broker down it is the only cadence), so the
+  # queue is never stranded. The supervised path keeps the plain `next`
+  # + 60 s idle-poll below: it must not park while its question is open.
+  if [[ "$fullauto" == "on" ]]; then
+    if next=$(jarvis-jobs next -wait "${lane_args[@]}" 2>/dev/null); then
+      job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
+    fi
+  else
+    if next=$(jarvis-jobs next "${lane_args[@]}" 2>/dev/null); then
+      job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
+    fi
   fi
   # NoBrakes full auto mode: when the full_auto flag is on, run
   # the next ready job immediately — at any time of day, not just the
@@ -429,7 +459,6 @@ while :; do
   # the default. The owner overrides at any time: !fullauto off (or
   # `jarvis-jobs fullauto off`) takes effect on the next iteration, and
   # !pause / !restart still work mid-run.
-  fullauto=$(jarvis-jobs fullauto 2>/dev/null || echo off)
   auto_run=0   # NoBrakes 6/6: 1 when this round runs under the auto guard
   # Routing record for this round (imp-20261214-adb1d2): what the job's spec
   # asked for and why the driver it runs on is what it is. Passed to
@@ -489,6 +518,14 @@ while :; do
         notify "Cloud models are off (no-cloud flag): ${job_title} (${job_id}) is specced for a cloud driver — running on local instead."
         cloud_remapped_job="$job_id"
       fi
+    fi
+    # Record the lane this round runs in (card agent-run-doorbells): a
+    # haiku/sonnet/opus dispatch is a cloud-lane round even when the
+    # split is off, so the workers table names the lane it serves. The
+    # cloud drivers are only offered here when AGENT_LANES is not split
+    # (agent-cloud takes them otherwise); no-cloud remaps them to local.
+    if [[ "$d" =~ ^(haiku|sonnet|opus)$ ]]; then
+      run_worker_args=(-lane cloud)
     fi
     note=""
     auto_run=1
@@ -690,7 +727,7 @@ $q"); then
   if (( auto_run )); then
     run_started=$SECONDS
     run_err="$CONF/auto-run.err"
-    jarvis-jobs run "$job_id" -driver "$d" -round "$(date +%s)-$round" -note "$note" -auto "${lane_worker_args[@]}" -driver-spec "$driver_spec" -driver-reason "$driver_reason" 2>"$run_err"; status=$?
+    jarvis-jobs run "$job_id" -driver "$d" -round "$(date +%s)-$round" -note "$note" -auto "${run_worker_args[@]}" -driver-spec "$driver_spec" -driver-reason "$driver_reason" 2>"$run_err"; status=$?
     cat "$run_err" >&2 2>/dev/null || true
     # Exit 3 = another auto job holds the marker. Never run a second
     # one: idle-poll and retry next iteration (the holder's round

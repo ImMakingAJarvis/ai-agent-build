@@ -130,9 +130,9 @@ Stable facts (trust them; re-verify only when a job says otherwise):
   serving this conversation — never stop or kill it (the round brief
   explains why and what to do when a job needs the 4090 free: requeue
   it on its spec driver).
-- **iGPU helper**: Qwen2.5-3B Q4_K_M (3.4B), llama.cpp in its own
+- **iGPU helper**: Qwen3.5-4B UD-Q4_K_XL, llama.cpp in its own
   container `jarvis-engine-igpu` (compose service `engine-igpu`), port
-  **11435**, 32K ctx, Vulkan. It stays up through photo swap windows —
+  **11435**, 64K ctx, Vulkan. It stays up through photo swap windows —
   only the brain container stops. Containers reach it by name
   (`http://jarvis-engine-igpu:11435`); the old host unit of the same
   name is disabled (rollback path).
@@ -146,7 +146,7 @@ Stable facts (trust them; re-verify only when a job says otherwise):
 ## Helper model — small, always-on, on the iGPU
 
 When you need to change your own setup or restart something, ask the
-**helper** first: a small always-on model (Qwen2.5-3B Q4_K_M) running on
+**helper** first: a small always-on model (Qwen3.5-4B) running on
 the Ryzen iGPU (Vulkan, port 11435, container `jarvis-engine-igpu`) — it
 costs zero CPU cores. It knows a curated setup brief (services, ports, restart
 procedures, key paths — `scripts/jarvis-helper-context.md`) plus a live
@@ -432,6 +432,30 @@ Caveats: the working MCP endpoint is `/api/mcp` (streamable HTTP) — the
 old `/api/mcp_server/sse` path 404s on this HA version. The Jarvis headline
 sensors published via MQTT are documented in `ha/README.md`.
 
+## Jarvis jobs MCP (the queue as tools)
+
+The dashboard serves the job queue as MCP tools at `POST /mcp` — four read
+tools (`queue`, `job_show`, `job_log`, `jobs_recent`) and nine write tools
+(`job_add`, `job_requeue`, `job_skip`, `job_hold`, `job_release`,
+`job_stop`, `job_message`, `plan_upload`, `board_comment`). It authenticates
+with its own bearer token, not the Discord session.
+
+On the box, as `agent`:
+
+    jarvis-jobs mcp-token add agent-bots agent     # prints the token once
+    claude mcp add --transport http --scope user jarvis-jobs \
+      http://127.0.0.1:8080/mcp -H "Authorization: Bearer <token>"
+
+**The paid-driver rule:** `sonnet`, `opus` and `haiku` spend Nathan's money
+per round, and only an `owner` token may put a job on one. An `agent` token
+also may **change only the jobs it created** — a job with no recorded
+creator belongs to nobody an agent may change. A refusal is not a bug to
+work around; ask with `jarvis-mq ask nathan`.
+
+Every attempted write — refusals included — lands in
+`<dataDir>/jobops-audit.jsonl`, shown on Settings → Job changes. Full
+mechanics, the role table and Nathan's Mac setup: `docs/jobs-mcp.md`.
+
 ## Before you call a PR done
 
 A PR is not done while it conflicts with main. Before finishing any
@@ -470,7 +494,7 @@ flags a PR with no such section or with a hit left unaddressed.
 ## Context window guard — what the block means
 
 Local-brain rounds run inside the engine's fixed window (256K brain,
-32K iGPU). A PreToolUse hook
+64K iGPU). A PreToolUse hook
 (`scripts/context-guard-hook.sh`, `docs/context-window.md`) measures
 the real prompt size before every tool call. At ≥65% and ≥75% of the
 window it nudges you (small reads, pipe output through head/tail, write

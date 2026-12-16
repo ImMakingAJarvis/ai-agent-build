@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
 """jarvis-art — local photo generation service.
 
-Two models:
+Three models:
   * Z-Image-Turbo (6B) — the plain text-to-image model, always loaded.
   * FLUX.2 [klein] 4B  — the reference-capable model: given one or more
     reference images it keeps their subject (a real person) while
     generating the prompt's scene around it. Lazy-loaded on the first
     reference generation (it is a 23 GB model), so a plain photo never
     pays for it.
+  * Ideogram 4.6 Dev fp8 (9.3B) — the image editor: given reference
+    image(s) and an instruction ("make the coat green, keep everything
+    else") it edits the picture; without refs it is a text-to-image model
+    with strong text rendering. Asked for explicitly with
+    "model": "ideogram". It runs from Ideogram's own package (ideogram4 —
+    Diffusers has no fp8 loader) and keeps the whole model on the GPU
+    (~20 GB, no offload), so it only fits in the brain-swap window and is
+    unloaded before Z-Image or klein run.
 
 Serves the models behind a small HTTP API so the rest of the stack
 (chat, Discord daemon, dashboard) can ask for photos:
@@ -22,7 +30,7 @@ Serves the models behind a small HTTP API so the rest of the stack
   POST /generate  -> {"prompt": ..., "seed"?: int,
                       "size"?: "1024x1024" | "16x9" | "16:9",
                       "steps"?: int,
-                      "model"?: "zimage" | "klein",
+                      "model"?: "zimage" | "klein" | "ideogram",
                       "refs"?: ["name.png", ...]}
                      saves a PNG under ART_OUT_DIR and returns its path
                      plus timing. size is either explicit pixels (WxH,
@@ -30,8 +38,11 @@ Serves the models behind a small HTTP API so the rest of the stack
                      (small numbers like 16x9: the long side is scaled to
                      ART_MAX_DIM and both sides rounded to a multiple of
                      16, the VAE patch). refs are file names staged in the
-                     refs directory (see /upload, /refs); any refs route
-                     the generation to the klein model. Generations take
+                     refs directory (see /upload, /refs); refs route
+                     the generation to the klein model unless "ideogram"
+                     is asked for (then refs are the images to edit, and
+                     without a size the output keeps the first ref's
+                     size). Generations take
                      tens of seconds (minutes on klein's first load);
                      clients should allow a few minutes for the request.
   POST /upload    -> raw image bytes (png/jpeg/webp) -> staged as a
@@ -81,6 +92,19 @@ OUT_DIR = os.environ.get("ART_OUT_DIR", "/var/lib/jarvis/art/out")
 KLEIN_DIR = os.environ.get(
     "ART_KLEIN_DIR", "/var/lib/jarvis/art/models/flux2-klein-4b"
 )
+# Ideogram 4.6 Dev fp8: the image editor (scripts/install_ideogram.sh).
+# Model storage is the 2 TB drive, /mnt/data2t/models (mounted read-only
+# into the container at the same path).
+IDEOGRAM_DIR = os.environ.get(
+    "ART_IDEOGRAM_DIR", "/mnt/data2t/models/ideogram-4.6-dev-fp8"
+)
+# Its only published sampler preset, V4_6_TURBO_12 (no CFG).
+IDEOGRAM_STEPS = int(os.environ.get("ART_IDEOGRAM_STEPS", "12"))
+IDEOGRAM_MU, IDEOGRAM_STD, IDEOGRAM_ALPHA = 1.25, 2.25, 0.25
+# The whole fp8 model is resident (transformer + Qwen3-VL text encoder +
+# VAE): free VRAM needed before its first load. Once loaded it holds that
+# memory itself, so later edits skip the wait.
+IDEOGRAM_MIN_FREE_MB = int(os.environ.get("ART_IDEOGRAM_MIN_FREE_MB", "21000"))
 # Staged reference images (uploads + per-job refs the executor drops in).
 REFS_DIR = os.environ.get("ART_REFS_DIR", "/var/lib/jarvis/art/refs")
 # A reference photo is a few MB; cap uploads at Discord's 25 MB.
@@ -148,6 +172,10 @@ _load_error = None
 klein_pipe = None
 klein_load_error = None
 klein_load_lock = threading.Lock()
+# Ideogram 4.6: lazy like klein, and unloadable (it is all on the GPU).
+ideogram_pipe = None
+ideogram_load_error = None
+ideogram_load_lock = threading.Lock()
 _lock = threading.Lock()  # one generation at a time
 _busy = {"since": None}
 _last = {}
@@ -203,6 +231,79 @@ def get_klein():
             f"art: klein pipeline loaded in {time.time() - t0:.0f}s", flush=True
         )
         return klein_pipe
+
+
+def ideogram_weights_present(d=None):
+    """The fp8 repo is on disk: its VAE file is the last thing a download
+    writes and every Ideogram checkpoint has one."""
+    return (Path(d or IDEOGRAM_DIR) / "vae" / "diffusion_pytorch_model.safetensors").is_file()
+
+
+def get_ideogram():
+    """Return the loaded Ideogram 4.6 pipeline, loading it on first use.
+
+    Ideogram's own loader puts the transformer, text encoder and VAE on
+    the GPU at once (no offload option), so the other pipelines' GPU
+    caches are dropped first. Raises RuntimeError with a readable message
+    when the weights or the package are missing.
+    """
+    global ideogram_pipe, ideogram_load_error
+    if ideogram_pipe is not None:
+        return ideogram_pipe
+    with ideogram_load_lock:
+        if ideogram_pipe is not None:
+            return ideogram_pipe
+        if not ideogram_weights_present():
+            ideogram_load_error = (
+                f"ideogram weights not found in {IDEOGRAM_DIR} — run "
+                "scripts/install_ideogram.sh"
+            )
+            raise RuntimeError(ideogram_load_error)
+        import torch
+
+        try:
+            from ideogram4 import Ideogram4_6Pipeline, Ideogram4_6PipelineConfig
+        except ImportError as e:
+            ideogram_load_error = (
+                f"ideogram4 package missing ({e}) — rebuild the art image"
+            )
+            raise RuntimeError(ideogram_load_error)
+        torch.cuda.empty_cache()
+        t0 = time.time()
+        try:
+            ideogram_pipe = Ideogram4_6Pipeline.from_pretrained(
+                config=Ideogram4_6PipelineConfig(weights_repo=IDEOGRAM_DIR),
+                device="cuda",
+                dtype=torch.bfloat16,
+            )
+        except torch.OutOfMemoryError:
+            torch.cuda.empty_cache()
+            ideogram_load_error = None  # transient: the GPU was busy
+            raise
+        except Exception as e:
+            ideogram_load_error = f"ideogram load failed: {e}"
+            raise RuntimeError(ideogram_load_error)
+        ideogram_load_error = None
+        print(
+            f"art: ideogram pipeline loaded in {time.time() - t0:.0f}s",
+            flush=True,
+        )
+        return ideogram_pipe
+
+
+def unload_ideogram():
+    """Free Ideogram's ~20 GB of VRAM so Z-Image / klein can run."""
+    global ideogram_pipe
+    if ideogram_pipe is None:
+        return
+    import gc
+
+    import torch
+
+    ideogram_pipe = None
+    gc.collect()
+    torch.cuda.empty_cache()
+    print("art: ideogram pipeline unloaded", flush=True)
 
 
 @asynccontextmanager
@@ -526,6 +627,10 @@ def health():
         "klein_weights": (Path(KLEIN_DIR) / "model_index.json").exists(),
         "klein_loaded": klein_pipe is not None,
         "klein_error": klein_load_error,
+        # Image editor (lazy, unloaded when another model runs).
+        "ideogram_weights": ideogram_weights_present(),
+        "ideogram_loaded": ideogram_pipe is not None,
+        "ideogram_error": ideogram_load_error,
         "busy": _busy["since"] is not None,
         "gpu": gpu_stats(),
         "free_vram_mb": free_vram_mb(),
@@ -583,7 +688,7 @@ def generate(payload: dict):
     if pipe is None:
         raise HTTPException(503, _load_error or "model not loaded")
     model, refs = _pick_model(payload)
-    if model == "klein":
+    if model in ("klein", "ideogram"):
         # Validate the refs now (before taking the lock) so a bad name is a
         # fast 400, not a 10-minute load + 400.
         _stage_check(refs)
@@ -603,13 +708,14 @@ def _pick_model(payload):
     refs imply the reference-capable model (klein): an uploaded photo is
     meaningless to plain text-to-image. An explicit "zimage" with refs is
     still routed to klein (the refs win — the caller attached a photo for a
-    reason); an unknown model name is a 400.
+    reason). "ideogram" keeps its refs (the images to edit) and also works
+    without any (text-to-image). An unknown model name is a 400.
     """
     model = (payload.get("model") or "zimage").strip().lower()
-    if model not in ("zimage", "klein"):
-        raise HTTPException(400, "model must be 'zimage' or 'klein'")
+    if model not in ("zimage", "klein", "ideogram"):
+        raise HTTPException(400, "model must be 'zimage', 'klein' or 'ideogram'")
     refs = [str(r) for r in (payload.get("refs") or [])]
-    if refs:
+    if refs and model == "zimage":
         model = "klein"
     return model, refs
 
@@ -674,9 +780,16 @@ def ref_file(name: str):
 def _run(prompt, payload, model, refs):
     import torch
 
-    w, h = resolve_size(payload.get("size") or "1024x1024")
+    if model == "ideogram" and refs and not payload.get("size"):
+        # An edit without a size keeps the first reference's size (the
+        # pipeline's own rule) — width/height None.
+        w = h = None
+    else:
+        w, h = resolve_size(payload.get("size") or "1024x1024")
     if model == "klein":
         steps = int(payload.get("steps") or KLEIN_STEPS)
+    elif model == "ideogram":
+        steps = int(payload.get("steps") or IDEOGRAM_STEPS)
     else:
         steps = int(payload.get("steps") or DEFAULT_STEPS)
     seed = (
@@ -689,18 +802,56 @@ def _run(prompt, payload, model, refs):
     # VRAM backpressure: the brain usually owns most of the GPU. Wait for
     # enough free VRAM for the DiT burst before starting, so a photo asked
     # while the brain is busy succeeds as soon as it goes idle.
-    if not wait_for_vram(ART_MIN_FREE_MB, ART_VRAM_WAIT_S, ART_VRAM_POLL_S):
+    if model == "ideogram":
+        # Resident once loaded: only the first load needs the headroom.
+        need = 0 if ideogram_pipe is not None else IDEOGRAM_MIN_FREE_MB
+    else:
+        # Z-Image / klein need the GPU Ideogram may be holding.
+        unload_ideogram()
+        need = ART_MIN_FREE_MB
+    if need and not wait_for_vram(need, ART_VRAM_WAIT_S, ART_VRAM_POLL_S):
         free = free_vram_mb()
         raise HTTPException(
             503,
             "not enough free VRAM for a photo: "
             f"{free if free is not None else '?'} MB free, "
-            f"{ART_MIN_FREE_MB} MB needed (waited {ART_VRAM_WAIT_S:.0f}s "
+            f"{need} MB needed (waited {ART_VRAM_WAIT_S:.0f}s "
             "for the brain to go idle); try again later",
         )
 
     t0 = time.time()
-    if model == "klein":
+    if model == "ideogram":
+        try:
+            ideo = get_ideogram()
+        except RuntimeError as e:
+            raise HTTPException(503, str(e))
+        except torch.OutOfMemoryError:
+            raise _vram_oom("photo")
+        from PIL import Image as PILImage
+
+        ref_images = [
+            PILImage.open(Path(REFS_DIR) / r).convert("RGB") for r in refs
+        ]
+        try:
+            # The prompt goes in as written (no magic-prompt expansion —
+            # that LoRA is not downloaded); snapback (on by default)
+            # restores the pixels an edit did not touch.
+            img = ideo(
+                prompt,
+                reference_images=[ref_images],
+                height=h,
+                width=w,
+                num_steps=steps,
+                mu=IDEOGRAM_MU,
+                std=IDEOGRAM_STD,
+                alpha=IDEOGRAM_ALPHA,
+                seed=seed,
+                raise_on_caption_issues=False,
+            )[0]
+        except torch.OutOfMemoryError:
+            raise _vram_oom("photo")
+        w, h = img.size
+    elif model == "klein":
         # Reference generation: klein's pipeline takes the reference
         # image(s) as the first argument — a single PIL image or a list —
         # and keeps their subject while rendering the prompt's scene.
@@ -748,6 +899,8 @@ def _run(prompt, payload, model, refs):
         json.dump(
             {
                 "prompt": prompt,
+                "model": model,
+                "refs": refs,
                 "seed": seed,
                 "width": w,
                 "height": h,
@@ -766,6 +919,7 @@ def _run(prompt, payload, model, refs):
     )
     return {
         "path": str(out),
+        "model": model,
         "width": w,
         "height": h,
         "seed": seed,

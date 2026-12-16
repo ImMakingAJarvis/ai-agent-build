@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the VRAM backpressure logic in art_service.py.
+"""Tests for art_service.py: VRAM backpressure and model routing.
 
 These exercise wait_for_vram() with an injected free-VRAM reader, so no GPU
 or torch is needed — they run on the host or in the art container:
@@ -90,6 +90,49 @@ def test_clear_cache_called_while_waiting():
                               clear_cache_fn=clear)
     # One clear after each of the two low readings (none after the success).
     assert cleared["n"] == 2, f"expected 2 cache clears, got {cleared['n']}"
+
+
+# --- model routing (_pick_model) ------------------------------------------
+
+
+def _code(fn):
+    try:
+        fn()
+    except art_service.HTTPException as e:
+        return e.status_code
+    return None
+
+
+def test_pick_default_is_zimage():
+    assert art_service._pick_model({"prompt": "x"}) == ("zimage", [])
+
+
+def test_pick_refs_route_to_klein():
+    assert art_service._pick_model({"refs": ["a.png"]}) == ("klein", ["a.png"])
+
+
+def test_pick_ideogram_keeps_refs():
+    got = art_service._pick_model({"model": "Ideogram", "refs": ["a.png"]})
+    assert got == ("ideogram", ["a.png"]), got
+
+
+def test_pick_ideogram_without_refs_is_text_to_image():
+    assert art_service._pick_model({"model": "ideogram"}) == ("ideogram", [])
+
+
+def test_pick_unknown_model_is_400():
+    assert _code(lambda: art_service._pick_model({"model": "sdxl"})) == 400
+
+
+def test_ideogram_weights_present(tmp=None):
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as d:
+        assert not art_service.ideogram_weights_present(d)
+        (Path(d) / "vae").mkdir()
+        (Path(d) / "vae" / "diffusion_pytorch_model.safetensors").write_bytes(b"")
+        assert art_service.ideogram_weights_present(d)
 
 
 def main():

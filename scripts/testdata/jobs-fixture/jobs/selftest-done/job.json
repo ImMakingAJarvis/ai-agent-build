@@ -1,0 +1,10 @@
+{
+  "id": "selftest-done",
+  "title": "Selftest fixture: a finished job",
+  "instructions": "Fixture instructions for the done job.",
+  "class": "fix",
+  "priority": 100,
+  "created_at": "2026-12-13T08:00:00.000000000Z",
+  "owner": "nathan",
+  "source": "chat"
+}

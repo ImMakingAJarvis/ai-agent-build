@@ -56,7 +56,7 @@ hourly restart cap, then escalated):
 
 **Not covered**: every other compose container (~38 of 42 running as of
 2026-12-14: dashboard, voice, switchboard, memory, plane-sync, sched-tick/
-audit, review workers, chat, token-ledger, livekit, redis, kafka, the
+audit, review workers, chat, token-ledger, livekit, redis, the
 capability workers, grafana, prometheus, exporters, jellyfin, …) and the
 other systemd units (plane-bridge, task-runner). What notices a silent
 death there today:

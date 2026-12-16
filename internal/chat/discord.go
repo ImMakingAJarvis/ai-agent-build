@@ -62,6 +62,7 @@ type Discord struct {
 	// consumed by a pending Ask waiter. The daemon can use it to process
 	// free-form messages.
 	messageHook func(Incoming)
+	answerHook  func(qid, text string) (reaction, note string)
 }
 
 // Incoming is an owner DM that was not consumed by Ask.
@@ -226,6 +227,10 @@ func (d *Discord) listen() error {
 
 func (d *Discord) onMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 	if m.Author == nil || m.Author.ID != d.cfg.OwnerID || m.ChannelID != d.dmID {
+		return
+	}
+
+	if d.routeAnswer(s, m) {
 		return
 	}
 

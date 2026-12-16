@@ -86,6 +86,13 @@ type Lease struct {
 	// server flag), so this is the slot the ledger handed out, not a
 	// guarantee about which slot the engine runs the request on.
 	Slot *int `json:"slot,omitempty"`
+	// Kind and Link are optional requester-supplied annotations, copied
+	// verbatim from the Request onto the lease (plan: resourced-lease-
+	// kind-link). Kind must be one of AllowedKinds (empty stays valid);
+	// Link is a free-form URL back to whatever owns the work. Both are
+	// omitempty, so holders that send nothing serialise as before.
+	Kind string `json:"kind,omitempty"`
+	Link string `json:"link,omitempty"`
 }
 
 // Request is a POST /lease body.
@@ -101,6 +108,30 @@ type Request struct {
 	// round is one slot; anything else is denied (the card's unit of
 	// parallelism is one round per build slot).
 	Slots int `json:"slots,omitempty"`
+	// Kind and Link are optional annotations copied onto the lease at
+	// both queue time and grant time. Kind is validated by ValidateKind
+	// at the door (POST /lease); Link is free-form.
+	Kind string `json:"kind,omitempty"`
+	Link string `json:"link,omitempty"`
+}
+
+// AllowedKinds is the closed set of values Request.Kind may take (empty
+// included — it just stays absent). The HTTP door (cmd/resourced) rejects
+// anything else with ValidateKind's error.
+var AllowedKinds = []string{"brain", "chat", "voice", "job", "worker", "game"}
+
+// ValidateKind returns nil when kind is empty or one of AllowedKinds,
+// and an error reading exactly `unknown kind "<x>"` otherwise.
+func ValidateKind(kind string) error {
+	if kind == "" {
+		return nil
+	}
+	for _, k := range AllowedKinds {
+		if kind == k {
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown kind %q", kind)
 }
 
 // Status is the decision for a lease request.
@@ -729,6 +760,11 @@ func (l *Ledger) newLeaseLocked(req Request) Lease {
 		RAMMB:       req.RAMMB,
 		Preemptible: req.Preemptible,
 		Since:       time.Now().UTC(),
+		// Kind/Link ride request→lease here: newLeaseLocked is the single
+		// point every lease is built at (queue time and grant time both),
+		// so a lease always carries whatever the requester asked for.
+		Kind: req.Kind,
+		Link: req.Link,
 	}
 }
 

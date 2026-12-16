@@ -44,6 +44,7 @@ func main() {
 	lockWait := flag.Duration("lock-wait", 30*time.Minute, "how long to wait for another deploy")
 	flag.Parse()
 	ensureGoOnPath()
+	ensureRabbitmqPass()
 
 	if err := mainErr(*tree, *oldC, *newC, *dry, *quiet, *lockWait); err != nil {
 		log.Printf("%v", err)
@@ -72,6 +73,34 @@ func ensureGoOnPath() {
 	for _, d := range goDirs {
 		if fi, err := os.Stat(filepath.Join(d, "go")); err == nil && !fi.IsDir() {
 			os.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+d)
+			return
+		}
+	}
+}
+
+// ensureRabbitmqPass loads RABBITMQ_PASS from ~/.config/jarvis/rabbitmq-pass.env
+// when the variable is not already set. docker-compose.yml interpolates it
+// with `${RABBITMQ_PASS:?…}` (specs/rabbitmq.md), and this binary is started
+// by jarvis-repo-refresh through systemd-run, which inherits no environment —
+// so before this every unattended deploy died at compose interpolation with
+// all image targets failing (2026-12-15: deploy 357c56d..dc1b45b). The file
+// is written 0600 by scripts/jarvis-rabbit-env; a missing file is left to
+// fail loudly at compose with its own actionable message.
+func ensureRabbitmqPass() {
+	if os.Getenv("RABBITMQ_PASS") != "" {
+		return
+	}
+	conf := os.Getenv("JARVIS_CONF")
+	if conf == "" {
+		conf = filepath.Join(os.Getenv("HOME"), ".config", "jarvis")
+	}
+	b, err := os.ReadFile(filepath.Join(conf, "rabbitmq-pass.env"))
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "RABBITMQ_PASS="); ok {
+			os.Setenv("RABBITMQ_PASS", strings.TrimRight(v, "\r"))
 			return
 		}
 	}
@@ -131,7 +160,12 @@ func mainErr(tree, oldC, newC string, dry, quiet bool, lockWait time.Duration) e
 		files = append(files, f)
 	}
 
-	in, err := gather(tree, oldC, newC, files, git)
+	tmp, err := os.MkdirTemp("", "deploy-apply-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	in, composeFile, err := gather(tree, oldC, newC, files, git, tmp)
 	if err != nil {
 		return err
 	}
@@ -147,16 +181,17 @@ func mainErr(tree, oldC, newC string, dry, quiet bool, lockWait time.Duration) e
 			run("", "jarvis-discord", "notify", msg)
 		}
 	}
-	tmp, err := os.MkdirTemp("", "deploy-apply-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmp)
 	e := &Exec{
 		Tree: tree, Project: "ai-agent-build", BinDir: "/usr/local/bin", UnitDir: "/etc/systemd/system",
-		TmpDir: tmp, Sudo: os.Geteuid() != 0, Run: run, Compose: in.Compose, Notify: notify,
+		TmpDir: tmp, Sudo: os.Geteuid() != 0, Run: run, Compose: in.Compose, ComposeFile: composeFile, Notify: notify,
 		Log: log.Printf, Now: time.Now, Sleep: time.Sleep, Idle: chatIdle,
-		GateWait: 2 * time.Minute, SwapIdle: resourcedSwapIdle, SwapWait: 15 * time.Minute, Settle: 3 * time.Second, Timeout: 90 * time.Second, Probe: httpProbe,
+		GateWait: 2 * time.Minute, SwapIdle: resourcedSwapIdle, SwapWait: 15 * time.Minute, Settle: 3 * time.Second,
+			// 3 min, not 90 s: a container whose dependency is coming up
+			// crash-loops through docker's restart backoff (10s doubling to
+			// 60s), so one backoff cycle plus a healthy start is over 90 s.
+			// Verify only runs after a successful restart, so the extra wait
+			// costs nothing when the target is fine.
+			Timeout: 3 * time.Minute, Probe: httpProbe,
 	}
 	var tw tailWriter
 	e.Log = func(format string, a ...any) {
@@ -183,18 +218,53 @@ func chatIdle() bool {
 	return err != nil || strings.TrimSpace(o) == ""
 }
 
-func gather(tree, oldC, newC string, files []string, git func(...string) (string, error)) (Input, error) {
-	all, err := specs.Load(os.DirFS(filepath.Join(tree, "specs")))
+// loadSpecs reads the deploy tree's specs. A tree newer than this binary can
+// carry front-matter fields this build has never seen; failing there aborts
+// the plan before a single binary is built, so the tool could never update
+// itself — on 2026-12-15 every deploy died on "field plugins not found in
+// type specs.Spec" until the binary was installed by hand. Plan leniently
+// instead, and say so loudly: the plan may miss a target the unknown field
+// describes, and the next deploy (with this binary installed) will not.
+func loadSpecs(tree string) ([]specs.Spec, error) {
+	fsys := os.DirFS(filepath.Join(tree, "specs"))
+	all, err := specs.Load(fsys)
+	if err == nil {
+		return all, nil
+	}
+	lenient, lerr := specs.LoadLenient(fsys)
+	if lerr != nil {
+		return nil, err // the strict error names the real problem
+	}
+	log.Printf("WARNING: specs: %v", err)
+	log.Printf("WARNING: planning leniently — this jarvis-deploy-apply does not know every front-matter field in %s/specs; the plan may miss a target", tree)
+	return lenient, nil
+}
+
+// gather reads everything the plan is built from. tmpDir receives a snapshot
+// of the docker-compose.yml whose bytes became in.Compose; main hands that
+// path to Exec so compose runs against exactly the file the plan was built
+// from. The deploy tree can move to a newer merge while Apply runs (a build
+// phase takes minutes; jarvis-repo-refresh checks out every 5 min), and
+// executing against the moved file then hit services the plan no longer had:
+// deploy 357c56d..d9884d5 (2026-12-15) planned kshadow, the Kafka retire
+// (e10e4ed) landed mid-Apply, and `compose restart kshadow` died with "no
+// such service".
+func gather(tree, oldC, newC string, files []string, git func(...string) (string, error), tmpDir string) (Input, string, error) {
+	all, err := loadSpecs(tree)
 	if err != nil {
-		return Input{}, fmt.Errorf("specs: %w", err)
+		return Input{}, "", fmt.Errorf("specs: %w", err)
 	}
 	cb, err := os.ReadFile(filepath.Join(tree, "docker-compose.yml"))
 	if err != nil {
-		return Input{}, err
+		return Input{}, "", err
 	}
 	compose, err := ParseCompose(cb)
 	if err != nil {
-		return Input{}, fmt.Errorf("docker-compose.yml: %w", err)
+		return Input{}, "", fmt.Errorf("docker-compose.yml: %w", err)
+	}
+	snap := filepath.Join(tmpDir, "docker-compose.yml")
+	if err := os.WriteFile(snap, cb, 0o644); err != nil {
+		return Input{}, "", fmt.Errorf("compose snapshot: %w", err)
 	}
 	var oldCompose map[string]Svc
 	if ob, err := git("show", oldC+":docker-compose.yml"); err == nil {
@@ -204,7 +274,7 @@ func gather(tree, oldC, newC string, files []string, git func(...string) (string
 	}
 	deps, err := goDeps(tree)
 	if err != nil {
-		return Input{}, err
+		return Input{}, "", err
 	}
 	dfs := map[string]string{}
 	for _, s := range compose {
@@ -215,7 +285,7 @@ func gather(tree, oldC, newC string, files []string, git func(...string) (string
 		}
 	}
 	return Input{Old: oldC, New: newC, Files: files, Specs: all, Compose: compose,
-		OldCompose: oldCompose, Deps: deps, Dockerfiles: dfs}, nil
+		OldCompose: oldCompose, Deps: deps, Dockerfiles: dfs}, snap, nil
 }
 
 // goDeps returns, per cmd/<x>, the module-relative package dirs it builds

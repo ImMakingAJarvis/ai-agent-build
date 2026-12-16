@@ -2,14 +2,17 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"html/template"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 )
@@ -41,6 +44,14 @@ type JobLog struct {
 	Live        bool
 	Truncated   bool
 	SourceLabel string
+	// Notes is the round's stored job-notes.md (or the capped result-text
+	// fallback); the zero value renders no notes block (jobnotes.go).
+	Notes noteLoad
+	// TranscriptRef is jobs.transcript_ref — the round's compressed
+	// transcript sidecar path. "" (NULL column, no row, or no Postgres
+	// backend) renders no transcript block. The path only: the dashboard
+	// never reads transcript contents.
+	TranscriptRef string
 }
 
 func jobLogFuncs() template.FuncMap {
@@ -54,7 +65,6 @@ func jobLogFuncs() template.FuncMap {
 		"slotRuntime":    SlotRuntime,
 		"jobPath":        JobPath,
 		"divGB":          DivGB,
-		"minus":          minusInt,
 		"metricsURL":     metricsURL,
 		// wallText renders a wall time (the Local throughput panel); it lives in
 		// the shared map so every page that parses the whole template set has it.
@@ -174,7 +184,30 @@ func (s *Server) loadJobLog(id string) JobLog {
 	// value pasted into either must not be served (redact.go).
 	page.Summary = s.scrub().apply(page.Summary)
 	page.Error = s.scrub().apply(page.Error)
+	// Round notes (runner-job-notes) and the transcript sidecar link
+	// (runner-transcript-ref): the notes read after the scrub so the
+	// result-text fallback carries scrubbed text; the link is the path
+	// from jobs.transcript_ref and nothing else (jobnotes.go).
+	page.Notes = loadJobNotes(st, id, page.Summary)
+	page.TranscriptRef = s.transcriptRef(id)
 	return page
+}
+
+// transcriptRef resolves the job's transcript_ref for the job page. It is
+// best-effort by contract: no backend, a dead database or a missing row
+// all answer "" and the page renders no transcript block.
+func (s *Server) transcriptRef(id string) string {
+	if s.transcriptRefs == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ref, err := s.transcriptRefs.TranscriptRef(ctx, id)
+	if err != nil {
+		log.Printf("dashboard: transcript_ref lookup for %s failed: %v", id, err)
+		return ""
+	}
+	return ref
 }
 
 // readJobTail reads at most the last max bytes of the job's transcript for

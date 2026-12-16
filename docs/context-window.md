@@ -1,7 +1,7 @@
 # Context window guard
 
 A local-brain round runs inside a **fixed** engine window: 256K tokens
-(`--max-context 262144`) on the brain, 32K on the iGPU helper. The harness
+(`--max-context 262144`) on the brain, 64K on the iGPU helper. The harness
 estimates tokens with its own tokenizer; the engine counts with the
 model's. When the estimate runs hot, one long turn can push the *real*
 prompt past `--ctx-size` and the API call dies mid-round — the round is
@@ -85,7 +85,7 @@ overflow vector. The cap is a deliberate guard, not the model's hard
 limit: the Strata brain's qwen4-35b-a3b allows 262136 output tokens per
 `/v1/models`, so with the window now at 256K the cap is what stops one
 long response from overflowing a hot window. Raising it is an owner
-decision. The iGPU driver caps output itself (16384) in
+decision. The iGPU driver caps output itself (8192) in
 `internal/agentjob/run.go`.
 
 ## Fail-open

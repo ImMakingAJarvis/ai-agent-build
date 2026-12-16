@@ -219,6 +219,8 @@ func main() {
 		}
 	}()
 
+	go watchQuestions(watchCtx, hub.forOwner)
+
 	log.Printf("jarvis-chat: %d bot(s) listening for messages", hub.count())
 
 	sig := make(chan os.Signal, 1)

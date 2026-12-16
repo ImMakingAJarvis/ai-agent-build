@@ -25,6 +25,7 @@ func newStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	return s
 }
 
@@ -275,8 +276,8 @@ func TestDefaultCommandIgpuDriver(t *testing.T) {
 	for _, want := range []string{
 		"ENGINE_URL=http://localhost:11435",
 		"LOCAL_MODEL=jarvis-igpu",
-		"LOCAL_CONTEXT_TOKENS=32768",
-		"CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384",
+		"LOCAL_CONTEXT_TOKENS=65536",
+		"CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192",
 	} {
 		if !strings.Contains(env, "\n"+want+"\n") && !strings.HasPrefix(env, want+"\n") && !strings.HasSuffix(env, "\n"+want) {
 			t.Errorf("env lacks %q in %s", want, env)
@@ -692,6 +693,9 @@ func TestNextExcluding(t *testing.T) {
 func TestClaimedJobReadyAfterRestartAndNotRunTwice(t *testing.T) {
 	s := newStore(t)
 	ingest(t, s, Spec{ID: "a"})
+	// The dead-PID reclamation rule is files mode's; the db modes reap
+	// expired leases instead (pgq-14, lease_test.go).
+	skipUnlessPIDRecovery(t, s)
 	if _, err := s.Claim("a", "r", "local", 0); err != nil {
 		t.Fatal(err)
 	}

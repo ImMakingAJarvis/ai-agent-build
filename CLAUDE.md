@@ -53,6 +53,42 @@ The PR body needs an `## Impact checked` section: each hit listed as
 `config/facts.yaml` and move the old value to `retired:`. The reviewer
 flags a PR with no such section or with a hit left unaddressed.
 
+## Stacked PRs — retarget before the base merges
+
+A PR stacked on another unmerged PR's head branch (its `base` is that
+branch, not `main`) is killed by the base's merge: GitHub deletes the
+head branch and **auto-closes every PR whose base branch was deleted**.
+A closed PR cannot have its base changed, and GitHub refuses to reopen
+it while the base branch is gone — the only recovery is a fresh PR from
+the same head branch against `main`. This bit the repo on 2026-12-15:
+#676 merged → #683 auto-closed (the loopd claim gate, with its verify
+job failing on it); #658/#665/#667/#685 died the same way.
+
+Rules:
+
+- Before merging a PR that other open PRs are stacked on, retarget each
+  child to `main` first: find them with
+  `gh pr list --state open --json number,baseRefName --jq '.[] | select(.baseRefName != "main")'`,
+  then `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -f base=main`.
+  Do not use `gh pr edit <n> --base main`: since 2026-12-15 it fails
+  repo-wide with "Projects (classic) is being deprecated …
+  (repository.pullRequest.projectCards)" — the REST PATCH works.
+  Re-check mergeability after (`gh pr list` `mergeable`); children often
+  come back CONFLICTING because their stack base is far behind `main` —
+  that conflict predates the retarget, it was only hidden by the stack.
+- A child whose head branch is already fully contained in `main` (empty
+  diff, `gh api repos/<o>/<r>/compare/main...<head>` reports `ahead_by=0`)
+  cannot be retargeted — GitHub answers 422 "There are no new commits
+  between base branch 'main' and head branch". Close it as merged /
+  superseded instead.
+- If a stacked PR was already auto-closed, replace it: open a new PR
+  from the same head branch against `main`, comment the cross-reference
+  on the closed one, and re-point any queued job that references the old
+  number (`~/.local/share/jarvis/jobs/<id>/job.json` `instructions`).
+- A PR closed seconds after a merge, by the bot account, with no comment,
+  is a base-branch deletion — check for it instead of assuming the work
+  was withdrawn.
+
 ## Service specs (required)
 
 Every service has a spec in `specs/<id>.md` (standard: `specs/README.md`).

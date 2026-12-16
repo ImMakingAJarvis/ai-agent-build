@@ -2,6 +2,7 @@ package taskrunner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,6 +54,34 @@ func TestClaudeCLIError(t *testing.T) {
 		context.Background(), dir, "p", nil)
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("Run = %v, want an error carrying the output", err)
+	}
+	var unavail *CloudUnavailableError
+	if errors.As(err, &unavail) {
+		t.Fatalf("a generic failure must stay retryable, got %v", err)
+	}
+}
+
+// TestClaudeCLIQuotaExhausted: a usage-limit session output classifies as
+// a CloudUnavailableError — the runner Blocks the card on the first
+// attempt instead of retrying an account-level lock (2026-12-15).
+func TestClaudeCLIQuotaExhausted(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	script := "#!/bin/sh\necho 'API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.'\nexit 1\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake claude: %v", err)
+	}
+	err := ClaudeCLI{Model: "claude-sonnet-5-5", Bin: bin, Timeout: time.Minute}.Run(
+		context.Background(), dir, "p", nil)
+	var unavail *CloudUnavailableError
+	if !errors.As(err, &unavail) {
+		t.Fatalf("Run = %v, want a *CloudUnavailableError", err)
+	}
+	if unavail.Model != "claude-sonnet-5-5" {
+		t.Errorf("Model = %q, want claude-sonnet-5-5", unavail.Model)
+	}
+	if !strings.Contains(unavail.Reason, "usage limit") {
+		t.Errorf("Reason = %q, want a usage-limit reason", unavail.Reason)
 	}
 }
 

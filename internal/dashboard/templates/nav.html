@@ -1,5 +1,5 @@
 {{- /* Shared top navigation strip, included at the top of <body> on every
-     full page (index, kanban, kafka, logs, benchmarks, map, secrets, users,
+     full page (index, resources, kanban, logs, benchmarks, map, secrets, users,
      improvements, notes, notesfile, errors, job log). One nav, same links
      everywhere, so every page is one click from every other; the active link is marked by the small
      script below (exact path match — detail pages keep no active link).
@@ -30,12 +30,17 @@
   @media (max-width: 640px) {
     .sitenav a { padding: 10px 12px; font-size: 0.88rem; }
   }
+  .sitenav-badge { background: #f85149; color: #fff; border-radius: 9px; padding: 0 6px; margin-left: 4px; font-weight: 700; font-size: 0.72rem; }
+  .sitenav-reply { display: block; background: #f85149; color: #fff; font-weight: 700; text-align: center; text-decoration: none; padding: 8px 16px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
 </style>
 <nav class="sitenav" aria-label="Dashboard sections">
   <a class="sitenav-brand" href="/">JARVIS</a>
   <a href="/">Queue</a>
+  <a href="/waiting">Waiting</a>
+  <a href="/resources">Resources</a>
   <a href="/kanban">Kanban</a>
   <a href="/logs">Logs</a>
+  <a href="/channels">Channels</a>
   <a href="/benchmarks">Benchmarks</a>
   <a href="/map">Map</a>
   <a href="{{metricsURL}}" target="_blank" rel="noopener" title="Grafana — GPU / CPU / memory / model metrics (opens in a new tab)">Metrics</a>
@@ -45,7 +50,6 @@
   <a href="/notes">Notes</a>
   <a href="/errors">Errors</a>
   <a href="/failed">Failed</a>
-  <a href="/kafka">Kafka</a>
   <a href="/settings">Settings</a>
 </nav>
 <script>
@@ -78,6 +82,24 @@
       var links = nav.querySelectorAll('a[href="/users"], a[href="/settings"], a[href="/secrets"]');
       for (var i = 0; i < links.length; i++) links[i].style.display = 'none';
     }
+  }).catch(function () {});
+  // Jobs waiting for an answer: a badge, a red bar on every page and a
+  // count in the tab title, so a question is not lost in the noise.
+  fetch('/api/questions').then(function (r) { return r.json(); }).then(function (d) {
+    var n = d && d.open ? d.open.length : 0;
+    if (!n) return;
+    var link = document.querySelector('.sitenav a[href="/waiting"]');
+    var badge = document.createElement('span');
+    badge.className = 'sitenav-badge';
+    badge.textContent = n;
+    link.appendChild(badge);
+    document.title = '(' + n + ') ' + document.title;
+    if (location.pathname === '/waiting') return;
+    var bar = document.createElement('a');
+    bar.className = 'sitenav-reply';
+    bar.href = '/waiting';
+    bar.textContent = '🔴 ' + n + (n === 1 ? ' job needs' : ' jobs need') + ' your reply →';
+    document.querySelector('.sitenav').after(bar);
   }).catch(function () {});
 </script>
 {{end}}

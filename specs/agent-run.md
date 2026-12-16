@@ -11,6 +11,8 @@ binaries: [scripts/agent-run, scripts/agent-local, scripts/agent-resume, scripts
 ports: ["— (no listener)"]
 docs: [docs/agent-run.md, docs/agent-claude.md, docs/context-window.md, docs/nobrakes/safety.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: jarvis-jobs
     why: "jarvis-jobs next/run/finish — the job store is its queue"
   - to: engine
@@ -26,7 +28,7 @@ depends_on:
   - to: redis
     why: "NoBrakes flags, live job stream, !fixnow resume context"
   - to: rabbitmq
-    why: "mailbox peek, capability catalog, events"
+    why: "mailbox peek, board brief, capability catalog, events"
   - to: postgres
     why: "reads job state from the Postgres agentjob store (pgq-2)"
 ---
@@ -37,18 +39,20 @@ depends_on:
 pulls the next job, asks Nathan on Discord who runs it (or, in full-auto,
 uses the job spec's driver), and runs one Claude Code round through
 `jarvis-jobs run`. Each round prompt = the stage-3 brief for the driver +
-MACHINE SNAPSHOT + CAPABILITIES + MAILBOX + the job (plus CONTINUATION or
-RESUME blocks when the job was parked or preempted).
+MACHINE SNAPSHOT + CAPABILITIES + MAILBOX + BOARD + the job (plus
+CONTINUATION or RESUME blocks when the job was parked or preempted).
 Slot 0 is shared with the loop runtime until M5 (card ELR-118, M4.5c):
 while a local job this loop started is claimed or running with a live
-PID, loopd's scheduler idles over it — it claims nothing and starts no
-tick (`Store.LocalRunning` gates `Step`) — and the runtime hold marker
-(`specs/loopd.md`) is what marks the runtime's own unfinished work on
-the other side of the same slot. A dead-PID local job does not hold the
-slot, so a crashed round releases it. Failure mode from this side: a
-local job stuck running with a live PID starves the loop runtime —
-loopd idles forever rather than taking the engine away, so the stuck
-job must be finished or killed for runtime work to resume.
+PID (files mode; in the db modes with a live lease — `lease_until > now()`,
+card pgq-14), loopd's scheduler idles over it — it claims nothing and
+starts no tick (`Store.LocalRunning` gates `Step`) — and the runtime hold
+marker (`specs/loopd.md`) is what marks the runtime's own unfinished work
+on the other side of the same slot. A dead-PID local job does not hold
+the slot, so a crashed round releases it (in db mode, an expired lease
+reaps the job to ready the same way). Failure mode from this side: a
+local job stuck running with a live PID (or live lease) starves the loop
+runtime — loopd idles forever rather than taking the engine away, so the
+stuck job must be finished or killed for runtime work to resume.
 
 ## Two local workers (card lw-4)
 
@@ -58,7 +62,7 @@ dispatch, so a change applies immediately; lowering it never stops a
 running round, it only means no new round starts until the count is
 under the cap). With the setting above 1 the loop starts sidecar
 subshells (one per extra worker); each polls
-`jarvis-jobs next -lane local` and runs
+`jarvis-jobs next -wait -lane local` and runs
 `jarvis-jobs run <id> -lane local -worker <n>`, so its lane signals land
 in `$JARVIS_CONF/lanes/local-<n>` and the dashboard's Stop button
 targets that one round. Every local round takes a build-slot lease from
@@ -75,6 +79,27 @@ marker and wait for the others to drain.
 - With `AGENT_LANES=split` it takes only local-lane jobs
   (`jarvis-jobs next -lane local`); `agent-cloud` runs sonnet/opus jobs
   beside it (docs/agent-lanes.md). Unset: it takes every job, as before.
+- **Doorbell dispatch (card agent-run-doorbells).** In full auto the
+  loop blocks on `jarvis-jobs next -wait` instead of polling: it drains
+  the ready set, then parks on the lane's doorbell queues
+  (`dispatch.<pool>.<affinity>` — table in specs/jarvis-jobs.md) and
+  wakes as soon as the jobsd relay rings one. The 30 s fallback poll
+  lives inside `next`, so a dead broker degrades to polling, not
+  idling-forever. The supervised path and the sidecar workers poll as
+  before (sidecars use `next -wait -lane local`).
+- **Lane recording.** Every auto round names the lane it runs in on
+  `run -auto`: `-lane local` in split mode; `-lane cloud` when full
+  auto takes a sonnet/opus dispatch while the split is off (the
+  cloud-driver remap — the round is a cloud-lane round even without
+  agent-cloud); no lane otherwise. The workers view
+  (`jarvis-jobs workers`) stays accurate about which loop serves which
+  lane.
+- **Restart discipline.** Never restart this service directly — the
+  loop holds the queue and a running round. Use `agent-run-restart`
+  (deferred until the round ends) so the new script/binary takes over.
+  `scripts/install_agent_run.sh` installs the scripts atomically
+  (temp file in `/usr/local/bin`, chmod to 755, then rename — the
+  final name never exists with the wrong mode).
 - Drivers: `local` (brain), `igpu`, `haiku`, `sonnet`, `opus`, `fable`,
   `superagent`. The loop never picks one itself: every dispatch asks
   `jarvis-jobs driver <id>`, which runs the one resolver
@@ -97,7 +122,33 @@ marker and wait for the others to drain.
   context-heavy tools, `docs/context-window.md`).
 - Signal files in `~/.config/jarvis/`: `restart-signal`, pause/stop;
   inhibit file `/var/lib/jarvis/agent-run.disabled`.
+- **Rounds carry a lease** (card pgq-14): `jarvis-jobs run` claims the
+  job with a worker id (`JARVIS_WORKER_ID`, set for the round:
+  `<node>/<lane>/<worker>`, e.g. `box/local/1`) and the store's keeper
+  renews it while the round lives. If another worker takes the lease
+  (`OnLeaseLost`), the Runner kills the round the way the stop signal
+  does and leaves the status to the new owner — no double-run. The
+  driver child runs in its own process group with `Pdeathsig SIGTERM`
+  (linux; `setDriverProcAttr`, run_linux.go), so a killed Runner cannot
+  orphan its round. Fencing refuses the killed round's late writes
+  (`ErrLeaseLost` + `stale_write` event; specs/jarvis-jobs.md).
 - `agent-run-restart [--now]` — restart now if idle, else after the round.
+- **Outbound events** (plg-8): a round publishes `agent.<job>.started` when
+  it begins and `agent.<job>.<done|failed|yielded>` on the status it
+  settles on, on the `events` exchange (`queue.AgentEvent`, published with
+  `Conn.PublishEventConfirmed`, 5 s). The routing-key job segment is the
+  id with `.` → `_`; `job_id`, `driver`, `model`, `epic`, `branch` and
+  `worktree` ride in the payload. A round that ends paused, parked or
+  requeued publishes nothing. The publisher is `Runner.Events`
+  (`agentjob.ConnEvents(conn)` wires it); unwired, nothing is published,
+  and a publish error logs one line and never fails the round.
+- **Board brief** (plg-20): directly after the MAILBOX section, the round
+  prompt carries a BOARD block from `jarvis-mq board brief` (message-board
+  plugin). `Runner.BoardBrief` overrides the fetch; the default runs the
+  CLI under the same 15 s timeout as the mailbox peek. The plugin off, an
+  empty board, a missing tool, an error or a timeout all yield no section
+  and the round proceeds — a slow board never stalls round start, and jobs
+  already running when this lands simply never see the section.
 
 ## Configuration
 
@@ -184,6 +235,18 @@ policy, like the photo window: the voice service's call session opens it
   text stored instead (capped at 200 lines, same marker), with
   `job notes missing` logged. A store failure is logged
   (`agentjob: <id>: job notes: …`) and never fails the round.
+- Transcript sidecars (pgq-13 / runner-transcript-ref):
+  `/var/lib/jarvis/transcripts/<job>-<round>.jsonl` — the round's raw
+  event stream (the stream-json bytes), also written for photo rounds
+  (directory created 0700 if missing; `JARVIS_TRANSCRIPT_DIR` overrides
+  the directory, tests use it). At round end the file is zstd-compressed
+  to `<job>-<round>.jsonl.zst` (raw file removed) and the compressed path
+  goes into `jobs.transcript_ref` through `jobdb.SetTranscriptRef` — but
+  only on the pg backend (`JARVIS_JOBS_BACKEND=pg`; on the files default
+  nothing is stored). Transcripts are write-only: nothing reads them back
+  to run a job. A failed write or compression is logged
+  (`agentjob: transcript: …`) and the round continues normally with
+  `transcript_ref` NULL — a job never fails over its transcript.
 - Context window: `~/.local/state/jarvis/context-window.json` (last
   measurement by the context-guard hook; read by `jarvis-stack-status`)
   and `context-window.log` (throttled history, rotates at 500 KB).

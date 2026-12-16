@@ -76,6 +76,8 @@ type Config struct {
 	SpillBytes     int `yaml:"spill_bytes"`
 	MaxTicks       int `yaml:"max_ticks"`
 	MaxTaskTokens  int `yaml:"max_task_tokens"`
+	// TickMaxTokens caps max_tokens of one tick's reply; 0 = no cap.
+	TickMaxTokens int `yaml:"tick_max_tokens"`
 	// Compaction of long-lived conversations (card m8-3a, M8.3): CompactAt
 	// switches it on and CompactKeep sizes its keep window.
 	CompactAt     int `yaml:"compact_at"`   // context tokens a long-lived conversation may reach before it is compacted; 0 = off
@@ -106,6 +108,11 @@ type Config struct {
 	// a NeedsGPU op takes no ledger lease.
 	HeartbeatSilence time.Duration `yaml:"heartbeat_silence"`
 	GPULeaseCapacity int           `yaml:"gpu_lease_capacity"`
+	// LoopClaimPoll is the claim gate's poll fallback (card
+	// loopd-doorbell-claim): loopd claims a task only on a dispatch
+	// doorbell, a finished task, or this timeout — however long the
+	// scheduler has been waiting without either. Default 30s.
+	LoopClaimPoll time.Duration `yaml:"loop_claim_poll"`
 	// Approval is the parking the loop does for a tool call Decide wants a
 	// human answer for (card ELR-107, M4.3b): the op waits
 	// awaiting_approval until ApprovalExpiryHours are up, and the owner is
@@ -426,6 +433,7 @@ func Default() Config {
 	c.SpillBytes = 8192
 	c.MaxTicks = 200
 	c.MaxTaskTokens = 100000
+	c.TickMaxTokens = 16384
 	// Compaction (card m8-3a, M8.3): opt-in — compact_at 0 leaves
 	// long-lived conversations untouched; when a file turns it on, the
 	// last 30 messages are kept verbatim after each compaction.
@@ -448,6 +456,7 @@ func Default() Config {
 	// op holds the ledger lease at a time.
 	c.HeartbeatSilence = 5 * time.Minute
 	c.GPULeaseCapacity = 1
+	c.LoopClaimPoll = 30 * time.Second
 	c.ApprovalExpiryHours = 24
 	c.ApprovalRemindMinutes = 60
 	c.Timeouts.QuickSeconds = 30
@@ -692,6 +701,9 @@ func (c Config) Validate() error {
 	if c.MaxTicks < 0 {
 		return fmt.Errorf("max_ticks: %d is negative", c.MaxTicks)
 	}
+	if c.TickMaxTokens < 0 {
+		return fmt.Errorf("tick_max_tokens: %d is negative", c.TickMaxTokens)
+	}
 	if c.MaxTaskTokens < 0 {
 		return fmt.Errorf("max_task_tokens: %d is negative", c.MaxTaskTokens)
 	}
@@ -742,6 +754,11 @@ func (c Config) Validate() error {
 	}
 	if c.GPULeaseCapacity < 0 {
 		return fmt.Errorf("gpu_lease_capacity: %d is negative", c.GPULeaseCapacity)
+	}
+	// loopd-doorbell-claim: loop_claim_poll 0 claims on every step (the
+	// pre-gate behaviour, an escape hatch); negative is not.
+	if c.LoopClaimPoll < 0 {
+		return fmt.Errorf("loop_claim_poll: %v is negative", c.LoopClaimPoll)
 	}
 	if c.ApprovalExpiryHours < 0 {
 		return fmt.Errorf("approval_expiry_hours: %d is negative", c.ApprovalExpiryHours)

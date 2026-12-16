@@ -146,15 +146,6 @@
       }
     },
     {
-      "name": "sched.weekly",
-      "vhost": "/",
-      "durable": true,
-      "auto_delete": false,
-      "arguments": {
-        "x-dead-letter-exchange": "jarvis.dlx"
-      }
-    },
-    {
       "name": "sched.monthly",
       "vhost": "/",
       "durable": true,
@@ -300,14 +291,6 @@
       "destination": "sched.daily",
       "destination_type": "queue",
       "routing_key": "sched.daily.#",
-      "arguments": {}
-    },
-    {
-      "source": "events",
-      "vhost": "/",
-      "destination": "sched.weekly",
-      "destination_type": "queue",
-      "routing_key": "sched.weekly.#",
       "arguments": {}
     },
     {

@@ -13,6 +13,14 @@
 #   /home/agent/.config/jarvis/rabbitmq-host.env  same URL on 127.0.0.1:5672
 #                                                 for host processes —
 #                                                 systemd EnvironmentFile=
+#   /home/agent/.config/jarvis/rabbitmq-pass.env  RABBITMQ_PASS=… — the one
+#                                                 variable docker-compose.yml
+#                                                 interpolates (`:?`); read by
+#                                                 jarvis-stack.service
+#                                                 (EnvironmentFile=) and
+#                                                 jarvis-deploy-apply, and
+#                                                 merged into the deploy
+#                                                 tree's `.env` as well
 #
 # Both are 0600 and are written through a temp file, so the URL with the
 # password is never world-readable, not even briefly. The password itself is
@@ -30,6 +38,8 @@
 # Usage: scripts/jarvis-rabbit-env
 #   $JARVIS_CONF          conf dir (default /home/agent/.config/jarvis)
 #   $RABBITMQ_CONTAINER   broker container (default jarvis-rabbitmq)
+#   $JARVIS_DEPLOY_TREE   deploy tree whose `.env` gets RABBITMQ_PASS
+#                         (default /home/agent/deploy/ai-agent-build)
 
 set -euo pipefail
 
@@ -46,7 +56,7 @@ RE_CONFIGURE='.*'
 RE_WRITE='.*'
 RE_READ='.*'
 # …and the tag it was created with, which the management API (the dashboard's
-# queue page, kshadow's admin client) needs to read queues over HTTP.
+# queue page) needs to read queues over HTTP.
 TAGS=administrator
 
 die() { echo "jarvis-rabbit-env: $*" >&2; exit 1; }
@@ -79,14 +89,14 @@ trap '[ -n "${TMP_FILE:-}" ] && rm -f "$TMP_FILE" || true' EXIT
 
 mkdir -p "$CONF_DIR"
 
-write_env() {
-  local dest=$1 url=$2 tmp
+write_env() { # write_env DEST KEY VALUE — one KEY=value, 0600, atomic
+  local dest=$1 key=$2 val=$3 tmp
   tmp=$(mktemp "$CONF_DIR/.$(basename "$dest").XXXXXX")
   TMP_FILE=$tmp
   # umask 077 so the file is 0600 from the first byte; the explicit chmod is
   # belt-and-braces for a umask that cannot mask a mode this tight.
   ( umask 077
-    printf 'RABBITMQ_URL=%s\n' "$url" >"$tmp"
+    printf '%s=%s\n' "$key" "$val" >"$tmp"
     chmod 600 "$tmp"
   )
   # Same directory as the destination, so the mv is an atomic replace.
@@ -96,8 +106,38 @@ write_env() {
   TMP_FILE=
 }
 
-write_env "$CONF_DIR/rabbitmq.env" "$CONTAINER_URL"
-write_env "$CONF_DIR/rabbitmq-host.env" "$HOST_URL"
+write_env "$CONF_DIR/rabbitmq.env" RABBITMQ_URL "$CONTAINER_URL"
+write_env "$CONF_DIR/rabbitmq-host.env" RABBITMQ_URL "$HOST_URL"
+
+# ---- the compose interpolation variable ------------------------------------
+
+# docker-compose.yml needs RABBITMQ_PASS at parse time
+# (`${RABBITMQ_PASS:?…}` — an unprovisioned box fails loudly instead of
+# booting a broker with the published password). The two things that run
+# compose outside a login shell both read this one file: the boot unit
+# (jarvis-stack.service, EnvironmentFile=) and jarvis-deploy-apply
+# (launched through systemd-run, which inherits no environment at all).
+write_env "$CONF_DIR/rabbitmq-pass.env" RABBITMQ_PASS "$pw"
+
+# …and keep the deploy tree's `.env` in step: docker compose interpolates
+# from a `.env` in the project directory, which is how a plain
+# `docker compose …` run there (or an older deploy-apply binary) resolves
+# RABBITMQ_PASS too. Merge, never clobber: the tree may hold other local
+# variables. Absent deploy tree (a dev box) is fine — the pass file above
+# is what the unit and deploy-apply read.
+DEPLOY_TREE=${JARVIS_DEPLOY_TREE:-/home/agent/deploy/ai-agent-build}
+if [ -d "$DEPLOY_TREE" ]; then
+  dtmp=$(mktemp "$DEPLOY_TREE/.env.XXXXXX")
+  TMP_FILE=$dtmp
+  chmod 600 "$dtmp"
+  { grep -v '^RABBITMQ_PASS=' "$DEPLOY_TREE/.env" 2>/dev/null || true
+    printf 'RABBITMQ_PASS=%s\n' "$pw"
+  } >"$dtmp"
+  chown --reference="$DEPLOY_TREE" "$dtmp" 2>/dev/null || true
+  mv -f "$dtmp" "$DEPLOY_TREE/.env"
+  chmod 600 "$DEPLOY_TREE/.env"
+  TMP_FILE=
+fi
 
 # ---- the broker user -------------------------------------------------------
 
@@ -135,12 +175,16 @@ fi
 if printf '%s\n' "$users" | awk 'NF {print $1}' | grep -qx -- "$USER"; then
   user_state="already existed"
 else
-  # add_user takes the password positionally, so it reaches rabbitmqctl on
-  # stdin instead: the short-lived sh reads it and execs rabbitmqctl, and the
-  # password appears in no command line on this box.
+  # add_user takes only <username> [<password>] — no tag argument (passing
+  # one fails with "too many arguments", and rabbitmqctl's usage error then
+  # echoes every arg including the password). The password reaches
+  # rabbitmqctl on stdin instead: the short-lived sh reads it and execs
+  # rabbitmqctl, so it appears in no command line on this box. Tags are a
+  # separate call after creation.
   printf '%s' "$pw" | rmq_sh '
     IFS= read -r __pw || true
-    exec rabbitmqctl add_user "$1" "$__pw" "$2"' "$USER" "$TAGS" >/dev/null
+    exec rabbitmqctl add_user "$1" "$__pw"' "$USER" >/dev/null
+  rmq set_user_tags "$USER" $TAGS >/dev/null
   rmq set_permissions -p "$VHOST" "$USER" \
     "$RE_CONFIGURE" "$RE_WRITE" "$RE_READ" >/dev/null
   user_state="created"
@@ -150,4 +194,6 @@ fi
 
 echo "wrote $CONF_DIR/rabbitmq.env      (0600, docker-compose env_file:)"
 echo "wrote $CONF_DIR/rabbitmq-host.env (0600, systemd EnvironmentFile=)"
+echo "wrote $CONF_DIR/rabbitmq-pass.env (0600, compose interpolation: jarvis-stack.service + jarvis-deploy-apply)"
+[ -d "${DEPLOY_TREE:-}" ] && echo "merged RABBITMQ_PASS into $DEPLOY_TREE/.env (0600)"
 echo "broker user '$USER': $user_state"

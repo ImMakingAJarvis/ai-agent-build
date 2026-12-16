@@ -15,6 +15,7 @@ func TestCloudWorkers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 
 	// Missing: default.
 	n, err := s.CloudWorkers()
@@ -46,8 +47,10 @@ func TestCloudWorkers(t *testing.T) {
 		t.Errorf("n=%d after rejected sets, want 5", n)
 	}
 
-	// Corrupt file: default, no error.
-	if err := os.WriteFile(p, []byte("not-json"), 0o644); err != nil {
+	// Corrupt value: default, no error. Through the settings seam, not the
+	// file alone — in db mode store_settings is the truth and CloudWorkers
+	// never sees a file-only stamp.
+	if err := s.putSetting(settingCloudWorkers, "not-json"); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := s.CloudWorkers(); err != nil || n != 1 {
@@ -62,6 +65,7 @@ func TestGetSetSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	v, err := s.GetSetting("nope")
 	if err != nil || v != "" {
 		t.Fatalf("missing: v=%q err=%v, want \"\"/nil", v, err)

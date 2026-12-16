@@ -78,6 +78,22 @@ func (s *Store) BrainHolder(now time.Time) string {
 // cards, which record no RanWith at all.
 var offBrain = map[string]bool{"haiku": true, "sonnet": true, "opus": true, "igpu": true, "photo": true}
 
+// holdsBrain reports whether the job is occupying the brain right now:
+// claimed or running, on a driver that uses it. A loop job is different:
+// loopd marks it running only while it ticks, and claimed means it is
+// waiting for its turn. A waiting job holds nothing, so it must not keep
+// real work out of the local lane (15 idle review claims stopped
+// agent-run for hours on 2026-12-16).
+func holdsBrain(j Job) bool {
+	if j.Status != Running && j.Status != Claimed {
+		return false
+	}
+	if j.RanWith == DriverLoop {
+		return j.Status == Running
+	}
+	return !offBrain[j.RanWith]
+}
+
 // BrainJobRunning returns the id of a claimed or running job that uses
 // the brain (other than except), or "".
 func (s *Store) BrainJobRunning(except string) string {
@@ -86,10 +102,7 @@ func (s *Store) BrainJobRunning(except string) string {
 		return ""
 	}
 	for _, j := range jobs {
-		if j.ID == except || (j.Status != Running && j.Status != Claimed) {
-			continue
-		}
-		if offBrain[j.RanWith] {
+		if j.ID == except || !holdsBrain(j) {
 			continue
 		}
 		return j.ID
@@ -100,8 +113,8 @@ func (s *Store) BrainJobRunning(except string) string {
 // LocalRounds lists the claimed or running jobs that are brain rounds —
 // the unit of parallelism the local lane counts (card lw-4). It is the
 // same notion as BrainJobRunning: everything that is not off-brain, which
-// covers agent-run's local rounds, loopd's loop jobs and the task-runner's
-// cards (which record no driver at all).
+// covers agent-run's local rounds, the loop jobs loopd is ticking and the
+// task-runner's cards (which record no driver at all).
 func (s *Store) LocalRounds() ([]Job, error) {
 	jobs, err := s.List()
 	if err != nil {
@@ -109,10 +122,7 @@ func (s *Store) LocalRounds() ([]Job, error) {
 	}
 	out := make([]Job, 0, len(jobs))
 	for _, j := range jobs {
-		if j.Status != Running && j.Status != Claimed {
-			continue
-		}
-		if offBrain[j.RanWith] {
+		if !holdsBrain(j) {
 			continue
 		}
 		out = append(out, j)

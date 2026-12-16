@@ -25,7 +25,11 @@ cat > "$tmp/bin/rabbitmqctl" <<'FAKE'
 echo "ARGV: $*" >> "$argvlog"
 case "$*" in
   *list_users*)    printf 'user\ttags\n'; [ -f "$rmqtest_users" ] && cat "$rmqtest_users"; exit 0 ;;
-  add_user*)       echo "$2	[$4]" >> "$rmqtest_users"; exit 0 ;;
+  # the real add_user takes only <username> [<password>] and dies with a
+  # usage error echoing every arg (including the password) on extras
+  add_user*)       [ "$#" -gt 3 ] && { printf 'Usage: rabbitmqctl add_user <username> [<password>] %s\n' "$*" >&2; exit 1; }
+                   echo "$2" >> "$rmqtest_users"; exit 0 ;;
+  set_user_tags*)  exit 0 ;;
   set_permissions*) exit 0 ;;
   *) echo "fake: unhandled: $*" >&2; exit 1 ;;
 esac
@@ -47,13 +51,15 @@ exec env PATH="$fakebin:$PATH" "$@"
 FAKE
 chmod +x "$tmp/dockerbin/docker"
 
-# fresh — a clean conf dir, secret store and (empty) broker user list, so every
-# test starts on a cold broker. Sets the globals run() reads.
-conf=; secrets=; argvlog=; rmqtest_users=
+# fresh — a clean conf dir, secret store, stand-in deploy tree and (empty)
+# broker user list, so every test starts on a cold broker. Sets the globals
+# run() reads. JARVIS_DEPLOY_TREE always points inside $tmp: the script must
+# never touch the real /home/agent/deploy/ai-agent-build from a test.
+conf=; secrets=; argvlog=; rmqtest_users=; tree=
 fresh() {
 	conf="$tmp/conf-$RANDOM"; secrets="$tmp/sec-$RANDOM"
-	argvlog="$tmp/argv-$RANDOM.log"
-	mkdir -p "$conf" "$secrets"
+	argvlog="$tmp/argv-$RANDOM.log"; tree="$tmp/tree-$RANDOM"
+	mkdir -p "$conf" "$secrets" "$tree"
 	rmqtest_users="$tmp/users.log"; rm -f "$rmqtest_users"; : > "$argvlog"
 	printf '%s' "$PW" | JARVIS_SECRETS_DIR="$secrets" jarvis-secrets add rabbitmq-jarvis >/dev/null
 }
@@ -63,10 +69,10 @@ fresh() {
 run() {
 	if [ "${native:-no}" = yes ]; then
 		env PATH="$tmp/bin:$PATH" argvlog="$argvlog" rmqtest_users="$rmqtest_users" \
-		    JARVIS_CONF="$conf" JARVIS_SECRETS_DIR="$secrets" bash "$script"
+		    JARVIS_CONF="$conf" JARVIS_SECRETS_DIR="$secrets" JARVIS_DEPLOY_TREE="$tree" bash "$script"
 	else
 		env PATH="$tmp/dockerbin:$PATH" fakebin="$tmp/bin" argvlog="$argvlog" rmqtest_users="$rmqtest_users" \
-		    JARVIS_CONF="$conf" JARVIS_SECRETS_DIR="$secrets" bash "$script"
+		    JARVIS_CONF="$conf" JARVIS_SECRETS_DIR="$secrets" JARVIS_DEPLOY_TREE="$tree" bash "$script"
 	fi
 }
 
@@ -106,8 +112,12 @@ TestColdBrokerCreatesUserWithDefinitionsPermissions() {
 	grep -q 'add_user jarvis' "$argvlog" || return 1
 	# the regexes definitions.json's permissions block gave jarvis on /
 	grep -qxF 'ARGV: set_permissions -p / jarvis .* .* .*' "$argvlog" || return 1
-	# …and the administrator tag the old definitions.json created it with
-	grep -qxF "ARGV: add_user jarvis $PW administrator" "$argvlog" || return 1
+	# …and the administrator tag, set in a SEPARATE call: add_user takes only
+	# <username> [<password>], and a tag passed as a 3rd arg makes the real
+	# rabbitmqctl fail with a usage error that echoes the password (fixed
+	# 2026-12-15 after a live failure on jarvis-rabbitmq).
+	grep -qxF "ARGV: add_user jarvis $PW" "$argvlog" || return 1
+	grep -qxF "ARGV: set_user_tags jarvis administrator" "$argvlog" || return 1
 	grep -q 'already existed' <<<"$(run 2>&1)" || return 1
 	return 0
 }
@@ -143,8 +153,36 @@ TestPasswordNeverInHostArgv() {
 	fresh; run >/dev/null 2>&1 || return 1
 	grep -q 'add_user' "$argvlog" || return 1                            # the create path ran
 	grep '^HOST-ARGV:' "$argvlog" | grep -qF -- "$PW" && return 1
-	# and no leftover temp file in the conf dir
-	[ "$(ls -A "$conf" | wc -l)" = 2 ] || return 1
+	# and no leftover temp file in the conf dir (the three outputs: the two
+	# URL files and rabbitmq-pass.env)
+	[ "$(ls -A "$conf" | wc -l)" = 3 ] || return 1
+	return 0
+}
+
+# The compose interpolation variable: rabbitmq-pass.env in the conf dir, and
+# a merged `.env` in the deploy tree (other keys preserved, one RABBITMQ_PASS
+# line, both 0600). A missing deploy tree is not an error.
+TestPassEnvFileAndDeployTreeEnv() {
+	fresh; run >/dev/null 2>&1 || return 1
+	[ "$(stat -c '%a' "$conf/rabbitmq-pass.env")" = 600 ] || return 1
+	grep -qx "RABBITMQ_PASS=$PW" "$conf/rabbitmq-pass.env" || return 1
+	[ "$(wc -l < "$conf/rabbitmq-pass.env")" = 1 ] || return 1
+	[ "$(stat -c '%a' "$tree/.env")" = 600 ] || return 1
+	grep -qx "RABBITMQ_PASS=$PW" "$tree/.env" || return 1
+	# merge, not clobber: a pre-existing other key survives, and a second run
+	# does not duplicate the RABBITMQ_PASS line
+	printf 'SOME_LOCAL_VAR=keep-me\nRABBITMQ_PASS=old\n' > "$tree/.env"
+	run >/dev/null 2>&1 || return 1
+	grep -qx 'SOME_LOCAL_VAR=keep-me' "$tree/.env" || return 1
+	[ "$(grep -c '^RABBITMQ_PASS=' "$tree/.env")" = 1 ] || return 1
+	grep -qx "RABBITMQ_PASS=$PW" "$tree/.env" || return 1
+	[ "$(stat -c '%a' "$tree/.env")" = 600 ] || return 1
+	# and no leftover temp file in the tree
+	[ "$(ls -A "$tree" | wc -l)" = 1 ] || return 1
+	# a missing deploy tree is fine — the conf-dir files are still written
+	tree="$tmp/tree-gone-$RANDOM"
+	run >/dev/null 2>&1 || return 1
+	[ "$(stat -c '%a' "$conf/rabbitmq-pass.env")" = 600 ] || return 1
 	return 0
 }
 
@@ -172,6 +210,7 @@ for t in TestSyntaxAndExecutable \
          TestUrlUnsafePasswordDiesAndWritesNothing \
          TestColdBrokerCreatesUserWithDefinitionsPermissions \
          TestEnvFilesAre0600WithTheRightHosts \
+         TestPassEnvFileAndDeployTreeEnv \
          TestRerunIsIdempotent \
          TestPasswordNeverInHostArgv \
          TestBrokerDownStillWritesFiles \
