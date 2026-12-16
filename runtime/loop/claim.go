@@ -1,14 +1,21 @@
 // claim.go — the scheduler's claim (card ELR-113, M4.4c): loopd takes
-// ready loop jobs itself, straight from the store.
+// ready loop jobs itself, straight from the store — plus the doorbell
+// claim gate (queue-dispatch-contract): loopd claims only when a
+// doorbell says work arrived, the poll fallback expires, or a task just
+// finished, instead of polling the store on every idle sleep.
 package loop
 
 import (
 	"context"
 	"fmt"
+	"log"
 	"strconv"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
 // ClaimNext takes the next ready loop job from the store: NextLoop picks
@@ -106,4 +113,133 @@ func (l *Loop) bootRecover() error {
 	bootDone[l] = struct{}{}
 	bootMu.Unlock()
 	return nil
+}
+
+// ClaimGate consumes the pool's dispatch doorbells — dispatch.<pool>.any
+// and dispatch.<pool>.<node> — and raises an atomic claimWanted boolean
+// when a message arrives. It is the doorbell half of the claim rule
+// (queue-dispatch-contract): the scheduler claims a task only when a
+// doorbell set claimWanted, the loop_claim_poll timeout expired, or a
+// task loopd is running just ended; a doorbell also shortens the
+// scheduler's idle sleep via WaitCh, so a wake is acted on promptly
+// instead of after the next poll.
+//
+// A gate built with a nil conn (the broker was unreachable at start)
+// still works as a plain wanted-flag: Wanted/WaitCh behave, no consumer
+// runs, and the claim rule degrades to the poll timeout — the same
+// contract the capability tool keeps when the broker is down.
+type ClaimGate struct {
+	claimWanted atomic.Bool
+
+	conn *queue.Conn
+
+	// wake is signalled on every doorbell: signal closes the current
+	// channel and replaces it, so a scheduler parked on WaitCh wakes and
+	// re-arms for the next one.
+	mu   sync.Mutex
+	wake chan struct{}
+
+	cancel context.CancelFunc
+}
+
+// NewClaimGate starts the two doorbell consumers for pool/node on conn
+// (each on its own goroutine, so one queue's failure never stalls the
+// other) and returns the gate. ctx ends the consumers (the daemon's
+// process context); conn == nil leaves the gate listener-less.
+func NewClaimGate(ctx context.Context, pool, node string, conn *queue.Conn) *ClaimGate {
+	g := &ClaimGate{conn: conn, wake: make(chan struct{})}
+	if conn == nil {
+		return g
+	}
+	ctx, g.cancel = context.WithCancel(ctx)
+	for _, key := range []string{queue.DoorbellKey(pool, "any"), queue.DoorbellKey(pool, node)} {
+		go g.listen(ctx, key)
+	}
+	return g
+}
+
+// listen declares and consumes one doorbell queue until ctx ends. A
+// declare/consume failure (broker restart, channel gone) is logged and
+// retried after a pause: the queue is declared idempotently, so a retry
+// re-attaches without side effects.
+func (g *ClaimGate) listen(ctx context.Context, key string) {
+	qName := queue.QueueName(key)
+	for ctx.Err() == nil {
+		err := g.consume(ctx, key, qName)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Printf("loopd: claim gate %s: %v (retrying)", qName, err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+// consume attaches an autoAck consumer to the queue and raises
+// claimWanted on every delivery. The deliveries channel closing (the
+// broker dropped the consumer or the connection died) is an error, so
+// listen retries with a fresh channel.
+func (g *ClaimGate) consume(ctx context.Context, key, qName string) error {
+	ch := g.conn.Channel()
+	if ch == nil {
+		return fmt.Errorf("no channel")
+	}
+	if err := queue.EnsureDispatchExchange(ch); err != nil {
+		return err
+	}
+	if _, err := queue.DeclareDoorbellQueue(ch, key); err != nil {
+		return err
+	}
+	dels, err := ch.ConsumeWithContext(ctx, qName, "", true, false, false, false, nil)
+	if err != nil {
+		return fmt.Errorf("consume %s: %w", qName, err)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case _, ok := <-dels:
+			if !ok {
+				return fmt.Errorf("consumer on %s closed", qName)
+			}
+			// The doorbell is a signal, not the work: arriving means
+			// claimWanted, and the claim itself reads the store.
+			g.claimWanted.Store(true)
+			g.signal()
+		}
+	}
+}
+
+// Wanted reports whether a doorbell arrived since the last call and
+// clears the flag — the claim rule's first trigger. It is a swap, so two
+// claim decisions never both consume the same doorbell.
+func (g *ClaimGate) Wanted() bool { return g.claimWanted.Swap(false) }
+
+// WaitCh returns a channel signalled when the next doorbell arrives;
+// each signal replaces the channel, so a consumer parks, wakes and
+// re-arms. The scheduler selects on it beside its idle sleep.
+func (g *ClaimGate) WaitCh() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.wake
+}
+
+func (g *ClaimGate) signal() {
+	g.mu.Lock()
+	old := g.wake
+	g.wake = make(chan struct{})
+	g.mu.Unlock()
+	close(old)
+}
+
+// Close ends the gate's consumers (idempotent; a nil-conn gate has none).
+func (g *ClaimGate) Close() {
+	if g.cancel != nil {
+		g.cancel()
+	}
 }

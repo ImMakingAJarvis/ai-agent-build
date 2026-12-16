@@ -21,7 +21,7 @@ func MemoryAction(mem *memory.Client) Action {
 // MemoryActionScoped is MemoryAction with an owner filter (mu-5,
 // docs/multi-user.md §6): an empty owner searches unscoped; a non-empty
 // owner only sees chunks whose meta.owner is that user (or unset, which
-// reads as nathan) plus the repo docs everyone may see.
+// reads as the default owner) plus the repo docs everyone may see.
 func MemoryActionScoped(mem *memory.Client, owner string) Action {
 	return Action{
 		Key:         "search_memory",
