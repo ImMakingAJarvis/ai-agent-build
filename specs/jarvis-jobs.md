@@ -5,7 +5,7 @@ summary: The file-based job queue agent-run pulls from — add, next, run, yield
 group: agent
 kind: cli
 status: active
-binaries: [cmd/jarvis-jobs, cmd/jarvis-migrate, scripts/jarvis-notes]
+binaries: [cmd/jarvis-jobs, cmd/jarvis-migrate, scripts/jarvis-notes, scripts/test-pg]
 ports: ["— (files under ~/.local/share/jarvis)"]
 docs: [docs/agent-jobs.md, docs/event-driven.md, docs/agent-notes.md]
 depends_on:
@@ -18,7 +18,7 @@ depends_on:
   - to: resourced
     why: "build-slot leases (device brain-slot) gate local rounds — card lw-4"
   - to: postgres
-    why: "job rows and state live in the Postgres agentjob store (pgq-2)"
+    why: "job rows and state live in the Postgres agentjob store (pgq-2), whose SQL seam is internal/jobdb with `jarvis-jobs db migrate|status` (pgq-6)"
 ---
 
 ## Purpose
@@ -363,6 +363,39 @@ of a user with one. `per_epic_parallel` counts an epic's in-flight jobs
 across all owners; back-off is unchanged. The same order drives
 `ListReadyLoop`.
 
+## Job store in PostgreSQL (plan-jobs-db, pgq-6)
+
+`internal/jobdb` is the SQL seam: `Open` (a pool, ceiling 8 connections),
+`Migrate` (the embedded `migrations/NNNN_*.sql`, each applied in one
+transaction together with its `schema_migrations` row, the whole run under
+`pg_advisory_lock(7710001)`), `Version` and `Require`. Migration 0001
+creates `jobs` (job.json/state.json as jsonb, with GENERATED columns for
+status, title, driver, class, owner, epic, priority and the timestamps),
+the append-only `job_events` ledger, `job_runs`, `job_outbox` (with a
+`pg_notify` trigger), `job_files`, `store_settings`, `workers`, the
+`jobs_v`/`runs_v` views and the grants to `jarvis_read` / `jarvis_app` /
+`jarvis_worker`.
+
+`jarvis-jobs db` is the owner-side half, dispatched before the file store
+is opened so a broken store cannot hide it:
+
+- `db migrate` — apply every pending migration (connects as `jarvis_owner`,
+  the only role with DDL rights).
+- `db status` — server version, schema version, row count per table, the
+  `jobs_backend` mode (`JARVIS_JOBS_BACKEND`, else
+  `<dataDir>/settings/jobs_backend.json`, else `files`), pending outbox
+  rows, and the last 5 lines of `<dataDir>/jobdb-errors.log`.
+
+Services never migrate: they open a pool, call `jobdb.Require` at start and
+send the owner to `db migrate`. `scripts/test-pg` runs the SQL-backed
+suites against the throwaway `jarvis_test` database, each test in its own
+`t_<8 hex>` schema that is dropped afterwards; without `JARVIS_TEST_PG_DSN`
+they skip, so `go test ./...` stays green on a box with no PostgreSQL.
+
+The store still runs in `files` mode — pgq-6 lands the seam, the backend
+switch, the mirror and the doorbells come with pgq-9.
+
+
 ## Lanes and pools (card agent-run-doorbells)
 
 A **lane** is what a dispatch loop asks for (`-lane`); a **pool** is what a
@@ -407,7 +440,19 @@ document and the runner degrades to "no store data" for it.
 `scripts/bench_runtime_test.sh` exercises the same path with the `fake`
 driver against a throwaway store.
 
+
 ## Failure modes
+
+
+- `jobdb: schema N, need M: run jarvis-jobs db migrate` — a process started
+  against a schema behind the version it requires. Run `jarvis-jobs db
+  migrate`; nothing migrates itself. A migration that fails halfway leaves
+  the schema at the last good version (one transaction each), so the next
+  run resumes instead of re-applying.
+- `scripts/test-pg` gets SQLSTATE 28000 (`pg_hba.conf rejects connection`)
+  for `jarvis_test`: the server is running an older `postgres/pg_hba.conf`,
+  which only names the databases it lists. Set `JARVIS_TEST_PG_DSN` to run
+  the suites against a server or database this script does not create.
 
 - **`next -wait` on an old binary.** The flag arrives with PR #680; an
   installed `jarvis-jobs` that predates it exits 2 on the unknown flag.
