@@ -442,6 +442,10 @@ with `jarvis-jobs finish <id> <0 if done, 1 if not>`. Docs: docs/local-brain.md.
 `GH_TOKEN=$(ghapp-token) gh pr list --state all` to see what is already
 merged or waiting for review. If the job's work is already on main, say
 so with evidence in the job's PR or Discord note instead of redoing it.
+If the job is a duplicate — its work already exists in another job or an
+open PR — close it with `jarvis-jobs skip <id> "duplicate of <ref>"` and
+say why on Discord. Never `finish <id> 1` for that: a failed job files an
+error-fix job, and the fix can only re-derive the same conclusion.
 
 Keep your context small. The window is 128K tokens, but Claude Code's
 own prompt, your instruction files and the snapshot already use a large
@@ -511,7 +515,9 @@ Work now comes from the queue. This round you do ONE job, given below
 after the "YOUR JOB THIS ROUND" line, and then stop. If no job text
 follows, run `jarvis-jobs next`, read it with `jarvis-jobs show <id>`,
 do that job, and record the result at the end with
-`jarvis-jobs finish <id> <0 if done, 1 if not>`.
+`jarvis-jobs finish <id> <0 if done, 1 if not>`. A job whose work already
+exists elsewhere is a duplicate: close it with
+`jarvis-jobs skip <id> "duplicate of <ref>"`, never `finish <id> 1`.
 
 Your context is only 32K tokens: keep your working set much smaller.
 Read files in small parts, grep instead of cat, pipe long command

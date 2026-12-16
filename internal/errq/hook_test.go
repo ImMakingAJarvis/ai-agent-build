@@ -219,6 +219,46 @@ func TestJobEndedSkipsBillingFailures(t *testing.T) {
 	if IsBilling("connection refused") || IsBilling("agent exited with status 1") {
 		t.Fatal("IsBilling matched a non-billing error")
 	}
+}
+
+// TestJobEndedSkipsBlockedJobs: a round whose job cannot run yet because a
+// precondition outside the repo is unmet files no fix job — the fix runs the
+// same job against the same unmet precondition and, failing, climbs the
+// ladder to a paid driver (2026-12-15: pgq-22 and the fix job it filed).
+func TestJobEndedSkipsBlockedJobs(t *testing.T) {
+	s := setup(t, "a")
+	var calls []Report
+	rp := fakeReporter(s, &calls)
+	// The real pgq-22 words, then the explicit marker a round can use.
+	blocked := "pgq-22 cannot run because its prerequisites are not met:\n" +
+		"- pgq-16 was already attempted and correctly skipped\n" +
+		"BLOCKED: the predecessor stack (#596, #608, #613, #618) is unmerged."
+	for _, msg := range []string{blocked, "the job's precondition is not met", BlockedMarker + " waiting on PR #639"} {
+		rp.JobEnded(agentjob.Job{Spec: agentjob.Spec{ID: "a"}, State: agentjob.State{Status: agentjob.Failed, Error: "agent exited with status 1", Summary: msg}}, "")
+	}
+	if len(calls) != 0 {
+		t.Fatalf("blocked failures filed fix jobs: %+v", calls)
+	}
+	// A real defect in the same words must still be reported.
+	rp.JobEnded(agentjob.Job{Spec: agentjob.Spec{ID: "a"}, State: agentjob.State{
+		Status: agentjob.Failed, Error: "agent exited with status 1",
+		Summary: "the panic is in parseSpec; the prerequisite table it reads is fine",
+	}}, "")
+	if len(calls) != 1 {
+		t.Fatalf("a real defect was not reported: %+v", calls)
+	}
+	for _, txt := range []string{
+		"agent exited with status 1",
+		"connection refused",
+		"the build failed on a typo in main.go",
+		"a prerequisite of this change is a merged PR; this PR adds one",
+	} {
+		if IsBlocked(txt) {
+			t.Fatalf("IsBlocked matched a real failure: %q", txt)
+		}
+	}
+}
+
 // TestRetryTransientRealEOF drives the real net/http path: the server
 // hijacks the connection and closes it without answering, which is what a
 // stopped engine container does. The client must see a bare EOF, the rule

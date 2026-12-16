@@ -1,22 +1,45 @@
 #!/usr/bin/env bash
-# rabbitmq/remote-user.sh — provision one least-privilege RabbitMQ user for a
-# remote capworker node (EVB-37, plan §3.9).
+# rabbitmq/remote-user.sh — provision one least-privilege RabbitMQ user
+# for a remote capworker node (EVB-37, plan §3.9).
 #
-# Usage:
+# Usage (two modes; the first argument is the identity in both):
+#
 #   REMOTE_USER_PASSWORD=... rabbitmq/remote-user.sh <node> <cap1> [cap2 ...]
+#       Capability mode (the original interface): creates the user
+#       remote-<node> with the grants derived from the capability names.
+#
+#   REMOTE_USER_PASSWORD=... rabbitmq/remote-user.sh <username> \
+#       <configure-regex> <write-regex> <read-regex>
+#       Regex mode: creates the user <username> exactly as named and
+#       applies the three permission regexes verbatim (configure, write,
+#       read — the order rabbitmqctl set_permissions takes). The caller
+#       owns the least-privilege decision; nothing is derived or
+#       escaped. All three regexes must be given together.
+#
+# The mode is detected from the arguments: a capability name is a word
+# of [a-z0-9.-] and never contains regex metacharacters, so any argument
+# containing one selects regex mode. One or two regex-looking arguments
+# are an error (all three are required).
 #
 # <cap> is a capability name: a single word (echo) or a dotted path
 # (image.generate) — the same names every submitter validates.
 #
 # <node> is the node's id: the user is remote-<node> and the worker's
 # location/device becomes remote:<node> — it must match the node's
-# capworker-remote.yaml `node:` field. The password comes from
-# REMOTE_USER_PASSWORD or is generated (and printed) when unset.
-# Idempotent: re-running updates the permissions; with REMOTE_USER_PASSWORD
-# set it also changes the password of an existing user.
+# capworker-remote.yaml `node:` field.
 #
-# The user gets what the remote capworker's declaration and publish
-# paths require, and nothing beyond it:
+# Password: REMOTE_USER_PASSWORD (environment). It is piped to
+# rabbitmqctl on stdin — never passed as an argument value, never
+# generated, never printed. A new user requires it; for an existing
+# user it rotates the password when set and leaves it untouched when
+# unset (a re-run without the variable must not lock the node out).
+# The script never deletes users.
+#
+# Idempotent: set_permissions is always applied, so re-running converges
+# on the supplied (capability mode) or derived regexes.
+#
+# The capability-mode user gets what the remote capworker's declaration
+# and publish paths require, and nothing beyond it:
 #   configure  tasks, events, jarvis.dlx, dead, cap.<its caps>, flow.*
 #              (the worker re-declares the shared topology at every
 #              start — the exchanges, the dead queue, its own cap queue
@@ -58,103 +81,110 @@
 
 set -euo pipefail
 
-NODE=${1:?"usage: remote-user.sh <node> <cap1> [cap2 ...]"}
-shift
-[ $# -ge 1 ] || { echo "at least one capability required" >&2; exit 2; }
+die() { echo "$@" >&2; exit 2; }
 
-case $NODE in
-  *[!a-z0-9-]* | '') echo "node id must match [a-z0-9-]+: $NODE" >&2; exit 2 ;;
-esac
-for c in "$@"; do
-  case $c in
-    # a dotted path of lowercase alphanumeric segments (echo, image.generate)
-    *[!a-z0-9.-]* | '' | .* | *. | *..*)
-      echo "capability must be a dotted path of lowercase alphanumeric segments (echo, image.generate): $c" >&2
-      exit 2
-      ;;
+[ $# -ge 2 ] || die "usage: remote-user.sh <node> <cap1> [cap2 ...]
+       remote-user.sh <username> <configure-regex> <write-regex> <read-regex>"
+
+ID=$1
+shift
+
+# A permission regex contains at least one character outside the
+# capability-name alphabet [a-z0-9.-]; a capability name never does.
+# That is what separates the two modes.
+looks_like_regex() {
+  case $1 in
+    *[!a-z0-9.-]*) return 0 ;;
+    *) return 1 ;;
   esac
+}
+
+ANY_RE=no
+for a in "$@"; do
+  if looks_like_regex "$a"; then ANY_RE=yes; fi
 done
 
-USER=remote-${NODE}
+if [ "$ANY_RE" = yes ]; then
+  [ $# -eq 3 ] || die "permission-regex mode takes exactly three regexes (configure write read), got $#"
+  MODE=regex
+else
+  MODE=cap
+fi
+
 VHOST=/
 
 # rabbitmqctl: natively when installed, otherwise the jarvis-rabbitmq
-# container (this box's broker).
+# container (this box's broker). -i so the password can be piped on
+# stdin into add_user / change_password.
 if command -v rabbitmqctl >/dev/null 2>&1; then
   rmq() { rabbitmqctl "$@"; }
 else
-  rmq() { docker exec jarvis-rabbitmq rabbitmqctl "$@"; }
+  rmq() { docker exec -i jarvis-rabbitmq rabbitmqctl "$@"; }
 fi
 
-# capability alternation: echo|transcribe (dots escaped — they would
-# otherwise be regex wildcards in the permission patterns)
-caps_alt=""
-for c in "$@"; do
-  if [ -n "$caps_alt" ]; then
-    caps_alt+="|"
-  fi
-  caps_alt+=${c//./\\.}
-done
+if [ "$MODE" = regex ]; then
+  USER=$ID
+  RE_CONFIGURE=$1
+  RE_WRITE=$2
+  RE_READ=$3
+  case $USER in
+    '' | *[[:space:]]*) die "username must be non-empty and contain no whitespace: $USER" ;;
+  esac
+else
+  NODE=$ID
+  case $NODE in
+    *[!a-z0-9-]* | '') die "node id must match [a-z0-9-]+: $NODE" ;;
+  esac
+  for c in "$@"; do
+    case $c in
+      # a dotted path of lowercase alphanumeric segments (echo, image.generate)
+      *[!a-z0-9.-]* | '' | .* | *. | *..*)
+        die "capability must be a dotted path of lowercase alphanumeric segments (echo, image.generate): $c"
+        ;;
+    esac
+  done
 
-RE_CONFIGURE="^(tasks|events|jarvis\.dlx|dead|flow\..+|cap\.(${caps_alt}))\$"
-RE_WRITE="^(amq\.default|tasks|events|dead|jarvis\.dlx|flow\..+|cap\.(${caps_alt}))\$"
-RE_READ="^(cap\.(${caps_alt})|flow\..+|tasks|jarvis\.dlx)\$"
+  USER=remote-${NODE}
+  # capability alternation: echo|transcribe (dots escaped — they would
+  # otherwise be regex wildcards in the permission patterns)
+  caps_alt=""
+  for c in "$@"; do
+    if [ -n "$caps_alt" ]; then
+      caps_alt+="|"
+    fi
+    caps_alt+=${c//./\\.}
+  done
+
+  RE_CONFIGURE="^(tasks|events|jarvis\.dlx|dead|flow\..+|cap\.(${caps_alt}))\$"
+  RE_WRITE="^(amq\.default|tasks|events|dead|jarvis\.dlx|flow\..+|cap\.(${caps_alt}))\$"
+  RE_READ="^(cap\.(${caps_alt})|flow\..+|tasks|jarvis\.dlx)\$"
+fi
 
 PASSWORD=${REMOTE_USER_PASSWORD:-}
-GENERATED=no
-if [ -z "$PASSWORD" ]; then
-  PASSWORD=$(openssl rand -hex 12)
-  GENERATED=yes
-fi
 
 users_json=$(rmq list_users -p "$VHOST" --formatter json)
 EXISTS=no
 case $users_json in
-  *'"'$USER'"'*)
-    EXISTS=yes
-    if [ -n "${REMOTE_USER_PASSWORD:-}" ]; then
-      rmq change_password -p "$VHOST" "$USER" "$PASSWORD" >/dev/null
-    fi
-    ;;
-  *)
-    rmq add_user -p "$VHOST" "$USER" "$PASSWORD"
-    ;;
+  *'"'$USER'"'*) EXISTS=yes ;;
 esac
+
+if [ "$EXISTS" = yes ]; then
+  # Rotate only when a password was supplied; without one the existing
+  # password stays and the run still converges the permissions.
+  if [ -n "$PASSWORD" ]; then
+    printf '%s\n' "$PASSWORD" | rmq change_password "$USER" >/dev/null
+  fi
+else
+  [ -n "$PASSWORD" ] || die "REMOTE_USER_PASSWORD must be set to create $USER (the script never generates or prints secrets)"
+  printf '%s\n' "$PASSWORD" | rmq add_user "$USER" >/dev/null
+fi
+
 # rabbitmqctl set_permissions takes CONF, WRITE, READ (in that order).
 rmq set_permissions -p "$VHOST" "$USER" "$RE_CONFIGURE" "$RE_WRITE" "$RE_READ" >/dev/null
 
-# What the node should actually use: on a re-run without
-# REMOTE_USER_PASSWORD the password is unchanged, so show a placeholder
-# instead of a fresh random one that was never applied.
-if [ "$EXISTS" = yes ] && [ -z "${REMOTE_USER_PASSWORD:-}" ]; then
-  SHOWN_PASSWORD='<unchanged>'
-  PW_LINE="  password  (existing user, unchanged — set REMOTE_USER_PASSWORD to rotate)"
-elif [ "$GENERATED" = yes ]; then
-  SHOWN_PASSWORD=$PASSWORD
-  PW_LINE="  password  $PASSWORD  (generated)"
-else
-  SHOWN_PASSWORD=$PASSWORD
-  PW_LINE="  password  (from REMOTE_USER_PASSWORD)"
-fi
-
-echo "Remote RabbitMQ user provisioned (vhost $VHOST):"
-echo "  user      $USER"
-echo "  configure $RE_CONFIGURE"
-echo "  write     $RE_WRITE"
-echo "  read      $RE_READ"
-echo "$PW_LINE"
-echo
-echo "Node config for $NODE (capworker-remote.yaml; chmod 600 on the node):"
-cat <<EOF
-node: ${NODE}
-broker:
-  url: amqp://${USER}:${SHOWN_PASSWORD}@<BROKER-HOST>:5672/
-  # off-LAN only: url: amqps://${USER}:${SHOWN_PASSWORD}@<BROKER-HOST>:5671/
-  # tls:
-  #   ca_file: /etc/jarvis/ca.pem
-artifacts:
-  dir: /mnt/nas/jarvis/artifacts
-EOF
-echo
-echo "Remember: the password above must not be committed to the repo —"
-echo "write it into the node's config file only."
+# Print the identity and the grants — never the password.
+echo "user      $USER"
+echo "vhost     $VHOST"
+echo "configure $RE_CONFIGURE"
+echo "write     $RE_WRITE"
+echo "read      $RE_READ"

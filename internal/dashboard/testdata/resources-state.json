@@ -1,0 +1,19 @@
+{
+  "devices": [
+    { "name": "cpu", "present": true, "vram_total_mb": 0, "ram_total_mb": 131072, "cores": 16 },
+    { "name": "gpu", "present": true, "vram_total_mb": 24576, "ram_total_mb": 0, "cores": 0 },
+    { "name": "igpu", "present": true, "vram_total_mb": 0, "ram_total_mb": 131072, "cores": 0 }
+  ],
+  "leases": [
+    { "id": "lease-brain", "holder": "brain", "device": "gpu", "vram_mb": 24176, "ram_mb": 0, "preemptible": false, "since": "2026-12-14T03:00:00Z" },
+    { "id": "lease-echo", "holder": "echo@cpu/cap-echo", "capability": "echo", "device": "cpu", "vram_mb": 0, "ram_mb": 64, "preemptible": true, "since": "2026-12-14T03:01:00Z" },
+    { "id": "lease-audio", "holder": "audio.transcribe@cpu/audio-transcribe-worker", "capability": "audio.transcribe", "device": "cpu", "vram_mb": 0, "ram_mb": 800, "preemptible": true, "since": "2026-12-14T03:02:00Z" },
+    { "id": "lease-bench", "holder": "bench.run@cpu/bench-worker", "capability": "bench.run", "device": "cpu", "vram_mb": 0, "ram_mb": 4096, "preemptible": true, "since": "2026-12-14T03:03:00Z" },
+    { "id": "lease-alex", "holder": "llm.small@cpu/llm-small-worker", "capability": "llm.small", "owner": "alex", "device": "cpu", "vram_mb": 0, "ram_mb": 512, "preemptible": true, "since": "2026-12-14T03:04:00Z" }
+  ],
+  "queued": [
+    { "id": "q-image-gen", "holder": "image.generate@gpu/image-gen-worker", "capability": "image.generate", "device": "gpu", "vram_mb": 12288, "ram_mb": 0, "preemptible": false },
+    { "id": "q-image-desc", "holder": "image.describe@gpu/image-describe-worker", "capability": "image.describe", "device": "gpu", "vram_mb": 4096, "ram_mb": 0, "preemptible": false }
+  ],
+  "stream_active": false
+}

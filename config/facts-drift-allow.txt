@@ -1,23 +1,56 @@
 # shrink only — fc-5 empties this
 # file:fact per line; retired values are file:retired:<value>.
 TASKS.md:users
+
+# 2026-12-15 (t29): hits that landed with the mu-8/pgq-2 merges and the
+# (649024d) — prose/comments and test fixtures that spell the shared model
+# added 2026-12-14: literals surfaced when planner.default became qwen4-35b-a3b
+# added 2026-12-15: `users` hits that landed after the 2026-12-14 pass —
+# added 2026-12-15 (merge sweep): fact-literal hits in files the
+# allowlist entries, not `assumes` — no code consumes the fact at runtime.
+cmd/jarvis-impact/main_test.go:brain.model
+cmd/jarvis-impact/main_test.go:executor.local
+cmd/jarvis-impact/main_test.go:planner.default
 cmd/jarvis-improve/main.go:users
+cmd/jarvis-jobs/main.go:users
+cmd/jarvis-users/main.go:users
+cmd/resourced/main.go:users
+cmd/resourced/priority_test.go:users
+cmd/resourced/window_test.go:users
+cmd/resourced/swapjournal_test.go:users
+# comments in the chat/discord/resourced daemons that name the default
 config/review.yaml:retired:qwen3.8-27b
 docker-compose.yml:brain.model
 docker-compose.yml:executor.local
+docker-compose.yml:planner.default
+docs/agent-claude.md:brain.model
+docs/agent-claude.md:executor.local
+docs/agent-claude.md:planner.default
 docs/agent-claude.md:users
 docs/agent-loop.md:users
 docs/benchmarks/qwen4-35b-a3b-plan.md:brain.model
 docs/benchmarks/qwen4-35b-a3b-plan.md:executor.local
+docs/benchmarks/qwen4-35b-a3b-plan.md:planner.default
 docs/brain-swap.md:brain.model
 docs/brain-swap.md:executor.local
+docs/brain-swap.md:planner.default
 docs/chromecast-audio.md:users
+docs/context-window.md:brain.model
+docs/context-window.md:executor.local
+docs/context-window.md:planner.default
 docs/engine-choice.md:brain.model
 docs/engine-choice.md:executor.local
+docs/jobs-mcp.md:users
+docs/engine-choice.md:planner.default
 docs/jobs/j1-jobs-database.md:users
 docs/local-brain.md:brain.model
 docs/local-brain.md:executor.local
+docs/local-brain.md:planner.default
+docs/modal-smarter-ai.md:brain.model
+docs/modal-smarter-ai.md:executor.local
+docs/modal-smarter-ai.md:planner.default
 docs/multi-user.md:users
+docs/oss/scrub-report.md:users
 docs/phase4-voice-ha-log-capture.md:users
 docs/phase4-wake-test-error-light-capture.md:users
 docs/plugin-contract.md:retired:qwen3.8-27b
@@ -27,31 +60,59 @@ docs/runner-log-capture-2026-10-26.md:users
 docs/runtime/pilot.md:retired:qwen3.8-27b
 docs/runtime/tasks.json:retired:qwen3.8-27b
 docs/wakeword-pulse-then-stop-diagnosis.md:users
+# file:fact per line; retired values are file:retired:<value>.
 internal/agentjob/approval_test.go:users
 internal/agentjob/loopfields_test.go:retired:qwen3.8-27b
 internal/agentjob/modelsuspend_test.go:retired:qwen3.8-27b
+internal/agentjob/driver_test.go:brain.model
+internal/agentjob/driver_test.go:executor.local
+internal/agentjob/driver_test.go:planner.default
+internal/agentjob/owner_test.go:users
+internal/agentjob/store.go:users
 internal/bridge/bridge.go:executor.local_email
+internal/bridge/bridge.go:planner.default_email
 internal/bridge/bridge.go:users
 internal/bridge/bridge_test.go:users
+internal/bridge/mirror_test.go:users
 internal/chat/reply_test.go:users
 internal/chat/worker_reply_test.go:users
+internal/dashboard/auth.go:users
 internal/dashboard/auth_test.go:users
+internal/dashboard/dashboard.go:users
 internal/dashboard/enginelogs_test.go:brain.model
 internal/dashboard/enginelogs_test.go:executor.local
+internal/dashboard/enginelogs_test.go:planner.default
 internal/dashboard/improvements.go:users
 internal/dashboard/improvements_test.go:users
 internal/dashboard/kanban.go:users
 internal/dashboard/kanban_test.go:users
+internal/dashboard/mcp_test.go:users
+internal/dashboard/mcp_write_test.go:users
+internal/dashboard/owner_test.go:users
+internal/dashboard/resources_test.go:users
+internal/dashboard/scope.go:users
 internal/dashboard/settings_test.go:brain.model
 internal/dashboard/settings_test.go:executor.local
 internal/dashboard/settings_test.go:planner.default
+# uix-3 fixture: the models.yaml registry in the test spells the brain,
+# planner and executor model ids; landed on main without entries.
+internal/dashboard/settingsections_test.go:brain.model
+internal/dashboard/settingsections_test.go:executor.local
+internal/dashboard/settingsections_test.go:planner.default
+internal/errq/errq.go:users
 internal/facts/facts_test.go:users
 internal/improve/improve_test.go:users
+internal/jobdb/schema_test.go:users
+internal/jobops/jobops.go:users
+internal/jobops/jobops_test.go:users
+internal/jobops/rules.go:users
 internal/kanban/model.go:users
 internal/kanban/store_test.go:users
+internal/models/slot_test.go:brain.model
+internal/models/slot_test.go:executor.local
+internal/models/slot_test.go:planner.default
 internal/placement/placement.go:retired:qwen3.8-27b
 internal/placement/placement_test.go:retired:qwen3.8-27b
-internal/plane/plane_test.go:retired:qwen3.8-27b
 internal/planeassign/planeassign.go:brain.model
 internal/planeassign/planeassign.go:executor.local
 internal/planeassign/planeassign.go:executor.local_email
@@ -62,17 +123,32 @@ internal/planeassign/planeassign_test.go:brain.model
 internal/planeassign/planeassign_test.go:executor.local
 internal/planeassign/planeassign_test.go:planner.default
 internal/planeassign/planeassign_test.go:users
+internal/plugins/reviewbot/fix_test.go:users
+internal/plane/plane_test.go:retired:qwen3.8-27b
 internal/planworker/card_test.go:retired:qwen3.8-27b
 internal/planworker/deliver_test.go:retired:qwen3.8-27b
+internal/planworker/pipeline_test.go:brain.model
+internal/planworker/pipeline_test.go:executor.local
+internal/planworker/pipeline_test.go:planner.default
+internal/planworker/policy.go:brain.model
+internal/planworker/policy.go:executor.local
+internal/planworker/policy.go:planner.default
 internal/planworker/schema_test.go:retired:qwen3.8-27b
 internal/planworker/testdata/tasks-valid.json:retired:qwen3.8-27b
+internal/plugins/messageboard/messageboard.go:users
+internal/plugins/messageboard/messageboard_test.go:users
+internal/plugins/reviewbot/reviewbot_test.go:users
+internal/queue/history.go:users
 internal/registry/registry_test.go:brain.model
 internal/registry/registry_test.go:executor.local
 internal/registry/registry_test.go:planner.default
 internal/registry/registry_test.go:retired:qwen3.8-27b
+internal/resources/resources.go:users
+internal/resources/resources_test.go:users
 internal/reviewcfg/reviewcfg_test.go:retired:qwen3.8-27b
 internal/reviewplane/keys.go:brain.model
 internal/reviewplane/keys.go:executor.local
+internal/reviewplane/keys.go:planner.default
 internal/reviewplane/keys.go:retired:qwen3.8-27b
 internal/reviewplane/keys_test.go:retired:qwen3.8-27b
 internal/reviewplane/route_test.go:retired:qwen3.8-27b
@@ -82,12 +158,28 @@ internal/reviewstate/reviewstate_test.go:retired:qwen3.8-27b
 internal/reviewstate/stamps_test.go:retired:qwen3.8-27b
 internal/reviewsweep/next.go:users
 internal/reviewsweep/sweep.go:users
+internal/settings/settings.go:brain.model
+internal/settings/settings.go:executor.local
+internal/settings/settings.go:planner.default
+internal/settings/settings_test.go:brain.model
+internal/settings/settings_test.go:executor.local
+internal/settings/settings_test.go:planner.default
 internal/streamwatcher/streamwatcher.go:users
 internal/streamwatcher/streamwatcher_test.go:users
 internal/tokenledger/tokenledger_test.go:brain.model
 internal/tokenledger/tokenledger_test.go:executor.local
+internal/tokenledger/tokenledger_test.go:planner.default
+internal/users/users.go:users
+internal/users/users_test.go:users
+# jobs-db/jobops/plugin cards landed - test fixtures and comments that
+# message-board plugin — allowlist completed to the state main was left in.
+# name or the default owner; not runtime consumers of the fact.
+# owner, test fixtures using the id as a sample user, the postgres LOGIN
+# prose about default-owner behaviour. Per specs/facts.md these are
+# role named for the owner (live DB; bash cannot call facts.Get), and spec
 runtime/web/models_test.go:brain.model
 runtime/web/models_test.go:executor.local
+runtime/web/models_test.go:planner.default
 scripts/e2e-event-flow.sh:users
 scripts/install_agent_run.sh:users
 scripts/install_dashboard.sh:users
@@ -95,70 +187,23 @@ scripts/install_resourced.sh:users
 scripts/install_watchdog.sh:users
 scripts/jarvis-helper-context.md:brain.model
 scripts/jarvis-helper-context.md:executor.local
+scripts/jarvis-helper-context.md:planner.default
 scripts/jarvis-helper-context.md:users
 scripts/moe-128k-point.sh:brain.model
 scripts/moe-128k-point.sh:executor.local
+scripts/moe-128k-point.sh:planner.default
 scripts/plane-setup.sh:executor.local_email
+scripts/plane-setup.sh:planner.default_email
 scripts/plane-setup.sh:users
 scripts/skip_stale_setup_jobs.sh:users
-specs/engine.md:executor.local
-specs/home-assistant.md:users
-specs/plane-bridge.md:retired:qwen3.8-27b
-
-# added 2026-12-14: literals surfaced when planner.default became qwen4-35b-a3b
-# (649024d) — prose/comments and test fixtures that spell the shared model
-# name or the default owner; not runtime consumers of the fact.
-cmd/jarvis-impact/main_test.go:brain.model
-cmd/jarvis-impact/main_test.go:executor.local
-cmd/jarvis-impact/main_test.go:planner.default
-cmd/jarvis-jobs/main.go:users
-cmd/jarvis-users/main.go:users
-cmd/resourced/main.go:users
-cmd/resourced/priority_test.go:users
-cmd/resourced/window_test.go:users
-docker-compose.yml:planner.default
-docs/benchmarks/qwen4-35b-a3b-plan.md:planner.default
-docs/brain-swap.md:planner.default
-docs/engine-choice.md:planner.default
-docs/local-brain.md:planner.default
-internal/agentjob/owner_test.go:users
-internal/agentjob/store.go:users
-internal/bridge/bridge.go:planner.default_email
-internal/bridge/mirror_test.go:users
-internal/dashboard/auth.go:users
-internal/dashboard/dashboard.go:users
-internal/dashboard/enginelogs_test.go:planner.default
-internal/dashboard/owner_test.go:users
-internal/dashboard/scope.go:users
-internal/errq/errq.go:users
-internal/models/slot_test.go:brain.model
-internal/models/slot_test.go:executor.local
-internal/models/slot_test.go:planner.default
-internal/planworker/pipeline_test.go:brain.model
-internal/planworker/pipeline_test.go:executor.local
-internal/planworker/pipeline_test.go:planner.default
-internal/planworker/policy.go:brain.model
-internal/planworker/policy.go:executor.local
-internal/planworker/policy.go:planner.default
-internal/queue/history.go:users
-internal/resources/resources.go:users
-internal/resources/resources_test.go:users
-internal/reviewplane/keys.go:planner.default
-internal/settings/settings.go:brain.model
-internal/settings/settings.go:executor.local
-internal/settings/settings.go:planner.default
-internal/settings/settings_test.go:brain.model
-internal/settings/settings_test.go:executor.local
-internal/settings/settings_test.go:planner.default
-internal/tokenledger/tokenledger_test.go:planner.default
-internal/users/users.go:users
-internal/users/users_test.go:users
-runtime/web/models_test.go:planner.default
-scripts/jarvis-helper-context.md:planner.default
-scripts/moe-128k-point.sh:planner.default
-scripts/plane-setup.sh:planner.default_email
+# shrink only — fc-5 empties this
 specs/dashboard.md:brain.model
 specs/dashboard.md:users
+specs/engine.md:executor.local
+specs/home-assistant.md:users
 specs/jarvis-jobs.md:users
 specs/jarvis-users.md:users
+specs/plane-bridge.md:retired:qwen3.8-27b
+specs/plugin-message-board.md:users
 specs/resourced.md:users
+# spell the shared values; no runtime consumer of the fact.

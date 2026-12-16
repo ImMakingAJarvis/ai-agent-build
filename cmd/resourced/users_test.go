@@ -42,36 +42,36 @@ func TestCanUserPreempt(t *testing.T) {
 		m    map[string]side
 		want bool
 	}{
-		{"same owner", "nathan", "nathan", map[string]side{
-			"nathan": {pri: 100, can: true, known: true},
+		{"same owner", users.DefaultOwner, users.DefaultOwner, map[string]side{
+			users.DefaultOwner: {pri: 100, can: true, known: true},
 		}, true},
-		{"same owner empty = default", "", "nathan", map[string]side{
-			"nathan": {pri: 100, can: true, known: true},
+		{"same owner empty = default", "", users.DefaultOwner, map[string]side{
+			users.DefaultOwner: {pri: 100, can: true, known: true},
 		}, true},
-		{"member vs owner", "partner", "nathan", map[string]side{
-			"partner": {pri: 50, can: false, known: true},
-			"nathan":  {pri: 100, can: true, known: true},
+		{"member vs owner", "partner", users.DefaultOwner, map[string]side{
+			"partner":          {pri: 50, can: false, known: true},
+			users.DefaultOwner: {pri: 100, can: true, known: true},
 		}, false},
-		{"owner vs member", "nathan", "partner", map[string]side{
-			"partner": {pri: 50, can: false, known: true},
-			"nathan":  {pri: 100, can: true, known: true},
+		{"owner vs member", users.DefaultOwner, "partner", map[string]side{
+			"partner":          {pri: 50, can: false, known: true},
+			users.DefaultOwner: {pri: 100, can: true, known: true},
 		}, true},
-		{"equal priority never preempts", "nathan", "partner", map[string]side{
-			"partner": {pri: 50, can: true, known: true},
-			"nathan":  {pri: 50, can: true, known: true},
+		{"equal priority never preempts", users.DefaultOwner, "partner", map[string]side{
+			"partner":          {pri: 50, can: true, known: true},
+			users.DefaultOwner: {pri: 50, can: true, known: true},
 		}, false},
-		{"member override can_preempt + higher priority", "partner", "nathan", map[string]side{
-			"partner": {pri: 150, can: true, known: true}, // override: 150, can_preempt_gpu
-			"nathan":  {pri: 100, can: true, known: true},
+		{"member override can_preempt + higher priority", "partner", users.DefaultOwner, map[string]side{
+			"partner":          {pri: 150, can: true, known: true}, // override: 150, can_preempt_gpu
+			users.DefaultOwner: {pri: 100, can: true, known: true},
 		}, true},
-		{"unknown from id does not preempt", "ghost", "nathan", map[string]side{
-			"nathan": {pri: 50, can: false, known: true},
+		{"unknown from id does not preempt", "ghost", users.DefaultOwner, map[string]side{
+			users.DefaultOwner: {pri: 50, can: false, known: true},
 		}, false},
-		{"unknown to id preempts when from is strictly higher", "nathan", "ghost", map[string]side{
-			"nathan": {pri: 60, can: true, known: true}, // ghost resolves neutral (50)
+		{"unknown to id preempts when from is strictly higher", users.DefaultOwner, "ghost", map[string]side{
+			users.DefaultOwner: {pri: 60, can: true, known: true}, // ghost resolves neutral (50)
 		}, true},
-		{"unknown to id at neutral does not preempt", "nathan", "ghost", map[string]side{
-			"nathan": {pri: 50, can: true, known: true}, // equal to neutral: FIFO
+		{"unknown to id at neutral does not preempt", users.DefaultOwner, "ghost", map[string]side{
+			users.DefaultOwner: {pri: 50, can: true, known: true}, // equal to neutral: FIFO
 		}, false},
 	}
 	for _, tc := range tests {
@@ -105,13 +105,13 @@ func fairFiles(t *testing.T, us []users.User, st *settings.Settings) string {
 
 func testUsers() []users.User {
 	return []users.User{
-		{ID: "nathan", DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
+		{ID: users.DefaultOwner, DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner, Priority: 100},
 		{ID: "partner", DisplayName: "Partner", Kind: users.KindHuman, Role: users.RoleMember, Priority: 50},
 	}
 }
 
 // TestWindowGamePreemptsPartnerCall: a partner-member call in progress,
-// nathan's game starts — over the real resolver (temp users.json), the
+// the owner's game starts — over the real resolver (temp users.json), the
 // game preempts: the goodbye carries the owner's display name, the call's
 // GPU lease leaves the ledger, the game's window opens.
 func TestWindowGamePreemptsPartnerCall(t *testing.T) {
@@ -145,7 +145,7 @@ func TestWindowGamePreemptsPartnerCall(t *testing.T) {
 		return nil
 	}
 
-	if err := wc.AcquireForGame(ctx, "steam game started", "nathan"); err != nil {
+	if err := wc.AcquireForGame(ctx, "steam game started", users.DefaultOwner); err != nil {
 		t.Fatalf("AcquireForGame: %v", err)
 	}
 	if notice != "Nathan started a game; your call ended" {
@@ -168,7 +168,7 @@ func TestWindowEqualPriorityNotPreempted(t *testing.T) {
 	// Both at 50: the owner's record priority overridden down.
 	st := settings.Default()
 	pri := 50
-	st.Users = map[string]users.UserOverride{"nathan": {Priority: &pri}}
+	st.Users = map[string]users.UserOverride{users.DefaultOwner: {Priority: &pri}}
 	fairFiles(t, testUsers(), &st)
 
 	swap := &fakeSwap{}
@@ -189,7 +189,7 @@ func TestWindowEqualPriorityNotPreempted(t *testing.T) {
 		return nil
 	}
 
-	err := wc.AcquireForGame(ctx, "steam game started", "nathan")
+	err := wc.AcquireForGame(ctx, "steam game started", users.DefaultOwner)
 	if err == nil {
 		t.Fatal("AcquireForGame: want the equal-priority refusal, got nil")
 	}
@@ -222,11 +222,11 @@ func TestWindowSameOwnerUnchanged(t *testing.T) {
 	w := &world{}
 	pub := &fakePub{}
 	wc := newTestWindowController(t, swap, w, pub)
-	_, _ = w.ledger.SetVoiceLease(17500, "nathan")
+	_, _ = w.ledger.SetVoiceLease(17500, users.DefaultOwner)
 	wc.callEndGrace = time.Second
 	wc.callEndPoll = 10 * time.Millisecond
 	wc.mu.Lock()
-	wc.last.Owner = "nathan" // the call is nathan's too
+	wc.last.Owner = users.DefaultOwner // the call is the owner's too
 	wc.mu.Unlock()
 	wc.userPreempt = userPreemptGate()
 	goodbye := false
@@ -236,7 +236,7 @@ func TestWindowSameOwnerUnchanged(t *testing.T) {
 		return nil
 	}
 
-	if err := wc.AcquireForGame(ctx, "steam game started", "nathan"); err != nil {
+	if err := wc.AcquireForGame(ctx, "steam game started", users.DefaultOwner); err != nil {
 		t.Fatalf("AcquireForGame: %v", err)
 	}
 	if !goodbye {
@@ -288,12 +288,12 @@ func TestResolveUserRealFiles(t *testing.T) {
 	st.Users = map[string]users.UserOverride{"partner": {CanPreemptGPU: &can}}
 	fairFiles(t, testUsers(), &st)
 
-	pri, canP, display, err := resolveUser("nathan")
+	pri, canP, display, err := resolveUser(users.DefaultOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if pri != 100 || !canP || display != "Nathan" {
-		t.Fatalf("nathan = (%d, %v, %q), want (100, true, Nathan)", pri, canP, display)
+		t.Fatalf("owner = (%d, %v, %q), want (100, true, Nathan)", pri, canP, display)
 	}
 	pri, canP, display, err = resolveUser("partner")
 	if err != nil {
@@ -328,7 +328,7 @@ func TestResolveUserCorruptUsersFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("JARVIS_USERS_FILE", usersPath)
-	if _, _, _, err := resolveUser("nathan"); err == nil {
+	if _, _, _, err := resolveUser(users.DefaultOwner); err == nil {
 		t.Fatal("resolveUser: want an error on a corrupt users.json")
 	}
 }

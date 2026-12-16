@@ -44,10 +44,17 @@ func newFakeEngine(t *testing.T) *fakeEngine {
 	return &fakeEngine{server: srv, reqModel: reqModel}
 }
 
-func writeJobState(t *testing.T, dir, id, status string) {
+// writeJobState seeds a job the way the store writes it: a minimal
+// job.json plus a state.json under <dataDir>/jobs/<id>. workerBusy reads
+// through Store.List (card pgq-8), which needs both files.
+func writeJobState(t *testing.T, dataDir, id, status string) {
 	t.Helper()
-	jobDir := filepath.Join(dir, id)
+	jobDir := filepath.Join(dataDir, "jobs", id)
 	if err := os.MkdirAll(jobDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jobDir, "job.json"),
+		[]byte(fmt.Sprintf(`{"id": %q}`, id)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(jobDir, "state.json"),
@@ -56,13 +63,15 @@ func writeJobState(t *testing.T, dir, id, status string) {
 	}
 }
 
+// newTestJobsDir returns the jobs root (the JOBS_DIR workerBusy expects);
+// the store's data directory is its parent.
 func newTestJobsDir(t *testing.T, states ...string) string {
 	t.Helper()
-	dir := t.TempDir()
+	dataDir := t.TempDir()
 	for i, s := range states {
-		writeJobState(t, dir, fmt.Sprintf("job-%d", i), s)
+		writeJobState(t, dataDir, fmt.Sprintf("job-%d", i), s)
 	}
-	return dir
+	return filepath.Join(dataDir, "jobs")
 }
 
 func newTestFallback(primaryURL string, fbURL string, fbModel string, jobsDir string) *fallbackClient {
@@ -95,16 +104,19 @@ func TestWorkerBusy(t *testing.T) {
 	})
 
 	t.Run("malformed state skipped", func(t *testing.T) {
-		dir := t.TempDir()
-		writeJobState(t, dir, "ok", "completed")
-		jobDir := filepath.Join(dir, "broken")
+		dataDir := t.TempDir()
+		writeJobState(t, dataDir, "ok", "completed")
+		jobDir := filepath.Join(dataDir, "jobs", "broken")
 		if err := os.MkdirAll(jobDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(jobDir, "job.json"), []byte(`{"id": "broken"}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(jobDir, "state.json"), []byte("{nope"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		fc := newTestFallback("http://primary", "http://fb", "jarvis-igpu", dir)
+		fc := newTestFallback("http://primary", "http://fb", "jarvis-igpu", filepath.Join(dataDir, "jobs"))
 		busy, err := fc.workerBusy()
 		if err != nil || busy {
 			t.Fatalf("workerBusy = %v, %v; want false", busy, err)

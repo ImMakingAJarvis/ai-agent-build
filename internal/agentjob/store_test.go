@@ -14,6 +14,7 @@ func TestRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	spec := Spec{
 		ID:           "j1",
 		Title:        "re-plan",
@@ -78,6 +79,7 @@ func TestEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	spec := Spec{
 		ID:           "e1",
 		Title:        "original title",
@@ -208,6 +210,7 @@ func TestSetRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	spec := Spec{
 		ID:           "r1",
 		Title:        "route me",

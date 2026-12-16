@@ -350,7 +350,7 @@ def host_info():
 
 # Systemd units that are part of the stack but not covered by the engine
 # section (engines are reported via known_engines + the /proc scan).
-SERVICES = ["agent-run", "jarvis-watchdog", "plane-bridge", "task-runner"]
+SERVICES = ["agent-run", "agent-cloud", "jarvis-watchdog", "plane-bridge", "task-runner"]
 
 
 def services_states():

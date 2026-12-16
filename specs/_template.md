@@ -8,6 +8,10 @@ status: active
 compose: [my-service]
 units: []
 binaries: [cmd/my-service]
+# plugins: [my-plugin]  # only for kind plugin: the one registered plugin id
+#                       # (internal/plugins) this spec describes; the file is
+#                       # named plugin-<id>.md, group is plugins, and
+#                       # depends_on must include plugind (its host)
 ports: ["9999 (127.0.0.1)"]
 health: http://my-service:9999/health
 docs: []
