@@ -36,7 +36,7 @@
 //	jarvis-jobs stop <id>            stop a running job: kill the round
 //	                               and park the job out of the queue — the
 //	                               loop skips to the next work
-//	jarvis-jobs skip <id> | requeue [-driver local|igpu|sonnet|opus|superagent]
+//	jarvis-jobs skip <id> [reason...] | requeue [-driver local|igpu|sonnet|opus|superagent]
 //	                   [-class fix|build|background] [-priority N] <id> | show <id>
 //	jarvis-jobs mark-running <id>    stand-in round: put a ready job straight
 //	                                  into running without launching a round
@@ -246,10 +246,7 @@ func main() {
 		}
 	case "skip":
 		store := openStore()
-		if len(args) != 1 {
-			die("skip <id>")
-		}
-		if err := store.SetStatus(args[0], agentjob.State{Status: agentjob.Skipped}); err != nil {
+		if err := cmdSkip(store, args); err != nil {
 			die("%v", err)
 		}
 	case "requeue":

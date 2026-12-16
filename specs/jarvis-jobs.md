@@ -43,6 +43,13 @@ into memory.
 ## Interfaces
 
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
+- `jarvis-jobs skip <id> [reason...]` closes a job the round is not going
+  to do: status `skipped`, the reason in the state's `summary` (so
+  `show` and the queue site say why), `finished_at` stamped, and any wait
+  or dep-block cleared. `skipped` is terminal and files no error-fix job
+  (only `failed` does) — the sanctioned way to close a duplicate of work
+  that already exists (`skip <id> "duplicate of PR #623"`). Skipping a
+  job parks the jobs that depend on it (`DepBlocker`), as a failure does.
 - `jarvis-jobs driver <id>` — the routing resolver's CLI
   (`internal/agentjob.ResolveDriver`): prints `<driver>\t<reason>\t
   <spec-driver>` and exits non-zero printing nothing when the job's spec
@@ -802,6 +809,13 @@ is the only truth there.
   photo window then stranded the brain (2026-11-07).
 - `finish <id> 1` marks a job failed — the argument is the exit code, not
   a count (2026-11-06).
+- A round that finds its job is a **duplicate** (the work already shipped
+  in another job or an open PR) used to `finish <id> 1`, which filed an
+  error-fix job whose only possible conclusion was the same "it is a
+  duplicate" — a wasted round and a failed job in the stats (2026-12-15,
+  plan task t13 vs t5/PR #623). Close duplicates with
+  `skip <id> "duplicate of <ref>"`; the round brief (bootstrap.sh,
+  `stage3-*.txt`) says so.
 - `finish` on a ready job is a no-op; use `skip` or `mark-running` first.
 - A job left `ready` after a deferred round is re-picked immediately;
   `yield` with a deadline parks it (2026-11-16).
