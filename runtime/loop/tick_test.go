@@ -500,3 +500,22 @@ func TestTickClassifyErrorProceeds(t *testing.T) {
 			j.Spec.Capability, j.Spec.WantModel)
 	}
 }
+
+// TestTickCapsReplyTokens: a tick bounds the model's reply. Unbounded, a
+// run-away reply takes the whole context left (77000 tokens, 2026-12-15).
+func TestTickCapsReplyTokens(t *testing.T) {
+	eng := fake.New(1)
+	rec := &recEngine{Engine: eng}
+	l, _, _ := newTickEnv(t, rec)
+	eng.Script(tickInstructions, fake.Step{
+		Reply:        engine.Message{Role: "assistant", Content: "done"},
+		PromptTokens: 10, OutputTokens: 2,
+	})
+	if err := l.tick(context.Background(), tickJobID); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	reqs := rec.requests()
+	if len(reqs) != 1 || reqs[0].MaxTokens != 16384 {
+		t.Fatalf("requests = %d, MaxTokens = %v; want 1 request capped at 16384", len(reqs), reqs)
+	}
+}

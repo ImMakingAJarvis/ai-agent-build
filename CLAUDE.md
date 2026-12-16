@@ -69,7 +69,18 @@ Rules:
 - Before merging a PR that other open PRs are stacked on, retarget each
   child to `main` first: find them with
   `gh pr list --state open --json number,baseRefName --jq '.[] | select(.baseRefName != "main")'`,
-  then `gh pr edit <n> --base main`. Re-check mergeability after.
+  then `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -f base=main`.
+  Do not use `gh pr edit <n> --base main`: since 2026-12-15 it fails
+  repo-wide with "Projects (classic) is being deprecated …
+  (repository.pullRequest.projectCards)" — the REST PATCH works.
+  Re-check mergeability after (`gh pr list` `mergeable`); children often
+  come back CONFLICTING because their stack base is far behind `main` —
+  that conflict predates the retarget, it was only hidden by the stack.
+- A child whose head branch is already fully contained in `main` (empty
+  diff, `gh api repos/<o>/<r>/compare/main...<head>` reports `ahead_by=0`)
+  cannot be retargeted — GitHub answers 422 "There are no new commits
+  between base branch 'main' and head branch". Close it as merged /
+  superseded instead.
 - If a stacked PR was already auto-closed, replace it: open a new PR
   from the same head branch against `main`, comment the cross-reference
   on the closed one, and re-point any queued job that references the old

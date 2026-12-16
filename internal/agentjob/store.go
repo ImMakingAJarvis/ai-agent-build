@@ -5,6 +5,7 @@
 package agentjob
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb/jobdbtest"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
@@ -199,7 +202,7 @@ func (sp Spec) WaitDeadline() time.Time {
 // owner reply whose deadline already passed is stalled on purpose — the
 // wake re-runs the round, which re-parks with a longer deadline.)
 func (s *Store) StalledWaiting(now time.Time) ([]Job, error) {
-	jobs, err := s.List()
+	jobs, err := s.scanJobs()
 	if err != nil {
 		return nil, err
 	}
@@ -446,12 +449,36 @@ type State struct {
 type Job struct {
 	Spec
 	State
+
+	// dbPlanWorker is set by the lite read path (listLite, card pgq-13):
+	// the lite select strips instructions from the spec to keep a full-queue
+	// walk small, and the SQL computes the plan-worker trigger check
+	// PlanWorkerOwned would have run in Go. Unexported on purpose — it is a
+	// read-path convenience, never serialized.
+	dbPlanWorker bool
 }
 
-// Store keeps jobs under <dir>/jobs/<id>/.
+// Store keeps jobs under <dir>/jobs/<id>/. ps is the lazily created pool
+// the dual/db modes use; dbRelease, when set, releases this store's
+// reference on a test-binary schema shared by store dir
+// (jobdbtest.Detached): reopening the same dir reuses the schema, and it
+// drops when the last store on the dir closes — never while a sibling
+// still uses it.
 type Store struct {
-	dir string
-	ps  *poolState // lazy pgxpool for dual/db modes; nil in files mode
+	dir       string
+	ps        *poolState // lazy pgxpool for dual/db modes; nil in files mode
+	dbRelease func()
+	// keeper is the db modes' lease keeper (card pgq-14): one goroutine per
+	// Store, started at the first claim, renewing the held leases and
+	// keeping the workers row fresh. Stopped by Close. keeperMu guards the
+	// pointer; the keeper guards its own id set.
+	keeperMu sync.Mutex
+	keeper   *leaseKeeper
+	// lostFns are the per-job OnLeaseLost callbacks (card pgq-14): the
+	// Runner registers the round's kill path, the keeper calls it when a
+	// renewal says the lease is no longer ours.
+	lostMu  sync.Mutex
+	lostFns map[string]func()
 }
 
 // DataDir returns JARVIS_DATA_DIR or ~/.local/share/jarvis.
@@ -494,11 +521,32 @@ func testDataDir() string {
 
 // Open creates the store under dir. Only the first install and the tests
 // call it: `jarvis-jobs init` and `go test`.
+//
+// In a test binary running db mode against the test database
+// (JARVIS_TEST_PG_DSN set, scripts/test-pg), the store gets a fresh
+// migrated schema per store dir through jobdbtest.Detached — tests never
+// see the live database, and parallel stores on different dirs never
+// share rows. The schema is ref-counted per dir so a test that reopens
+// its dir (persistence across a reopen is a real behaviour) sees its own
+// data; the schema drops when the last store on the dir closes.
+// JARVIS_PG_DSN set wins (a test that points the store somewhere
+// specific); production db mode connects lazily through PoolFor.
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir, ps: &poolState{}}, nil
+	s := &Store{dir: dir, ps: &poolState{}}
+	if testing.Testing() && s.readsDB() && os.Getenv("JARVIS_PG_DSN") == "" {
+		if dsn := os.Getenv(jobdbtest.DSNEnv); dsn != "" {
+			pool, release, err := jobdbtest.Detached(context.Background(), dsn, dir)
+			if err != nil {
+				return nil, fmt.Errorf("agentjob: test schema: %w", err)
+			}
+			s.ps.pool = pool
+			s.dbRelease = release
+		}
+	}
+	return s, nil
 }
 
 // ErrNoStore is the failure of OpenExisting when dir holds no job store.
@@ -620,6 +668,9 @@ func (s *Store) Refresh(sp Spec) error {
 
 // Get loads one job.
 func (s *Store) Get(id string) (Job, error) {
+	if s.readsDB() {
+		return s.getDB(id)
+	}
 	var j Job
 	b, err := os.ReadFile(filepath.Join(s.JobDir(id), "job.json"))
 	if err != nil {
@@ -663,9 +714,20 @@ func pinKey(j Job) int {
 // effective priority desc (the job's priority plus the owner's
 // per-user bump), then age, then ID.
 func (s *Store) List() ([]Job, error) {
-	rank, err := s.bandRank()
+	jobs, err := s.allJobs()
 	if err != nil {
 		return nil, err
+	}
+	return s.sortQueue(jobs)
+}
+
+// allJobs reads every job document, in no particular order: files mode
+// walks the store directory (a directory without a readable job.json is
+// skipped, as it always has been); db modes select the full rows (card
+// pgq-13).
+func (s *Store) allJobs() ([]Job, error) {
+	if s.readsDB() {
+		return s.listDB()
 	}
 	ents, err := os.ReadDir(filepath.Join(s.dir, "jobs"))
 	if err != nil {
@@ -679,6 +741,22 @@ func (s *Store) List() ([]Job, error) {
 		if j, err := s.Get(e.Name()); err == nil {
 			jobs = append(jobs, j)
 		}
+	}
+	return jobs, nil
+}
+
+// sortQueue orders jobs the way List has always ordered them: ready pinned
+// jobs first (by Pin ascending, ELR M5.6c), then band (in the current
+// runtime band order, default fix, then build, then background —
+// Store.BandOrder), then owner round-robin (mu-8: the owner whose most
+// recent started job is oldest goes first, never-started owners first —
+// fairnessFacts), then effective priority desc (the job's priority plus
+// the owner's per-user bump), then age, then ID. The db read path sorts in
+// Go too (card pgq-13): the order is the store's business, not SQL's.
+func (s *Store) sortQueue(jobs []Job) ([]Job, error) {
+	rank, err := s.bandRank()
+	if err != nil {
+		return nil, err
 	}
 	fair := fairnessFactsFor(jobs)
 	sort.Slice(jobs, func(a, b int) bool {
@@ -712,41 +790,8 @@ func (s *Store) List() ([]Job, error) {
 	return jobs, nil
 }
 
-// Children returns every job whose Spec.ParentID is parentID, sorted by
-// ID; nil and nil when there are none. (ELR M8.1a: the store answers the
-// task tree — which jobs are a given job's children.)
-func (s *Store) Children(parentID string) ([]Job, error) {
-	jobs, err := s.List()
-	if err != nil {
-		return nil, err
-	}
-	var out []Job
-	for _, j := range jobs {
-		if j.ParentID == parentID {
-			out = append(out, j)
-		}
-	}
-	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
-	return out, nil
-}
-
-// OpenChildren counts the parentID children that are still open — status
-// ready, claimed, running or waiting. Terminal (done, failed, skipped)
-// and parked children are closed.
-func (s *Store) OpenChildren(parentID string) (int, error) {
-	children, err := s.Children(parentID)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, c := range children {
-		switch c.Status {
-		case Ready, Claimed, Running, Waiting:
-			n++
-		}
-	}
-	return n, nil
-}
+// Children and OpenChildren live in children.go (card pgq-13 moved them
+// there with the db read path).
 
 // SetOrder updates a job's class and within-class priority (higher priority
 // runs first within the class). It rewrites the job's spec (job.json) and
@@ -1002,8 +1047,15 @@ func (s *Store) RecoverLoopClaims() error {
 
 // recover is Recover over the jobs for which only reports true (all jobs
 // when only is nil).
+//
+// The db modes route to reapDB (card pgq-14): expiry of the lease is the
+// dead-owner rule there — no PID, no loop.lock — and claims with no lease
+// (pre-switch) are left alone.
 func (s *Store) recover(only func(Job) bool) error {
-	jobs, err := s.List()
+	if s.readsDB() {
+		return s.reapDB(only)
+	}
+	jobs, err := s.scanJobs()
 	if err != nil {
 		return err
 	}
@@ -1098,7 +1150,7 @@ func DepBlocker(j Job, status, depBlock map[string]string) (string, string) {
 // Returns the jobs whose state changed (empty when the queue is already
 // honest).
 func (s *Store) SweepDeps() ([]Job, error) {
-	jobs, err := s.List()
+	jobs, err := s.scanJobs()
 	if err != nil {
 		return nil, err
 	}
@@ -1196,6 +1248,12 @@ func PlanWorkerOwned(j Job) bool {
 	if j.HasTag(TagPlanWorker) {
 		return true
 	}
+	// The lite read path (card pgq-13) strips instructions from the spec
+	// and computes the trigger check in SQL instead; the flag it carries
+	// answers for those jobs. Full documents leave it false.
+	if j.dbPlanWorker {
+		return true
+	}
 	in := strings.TrimSpace(j.Instructions)
 	return strings.HasPrefix(in, "{") && planTriggerRe.MatchString(in)
 }
@@ -1218,7 +1276,7 @@ func (s *Store) NextExcluding(exclude map[string]bool) (*Job, error) {
 	if _, err := s.SweepDeps(); err != nil {
 		return nil, err
 	}
-	jobs, err := s.List()
+	jobs, err := s.scanJobs()
 	if err != nil {
 		return nil, err
 	}
@@ -1227,7 +1285,15 @@ func (s *Store) NextExcluding(exclude map[string]bool) (*Job, error) {
 	// across groups; backed-off jobs (not_before) wait their turn.
 	// Plan worker runs are skipped like loop jobs: the worker owns them.
 	cands := s.readyCandidates(jobs, exclude, func(j Job) bool { return j.Driver != DriverLoop && !PlanWorkerOwned(j) }, time.Now().UTC())
-	return s.pickGrouped(cands, jobs, time.Now().UTC())
+	j, err := s.pickGrouped(cands, jobs, time.Now().UTC())
+	if j != nil && err == nil {
+		// The lite walk picked from stripped documents; the caller runs
+		// the job it is handed, instructions and all.
+		if err := s.hydrate(j); err != nil {
+			return nil, err
+		}
+	}
+	return j, err
 }
 
 // NextLoop is loopd's picker (card ELR-112, M4.4b): the same Recover +
@@ -1247,14 +1313,21 @@ func (s *Store) NextLoop() (*Job, error) {
 	if _, err := s.SweepDeps(); err != nil {
 		return nil, err
 	}
-	jobs, err := s.List()
+	jobs, err := s.scanJobs()
 	if err != nil {
 		return nil, err
 	}
 	// Same grouped pick as NextExcluding (plan pq-2) so loopd's jobs
 	// round-robin by epic too, and ListReadyLoop can mirror the order.
 	cands := s.readyCandidates(jobs, nil, func(j Job) bool { return j.Driver == DriverLoop }, time.Now().UTC())
-	return s.pickGrouped(cands, jobs, time.Now().UTC())
+	j, err := s.pickGrouped(cands, jobs, time.Now().UTC())
+	if j != nil && err == nil {
+		// As NextExcluding: the picked job is re-read whole (card pgq-13).
+		if err := s.hydrate(j); err != nil {
+			return nil, err
+		}
+	}
+	return j, err
 }
 
 // PhotoReady returns every ready photo-tagged job whose dependencies are all
@@ -1271,7 +1344,7 @@ func (s *Store) PhotoReady() ([]Job, error) {
 	if _, err := s.SweepDeps(); err != nil {
 		return nil, err
 	}
-	jobs, err := s.List()
+	jobs, err := s.scanJobs()
 	if err != nil {
 		return nil, err
 	}
@@ -1302,7 +1375,14 @@ func (s *Store) PhotoReady() ([]Job, error) {
 // is not ready, which is what stops two runners taking the same job: the
 // read-modify-write happens under the job's flock (the update seam), so two
 // Claim calls on one job serialise and only the first sees it ready.
+//
+// The db modes route to claimDB (card pgq-14): the same rules in one
+// transaction under an advisory lock, plus the lease — and ErrGroupAtCap
+// when the job's group is at its parallel cap.
 func (s *Store) Claim(id, round, driver string, worker int) (Job, error) {
+	if s.readsDB() {
+		return s.claimDB(id, round, driver, worker, os.Getpid(), "", "runner", true)
+	}
 	// The lane the job's state names ("" for a first claim) — read here so
 	// the event can carry it; the claim itself resets the state.
 	lane := ""
@@ -1482,14 +1562,45 @@ func (s *Store) WriteFile(id, name string, data []byte) error {
 	if err := os.MkdirAll(s.JobDir(id), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(s.JobDir(id), name), data, 0o644)
+	if err := os.WriteFile(filepath.Join(s.JobDir(id), name), data, 0o644); err != nil {
+		return err
+	}
+	// Dual/db modes (card pgq-9/pgq-13): a coordination file (a dbFiles
+	// name) also lands in job_files — the file stays the one running
+	// rounds read. Subpaths (ops/<opID>.full) and artifacts are not
+	// coordination files and are not mirrored.
+	if isDBFileName(name) {
+		s.mirrorFile(id, name, data)
+	}
+	return nil
 }
 
-// ReadFile loads a named artifact from a job directory. It returns
-// os.ErrNotExist when the file is missing.
+// ReadFile loads a named artifact or coordination file (dbFiles) from a job
+// directory. It returns os.ErrNotExist when the file is missing.
+//
+// The db modes read a coordination file from job_files (card pgq-13): the
+// database is the truth and the file is the mirror the store writes after
+// each commit. Artifacts (output.txt, ...) and subpaths stay on disk — the
+// mirror writes them there in every mode.
 func (s *Store) ReadFile(id, name string) ([]byte, error) {
 	if !safeJobID(id) || filepath.Base(name) != name {
 		return nil, os.ErrNotExist
+	}
+	if s.readsDB() && isDBFileName(name) {
+		pool, err := PoolFor(s)
+		if err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), dbReadTimeout)
+		defer cancel()
+		body, err := jobdb.GetFile(ctx, pool, id, name)
+		if err != nil {
+			return nil, err
+		}
+		if body == nil {
+			return nil, os.ErrNotExist
+		}
+		return body, nil
 	}
 	return os.ReadFile(filepath.Join(s.JobDir(id), name))
 }

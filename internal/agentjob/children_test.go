@@ -13,6 +13,7 @@ func TestChildrenByParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	now := time.Now().UTC()
 	mk := func(id, parent, status string) {
 		t.Helper()
@@ -55,6 +56,7 @@ func TestChildrenNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if added, err := s.Ingest(Spec{ID: "solo", Title: "solo", CreatedAt: time.Now().UTC()}); err != nil || !added {
 		t.Fatalf("ingest: added=%v err=%v", added, err)
 	}

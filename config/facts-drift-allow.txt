@@ -1,3 +1,6 @@
+# shrink only — fc-5 empties this
+# file:fact per line; retired values are file:retired:<value>.
+TASKS.md:users
 
 # 2026-12-15 (t29): hits that landed with the mu-8/pgq-2 merges and the
 # (649024d) — prose/comments and test fixtures that spell the shared model
@@ -13,8 +16,8 @@ cmd/jarvis-jobs/main.go:users
 cmd/jarvis-users/main.go:users
 cmd/resourced/main.go:users
 cmd/resourced/priority_test.go:users
-cmd/resourced/swapjournal_test.go:users
 cmd/resourced/window_test.go:users
+cmd/resourced/swapjournal_test.go:users
 # comments in the chat/discord/resourced daemons that name the default
 config/review.yaml:retired:qwen3.8-27b
 docker-compose.yml:brain.model
@@ -37,6 +40,7 @@ docs/context-window.md:executor.local
 docs/context-window.md:planner.default
 docs/engine-choice.md:brain.model
 docs/engine-choice.md:executor.local
+docs/jobs-mcp.md:users
 docs/engine-choice.md:planner.default
 docs/jobs/j1-jobs-database.md:users
 docs/local-brain.md:brain.model
@@ -58,11 +62,11 @@ docs/runtime/tasks.json:retired:qwen3.8-27b
 docs/wakeword-pulse-then-stop-diagnosis.md:users
 # file:fact per line; retired values are file:retired:<value>.
 internal/agentjob/approval_test.go:users
+internal/agentjob/loopfields_test.go:retired:qwen3.8-27b
+internal/agentjob/modelsuspend_test.go:retired:qwen3.8-27b
 internal/agentjob/driver_test.go:brain.model
 internal/agentjob/driver_test.go:executor.local
 internal/agentjob/driver_test.go:planner.default
-internal/agentjob/loopfields_test.go:retired:qwen3.8-27b
-internal/agentjob/modelsuspend_test.go:retired:qwen3.8-27b
 internal/agentjob/owner_test.go:users
 internal/agentjob/store.go:users
 internal/bridge/bridge.go:executor.local_email
@@ -74,6 +78,8 @@ internal/chat/reply_test.go:users
 internal/chat/worker_reply_test.go:users
 internal/dashboard/auth.go:users
 internal/dashboard/auth_test.go:users
+internal/dashboard/channels.go:users
+internal/dashboard/channels_test.go:users
 internal/dashboard/dashboard.go:users
 internal/dashboard/enginelogs_test.go:brain.model
 internal/dashboard/enginelogs_test.go:executor.local
@@ -82,6 +88,8 @@ internal/dashboard/improvements.go:users
 internal/dashboard/improvements_test.go:users
 internal/dashboard/kanban.go:users
 internal/dashboard/kanban_test.go:users
+internal/dashboard/mcp_test.go:users
+internal/dashboard/mcp_write_test.go:users
 internal/dashboard/owner_test.go:users
 internal/dashboard/resources_test.go:users
 internal/dashboard/scope.go:users
@@ -117,6 +125,7 @@ internal/planeassign/planeassign_test.go:brain.model
 internal/planeassign/planeassign_test.go:executor.local
 internal/planeassign/planeassign_test.go:planner.default
 internal/planeassign/planeassign_test.go:users
+internal/plugins/reviewbot/fix_test.go:users
 internal/plane/plane_test.go:retired:qwen3.8-27b
 internal/planworker/card_test.go:retired:qwen3.8-27b
 internal/planworker/deliver_test.go:retired:qwen3.8-27b
@@ -200,4 +209,3 @@ specs/plane-bridge.md:retired:qwen3.8-27b
 specs/plugin-message-board.md:users
 specs/resourced.md:users
 # spell the shared values; no runtime consumer of the fact.
-TASKS.md:users

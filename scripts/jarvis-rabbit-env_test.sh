@@ -25,7 +25,11 @@ cat > "$tmp/bin/rabbitmqctl" <<'FAKE'
 echo "ARGV: $*" >> "$argvlog"
 case "$*" in
   *list_users*)    printf 'user\ttags\n'; [ -f "$rmqtest_users" ] && cat "$rmqtest_users"; exit 0 ;;
-  add_user*)       echo "$2	[$4]" >> "$rmqtest_users"; exit 0 ;;
+  # the real add_user takes only <username> [<password>] and dies with a
+  # usage error echoing every arg (including the password) on extras
+  add_user*)       [ "$#" -gt 3 ] && { printf 'Usage: rabbitmqctl add_user <username> [<password>] %s\n' "$*" >&2; exit 1; }
+                   echo "$2" >> "$rmqtest_users"; exit 0 ;;
+  set_user_tags*)  exit 0 ;;
   set_permissions*) exit 0 ;;
   *) echo "fake: unhandled: $*" >&2; exit 1 ;;
 esac
@@ -108,8 +112,12 @@ TestColdBrokerCreatesUserWithDefinitionsPermissions() {
 	grep -q 'add_user jarvis' "$argvlog" || return 1
 	# the regexes definitions.json's permissions block gave jarvis on /
 	grep -qxF 'ARGV: set_permissions -p / jarvis .* .* .*' "$argvlog" || return 1
-	# …and the administrator tag the old definitions.json created it with
-	grep -qxF "ARGV: add_user jarvis $PW administrator" "$argvlog" || return 1
+	# …and the administrator tag, set in a SEPARATE call: add_user takes only
+	# <username> [<password>], and a tag passed as a 3rd arg makes the real
+	# rabbitmqctl fail with a usage error that echoes the password (fixed
+	# 2026-12-15 after a live failure on jarvis-rabbitmq).
+	grep -qxF "ARGV: add_user jarvis $PW" "$argvlog" || return 1
+	grep -qxF "ARGV: set_user_tags jarvis administrator" "$argvlog" || return 1
 	grep -q 'already existed' <<<"$(run 2>&1)" || return 1
 	return 0
 }
