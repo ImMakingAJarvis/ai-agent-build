@@ -88,6 +88,11 @@ internal/dashboard/scope.go:users
 internal/dashboard/settings_test.go:brain.model
 internal/dashboard/settings_test.go:executor.local
 internal/dashboard/settings_test.go:planner.default
+# uix-3 fixture: the models.yaml registry in the test spells the brain,
+# planner and executor model ids; landed on main without entries.
+internal/dashboard/settingsections_test.go:brain.model
+internal/dashboard/settingsections_test.go:executor.local
+internal/dashboard/settingsections_test.go:planner.default
 internal/errq/errq.go:users
 internal/facts/facts_test.go:users
 internal/improve/improve_test.go:users
