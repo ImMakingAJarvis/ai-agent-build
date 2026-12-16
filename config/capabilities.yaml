@@ -75,7 +75,7 @@ capabilities:
         idle_s: 300
 
   image.generate:
-    description: "text-to-image (art service :8120; Z-Image-Turbo, reference photos via FLUX.2 klein)"
+    description: "text-to-image (art service :8120; Z-Image-Turbo, reference photos via FLUX.2 klein, image edits via Ideogram 4.6 Dev fp8 — model: ideogram)"
     workers:
       - location: gpu
         # zimage-turbo's models.yaml entry lands with the capability
