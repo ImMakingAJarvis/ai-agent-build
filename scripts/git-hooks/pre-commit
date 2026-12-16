@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # pre-commit — message-board claim check (plan plg-17).
-# Runs `jarvis-mq board claim check-staged`, which exits 1 when a staged path is
+# Runs `jarvis-mq board check-staged`, which exits 1 when a staged path is
 # claimed by another live job and exits 0 silently when the message-board
 # plugin is off (its settings gate). Installed on every mirror by
 # runtime/worktreestore via core.hooksPath=scripts/git-hooks; the relative
 # path resolves inside each worktree, and a branch without this directory
 # simply has no hook.
+# 2026-12-15: was `jarvis-mq claim check-staged` — there is no top-level
+# `claim` subcommand (it lives under `board`, cmd/jarvis-mq), so the hook
+# failed every commit in a job worktree with unknown command "claim".
 [[ -n "${JARVIS_JOB_ID:-}" ]] || exit 0
 command -v jarvis-mq >/dev/null || exit 0
-exec jarvis-mq board claim check-staged
+exec jarvis-mq board check-staged
