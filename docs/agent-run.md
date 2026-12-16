@@ -253,4 +253,8 @@ plan runner-transcript-ref):
 - **Pruning.** `scripts/jarvis-transcript-prune` deletes `.jsonl` and
   `.jsonl.zst` files older than `TRANSCRIPT_KEEP_DAYS` (default **30**) from
   the directory (override with `JARVIS_TRANSCRIPT_DIR`), on the 03:30 nightly
-  timer `jarvis-transcript-prune.timer` (`Persistent=true`).
+  timer `jarvis-transcript-prune.timer` (`Persistent=true`). Install with
+  `scripts/install_transcript_prune.sh` (same pattern as
+  `install_worktree_prune.sh`; PR #629 shipped the script and units but no
+  installer, so the timer sat uninstalled until 2026-12-15). The script takes
+  `--dry-run` to log what it would delete without deleting.

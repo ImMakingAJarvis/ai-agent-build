@@ -40,5 +40,6 @@ loop's `==>` lines remain in the service logs). It is written to
 `jobs.transcript_ref` and shown as a link on the job page. Transcripts are
 write-only — nothing reads them back to run a job — and they are pruned after
 `TRANSCRIPT_KEEP_DAYS` (default 30) days by `scripts/jarvis-transcript-prune`
-on the 03:30 nightly timer (`jarvis-transcript-prune.timer`). Details in
+on the 03:30 nightly timer (`jarvis-transcript-prune.timer`, installed by
+`scripts/install_transcript_prune.sh`). Details in
 docs/agent-run.md, "Round transcripts".

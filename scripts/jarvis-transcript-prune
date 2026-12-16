@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
 #
-# jarvis-transcript-prune — delete old transcript files from the JDB store
+# jarvis-transcript-prune — delete old round-transcript sidecars
 #
 # Deletes .jsonl and .jsonl.zst files older than TRANSCRIPT_KEEP_DAYS (default
 # 30) from /var/lib/jarvis/transcripts/ (override with JARVIS_TRANSCRIPT_DIR).
 # Exits 0 when the directory does not exist. Never follows symlinks, never
 # touches anything outside the target directory.
 #
+# Usage: jarvis-transcript-prune [--dry-run]
+#   --dry-run  log what would be deleted, delete nothing.
+#
 set -euo pipefail
+
+DRY_RUN=0
+case "${1:-}" in
+  --dry-run) DRY_RUN=1 ;;
+  "") ;;
+  *) echo "usage: ${0##*/} [--dry-run]" >&2; exit 2 ;;
+esac
 
 DIR=${JARVIS_TRANSCRIPT_DIR:-/var/lib/jarvis/transcripts}
 DAYS=${TRANSCRIPT_KEEP_DAYS:-30}
@@ -24,18 +34,23 @@ log() {
   printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"
 }
 
-# find files older than $DAYS days, print each path and delete it
-# -print before -delete so the log shows what is being removed
+# find files older than $DAYS days; delete each (or just log it in dry-run)
 deleted_count=0
 
 while IFS= read -r file; do
-  log "deleting old transcript: $file"
-  rm -f "$file"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "would delete old transcript: $file"
+  else
+    log "deleting old transcript: $file"
+    rm -f "$file"
+  fi
   deleted_count=$((deleted_count + 1))
 done < <(find "$DIR" -type f \( -name '*.jsonl.zst' -o -name '*.jsonl' \) -mtime +"$DAYS" -print)
 
 if [ $deleted_count -eq 0 ]; then
   log "no old transcripts to prune (keep days=$DAYS)"
+elif [ "$DRY_RUN" -eq 1 ]; then
+  log "dry-run: $deleted_count old transcript(s) would be pruned (keep days=$DAYS)"
 else
   log "pruned $deleted_count old transcript(s) (keep days=$DAYS)"
 fi
