@@ -808,6 +808,18 @@ services:
       # (card m5-5l).
       - /home/agent/.local/share/jarvis/secrets/loopd-token:/run/secrets/loopd-token:ro
 
+  # ---------------- kokoro-tts (Home Assistant voice, CPU only, :10210) -----
+  # Neural TTS for Home Assistant over the Wyoming protocol. No GPU is
+  # reserved or visible to it, so it takes no VRAM from the brain.
+  kokoro-tts:
+    image: nordwestt/kokoro-wyoming:1.1.0
+    container_name: jarvis-kokoro-tts
+    restart: unless-stopped
+    cpus: 4
+    mem_limit: 4g
+    ports:
+      - "10210:10210"
+
   # ---------------- livekit (LiveKit server for the voice agent, :7880) -----
   # Card livekit-3 of the LiveKit voice plan. Keys are NOT in
   # config/livekit/livekit.yaml: compose interpolates ${VARS} from the
