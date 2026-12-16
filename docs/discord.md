@@ -130,7 +130,7 @@ What happens:
 ```
 
 `!igpu <task>` queues the task as an agent job that runs on the **igpu
-driver**: an `agent-local` round on the 3B helper on the Ryzen iGPU
+driver**: an `agent-local` round on the 4B helper on the Ryzen iGPU
 (`jarvis-engine-igpu`, port 11435 — docs/local-brain.md, "The igpu
 driver"). It is for getting the system back when the 4090 brain is not
 there to do it: resourced is holding the GPU for a game (rightly or
@@ -182,7 +182,7 @@ What the worker can do, and the limits (as of 2026-11-19):
   shell, running as the `agent` user. It can run `jarvis-swap`,
   `docker`, `jarvis-jobs`, `systemctl status`, read logs. The same
   setup runs the manual swap-window bracket jobs (docs/brain-swap.md).
-- It is a **3B model with a 32K context**. Give it literal commands
+- It is a **4B model with a 64K context**. Give it literal commands
   ("run X, then Y, send me the output"), not a diagnosis to work out.
   "Figure out why the brain is down and fix it" is beyond it; it will
   more likely report a failure than repair anything. The job wrapper
@@ -190,7 +190,7 @@ What the worker can do, and the limits (as of 2026-11-19):
   and report — not to improvise.
 - It runs as the `agent` user with the same rights as every agent
   round: docker, and passwordless sudo (bootstrap.sh). So a task like
-  "run `sudo systemctl restart resourced`" works — and a 3B model
+  "run `sudo systemctl restart resourced`" works — and a 4B model
   holding that shell is the reason to keep tasks literal. Nothing new
   is granted: this is what an igpu-driver round already had.
 - If resourced is holding the GPU for a game that **is** running, a

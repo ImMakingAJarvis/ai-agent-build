@@ -298,7 +298,7 @@ func igpuContextTokens() string {
 	if v := os.Getenv("IGPU_CONTEXT_TOKENS"); v != "" {
 		return v
 	}
-	return "32768"
+	return "65536"
 }
 
 func defaultCommand(driver, prompt, effort string) *exec.Cmd {
@@ -344,16 +344,9 @@ func defaultCommand(driver, prompt, effort string) *exec.Cmd {
 			"ENGINE_URL="+igpuURL(),
 			"LOCAL_MODEL="+ModelFor("igpu"),
 			"LOCAL_CONTEXT_TOKENS="+igpuContextTokens(),
-			"CLAUDE_CODE_MAX_OUTPUT_TOKENS=16384",
-			// The repo + global CLAUDE.md files cost ~13K tokens of the
-			// 32K iGPU window; with them, the round prompt (brief +
-			// snapshot + caps + job) plus the conversation overflowed the
-			// 3B's context — "Prompt is too long" in ~2 s (job
-			// chat-1795017563-20e9, 2026-11-19; MoE 128K suite stall).
-			// The stage3-igpu brief is self-contained and carries the
-			// standing rules the CLAUDE.md files would have provided, so
-			// iGPU rounds run without them.
-			"CLAUDE_CODE_DISABLE_CLAUDE_MDS=1",
+			// 8K of output leaves room for the CLAUDE.md files (~11K),
+			// which iGPU rounds load like any other round.
+			"CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192",
 		)
 	}
 	if canon == queue.EffortOff {

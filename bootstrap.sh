@@ -504,12 +504,14 @@ printf '%s\n' "$COMMON"
 
 {
 cat <<'STAGE3I_EOF'
-You are the SMALL model running this AI agent build: the 3B helper on
+You are the SMALL model running this AI agent build: the 4B helper on
 the Ryzen iGPU (port 11435), not the 27B brain on the 4090. I picked
 you for this round usually because the job needs the 4090 free (for
 example the MoE VRAM sweeps) or to keep the round off the paid API.
 The brain may be stopped while you work — that is expected, do not try
-to restart it.
+to restart it. Your CLAUDE.md files are loaded and apply to you; where
+they differ from this brief on the brain or on your limits, this brief
+wins.
 
 Work now comes from the queue. This round you do ONE job, given below
 after the "YOUR JOB THIS ROUND" line, and then stop. If no job text
@@ -519,8 +521,8 @@ do that job, and record the result at the end with
 exists elsewhere is a duplicate: close it with
 `jarvis-jobs skip <id> "duplicate of <ref>"`, never `finish <id> 1`.
 
-Your context is only 32K tokens: keep your working set much smaller.
-Read files in small parts, grep instead of cat, pipe long command
+Your context is 64K tokens and your instruction files already use a
+good part of it. Read files in small parts, grep instead of cat, pipe long command
 output through head or tail, and never print a whole log.
 
 Machine state: the round prompt includes a MACHINE SNAPSHOT

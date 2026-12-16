@@ -245,7 +245,8 @@ services:
       - /opt/jarvis-voicechat/hf:/root/.cache/huggingface
 
   # ---------------- the iGPU helper (port 11435) ---------------------------
-  # The small always-on model (Qwen2.5-3B Q4_K_M) on the Ryzen iGPU,
+  # The small always-on model (Qwen3.5-4B UD-Q4_K_XL; Qwen2.5-3B kept
+  # beside it as models/qwen2.5-3b.gguf) on the Ryzen iGPU,
   # Vulkan. Its own container and its own port: containers reach it by
   # name (jarvis-engine-igpu:11435 on the compose net), the host at
   # 127.0.0.1:11435. It stays up almost the whole time — photo swap
@@ -279,6 +280,7 @@ services:
       - "127.0.0.1:11435:11435"
     volumes:
       - /opt/jarvis-igpu:/opt/jarvis-igpu:ro
+      - ./models/qwen3.5-chat-template.jinja:/templates/qwen3.5-chat-template.jinja:ro
     devices:
       - /dev/dri
     # The iGPU is PCI 0000:0c:00.0 (card2 + renderD129); the 4090 is
@@ -295,8 +297,14 @@ services:
         "--port", "11435",
         "-dev", "Vulkan0",
         "-ngl", "99",
-        "--ctx-size", "32768",
+        "--ctx-size", "65536",
         "--jinja",
+        # The GGUF's own template rejects the mid-conversation system
+        # messages Claude Code sends; this copy renders them.
+        "--chat-template-file", "/templates/qwen3.5-chat-template.jinja",
+        # Qwen3.5 thinks before every reply unless told not to; a fallback
+        # reply must be fast. Models without the switch ignore it.
+        "--chat-template-kwargs", "{\"enable_thinking\":false}",
         "--metrics",
         "--log-disable" ]
 
@@ -1398,7 +1406,7 @@ services:
   # 6.5 GB free, i.e. only in the brain's co-scheduling window) or cpu
   # (the same 7B in host RAM, --n-gpu-layers 0 — the fallback the broker
   # picks whenever the brain has eaten the spare). BOUNDARY: the iGPU
-  # helper (Qwen2.5-3B on :11435) stays the CONVERSATION fallback during
+  # helper (Qwen3.5-4B on :11435) stays the CONVERSATION fallback during
   # windows; llm.small is for batch sub-tasks only (capabilities.yaml).
   # Each runs llama-server as its own coprocess (internal/vlmserver),
   # unloading it after the idle window; the engine/model/CUDA mounts
