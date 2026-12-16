@@ -181,6 +181,13 @@ type Deps struct {
 	// capability Results from taskreplies.<job-id> on it.
 	Conn *queue.Conn
 
+	// ClaimAllowed gates the scheduler's ClaimNext call (card
+	// loopd-doorbell-claim): when set and it returns false, Step reports
+	// no work and claims nothing — loopd claims only on a doorbell, the
+	// loop_claim_poll timeout or a finished task (the rule lives in
+	// cmd/loopd). nil claims as before.
+	ClaimAllowed func() bool
+
 	// SnapshotWaiting, when set, is told when a job parks on the owner's
 	// approval (true) and when the approval is decided (false): the
 	// budget evicts a waiting task's snapshot before less recently used
@@ -1099,6 +1106,16 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 		// ready loop job itself, straight from the store. The claim is
 		// not a tick, so Step reports false; the job is now ready, so
 		// the scheduler's next entry ticks it.
+		//
+		// The claim gate (card loopd-doorbell-claim): when Deps.
+		// ClaimAllowed is set and refuses, Step keeps waiting instead
+		// of polling the store — the claim happens on a doorbell, the
+		// poll timeout or a finished task, not on every idle step.
+		if l.deps.ClaimAllowed != nil && !l.deps.ClaimAllowed() {
+			l.deps.Metrics.setReadyJobs(0)
+			return false, nil
+		}
+		l.deps.Metrics.claimAttempt()
 		if _, err := l.ClaimNext(); err != nil {
 			return false, err
 		}

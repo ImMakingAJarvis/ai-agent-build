@@ -1,0 +1,5 @@
+{"id":"pgq10-done-1","type":"agent","source":"agent-run","model":"jarvis-brain","use_local":true,"queue":"background","started_at":"2026-12-01T10:00:00Z","status":"running"}
+{"id":"pgq10-done-1","type":"agent","source":"agent-run","model":"jarvis-brain","use_local":true,"queue":"background","started_at":"2026-12-01T10:00:00Z","finished_at":"2026-12-01T10:05:00Z","duration":"5m0s","status":"completed"}
+{"id":"pgq10-done-1","type":"agent","source":"agent-run","model":"jarvis-brain","use_local":true,"queue":"background","started_at":"2026-12-02T11:00:00Z","finished_at":"2026-12-02T11:02:00Z","duration":"2m0s","status":"failed","error":"boom"}
+{"id":"pgq10-ready-3","type":"agent","source":"agent-run","model":"qwen2.5-3b","use_local":false,"queue":"background","started_at":"2026-12-03T09:00:00Z","status":"running"}
+this line is not json and must be skipped
