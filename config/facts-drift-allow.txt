@@ -78,6 +78,8 @@ internal/chat/reply_test.go:users
 internal/chat/worker_reply_test.go:users
 internal/dashboard/auth.go:users
 internal/dashboard/auth_test.go:users
+internal/dashboard/channels.go:users
+internal/dashboard/channels_test.go:users
 internal/dashboard/dashboard.go:users
 internal/dashboard/enginelogs_test.go:brain.model
 internal/dashboard/enginelogs_test.go:executor.local
