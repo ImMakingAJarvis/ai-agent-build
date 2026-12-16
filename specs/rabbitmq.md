@@ -26,7 +26,8 @@ The message broker. Worker queues `voice`/`fix`/`image`/`coding`/
 `background` (priority via `x-max-priority`), location queues
 `jobs.gpu|cpu|igpu`, capability queues `cap.<cap>`, reply queues
 `flow.<id>`, per-task capability reply queues `taskreplies.<job-id>`
-(loop tasks, ELR-1 M6.4), mailboxes `agent.<name>.inbox`, loop events
+(loop tasks, ELR-1 M6.4), plugin queues `plugin.<id>` (one per registered
+plugin), mailboxes `agent.<name>.inbox`, loop events
 `loop.events` (runtime events for jobs with driver loop — tool
 finished, user message, approval decided, cancel; a consumer acks only
 after the effect is on disk), the plane-sync listener's own durable
@@ -46,22 +47,38 @@ the Result to it by name through the request's `reply_to` property.
 They are intentionally absent from `definitions.json`: there is one per
 task, in the hundreds — definitions.json carries the shared queues.
 
-The `plugin.*` naming: one durable queue per plugin
-(`internal/queue/pluginq.go`), created on demand by `EnsurePluginQueue`
-with the standard dead-letter args and bound to the `events` exchange on
-every routing-key pattern the plugin's manifest declares
-(`plugin.<id>.<pattern>`), so a slow plugin backs up only its own queue.
-The patterns are re-synced on every start: the host hands back the set it
-bound last time and `EnsurePluginQueue` binds the new ones, unbinds the
-dropped ones and returns them. Deliveries go through `ConsumePlugin`
-(its own prefetch) and share the loop-events delivery budget —
-`applyRetryBudget` in `pluginq.go` is the one retry/dead-letter helper,
-called by both `ConsumePlugin` and `ConsumeLoopEvents`: under
-`MaxAttempts` a failed delivery is republished on the key it arrived on
-with `x-attempts` bumped, at `MaxAttempts` it is rejected without requeue
-and dead-letters. `PublishEventConfirmed` is the confirmed (broker-acked)
-sibling of `EventPublisher.Publish` for the publishers that must not lose
-an event — board posts, agent events, github-bridge.
+The `plugin.*` naming (plg cards, `docs/work-board/plugins-plan.md`): one
+durable queue per registered plugin (`internal/queue/pluginq.go`),
+created on demand by `EnsurePluginQueue` — declared at runtime by the
+plugin host (`cmd/plugind`, `internal/plugin/host`) with the standard
+dead-letter arguments (`jarvis.dlx` → `dead`) — and bound to the `events`
+exchange on every routing-key pattern the plugin's manifest `Listens`
+declares (`plugin.<id>.<pattern>`), so a slow plugin backs up only its
+own queue. The patterns are re-synced on every start: the host hands back
+the set it bound last time — remembered in
+`<dataDir>/plugins/<id>.bindings.json`, because AMQP cannot list
+bindings — and `EnsurePluginQueue` binds the new ones, unbinds the
+dropped ones and returns them. The queues carry events, never work; they
+are absent from `definitions.json` like the `taskreplies.*` ones.
+Deliveries go through `ConsumePlugin` (its own prefetch) and share the
+loop-events delivery budget — `applyRetryBudget` in `pluginq.go` is the
+one retry/dead-letter helper, called by both `ConsumePlugin` and
+`ConsumeLoopEvents`: under `MaxAttempts` a failed delivery is republished
+on the key it arrived on with `x-attempts` bumped, at `MaxAttempts` it is
+rejected without requeue and dead-letters. `PublishEventConfirmed` is the
+confirmed (broker-acked) sibling of `EventPublisher.Publish` for the
+publishers that must not lose an event — board posts, agent events,
+github-bridge.
+
+The `events` exchange carries three routing-key families beyond the
+lifecycle keys (`job.*`, `agent.*`, `window.*`, `lease.*`, `worker.*`,
+`sched.*`, `stream.*`): `github.<event>` — two segments, no subject, the
+full webhook body, published by github-bridge (`specs/github-bridge.md`);
+`plugin.<plugin-id>.<pattern>` — a plugin's own events (e.g.
+`plugin.echo.ping`); and `board.<channel>.<action>` — message-board
+activity (posts, questions, answers, results, claims, releases; the
+board's read model lives in Redis, see docs/event-driven.md "Message
+board"). `queue.ParseEventRoutingKey` enforces the segment counts.
 
 ## Interfaces
 

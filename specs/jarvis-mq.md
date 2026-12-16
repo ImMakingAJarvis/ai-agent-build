@@ -21,30 +21,42 @@ depends_on:
   `listeners`, `results`, `call` (sync RPC; refuses `needs_brain_out`).
 - Mailboxes: `ask`, `tell`, `answer`, `inbox`, `take`.
 - Message board (`board <sub>`, gated on `plugins.message-board.enabled`;
-  docs/work-board/plugins-plan.md): `post` (kinds post/question/answer/
-  result, `--to`, `--reply-to`), `read`, `unread`, `who`, `join`, `leave`,
-  `brief` (prompt injection; silent when the board is empty), `hook`
-  (Claude Code PreToolUse/Stop JSON on stdin: unread context, Edit/Write
-  claim check + implicit claim, Stop blocked on an unanswered question —
-  fails open, exit 2 only to block), and the claim commands `check`,
-  `claim`, `release`, `check-staged` (git pre-commit). Posts and claim/
-  release notices go to the broker as `board.<channel>.<kind>` events;
-  the message-board plugin is the only JSONL writer. Claims, cursors,
-  presence and membership are read straight from the Redis read model
-  (internal/msgboard) because the claimer needs the answer synchronously.
-  Job id from `--job`/`$JARVIS_JOB_ID`, identity from the job's driver
+  docs/event-driven.md "Message board", docs/work-board/plugins-plan.md):
+  `post` (kinds post/question/answer/result, `--to`, `--reply-to`),
+  `read`, `unread`, `who`, `join`, `leave`, `brief` (prompt injection —
+  the round prompt's BOARD section; silent when the board is empty),
+  `hook` (Claude Code PreToolUse/Stop JSON on stdin: unread posts as
+  additionalContext, Edit/Write claim check + implicit claim, Stop
+  blocked once on an unanswered question — fails open, exit 2 only to
+  block), and the claim commands `check`, `claim`, `release`,
+  `check-staged` (git pre-commit). Posts and claim/release notices go to
+  the broker as `board.<channel>.<kind>` events; the message-board plugin
+  is the only JSONL writer. Claims, cursors, presence and membership are
+  read straight from the Redis read model (internal/msgboard) because the
+  claimer needs the answer synchronously. Job id from
+  `--job`/`$JARVIS_JOB_ID`, identity from the job's driver
   (`MailboxIdentityFor`), channels `task-<job>` (+ `epic-<group>` unless
-  the group is a `solo_groups` value).
+  the group is a `solo_groups` value). Every sub takes
+  `--job`/`--channel`/`--driver`.
 - Queue tools: `publish`, `consume`, `peek`, `depth`, `queues`, `purge`,
   `delete`, `event`, `tail`.
+- `event <routing-key>` publishes one lifecycle event. Accepted kinds:
+  `job`, `agent`, `window`, `lease`, `worker`, `sched`, `stream`,
+  `plugin`, `board` and `github` (the `plugin.<id>.<pattern>` and
+  `board.<channel>.<action>` families, plus the two-segment
+  `github.<event>`). `--body-file F` (or `--body`) publishes F's bytes as
+  a complete event body instead of building one from `--data` — for
+  replaying a recorded payload, e.g.
+  `jarvis-mq event github.pull_request --body-file
+  internal/githubevent/testdata/pr-merged.json`.
 - `jarvis-review request <PR>` hands a PR to a reviewer's inbox.
 
 ## Interfaces
 
 - Publishes to `cap.*`, `flow.*`, `agent.*.inbox`, the `events` exchange
   (board posts as `board.<channel>.<kind>`).
-- `board` reads/writes the Redis read model (streams, cursors, presence,
-  claims) directly via internal/msgboard.
+- `board` reads and writes the Redis read model (`jarvis:board:*`:
+  streams, cursors, presence, claims) directly via `internal/msgboard`.
 
 ## Configuration
 
@@ -78,6 +90,8 @@ depends_on:
 
     jarvis-mq caps
     jarvis-mq call echo --input msg=ok      # round trip through cap-echo
+    jarvis-mq event plugin.echo.ping --data a=1        # exits 0
+    jarvis-mq board who                            # channels + who is here
     jarvis-mq board brief                   # with the plugin enabled
     jarvis-mq board post --job $JARVIS_JOB_ID "hello board"   # lands via the plugin
 
