@@ -72,6 +72,15 @@ const version = "dev"
 // on a fresh daemon — sleeping zero would busy-spin the scheduler.
 const pollFloor = 200 * time.Millisecond
 
+// pollCeil is the longest one. IdleWhileReady is a running total, so
+// sleeping it unbounded doubles every wait while jobs sit ready.
+const pollCeil = 5 * time.Second
+
+// idleSleep bounds the measured idle to the scheduler's sleep.
+func idleSleep(idle time.Duration) time.Duration {
+	return min(max(idle, pollFloor), pollCeil)
+}
+
 // loopDriver is the part of the runtime the daemon drives: one tick at a
 // time, the idle it has measured, the submit path the API hands new task
 // ids to, and the op-done feed. *loop.Loop implements it; a test passes a
@@ -1186,10 +1195,7 @@ func run(ctx context.Context, cfg config.Config, d deps) error {
 				d.broker.Publish(api.Event{Type: "tick"}) // end of the tick.
 				continue
 			}
-			s := l.IdleWhileReady()
-			if s < pollFloor {
-				s = pollFloor
-			}
+			s := idleSleep(l.IdleWhileReady())
 			// The claim gate's wake (card loopd-doorbell-claim): a
 			// dispatch doorbell arriving during the sleep ends it, so
 			// the claim happens when the doorbell says work arrived,

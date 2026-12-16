@@ -26,8 +26,8 @@ depends_on:
 The event-loop agent runtime daemon. It reads the bearer token (failing
 to start when the file is unusable), serves the runtime API behind the
 bearer-token guard, and runs the scheduler: one tick at a time for jobs
-with driver loop, sleeping the idle the loop measures when Step reports
-no work, and no new tick once the drain has begun. On SIGTERM it starts
+with driver loop, sleeping the idle the loop measures (200 ms to 5 s)
+when Step reports no work, and no new tick once the drain has begun. On SIGTERM it starts
 the drain, waits up to `loopd.shutdown_grace_seconds` for the running
 tick and its ops, shuts the HTTP server down, and exits 0 (card ELR-98,
 M4.1f). Card ELR-6 (M1.1a) created the homes (`runtime/`, `cmd/loopd`,
@@ -159,7 +159,7 @@ rule `Claim` uses to recover dead claims); in the db modes the lease
 (card pgq-14): a local-driver job is live while claimed or running with
 `lease_until > now()` — loopd runs in a container, so the host PID table
 is blind to its rounds — Step claims nothing and starts no tick,
-so the scheduler sleeps the growing idle and the runtime hold marker
+so the scheduler sleeps the growing idle (at most 5 s) and the runtime hold marker
 (above) is the only thing agent-run's side sees. Ops already running
 keep going and their results still land through `HandleOpDone`, which
 the gate does not touch; once the local job finishes, the next step
