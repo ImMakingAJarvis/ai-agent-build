@@ -440,3 +440,82 @@ func TestDeleteBranch(t *testing.T) {
 		t.Fatal("delete accepted a checked-out branch")
 	}
 }
+
+func TestEnsureSetsHooksPathIdempotently(t *testing.T) {
+	origin := newOrigin(t)
+	s, _ := newStore(t)
+	ctx := context.Background()
+	mirror := s.MirrorPath("demo")
+
+	if err := s.Ensure(ctx, "demo", origin); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if got := strings.TrimSpace(git(t, mirror, "config", "--get", "core.hooksPath")); got != HooksPath {
+		t.Fatalf("fresh mirror core.hooksPath = %q, want %q", got, HooksPath)
+	}
+	// Second run: no-op — Ensure stays green and the value is untouched.
+	if err := s.Ensure(ctx, "demo", ""); err != nil {
+		t.Fatalf("second ensure: %v", err)
+	}
+	if got := strings.TrimSpace(git(t, mirror, "config", "--get", "core.hooksPath")); got != HooksPath {
+		t.Fatalf("hooksPath changed on re-ensure: %q, want %q", got, HooksPath)
+	}
+}
+
+func TestEnsureHooksPathConflictStops(t *testing.T) {
+	origin := newOrigin(t)
+	s, _ := newStore(t)
+	ctx := context.Background()
+	mirror := s.MirrorPath("demo")
+
+	if err := s.Ensure(ctx, "demo", origin); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	git(t, mirror, "config", "core.hooksPath", "some/other-hooks")
+
+	err := s.Ensure(ctx, "demo", "")
+	if !errors.Is(err, ErrHooksPathConflict) {
+		t.Fatalf("want ErrHooksPathConflict, got %v", err)
+	}
+	// The conflicting value survives: the store stops, it does not overwrite.
+	if got := strings.TrimSpace(git(t, mirror, "config", "--get", "core.hooksPath")); got != "some/other-hooks" {
+		t.Fatalf("conflicting hooksPath was overwritten: %q", got)
+	}
+	// Nothing else was disturbed either.
+	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
+		t.Fatalf("mirror damaged by the stopped ensure: %v", err)
+	}
+}
+
+func TestHooksPathActiveInWorktree(t *testing.T) {
+	origin := newOrigin(t)
+	s, _ := newStore(t)
+	ctx := context.Background()
+	if err := s.Ensure(ctx, "demo", origin); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	path, err := s.Get(ctx, "demo", "inst1", "", "")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	// The mirror's core.hooksPath resolves inside the worktree: a failing
+	// scripts/git-hooks/pre-commit blocks the commit, a passing one allows it.
+	hookDir := filepath.Join(path, "scripts", "git-hooks")
+	if err := os.MkdirAll(hookDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(hookDir, "pre-commit")
+	commitArgs := []string{"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m"}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitStatus(path, append(commitArgs, "blocked")...); err == nil {
+		t.Fatal("commit succeeded despite a failing pre-commit hook")
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitStatus(path, append(commitArgs, "allowed")...); err != nil {
+		t.Fatalf("commit with a passing hook: %v", err)
+	}
+}

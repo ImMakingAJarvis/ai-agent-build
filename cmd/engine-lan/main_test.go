@@ -244,3 +244,80 @@ func TestImagesRejected(t *testing.T) {
 		t.Fatalf("status %d, want 400 (vision off)", rec.Code)
 	}
 }
+
+// strataStubWithImages is like strataStub but reports images:true in
+// /health, enabling the vision path.
+func strataStubWithImages(t *testing.T, gotBody *map[string]any) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			writeJSON(w, 200, map[string]any{"status": "ok", "model": "test-model", "loaded": true, "images": true})
+		case "/v1/models":
+			writeJSON(w, 200, map[string]any{"data": []map[string]any{{"id": "test-model"}}})
+		case "/v1/chat/completions":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			if gotBody != nil {
+				*gotBody = body
+			}
+			writeJSON(w, 200, map[string]any{
+				"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": "I see a red square"}}},
+				"usage":   map[string]int{"prompt_tokens": 10, "completion_tokens": 5},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func TestImagesTranslatedWhenVisionEnabled(t *testing.T) {
+	var body map[string]any
+	up := strataStubWithImages(t, &body)
+	defer up.Close()
+	gw := testGateway(t, up.URL)
+
+	rec := do(t, gw, "POST", "/api/chat", map[string]any{
+		"messages": []map[string]any{{
+			"role":    "user",
+			"content": "what is this?",
+			"images":  []string{"iVBORw0KGgoAAAANSUhEUg=="},
+		}},
+		"stream": false,
+	})
+	if rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	// Verify the upstream received multimodal content parts
+	msgs, ok := body["messages"].([]any)
+	if !ok || len(msgs) != 1 {
+		t.Fatalf("upstream messages = %v", body["messages"])
+	}
+	msg, ok := msgs[0].(map[string]any)
+	if !ok {
+		t.Fatalf("message is not a map: %v", msgs[0])
+	}
+	content, ok := msg["content"].([]any)
+	if !ok {
+		t.Fatalf("content should be an array for multimodal, got %T: %v", msg["content"], msg["content"])
+	}
+	if len(content) != 2 {
+		t.Fatalf("expected 2 content parts (text + image), got %d: %v", len(content), content)
+	}
+	// First part should be text
+	if content[0].(map[string]any)["text"] != "what is this?" {
+		t.Errorf("first part = %v", content[0])
+	}
+	// Second part should be image_url
+	imgPart, ok := content[1].(map[string]any)
+	if !ok || imgPart["type"] != "image_url" {
+		t.Errorf("second part should be image_url, got %v", content[1])
+	}
+	// Verify the output
+	var out map[string]any
+	json.Unmarshal(rec.Body.Bytes(), &out)
+	msgOut, _ := out["message"].(map[string]any)
+	if msgOut == nil || msgOut["content"] != "I see a red square" {
+		t.Errorf("message = %v", out["message"])
+	}
+}

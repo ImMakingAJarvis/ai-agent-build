@@ -1,13 +1,13 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,6 +161,7 @@ func TestRequeueDriverClassPriority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedWithDriver(t, s, "rq1", "local", 5)
 
 	// -driver + -priority: class is kept (cmdAdd defaults to build).
@@ -207,6 +208,18 @@ func TestHealthUp(t *testing.T) {
 	dead := httptest.NewServer(nil)
 	deadURL := dead.URL
 	dead.Close()
+	// A single transient failure recovers on retry: the engine counts as down
+	// only after 2 consecutive failed probes (postmortem: under load 5-8 a
+	// slow /health read as down and local jobs backed off engine-down:local).
+	var flakyCalls int32
+	flaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&flakyCalls, 1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(flaky.Close)
 
 	if !healthUp(ok.URL + "/health") {
 		t.Error("200 should count as up")
@@ -216,6 +229,12 @@ func TestHealthUp(t *testing.T) {
 	}
 	if healthUp(deadURL + "/health") {
 		t.Error("connection refused should count as down")
+	}
+	if !healthUp(flaky.URL + "/health") {
+		t.Error("a transient first failure should recover on the retry probe")
+	}
+	if got := atomic.LoadInt32(&flakyCalls); got != 2 {
+		t.Errorf("flaky probe made %d requests, want 2 (one failed, one recovered)", got)
 	}
 }
 
@@ -251,9 +270,13 @@ func TestNextRunnableHoldsThinkWhileWorkStalled(t *testing.T) {
 		t.Fatalf("no stalled work: nextRunnable got %v, want thinkjob", j)
 	}
 
-	// Real work parks with a wake deadline an hour back and the
-	// wake never fired (switchboard down or overdue): the job is stalled,
-	// and the think job is held while it sits.
+	// Real work parks with a wake deadline about to pass and the wake
+	// never fires (switchboard down or overdue): the deadline lapses and
+	// the job is stalled, and the think job is held while it sits. Yield
+	// refuses a past deadline (invariant 2), so the deadline is parked
+	// just into the future and the test lets it lapse — through the
+	// store's own clock, not a rewritten job.json, which the db modes
+	// never read.
 	seedWithDriver(t, s, "elrjob2", "local", 50)
 	if _, err := s.Claim("elrjob2", "r1", "local", 0); err != nil {
 		t.Fatal(err)
@@ -261,10 +284,10 @@ func TestNextRunnableHoldsThinkWhileWorkStalled(t *testing.T) {
 	if err := s.SetStatus("elrjob2", agentjob.State{Status: agentjob.Running}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Yield("elrjob2", []string{"c1"}, time.Now().UTC().Add(time.Hour), "parked"); err != nil {
+	if err := s.Yield("elrjob2", []string{"c1"}, time.Now().UTC().Add(600*time.Millisecond), "parked"); err != nil {
 		t.Fatal(err)
 	}
-	stallWaiting(t, s, "elrjob2")
+	time.Sleep(900 * time.Millisecond)
 	j, err = nextRunnable(s)
 	if err != nil {
 		t.Fatal(err)
@@ -286,26 +309,6 @@ func TestNextRunnableHoldsThinkWhileWorkStalled(t *testing.T) {
 	}
 }
 
-// stallWaiting rewrites the job's job.json so its wake deadline is an hour
-// in the past: Yield refuses a past deadline (every waiting job must carry a
-// future one), so the overdue state is made after the fact — the same trick
-// the switchboard timeout tests use.
-func stallWaiting(t *testing.T, s *agentjob.Store, id string) {
-	t.Helper()
-	j, err := s.Get(id)
-	if err != nil {
-		t.Fatalf("get %s: %v", id, err)
-	}
-	past := time.Now().UTC().Add(-time.Hour)
-	j.Spec.WaitUntil = &past
-	b, err := json.Marshal(j.Spec)
-	if err != nil {
-		t.Fatalf("marshal spec %s: %v", id, err)
-	}
-	if err := os.WriteFile(filepath.Join(s.JobDir(id), "job.json"), b, 0o644); err != nil {
-		t.Fatalf("write job.json %s: %v", id, err)
-	}
-}
 
 func upServer(t *testing.T) string {
 	t.Helper()
@@ -325,6 +328,7 @@ func TestJarvisJobsNextNeverPrintsLoopJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedWithDriver(t, s, "loopjob", "loop", 100)
 	seedWithDriver(t, s, "localjob", "local", 1)
 	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
@@ -354,6 +358,7 @@ func TestLoopJobClaimedByLiveLoopdNotReclaimedByNext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedWithDriver(t, s, "loopjob", "loop", 100)
 	seedWithDriver(t, s, "localjob", "local", 1)
 
@@ -407,6 +412,7 @@ func TestNextSkipsLocalWhileRuntimeHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedWithDriver(t, s, "localjob", "local", 10)
 	seedWithDriver(t, s, "igpujob", "igpu", 1)
 	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
@@ -441,6 +447,7 @@ func TestNextDoesNotSkipSonnetWhileRuntimeHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedWithDriver(t, s, "localjob", "local", 10)
 	seedWithDriver(t, s, "sonnetjob", "sonnet", 1)
 	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
@@ -464,6 +471,7 @@ func TestNextReturnsLocalAfterHoldClears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedWithDriver(t, s, "localjob", "local", 10)
 	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
 
@@ -506,6 +514,7 @@ func TestNextStaleMarkerDoesNotHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedWithDriver(t, s, "localjob", "local", 10)
 	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
 
@@ -530,6 +539,7 @@ func TestGameHoldStillWorks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedWithDriver(t, s, "localjob", "local", 10)
 	seedWithDriver(t, s, "igpujob", "igpu", 1)
 	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
