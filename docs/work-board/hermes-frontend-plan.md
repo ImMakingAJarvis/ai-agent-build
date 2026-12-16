@@ -44,11 +44,11 @@ Defaults apply if he says "use defaults".
 
 | # | Decision | Default |
 |---|---|---|
-| D1 | Discord identity | **Decided 2026-12-14: Hermes becomes the existing Jarvis Discord bot** — no second bot. Discord allows one gateway connection per token, so `jarvis-chat` gives up Nathan's bot gateway at cut-over (hrm-6); REST sends (`jarvis-discord notify`) keep working on the same token. Other users' bots stay on `jarvis-chat`. |
+| D1 | Where Hermes sits | **Decided 2026-12-14: inside `jarvis-chat`.** `jarvis-chat` stays the Discord bot (same token, gateway, `!` commands, reply-to-round routing, images, conversation log, other users' bots). Its plain-language replies come from Hermes instead of a direct brain call. Hermes's own Discord gateway is **not** used. |
 | D2 | Hermes's own memory | On, with write approval |
 | D3 | Self-written skills | On, with write approval |
 | D4 | Hermes terminal tool | **Off.** Work goes through jobs (hrm-4) |
-| D5 | Where it answers | DMs and one `#jarvis` channel, allowed user = Nathan only |
+| D5 | Where it answers | Wherever `jarvis-chat` answers today (unchanged) |
 | D6 | Install user | `agent` |
 
 ## Jobs
@@ -59,9 +59,9 @@ Defaults apply if he says "use defaults".
 | hrm-2 | local | – | loopd: `POST /v1/chat/completions` + `GET /v1/models` for OpenAI clients |
 | hrm-3 | local | hrm-1, hrm-2 | point Hermes at loopd, run the four smoke tests from the CLI |
 | hrm-4 | local | hrm-2 | `jarvis-mcp`: an MCP server so Hermes can submit and track jobs |
-| hrm-5 | – (owner) | – | Nathan: decisions D2–D6 (D1 is decided) |
-| hrm-5b | local | hrm-4 | carry `jarvis-chat`'s must-keep features into Hermes before cut-over |
-| hrm-6 | local | hrm-3, hrm-5, hrm-5b | cut-over: Hermes takes the Jarvis bot's gateway, as a systemd user service |
+| hrm-5 | – (owner) | – | Nathan: decisions D2–D4 (D1, D5, D6 settled) |
+| hrm-5b | local | hrm-3 | run Hermes headless as a local service another program can call |
+| hrm-6 | local | hrm-4, hrm-5, hrm-5b | `jarvis-chat` sends plain-language replies through Hermes (flag, with fallback) |
 | hrm-7 | sonnet | hrm-6 | one week of real use, then a verdict (measures the brain under chat load) |
 
 ### hrm-1 — install Hermes, pinned, nothing connected (driver: local)
@@ -151,62 +151,61 @@ spec).
 
 ### hrm-5 — Nathan's step
 
-- Answer D2–D6 (or "use defaults"). D1 is decided: Hermes takes the existing
-  bot. No new Discord app.
+- Answer D2–D4 (or "use defaults"). D1 is decided: Hermes runs inside
+  `jarvis-chat`, same bot. D5 is `jarvis-chat`'s existing behaviour. No new
+  Discord app.
 
-### hrm-5b — carry over what `jarvis-chat` does (driver: local)
+### hrm-5b — Hermes as a headless local service (driver: local)
 
-Files: `internal/jarvismcp/` (new tools), `deploy/hermes/` (skills/hooks
-config), `docs/hermes/cutover.md` (new), `specs/hermes.md`, `specs/chat.md`.
+Files: `scripts/install_hermes.sh`, `deploy/hermes/config.example.yaml`,
+`docs/hermes/service.md` (new), `specs/hermes.md`.
 
-Read `specs/chat.md` first. Note the name clash: `jarvis-chat`'s action layer
-is already called "hermes" (`hermes.CallCapability`, "Hermes actions") — that
-is our code, not Hermes Agent; say so in `specs/hermes.md`.
+- From Hermes's official docs, find how another program sends it a message
+  and gets the reply, keeping a **session per Discord user** so its memory and
+  skills work across messages. Prefer, in order: an OpenAI-compatible API
+  server mode, then any documented HTTP/API mode, then a one-shot CLI call
+  with a session id. Quote the doc page you used.
+- Run that mode as a systemd **user** service for `agent` (linger on),
+  listening on `127.0.0.1` only, with a bearer token in `~/.hermes/.env`.
+- Hermes's own messaging gateways (Discord etc.) stay **off**: `jarvis-chat`
+  owns Discord.
+- Add the `jarvis` MCP server (hrm-4) to Hermes's config; memory/skills with
+  write approval (D2, D3); terminal tool off (D4).
+- Check: `curl` with the token sends "Say hello world." and gets a reply; a
+  second call in the same session can recall the first; `ss -ltnp` shows the
+  listener on `127.0.0.1` only; `systemctl --user -M agent@ status` active.
 
-Write `docs/hermes/cutover.md` as a table: every `jarvis-chat` feature for
-Nathan's bot → how Hermes covers it → card/PR. At minimum:
+### hrm-6 — `jarvis-chat` talks through Hermes (driver: local)
 
-- `!` commands (`!build`, `!fix`, `!fixnow`, `!igpu`, `!opus`, `!opusfix`,
-  `!photo*`, `!automode`, `!fullauto`, `!keepgoing`, `!pause`, `!restart`,
-  `!restart-service`) → `jarvis-mcp` tools (enqueue with driver, set modes,
-  pause, restart) that Hermes calls from plain language. Add the missing tools
-  to `internal/jarvismcp/` with tests.
-- **A reply to a bot message goes to the running round's inbox** (not
-  answered by the chatbot) → a `jarvis-mcp` tool `reply_to_round` plus a
-  Hermes rule/skill to use it when Nathan replies to a status message. If
-  Hermes cannot see which message was replied to, write that down as a
-  blocker — this feature must not be lost silently.
-- Image attachments → Hermes's own vision path or the `image.describe`
-  capability through a `jarvis-mcp` tool.
-- The Discord conversation log in `notes/conversations/discord-<date>.md`
-  (CLAUDE.md depends on it) → a Hermes hook or a `jarvis-mcp` `log_turn` tool
-  that appends the same format.
-- Other users' bots (multi-user) → stay on `jarvis-chat`; it skips Nathan's
-  bot when `JARVIS_CHAT_SKIP_OWNER_BOT=1` (add that env, with a test).
-- Check: `go test ./internal/jarvismcp/ ./cmd/jarvis-chat/ ./specs/` green;
-  every row of the table names its covering tool or a blocker.
+Files: `cmd/jarvis-chat/` (the plain-language reply path), its tests,
+`specs/chat.md`, `specs/hermes.md`.
 
-### hrm-6 — cut-over: Hermes becomes the Jarvis bot (driver: local)
+Read `specs/chat.md` first. Name clash: `jarvis-chat`'s action layer is
+already called "hermes" (`hermes.CallCapability`, "Hermes actions") — that is
+our code, not Hermes Agent. Call the new client `hermesagent` and say so in
+both specs.
 
-Files: `deploy/hermes/config.example.yaml`, `scripts/install_hermes.sh`,
-`docs/hermes/cutover.md`, `specs/hermes.md`, `specs/chat.md`.
-
-- Only when every row of `docs/hermes/cutover.md` is covered.
-- Set `JARVIS_CHAT_SKIP_OWNER_BOT=1` for `jarvis-chat` and restart it, so it
-  drops Nathan's bot gateway (other users' bots keep running).
-- `hermes gateway setup` for Discord with the **existing** Jarvis bot token
-  (from `~/.config/jarvis/discord.env`, referenced, never copied into git);
-  allowed users = Nathan's Discord ID only; DMs + the channel from D5.
-- Memory and skills with write approval (D2, D3); terminal tool off (D4).
-- Add the `jarvis` MCP server (hrm-4) to Hermes's config.
-- `hermes gateway install` as a systemd **user** service for `agent`, with
-  linger on.
-- Rollback (write it in `cutover.md` and test it once): stop the Hermes
-  gateway, unset `JARVIS_CHAT_SKIP_OWNER_BOT`, restart `jarvis-chat`.
-- Check: a DM "hello world" gets an answer from Hermes; asking it to "queue a job that says
-  hello world" creates a job through `submit_job`, visible with
-  `jarvis-jobs show`; `systemctl --user -M agent@ status` shows the gateway
-  active; `ss -ltnp` shows nothing new on `0.0.0.0`.
+- New env `HERMES_AGENT_URL` (+ token file). Unset = today's behaviour exactly.
+- When set, the **plain-language** reply path for the owner's messages sends
+  the message (with the image caption already injected, as today) to Hermes
+  with session id = the Discord user id, and posts Hermes's answer.
+- Everything else is unchanged and stays in `jarvis-chat`: `!` commands, a
+  reply to a bot message going to the round's inbox, image download +
+  `image.describe`, the conversation log in
+  `notes/conversations/discord-<date>.md`, other users' bots, NoBrakes.
+- Hermes down, timeout (60 s) or error → fall back to today's brain path for
+  that message and log one warning line.
+- The existing "Hermes actions" (enqueue_job, set_automode, …) are what
+  Hermes reaches through `jarvis-mcp` (hrm-4); list any action `jarvis-mcp`
+  lacks as a follow-up card rather than dropping it.
+- Tests first: env unset → old path; set → message goes to a fake Hermes with
+  the user id as session; fake Hermes 500 → fallback reply; a `!build` and a
+  reply-to-bot message never reach Hermes.
+- Rollout: set `HERMES_AGENT_URL` in the live env and restart `jarvis-chat`;
+  rollback = unset it and restart.
+- Check: `go test ./cmd/jarvis-chat/ ./specs/` green; live, a DM "hello
+  world" is answered by Hermes (its log shows the request), `!pause` still
+  works, and the day's `discord-<date>.md` has both turns.
 
 ### hrm-7 — a week of real use, then a verdict (driver: sonnet — measures the brain under chat load)
 
@@ -218,8 +217,8 @@ Files: `deploy/hermes/config.example.yaml`, `scripts/install_hermes.sh`,
 
 ## Open questions
 
-1. Decided: Hermes replaces the Jarvis bot for Nathan (D1). `jarvis-chat`
-   keeps other users' bots and can take Nathan's back via the rollback.
+1. Decided: Hermes runs inside `jarvis-chat` (D1). Later, other users' bots
+   can get Hermes too (one session per user); that is a follow-up, not v1.
 2. Hermes vs the DSA trial (dsh): both are outside agents on our queue. They do
    not conflict — Hermes is the chat front end, dsh a job driver — but hrm-7's
    verdict should mention any overlap.
