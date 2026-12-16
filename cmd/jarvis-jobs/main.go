@@ -124,7 +124,7 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|mcp-token")
+		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db claim-as|mcp-token")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	// The store is opened lazily and never created by a subcommand: only
@@ -139,6 +139,12 @@ func main() {
 			die("%v", err)
 		}
 		return s
+	}
+	if cmd == "db" {
+		// The db subcommands talk to PostgreSQL only. They are dispatched
+		// before the file store is opened: a store that will not open must
+		// not hide the command that looks after the database.
+		os.Exit(dbCmd(args))
 	}
 	switch cmd {
 	case "init":
@@ -254,6 +260,11 @@ func main() {
 	case "mark-running":
 		store := openStore()
 		if err := cmdMarkRunning(store, args); err != nil {
+			die("%v", err)
+		}
+	case "drain-node":
+		store := openStore()
+		if err := cmdDrainNode(store, args); err != nil {
 			die("%v", err)
 		}
 	case "yield":
@@ -993,6 +1004,11 @@ func runnerFor(store *agentjob.Store, lane string, worker int, spec, reason stri
 	if err != nil {
 		die("history: %v", err)
 	}
+	// Runs ledger (pgq-11): dual/db modes mirror every round's lifecycle
+	// into job_runs; files mode keeps the sink nil (jsonl only).
+	if sink := agentjob.RunSinkFor(store); sink != nil {
+		h.SetRunSink(sink)
+	}
 	r := &agentjob.Runner{Store: store, History: h, Lane: lane, Worker: worker,
 		DriverSpec: spec, DriverReason: reason, Leases: &brainlease.Client{}}
 	// Error queue (eq-3): a failed round files a report and waits for its
@@ -1534,6 +1550,25 @@ func cmdRequeue(store *agentjob.Store, args []string) error {
 // signal watcher polls, then waits for the job to be parked. If the watcher
 // never acts (an old runner binary, or the round already ending), it parks
 // the job directly so the loop skips it either way.
+// cmdDrainNode is "jarvis-jobs drain-node <node>" (card pgq-14): every job
+// a worker on <node> still holds is requeued to ready (agentjob.Store.DrainNode,
+// event node_drained) and listed. Run it before handing a node back so its
+// half-claimed work is not stranded behind a dead lease.
+func cmdDrainNode(store *agentjob.Store, args []string) error {
+	if len(args) != 1 || args[0] == "" {
+		return fmt.Errorf("usage: jarvis-jobs drain-node <node>")
+	}
+	ids, err := store.DrainNode(args[0])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		fmt.Printf("drained: %s\n", id)
+	}
+	fmt.Printf("drained node %s: %d job(s) requeued\n", args[0], len(ids))
+	return nil
+}
+
 // loopdURL is loopd's API address (card ELR-114): $LOOPD_URL, or the
 // default http://127.0.0.1:9110 (the docker-compose publish).
 func loopdURL() string {

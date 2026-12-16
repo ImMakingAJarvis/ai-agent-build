@@ -28,19 +28,19 @@ func jobIDs(js []Job) []string {
 	return o
 }
 
-// pastDeadline rewrites the job's WaitUntil to the past — the test-time
+// pastDeadline moves the job's WaitUntil to the past — the test-time
 // equivalent of the deadline passing while the job waits (Yield itself
-// refuses a past deadline, by design).
+// refuses a past deadline, by design). Through the write seam, not a
+// rewritten job.json: in db mode the row is the truth, and a disk-only
+// rewrite is invisible to Wake and StalledWaiting.
 func pastDeadline(t *testing.T, s *Store, id string) {
 	t.Helper()
-	j, err := s.Get(id)
-	if err != nil {
-		t.Fatal(err)
-	}
 	past := time.Now().UTC().Add(-time.Hour)
-	j.WaitUntil = &past
-	if err := writeJSON(filepath.Join(s.JobDir(id), "job.json"), j.Spec); err != nil {
-		t.Fatal(err)
+	if _, err := s.update(id, Event{}, func(j *Job) error {
+		j.WaitUntil = &past
+		return nil
+	}); err != nil {
+		t.Fatalf("pastDeadline %s: %v", id, err)
 	}
 }
 
@@ -396,6 +396,7 @@ func TestYieldedRoundFinishKeepsWaiting(t *testing.T) {
 // change), and the new state machine works on top of an old-format job.
 func TestStoreMigrationOldFormat(t *testing.T) {
 	s := newStore(t)
+	skipUnlessFiles(t, s)
 	oldSpec := `{"id":"old1","title":"old job","instructions":"do it","priority":7,"created_at":"2026-10-01T00:00:00Z","class":"build"}`
 	oldState := `{"status":"running","ran_with":"local","pid":0,"started_at":"2026-10-01T01:00:00Z"}`
 	dir := s.JobDir("old1")
@@ -476,13 +477,12 @@ func TestStalledWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 	pastDeadline(t, s, "st1")
-	// st4 waits with no deadline at all: not stalled.
-	j4, err := s.Get("st4")
-	if err != nil {
-		t.Fatal(err)
-	}
-	j4.WaitUntil = nil
-	if err := writeJSON(filepath.Join(s.JobDir("st4"), "job.json"), j4.Spec); err != nil {
+	// st4 waits with no deadline at all: not stalled. Through the write
+	// seam, like pastDeadline — a disk-only rewrite is db-invisible.
+	if _, err := s.update("st4", Event{}, func(j *Job) error {
+		j.WaitUntil = nil
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 

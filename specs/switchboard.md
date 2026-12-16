@@ -11,6 +11,8 @@ ports: ["9103 metrics (compose network)"]
 health: http://switchboard:9103/metrics
 docs: [docs/event-driven.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "peeks every listened queue"
   - to: jarvis-jobs

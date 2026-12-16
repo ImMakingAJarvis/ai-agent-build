@@ -10,6 +10,8 @@ binaries: [cmd/task-runner]
 ports: ["— (no listener)"]
 docs: [docs/plane-to-queue.md, docs/work-board/PLAN.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "consumes jobs.gpu, jobs.cpu, jobs.igpu; submits cap.* for capability cards"
   - to: plane

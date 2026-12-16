@@ -27,6 +27,7 @@ func TestPhotoReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	idsOf := func(jobs []agentjob.Job) []string {
 		ids := make([]string, 0, len(jobs))
 		for _, j := range jobs {
