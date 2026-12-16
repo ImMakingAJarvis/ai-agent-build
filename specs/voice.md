@@ -39,7 +39,10 @@ FastAPI service: faster-whisper (small) STT, the brain (persona
 `JARVIS_VOICE`, default `jarvis`), edge-tts TTS. Serves the browser voice
 chat (`/voice/chat`), the mobile PWA (`/app/`), text chat (`/chat`) and the
 HA integration endpoints. Brain tools: `schedule_job`, `search_jobs`. Owns
-the voice-call session state machine (docs/voice-call.md).
+the voice-call session state machine (docs/voice-call.md). Conversation
+history sent to the model is trimmed to the last `MAX_HISTORY = 10`
+exchanges (20 → 10 in imp-20261212-bca0e7, latency map #4: a shorter
+prefix costs less on a cold engine).
 
 ## Interfaces
 
@@ -183,7 +186,19 @@ missing package 503s the endpoint instead of killing the service).
     curl -sk https://127.0.0.1:8443/livekit/ -o /dev/null -w '%{http_code}\n'   # 200
 
 Then a real turn: POST a short WAV and a webm/opus clip to `/voice/json`
-and check transcript + reply + audio.
+and check transcript + reply + audio. Every answered turn also logs one
+per-turn stage line (imp-20261212-bca0e7, latency map #3) — this is the
+check that the turn's engines and stages are visible:
+
+    docker logs jarvis-voice --since 5m 2>&1 | grep "turn: "
+    # turn: stt=<ms> llm=<ms> [ttft=<ms>] tts=<ms> route=<base_url model> total=<s> session=<state>
+
+`ttft` appears only when the answer streamed. A stage that did not run
+(no STT on /voice/json, no TTS with `X-Audio: 0`) logs `-`. `route` is
+on EVERY turn (not only on change): the engine that actually answered —
+a turn silently served by the iGPU fallback is visible here (the
+stale-OLLAMA_URL bug of 2026-12-07 hid behind the change-only route
+line until 2026-12-12).
 
 Call control (card vc-6) — safe to run from any round: the window acquire
 is refused while a local round is in flight (jarvis-swap's round guard),
@@ -210,6 +225,15 @@ frame must land well before the final idle status), and the sentence
 streaming of run_tool_loop against a local fake SSE server.
 
 ## Failure modes
+
+- WS TTS frames silently dropped (fixed 2026-12-14, imp-20261212-bca0e7):
+  the `/voice/ws` pipeline called `worker.cancel()` on the TTS worker in
+  its `finally` block unconditionally, so a reply that arrived in one
+  burst (the fast iGPU fallback route, ~1.4 s turns) was cancelled before
+  the worker ran once — the turn completed with zero audio frames, and
+  the exception path hid it. The worker is now cancelled only when the
+  pipeline actually failed; on success the sentinel drains it. Symptom to
+  watch for: a `turn:` line with `tts=` but the browser hearing nothing.
 
 - `POST /voice/session/preempt` is best-effort by design: no live bridge
   or a failed synthesis skips the goodbye and hangs up anyway, because
@@ -240,9 +264,10 @@ streaming of run_tool_loop against a local fake SSE server.
 The call session (`CallSession` in `scripts/voice_service.py`,
 docs/voice-call.md) is the source of truth for the window: trigger (or
 `POST /voice/session/start`, card vc-6) → `POST
-{RESOURCED_URL}/window/voice` with JSON `{"reason", "minutes"}` (the
-minutes ride along for vc-3's deadline; an older resourced reads only the
-X-Reason header) → resourced opens the swap window (`jarvis-swap out
+{RESOURCED_URL}/window/voice` with JSON `{"reason", "minutes", "engine"}`
+(the minutes ride along for vc-3's deadline; `engine` is the call's engine,
+passed to `jarvis-swap --voice-engine` — without it a "brain" call got the
+box default Moshi; an older resourced reads only the X-Reason header) → resourced opens the swap window (`jarvis-swap out
 --voice`: brain out, call engine up) → active; goodbye, 5-min idle
 (`VOICE_SESSION_IDLE_S`) or the call's time limit → `end()` → `DELETE
 /window/voice` → brain back. The window is opened and closed on

@@ -25,6 +25,7 @@ func newStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	return s
 }
 
@@ -692,6 +693,9 @@ func TestNextExcluding(t *testing.T) {
 func TestClaimedJobReadyAfterRestartAndNotRunTwice(t *testing.T) {
 	s := newStore(t)
 	ingest(t, s, Spec{ID: "a"})
+	// The dead-PID reclamation rule is files mode's; the db modes reap
+	// expired leases instead (pgq-14, lease_test.go).
+	skipUnlessPIDRecovery(t, s)
 	if _, err := s.Claim("a", "r", "local", 0); err != nil {
 		t.Fatal(err)
 	}
