@@ -2,9 +2,10 @@
 //
 // One jarvis-chat process runs N discordgo clients — one per user whose
 // record in users.json carries a bot.secret — plus the legacy env bot,
-// which keeps running as nathan until Nathan's record carries a secret of
-// its own (the record wins when both exist). The token is read from the
-// secrets store by the record's key name and never written anywhere.
+// which keeps running as the default owner until Nathan's record carries
+// a secret of its own (the record wins when both exist). The token is
+// read from the secrets store by the record's key name and never written
+// anywhere.
 // The hub reconciles the running set against users.json on a 30s mtime
 // poll and on SIGHUP.
 package main
@@ -175,7 +176,7 @@ type botSpec struct {
 // planBots works out the bot set that users.json asks for. A user needs a
 // bot.secret (read through tokenFn, so tests never touch the real store)
 // and a discord_user_id; a missing secret is logged and skipped, not
-// fatal. The legacy env token covers nathan only while his record carries
+// fatal. The legacy env token covers the default owner only while his record carries
 // no secret of its own — once it does, the record wins.
 func planBots(us []users.User, legacyToken, legacyOwner string, tokenFn func(string) (string, error)) (map[string]botSpec, []error) {
 	want := make(map[string]botSpec)
@@ -185,7 +186,7 @@ func planBots(us []users.User, legacyToken, legacyOwner string, tokenFn func(str
 			continue
 		}
 		if u.Bot == nil || u.Bot.Secret == "" {
-			continue // no bot of their own; legacy may cover nathan
+			continue // no bot of their own; legacy may cover the owner
 		}
 		if u.DiscordUserID == "" {
 			errs = append(errs, fmt.Errorf("bot for %s: no discord_user_id, skipping", u.ID))
@@ -199,11 +200,11 @@ func planBots(us []users.User, legacyToken, legacyOwner string, tokenFn func(str
 		want[u.ID] = botSpec{user: u, token: token, ownerID: u.DiscordUserID}
 	}
 	if _, ok := want[users.DefaultOwner]; !ok && legacyToken != "" {
-		nathan, _ := users.Get(us, users.DefaultOwner)
-		if nathan.ID == "" {
-			nathan = users.DefaultUser()
+		owner, _ := users.Get(us, users.DefaultOwner)
+		if owner.ID == "" {
+			owner = users.DefaultUser()
 		}
-		want[users.DefaultOwner] = botSpec{user: nathan, token: legacyToken, ownerID: legacyOwner}
+		want[users.DefaultOwner] = botSpec{user: owner, token: legacyToken, ownerID: legacyOwner}
 	}
 	return want, errs
 }
@@ -348,8 +349,8 @@ func (h *botHub) startBotLocked(spec botSpec) {
 	d.OnMessage(daemonHandler(d, h.deps, spec.user))
 }
 
-// primary is the bot capability-result notices go through: nathan's, or
-// the first available (the legacy single-user shape).
+// primary is the bot capability-result notices go through: the default
+// owner's, or the first available (the legacy single-user shape).
 func (h *botHub) primary() *chat.Discord {
 	h.mu.Lock()
 	defer h.mu.Unlock()

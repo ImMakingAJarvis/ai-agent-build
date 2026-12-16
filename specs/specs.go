@@ -8,9 +8,9 @@
 // (/map) renders from them and can never drift from the deployed code.
 //
 // specs_test.go is the enforcement: `go test ./...` fails when a compose
-// service, a systemd unit or a cmd/ package has no spec, when a spec names a
-// service/unit/package that no longer exists, or when a spec is missing a
-// required field or section.
+// service, a systemd unit, a cmd/ package or a registered plugin has no
+// spec, when a spec names a service/unit/package/plugin that no longer
+// exists, or when a spec is missing a required field or section.
 package specs
 
 import (
@@ -39,15 +39,18 @@ type Edge struct {
 
 // Spec is one parsed spec file.
 type Spec struct {
-	ID        string   `yaml:"id" json:"id"`
-	Name      string   `yaml:"name" json:"name"`
-	Summary   string   `yaml:"summary" json:"summary"`
-	Group     string   `yaml:"group" json:"group"`
-	Kind      string   `yaml:"kind" json:"kind"`
-	Status    string   `yaml:"status" json:"status"`
-	Compose   []string `yaml:"compose" json:"compose,omitempty"`
-	Units     []string `yaml:"units" json:"units,omitempty"`
-	Binaries  []string `yaml:"binaries" json:"binaries,omitempty"`
+	ID       string   `yaml:"id" json:"id"`
+	Name     string   `yaml:"name" json:"name"`
+	Summary  string   `yaml:"summary" json:"summary"`
+	Group    string   `yaml:"group" json:"group"`
+	Kind     string   `yaml:"kind" json:"kind"`
+	Status   string   `yaml:"status" json:"status"`
+	Compose  []string `yaml:"compose" json:"compose,omitempty"`
+	Units    []string `yaml:"units" json:"units,omitempty"`
+	Binaries []string `yaml:"binaries" json:"binaries,omitempty"`
+	// Plugins lists the plugin ids (the internal/plugins registry) this
+	// spec describes; kind plugin carries exactly one.
+	Plugins   []string `yaml:"plugins" json:"plugins,omitempty"`
 	Ports     []string `yaml:"ports" json:"ports,omitempty"`
 	Health    string   `yaml:"health" json:"health,omitempty"`
 	Docs      []string `yaml:"docs" json:"docs,omitempty"`
@@ -71,8 +74,9 @@ type Spec struct {
 
 // Groups are the map's lanes, in display order (left to right).
 var Groups = []string{
-	"external", "face", "agent", "board", "plumbing", "resources",
-	"capability", "brain", "media", "house", "memory", "monitoring",
+	"external", "face", "agent", "board", "plugins", "plumbing",
+	"resources", "capability", "brain", "media", "house", "memory",
+	"monitoring",
 }
 
 // Kinds says how a spec's thing runs.
@@ -81,6 +85,7 @@ var Kinds = []string{
 	"host-service", // a long-running host systemd unit
 	"timer",        // a systemd timer + oneshot
 	"cli",          // run on demand (by the agent, a script or a person)
+	"plugin",       // code inside plugind: one package under internal/plugins/
 	"external",     // another box or a cloud service
 }
 
@@ -116,7 +121,18 @@ func All() ([]Spec, error) {
 }
 
 // Load parses every spec file in fsys (top level only).
-func Load(fsys fs.FS) ([]Spec, error) {
+func Load(fsys fs.FS) ([]Spec, error) { return load(fsys, true) }
+
+// LoadLenient is Load without the unknown-front-matter-field check. A tool
+// that rebuilds itself from the tree it reads (jarvis-deploy-apply) cannot
+// abort on a spec format it has never seen: the merge that adds the field is
+// the merge that would update the tool, and planning is what installs it —
+// failing there dead-locks the deploy (2026-12-15: "field plugins not found"
+// stopped every deploy until the binary was installed by hand). Use it as a
+// fallback after Load fails, and say so in the log.
+func LoadLenient(fsys fs.FS) ([]Spec, error) { return load(fsys, false) }
+
+func load(fsys fs.FS, strict bool) ([]Spec, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, err
@@ -132,7 +148,7 @@ func Load(fsys fs.FS) ([]Spec, error) {
 			errs = append(errs, err)
 			continue
 		}
-		s, err := Parse(e.Name(), b)
+		s, err := parseSpec(e.Name(), b, strict)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -144,7 +160,13 @@ func Load(fsys fs.FS) ([]Spec, error) {
 }
 
 // Parse reads one spec: a `---` YAML front matter block, then the body.
-func Parse(name string, b []byte) (Spec, error) {
+func Parse(name string, b []byte) (Spec, error) { return parseSpec(name, b, true) }
+
+// ParseLenient is Parse without the unknown-front-matter-field check (see
+// LoadLenient).
+func ParseLenient(name string, b []byte) (Spec, error) { return parseSpec(name, b, false) }
+
+func parseSpec(name string, b []byte, strict bool) (Spec, error) {
 	b = bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
 	if !bytes.HasPrefix(b, []byte("---\n")) {
 		return Spec{}, fmt.Errorf("%s: no front matter (the file must start with ---)", name)
@@ -156,7 +178,7 @@ func Parse(name string, b []byte) (Spec, error) {
 	}
 	var s Spec
 	dec := yaml.NewDecoder(bytes.NewReader(rest[:end]))
-	dec.KnownFields(true)
+	dec.KnownFields(strict)
 	if err := dec.Decode(&s); err != nil {
 		return Spec{}, fmt.Errorf("%s: front matter: %w", name, err)
 	}
@@ -209,6 +231,28 @@ func Check(s Spec) []error {
 	}
 	if (s.Kind == "host-service" || s.Kind == "timer") && len(s.Units) == 0 {
 		bad("kind %s but no systemd units listed", s.Kind)
+	}
+	if s.Kind == "plugin" {
+		if len(s.Plugins) != 1 {
+			bad("kind plugin must list exactly one plugin id, got %d", len(s.Plugins))
+		} else {
+			id := s.Plugins[0]
+			if !idRe.MatchString(id) {
+				bad("plugin id %q must be lowercase letters, digits and dashes", id)
+			}
+			if want := "plugin-" + id + ".md"; s.Path != "" && s.Path != want {
+				bad("kind plugin file name must be %s (plugin-<id>)", want)
+			}
+		}
+		host := false
+		for _, e := range s.DependsOn {
+			if e.To == "plugind" {
+				host = true
+			}
+		}
+		if !host {
+			bad("kind plugin must depend_on plugind, the host that runs it")
+		}
 	}
 	if s.Kind == "external" && s.Status != "external" {
 		bad("kind external must have status external")
@@ -264,8 +308,8 @@ func missingSections(body string) []string {
 }
 
 // Validate checks every spec and the links between them: unique ids, no
-// compose service / unit / binary claimed twice, every depends_on target is
-// a spec.
+// compose service / unit / binary / plugin claimed twice, every depends_on
+// target is a spec.
 func Validate(all []Spec) []error {
 	return ValidateWith(all, facts.Default())
 }
@@ -306,6 +350,9 @@ func ValidateWith(all []Spec, f *facts.File) []error {
 		}
 		for _, b := range s.Binaries {
 			claim("binary", b, s.Path)
+		}
+		for _, p := range s.Plugins {
+			claim("plugin", p, s.Path)
 		}
 		for _, e := range s.DependsOn {
 			if _, ok := ids[e.To]; !ok {

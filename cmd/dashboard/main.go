@@ -2,6 +2,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -11,7 +12,13 @@ import (
 )
 
 func main() {
-	srv := dashboard.New()
+	srv, err := dashboard.New()
+	if err != nil {
+		// No broker is configured: print the resolver's message as it
+		// came, do not wrap it (JDB t6).
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	// Persistent RabbitMQ connection for queue peeks and dead letters
 	// (EVB-10). A down broker must not kill the dashboard — the affected
