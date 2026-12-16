@@ -41,6 +41,7 @@ case "$cmd" in
     cat "$STUB/fullauto" 2>/dev/null || echo off ;;
   automode|keepgoing) echo off ;;
   show) cat "$STUB/show-$1" 2>/dev/null || exit 1 ;;
+  driver) cat "$STUB/driver-$1" 2>/dev/null || exit 1 ;;
   run)
     echo "run $*" >> "$STUB/log"
     # runfail-<id> holds how many more starts of that job fail the way a
@@ -95,6 +96,27 @@ type agentRunJob struct {
 
 func (j agentRunJob) queueLine() string { return j.id + "\t" + j.title }
 
+// routing mirrors `jarvis-jobs driver`, i.e. internal/agentjob.ResolveDriver:
+// "<driver>\t<reason>\t<spec-driver>". It is the one entry point the loop
+// uses to decide the driver, so the stub has to apply the same rules — the
+// no-cloud flag and the photo tag — or the loop tests would be testing a
+// router the real one does not have.
+func (j agentRunJob) routing(noCloud bool) string {
+	spec := j.driver
+	if strings.Contains(j.tags, "photo") {
+		return "photo\tphoto\t" + spec
+	}
+	switch spec {
+	case "":
+		return "local\tno-spec-driver\t"
+	case "haiku", "sonnet", "opus", "fable":
+		if noCloud {
+			return "local\tno-cloud-flag\t" + spec
+		}
+	}
+	return spec + "\tspec\t" + spec
+}
+
 // show mirrors `jarvis-jobs show`: header, status/class/driver/effort, an
 // optional tags line, a blank line, the instructions.
 func (j agentRunJob) show() string {
@@ -118,6 +140,14 @@ type agentRunScenario struct {
 // runAgentRun runs scripts/agent-run in stage 3 against the stubs and
 // returns the stub log, one line per call.
 func runAgentRun(t *testing.T, sc agentRunScenario) []string {
+	t.Helper()
+	return runAgentRunMutate(t, sc, nil)
+}
+
+// runAgentRunMutate is runAgentRun with a hook to change the stub directory
+// after the scenario is written and before the loop starts — for answers the
+// scenario struct cannot express, like a malformed resolver reply.
+func runAgentRunMutate(t *testing.T, sc agentRunScenario, mutate func(stub string)) []string {
 	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -170,6 +200,7 @@ func runAgentRun(t *testing.T, sc agentRunScenario) []string {
 	}
 	for _, j := range sc.jobs {
 		write(filepath.Join(stub, "show-"+j.id), j.show(), 0o644)
+		write(filepath.Join(stub, "driver-"+j.id), j.routing(sc.noCloud), 0o644)
 	}
 	write(filepath.Join(stub, "queue"), lines(sc.queue), 0o644)
 	for n, q := range sc.afterAsk {
@@ -187,6 +218,9 @@ func runAgentRun(t *testing.T, sc agentRunScenario) []string {
 	write(filepath.Join(conf, "stage"), "3\n", 0o644)
 	if sc.noCloud {
 		write(filepath.Join(conf, "no-cloud"), "paid drivers off\n", 0o644)
+	}
+	if mutate != nil {
+		mutate(stub)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -353,8 +387,13 @@ func TestAgentRunFullAutoRunsIGPUJobOnItsSpecDriver(t *testing.T) {
 		fullAuto: true,
 	})
 	runs := withPrefix(log, "run ")
-	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run chat-1 -driver igpu ") || !strings.HasSuffix(runs[0], "-auto") {
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run chat-1 -driver igpu ") || !strings.Contains(runs[0], " -auto ") {
 		t.Fatalf("runs = %q, want chat-1 on the igpu driver as an auto round\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+	// The routing record: an igpu job in full auto runs on its spec driver,
+	// and says so (imp-20261214-adb1d2).
+	if !strings.Contains(runs[0], "-driver-spec igpu -driver-reason spec") {
+		t.Errorf("runs = %q, want the round to record driver-spec igpu / driver-reason spec", runs)
 	}
 	if indexOf(log, "notify Full auto: running igpu: restart the brain (chat-1) on igpu.") < 0 {
 		t.Errorf("no full-auto dispatch note:\n%s", strings.Join(log, "\n"))
@@ -420,8 +459,13 @@ func TestAgentRunFullAutoRunsSonnetJobOnLocalWhenCloudOff(t *testing.T) {
 		noCloud:  true,
 	})
 	runs := withPrefix(log, "run ")
-	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run s1 -driver local ") || !strings.HasSuffix(runs[0], "-auto") {
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run s1 -driver local ") || !strings.Contains(runs[0], " -auto ") {
 		t.Fatalf("runs = %q, want s1 on the local driver as an auto round\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+	// The downgrade is recorded, not silent: the spec said sonnet, the round
+	// ran on local, and the reason is the no-cloud flag.
+	if !strings.Contains(runs[0], "-driver-spec sonnet -driver-reason no-cloud-flag") {
+		t.Errorf("runs = %q, want the round to record driver-spec sonnet / driver-reason no-cloud-flag", runs)
 	}
 	remaps := withPrefix(log, "notify Cloud models are off (no-cloud flag): a sonnet job (s1)")
 	if len(remaps) != 1 || !strings.Contains(remaps[0], "running on local instead") {
@@ -504,7 +548,7 @@ func TestAgentRunFullAutoRunsOpusJobOnItsSpecDriver(t *testing.T) {
 		fullAuto: true,
 	})
 	runs := withPrefix(log, "run ")
-	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run o1 -driver opus ") || !strings.HasSuffix(runs[0], "-auto") {
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run o1 -driver opus ") || !strings.Contains(runs[0], " -auto ") {
 		t.Fatalf("runs = %q, want o1 on the opus driver as an auto round\nlog:\n%s", runs, strings.Join(log, "\n"))
 	}
 	if indexOf(log, "notify Cloud models are off") >= 0 {
@@ -522,7 +566,7 @@ func TestAgentRunFullAutoRunsOpusJobOnLocalWhenCloudOff(t *testing.T) {
 		noCloud:  true,
 	})
 	runs := withPrefix(log, "run ")
-	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run o1 -driver local ") || !strings.HasSuffix(runs[0], "-auto") {
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run o1 -driver local ") || !strings.Contains(runs[0], " -auto ") {
 		t.Fatalf("runs = %q, want o1 on the local driver as an auto round\nlog:\n%s", runs, strings.Join(log, "\n"))
 	}
 	remaps := withPrefix(log, "notify Cloud models are off (no-cloud flag): a plain opus job (o1)")
@@ -616,5 +660,55 @@ func TestAgentRunOpusifyAnswerIsRoundInstructions(t *testing.T) {
 	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run j1 -driver local ") ||
 		!strings.Contains(runs[0], "-note !opusify this is not a command") {
 		t.Fatalf("runs = %q, want j1 on local with the answer as its note\nlog:\n%s", runs, strings.Join(log, "\n"))
+	}
+}
+
+// The bug imp-20261214-adb1d2 exists to end: the loop used to read the
+// driver off `jarvis-jobs show` and, when that failed for ANY reason (store
+// lock, transient error — stderr swallowed), fall back to $CONF/driver, the
+// LAST round's driver. An opus job then ran on the local brain with no
+// notification at all. An unreadable spec is now a hard stop.
+func TestAgentRunFullAutoStopsWhenTheDriverIsUnreadable(t *testing.T) {
+	sc := agentRunScenario{
+		fullAuto: true,
+		jobs:     []agentRunJob{{id: "o1", title: "a plain opus job", driver: "opus"}},
+		queue:    []agentRunJob{{id: "o1", title: "a plain opus job", driver: "opus"}},
+	}
+	// Delete the driver-o1 stub: `jarvis-jobs driver` then exits non-zero,
+	// the way it does when the store cannot be read.
+	log := runAgentRunMutate(t, sc, func(stub string) {
+		if err := os.Remove(filepath.Join(stub, "driver-o1")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, r := range withPrefix(log, "run ") {
+		t.Errorf("a round started with an unresolved driver: %q\nlog:\n%s", r, strings.Join(log, "\n"))
+	}
+	stops := withPrefix(log, "notify Full auto: cannot resolve the driver for a plain opus job (o1)")
+	if len(stops) != 1 {
+		t.Errorf("notifies = %q, want exactly one \"cannot resolve the driver\" notification", stops)
+	}
+}
+
+// A job the resolver answers with something that is not a driver must not be
+// run either: `jarvis-jobs run` would supply its own default and the spec
+// would be lost without a trace.
+func TestAgentRunFullAutoStopsOnAnUnusableResolverAnswer(t *testing.T) {
+	sc := agentRunScenario{
+		fullAuto: true,
+		jobs:     []agentRunJob{{id: "s1", title: "a sonnet job", driver: "sonnet"}},
+		queue:    []agentRunJob{{id: "s1", title: "a sonnet job", driver: "sonnet"}},
+	}
+	// Overwrite the routing stub with a malformed answer (empty driver).
+	log := runAgentRunMutate(t, sc, func(stub string) {
+		if err := os.WriteFile(filepath.Join(stub, "driver-s1"), []byte("\tspec\tsonnet\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, r := range withPrefix(log, "run ") {
+		t.Errorf("a round started on an empty driver: %q", r)
+	}
+	if len(withPrefix(log, "notify Full auto: the driver resolver returned nothing usable")) != 1 {
+		t.Errorf("log = %q, want one \"resolver returned nothing usable\" notification", strings.Join(log, "\n"))
 	}
 }

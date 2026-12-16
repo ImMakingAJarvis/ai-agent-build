@@ -10,7 +10,7 @@ trap 'rm -rf "$TMP"' EXIT
 STATE="$TMP/state"
 TR="$TMP/transcript.jsonl"
 SESSION="sess-$(date +%s)"
-WINDOW=131072
+WINDOW=262144   # mirrors the live Strata brain (/health max_context=262144); thresholds are percentages
 
 mk_usage() { # in cache_read cache_create out  (compact, like a real transcript)
   jq -cn --argjson i "$1" --argjson r "$2" --argjson c "$3" --argjson o "$4" \
@@ -54,19 +54,19 @@ expect_not_grep() { # $1=what  $2=where  $3=desc
 
 # --- A. low (32.0%): exit 0, state written, no reminder -------------------
 rm -rf "$STATE"
-mk_usage 40000 0 1000 1000
+mk_usage 80000 0 2000 2000   # 84000 -> 32.0%
 call Read ""
 expect_rc 0 "ok tier: Read allowed"
 expect_not_grep "additionalContext" out "ok tier: no reminder"
 [[ -f "$STATE/context-window.json" ]] || { echo "FAIL: state file not written"; fail=1; }
 [[ "$(jq -r .tier "$STATE/context-window.json")" == ok ]] \
   || { echo "FAIL: state tier is $(jq -r .tier "$STATE/context-window.json"), want ok"; fail=1; }
-[[ "$(jq -r .prompt_tokens "$STATE/context-window.json")" == 42000 ]] \
-  || { echo "FAIL: state prompt_tokens $(jq -r .prompt_tokens "$STATE/context-window.json"), want 42000"; fail=1; }
+[[ "$(jq -r .prompt_tokens "$STATE/context-window.json")" == 84000 ]] \
+  || { echo "FAIL: state prompt_tokens $(jq -r .prompt_tokens "$STATE/context-window.json"), want 84000"; fail=1; }
 [[ -f "$STATE/context-window.log" ]] || { echo "FAIL: log file not written"; fail=1; }
 
 # --- B. warn: exit 0 + reminder, throttled per 5% band -------------------
-mk_usage 89000 0 1000 1000   # 91000 -> 69.4%, band 13
+mk_usage 178000 0 2000 2000  # 182000 -> 69.4%, band 13
 call Read ""
 expect_rc 0 "warn tier: Read allowed"
 expect_grep "additionalContext" out "warn tier: reminder in stdout"
@@ -74,18 +74,18 @@ expect_grep "CONTEXT GUARD" out "warn tier: reminder text"
 call Read ""   # same band: throttled
 expect_rc 0 "warn tier 2nd call: allowed"
 expect_not_grep "additionalContext" out "warn tier 2nd call: no repeat reminder"
-mk_usage 90500 0 1000 1000   # 92500 -> 70.6%, band 14
+mk_usage 181000 0 2000 2000  # 185000 -> 70.6%, band 14
 call Read ""
 expect_grep "additionalContext" out "warn tier next band: reminder again"
 
-# --- C. trim (79.9%): exit 0 + compress reminder --------------------------
-mk_usage 103857 0 1000 1000  # 104857 -> 79.9%
+# --- C. trim (80.8%): exit 0 + compress reminder --------------------------
+mk_usage 207714 0 2000 2000  # 211714 -> 80.8%
 call Read ""
 expect_rc 0 "trim tier: Read allowed"
 expect_grep "start compressing" out "trim tier: compress reminder"
 
-# --- D. hard (92.1%): heavy tools blocked, escape hatches pass ------------
-mk_usage 119832 0 1000 1000  # 120832 -> 92.1%
+# --- D. hard (92.9%): heavy tools blocked, escape hatches pass ------------
+mk_usage 239664 0 2000 2000  # 243664 -> 92.9%
 call Read ""
 expect_rc 2 "hard tier: Read blocked"
 expect_grep "CONTEXT GUARD" err "hard tier: block message to model"
@@ -119,7 +119,7 @@ expect_rc 0 "hard tier: Edit allowed"
 # --- E. gating: no job id / no window / no usage / bad payload ------------
 # env -u: a round's own env carries JARVIS_JOB_ID / the window, and the
 # test must not inherit them.
-mk_usage 119832 0 1000 1000
+mk_usage 239664 0 2000 2000  # 243664 -> 92.9%
 HOOK_OUT="$(env -u JARVIS_JOB_ID CLAUDE_CODE_MAX_CONTEXT_TOKENS="$WINDOW" CTX_GUARD_STATE_DIR="$STATE" \
   bash "$hook" <<<'{"tool_name":"Read","tool_input":{},"session_id":"s","transcript_path":"'"$TR"'"}' 2>/dev/null)"; \
   HOOK_RC=$?
