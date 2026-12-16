@@ -1,0 +1,9 @@
+{
+  "id": "pgq10-done-1",
+  "title": "backfill fixture: a job that finished",
+  "instructions": "fixture job for the pgq-10 backfill tests",
+  "driver": "local",
+  "class": "build",
+  "created_at": "2026-12-01T09:00:00Z",
+  "tags": ["fixture"]
+}

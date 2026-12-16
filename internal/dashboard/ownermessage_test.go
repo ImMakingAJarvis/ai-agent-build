@@ -13,7 +13,30 @@ import (
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
-	return New()
+	// New() resolves the broker URL through queue.ResolveURL (JDB t6).
+	// These handler tests never dial, so any syntactically valid URL is
+	// enough; the point is only that the server is constructed.
+	t.Setenv("RABBITMQ_URL", "amqp://test:test@127.0.0.1:5672")
+	s, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return s
+}
+
+// TestNewRequiresBroker pins the JDB t6 contract: with no broker named by
+// either source, New() fails with the resolver's message unchanged instead
+// of falling back to a default the operator never set.
+func TestNewRequiresBroker(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	t.Setenv("RABBITMQ_URL", "")
+	_, err := New()
+	if err == nil {
+		t.Fatal("New() must fail when no broker is configured")
+	}
+	if !strings.Contains(err.Error(), "RABBITMQ_URL is not set") {
+		t.Fatalf("error must be the resolver's own, got: %v", err)
+	}
 }
 
 func TestOwnerMessageEndpoint(t *testing.T) {

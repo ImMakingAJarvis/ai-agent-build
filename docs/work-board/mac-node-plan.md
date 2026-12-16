@@ -982,6 +982,8 @@ the node is back `up`.
 
 ### mac-9 — Nodes in `jarvis-stack-status` and the dashboard (driver: local)
 
+> **uix-9 (2026-12-15):** the resources page exists — `/resources` renders `remote:<host>` devices as machine cards (unified memory bucket, self-reported measured tick, wired-limit tick, slot counts, greyed "away since" when the node is quiet > 3 min), so nodes should be rendered there, not as the queue-page fallback card described below.
+
 Files:
 - `scripts/jarvis-stack-status` (Python): a new collector
   `nodes_state()` next to `known_engine_states`. It reads resourced

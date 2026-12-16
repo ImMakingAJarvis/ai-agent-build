@@ -717,6 +717,7 @@ func (l *Loop) ask(ctx context.Context, jobID string, eng engine.Engine, slotNum
 		Slot:        slotNum,
 		Messages:    msgs,
 		Tools:       tools,
+		MaxTokens:   l.deps.Config.TickMaxTokens,
 		CachePrompt: true,
 	})
 	if err != nil {

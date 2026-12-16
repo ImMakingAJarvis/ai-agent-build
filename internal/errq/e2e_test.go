@@ -116,6 +116,26 @@ func TestE2EFixerLadderStopsOnBilling(t *testing.T) {
 	}
 }
 
+// TestE2EFixerLadderStopsOnBlocked: a fixer that finds the source job is
+// not broken but blocked on a precondition outside the repo stops the
+// ladder — the next rung meets the same unmerged PR (2026-12-15: the fix
+// job filed for pgq-22 could only re-derive "its prerequisites are not
+// met").
+func TestE2EFixerLadderStopsOnBlocked(t *testing.T) {
+	s := setup(t, "src")
+	set := settings.Default()
+	set.ErrorFixer = "haiku"
+	rp := e2eReporter(s, set)
+	failRound(t, s, rp, "src")
+	fixID := strings.TrimPrefix(status(t, s, "src").WaitReason, "error-fix:")
+	s.SetStatus(fixID, agentjob.State{Status: agentjob.Failed, Error: "agent exited with status 1",
+		Summary: "the job cannot run yet: its prerequisites are not met — PR #639 is still open"})
+	rp.JobEnded(status(t, s, fixID), "")
+	if src := status(t, s, "src"); src.Status != agentjob.Failed {
+		t.Fatalf("source %s, want failed (no escalation past a blocked fix)", src.Status)
+	}
+}
+
 func TestE2EDeadlineFailsSource(t *testing.T) {
 	s := setup(t, "src")
 	set := settings.Default()

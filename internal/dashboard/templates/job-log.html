@@ -233,6 +233,63 @@
   @media (max-width: 640px) {
     body { padding: 12px; }
   }
+  /* Round notes and the transcript sidecar link (runner-job-notes /
+     runner-transcript-ref): card blocks between the meta line and the log
+     controls, same palette as the talk box. */
+  .job-notes, .transcript-block {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 16px;
+  }
+  .job-notes { border-left: 3px solid var(--purple); }
+  .transcript-block { border-left: 3px solid var(--green); }
+  .block-head {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  .block-head .notes-flag {
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--muted);
+  }
+  .job-notes pre {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--fg);
+  }
+  .job-notes details summary {
+    cursor: pointer;
+    font-size: 0.8rem;
+    color: var(--blue);
+    margin-bottom: 6px;
+  }
+  .transcript-block code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8rem;
+    color: var(--fg);
+    word-break: break-all;
+    user-select: all;
+  }
+  .transcript-block .btn {
+    padding: 2px 10px;
+    margin-left: 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    font-size: 0.72rem;
+    cursor: pointer;
+    background: var(--bg);
+    color: var(--fg);
+    vertical-align: middle;
+  }
+  .transcript-block .btn:hover { background: var(--card-hover); }
 </style>
 </head>
 <body>
@@ -256,6 +313,25 @@
     {{ if .PRURL }}<span><a href="{{ .PRURL }}">Pull request</a></span>{{ end }}
   </div>
   {{ if .Error }}<p class="subtitle" style="color: var(--red);">{{ .Error }}</p>{{ end }}
+  {{ if .Notes.Text }}
+  <div class="job-notes">
+    <div class="block-head">Round notes{{ if .Notes.Fallback }} <span class="notes-flag">— the round wrote no notes; this is its final result text</span>{{ end }}</div>
+    {{ if .Notes.Long }}
+    <details>
+      <summary>{{ .Notes.Lines }} lines — over the 40-line cap, shown in full, not truncated here</summary>
+      <pre>{{ .Notes.Text }}</pre>
+    </details>
+    {{ else }}
+    <pre>{{ .Notes.Text }}</pre>
+    {{ end }}
+  </div>
+  {{ end }}
+  {{ if .TranscriptRef }}
+  <div class="transcript-block">
+    <div class="block-head">Transcript sidecar <span class="notes-flag">— path only; the contents are not served from here</span></div>
+    <code id="transcript-path">{{ .TranscriptRef }}</code><button class="btn" id="btn-copy-transcript" onclick="copyTranscriptRef()" title="Copy the sidecar path">Copy</button>
+  </div>
+  {{ end }}
   <div class="log-controls">
     <span class="status" id="log-status">Connecting…</span>
     {{ if .Live }}<button class="btn btn-stop" id="btn-stop" onclick="stopJob()" title="Kill the round and park the job — the loop skips to the next work">Stop work</button>{{ end }}
@@ -524,6 +600,43 @@
       el.textContent = d.toLocaleString();
       el.title = el.getAttribute('data-utc');
     });
+  </script>
+  <!-- Transcript sidecar path copy (runner-transcript-ref): the page shows
+       the path only, never the contents. The dashboard is reached over plain
+       http on the LAN, where navigator.clipboard is unavailable, so the
+       legacy execCommand path is the real one; the click also selects the
+       whole path (user-select: all) as the manual fallback. -->
+  <script>
+    function copyTranscriptRef() {
+      var el = document.getElementById('transcript-path');
+      var btn = document.getElementById('btn-copy-transcript');
+      if (!el) return;
+      var text = el.textContent;
+      var done = function (ok) {
+        if (!btn) return;
+        btn.textContent = ok ? 'Copied' : 'Selected — press Ctrl/Cmd+C';
+        setTimeout(function () { btn.textContent = 'Copy'; }, 2500);
+      };
+      var fallback = function () {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          var ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          return ok;
+        } catch (e) { return false; }
+      };
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallback()); });
+      } else {
+        done(fallback());
+      }
+    }
   </script>
 </body>
 </html>

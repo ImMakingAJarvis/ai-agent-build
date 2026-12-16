@@ -30,7 +30,12 @@ User=agent
 Group=agent
 WorkingDirectory=/home/agent/ai-agent-build
 Environment=LISTEN_ADDR=172.17.0.1:9104
-Environment=RABBITMQ_URL=amqp://jarvis:jarvis-local@localhost:5672
+# Broker URL (with credentials) — never inline in this unit: the repo is
+# public. The 0600 env file is written by scripts/jarvis-rabbit-env from
+# the rabbitmq-jarvis secret (specs/rabbitmq.md). Plain EnvironmentFile=:
+# the unit fails to start when the file is missing — deliberate, fail
+# loud; run the script before install_resourced.sh restarts this unit.
+EnvironmentFile=/home/agent/.config/jarvis/rabbitmq-host.env
 Environment=CAPABILITIES_FILE=/home/agent/ai-agent-build/config/capabilities.yaml
 # The dashboard's settings file (card pf-8): the source of the GPU
 # priority list (settings.GPUPriority), re-read on mtime change. This is
