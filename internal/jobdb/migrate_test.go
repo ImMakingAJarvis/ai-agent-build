@@ -11,7 +11,7 @@ import (
 
 // TestMigrateFreshSchema walks the whole contract: an empty schema is at
 // version 0, Require says so with the remedy in the message, Migrate
-// brings it to 1, and a second Migrate changes nothing.
+// brings it to the latest version, and a second Migrate changes nothing.
 func TestMigrateFreshSchema(t *testing.T) {
 	ctx := context.Background()
 	pool, _ := jobdbtest.NewSchema(t)
@@ -31,8 +31,8 @@ func TestMigrateFreshSchema(t *testing.T) {
 	if err := jobdb.Migrate(ctx, pool); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if v, _ := jobdb.Version(ctx, pool); v != 1 {
-		t.Fatalf("Version after Migrate = %d; want 1", v)
+	if v, _ := jobdb.Version(ctx, pool); v != 2 {
+		t.Fatalf("Version after Migrate = %d; want 2", v)
 	}
 	if err := jobdb.Require(ctx, pool, 1); err != nil {
 		t.Fatalf("Require(1) after Migrate: %v", err)
@@ -42,8 +42,8 @@ func TestMigrateFreshSchema(t *testing.T) {
 	if err := jobdb.Migrate(ctx, pool); err != nil {
 		t.Fatalf("second Migrate: %v", err)
 	}
-	if v, _ := jobdb.Version(ctx, pool); v != 1 {
-		t.Fatalf("Version after a second Migrate = %d; want 1", v)
+	if v, _ := jobdb.Version(ctx, pool); v != 2 {
+		t.Fatalf("Version after a second Migrate = %d; want 2", v)
 	}
 	var n int
 	if err := pool.QueryRow(ctx,
@@ -72,8 +72,8 @@ func TestMigrateSerialises(t *testing.T) {
 			t.Fatalf("concurrent Migrate: %v", err)
 		}
 	}
-	if v, _ := jobdb.Version(ctx, pool); v != 1 {
-		t.Errorf("Version after concurrent Migrate = %d; want 1", v)
+	if v, _ := jobdb.Version(ctx, pool); v != 2 {
+		t.Errorf("Version after concurrent Migrate = %d; want 2", v)
 	}
 	var rows int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 1`).Scan(&rows); err != nil {

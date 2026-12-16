@@ -10,6 +10,8 @@ binaries: [cmd/review-worker, cmd/review-sweep, cmd/rev-seed]
 ports: ["— (no listener)"]
 docs: [docs/pr-review-build-plan.md, docs/event-driven.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "consumes review.<model>; sweep publishes review and author jobs"
   - to: anthropic-api
@@ -64,6 +66,20 @@ never sees a GitHub token. A failed gate is itself a
 `mode`, `last_verdict`, `last_reviewed_sha` and `last_review_id`; the
 short summary still goes to the Plane item so the board keeps the round
 history.
+
+**Request mode (rvb-5).** `reviewrequest.RequestReviewMode` carries a
+review mode on the request: `"mode": "bot"` on the queue message (an
+empty mode leaves the key out, so the old interactive message shape is
+unchanged) and on the record's `mode` field. `RequestReview` is the
+empty-mode wrapper the `!review` chat command uses; the review-bot
+plugin (plg-12) requests every review in bot mode. The in-flight
+dedupe is unchanged: the same reviewer at the same unheld head
+publishes nothing and returns an empty job id. The `reviewer` setting
+`local` is not a review container today — a request for it maps to
+`sonnet` (queue, record and message) with the log line "local reviewer
+not available, using sonnet" until a local reviewer exists. A held bot
+request keeps its mode through `!review-release`: the released message
+carries it.
 
 ## Interfaces
 

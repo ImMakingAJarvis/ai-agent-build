@@ -125,6 +125,49 @@ board"). `queue.ParseEventRoutingKey` enforces the segment counts.
 - Tests: `bash scripts/jarvis-rabbit-env_test.sh` (fake broker, throwaway
   secret store — it never touches the live one or the real deploy tree).
 
+- **Cold start** — `rabbitmq/definitions.json` no longer defines the
+  `users` or `permissions` blocks (they are empty arrays). The `jarvis`
+  broker user is created **only** by `scripts/jarvis-rabbit-env` from the
+  secret, when `rabbitmqctl list_users` shows it is absent. The script
+  grants configure/write/read `.*` permissions and the `administrator`
+  tag (which definitions.json used to grant). If the secret does not
+  exist, the script exits 1 with instructions until
+  `jarvis-secrets add rabbitmq-jarvis` has been run.
+
+- **TLS listener** — the broker runs a TLS listener on port 5671 for
+  off-LAN connections: `listeners.tcp.default = 5672` plus
+  `listeners.ssl.default = 5671` in `rabbitmq.conf`. The certificate is
+  the one the mount bullet above issues, bind-mounted read-only at
+  `/etc/rabbitmq/tls`, and readable by the broker uid. Verification is
+  `verify = verify_none` and `fail_if_no_peer_cert = false` (server auth
+  only, no client certificates). The port is bound to 111.1.2.27 only.
+
+- **Per-node users** — remote capworker nodes use least-privilege users
+  named `node-<name>`, created **only** by `scripts/jarvis-node add`.
+  Each user gets inbox-scoped permission regexes (the node can write to
+  its own inbox and read/write its assigned capability queues, but not
+  admin queues or other nodes' inboxes). See `docs/remote-capworker.md`
+  for the full permission model.
+
+- **Password rotation and rollback** — a single-window operation:
+  1. Audit `rabbitmqctl list_connections user peer_host protocol` for
+     external `jarvis` clients (remote nodes, not localhost).
+  2. Confirm `resourced /state` shows no open voice call.
+  3. Write both env files (`scripts/jarvis-rabbit-env` with the new
+     password already in the secret).
+  4. `docker exec -i jarvis-rabbitmq rabbitmqctl change_password jarvis`
+     with the new password on stdin.
+  5. `scripts/jarvis-infra-restart rabbitmq --yes` (or `docker compose
+     restart rabbitmq` from the deploy tree).
+  6. Restart consumers (compose services pick up the new env file; host
+     services reload their `EnvironmentFile=`).
+  7. Verify with `jarvis-mq caps` (the health check submits a job and
+     waits for a result).
+
+  **Rollback**: `change_password` back to the old secret
+  `rabbitmq-jarvis-old` (kept for 7 days after a rotation), revert the
+  env files, restart the same list.
+
 ## Data
 
 - Named volume `rabbitmq_data`.

@@ -133,7 +133,7 @@ func PostgresDSNFor(appName string) (string, error) {
 		fmt.Fprintf(&b, "?application_name=%s", url.QueryEscape(appName))
 	}
 	if e.TLS {
-		ca := caFile()
+		ca := CAFile()
 		if ca == "" {
 			return "", fmt.Errorf("postgres: tls is on but no CA file (set JARVIS_CA_FILE or put one at %s)",
 				filepath.Join(DataDir(), "tls", "jarvis-ca.crt"))
@@ -235,7 +235,11 @@ func secret(name string) (string, error) {
 	return store.Get(name)
 }
 
-func caFile() string {
+// CAFile is the path to the Jarvis CA bundle: $JARVIS_CA_FILE when set,
+// else <DataDir>/tls/jarvis-ca.crt when that file exists, and "" when
+// neither is there — callers fall back to the system root pool.
+// Exported for the queue package's amqps:// trust (JDB t5).
+func CAFile() string {
 	if f := os.Getenv("JARVIS_CA_FILE"); f != "" {
 		return f
 	}
