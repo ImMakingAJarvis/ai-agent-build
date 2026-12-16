@@ -61,3 +61,8 @@ Only meaningful inside a swap window:
 - Sync FastAPI endpoint returned an un-awaited coroutine on upload
   (2026-11-08).
 - Model load needs ~33 GB RAM; with the brain up that risks OOM.
+- A dead pipeline still reports `loaded:true` + `status:"ok"` with a
+  non-empty `error` (2026-12-10: "pipeline load failed: CUDA error: out
+  of memory") — `jarvis-swap`'s load check (`art_health_ok`) requires
+  loaded:true AND status:"ok" AND no error, so such a window aborts
+  instead of being reported as successful.

@@ -2,12 +2,21 @@ package agentjob
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
 // contMD is a continuation.md the test writes the way a yielding round
@@ -40,7 +49,10 @@ func parkJob(t *testing.T, s *Store, id string) {
 	t.Helper()
 	ingest(t, s, Spec{ID: id, Title: "w", Instructions: "do the thing", Priority: 5, CreatedAt: time.Now().UTC()})
 	setRunning(t, s, id)
-	if err := os.WriteFile(s.ContinuationMDPath(id), []byte(contMD), 0o644); err != nil {
+	// Through the store's write path, not os.WriteFile: the prompt builder
+	// reads the continuation with ReadFile, which in db mode answers from
+	// job_files, where a hand-written file never lands.
+	if err := s.WriteFile(id, "continuation.md", []byte(contMD)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Yield(id, []string{"w1-img-1", "w1-img-2"}, time.Now().Add(time.Hour), "parked"); err != nil {
@@ -340,5 +352,439 @@ func TestClaudeSessionFile(t *testing.T) {
 	want := filepath.Join(home, ".claude", "projects", "-home-agent-ai-agent-build", "abc.jsonl")
 	if got := claudeSessionFile("/home/agent/ai-agent-build", "abc"); got != want {
 		t.Errorf("claudeSessionFile = %q, want %q", got, want)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// plg-8 — agent.<job>.<state> lifecycle events from the round runner.
+// ---------------------------------------------------------------------------
+
+// eventRecorder is the fake publisher Runner.Events takes: it records every
+// event in the order they were published (interleaved with "work" marks the
+// agent command leaves in the same log) and fails every publish when err is
+// set.
+type eventRecorder struct {
+	mu     sync.Mutex
+	order  []string
+	events []queue.Event
+	err    error
+}
+
+func (f *eventRecorder) publish(_ context.Context, e queue.Event) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.order = append(f.order, "event:"+e.State)
+	f.events = append(f.events, e)
+	return f.err
+}
+
+// mark records a non-event step (the agent command starting) in the same
+// ordered log, so a test can prove started came before the work.
+func (f *eventRecorder) mark(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.order = append(f.order, s)
+}
+
+// states returns the published event states, in order.
+func (f *eventRecorder) states() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, e := range f.events {
+		out = append(out, e.State)
+	}
+	return out
+}
+
+// eventRunner is runner() with the event seam wired: the agent command marks
+// the log before it starts, so the order of started/work/terminal is one
+// slice.
+func eventRunner(t *testing.T, s *Store, f *eventRecorder, script string) *Runner {
+	t.Helper()
+	h, err := queue.NewHistory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+	return &Runner{
+		Store: s, History: h, Events: f.publish,
+		Command:     func(string, string, string) *exec.Cmd { f.mark("work"); return exec.Command("sh", "-c", script) },
+		PRLookup:    func(string) string { return "" },
+		Brief:       func(string) string { return "RULES" },
+		StackStatus: func() string { return "" },
+	}
+}
+
+// TestRoundPublishesAgentEvents: a round publishes agent.<job>.started
+// before the agent command runs and the state it settles on after it —
+// done, failed or yielded — every one of them an agent event whose subject
+// is the job id sanitised for the routing key while JobID and the payload
+// keep the real id (the id under test contains dots).
+func TestRoundPublishesAgentEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		script   string
+		terminal string
+		runErr   bool
+	}{
+		{"done", `echo working`, "done", false},
+		{"failed", `echo broken; exit 3`, "failed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+			s := newStore(t)
+			const id = "chat-1797.287.312" // dots: illegal in a routing-key segment
+			ingest(t, s, Spec{ID: id, Title: "T", Instructions: "do it", Branch: "phase-1-x"})
+			f := &eventRecorder{}
+			r := eventRunner(t, s, f, tc.script)
+			_, err := r.Run(context.Background(), id, "r1", "local", "")
+			if (err != nil) != tc.runErr {
+				t.Fatalf("Run err = %v, want error: %v", err, tc.runErr)
+			}
+
+			if got, want := f.order, []string{"event:started", "work", "event:" + tc.terminal}; !reflect.DeepEqual(got, want) {
+				t.Errorf("order = %v, want %v", got, want)
+			}
+			for _, e := range f.events {
+				if e.Kind != queue.AgentKind {
+					t.Errorf("event kind = %q, want %q", e.Kind, queue.AgentKind)
+				}
+				if e.Subject != "chat-1797_287_312" {
+					t.Errorf("subject = %q, want the dots replaced", e.Subject)
+				}
+				if e.JobID != id {
+					t.Errorf("JobID = %q, want the real id %q", e.JobID, id)
+				}
+				if got := e.Data["job_id"]; got != id {
+					t.Errorf("Data[job_id] = %v, want the real id %q", got, id)
+				}
+				if got := e.Data["branch"]; got != "phase-1-x" {
+					t.Errorf("Data[branch] = %v, want phase-1-x", got)
+				}
+				if e.Data["driver"] != "local" {
+					t.Errorf("Data[driver] = %v, want local", e.Data["driver"])
+				}
+				if e.Data["model"] == nil || e.Data["model"] == "" {
+					t.Error("Data[model] is empty")
+				}
+			}
+			if got := f.events[1].RoutingKey(); got != "agent.chat-1797_287_312."+tc.terminal {
+				t.Errorf("routing key = %q", got)
+			}
+		})
+	}
+}
+
+// TestRoundPublishesYielded: a round that yields leaves the job waiting, so
+// its terminal event is yielded, not done — even though the command exited 0.
+func TestRoundPublishesYielded(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	const id = "y1"
+	ingest(t, s, Spec{ID: id, Title: "Y", Instructions: "wait for results"})
+	f := &eventRecorder{}
+	r := eventRunner(t, s, f, `echo ok`)
+	r.Command = func(string, string, string) *exec.Cmd {
+		f.mark("work")
+		if err := s.Yield(id, []string{"w1"}, time.Now().Add(time.Hour), "parked"); err != nil {
+			t.Errorf("yield: %v", err)
+		}
+		return exec.Command("sh", "-c", `echo ok`)
+	}
+	j, err := r.Run(context.Background(), id, "r1", "local", "")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if j.Status != Waiting {
+		t.Fatalf("status = %q, want waiting", j.Status)
+	}
+	if got, want := f.states(), []string{"started", "yielded"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("states = %v, want %v", got, want)
+	}
+}
+
+// TestPublishErrorDoesNotChangeTheRound: a publisher that fails (broker down,
+// confirm never acked) logs and carries on — the round's error and its
+// settled status are exactly what they would have been.
+func TestPublishErrorDoesNotChangeTheRound(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		script  string
+		wantErr bool
+		status  string
+	}{
+		{"done", `echo working`, false, Done},
+		{"failed", `exit 3`, true, Failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+			s := newStore(t)
+			ingest(t, s, Spec{ID: "e1", Title: "E", Instructions: "do it"})
+			f := &eventRecorder{err: errors.New("broker down")}
+			r := eventRunner(t, s, f, tc.script)
+			j, err := r.Run(context.Background(), "e1", "r1", "local", "")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Run err = %v, want error: %v", err, tc.wantErr)
+			}
+			if j.Status != tc.status {
+				t.Errorf("status = %q, want %q", j.Status, tc.status)
+			}
+			// Both publishes were still attempted, and the round's own work
+			// (the transcript) landed either way.
+			if got, want := f.states(), []string{"started", agentEventState(tc.status)}; !reflect.DeepEqual(got, want) {
+				t.Errorf("states = %v, want %v", got, want)
+			}
+			if _, err := os.Stat(filepath.Join(s.JobDir("e1"), "transcript.txt")); err != nil {
+				t.Errorf("transcript: %v", err)
+			}
+		})
+	}
+}
+
+// TestAgentEventState: only the three round outcomes name an event.
+func TestAgentEventState(t *testing.T) {
+	for status, want := range map[string]string{
+		Done: "done", Failed: "failed", Waiting: "yielded",
+		Running: "", Ready: "", Paused: "", Parked: "", Claimed: "",
+	} {
+		if got := agentEventState(status); got != want {
+			t.Errorf("agentEventState(%q) = %q, want %q", status, got, want)
+		}
+	}
+}
+
+// TestPublishAgentEventWithoutEvents: an unwired runner (Events nil) is a
+// no-op, not a panic — the default for every caller that has not wired a
+// broker yet.
+func TestPublishAgentEventWithoutEvents(t *testing.T) {
+	r := &Runner{}
+	r.publishAgentEvent(Job{Spec: Spec{ID: "a.b"}}, "done", "")
+}
+
+// TestPromptBoardBrief: when the board has posts, the BOARD block appears
+// in the round prompt directly after the MAILBOX section (plg-20).
+func TestPromptBoardBrief(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "b1", Title: "b", Instructions: "do the thing", Priority: 5, CreatedAt: time.Now().UTC()})
+	j, err := s.Get("b1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		Store:        s,
+		Brief:        func(string) string { return "RULES" },
+		StackStatus:  func() string { return "" },
+		Capabilities: func() string { return "" },
+		Mailbox:      func(string) string { return "review_request from sonnet: PR #1" },
+		BoardBrief:   func() string { return "- [plg-19] state events live\n- [plg-15] board mirroring to Plane" },
+	}
+	p := r.Prompt(j, "local", "")
+	for _, w := range []string{
+		"BOARD — message board brief",
+		"- [plg-19] state events live",
+		"- [plg-15] board mirroring to Plane",
+	} {
+		if !strings.Contains(p, w) {
+			t.Errorf("prompt lacks %q:\n%s", w, p)
+		}
+	}
+	// Ordering: MAILBOX, then BOARD, then the job — the brief is injected
+	// directly after the mailbox section, before the round's work.
+	mi, bi, ji := strings.Index(p, "MAILBOX"), strings.Index(p, "BOARD — message board brief"), strings.Index(p, "=== YOUR JOB THIS ROUND")
+	if !(mi >= 0 && mi < bi && bi < ji) {
+		t.Errorf("bad ordering: mailbox=%d board=%d job=%d", mi, bi, ji)
+	}
+}
+
+// TestPromptBoardBriefPluginOff: the message-board plugin off (fetch
+// prints nothing) → the section is absent; an idle-board round is
+// prompt-identical to before plg-20.
+func TestPromptBoardBriefPluginOff(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "b2", Title: "b", Instructions: "do the thing", Priority: 5, CreatedAt: time.Now().UTC()})
+	j, err := s.Get("b2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		Store:        s,
+		Brief:        func(string) string { return "" },
+		StackStatus:  func() string { return "" },
+		Capabilities: func() string { return "" },
+		Mailbox:      func(string) string { return "" },
+		BoardBrief:   func() string { return "" },
+	}
+	p := r.Prompt(j, "local", "")
+	if strings.Contains(p, "BOARD —") {
+		t.Errorf("plugin-off prompt must not carry a board section:\n%s", p)
+	}
+	if !strings.Contains(p, "do the thing") {
+		t.Errorf("plugin-off prompt lost the job text:\n%s", p)
+	}
+}
+
+// TestBoardBriefTimeoutDoesNotFailRound: a wedged `jarvis-mq board brief`
+// (a script that sleeps, under a short timeout) yields no brief and the
+// round proceeds — round start is never stalled by the board (plg-20).
+func TestBoardBriefTimeoutDoesNotFailRound(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-jarvis-mq")
+	// exec: the sleep replaces the shell, so the context kill ends the
+	// only process holding the output pipe (a bare `sleep 30` child would
+	// keep the pipe open and Wait would block past the deadline).
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldBin, oldTo := boardBriefBin, boardBriefTimeout
+	boardBriefBin, boardBriefTimeout = bin, 150*time.Millisecond
+	t.Cleanup(func() { boardBriefBin, boardBriefTimeout = oldBin, oldTo })
+
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "b3", Title: "b", Instructions: "do the thing", Priority: 5, CreatedAt: time.Now().UTC()})
+	j, err := s.Get("b3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No BoardBrief stub: the default fetch runs, times out, and returns "".
+	r := &Runner{
+		Store:        s,
+		Brief:        func(string) string { return "" },
+		StackStatus:  func() string { return "" },
+		Capabilities: func() string { return "" },
+		Mailbox:      func(string) string { return "" },
+	}
+	start := time.Now()
+	p := r.Prompt(j, "local", "")
+	if el := time.Since(start); el > 10*time.Second {
+		t.Errorf("round start waited %s on the board (timeout must be short)", el)
+	}
+	if strings.Contains(p, "BOARD —") {
+		t.Errorf("timed-out brief leaked into the prompt:\n%s", p)
+	}
+	if !strings.Contains(p, "do the thing") {
+		t.Errorf("timeout lost the job text:\n%s", p)
+	}
+}
+// TestFinishMidRoundKeepsTheRoundsLastWords: `jarvis-jobs finish <id> 1`
+// runs while the round is still streaming its transcript, and the CLI passes
+// no output. Finish must read the live transcript back so the settled job
+// keeps a summary and the OnEnd (errq) report carries the round's last words
+// instead of a context-free "agent exited with status 1" with an empty log
+// tail (2026-12-15: a blocked jmc-8 round's honest finish 1 filed a fix job
+// the fixer had to reconstruct from the state files alone).
+func TestFinishMidRoundKeepsTheRoundsLastWords(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "ctx", Title: "T", Instructions: "do", Priority: 5, CreatedAt: time.Now().UTC()})
+	setRunning(t, s, "ctx")
+	tr := `{"type":"assistant","message":{"content":[{"type":"text","text":"blocked on the JMC chain merge — eight PRs open, nothing live to check"}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(s.JobDir("ctx"), "transcript.txt"), []byte(tr), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := runner(t, s, "true")
+	var endJob Job
+	var endOut string
+	r.OnEnd = func(j Job, out string) { endJob, endOut = j, out }
+	j, err := r.Finish("ctx", 1, "")
+	if err == nil || err.Error() != "agent exited with status 1" {
+		t.Fatalf("Finish err = %v, want the exit-status error", err)
+	}
+	if j.Status != Failed {
+		t.Fatalf("status = %s, want failed", j.Status)
+	}
+	if !strings.Contains(j.Summary, "blocked on the JMC chain merge") {
+		t.Fatalf("summary lost the round's last words: %q", j.Summary)
+	}
+	if endOut != tr {
+		t.Fatalf("OnEnd log tail = %q, want the transcript", endOut)
+	}
+	if endJob.Status != Failed {
+		t.Fatalf("OnEnd saw status %s, want failed", endJob.Status)
+	}
+	b, rerr := os.ReadFile(filepath.Join(s.JobDir("ctx"), "output.txt"))
+	if rerr != nil || !strings.Contains(string(b), "blocked") {
+		t.Fatalf("output.txt = %q (err %v), want the summary", b, rerr)
+	}
+}
+
+// TestFinishZeroKeepsAFailedVerdict: the round's own `finish <id> 1` settled
+// the job failed and the error queue did not park it on a fix (queue
+// disabled, billing failure, error-fix-tagged source); the agent process then
+// exits 0. The settle must keep the failed verdict and its error instead of
+// flipping the job to Done.
+func TestFinishZeroKeepsAFailedVerdict(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "verdict", Title: "T", Instructions: "do", Priority: 5, CreatedAt: time.Now().UTC()})
+	setRunning(t, s, "verdict")
+	if err := s.SetStatus("verdict", State{Status: Failed, Error: "agent exited with status 1"}); err != nil {
+		t.Fatal(err)
+	}
+	r := runner(t, s, "true")
+	j, err := r.Finish("verdict", 0, "round output")
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if j.Status != Failed {
+		t.Fatalf("status = %s, want the failed verdict kept", j.Status)
+	}
+	if j.Error != "agent exited with status 1" {
+		t.Fatalf("error = %q, want the settled verdict's error", j.Error)
+	}
+}
+
+// TestKillChildTakesWholeProcessGroup: a driver child started with
+// setChildSysProcAttr owns its process group, so killChild's SIGKILL to
+// -pgid takes the driver AND its spawned grandchild down together. This is
+// the orphan fix: Pdeathsig alone would only ever kill the direct child.
+func TestKillChildTakesWholeProcessGroup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("process-group kill is Linux-only (run_linux.go)")
+	}
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	cmd := exec.Command("sh", "-c",
+		fmt.Sprintf("sleep 300 & echo $! > %s; wait", pidFile))
+	attr := &syscall.SysProcAttr{}
+	setChildSysProcAttr(attr)
+	cmd.SysProcAttr = attr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	driverPid := cmd.Process.Pid
+	// Wait for the grandchild to publish its pid.
+	var gpid int
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && gpid == 0 {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				gpid = n
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if gpid == 0 {
+		t.Fatal("grandchild pid never appeared")
+	}
+	killChild(cmd)
+	_ = cmd.Wait()
+	// Both the driver and the group's grandchild must be gone; poll briefly
+	// because the orphan is reaped by init, not by this process.
+	for _, pid := range []int{driverPid, gpid} {
+		gone := false
+		deadline = time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && !gone {
+			if err := syscall.Kill(pid, 0); err != nil {
+				gone = true
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !gone {
+			t.Errorf("pid %d still alive after killChild (group kill leaked)", pid)
+		}
 	}
 }

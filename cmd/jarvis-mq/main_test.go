@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 )
 
 // TestBuildSubmitMessage pins the envelope-v2 request `submit` publishes
@@ -409,5 +410,46 @@ func TestCatalogDefaultPathFallback(t *testing.T) {
 	catalogRepoPath = repo
 	if got := catalogDefaultPath(); got != repo {
 		t.Errorf("reachable repo path: got %q, want %q", got, repo)
+	}
+}
+
+// TestMgmtAPIURLNeedsBroker pins the JDB t6 contract for the queue
+// tile: the management URL comes from queue.ResolveURL, so with no broker
+// named by either source the command fails with the resolver's own message
+// instead of dialing a default the operator never set.
+func TestMgmtAPIURLNeedsBroker(t *testing.T) {
+	// Silence every source the resolver consults: the environment, an
+	// explicit settings file that does not exist, the data dir's cache and
+	// the settings endpoint.
+	t.Setenv("RABBITMQ_URL", "")
+	t.Setenv("JARVIS_SETTINGS_FILE", filepath.Join(t.TempDir(), "settings.json"))
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	t.Setenv("JARVIS_SETTINGS_URL", "")
+	_, err := mgmtAPIURL()
+	if err == nil {
+		t.Fatal("mgmtAPIURL() must fail when no broker is configured")
+	}
+	if !strings.Contains(err.Error(), "RABBITMQ_URL is not set") {
+		t.Fatalf("error must be the resolver's own, got: %v", err)
+	}
+}
+
+// TestUsageAdvertisesBrokerEndpoint pins JDB t10: the help text names the
+// endpoint remote/LAN clients are told to use, and says plainly that it is
+// not how a box-local command connects. Both halves matter — a reader who
+// takes the advertised amqps endpoint for the local dial target would set
+// RABBITMQ_URL to the LAN address and loop the connection back through the
+// listener meant for other boxes.
+func TestUsageAdvertisesBrokerEndpoint(t *testing.T) {
+	text := usageText()
+	want := settings.AdvertisedRabbitMQ()
+	if !strings.Contains(text, want) {
+		t.Errorf("usage does not advertise %q", want)
+	}
+	if want != "111.1.2.27:5671, tls on" {
+		t.Errorf("advertised endpoint = %q, want %q", want, "111.1.2.27:5671, tls on")
+	}
+	if !strings.Contains(text, "queue.ResolveURL()") {
+		t.Errorf("usage no longer says what a box-local command dials")
 	}
 }
