@@ -1,0 +1,14 @@
+{
+  "id": "bench-1795601039-244899-docs",
+  "title": "bench docs (S1)",
+  "instructions": "In /tmp/bench-ws.eAiIeY/docs, add a section '## API' to README.md that describes the three exported functions of the package textkit (textkit/textkit.go): one or two lines each, with the function name in backticks.",
+  "driver": "local",
+  "class": "build",
+  "priority": 50,
+  "created_at": "2026-11-25T10:13:56.259164045Z",
+  "source": "bench",
+  "reasoning_effort": "medium",
+  "tags": [
+    "bench"
+  ]
+}

@@ -221,12 +221,12 @@ func TestSettingsPagePerUsers(t *testing.T) {
 	dir := t.TempDir()
 	usersPath := filepath.Join(dir, "users.json")
 	if err := users.Save(usersPath, []users.User{
-		{ID: "nathan", DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner},
+		{ID: users.DefaultOwner, DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner},
 		{ID: "partner", DisplayName: "Partner", Kind: users.KindHuman, Role: users.RoleMember},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// partner carries a saved priority override; nathan has none.
+	// partner carries a saved priority override; the owner has none.
 	pri := 75
 	st := settings.Default()
 	st.Users = map[string]users.UserOverride{"partner": {Priority: &pri}}
@@ -244,8 +244,8 @@ func TestSettingsPagePerUsers(t *testing.T) {
 	}
 	body := w.Body.String()
 	for _, want := range []string{
-		`data-uid="nathan"`, `data-uid="partner"`,
-		`placeholder="100"`,         // nathan: no override, the role default hints
+		`data-uid="` + users.DefaultOwner + `"`, `data-uid="partner"`,
+		`placeholder="100"`,         // the owner: no override, the role default hints
 		`value="75"`,                // partner: the saved override is prefilled
 		`class="upreempt" checked>`, // owner: preempt right on
 	} {
