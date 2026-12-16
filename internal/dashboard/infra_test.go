@@ -12,17 +12,6 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/specs"
 )
 
-// mustSpecs loads the embedded specs, failing the test if they do not
-// parse — the restart-list tests below are about the specs' own claims.
-func mustSpecs(t *testing.T) []specs.Spec {
-	t.Helper()
-	all, err := specs.All()
-	if err != nil {
-		t.Fatalf("specs.All: %v", err)
-	}
-	return all
-}
-
 // The endpoint is public on the LAN, so the contract it keeps is narrow:
 // it carries secret NAMES and connection facts, never a password. These
 // tests pin that down from two directions — the JSON keys that may
@@ -173,23 +162,28 @@ func TestRestartListComesFromSpecs(t *testing.T) {
 		t.Errorf("agent-run does not appear in the rabbitmq list: %+v", mq)
 	}
 
-	// specs/postgres.md exists, and the job store (pgq-6/pgq-9) plus the
-	// store's users declare a dependency on it, so the list is not empty.
-	// A row that owns something to restart must name it; a CLI spec
-	// (jarvis-jobs) links the client and owns nothing, which the spec
-	// validation already allows.
+	// specs/postgres.md exists, and the pgq-6 dependency sweep named
+	// dependents; a host service among them must name its units or
+	// compose services. A CLI spec owns nothing to restart — the same
+	// allowance the rabbitmq loop above makes — the next invocation of
+	// the CLI picks the new endpoint up.
 	pg, err := restartList("postgres")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cli := map[string]bool{}
-	for _, sp := range mustSpecs(t) {
-		if sp.Kind == "cli" {
-			cli[sp.ID] = true
-		}
+	all, err := specs.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind := map[string]string{}
+	for _, sp := range all {
+		kind[sp.ID] = sp.Kind
 	}
 	for _, r := range pg {
-		if len(r.Compose) == 0 && len(r.Units) == 0 && !cli[r.Spec] {
+		if kind[r.Spec] == "cli" {
+			continue
+		}
+		if len(r.Compose) == 0 && len(r.Units) == 0 {
 			t.Errorf("row %s depends on postgres but names nothing to restart", r.Spec)
 		}
 	}

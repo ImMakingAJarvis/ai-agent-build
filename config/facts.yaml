@@ -38,3 +38,7 @@ allow:
   - config/models.yaml
   - notes/**
   - docs/work-board/**
+  # setup_postgres.sh provisions the real postgres role and ~/.pgpass for
+  # the owner's account — the role name is the account itself, not a
+  # consumer of the users fact (specs/postgres.md).
+  - scripts/setup_postgres.sh

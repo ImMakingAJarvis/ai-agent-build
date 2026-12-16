@@ -221,12 +221,12 @@ func TestSettingsPagePerUsers(t *testing.T) {
 	dir := t.TempDir()
 	usersPath := filepath.Join(dir, "users.json")
 	if err := users.Save(usersPath, []users.User{
-		{ID: "nathan", DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner},
+		{ID: users.DefaultOwner, DisplayName: "Nathan", Kind: users.KindHuman, Role: users.RoleOwner},
 		{ID: "partner", DisplayName: "Partner", Kind: users.KindHuman, Role: users.RoleMember},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// partner carries a saved priority override; nathan has none.
+	// partner carries a saved priority override; the owner has none.
 	pri := 75
 	st := settings.Default()
 	st.Users = map[string]users.UserOverride{"partner": {Priority: &pri}}
@@ -244,8 +244,8 @@ func TestSettingsPagePerUsers(t *testing.T) {
 	}
 	body := w.Body.String()
 	for _, want := range []string{
-		`data-uid="nathan"`, `data-uid="partner"`,
-		`placeholder="100"`,         // nathan: no override, the role default hints
+		`data-uid="` + users.DefaultOwner + `"`, `data-uid="partner"`,
+		`placeholder="100"`,         // the owner: no override, the role default hints
 		`value="75"`,                // partner: the saved override is prefilled
 		`class="upreempt" checked>`, // owner: preempt right on
 	} {
@@ -273,5 +273,34 @@ func TestSettingsPagePerUsers(t *testing.T) {
 	}
 	if !strings.Contains(w2.Body.String(), "Users store could not be read") {
 		t.Error("page lacks the corrupt-users banner")
+	}
+}
+
+// TestResourcesPage: the resources page (uix-7) answers 200 with the
+// client-side mount point in the HTML — the server sends no data; the
+// page fetches /api/resources (uix-6) and draws the cards itself.
+func TestResourcesPage(t *testing.T) {
+	s := newTestServer(t)
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, httptest.NewRequest("GET", "/resources", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %.300s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `id="resources-root"`) {
+		t.Error("page lacks the resources-root mount point")
+	}
+	if !strings.Contains(body, `class="sitenav"`) {
+		t.Error("page lacks the shared nav")
+	}
+	if !strings.Contains(body, "/api/resources") {
+		t.Error("page never fetches /api/resources")
+	}
+	// uix-8: the clickable owners legend and its hash-persisted filter.
+	if !strings.Contains(body, `id="res-owners"`) {
+		t.Error("page lacks the owners legend container")
+	}
+	if !strings.Contains(body, "owner=") {
+		t.Error("page lacks the #owner= hash filter")
 	}
 }

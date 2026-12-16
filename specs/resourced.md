@@ -33,6 +33,8 @@ depends_on:
     why: "writes the restart-signal to cut a running round when a game — or a voice call (vc-4) — needs the GPU"
   - to: loopd
     why: "suspend and resume around a window"
+  - to: postgres
+    why: "persists lease and window state to the shared Postgres DB"
 ---
 
 ## Purpose
@@ -118,10 +120,19 @@ depends_on:
 - `POST /lease`, `DELETE /lease/<id>`, `GET /state`, `GET /healthz`,
   `GET /metrics`, `POST /measure`, `POST/DELETE /window/voice`,
   `POST /window/voice/extend`.
+- `GET /state` carries `"swap": {"busy", "op", "since"}`: `busy` is true
+  while a swap section holds `swapMu` or a `jarvis-swap` child runs;
+  `op` names the running operation (`out --for`, `out --game`,
+  `out --voice`, `in`). jarvis-deploy-apply restarts resourced only when
+  `busy` is false (a restart kills the child — incident 2026-12-14).
 - Voice call duration (vc-3): `POST /window/voice` takes an optional
   JSON body `{"reason": "...", "minutes": N}` — the body is optional
   (the voice service sends `X-Reason` only; an empty body is not an
-  error). `minutes` clamps to 5..240, missing/0 means 60. The deadline
+  error). `minutes` clamps to 5..240, missing/0 means 60. Optional
+  `engine` (`moshi`|`voicechat`|`brain`, else 400) is passed to
+  `jarvis-swap out --voice --voice-engine`; missing = jarvis-swap's
+  default (`VOICE_CALL_ENGINE`, else moshi). A window already open for
+  voice is kept as is. The deadline
   is in-memory (`voice_until` shows in `GET /state`'s `window` field)
   and the watchdog maintain is armed at duration + 30 through
   `jarvis-swap out --voice --maintain`. `POST /window/voice/extend
@@ -159,8 +170,13 @@ depends_on:
 
 ## Configuration
 
-- Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`,
-  `CAPABILITIES_FILE`, `SETTINGS_FILE` (pf-8: the dashboard's settings
+- Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`
+  (supplied by `EnvironmentFile=` on
+  `/home/agent/.config/jarvis/rabbitmq-host.env` — a 0600 file
+  `scripts/jarvis-rabbit-env` writes from the `rabbitmq-jarvis` secret;
+  never inline the credential in the unit. Plain `EnvironmentFile=`, so
+  the unit fails to start when the file is missing — deliberate, fail
+  loud), `CAPABILITIES_FILE`, `SETTINGS_FILE` (pf-8: the dashboard's settings
   file — the GPU priority list source, and since mu-8 the per-user
   overrides (`users.<id>`) the preempt gate reads; re-read on mtime
   change, default `~/.local/share/jarvis/settings.json` when unset via
@@ -177,6 +193,8 @@ depends_on:
   `http://127.0.0.1:8100`), `VOICE_PREEMPT_GRACE` (default 10s) /
   `VOICE_PREEMPT_POLL` (1s) / `VOICE_YIELD_TRIES` (3) /
   `VOICE_YIELD_WAIT` (5s) — the vc-4 preemption knobs.
+  `SWAP_JOURNAL_FILE` (default `~/.local/state/jarvis/swap-inflight.json`)
+  — the swap journal (see Data).
   `GUARD_INTERVAL` (default 5m: the local-workers auto guard's tick,
   card lw-5), `BRAIN_METRICS_URL` (default `http://127.0.0.1:11434/metrics`)
   and `BRAIN_METRICS_KEY_FILE` (default
@@ -219,6 +237,16 @@ the guard is not a dependency of the swap window or the ledger.
 
 - `~/.local/state/jarvis/swap-window.json` (window state; the dashboard
   reads it), `cap-measurements.json`, `resourced.log`.
+- `~/.local/state/jarvis/swap-inflight.json` (`SWAP_JOURNAL_FILE`): the
+  swap journal — `{op, reason, pid, started_at}` written before each
+  `jarvis-swap` run and removed when it returns (success or failure).
+  One present at startup means the previous process died mid-swap: before
+  the first tick, under `swapMu`, resourced runs the idempotent
+  `jarvis-swap in` (brain back, call engine / photo services stopped,
+  maintain off, marker cleared), drops the voice lease and deadline, and
+  publishes `window.closed` (close class `recovered`). Whatever wanted
+  the window asks again (the call has already degraded, the game
+  keepalive re-opens, the tick re-opens a capability window).
 - Reads (pf-8): the dashboard's `~/.local/share/jarvis/settings.json`
   (`SETTINGS_FILE`) — `gpu_priority`, and since mu-8 the `users` override
   map; the file belongs to the dashboard, resourced never writes it.
@@ -238,9 +266,17 @@ the guard is not a dependency of the swap window or the ledger.
 The installer covers the binary only; `jarvis-swap` deploys separately
 (2026-11-13: the old script rejected `--game`).
 
+Ordering: the unit takes the broker URL from
+`/home/agent/.config/jarvis/rabbitmq-host.env` via a plain
+`EnvironmentFile=`, so that file must exist before the installer restarts
+the unit — create it with `scripts/jarvis-rabbit-env` (needs the
+`rabbitmq-jarvis` secret in the store; specs/rabbitmq.md).
+
 ## Verify live
 
     curl -s 172.17.0.1:9104/state | head -c 400
+    curl -s 172.17.0.1:9104/state | jq .swap   # {"busy":false} between swaps
+    grep "swap journal" ~/.local/state/jarvis/resourced.log | tail -n 3
     jarvis-swap status
     # loopd's model state (what the swap bracket polls): the host token
     # file is the one the loopd container mounts read-only at
@@ -270,6 +306,13 @@ The installer covers the binary only; `jarvis-swap` deploys separately
 
 ## Failure modes
 
+- `/home/agent/.config/jarvis/rabbitmq-host.env` missing (the
+  `rabbitmq-jarvis` secret not in the store yet, or the script never
+  run) makes the unit fail to start on the plain `EnvironmentFile=` —
+  the swap-window controller stays down until
+  `scripts/jarvis-rabbit-env` has written the file and the unit is
+  restarted. Deliberate fail-loud: a resourced without its broker URL
+  cannot publish window events or read cap depths.
 - A stranded window left the brain down until its deadline (2026-11-06,
   11-07); stale queued messages burned a 2 h empty window (2026-11-12).
 - Game black screen: the retry timer was never re-armed, so the brain kept
@@ -306,6 +349,14 @@ The installer covers the binary only; `jarvis-swap` deploys separately
   whose owner PID is gone — card lw-4). An unreadable runtime config
   unregisters the pool; clients fail open (the `local_workers` cap is
   the only gate) rather than wedging the queue.
+- A deploy restarted resourced during `jarvis-swap out --voice`
+  (2026-12-14 16:44): systemd killed the child after it had stopped the
+  brain and armed a 90 min maintain, the call engine never came up and
+  the box had no brain until a hand `DELETE /window/voice`. Now
+  jarvis-deploy-apply waits for `swap.busy=false`, and a restart that
+  still lands mid-swap (crash, hand restart) is recovered at startup
+  from the swap journal. A recovery `in` that fails is logged; the
+  watchdog maintain stays the failsafe.
 - The voice call's deadline is in-memory: a resourced restart mid-call
   loses `voice_until`, and the tick then holds the window without a
   deadline (it never releases on its own) — the on-disk watchdog

@@ -1,0 +1,11 @@
+{
+  "id": "selftest-ready",
+  "title": "Selftest fixture: a plain ready job",
+  "instructions": "Fixture instructions. The list view (list_jobs) strips this key; get_job keeps it.",
+  "class": "build",
+  "priority": 5,
+  "created_at": "2026-12-14T22:42:56.539864845Z",
+  "owner": "nathan",
+  "source": "plan",
+  "driver": "local"
+}

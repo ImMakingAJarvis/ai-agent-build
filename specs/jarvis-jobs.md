@@ -43,6 +43,19 @@ into memory.
 ## Interfaces
 
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
+- `jarvis-jobs driver <id>` — the routing resolver's CLI
+  (`internal/agentjob.ResolveDriver`): prints `<driver>\t<reason>\t
+  <spec-driver>` and exits non-zero printing nothing when the job's spec
+  driver is unknown or the store cannot be read. `agent-run` and
+  `agent-cloud` dispatch on its answer and record it; neither falls back
+  to the last round's driver (imp-20261214-adb1d2).
+- `run -driver-spec <d> -driver-reason <r>` — records the routing in
+  `state.json` (`driver_spec`, `driver_ran`, `driver_reason`). A round
+  whose `driver_ran` differs from `driver_spec` must carry a reason from
+  the closed set (`internal/agentjob.DivergenceReasons`: no-cloud-flag,
+  supervised-answer, owner-override, photo, engine-down,
+  last-round-driver); `run` exits non-zero otherwise, so a silent
+  downgrade cannot be written.
 - Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
   sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
   [status]` filters by owner and prints OWNER as the row's third field
@@ -52,9 +65,21 @@ into memory.
   callers that pass no owner (voice, chat, plan upload, plane-bridge)
   read as `nathan` until mu-5 gives chat per-user bots.
 - `next -lane local|cloud`, `run -lane cloud`: split dispatch lanes
-  (docs/agent-lanes.md); a lane has its own NoBrakes marker
-  (`nobrakes:running:<lane>`) and signal dir; tag `needs-brain` keeps a
-  cloud bench/gate exclusive with local rounds (`brain-hold` marker).
+  (docs/agent-lanes.md; the lane/pool table is in "Lanes and pools"
+  below); a lane has its own NoBrakes marker (`nobrakes:running:<lane>`)
+  and signal dir; tag `needs-brain` keeps a cloud bench/gate exclusive
+  with local rounds (`brain-hold` marker).
+- `next -wait [-lane …]` — doorbell dispatch (card agent-run-doorbells,
+  PR #680): drains the ready set, then subscribes to the lane's
+  doorbell queues (`dispatch.<pool>.<affinity>`) instead of returning
+  "nothing" — it prints `ID<TAB>Title` the moment a wake or the fallback
+  poll finds a job, and exits 0 only when it hands one out. The 30 s
+  fallback poll runs **inside** `next` beside the subscription; with the
+  broker down it logs "doorbells unavailable (…) — polling every 30s"
+  once per streak and keeps polling, so the queue is never stranded.
+  `next -wait` does not claim — claiming is still `run`'s job.
+  agent-run uses it in full auto (and for its sidecar workers);
+  agent-cloud uses it on the cloud lane.
 - `jarvis-jobs workers --lane cloud [N]`: read/set the `cloud_workers`
   setting (default 1, 1..6) — how many parallel loops agent-cloud runs
   (card pq-1). `run -worker <n>` records the worker index in the job
@@ -215,6 +240,11 @@ into memory.
   `users.<id>.can_preempt_gpu` (bool), edited from the dashboard's
   /settings page (specs/dashboard.md). Override ids need not exist in
   users.json — the two stores are independent.
+- Per-round driver routing on the job state (imp-20261214-adb1d2):
+  `driver_spec` (the job's spec driver, empty when it names none),
+  `driver_ran` (what the round actually used) and `driver_reason` (why
+  they differ — see `run -driver-spec` above). `photo` appears in
+  `driver_ran` but is never a spec driver.
 - `errq/<fix id>.json` — the error queue's record per fix job
   (fingerprint, every source that reported it, sources still waiting).
 
@@ -325,7 +355,11 @@ priority → age). A claim stamps the group's clock.
 `engine-down:<driver>` (engine health probe failed), `game-hold`, or
 `runtime-hold` — gets `not_before` = now + 5m, doubling per skip to a
 30m cap, with the reason and step on `state.json`
-(`MarkBackoff`). The next `next` poll clears the reasons whose resource
+(`MarkBackoff`). The engine probe has grace: 5 s timeout, and the
+driver counts as down only after 2 consecutive failed probes (750 ms
+apart), memoized once per `next` poll — under host load 5-8 a healthy
+but busy `/health` must not flip local jobs to engine-down
+(imp-20261214-744218). The next `next` poll clears the reasons whose resource
 is back (engine `/health` 200, game-hold marker gone, runtime hold
 inactive — `ClearBackoffs`), so a recovered engine is picked up at once
 instead of after the timer. Brain-hold / needs-brain-busy / think-stall
@@ -446,7 +480,54 @@ inserting outbox rows — pgx carries one query per connection at a time,
 so a write on an open result set fails "conn busy" (found in test,
 pgq-9).
 
+
+## Lanes and pools (card agent-run-doorbells)
+
+A **lane** is what a dispatch loop asks for (`-lane`); a **pool** is what a
+job actually needs (derived from its driver and tags). The table is the
+single source of the mapping — `docs/agent-lanes.md` repeats it, and
+`cmd/jarvis-jobs/lanes.go` implements it:
+
+| Lane (`-lane`) | Pools it can serve | Affinity (`-lane` default) | Who runs it |
+|---|---|---|---|
+| `""` (unset) | brain, igpu, cloud | any | agent-run (whole queue; agent-cloud idles unless split) |
+| `local` | brain, igpu | box | agent-run under `AGENT_LANES=split`; its sidecar workers |
+| `cloud` | cloud | any | agent-cloud workers (`-worker <n>`) |
+
+Affinity is who may serve the doorbell: `any` (any node), `box` (this
+node only), or the node's own id. `next -wait` subscribes the union —
+`dispatch.<pool>.any`, the lane's default affinity, and
+`dispatch.<pool>.<node>` (node = `$JARVIS_NODE` or the hostname) — so a
+wake reaches a local worker on this box, a cloud worker anywhere, and
+broadcast jobs everywhere. A pool outside the table (a test lane) is
+never offered to a lane worker.
+
+**Doorbell flow.** A job becomes `ready` → the relay (jobsd, cmd/jobsd)
+publishes `dispatch.<pool>.<affinity>` for the job's pool → every `next
+-wait` parked on that queue re-scans its ready set and hands out a job.
+No ready set change, no ring: a wake is a hint to re-check, never the
+work itself. The loop workers (agent-run full auto, agent-cloud) call
+`next -wait` instead of polling; the 30 s fallback poll inside `next`
+keeps the drain running when the broker is down. The round's lane and
+worker index are recorded on the job state (`run -lane`, `run -worker`),
+so `jarvis-jobs list running` and the workers view name the lane each
+round serves.
+
+## Runtime bench (ELR-78)
+
+`scripts/bench_runtime.sh` runs the fixed runtime benchmark suite
+(`docs/runtime/bench/`): it queues the six suite jobs with
+`jarvis-jobs add -tags bench` into the real store and reads each job's
+document with `jarvis-jobs show -json <id> | jq` — never by walking the
+job folder — so the bench works in every job-store backend mode (card
+pgq-21 read seam). A job the store does not know yields an empty
+document and the runner degrades to "no store data" for it.
+`scripts/bench_runtime_test.sh` exercises the same path with the `fake`
+driver against a throwaway store.
+
+
 ## Failure modes
+
 
 - `jobdb: schema N, need M: run jarvis-jobs db migrate` — a process started
   against a schema behind the version it requires. Run `jarvis-jobs db
@@ -457,6 +538,13 @@ pgq-9).
   for `jarvis_test`: the server is running an older `postgres/pg_hba.conf`,
   which only names the databases it lists. Set `JARVIS_TEST_PG_DSN` to run
   the suites against a server or database this script does not create.
+
+- **`next -wait` on an old binary.** The flag arrives with PR #680; an
+  installed `jarvis-jobs` that predates it exits 2 on the unknown flag.
+  The loop scripts read a non-zero exit as "no job", so a doorbell script
+  installed ahead of the binary idles as if the queue were empty. Install
+  order: binary (`scripts/install_agent_run.sh` builds it from the tree)
+  first, scripts restart after.
 - `plan-deliver` on a job that is not a planning job, or whose plan job
   names no `epic_job`, refuses before ingesting anything: the cards would
   have no parent to mirror under. A task whose executor is not an enabled
@@ -484,3 +572,18 @@ pgq-9).
   (fail-open — the queue never wedges on the broker).
 
 - **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
+- **No silent second store (pgq-1, 2026-12-13).** Six plan jobs
+  (`dash-plan-1`, `dsh-plan-1`, `m1-plan-1`, `oss-plan-1`,
+  `plugin-arch-plan-1`, `rb-plan-1`) were enqueued under nathan's account
+  and written to `/home/nathan/.local/share/jarvis/jobs` — a second, empty
+  store that `agent-run` (agent user) never reads. They sat `ready` and
+  never ran. `Open` created the directory on demand, so the first command
+  run as another user silently made one. Now: `agentjob.OpenExisting`
+  refuses a missing store with `ErrNoStore` ("no job store at <dir>/jobs —
+  the job store belongs to the agent user: run `sudo -u agent jarvis-jobs …`
+  or set `JARVIS_DATA_DIR`") and creates nothing; `jarvis-jobs` (except the
+  new `init`) and `jarvis-migrate` use it and exit 2. The store is opened
+  lazily, so `fullauto`, `automode`, `keepgoing`, `message`, `running` and
+  `audit` still work for any user. Only `jarvis-jobs init` calls `Open`
+  (first install and tests). The stray store is left in place — Nathan
+  decides whether to import the six jobs.
