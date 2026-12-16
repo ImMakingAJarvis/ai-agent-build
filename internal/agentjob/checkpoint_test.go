@@ -18,6 +18,7 @@ func newRunningJob(t *testing.T) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if _, err := s.Ingest(Spec{ID: "j1", Title: "checkpoint job"}); err != nil {
 		t.Fatal(err)
 	}

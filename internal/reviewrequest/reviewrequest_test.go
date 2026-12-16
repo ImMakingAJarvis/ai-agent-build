@@ -1,8 +1,10 @@
 package reviewrequest
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"os"
 	"strings"
 	"testing"
@@ -241,5 +243,155 @@ func TestReleaseNotHeld(t *testing.T) {
 	// And releasing a PR with no record at all is an error.
 	if err := s.Release(context.Background(), 99); err == nil {
 		t.Error("Release on a missing record: err = nil, want an error")
+	}
+}
+
+// TestRequestModeBot is the rvb-5 check: RequestReviewMode with
+// "bot" publishes the mode on the message and stores it on the
+// record's Mode field.
+func TestRequestModeBot(t *testing.T) {
+	s, pubs := newService(t)
+	jobID, held, err := s.RequestReviewMode(context.Background(), 42, "phase-x", "sonnet", "REV-1", "abc123", "bot")
+	if err != nil {
+		t.Fatalf("RequestReviewMode: %v", err)
+	}
+	if held {
+		t.Error("held = true, want false for a cloud reviewer without needs_release")
+	}
+	if len(*pubs) != 1 {
+		t.Fatalf("published %d messages, want exactly 1", len(*pubs))
+	}
+	p := (*pubs)[0]
+	if p.q != "review.sonnet" {
+		t.Errorf("published to queue %q, want review.sonnet", p.q)
+	}
+	if got := p.m.Payload["mode"]; got != "bot" {
+		t.Errorf("payload mode = %q, want %q", got, "bot")
+	}
+	if jobID != p.m.ID {
+		t.Errorf("jobID = %q, want the published message id %q", jobID, p.m.ID)
+	}
+	rec, err := reviewstate.Load(s.Dir, 42)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if rec.Mode != "bot" {
+		t.Errorf("record Mode = %q, want %q", rec.Mode, "bot")
+	}
+}
+
+// TestRequestModeDedup is the rvb-5 dedupe check: a second
+// RequestReviewMode at the same head and with the same reviewer
+// returns an empty job id and publishes nothing — the same
+// in-flight dedupe RequestReview has.
+func TestRequestModeDedup(t *testing.T) {
+	s, pubs := newService(t)
+	if _, _, err := s.RequestReviewMode(context.Background(), 42, "phase-x", "sonnet", "REV-1", "abc123", "bot"); err != nil {
+		t.Fatalf("first RequestReviewMode: %v", err)
+	}
+	jobID, held, err := s.RequestReviewMode(context.Background(), 42, "phase-x", "sonnet", "REV-1", "abc123", "bot")
+	if err != nil {
+		t.Fatalf("second RequestReviewMode: %v", err)
+	}
+	if jobID != "" {
+		t.Errorf("jobID = %q on the deduped call, want empty (nothing new)", jobID)
+	}
+	if held {
+		t.Error("held = true on the deduped call, want false")
+	}
+	if len(*pubs) != 1 {
+		t.Errorf("published %d messages after the same request twice, want 1", len(*pubs))
+	}
+}
+
+// TestRequestReviewOmitsModeKey keeps the old message shape: the
+// interactive path (RequestReview, mode "") publishes no "mode" key
+// and leaves the record's Mode empty, so a worker on the old code
+// sees exactly the message it sees today.
+func TestRequestReviewOmitsModeKey(t *testing.T) {
+	s, pubs := newService(t)
+	if _, _, err := s.RequestReview(context.Background(), 42, "phase-x", "sonnet", "REV-1", "abc123"); err != nil {
+		t.Fatalf("RequestReview: %v", err)
+	}
+	if len(*pubs) != 1 {
+		t.Fatalf("published %d messages, want exactly 1", len(*pubs))
+	}
+	if _, ok := (*pubs)[0].m.Payload["mode"]; ok {
+		t.Errorf("payload has a mode key %q, want it absent for an empty mode", (*pubs)[0].m.Payload["mode"])
+	}
+	rec, err := reviewstate.Load(s.Dir, 42)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if rec.Mode != "" {
+		t.Errorf("record Mode = %q, want empty", rec.Mode)
+	}
+}
+
+// TestLocalReviewerMapsToSonnet: the reviewer setting "local" is not
+// a review container today — a request for it maps to sonnet (queue
+// and record) with the log line, until a local reviewer exists.
+func TestLocalReviewerMapsToSonnet(t *testing.T) {
+	var logBuf bytes.Buffer
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(os.Stderr)
+
+	s, pubs := newService(t)
+	jobID, _, err := s.RequestReviewMode(context.Background(), 42, "phase-x", "local", "REV-1", "abc123", "bot")
+	if err != nil {
+		t.Fatalf("RequestReviewMode(local): %v", err)
+	}
+	if jobID == "" {
+		t.Fatal("jobID = empty, want the published message id")
+	}
+	if len(*pubs) != 1 {
+		t.Fatalf("published %d messages, want exactly 1", len(*pubs))
+	}
+	p := (*pubs)[0]
+	if p.q != "review.sonnet" {
+		t.Errorf("published to queue %q, want review.sonnet (local mapped to sonnet)", p.q)
+	}
+	if got := p.m.Payload["reviewer"]; got != "sonnet" {
+		t.Errorf("payload reviewer = %q, want sonnet", got)
+	}
+	if got := p.m.Payload["mode"]; got != "bot" {
+		t.Errorf("payload mode = %q, want bot", got)
+	}
+	rec, err := reviewstate.Load(s.Dir, 42)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if rec.ReviewerModel != "sonnet" || rec.Token != "sonnet" {
+		t.Errorf("record reviewer/token = %q/%q, want sonnet/sonnet", rec.ReviewerModel, rec.Token)
+	}
+	if !strings.Contains(logBuf.String(), "local reviewer not available, using sonnet") {
+		t.Errorf("log %q does not contain %q", logBuf.String(), "local reviewer not available, using sonnet")
+	}
+}
+
+// TestReleaseKeepsMode: a held bot request keeps its mode — the
+// released message carries "mode": "bot" so the worker runs the bot
+// path when Nathan releases Fable.
+func TestReleaseKeepsMode(t *testing.T) {
+	s, pubs := newService(t)
+	_, held, err := s.RequestReviewMode(context.Background(), 77, "phase-y", "fable", "REV-2", "abc123", "bot")
+	if err != nil || !held {
+		t.Fatalf("RequestReviewMode(fable, bot) = held %v, err %v", held, err)
+	}
+	rec, err := reviewstate.Load(s.Dir, 77)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if rec.Mode != "bot" {
+		t.Errorf("record Mode = %q while held, want bot", rec.Mode)
+	}
+	if err := s.Release(context.Background(), 77); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if len(*pubs) != 1 {
+		t.Fatalf("published %d messages after Release, want 1", len(*pubs))
+	}
+	if got := (*pubs)[0].m.Payload["mode"]; got != "bot" {
+		t.Errorf("released payload mode = %q, want bot", got)
 	}
 }

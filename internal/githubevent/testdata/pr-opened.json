@@ -1,0 +1,39 @@
+{
+  "action": "opened",
+  "number": 42,
+  "pull_request": {
+    "number": 42,
+    "state": "open",
+    "draft": false,
+    "merged": false,
+    "title": "internal/githubevent: shared PR parse with fixtures",
+    "html_url": "https://github.com/ImMakingAJarvis/ai-agent-build/pull/42",
+    "user": {
+      "login": "ImMakingAJarvis",
+      "type": "User"
+    },
+    "head": {
+      "ref": "jarvis/plan-plugins-plan-part1-1797287312-t13",
+      "sha": "f1e2d3c4b5a69788695a4b3c2d1e0f9a8b7c6d5e",
+      "repo": {
+        "full_name": "ImMakingAJarvis/ai-agent-build",
+        "name": "ai-agent-build"
+      }
+    },
+    "base": {
+      "ref": "main",
+      "sha": "357c56d4e5f60718293a4b5c6d7e8f9012345678",
+      "repo": {
+        "full_name": "ImMakingAJarvis/ai-agent-build",
+        "name": "ai-agent-build"
+      }
+    }
+  },
+  "repository": {
+    "full_name": "ImMakingAJarvis/ai-agent-build",
+    "name": "ai-agent-build"
+  },
+  "sender": {
+    "login": "ImMakingAJarvis"
+  }
+}

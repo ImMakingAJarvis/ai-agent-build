@@ -10,10 +10,14 @@ binaries: [cmd/sched-audit]
 ports: ["— (no listener)"]
 docs: [docs/scheduled-work.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "consumes sched.weekly"
   - to: jarvis-jobs
     why: "enqueues audit-weekly-<week> into the agentjob store"
+  - to: postgres
+    why: "persists audit job state to the shared Postgres DB"
 ---
 
 ## Purpose
