@@ -45,6 +45,7 @@ it every image target's build fails (2026-12-15: deploy
 - `docs/**`, `specs/**`, `notes/**`, `*_test.go` do nothing.
 - Spec hints: `restart_on: [paths]` adds triggers; `restart: never|manual` opts out.
 - Never auto-restarted: engine, engine-voice, kafka*, jarvis-stack; Discord gets "merge X needs a manual restart of <svc>".
+- **Restart order follows the specs' `depends_on`**: a target comes after every target whose spec it depends on (Kahn over the planned targets, alphabetical within a tier; a cycle falls back to alphabetical). Without it a dependent came up while its dependency was mid-restart — deploy 357c56d..92aad64 (2026-12-16) restarted `ha` next to `rabbitmq`, the publisher crash-looped on the dead MQTT link and verify rolled the deploy back.
 - chat and loopd wait until no reply is in flight (up to 2 min), one at a time.
 - resourced waits until no brain swap is in flight (up to 15 min): it polls resourced's `GET /state` (`http://172.17.0.1:9104/state`) every 5 s for `swap.busy`. Unreachable, or a body without the field, counts as idle. Still busy at 15 min: resourced is NOT restarted (the new binary stays installed), the target is reported FAILED without a rollback and the range stays `pending_old`, so the next deploy restarts it. The plan shows it as `(when no swap in flight)`.
 
@@ -74,6 +75,8 @@ prints the plan. A real run on a no-op change to one host service must rebuild a
 
 - Any build fails: nothing is installed or restarted, Discord alert.
 - Verify fails after a restart: binary restored from `.bak-<ts>` / previous image retagged, service restarted, Discord alert, non-zero exit.
+- Verify's budget per target is 3 min (`Timeout`), not 90 s: a container whose dependency is coming up crash-loops through docker's restart backoff (10 s doubling to 60 s), so one backoff cycle plus a healthy start outlasts 90 s. Verify only runs after a successful restart, so the longer budget costs nothing when the target is fine.
+- A failed verify reports the container's state, its `RestartCount` and its last three log lines, with any `scheme://user:password@` redacted — "ha is restarting/" alone did not say why (2026-12-16).
 - Another deploy holds the lock: waits `-lock-wait`, then exits non-zero.
 - A compose service with no container yet (new in the merge, image-only, no `build:`) is created with `up -d --no-deps`; `compose restart` on it is a silent no-op. Before this, deploy ec755e6 left livekit uncreated ("verify: no container for livekit") and the rollback failed with "no previous image recorded" — a new service has nothing to roll back to.
 - A restart of resourced mid-swap killed its `jarvis-swap out --voice` child (2026-12-14 16:44, commit 2c39a64 touched `scripts/jarvis-swap`): the brain was stopped, the call engine never started, and the 90 min watchdog maintain kept the box without a brain until a hand `DELETE /window/voice`. Fixed by the swap gate above; resourced's own startup recovery (specs/resourced.md) is the second line.

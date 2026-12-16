@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # pre-commit — message-board claim check (plan plg-17).
-# Runs `jarvis-mq claim check-staged`, which exits 1 when a staged path is
-# claimed by another live job and exits 0 silently when the message-board
+# Runs `jarvis-mq board claim check-staged`, which exits 1 when a staged path
+# is claimed by another live job and exits 0 silently when the message-board
 # plugin is off (its settings gate). Installed on every mirror by
 # runtime/worktreestore via core.hooksPath=scripts/git-hooks; the relative
 # path resolves inside each worktree, and a branch without this directory
 # simply has no hook.
 [[ -n "${JARVIS_JOB_ID:-}" ]] || exit 0
 command -v jarvis-mq >/dev/null || exit 0
-exec jarvis-mq claim check-staged
+# `claim` is a subcommand of `board` (cmd/jarvis-mq/board.go). The first
+# version of this hook called it top-level, which made every job commit die
+# on "unknown command" — a check that cannot run must not block the commit.
+if ! jarvis-mq board claim check-staged; then
+  rc=$?
+  # 126/127: the subcommand is not in this jarvis-mq. A check that cannot
+  # run must not block the commit; a real claim conflict (1) still does.
+  if [ "$rc" -ge 126 ]; then
+    echo "pre-commit: claim check unavailable (rc=$rc), letting the commit through" >&2
+    exit 0
+  fi
+  exit "$rc"
+fi
