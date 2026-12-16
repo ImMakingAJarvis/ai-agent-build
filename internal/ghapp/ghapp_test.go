@@ -279,3 +279,73 @@ func splitJWT(jwt string) []string {
 	parts = append(parts, jwt[start:])
 	return parts
 }
+
+// TestTokenReadOnlyConfDir covers the review containers, which mount the App's
+// conf dir read-only (rvb-4): the cache write must fail without failing the
+// call, so the token still comes back and every call mints again.
+func TestTokenReadOnlyConfDir(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(priv),
+	})
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "key.pem"), keyPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("GHAPP_ID=12345\nGHAPP_ORG=testorg\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var hits int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/orgs/testorg/installation":
+			json.NewEncoder(w).Encode(map[string]any{"id": 7})
+		case "/app/installations/7/access_tokens":
+			exp := time.Now().UTC().Add(1 * time.Hour)
+			json.NewEncoder(w).Encode(map[string]any{
+				"token":      "ghs_mock_token_abc123",
+				"expires_at": exp.Format(time.RFC3339),
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	cfg.APIBase = ts.URL
+
+	// Make the conf dir read-only, the way the container mounts it.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	tok, err := cfg.Token(context.Background(), ts.Client())
+	if err != nil {
+		t.Fatalf("Token with a read-only conf dir: %v", err)
+	}
+	if tok != "ghs_mock_token_abc123" {
+		t.Errorf("got token %q, want %q", tok, "ghs_mock_token_abc123")
+	}
+	if hits == 0 {
+		t.Error("the API was not hit; the token should have been minted")
+	}
+	// A second call mints again: there is no cache to read.
+	if _, err := cfg.Token(context.Background(), ts.Client()); err != nil {
+		t.Fatalf("second Token: %v", err)
+	}
+	if hits != 4 {
+		t.Errorf("API hits = %d, want 4 (two mints of installation + access token)", hits)
+	}
+}

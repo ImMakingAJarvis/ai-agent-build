@@ -8,7 +8,7 @@ status: active
 units: [agent-cloud.service]
 binaries: [scripts/agent-cloud]
 ports: ["— (no listener)"]
-docs: [docs/agent-lanes.md, docs/agent-run.md]
+docs: [docs/agent-cloud.md, docs/agent-lanes.md, docs/agent-run.md]
 depends_on:
   - to: jarvis-jobs
     why: "jarvis-jobs next -lane cloud / run -lane cloud -auto — the job store is its queue"
@@ -35,8 +35,17 @@ worktree, NoBrakes marker and signal directory.
 
 ## Interfaces
 
-- Picks with `jarvis-jobs next -lane cloud`, runs with
-  `jarvis-jobs run <id> -lane cloud -worker <n> -auto` (exit 3 = the
+- Picks with `jarvis-jobs next -wait -lane cloud` — doorbell dispatch
+  (card agent-run-doorbells): the store is drained first, then the
+  worker parks on the cloud lane's doorbells (`dispatch.cloud.any` and
+  `dispatch.cloud.<node>`; the jobsd relay rings one when a cloud job
+  becomes ready), so a wake no longer waits for the next poll. The 30 s
+  fallback poll runs inside `next`; with the broker down it keeps
+  polling. A wake with nothing left (another worker took it) falls
+  through to the idle path. Resolves the driver with
+  `jarvis-jobs driver <id>` (the same resolver agent-run uses,
+  `internal/agentjob/driver.go`), runs with
+  `jarvis-jobs run <id> -driver-spec <d> -driver-reason <r> -lane cloud -worker <n> -auto` (exit 3 = the
   worker's lane marker held or the job needs the brain while a local
   round runs; it stays ready). A job is excluded two ways: the claim is
   atomic under the store's per-job `lock`, and the round holds a durable
@@ -74,11 +83,24 @@ worktree, NoBrakes marker and signal directory.
   `AGENT_CLOUD_REPO` (default `~/ai-agent-build`); leftovers are stashed,
   never deleted. `AGENT_CLOUD_POLL` (default 10 s).
 - Idles while `~/.config/jarvis/no-cloud` exists or full auto is off.
+- Enabled at boot (`systemctl enable agent-cloud`): with
+  `AGENT_LANES=split` a disabled unit means the cloud lane never starts
+  after a reboot and every paid job waits for agent-run. Checked live
+  2026-12-14 (imp-20261214-adb1d2): it was disabled; it is enabled now.
+- A job whose resolved driver is not `haiku|sonnet|opus|fable` is
+  requeued and left alone — this lane never forces a driver. Before
+  imp-20261214-adb1d2 it read the spec off `jarvis-jobs show` and forced
+  anything unrecognised to `sonnet`, which is how 22 local-spec jobs ran
+  on a paid model with no record.
 
 ## Data
 
-- Log: `~/.local/state/jarvis/agent-cloud.log`.
+- Log: `~/.local/state/jarvis/agent-cloud.log` — the runner's `==>` status
+  lines and stderr only; the round's raw output stream is not tee'd there.
 - Rounds' transcripts are in the job store, as for agent-run.
+- Rounds' job notes (`job-notes.md`, or the capped result text when the
+  round wrote none) are stored under the job the same way as agent-run
+  (pgq-28; `internal/runner.SaveRoundNotes`).
 
 ## Deploy
 
@@ -86,6 +108,16 @@ worktree, NoBrakes marker and signal directory.
     # then, to turn lanes on (docs/agent-lanes.md):
     echo AGENT_LANES=split >> ~/.config/jarvis/agent.env
     sudo systemctl enable --now agent-cloud && agent-run-restart
+
+The installer copies the script atomically: temp file in `/usr/local/bin`,
+chmod 755, then rename (card agent-run-doorbells) — the final name never
+exists with the wrong mode. A running agent-cloud keeps the old script
+until it restarts.
+
+**Restart discipline.** Restart agent-cloud only when no cloud-lane job
+is running: check `jarvis-jobs list running` for a `lane=cloud` round
+first. Restarting mid-round orphans the worker's `claude` child and the
+new worker can re-claim the same job (pq-5 live check, problem 3).
 
 ## Verify live
 

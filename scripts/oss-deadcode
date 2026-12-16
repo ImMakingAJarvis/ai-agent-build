@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# oss-deadcode — find dead-code candidates and write docs/oss/dead-code.md.
+#
+# Part of the open-source release inventory (osr-3,
+# docs/work-board/oss-release-plan.md). It asks three questions:
+#
+#   1. Internal Go packages no binary imports — candidates from
+#      `go list ./internal/...`, minus everything `go list -deps
+#      ./cmd/... ./reel/...` pulls in. Entries outside the module (per
+#      `go list -m`), `.test` binaries and `/testdata/` packages are dropped.
+#   2. Commands no spec claims — every `cmd/<name>` whose basename appears
+#      in no specs/*.md front-matter `binaries:` list (inline `[a, b]` or
+#      block `- name` form).
+#   3. Scripts nothing references — every file in `scripts/` (except
+#      `test_*` and `*.md`) that no `git grep -l -w` hit references and
+#      that no `specs/*.md` file names.
+#
+# The report goes to <root>/docs/oss/dead-code.md by default; the last
+# column of every table ("why it might still be alive") is left empty for
+# Nathan to fill in. Re-running overwrites the file.
+#
+# Read-only by design: never writes outside --out, runs no git
+# subcommand other than ls-files/log/grep/rev-parse (only grep and
+# rev-parse are used), never touches remotes, never deletes or moves
+# anything. Tool failures (no go toolchain, cold module cache, no git
+# HEAD) degrade to an empty list plus a "> degraded:" line in the
+# report; the script always writes the report and exits 0.
+#
+#     scripts/oss-deadcode                        # write docs/oss/dead-code.md
+#     scripts/oss-deadcode --root DIR --out FILE
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+usage: oss-deadcode [--root DIR] [--out FILE]
+
+Finds dead-code candidates (unimported internal packages, unclaimed
+commands, unreferenced scripts) and writes docs/oss/dead-code.md,
+creating docs/oss/ if missing. --root defaults to the repo root (the
+directory above scripts/); --out defaults to <root>/docs/oss/dead-code.md.
+Always writes the report and exits 0; tool failures degrade to a
+"> degraded:" note inside the report.
+EOF
+}
+
+SELF="$(realpath "${BASH_SOURCE[0]}")"
+ROOT="$(dirname -- "$(dirname -- "$SELF")")"
+OUT=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root)
+      [ $# -ge 2 ] || { echo "oss-deadcode: --root needs a directory" >&2; exit 2; }
+      ROOT="$2"; shift 2 ;;
+    --out)
+      [ $# -ge 2 ] || { echo "oss-deadcode: --out needs a file" >&2; exit 2; }
+      OUT="$2"; shift 2 ;;
+    -h|--help)
+      usage; exit 0 ;;
+    *)
+      echo "oss-deadcode: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+if [ ! -d "$ROOT" ]; then
+  echo "oss-deadcode: --root is not a directory: $ROOT" >&2
+  exit 1
+fi
+ROOT="$(cd -- "$ROOT" && pwd)"
+cd "$ROOT"
+[ -n "$OUT" ] || OUT="$ROOT/docs/oss/dead-code.md"
+mkdir -p -- "$(dirname -- "$OUT")"
+
+TODAY="$(date '+%Y-%m-%d')"
+REV="$(git rev-parse --short HEAD 2>/dev/null || true)"
+if [ -z "$REV" ]; then
+  REV="unknown"
+fi
+
+DEGRADED=()
+
+git_ok=0
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git_ok=1
+else
+  DEGRADED+=("not a git work tree — git-grep and rev-parse checks skipped")
+fi
+
+# --- Pass 1: internal Go packages no binary imports -------------------------
+
+go_note=""
+go_rows=()
+
+have_internal=0; if [ -d internal ]; then have_internal=1; fi
+have_cmd=0;      if [ -d cmd ];      then have_cmd=1;      fi
+have_reel=0;     if [ -d reel ];     then have_reel=1;     fi
+
+if [ "$have_internal" -eq 0 ]; then
+  go_note="internal: path not present in this tree."
+elif ! command -v go >/dev/null 2>&1; then
+  DEGRADED+=("go toolchain not on PATH — internal-package check skipped")
+  go_note="go: toolchain not available."
+else
+  if [ "$have_reel" -eq 0 ]; then
+    go_note="reel: path not present in this tree."
+  fi
+  MOD="$(go list -m 2>/dev/null | awk '{print $1}' || true)"
+  if [ -z "$MOD" ]; then
+    DEGRADED+=("go list -m failed — internal-package check skipped")
+    go_note="${go_note:+$go_note }go: module unknown."
+  else
+    cand="$(go list -f '{{.ImportPath}}' ./internal/... 2>/dev/null)" && rc=0 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      DEGRADED+=("go list ./internal/... exited $rc — candidate list may be incomplete")
+    fi
+    used=""
+    targets=()
+    if [ "$have_cmd" -eq 1 ];  then targets+=("./cmd/..."); fi
+    if [ "$have_reel" -eq 1 ]; then
+      if [ -f reel/go.mod ]; then
+        # A nested module cannot be enumerated from this root ("directory
+        # prefix reel does not contain main module"); it also cannot import
+        # this module's internal/ packages, so skipping it loses nothing.
+        go_note="${go_note:+$go_note }reel: separate Go module (its own go.mod) — not enumerable from this root."
+      else
+        targets+=("./reel/...")
+      fi
+    fi
+    # One pattern per invocation: a failing pattern degrades on its own
+    # instead of taking the whole used set down with it.
+    if [ "${#targets[@]}" -gt 0 ]; then
+      for t in "${targets[@]}"; do
+        out="$(go list -deps "$t" 2>/dev/null)" && rc=0 || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          DEGRADED+=("go list -deps $t exited $rc — used set may be incomplete")
+        fi
+        if [ -n "$out" ]; then
+          if [ -n "$used" ]; then used="$used"$'\n'"$out"; else used="$out"; fi
+        fi
+      done
+    fi
+    declare -A usedset=()
+    while IFS= read -r p; do
+      [ -n "$p" ] && usedset["$p"]=1
+    done <<< "$used"
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      case "$p" in
+        "$MOD"/*) ;;
+        *) continue ;;
+      esac
+      case "$p" in
+        *.test) continue ;;
+        */testdata/*) continue ;;
+      esac
+      if [ -z "${usedset[$p]:-}" ]; then
+        go_rows+=("$p|no cmd/... or reel/... package imports it")
+      fi
+    done <<< "$cand"
+  fi
+fi
+
+# --- Pass 2: commands no spec claims ----------------------------------------
+
+cmd_note=""
+cmd_rows=()
+
+# Claim extraction: one binary name per line, from the front matter only
+# (between the first two ---), both the inline `binaries: [a, b]` and the
+# block `binaries:` / `  - name` forms.
+claimed_names=""
+if [ -d specs ]; then
+  claimed_names="$(awk '
+    FNR == 1 { infm = ($0 ~ /^---[[:space:]]*$/); inbin = 0; next }
+    infm && /^---[[:space:]]*$/ { infm = 0; next }
+    !infm { next }
+    /^binaries:[[:space:]]*\[/ {
+      line = $0
+      sub(/^binaries:[[:space:]]*\[/, "", line)
+      sub(/\][[:space:]]*$/, "", line)
+      n = split(line, parts, ",")
+      for (i = 1; i <= n; i++) {
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[i])
+        gsub(/"/, "", parts[i])
+        if (parts[i] != "") print parts[i]
+      }
+      inbin = 0
+      next
+    }
+    /^binaries:[[:space:]]*$/ { inbin = 1; next }
+    inbin && /^[[:space:]]+-[[:space:]]*/ {
+      v = $0
+      sub(/^[[:space:]]+-[[:space:]]*/, "", v)
+      gsub(/"/, "", v)
+      gsub(/[[:space:]]+$/, "", v)
+      if (v != "") print v
+      next
+    }
+    inbin && !/^[[:space:]]/ { inbin = 0 }
+  ' specs/*.md 2>/dev/null || true)"
+else
+  cmd_note="specs: path not present in this tree — every cmd counts as unclaimed."
+fi
+
+declare -A claimed=()
+while IFS= read -r name; do
+  [ -n "$name" ] && claimed["${name##*/}"]=1
+done <<< "$claimed_names"
+
+if [ -d cmd ]; then
+  for d in cmd/*/; do
+    [ -d "$d" ] || continue
+    base="$(basename -- "$d")"
+    if [ -z "${claimed[$base]:-}" ]; then
+      cmd_rows+=("cmd/$base|no specs/*.md front matter claims it in binaries:")
+    fi
+  done
+fi
+
+# --- Pass 3: scripts nothing references --------------------------------------
+
+script_rows=()
+if [ -d scripts ]; then
+  for f in scripts/*; do
+    [ -f "$f" ] || continue
+    base="$(basename -- "$f")"
+    case "$base" in
+      test_*|*.md) continue ;;
+    esac
+    if [ "$git_ok" -eq 1 ]; then
+      hits="$(git grep -l -w -e "$base" -- . ":(exclude)scripts/$base" 2>/dev/null || true)"
+      if [ -n "$hits" ]; then continue; fi
+    fi
+    if grep -qF -e "$base" specs/*.md 2>/dev/null; then continue; fi
+    script_rows+=("scripts/$base|no git-grep reference and no specs/*.md names it")
+  done
+fi
+
+# --- Report -------------------------------------------------------------------
+
+emit_table() {
+  local heading="$1" note="$2"
+  shift 2
+  printf '## %s\n\n' "$heading"
+  if [ -n "$note" ]; then
+    printf '%s\n\n' "$note"
+  fi
+  printf '| path | signal | why it might still be alive |\n'
+  printf '| --- | --- | --- |\n'
+  if [ "$#" -eq 0 ]; then
+    printf '| _None found._ | | |\n'
+  else
+    local row
+    for row in "$@"; do
+      printf '| %s | %s |  |\n' "${row%%|*}" "${row#*|}"
+    done
+  fi
+  printf '\n'
+}
+
+{
+  printf '# Dead code candidates\n\n'
+  printf 'Generated by scripts/oss-deadcode on %s from %s — do not edit; re-run the script.\n\n' "$TODAY" "$REV"
+  printf 'Re-running `scripts/oss-deadcode` overwrites this file. The last column of every table is deliberately empty — fill it in by hand for any candidate that is actually alive.\n\n'
+  if [ "${#DEGRADED[@]}" -gt 0 ]; then
+    local_d=""
+    for local_d in "${DEGRADED[@]}"; do
+      printf '> degraded: %s\n\n' "$local_d"
+    done
+  fi
+  emit_table "Internal Go packages no binary imports" "$go_note" "${go_rows[@]}"
+  emit_table "Commands no spec claims" "$cmd_note" "${cmd_rows[@]}"
+  emit_table "Scripts nothing references" "" "${script_rows[@]}"
+} > "$OUT"
+
+echo "oss-deadcode: wrote $OUT (${#go_rows[@]} package, ${#cmd_rows[@]} command, ${#script_rows[@]} script candidates)"
+exit 0
