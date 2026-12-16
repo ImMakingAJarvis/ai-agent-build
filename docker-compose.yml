@@ -328,6 +328,8 @@ services:
     volumes:
       - /opt/jarvis-art:/opt/jarvis-art
       - /var/lib/jarvis/art:/var/lib/jarvis/art
+      # Model storage (the 2 TB drive): Ideogram 4.6 Dev fp8 lives here.
+      - /mnt/data2t/models:/mnt/data2t/models:ro
 
   # ---------------- t2i model benchmark (port 8121) ---------------------
   # Bench harness for picking the next art model: candidate t2i models

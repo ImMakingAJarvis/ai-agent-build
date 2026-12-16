@@ -11,6 +11,12 @@ RUN pip install --no-cache-dir --upgrade pip \
  && pip install --no-cache-dir \
     fastapi "uvicorn[standard]" diffusers transformers accelerate \
     huggingface_hub pillow
+# Ideogram 4.6 (the image editor): its own inference package — Diffusers
+# cannot load the fp8 checkpoint. Apache-2.0 code; the weights are gated
+# (scripts/install_ideogram.sh). Its own layer so the base stays cached.
+ARG IDEOGRAM_REF=main
+RUN pip install --no-cache-dir \
+    "ideogram-4-6 @ https://github.com/ideogram-oss/ideogram4.6/archive/${IDEOGRAM_REF}.tar.gz"
 # uid 1001 is the host 'agent' user (the bind-mounted deploy point is
 # agent-owned). Give it a passwd entry: huggingface_hub calls
 # getpass.getuser(), which raises 'getpwuid(): uid not found' without one.
