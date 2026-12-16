@@ -396,7 +396,12 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   (eq-1) are `error_fixer` (default `qwen4-35b-a3b`, the local brain —
   the fixer ladder's bottom rung),
   `error_wait_minutes` (default 120, 5-1440) and `error_queue_enabled`
-  (default true); keys a `PUT` omits keep their defaults. `gpu_priority` (pf-7) is the
+  (default true); keys a `PUT` omits keep their defaults. The one
+  exception is `plugins` (plg-3): the main settings form never sends it,
+  so a `PUT` whose body omits `plugins` carries the *stored* plugin map
+  into the saved document — saving other settings must not wipe the
+  per-plugin switches. A body that does include `plugins` wins.
+  `gpu_priority` (pf-7) is the
   ordered tenant list `[{name, locked}]`, index 0 highest; `Validate`
   requires each of the six names once and `game` first (400 otherwise).
   `users` (mu-8) is the per-user override map

@@ -781,6 +781,15 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	// The main settings form never sends "plugins" (the per-plugin
+	// switches are edited on their own page), so without this the save
+	// would wipe the stored plugin config. Carry the stored map into the
+	// decoded document; a body that does include "plugins" wins.
+	if st.Plugins == nil {
+		if stored, err := settings.Load(s.settingsPath); err == nil {
+			st.Plugins = stored.Plugins
+		}
+	}
 	reg, regErr := registry.Load(s.modelsPath)
 	if regErr != nil {
 		http.Error(w, "model registry unavailable: "+regErr.Error(), http.StatusInternalServerError)
