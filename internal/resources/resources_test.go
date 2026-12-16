@@ -1,6 +1,10 @@
 package resources
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -658,4 +662,177 @@ func TestExpireRemotes(t *testing.T) {
 	if dev := l.devices["remote:node2"]; !dev.Present {
 		t.Fatal("a new self-report must mark the device present again")
 	}
+}
+
+// ---- kind/link on Request and Lease (resourced-lease-kind-link) ----
+
+// kindDoor is the HTTP shape of the lease door: POST /lease decodes a
+// Request, validates the kind (400 on an unknown one), and hands the
+// rest to the ledger; GET /state renders State as JSON. It mirrors
+// cmd/resourced's handleLeasePost so the tests below check the same
+// wire behaviour the service has.
+func kindDoor(l *Ledger) *httptest.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/lease", func(w http.ResponseWriter, r *http.Request) {
+		var req Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad lease request", http.StatusBadRequest)
+			return
+		}
+		if err := ValidateKind(req.Kind); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		out := l.Request(req)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(out)
+	})
+	mux.HandleFunc("/state", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(l.State())
+	})
+	srv := httptest.NewServer(mux)
+	return srv
+}
+
+// TestLeaseKindRoundTrip: a lease POSTed with kind and link carries both
+// fields back out of /state (queue time and grant time alike).
+func TestLeaseKindRoundTrip(t *testing.T) {
+	l := testLedger()
+	srv := kindDoor(l)
+	defer srv.Close()
+
+	body := strings.NewReader(`{"holder":"chat-1","device":"gpu","vram_mb":1024,"ram_mb":0,"kind":"chat","link":"http://x"}`)
+	resp, err := http.Post(srv.URL+"/lease", "application/json", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /lease status = %d, want 200", resp.StatusCode)
+	}
+
+	// Read it back from /state: the granted lease carries both fields.
+	var out Outcome
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != Granted {
+		t.Fatalf("POST status = %q, want granted", out.Status)
+	}
+	var st State
+	if err := json.NewDecoder(mustGet(t, srv.URL+"/state")).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Leases) == 0 {
+		t.Fatal("no lease in /state")
+	}
+	got := st.Leases[0]
+	if got.Kind != "chat" || got.Link != "http://x" {
+		t.Errorf("lease kind/link = %q/%q, want chat/http://x", got.Kind, got.Link)
+	}
+	// JSON form: both keys present when set.
+	b, _ := json.Marshal(got)
+	if !strings.Contains(string(b), `"kind":"chat"`) || !strings.Contains(string(b), `"link":"http://x"`) {
+		t.Errorf("lease JSON missing kind/link: %s", b)
+	}
+
+	// Queue time carries them too: a request that cannot fit yet queues.
+	hold := testLedger()
+	hold.SetStreamActive(true)
+	srv2 := kindDoor(hold)
+	defer srv2.Close()
+	resp2, err := http.Post(srv2.URL+"/lease", "application/json",
+		strings.NewReader(`{"holder":"q","device":"gpu","vram_mb":1024,"ram_mb":0,"kind":"job","link":"http://y"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	var q Outcome
+	if err := json.NewDecoder(resp2.Body).Decode(&q); err != nil {
+		t.Fatal(err)
+	}
+	if q.Status != Queued {
+		t.Fatalf("status = %q, want queued", q.Status)
+	}
+	if q.Lease.Kind != "job" || q.Lease.Link != "http://y" {
+		t.Errorf("queued lease kind/link = %q/%q, want job/http://y", q.Lease.Kind, q.Lease.Link)
+	}
+}
+
+// TestLeaseKindRejected: an unknown kind is rejected at the door with
+// HTTP 400 and `unknown kind "<x>"`.
+func TestLeaseKindRejected(t *testing.T) {
+	l := testLedger()
+	srv := kindDoor(l)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/lease", "application/json",
+		strings.NewReader(`{"holder":"h","device":"gpu","vram_mb":1,"ram_mb":0,"kind":"brainstorm"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(b), `unknown kind "brainstorm"`) {
+		t.Errorf("body %q missing unknown kind \"brainstorm\"", b)
+	}
+	// The package-level helper says the same thing.
+	if err := ValidateKind("brainstorm"); err == nil || err.Error() != `unknown kind "brainstorm"` {
+		t.Errorf("ValidateKind = %v, want unknown kind \"brainstorm\"", err)
+	}
+	// Every allowed kind passes, empty included.
+	for _, k := range append([]string{""}, AllowedKinds...) {
+		if err := ValidateKind(k); err != nil {
+			t.Errorf("ValidateKind(%q) = %v, want nil", k, err)
+		}
+	}
+}
+
+// TestLeaseKindOptional: no kind is valid — 200, and the lease JSON has
+// no "kind" key (omitempty; existing holders are unaffected).
+func TestLeaseKindOptional(t *testing.T) {
+	l := testLedger()
+	srv := kindDoor(l)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/lease", "application/json",
+		strings.NewReader(`{"holder":"h","device":"gpu","vram_mb":1,"ram_mb":0}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var out Outcome
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != Granted {
+		t.Fatalf("status = %q, want granted", out.Status)
+	}
+	b, _ := json.Marshal(out.Lease)
+	if strings.Contains(string(b), `"kind"`) {
+		t.Errorf("lease JSON has a kind key, want it absent: %s", b)
+	}
+	if strings.Contains(string(b), `"link"`) {
+		t.Errorf("lease JSON has a link key, want it absent: %s", b)
+	}
+}
+
+func mustGet(t *testing.T, url string) io.Reader {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s status = %d", url, resp.StatusCode)
+	}
+	return resp.Body
 }

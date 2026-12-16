@@ -344,6 +344,10 @@ func (s *service) handleLeasePost(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "vram_mb and ram_mb must not be negative", http.StatusBadRequest)
 		return
 	}
+	if err := resources.ValidateKind(req.Kind); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	// Measured budget (EVB-28): a capability that has run before and
 	// measured bigger than the catalog declares is charged the measured
 	// value, not the declaration.
