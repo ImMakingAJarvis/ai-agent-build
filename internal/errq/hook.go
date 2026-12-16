@@ -120,6 +120,14 @@ func (rp *Reporter) JobEnded(j agentjob.Job, logTail string) {
 	// agent-cloud turns the paid lane off for these instead.
 	if j.Status == agentjob.Failed && IsBilling(j.Error+" "+j.Summary) {
 		log.Printf("errq: %s failed on the API spend limit / credit — no fix job", j.ID)
+	} else if j.Status == agentjob.Failed && IsBlocked(j.Error+" "+j.Summary) {
+		// Same reasoning one step further out: the round says its job is
+		// waiting on work that is not merged, not on a defect in the repo.
+		// The job stays failed (visible on the Errors page) and the owner
+		// is told by the round's own Discord note; only the fix job — which
+		// could not fix it and would climb the ladder to a paid driver — is
+		// skipped. 2026-12-15: pgq-22 and the fix job it filed.
+		log.Printf("errq: %s is blocked on an unmet precondition — no fix job", j.ID)
 	} else if j.Status == agentjob.Failed && !j.HasTag(agentjob.TagErrorFix) {
 		// "agent exited with status 1" alone would make every failed round
 		// one fingerprint; the round's last words tell failures apart.
@@ -158,6 +166,40 @@ var reBilling = regexp.MustCompile(`(?i)reached your specified API usage limits|
 // for money — the owner's spend cap or an empty credit balance — rather
 // than anything a fix job could repair.
 func IsBilling(errText string) bool { return reBilling.MatchString(errText) }
+
+// reBlockedSays names the thing that is missing, reBlockedUnmet says it is
+// missing. Both must appear in the same sentence for IsBlocked to fire, so
+// a round that merely mentions a prerequisite somewhere does not silence
+// the queue.
+var (
+	reBlockedSays  = regexp.MustCompile(`(?i)\bprereq(?:uisites?|uisite)?\b|\bpreconditions?\b|\bpre[- ]requests?\b`)
+	reBlockedUnmet = regexp.MustCompile(`(?i)\b(?:are|is|was|were|have|has|'s|'re)?\s*(?:still\s+)?(?:not|n't|never)\s+(?:yet\s+)?(?:been\s+)?(?:met|satisfied|fulfilled|done|complete[d]?|merged|available|deployed|installed|in\s+place)\b|\bunmet\b|\bunmerged\b|\bunsatisfied\b|\bnot\s+yet\b`)
+)
+
+// IsBlocked reports whether a round's own words say its job cannot run yet
+// because a precondition outside the repo is unmet — the predecessor PRs
+// are not merged, the binary lacks a subcommand, the store is still in the
+// old mode. That is not a defect: a fix job runs the same job against the
+// same unmet precondition, concludes the same thing, and (being a failed
+// fix job) climbs the ladder to a paid driver that concludes it too.
+//
+// 2026-12-15: plan task pgq-22 (a live migration whose own text lists
+// "pgq-16 has run 7 days", "pgq-21 is deployed", "`db verify` is clean")
+// was dispatched, reported exactly that, and filed a fix job whose only
+// possible outcome was the same sentence.
+func IsBlocked(errText string) bool {
+	if strings.Contains(errText, BlockedMarker) {
+		return true
+	}
+	for _, sentence := range strings.FieldsFunc(errText, func(r rune) bool {
+		return r == '.' || r == '\n' || r == ';' || r == '!' || r == '?'
+	}) {
+		if reBlockedSays.MatchString(sentence) && reBlockedUnmet.MatchString(sentence) {
+			return true
+		}
+	}
+	return false
+}
 
 // IsTransient reports whether an error text looks like an engine that is
 // restarting rather than a real failure: a 5xx, a connection error, or —

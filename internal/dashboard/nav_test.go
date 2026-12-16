@@ -11,6 +11,7 @@ import (
 // partials swapped into a page and do not carry navigation.
 var fullPages = []string{
 	"index.html",
+	"resources.html",
 	"kanban.html",
 	"logs.html",
 	"moebench.html",
@@ -59,8 +60,10 @@ func TestTopNavRendersAllLinks(t *testing.T) {
 	}
 	for _, want := range []string{
 		`href="/">Queue</a>`,
+		`href="/resources">Resources</a>`,
 		`href="/kanban">Kanban</a>`,
 		`href="/logs">Logs</a>`,
+		`href="/channels">Channels</a>`,
 		`href="/benchmarks">Benchmarks</a>`,
 		`href="/map">Map</a>`,
 		// External link to the Grafana dashboard (improve job
