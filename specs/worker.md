@@ -70,6 +70,30 @@ override is logged). Env: `PLAN_DEFAULT_EXECUTOR` (`qwen4-35b-a3b`),
 `enqueue` is the test-publish CLI. Not the same queue as the agentjob
 store that agent-run pulls from (docs/system-frame.md §4.2).
 
+## Role among the workers
+
+Three worker families share this stack; do not mix them up:
+
+1. **agent-run** — the host systemd loop; pulls jobs from the **agentjob
+   store** (`jarvis-jobs next`), each round a Claude Code session. Not
+   this container.
+2. **jarvis-worker** (this spec) — consumes the **RabbitMQ raw queues**
+   (`voice`/`fix`/`coding`/`image`/`background` plus the placement
+   queues `jobs.gpu`/`jobs.cpu`/`jobs.igpu`): routes text jobs to models
+   via the registry, runs the `plan_epic` pipeline, and re-ingests
+   `image` messages as photo-tagged agent jobs into the store (so the
+   swap window runs them as code). docs/system-frame.md §4.2 covers the
+   store-vs-raw-queue split.
+3. **Capability workers** — `cap-echo`, `llm-small-worker`,
+   `image-describe-worker`, `bench-worker`, `image-gen-worker`,
+   `audio-transcribe-worker`: event-driven `cap.*` request/response
+   workers on the capworker SDK (`internal/capworker`); they execute
+   what a round submits with `jarvis-mq submit` and reply on the
+   request's flow queue (docs/event-driven.md). They never consume the
+   raw queues, and this container never executes a `cap.*` request —
+   the worker's only contact with that world is re-ingesting `image`
+   messages into the job store.
+
 ## Interfaces
 
 - Consumes `voice`, `fix`, `image`, `coding`, `background`.
@@ -92,9 +116,10 @@ store that agent-run pulls from (docs/system-frame.md §4.2).
   `capabilities`, `arch`, `kv_type`, `tool_protocol` and `start`/`stop`;
   start/stop are the commands the runtime's suspend/resume (M6.2) will run.
 - The v2 capability envelope carries an optional `post_step` field
-  (card m6-5f): a shell command the worker runs in the request's
-  `out_dir` after the main step succeeds — the semantics live in
-  docs/event-driven.md, "Capability envelope (v2)".
+  (card m6-5f): a shell command the *capability* worker (capworker SDK,
+  not this container) runs in the request's `out_dir` after the main
+  step succeeds — the semantics live in docs/event-driven.md,
+  "Capability envelope (v2)".
 - Brave web search access (job chat-1796887801-645f): `BRAVE_API_KEY`
   arrives via `env_file: agent.env` (a mirror of the dashboard secret
   `Brave-API-key`, picked up on the next container recreate), and the
