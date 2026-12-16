@@ -266,13 +266,13 @@ type Server struct {
 	plans        *plansState
 	// planEvents publishes a plan upload's events (pf-5). Nil = publish
 	// through RabbitMQ (serverEvents); the tests install a stub.
-	planEvents   planEvents
-	secrets      *secretsState
+	planEvents planEvents
+	secrets    *secretsState
 	// logRedact scrubs secret values from everything the job-log serve
 	// path returns (redact.go). Swapped atomically: handlers read it
 	// concurrently, a secret add/remove refreshes it.
-	logRedact atomic.Pointer[logRedactor]
-	users     *usersState // the /users page and its API (mu-6)
+	logRedact    atomic.Pointer[logRedactor]
+	users        *usersState // the /users page and its API (mu-6)
 	improvements *improvementsState
 	notes        *notesState
 
@@ -297,14 +297,14 @@ type Server struct {
 	voiceMoshiURL  string
 	voiceEngineURL string
 	voiceChatURL   string
-	nvidiaURL     string
-	resourcedURL  string // measured-VRAM overlay (EVB-28)
+	nvidiaURL      string
+	resourcedURL   string // measured-VRAM overlay (EVB-28)
 	// prometheusURL (uix-10): the metrics store behind the /resources GPU
 	// sparkline — GET /api/resources/history range-queries it.
 	prometheusURL string
-	swapLog       string
-	windowPath    string
-	httpClient    *http.Client
+	swapLog        string
+	windowPath     string
+	httpClient     *http.Client
 
 	// Pre-compiled templates (parsed once at startup).
 	tmpl *template.Template
@@ -336,7 +336,10 @@ func metricsURL() string {
 }
 
 // New creates a dashboard server.
-func New() *Server {
+// New builds the dashboard server. It fails when the stack names no
+// broker: the queue resolver's error is returned unchanged so the caller
+// can print it verbatim (JDB t6).
+func New() (*Server, error) {
 	addr := os.Getenv("DASHBOARD_ADDR")
 	if addr == "" {
 		addr = defaultAddr
@@ -368,9 +371,13 @@ func New() *Server {
 		usersPath = filepath.Join(historyDir, "users.json")
 	}
 
-	amqpURL := os.Getenv("RABBITMQ_URL")
-	if amqpURL == "" {
-		amqpURL = "amqp://jarvis:jarvis-local@localhost:5672"
+	// The broker URL is resolved by internal/queue — the same source the
+	// connection dials — so the dashboard cannot silently fall back to a
+	// broker nobody configured (JDB t6). An unconfigured stack fails to
+	// start with the resolver's own message instead.
+	amqpURL, err := queue.ResolveURL()
+	if err != nil {
+		return nil, err
 	}
 
 	// Machine panel endpoints (machine.go). In the compose stack the iGPU
@@ -444,27 +451,27 @@ func New() *Server {
 	}
 
 	s := &Server{
-		addr:          addr,
-		ollama:        models.NewClient(),
-		engineClient:  engineClient,
-		historyPath:   historyPath,
-		amqpURL:       amqpURL,
-		authOn:        os.Getenv("DASHBOARD_AUTH") == "on",
-		tmpl:          tmpl,
-		kanban:        initKanban(historyDir),
-		redis:         redisClient,
-		plans:         initPlans(historyDir),
-		secrets:       initSecrets(historyDir),
-		users:         initUsers(historyDir),
-		improvements:  initImprovements(historyDir),
-		notes:         initNotes(),
-		settingsPath:  filepath.Join(historyDir, "settings.json"),
-		modelsPath:    modelsPath,
-		usersPath:     usersPath,
-		engineURL:     engineURL,
-		engineAuthKey: engineAuthKey,
-		igpuURL:       igpuURL,
-		artURL:        artURL,
+		addr:           addr,
+		ollama:         models.NewClient(),
+		engineClient:   engineClient,
+		historyPath:    historyPath,
+		amqpURL:        amqpURL,
+		authOn:         os.Getenv("DASHBOARD_AUTH") == "on",
+		tmpl:           tmpl,
+		kanban:         initKanban(historyDir),
+		redis:          redisClient,
+		plans:          initPlans(historyDir),
+		secrets:        initSecrets(historyDir),
+		users:          initUsers(historyDir),
+		improvements:   initImprovements(historyDir),
+		notes:          initNotes(),
+		settingsPath:   filepath.Join(historyDir, "settings.json"),
+		modelsPath:     modelsPath,
+		usersPath:      usersPath,
+		engineURL:      engineURL,
+		engineAuthKey:  engineAuthKey,
+		igpuURL:        igpuURL,
+		artURL:         artURL,
 		voiceMoshiURL:  voiceMoshiURL,
 		voiceEngineURL: voiceEngineURL,
 		voiceChatURL:   voiceChatURL,
@@ -479,7 +486,7 @@ func New() *Server {
 	// secrets page refreshes it whenever the store changes.
 	s.secrets.onChange = s.refreshRedactor
 	s.refreshRedactor()
-	return s
+	return s, nil
 }
 
 // connectRedis dials the Redis that carries live job output
@@ -592,6 +599,10 @@ func (s *Server) Serve() error {
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	// Shared infra endpoints (pgq-3). Public on the LAN like /healthz:
+	// the block holds secret names, never values, and a node without the
+	// settings file resolves its endpoints from here (internal/infra).
+	mux.HandleFunc("GET /api/infra", s.handleInfra)
 	// Login (mu-9): Discord OAuth code flow, logout, and the nav chip's
 	// /api/me. requireLogin leaves all four open.
 	mux.HandleFunc("GET /auth/login", s.handleAuthLogin)
@@ -706,6 +717,10 @@ func (s *Server) routes() http.Handler {
 	// the body against the model registry, saves and returns it.
 	mux.Handle("GET /api/settings", s.requireOwner(s.handleSettingsGet))
 	mux.Handle("PUT /api/settings", s.requireOwner(s.handleSettingsPut))
+	// Settings sections API (uix-3): GET lists the core sections with their
+	// current values, PUT updates one section's keys.
+	mux.Handle("GET /api/settings/sections", s.requireOwner(s.handleSettingsSectionsGet))
+	mux.Handle("PUT /api/settings/sections/{id}", s.requireOwner(s.handleSettingsSectionPut))
 	// The settings page (pf-2): the plan-flow defaults form, whose Save
 	// posts to PUT /api/settings above.
 	mux.Handle("GET /settings", s.requireOwner(s.handleSettingsPage))

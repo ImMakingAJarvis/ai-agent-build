@@ -123,7 +123,7 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
+		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|db migrate|db status")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	// The store is opened lazily and never created by a subcommand: only
@@ -138,6 +138,12 @@ func main() {
 			die("%v", err)
 		}
 		return s
+	}
+	if cmd == "db" {
+		// The db subcommands talk to PostgreSQL only. They are dispatched
+		// before the file store is opened: a store that will not open must
+		// not hide the command that looks after the database.
+		os.Exit(dbCmd(args))
 	}
 	switch cmd {
 	case "init":

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# test-pg — run the PostgreSQL-backed suites (plan-jobs-db, pgq-6).
+#
+#   scripts/test-pg [extra go test flags or packages...]
+#
+# The jobdb tests need a real server. This makes one available:
+#
+#   1. create the throwaway database jarvis_test (owner jarvis_owner) if it
+#      is missing — the live `jarvis` database is never touched;
+#   2. export JARVIS_TEST_PG_DSN, an owner DSN to it (TLS verify-full
+#      against the Jarvis LAN CA, password from the secrets store — read
+#      into a variable, never passed on a command line);
+#   3. run the suites. Every test that needs a server creates its own
+#      schema and drops it afterwards (internal/jobdb/jobdbtest).
+#
+# JARVIS_TEST_PG_DSN, when already set, is used as-is and step 1 is
+# skipped — that is the way to run the suites against a server this script
+# does not know about (a container, a scratch cluster). Without it the
+# suites skip rather than fail, so `go test ./...` stays green on a box
+# with no PostgreSQL.
+#
+# Env overrides:
+#   JARVIS_TEST_DB     test database name          (default jarvis_test)
+#   JARVIS_PG_HOST     server address              (default 111.1.2.27)
+#   JARVIS_PG_PORT     port                        (default 5432)
+#   JARVIS_PG_CONTAINER container that owns it     (default jarvis-postgres)
+#   JARVIS_CA_FILE     CA cert for verify-full     (default /etc/jarvis/jarvis-ca.crt)
+set -euo pipefail
+
+TEST_DB=${JARVIS_TEST_DB:-jarvis_test}
+PG_HOST=${JARVIS_PG_HOST:-111.1.2.27}
+PG_PORT=${JARVIS_PG_PORT:-5432}
+CONTAINER=${JARVIS_PG_CONTAINER:-jarvis-postgres}
+PG_OWNER=${JARVIS_PG_OWNER_ROLE:-jarvis_owner}
+CA_FILE=${JARVIS_CA_FILE:-/etc/jarvis/jarvis-ca.crt}
+SECRETS_DIR=${JARVIS_SECRETS_DIR:-$HOME/.local/share/jarvis/secrets}
+SECRET_FILE=$SECRETS_DIR/postgres-owner
+
+# Packages that talk to PostgreSQL. Later pgq cards add to this list.
+PKGS=(./internal/jobdb/... ./internal/agentjob/... ./cmd/jarvis-jobs/...)
+
+if [ -n "${JARVIS_TEST_PG_DSN:-}" ]; then
+  echo "test-pg: using JARVIS_TEST_PG_DSN as given (not creating $TEST_DB)"
+else
+  [ -f "$SECRET_FILE" ] || { echo "test-pg: missing secret $SECRET_FILE" >&2; exit 1; }
+  [ -f "$CA_FILE" ] || { echo "test-pg: missing CA $CA_FILE" >&2; exit 1; }
+  command -v docker >/dev/null 2>&1 || { echo "test-pg: docker not found" >&2; exit 1; }
+
+  # 1. the database, created by the postgres superuser over the container's
+  #    socket (peer auth — no password anywhere). Idempotent.
+  docker exec -i -u postgres "$CONTAINER" psql -v ON_ERROR_STOP=1 -q -d postgres <<SQL
+SELECT 'CREATE DATABASE $TEST_DB OWNER $PG_OWNER'
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$TEST_DB')\gexec
+REVOKE ALL ON DATABASE $TEST_DB FROM PUBLIC;
+GRANT CONNECT ON DATABASE $TEST_DB TO $PG_OWNER;
+SQL
+
+  # 2. the DSN. The password is percent-encoded (secrets are alphanumeric
+  #    today, but a rotated one need not be) and only ever lives in a
+  #    variable: it goes to go test through the environment, never argv.
+  enc=$(tr -d '\n' < "$SECRET_FILE" | python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.stdin.read(),safe=""))')
+  JARVIS_TEST_PG_DSN="postgres://${PG_OWNER}:${enc}@${PG_HOST}:${PG_PORT}/${TEST_DB}?sslmode=verify-full&sslrootcert=${CA_FILE}"
+  export JARVIS_TEST_PG_DSN
+  echo "test-pg: test database $TEST_DB on $PG_HOST:$PG_PORT"
+fi
+
+exec go test "${PKGS[@]}" "$@"

@@ -7,12 +7,14 @@ kind: container
 status: active
 compose: [dashboard]
 units: [jarvis-dashboard.service]
-binaries: [cmd/dashboard, scripts/install_dashboard.sh]
+binaries: [cmd/dashboard, scripts/install_dashboard.sh, scripts/jarvis-infra-restart]
 ports: ["8080 (LAN)"]
 health: http://127.0.0.1:8080/healthz
 docs: [docs/dashboard.md, docs/settings-sections.md]
 assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: jarvis-jobs
     why: "reads and edits the agentjob store"
   - to: redis
@@ -109,7 +111,17 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `claude-opus-5-5`) — a bounded `error_wait_minutes` box (5–1440) and
   the `error_queue_enabled` on/off checkbox; Save PUTs `/api/settings`
   and shows "Saved" or the error; an unreadable registry, settings file
-  or users.json renders a banner instead of failing), `/errors` (the error queue: open
+  or users.json renders a banner instead of failing), an **Infrastructure**
+  section (pgq-3: the twelve `infra` fields — host, port, database, user,
+  password *secret name* and TLS for postgres, and host, port, vhost,
+  user, password secret name and TLS for rabbitmq — plus "Takes effect
+  after a restart of", drawn from the embedded specs: every spec whose
+  `depends_on` names `postgres` (resp. `rabbitmq`), with its compose
+  services and units, the same list `scripts/jarvis-infra-restart`
+  prints), and — above the rabbitmq fields — a read-only line naming the
+  endpoint remote/LAN clients connect to (`111.1.2.27:5671, tls on`,
+  JDB t10; the same string `GET /api/infra` answers as
+  `advertised_rabbitmq`), `/errors` (the error queue: open
   reports — fingerprint, source job, first seen, count, fix job + status,
   waiters, deadline — and the last 50 resolved with each waiter's outcome
   resumed / failed / timed out; read-only, from the job store and
@@ -132,15 +144,25 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `/resources` (uix-7: the memory view — one card per machine (label plus
   a green/grey online dot), one bar row per bucket: the label with used /
   total GB (one decimal), then a 28 px rounded bar whose segments are the
-  slices, width = mb / total_mb, coloured by kind — brain `#388bfd`,
-  worker `#3fb950`, job `#d29922`, untracked `#6e7681` until owner colours
-  land — free space `#21262d`; the segment's what text shows inside when
-  it is ≥8% of the bar, queued slices follow the used part as dashed-
-  outline segments clipped at 100%, and a thin white tick marks
-  measured_mb. Hover tooltip: what, owner name, job id + title linked to
-  `/jobs/{id}`, model, MB, since in the viewer's time zone
+  slices, width = mb / total_mb, **coloured by owner** (uix-8): the segment
+  takes the colour of its slice's owner from the response's `owners`
+  legend; the untracked slice and the slices hidden from this viewer as
+  "another user" are grey `#6e7681` — free space `#21262d`; the segment's
+  what text shows inside when it is ≥8% of the bar, queued slices follow
+  the used part as dashed-outline segments clipped at 100%, and a thin
+  white tick marks measured_mb (uix-9: a yellow tick marks a mac node's
+  `wired_limit_mb`, labelled "GPU wired limit", and a machine that is not
+  online renders greyed with "away since <time>" next to its label). Hover
+  tooltip: what, owner name, job id + title linked to `/jobs/{id}`, model,
+  MB, since in the viewer's time zone
   (`toLocaleString()`), "preemptible" when true. Under the bars a compact
   one-line-per-slice list of the same slices for phones and copy/paste.
+  Above the machines sits the **owners legend** (uix-8): one clickable
+  coloured dot + name per entry of `owners`; clicking a name toggles an
+  owner filter that dims every other owner's segments and list rows to 25%
+  opacity, kept in `location.hash` as `#owner=<id>` (so it survives a
+  reload and the 5 s refresh; the grey "another user"/untracked slices
+  group under the id `another`).
   `stream_active` shows a "A game is streaming — the GPU is held" banner;
   `errors[]` one muted line at the top. Under the GPU bar a 40 px
   sparkline of the last hour's measured VRAM (uix-10): an inline SVG
@@ -219,10 +241,16 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   grouped by effective driver),
   `/api/resources` (uix-6: the machines → buckets → slices memory view.
   Every logged-in user may read it — it is registered inside `requireLogin`,
-  not behind `requireOwner`. `GET` returns `{machines, stream_active, at,
-  errors?}`: one `homeai` machine plus every `remote:<host>` node, each with
+  not behind `requireOwner`. `GET` returns `{machines, owners,
+  stream_active, at, errors?}`: one `homeai` machine plus every
+  `remote:<host>` node, each with
   buckets (the 4090 `vram` pool, one `unified` System RAM bucket covering the
-  cpu and igpu devices together, and a `ram` bucket per remote node) and, per
+  cpu and igpu devices together — uix-9: each `remote:<host>` node machine
+  instead carries one `unified` "Unified memory" bucket: total = the node's
+  `ram_total_mb`, `measured_mb` = its self-reported usage
+  (`ram_total_mb − ram_free_mb`, when free > 0), and its slices are the
+  leases on that device, drawn against `ram_mb` or `vram_mb` when `ram_mb`
+  is 0) and, per
   bucket, its slices (the `brain`, `worker` `<cap>@<device>/<service>` leases,
   `job` holders, and — on the GPU only — a grey `untracked` "Not in the
   ledger" slice when the nvidia exporter's used MB exceeds the leased sum by
@@ -234,7 +262,17 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   used VRAM), the **engine** probe (the loaded brain model, naming the brain
   slice), the **agent job store** (the one running local round, attributing
   the brain slice's job and owner), and the **users** store (`s.usersPath`,
-  resolving each lease owner to a display name).),
+  resolving each lease owner to a display name). A machine's `online`
+  means the device is present and its `last_report` landed within the last
+  3 minutes (resourced's `ExpireRemotes` window, uix-9); an offline machine
+  carries `last_report` so the page can grey it out with "away since
+  <time>", and `node_state` is the node's own state string. The mac node
+  fields (uix-9 — decoded from the raw `/state` body into a local
+  `macNode` struct, `internal/resources` unchanged; mac-9 asks for nodes
+  on this page): `wired_limit_mb`, `slots_total`/`slots_used` ride the
+  remote bucket — the slot counts fold into its label as "… · slots
+  used/total" and the wired limit draws as a yellow "GPU wired limit"
+  tick on the bar.),
   `/api/resources/history?device=gpu` (uix-10: the last hour of measured
   GPU memory for the `/resources` sparkline. Range-queries **Prometheus**
   (`PROMETHEUS_URL`, default `http://prometheus:9090`) at
@@ -286,6 +324,18 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   the stored token and probes `https://discord.com/api/v10/users/@me`
   with it, answering `{online, username, reason}` — never the token),
   `/api/photo/*`, `/api/map`, `/api/map/health`, `/api/map/spec/{id}`,
+  `/api/infra` (pgq-3, the shared `infra` block from `settings.json` —
+  the postgres and rabbitmq endpoints. **Public on the LAN like
+  `/healthz`**, which is safe because the block carries secret *names*
+  and connection facts, never a value: `settings.Endpoint` has no field
+  a password can land in and nothing here reads the secrets store. Other
+  nodes resolve their endpoints from it — `internal/infra` step 3. The
+  answer also carries `advertised_rabbitmq` (JDB t10): the endpoint
+  **remote/LAN** clients are told to use, rendered by
+  `settings.AdvertisedRabbitMQ()` — `111.1.2.27:5671, tls on`, the AMQPS
+  listener on the LAN address. It is a deployment fact, not a stored
+  setting, so no `settings.json` edit can move it, and it changes nothing
+  about what this box dials),
   `/api/board-outbox` (read-only view of the board outbox
   directory `internal/boardoutbox` reads — depth plus the pending and
   dead-lettered Plane writes; it joins the same Dead Letters section,
@@ -309,7 +359,11 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   plan-flow defaults `<dataDir>/settings.json` — the `internal/settings`
   package defaults when the file is missing; `PUT` validates the body
   against the model registry, saves and returns the saved document, 400
-  with the validation error otherwise. Keys the PUT body omits keep their
+  with the validation error otherwise). `/api/settings/sections` (uix-3:
+  `GET` lists the core settings sections with their current values, the
+  group headings, and the model dropdown options; `PUT
+  /api/settings/sections/{id}` updates one section's keys, validating
+  and merging only that section's keys into the settings file). Keys the PUT body omits keep their
   stored value (it decodes onto the stored settings), so a partial form
   never resets the fields it does not send). The plan upload (pf-5) reads
   these defaults: `default_planner` (empty → the settings default) is the
@@ -458,6 +512,15 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/api/queue/plan | head -c 300
     curl -s http://111.1.2.27:8080/api/cloud-workers
     curl -s http://111.1.2.27:8080/api/map | head -c 200
+    # the shared infra endpoints (pgq-3) — secret NAMES only, no values;
+    # and the Infrastructure section is on the settings page
+    curl -s http://111.1.2.27:8080/api/infra
+    curl -s http://111.1.2.27:8080/settings | grep -c 'Infrastructure'
+    # the endpoint remote/LAN clients are told to use (JDB t10): the API
+    # answers it and the settings page shows the same string
+    curl -s http://111.1.2.27:8080/api/infra | grep -o '"advertised_rabbitmq":"[^"]*"'
+    curl -s http://111.1.2.27:8080/settings | grep -o 'connect to <b>[^<]*</b>'
+    scripts/jarvis-infra-restart rabbitmq   # the same list, from the CLI
     # the notes pages, and that a section anchor exists in the rendered file
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
     # the Errors page (eq-4): 200, "Open (N)" heading, nav link present
@@ -521,6 +584,15 @@ binary on a spare port with the switch on and a fake Discord (the
 
 ## Failure modes
 
+- **No broker named = the dashboard does not start** (JDB t6). The
+  broker URL comes from `queue.ResolveURL()` — `$RABBITMQ_URL`, else the
+  shared settings' RabbitMQ endpoint. The old hard-coded
+  `amqp://jarvis:jarvis-local@localhost:5672` fallback is gone, so a
+  stack that names neither source fails at startup with the resolver's
+  own message on stderr and exit 1, rather than serving a queue tile and
+  a kshadow tile pointed at a broker nobody configured. Compose sets
+  `RABBITMQ_URL` inline for this service, so the deployed dashboard is
+  unaffected.
 - **The login switch without the OAuth secrets is a setup page, not an
   illusion.** `DASHBOARD_AUTH=on` with `discord-oauth-client-id` /
   `-secret` missing from the secrets store: gated pages answer a 503

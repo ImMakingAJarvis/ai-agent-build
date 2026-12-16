@@ -11,6 +11,8 @@ ports: ["9110 API (loopd.listen, default :9110; the LOOPD_ADDR env still overrid
 health: http://loopd:9110/healthz
 assumes: [brain.slots, brain.chat_slot]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: memory
     why: "the memory_search tool POSTs /search (MEMORY_URL, default http://jarvis-memory:8101)"
   - to: rabbitmq
