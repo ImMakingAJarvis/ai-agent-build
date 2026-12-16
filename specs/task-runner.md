@@ -10,6 +10,8 @@ binaries: [cmd/task-runner]
 ports: ["— (no listener)"]
 docs: [docs/plane-to-queue.md, docs/work-board/PLAN.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: rabbitmq
     why: "consumes jobs.gpu, jobs.cpu, jobs.igpu; submits cap.* for capability cards"
   - to: plane
@@ -20,6 +22,8 @@ depends_on:
     why: "pushes the epic branch; opens its draft PR and marks it ready (gh + ghapp-token)"
   - to: jarvis-worktree
     why: "epic/task trees are its worktrees: cut from the bare mirror in /var/lib/jarvis/repos, kept under /var/lib/jarvis/trees/<slug> (J4)"
+  - to: postgres
+    why: "persists card and task state to the shared Postgres DB"
 ---
 
 ## Purpose

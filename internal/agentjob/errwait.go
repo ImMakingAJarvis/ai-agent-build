@@ -28,24 +28,20 @@ func (s *Store) ParkWaiting(id, reason string, until time.Time, note string) err
 	if until.IsZero() || !until.After(time.Now()) {
 		return fmt.Errorf("agentjob: job %s needs a future wait deadline (every waiting job has one)", id)
 	}
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	switch j.Status {
-	case Done, Skipped, Waiting:
-		return fmt.Errorf("agentjob: job %s is %s, cannot park it", id, j.Status)
-	}
-	j.WaitOn = []string{reason}
-	j.WaitUntil = &until
-	if err := writeJSON(s.JobDir(id)+"/job.json", j.Spec); err != nil {
-		return err
-	}
-	j.Status = Waiting
-	j.WaitReason = reason
-	j.WaitingSince = time.Now().UTC().Format(time.RFC3339)
-	j.WaitNote = note
-	return s.setState(id, j.State)
+	_, err := s.update(id, Event{Kind: EventWaiting, Detail: map[string]any{"reason": reason}}, func(j *Job) error {
+		switch j.Status {
+		case Done, Skipped, Waiting:
+			return fmt.Errorf("agentjob: job %s is %s, cannot park it", id, j.Status)
+		}
+		j.WaitOn = []string{reason}
+		j.WaitUntil = &until
+		j.Status = Waiting
+		j.WaitReason = reason
+		j.WaitingSince = time.Now().UTC().Format(time.RFC3339)
+		j.WaitNote = note
+		return nil
+	})
+	return err
 }
 
 // RepointWaiting moves a job waiting on reason from to reason to, with a
@@ -56,36 +52,37 @@ func (s *Store) RepointWaiting(id, from, to string, until time.Time, note string
 	if until.IsZero() || !until.After(time.Now()) {
 		return fmt.Errorf("agentjob: job %s needs a future wait deadline", id)
 	}
-	j, err := s.Get(id)
-	if err != nil {
-		return err
-	}
-	if j.Status != Waiting || j.WaitReason != from {
-		return fmt.Errorf("agentjob: job %s is not waiting on %s", id, from)
-	}
-	j.WaitOn = []string{to}
-	j.WaitUntil = &until
-	if err := writeJSON(s.JobDir(id)+"/job.json", j.Spec); err != nil {
-		return err
-	}
-	j.WaitReason = to
-	j.WaitNote = note
-	return s.setState(id, j.State)
+	_, err := s.update(id, Event{Kind: EventWaiting,
+		Detail: map[string]any{"reason": to, "from": from}}, func(j *Job) error {
+		if j.Status != Waiting || j.WaitReason != from {
+			return fmt.Errorf("agentjob: job %s is not waiting on %s", id, from)
+		}
+		j.WaitOn = []string{to}
+		j.WaitUntil = &until
+		j.WaitReason = to
+		j.WaitNote = note
+		return nil
+	})
+	return err
 }
 
 // Unpark returns a waiting job to ready without needing its WaitOn
 // results (the error queue's wake: the fix is in, retry). A job that is
 // not waiting is left alone and Unpark reports false.
 func (s *Store) Unpark(id string) (bool, error) {
-	j, err := s.Get(id)
+	wasWaiting := false
+	_, err := s.update(id, Event{Kind: EventUnparked}, func(j *Job) error {
+		if j.Status != Waiting {
+			return ErrNoChange
+		}
+		wasWaiting = true
+		j.Status = Ready
+		j.WaitReason = ""
+		j.Error = ""
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
-	if j.Status != Waiting {
-		return false, nil
-	}
-	j.Status = Ready
-	j.WaitReason = ""
-	j.Error = ""
-	return true, s.setState(id, j.State)
+	return wasWaiting, nil
 }

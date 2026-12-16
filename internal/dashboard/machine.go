@@ -83,6 +83,11 @@ type machineLease struct {
 	Capability string    `json:"capability,omitempty"`
 	VRAMMB     int64     `json:"vram_mb"`
 	Since      time.Time `json:"since"`
+	// QueuedAt is non-zero for a FIFO waiter (resourced /state "queued",
+	// not yet granted): a gpu worker stuck "waiting for a grant" is the
+	// visible trace of a lease stall — the queue depths alone show 0.
+	QueuedAt  time.Time `json:"queued_at,omitempty"`
+	QueuedFor string    `json:"queued_for,omitempty"` // "17h3m" — how long it has waited
 }
 
 // machineHost is the host machine's own stats — RAM, load average and the
@@ -173,9 +178,13 @@ type MachineState struct {
 	Waiting   []machineWaiting      `json:"waiting,omitempty"`
 }
 
-// probeTimeout bounds one machine probe: the section refreshes every 5 s, so
-// a dead endpoint must not hold the rest of the panel up.
-const probeTimeout = 2 * time.Second
+// probeTimeout bounds one machine probe. It was 2 s, but under host load 5-8
+// (the 2026-12-13/14 swap-failure postmortem) a healthy-but-busy /health could
+// not answer inside 2 s and the panel briefly read the engine as down. 5 s gives
+// a loaded endpoint time to answer while still bounding a dead one (the section
+// refreshes every 5 s and all probes run in parallel, so a dead endpoint holds
+// at most one refresh, not the whole panel).
+const probeTimeout = 5 * time.Second
 
 // DivGB renders a megabyte count as gigabytes with one decimal (the VRAM
 // card).
@@ -662,6 +671,13 @@ func (s *Server) probeResourced() *resourcedProbe {
 			VRAMMB     int64     `json:"vram_mb"`
 			Since      time.Time `json:"since"`
 		} `json:"leases"`
+		Queued []struct {
+			Holder     string    `json:"holder"`
+			Capability string    `json:"capability"`
+			Device     string    `json:"device"`
+			VRAMMB     int64     `json:"vram_mb"`
+			QueuedAt   time.Time `json:"queued_at"`
+		} `json:"queued"`
 		Window struct {
 			Open      bool           `json:"open"`
 			For       []string       `json:"for"`
@@ -695,6 +711,26 @@ func (s *Server) probeResourced() *resourcedProbe {
 			Holder: l.Holder, Capability: l.Capability, VRAMMB: l.VRAMMB,
 			Since: l.Since,
 		})
+	}
+	// The FIFO waiters (resourced /state "queued") ride the same card,
+	// after each device's granted leases: a worker queued for a grant it
+	// may never get (the brain holds the GPU, no window path for its cap)
+	// is otherwise invisible — the queue depths read 0 while it waits.
+	for _, q := range out.Queued {
+		d, ok := byDev[q.Device]
+		if !ok {
+			d = &machineDeviceLeases{Device: q.Device}
+			byDev[q.Device] = d
+			order = append(order, q.Device)
+		}
+		ql := machineLease{
+			Holder: q.Holder, Capability: q.Capability, VRAMMB: q.VRAMMB,
+			QueuedAt: q.QueuedAt,
+		}
+		if !q.QueuedAt.IsZero() {
+			ql.QueuedFor = shortDur(time.Since(q.QueuedAt))
+		}
+		d.Leases = append(d.Leases, ql)
 	}
 	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
 	for _, d := range order {

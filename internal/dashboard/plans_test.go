@@ -104,7 +104,7 @@ func TestPlanUploadCreatesFileAndJob(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
 	}
-	var resp planResult
+	var resp planUploadResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("response: %v (%s)", err, w.Body.String())
 	}
@@ -239,7 +239,7 @@ func TestPlanUploadUsesDefaultPlanner(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
 	}
-	var resp planResult
+	var resp planUploadResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestPlanUploadPlannerFallback(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
 	}
-	var resp planResult
+	var resp planUploadResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestPlanUploadOptions(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
 	}
-	var resp planResult
+	var resp planUploadResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
@@ -344,16 +344,120 @@ func TestPlanUploadRejections(t *testing.T) {
 		t.Fatalf("negative priority: status = %d", w.Code)
 	}
 
-	// Oversized file: no job, no file left behind.
-	old := maxPlanBytes
-	maxPlanBytes = 10
-	defer func() { maxPlanBytes = old }()
-	if w := uploadPlan(t, s, "big.md", "0123456789ABCDEF", "", "", ""); w.Code != http.StatusRequestEntityTooLarge {
+	// Oversized file (past the 20 MB cap): rejected with the cap's
+	// message, no job and no file left behind.
+	big := strings.Repeat("x", int(maxPlanBytes)+1)
+	if w := uploadPlan(t, s, "big.md", big, "", "", ""); w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized: status = %d, body %s", w.Code, w.Body.String())
+	} else if !strings.Contains(w.Body.String(), "plan file exceeds the 20 MB limit") {
+		t.Fatalf("oversized body = %q", w.Body.String())
 	}
 	entries, _ := os.ReadDir(filepath.Join(agentjob.DataDir(), "plans"))
 	if len(entries) != 0 {
 		t.Fatalf("plans dir left %d entries after 413", len(entries))
+	}
+}
+
+// TestUploadPlanHandlerOK pins the extraction: a small plan uploaded
+// through the HTTP handler still produces the same file, the same jobs on
+// the store and the same two events as before uploadPlan was split out of
+// handlePlanUpload.
+func TestUploadPlanHandlerOK(t *testing.T) {
+	s, bus := newPlanServer(t)
+
+	w := uploadPlan(t, s, "extract check.md", "# extracted\n- step one\n", "Extract Check", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	var resp planUploadResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !planIDRe.MatchString(resp.ID) {
+		t.Fatalf("plan id = %q", resp.ID)
+	}
+	if resp.Title != "Extract Check" || resp.File != "extract-check.md" {
+		t.Fatalf("title/file = %q/%q", resp.Title, resp.File)
+	}
+	if resp.Size != int64(len("# extracted\n- step one\n")) {
+		t.Fatalf("size = %d", resp.Size)
+	}
+
+	// The same file on disk: <dataDir>/plans/<id>/<sanitized name>.
+	wantPath := filepath.Join(agentjob.DataDir(), "plans", resp.ID, "extract-check.md")
+	if resp.Path != wantPath {
+		t.Fatalf("path = %q, want %q", resp.Path, wantPath)
+	}
+	got, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "# extracted\n- step one\n" {
+		t.Fatalf("file content = %q", got)
+	}
+
+	// The same jobs: the plan job ready and stamped with the uploader,
+	// the epic record parked, held and tagged.
+	st, err := s.openAgentJobStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := st.Get(resp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Title != "Plan: Extract Check" || j.Status != agentjob.Ready {
+		t.Fatalf("plan job = %+v", j)
+	}
+	if j.Owner == "" {
+		t.Error("plan job has no uploader stamp")
+	}
+	epic, err := st.Get(resp.EpicID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if epic.Status != agentjob.Parked || !epic.Held || !slices.Contains(epic.Tags, agentjob.TagEpicRecord) {
+		t.Fatalf("epic record = %+v", epic)
+	}
+
+	// The same two events on the bus: the epic record's task.submitted
+	// and the plan job on the plan queue.
+	if len(bus.epics) != 1 || bus.epics[0].JobID != resp.EpicID {
+		t.Fatalf("epic events = %+v", bus.epics)
+	}
+	if len(bus.plans) != 1 || bus.plans[0].ID != resp.ID {
+		t.Fatalf("plan messages = %+v", bus.plans)
+	}
+}
+
+// TestUploadPlanCapIsMaxPlanBytes pins the cap the upload shares:
+// maxPlanBytes (20 MB) is its single source, checked once inside
+// uploadPlan. A ~70 KB plan — the size the MCP plan_upload tool will
+// refuse on its own (docs/work-board/jobs-mcp-plan.md, jmc-6 corrected:
+// the tool's 60 KB limit is not the endpoint's file cap) — is well under
+// it and uploads through the handler; an over-cap body is rejected by
+// the extracted method with the handler's existing message.
+func TestUploadPlanCapIsMaxPlanBytes(t *testing.T) {
+	s, _ := newPlanServer(t)
+
+	// ~70 KB through the handler: under the cap, uploads fine.
+	w := uploadPlan(t, s, "seventy.md", strings.Repeat("x", 70*1024), "", "", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("70 KB upload: status = %d, body %s", w.Code, w.Body.String())
+	}
+
+	// Over the cap: the method reports the same 413 text the handler prints.
+	_, err := s.uploadPlan(context.Background(), "", "big.md",
+		[]byte(strings.Repeat("x", int(maxPlanBytes)+1)), "T", agentjob.ClassBuild, planDefaultPriority)
+	var pe *planUploadError
+	if !errors.As(err, &pe) {
+		t.Fatalf("over-cap upload: err = %v", err)
+	}
+	if pe.Status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", pe.Status)
+	}
+	if pe.Msg != "plan file exceeds the 20 MB limit" {
+		t.Fatalf("message = %q", pe.Msg)
 	}
 }
 

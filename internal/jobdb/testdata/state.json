@@ -1,0 +1,12 @@
+{
+  "status": "done",
+  "ran_with": "local",
+  "model": "jarvis-brain",
+  "round": "1795601655-17",
+  "claimed_at": "2026-11-25T10:14:15Z",
+  "started_at": "2026-11-25T10:14:15Z",
+  "finished_at": "2026-11-25T10:15:29Z",
+  "duration": "1m15s",
+  "summary": "…\n\n**Job: bench-1795601039-244899-docs (bench docs, S1)** — done\n- Added a `## API` section to `/tmp/bench-ws.eAiIeY/docs/README.md` with one line each, function names in backticks: `Reverse` (reverses runes), `WordCount` (whitespace-separated word count), `Truncate` (cuts to at most n runes, appending \"...\" when cut).\n- Sanity check: `go build ./...` in `docs/` exits 0.\n- `jarvis-jobs finish bench-1795601039-244899-docs 0` — recorded done.\n- Bench job in /tmp, so no PR/Discord flow; conversation note appended to `notes/conversations/agent-2026-11-25.md` (not committed, per the notes rule).",
+  "kwh": 0.006392479589874515
+}

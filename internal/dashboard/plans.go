@@ -56,11 +56,14 @@ const (
 	// description, so an uncapped 20 MB upload would not fit any model's
 	// context. The file on disk is never truncated.
 	planMaxTextBytes = 64 << 10
-)
 
-// maxPlanBytes caps the size of a single plan file (20 MB). It is a var so
-// tests can shrink it.
-var maxPlanBytes int64 = 20 << 20
+	// maxPlanBytes caps the size of a single plan file (20 MB). It is the
+	// single source of the upload size cap: the HTTP handler reads the
+	// multipart file with it applied, and uploadPlan — the one place a
+	// plan gets stored, reused by the MCP plan_upload tool — checks the
+	// body against it, so the cap exists once.
+	maxPlanBytes int64 = 20 << 20
+)
 
 // planIDRe matches the job IDs this package creates (plan-<slug>-<unix
 // seconds>), so the list endpoints only report plans this dashboard made.
@@ -82,20 +85,8 @@ func initPlans(dataDir string) *plansState {
 	return &plansState{dir: filepath.Join(dataDir, "plans")}
 }
 
-// plansDir is the plans directory uploadPlan writes into. It is empty on a
-// Server built by hand (no plan state) — an upload then fails loudly rather
-// than writing next to the job store.
-func (s *Server) plansDir() string {
-	if s.plans == nil {
-		return ""
-	}
-	return s.plans.dir
-}
-
-// planResult is what an upload produced: the body of POST /api/plans and
-// the answer of uploadPlan, which the MCP plan_upload tool renders as one
-// line (card jmc-6).
-type planResult struct {
+// planUploadResponse is the body of POST /api/plans.
+type planUploadResponse struct {
 	ID        string `json:"id"`
 	Title     string `json:"title"`
 	File      string `json:"file"`
@@ -168,17 +159,17 @@ type planInfo struct {
 	JobStatus  string `json:"job_status"`
 }
 
-// handlePlanUpload stores the uploaded plan file and enqueues a ready plan
-// job for the worker. Multipart form fields:
+// handlePlanUpload parses the multipart form of POST /api/plans and
+// delegates the upload to Server.uploadPlan, mapping its errors to the
+// same statuses and text as before the extraction. Multipart form fields:
 //
 //	file     the plan file (required)
 //	title    plan name (default: the file name)
 //	class    fix, build or background (default build)
 //	priority priority within the class (default 10)
 //
-// It is the HTTP skin over uploadPlan: the form parsing, the field defaults
-// and the status codes. The MCP tool (plan_upload, card jmc-6) calls
-// uploadPlan directly with the same arguments.
+// The plan file and the job share one ID: <dataDir>/plans/<id>/<file> and
+// the agent job <id>. The response is the created plan and its job.
 func (ps *plansState) handlePlanUpload(s *Server, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -214,6 +205,12 @@ func (ps *plansState) handlePlanUpload(s *Server, w http.ResponseWriter, r *http
 	if class == "" {
 		class = agentjob.ClassBuild
 	}
+	switch class {
+	case agentjob.ClassFix, agentjob.ClassBuild, agentjob.ClassBackground:
+	default:
+		http.Error(w, "class must be fix, build or background", http.StatusBadRequest)
+		return
+	}
 
 	priority := planDefaultPriority
 	if p := strings.TrimSpace(r.FormValue("priority")); p != "" {
@@ -225,85 +222,83 @@ func (ps *plansState) handlePlanUpload(s *Server, w http.ResponseWriter, r *http
 		priority = n
 	}
 
-	// Read the file with one byte of slack so an oversized upload is
-	// refused here rather than buffered whole.
+	// Read the file with the cap applied, so an oversized upload costs at
+	// most maxPlanBytes+1 bytes of memory; uploadPlan rejects it there.
 	body, err := io.ReadAll(io.LimitReader(file, maxPlanBytes+1))
 	if err != nil {
-		http.Error(w, "read plan file: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if int64(len(body)) > maxPlanBytes {
-		http.Error(w, fmt.Sprintf("plan file exceeds the %d MB limit", maxPlanBytes>>20), http.StatusRequestEntityTooLarge)
+		http.Error(w, "store plan: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	res, err := s.uploadPlan(r.Context(), s.viewer(r).ID, name, body, title, class, priority)
+	res, err := s.uploadPlan(r.Context(), s.viewer(r).ID, header.Filename, body, title, class, priority)
 	if err != nil {
-		http.Error(w, err.Error(), planStatus(err))
+		var pe *planUploadError
+		if errors.As(err, &pe) {
+			http.Error(w, pe.Msg, pe.Status)
+			return
+		}
+		http.Error(w, "store plan: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	respondJSON(w, res)
+	respondJSON(w, planUploadResponse{
+		ID:         res.ID,
+		Title:      res.Title,
+		File:       res.File,
+		Path:       res.Path,
+		Size:       res.Size,
+		JobID:      res.JobID,
+		JobStatus:  res.JobStatus,
+		EpicID:     res.EpicID,
+		EpicStatus: res.EpicStatus,
+		Planner:    res.Planner,
+	})
 }
 
-// planStatus maps an upload failure onto the status code it would have
-// answered with when the upload was an HTTP handler. Errors that carry no
-// status (the store, the settings, the encoder) are a server error.
-func planStatus(err error) int {
-	var pe *planError
-	if errors.As(err, &pe) {
-		return pe.status
-	}
-	return http.StatusInternalServerError
+// planResult is what a completed plan upload produced: the stored file and
+// the jobs filed with the store and the board.
+type planResult struct {
+	ID         string // the plan job's id; the plan dir is plans/<ID>/
+	Title      string
+	File       string // the sanitized on-disk file name
+	Path       string
+	Size       int64
+	JobID      string
+	JobStatus  string
+	EpicID     string
+	EpicStatus string
+	Planner    string
 }
 
-// planError is an upload failure that knows the status code its HTTP caller
-// should answer with. The MCP tool ignores the status and reads Error().
-type planError struct {
-	status int
-	msg    string
+// planUploadError is an uploadPlan failure that carries the HTTP status
+// and body text it maps to, so the handler answers exactly as it did
+// before the extraction and future callers (the MCP plan_upload tool)
+// reuse the same messages.
+type planUploadError struct {
+	Status int
+	Msg    string
 }
 
-func (e *planError) Error() string { return e.msg }
+func (e *planUploadError) Error() string { return e.Msg }
 
-// planErrf builds a planError with a formatted message.
-func planErrf(status int, format string, args ...any) *planError {
-	return &planError{status: status, msg: fmt.Sprintf(format, args...)}
-}
-
-// uploadPlan stores a plan file under <dataDir>/plans/<plan-id>/ and files
-// it on the board: the epic record (held, never run) and the plan job the
-// worker's plan handler runs, plus the two events that mirror them to Plane
-// (pf-5, docs/plane-to-queue.md). It is the whole upload, called by the
-// HTTP handler and by the MCP plan_upload tool (jmc-6), so the two front
-// doors cannot drift: one store layout, one pair of job ids, one set of
-// board events.
+// uploadPlan stores the plan file, files the epic record and the plan job
+// on the store, and publishes the upload's two events. It is the whole of
+// a plan upload: handlePlanUpload parses the multipart form and calls it,
+// and the MCP plan_upload tool calls it the same way.
 //
-// owner is stamped on both jobs (mu-9: whose plan it is). filename is the
-// on-disk name the caller wants (already sanitized by the handler; it is
-// sanitized again here, which is a no-op). body is the whole plan file —
-// the 20 MB file cap and the 64 KB text cap are both enforced inside.
+// filename is the upload's original file name (any directory part is
+// dropped); body is the complete plan file, checked against maxPlanBytes;
+// title, class and priority are the upload's resolved options; owner is
+// the uploader's id, stamped on both jobs. Every failure is a
+// *planUploadError carrying the status and text the dashboard reports.
 func (s *Server) uploadPlan(ctx context.Context, owner, filename string, body []byte, title, class string, priority int) (planResult, error) {
-	var res planResult
-
-	name := sanitizePlanName(filename)
+	baseName := filepath.Base(filepath.Clean("/" + filename))
+	name := sanitizePlanName(baseName)
 	if name == "" {
-		return res, planErrf(http.StatusBadRequest, "file name is not usable")
+		return planResult{}, &planUploadError{http.StatusBadRequest, "file name is not usable"}
 	}
 	if int64(len(body)) > maxPlanBytes {
-		return res, planErrf(http.StatusRequestEntityTooLarge, "plan file exceeds the %d MB limit", maxPlanBytes>>20)
-	}
-	if title == "" {
-		title = name
-	}
-	switch class {
-	case "":
-		class = agentjob.ClassBuild
-	case agentjob.ClassFix, agentjob.ClassBuild, agentjob.ClassBackground:
-	default:
-		return res, planErrf(http.StatusBadRequest, "class must be fix, build or background")
-	}
-	if priority < 0 {
-		return res, planErrf(http.StatusBadRequest, "priority must be a non-negative number")
+		return planResult{}, &planUploadError{http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("plan file exceeds the %d MB limit", maxPlanBytes>>20)}
 	}
 
 	// The plan job and its epic record share the upload's stamp, so the
@@ -314,29 +309,24 @@ func (s *Server) uploadPlan(ctx context.Context, owner, filename string, body []
 
 	st, err := s.openAgentJobStore()
 	if err != nil {
-		return res, planErrf(http.StatusServiceUnavailable, "job store unavailable")
+		return planResult{}, &planUploadError{http.StatusServiceUnavailable, "job store unavailable"}
 	}
 	for _, id := range []string{planID, epicID} {
 		if _, err := st.Get(id); err == nil {
 			// Same file name uploaded within the same second.
-			return res, planErrf(http.StatusConflict, "a plan with this name was just uploaded; wait a second and retry")
+			return planResult{}, &planUploadError{http.StatusConflict, "a plan with this name was just uploaded; wait a second and retry"}
 		}
 	}
 
-	dir := s.plansDir()
-	if dir == "" {
-		return res, planErrf(http.StatusInternalServerError, "plan store is not configured")
-	}
-	planDir := filepath.Join(dir, planID)
+	planDir := filepath.Join(s.plans.dir, planID)
 	if err := os.MkdirAll(planDir, 0o755); err != nil {
-		return res, planErrf(http.StatusInternalServerError, "store plan: %v", err)
+		return planResult{}, &planUploadError{http.StatusInternalServerError, "store plan: " + err.Error()}
 	}
 	path := filepath.Join(planDir, name)
-	if err := os.WriteFile(path, body, 0o644); err != nil {
+	if err := os.WriteFile(path, body, 0o666); err != nil {
 		os.RemoveAll(planDir)
-		return res, planErrf(http.StatusInternalServerError, "store plan: %v", err)
+		return planResult{}, &planUploadError{http.StatusInternalServerError, "store plan: " + err.Error()}
 	}
-	n := int64(len(body))
 
 	// The plan's own text: the epic record's body, the plan job's epic
 	// description (what the planner reads) and the mirrored epic item's
@@ -344,7 +334,7 @@ func (s *Server) uploadPlan(ctx context.Context, owner, filename string, body []
 	planTextBody, err := readPlanText(path)
 	if err != nil {
 		os.RemoveAll(planDir)
-		return res, planErrf(http.StatusInternalServerError, "read plan: %v", err)
+		return planResult{}, &planUploadError{http.StatusInternalServerError, "read plan: " + err.Error()}
 	}
 
 	// The planner and the effort are the owner's plan-flow defaults
@@ -352,7 +342,7 @@ func (s *Server) uploadPlan(ctx context.Context, owner, filename string, body []
 	cfg, err := settings.Load(s.settingsPath)
 	if err != nil {
 		os.RemoveAll(planDir)
-		return res, planErrf(http.StatusInternalServerError, "plan-flow settings unavailable: %v", err)
+		return planResult{}, &planUploadError{http.StatusInternalServerError, "plan-flow settings unavailable: " + err.Error()}
 	}
 	planner, effort := cfg.DefaultPlanner, cfg.PlannerEffort
 	if planner == "" {
@@ -377,16 +367,16 @@ func (s *Server) uploadPlan(ctx context.Context, owner, filename string, body []
 	})
 	if err != nil {
 		os.RemoveAll(planDir)
-		return res, planErrf(http.StatusInternalServerError, "ingest epic record: %v", err)
+		return planResult{}, &planUploadError{http.StatusInternalServerError, "ingest epic record: " + err.Error()}
 	}
 	if !added {
 		// Lost a race with the pre-check above.
 		os.RemoveAll(planDir)
-		return res, planErrf(http.StatusConflict, "a plan with this name was just uploaded; wait a second and retry")
+		return planResult{}, &planUploadError{http.StatusConflict, "a plan with this name was just uploaded; wait a second and retry"}
 	}
 	if err := st.Hold(epicID, "epic record: mirrored to Plane, not run"); err != nil {
 		os.RemoveAll(planDir)
-		return res, planErrf(http.StatusInternalServerError, "hold epic record: %v", err)
+		return planResult{}, &planUploadError{http.StatusInternalServerError, "hold epic record: " + err.Error()}
 	}
 
 	// 2. The plan job: the planning run. Its instructions are the
@@ -394,7 +384,7 @@ func (s *Server) uploadPlan(ctx context.Context, owner, filename string, body []
 	instructions, err := planJobInstructions(planID, epicID, title, planner, effort, planTextBody)
 	if err != nil {
 		os.RemoveAll(planDir)
-		return res, planErrf(http.StatusInternalServerError, "encode plan job: %v", err)
+		return planResult{}, &planUploadError{http.StatusInternalServerError, "encode plan job: " + err.Error()}
 	}
 	added, err = st.Ingest(agentjob.Spec{
 		ID:           planID,
@@ -413,11 +403,11 @@ func (s *Server) uploadPlan(ctx context.Context, owner, filename string, body []
 	})
 	if err != nil {
 		os.RemoveAll(planDir)
-		return res, planErrf(http.StatusInternalServerError, "ingest plan job: %v", err)
+		return planResult{}, &planUploadError{http.StatusInternalServerError, "ingest plan job: " + err.Error()}
 	}
 	if !added {
 		os.RemoveAll(planDir)
-		return res, planErrf(http.StatusConflict, "a plan with this name was just uploaded; wait a second and retry")
+		return planResult{}, &planUploadError{http.StatusConflict, "a plan with this name was just uploaded; wait a second and retry"}
 	}
 
 	// 3. The events. Both jobs are in the store by now, so a publish
@@ -433,13 +423,13 @@ func (s *Server) uploadPlan(ctx context.Context, owner, filename string, body []
 	})
 	if err != nil {
 		parkPlanJob(st, planID, "epic event could not be encoded: "+err.Error())
-		return res, planErrf(http.StatusBadGateway, "encode epic event: %v", err)
+		return planResult{}, &planUploadError{http.StatusBadGateway, "encode epic event: " + err.Error()}
 	}
 	ev := queue.NewLoopEvent(queue.EvTaskSubmitted, epicID)
 	ev.Payload = payload
 	if err := evs.PublishEpic(ctx, ev); err != nil {
 		parkPlanJob(st, planID, "the board mirror failed: "+err.Error())
-		return res, planErrf(http.StatusBadGateway, "file the epic on the board: %v", err)
+		return planResult{}, &planUploadError{http.StatusBadGateway, "file the epic on the board: " + err.Error()}
 	}
 	msg := queue.Message{
 		ID:           planID,
@@ -454,7 +444,7 @@ func (s *Server) uploadPlan(ctx context.Context, owner, filename string, body []
 	}
 	if err := evs.PublishPlan(ctx, msg); err != nil {
 		parkPlanJob(st, planID, "the plan queue refused the job: "+err.Error())
-		return res, planErrf(http.StatusBadGateway, "queue the plan job: %v", err)
+		return planResult{}, &planUploadError{http.StatusBadGateway, "queue the plan job: " + err.Error()}
 	}
 
 	job, _ := st.Get(planID)
@@ -467,7 +457,7 @@ func (s *Server) uploadPlan(ctx context.Context, owner, filename string, body []
 		Title:      title,
 		File:       name,
 		Path:       path,
-		Size:       n,
+		Size:       int64(len(body)),
 		JobID:      planID,
 		JobStatus:  job.Status,
 		EpicID:     epicID,
