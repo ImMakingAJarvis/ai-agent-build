@@ -347,6 +347,7 @@ func (h *botHub) startBotLocked(spec botSpec) {
 		}
 	}()
 	d.OnMessage(daemonHandler(d, h.deps, spec.user))
+	d.OnAnswer(answerFromDiscord(spec.user.ID))
 }
 
 // primary is the bot capability-result notices go through: the default
@@ -359,6 +360,20 @@ func (h *botHub) primary() *chat.Discord {
 	}
 	for _, lb := range h.bots {
 		return lb.d
+	}
+	return nil
+}
+
+// forOwner is the bot that talks to owner, else the primary.
+func (h *botHub) forOwner(owner string) messenger {
+	h.mu.Lock()
+	lb, ok := h.bots[users.Resolve(owner)]
+	h.mu.Unlock()
+	if ok {
+		return lb.d
+	}
+	if d := h.primary(); d != nil {
+		return d
 	}
 	return nil
 }

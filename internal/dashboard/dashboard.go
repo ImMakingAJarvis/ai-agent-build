@@ -736,6 +736,9 @@ func (s *Server) routes() http.Handler {
 	// it. Acting on a job is owner-only.
 	mux.HandleFunc("GET /waiting", s.handleWaitingPage)
 	mux.Handle("POST /api/waiting/resolve", s.requireOwner(s.handleWaitingResolve))
+	// Jobs' questions to their owner; each user sees and answers their own.
+	mux.HandleFunc("GET /api/questions", s.handleQuestions)
+	mux.HandleFunc("POST /api/questions/answer", s.handleQuestionAnswer)
 	// The resources page (uix-7): machine cards with VRAM/RAM bars. The
 	// page fetches /api/resources (uix-6) client-side every 5 s.
 	mux.HandleFunc("GET /resources", s.handleResourcesPage)

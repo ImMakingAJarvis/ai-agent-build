@@ -440,6 +440,8 @@ services:
       # Photo generation for the !photo Discord command.
       ART_URL: http://art:8120
       ART_GALLERY_URL: http://111.1.2.27:8120
+      # Linked from a job's NEEDS-REPLY message.
+      DASHBOARD_URL: http://111.1.2.27:8080
       # While the worker is deep in a job the brain is saturated, so
       # classify/chat LLM calls route to the iGPU helper engine (its own
       # container, its own port). The worker-busy signal is the job

@@ -865,3 +865,8 @@ for, and parked or blocked jobs. `POST /api/waiting/resolve`
 `{action: requeue|park|cancel, jobs: [{id, from}]}` acts on them —
 owner only, JSON body only; a job whose status changed since the page
 loaded is refused (409) and the rest still apply.
+
+Open questions from jobs are listed first on `/waiting`, each with an
+answer box, and every page shows a red bar and a count while one is open.
+`GET /api/questions`, `POST /api/questions/answer` `{id, answer}` (JSON
+only; a member sees and answers only their own).

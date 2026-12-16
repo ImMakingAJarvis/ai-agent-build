@@ -42,6 +42,7 @@
 //	                                  into running without launching a round
 //	                                  (so a script can yield it — the Phase 2
 //	                                  wait/wake gate); refuses any other state
+//	jarvis-jobs ask <id> "question" [--done TEXT]
 //	jarvis-jobs yield <id> --wait-on corr[,corr...] --note TEXT
 //	                   [--in-flight TEXT] [--next TEXT] [--results TEXT]
 //	                   [--gotchas TEXT] [--wait-until 2h|RFC3339]
@@ -262,6 +263,10 @@ func main() {
 	case "drain-node":
 		store := openStore()
 		if err := cmdDrainNode(store, args); err != nil {
+			die("%v", err)
+		}
+	case "ask":
+		if err := cmdAsk(openStore(), args); err != nil {
 			die("%v", err)
 		}
 	case "yield":

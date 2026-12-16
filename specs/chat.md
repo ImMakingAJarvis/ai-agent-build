@@ -224,3 +224,16 @@ container:
   redeploy (`docker compose build chat && docker compose up -d chat`)
   from a compose that sets `ENGINE_URL=http://jarvis-engine:8080` +
   `ENGINE_AUTH_FILE`; `docker restart` keeps the old env.
+
+## Jobs' questions (NEEDS-REPLY)
+
+A round that cannot go on runs `jarvis-jobs ask <id> "question" [--done
+TEXT]`: the job yields (status waiting, up to 14 days) and the question is
+stored in `<data>/questions/<q-id>.json`. This daemon posts it as one DM
+headed `🔴 **NEEDS-REPLY q-…**` — search Discord for `NEEDS-REPLY` to find
+every open one. A Discord reply to it (or the answer box on the
+dashboard's `/waiting` page) goes to the asking job only: never to a
+pending `jarvis-discord ask`, the agent inbox or chat. The message is then
+edited to `ANSWERED` (or `CLOSED` if the job moved on) and the exchange is
+appended to the Discord conversation log. `DASHBOARD_URL` is the link in
+the message. Replies to other bot messages still go to the agent inbox.

@@ -877,3 +877,6 @@ is the only truth there.
   (first install and tests). The stray store is left in place — Nathan
   decides whether to import the six jobs.
 - **Agent lifecycle events (plg-8).** `runnerFor` wraps the error queue reporter with an event publisher: every job that settles (done or failed) publishes an `agent.<job>.<state>` event on the `events` exchange with broker confirmation (5 s timeout). The subject is the job id with `.` replaced by `_` (routing-key segment); `JobID` and `Data` carry the real id, plus `driver`, `model`, `epic`, `branch` and `worktree`. Publish failures log one line to stderr and never fail the job.
+
+- `jarvis-jobs ask <id> "question" [--done TEXT]`: park the running job on
+  a question to its owner (see specs/chat.md, "Jobs' questions").

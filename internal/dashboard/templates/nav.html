@@ -30,6 +30,8 @@
   @media (max-width: 640px) {
     .sitenav a { padding: 10px 12px; font-size: 0.88rem; }
   }
+  .sitenav-badge { background: #f85149; color: #fff; border-radius: 9px; padding: 0 6px; margin-left: 4px; font-weight: 700; font-size: 0.72rem; }
+  .sitenav-reply { display: block; background: #f85149; color: #fff; font-weight: 700; text-align: center; text-decoration: none; padding: 8px 16px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
 </style>
 <nav class="sitenav" aria-label="Dashboard sections">
   <a class="sitenav-brand" href="/">JARVIS</a>
@@ -80,6 +82,24 @@
       var links = nav.querySelectorAll('a[href="/users"], a[href="/settings"], a[href="/secrets"]');
       for (var i = 0; i < links.length; i++) links[i].style.display = 'none';
     }
+  }).catch(function () {});
+  // Jobs waiting for an answer: a badge, a red bar on every page and a
+  // count in the tab title, so a question is not lost in the noise.
+  fetch('/api/questions').then(function (r) { return r.json(); }).then(function (d) {
+    var n = d && d.open ? d.open.length : 0;
+    if (!n) return;
+    var link = document.querySelector('.sitenav a[href="/waiting"]');
+    var badge = document.createElement('span');
+    badge.className = 'sitenav-badge';
+    badge.textContent = n;
+    link.appendChild(badge);
+    document.title = '(' + n + ') ' + document.title;
+    if (location.pathname === '/waiting') return;
+    var bar = document.createElement('a');
+    bar.className = 'sitenav-reply';
+    bar.href = '/waiting';
+    bar.textContent = '🔴 ' + n + (n === 1 ? ' job needs' : ' jobs need') + ' your reply →';
+    document.querySelector('.sitenav').after(bar);
   }).catch(function () {});
 </script>
 {{end}}
