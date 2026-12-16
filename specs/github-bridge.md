@@ -22,16 +22,19 @@ them to the RabbitMQ "events" topic exchange with routing key
 `github.<event_type>`. Downstream consumers filter for what they need:
 `repo-refresh-listener` watches `github.pull_request` with `action=closed`
 and `merged=true` to trigger `jarvis-repo-refresh` when a PR merges into
-main.
+main, once per batch of merges (the listener drains its queue and runs
+one refresh). The 5-minute `jarvis-repo-refresh.timer` stays the deploy
+cadence either way.
 
-**Current state (2026-12-14, imp-20261214-62b510):** the webhook has never
-been registered on the repo — the bridge has been running since 2026-12-12
-with zero deliveries while the 5-minute `jarvis-repo-refresh.timer` is the
-only working refresh path. The app token (`ghapp-token`) gets 403 on the
-hooks API, so registration is a **manual step for a human with repo admin**
-(Nathan). The local path (signed POST → verify → publish → listener →
-refresh) is verified with `scripts/verify_github_bridge.sh`; the GitHub →
-bridge leg is unverified until the hook exists and a delivery lands.
+**Current state (2026-12-14):** the webhook has never been registered on
+the repo. The bridge has been running since 2026-12-12 with zero
+deliveries, and the 5-minute timer is the only working refresh path. The
+app token (`ghapp-token`) gets 403 on the hooks API, so registration is a
+**manual step for a human with repo admin** (Nathan). homeai is also
+LAN-only, so GitHub needs a public route (tunnel) to reach :8103 first.
+The local path (signed POST → verify → publish → listener → refresh) is
+verified with `scripts/verify_github_bridge.sh`; the GitHub → bridge leg
+is unverified until the hook exists and a delivery lands.
 
 The bridge publishes confirmed: every event goes out persistent
 (`delivery_mode: 2`) on a channel in confirm mode, and the handler waits for
