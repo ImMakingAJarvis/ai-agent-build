@@ -817,6 +817,16 @@ is the only truth there.
   `skip <id> "duplicate of <ref>"`; the round brief (bootstrap.sh,
   `stage3-*.txt`) says so.
 - `finish` on a ready job is a no-op; use `skip` or `mark-running` first.
+- `finish` **refuses a job whose round is still live** (its `round.lock`
+  is held): it exits 2 with `a round is live on this job`. `finish` settles
+  a round that ran *outside* `Runner.Run` — the resume path after a reboot,
+  where no runner process is left to record the outcome. A round that is
+  still running settles itself when it ends. Finishing from inside the
+  round settles the job early, fires the error queue on a round that has
+  not ended, and releases the job's worktree out from under the live round
+  (2026-12-15, `plan-jobs-db-plan-part1-1797287312-t61`: the round's own
+  `finish <id> 1` marked it failed, spawned a fix job, and deleted the
+  worktree the round was still standing in).
 - A job left `ready` after a deferred round is re-picked immediately;
   `yield` with a deadline parks it (2026-11-16).
 - A ready job whose dep failed/skipped/vanished was silently stuck: `next`

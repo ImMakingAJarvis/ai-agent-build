@@ -371,14 +371,9 @@ func main() {
 		}
 		fmt.Printf("tagged %s: %s\n", args[0], args[1])
 	case "finish":
-		store := openStore()
-		if len(args) != 2 {
-			die("finish <id> <exit-code>")
+		if err := cmdFinish(openStore(), args); err != nil {
+			die("%v", err)
 		}
-		var code int
-		fmt.Sscan(args[1], &code)
-		j, _ := runner(store).Finish(args[0], code, "")
-		fmt.Printf("==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
 	case "nightly":
 		store := openStore()
 		if err := cmdNightly(store); err != nil {
@@ -987,6 +982,37 @@ func brainSlotPool() brainlease.PoolState {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	return c.Pool(ctx)
+}
+
+// cmdFinish settles a round that ran OUTSIDE Runner.Run — the resume path
+// after a reboot, where no runner process is left to record the outcome.
+//
+//	jarvis-jobs finish <id> <exit-code>     # 0 = done, non-zero = failed
+//
+// A round that is still live holds the job's round lock, and finishing it
+// from inside is refused. Finish would settle the job early, fire the error
+// queue on a round that has not ended, and release the job's worktree out
+// from under the live round — every command the round runs afterwards lands
+// in a deleted directory. The runner settles a live round itself when the
+// round ends, so the refusal costs the caller nothing.
+//
+// 2026-12-15, job plan-jobs-db-plan-part1-1797287312-t61: the round found
+// its dependencies unmerged, its `yield` failed (no --wait-on), and it ran
+// `jarvis-jobs finish <id> 1` on itself. The job went failed, the error
+// queue spawned a fix job for it, and the worktree was deleted while the
+// round was still in it.
+func cmdFinish(store *agentjob.Store, args []string) error {
+	if len(args) != 2 {
+		return fmt.Errorf("usage: finish <id> <exit-code>")
+	}
+	var code int
+	fmt.Sscan(args[1], &code)
+	if store.RoundLocked(args[0]) {
+		return fmt.Errorf("finish %s: a round is live on this job — the runner settles it when the round ends, so do not finish your own job from inside it", args[0])
+	}
+	j, _ := runner(store).Finish(args[0], code, "")
+	fmt.Printf("==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
+	return nil
 }
 
 func runner(store *agentjob.Store) *agentjob.Runner { return runnerFor(store, "", 0, "", "") }
