@@ -167,3 +167,32 @@ func TestLoopdHarnessMissingToken(t *testing.T) {
 		t.Errorf("requests were made without a token: creates = %d, polls = %d", f.creates, f.polls)
 	}
 }
+
+// TestLoopdHarnessAbandonCancelsTask: a round the harness gives up on is
+// cancelled in loopd. Left running it keeps editing the worktree and holds
+// the worker the retry needs (CHF-15, 2026-12-15).
+func TestLoopdHarnessAbandonCancelsTask(t *testing.T) {
+	f := &fakeLoopd{statusFn: func(int) string { return "claimed" }}
+	cancelled := make(chan string, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/tasks/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		cancelled <- r.PathValue("id") + " " + r.Header.Get("Authorization")
+	})
+	mux.Handle("/", f.Handler())
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	h := LoopdHarness{BaseURL: srv.URL, TokenFile: tokenFile(t, "tok\n"),
+		Poll: 10 * time.Millisecond, Timeout: 50 * time.Millisecond}
+	if err := h.Run(context.Background(), t.TempDir(), "x", nil); err == nil {
+		t.Fatal("Run: want a timeout error")
+	}
+	select {
+	case got := <-cancelled:
+		if got != "task-1 Bearer tok" {
+			t.Errorf("cancel = %q, want %q", got, "task-1 Bearer tok")
+		}
+	default:
+		t.Error("the abandoned task was not cancelled")
+	}
+}
