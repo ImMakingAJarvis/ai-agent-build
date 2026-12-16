@@ -27,7 +27,12 @@ Verify probes the spec's `health` URL from the host: `host.docker.internal`
 becomes the docker gateway `172.17.0.1` (services such as resourced listen
 only there), `localhost`/`127.0.0.1` stay on loopback, other hosts are not
 probed. Started by `systemd-run` with a bare PATH, it adds
-`/usr/local/go/bin` when `go` is not on PATH.
+`/usr/local/go/bin` when `go` is not on PATH, and loads `RABBITMQ_PASS`
+from `~/.config/jarvis/rabbitmq-pass.env` (written 0600 by
+`scripts/jarvis-rabbit-env`; specs/rabbitmq.md) when the variable is not
+already set — docker-compose.yml interpolates it with `:?`, and without
+it every image target's build fails (2026-12-15: deploy
+357c56d..dc1b45b).
 
 ## Interfaces
 
