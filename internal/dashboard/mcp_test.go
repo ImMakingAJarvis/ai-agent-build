@@ -150,8 +150,8 @@ func TestMCPBadTokenIs401(t *testing.T) {
 	}
 }
 
-// TestMCPToolsList is the acceptance check: the catalog names the four read
-// tools and nothing else.
+// TestMCPToolsList is the acceptance check: the catalog names the read tools
+// and the write tools (card jmc-6), and nothing else.
 func TestMCPToolsList(t *testing.T) {
 	f := newMCPFixture(t)
 	tok := f.addToken(t, "reader-one", jobops.RoleReader)
@@ -169,13 +169,17 @@ func TestMCPToolsList(t *testing.T) {
 		name, _ := tool["name"].(string)
 		got[name] = true
 	}
-	for _, want := range []string{"queue", "job_show", "job_log", "jobs_recent"} {
+	for _, want := range []string{
+		"queue", "job_show", "job_log", "jobs_recent",
+		"job_add", "job_requeue", "job_skip", "job_hold", "job_release",
+		"job_stop", "job_message", "plan_upload", "board_comment",
+	} {
 		if !got[want] {
 			t.Errorf("tools/list is missing %q (got %v)", want, got)
 		}
 	}
-	if len(got) != 4 {
-		t.Errorf("tools/list has %d tools, want 4: %v", len(got), got)
+	if len(got) != 13 {
+		t.Errorf("tools/list has %d tools, want 13: %v", len(got), got)
 	}
 }
 

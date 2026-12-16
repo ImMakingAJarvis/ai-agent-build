@@ -251,6 +251,15 @@ into memory.
   coordination files (continuation.md/json, results.json, wake.json)
   are read and written only through `Store.WriteFile` / `Store.ReadFile`
   (card pgq-8) — atomically, and never by path from outside the store.
+- job.json also carries `created_by` (card jmc-1/jmc-6): the identity of
+  the caller that queued the job — `jobops.Caller.ID`, e.g. `nathan-mac`,
+  `local`, `sonnet`. It is set by `jobops.Ops.Add`, so every job added
+  through the CLI, the dashboard's queue API or the MCP `job_add` tool
+  records who asked; jobs from paths with no caller (migrate, chat,
+  plane-bridge, a plan deliverer) have none. `internal/jobops` reads it to
+  decide whether an agent may change a job: **an agent may only requeue,
+  skip, hold, release or stop the jobs it created**, and only an owner may
+  put a job on a paid driver (sonnet, opus, haiku).
 - `band_order.json`, photo sidecars under `photos/`, inbox under `inbox/`.
 - `settings/<name>.json` — runtime settings (card pq-1): `cloud_workers`
   (1..6, default 1) is the parallel-loop count for the cloud lane;

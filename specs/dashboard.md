@@ -423,7 +423,7 @@ rather than serving the last good set.
 The authenticated `jobops.Caller` goes into the request context; the handlers
 build `jobops.Ops{Store, Audit: FileAudit(...)}` from it and let the jobops
 rules decide what that role may do — the dashboard never re-implements a
-role check. Every tool registered today is a **read**:
+role check. The four read tools:
 
 | tool | args | result |
 | --- | --- | --- |
@@ -437,9 +437,37 @@ backwards from the end of the file, so a multi-megabyte transcript never
 lands whole in memory; a job with no log answers "no log for this job yet"
 rather than failing.
 
-The write tools (add, requeue, stop) are later cards. The rules already
-refuse a reader on every write, so adding one is registering the tool — not
-writing new authorization.
+### The write tools (card jmc-6)
+
+Each write tool is `jobops` and nothing else: it reads the arguments, calls
+the one `Ops` method and answers with one line saying what changed — or
+returns the error, which the dispatcher renders as `isError`. The role
+table, the paid-driver rule and the "an agent changes only the jobs it
+created" rule all live in `internal/jobops/rules.go`; nothing here
+re-checks them.
+
+| tool | args | what it does |
+| --- | --- | --- |
+| `job_add` | `id`, `title`, `instructions`, `driver?` (local), `class?` (build), `priority?`, `depends_on?`, `acceptance?` | `Ops.Add` — the caller is stamped on the job as `created_by`; `acceptance` is written to the job's `acceptance.txt` |
+| `job_requeue` | `id`, `driver?`, `class?`, `priority?` | `Ops.Requeue` (a paid driver needs an owner) |
+| `job_skip` / `job_hold` (`reason?`) / `job_release` / `job_stop` | `id` | `Ops.Skip` / `Hold` / `Release` / `Stop` |
+| `job_message` | `id`, `text` | `Ops.Message` — the job's own `messages.jsonl`, not the agent inbox |
+| `plan_upload` | `filename`, `text`, `title?`, `class?`, `priority?` | `(*Server).uploadPlan` — the same code path as `POST /api/plans` (epic record + plan job + the two board events) |
+| `board_comment` | `ref`, `text` | one `boardoutbox.Write` — the same write `jarvis-board comment` queues, prefixed with the caller's id |
+
+`plan_upload` refuses a plan over **60 KB** with `split the plan: the
+planner reads at most 64 KB` (`planToolMaxBytes`, under
+`planMaxTextBytes = 64 KB` — the text that reaches the planner's prompt).
+The HTTP endpoint's own file cap stays `maxPlanBytes` (20 MB); the tool is
+stricter so a plan it accepts always fits the planner's window whole.
+
+`plan_upload` and `board_comment` are not job operations, so they ask
+`jobops.MayWrite(caller)` — a reader is refused on both, like every other
+write.
+
+A refusal is an error like any other: the tool does not soften it, and
+`jobops` audits it (a failed entry, with its message) exactly like a
+successful one.
 
 ## Configuration
 
@@ -448,6 +476,11 @@ writing new authorization.
   (`jobops.DefaultTokenPath()`); the compose service bind-mounts it
   read-only and sets the variable to the same path (PR #569). With no file
   the endpoint answers 401 to everything — it never fails open.
+- **`JOBOPS_AUDIT`** (jmc-6): the file every MCP write appends to through
+  `jobops.FileAudit` — one JSON line per attempt, ok or refused, with the
+  caller, the op, the job and the error. Default
+  `<agentjob data dir>/jobops-audit.jsonl` (`jobops.DefaultAuditPath()`);
+  the tests point it at a temp file with this variable.
 - **The voice-call card** (Machine panel, 2026-12-14): the three call
   engines are probed every 5 s like the others, and the card names the one
   that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,
