@@ -13,6 +13,8 @@ health: http://127.0.0.1:8080/healthz
 docs: [docs/dashboard.md, docs/settings-sections.md]
 assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: jarvis-jobs
     why: "reads and edits the agentjob store"
   - to: redis

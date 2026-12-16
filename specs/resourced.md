@@ -11,6 +11,8 @@ ports: ["9104 on 172.17.0.1 (docker bridge; containers use host.docker.internal:
 health: http://host.docker.internal:9104/healthz
 docs: [docs/brain-swap.md, docs/event-driven.md, docs/voice-call.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: engine
     why: "stops and restarts the brain container through jarvis-swap"
   - to: art
@@ -45,7 +47,10 @@ depends_on:
   the game's revocation path takes it as well.
 - **Window controller** (EVB-27, 30 s tick): opens a swap window when
   `needs_brain_out` work is queued and no local round runs, drains it,
-  closes it (brain back) on drain / `MAX_WINDOW` / `MAX_BRAIN_WAIT`.
+  closes it (brain back) on drain / `MAX_WINDOW` / `MAX_BRAIN_WAIT`. It
+  reads the local queue through the agentjob store — running/ready counts
+  from `Store.List`, a ready job's wait from `Store.ReadySince(id)` (its
+  state.json mtime; card pgq-8) — never by stat-ing the store's files.
 - **Game watchdog**: a Steam game revokes GPU leases and swaps the brain
   out; a Sunshine desktop stream does not.
 - **Build-slot pool** (card lw-4): a `brain-slot` device whose count is
