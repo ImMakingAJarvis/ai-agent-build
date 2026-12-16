@@ -34,6 +34,7 @@ func TestYieldRefusesEmptySections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedJobs(t, s, "yy1", agentjob.Ready)
 	setRunningJob(t, s, "yy1")
 
@@ -62,6 +63,7 @@ func TestYieldWritesFilesAndWaits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedJobs(t, s, "yy2", agentjob.Ready)
 	setRunningJob(t, s, "yy2")
 
@@ -109,10 +111,14 @@ func TestYieldMergesExistingContinuation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedJobs(t, s, "yy3", agentjob.Ready)
 	setRunningJob(t, s, "yy3")
 	byHand := "# Continuation — yy3\n\n## Goal\nthe round's own goal\n\n## In flight\nc1 — its own words\n\n## Next steps\n\n"
-	if err := os.WriteFile(s.ContinuationMDPath("yy3"), []byte(byHand), 0o644); err != nil {
+	// Through the store's write path, not os.WriteFile: the yield's
+	// invariant-8 check reads the continuation with ReadFile, which in db
+	// mode answers from job_files, where a hand-written file never lands.
+	if err := s.WriteFile("yy3", "continuation.md", []byte(byHand)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -142,6 +148,7 @@ func TestWaitingListsWaitingJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedJobs(t, s, "w-ready", agentjob.Ready)
 	seedJobs(t, s, "w-wait", agentjob.Ready)
 	setRunningJob(t, s, "w-wait")
@@ -168,6 +175,7 @@ func TestWaitingListsWaitingJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s2.Close)
 	var none bytes.Buffer
 	if err := cmdWaiting(s2, &none); err != nil {
 		t.Fatal(err)
@@ -186,6 +194,7 @@ func TestWakeManual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedJobs(t, s, "wk1", agentjob.Ready)
 	seedJobs(t, s, "wk2", agentjob.Ready)
 	if err := s.SetOrder("wk2", agentjob.ClassBuild, 50); err != nil {
@@ -233,6 +242,7 @@ func TestYieldWakeUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if err := cmdYield(s, []string{"no-id"}); err == nil {
 		t.Error("yield without --wait-on/--note: want a usage error")
 	}
@@ -249,6 +259,7 @@ func TestMarkRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedJobs(t, s, "mr1", agentjob.Ready)
 	if err := cmdMarkRunning(s, []string{"mr1"}); err != nil {
 		t.Fatalf("mark-running ready job: %v", err)

@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+#
+# jarvis-infra-restart — restart what depends on a shared infra endpoint.
+#
+#   jarvis-infra-restart postgres            print the list, change nothing
+#   jarvis-infra-restart postgres --yes      restart it
+#   jarvis-infra-restart rabbitmq [--yes]    same, for the message broker
+#
+# The list comes from the service specs (specs/*.md), the same source the
+# dashboard's Infrastructure section and the System map are drawn from:
+# every spec whose `depends_on` names the endpoint, with its `compose:`
+# services and `units:`. So the page Nathan reads and this script runs
+# cannot disagree about what has to be restarted.
+#
+# Changing an endpoint in settings does nothing on its own — the running
+# services hold their old connection until they are restarted. That is
+# what this is for.
+#
+# Two services are never restarted bluntly:
+#   agent-run.service   goes through agent-run-restart, which defers the
+#                       restart until the running round ends, so a round
+#                       is not cut mid-job.
+#   agent-cloud.service restarts only when no cloud-lane job is running;
+#                       otherwise it says so and leaves it be.
+#
+# Nothing here reads or prints a password: the endpoints in settings carry
+# secret NAMES, and the values live in the secrets store.
+
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+SPECS_DIR="$REPO_ROOT/specs"
+COMPOSE_DIR=${COMPOSE_DIR:-/home/agent/deploy/ai-agent-build}
+COMPOSE_FILE="$COMPOSE_DIR/docker-compose.yml"
+COMPOSE_PROJECT=${COMPOSE_PROJECT:-ai-agent-build}
+
+log() { printf '%s\n' "$*"; }
+die() { printf 'jarvis-infra-restart: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  die "usage: jarvis-infra-restart postgres|rabbitmq [--yes]"
+}
+
+[ $# -ge 1 ] || usage
+ENDPOINT=$1
+shift || true
+
+APPLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --yes) APPLY=1 ;;
+    *) usage ;;
+  esac
+done
+
+case "$ENDPOINT" in
+  postgres|rabbitmq) ;;
+  *) usage ;;
+esac
+
+[ -d "$SPECS_DIR" ] || die "no specs directory at $SPECS_DIR"
+
+# --------------------------------------------------------------- read specs
+# One pass over each spec's front matter. compose: and units: may appear
+# either inline (`compose: [a, b]`) or as a block (`compose:` then `  - a`),
+# and either may come before or after depends_on:, so the lists are
+# buffered and the row printed at the end of the front matter.
+#
+# Flat arrays (bc/bu), not buf["k"][i]: this runs under mawk, which has no
+# multidimensional arrays.
+#
+# Output: one "|"-separated line per matching spec — id, compose, units.
+specs_for() {
+  awk -v target="$1" '
+    # FNR, not NR: one pass per file, state reset at each new file.
+    FNR == 1 {
+      infm = 0; seen = 0; nc = 0; nu = 0
+      spec_id = ""; in_dep = 0; collecting = ""
+      delete bc; delete bu
+      if ($0 ~ /^---[[:space:]]*$/) infm = 1
+      next
+    }
+    infm && /^---[[:space:]]*$/ {
+      if (seen) print spec_id "|" joinc() "|" joinu()
+      infm = 0          # markdown body: keep reading, this file is done
+      next
+    }
+    !infm { next }
+    function joinc(   i, s) {
+      s = ""
+      for (i = 1; i <= nc; i++) s = s (i > 1 ? "," : "") bc[i]
+      return s
+    }
+    function joinu(   i, s) {
+      s = ""
+      for (i = 1; i <= nu; i++) s = s (i > 1 ? "," : "") bu[i]
+      return s
+    }
+    infm {
+      if ($0 ~ /^id:[[:space:]]/) {
+        spec_id = $0; sub(/^id:[[:space:]]*/, "", spec_id); next
+      }
+      # a new top-level key ends the depends_on block
+      if ($0 ~ /^[^[:space:]#-][^:]*:/) in_dep = 0
+
+      if ($0 ~ /^compose:[[:space:]]*\[/ || $0 ~ /^units:[[:space:]]*\[/) {
+        line = $0
+        sub(/^[a-z]*:[[:space:]]*\[/, "", line)
+        sub(/\][[:space:]]*$/, "", line)
+        which = ($0 ~ /^compose:/) ? "c" : "u"
+        n = split(line, parts, ",")
+        for (i = 1; i <= n; i++) {
+          gsub(/^[[:space:]]*|[[:space:]]*$/, "", parts[i])
+          if (parts[i] == "") continue
+          if (which == "c") { nc++; bc[nc] = parts[i] }
+          else              { nu++; bu[nu] = parts[i] }
+        }
+        next
+      }
+      # block form: `compose:` / `units:` alone, items on following lines
+      if ($0 ~ /^compose:[[:space:]]*$/) { collecting = "c"; next }
+      if ($0 ~ /^units:[[:space:]]*$/)   { collecting = "u"; next }
+      if (collecting != "") {
+        if ($0 ~ /^[[:space:]]*-[[:space:]]/) {
+          item = $0; sub(/^[[:space:]]*-[[:space:]]*/, "", item)
+          gsub(/["'\'']/, "", item)
+          gsub(/^[[:space:]]*|[[:space:]]*$/, "", item)
+          if (item != "") {
+            if (collecting == "c") { nc++; bc[nc] = item }
+            else                   { nu++; bu[nu] = item }
+          }
+          next
+        } else {
+          collecting = ""
+        }
+      }
+      if ($0 ~ /^depends_on:/) { in_dep = 1; next }
+      if (in_dep && $0 ~ /^[[:space:]]*-[[:space:]]*to:[[:space:]]/) {
+        to = $0; sub(/^[[:space:]]*-[[:space:]]*to:[[:space:]]*/, "", to)
+        gsub(/["'\'']/, "", to)
+        gsub(/^[[:space:]]*|[[:space:]]*$/, "", to)
+        if (to == target) seen = 1
+      }
+    }
+  ' "${SPECS[@]}"
+}
+
+# Real specs only: specs/_template.md is the blank template, not a
+# service, and specs.All() (which the dashboard reads) leaves it out.
+SPECS=()
+for f in "$SPECS_DIR"/*.md; do
+  [ -e "$f" ] || continue
+  case $(basename "$f") in _*) continue ;; esac
+  SPECS+=("$f")
+done
+[ ${#SPECS[@]} -gt 0 ] || die "no spec files in $SPECS_DIR"
+
+ROWS=$(specs_for "$ENDPOINT")
+
+if [ -z "$ROWS" ]; then
+  log "No spec declares a dependency on $ENDPOINT."
+  log "Nothing to restart. (If a service really uses it, add a depends_on"
+  log "entry to its specs/<id>.md and it will show up here.)"
+  [ "$APPLY" -eq 1 ] && exit 0
+  exit 0
+fi
+
+# ------------------------------------------------------------------ show it
+SERVICES=()
+UNITS=()
+log "Takes effect after a restart of (depends_on: $ENDPOINT):"
+log ""
+# "|" separates the fields, not TAB: tab is an IFS whitespace character,
+# so bash collapses the run of tabs around an empty compose list and the
+# units would land in the compose variable.
+while IFS='|' read -r id compose units; do
+  [ -n "$id" ] || continue
+  log "  $id"
+  if [ -n "$compose" ]; then
+    IFS=',' read -ra svcs <<<"$compose"
+    for s in "${svcs[@]}"; do
+      [ -n "$s" ] || continue
+      log "      compose: $s"
+      SERVICES+=("$s")
+    done
+  fi
+  if [ -n "$units" ]; then
+    IFS=',' read -ra us <<<"$units"
+    for u in "${us[@]}"; do
+      [ -n "$u" ] || continue
+      log "      unit:    $u"
+      UNITS+=("$u")
+    done
+  fi
+  if [ -z "$compose" ] && [ -z "$units" ]; then
+    log "      (no compose service or unit — a client library; nothing to restart)"
+  fi
+done <<<"$ROWS"
+log ""
+
+if [ "$APPLY" -eq 0 ]; then
+  log "Dry run. Re-run with --yes to restart these."
+  exit 0
+fi
+
+# ------------------------------------------------------------------- apply
+if [ ${#SERVICES[@]} -gt 0 ]; then
+  if [ ! -f "$COMPOSE_FILE" ]; then
+    log "WARN: $COMPOSE_FILE not found — skipping the compose restart."
+  else
+    log "docker compose up -d --force-recreate: ${SERVICES[*]}"
+    # shellcheck disable=SC2086
+    sudo docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" \
+      up -d --force-recreate "${SERVICES[@]}" || \
+      log "WARN: compose restart failed for: ${SERVICES[*]}"
+  fi
+fi
+
+for u in "${UNITS[@]+"${UNITS[@]}"}"; do
+  case "$u" in
+    agent-run.service)
+      # Never cut a running round: agent-run-restart defers itself until
+      # the round ends (it arms agent-run-restart-later when busy).
+      log "restarting agent-run via agent-run-restart (deferred if a round is running)"
+      if command -v agent-run-restart >/dev/null 2>&1; then
+        agent-run-restart || log "WARN: agent-run-restart failed"
+      else
+        log "WARN: agent-run-restart not on PATH — restart agent-run.service by hand"
+      fi
+      ;;
+    agent-cloud.service)
+      # A cloud round is a long API call; restarting mid-flight wastes it.
+      if jarvis-jobs list running 2>/dev/null | grep -qi cloud; then
+        log "restart agent-cloud after its rounds (a cloud job is running)"
+      else
+        log "restarting agent-cloud"
+        sudo systemctl restart agent-cloud.service || \
+          log "WARN: agent-cloud restart failed"
+      fi
+      ;;
+    *)
+      log "systemctl restart $u"
+      sudo systemctl restart "$u" || log "WARN: restart failed for $u"
+      ;;
+  esac
+done
+
+# Postgres clients read their endpoint from /etc/profile.d; re-write it so
+# a moved endpoint is what login shells pick up.
+if [ "$ENDPOINT" = "postgres" ]; then
+  PG_SCRIPT="$REPO_ROOT/scripts/setup_postgres.sh"
+  if [ -x "$PG_SCRIPT" ]; then
+    log "re-writing the libpq env (setup_postgres.sh --profile-only)"
+    sudo "$PG_SCRIPT" --profile-only || log "WARN: setup_postgres.sh --profile-only failed"
+  else
+    log "WARN: $PG_SCRIPT not executable — /etc/profile.d/jarvis-pg.sh not re-written"
+  fi
+fi
+
+# Other nodes resolve the endpoint from this dashboard's /api/infra; they
+# hold their own connections and only pick the change up on their restart.
+log ""
+log "on every node: restart its runner"
+log "(nodes read the endpoint from http://111.1.2.27:8080/api/infra)"

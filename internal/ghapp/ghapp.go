@@ -15,13 +15,21 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+// cacheWriteWarn makes the "could not write the token cache" warning fire
+// once per process: a read-only conf mount (the review containers mount
+// the App's key dir ro) must not fail the call, and must not log on every
+// review either.
+var cacheWriteWarn sync.Once
 
 const (
 	defaultAPIBase = "https://api.github.com"
@@ -91,8 +99,13 @@ func (c Config) Token(ctx context.Context, hc *http.Client) (string, error) {
 		return "", fmt.Errorf("ghapp: create access token: %w", err)
 	}
 
-	// Write cache (best-effort; do not fail the call).
-	_ = c.writeCache(expiresAt, token)
+	// Write cache (best-effort; do not fail the call — a read-only mount
+	// just means every call mints again).
+	if err := c.writeCache(expiresAt, token); err != nil {
+		cacheWriteWarn.Do(func() {
+			log.Printf("ghapp: could not write the token cache %s: %v", c.Cache, err)
+		})
+	}
 
 	return token, nil
 }
@@ -239,8 +252,8 @@ func (c Config) createAccessToken(ctx context.Context, hc *http.Client, jwt stri
 	}
 
 	var result struct {
-		Token      string `json:"token"`
-		ExpiresAt  string `json:"expires_at"`
+		Token     string `json:"token"`
+		ExpiresAt string `json:"expires_at"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return "", time.Time{}, err

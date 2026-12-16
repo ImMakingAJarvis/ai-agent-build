@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/ghreview"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewstate"
 )
@@ -428,4 +431,368 @@ func TestReviewModelFable(t *testing.T) {
 	if _, err := reviewModel("nope"); err == nil {
 		t.Error("reviewModel(noop) should error on an unknown id")
 	}
+}
+
+// --- bot mode (rvb-4) -------------------------------------------------------
+
+// verdictBlock renders the fenced review-verdict block the reviewer writes.
+func verdictBlock(verdict, summary string) string {
+	return "Here is my review.\n\n```review-verdict\n" +
+		`{"verdict": "` + verdict + `", "summary": "` + summary + `"}` +
+		"\n```\n"
+}
+
+// fakeGit is a fake git: it answers rev-parse and status from its fields and
+// records every call, so a test can see that the push URL was disabled and
+// that a dirty worktree was reset to the recorded head.
+type fakeGit struct {
+	calls [][]string
+	head  string
+	moved bool // HEAD has moved off head and the worktree is dirty
+}
+
+func (f *fakeGit) run(dir string, args ...string) (string, error) {
+	f.calls = append(f.calls, args)
+	switch args[0] {
+	case "rev-parse":
+		if f.moved {
+			return strings.Repeat("f", 40) + "\n", nil
+		}
+		return f.head + "\n", nil
+	case "status":
+		if f.moved {
+			return " M internal/x/y.go\n", nil
+		}
+		return "", nil
+	}
+	return "", nil
+}
+
+// called reports whether the recorded calls contain the given args.
+func (f *fakeGit) called(args ...string) bool {
+	for _, c := range f.calls {
+		if reflect.DeepEqual(c, args) {
+			return true
+		}
+	}
+	return false
+}
+
+// postedReview is one review the fake GitHub was asked to post.
+type postedReview struct {
+	Event string
+	Body  string
+	Head  string
+}
+
+// githubFake is an httptest server standing in for api.github.com. The
+// worker's Post seam goes through a real ghreview.Client, so the test checks
+// the real request, not a hand-rolled one.
+type githubFake struct {
+	srv   *httptest.Server
+	posts []postedReview
+}
+
+func newGitHubFake(t *testing.T) *githubFake {
+	t.Helper()
+	g := &githubFake{}
+	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("github fake: unexpected %s", r.Method)
+		}
+		var body struct {
+			CommitID string `json:"commit_id"`
+			Event    string `json:"event"`
+			Body     string `json:"body"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("github fake: decode: %v", err)
+		}
+		g.posts = append(g.posts, postedReview{Event: body.Event, Body: body.Body, Head: body.CommitID})
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":4242}`))
+	}))
+	t.Cleanup(g.srv.Close)
+	return g
+}
+
+func (g *githubFake) post(pr int, headSHA, event, body string, comments []ghreview.Comment) (int64, error) {
+	c := ghreview.Client{Token: "ghs_test", APIBase: g.srv.URL, Repo: "ImMakingAJarvis/ai-agent-build"}
+	return c.PostReview(context.Background(), pr, headSHA, event, body, comments)
+}
+
+// botRecord writes the review record a bot review starts from.
+func botRecord(t *testing.T, dir string) reviewstate.Record {
+	t.Helper()
+	rec := reviewstate.Record{PR: 268, Branch: "feature-x", Head: "abc123def456", PlaneItem: "REV-4"}
+	if err := reviewstate.Save(dir, rec); err != nil {
+		t.Fatalf("save record: %v", err)
+	}
+	return rec
+}
+
+// newBotWorker wires a worker for one bot-mode review: a real record in dir,
+// a fake worktree, a fake gate, a fake claude answering out, the fake git and
+// the fake GitHub. moved makes the reviewer's run look like it committed.
+func newBotWorker(t *testing.T, dir, out string, moved bool) (*Worker, *fakeGit, *githubFake) {
+	t.Helper()
+	botRecord(t, dir)
+	gh := newGitHubFake(t)
+	git := &fakeGit{head: "abc123def456", moved: moved}
+	w := &Worker{Queue: queue.ReviewSonnetQueue, Model: "sonnet", ModelID: "sonnet", Dir: dir}
+	w.Load = reviewstate.Load
+	w.Save = reviewstate.Save
+	w.Worktree = func(pr int, branch string) (string, error) { return "/wt", nil }
+	w.Gate = func(dir string) GateResult { return GateResult{Pass: true, Out: "ok"} }
+	w.Claude = func(args, env []string) (string, error) { return out, nil }
+	w.Git = git.run
+	w.Post = gh.post
+	return w, git, gh
+}
+
+// botMessage is a review-queue message asking for the bot path.
+func botMessage(pr int) []byte {
+	body, err := json.Marshal(queue.Message{
+		ID:      fmt.Sprintf("mq-%d", pr),
+		Payload: map[string]string{"pr": strconv.Itoa(pr), "branch": "feature-x", "reviewer": "sonnet", "mode": botMode},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return body
+}
+
+// TestBotModePostsVerdict is the card's first check: a good verdict means one
+// POST with REQUEST_CHANGES and a record that counts the round.
+func TestBotModePostsVerdict(t *testing.T) {
+	dir := t.TempDir()
+	w, git, gh := newBotWorker(t, dir, verdictBlock("changes_requested", "The new path is untested."), false)
+	var planeItems []string
+	var planeTexts []string
+	w.PostPlane = func(item, summary string) error {
+		planeItems = append(planeItems, item)
+		planeTexts = append(planeTexts, summary)
+		return nil
+	}
+
+	r, err := w.handle(botMessage(268))
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if !r.Posted || r.ReviewID != 4242 || r.Verdict != "changes_requested" {
+		t.Fatalf("result = %+v, want a posted changes_requested review 4242", r)
+	}
+	if len(gh.posts) != 1 {
+		t.Fatalf("posted %d reviews, want 1", len(gh.posts))
+	}
+	if gh.posts[0].Event != "REQUEST_CHANGES" {
+		t.Errorf("event = %q, want REQUEST_CHANGES", gh.posts[0].Event)
+	}
+	if gh.posts[0].Head != "abc123def456" {
+		t.Errorf("head = %q, want the record's head", gh.posts[0].Head)
+	}
+	if !strings.Contains(gh.posts[0].Body, "The new path is untested.") {
+		t.Errorf("body does not carry the summary: %q", gh.posts[0].Body)
+	}
+	if !strings.Contains(gh.posts[0].Body, "— review bot (sonnet), round 1") {
+		t.Errorf("body has no footer: %q", gh.posts[0].Body)
+	}
+	// Read-only is enforced before the reviewer runs.
+	if !git.called("remote", "set-url", "--push", "origin", disabledPushURL) {
+		t.Errorf("the push URL was not disabled; calls = %v", git.calls)
+	}
+	rec, err := reviewstate.Load(dir, 268)
+	if err != nil {
+		t.Fatalf("load record: %v", err)
+	}
+	if rec.Rounds != 1 || rec.LastVerdict != "changes_requested" || rec.LastReviewedSHA != "abc123def456" {
+		t.Errorf("record = %+v, want Rounds 1, changes_requested at abc123def456", rec)
+	}
+	if rec.LastReviewID != 4242 || rec.ReviewerModel != "sonnet" || rec.Mode != botMode {
+		t.Errorf("record = %+v, want review 4242 by sonnet in bot mode", rec)
+	}
+	// The board keeps the history.
+	if len(planeItems) != 1 || planeItems[0] != "REV-4" {
+		t.Errorf("plane items = %v, want [REV-4]", planeItems)
+	}
+	if len(planeTexts) != 1 || !strings.Contains(planeTexts[0], "untested") {
+		t.Errorf("plane texts = %v, want the summary", planeTexts)
+	}
+}
+
+// TestBotModeDiscardsReviewerChanges is the card's second check: a reviewer
+// that moved HEAD or left files behind is reset, and the review says so.
+func TestBotModeDiscardsReviewerChanges(t *testing.T) {
+	dir := t.TempDir()
+	w, git, gh := newBotWorker(t, dir, verdictBlock("approve", "Everything checks out."), true)
+	w.PostPlane = func(item, summary string) error { return nil }
+
+	if _, err := w.handle(botMessage(268)); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if !git.called("reset", "--hard", "abc123def456") {
+		t.Fatalf("the worktree was not reset to the head; calls = %v", git.calls)
+	}
+	if len(gh.posts) != 1 {
+		t.Fatalf("posted %d reviews, want 1", len(gh.posts))
+	}
+	if !strings.HasPrefix(gh.posts[0].Body, "(The reviewer tried to change files; those changes were discarded.) ") {
+		t.Errorf("body does not start with the discarded note: %q", gh.posts[0].Body)
+	}
+}
+
+// TestBotModeNoVerdictBlock is the card's third check: no verdict block means
+// one COMMENT review and a failed result.
+func TestBotModeNoVerdictBlock(t *testing.T) {
+	dir := t.TempDir()
+	w, _, gh := newBotWorker(t, dir, "I looked at the diff and felt unsure.", false)
+	w.PostPlane = func(item, summary string) error { return nil }
+
+	r, err := w.handle(botMessage(268))
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if !r.Failed {
+		t.Errorf("result = %+v, want Failed", r)
+	}
+	if len(gh.posts) != 1 {
+		t.Fatalf("posted %d reviews, want 1", len(gh.posts))
+	}
+	if gh.posts[0].Event != "COMMENT" {
+		t.Errorf("event = %q, want COMMENT", gh.posts[0].Event)
+	}
+	if !strings.Contains(gh.posts[0].Body, "The review bot could not produce a verdict:") {
+		t.Errorf("body does not say the verdict is missing: %q", gh.posts[0].Body)
+	}
+}
+
+// TestBotModeGateFailure posts the failed gate as a changes_requested verdict
+// with the gate output as evidence, without running the reviewer at all.
+func TestBotModeGateFailure(t *testing.T) {
+	dir := t.TempDir()
+	botRecord(t, dir)
+	gh := newGitHubFake(t)
+	git := &fakeGit{head: "abc123def456"}
+	w := &Worker{Queue: queue.ReviewSonnetQueue, Model: "sonnet", ModelID: "sonnet", Dir: dir}
+	w.Load = reviewstate.Load
+	w.Save = reviewstate.Save
+	w.Worktree = func(pr int, branch string) (string, error) { return "/wt", nil }
+	w.Gate = func(dir string) GateResult {
+		return GateResult{Pass: false, Step: "test", Out: "--- FAIL: TestThing\n"}
+	}
+	w.Claude = func(args, env []string) (string, error) {
+		t.Error("the reviewer must not run when the gate failed")
+		return "", nil
+	}
+	w.Git = git.run
+	w.Post = gh.post
+	w.PostPlane = func(item, summary string) error { return nil }
+
+	r, err := w.handle(botMessage(268))
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if !r.GateFailed || r.GateStep != "test" {
+		t.Fatalf("result = %+v, want a failed test gate", r)
+	}
+	if len(gh.posts) != 1 || gh.posts[0].Event != "REQUEST_CHANGES" {
+		t.Fatalf("posts = %+v, want one REQUEST_CHANGES", gh.posts)
+	}
+	if !strings.Contains(gh.posts[0].Body, "The gate failed at step test") {
+		t.Errorf("body does not name the step: %q", gh.posts[0].Body)
+	}
+	if !strings.Contains(gh.posts[0].Body, "```") || !strings.Contains(gh.posts[0].Body, "FAIL: TestThing") {
+		t.Errorf("body has no fenced gate output: %q", gh.posts[0].Body)
+	}
+	rec, _ := reviewstate.Load(dir, 268)
+	if rec.Rounds != 1 || rec.LastVerdict != "changes_requested" {
+		t.Errorf("record = %+v, want Rounds 1 changes_requested", rec)
+	}
+}
+
+// TestBotModeNoPlaneItem posts without a Plane comment when the record has no
+// item, and does not fail.
+func TestBotModeNoPlaneItem(t *testing.T) {
+	dir := t.TempDir()
+	rec := reviewstate.Record{PR: 268, Branch: "feature-x", Head: "abc123def456"}
+	if err := reviewstate.Save(dir, rec); err != nil {
+		t.Fatalf("save record: %v", err)
+	}
+	gh := newGitHubFake(t)
+	w := &Worker{Queue: queue.ReviewSonnetQueue, Model: "sonnet", ModelID: "sonnet", Dir: dir}
+	w.Load = reviewstate.Load
+	w.Save = reviewstate.Save
+	w.Worktree = func(pr int, branch string) (string, error) { return "/wt", nil }
+	w.Gate = func(dir string) GateResult { return GateResult{Pass: true} }
+	w.Claude = func(args, env []string) (string, error) {
+		return verdictBlock("approve", "Nothing to fix."), nil
+	}
+	w.Git = (&fakeGit{head: "abc123def456"}).run
+	w.Post = gh.post
+	w.PostPlane = func(item, summary string) error {
+		t.Errorf("PostPlane called with item %q, want no Plane item", item)
+		return nil
+	}
+	if _, err := w.handle(botMessage(268)); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if len(gh.posts) != 1 || gh.posts[0].Event != "APPROVE" {
+		t.Fatalf("posts = %+v, want one APPROVE", gh.posts)
+	}
+}
+
+// TestOldPathKeptWithoutMode is the card's fourth check: a message without a
+// mode keeps the old prompt and posts nothing to GitHub.
+func TestOldPathKeptWithoutMode(t *testing.T) {
+	dir := t.TempDir()
+	saveRec(t, dir, 268, false)
+	var prompt string
+	w := &Worker{Queue: queue.ReviewSonnetQueue, Model: "sonnet", ModelID: "sonnet", Dir: dir}
+	w.Load = reviewstate.Load
+	w.Save = reviewstate.Save
+	w.Worktree = func(pr int, branch string) (string, error) { return "/wt", nil }
+	w.Gate = func(dir string) GateResult { return GateResult{Pass: true} }
+	w.Claude = func(args, env []string) (string, error) {
+		for i, a := range args {
+			if a == "-p" && i+1 < len(args) {
+				prompt = args[i+1]
+			}
+		}
+		return "reviewed", nil
+	}
+	w.Git = func(dir string, args ...string) (string, error) {
+		t.Errorf("git %v ran on the old path; the old path never touches git", args)
+		return "", nil
+	}
+	gh := newGitHubFake(t)
+	w.Post = gh.post
+	w.PostPlane = func(item, summary string) error { return nil }
+
+	r, err := w.handle(mustMsg(t, 268))
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if r.Mode != "" {
+		t.Errorf("mode = %q, want the old path", r.Mode)
+	}
+	if !strings.Contains(prompt, "Plane item") {
+		t.Errorf("the old prompt changed: %q", prompt)
+	}
+	if strings.Contains(prompt, "review-verdict") {
+		t.Errorf("the old prompt asks for a verdict block: %q", prompt)
+	}
+	if len(gh.posts) != 0 {
+		t.Errorf("posted %d reviews on the old path, want 0", len(gh.posts))
+	}
+}
+
+// mustMsg marshals a plain (no mode) review message.
+func mustMsg(t *testing.T, pr int) []byte {
+	t.Helper()
+	b, err := json.Marshal(msg(pr))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return b
 }

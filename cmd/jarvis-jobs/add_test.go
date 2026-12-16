@@ -13,6 +13,7 @@ func TestCmdAddAndDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if err := cmdAdd(s, []string{"-id", "chat-1", "-title", "T", "-driver", "local", "-source", "discord", "-priority", "80"}, strings.NewReader("do it")); err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +51,7 @@ func TestCmdAddDepends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if err := cmdAdd(s, []string{"-id", "p1", "-title", "First", "-driver", "local"}, strings.NewReader("a")); err != nil {
 		t.Fatal(err)
 	}

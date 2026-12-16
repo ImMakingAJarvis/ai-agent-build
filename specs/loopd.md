@@ -11,10 +11,14 @@ ports: ["9110 API (loopd.listen, default :9110; the LOOPD_ADDR env still overrid
 health: http://loopd:9110/healthz
 assumes: [brain.slots, brain.chat_slot]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: memory
     why: "the memory_search tool POSTs /search (MEMORY_URL, default http://jarvis-memory:8101)"
   - to: rabbitmq
     why: "publishes the task lifecycle to the durable loop.events queue and consumes planetask events on plane.inbound (both gated on RABBITMQ_URL)"
+  - to: postgres
+    why: "persists loop task state to the shared Postgres DB"
 ---
 
 ## Purpose
@@ -29,6 +33,30 @@ tick and its ops, shuts the HTTP server down, and exits 0 (card ELR-98,
 M4.1f). Card ELR-6 (M1.1a) created the homes (`runtime/`, `cmd/loopd`,
 `cmd/loopctl`); since ELR-100 (M4.1h) it is a normal compose service —
 it starts with the stack, published on 127.0.0.1:9110 only.
+
+**Claim gating** (card loopd-doorbell-claim, on the dispatch contract of
+`internal/queue/dispatch.go`): the scheduler no longer polls the store
+for the next ready loop job on every idle step. `Step` consults
+`Deps.ClaimAllowed` before `ClaimNext`, and claims only when one of
+three triggers holds:
+
+1. **Doorbell** — a message arrived on one of the pool's dispatch
+   doorbell queues, `dispatch.<pool>.any` or `dispatch.<pool>.<node>`
+   (`LOOPD_POOL`, default `loop`; `LOOPD_NODE`, default the hostname).
+   `runtime/loop`'s `ClaimGate` consumes both queues (one goroutine
+   each, autoAck — a doorbell is a signal, not the work), raises an
+   atomic `claimWanted` flag, and signals the scheduler's idle sleep via
+   `WaitCh` so the wake is acted on promptly.
+2. **Poll timeout** — `loop_claim_poll` (default 30s) has expired since
+   the last claim, so a lost doorbell costs at most a late claim.
+3. **Finished task** — a task loopd is running just ended (the runner's
+   op-done feed), freeing a slot for the next claim.
+
+Whichever trigger fires is consumed and restarts the poll clock; every
+attempt Step makes past the gate counts on `loopd_claim_attempts_total`
+(served on `/metrics`). With no broker connection at start the gate is
+listener-less and the rule degrades to the poll timeout alone — the same
+liveness contract the capability tool keeps (card m6-4d).
 
 Since ELR M9.2 the task lifecycle is also published as durable loop
 events: every published event fans out to the SSE stream and — when
@@ -109,7 +137,13 @@ Default off: approvals stay on the API until the owner opts in.
 The scheduler takes jobs off the store itself (card ELR-113, M4.4c):
 when Step reports no job with work, `ClaimNext` picks the next ready
 loop job (`Store.NextLoop`), claims it (`Store.ClaimLoop`, under the
-store lock) and submits it — nothing ready, it claims nothing. The
+store lock) and submits it — nothing ready, it claims nothing. In the db
+modes ClaimLoop routes to the same advisory-lock claim + lease as
+`Store.Claim` (card pgq-14, `via: loop`, keeper on): the store's lease
+keeper renews the loop job's lease while the daemon lives, and the
+reaper (`RecoverLoopClaims`, run by Recover before the first claim and by
+`ListReadyLoop`) puts an expired lease's job back to ready — no PID or
+`loop.lock` checks there. The
 first claim of a start runs Recover over the loop jobs before it claims
 anything, so a restart never offers a job whose last tick left an op in
 flight. When a job finishes (its tick answers with a summary and no
@@ -119,16 +153,20 @@ to 500 chars, the first GitHub PR link found in the task's messages
 (else empty), the loop as its driver, and `finished_at` plus the
 duration.
 Slot 0 is shared with agent-run until M5 (card ELR-118, M4.5c): while a
-live local job runs — `Store.LocalRunning`, a claimed or running job
-whose RanWith is `local` with an alive PID, the same alive rule `Claim`
-uses to recover dead claims — Step claims nothing and starts no tick,
+live local job runs — `Store.LocalRunning`, in files mode a claimed or
+running job whose RanWith is `local` with an alive PID (the same alive
+rule `Claim` uses to recover dead claims); in the db modes the lease
+(card pgq-14): a local-driver job is live while claimed or running with
+`lease_until > now()` — loopd runs in a container, so the host PID table
+is blind to its rounds — Step claims nothing and starts no tick,
 so the scheduler sleeps the growing idle and the runtime hold marker
 (above) is the only thing agent-run's side sees. Ops already running
 keep going and their results still land through `HandleOpDone`, which
 the gate does not touch; once the local job finishes, the next step
 claims or ticks as usual. Failure mode: a local job stuck claimed or
-running with a live PID starves the runtime indefinitely — the daemon
-idles forever, never fails over; a dead-PID local job does not count,
+running with a live lease starves the runtime indefinitely — the daemon
+idles forever, never fails over; a dead-PID local job does not count in
+files mode and an expired-lease local claim does not count in db mode,
 so a crashed agent-run round releases the slot on its own.
 The loop runs the hook layer (cards ELR-131, ELR-132; M4.9b/c):
 `Deps.Hooks` is the `runtime/hooks` runner built from the daemon's
@@ -801,6 +839,12 @@ reason.
 
 - `LOOPD_ADDR` — the old env override (ELR-6): when set, it wins over
   `loopd.listen`.
+- `LOOPD_POOL` (card loopd-doorbell-claim) — the dispatch pool this
+  daemon belongs to: its doorbells are `dispatch.<pool>.any` and
+  `dispatch.<pool>.<node>` on the `dispatch` topic exchange. Default
+  `loop`.
+- `LOOPD_NODE` (card loopd-doorbell-claim) — the node half of the
+  doorbell key; default the container hostname.
 - `LOOPD_REPO` — the git repo the task worktrees are cut from (ELR-104,
   M4.2d); unset, `NewSubmit`'s `ws.Create` fails and `POST /v1/tasks`
   answers 500. Since shared-mainline J3 the deploy points it at the
@@ -1007,6 +1051,12 @@ reason.
   heartbeat watchdog off, and a negative value is rejected by
   `Validate`. A Long op is exempt from the watchdog (the stall rule,
   `timeouts.stall_minutes`, covers it).
+- `loop_claim_poll` (card loopd-doorbell-claim) — the claim gate's poll
+  fallback: loopd claims a task only on a dispatch doorbell, a finished
+  task, or this timeout since the last claim; default 30s (the shipped
+  `config/runtime.yaml` sets it explicitly), 0 claims on every step
+  (the pre-gate behaviour, an escape hatch), and a negative value is
+  rejected by `Validate`. See Purpose ("Claim gating") for the rule.
 - `timeouts.stall_minutes` (cards m8-5a, m8-5d) — how long a Class
   Long op may make no progress before the runner's stall watchdog
   kills it; default 10, 0 turns the stall rule off (a Long op runs
@@ -1120,6 +1170,10 @@ reason.
   the host), and in `Claim` and `Recover` such a claim is dead exactly
   when nobody holds `loop.lock` — a non-blocking flock probe, never a
   PID — while every other claim keeps the `alive(PID)` rule unchanged.
+  This rule is files mode's; the db modes reap expired leases instead
+  (pgq-14 — a loop claim whose lease lapsed goes back to ready with a
+  `lease_expired` event, and a loop claim with no lease is left alone as
+  pre-switch; specs/jarvis-jobs.md, "Job leases, reaper and fencing").
 - Runtime hold marker (card ELR-116, M4.5a): while the daemon has
   unfinished work it leaves `<store>/runtime.hold` (or the file at
   `$JARVIS_RUNTIME_HOLD_FILE`, when set) — `Loop.syncHold` writes it
@@ -1274,9 +1328,10 @@ declared `engine.mlock`; `secrets.dir`/`key_file` under the writable
 job-store mount `~/.local/share/jarvis`, not the read-only rootfs)
 at `/etc/jarvis/runtime.yaml` via `LOOPD_CONFIG`, the model registry
 `config/models.yaml` at `/etc/jarvis/models.yaml` via `LOOPD_MODELS_FILE`,
-`RABBITMQ_URL=amqp://jarvis:jarvis-local@rabbitmq:5672` (the capability
-client's only broker setting; unset it dials localhost and the tool is
-off), and the line `loopd: primary engine (openai-compatible) at
+`RABBITMQ_URL` from the compose `env_file`
+`/home/agent/.config/jarvis/rabbitmq.env` — never inline in the compose
+file (the capability client's only broker setting; unset it dials
+localhost and the tool is off), and the line `loopd: primary engine (openai-compatible) at
 http://jarvis-engine:8080 with 2 slot(s), chat slot 1` at start (the
 `engine igpu at ...` line is only the review engine), and the shared
 mainline store `/var/lib/jarvis/repos` read-write at the same absolute
@@ -1482,6 +1537,15 @@ ignored. Never print the key.
 
 ## Failure modes
 
+- Broker unreachable at start, or a doorbell consumer dies
+  (card loopd-doorbell-claim): loopd stays up — the gate is built
+  listener-less (no broker) or logs `loopd: claim gate
+  dispatch.<key>: … (retrying)` and re-attaches every 5 s with an
+  idempotent re-declare of the queue. In both cases claims still happen
+  on the `loop_claim_poll` timeout (default 30s) and on finished tasks,
+  so a lost doorbell costs at most a late claim — doorbells are signals,
+  the store stays the source of truth (the dispatch contract's own
+  guarantee).
 - agent-run starved behind parked loop jobs (2026-12-12, ~18:47 to
   the fix). Two loopctl benchmark jobs from that morning each had a fix
   side-task parked `waiting` on a `read_file` op stuck in

@@ -18,6 +18,7 @@ func newGuardJobsStore(t *testing.T) *agentjob.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if _, err := s.Ingest(agentjob.Spec{ID: "job-x", Title: "auto job that just died", Instructions: "x"}); err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +244,7 @@ func TestCmdRunningRedisDisabled(t *testing.T) {
 func TestRunAutoRefusesWithoutRedis(t *testing.T) {
 	t.Setenv("JARVIS_REDIS", "off")
 	store := newGuardJobsStore(t)
-	err := runAuto(store, "job-x", "local", "1", "", "", 0)
+	err := runAuto(store, "job-x", "local", "1", "", "", 0, "", "")
 	if err == nil {
 		t.Fatal("run -auto with no redis must not run unguarded")
 	}
@@ -260,7 +261,7 @@ func TestRunAutoHeldByLiveJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	mr.Set("nobrakes:running", "job-x")
-	err := runAuto(store, "job-y", "local", "1", "", "", 0)
+	err := runAuto(store, "job-y", "local", "1", "", "", 0, "", "")
 	if !errors.Is(err, errAutoHeld) {
 		t.Fatalf("want errAutoHeld, got %v", err)
 	}
