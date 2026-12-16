@@ -44,7 +44,7 @@ Defaults apply if he says "use defaults".
 
 | # | Decision | Default |
 |---|---|---|
-| D1 | Discord identity | A **new, separate Discord bot app** for Hermes (two processes cannot share one bot token). Nathan creates it — hrm-5. |
+| D1 | Discord identity | **Decided 2026-12-14: Hermes becomes the existing Jarvis Discord bot** — no second bot. Discord allows one gateway connection per token, so `jarvis-chat` gives up Nathan's bot gateway at cut-over (hrm-6); REST sends (`jarvis-discord notify`) keep working on the same token. Other users' bots stay on `jarvis-chat`. |
 | D2 | Hermes's own memory | On, with write approval |
 | D3 | Self-written skills | On, with write approval |
 | D4 | Hermes terminal tool | **Off.** Work goes through jobs (hrm-4) |
@@ -59,8 +59,9 @@ Defaults apply if he says "use defaults".
 | hrm-2 | local | – | loopd: `POST /v1/chat/completions` + `GET /v1/models` for OpenAI clients |
 | hrm-3 | local | hrm-1, hrm-2 | point Hermes at loopd, run the four smoke tests from the CLI |
 | hrm-4 | local | hrm-2 | `jarvis-mcp`: an MCP server so Hermes can submit and track jobs |
-| hrm-5 | – (owner) | – | Nathan: decisions D1–D6 and the new Discord bot app + token |
-| hrm-6 | local | hrm-3, hrm-4, hrm-5 | Discord gateway as a systemd user service, locked to Nathan |
+| hrm-5 | – (owner) | – | Nathan: decisions D2–D6 (D1 is decided) |
+| hrm-5b | local | hrm-4 | carry `jarvis-chat`'s must-keep features into Hermes before cut-over |
+| hrm-6 | local | hrm-3, hrm-5, hrm-5b | cut-over: Hermes takes the Jarvis bot's gateway, as a systemd user service |
 | hrm-7 | sonnet | hrm-6 | one week of real use, then a verdict (measures the brain under chat load) |
 
 ### hrm-1 — install Hermes, pinned, nothing connected (driver: local)
@@ -150,22 +151,59 @@ spec).
 
 ### hrm-5 — Nathan's step
 
-- Answer D1–D6 (or "use defaults").
-- Create the new Discord bot application for Hermes, invite it to the server,
-  and put its token where hrm-6 says (never in chat, never in git).
+- Answer D2–D6 (or "use defaults"). D1 is decided: Hermes takes the existing
+  bot. No new Discord app.
 
-### hrm-6 — Discord, as a service (driver: local)
+### hrm-5b — carry over what `jarvis-chat` does (driver: local)
+
+Files: `internal/jarvismcp/` (new tools), `deploy/hermes/` (skills/hooks
+config), `docs/hermes/cutover.md` (new), `specs/hermes.md`, `specs/chat.md`.
+
+Read `specs/chat.md` first. Note the name clash: `jarvis-chat`'s action layer
+is already called "hermes" (`hermes.CallCapability`, "Hermes actions") — that
+is our code, not Hermes Agent; say so in `specs/hermes.md`.
+
+Write `docs/hermes/cutover.md` as a table: every `jarvis-chat` feature for
+Nathan's bot → how Hermes covers it → card/PR. At minimum:
+
+- `!` commands (`!build`, `!fix`, `!fixnow`, `!igpu`, `!opus`, `!opusfix`,
+  `!photo*`, `!automode`, `!fullauto`, `!keepgoing`, `!pause`, `!restart`,
+  `!restart-service`) → `jarvis-mcp` tools (enqueue with driver, set modes,
+  pause, restart) that Hermes calls from plain language. Add the missing tools
+  to `internal/jarvismcp/` with tests.
+- **A reply to a bot message goes to the running round's inbox** (not
+  answered by the chatbot) → a `jarvis-mcp` tool `reply_to_round` plus a
+  Hermes rule/skill to use it when Nathan replies to a status message. If
+  Hermes cannot see which message was replied to, write that down as a
+  blocker — this feature must not be lost silently.
+- Image attachments → Hermes's own vision path or the `image.describe`
+  capability through a `jarvis-mcp` tool.
+- The Discord conversation log in `notes/conversations/discord-<date>.md`
+  (CLAUDE.md depends on it) → a Hermes hook or a `jarvis-mcp` `log_turn` tool
+  that appends the same format.
+- Other users' bots (multi-user) → stay on `jarvis-chat`; it skips Nathan's
+  bot when `JARVIS_CHAT_SKIP_OWNER_BOT=1` (add that env, with a test).
+- Check: `go test ./internal/jarvismcp/ ./cmd/jarvis-chat/ ./specs/` green;
+  every row of the table names its covering tool or a blocker.
+
+### hrm-6 — cut-over: Hermes becomes the Jarvis bot (driver: local)
 
 Files: `deploy/hermes/config.example.yaml`, `scripts/install_hermes.sh`,
-`specs/hermes.md`.
+`docs/hermes/cutover.md`, `specs/hermes.md`, `specs/chat.md`.
 
-- `hermes gateway setup` for Discord with the hrm-5 token; allowed users =
-  Nathan's Discord ID only; DMs + the one channel from D5.
+- Only when every row of `docs/hermes/cutover.md` is covered.
+- Set `JARVIS_CHAT_SKIP_OWNER_BOT=1` for `jarvis-chat` and restart it, so it
+  drops Nathan's bot gateway (other users' bots keep running).
+- `hermes gateway setup` for Discord with the **existing** Jarvis bot token
+  (from `~/.config/jarvis/discord.env`, referenced, never copied into git);
+  allowed users = Nathan's Discord ID only; DMs + the channel from D5.
 - Memory and skills with write approval (D2, D3); terminal tool off (D4).
 - Add the `jarvis` MCP server (hrm-4) to Hermes's config.
 - `hermes gateway install` as a systemd **user** service for `agent`, with
   linger on.
-- Check: a DM "hello world" gets an answer; asking it to "queue a job that says
+- Rollback (write it in `cutover.md` and test it once): stop the Hermes
+  gateway, unset `JARVIS_CHAT_SKIP_OWNER_BOT`, restart `jarvis-chat`.
+- Check: a DM "hello world" gets an answer from Hermes; asking it to "queue a job that says
   hello world" creates a job through `submit_job`, visible with
   `jarvis-jobs show`; `systemctl --user -M agent@ status` shows the gateway
   active; `ss -ltnp` shows nothing new on `0.0.0.0`.
@@ -180,8 +218,8 @@ Files: `deploy/hermes/config.example.yaml`, `scripts/install_hermes.sh`,
 
 ## Open questions
 
-1. Does Hermes replace the existing `jarvis-chat` Discord bot, or run beside it
-   at first? Default: beside it (separate bot, D1) until hrm-7.
+1. Decided: Hermes replaces the Jarvis bot for Nathan (D1). `jarvis-chat`
+   keeps other users' bots and can take Nathan's back via the rollback.
 2. Hermes vs the DSA trial (dsh): both are outside agents on our queue. They do
    not conflict — Hermes is the chat front end, dsh a job driver — but hrm-7's
    verdict should mention any overlap.
