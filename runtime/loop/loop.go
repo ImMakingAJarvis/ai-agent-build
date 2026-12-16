@@ -483,9 +483,20 @@ func (l *Loop) HandleOpDone(jobID, opID string, res ops.Result) error {
 	}
 	l.markOpFinished(op.ID)
 
+	// A job killed or parked while its op ran stays that way: the result
+	// is recorded, nothing wakes it.
+	held, err := l.deps.Store.Get(jobID)
+	if err != nil {
+		return err
+	}
+	stopped := held.Status == agentjob.Skipped || held.Status == agentjob.Parked
+
 	// An acceptance op (card ELR-89) settles the job itself — a pass
 	// makes it done, a fail sends it back to the model or fails it —
 	// before the generic internal-op path below.
+	if stopped && (op.ToolCallID == "" || strings.HasPrefix(op.ID, acceptIDPrefix)) {
+		return nil
+	}
 	if strings.HasPrefix(op.ID, acceptIDPrefix) {
 		return l.finishAcceptanceOp(jobID, op.ID, res)
 	}
@@ -531,6 +542,10 @@ func (l *Loop) HandleOpDone(jobID, opID string, res ops.Result) error {
 		Content: content,
 	}); err != nil {
 		return err
+	}
+
+	if stopped {
+		return nil
 	}
 
 	// A successful edit means this job changed files: when every op is
@@ -1146,6 +1161,13 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	j, err := l.deps.Store.Get(jobID)
 	if err != nil {
 		return false, err
+	}
+	// Killed or parked while it sat in the list: it does not run.
+	if j.Status == agentjob.Skipped || j.Status == agentjob.Parked {
+		l.mu.Lock()
+		l.removeReadyLocked(jobID)
+		l.mu.Unlock()
+		return false, nil
 	}
 	msgs, err := l.deps.Store.Messages(jobID)
 	if err != nil {

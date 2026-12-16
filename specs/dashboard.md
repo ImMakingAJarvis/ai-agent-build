@@ -870,3 +870,9 @@ Open questions from jobs are listed first on `/waiting`, each with an
 answer box, and every page shows a red bar and a count while one is open.
 `GET /api/questions`, `POST /api/questions/answer` `{id, answer}` (JSON
 only; a member sees and answers only their own).
+
+Actions on `/waiting` (`POST /api/waiting/resolve`): `requeue`, `park`,
+`cancel` (the Kill button), `revive` (a killed or failed job back to
+ready) and `investigate` (the Try to resolve button: queues an
+`unstick-<job>-<time>` local fix job, one open per job). A running job is
+stopped from its job page instead.

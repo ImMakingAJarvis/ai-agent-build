@@ -54,3 +54,20 @@ func TestStepKeepsTheJobItDidNotTick(t *testing.T) {
 	}
 	t.Fatalf("b1 fell out of the ready list: %v", l.ready)
 }
+
+// A job killed while queued in the loop is dropped, not run.
+func TestStepDropsAKilledJob(t *testing.T) {
+	l, store, _ := newTickEnv(t, fake.New(1), captureTool{name: "shell"})
+	if _, err := l.ClaimNext(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Resolve(tickJobID, agentjob.ResolveCancel, agentjob.Claimed); err != nil {
+		t.Fatal(err)
+	}
+	if ran, err := l.Step(context.Background()); err != nil || ran {
+		t.Fatalf("step = %v, %v", ran, err)
+	}
+	if s := statusOf(t, store, tickJobID); s != agentjob.Skipped || len(l.ready) != 0 {
+		t.Fatalf("job is %q, ready list %v", s, l.ready)
+	}
+}
