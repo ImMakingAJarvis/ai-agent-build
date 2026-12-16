@@ -16,6 +16,7 @@ func TestCmdAddOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if err := cmdAdd(s, []string{"-id", "a", "-title", "T", "-owner", "partner"}, strings.NewReader("")); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +60,7 @@ func TestCmdListOwnerFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	for _, spec := range []struct{ id, owner string }{
 		{"x1", "partner"}, {"x2", ""}, {"x3", "partner"},
 	} {

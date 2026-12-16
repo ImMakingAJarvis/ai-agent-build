@@ -7,12 +7,14 @@ kind: container
 status: active
 compose: [dashboard]
 units: [jarvis-dashboard.service]
-binaries: [cmd/dashboard, scripts/install_dashboard.sh]
+binaries: [cmd/dashboard, scripts/install_dashboard.sh, scripts/jarvis-infra-restart]
 ports: ["8080 (LAN)"]
 health: http://127.0.0.1:8080/healthz
-docs: [docs/dashboard.md, docs/settings-sections.md]
+docs: [docs/dashboard.md, docs/jobs-mcp.md, docs/settings-sections.md]
 assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: jarvis-jobs
     why: "reads and edits the agentjob store"
   - to: redis
@@ -109,7 +111,19 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `claude-opus-5-5`) — a bounded `error_wait_minutes` box (5–1440) and
   the `error_queue_enabled` on/off checkbox; Save PUTs `/api/settings`
   and shows "Saved" or the error; an unreadable registry, settings file
-  or users.json renders a banner instead of failing), `/errors` (the error queue: open
+  or users.json renders a banner instead of failing), plus a read-only
+  **Job changes** card (jmc-7) below the form — the last 100 attempted job
+  operations from `GET /api/jobops/audit`, refusals included — and an **Infrastructure**
+  section (pgq-3: the twelve `infra` fields — host, port, database, user,
+  password *secret name* and TLS for postgres, and host, port, vhost,
+  user, password secret name and TLS for rabbitmq — plus "Takes effect
+  after a restart of", drawn from the embedded specs: every spec whose
+  `depends_on` names `postgres` (resp. `rabbitmq`), with its compose
+  services and units, the same list `scripts/jarvis-infra-restart`
+  prints), and — above the rabbitmq fields — a read-only line naming the
+  endpoint remote/LAN clients connect to (`111.1.2.27:5671, tls on`,
+  JDB t10; the same string `GET /api/infra` answers as
+  `advertised_rabbitmq`), `/errors` (the error queue: open
   reports — fingerprint, source job, first seen, count, fix job + status,
   waiters, deadline — and the last 50 resolved with each waiter's outcome
   resumed / failed / timed out; read-only, from the job store and
@@ -128,10 +142,42 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   storing a stderr tail in `state.json`), `/improvements` (the improve-loop
   proposal approval page — phase 2; pile banner with pending count / oldest
   wait / last decision, per-card age, stale flag past 48 h), `/notes` and `/notes/{path...}`
-  (the agent's notes tree, read-only and linkable — see below).
+  (the agent's notes tree, read-only and linkable — see below),
+  `/resources` (uix-7: the memory view — one card per machine (label plus
+  a green/grey online dot), one bar row per bucket: the label with used /
+  total GB (one decimal), then a 28 px rounded bar whose segments are the
+  slices, width = mb / total_mb, **coloured by owner** (uix-8): the segment
+  takes the colour of its slice's owner from the response's `owners`
+  legend; the untracked slice and the slices hidden from this viewer as
+  "another user" are grey `#6e7681` — free space `#21262d`; the segment's
+  what text shows inside when it is ≥8% of the bar, queued slices follow
+  the used part as dashed-outline segments clipped at 100%, and a thin
+  white tick marks measured_mb (uix-9: a yellow tick marks a mac node's
+  `wired_limit_mb`, labelled "GPU wired limit", and a machine that is not
+  online renders greyed with "away since <time>" next to its label). Hover
+  tooltip: what, owner name, job id + title linked to `/jobs/{id}`, model,
+  MB, since in the viewer's time zone
+  (`toLocaleString()`), "preemptible" when true. Under the bars a compact
+  one-line-per-slice list of the same slices for phones and copy/paste.
+  Above the machines sits the **owners legend** (uix-8): one clickable
+  coloured dot + name per entry of `owners`; clicking a name toggles an
+  owner filter that dims every other owner's segments and list rows to 25%
+  opacity, kept in `location.hash` as `#owner=<id>` (so it survives a
+  reload and the 5 s refresh; the grey "another user"/untracked slices
+  group under the id `another`).
+  `stream_active` shows a "A game is streaming — the GPU is held" banner;
+  `errors[]` one muted line at the top. Under the GPU bar a 40 px
+  sparkline of the last hour's measured VRAM (uix-10): an inline SVG
+  polyline, stroke `#388bfd`, no axes, "1 h" on the left and the hour's
+  max MB on the right, fed by `GET /api/resources/history?device=gpu` on
+  its own 60 s clock (not the page's 5 s poll); a failed history fetch
+  keeps the last line drawn. The page shell carries no data:
+  it fetches `GET /api/resources` (uix-6) every 5 s and, when a fetch
+  fails, keeps the last good view with a "stale" badge next to the time).
 - **Shared navigation**: every full page renders the same top nav strip
-  (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Settings; relative hrefs, active
+  (`templates/nav.html`, the `topnav` partial — Queue, Resources, Kanban, Logs,
+  Benchmarks, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Settings;
+  relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
   not carry it. The `/logs` page moved from a Go string const to
@@ -188,6 +234,26 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   answered 404 “No job with this ID is on disk” while its record was on
   disk. `jobVisibleFor` uses the same lookup, so the owner the scope check
   resolves is the owner the page renders. A genuinely absent id still 404s.
+- **`/jobs/{id}` shows the round's notes and the transcript sidecar link**
+  (plan-jobs-db-part2, cards `runner-job-notes` / `runner-transcript-ref`,
+  2026-12-15): above the log controls the page renders a **Round notes**
+  block — the round's stored `job-notes.md` (the file the runner puts under
+  the job, `internal/runner.SaveRoundNotes`), read from the job's files and
+  shown as preformatted text. A job with no stored notes (pre-card jobs, a
+  failed store write) falls back to its result text, capped at the runner's
+  200 lines with the `…(truncated)` marker and labelled as the fallback;
+  the fallback is the already-scrubbed summary, so a secret pasted into a
+  result never reaches the page. Notes over the runner's 40-line cap —
+  which should not happen — render verbatim inside a collapsible
+  `<details>` block; the view truncates nothing itself. Below it, a
+  **Transcript sidecar** block shows `jobs.transcript_ref` (migration
+  0002, written by `jarvis-jobs` on the pg backend): the sidecar path only,
+  never contents — there is no route that serves them — with a copy button
+  (the LAN dashboard is plain http, where `navigator.clipboard` is
+  unavailable, so the copy falls back to `execCommand` and the path is
+  click-selectable). A NULL column, a missing row, a failing lookup or no
+  `JARVIS_PG_DSN` all render **nothing**: no block, no placeholder
+  (`internal/dashboard/jobnotes.go`).
 - The queue page carries the **Local workers** switch (card lw-5): one
   button per worker count up to the build-slot count, the running-round
   count and the free build slots, `POST /api/local-workers` on click,
@@ -197,10 +263,16 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   grouped by effective driver),
   `/api/resources` (uix-6: the machines → buckets → slices memory view.
   Every logged-in user may read it — it is registered inside `requireLogin`,
-  not behind `requireOwner`. `GET` returns `{machines, stream_active, at,
-  errors?}`: one `homeai` machine plus every `remote:<host>` node, each with
+  not behind `requireOwner`. `GET` returns `{machines, owners,
+  stream_active, at, errors?}`: one `homeai` machine plus every
+  `remote:<host>` node, each with
   buckets (the 4090 `vram` pool, one `unified` System RAM bucket covering the
-  cpu and igpu devices together, and a `ram` bucket per remote node) and, per
+  cpu and igpu devices together — uix-9: each `remote:<host>` node machine
+  instead carries one `unified` "Unified memory" bucket: total = the node's
+  `ram_total_mb`, `measured_mb` = its self-reported usage
+  (`ram_total_mb − ram_free_mb`, when free > 0), and its slices are the
+  leases on that device, drawn against `ram_mb` or `vram_mb` when `ram_mb`
+  is 0) and, per
   bucket, its slices (the `brain`, `worker` `<cap>@<device>/<service>` leases,
   `job` holders, and — on the GPU only — a grey `untracked` "Not in the
   ledger" slice when the nvidia exporter's used MB exceeds the leased sum by
@@ -212,7 +284,27 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   used VRAM), the **engine** probe (the loaded brain model, naming the brain
   slice), the **agent job store** (the one running local round, attributing
   the brain slice's job and owner), and the **users** store (`s.usersPath`,
-  resolving each lease owner to a display name).),
+  resolving each lease owner to a display name). A machine's `online`
+  means the device is present and its `last_report` landed within the last
+  3 minutes (resourced's `ExpireRemotes` window, uix-9); an offline machine
+  carries `last_report` so the page can grey it out with "away since
+  <time>", and `node_state` is the node's own state string. The mac node
+  fields (uix-9 — decoded from the raw `/state` body into a local
+  `macNode` struct, `internal/resources` unchanged; mac-9 asks for nodes
+  on this page): `wired_limit_mb`, `slots_total`/`slots_used` ride the
+  remote bucket — the slot counts fold into its label as "… · slots
+  used/total" and the wired limit draws as a yellow "GPU wired limit"
+  tick on the bar.),
+  `/api/resources/history?device=gpu` (uix-10: the last hour of measured
+  GPU memory for the `/resources` sparkline. Range-queries **Prometheus**
+  (`PROMETHEUS_URL`, default `http://prometheus:9090`) at
+  `/api/v1/query_range?query=nvidia_gpu_mem_used_mb&start=now-1h&end=now
+  &step=60` through the shared 2 s probe; returns
+  `{points: [[unix, mb], ...], total_mb}` where `total_mb` is the gpu
+  device's total from resourced `/state` (0 when resourced is down — the
+  history still answers). Prometheus down or a non-success range result →
+  **502** `{"error":"prometheus down"}`; any device other than `gpu` →
+  400. Read-only, same auth as `/api/resources`.),
   `/api/local-workers` `GET|POST` (card lw-4: the `local_workers`
   setting, the engine's build slots, running local rounds, free/leased
   build slots from resourced; `POST {"workers": N}` sets the setting —
@@ -254,6 +346,18 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   the stored token and probes `https://discord.com/api/v10/users/@me`
   with it, answering `{online, username, reason}` — never the token),
   `/api/photo/*`, `/api/map`, `/api/map/health`, `/api/map/spec/{id}`,
+  `/api/infra` (pgq-3, the shared `infra` block from `settings.json` —
+  the postgres and rabbitmq endpoints. **Public on the LAN like
+  `/healthz`**, which is safe because the block carries secret *names*
+  and connection facts, never a value: `settings.Endpoint` has no field
+  a password can land in and nothing here reads the secrets store. Other
+  nodes resolve their endpoints from it — `internal/infra` step 3. The
+  answer also carries `advertised_rabbitmq` (JDB t10): the endpoint
+  **remote/LAN** clients are told to use, rendered by
+  `settings.AdvertisedRabbitMQ()` — `111.1.2.27:5671, tls on`, the AMQPS
+  listener on the LAN address. It is a deployment fact, not a stored
+  setting, so no `settings.json` edit can move it, and it changes nothing
+  about what this box dials),
   `/api/board-outbox` (read-only view of the board outbox
   directory `internal/boardoutbox` reads — depth plus the pending and
   dead-lettered Plane writes; it joins the same Dead Letters section,
@@ -277,7 +381,11 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   plan-flow defaults `<dataDir>/settings.json` — the `internal/settings`
   package defaults when the file is missing; `PUT` validates the body
   against the model registry, saves and returns the saved document, 400
-  with the validation error otherwise. Keys the PUT body omits keep their
+  with the validation error otherwise). `/api/settings/sections` (uix-3:
+  `GET` lists the core settings sections with their current values, the
+  group headings, and the model dropdown options; `PUT
+  /api/settings/sections/{id}` updates one section's keys, validating
+  and merging only that section's keys into the settings file). Keys the PUT body omits keep their
   stored value (it decodes onto the stored settings), so a partial form
   never resets the fields it does not send). The plan upload (pf-5) reads
   these defaults: `default_planner` (empty → the settings default) is the
@@ -300,8 +408,113 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   box is a deliberate "no"; clearing it again needs a hand edit of
   settings.json).
 
+### The MCP endpoint (`POST /mcp`, card jmc-5)
+
+One route, registered **outside** `requireLogin`: an MCP client is a program
+with no Discord session and no cookies, so the session gate would only ever
+redirect it. It carries its own bearer check instead.
+
+`Authorization: Bearer <token>` is looked up in the jmc-3 token file
+(`jobops.LoadTokens`). Missing header, unknown token, or a token whose role
+jobops has no rules for all answer `401 {"error":"bad token"}` — one text for
+every failure, so a caller cannot probe which caller ids are real. The file
+is re-read when its mtime or size moves, so a rotation or a revocation needs
+no restart, and an unreadable or malformed file fails closed (no callers)
+rather than serving the last good set.
+
+The authenticated `jobops.Caller` goes into the request context; the handlers
+build `jobops.Ops{Store, Audit: FileAudit(...)}` from it and let the jobops
+rules decide what that role may do — the dashboard never re-implements a
+role check. The four read tools:
+
+| tool | args | result |
+| --- | --- | --- |
+| `queue` | none | ready/running/waiting jobs, one per line |
+| `job_show` | `id` | spec and state as indented JSON, plus the last 30 lines of `acceptance.txt` when present |
+| `job_log` | `id`, `lines?` (1-400, default 80) | tail of `output.txt`, or `transcript.txt` when output is empty |
+| `jobs_recent` | `n?` (default 30) | most recently finished jobs, newest first, with the error |
+
+The job line is `id  status  driver  class/priority  title`. Logs are read
+backwards from the end of the file, so a multi-megabyte transcript never
+lands whole in memory; a job with no log answers "no log for this job yet"
+rather than failing.
+
+### The write tools (card jmc-6)
+
+Each write tool is `jobops` and nothing else: it reads the arguments, calls
+the one `Ops` method and answers with one line saying what changed — or
+returns the error, which the dispatcher renders as `isError`. The role
+table, the paid-driver rule and the "an agent changes only the jobs it
+created" rule all live in `internal/jobops/rules.go`; nothing here
+re-checks them.
+
+| tool | args | what it does |
+| --- | --- | --- |
+| `job_add` | `id`, `title`, `instructions`, `driver?` (local), `class?` (build), `priority?`, `depends_on?`, `acceptance?` | `Ops.Add` — the caller is stamped on the job as `created_by`; `acceptance` is written to the job's `acceptance.txt` |
+| `job_requeue` | `id`, `driver?`, `class?`, `priority?` | `Ops.Requeue` (a paid driver needs an owner) |
+| `job_skip` / `job_hold` (`reason?`) / `job_release` / `job_stop` | `id` | `Ops.Skip` / `Hold` / `Release` / `Stop` |
+| `job_message` | `id`, `text` | `Ops.Message` — the job's own `messages.jsonl`, not the agent inbox |
+| `plan_upload` | `filename`, `text`, `title?`, `class?`, `priority?` | `(*Server).uploadPlan` — the same code path as `POST /api/plans` (epic record + plan job + the two board events) |
+| `board_comment` | `ref`, `text` | one `boardoutbox.Write` — the same write `jarvis-board comment` queues, prefixed with the caller's id |
+
+`plan_upload` refuses a plan over **60 KB** with `split the plan: the
+planner reads at most 64 KB` (`planToolMaxBytes`, under
+`planMaxTextBytes = 64 KB` — the text that reaches the planner's prompt).
+The HTTP endpoint's own file cap stays `maxPlanBytes` (20 MB); the tool is
+stricter so a plan it accepts always fits the planner's window whole.
+
+`plan_upload` and `board_comment` are not job operations, so they ask
+`jobops.MayWrite(caller)` — a reader is refused on both, like every other
+write.
+
+A refusal is an error like any other: the tool does not soften it, and
+`jobops` audits it (a failed entry, with its message) exactly like a
+successful one.
+
+### The job-changes audit card (`GET /api/jobops/audit`, card jmc-7)
+
+Owner-only (`requireOwner`, so a member gets the same
+`403 {"error":"owner only"}` the rest of the settings API gives), reading
+the `JOBOPS_AUDIT` file and nothing else — the dashboard never writes it
+and has no way to delete an entry.
+
+The response is `{entries: [...], path}`. `entries` is the last
+**100** attempted job operations, **newest first**; `?n=` asks for fewer
+(400 on a non-positive or non-numeric value, clamped above 100). A missing
+log file is `{"entries":[]}`, not an error — no job operation has run yet.
+
+`jobops.ReadAudit` reverses only when it actually truncated the file, so a
+log shorter than `n` arrives oldest-first; `handleJobopsAudit` sorts by
+`at` descending itself so the documented order holds either way. The slice
+is at most `n` entries in both branches, so the sort is cheap.
+
+The **Settings → Job changes** card renders it. It sits *outside* the
+settings form on purpose: saving the plan-flow defaults must never touch
+the audit log, and the audit log has no form. It fetches the endpoint on
+load, builds the table with `textContent` (an argument is a caller-supplied
+string and an error is whatever `jobops` returned — never markup), shows
+instants with `toLocaleString()` in the viewer's timezone, and prints the
+log path under the count. Refusals are shown in the list rather than
+filtered out: a caller that was told no is more worth reading than one that
+was helped.
+
+Full mechanics — the tools, the role table, the paid-driver rule, both
+setups — are in `docs/jobs-mcp.md`.
+
 ## Configuration
 
+- **`JOBOPS_TOKENS`** (jmc-5): the MCP token file `POST /mcp`
+  authenticates against. Default `/home/agent/.config/jarvis/mcp-tokens.json`
+  (`jobops.DefaultTokenPath()`); the compose service bind-mounts it
+  read-only and sets the variable to the same path (PR #569). With no file
+  the endpoint answers 401 to everything — it never fails open.
+- **`JOBOPS_AUDIT`** (jmc-6): the file every MCP write appends to through
+  `jobops.FileAudit` — one JSON line per attempt, ok or refused, with the
+  caller, the op, the job and the error. Default
+  `<agentjob data dir>/jobops-audit.jsonl` (`jobops.DefaultAuditPath()`);
+  the tests point it at a temp file with this variable. Since jmc-7 it is
+  also what `GET /api/jobops/audit` reads for the Settings → Job changes
+  card, so the same variable moves both.
 - **The voice-call card** (Machine panel, 2026-12-14): the three call
   engines are probed every 5 s like the others, and the card names the one
   that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,
@@ -322,7 +535,9 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `VOICE_MOSHI_URL`, `VOICE_ENGINE_URL`, `VOICECHAT_URL`,
   `JARVIS_REDIS`,
   `RABBITMQ_URL`, `NVIDIA_EXPORTER_URL`,
-  `RESOURCED_URL`, `JARVIS_CONF`, `JOBOPS_TOKENS` (the MCP token file for
+  `RESOURCED_URL`, `PROMETHEUS_URL` (the GPU history sparkline's metrics
+  store, uix-10; `http://prometheus:9090`, the compose service),
+  `JARVIS_CONF`, `JOBOPS_TOKENS` (the MCP token file for
   `jobops.TokensPath()`; default `/home/agent/.config/jarvis/mcp-tokens.json`,
   bind-mounted read-only), and optionally `BENCH_ARTIFACTS_DIR`
   (the bench-worker artifact root the live half of `/benchmarks` scans;
@@ -358,6 +573,14 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `http://111.1.2.27:8080`) — the base the page's copy-link uses. The
   notes tree is bind-mounted **read-only** from the live checkout; a
   missing mount degrades to a page that says so, it does not fail.
+- `JARVIS_PG_DSN` (optional, runner-transcript-ref) — a PostgreSQL DSN for
+  the job store's `jobs` table. Set: the dashboard opens a small pool
+  (`internal/jobdb`, MaxConns 8) and the job page resolves
+  `jobs.transcript_ref` per request (2 s timeout). Unset, or unreachable at
+  start: transcript links are off (the page renders no block) and the
+  dashboard starts anyway — a dead Postgres never gates the dashboard. The
+  live container sets no DSN yet, so the block stays dormant until the ops
+  wiring lands.
 - `DASHBOARD_MODELS_FILE` — the model registry `PUT /api/settings`
   validates against (default
   `/home/agent/deploy/ai-agent-build/config/models.yaml`, the deploy
@@ -424,6 +647,15 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/api/queue/plan | head -c 300
     curl -s http://111.1.2.27:8080/api/cloud-workers
     curl -s http://111.1.2.27:8080/api/map | head -c 200
+    # the shared infra endpoints (pgq-3) — secret NAMES only, no values;
+    # and the Infrastructure section is on the settings page
+    curl -s http://111.1.2.27:8080/api/infra
+    curl -s http://111.1.2.27:8080/settings | grep -c 'Infrastructure'
+    # the endpoint remote/LAN clients are told to use (JDB t10): the API
+    # answers it and the settings page shows the same string
+    curl -s http://111.1.2.27:8080/api/infra | grep -o '"advertised_rabbitmq":"[^"]*"'
+    curl -s http://111.1.2.27:8080/settings | grep -o 'connect to <b>[^<]*</b>'
+    scripts/jarvis-infra-restart rabbitmq   # the same list, from the CLI
     # the notes pages, and that a section anchor exists in the rendered file
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
     # the Errors page (eq-4): 200, "Open (N)" heading, nav link present
@@ -433,6 +665,13 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
     curl -s http://111.1.2.27:8080/html/jobs-section \
         | grep -o 'class="jobcount jobcount-failed" href="/failed"'
+    # the resources page (uix-7): 200, the client-side mount point, and
+    # the nav link (the bars themselves need /api/resources — uix-6)
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/resources
+    curl -s http://111.1.2.27:8080/resources | grep -c 'id="resources-root"'
+    # the GPU history sparkline's source (uix-10): 200 with points, or 502
+    # when Prometheus is down (then the sparkline just keeps its last line)
+    curl -s 'http://111.1.2.27:8080/api/resources/history?device=gpu' | head -c 200; echo
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     # the settings API (pf-1): GET answers the defaults; a PUT with a
@@ -480,6 +719,15 @@ binary on a spare port with the switch on and a fake Discord (the
 
 ## Failure modes
 
+- **No broker named = the dashboard does not start** (JDB t6). The
+  broker URL comes from `queue.ResolveURL()` — `$RABBITMQ_URL`, else the
+  shared settings' RabbitMQ endpoint. The old hard-coded
+  `amqp://jarvis:jarvis-local@localhost:5672` fallback is gone, so a
+  stack that names neither source fails at startup with the resolver's
+  own message on stderr and exit 1, rather than serving a queue tile and
+  a kshadow tile pointed at a broker nobody configured. Compose sets
+  `RABBITMQ_URL` inline for this service, so the deployed dashboard is
+  unaffected.
 - **The login switch without the OAuth secrets is a setup page, not an
   illusion.** `DASHBOARD_AUTH=on` with `discord-oauth-client-id` /
   `-secret` missing from the secrets store: gated pages answer a 503
@@ -556,3 +804,9 @@ binary on a spare port with the switch on and a fake Discord (the
   "users store unreadable, not touching it" and writes neither the
   secret nor the record. The file is never overwritten until it parses
   (mu-6).
+- **No Postgres, no transcript link — never a broken job page.**
+  `JARVIS_PG_DSN` unset, the database down at start, a per-request query
+  timeout or error: the lookup answers "" (the failure is logged) and
+  `/jobs/{id}` renders without the transcript block. The Round notes block
+  reads the job's files only and is unaffected; the transcript contents are
+  never read or served from the dashboard either way.

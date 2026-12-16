@@ -45,6 +45,7 @@ func TestSweepDepsParksBlockedReadyJobs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(s.Close)
 			if tc.depState != "" {
 				mustIngest(t, s, depSpec("head"))
 				if err := s.SetStatus("head", State{Status: tc.depState}); err != nil {
@@ -94,6 +95,7 @@ func TestSweepDepsTransitive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	mustIngest(t, s, depSpec("head"))
 	mustIngest(t, s, depSpec("mid", "head"))
 	mustIngest(t, s, depSpec("tail", "mid"))
@@ -122,6 +124,7 @@ func TestSweepDepsRequeueUnblocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	mustIngest(t, s, depSpec("head"))
 	mustIngest(t, s, depSpec("mid", "head"))
 	mustIngest(t, s, depSpec("tail", "mid"))
@@ -154,6 +157,7 @@ func TestSweepDepsDoneDepUnblocksAndRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	mustIngest(t, s, depSpec("head"))
 	mustIngest(t, s, depSpec("j1", "head"))
 	if err := s.SetStatus("head", State{Status: Failed}); err != nil {
@@ -184,6 +188,7 @@ func TestSweepDepsLeavesOtherParkedJobsUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	mustIngest(t, s, depSpec("holder"))
 	if err := s.SetStatus("holder", State{Status: Parked}); err != nil { // manual stop
 		t.Fatal(err)
@@ -226,6 +231,7 @@ func TestSweepDepsNightlyParkedDep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	sp := depSpec("night")
 	sp.Tags = []string{TagNightly}
 	mustIngest(t, s, sp)
@@ -258,6 +264,7 @@ func TestNextExcludingSweeps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	mustIngest(t, s, depSpec("dead"))
 	if err := s.SetStatus("dead", State{Status: Failed}); err != nil {
 		t.Fatal(err)

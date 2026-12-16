@@ -99,6 +99,7 @@ func TestDecideApproves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	hash := decideSetup(t, s, "job1", "ap-1", "bash", json.RawMessage(`{"cmd":"ls"}`))
 	changed, err := s.DecideApproval("job1", "ap-1", hash, "nathan", "", true)
 	if err != nil || !changed {
@@ -119,6 +120,7 @@ func TestDecideDenyKeepsNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	hash := decideSetup(t, s, "job1", "ap-1", "bash", json.RawMessage(`{"cmd":"ls"}`))
 	changed, err := s.DecideApproval("job1", "ap-1", hash, "nathan", "too risky", false)
 	if err != nil || !changed {
@@ -138,6 +140,7 @@ func TestDecideHashMismatchRefusedAndUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	stored := decideSetup(t, s, "job1", "ap-1", "bash", json.RawMessage(`{"cmd":"ls"}`))
 	wrong := ApprovalHash("bash", json.RawMessage(`{"cmd":"rm -rf /"}`))
 	if wrong == stored {
@@ -164,6 +167,7 @@ func TestSecondDecisionIsNoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	hash := decideSetup(t, s, "job1", "ap-1", "bash", json.RawMessage(`{"cmd":"ls"}`))
 	if changed, err := s.DecideApproval("job1", "ap-1", hash, "nathan", "ok", true); err != nil || !changed {
 		t.Fatalf("first decision = %v, %v; want true, nil", changed, err)
@@ -202,6 +206,7 @@ func decideAfterTerminalJob(t *testing.T, status string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	hash := decideSetup(t, s, "job1", "ap-1", "bash", json.RawMessage(`{"cmd":"ls"}`))
 	if err := s.SetStatus("job1", State{Status: status}); err != nil {
 		t.Fatal(err)
@@ -228,6 +233,7 @@ func TestOldApprovalFileLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	if added, err := s.Ingest(Spec{ID: "job1", Title: "t", Instructions: "i"}); err != nil || !added {
 		t.Fatalf("Ingest = %v, %v", added, err)
 	}

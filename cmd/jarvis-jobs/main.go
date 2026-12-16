@@ -108,6 +108,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/brainlease"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/errq"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobops"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/kanban"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/nobrakes"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
@@ -123,7 +124,7 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake")
+		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db claim-as|mcp-token")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	// The store is opened lazily and never created by a subcommand: only
@@ -138,6 +139,12 @@ func main() {
 			die("%v", err)
 		}
 		return s
+	}
+	if cmd == "db" {
+		// The db subcommands talk to PostgreSQL only. They are dispatched
+		// before the file store is opened: a store that will not open must
+		// not hide the command that looks after the database.
+		os.Exit(dbCmd(args))
 	}
 	switch cmd {
 	case "init":
@@ -253,6 +260,11 @@ func main() {
 	case "mark-running":
 		store := openStore()
 		if err := cmdMarkRunning(store, args); err != nil {
+			die("%v", err)
+		}
+	case "drain-node":
+		store := openStore()
+		if err := cmdDrainNode(store, args); err != nil {
 			die("%v", err)
 		}
 	case "yield":
@@ -431,6 +443,10 @@ func main() {
 	case "restart":
 		store := openStore()
 		if err := cmdRestart(store, args); err != nil {
+			die("%v", err)
+		}
+	case "mcp-token":
+		if err := cmdMCPToken(args); err != nil {
 			die("%v", err)
 		}
 	default:
@@ -988,6 +1004,11 @@ func runnerFor(store *agentjob.Store, lane string, worker int, spec, reason stri
 	if err != nil {
 		die("history: %v", err)
 	}
+	// Runs ledger (pgq-11): dual/db modes mirror every round's lifecycle
+	// into job_runs; files mode keeps the sink nil (jsonl only).
+	if sink := agentjob.RunSinkFor(store); sink != nil {
+		h.SetRunSink(sink)
+	}
 	r := &agentjob.Runner{Store: store, History: h, Lane: lane, Worker: worker,
 		DriverSpec: spec, DriverReason: reason, Leases: &brainlease.Client{}}
 	// Error queue (eq-3): a failed round files a report and waits for its
@@ -1017,6 +1038,10 @@ func runnerFor(store *agentjob.Store, lane string, worker int, spec, reason stri
 		s.Start()
 		return s.Stop
 	}
+	// jobs.transcript_ref via jobdb (runner-transcript-ref): nil unless the
+	// pg backend is on; the sidecar write/compress failures are logged in
+	// internal/runner and never fail a round (transcript.go).
+	r.SetTranscriptRef = transcriptRefSetter()
 	return r
 }
 
@@ -1592,6 +1617,25 @@ func cmdRequeue(store *agentjob.Store, args []string) error {
 // signal watcher polls, then waits for the job to be parked. If the watcher
 // never acts (an old runner binary, or the round already ending), it parks
 // the job directly so the loop skips it either way.
+// cmdDrainNode is "jarvis-jobs drain-node <node>" (card pgq-14): every job
+// a worker on <node> still holds is requeued to ready (agentjob.Store.DrainNode,
+// event node_drained) and listed. Run it before handing a node back so its
+// half-claimed work is not stranded behind a dead lease.
+func cmdDrainNode(store *agentjob.Store, args []string) error {
+	if len(args) != 1 || args[0] == "" {
+		return fmt.Errorf("usage: jarvis-jobs drain-node <node>")
+	}
+	ids, err := store.DrainNode(args[0])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		fmt.Printf("drained: %s\n", id)
+	}
+	fmt.Printf("drained node %s: %d job(s) requeued\n", args[0], len(ids))
+	return nil
+}
+
 // loopdURL is loopd's API address (card ELR-114): $LOOPD_URL, or the
 // default http://127.0.0.1:9110 (the docker-compose publish).
 func loopdURL() string {
@@ -1921,4 +1965,71 @@ func defaultOwner() string {
 		return u
 	}
 	return agentjob.DefaultOwner
+}
+
+// cmdMCPToken manages MCP tokens: add, list, revoke.
+func cmdMCPToken(args []string) error {
+	if len(args) < 1 {
+		die("usage: jarvis-jobs mcp-token add <caller> <owner|agent|reader>|list|revoke <caller>")
+	}
+	subcmd := args[0]
+	args = args[1:]
+
+	tokenPath := jobops.DefaultTokenPath()
+
+	switch subcmd {
+	case "add":
+		if len(args) != 2 {
+			die("usage: jarvis-jobs mcp-token add <caller> <owner|agent|reader>")
+		}
+		caller := args[0]
+		roleStr := args[1]
+		var role jobops.Role
+		switch roleStr {
+		case "owner":
+			role = jobops.RoleOwner
+		case "agent":
+			role = jobops.RoleAgent
+		case "reader":
+			role = jobops.RoleReader
+		default:
+			die("bad role %q: must be owner, agent, or reader", roleStr)
+		}
+		token, err := jobops.AddToken(tokenPath, caller, role)
+		if err != nil {
+			return err
+		}
+		fmt.Println(token)
+		fmt.Println("store it now; it is not shown again")
+	case "list":
+		tokens, err := jobops.LoadTokens(tokenPath)
+		if err != nil {
+			return err
+		}
+		if len(tokens.Tokens) == 0 {
+			fmt.Println("no tokens")
+			return nil
+		}
+		fmt.Printf("%-20s %-10s %s\n", "CALLER", "ROLE", "CREATED")
+		for _, tok := range tokens.Tokens {
+			fmt.Printf("%-20s %-10s %s\n", tok.Caller, tok.Role, tok.Created)
+		}
+	case "revoke":
+		if len(args) != 1 {
+			die("usage: jarvis-jobs mcp-token revoke <caller>")
+		}
+		caller := args[0]
+		removed, err := jobops.RevokeToken(tokenPath, caller)
+		if err != nil {
+			return err
+		}
+		if removed == 0 {
+			fmt.Printf("no tokens for caller %q\n", caller)
+		} else {
+			fmt.Printf("revoked %d token(s) for %q\n", removed, caller)
+		}
+	default:
+		die("unknown mcp-token subcommand %q: must be add, list, or revoke", subcmd)
+	}
+	return nil
 }

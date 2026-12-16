@@ -11,6 +11,8 @@ ports: ["9104 on 172.17.0.1 (docker bridge; containers use host.docker.internal:
 health: http://host.docker.internal:9104/healthz
 docs: [docs/brain-swap.md, docs/event-driven.md, docs/voice-call.md]
 depends_on:
+  - to: postgres
+    why: "job store (dual/db mode)"
   - to: engine
     why: "stops and restarts the brain container through jarvis-swap"
   - to: art
@@ -45,7 +47,10 @@ depends_on:
   the game's revocation path takes it as well.
 - **Window controller** (EVB-27, 30 s tick): opens a swap window when
   `needs_brain_out` work is queued and no local round runs, drains it,
-  closes it (brain back) on drain / `MAX_WINDOW` / `MAX_BRAIN_WAIT`.
+  closes it (brain back) on drain / `MAX_WINDOW` / `MAX_BRAIN_WAIT`. It
+  reads the local queue through the agentjob store — running/ready counts
+  from `Store.List`, a ready job's wait from `Store.ReadySince(id)` (its
+  state.json mtime; card pgq-8) — never by stat-ing the store's files.
 - **Game watchdog**: a Steam game revokes GPU leases and swaps the brain
   out; a Sunshine desktop stream does not.
 - **Build-slot pool** (card lw-4): a `brain-slot` device whose count is
@@ -165,8 +170,13 @@ depends_on:
 
 ## Configuration
 
-- Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`,
-  `CAPABILITIES_FILE`, `SETTINGS_FILE` (pf-8: the dashboard's settings
+- Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`
+  (supplied by `EnvironmentFile=` on
+  `/home/agent/.config/jarvis/rabbitmq-host.env` — a 0600 file
+  `scripts/jarvis-rabbit-env` writes from the `rabbitmq-jarvis` secret;
+  never inline the credential in the unit. Plain `EnvironmentFile=`, so
+  the unit fails to start when the file is missing — deliberate, fail
+  loud), `CAPABILITIES_FILE`, `SETTINGS_FILE` (pf-8: the dashboard's settings
   file — the GPU priority list source, and since mu-8 the per-user
   overrides (`users.<id>`) the preempt gate reads; re-read on mtime
   change, default `~/.local/share/jarvis/settings.json` when unset via
@@ -256,6 +266,12 @@ the guard is not a dependency of the swap window or the ledger.
 The installer covers the binary only; `jarvis-swap` deploys separately
 (2026-11-13: the old script rejected `--game`).
 
+Ordering: the unit takes the broker URL from
+`/home/agent/.config/jarvis/rabbitmq-host.env` via a plain
+`EnvironmentFile=`, so that file must exist before the installer restarts
+the unit — create it with `scripts/jarvis-rabbit-env` (needs the
+`rabbitmq-jarvis` secret in the store; specs/rabbitmq.md).
+
 ## Verify live
 
     curl -s 172.17.0.1:9104/state | head -c 400
@@ -290,6 +306,13 @@ The installer covers the binary only; `jarvis-swap` deploys separately
 
 ## Failure modes
 
+- `/home/agent/.config/jarvis/rabbitmq-host.env` missing (the
+  `rabbitmq-jarvis` secret not in the store yet, or the script never
+  run) makes the unit fail to start on the plain `EnvironmentFile=` —
+  the swap-window controller stays down until
+  `scripts/jarvis-rabbit-env` has written the file and the unit is
+  restarted. Deliberate fail-loud: a resourced without its broker URL
+  cannot publish window events or read cap depths.
 - A stranded window left the brain down until its deadline (2026-11-06,
   11-07); stale queued messages burned a 2 h empty window (2026-11-12).
 - Game black screen: the retry timer was never re-armed, so the brain kept
