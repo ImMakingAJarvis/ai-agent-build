@@ -160,7 +160,12 @@ func mainErr(tree, oldC, newC string, dry, quiet bool, lockWait time.Duration) e
 		files = append(files, f)
 	}
 
-	in, err := gather(tree, oldC, newC, files, git)
+	tmp, err := os.MkdirTemp("", "deploy-apply-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	in, composeFile, err := gather(tree, oldC, newC, files, git, tmp)
 	if err != nil {
 		return err
 	}
@@ -176,14 +181,9 @@ func mainErr(tree, oldC, newC string, dry, quiet bool, lockWait time.Duration) e
 			run("", "jarvis-discord", "notify", msg)
 		}
 	}
-	tmp, err := os.MkdirTemp("", "deploy-apply-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmp)
 	e := &Exec{
 		Tree: tree, Project: "ai-agent-build", BinDir: "/usr/local/bin", UnitDir: "/etc/systemd/system",
-		TmpDir: tmp, Sudo: os.Geteuid() != 0, Run: run, Compose: in.Compose, Notify: notify,
+		TmpDir: tmp, Sudo: os.Geteuid() != 0, Run: run, Compose: in.Compose, ComposeFile: composeFile, Notify: notify,
 		Log: log.Printf, Now: time.Now, Sleep: time.Sleep, Idle: chatIdle,
 		GateWait: 2 * time.Minute, SwapIdle: resourcedSwapIdle, SwapWait: 15 * time.Minute, Settle: 3 * time.Second, Timeout: 90 * time.Second, Probe: httpProbe,
 	}
@@ -234,18 +234,31 @@ func loadSpecs(tree string) ([]specs.Spec, error) {
 	return lenient, nil
 }
 
-func gather(tree, oldC, newC string, files []string, git func(...string) (string, error)) (Input, error) {
+// gather reads everything the plan is built from. tmpDir receives a snapshot
+// of the docker-compose.yml whose bytes became in.Compose; main hands that
+// path to Exec so compose runs against exactly the file the plan was built
+// from. The deploy tree can move to a newer merge while Apply runs (a build
+// phase takes minutes; jarvis-repo-refresh checks out every 5 min), and
+// executing against the moved file then hit services the plan no longer had:
+// deploy 357c56d..d9884d5 (2026-12-15) planned kshadow, the Kafka retire
+// (e10e4ed) landed mid-Apply, and `compose restart kshadow` died with "no
+// such service".
+func gather(tree, oldC, newC string, files []string, git func(...string) (string, error), tmpDir string) (Input, string, error) {
 	all, err := loadSpecs(tree)
 	if err != nil {
-		return Input{}, fmt.Errorf("specs: %w", err)
+		return Input{}, "", fmt.Errorf("specs: %w", err)
 	}
 	cb, err := os.ReadFile(filepath.Join(tree, "docker-compose.yml"))
 	if err != nil {
-		return Input{}, err
+		return Input{}, "", err
 	}
 	compose, err := ParseCompose(cb)
 	if err != nil {
-		return Input{}, fmt.Errorf("docker-compose.yml: %w", err)
+		return Input{}, "", fmt.Errorf("docker-compose.yml: %w", err)
+	}
+	snap := filepath.Join(tmpDir, "docker-compose.yml")
+	if err := os.WriteFile(snap, cb, 0o644); err != nil {
+		return Input{}, "", fmt.Errorf("compose snapshot: %w", err)
 	}
 	var oldCompose map[string]Svc
 	if ob, err := git("show", oldC+":docker-compose.yml"); err == nil {
@@ -255,7 +268,7 @@ func gather(tree, oldC, newC string, files []string, git func(...string) (string
 	}
 	deps, err := goDeps(tree)
 	if err != nil {
-		return Input{}, err
+		return Input{}, "", err
 	}
 	dfs := map[string]string{}
 	for _, s := range compose {
@@ -266,7 +279,7 @@ func gather(tree, oldC, newC string, files []string, git func(...string) (string
 		}
 	}
 	return Input{Old: oldC, New: newC, Files: files, Specs: all, Compose: compose,
-		OldCompose: oldCompose, Deps: deps, Dockerfiles: dfs}, nil
+		OldCompose: oldCompose, Deps: deps, Dockerfiles: dfs}, snap, nil
 }
 
 // goDeps returns, per cmd/<x>, the module-relative package dirs it builds
