@@ -52,11 +52,11 @@ hourly restart cap, then escalated):
 | rabbitmq | container `jarvis-rabbitmq` | `docker start` + verify; dets-corruption pointer on repeat |
 | worker | container `jarvis-worker` | `docker start`, only after the broker is back |
 | agent-run | unit state — **only** `failed` | reset-failed + start; intentional stops left alone |
-| agent.log | ECONNREFUSED / api_error round deaths | probes brain, restarts if down, notifies |
+| agent.log | ECONNREFUSED / api_error round deaths | probes brain, restarts if down, notifies. **Dormant since the runner stopped tee'ing the round stream to stdout** (2026-12-15, plan-jobs-db-plan-part2-t14): agent.log now carries only the runner's `==>` status lines, so the signature never matches. The other watchdog checks are unaffected. Repointing logwatch at the per-job `transcript.txt` is a separate job. |
 
 **Not covered**: every other compose container (~38 of 42 running as of
 2026-12-14: dashboard, voice, switchboard, memory, plane-sync, sched-tick/
-audit, review workers, chat, token-ledger, livekit, redis, kafka, the
+audit, review workers, chat, token-ledger, livekit, redis, the
 capability workers, grafana, prometheus, exporters, jellyfin, …) and the
 other systemd units (plane-bridge, task-runner). What notices a silent
 death there today:

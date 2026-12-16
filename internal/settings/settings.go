@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -238,6 +239,57 @@ func Load(path string) (Settings, error) {
 		return Settings{}, fmt.Errorf("parse settings %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// Patch loads the stored settings, replaces only the given top-level keys
+// with the given JSON values, validates against the registry and saves
+// atomically. Unknown keys are an error. It returns the saved settings.
+// Keys the patch omits keep their stored value (defaults where the file
+// has none), so a client may send a single field of the document.
+func Patch(path string, reg *registry.File, keys map[string]json.RawMessage) (Settings, error) {
+	st, err := Load(path)
+	if err != nil {
+		return Settings{}, err
+	}
+	doc, err := json.Marshal(st)
+	if err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &fields); err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	// omitempty fields (users) vanish from the document when empty but
+	// remain patchable keys, so the struct tags join the known set.
+	for _, f := range reflect.VisibleFields(reflect.TypeOf(Settings{})) {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			if _, ok := fields[name]; !ok {
+				fields[name] = nil
+			}
+		}
+	}
+	for k, v := range keys {
+		if _, ok := fields[k]; !ok {
+			return Settings{}, fmt.Errorf("unknown settings key %q", k)
+		}
+		fields[k] = v
+	}
+	doc, err = json.Marshal(fields)
+	if err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	out := Default()
+	if err := json.Unmarshal(doc, &out); err != nil {
+		return Settings{}, fmt.Errorf("parse patched settings: %w", err)
+	}
+	if err := out.Validate(reg); err != nil {
+		return Settings{}, err
+	}
+	if err := Save(path, out); err != nil {
+		return Settings{}, err
+	}
+	return out, nil
 }
 
 // Save writes s to path atomically: a temp file in the same directory,

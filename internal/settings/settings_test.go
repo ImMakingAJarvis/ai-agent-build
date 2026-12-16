@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -185,16 +186,15 @@ func TestValidateRejectsWrongRole(t *testing.T) {
 	}
 	// And the reverse: a planner-only model as executor.
 	s2 := Settings{
-		DefaultPlanner:  "plan-full",
-		DefaultExecutor: "plan-full",
-		CloudExecutor:   "plan-full",
-		PlannerEffort:   "high",
-		GPUPriority:     Default().GPUPriority,
-		Infra:           Default().Infra,
-
+		DefaultPlanner:    "plan-full",
+		DefaultExecutor:   "plan-full",
+		CloudExecutor:     "plan-full",
+		PlannerEffort:     "high",
+		GPUPriority:       Default().GPUPriority,
 		ErrorFixer:        "claude-opus-5-5",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
+		Infra:             Default().Infra,
 	}
 	if err := s2.Validate(reg); err != nil {
 		t.Fatalf("planner+executor model as all three: %v", err)
@@ -505,5 +505,83 @@ func TestAdvertisedRabbitMQ(t *testing.T) {
 	d := Default().Infra.RabbitMQ
 	if d.Host != "" || d.Port != 5672 || d.TLS {
 		t.Errorf("default rabbitmq endpoint changed: %+v", d)
+	}
+}
+
+func TestPatchChangesOnlyGivenKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	base := errqBase()
+	base.ErrorWaitMinutes = 30
+	if err := Save(path, base); err != nil {
+		t.Fatal(err)
+	}
+	reg := testReg(t)
+	out, err := Patch(path, reg, map[string]json.RawMessage{
+		"planner_effort": json.RawMessage(`"low"`),
+	})
+	if err != nil {
+		t.Fatalf("Patch: %v", err)
+	}
+	if out.PlannerEffort != "low" {
+		t.Errorf("PlannerEffort = %q, want low", out.PlannerEffort)
+	}
+	if out.ErrorWaitMinutes != 30 {
+		t.Errorf("ErrorWaitMinutes = %d, want 30 (untouched)", out.ErrorWaitMinutes)
+	}
+	// The saved file agrees.
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.PlannerEffort != "low" || s.ErrorWaitMinutes != 30 {
+		t.Fatalf("reloaded = %+v, want effort low, wait 30", s)
+	}
+}
+
+func TestPatchUnknownKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := Save(path, errqBase()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Patch(path, testReg(t), map[string]json.RawMessage{
+		"nope": json.RawMessage(`1`),
+	})
+	if err == nil || !strings.Contains(err.Error(), `unknown settings key "nope"`) {
+		t.Fatalf("Patch = %v, want unknown-key error", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("a rejected Patch modified the file")
+	}
+}
+
+func TestPatchValidates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := Save(path, errqBase()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Patch(path, testReg(t), map[string]json.RawMessage{
+		"error_wait_minutes": json.RawMessage(`1`), // below MinErrorWaitMinutes
+	})
+	if err == nil || !strings.Contains(err.Error(), "error_wait_minutes") {
+		t.Fatalf("Patch = %v, want a validation error on error_wait_minutes", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("a rejected Patch modified the file")
 	}
 }

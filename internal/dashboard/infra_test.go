@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
+	"github.com/ImMakingAJarvis/ai-agent-build/specs"
 )
 
 // The endpoint is public on the LAN, so the contract it keeps is narrow:
@@ -162,14 +163,27 @@ func TestRestartListComesFromSpecs(t *testing.T) {
 		t.Errorf("agent-run does not appear in the rabbitmq list: %+v", mq)
 	}
 
-	// specs/postgres.md exists, but no spec declares a dependency on it
-	// yet, so the list is empty — not an error. When a dependent names
-	// it, this stops being zero.
+	// specs/postgres.md exists, and the pgq-6 dependency sweep named
+	// dependents; a host service among them must name its units or
+	// compose services. A CLI spec owns nothing to restart — the same
+	// allowance the rabbitmq loop above makes — the next invocation of
+	// the CLI picks the new endpoint up.
 	pg, err := restartList("postgres")
 	if err != nil {
 		t.Fatal(err)
 	}
+	all, err := specs.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind := map[string]string{}
+	for _, sp := range all {
+		kind[sp.ID] = sp.Kind
+	}
 	for _, r := range pg {
+		if kind[r.Spec] == "cli" {
+			continue
+		}
 		if len(r.Compose) == 0 && len(r.Units) == 0 {
 			t.Errorf("row %s depends on postgres but names nothing to restart", r.Spec)
 		}

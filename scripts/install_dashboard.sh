@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# install_dashboard.sh — build and install jarvis-dashboard.service (boot + now).
-# Same pattern as scripts/install_chat.sh / install_agent_run.sh.
+# LEGACY — do not use. The dashboard runs as the compose service `dashboard`
+# (container jarvis-dashboard, jarvis/jarvis-dashboard:local, :8080):
 #
-# Inhibit:  touch /var/lib/jarvis/dashboard.disabled
-# Undo:     rm /var/lib/jarvis/dashboard.disabled && sudo systemctl start jarvis-dashboard
-# Also:     sudo systemctl disable --now jarvis-dashboard
+#     docker compose build dashboard && docker compose up -d dashboard
+#
+# This script installs the old host unit jarvis-dashboard.service and
+# /usr/local/bin/jarvis-dashboard, which cannot bind :8080 while the container
+# runs (the unit is disabled + inactive). Kept only as a rollback reference.
+# See specs/dashboard.md ("Deploy") and docs/dashboard.md.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
