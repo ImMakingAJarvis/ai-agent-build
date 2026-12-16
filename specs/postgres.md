@@ -92,7 +92,10 @@ plan-jobs-db epic (pgq-2); the nightly backup and monthly restore drill
   container restart (the spec lists `postgres/` under restart_on).
 - **Auth** — `postgres/pg_hba.conf`: local postgres peer; local others
   scram; `hostssl jarvis` for `111.1.2.0/24` (LAN) and `172.16.0.0/12`
-  (docker NAT); everything else `reject`.
+  (docker NAT); the same two lines for `jarvis_test` (the throwaway test
+  database, `scripts/test-pg`); everything else `reject`. A database with
+  no line here is unreachable over TCP — adding one needs the merged file
+  in the deploy tree and `pg_reload_conf()` (or a container restart).
 - **Secrets** (dashboard Secrets page / `jarvis-secrets`, values never in
   the repo): `postgres-superuser` (container `POSTGRES_PASSWORD_FILE`),
   `postgres-owner`, `postgres-app`, `postgres-nathan`, `postgres-reader`.
@@ -110,6 +113,10 @@ plan-jobs-db epic (pgq-2); the nightly backup and monthly restore drill
   `/var/lib/postgresql/18/docker` inside the container).
 - Database `jarvis`, owner `jarvis_owner`; PUBLIC locked off (no connect,
   no CREATE on schema public). Clients connect as their own role.
+- Database `jarvis_test`, owner `jarvis_owner`, PUBLIC locked off — the
+  throwaway the jobdb suites run in (`scripts/test-pg`, pgq-6). Every test
+  takes its own `t_<8 hex>` schema and drops it afterwards; a test run
+  never writes to `jarvis`.
 - `~/.pgpass` (0600): nathan → `jarvis:nathan`; agent → `jarvis_app` and
   `jarvis_owner` lines.
 - **Backups** (pgq-5): dumps `jarvis-<UTC stamp>.dump` (pg_dump -Fc) in
@@ -147,6 +154,9 @@ plan-jobs-db epic (pgq-2); the nightly backup and monthly restore drill
   code: 0'`.
 - From a container: `docker exec jarvis-dashboard bash -c 'exec
   3<>/dev/tcp/111.1.2.27/5432 && echo ok'`.
+- `scripts/test-pg` (from a checkout) → the jobdb suites pass against
+  `jarvis_test`; it creates that database when it is missing and skips the
+  step when `JARVIS_TEST_PG_DSN` is already set.
 - Backup: `jarvis-pg-backup` exits 0 and a new `jarvis-*.dump` appears in
   the NAS dir (or the local dir when the NAS is down);
   `cat /var/lib/jarvis/backups/jarvis-db/last.json` shows `"ok":true` with
