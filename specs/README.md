@@ -17,10 +17,12 @@ the commit that was deployed.
 
 ## The rules
 
-1. **Every compose service, every `systemd/*.service|*.timer` unit and
-   every `cmd/<name>` package is claimed by exactly one spec.** A spec
-   that names something which no longer exists is an error too.
-   `go test ./specs/` enforces both directions — so does `go test ./...`.
+1. **Every compose service, every `systemd/*.service|*.timer` unit,
+   every `cmd/<name>` package and every registered plugin is claimed by
+   exactly one spec.** A spec that names something which no longer
+   exists is an error too. `go test ./specs/` enforces both directions
+   (for plugins, against the registry in `internal/plugins`) — so does
+   `go test ./...`.
 2. **New service → new spec in the same PR.** Copy `_template.md`.
 3. **Changed service → updated spec in the same PR** when the change
    touches anything the spec states: ports, env vars, dependencies, data
@@ -39,11 +41,14 @@ id: dashboard                 # = file name; lowercase, digits, dashes
 name: Dashboard (queue site)  # display name
 summary: one line — what it is for (shown on the map)
 group: face                   # map lane, see below
-kind: container               # container | host-service | timer | cli | external
+kind: container               # container | host-service | timer | cli | plugin | external
 status: active                # active | optional | disabled | external
 compose: [dashboard]          # compose services this spec covers
 units: [jarvis-dashboard.service]   # systemd/ unit files it covers
 binaries: [cmd/dashboard]     # cmd/<pkg> packages, or script paths
+plugins: [echo]               # only for kind plugin: the one registered
+                              # plugin id (internal/plugins) this spec
+                              # describes — see "The plugin kind" below
 ports: ["8080 (LAN)"]         # free text, one per port
 health: http://dashboard:8080/   # probed FROM the dashboard container;
                               # http:// (2xx/3xx = up) or tcp://host:port;
@@ -81,12 +86,31 @@ double quotes — a comma or colon inside an unquoted one-line
 so the test catches it).
 
 Groups (map lanes, left → right): `external`, `face`, `agent`, `board`,
-`plumbing`, `resources`, `capability`, `brain`, `media`, `house`,
-`memory`, `monitoring`.
+`plugins`, `plumbing`, `resources`, `capability`, `brain`, `media`,
+`house`, `memory`, `monitoring`.
 
 `health` is written as the dashboard container sees the network: compose
 service names (`http://memory:8101/health`), the iGPU by container name,
 host services through `host.docker.internal`.
+
+## The plugin kind
+
+A plugin is code that runs inside `plugind` (see `specs/plugind.md`) —
+one package under `internal/plugins/<name>/` with a `Manifest`. Its spec
+is `specs/plugin-<id>.md`, where `<id>` is the plugin's registered id:
+
+- `kind: plugin`, `group: plugins`;
+- `plugins: [<id>]` — exactly one entry, and it must be a registered id
+  (`internal/plugins` registry). `go test ./specs/` cross-checks both
+  directions: every registered plugin has a spec, and every `plugins:`
+  entry is registered;
+- `depends_on` always includes `plugind`, plus whatever the plugin talks
+  to;
+- `health: http://plugind:9120/plugins/<id>/health` — answers 200 when
+  running or disabled, 503 when tripped.
+
+Adding a plugin = a new package under `internal/plugins/`, its entry in
+the registry, and `specs/plugin-<id>.md` — all in the same PR.
 
 ## Body (required sections, in this order, none empty)
 

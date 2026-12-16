@@ -1,7 +1,15 @@
 {{define "lightweight-content"}}
 <p class="subtitle">
-  <span class="status-dot {{ if .OllamaHealthy }}healthy{{ else }}unhealthy{{ end }}"></span>
-  Engine {{ if .OllamaHealthy }}healthy{{ else }}unreachable{{ end }}
+  {{- if .OllamaHealthy }}
+  <span class="status-dot healthy"></span>
+  Engine healthy
+  {{- else if .SwapOpen }}
+  <span class="status-dot warn"></span>
+  Engine paused — swap window open{{ if .SwapDetail }} ({{ .SwapDetail }}){{ end }}
+  {{- else }}
+  <span class="status-dot unhealthy"></span>
+  Engine unreachable
+  {{- end }}
   &nbsp;&nbsp;&middot;&nbsp;&nbsp;
   <span class="status-dot {{ if .RabbitMQHealthy }}healthy{{ else }}unhealthy{{ end }}"></span>
   RabbitMQ {{ if .RabbitMQHealthy }}healthy{{ else }}unreachable{{ end }}
@@ -94,11 +102,11 @@
       <div class="meas-list">
         {{- range .Leases }}
         <div class="meas"><b>{{ .Device }}</b>:
-          {{- range $i, $l := .Leases }}{{ if $i }}<br>&nbsp;&nbsp;{{ end }}{{ $l.Holder }}{{ if $l.Owner }} · {{ $l.Owner }}{{ end }}{{ if $l.Capability }} ({{ $l.Capability }}){{ end }} · {{ divGB $l.VRAMMB }} GB · since <span class="js-local-time" data-at="{{ $l.Since.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.Since.UTC.Format "15:04" }}</span>{{ end }}
+          {{- range $i, $l := .Leases }}{{ if $i }}<br>&nbsp;&nbsp;{{ end }}{{ $l.Holder }}{{ if $l.Owner }} · {{ $l.Owner }}{{ end }}{{ if $l.Capability }} ({{ $l.Capability }}){{ end }} · {{ divGB $l.VRAMMB }} GB · {{ if $l.QueuedAt }}<b>queued {{ $l.QueuedFor }}</b> <span class="js-local-time" data-at="{{ $l.QueuedAt.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.QueuedAt.UTC.Format "15:04" }}</span>{{ else }}since <span class="js-local-time" data-at="{{ $l.Since.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.Since.UTC.Format "15:04" }}</span>{{ end }}{{ end }}
         </div>
         {{- end }}
       </div>
-      <div class="label">holder · owner (capability) · VRAM · since</div>
+      <div class="label">holder · owner (capability) · VRAM · since — queued = waiting for a grant</div>
     </div>
     {{- end }}
     {{- if .CapDepths }}
@@ -246,7 +254,7 @@ function esc(s) { if (!s) return ''; const d = document.createElement('div'); d.
 <!-- Dead Letters: rejected/expired messages that nowhere else can go
      (EVB-10). Nothing disappears silently — every one is listed here
      with its reason until it is requeued or dropped on purpose. The board
-     outbox (Plane writes plane-bridge delivers) is the third store: listed
+     outbox (Plane writes plane-bridge delivers) is the second store: listed
      read-only, retried with `jarvis-board outbox requeue`. -->
 <div class="section">
   <div class="section-title">
@@ -254,7 +262,7 @@ function esc(s) { if (!s) return ''; const d = document.createElement('div'); d.
     <button class="btn" id="dead-refresh-btn" onclick="refreshDead()">Refresh</button>
   </div>
   <div id="dead-content">
-    <div class="empty-state">Click Refresh to load dead letters (AMQP dead queue + Kafka dead topic + board outbox).</div>
+    <div class="empty-state">Click Refresh to load dead letters (AMQP dead queue + board outbox).</div>
   </div>
 </div>
 

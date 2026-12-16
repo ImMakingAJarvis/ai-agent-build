@@ -211,3 +211,46 @@ and reference copy.
   drop-in disables trees for every round without a rebuild. A
   `jarvis-worktree` failure is logged, not fatal: the round runs in the
   inherited cwd (the pre-J5 behaviour).
+
+## Job notes (`job-notes.md`)
+
+Every round's closing instructions end with the job-notes spec
+(`internal/runner.JobNotesSpec`, appended by `agentjob.Runner.Prompt`):
+before finishing, the round writes a file named exactly `job-notes.md` in
+its worktree root, of at most **40 lines**, covering: (1) decisions made
+and why, (2) discoveries a future round needs, (3) gotchas, (4) what is
+left. Code-level facts belong in code comments, and the change itself
+belongs in the commit and the PR — not in the note.
+
+- **Where it goes.** The runner stores the round's notes under the job in
+  `job_files` (named `job-notes.md`), so the round that did the work leaves
+  what a future round needs before its context dies. The dashboard job page
+  shows the notes.
+- **No notes written.** A round that wrote no `job-notes.md` gets a fallback:
+  the runner logs `job notes missing` and stores the round's **final result
+  text**, capped at 200 lines, under the same name.
+- **Truncation, never rejection.** Notes longer than 40 lines (or fallback
+  result text longer than 200 lines) are cut at the cap with a
+  `…(truncated)` marker line appended. A long note never fails the round;
+  the only error is a store write failure, which is logged and moved on from.
+
+## Round transcripts (sidecar + `jobs.transcript_ref`)
+
+The raw event stream no longer goes to stdout: the service logs carry only
+the loop's own `==>` lines, not the round's full output. The raw bytes go to
+a per-round **transcript sidecar** instead (`internal/runner/transcript.go`,
+plan runner-transcript-ref):
+
+- **Path.** The round's stream is written to
+  `/var/lib/jarvis/transcripts/<job>-<round>.jsonl` and zstd-compressed to
+  `<job>-<round>.jsonl.zst` at round end. The compressed path is recorded in
+  `jobs.transcript_ref` (pg backend; stays NULL on the files backend or when
+  the sidecar fails) and shown as a link on the dashboard job page.
+- **Write-only.** Transcripts are never read back to run a job — they are
+  for humans and post-mortems, not for resume. A transcript that cannot be
+  written or compressed is logged and skipped; a job never fails because its
+  transcript could not be stored.
+- **Pruning.** `scripts/jarvis-transcript-prune` deletes `.jsonl` and
+  `.jsonl.zst` files older than `TRANSCRIPT_KEEP_DAYS` (default **30**) from
+  the directory (override with `JARVIS_TRANSCRIPT_DIR`), on the 03:30 nightly
+  timer `jarvis-transcript-prune.timer` (`Persistent=true`).

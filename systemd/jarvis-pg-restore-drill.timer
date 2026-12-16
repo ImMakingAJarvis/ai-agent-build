@@ -1,0 +1,9 @@
+[Unit]
+Description=Monthly restore drill for the jarvis database dumps
+
+[Timer]
+OnCalendar=monthly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

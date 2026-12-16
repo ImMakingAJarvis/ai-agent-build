@@ -63,4 +63,3 @@ scrape_configs:
       # Host systemd service (EVB-27); the container is gone. Reached via
       # host.docker.internal (extra_hosts host-gateway in the service).
       - targets: ["host.docker.internal:9104"]
-

@@ -2,10 +2,14 @@ package agentjob
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -340,5 +344,125 @@ func TestClaudeSessionFile(t *testing.T) {
 	want := filepath.Join(home, ".claude", "projects", "-home-agent-ai-agent-build", "abc.jsonl")
 	if got := claudeSessionFile("/home/agent/ai-agent-build", "abc"); got != want {
 		t.Errorf("claudeSessionFile = %q, want %q", got, want)
+	}
+}
+
+// TestFinishMidRoundKeepsTheRoundsLastWords: `jarvis-jobs finish <id> 1`
+// runs while the round is still streaming its transcript, and the CLI passes
+// no output. Finish must read the live transcript back so the settled job
+// keeps a summary and the OnEnd (errq) report carries the round's last words
+// instead of a context-free "agent exited with status 1" with an empty log
+// tail (2026-12-15: a blocked jmc-8 round's honest finish 1 filed a fix job
+// the fixer had to reconstruct from the state files alone).
+func TestFinishMidRoundKeepsTheRoundsLastWords(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "ctx", Title: "T", Instructions: "do", Priority: 5, CreatedAt: time.Now().UTC()})
+	setRunning(t, s, "ctx")
+	tr := `{"type":"assistant","message":{"content":[{"type":"text","text":"blocked on the JMC chain merge — eight PRs open, nothing live to check"}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(s.JobDir("ctx"), "transcript.txt"), []byte(tr), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := runner(t, s, "true")
+	var endJob Job
+	var endOut string
+	r.OnEnd = func(j Job, out string) { endJob, endOut = j, out }
+	j, err := r.Finish("ctx", 1, "")
+	if err == nil || err.Error() != "agent exited with status 1" {
+		t.Fatalf("Finish err = %v, want the exit-status error", err)
+	}
+	if j.Status != Failed {
+		t.Fatalf("status = %s, want failed", j.Status)
+	}
+	if !strings.Contains(j.Summary, "blocked on the JMC chain merge") {
+		t.Fatalf("summary lost the round's last words: %q", j.Summary)
+	}
+	if endOut != tr {
+		t.Fatalf("OnEnd log tail = %q, want the transcript", endOut)
+	}
+	if endJob.Status != Failed {
+		t.Fatalf("OnEnd saw status %s, want failed", endJob.Status)
+	}
+	b, rerr := os.ReadFile(filepath.Join(s.JobDir("ctx"), "output.txt"))
+	if rerr != nil || !strings.Contains(string(b), "blocked") {
+		t.Fatalf("output.txt = %q (err %v), want the summary", b, rerr)
+	}
+}
+
+// TestFinishZeroKeepsAFailedVerdict: the round's own `finish <id> 1` settled
+// the job failed and the error queue did not park it on a fix (queue
+// disabled, billing failure, error-fix-tagged source); the agent process then
+// exits 0. The settle must keep the failed verdict and its error instead of
+// flipping the job to Done.
+func TestFinishZeroKeepsAFailedVerdict(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "verdict", Title: "T", Instructions: "do", Priority: 5, CreatedAt: time.Now().UTC()})
+	setRunning(t, s, "verdict")
+	if err := s.SetStatus("verdict", State{Status: Failed, Error: "agent exited with status 1"}); err != nil {
+		t.Fatal(err)
+	}
+	r := runner(t, s, "true")
+	j, err := r.Finish("verdict", 0, "round output")
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if j.Status != Failed {
+		t.Fatalf("status = %s, want the failed verdict kept", j.Status)
+	}
+	if j.Error != "agent exited with status 1" {
+		t.Fatalf("error = %q, want the settled verdict's error", j.Error)
+	}
+}
+
+// TestKillChildTakesWholeProcessGroup: a driver child started with
+// setChildSysProcAttr owns its process group, so killChild's SIGKILL to
+// -pgid takes the driver AND its spawned grandchild down together. This is
+// the orphan fix: Pdeathsig alone would only ever kill the direct child.
+func TestKillChildTakesWholeProcessGroup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("process-group kill is Linux-only (run_linux.go)")
+	}
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	cmd := exec.Command("sh", "-c",
+		fmt.Sprintf("sleep 300 & echo $! > %s; wait", pidFile))
+	attr := &syscall.SysProcAttr{}
+	setChildSysProcAttr(attr)
+	cmd.SysProcAttr = attr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	driverPid := cmd.Process.Pid
+	// Wait for the grandchild to publish its pid.
+	var gpid int
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && gpid == 0 {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				gpid = n
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if gpid == 0 {
+		t.Fatal("grandchild pid never appeared")
+	}
+	killChild(cmd)
+	_ = cmd.Wait()
+	// Both the driver and the group's grandchild must be gone; poll briefly
+	// because the orphan is reaped by init, not by this process.
+	for _, pid := range []int{driverPid, gpid} {
+		gone := false
+		deadline = time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && !gone {
+			if err := syscall.Kill(pid, 0); err != nil {
+				gone = true
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !gone {
+			t.Errorf("pid %d still alive after killChild (group kill leaked)", pid)
+		}
 	}
 }
