@@ -63,6 +63,7 @@ func TestTopNavRendersAllLinks(t *testing.T) {
 		`href="/resources">Resources</a>`,
 		`href="/kanban">Kanban</a>`,
 		`href="/logs">Logs</a>`,
+		`href="/channels">Channels</a>`,
 		`href="/benchmarks">Benchmarks</a>`,
 		`href="/map">Map</a>`,
 		// External link to the Grafana dashboard (improve job

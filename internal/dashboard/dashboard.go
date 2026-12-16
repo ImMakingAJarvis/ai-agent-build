@@ -28,6 +28,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/art"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/inbox"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/models"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/msgboard"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
@@ -267,9 +268,14 @@ type Server struct {
 	// works when the file is where jmc-3 puts it.
 	mcpTokens *tokenCache
 	mcpOnce   sync.Once
-	kanban       *kanbanState
-	redis        *redis.Client // live job streams (nil = file-tail fallback)
-	plans        *plansState
+	kanban    *kanbanState
+	redis     *redis.Client // live job streams (nil = file-tail fallback)
+	// Message board (channels.go, plg-18): the read model over Redis
+	// (nil = the board is unavailable, the endpoints answer 503) and the
+	// owner-post publisher stub the tests install.
+	board       *msgboard.Board
+	boardEvents boardEvents
+	plans       *plansState
 	// planEvents publishes a plan upload's events (pf-5). Nil = publish
 	// through RabbitMQ (serverEvents); the tests install a stub.
 	planEvents planEvents
@@ -317,9 +323,9 @@ type Server struct {
 	// prometheusURL (uix-10): the metrics store behind the /resources GPU
 	// sparkline — GET /api/resources/history range-queries it.
 	prometheusURL string
-	swapLog        string
-	windowPath     string
-	httpClient     *http.Client
+	swapLog       string
+	windowPath    string
+	httpClient    *http.Client
 
 	// Pre-compiled templates (parsed once at startup).
 	tmpl *template.Template
@@ -461,6 +467,13 @@ func New() (*Server, error) {
 	// live view falls back to tailing the transcript file.
 	redisClient := connectRedis()
 
+	// Message board read model (channels.go): the same Redis carries the
+	// board's streams, presence and claims; nil when Redis is off.
+	var boardStore *msgboard.Board
+	if redisClient != nil {
+		boardStore = msgboard.New(redisClient, historyDir)
+	}
+
 	// Pre-compile templates once at startup.
 	// One shared function map (joblog.go) so a template that parses the
 	// whole set — server start or a test — sees the same functions.
@@ -481,6 +494,7 @@ func New() (*Server, error) {
 		tmpl:           tmpl,
 		kanban:         initKanban(historyDir),
 		redis:          redisClient,
+		board:          boardStore,
 		plans:          initPlans(historyDir),
 		secrets:        initSecrets(historyDir),
 		users:          initUsers(historyDir),
@@ -498,12 +512,12 @@ func New() (*Server, error) {
 		voiceMoshiURL:  voiceMoshiURL,
 		voiceEngineURL: voiceEngineURL,
 		voiceChatURL:   voiceChatURL,
-		nvidiaURL:     nvidiaURL,
-		resourcedURL:  resourcedURL,
-		prometheusURL: prometheusURL,
-		swapLog:       filepath.Join(stateDir, "swap.log"),
-		windowPath:    filepath.Join(stateDir, "swap-window.json"),
-		httpClient:    &http.Client{Timeout: probeTimeout},
+		nvidiaURL:      nvidiaURL,
+		resourcedURL:   resourcedURL,
+		prometheusURL:  prometheusURL,
+		swapLog:        filepath.Join(stateDir, "swap.log"),
+		windowPath:     filepath.Join(stateDir, "swap-window.json"),
+		httpClient:     &http.Client{Timeout: probeTimeout},
 	}
 	// The log serve path scrubs known secret values (redact.go); the
 	// secrets page refreshes it whenever the store changes.
@@ -675,6 +689,13 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/plans", func(w http.ResponseWriter, r *http.Request) { s.plans.handlePlanUpload(s, w, r) })
 	mux.HandleFunc("GET /api/plans", func(w http.ResponseWriter, r *http.Request) { s.plans.handlePlanList(s, w, r) })
 	mux.HandleFunc("GET /html/plans-section", func(w http.ResponseWriter, r *http.Request) { s.plans.handlePlanListHTML(s, w, r) })
+	// Message board (plg-18): the /channels human panel. Reads are for
+	// any logged-in viewer; posting and releasing claims are owner-only.
+	mux.HandleFunc("GET /channels", s.handleChannelsPage)
+	mux.HandleFunc("GET /api/channels", s.handleChannelsList)
+	mux.HandleFunc("GET /api/channels/{ch}", s.handleChannelDetail)
+	mux.Handle("POST /api/channels/{ch}/posts", s.requireOwner(s.handleChannelPost))
+	mux.Handle("DELETE /api/claims", s.requireOwner(s.handleClaimRelease))
 	mux.HandleFunc("GET /logs", s.handleLogsPage)
 	mux.HandleFunc("GET /benchmarks", s.handleMoeBenchPage)
 	mux.HandleFunc("GET /map", s.handleMapPage)
