@@ -135,10 +135,27 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   storing a stderr tail in `state.json`), `/improvements` (the improve-loop
   proposal approval page — phase 2; pile banner with pending count / oldest
   wait / last decision, per-card age, stale flag past 48 h), `/notes` and `/notes/{path...}`
-  (the agent's notes tree, read-only and linkable — see below).
+  (the agent's notes tree, read-only and linkable — see below),
+  `/resources` (uix-7: the memory view — one card per machine (label plus
+  a green/grey online dot), one bar row per bucket: the label with used /
+  total GB (one decimal), then a 28 px rounded bar whose segments are the
+  slices, width = mb / total_mb, coloured by kind — brain `#388bfd`,
+  worker `#3fb950`, job `#d29922`, untracked `#6e7681` until owner colours
+  land — free space `#21262d`; the segment's what text shows inside when
+  it is ≥8% of the bar, queued slices follow the used part as dashed-
+  outline segments clipped at 100%, and a thin white tick marks
+  measured_mb. Hover tooltip: what, owner name, job id + title linked to
+  `/jobs/{id}`, model, MB, since in the viewer's time zone
+  (`toLocaleString()`), "preemptible" when true. Under the bars a compact
+  one-line-per-slice list of the same slices for phones and copy/paste.
+  `stream_active` shows a "A game is streaming — the GPU is held" banner;
+  `errors[]` one muted line at the top. The page shell carries no data:
+  it fetches `GET /api/resources` (uix-6) every 5 s and, when a fetch
+  fails, keeps the last good view with a "stale" badge next to the time).
 - **Shared navigation**: every full page renders the same top nav strip
-  (`templates/nav.html`, the `topnav` partial — Queue, Kanban, Logs,
-  Benchmarks, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Settings; relative hrefs, active
+  (`templates/nav.html`, the `topnav` partial — Queue, Resources, Kanban, Logs,
+  Benchmarks, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Settings;
+  relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do
   not carry it. The `/logs` page moved from a Go string const to
@@ -455,6 +472,10 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
     curl -s http://111.1.2.27:8080/html/jobs-section \
         | grep -o 'class="jobcount jobcount-failed" href="/failed"'
+    # the resources page (uix-7): 200, the client-side mount point, and
+    # the nav link (the bars themselves need /api/resources — uix-6)
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/resources
+    curl -s http://111.1.2.27:8080/resources | grep -c 'id="resources-root"'
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     # the settings API (pf-1): GET answers the defaults; a PUT with a

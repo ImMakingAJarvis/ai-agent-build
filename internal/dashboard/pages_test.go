@@ -275,3 +275,25 @@ func TestSettingsPagePerUsers(t *testing.T) {
 		t.Error("page lacks the corrupt-users banner")
 	}
 }
+
+// TestResourcesPage: the resources page (uix-7) answers 200 with the
+// client-side mount point in the HTML — the server sends no data; the
+// page fetches /api/resources (uix-6) and draws the cards itself.
+func TestResourcesPage(t *testing.T) {
+	s := newTestServer(t)
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, httptest.NewRequest("GET", "/resources", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %.300s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `id="resources-root"`) {
+		t.Error("page lacks the resources-root mount point")
+	}
+	if !strings.Contains(body, `class="sitenav"`) {
+		t.Error("page lacks the shared nav")
+	}
+	if !strings.Contains(body, "/api/resources") {
+		t.Error("page never fetches /api/resources")
+	}
+}

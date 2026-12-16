@@ -666,6 +666,9 @@ func (s *Server) routes() http.Handler {
 	// The failed band on the Queue page is a count; this is where the
 	// owner clicks it to see which jobs failed and why.
 	mux.HandleFunc("GET /failed", s.handleFailedPage)
+	// The resources page (uix-7): machine cards with VRAM/RAM bars. The
+	// page fetches /api/resources (uix-6) client-side every 5 s.
+	mux.HandleFunc("GET /resources", s.handleResourcesPage)
 	mux.HandleFunc("GET /notes", s.notes.handleNotesIndex(s))
 	mux.HandleFunc("GET /notes/{path...}", s.notes.handleNotesFile(s))
 	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))
