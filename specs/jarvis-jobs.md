@@ -383,7 +383,10 @@ rung: a new `fix-<source>-<n>` on that driver carrying the failed
 attempt's notes, the waiters moved onto it (`Store.RepointWaiting`, a
 fresh `error_wait_minutes` wait). Only a failure on the top rung (opus),
 or a billing refusal on a paid rung (`errq.IsBilling`), fails the waiters
-with the fixer's note. `Sweep` fails waiters past the deadline. Loop guards: an
+with the fixer's note. A fixer that ends saying the source job is **blocked
+on an unmet precondition** (`errq.IsBlocked`, or a line starting `BLOCKED:`)
+stops the ladder too and fails the waiters: no rung can merge a PR or install
+the binary the job waits for. `Sweep` fails waiters past the deadline. Loop guards: an
 `error-fix` job never reports; one fix per source job and fingerprint; a
 fingerprint seen again within 1 h attaches to the open fix. Report text
 is redacted (Authorization, bearer tokens, key/token/password values).
@@ -835,7 +838,7 @@ is the only truth there.
   working, not a bug: the Runner kills the round the way the stop signal
   does and leaves the status to the new owner. Check `job_events` for
   `lease_expired` / `stale_write` on the job.
-- **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. `jarvis-jobs finish` has no transcript, so its tail is empty.
+- **Error queue (eq-3).** `Runner.OnEnd` (set in `runnerFor`) fires when a round settles a job: a Failed job without tag `error-fix` (and not refused for money — the API spend cap or an empty credit balance, `errq.IsBilling`, files no fix job — and not **blocked on a precondition outside the repo**, `errq.IsBlocked`: the round's error+summary names a prerequisite/precondition and says it is not met/satisfied/merged/deployed, or carries a line starting `BLOCKED:`) is reported to `internal/errq` (source `agent-round`, redacted transcript tail) and parked `waiting` on the fix; a job tagged `error-fix` that ended (done, failed or skipped) calls `errq.Resolve`. A blocked job stays `failed` — visible on the Errors page, retried when its predecessor lands — with only the fix job skipped. `jarvis-jobs finish` has no transcript, so its tail is empty.
 - **No silent second store (pgq-1, 2026-12-13).** Six plan jobs
   (`dash-plan-1`, `dsh-plan-1`, `m1-plan-1`, `oss-plan-1`,
   `plugin-arch-plan-1`, `rb-plan-1`) were enqueued under nathan's account
