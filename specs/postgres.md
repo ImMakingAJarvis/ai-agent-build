@@ -46,6 +46,12 @@ plan-jobs-db epic (pgq-2); the nightly backup and monthly restore drill
 - **scripts/setup_postgres.sh** — the one-shot/idempotent bring-up: psql
   client, CA + server cert, secrets, container up, roles, the `jarvis`
   database, `~/.pgpass` for nathan and agent, `/etc/profile.d/jarvis-pg.sh`.
+  `--profile-only` (pgq-3) re-writes just that last file and stops;
+  `scripts/jarvis-infra-restart postgres --yes` runs it after the endpoint
+  moves, so the libpq env follows the endpoint instead of the values
+  baked in at first setup. An unrecognised argument is an error, not a
+  silent full re-setup. `PG_LAN_IP` / `PG_PORT` / `PG_SSLMODE` feed what
+  it writes.
 - **scripts/jarvis-ca** — LAN CA (`init`) and leaf issuer (`issue <name>
   <SAN,...> <outdir> [owner]`), reused for future services.
 - **scripts/jobsdb.py** — the one Python read path for the agent job queue
@@ -86,7 +92,10 @@ plan-jobs-db epic (pgq-2); the nightly backup and monthly restore drill
   container restart (the spec lists `postgres/` under restart_on).
 - **Auth** — `postgres/pg_hba.conf`: local postgres peer; local others
   scram; `hostssl jarvis` for `111.1.2.0/24` (LAN) and `172.16.0.0/12`
-  (docker NAT); everything else `reject`.
+  (docker NAT); the same two lines for `jarvis_test` (the throwaway test
+  database, `scripts/test-pg`); everything else `reject`. A database with
+  no line here is unreachable over TCP — adding one needs the merged file
+  in the deploy tree and `pg_reload_conf()` (or a container restart).
 - **Secrets** (dashboard Secrets page / `jarvis-secrets`, values never in
   the repo): `postgres-superuser` (container `POSTGRES_PASSWORD_FILE`),
   `postgres-owner`, `postgres-app`, `postgres-nathan`, `postgres-reader`.
@@ -97,6 +106,14 @@ plan-jobs-db epic (pgq-2); the nightly backup and monthly restore drill
 - **Roles** — LOGIN: `jarvis_owner` (database owner), `jarvis_app`,
   `nathan`, `jarvis_reader`; NOLOGIN groups: `jarvis_read`, `jarvis_worker`
   (`jarvis_read` granted to nathan and jarvis_reader).
+- **Node roles** — remote capworker nodes use `node_<name>` roles (LOGIN,
+  member of `jarvis_worker`). The password is stored as secret
+  `postgres-node-<name>` (the same jarvis-secrets store). These roles are
+  created and revoked **only** by `scripts/jarvis-node add|revoke` — no
+  manual `CREATE ROLE` / `DROP ROLE`. A `node_` role can connect with TLS
+  `verify-full`, has read/write access to the job queue tables (via
+  `jarvis_worker` group membership), but cannot alter schema or read
+  secrets.
 
 ## Data
 
@@ -104,6 +121,10 @@ plan-jobs-db epic (pgq-2); the nightly backup and monthly restore drill
   `/var/lib/postgresql/18/docker` inside the container).
 - Database `jarvis`, owner `jarvis_owner`; PUBLIC locked off (no connect,
   no CREATE on schema public). Clients connect as their own role.
+- Database `jarvis_test`, owner `jarvis_owner`, PUBLIC locked off — the
+  throwaway the jobdb suites run in (`scripts/test-pg`, pgq-6). Every test
+  takes its own `t_<8 hex>` schema and drops it afterwards; a test run
+  never writes to `jarvis`.
 - `~/.pgpass` (0600): nathan → `jarvis:nathan`; agent → `jarvis_app` and
   `jarvis_owner` lines.
 - **Backups** (pgq-5): dumps `jarvis-<UTC stamp>.dump` (pg_dump -Fc) in
@@ -141,6 +162,9 @@ plan-jobs-db epic (pgq-2); the nightly backup and monthly restore drill
   code: 0'`.
 - From a container: `docker exec jarvis-dashboard bash -c 'exec
   3<>/dev/tcp/111.1.2.27/5432 && echo ok'`.
+- `scripts/test-pg` (from a checkout) → the jobdb suites pass against
+  `jarvis_test`; it creates that database when it is missing and skips the
+  step when `JARVIS_TEST_PG_DSN` is already set.
 - Backup: `jarvis-pg-backup` exits 0 and a new `jarvis-*.dump` appears in
   the NAS dir (or the local dir when the NAS is down);
   `cat /var/lib/jarvis/backups/jarvis-db/last.json` shows `"ok":true` with

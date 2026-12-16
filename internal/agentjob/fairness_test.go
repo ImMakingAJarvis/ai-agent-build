@@ -33,6 +33,7 @@ func fairEnv(t *testing.T) (*Store, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	return s, usersPath, settingsPath
 }
 

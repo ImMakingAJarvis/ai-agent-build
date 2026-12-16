@@ -13,6 +13,7 @@ func newOrderStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(st.Close)
 	return st
 }
 
@@ -72,6 +73,7 @@ func TestSetBandOrderPersistsAndDrivesRunOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(st2.Close)
 	order, err := st2.BandOrder()
 	if err != nil {
 		t.Fatal(err)

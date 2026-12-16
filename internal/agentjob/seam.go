@@ -51,6 +51,11 @@ func unlockJob(lock *os.File) {
 // existing job is a redelivered message, and create reports (false, nil)
 // without touching it. ev names the event this raised (ingested).
 func (s *Store) create(sp Spec, st State, ev Event) (bool, error) {
+	if s.readsDB() {
+		// db/dbonly (card pgq-13): the transaction is the write; the files
+		// follow its commit (db mode) or not at all (dbonly).
+		return s.createDB(sp, st, ev)
+	}
 	if err := os.Mkdir(s.JobDir(sp.ID), 0o755); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return false, nil
@@ -80,6 +85,12 @@ func (s *Store) create(sp Spec, st State, ev Event) (bool, error) {
 // writers of other files (PutOp, markServed, sidecars) are fine; do the job's
 // own state changes in fn, not through a mutator.
 func (s *Store) update(id string, ev Event, fn func(*Job) error) (Job, error) {
+	if s.readsDB() {
+		// db/dbonly (card pgq-13): the row locked FOR UPDATE is the lock;
+		// one transaction carries fn, the UPDATE, the event and the
+		// doorbells, and the file mirror follows the commit.
+		return s.updateDB(id, ev, fn)
+	}
 	lock, err := s.lockJob(id)
 	if err != nil {
 		return Job{}, err
@@ -135,5 +146,15 @@ func (s *Store) update(id string, ev Event, fn func(*Job) error) (Job, error) {
 // next card converts (run.go, checkpoint.go, loopclaim.go) still use it
 // directly; everything else goes through update.
 func (s *Store) setState(id string, st State) error {
+	if s.readsDB() {
+		// db/dbonly (card pgq-13): seed the state through the database —
+		// no change detection, no event of its own (a status change the
+		// seed implies still derives one, as any write would).
+		_, err := s.updateDB(id, Event{}, func(j *Job) error {
+			j.State = st
+			return nil
+		})
+		return err
+	}
 	return writeJSON(filepath.Join(s.JobDir(id), "state.json"), st)
 }

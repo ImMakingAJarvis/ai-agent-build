@@ -16,6 +16,7 @@ func TestPutGetOp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	now := time.Now().UTC().Truncate(time.Second)
 	deadline := now.Add(30 * time.Second)
 	op := LoopOp{
@@ -65,6 +66,7 @@ func TestOpsSortedAndSkipsLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	for _, id := range []string{"c-op", "a-op", "b-op"} {
 		if err := s.PutOp("job2", LoopOp{ID: id, Status: OpPending}); err != nil {
 			t.Fatal(err)
@@ -102,6 +104,7 @@ func TestOpsSortedAndSkipsLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s2.Close)
 	if ops, err := s2.Ops("job3"); err != nil || ops != nil {
 		t.Errorf("Ops of a job without an ops dir = %v, %v; want nil, nil", ops, err)
 	}
@@ -137,6 +140,7 @@ func TestPutApprovalRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	remind := time.Now().UTC().Truncate(time.Second)
 	a := LoopApproval{
 		ID: "ap-1", OpID: "op-1",
@@ -182,6 +186,7 @@ func TestOpBadID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	bad := []string{"", "a/b", "..", "a..b", "ops/../x"}
 	for _, id := range bad {
 		if err := s.PutOp("job1", LoopOp{ID: id}); err == nil {
