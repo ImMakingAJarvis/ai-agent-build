@@ -23,7 +23,7 @@ const deadShown = 25
 type waitingRow struct {
 	ID, Title, Status, Why, Since string
 	Act                           bool // the Resolve buttons apply
-	Dead                                 bool // killed or failed: revive or investigate
+	Dead                          bool // killed or failed: revive or investigate
 }
 
 type waitingSection struct {
