@@ -453,7 +453,12 @@ the append-only `job_events` ledger, `job_runs`, `job_outbox` (with a
 `jobs_v`/`runs_v` views and the grants to `jarvis_read` / `jarvis_app` /
 `jarvis_worker`. Migration 0002 (`pgq-13`) adds a nullable `transcript_ref`
 text column to `jobs` — a pointer to a persisted round transcript; no
-default, no backfill.
+default, no backfill. The runner writes it at round end
+(`jobdb.SetTranscriptRef`, one column plus `updated_at`; the `version`
+column belongs to the document writers): the path of the round's zstd
+sidecar `<job>-<round>.jsonl.zst` under `/var/lib/jarvis/transcripts`
+(see specs/agent-run.md). Only on the pg backend; a failed write is
+logged and leaves the column NULL.
 
 `jarvis-jobs db` is the owner-side half, dispatched before the file store
 is opened so a broken store cannot hide it:

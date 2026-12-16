@@ -96,6 +96,14 @@ type Runner struct {
 	// out of the service log; the durable copies are transcript.txt and
 	// the live stream below.
 	Tee io.Writer
+	// SetTranscriptRef, if set, is called at the round end with the path of
+	// the round's compressed transcript sidecar — the raw event stream of
+	// <transcript-dir>/<job>-<round>.jsonl, zstd-compressed to .zst (see
+	// internal/runner and jobs.transcript_ref, migration 0002). The
+	// jarvis-jobs CLI wires it to the jobdb store when the pg backend is
+	// on. Transcript failures are logged inside the sidecar and never fail
+	// the round; when unset or failed, jobs.transcript_ref stays NULL.
+	SetTranscriptRef func(jobID, ref string)
 	// SignalFile, if non-empty, is polled during job execution. When it
 	// appears (written by the Discord watcher on an incoming user message),
 	// the running command is cancelled and the job is paused so the agent
@@ -188,6 +196,13 @@ func readRestartSignal(path string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// sidecarLogf is the logf the transcript sidecar (internal/runner) logs
+// through: every transcript failure carries the agentjob prefix like the
+// rest of the round's log lines.
+func sidecarLogf(format string, args ...any) {
+	log.Printf("agentjob: "+format, args...)
 }
 
 // ErrTimeBudget prefixes the error of a round killed at its time budget.
@@ -986,6 +1001,13 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		defer tf.Close()
 		w = io.MultiWriter(w, tf)
 	}
+	// Transcript sidecar (runner-transcript-ref): the raw event stream also
+	// goes to <transcript-dir>/<job>-<round>.jsonl; at the round end it is
+	// zstd-compressed and the .zst path is handed to SetTranscriptRef
+	// (jobs.transcript_ref). The sidecar's Write never errors, so a dead
+	// transcript directory can never break this chain or fail the round.
+	sidecar := jobrunner.StartSidecar(id, round, sidecarLogf)
+	w = io.MultiWriter(w, sidecar)
 	// Live stream: publish each output line to the job's Redis stream so
 	// the dashboard can show the worker's thoughts and progress as they
 	// happen. The transcript file above stays the durable copy; a missing
@@ -1037,6 +1059,12 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 		runErr = fmt.Errorf("%s: %d min", ErrTimeBudget, j.MaxMinutes)
 	}
 	out := buf.String()
+	// Round end: compress the sidecar and record its path. Best-effort by
+	// contract — Finish returns "" when anything failed (logged inside),
+	// and jobs.transcript_ref simply stays NULL for this round.
+	if ref := sidecar.Finish(); ref != "" && r.SetTranscriptRef != nil {
+		r.SetTranscriptRef(id, ref)
+	}
 	// A !fixnow preemption cut this round off: save what it was working on
 	// (fixnow.go) so the job's re-run picks up where it stopped instead of
 	// starting cold. A plain !restart is a deliberate fresh start and saves
@@ -1135,6 +1163,11 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 		defer tf.Close()
 		w = io.MultiWriter(w, tf)
 	}
+	// Transcript sidecar (runner-transcript-ref), same as Run: the photo
+	// executor's raw output lands in <job>-<round>.jsonl too, compressed at
+	// the round end. Never fails the round.
+	sidecar := jobrunner.StartSidecar(id, j.State.Round, sidecarLogf)
+	w = io.MultiWriter(w, sidecar)
 	// Live stream: publish each output line to the job's Redis stream so
 	// the dashboard can show the executor's progress as it happens.
 	if addr := StreamAddr(); addr != "off" && addr != "none" {
@@ -1158,6 +1191,11 @@ func (r *Runner) runPhoto(ctx context.Context, j Job) (Job, error) {
 	runErr := cmd.Wait()
 	if ctx.Err() != nil && runErr == nil {
 		runErr = ctx.Err()
+	}
+	// Round end: compress the sidecar and record its path (best-effort —
+	// a failed transcript only leaves jobs.transcript_ref NULL).
+	if ref := sidecar.Finish(); ref != "" && r.SetTranscriptRef != nil {
+		r.SetTranscriptRef(id, ref)
 	}
 	var wh float64
 	if stopPower != nil {
