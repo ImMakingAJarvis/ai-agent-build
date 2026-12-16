@@ -290,6 +290,12 @@ type Server struct {
 	// validates the submitted settings against ($DASHBOARD_MODELS_FILE).
 	settingsPath string
 	modelsPath   string
+	// Plugin host (plg-7): the base URL of plugind ($PLUGIND_URL; empty =
+	// not configured, every host call answers 502) and the publisher the
+	// config PUT announces through (nil = the broker path in plugins.go;
+	// tests install a stub).
+	plugindURL   string
+	pluginEvents pluginEvents
 	// usersPath (mu-8): the users store the /settings per-user section
 	// reads — $JARVIS_USERS_FILE, else <dataDir>/users.json.
 	usersPath string
@@ -372,6 +378,12 @@ func New() (*Server, error) {
 	if modelsPath == "" {
 		modelsPath = "/home/agent/deploy/ai-agent-build/config/models.yaml"
 	}
+
+	// The plugin host (plg-7). No default on purpose: an unset
+	// PLUGIND_URL makes /api/plugins answer 502 rather than guess a
+	// host that may not exist; the compose service sets
+	// http://plugind:9120.
+	plugindURL := os.Getenv("PLUGIND_URL")
 
 	// The users store the /settings per-user section (mu-8) reads:
 	// $JARVIS_USERS_FILE, else the data dir's users.json.
@@ -477,6 +489,7 @@ func New() (*Server, error) {
 		transcriptRefs: openTranscriptLooker(),
 		settingsPath:   filepath.Join(historyDir, "settings.json"),
 		modelsPath:     modelsPath,
+		plugindURL:     plugindURL,
 		usersPath:      usersPath,
 		engineURL:      engineURL,
 		engineAuthKey:  engineAuthKey,
@@ -740,6 +753,11 @@ func (s *Server) routes() http.Handler {
 	// The settings page (pf-2): the plan-flow defaults form, whose Save
 	// posts to PUT /api/settings above.
 	mux.Handle("GET /settings", s.requireOwner(s.handleSettingsPage))
+	// Plugin host (plg-7): the manifests+status passthrough and one
+	// plugin's switch/values PUT (the /settings Plugins section saves
+	// through it, not through the whole-form PUT above).
+	mux.Handle("GET /api/plugins", s.requireOwner(s.handlePluginsProxy))
+	mux.Handle("PUT /api/settings/plugins/{id}", s.requireOwner(s.handlePluginConfigPut))
 
 	// Photo pipeline for the gallery page (the art service's page, on its
 	// own origin): expand a basic prompt with the thinking mind, and queue

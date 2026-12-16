@@ -693,6 +693,11 @@ services:
       # the address links in notifications are built from.
       NOTES_DIR: /home/agent/ai-agent-build/notes
       JARVIS_DASHBOARD_URL: http://111.1.2.27:8080
+      # The plugin host (plg-5): GET /api/plugins proxies its /plugins
+      # manifest list and PUT /api/settings/plugins/{id} validates against
+      # it. Until the plugind service lands, the address does not resolve
+      # and both answer 502 — the settings page shows its banner.
+      PLUGIND_URL: http://plugind:9120
       # MCP token file (jobops.TokensPath): read-only bind mount below.
       JOBOPS_TOKENS: /home/agent/.config/jarvis/mcp-tokens.json
     volumes:

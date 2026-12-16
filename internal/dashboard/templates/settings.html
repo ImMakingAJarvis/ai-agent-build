@@ -141,6 +141,23 @@
   .users input[type=number]:focus { outline: none; border-color: var(--blue); }
   .users .role { color: var(--muted); font-size: 0.8rem; }
   .users input[type=checkbox] { accent-color: var(--green); }
+  /* plg-7: the Plugins section cards */
+  .plg { border: 1px solid var(--border); border-radius: 8px; background: var(--bg);
+         padding: 12px 14px; margin-bottom: 12px; }
+  .plg-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .plg-head .pname { font-weight: 600; font-size: 0.95rem; }
+  .plg-head .pid { color: var(--muted); font-size: 0.75rem; font-family: monospace; }
+  .plg-head .pmore { flex-basis: 100%; color: var(--muted); font-size: 0.8rem; }
+  .badge { border-radius: 10px; padding: 1px 8px; font-size: 0.7rem; border: 1px solid var(--border); }
+  .badge.running { color: var(--green); border-color: var(--green); }
+  .badge.disabled { color: var(--muted); }
+  .badge.tripped { color: var(--red); border-color: var(--red); }
+  .plg-meta { color: var(--muted); font-size: 0.75rem; margin: 6px 0; }
+  .plg-meta .err { color: var(--red); }
+  .plg-meta a { color: var(--blue); text-decoration: none; }
+  .plg-switch { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; margin: 8px 0; }
+  .plg-switch input { accent-color: var(--green); width: 16px; height: 16px; }
+  .plg .plg-save { margin-top: 8px; }
   /* jmc-7: the read-only "Job changes" audit card */
   .audit { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
   .audit th { text-align: left; color: var(--muted); font-size: 0.75rem; font-weight: 500;
@@ -364,6 +381,20 @@
     <div class="msg" id="msg"></div>
   </form>
 
+  <!-- Plugins (plg-7): rendered by JS from the manifests plugind served
+       (embedded in data-plugins); one generic renderer per field type, so
+       a new plugin needs no dashboard change. Each card saves on its own
+       via PUT /api/settings/plugins/<id> — it is outside the form above. -->
+  <div class="card" id="plugins-card" data-plugins="{{.PluginsData}}">
+    <h2>Plugins</h2>
+    {{if .PluginsErr}}
+    <div class="banner"><b>Plugin host unavailable:</b> {{.PluginsErr}} —
+    no plugin switches are shown; nothing is running to switch.</div>
+    {{else}}
+    <div id="plugins-section"><span class="hint">Loading…</span></div>
+    {{end}}
+  </div>
+
   <div class="card">
     <h2>Job changes</h2>
     <span class="hint">Every job operation the MCP tools and <code>jarvis-jobs</code>
@@ -580,6 +611,221 @@
       status.textContent = "Could not read the audit log: " + err.message;
       body.textContent = "";
     });
+})();
+</script>
+<script>
+// Plugins section (plg-7): one generic renderer per field type over the
+// manifests embedded in #plugins-card[data-plugins] (fetched from
+// plugind at render time), so a new plugin needs no dashboard change.
+// Field keys follow plugin.Field's marshalled names (Key, Type, …);
+// status keys follow the /plugins contract (id, settings, state, …).
+(function () {
+  var card = document.getElementById("plugins-card");
+  var host = document.getElementById("plugins-section");
+  if (!card || !host) { return; }
+  var data;
+  try { data = JSON.parse(card.getAttribute("data-plugins") || "null"); } catch (e) { data = null; }
+  if (!data || !data.plugins) { return; }
+  var current = data.current || {};
+  var modelRoles = data.modelRoles || {};
+  var plugins = data.plugins;
+  host.textContent = "";
+
+  if (!plugins.length) {
+    var empty = document.createElement("div");
+    empty.className = "hint";
+    empty.textContent = "No plugins are registered on the host.";
+    host.appendChild(empty);
+    return;
+  }
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) { n.className = cls; }
+    if (text !== undefined && text !== null) { n.textContent = text; }
+    return n;
+  }
+
+  function stored(id) { return current[id] || {}; }
+
+  function initialValue(p, f) {
+    var cfg = stored(p.id);
+    var vals = cfg.values || {};
+    if (vals[f.Key] !== undefined && vals[f.Key] !== null) { return vals[f.Key]; }
+    return f.Default;
+  }
+
+  // One input per field type. Returns {node, read} — read() turns the
+  // control's state back into the value to store (or throws on a bad
+  // int, which the save path reports).
+  function fieldInput(p, f) {
+    var val = initialValue(p, f);
+    var wrap = el("div");
+    var lab = el("label", null, f.Label || f.Key);
+    wrap.appendChild(lab);
+    var node;
+    switch (f.Type) {
+      case "bool":
+        node = document.createElement("input");
+        node.type = "checkbox";
+        node.checked = val === true;
+        lab.appendChild(node);
+        return { node: wrap, read: function () { return node.checked; } };
+      case "int":
+        node = document.createElement("input");
+        node.type = "number";
+        node.step = "1";
+        if (f.Min) { node.min = f.Min; }
+        if (f.Max) { node.max = f.Max; }
+        if (val !== undefined && val !== null) { node.value = val; }
+        break;
+      case "strings":
+        node = document.createElement("input");
+        node.type = "text";
+        if (Array.isArray(val)) { node.value = val.join(", "); }
+        else if (val !== undefined && val !== null) { node.value = String(val); }
+        break;
+      case "enum":
+        node = document.createElement("select");
+        (f.Options || []).forEach(function (opt) {
+          var o = el("option", null, opt);
+          o.value = opt;
+          if (opt === val) { o.selected = true; }
+          node.appendChild(o);
+        });
+        break;
+      case "model":
+        node = document.createElement("select");
+        var opts = modelRoles[f.Role] || [];
+        var have = false;
+        opts.forEach(function (m) {
+          var o = el("option", null, m.label);
+          o.value = m.value;
+          if (m.value === val) { o.selected = true; have = true; }
+          node.appendChild(o);
+        });
+        // Keep a stored id that the registry no longer offers selectable,
+        // so re-saving the untouched card round-trips the document.
+        if (val && !have) {
+          var o = el("option", null, val);
+          o.value = val;
+          o.selected = true;
+          node.appendChild(o);
+        }
+        break;
+      default: // string and anything unknown
+        node = document.createElement("input");
+        node.type = "text";
+        if (val !== undefined && val !== null) { node.value = String(val); }
+        break;
+    }
+    wrap.appendChild(node);
+    if (f.Help) { wrap.appendChild(el("span", "hint", f.Help)); }
+    return {
+      node: wrap,
+      read: function () {
+        if (f.Type === "int") {
+          var s = node.value.trim();
+          if (s === "") { return null; }
+          var n = parseInt(s, 10);
+          if (isNaN(n)) { throw new Error(f.Key + " must be a whole number"); }
+          return n;
+        }
+        if (f.Type === "strings") {
+          return node.value.split(",").map(function (s) { return s.trim(); })
+            .filter(function (s) { return s !== ""; });
+        }
+        return node.value;
+      }
+    };
+  }
+
+  plugins.forEach(function (p) {
+    var cfg = stored(p.id);
+    var box = el("div", "plg");
+
+    var head = el("div", "plg-head");
+    head.appendChild(el("span", "pname", p.name || p.id));
+    head.appendChild(el("span", "pid", p.id));
+    var badge = el("span", "badge " + (p.state || "disabled"), p.state || "unknown");
+    head.appendChild(badge);
+    var mapLink = el("a", null, "plugin-" + p.id);
+    mapLink.href = "/map";
+    mapLink.title = "See plugin-" + p.id + " on the System map";
+    head.appendChild(mapLink);
+    head.appendChild(el("div", "pmore", p.summary || ""));
+    box.appendChild(head);
+
+    var meta = el("div", "plg-meta");
+    meta.textContent = "handled " + (p.handled || 0) + " · failed " + (p.failed || 0) +
+      " · skipped " + (p.skipped || 0);
+    if (p.last_event_at) {
+      var d = new Date(p.last_event_at);
+      if (!isNaN(d.getTime())) {
+        meta.appendChild(document.createTextNode(" · last event " + d.toLocaleString()));
+      }
+    }
+    if (p.last_error) { meta.appendChild(el("span", "err", " · last error: " + p.last_error)); }
+    box.appendChild(meta);
+
+    var sw = el("label", "plg-switch");
+    var box2 = document.createElement("input");
+    box2.type = "checkbox";
+    box2.checked = (cfg.enabled !== undefined && cfg.enabled !== null) ? cfg.enabled : p.enabled;
+    sw.appendChild(box2);
+    sw.appendChild(document.createTextNode("enabled"));
+    box.appendChild(sw);
+
+    var readers = [];
+    (p.settings || []).forEach(function (f) {
+      var inp = fieldInput(p, f);
+      box.appendChild(inp.node);
+      readers.push({ key: f.Key, read: inp.read });
+    });
+
+    var msg = el("div", "msg");
+    var save = el("button", "btn btn-primary plg-save", "Save");
+    save.type = "button";
+    save.addEventListener("click", async function () {
+      var values = {};
+      try {
+        readers.forEach(function (r) {
+          var v = r.read();
+          if (v !== null && v !== undefined) { values[r.key] = v; }
+        });
+      } catch (err) {
+        msg.textContent = "Error: " + err.message;
+        msg.className = "msg err";
+        return;
+      }
+      save.disabled = true;
+      msg.textContent = "Saving…";
+      msg.className = "msg";
+      try {
+        var res = await fetch("/api/settings/plugins/" + encodeURIComponent(p.id), {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: box2.checked, values: values })
+        });
+        var text = await res.text();
+        if (res.ok) {
+          msg.textContent = "Saved. The host picks the change up on its next delivery.";
+          msg.className = "msg ok";
+        } else {
+          msg.textContent = "Error: " + text;
+          msg.className = "msg err";
+        }
+      } catch (err) {
+        msg.textContent = "Error: " + err.message;
+        msg.className = "msg err";
+      } finally {
+        save.disabled = false;
+      }
+    });
+    box.appendChild(save);
+    box.appendChild(msg);
+    host.appendChild(box);
+  });
 })();
 </script>
 </body>
