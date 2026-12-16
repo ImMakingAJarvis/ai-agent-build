@@ -3,8 +3,8 @@
 // goes through githubevent.Parse and then the opt-in filters — repo
 // allow-list, author is not a bot, not a draft, not already reviewed
 // (marker file), daily cap not exceeded (marker file) — and on a pass
-// the review is requested through the same path the '!review' chat
-// command makes (reviewrequest.RequestReview,
+// the review is requested in bot mode through the same request path
+// the '!review' chat command makes (reviewrequest.RequestReviewMode,
 // cmd/jarvis-chat/review.go). Every skip logs exactly one line with its
 // reason; the live check reads those lines.
 //
@@ -40,9 +40,10 @@ const ID = "review-bot"
 
 // ReviewRequester is the review-request path the '!review' command
 // makes: *reviewrequest.Service implements it, and the tests swap in a
-// fake that records the call.
+// fake that records the call. The plugin always asks for bot mode
+// (rvb-5): the mode rides on the queue message and the review record.
 type ReviewRequester interface {
-	RequestReview(ctx context.Context, pr int, branch, reviewer, planeItem, head string) (jobID string, held bool, err error)
+	RequestReviewMode(ctx context.Context, pr int, branch, reviewer, planeItem, head, mode string) (jobID string, held bool, err error)
 }
 
 // Plugin requests reviews for pull requests that pass every filter.
@@ -195,7 +196,7 @@ func (p *Plugin) Handle(ctx context.Context, d plugin.Delivery, env plugin.Env) 
 			return fmt.Errorf("review-bot: build review service: %w", err)
 		}
 	}
-	jobID, held, err := req.RequestReview(ctx, pr.Number, pr.HeadRef, reviewer, "", pr.HeadSHA)
+	jobID, held, err := req.RequestReviewMode(ctx, pr.Number, pr.HeadRef, reviewer, "", pr.HeadSHA, "bot")
 	if err != nil {
 		return fmt.Errorf("review-bot: request review for PR %d: %w", pr.Number, err)
 	}
@@ -204,7 +205,8 @@ func (p *Plugin) Handle(ctx context.Context, d plugin.Delivery, env plugin.Env) 
 		return err
 	}
 	if jobID == "" && !held {
-		// RequestReview already has a review in flight at this head.
+		// RequestReviewMode deduped: a review is already in flight at
+		// this head.
 		skip(log, d, pr.Number, "dup", nil)
 		return nil
 	}

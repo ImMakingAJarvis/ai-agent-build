@@ -18,12 +18,12 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
-// fakeRequester records the RequestReview calls (the fake the plan's
-// fixture table asks for: the success path asserts it was called once
-// with the parsed PR).
+// fakeRequester records the RequestReviewMode calls (the fake the
+// plan's fixture table asks for: the success path asserts it was
+// called once with the parsed PR, in bot mode).
 type fakeRequester struct {
 	calls []reviewCall
-	jobID string // what RequestReview returns as the job id
+	jobID string // what RequestReviewMode returns as the job id
 	held  bool
 	err   error
 }
@@ -34,10 +34,11 @@ type reviewCall struct {
 	reviewer string
 	plane    string
 	head     string
+	mode     string
 }
 
-func (f *fakeRequester) RequestReview(_ context.Context, pr int, branch, reviewer, planeItem, head string) (string, bool, error) {
-	f.calls = append(f.calls, reviewCall{pr, branch, reviewer, planeItem, head})
+func (f *fakeRequester) RequestReviewMode(_ context.Context, pr int, branch, reviewer, planeItem, head, mode string) (string, bool, error) {
+	f.calls = append(f.calls, reviewCall{pr, branch, reviewer, planeItem, head, mode})
 	return f.jobID, f.held, f.err
 }
 
@@ -227,7 +228,7 @@ func TestHandleFilters(t *testing.T) {
 				t.Fatalf("Handle: %v", err)
 			}
 			if len(req.calls) != tc.wantReq {
-				t.Errorf("RequestReview called %d times, want %d", len(req.calls), tc.wantReq)
+				t.Errorf("RequestReviewMode called %d times, want %d", len(req.calls), tc.wantReq)
 			}
 			lines := skipLines(t, env)
 			if tc.reason != "" {
@@ -248,8 +249,9 @@ func TestHandleFilters(t *testing.T) {
 }
 
 // TestSuccessRequestsParsedPR asserts the success path calls
-// RequestReview once with the parsed PR: number, head ref as the
-// branch, the configured reviewer, no Plane item, the head SHA.
+// RequestReviewMode once with the parsed PR: number, head ref as the
+// branch, the configured reviewer, no Plane item, the head SHA, and
+// mode "bot" (rvb-5 — the plugin always asks for bot mode).
 func TestSuccessRequestsParsedPR(t *testing.T) {
 	env, p := newEnv(t, map[string]any{"repos": []string{"test/repo"}})
 	req := p.request.(*fakeRequester)
@@ -259,12 +261,12 @@ func TestSuccessRequestsParsedPR(t *testing.T) {
 		t.Fatalf("Handle: %v", err)
 	}
 	if len(req.calls) != 1 {
-		t.Fatalf("RequestReview called %d times, want 1", len(req.calls))
+		t.Fatalf("RequestReviewMode called %d times, want 1", len(req.calls))
 	}
 	got := req.calls[0]
-	want := reviewCall{pr: 7, branch: "jarvis/feature", reviewer: "sonnet", plane: "", head: "sha-xyz"}
+	want := reviewCall{pr: 7, branch: "jarvis/feature", reviewer: "sonnet", plane: "", head: "sha-xyz", mode: "bot"}
 	if got != want {
-		t.Errorf("RequestReview call = %+v, want %+v", got, want)
+		t.Errorf("RequestReviewMode call = %+v, want %+v", got, want)
 	}
 	// The pass records the PR and bumps the daily count.
 	if _, err := os.Stat(filepath.Join(p.stateDir, "reviewed-7")); err != nil {
@@ -307,12 +309,13 @@ func TestCapDMSentOncePerPR(t *testing.T) {
 		t.Errorf("capped marker not written: %v", err)
 	}
 	if req := p.request.(*fakeRequester); len(req.calls) != 0 {
-		t.Errorf("RequestReview called %d times at the cap, want 0", len(req.calls))
+		t.Errorf("RequestReviewMode called %d times at the cap, want 0", len(req.calls))
 	}
 }
 
 // TestDupLogsSkipWithoutBumpingCount: an empty job id from
-// RequestReview means the review is already in flight at this head.
+// RequestReviewMode means the review is already in flight at this
+// head (the dedupe is unchanged by the mode).
 func TestDupLogsSkipWithoutBumpingCount(t *testing.T) {
 	env, p := newEnv(t, map[string]any{"repos": []string{"test/repo"}})
 	p.request = &fakeRequester{jobID: "", held: false}
