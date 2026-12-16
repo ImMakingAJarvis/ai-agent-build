@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -40,6 +41,49 @@ type ClaudeCLI struct {
 // DefaultClaudeTimeout bounds one cloud session: split cards are minutes
 // of work, the bound is a safety net for a wedged session.
 const DefaultClaudeTimeout = 45 * time.Minute
+
+// CloudUnavailableError is a harness failure that retrying cannot change:
+// the cloud account has reached its API usage limit (the regain date is
+// fixed) or its credentials were rejected. The runner Blocks the card on
+// the first attempt instead of burning the remaining attempts on the same
+// deterministic error (2026-12-15: a usage-limit card ran all three
+// attempts against an account locked until 2027-01-01).
+type CloudUnavailableError struct {
+	// Model is the registry id passed to the claude CLI.
+	Model string
+	// Reason is the one-line classification of the CLI output.
+	Reason string
+}
+
+func (e *CloudUnavailableError) Error() string {
+	return fmt.Sprintf("claude: cloud model %s unavailable: %s", e.Model, e.Reason)
+}
+
+// cloudFailureNeedles are the lower-case substrings of claude CLI output
+// that identify failures retrying cannot change, each with the reason the
+// card comment carries. Deliberately conservative: only definitive
+// account-state failures are listed — everything else stays a transient
+// failure and is retried like before.
+var cloudFailureNeedles = []struct{ needle, reason string }{
+	{"api usage limits", "API usage limit reached — see the regain date in the session output"},
+	{"regain access", "API usage limit reached — see the regain date in the session output"},
+	{"invalid x-api-key", "API key rejected (invalid x-api-key)"},
+	{"authentication_error", "authentication rejected by the API"},
+	{"credit balance", "account credit balance insufficient"},
+	{"insufficient_quota", "account quota exhausted"},
+}
+
+// classifyCloudFailure reports whether claude CLI output describes a
+// failure retrying cannot change, and the reason for it.
+func classifyCloudFailure(out string) (string, bool) {
+	s := strings.ToLower(out)
+	for _, f := range cloudFailureNeedles {
+		if strings.Contains(s, f.needle) {
+			return f.reason, true
+		}
+	}
+	return "", false
+}
 
 // claudeArgs builds the one-shot invocation; factored out for tests.
 func claudeArgs(model string) []string {
@@ -90,6 +134,9 @@ func (c ClaudeCLI) Run(ctx context.Context, dir string, prompt string, files []s
 	if err != nil {
 		if cctx.Err() == context.DeadlineExceeded {
 			return fmt.Errorf("claude: session timed out after %s", t)
+		}
+		if reason, ok := classifyCloudFailure(string(out)); ok {
+			return &CloudUnavailableError{Model: c.Model, Reason: reason}
 		}
 		return fmt.Errorf("claude: %v: %s", err, tail(string(out), 2000))
 	}

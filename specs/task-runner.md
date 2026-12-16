@@ -39,7 +39,10 @@ commented on the card. A card with `capability:` is
 submitted to `cap.<capability>` instead of an LLM round. Cloud cards
 (models with `location: cloud`) run as one-shot Claude Code sessions —
 one `claude -p` per card in the task worktree (C3); without the cloud
-lane the card stays in Ready. While a game
+lane the card stays in Ready. A deterministic cloud failure (API usage
+limit reached, credentials rejected) classifies as
+`CloudUnavailableError`: the card is Blocked on the first attempt
+instead of burning the remaining attempts on the same error. While a game
 runs it pauses `jobs.gpu`.
 
 ## Interfaces
@@ -107,5 +110,12 @@ runs it pauses `jobs.gpu`.
 - A cloud card with the lane disabled (no claude binary or
   `ANTHROPIC_API_KEY`) waits in Ready indefinitely; the bridge's
   catch-up re-triggers it every pass, so it is visible, never lost.
+- An account-level cloud lock (API usage limit, bad key) used to run
+  all three attempts against the same deterministic error before
+  Blocking (2026-12-15, error queue fingerprint 120e4385); the claude
+  output is now classified in `ClaudeCLI.Run` and the runner Blocks on
+  attempt 1 with the reason on the card. Recovery: the limit resets
+  (the API prints the regain date), or the plan moves the card to a
+  local executor; Blocked → Ready re-triggers either way.
 
 - **Error queue (eq-3).** A card that moves to Blocked after its attempts (a run error, not a policy block) is reported to `internal/errq` (source `task-runner`, anchor entry, redacted tail) and its store job stays `waiting` on the fix instead of being settled Done. Resolve settles it Done; Sweep fails it after the fix deadline.

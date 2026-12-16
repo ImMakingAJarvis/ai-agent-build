@@ -42,7 +42,8 @@ type Result struct {
 	// card was left where it was.
 	Waiting bool
 	// Blocked: the card moved to Blocked (no usable model, placement
-	// blocked, or three failed attempts).
+	// blocked, a deterministic cloud-unavailable failure, or three
+	// failed attempts).
 	Blocked bool
 	// Passed: the card moved to Done.
 	Passed bool
@@ -303,6 +304,19 @@ func (r *Runner) Run(ctx context.Context, job *Job) (Result, error) {
 		}
 		prompt := r.prompt(epic, card, task, plan, notes, attempt, prev)
 		herr := harness.Run(ctx, taskWt, prompt, task.Files)
+		if herr != nil {
+			// A failure retrying cannot change (the cloud account is out
+			// of API usage, or its credentials are rejected) does not get
+			// the remaining attempts: Block the card now with the reason.
+			// The card stays Blocked until the limit resets (Blocked →
+			// Ready re-triggers) or the plan moves it to a local executor.
+			var unavail *CloudUnavailableError
+			if errors.As(herr, &unavail) {
+				r.blockCard(ctx, projectID, card.ID, fmt.Sprintf(
+					"%s: cloud lane unavailable — %v", modelID, herr))
+				return Result{Blocked: true, Summary: "cloud model unavailable", Error: herr.Error()}, nil
+			}
+		}
 		passed, output := r.Checks.Check(ctx, taskWt, task.AcceptanceCheck)
 		if herr == nil && passed {
 			return r.finish(ctx, job, card, epic, epicCode, epicBranch, epicWt, taskWt, taskWtID, taskBranch, modelID, doneID, attempt)
