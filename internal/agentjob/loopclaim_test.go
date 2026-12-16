@@ -37,13 +37,19 @@ func TestTwentyGoroutinesClaimLoopOneWins(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	wins := 0
+	var firstErr error
 	for err := range errs {
 		if err == nil {
 			wins++
+		} else if firstErr == nil {
+			firstErr = err
 		}
 	}
 	if wins != 1 {
-		t.Fatalf("exactly one ClaimLoop may win, got %d", wins)
+		// Report the refusals, not just the count: "got 0 wins" with the
+		// errors discarded hides whether every goroutine was refused by
+		// the claim rule or by a database failure.
+		t.Fatalf("exactly one ClaimLoop may win, got %d (first error: %v)", wins, firstErr)
 	}
 	j, err := s.Get("a")
 	if err != nil {
@@ -118,6 +124,9 @@ func TestLoopClaimNotReclaimedWhileLockHeld(t *testing.T) {
 
 func TestLoopClaimReclaimedWhenLockFree(t *testing.T) {
 	s := newStore(t)
+	// The PID / loop.lock reclamation rule is files mode's; the db
+	// modes reap expired leases instead (pgq-14, lease_test.go).
+	skipUnlessPIDRecovery(t, s)
 	ingest(t, s, Spec{ID: "a"})
 	if _, err := s.ClaimLoop("a", "r"); err != nil {
 		t.Fatal(err)
@@ -140,6 +149,9 @@ func TestLoopClaimReclaimedWhenLockFree(t *testing.T) {
 
 func TestLoopClaimIgnoresPID(t *testing.T) {
 	s := newStore(t)
+	// The PID / loop.lock reclamation rule is files mode's; the db
+	// modes reap expired leases instead (pgq-14, lease_test.go).
+	skipUnlessPIDRecovery(t, s)
 	ingest(t, s, Spec{ID: "a"})
 	// A PID of a live process does not keep a loop claim alive when the
 	// lock is free.
@@ -164,6 +176,9 @@ func TestLoopClaimIgnoresPID(t *testing.T) {
 
 func TestNonLoopClaimStillUsesPID(t *testing.T) {
 	s := newStore(t)
+	// The PID / loop.lock reclamation rule is files mode's; the db
+	// modes reap expired leases instead (pgq-14, lease_test.go).
+	skipUnlessPIDRecovery(t, s)
 	ingest(t, s, Spec{ID: "a"})
 	if _, err := s.Claim("a", "r", "local", 0); err != nil {
 		t.Fatal(err)
@@ -218,6 +233,9 @@ func TestNextLoopLeavesHostClaimsAlone(t *testing.T) {
 // and offers it again.
 func TestNextLoopStillRecoversDeadLoopClaim(t *testing.T) {
 	s := newStore(t)
+	// The PID / loop.lock reclamation rule is files mode's; the db
+	// modes reap expired leases instead (pgq-14, lease_test.go).
+	skipUnlessPIDRecovery(t, s)
 	ingest(t, s, Spec{ID: "l", Driver: DriverLoop})
 	if _, err := s.ClaimLoop("l", "r"); err != nil {
 		t.Fatal(err)
@@ -234,6 +252,9 @@ func TestNextLoopStillRecoversDeadLoopClaim(t *testing.T) {
 // Recover on the host keeps judging host claims by PID.
 func TestRecoverStillResetsDeadHostClaim(t *testing.T) {
 	s := newStore(t)
+	// The PID / loop.lock reclamation rule is files mode's; the db
+	// modes reap expired leases instead (pgq-14, lease_test.go).
+	skipUnlessPIDRecovery(t, s)
 	ingest(t, s, Spec{ID: "host", Driver: "local"})
 	if err := s.SetStatus("host", State{Status: Running, RanWith: "local", PID: pidNobody}); err != nil {
 		t.Fatal(err)

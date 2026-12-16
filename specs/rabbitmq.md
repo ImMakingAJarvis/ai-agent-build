@@ -26,7 +26,8 @@ The message broker. Worker queues `voice`/`fix`/`image`/`coding`/
 `background` (priority via `x-max-priority`), location queues
 `jobs.gpu|cpu|igpu`, capability queues `cap.<cap>`, reply queues
 `flow.<id>`, per-task capability reply queues `taskreplies.<job-id>`
-(loop tasks, ELR-1 M6.4), mailboxes `agent.<name>.inbox`, loop events
+(loop tasks, ELR-1 M6.4), plugin queues `plugin.<id>` (one per registered
+plugin), mailboxes `agent.<name>.inbox`, loop events
 `loop.events` (runtime events for jobs with driver loop — tool
 finished, user message, approval decided, cancel; a consumer acks only
 after the effect is on disk), the plane-sync listener's own durable
@@ -46,22 +47,38 @@ the Result to it by name through the request's `reply_to` property.
 They are intentionally absent from `definitions.json`: there is one per
 task, in the hundreds — definitions.json carries the shared queues.
 
-The `plugin.*` naming: one durable queue per plugin
-(`internal/queue/pluginq.go`), created on demand by `EnsurePluginQueue`
-with the standard dead-letter args and bound to the `events` exchange on
-every routing-key pattern the plugin's manifest declares
-(`plugin.<id>.<pattern>`), so a slow plugin backs up only its own queue.
-The patterns are re-synced on every start: the host hands back the set it
-bound last time and `EnsurePluginQueue` binds the new ones, unbinds the
-dropped ones and returns them. Deliveries go through `ConsumePlugin`
-(its own prefetch) and share the loop-events delivery budget —
-`applyRetryBudget` in `pluginq.go` is the one retry/dead-letter helper,
-called by both `ConsumePlugin` and `ConsumeLoopEvents`: under
-`MaxAttempts` a failed delivery is republished on the key it arrived on
-with `x-attempts` bumped, at `MaxAttempts` it is rejected without requeue
-and dead-letters. `PublishEventConfirmed` is the confirmed (broker-acked)
-sibling of `EventPublisher.Publish` for the publishers that must not lose
-an event — board posts, agent events, github-bridge.
+The `plugin.*` naming (plg cards, `docs/work-board/plugins-plan.md`): one
+durable queue per registered plugin (`internal/queue/pluginq.go`),
+created on demand by `EnsurePluginQueue` — declared at runtime by the
+plugin host (`cmd/plugind`, `internal/plugin/host`) with the standard
+dead-letter arguments (`jarvis.dlx` → `dead`) — and bound to the `events`
+exchange on every routing-key pattern the plugin's manifest `Listens`
+declares (`plugin.<id>.<pattern>`), so a slow plugin backs up only its
+own queue. The patterns are re-synced on every start: the host hands back
+the set it bound last time — remembered in
+`<dataDir>/plugins/<id>.bindings.json`, because AMQP cannot list
+bindings — and `EnsurePluginQueue` binds the new ones, unbinds the
+dropped ones and returns them. The queues carry events, never work; they
+are absent from `definitions.json` like the `taskreplies.*` ones.
+Deliveries go through `ConsumePlugin` (its own prefetch) and share the
+loop-events delivery budget — `applyRetryBudget` in `pluginq.go` is the
+one retry/dead-letter helper, called by both `ConsumePlugin` and
+`ConsumeLoopEvents`: under `MaxAttempts` a failed delivery is republished
+on the key it arrived on with `x-attempts` bumped, at `MaxAttempts` it is
+rejected without requeue and dead-letters. `PublishEventConfirmed` is the
+confirmed (broker-acked) sibling of `EventPublisher.Publish` for the
+publishers that must not lose an event — board posts, agent events,
+github-bridge.
+
+The `events` exchange carries three routing-key families beyond the
+lifecycle keys (`job.*`, `agent.*`, `window.*`, `lease.*`, `worker.*`,
+`sched.*`, `stream.*`): `github.<event>` — two segments, no subject, the
+full webhook body, published by github-bridge (`specs/github-bridge.md`);
+`plugin.<plugin-id>.<pattern>` — a plugin's own events (e.g.
+`plugin.echo.ping`); and `board.<channel>.<action>` — message-board
+activity (posts, questions, answers, results, claims, releases; the
+board's read model lives in Redis, see docs/event-driven.md "Message
+board"). `queue.ParseEventRoutingKey` enforces the segment counts.
 
 ## Interfaces
 
@@ -107,6 +124,49 @@ an event — board posts, agent events, github-bridge.
   deploy-apply binary — interpolates too.
 - Tests: `bash scripts/jarvis-rabbit-env_test.sh` (fake broker, throwaway
   secret store — it never touches the live one or the real deploy tree).
+
+- **Cold start** — `rabbitmq/definitions.json` no longer defines the
+  `users` or `permissions` blocks (they are empty arrays). The `jarvis`
+  broker user is created **only** by `scripts/jarvis-rabbit-env` from the
+  secret, when `rabbitmqctl list_users` shows it is absent. The script
+  grants configure/write/read `.*` permissions and the `administrator`
+  tag (which definitions.json used to grant). If the secret does not
+  exist, the script exits 1 with instructions until
+  `jarvis-secrets add rabbitmq-jarvis` has been run.
+
+- **TLS listener** — the broker runs a TLS listener on port 5671 for
+  off-LAN connections: `listeners.tcp.default = 5672` plus
+  `listeners.ssl.default = 5671` in `rabbitmq.conf`. The certificate is
+  the one the mount bullet above issues, bind-mounted read-only at
+  `/etc/rabbitmq/tls`, and readable by the broker uid. Verification is
+  `verify = verify_none` and `fail_if_no_peer_cert = false` (server auth
+  only, no client certificates). The port is bound to 111.1.2.27 only.
+
+- **Per-node users** — remote capworker nodes use least-privilege users
+  named `node-<name>`, created **only** by `scripts/jarvis-node add`.
+  Each user gets inbox-scoped permission regexes (the node can write to
+  its own inbox and read/write its assigned capability queues, but not
+  admin queues or other nodes' inboxes). See `docs/remote-capworker.md`
+  for the full permission model.
+
+- **Password rotation and rollback** — a single-window operation:
+  1. Audit `rabbitmqctl list_connections user peer_host protocol` for
+     external `jarvis` clients (remote nodes, not localhost).
+  2. Confirm `resourced /state` shows no open voice call.
+  3. Write both env files (`scripts/jarvis-rabbit-env` with the new
+     password already in the secret).
+  4. `docker exec -i jarvis-rabbitmq rabbitmqctl change_password jarvis`
+     with the new password on stdin.
+  5. `scripts/jarvis-infra-restart rabbitmq --yes` (or `docker compose
+     restart rabbitmq` from the deploy tree).
+  6. Restart consumers (compose services pick up the new env file; host
+     services reload their `EnvironmentFile=`).
+  7. Verify with `jarvis-mq caps` (the health check submits a job and
+     waits for a result).
+
+  **Rollback**: `change_password` back to the old secret
+  `rabbitmq-jarvis-old` (kept for 7 days after a rotation), revert the
+  env files, restart the same list.
 
 ## Data
 

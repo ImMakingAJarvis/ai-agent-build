@@ -257,6 +257,7 @@ func TestNextSkipsHeld(t *testing.T) {
 // parked job is not held, and Release refuses it.
 func TestHeldOldStateLoads(t *testing.T) {
 	s := newStore(t)
+	skipUnlessFiles(t, s)
 	dir := s.JobDir("old")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

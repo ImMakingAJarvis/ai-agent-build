@@ -14,6 +14,7 @@ func TestSetModelSuspendedRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	t.Cleanup(s.Close)
 	if s.ModelSuspended("qwen3.8-27b") {
 		t.Fatal("no model is suspended before SetModelSuspended(true)")
 	}
@@ -46,6 +47,7 @@ func TestModelSuspendedOffTwice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	t.Cleanup(s.Close)
 	if err := s.SetModelSuspended("m", false); err != nil {
 		t.Fatalf("set off on a missing marker: %v", err)
 	}
@@ -61,6 +63,7 @@ func TestSuspendedModelsSorted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	t.Cleanup(s.Close)
 	if got := s.SuspendedModels(); len(got) != 0 {
 		t.Fatalf("SuspendedModels on an empty store = %v, want empty", got)
 	}
@@ -82,6 +85,7 @@ func TestModelSuspendedBadID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	t.Cleanup(s.Close)
 	for _, bad := range []string{"../x", "", "a b"} {
 		if err := s.SetModelSuspended(bad, true); err == nil {
 			t.Fatalf("set on %q: expected an error, got nil", bad)
@@ -101,6 +105,7 @@ func TestModelSuspendedSurvivesNewStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	t.Cleanup(s.Close)
 	if err := s.SetModelSuspended("qwen3.8-27b", true); err != nil {
 		t.Fatalf("set on: %v", err)
 	}
@@ -108,6 +113,7 @@ func TestModelSuspendedSurvivesNewStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}
+	t.Cleanup(s2.Close)
 	if !s2.ModelSuspended("qwen3.8-27b") {
 		t.Fatal("a new Store on the same dir must still see the model suspended")
 	}
