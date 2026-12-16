@@ -18,7 +18,7 @@ depends_on:
   - to: resourced
     why: "build-slot leases (device brain-slot) gate local rounds — card lw-4"
   - to: postgres
-    why: "`jarvis-jobs db migrate|status|mode` and the job store's SQL seam + dual write (internal/jobdb, internal/agentjob backend, pgq-6/pgq-9)"
+    why: "`jarvis-jobs db migrate|status|mode|backfill|verify|export` and the job store's SQL seam + dual write (internal/jobdb, internal/agentjob backend, pgq-6/pgq-9/pgq-10)"
 ---
 
 ## Purpose
@@ -261,6 +261,8 @@ from PATH every round, so the next round uses the new binary.
     jarvis-jobs next          # what runs next, in grouped order
     jarvis-jobs show <id>
     jarvis-jobs db mode       # files | dual (pgq-9); db status tails jobdb-errors.log
+    jarvis-jobs db backfill -dry-run   # pgq-10: counts a copy pass without writing
+    jarvis-jobs db verify      # pgq-10: files vs jobs table; exit 1 on any drift
     cat ~/.local/share/jarvis/settings/served.json   # round-robin clock per epic
 
 Error queue live check (throwaway failing job, fix, resume, deadline,
@@ -425,6 +427,8 @@ is opened so a broken store cannot hide it:
   `store_settings` in dual). `db mode db|dbonly` refuses: the read path
   moves with pgq-13/pgq-22. After a mode change the CLI prints
   `now run: scripts/jarvis-infra-restart postgres`.
+- `db backfill [-dry-run]`, `db verify [-fix] [-limit N]`,
+  `db export [-dir D]` — pgq-10, detailed in their own section below.
 
 Services never migrate: they open a pool, call `jobdb.Require` at start and
 send the owner to `db migrate`. `scripts/test-pg` runs the SQL-backed
@@ -480,6 +484,49 @@ inserting outbox rows — pgx carries one query per connection at a time,
 so a write on an open result set fails "conn busy" (found in test,
 pgq-9).
 
+## Backfill, verify, export (pgq-10)
+
+`internal/agentjob/backfill.go` moves the pre-existing store into
+Postgres, and is the seam the cutover cards (pgq-13+) lean on.
+
+- `db backfill [-dry-run]` — per job directory the store can read (both
+  job.json and state.json parse; anything else is counted **bad**, not
+  inserted): `Get` (so the row carries the same owner normalization the
+  read path applies), then `InsertJobIfMissing` — an existing row is
+  never overwritten, a second pass inserts 0. On insert only: the
+  synthetic event ledger — `ingested`@created_at, `claimed`/`started` when
+  set, the terminal event (`finished|failed|skipped`)@finished_at, and one
+  `backfilled`@now, all with actor `backfill` and detail
+  `{"synthetic":true}`, inserted raw so `at` can be backdated (the
+  append-only trigger still holds: inserts only). Plus the job's
+  coordination files into `job_files` and `settings/*.json` +
+  `band_order.json` into `store_settings` (`ON CONFLICT DO NOTHING`).
+  Then `<dataDir>/jobs.jsonl` into `job_runs` with source `history`: a
+  running line opens a run, the next record for the same id with a
+  terminal status closes it (same `started_at`, so
+  `UNIQUE(job_id, started_at)` takes the update as one row); an
+  unpaired running line keeps outcome `unknown`. Idempotent by
+  `ON CONFLICT DO NOTHING`; the report prints jobs
+  inserted/existing/bad, runs inserted/existing, plus events/files/
+  settings.
+- `db verify [-fix] [-limit N]` — compares both sides document by
+  document, each side unmarshal→marshal through `Spec`/`State` (plus the
+  owner fallback on the file side, so indentation, key order and a missing
+  `owner` never count as drift), and prints `missing <id>`,
+  `differs <id> <fields>` (top-level `spec.*`/`state.*` keys),
+  `extra <id>`; exit 1 if anything differs. `-fix` repairs from the files
+  in files/dual, from the row in db/dbonly, then re-verifies — the exit
+  code reports the final state. Job directories that fail the parse bar
+  are not jobs here: verify neither reports nor fixes them.
+- `db export [-dir D]` — every row back out to disk (job.json,
+  state.json, `job_files`) into D or the live store: the rollback path
+  out of dbonly. The exported tree reopens with the store.
+
+Live check done at pgq-10 (2026-12-15): against a JSON-only rsync copy of
+the live store (2011 dirs, 2009 readable) into a throwaway schema — dry
+run counted 2009/0-bad, the real pass inserted 2009 jobs + 8703 events +
+22 files, `db verify` came back clean over 2009 ids, the second backfill
+inserted 0, and `db export -dir` wrote all 2009 jobs back out.
 
 ## Lanes and pools (card agent-run-doorbells)
 
