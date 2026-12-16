@@ -25,6 +25,11 @@
   .owners-legend .owner.active .oname { border-bottom-color: var(--fg); font-weight: 700; color: var(--fg); }
   .seg.dim, .sl.dim { opacity: 0.25; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-top: 12px; }
+  /* uix-9: a machine whose last self-report is older than 3 min renders
+     greyed with "away since <time>" (the laptop leaving the house is
+     normal — it is not an error state). */
+  .card.offline { opacity: 0.55; }
+  .away { color: var(--muted); font-size: 0.75rem; font-weight: 400; margin-left: 2px; }
   .card h2 { font-size: 0.95rem; display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
   .dot.on { background: var(--green); }
@@ -40,12 +45,15 @@
   .seg.queued { background: transparent; border: 1px dashed #8b949e; }
   .seg.queued .seg-label { color: var(--muted); }
   .tick { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; opacity: 0.9; z-index: 2; }
+  /* uix-9: the mac node's GPU wired limit — a yellow tick at wired_limit_mb. */
+  .tick.wired { background: var(--yellow); }
   .slices { margin-top: 6px; font-size: 0.75rem; color: var(--muted); }
   .sl { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; padding: 1px 0; }
   .sl .what { color: var(--fg); }
   .cdot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
   .cdot.queued-dot { background: transparent; border: 1px dashed #8b949e; }
   .tick-demo { display: inline-block; width: 2px; height: 10px; background: #fff; margin-right: 4px; vertical-align: -1px; }
+  .tick-demo.wired { background: var(--yellow); }
   .tag { border: 1px solid var(--border); border-radius: 10px; padding: 0 6px; font-size: 0.7rem; }
   .empty { color: var(--muted); padding: 10px 0; font-size: 0.85rem; }
   .tip { position: fixed; z-index: 10; display: none; background: #1c2128; border: 1px solid var(--border);
@@ -65,6 +73,7 @@
   <p class="legend">
     <span><span class="cdot queued-dot"></span>queued</span>
     <span><span class="tick-demo"></span>measured</span>
+    <span><span class="tick-demo wired"></span>GPU wired limit</span>
   </p>
   <!-- The owners legend (uix-8): one coloured dot + name per owner present,
        built from the response's owners; clicking a name filters the bars. -->
@@ -314,6 +323,15 @@
       tick.title = "measured " + bucket.measured_mb + " MB";
       bar.appendChild(tick);
     }
+    // uix-9: the mac node's GPU wired limit — a yellow tick at that value.
+    if (bucket.wired_limit_mb > 0 && total > 0) {
+      var wt = document.createElement("span");
+      wt.className = "tick wired";
+      var wpct = Math.min(100, Math.max(0, bucket.wired_limit_mb / total * 100));
+      wt.style.left = wpct.toFixed(2) + "%";
+      wt.title = "GPU wired limit — " + bucket.wired_limit_mb + " MB";
+      bar.appendChild(wt);
+    }
     wrap.appendChild(bar);
 
     var list = document.createElement("div");
@@ -326,12 +344,20 @@
 
   function renderMachine(m) {
     var card = document.createElement("div");
-    card.className = "card machine";
+    // uix-9: a machine that is not online (no self-report within 3 min)
+    // renders greyed with "away since <time>" in the viewer's time zone.
+    card.className = "card machine" + (m.online ? "" : " offline");
     var h2 = document.createElement("h2");
     var dot = document.createElement("span");
     dot.className = "dot " + (m.online ? "on" : "off");
     h2.appendChild(dot);
     h2.appendChild(document.createTextNode(" " + (m.label || m.id)));
+    if (!m.online && m.last_report) {
+      var away = document.createElement("span");
+      away.className = "away";
+      away.textContent = "away since " + fmtWhen(m.last_report);
+      h2.appendChild(away);
+    }
     card.appendChild(h2);
     var buckets = m.buckets || [];
     if (!buckets.length) {
