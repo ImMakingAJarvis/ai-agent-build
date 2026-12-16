@@ -5,20 +5,29 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/infra"
 )
 
 const (
-	defaultAMQPURL     = "amqp://jarvis:jarvis-local@localhost:5672"
 	defaultExchange    = "tasks"
 	defaultReconnectMs = 5000
 )
+
+// errNoBrokerURL is returned by ResolveURL when neither the environment
+// nor the shared settings name a broker. It names both sources so the
+// operator knows where to set one (JDB t5).
+var errNoBrokerURL = errors.New("RABBITMQ_URL is not set: export it, or run scripts/jarvis-rabbit-env and point the unit at /home/agent/.config/jarvis/rabbitmq-host.env")
 
 // Conn wraps an AMQP connection and channel with automatic reconnect.
 type Conn struct {
@@ -33,10 +42,10 @@ type Conn struct {
 
 // DialOpts tunes one connection beyond the URL (the remote worker's
 // off-LAN path, plan §3.9): an explicit broker URL and the TLS trust
-// for amqps://. A zero value is the pre-existing behavior: RABBITMQ_URL
-// or the default, plain amqp://.
+// for amqps://. A zero value resolves the URL through ResolveURL and,
+// for an amqps:// URL, trusts the Jarvis CA the infra package names.
 type DialOpts struct {
-	// URL is the broker URL (amqp:// or amqps://). Empty = AMQPURL().
+	// URL is the broker URL (amqp:// or amqps://). Empty = ResolveURL().
 	URL string
 	// CACert is a PEM CA bundle for verifying the broker's amqps://
 	// certificate (the self-signed CA both nodes share). Empty = the
@@ -47,14 +56,39 @@ type DialOpts struct {
 	InsecureSkipVerify bool
 }
 
-// AMQPURL is the effective broker URL: RABBITMQ_URL or the default.
-// Exported so a caller can derive companion endpoints (the management
-// API on the same host, port 15672) from the same source NewConn uses.
-func AMQPURL() string {
+// ResolveURL is the effective broker URL, in order (JDB t5):
+//
+//  1. $RABBITMQ_URL,
+//  2. infra.RabbitURL() — the shared-settings endpoint (pgq-3),
+//  3. errNoBrokerURL when neither names a broker. The old hard-coded
+//     amqp://jarvis:jarvis-local@localhost:5672 fallback is gone: a
+//     unit with no broker configured must fail loudly, not silently
+//     dial someone else's localhost.
+func ResolveURL() (string, error) {
 	if u := os.Getenv("RABBITMQ_URL"); u != "" {
-		return u
+		return u, nil
 	}
-	return defaultAMQPURL
+	u, err := infra.RabbitURL()
+	if err != nil {
+		return "", fmt.Errorf("queue: broker URL from shared settings: %w", err)
+	}
+	if u != "" {
+		return u, nil
+	}
+	return "", errNoBrokerURL
+}
+
+// AMQPURL is the effective broker URL (ResolveURL), or "" when no broker
+// is configured — the hard-coded local default is gone (JDB t5). Exported
+// so a caller can derive companion endpoints (the management API on the
+// same host, port 15672) from the same source NewConn uses; callers must
+// treat "" as "not configured" and degrade, not dial.
+func AMQPURL() string {
+	u, err := ResolveURL()
+	if err != nil {
+		return ""
+	}
+	return u
 }
 
 // NewConn creates a connection to RabbitMQ and declares the exchange.
@@ -69,7 +103,11 @@ func NewConn() (*Conn, error) {
 func NewConnOpts(o DialOpts) (*Conn, error) {
 	url := o.URL
 	if url == "" {
-		url = AMQPURL()
+		var err error
+		url, err = ResolveURL()
+		if err != nil {
+			return nil, err
+		}
 	}
 	c := &Conn{url: url, exchange: defaultExchange, opts: o}
 	if err := c.connect(); err != nil {
@@ -116,17 +154,53 @@ func (c *Conn) connect() error {
 	return nil
 }
 
-// dial opens the AMQP connection: plain amqp.Dial unless DialOpts tunes
-// the TLS trust (an off-LAN amqps:// link with a shared CA, plan §3.9).
+// dial opens the AMQP connection: plain amqp.Dial for amqp://, and for
+// amqps:// either the DialOpts-tuned trust (an off-LAN link with a
+// shared CA bundle, plan §3.9) or the Jarvis CA the infra package names
+// (JDB t5). amqp:// keeps today's plaintext behaviour untouched.
 func (c *Conn) dial() (*amqp.Connection, error) {
 	tlsCfg, tuned, err := c.opts.tlsConfig()
 	if err != nil {
 		return nil, err
 	}
+	if !tuned && strings.HasPrefix(c.url, "amqps://") {
+		tlsCfg, err = amqpsTLSConfig(c.url)
+		if err != nil {
+			return nil, err
+		}
+		tuned = true
+	}
 	if !tuned {
 		return amqp.Dial(c.url)
 	}
 	return amqp.DialConfig(c.url, amqp.Config{TLSClientConfig: tlsCfg})
+}
+
+// amqpsTLSConfig builds the TLS config for an amqps:// URL whose trust
+// was not set through DialOpts: RootCAs from the Jarvis CA bundle the
+// infra package exposes (JARVIS_CA_FILE or <DataDir>/tls/jarvis-ca.crt);
+// when that accessor returns an empty path the pool stays nil and Go
+// verifies against the system roots. ServerName comes from the URL host
+// so SNI and certificate verification name the broker, not the dial IP.
+func amqpsTLSConfig(rawURL string) (*tls.Config, error) {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if path := infra.CAFile(); path != "" {
+		pem, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read CA file %s: %w", path, err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("no certificates parsed from the CA file %s", path)
+		}
+		cfg.RootCAs = pool
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		if host := u.Hostname(); host != "" {
+			cfg.ServerName = host
+		}
+	}
+	return cfg, nil
 }
 
 // Reconnect re-establishes the connection and channel if the underlying
