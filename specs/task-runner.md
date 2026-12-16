@@ -98,6 +98,9 @@ runs it pauses `jobs.gpu`.
 
 ## Failure modes
 
+- A loopd round that outlives its 45-minute bound (or a runner that stops
+  mid-round) is cancelled in loopd (`POST /v1/tasks/{id}/cancel`), so it
+  cannot keep editing the worktree under the retry.
 - Acceptance checks ran in `/` (no `cmd.Dir`), re-runs of Blocked cards
   died on `git worktree add` (both fixed 2026-11-08, EVB-3).
 - Location workers died silently after a broker restart (fixed

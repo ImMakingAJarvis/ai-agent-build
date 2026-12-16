@@ -76,6 +76,8 @@ type Config struct {
 	SpillBytes     int `yaml:"spill_bytes"`
 	MaxTicks       int `yaml:"max_ticks"`
 	MaxTaskTokens  int `yaml:"max_task_tokens"`
+	// TickMaxTokens caps max_tokens of one tick's reply; 0 = no cap.
+	TickMaxTokens int `yaml:"tick_max_tokens"`
 	// Compaction of long-lived conversations (card m8-3a, M8.3): CompactAt
 	// switches it on and CompactKeep sizes its keep window.
 	CompactAt     int `yaml:"compact_at"`   // context tokens a long-lived conversation may reach before it is compacted; 0 = off
@@ -431,6 +433,7 @@ func Default() Config {
 	c.SpillBytes = 8192
 	c.MaxTicks = 200
 	c.MaxTaskTokens = 100000
+	c.TickMaxTokens = 16384
 	// Compaction (card m8-3a, M8.3): opt-in — compact_at 0 leaves
 	// long-lived conversations untouched; when a file turns it on, the
 	// last 30 messages are kept verbatim after each compaction.
@@ -697,6 +700,9 @@ func (c Config) Validate() error {
 	}
 	if c.MaxTicks < 0 {
 		return fmt.Errorf("max_ticks: %d is negative", c.MaxTicks)
+	}
+	if c.TickMaxTokens < 0 {
+		return fmt.Errorf("tick_max_tokens: %d is negative", c.TickMaxTokens)
 	}
 	if c.MaxTaskTokens < 0 {
 		return fmt.Errorf("max_task_tokens: %d is negative", c.MaxTaskTokens)

@@ -945,6 +945,8 @@ reason.
     m5-5h).
   - `chat_wait_ms` — default 15000; the slot wait before
     `POST /v1/chat` answers 503 busy.
+  - `tick_max_tokens` — default 16384; the cap on one tick's reply
+    `max_tokens` (0 = no cap).
   - `chat_max_tokens` — default 1024; the cap on one chat reply's
     `max_tokens`.
   - `chat_max_prompt_bytes` — default 262144; the `POST /v1/chat`
@@ -1111,7 +1113,8 @@ reason.
   the same wiring — the legacy single-engine wiring stays unchanged.
 - No compose profile since ELR-100 (M4.1h): it starts with plain
   `docker compose up -d`.
-- `read_only: true` and `tmpfs: /tmp` (card ELR-105, M4.2e): the
+- `read_only: true` and `tmpfs: /tmp:exec` (card ELR-105, M4.2e; `exec`
+  so `go test` can run the binary it builds there): the
   rootfs is read-only; the container writes only to the job store, the
   workspace root and the slot dir (the Data mounts) and to /tmp.
   `GOCACHE` and `GOMODCACHE` are pinned to /tmp so the in-container Go

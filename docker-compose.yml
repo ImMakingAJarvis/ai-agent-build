@@ -1106,7 +1106,9 @@ services:
     # mirror's worktrees dir) for git to work in them.
     read_only: true
     tmpfs:
-      - /tmp
+      # exec: Docker mounts a tmpfs noexec, and `go test` runs the binary
+      # it builds under /tmp.
+      - /tmp:exec
     volumes:
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
       - /var/lib/jarvis/workspaces:/var/lib/jarvis/workspaces

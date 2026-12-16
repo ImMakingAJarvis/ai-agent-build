@@ -80,7 +80,36 @@ func (h LoopdHarness) Run(ctx context.Context, dir string, prompt string, files 
 	if h.Log != nil {
 		h.Log.Info("loopd task created", "id", id, "dir", dir, "timeout", timeout)
 	}
-	return h.wait(cctx, token, id, poll, timeout)
+	err = h.wait(cctx, token, id, poll, timeout)
+	// Giving up (the round's bound, or the runner stopping) must stop the
+	// task too: left running it keeps editing the worktree and holds the
+	// worker that the retry needs.
+	if err != nil && cctx.Err() != nil {
+		h.cancelTask(token, id)
+	}
+	return err
+}
+
+// cancelTask asks loopd to stop an abandoned task. Its own context: the
+// round's is already done. Best effort — a failure is logged.
+func (h LoopdHarness) cancelTask(token, id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		strings.TrimSuffix(h.BaseURL, "/")+"/v1/tasks/"+id+"/cancel", nil)
+	if err == nil {
+		req.Header.Set("Authorization", "Bearer "+token)
+		var resp *http.Response
+		if resp, err = http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode >= 300 {
+				err = fmt.Errorf("HTTP %d", resp.StatusCode)
+			}
+		}
+	}
+	if err != nil && h.Log != nil {
+		h.Log.Warn("loopd: cancelling the abandoned task failed", "id", id, "err", err)
+	}
 }
 
 // create POSTs the task request and returns the new task id. A non-2xx
