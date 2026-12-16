@@ -1,0 +1,9 @@
+{
+  "status": "done",
+  "finished_at": "2026-12-13T09:30:00Z",
+  "duration": "1h30m",
+  "pr_url": "https://github.com/ImMakingAJarvis/ai-agent-build/pull/1",
+  "summary": "Fixture summary.",
+  "ran_with": "local",
+  "model": "jarvis-brain"
+}
