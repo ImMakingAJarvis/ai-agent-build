@@ -63,22 +63,7 @@ func (s *Store) Checkpoint(id string, cp Checkpoint) error {
 		return errInjected
 	}
 	cp.State.LoopSchema = LoopSchemaVersion
-	// The state write goes through the seam (card pgq-8). The event is
-	// `checkpoint` only when the status changes; with no status change the
-	// kind derives as "" — no event, nothing for the ledger, and nothing
-	// written at all when the state bytes are the same too.
-	ev := Event{}
-	if job.Status != cp.State.Status {
-		ev.Kind = EventCheckpoint
-	}
-	if _, err := s.update(id, ev, func(j *Job) error {
-		j.State = cp.State
-		return nil
-	}); err != nil {
-		return err
-	}
-	_, err = s.SweepDeps() // SetStatus's dependency sweep, as before
-	return err
+	return s.SetStatus(id, cp.State)
 }
 
 // RecoverLoop puts a job back on the rails after a crash mid-checkpoint
@@ -173,47 +158,16 @@ func (s *Store) RecoverLoop(id string) error {
 	}
 
 	// Only a running or waiting job needs putting back; in any other
-	// state the loop already left it where it belongs. The decision runs
-	// twice: once on the pre-read job (to choose the event — `checkpoint`
-	// only when the status changes) and again inside fn, against the job as
-	// it reads it under the lock. A decision that changes nothing is
-	// ErrNoChange: no write, no event, no ledger entry.
-	unanswered := len(calls) > answered
+	// state the loop already left it where it belongs.
 	j, err := s.Get(id)
 	if err != nil {
 		return err
 	}
-	ev := Event{}
-	if target, changed := loopRecoverTarget(&j, unanswered); changed && target.Status != j.Status {
-		ev.Kind = EventCheckpoint
-	}
-	if _, err := s.update(id, ev, func(j *Job) error {
-		target, changed := loopRecoverTarget(j, unanswered)
-		if !changed {
-			return ErrNoChange
-		}
-		j.State = target
-		return nil
-	}); err != nil {
-		return err
-	}
-	if _, changed := loopRecoverTarget(&j, unanswered); changed {
-		_, err = s.SweepDeps() // SetStatus's dependency sweep, as before
-	}
-	return err
-}
-
-// loopRecoverTarget decides where a job whose checkpoint crashed mid-write
-// should land: waiting on its unanswered tool calls when any remain, ready
-// when all are answered. changed is false when the job is not running or
-// waiting (the loop already left it where it belongs) or it already sits at
-// the target — nothing to write.
-func loopRecoverTarget(j *Job, unanswered bool) (State, bool) {
 	if j.Status != Running && j.Status != Waiting {
-		return j.State, false
+		return nil
 	}
 	target := j.State
-	if unanswered {
+	if len(calls) > answered {
 		target.Status = Waiting
 		target.WaitReason = WaitOperation
 	} else {
@@ -221,7 +175,7 @@ func loopRecoverTarget(j *Job, unanswered bool) (State, bool) {
 		target.WaitReason = ""
 	}
 	if target.Status == j.Status && target.WaitReason == j.WaitReason {
-		return j.State, false
+		return nil // nothing changes
 	}
-	return target, true
+	return s.SetStatus(id, target)
 }

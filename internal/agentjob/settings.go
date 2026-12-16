@@ -26,14 +26,8 @@ func (s *Store) settingsDir() string {
 	return filepath.Join(s.dir, "settings")
 }
 
-// settingPath returns the path to one setting file. Band order is the one
-// exception: its file has always lived at the store root
-// (<store-dir>/band_order.json, order.go) next to the jobs, and the card
-// keeps the on-disk layout — settingPath resolves its name to that path.
+// settingPath returns the path to one setting file.
 func (s *Store) settingPath(name string) string {
-	if name == settingBandOrder {
-		return s.bandOrderPath()
-	}
 	return filepath.Join(s.settingsDir(), name+".json")
 }
 
@@ -84,7 +78,7 @@ func (s *Store) getSetting(name string) ([]byte, error) {
 // getSettingDB reads one setting from store_settings. A missing row
 // answers (nil, nil), the same as a missing file.
 func (s *Store) getSettingDB(name string) ([]byte, error) {
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +171,16 @@ func (s *Store) GetSetting(name string) (string, error) {
 
 // SetSetting persists a setting value.
 func (s *Store) SetSetting(name, value string) error {
-	return s.putSetting(name, value)
+	if err := os.MkdirAll(s.settingsDir(), 0o755); err != nil {
+		return err
+	}
+	if err := writeJSON(s.settingPath(name), value); err != nil {
+		return err
+	}
+	// Dual/db modes (card pgq-9): the database copy of the store's own
+	// preferences follows the file. Logged, never returned.
+	s.mirrorSetting(name)
+	return nil
 }
 
 // DefaultCloudWorkers is the cloud-lane worker count when none is set, or
@@ -271,4 +274,29 @@ func (s *Store) SetLocalWorkers(n, maxSlots int) error {
 		return fmt.Errorf("agentjob: local_workers must be 1..%d, got %d", max, n)
 	}
 	return s.SetSetting(settingLocalWorkers, strconv.Itoa(n))
+}
+
+// mirrorSetting copies one setting's file into store_settings (card
+// pgq-9): in db modes the database copy of the store's own preferences
+// follows the file. Logged, never returned — a mirrored setting is a
+// convenience, the file is written first either way.
+func (s *Store) mirrorSetting(name string) {
+	if !s.wantsDB() {
+		return
+	}
+	b, err := os.ReadFile(s.settingPath(name))
+	if err != nil {
+		s.dbError("-", "readsetting", err)
+		return
+	}
+	pool, err := PoolFor(s)
+	if err != nil {
+		s.dbError("-", "connect", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dbTxTimeout)
+	defer cancel()
+	if err := jobdb.PutSetting(ctx, pool, name, string(b)); err != nil {
+		s.dbError("-", "putsetting", err)
+	}
 }

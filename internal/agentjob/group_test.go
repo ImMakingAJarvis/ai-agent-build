@@ -2,9 +2,7 @@
 package agentjob
 
 import (
-	"fmt"
 	"os"
-	"sync"
 	"testing"
 	"time"
 )
@@ -31,18 +29,15 @@ func TestGroupDerivation(t *testing.T) {
 	}
 }
 
-// writeServed stamps the round-robin clock, so it is distinct even when
-// the whole test runs inside one second. It goes through the settings seam
-// (putSetting), not the file alone: in db mode store_settings is the truth
-// and ServedTimes never sees a file-only stamp; in files mode putSetting
-// writes the same bytes the file stamp did.
+// writeServed stamps settings/served.json directly, so the round-robin
+// clock is distinct even when the whole test runs inside one second.
 func writeServed(t *testing.T, s *Store, served map[string]time.Time) {
 	t.Helper()
 	raw := map[string]string{}
 	for g, ts := range served {
 		raw[g] = ts.UTC().Format(time.RFC3339)
 	}
-	if err := s.putSetting(settingServed, raw); err != nil {
+	if err := s.writeSettings(s.servedPath(), raw); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -123,10 +118,8 @@ func TestPickSkipsGroupAtCap(t *testing.T) {
 	if err != nil || j == nil || j.ID != "b-1" {
 		t.Fatalf("cap 1: want b-1, got %v (err %v)", j, err)
 	}
-	// An invalid cap falls back to the default, never wedges. Through the
-	// settings seam so the db modes corrupt store_settings too — a file-only
-	// stamp changes nothing they read.
-	if err := s.putSetting(settingPerEpicParallel, 0); err != nil {
+	// An invalid cap file falls back to the default, never wedges.
+	if err := os.WriteFile(s.perEpicPath(), []byte("0"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.PerEpicParallel(); got != DefaultPerEpicParallel {
@@ -325,52 +318,5 @@ func TestNextSkipsPlanWorkerJobs(t *testing.T) {
 	}
 	if !PlanWorkerOwned(Job{Spec: Spec{Instructions: `{ "trigger" : "replan_epic" }`}}) {
 		t.Fatal("replan_epic JSON not matched")
-	}
-}
-
-// TestMarkServedConcurrent: 50 claims across 50 distinct groups land at
-// once and every stamp survives — each clock's read-modify-write cycle
-// holds settings/.lock (updateSetting), so concurrent markServed calls
-// serialise instead of dropping each other's groups (card pgq-8).
-func TestMarkServedConcurrent(t *testing.T) {
-	s := newStore(t)
-	const n = 50
-	now := time.Now().UTC()
-	var wg sync.WaitGroup
-	errs := make([]error, n)
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			j := Job{Spec: Spec{ID: fmt.Sprintf("conc-%d", i), Epic: fmt.Sprintf("E%d", i)}}
-			errs[i] = s.markServed(j, now.Add(time.Duration(i)*time.Millisecond))
-		}(i)
-	}
-	wg.Wait()
-	for i, err := range errs {
-		if err != nil {
-			t.Fatalf("markServed %d: %v", i, err)
-		}
-	}
-	served, err := s.ServedTimes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(served) != n {
-		t.Errorf("served clock holds %d groups, want %d", len(served), n)
-	}
-	for i := 0; i < n; i++ {
-		g := fmt.Sprintf("E%d", i)
-		if _, ok := served[g]; !ok {
-			t.Errorf("group %s missing from the served clock", g)
-		}
-	}
-	// Same owner on all 50: one entry, one winner's timestamp.
-	owners, err := s.OwnerServedTimes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(owners) != 1 {
-		t.Errorf("owner clock holds %d owners, want 1", len(owners))
 	}
 }

@@ -1,0 +1,12 @@
+[Unit]
+Description=Jarvis PostgreSQL nightly dump (pg_dump -Fc to NAS, local fallback)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=agent
+Group=agent
+Environment=HOME=/home/agent
+ExecStart=/usr/local/bin/jarvis-pg-backup
+TimeoutStartSec=1800

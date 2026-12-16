@@ -21,6 +21,8 @@ depends_on:
     why: "current-job sensor from the job store"
   - to: home-assistant
     why: "auto-discovered \"Jarvis Agent\" device"
+  - to: postgres
+    why: "reads job state from the shared Postgres DB for the current-job sensor"
 ---
 
 ## Purpose

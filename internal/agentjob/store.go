@@ -20,8 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb/jobdbtest"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
@@ -97,25 +95,32 @@ func ClassRank(class, source string) int {
 
 // Spec is the immutable job definition (job.json).
 type Spec struct {
-	ID              string    `json:"id"`
-	Title           string    `json:"title"`
-	Instructions    string    `json:"instructions"`
-	Doc             string    `json:"doc,omitempty"` // path to job doc section
-	Branch          string    `json:"branch,omitempty"`
-	DependsOn       []string  `json:"depends_on,omitempty"`
-	Driver          string    `json:"driver,omitempty"` // local (default), haiku, sonnet, opus, superagent or igpu
-	Class           string    `json:"class,omitempty"`  // fix, build, background (see Class constants)
-	Priority        int       `json:"priority"`         // higher runs first within the class
-	CreatedAt       time.Time `json:"created_at"`
-	Source          string    `json:"source,omitempty"`
+	ID           string    `json:"id"`
+	Title        string    `json:"title"`
+	Instructions string    `json:"instructions"`
+	Doc          string    `json:"doc,omitempty"` // path to job doc section
+	Branch       string    `json:"branch,omitempty"`
+	DependsOn    []string  `json:"depends_on,omitempty"`
+	Driver       string    `json:"driver,omitempty"` // local (default), haiku, sonnet, opus, superagent or igpu
+	Class        string    `json:"class,omitempty"`  // fix, build, background (see Class constants)
+	Priority     int       `json:"priority"`         // higher runs first within the class
+	CreatedAt    time.Time `json:"created_at"`
+	Source       string    `json:"source,omitempty"`
+	// CreatedBy is the caller that put the job in the queue (card jmc-1,
+	// docs/work-board/jobs-mcp-plan.md): a jobops Caller.ID — "nathan-mac",
+	// "local", "sonnet", ... Empty on jobs that predate the field and on the
+	// paths that have no caller (migrate, chat, plane-bridge). jobops reads
+	// it to decide whether an agent may change a job: an agent may only
+	// touch the jobs it created.
+	CreatedBy    string    `json:"created_by,omitempty"`
 	// Owner is the user the job belongs to (mu-3, docs/multi-user.md).
 	// Empty on jobs created before the field existed — Store.Get reads
 	// those as DefaultOwner (no data migration). `jarvis-jobs add
 	// -owner` sets it (default $JARVIS_USER, else DefaultOwner); callers
 	// that pass nothing (chat, plan upload, plane-bridge, voice) read
 	// as DefaultOwner until mu-5 gives chat per-user bots.
-	Owner           string    `json:"owner,omitempty"`
-	ReasoningEffort string    `json:"reasoning_effort,omitempty"` // off, low, medium, high, xhigh, max
+	Owner           string `json:"owner,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"` // off, low, medium, high, xhigh, max
 	// DiscordChannelID / DiscordMessageID identify the owner message that
 	// scheduled this job. The worker reacts to that message on pickup.
 	DiscordChannelID string `json:"discord_channel_id,omitempty"`
@@ -393,6 +398,18 @@ type State struct {
 	// lane (agent-run, or cloud with cloud_workers=1).
 	Worker int `json:"worker,omitempty"`
 
+	// Driver routing (imp-20261214-adb1d2). RanWith is what ran; these two
+	// say what the job asked for and why they came apart. Every round writes
+	// all three, so a divergence is visible on the queue page instead of
+	// only in a store audit.
+	//
+	// DriverSpec is the job's own spec driver at claim time ("" when the job
+	// names none). DriverReason is the closed-set reason ResolveDriver chose
+	// RanWith (agentjob.Reason*); a round whose RanWith differs from
+	// DriverSpec always carries one of DivergenceReasons.
+	DriverSpec   string `json:"driver_spec,omitempty"`
+	DriverReason string `json:"driver_reason,omitempty"`
+
 	// Card lw-4 — local rounds in parallel on the brain's build slots.
 	// BrainLease is the resourced brain-slot lease the round runs under
 	// (released when the round ends: done, failed, killed, or reclaimed
@@ -441,18 +458,15 @@ type Job struct {
 	dbPlanWorker bool
 }
 
-// Store keeps jobs under <dir>/jobs/<id>/. dbPool is the lazy Postgres
-// connection the dual mode mirrors writes through (card pgq-9) and the
-// truth db/dbonly modes read (card pgq-13); nil in files mode, and guarded
-// by dbMu because two writers may reach for it at once. dbRelease, when
-// set, releases this store's reference on a test-binary schema shared by
-// store dir (jobdbtest.Detached): reopening the same dir reuses the
-// schema, and the pool closes when the last store on it closes — never
-// while a sibling still uses it.
+// Store keeps jobs under <dir>/jobs/<id>/. ps is the lazily created pool
+// the dual/db modes use; dbRelease, when set, releases this store's
+// reference on a test-binary schema shared by store dir
+// (jobdbtest.Detached): reopening the same dir reuses the schema, and it
+// drops when the last store on the dir closes — never while a sibling
+// still uses it.
 type Store struct {
 	dir       string
-	dbMu      sync.Mutex
-	dbPool    *pgxpool.Pool
+	ps        *poolState // lazy pgxpool for dual/db modes; nil in files mode
 	dbRelease func()
 }
 
@@ -494,7 +508,8 @@ func testDataDir() string {
 	return testDir
 }
 
-// Open creates the store under dir.
+// Open creates the store under dir. Only the first install and the tests
+// call it: `jarvis-jobs init` and `go test`.
 //
 // In a test binary running db mode against the test database
 // (JARVIS_TEST_PG_DSN set, scripts/test-pg), the store gets a fresh
@@ -504,24 +519,48 @@ func testDataDir() string {
 // its dir (persistence across a reopen is a real behaviour) sees its own
 // data; the schema drops when the last store on the dir closes.
 // JARVIS_PG_DSN set wins (a test that points the store somewhere
-// specific); production db mode connects lazily through s.db
-// (infra.PostgresDSN).
+// specific); production db mode connects lazily through PoolFor.
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir}
+	s := &Store{dir: dir, ps: &poolState{}}
 	if testing.Testing() && s.readsDB() && os.Getenv("JARVIS_PG_DSN") == "" {
 		if dsn := os.Getenv(jobdbtest.DSNEnv); dsn != "" {
 			pool, release, err := jobdbtest.Detached(context.Background(), dsn, dir)
 			if err != nil {
 				return nil, fmt.Errorf("agentjob: test schema: %w", err)
 			}
-			s.dbPool = pool
+			s.ps.pool = pool
 			s.dbRelease = release
 		}
 	}
 	return s, nil
+}
+
+// ErrNoStore is the failure of OpenExisting when dir holds no job store.
+var ErrNoStore = errors.New("no job store")
+
+// OpenExisting opens the store under dir and never creates anything. A
+// user without a store (another account on the box, an unset HOME) gets
+// ErrNoStore with the fix in the message instead of a fresh, empty second
+// store that nothing reads and that hides the real queue — 2026-12-13:
+// six plan jobs were written into a stray ~/.local/share/jarvis/jobs and
+// never ran.
+func OpenExisting(dir string) (*Store, error) {
+	jobs := filepath.Join(dir, "jobs")
+	fi, err := os.Stat(jobs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w at %s — the job store belongs to the agent user: run %q or set JARVIS_DATA_DIR",
+				ErrNoStore, jobs, "sudo -u agent jarvis-jobs …")
+		}
+		return nil, err
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("%w: %s is not a directory", ErrNoStore, jobs)
+	}
+	return &Store{dir: dir}, nil
 }
 
 // Dir returns the store's data directory (jobs.jsonl lives here too).
@@ -531,35 +570,15 @@ func (s *Store) Dir() string { return s.dir }
 // output.txt) live.
 func (s *Store) JobDir(id string) string { return filepath.Join(s.dir, "jobs", id) }
 
-// ReadySince returns when the job became ready: in files mode that is the
-// mtime of its state.json, the moment the last state write landed (card
-// pgq-8). The window controller (cmd/resourced) uses it instead of stat-ing
-// the store's layout itself, so the answer follows the store's files.
-func (s *Store) ReadySince(id string) (time.Time, error) {
-	fi, err := os.Stat(filepath.Join(s.JobDir(id), "state.json"))
-	if err != nil {
-		return time.Time{}, err
-	}
-	return fi.ModTime(), nil
-}
-
-// writeJSON writes v to path atomically (writeFileAtomic: temp file in the
-// same directory, then rename).
+// writeJSON writes v to path atomically (temp file in the same directory,
+// then rename). The temp name is unique (os.CreateTemp), so two writers of
+// different jobs — or two writers of one job that raced before the write
+// seam — never share a scratch file and truncate each other's bytes.
 func writeJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(path, b)
-}
-
-// writeFileAtomic writes b to path atomically (card pgq-8): a unique temp
-// file in the same directory (os.CreateTemp), then rename. The temp name is
-// unique, so two writers of different jobs — or two writers of one job that
-// raced before the write seam — never share a scratch file and truncate each
-// other's bytes, and a reader of path never sees half-written content: it
-// sees the old file or the new one.
-func writeFileAtomic(path string, b []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
@@ -1513,58 +1532,18 @@ func (s *Store) Restart(id string) error {
 	return err
 }
 
-// dbFiles are the coordination files: the job sidecars the running rounds,
-// the switchboard and the yield CLI exchange with each other —
-// continuation.md/continuation.json (the yielded round's handoff),
-// results.json (the arrived WaitOn results) and wake.json (the wake record).
-// Every read and write of one of these names goes through Store.WriteFile
-// and Store.ReadFile, never os.ReadFile/os.WriteFile on a JobDir path, so
-// the day the store moves to a database these are exactly the files it
-// swaps (card pgq-8; the grep check keeps the literals here and at the
-// WriteFile/ReadFile call sites only).
-var dbFiles = []string{"continuation.md", "continuation.json", "results.json", "wake.json"}
-
-// The dbFiles indices: callers outside the package that need a coordination
-// file's PATH (the yield CLI's own stat/remove) reach the name through these
-// instead of a second copy of the literal. Reads and writes still go through
-// WriteFile/ReadFile.
-const (
-	DBContinuationMD = iota
-	DBContinuationJSON
-	DBResults
-	DBWake
-)
-
-// DbFile returns the path of one of a job's coordination files.
-func (s *Store) DbFile(id string, which int) string {
-	return filepath.Join(s.JobDir(id), dbFiles[which])
-}
-
-// WriteFile stores a named artifact (output.txt, transcript.txt) or
-// coordination file (dbFiles) for a job. The write is atomic — unique temp
-// file, then rename (writeFileAtomic) — so a reader never sees half-written
-// bytes, the same guarantee writeJSON has always given the job files.
+// WriteFile stores a named artifact (output.txt, transcript.txt) for a job.
 func (s *Store) WriteFile(id, name string, data []byte) error {
-	if !safeJobID(id) {
-		return fmt.Errorf("agentjob: refusing to write for unknown job %q", id)
-	}
-	root := s.JobDir(id)
-	p := filepath.Join(root, name)
-	// name may be a subpath of the job dir (the loop spills op results to
-	// ops/<opID>.full) but never above it: ".." segments clean away or the
-	// joined path leaves the job dir.
-	if p != root && !strings.HasPrefix(p, root+string(os.PathSeparator)) {
-		return fmt.Errorf("agentjob: refusing to write %q outside job %q", name, id)
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := os.MkdirAll(s.JobDir(id), 0o755); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(p, data); err != nil {
+	if err := os.WriteFile(filepath.Join(s.JobDir(id), name), data, 0o644); err != nil {
 		return err
 	}
-	// Dual mode (card pgq-9): a coordination file (dbFiles name) also lands
-	// in job_files — the file stays the one running rounds read. Subpaths
-	// (ops/<opID>.full) are not coordination files and are not mirrored.
+	// Dual/db modes (card pgq-9/pgq-13): a coordination file (a dbFiles
+	// name) also lands in job_files — the file stays the one running
+	// rounds read. Subpaths (ops/<opID>.full) and artifacts are not
+	// coordination files and are not mirrored.
 	if isDBFileName(name) {
 		s.mirrorFile(id, name, data)
 	}
@@ -1583,7 +1562,7 @@ func (s *Store) ReadFile(id, name string) ([]byte, error) {
 		return nil, os.ErrNotExist
 	}
 	if s.readsDB() && isDBFileName(name) {
-		pool, err := s.db()
+		pool, err := PoolFor(s)
 		if err != nil {
 			return nil, err
 		}

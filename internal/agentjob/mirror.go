@@ -45,7 +45,7 @@ func (s *Store) mirrorFiles(id string) {
 	}
 	defer unlockJob(lock)
 
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		s.dbError(id, "connect", err)
 		return
@@ -99,4 +99,37 @@ func (s *Store) mirrorFiles(id string) {
 			return
 		}
 	}
+}
+
+// mirrorFile stores one coordination file (a dbFiles name) written through
+// WriteFile into job_files. Its own statement: the files stay the
+// coordination the running rounds use; the row is the database's copy.
+// Failures are logged, never returned — the file is written first either
+// way.
+func (s *Store) mirrorFile(id, name string, data []byte) {
+	if !s.wantsDB() {
+		return
+	}
+	pool, err := PoolFor(s)
+	if err != nil {
+		s.dbError(id, "connect", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dbTxTimeout)
+	defer cancel()
+	if err := jobdb.PutFile(ctx, pool, id, name, data); err != nil {
+		s.dbError(id, "putfile", err)
+	}
+}
+
+// isDBFileName reports whether name is one of the coordination files the
+// db modes keep in job_files (the dbFiles list — continuation, results and
+// wake files). Anything else in job_files is not mirrored to disk.
+func isDBFileName(name string) bool {
+	for _, n := range dbFiles {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }

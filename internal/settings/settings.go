@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -106,6 +107,44 @@ func DefaultRabbitMQ() Endpoint {
 		User:           "jarvis",
 		PasswordSecret: "rabbitmq-jarvis",
 	}
+}
+
+// AdvertisedRabbitHost and AdvertisedRabbitPort are the broker endpoint
+// this box TELLS OTHER CLIENTS to use (JDB t10): the LAN address, on the
+// AMQPS listener rabbitmq/rabbitmq.conf opens. Everything on the box
+// itself keeps dialing what queue.ResolveURL() returns ($RABBITMQ_URL,
+// then the settings endpoint — 127.0.0.1:5672 for this box); advertising
+// is read-only and changes no dial.
+const (
+	AdvertisedRabbitHost = "111.1.2.27"
+	AdvertisedRabbitPort = 5671
+)
+
+// AdvertisedRabbitMQEndpoint is the advertised endpoint as data, for a
+// caller that wants the fields rather than the rendered line. It is NOT
+// Default().Infra.RabbitMQ: that one stays "not set" so a box-local
+// service keeps its own RABBITMQ_URL, and the two must not be confused.
+func AdvertisedRabbitMQEndpoint() Endpoint {
+	return Endpoint{
+		Host:  AdvertisedRabbitHost,
+		Port:  AdvertisedRabbitPort,
+		TLS:   true,
+		VHost: "/",
+		User:  "jarvis",
+	}
+}
+
+// AdvertisedRabbitMQ renders the advertised endpoint the way the settings
+// page, GET /api/infra and the jarvis-mq help print it — for example
+// "111.1.2.27:5671, tls on". One renderer, so the page, the API and the
+// CLI cannot drift into three different answers.
+func AdvertisedRabbitMQ() string {
+	e := AdvertisedRabbitMQEndpoint()
+	tls := "tls off"
+	if e.TLS {
+		tls = "tls on"
+	}
+	return fmt.Sprintf("%s:%d, %s", e.Host, e.Port, tls)
 }
 
 // PluginConfig is one plugin's stored settings: the on/off switch (a
@@ -200,6 +239,57 @@ func Load(path string) (Settings, error) {
 		return Settings{}, fmt.Errorf("parse settings %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// Patch loads the stored settings, replaces only the given top-level keys
+// with the given JSON values, validates against the registry and saves
+// atomically. Unknown keys are an error. It returns the saved settings.
+// Keys the patch omits keep their stored value (defaults where the file
+// has none), so a client may send a single field of the document.
+func Patch(path string, reg *registry.File, keys map[string]json.RawMessage) (Settings, error) {
+	st, err := Load(path)
+	if err != nil {
+		return Settings{}, err
+	}
+	doc, err := json.Marshal(st)
+	if err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &fields); err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	// omitempty fields (users) vanish from the document when empty but
+	// remain patchable keys, so the struct tags join the known set.
+	for _, f := range reflect.VisibleFields(reflect.TypeOf(Settings{})) {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			if _, ok := fields[name]; !ok {
+				fields[name] = nil
+			}
+		}
+	}
+	for k, v := range keys {
+		if _, ok := fields[k]; !ok {
+			return Settings{}, fmt.Errorf("unknown settings key %q", k)
+		}
+		fields[k] = v
+	}
+	doc, err = json.Marshal(fields)
+	if err != nil {
+		return Settings{}, fmt.Errorf("encode settings: %w", err)
+	}
+	out := Default()
+	if err := json.Unmarshal(doc, &out); err != nil {
+		return Settings{}, fmt.Errorf("parse patched settings: %w", err)
+	}
+	if err := out.Validate(reg); err != nil {
+		return Settings{}, err
+	}
+	if err := Save(path, out); err != nil {
+		return Settings{}, err
+	}
+	return out, nil
 }
 
 // Save writes s to path atomically: a temp file in the same directory,

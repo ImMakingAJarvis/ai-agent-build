@@ -29,7 +29,7 @@ const dbReadTimeout = 5 * time.Second
 // wrapped error the files mode's os.ReadFile answers, so callers that map
 // "job absent" keep working untouched.
 func (s *Store) getDB(id string) (Job, error) {
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return Job{}, err
 	}
@@ -54,7 +54,7 @@ func (s *Store) getDB(id string) (Job, error) {
 // listDB selects every job's full documents, in no particular order —
 // List sorts them in Go afterwards, exactly as the files mode does.
 func (s *Store) listDB() ([]Job, error) {
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (s *Store) listDB() ([]Job, error) {
 // plan trigger come back with dbPlanWorker false and empty Instructions;
 // PlanWorkerOwned consults the flag.
 func (s *Store) listLite() ([]Job, error) {
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return nil, err
 	}
@@ -180,13 +180,7 @@ func (s *Store) createDB(sp Spec, st State, ev Event) (bool, error) {
 	if err := os.MkdirAll(s.JobDir(sp.ID), 0o755); err != nil {
 		return false, err
 	}
-	// The default affinity is a store setting, and in db mode reading a
-	// setting is a database query on the pool. It must be resolved BEFORE
-	// Begin: a pool query inside the transaction would ask for a second
-	// connection while this one is held (and the row locked) — under
-	// contention that is a self-deadlock every writer times out of.
-	defAff := s.DefaultAffinity()
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return false, err
 	}
@@ -200,8 +194,8 @@ func (s *Store) createDB(sp Spec, st State, ev Event) (bool, error) {
 	}
 	row := jobdb.JobRow{
 		ID: sp.ID, Spec: specB, State: stateB,
-		Pool: PoolFor(sp), Grp: sp.Group(),
-		Affinity: AffinityFor(sp, defAff),
+		Pool: "default", Grp: sp.Epic,
+		Affinity: affinityFromJob(Job{Spec: sp}),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dbTxTimeout)
 	defer cancel()
@@ -259,11 +253,7 @@ func (s *Store) createDB(sp Spec, st State, ev Event) (bool, error) {
 // fn has the same contract as the files mode's update fn: no locking Store
 // methods of the same job inside (the lock here is the row lock).
 func (s *Store) updateDB(id string, ev Event, fn func(*Job) error) (Job, error) {
-	// As in createDB: the default affinity is a setting read, resolved
-	// before Begin so the transaction never asks the pool for a second
-	// connection while holding one and the row lock.
-	defAff := s.DefaultAffinity()
-	pool, err := s.db()
+	pool, err := PoolFor(s)
 	if err != nil {
 		return Job{}, err
 	}
@@ -324,8 +314,8 @@ func (s *Store) updateDB(id string, ev Event, fn func(*Job) error) (Job, error) 
 	if wrote {
 		row := jobdb.JobRow{
 			ID: id, Spec: newSpec, State: newState,
-			Pool: PoolFor(next.Spec), Grp: next.Spec.Group(),
-			Affinity: AffinityFor(next.Spec, defAff),
+			Pool: "default", Grp: next.Spec.Epic,
+			Affinity: affinityFromJob(Job{Spec: next.Spec}),
 		}
 		_, err := tx.Exec(ctx, `
 			UPDATE jobs
@@ -353,8 +343,8 @@ func (s *Store) updateDB(id string, ev Event, fn func(*Job) error) (Job, error) 
 		}
 		row := jobdb.JobRow{
 			ID: id, Spec: newSpec, State: newState,
-			Pool: PoolFor(next.Spec), Grp: next.Spec.Group(),
-			Affinity: AffinityFor(next.Spec, defAff),
+			Pool: "default", Grp: next.Spec.Epic,
+			Affinity: affinityFromJob(Job{Spec: next.Spec}),
 		}
 		if err := s.outboxRules(ctx, tx, row, &before.State, next.State, ev, from); err != nil {
 			return next, err
@@ -368,4 +358,121 @@ func (s *Store) updateDB(id string, ev Event, fn func(*Job) error) (Job, error) 
 	// logged, never returned: the row is the truth.
 	s.mirrorFiles(id)
 	return next, nil
+}
+
+// capDetail renders an event's detail for the ledger, capped at
+// maxDetailBytes: a detail over the cap is replaced by a marker naming the
+// real size, because a jsonb column is not the place to swallow a
+// transcript.
+func capDetail(detail map[string]any) []byte {
+	if len(detail) == 0 {
+		return []byte("{}")
+	}
+	b, err := json.Marshal(detail)
+	if err != nil || len(b) > maxDetailBytes {
+		marker, merr := json.Marshal(map[string]any{
+			"detail_truncated": true,
+			"detail_bytes":     len(b),
+		})
+		if merr != nil {
+			return []byte("{}")
+		}
+		return marker
+	}
+	return b
+}
+
+// outboxRules writes the doorbells for a job write inside its transaction
+// (card pgq-13): the routing key is "<pool>.<affinity>", the same key the
+// files mode's outbox uses, so a db-mode write rings the same bells.
+func (s *Store) outboxRules(ctx context.Context, tx pgx.Tx, row jobdb.JobRow, before *State, st State, ev Event, from string) error {
+	key := row.Pool + "." + row.Affinity
+
+	// 1. The status became ready from anything else: a doorbell for the
+	// job — ingest, requeue, wake, release, unpark, dep-unblock, nightly
+	// enqueue, lease expiry and restart all land here.
+	if st.Status == Ready && from != Ready {
+		reason := ev.Kind
+		if reason == "" {
+			reason = EventRequeued
+		}
+		if err := jobdb.AddOutbox(ctx, tx, row.ID, key, reason); err != nil {
+			return err
+		}
+	}
+
+	// 2. A ready job's not_before was cleared: a doorbell. The job was
+	// already ready (rule 1 does not fire) but the back-off that held the
+	// picker off it is gone.
+	if st.Status == Ready && st.NotBefore == "" && before != nil && before.NotBefore != "" {
+		if err := jobdb.AddOutbox(ctx, tx, row.ID, key, "not_before_cleared"); err != nil {
+			return err
+		}
+	}
+
+	// 3. The job became done: a doorbell for each ready job that lists it
+	// in depends_on — its dependency is satisfied. The result set is drained
+	// before the first outbox insert: pgx carries one query per connection at
+	// a time, so a write on the same tx while rows are open fails "conn busy".
+	if st.Status == Done {
+		type depTarget struct{ id, key string }
+		var targets []depTarget
+		rows, err := tx.Query(ctx,
+			`SELECT id, pool, affinity FROM jobs
+			 WHERE status = 'ready' AND spec->'depends_on' ? $1`, row.ID)
+		if err != nil {
+			return fmt.Errorf("dependents of %s: %w", row.ID, err)
+		}
+		for rows.Next() {
+			var depID, depPool, depAff string
+			if err := rows.Scan(&depID, &depPool, &depAff); err != nil {
+				rows.Close()
+				return fmt.Errorf("dependents of %s: %w", row.ID, err)
+			}
+			targets = append(targets, depTarget{depID, depPool + "." + depAff})
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return fmt.Errorf("dependents of %s: %w", row.ID, err)
+		}
+		for _, d := range targets {
+			if err := jobdb.AddOutbox(ctx, tx, d.id, d.key, EventDepUnblocked); err != nil {
+				return err
+			}
+		}
+	}
+
+	// 4. The job left claimed/running/paused (finished, failed, requeued,
+	// paused-and-moved-on): its group's per-epic slot is free, so ring a
+	// doorbell for every (pool, affinity) that has ready jobs in the same
+	// group — the picker may now take one of them.
+	if from != st.Status && (from == Claimed || from == Running || from == Paused) {
+		var targets [][2]string // drained first, as in rule 3: one query per conn
+		rows, err := tx.Query(ctx,
+			`SELECT DISTINCT pool, affinity FROM jobs
+			 WHERE status = 'ready' AND grp = $1`, row.Grp)
+		if err != nil {
+			return fmt.Errorf("group %s: %w", row.Grp, err)
+		}
+		for rows.Next() {
+			var p, a string
+			if err := rows.Scan(&p, &a); err != nil {
+				rows.Close()
+				return fmt.Errorf("group %s: %w", row.Grp, err)
+			}
+			targets = append(targets, [2]string{p, a})
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return fmt.Errorf("group %s: %w", row.Grp, err)
+		}
+		for _, t := range targets {
+			if err := jobdb.AddOutbox(ctx, tx, row.ID, t[0]+"."+t[1], "slot_freed"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

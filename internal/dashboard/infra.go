@@ -7,6 +7,11 @@
 // the block carries secret NAMES, never values — settings.Endpoint has
 // no field a password can land in, and the values live in the secrets
 // store, which nothing here reads.
+//
+// The answer also carries the endpoint remote clients are told to use
+// (settings.AdvertisedRabbitMQ, JDB t10) — the box's LAN address on the
+// AMQPS listener — next to, and clearly separate from, the endpoints this
+// box itself dials.
 package dashboard
 
 import (
@@ -22,7 +27,17 @@ import (
 // defaults rather than an error — a node asking where postgres lives
 // still deserves an answer.
 func (s *Server) handleInfra(w http.ResponseWriter, r *http.Request) {
-	respondJSON(w, s.infraBlock())
+	respondJSON(w, infraResponse{Infra: s.infraBlock(), AdvertisedRabbit: settings.AdvertisedRabbitMQ()})
+}
+
+// infraResponse is what GET /api/infra answers: the Infra block itself
+// (the keys internal/infra's fetch decodes, unchanged) plus the endpoint
+// REMOTE clients are told to use. The advertised line is a fact about this
+// box's listener, not a stored setting — it never comes from the settings
+// document and never changes what a box-local service dials (JDB t10).
+type infraResponse struct {
+	settings.Infra
+	AdvertisedRabbit string `json:"advertised_rabbitmq"`
 }
 
 // infraBlock is the Infra block the page and the API both serve: the
