@@ -23,6 +23,7 @@ func TestCmdListFilterAndSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedJobs(t, s, "a", agentjob.Ready)
 	seedJobs(t, s, "b", agentjob.Failed)
 	seedJobs(t, s, "c", agentjob.Done)

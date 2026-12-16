@@ -19,11 +19,11 @@ import (
 // test runs against a broker it owns — RABBITMQ_URL when set, otherwise a
 // throwaway rabbitmq container — and skips when no broker is available,
 // so a plain `go test ./...` never needs one. One deliberate
-// adaptation: when RABBITMQ_URL is unset and the default local broker
-// (defaultAMQPURL) is already reachable, it is reused instead of
-// spinning up a second container — this machine's live tests in this
-// package already run against it, and TestMain here covers the whole
-// package.
+// adaptation: when RABBITMQ_URL is unset and the resolved broker URL
+// (ResolveURL: env, then the shared settings) is already reachable, it
+// is reused instead of spinning up a second container — this machine's
+// live tests in this package already run against it, and TestMain here
+// covers the whole package.
 
 // broker is the broker the integration test runs against.
 type broker struct {
@@ -43,10 +43,13 @@ func TestMain(m *testing.M) {
 	case os.Getenv("RABBITMQ_URL") != "":
 		brokerVal = &broker{url: os.Getenv("RABBITMQ_URL")}
 	default:
-		if c, err := NewConn(); err == nil {
-			c.Close()
-			brokerVal = &broker{url: defaultAMQPURL}
-		} else {
+		if u, err := ResolveURL(); err == nil {
+			if c, err := NewConn(); err == nil {
+				c.Close()
+				brokerVal = &broker{url: u}
+			}
+		}
+		if brokerVal == nil {
 			brokerVal, brokerErr = setupBroker()
 		}
 	}

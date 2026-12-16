@@ -109,6 +109,44 @@ func DefaultRabbitMQ() Endpoint {
 	}
 }
 
+// AdvertisedRabbitHost and AdvertisedRabbitPort are the broker endpoint
+// this box TELLS OTHER CLIENTS to use (JDB t10): the LAN address, on the
+// AMQPS listener rabbitmq/rabbitmq.conf opens. Everything on the box
+// itself keeps dialing what queue.ResolveURL() returns ($RABBITMQ_URL,
+// then the settings endpoint — 127.0.0.1:5672 for this box); advertising
+// is read-only and changes no dial.
+const (
+	AdvertisedRabbitHost = "111.1.2.27"
+	AdvertisedRabbitPort = 5671
+)
+
+// AdvertisedRabbitMQEndpoint is the advertised endpoint as data, for a
+// caller that wants the fields rather than the rendered line. It is NOT
+// Default().Infra.RabbitMQ: that one stays "not set" so a box-local
+// service keeps its own RABBITMQ_URL, and the two must not be confused.
+func AdvertisedRabbitMQEndpoint() Endpoint {
+	return Endpoint{
+		Host:  AdvertisedRabbitHost,
+		Port:  AdvertisedRabbitPort,
+		TLS:   true,
+		VHost: "/",
+		User:  "jarvis",
+	}
+}
+
+// AdvertisedRabbitMQ renders the advertised endpoint the way the settings
+// page, GET /api/infra and the jarvis-mq help print it — for example
+// "111.1.2.27:5671, tls on". One renderer, so the page, the API and the
+// CLI cannot drift into three different answers.
+func AdvertisedRabbitMQ() string {
+	e := AdvertisedRabbitMQEndpoint()
+	tls := "tls off"
+	if e.TLS {
+		tls = "tls on"
+	}
+	return fmt.Sprintf("%s:%d, %s", e.Host, e.Port, tls)
+}
+
 // PluginConfig is one plugin's stored settings: the on/off switch (a
 // pointer — nil means "not set, use the manifest default") and the
 // field values declared by the plugin's manifest.
