@@ -41,10 +41,21 @@ const (
 	//
 	//	slug https://example.com/repo.git   (# comments and blanks skipped)
 	ConfigName = "config"
+	// HooksPath is the core.hooksPath Ensure pins on every mirror, so the
+	// repo's scripts/git-hooks/pre-commit runs in each worktree. The
+	// relative path resolves inside each worktree; a branch without the
+	// directory simply has no hook.
+	HooksPath = "scripts/git-hooks"
 
 	fetchRefspec = "+refs/heads/*:refs/remotes/origin/*"
 	lockPoll     = 100 * time.Millisecond
 )
+
+// ErrHooksPathConflict means the mirror's core.hooksPath is already set to
+// something other than HooksPath. Ensure stops instead of overwriting: the
+// caller records the conflict on the Plane item (plan plg-17 — the card
+// stops, it is never forced).
+var ErrHooksPathConflict = errors.New("worktreestore: core.hooksPath conflict")
 
 // Store is a worktree store rooted at ReposRoot (mirrors) and TreesRoot
 // (instance worktrees). Zero values are not usable; set both roots.
@@ -62,10 +73,13 @@ func (s *Store) TreesDir(slug string) string {
 }
 
 // Ensure makes the store for slug current: creates the bare mirror on first
-// use (origin URL from the argument or the config file), then fetches with
-// prune afterwards. Serialized per slug with a flock so concurrent refreshers
-// and workers never fetch the same store at once. Only refs/remotes/origin/*
-// are ever rewritten; worker branches and tags are untouched.
+// use (origin URL from the argument or the config file), pins
+// core.hooksPath to HooksPath, then fetches with prune afterwards.
+// Serialized per slug with a flock so concurrent refreshers and workers
+// never fetch the same store at once. Only refs/remotes/origin/* are ever
+// rewritten; worker branches and tags are untouched. A mirror whose
+// core.hooksPath is already set to something else fails with
+// errors.Is(err, ErrHooksPathConflict) and nothing is overwritten.
 func (s *Store) Ensure(ctx context.Context, slug, origin string) error {
 	if err := checkName(slug, "slug"); err != nil {
 		return err
@@ -92,7 +106,12 @@ func (s *Store) Ensure(ctx context.Context, slug, origin string) error {
 		if err := initMirror(ctx, mirror, origin); err != nil {
 			return err
 		}
-		return nil
+		return ensureHooksPath(ctx, mirror)
+	}
+	// Pin the hook path (idempotent; a conflicting value stops Ensure
+	// before anything is rewritten), then keep the refspec pinned and fetch.
+	if err := ensureHooksPath(ctx, mirror); err != nil {
+		return err
 	}
 	// Existing mirror: keep the refspec pinned (idempotent), then fetch.
 	if _, err := gitRun(ctx, mirror, "config", "remote.origin.fetch", fetchRefspec); err != nil {
@@ -411,6 +430,45 @@ func initMirror(ctx context.Context, mirror, origin string) error {
 		return fmt.Errorf("worktreestore: initial fetch %s: %w", origin, err)
 	}
 	return nil
+}
+
+// ensureHooksPath pins core.hooksPath to HooksPath on the mirror,
+// idempotently. A conflicting existing value stops with
+// ErrHooksPathConflict — the caller records it on the Plane item instead of
+// the store forcing its own way (plan plg-17).
+func ensureHooksPath(ctx context.Context, mirror string) error {
+	current, err := hooksPathCurrent(ctx, mirror)
+	if err != nil {
+		return err
+	}
+	switch current {
+	case HooksPath:
+		return nil // already pinned: no-op
+	case "":
+		_, err := gitRun(ctx, mirror, "config", "core.hooksPath", HooksPath)
+		return err
+	default:
+		return fmt.Errorf("%w: %s has core.hooksPath = %q (want %q); "+
+			"record the conflict on the Plane item — do not overwrite",
+			ErrHooksPathConflict, mirror, current, HooksPath)
+	}
+}
+
+// hooksPathCurrent reads core.hooksPath from the mirror; "" when unset.
+// (`git config --get` exits 1 for an unset key — not an error here.)
+func hooksPathCurrent(ctx context.Context, mirror string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "config", "--get", "core.hooksPath")
+	cmd.Dir = mirror
+	cmd.WaitDelay = 10 * time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return "", nil // unset
+		}
+		return "", fmt.Errorf("git config --get core.hooksPath: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // worktreeBranches maps worktree path -> branch name (porcelain parse).

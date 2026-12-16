@@ -16,9 +16,10 @@ services may subscribe to.
                  sched.hourly sched.daily sched.weekly sched.monthly
                                     │
                                     ▼
-                                sched-audit
-                          (enqueues a brain round
-                           that audits the notes)
+                         sched-audit / weekly-audit
+                    (enqueues a brain round that audits
+                     the notes; same job, two consumers
+                     until the plugin cutover — see below)
 ```
 
 ## Queues
@@ -80,19 +81,30 @@ Environment (set in `docker-compose.yml`):
 
 `SCHED_WEEK_DAY` must match on `sched-tick` and `sched-audit` — the publisher
 uses it to decide *when* the weekly tick fires, and the subscriber uses it to
-label the audit's week.
+label the audit's week. (The weekly-audit plugin's `anchor` setting — the
+dashboard's Plugins section — plays the subscriber's role after the
+cutover, so keep the two aligned.)
 
 Manual / test mode: `sched-tick fire <cadence>` publishes one tick to that
 cadence now and exits (used to exercise a subscriber without waiting for a
 boundary).
 
-## The subscriber: `sched-audit`
+## The subscriber: the weekly audit
 
-`cmd/sched-audit` (compose service `sched-audit`) is the first cadence
-subscriber. It consumes `sched.weekly` (prefetch 1, manual ack) and, on each
-tick, enqueues **one agentjob** — a brain round (class `background`, driver
+The weekly audit is the first cadence subscriber. **Today it runs as
+`cmd/sched-audit`** (compose service `sched-audit`): it consumes
+`sched.weekly` (prefetch 1, manual ack) and, on each tick, enqueues
+**one agentjob** — a brain round (class `background`, driver
 `local`) that audits every note and file the brain uses and writes a report:
 what is still needed, what could use changing, and what should be removed.
+
+**It is moving to a plugin.** The **weekly-audit** plugin
+([specs/plugin-weekly-audit.md](../specs/plugin-weekly-audit.md)) runs
+inside plugind on `plugin.weekly-audit`, bound to the same
+`sched.weekly.tick`, and enqueues the identical job. The retirement of
+the `sched-audit` container is the plugin's cutover (steps in its spec);
+until it happens both consumers run, and the per-week idempotent job id
+makes the overlap a logged no-op.
 
 It does not call the model itself. Enqueuing a job is the established way to
 have the brain do work, so the existing `agent-run` loop picks the job up and

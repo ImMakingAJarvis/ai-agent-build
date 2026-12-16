@@ -4,6 +4,11 @@ The contract between the loopd daemon and its plugins. Everything loopd
 offers a plugin is on its loopback HTTP listener: the REST API and the
 event stream.
 
+> This is **loopd's** plugin contract — a separate process talking to the
+> loop daemon over HTTP. It is not the bus plugins described in
+> [docs/plugins.md](plugins.md) and running inside **plugind**; the two
+> kinds of plugin are unrelated apart from the name.
+
 ## What a plugin is
 
 A plugin is a separate process on the box. Its only interface to loopd is
