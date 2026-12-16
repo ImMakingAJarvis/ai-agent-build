@@ -14,6 +14,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
 // Mode is the backend write mode for the job store.
@@ -44,6 +49,19 @@ func validMode(m Mode) bool {
 
 // settingJobsBackend is the settings key for the backend mode.
 const settingJobsBackend = "jobs_backend"
+
+// RunSinkFor returns the job_runs sink for the store's mode (card
+// pgq-11): nil in files mode — the jsonl is the whole story there — and
+// otherwise a jobdb sink on the store's lazily connected pool, so the
+// sink needs no connection of its own and a database that is down at
+// start comes back with the next job. History owns the error handling:
+// the sink logs and never fails the job.
+func RunSinkFor(s *Store) queue.RunSink {
+	if s.Mode() == ModeFiles {
+		return nil
+	}
+	return jobdb.NewRunSinkFunc(func() (*pgxpool.Pool, error) { return PoolFor(s) })
+}
 
 // EnvJobsBackend is the environment variable that overrides the file
 // setting. When set and valid, it wins over the file.

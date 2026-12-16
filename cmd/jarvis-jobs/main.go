@@ -994,6 +994,11 @@ func runnerFor(store *agentjob.Store, lane string, worker int, spec, reason stri
 	if err != nil {
 		die("history: %v", err)
 	}
+	// Runs ledger (pgq-11): dual/db modes mirror every round's lifecycle
+	// into job_runs; files mode keeps the sink nil (jsonl only).
+	if sink := agentjob.RunSinkFor(store); sink != nil {
+		h.SetRunSink(sink)
+	}
 	r := &agentjob.Runner{Store: store, History: h, Lane: lane, Worker: worker,
 		DriverSpec: spec, DriverReason: reason, Leases: &brainlease.Client{}}
 	// Error queue (eq-3): a failed round files a report and waits for its
