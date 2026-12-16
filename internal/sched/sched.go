@@ -2,9 +2,9 @@
 // work queues (docs/scheduled-work.md). It decides *when* a cadence fires
 // by comparing boundary-crossing keys across successive polls; it knows
 // nothing about AMQP. The broker-side plumbing (queue names, the events
-// exchange, EnsureSchedQueue) lives in internal/queue, and the two
-// services that use it are cmd/sched-tick (the publisher) and
-// cmd/sched-audit (the weekly subscriber).
+// exchange, EnsureSchedQueue) lives in internal/queue; cmd/sched-tick is
+// the publisher and the weekly-audit plugin on plugind is the weekly
+// subscriber (the sched-audit container was cut over to it).
 package sched
 
 import (

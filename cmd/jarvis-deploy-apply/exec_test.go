@@ -36,7 +36,9 @@ func (f *fake) run(dir, name string, args ...string) (string, error) {
 		}
 		return "cid\n", nil
 	case strings.Contains(line, "docker inspect"):
-		return "running|\n", nil
+		return "running||0\n", nil
+	case strings.Contains(line, "docker logs"):
+		return "connect: connection refused\n", nil
 	}
 	return "", nil
 }
@@ -148,6 +150,59 @@ func TestRollbackOnFailedVerify(t *testing.T) {
 	}
 }
 
+// A container in docker's restart backoff is not a failed deploy: verify
+// keeps polling through it. ha sat in backoff for over 90 s on
+// 2026-12-16 and the old 90 s budget rolled the whole deploy back.
+func TestVerifyWaitsOutRestartBackoff(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	e.Timeout = 3 * time.Minute
+	tgt := Target{Kind: "container", Name: "web"}
+	// restarting for the first two minutes, then running.
+	deadline := e.Now().Add(2 * time.Minute)
+	e.Run = func(dir, name string, args ...string) (string, error) {
+		line := name + " " + strings.Join(args, " ")
+		if strings.Contains(line, "docker inspect") && e.Now().Before(deadline) {
+			return "restarting||7\n", nil
+		}
+		return f.run(dir, name, args...)
+	}
+	if err := e.verify(tgt); err != nil {
+		t.Fatalf("verify gave up on a backoff: %v", err)
+	}
+}
+
+// The failure names the state, the restart count and the last logs, with
+// any broker password in a URL redacted.
+func TestVerifyFailureExplains(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	e.Timeout = 4 * time.Second
+	e.Run = func(dir, name string, args ...string) (string, error) {
+		line := name + " " + strings.Join(args, " ")
+		switch {
+		case strings.Contains(line, "docker inspect"):
+			return "restarting||15\n", nil
+		case strings.Contains(line, "docker logs"):
+			return "mqtt connect mqtt://rabbitmq:supersecret@rabbitmq:1883: refused\n", nil
+		}
+		return f.run(dir, name, args...)
+	}
+	err := e.verify(Target{Kind: "container", Name: "ha"})
+	if err == nil {
+		t.Fatal("want failure")
+	}
+	msg := err.Error()
+	for _, want := range []string{"ha is restarting", "restarts: 15", "last logs:", "refused"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message %q lacks %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "supersecret") {
+		t.Fatalf("password in the failure message: %q", msg)
+	}
+}
+
 func TestContainerRollbackRetagsPreviousImage(t *testing.T) {
 	f := &fake{active: "active", failOn: "docker inspect -f {{.State"}
 	e := newExec(t, f)
@@ -236,6 +291,55 @@ func TestSwapGateIgnoredForOtherTargets(t *testing.T) {
 	e.SwapIdle = func() bool { t.Fatal("polled resourced for an ungated target"); return true }
 	if _, err := e.Apply(hostPlan()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The tree moves to the next merge while Apply runs (repo-refresh checks out
+// every 5 min; a build phase takes minutes). Compose must execute against the
+// gather-time snapshot the plan was built from, pinned with
+// --project-directory so contexts and .env still resolve against the tree.
+// Deploy 357c56d..d9884d5 (2026-12-15) planned kshadow, the Kafka retire
+// landed mid-Apply, and `compose restart kshadow` against the moved tree's
+// file died with "no such service: kshadow".
+func TestComposeRunsTheSnapshotFile(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	snap := filepath.Join(e.TmpDir, "docker-compose.yml")
+	if err := os.WriteFile(snap, []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.ComposeFile = snap
+	if _, err := e.Apply(Plan{New: "bbbbbbb2", Targets: []Target{{Kind: "container", Name: "web"}}}); err != nil {
+		t.Fatal(err)
+	}
+	composeCmds := 0
+	for _, c := range f.cmds {
+		if !strings.Contains(c, "docker compose") {
+			continue
+		}
+		composeCmds++
+		if !strings.Contains(c, "-f "+snap) || !strings.Contains(c, "--project-directory "+e.Tree) {
+			t.Fatalf("compose not pinned to the snapshot: %q", c)
+		}
+		if strings.Contains(c, filepath.Join(e.Tree, "docker-compose.yml")) {
+			t.Fatalf("compose used the live tree file: %q", c)
+		}
+	}
+	if composeCmds == 0 {
+		t.Fatalf("no compose commands ran: %v", f.cmds)
+	}
+}
+
+// No snapshot set (tests, and any caller that did not go through gather):
+// the tree's own docker-compose.yml, as before.
+func TestComposeDefaultIsTheTreeFile(t *testing.T) {
+	f := &fake{active: "active"}
+	e := newExec(t, f)
+	if _, err := e.Apply(Plan{New: "bbbbbbb2", Targets: []Target{{Kind: "container", Name: "web"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !f.ran("-f " + filepath.Join(e.Tree, "docker-compose.yml")) {
+		t.Fatalf("want the tree's compose file: %v", f.cmds)
 	}
 }
 

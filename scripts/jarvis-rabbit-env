@@ -175,12 +175,16 @@ fi
 if printf '%s\n' "$users" | awk 'NF {print $1}' | grep -qx -- "$USER"; then
   user_state="already existed"
 else
-  # add_user takes the password positionally, so it reaches rabbitmqctl on
-  # stdin instead: the short-lived sh reads it and execs rabbitmqctl, and the
-  # password appears in no command line on this box.
+  # add_user takes only <username> [<password>] — no tag argument (passing
+  # one fails with "too many arguments", and rabbitmqctl's usage error then
+  # echoes every arg including the password). The password reaches
+  # rabbitmqctl on stdin instead: the short-lived sh reads it and execs
+  # rabbitmqctl, so it appears in no command line on this box. Tags are a
+  # separate call after creation.
   printf '%s' "$pw" | rmq_sh '
     IFS= read -r __pw || true
-    exec rabbitmqctl add_user "$1" "$__pw" "$2"' "$USER" "$TAGS" >/dev/null
+    exec rabbitmqctl add_user "$1" "$__pw"' "$USER" >/dev/null
+  rmq set_user_tags "$USER" $TAGS >/dev/null
   rmq set_permissions -p "$VHOST" "$USER" \
     "$RE_CONFIGURE" "$RE_WRITE" "$RE_READ" >/dev/null
   user_state="created"
