@@ -18,7 +18,7 @@ depends_on:
   - to: resourced
     why: "build-slot leases (device brain-slot) gate local rounds — card lw-4"
   - to: postgres
-    why: "`jarvis-jobs db migrate|status|mode|backfill|verify|export` and the job store's SQL seam + dual write (internal/jobdb, internal/agentjob backend, pgq-6/pgq-9/pgq-10)"
+    why: "`jarvis-jobs db migrate|status|mode|backfill|verify|export` and the job store's SQL seam + dual write + db-mode read path (internal/jobdb, internal/agentjob backend, pgq-6/pgq-9/pgq-10/pgq-13)"
 ---
 
 ## Purpose
@@ -118,6 +118,14 @@ into memory.
   the worker does. `--dry-run` validates and prints the jobs it would
   file, touching neither the store nor the queue. Ingest is idempotent by
   job id, so a retry re-files the same jobs.
+- `jarvis-jobs version` — the build stamp (card pgq-13): `vcs.revision`
+  and `vcs.time` from `debug.ReadBuildInfo` ("unknown" for a binary built
+  outside a VCS checkout). Dispatched before the store opens — versioning
+  the build must not require the store.
+- `show -json <id>` / `list -json [status]` (card pgq-13) — the
+  machine-readable reads: the whole Job document as JSON, and one Job per
+  line in List order (the status and `-owner` filters apply as they do to
+  the human rows; the `# N jobs:` tally does not ride along).
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result)
 - `jarvis-jobs automode|fullauto|keepgoing|nightly|audit|running|order|photo-ready|restart`
 - `jarvis-jobs stop|pause|restart <id>` — a job the runtime loop claims
@@ -424,10 +432,11 @@ is opened so a broken store cannot hide it:
   `jobs_backend` mode (`JARVIS_JOBS_BACKEND`, else
   `<dataDir>/settings/jobs_backend.json`, else `files`), pending outbox
   rows, and the last 5 lines of `<dataDir>/jobdb-errors.log`.
-- `db mode` — print the current mode, or `db mode files|dual` to set it
-  (written to `<dataDir>/settings/jobs_backend.json`, mirrored to
-  `store_settings` in dual). `db mode db|dbonly` refuses: the read path
-  moves with pgq-13/pgq-22. After a mode change the CLI prints
+- `db mode` — print the current mode, or `db mode files|dual|db` to set
+  it (written to `<dataDir>/settings/jobs_backend.json`, mirrored to
+  `store_settings` in dual). `db` is allowed since pgq-13 (the read path
+  and file mirror, next section); `db mode dbonly` refuses until pgq-22.
+  After a mode change the CLI prints
   `now run: scripts/jarvis-infra-restart postgres`.
 - `db backfill [-dry-run]`, `db verify [-fix] [-limit N]`,
   `db export [-dir D]` — pgq-10, detailed in their own section below.
@@ -446,8 +455,9 @@ write and the doorbells are the next section (pgq-9).
 `internal/agentjob/backend.go` holds the mode: `JARVIS_JOBS_BACKEND`
 overrides the `<dataDir>/settings/jobs_backend.json` `{"mode":"..."}`
 setting, which defaults to `files`. `dual` writes files first and mirrors
-every mutation into Postgres; `db`/`dbonly` are refused until pgq-13/pgq-22.
-The connection is lazy — the first mirrored write opens it from
+every mutation into Postgres; `db` turns Postgres into the truth with a
+file mirror behind it (pgq-13, next section); `dbonly` is refused until
+pgq-22. The connection is lazy — the first mirrored write opens it from
 `infra.PostgresDSN()` (`JARVIS_PG_DSN` wins) and calls
 `jobdb.Require(pool, 1)`; a failed connect is not cached, so fixing the
 database needs no restart.
@@ -602,6 +612,48 @@ Wired wherever a History is made and the store's mode is not `files`:
 `cmd/worker/main.go` and by `runnerFor` in `cmd/jarvis-jobs/main.go`. The
 lazy sink resolves the store's pool per operation, so a database that is
 down at start comes back with the next job — no restart.
+
+## Postgres read path and the file mirror (pgq-13)
+
+`db` mode makes Postgres the truth, with the files behind it as a mirror.
+`internal/agentjob/dbbackend.go` owns the reads: `Get`, `List`,
+`Children`, `OpenChildren` and `StalledWaiting` answer from the
+database, settings read `store_settings`, and `ReadFile` of a `dbFiles`
+name (the four coordination files) reads `job_files`; a missing job
+answers the same `os.ErrNotExist` the files walk answers. The
+ready/dependency walk (`Recover`, `SweepDeps`, the pickers' candidate
+scan, group order, `photo-ready`, `StalledWaiting`) uses `listLite` —
+`SELECT spec - 'instructions'` plus a plan-worker flag computed in SQL —
+then sorts with the same Go sorter `List` uses (Postgres hands rows back
+in no particular order and the picker's contract is List order).
+`hydrate` re-reads the picked job's full document, so the round runs the
+job with its instructions; `List` keeps its Go sort.
+
+Writes are one transaction per mutation (the pgq-7 seam):
+`SELECT spec, state, version FROM jobs WHERE id=$1 FOR UPDATE` — the row
+lock is the flock's db-mode counterpart — then the change function, the
+`UPDATE` (version+1), the event and outbox rules 1-4, all on one
+connection. **Settings resolve before `Begin`:** reading a setting is a
+pool query on a new connection, and doing it inside the transaction asks
+for a second connection while holding one and the row lock — under
+contention that self-deadlocks (eight transactions exhaust the 8-connection
+pool; the lock holder waits for a ninth until its 5s timeout). Found by
+the 20-goroutine `ClaimLoop` test. After the commit the file mirror
+(`mirror.go`) runs: under the job's flock it re-selects the row and
+writes `job.json`/`state.json` and the coordination blobs back into
+`jobs/<id>/`. A mirror failure is logged to `jobdb-errors.log`, never
+returned — the row is the truth. `Ingest` still creates `jobs/<id>/` in
+every mode. Claims keep today's PID rule inside the same transaction
+shape until pgq-14 gives them a SQL form; `dbonly` (no mirror at all) is
+pgq-22.
+
+Tests: in a test binary a db-mode `Open` wires a fresh per-store-dir
+schema through `jobdbtest`, so `JARVIS_JOBS_BACKEND=db scripts/test-pg`
+runs the whole suite against the throwaway database. Test seeding of
+settings goes through the settings seam (`putSetting`) — file-only writes
+are invisible to db-mode reads — and hand-written job.json/state.json
+fixtures are files-mode-only (skipped in db mode: ingest is the only way
+rows come to be).
 
 ## Failure modes
 

@@ -44,7 +44,10 @@ func parkJob(t *testing.T, s *Store, id string) {
 	t.Helper()
 	ingest(t, s, Spec{ID: id, Title: "w", Instructions: "do the thing", Priority: 5, CreatedAt: time.Now().UTC()})
 	setRunning(t, s, id)
-	if err := os.WriteFile(s.ContinuationMDPath(id), []byte(contMD), 0o644); err != nil {
+	// Through the store's write path, not os.WriteFile: the prompt builder
+	// reads the continuation with ReadFile, which in db mode answers from
+	// job_files, where a hand-written file never lands.
+	if err := s.WriteFile(id, "continuation.md", []byte(contMD)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Yield(id, []string{"w1-img-1", "w1-img-2"}, time.Now().Add(time.Hour), "parked"); err != nil {

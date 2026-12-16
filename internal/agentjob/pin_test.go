@@ -165,6 +165,7 @@ func TestSetPinsRejectsDuplicateAndUnknown(t *testing.T) {
 // existed (no "pin" key) loads with Pin 0.
 func TestPinOldJobLoads(t *testing.T) {
 	s := newStore(t)
+	skipUnlessFiles(t, s)
 	dir := s.JobDir("old")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

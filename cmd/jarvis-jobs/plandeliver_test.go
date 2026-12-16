@@ -162,6 +162,7 @@ func TestPlanDeliverFilesCardsAsJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedPlanJob(t, s, "plan-1", "epic-1")
 	tasks := writeTaskList(t, t.TempDir())
 	rec := &recordingConn{}
@@ -232,6 +233,7 @@ func TestPlanDeliverPolicyOverridesExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedPlanJob(t, s, "plan-2", "epic-2")
 	tasks := writeTaskList(t, t.TempDir())
 	rec := &recordingConn{}
@@ -270,6 +272,7 @@ func TestPlanDeliverDryRunWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedPlanJob(t, s, "plan-3", "epic-3")
 	tasks := writeTaskList(t, t.TempDir())
 	rec := &recordingConn{}
@@ -290,6 +293,7 @@ func TestPlanDeliverRejectsUnknownExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	seedPlanJob(t, s, "plan-4", "epic-4")
 	dir := t.TempDir()
 	path := writeTaskList(t, dir)
@@ -349,6 +353,7 @@ func TestPlanDeliverNeedsAPlanJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	// A job whose instructions are a planning-shaped JSON but not a plan:
 	// the guard Parse applies to every non-plan trigger.
 	if _, err := s.Ingest(agentjob.Spec{

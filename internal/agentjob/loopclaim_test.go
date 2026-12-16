@@ -37,13 +37,19 @@ func TestTwentyGoroutinesClaimLoopOneWins(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	wins := 0
+	var firstErr error
 	for err := range errs {
 		if err == nil {
 			wins++
+		} else if firstErr == nil {
+			firstErr = err
 		}
 	}
 	if wins != 1 {
-		t.Fatalf("exactly one ClaimLoop may win, got %d", wins)
+		// Report the refusals, not just the count: "got 0 wins" with the
+		// errors discarded hides whether every goroutine was refused by
+		// the claim rule or by a database failure.
+		t.Fatalf("exactly one ClaimLoop may win, got %d (first error: %v)", wins, firstErr)
 	}
 	j, err := s.Get("a")
 	if err != nil {

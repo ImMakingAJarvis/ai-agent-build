@@ -17,6 +17,7 @@ func TestRoundLockExcludesAJobWhoseStatusWasReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(store.Close)
 	if _, err := store.Ingest(Spec{ID: "job-a", Title: "Job a", Class: ClassBuild, Driver: "opus"}); err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +58,7 @@ func TestRoundLockReleasedMakesJobClaimableAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(store.Close)
 	if _, err := store.Ingest(Spec{ID: "job-b", Title: "Job b", Class: ClassBuild, Driver: "sonnet"}); err != nil {
 		t.Fatal(err)
 	}
