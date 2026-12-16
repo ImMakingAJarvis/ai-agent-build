@@ -628,6 +628,59 @@ func TestRunCloudUsesHarness(t *testing.T) {
 	}
 }
 
+// unavailableHarness always fails with the given error, counting calls.
+type unavailableHarness struct {
+	err   error
+	calls int
+}
+
+func (h *unavailableHarness) Run(ctx context.Context, dir, prompt string, files []string) error {
+	h.calls++
+	return h.err
+}
+
+// TestRunCloudUnavailableBlocksFirstAttempt: a cloud harness that reports
+// the API usage limit Blocks the card on the first attempt — the account
+// lock is deterministic, so the remaining attempts are not burned on it.
+func TestRunCloudUnavailableBlocksFirstAttempt(t *testing.T) {
+	board := newFakeBoard()
+	board.add(plane.WorkItem{ID: "epic1", Name: "Add a /health endpoint", State: "s-ready", SequenceID: 2})
+	board.add(plane.WorkItem{
+		ID: "card1", Name: "health endpoint", State: "s-ready", Parent: "epic1", SequenceID: 3,
+		DescriptionHTML: cardHTML("health", "add a /health endpoint", "health.py", "", "test -f health.py", "S", "cloud-model"),
+	})
+	cloud := &unavailableHarness{err: &CloudUnavailableError{
+		Model: "cloud-model", Reason: "API usage limit reached — see the regain date in the session output",
+	}}
+	r := testRunner(t, board, cloud, contentChecker{file: "health.py", want: "ok"})
+	r.CloudHarness = func(model string) Harness { return cloud }
+
+	res, err := runJob(t, r, "card1", "epic1", "model:cloud-model")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.Blocked {
+		t.Fatalf("Result = %+v, want Blocked", res)
+	}
+	if !strings.Contains(res.Summary, "cloud model unavailable") {
+		t.Errorf("Summary = %q, want the unavailable summary", res.Summary)
+	}
+	if cloud.calls != 1 {
+		t.Errorf("harness ran %d times, want 1 (no retry on a deterministic lock)", cloud.calls)
+	}
+	if got := board.items["card1"].State; got != "s-blocked" {
+		t.Errorf("card state = %s, want s-blocked", got)
+	}
+	comments, _ := board.ListComments(context.Background(), "proj1", "card1")
+	var joined string
+	for _, c := range comments {
+		joined += c.CommentHTML + "\n"
+	}
+	if !strings.Contains(joined, "cloud lane unavailable") {
+		t.Errorf("comments missing the block reason:\n%s", joined)
+	}
+}
+
 // TestRunRejectsNonCard: a card without the plan-task marker is blocked,
 // not guessed at.
 func TestRunRejectsNonCard(t *testing.T) {
