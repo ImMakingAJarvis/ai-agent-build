@@ -67,7 +67,10 @@ the default owner id in comments. Those are not runtime consumers of the
 fact, so the resolution is an allowlist entry (`file:fact`), not `facts.Get`
 (a comment cannot call it) and not `assumes` (that would claim the spec
 consumes the fact at runtime). The 2026-12-14 pass re-listed those literals
-so the gate is green; the list still only shrinks on future changes.
+so the gate is green; a 2026-12-15 pass added the `users` hits the multi-user
+chat, resourced and postgres work brought in (default-owner comments, test
+fixtures, the owner-named postgres LOGIN role, spec prose). The list still
+only shrinks on future changes.
 
 ## Verify live
 

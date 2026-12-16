@@ -21,16 +21,23 @@ depends_on:
   `listeners`, `results`, `call` (sync RPC; refuses `needs_brain_out`).
 - Mailboxes: `ask`, `tell`, `answer`, `inbox`, `take`.
 - Message board (`board <sub>`, gated on `plugins.message-board.enabled`;
-  docs/event-driven.md "Message board"): `post` (kinds post/question/
-  answer/result, `--to`, `--reply-to`), `read`, `unread`, `who`, `join`,
-  `leave`, `brief` (the round prompt's BOARD section; silent when empty),
+  docs/event-driven.md "Message board", docs/work-board/plugins-plan.md):
+  `post` (kinds post/question/answer/result, `--to`, `--reply-to`),
+  `read`, `unread`, `who`, `join`, `leave`, `brief` (prompt injection —
+  the round prompt's BOARD section; silent when the board is empty),
   `hook` (Claude Code PreToolUse/Stop JSON on stdin: unread posts as
-  additionalContext, Edit/Write claim check + implicit claim, Stop blocked
-  once on an unanswered question — fails open), and the claim commands
-  `check`, `claim`, `release`, `check-staged` (git pre-commit). Every
-  sub takes `--job`/`--channel`/`--driver`; posts publish as
-  `board.<channel>.<kind>` events, claims/cursors/presence go straight to
-  the Redis read model (the claimer needs the answer synchronously).
+  additionalContext, Edit/Write claim check + implicit claim, Stop
+  blocked once on an unanswered question — fails open, exit 2 only to
+  block), and the claim commands `check`, `claim`, `release`,
+  `check-staged` (git pre-commit). Posts and claim/release notices go to
+  the broker as `board.<channel>.<kind>` events; the message-board plugin
+  is the only JSONL writer. Claims, cursors, presence and membership are
+  read straight from the Redis read model (internal/msgboard) because the
+  claimer needs the answer synchronously. Job id from
+  `--job`/`$JARVIS_JOB_ID`, identity from the job's driver
+  (`MailboxIdentityFor`), channels `task-<job>` (+ `epic-<group>` unless
+  the group is a `solo_groups` value). Every sub takes
+  `--job`/`--channel`/`--driver`.
 - Queue tools: `publish`, `consume`, `peek`, `depth`, `queues`, `purge`,
   `delete`, `event`, `tail`.
 - `event <routing-key>` publishes one lifecycle event. Accepted kinds:
@@ -47,8 +54,7 @@ depends_on:
 ## Interfaces
 
 - Publishes to `cap.*`, `flow.*`, `agent.*.inbox`, the `events` exchange
-  (board posts as `board.<channel>.<kind>`, with publisher confirms —
-  unlike the fire-and-forget lifecycle events, a failed post fails loudly).
+  (board posts as `board.<channel>.<kind>`).
 - `board` reads and writes the Redis read model (`jarvis:board:*`:
   streams, cursors, presence, claims) directly via `internal/msgboard`.
 
@@ -56,14 +62,16 @@ depends_on:
 
 - `RABBITMQ_URL` (host default `127.0.0.1:5672`), `CAPABILITIES_FILE`.
 - `board`: `JARVIS_JOB_ID`, `JARVIS_REDIS`, `JARVIS_MODEL`; the gate is
-  `plugins.message-board.enabled` — off means every subcommand prints one
-  line and exits 0 (`brief`/`hook` stay silent).
+  `plugins.message-board.enabled` in the settings file
+  (`errq.SettingsPath()`) — off means every subcommand prints one line
+  and exits 0 (`brief`/`hook` stay silent).
 
 ## Data
 
 - Listener records under `~/.local/share/jarvis/listeners/`.
-- Board read model in Redis; the durable JSONL log under the board's
-  data dir is written only by the message-board plugin.
+- Board read model in Redis (`jarvis:board:*`); the durable JSONL log
+  under `~/.local/share/jarvis/board/` is written only by the
+  message-board plugin.
 
 ## Deploy
 
@@ -75,9 +83,16 @@ depends_on:
     jarvis-mq call echo --input msg=ok      # round trip through cap-echo
     jarvis-mq event plugin.echo.ping --data a=1        # exits 0
     jarvis-mq board who                            # channels + who is here
+    jarvis-mq board brief                   # with the plugin enabled
+    jarvis-mq board post --job $JARVIS_JOB_ID "hello board"   # lands via the plugin
 
 ## Failure modes
 
 - Flags after the subject were swallowed into it (fixed 2026-11-13).
 - `answer` has no `--body`; findings land in the subject (2026-11-15).
 - The installed binary printed the stub catalog until rebuilt (2026-11-13).
+- `board post` publishes fire-and-forget semantics but returns the broker
+  error; a dead broker fails the command loudly (the log only gets the
+  post when the plugin consumes it).
+- `board hook` fails open on everything — dead Redis, no job id, plugin
+  off, malformed stdin — printing nothing and exiting 0.

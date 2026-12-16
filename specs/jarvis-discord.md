@@ -8,6 +8,7 @@ status: active
 binaries: [cmd/jarvis-discord, cmd/jarvis-reply]
 ports: ["— (CLI)"]
 docs: [docs/discord.md]
+assumes: [users]
 depends_on:
   - to: discord
     why: "DMs through the bot"
