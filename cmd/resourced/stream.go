@@ -447,7 +447,7 @@ func localRoundsRunning() []string {
 // the steady state or something the keepalive owns).
 //
 // The game's owner (mu-8) is resolved here — the users.json owner
-// record, default "nathan" on any read error — and rides into
+// record, the default owner on any read error — and rides into
 // AcquireForGame, which gates the cross-user call preemption on it.
 func (sc *streamController) acquireForGame(ctx context.Context, reason string) error {
 	owner := users.DefaultOwner
