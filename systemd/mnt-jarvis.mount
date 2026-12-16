@@ -1,0 +1,21 @@
+# mnt-jarvis.mount — the NAS backup share, mounted on demand via
+# mnt-jarvis.automount (systemctl enable --now mnt-jarvis.automount).
+#
+# soft + TimeoutSec=30 + nofail: a NAS that is off must fail fast, never
+# hang the box — a hung network mount once stalled the whole machine
+# (notes/ideas/cpu-load-audit.md, the FUSE hang of 2026-11-19).
+# _netdev makes systemd order this mount after network-online.target.
+#
+# Share name: Nathan, 2026-11-04 (Discord): "Jarvissfolder is what I
+# meant." The live NAS (111.1.2.222) lists JarvissFolder; a share named
+# plain "Jarviss" has never existed there.
+[Unit]
+Description=Jarvis NAS share (//111.1.2.222/JarvissFolder) at /mnt/jarvis
+Documentation=man:mount.cifs(8)
+
+[Mount]
+What=//111.1.2.222/JarvissFolder
+Where=/mnt/jarvis
+Type=cifs
+Options=credentials=/etc/jarvis-nas.credentials,uid=1001,gid=1001,file_mode=0640,dir_mode=0750,vers=3.0,soft,nofail,_netdev
+TimeoutSec=30

@@ -1,5 +1,10 @@
 // jarvis-jobs is how the agent-run loop works with queued agent jobs.
 //
+//	jarvis-jobs init                   create the job store (the first
+//	                               install); every other subcommand opens
+//	                               an existing one and fails with the fix
+//	                               when there is none (exit 2) — the flags
+//	                               and message commands work for any user
 //	jarvis-jobs list [-owner ID] [status]  all jobs, or only one status (e.g. failed);
 //	                                       -owner filters to one user's jobs
 //	jarvis-jobs tag <id> <tag>             add a tag to a job (e.g. needs-brain)
@@ -109,6 +114,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/power"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 )
 
 func die(format string, a ...any) {
@@ -118,27 +124,45 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|mcp-token")
-	}
-	store, err := agentjob.Open(agentjob.DataDir())
-	if err != nil {
-		die("%v", err)
+		die("usage: jarvis-jobs init|list [status]|next|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|plan-deliver|yield|waiting|wake|mcp-token")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
+	// The store is opened lazily and never created by a subcommand: only
+	// the ones that read or write jobs call openStore. A user without a
+	// store still gets fullauto, automode, keepgoing, message, running and
+	// audit, and a store-using command fails with the fix (exit 2) instead
+	// of silently opening an empty second store (2026-12-13: six plan jobs
+	// written into a stray ~/.local/share/jarvis/jobs never ran).
+	openStore := func() *agentjob.Store {
+		s, err := agentjob.OpenExisting(agentjob.DataDir())
+		if err != nil {
+			die("%v", err)
+		}
+		return s
+	}
 	switch cmd {
+	case "init":
+		// The one command that creates the store: the first install.
+		if _, err := agentjob.Open(agentjob.DataDir()); err != nil {
+			die("%v", err)
+		}
+		fmt.Printf("job store ready at %s\n", agentjob.DataDir())
 	case "add":
+		store := openStore()
 		if err := cmdAdd(store, args, os.Stdin); err != nil {
 			die("%v", err)
 		}
 	case "list":
+		store := openStore()
 		if err := cmdList(store, args, os.Stdout); err != nil {
 			die("%v", err)
 		}
 	case "plan-deliver":
-		if err := cmdPlanDeliver(store, args, os.Stdin); err != nil {
+		if err := cmdPlanDeliver(openStore(), args, os.Stdin); err != nil {
 			die("%v", err)
 		}
 	case "next":
+		store := openStore()
 		fs := flag.NewFlagSet("next", flag.ExitOnError)
 		lane := fs.String("lane", "", "only jobs for this lane: local (local, igpu, superagent, photo) or cloud (sonnet, opus); empty = all")
 		fs.Parse(args)
@@ -154,6 +178,7 @@ func main() {
 		}
 		fmt.Printf("%s\t%s\n", j.ID, j.Title)
 	case "photo-ready":
+		store := openStore()
 		jobs, err := store.PhotoReady()
 		if err != nil {
 			die("%v", err)
@@ -165,7 +190,12 @@ func main() {
 		// The agent-run watcher reads this: one line, comma-separated ids,
 		// empty line when the photo batch is empty.
 		fmt.Println(strings.Join(ids, ","))
+	case "driver":
+		if err := cmdDriver(openStore(), os.Stdout, args); err != nil {
+			die("%v", err)
+		}
 	case "show":
+		store := openStore()
 		if len(args) != 1 {
 			die("show <id>")
 		}
@@ -181,15 +211,19 @@ func main() {
 		// driver when it names a valid one (e.g. a sonnet-gated job), the
 		// default "local" otherwise. The agent-run full-auto branch reads
 		// this line (see `fullauto` above).
+		// Print the job's own driver. Only a genuinely empty spec falls back
+		// to local; an unrecognised value is shown as-is, because quietly
+		// rewriting it to local is what hid the spec/driver divergences
+		// (imp-20261214-adb1d2). Routing itself goes through
+		// `jarvis-jobs driver <id>`, which refuses such a job.
 		driver := j.Driver
-		switch driver {
-		case "local", "igpu", "haiku", "sonnet", "opus", "superagent":
-		default:
+		if driver == "" {
 			driver = "local"
 		}
 		fmt.Printf("%s — %s\nstatus: %s\nclass: %s\ndriver: %s\neffort: %s%s\n\n%s\n", j.ID, j.Title, j.Status,
 			agentjob.EffectiveClass(j.Class, j.Source), driver, queue.CanonicalEffort(j.ReasoningEffort, "coding"), tags, j.Instructions)
 	case "pause":
+		store := openStore()
 		if len(args) != 1 {
 			die("pause <id>")
 		}
@@ -197,6 +231,7 @@ func main() {
 			die("%v", err)
 		}
 	case "stop":
+		store := openStore()
 		if len(args) != 1 {
 			die("stop <id>")
 		}
@@ -204,6 +239,7 @@ func main() {
 			die("%v", err)
 		}
 	case "skip":
+		store := openStore()
 		if len(args) != 1 {
 			die("skip <id>")
 		}
@@ -211,26 +247,32 @@ func main() {
 			die("%v", err)
 		}
 	case "requeue":
+		store := openStore()
 		if err := cmdRequeue(store, args); err != nil {
 			die("%v", err)
 		}
 	case "mark-running":
+		store := openStore()
 		if err := cmdMarkRunning(store, args); err != nil {
 			die("%v", err)
 		}
 	case "yield":
+		store := openStore()
 		if err := cmdYield(store, args); err != nil {
 			die("%v", err)
 		}
 	case "waiting":
+		store := openStore()
 		if err := cmdWaiting(store, os.Stdout); err != nil {
 			die("%v", err)
 		}
 	case "wake":
+		store := openStore()
 		if err := cmdWake(store, args); err != nil {
 			die("%v", err)
 		}
 	case "run":
+		store := openStore()
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		driver := fs.String("driver", "local", "local, igpu, sonnet, opus or superagent")
 		round := fs.String("round", "", "round label")
@@ -241,6 +283,10 @@ func main() {
 			"NoBrakes: run under the auto-execution guard (take the running marker; exit 3 while another auto job holds it)")
 		lane := fs.String("lane", "", "dispatch lane running this round: \"\" (agent-run) or cloud (agent-cloud); a lane has its own running marker and signal files")
 		worker := fs.Int("worker", 0, "worker index (1..N) within a multi-worker lane; recorded in job state for the dashboard Stop button")
+		driverSpec := fs.String("driver-spec", "",
+			"the job's own spec driver, as resolved by `jarvis-jobs driver <id>`; recorded in state so a divergence from -driver is visible")
+		driverReason := fs.String("driver-reason", "",
+			"why -driver is what it is (one of the agentjob.Reason* set); required to be non-empty when it differs from -driver-spec")
 		if len(args) < 1 {
 			die("run <id> [flags]")
 		}
@@ -262,8 +308,24 @@ func main() {
 		if *worker < 0 || *worker > 6 {
 			die("bad -worker %d (1..6, or 0 for a single-worker lane)", *worker)
 		}
+		// Routing bookkeeping (imp-20261214-adb1d2): a round that runs on a
+		// driver other than its spec must say why, from the closed set. The
+		// check is on the values, not on the job — an old agent-run passing
+		// neither flag is still fine, but a divergence with no reason is the
+		// exact hole this job closes.
+		if *driverSpec != "" && !agentjob.ValidDriver(*driverSpec) {
+			die("bad -driver-spec %q (not a driver the queue dispatches on)", *driverSpec)
+		}
+		if *driverReason != "" && !agentjob.ValidReason(*driverReason) {
+			die("bad -driver-reason %q (known: %s)", *driverReason,
+				strings.Join(agentjob.AllReasons(), ", "))
+		}
+		if *driverSpec != "" && *driverSpec != *driver && *driverReason == "" {
+			die("round runs on %q but the spec says %q: pass -driver-reason with one of {%s}",
+				*driver, *driverSpec, strings.Join(agentjob.DivergenceReasons, ", "))
+		}
 		if *auto {
-			if err := runAuto(store, args[0], *driver, *round, *note, *lane, *worker); err != nil {
+			if err := runAuto(store, args[0], *driver, *round, *note, *lane, *worker, *driverSpec, *driverReason); err != nil {
 				if errors.Is(err, errAutoHeld) {
 					fmt.Fprintf(os.Stderr, "jarvis-jobs: run -auto %s: %v\n", args[0], err)
 					os.Exit(3)
@@ -272,8 +334,11 @@ func main() {
 			}
 			return
 		}
-		r := runnerFor(store, *lane, *worker)
-		r.Tee = os.Stdout
+		// No Tee: the raw round stream stays out of this process's stdout
+		// (and so out of agent.log). The durable copies are the job's
+		// transcript.txt and the live Redis stream, both written by the
+		// runner; the ==> status lines below are still printed here.
+		r := runnerFor(store, *lane, *worker, *driverSpec, *driverReason)
 		release, held, herr := takeBrainHold(store, args[0], *lane)
 		if herr != nil {
 			die("%v", herr)
@@ -289,6 +354,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "tag":
+		store := openStore()
 		if len(args) != 2 {
 			die("tag <id> <tag>")
 		}
@@ -297,6 +363,7 @@ func main() {
 		}
 		fmt.Printf("tagged %s: %s\n", args[0], args[1])
 	case "finish":
+		store := openStore()
 		if len(args) != 2 {
 			die("finish <id> <exit-code>")
 		}
@@ -305,6 +372,7 @@ func main() {
 		j, _ := runner(store).Finish(args[0], code, "")
 		fmt.Printf("==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
 	case "nightly":
+		store := openStore()
 		if err := cmdNightly(store); err != nil {
 			die("%v", err)
 		}
@@ -321,10 +389,12 @@ func main() {
 			die("%v", err)
 		}
 	case "autopause":
+		store := openStore()
 		if err := cmdAutoPause(store, args, discordNotify); err != nil {
 			die("%v", err)
 		}
 	case "failnote":
+		store := openStore()
 		if err := cmdFailNote(store, args, discordNotify); err != nil {
 			die("%v", err)
 		}
@@ -337,6 +407,7 @@ func main() {
 			die("%v", err)
 		}
 	case "enqueue":
+		store := openStore()
 		if len(args) != 1 {
 			die("enqueue <id>")
 		}
@@ -345,10 +416,12 @@ func main() {
 		}
 		fmt.Println(args[0])
 	case "order":
+		store := openStore()
 		if err := cmdOrder(store, args); err != nil {
 			die("%v", err)
 		}
 	case "workers":
+		store := openStore()
 		if err := cmdWorkers(store, args); err != nil {
 			die("%v", err)
 		}
@@ -357,6 +430,7 @@ func main() {
 			die("%v", err)
 		}
 	case "restart":
+		store := openStore()
 		if err := cmdRestart(store, args); err != nil {
 			die("%v", err)
 		}
@@ -561,7 +635,7 @@ var errAutoHeld = errors.New("another auto job is running")
 // Without a reachable Redis there is no marker to take, so -auto
 // refuses to run: an unguarded auto run is exactly what the guard
 // exists to prevent.
-func runAuto(store *agentjob.Store, id, driver, round, note, lane string, worker int) error {
+func runAuto(store *agentjob.Store, id, driver, round, note, lane string, worker int, spec, reason string) error {
 	addr := agentjob.StreamAddr()
 	if addr == "off" || addr == "none" {
 		return fmt.Errorf("NoBrakes is disabled here (JARVIS_REDIS is off), so there is no auto-run marker — run the job manually")
@@ -602,8 +676,9 @@ func runAuto(store *agentjob.Store, id, driver, round, note, lane string, worker
 		return fmt.Errorf("%w: needs the brain, waiting for %s (reserved)", errAutoHeld, held)
 	}
 	defer release()
-	r := runnerFor(store, lane, worker)
-	r.Tee = os.Stdout
+	// No Tee here either (same reason as `run` above): the raw round
+	// stream does not go to stdout/agent.log.
+	r := runnerFor(store, lane, worker, spec, reason)
 	j, err := r.Run(ctx, id, round, driver, note)
 	fmt.Printf("\n==> job %s %s %s\n", j.ID, j.Status, j.PRURL)
 	return err
@@ -906,20 +981,20 @@ func brainSlotPool() brainlease.PoolState {
 	return c.Pool(ctx)
 }
 
-func runner(store *agentjob.Store) *agentjob.Runner { return runnerFor(store, "", 0) }
+func runner(store *agentjob.Store) *agentjob.Runner { return runnerFor(store, "", 0, "", "") }
 
 // runnerFor is runner for one dispatch lane: the cloud lane polls its own
 // signal files under $JARVIS_CONF/lanes/<lane>/, so a !restart, a pause
 // or a Stop meant for the agent-run round never kills a cloud round
 // running next to it (laneSignalDir). worker is the worker index (1..N)
 // within a multi-worker lane; 0 for single-worker lanes.
-func runnerFor(store *agentjob.Store, lane string, worker int) *agentjob.Runner {
+func runnerFor(store *agentjob.Store, lane string, worker int, spec, reason string) *agentjob.Runner {
 	h, err := queue.NewHistory()
 	if err != nil {
 		die("history: %v", err)
 	}
 	r := &agentjob.Runner{Store: store, History: h, Lane: lane, Worker: worker,
-		Leases: &brainlease.Client{}}
+		DriverSpec: spec, DriverReason: reason, Leases: &brainlease.Client{}}
 	// Error queue (eq-3): a failed round files a report and waits for its
 	// fix; a finished error-fix job wakes its waiters.
 	r.OnEnd = errq.NewReporter(store).JobEnded
@@ -996,16 +1071,29 @@ func nextRunnable(store *agentjob.Store) (*agentjob.Job, error) {
 // itself is taken by the runner when the round starts, not here.
 func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error) {
 	exclude := map[string]bool{}
+	// driverUp is memoized per driver for this one poll: the engine state
+	// cannot change mid-call, and the back-off loop below calls it once per
+	// candidate job. Without the cache a hung engine would cost attempts×timeout
+	// per job instead of per driver.
+	driverUpCache := map[string]bool{}
+	driverUpMemo := func(d string) bool {
+		if v, ok := driverUpCache[d]; ok {
+			return v
+		}
+		v := driverUp(d)
+		driverUpCache[d] = v
+		return v
+	}
 	// Back-off clears (plan pq-2): a resource that is available again
 	// releases the jobs waiting on it (not_before cleared) instead of
 	// making them run out their timer, up to 30m. Engine-down reasons
 	// carry the driver, so only that engine's jobs are cleared.
 	if lane != laneCloud {
 		var reasons []string
-		if driverUp("local") {
+		if driverUpMemo("local") {
 			reasons = append(reasons, agentjob.BackoffEngineDown+":local")
 		}
-		if driverUp("igpu") {
+		if driverUpMemo("igpu") {
 			reasons = append(reasons, agentjob.BackoffEngineDown+":igpu")
 		}
 		if !gameHoldActive() {
@@ -1108,7 +1196,7 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 			exclude[j.ID] = true
 			continue
 		}
-		if driverUp(d) {
+		if driverUpMemo(d) {
 			return j, nil
 		}
 		fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — driver %s engine is down (it stays ready)\n", j.ID, d)
@@ -1217,6 +1305,116 @@ func effectiveDriver(j *agentjob.Job) string {
 
 // driverUp probes the local engine a driver runs on. Drivers with no local
 // engine (sonnet, opus, superagent) always count as up.
+// cmdDriver resolves the driver a round should run on and prints
+// "<driver>\t<reason>\t<spec-driver>". It is the single routing entry point
+// the loop (scripts/agent-run, scripts/agent-cloud) calls instead of scraping
+// `jarvis-jobs show` — see internal/agentjob/driver.go.
+//
+// A job whose spec cannot be read, or that names a driver the queue does not
+// dispatch on, exits non-zero WITHOUT printing a driver. That is deliberate:
+// the old path fell back to $JARVIS_CONF/driver (the last round's driver) on
+// any failure, which is how cloud jobs ended up running on the local brain
+// with no notification (imp-20261214-adb1d2). The caller must stop, not
+// guess.
+func cmdDriver(store *agentjob.Store, w io.Writer, args []string) error {
+	fs := flag.NewFlagSet("driver", flag.ContinueOnError)
+	fs.Parse(args)
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: jarvis-jobs driver <id>")
+	}
+	id := fs.Arg(0)
+	j, err := store.Get(id)
+	if err != nil {
+		return fmt.Errorf("cannot read the spec of %s: %w (refusing to guess a driver — the job stays ready)", id, err)
+	}
+	// The registry decides which cloud models are drivers. Loading it is
+	// best-effort: an unreadable registry falls back to the built-in alias
+	// set rather than blocking the queue, and says so on stderr.
+	var reg *registry.File
+	if path := registryPath(); path != "" {
+		if f, err := registry.Load(path); err == nil {
+			reg = f
+		} else {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: registry %s unreadable (%v); using the built-in cloud drivers\n", path, err)
+		}
+	}
+	if !knownDriver(j.Driver, reg) {
+		return fmt.Errorf("job %s names driver %q, which neither the queue vocabulary nor the registry's cloud models cover (known: %s)",
+			id, j.Driver, driverVocabulary(reg))
+	}
+	d, reason, err := agentjob.ResolveDriver(j.Driver, noCloudFlag(), j.HasTag(photo.Tag))
+	if err != nil {
+		return fmt.Errorf("job %s: %w", id, err)
+	}
+	// Third field is the job's own spec driver, so a caller that overrides
+	// the decision (the owner's answer at the "Who runs it?" prompt) can
+	// still record what the spec asked for next to what it ran.
+	fmt.Fprintf(w, "%s\t%s\t%s\n", d, reason, strings.TrimSpace(j.Driver))
+	return nil
+}
+
+// knownDriver reports whether a spec driver is one the queue can dispatch:
+// the built-in vocabulary, plus any alias the registry derives from a
+// location:cloud model.
+func knownDriver(driver string, reg *registry.File) bool {
+	driver = strings.TrimSpace(driver)
+	// No spec driver at all is known: ResolveDriver answers it with the
+	// local default and the reason no-spec-driver (imp-20261214-adb1d2).
+	if driver == "" {
+		return true
+	}
+	if agentjob.ValidDriver(driver) {
+		return true
+	}
+	for _, d := range agentjob.CloudDrivers(reg) {
+		if d == driver {
+			return true
+		}
+	}
+	return false
+}
+
+// driverVocabulary is the known-driver list for the error message: the
+// built-in aliases plus the registry's, without repeats.
+func driverVocabulary(reg *registry.File) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, d := range append(append([]string{}, agentjob.KnownDrivers()...), agentjob.CloudDrivers(reg)...) {
+		if !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// noCloudFlag reports the owner's kill switch: $JARVIS_CONF/no-cloud exists
+// while the paid drivers are off (owner 2026-11-30).
+func noCloudFlag() bool {
+	_, err := os.Stat(filepath.Join(confDir(), "no-cloud"))
+	return err == nil
+}
+
+// registryPath finds config/models.yaml: JARVIS_MODELS_YAML, then the repo
+// checkout next to the binary, then the deploy tree. "" when none is found.
+func registryPath() string {
+	if p := os.Getenv("JARVIS_MODELS_YAML"); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	home, _ := os.UserHomeDir()
+	for _, p := range []string{
+		"/home/agent/deploy/ai-agent-build/config/models.yaml",
+		filepath.Join(home, "ai-agent-build/config/models.yaml"),
+	} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
 func driverUp(driver string) bool {
 	var url string
 	switch driver {
@@ -1237,16 +1435,41 @@ func envOr(k, def string) string {
 	return def
 }
 
+// Engine-probe grace (2026-12-13/14 swap-failure postmortem): a single 2 s
+// probe read a healthy-but-loaded /health as down, so local jobs backed off
+// engine-down:local and the queue plan showed "waits for the brain" while the
+// brain was in fact up. Two changes: a longer per-probe bound, and a second
+// attempt — two consecutive failures are required before the engine counts as
+// down, so one slow probe no longer trips the back-off.
+const (
+	engineProbeTimeout    = 5 * time.Second
+	engineProbeAttempts   = 2
+	engineProbeRetryDelay = 750 * time.Millisecond
+)
+
 // healthUp is true when the endpoint answers 200. A 503 (server up but the
-// model still loading) counts as down: a round started now would fail.
+// model still loading) counts as down: a round started now would fail. It
+// makes up to engineProbeAttempts attempts; the engine is only "down" when
+// every attempt fails (see the grace note above).
 func healthUp(url string) bool {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		return false
+	client := &http.Client{Timeout: engineProbeTimeout}
+	for attempt := 0; attempt < engineProbeAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(engineProbeRetryDelay)
+		}
+		resp, err := client.Get(url)
+		if err != nil {
+			continue // connection error / timeout — try again
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			return true
+		}
+		// Non-200 (e.g. 503 model loading): the server answered but is not
+		// ready. Retry once in case it was a transient blip; otherwise it
+		// stays down.
 	}
-	resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	return false
 }
 
 // cmdRequeue puts a job back in the queue (status ready), optionally

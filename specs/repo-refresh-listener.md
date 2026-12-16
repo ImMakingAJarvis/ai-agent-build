@@ -20,9 +20,18 @@ The merge-driven mainline store refresher. Consumes `github.pull_request`
 events from the RabbitMQ events exchange (bound to the durable
 `repo-refresh-github` queue), filters for `action=closed` with
 `merged=true` and `base.ref=main`, then executes `/usr/local/bin/jarvis-repo-refresh`
-to update the shared mainline stores. This replaces the unconditional
-5-minute timer with event-driven refreshes — the stores only update when
-something actually merged.
+to update the shared mainline stores.
+
+**Current state (2026-12-14, imp-20261214-62b510):** the GitHub webhook
+this path depends on was never registered on the repo (the app token gets
+403 on the hooks API; registration is a manual step for a human with repo
+admin). The listener and bridge are running and the local path
+(bridge → exchange → listener → refresh) is verified, but **no real
+webhook delivery has been received yet**, so `jarvis-repo-refresh.timer`
+(5 min) remains the working refresh path — not a backup. Once a real
+delivery is proven, the timer is stretched to ~30 min as a safety net
+(GitHub auto-disables hooks after repeated delivery failures); see
+`specs/jarvis-repo-refresh.md`.
 
 The listener is durable and dead-lettered: a failed refresh is requeued
 (with a retry limit) and eventually dead-letters to
@@ -64,15 +73,24 @@ bridge and the listener together.
 
 ## Verify live
 
-- `systemctl status repo-refresh-listener` — active (running).
+- `systemctl status repo-refresh-listener` — active (running), and
+  `enabled` (it was found disabled on 2026-12-14 and would not have
+  survived a reboot; re-enabled in imp-20261214-62b510).
+- `scripts/verify_github_bridge.sh` — end-to-end self-test of the local
+  path (signed synthetic event → bridge → exchange → listener → refresh).
+  Does not cover the GitHub → bridge leg.
 - `journalctl -u repo-refresh-listener -f` — watch for "merge detected"
-  lines when a PR merges.
+  lines when a PR merges. A real delivery logs a non-empty `title` and
+  `repo`; the only pre-2026-12-14 "merge detected" (pr=351) was a
+  synthetic test payload with both empty.
 - RabbitMQ management UI (http://111.1.2.27:15672) → Queues →
-  `repo-refresh-github` → check message rates and consumer count.
+  `repo-refresh-github` → consumer count ≥ 1.
 - Merge a test PR and check:
-  1. `journalctl -u github-bridge -f` shows the webhook received.
+  1. `journalctl -u github-bridge -f` shows "published event" with a
+     github.com-range `remote` and a `delivery` id (cross-check it in the
+     hooks page recent deliveries).
   2. `journalctl -u repo-refresh-listener -f` shows "merge detected,
-     triggering refresh".
+     triggering refresh" with a real title/repo.
   3. The refresher script runs (check `/var/lib/jarvis/repos/` mtimes or
      `journalctl -u jarvis-repo-refresh.service`).
 
