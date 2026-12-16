@@ -76,16 +76,16 @@ type ResOwner struct {
 	Colour string `json:"colour"`
 }
 
-// ownerPalette is the fixed eight-colour owner palette (uix-8): nathan always
-// takes the first slot, every other owner a stable slot from fnv32 of the id.
+// ownerPalette is the fixed eight-colour owner palette (uix-8): the default
+// owner always takes the first slot, every other owner a stable slot from fnv32 of the id.
 var ownerPalette = [8]string{"#388bfd", "#3fb950", "#d29922", "#db61a2", "#a371f7", "#39c5cf", "#f0883e", "#8b949e"}
 
 // ownerHidden is the grey for slices with no attributable owner to draw: the
 // untracked ledger gap and the slices hidden from a viewer as "another user".
 const ownerHidden = "#6e7681"
 
-// ownerColour is the palette colour for an owner id: nathan is always
-// palette[0], any other id the stable slot palette[1+fnv32(id)%7].
+// ownerColour is the palette colour for an owner id: the default owner is
+// always palette[0], any other id the stable slot palette[1+fnv32(id)%7].
 func ownerColour(id string) string {
 	if id == users.DefaultOwner {
 		return ownerPalette[0]
@@ -167,7 +167,8 @@ func buildResources(st resources.State, gpu *machineVRAM, brainModel string, run
 // capability are cleared and what and owner_name become "another user". The
 // untracked slice has no owner and is never hidden.
 //
-// The legend lists the owners present in the visible slices — nathan first,
+// The legend lists the owners present in the visible slices — the default
+// owner first,
 // then by id, each with the display name and the palette colour — plus one
 // grey "another user" entry (id "another") when the viewer had slices hidden,
 // so the page can offer a filter for the grey segments too.

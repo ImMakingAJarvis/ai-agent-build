@@ -11,6 +11,7 @@ binaries: [scripts/memory_service.py, scripts/install_memory.sh, scripts/downloa
 ports: ["8101 (127.0.0.1; compose name memory)"]
 health: http://memory:8101/health
 docs: [docs/agent-notes.md, docs/agent-claude.md]
+assumes: [users]
 depends_on: []
 ---
 
