@@ -775,6 +775,8 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
 - **Behaviour change:** an unknown state name no longer fails the CLI;
   it is dead-lettered and shown by `jarvis-board outbox`.
 
+- BWT-13: Fable split verification 2 (repo-change cloud run) — done 2026-12-01 (commit 5eba928)
+
 ## Plane key read: last non-empty line of the handoff file (2026-12-01)
 
 - **Trigger (job chat-1796065811-61bb):** after cloud jobs 401'd with
