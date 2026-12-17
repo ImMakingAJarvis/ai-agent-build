@@ -1123,6 +1123,16 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	if l.deps.Store.LocalRunning() {
 		return false, nil
 	}
+	// A ready local job that outranks everything the loop has queued goes
+	// first: no claim, no tick, and the hold comes off so agent-run takes
+	// it. Without this a build review at priority 0 held a fix at
+	// priority 1000 for as long as the loop had work.
+	if l.deps.Store.LocalOutranksLoop() {
+		if err := l.syncHold(); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
 	l.mu.Lock()
 	if len(l.ready) == 0 {
 		l.mu.Unlock()

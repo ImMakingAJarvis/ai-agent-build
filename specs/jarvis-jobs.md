@@ -375,7 +375,12 @@ driver-local jobs while that hold is active — marker present AND the
 lock still held — printing `skipping <id> — the loop runtime has
 unfinished tasks (it stays ready)` to stderr; the job stays `ready`.
 A marker left by a crashed loopd holds nothing (the kernel dropped its
-flock). Only the local driver is held: sonnet, opus, igpu and
+flock). The hold gives way to priority: while a ready local job outranks
+every ready or claimed loop job in the one queue order (band, then
+priority — `Store.LocalOutranksLoop`), loopd claims and ticks nothing and
+takes the marker down, so a priority-1000 fix is not held behind loop
+builds at priority 0. A back-off for `runtime-hold` does not hide such a
+job. Only the local driver is held: sonnet, opus, igpu and
 superagent jobs are unaffected (card ELR-117, M4.5b).
 
 ## Error queue (internal/errq, card eq-1)
