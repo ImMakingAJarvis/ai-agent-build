@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -16,9 +17,13 @@ import (
 )
 
 // waitingRow is one job on the page.
+// deadShown is how many killed or failed jobs the page lists.
+const deadShown = 25
+
 type waitingRow struct {
 	ID, Title, Status, Why, Since string
 	Act                           bool // the Resolve buttons apply
+	Dead                          bool // killed or failed: revive or investigate
 }
 
 type waitingSection struct {
@@ -114,7 +119,22 @@ func (s *Server) waitingPage(r *http.Request, now time.Time) waitingPage {
 			held.Rows = append(held.Rows, row)
 		}
 	}
-	page.Sections = []waitingSection{busy, idle, waiting, held}
+	dead := waitingSection{Title: "Killed or failed",
+		Help: "The most recent ones. Revive puts a job back in the queue."}
+	all := s.filterAgentJobs(jobs, r)
+	sort.SliceStable(all, func(a, b int) bool { return all[a].FinishedAt > all[b].FinishedAt })
+	for _, j := range all {
+		if !agentjob.Revivable(j) || len(dead.Rows) == deadShown {
+			continue
+		}
+		why := j.Error
+		if j.Status == agentjob.Skipped {
+			why = "killed or skipped"
+		}
+		dead.Rows = append(dead.Rows, waitingRow{ID: j.ID, Title: displayTitle(j.Title, j.ID),
+			Status: j.Status, Why: why, Since: age(now, j.FinishedAt), Dead: true})
+	}
+	page.Sections = []waitingSection{busy, idle, waiting, held, dead}
 	return page
 }
 
@@ -193,7 +213,13 @@ func (s *Server) handleWaitingResolve(w http.ResponseWriter, r *http.Request) {
 	}
 	var failed []string
 	for _, j := range req.Jobs {
-		if err := st.Resolve(j.ID, req.Action, j.From); err != nil {
+		var err error
+		if req.Action == "investigate" {
+			_, err = st.Investigate(j.ID)
+		} else {
+			err = st.Resolve(j.ID, req.Action, j.From)
+		}
+		if err != nil {
 			if errors.Is(err, agentjob.ErrChanged) {
 				err = errors.New("it changed since the page loaded")
 			}

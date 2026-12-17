@@ -43,3 +43,33 @@ func TestResolve(t *testing.T) {
 		t.Fatal("a finished job must not be resolvable")
 	}
 }
+
+func TestKillReviveAndInvestigate(t *testing.T) {
+	s := newStore(t)
+	ingest(t, s, Spec{ID: "j1", Title: "one"})
+	if err := s.Resolve("j1", ResolveCancel, Ready); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Resolve("j1", ResolveRevive, Skipped); err != nil {
+		t.Fatal(err)
+	}
+	if j, _ := s.Get("j1"); j.Status != Ready {
+		t.Fatalf("revived job is %q", j.Status)
+	}
+	if err := s.Resolve("j1", ResolveRevive, Ready); err == nil {
+		t.Fatal("revived a job that was not dead")
+	}
+	helper, err := s.Investigate("j1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := s.Get(helper); err != nil || h.Status != Ready {
+		t.Fatalf("helper: %q %v", h.Status, err)
+	}
+	if _, err := s.Investigate("j1"); err == nil {
+		t.Fatal("second investigation of the same job")
+	}
+	if _, err := s.Investigate(helper); err == nil {
+		t.Fatal("investigated an investigation")
+	}
+}

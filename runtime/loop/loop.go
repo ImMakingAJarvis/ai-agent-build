@@ -224,7 +224,7 @@ type Loop struct {
 	// readyAt is when each id in ready first entered the list (card
 	// m5-6e): QueueTasks reports it as the task's ReadySince, so the
 	// queue view ages by the same clock the loop ticks by. Submit sets
-	// it, Step deletes it when it removes the id (dropFirstLocked).
+	// it, Step deletes it when it removes the id (removeReadyLocked).
 	// Guarded by mu; created lazily.
 	readyAt map[string]time.Time
 
@@ -244,6 +244,8 @@ type Loop struct {
 	// must therefore run the after_edit check (card ELR-37). Guarded by
 	// mu; consumed by afterEditCheck.
 	afterEdits map[string]bool
+	// reclaims counts lost claims per job (requeueOrphans).
+	reclaims map[string]int
 
 	// instrMu guards instrText and reviewInstrText: the instruction text
 	// (card ELR-130) and the reviewer's instruction text (card
@@ -481,9 +483,20 @@ func (l *Loop) HandleOpDone(jobID, opID string, res ops.Result) error {
 	}
 	l.markOpFinished(op.ID)
 
+	// A job killed or parked while its op ran stays that way: the result
+	// is recorded, nothing wakes it.
+	held, err := l.deps.Store.Get(jobID)
+	if err != nil {
+		return err
+	}
+	stopped := held.Status == agentjob.Skipped || held.Status == agentjob.Parked
+
 	// An acceptance op (card ELR-89) settles the job itself — a pass
 	// makes it done, a fail sends it back to the model or fails it —
 	// before the generic internal-op path below.
+	if stopped && (op.ToolCallID == "" || strings.HasPrefix(op.ID, acceptIDPrefix)) {
+		return nil
+	}
 	if strings.HasPrefix(op.ID, acceptIDPrefix) {
 		return l.finishAcceptanceOp(jobID, op.ID, res)
 	}
@@ -529,6 +542,10 @@ func (l *Loop) HandleOpDone(jobID, opID string, res ops.Result) error {
 		Content: content,
 	}); err != nil {
 		return err
+	}
+
+	if stopped {
+		return nil
 	}
 
 	// A successful edit means this job changed files: when every op is
@@ -970,7 +987,7 @@ func (l *Loop) spillSave(jobID, opID string) func(string) (string, error) {
 // failGuard fails a job for an unusable-reply or repeat run (card
 // ELR-88) and removes it from the ready list, with the same bookkeeping
 // as the budget path in Step: the running idle interval settles, the job
-// drops off the head, the metrics settle.
+// drops off the list, the metrics settle.
 func (l *Loop) failGuard(jobID string, j agentjob.Job, reason string) (bool, error) {
 	st := j.State
 	st.Status = agentjob.Failed
@@ -980,7 +997,7 @@ func (l *Loop) failGuard(jobID string, j agentjob.Job, reason string) (bool, err
 	}
 	l.mu.Lock()
 	l.settleIdleLocked()
-	l.dropFirstLocked()
+	l.removeReadyLocked(jobID)
 	l.afterTickLocked()
 	l.deps.Metrics.setReadyJobs(len(l.ready))
 	l.mu.Unlock()
@@ -1145,6 +1162,13 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// Killed or parked while it sat in the list: it does not run.
+	if j.Status == agentjob.Skipped || j.Status == agentjob.Parked {
+		l.mu.Lock()
+		l.removeReadyLocked(jobID)
+		l.mu.Unlock()
+		return false, nil
+	}
 	msgs, err := l.deps.Store.Messages(jobID)
 	if err != nil {
 		return false, err
@@ -1158,7 +1182,7 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 		}
 		l.mu.Lock()
 		l.settleIdleLocked()
-		l.dropFirstLocked()
+		l.removeReadyLocked(jobID)
 		l.afterTickLocked()
 		l.deps.Metrics.setReadyJobs(len(l.ready))
 		l.mu.Unlock()
@@ -1215,7 +1239,7 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 		l.mu.Unlock()
 		return false, err
 	default:
-		l.dropFirstLocked()
+		l.removeReadyLocked(jobID)
 		l.afterTickLocked()
 		l.deps.Metrics.setReadyJobs(len(l.ready))
 		l.mu.Unlock()
@@ -1259,16 +1283,6 @@ func (l *Loop) allOpsFinished(jobID string) (bool, error) {
 		}
 	}
 	return true, nil
-}
-
-// dropFirstLocked removes the first ready job — the one this Step
-// processed — and forgets when it became ready (card m5-6e): the next
-// Submit starts a fresh ready interval. The callers hold l.mu.
-func (l *Loop) dropFirstLocked() {
-	if len(l.ready) > 0 {
-		delete(l.readyAt, l.ready[0])
-		l.ready = l.ready[1:]
-	}
 }
 
 // afterTickLocked ends (or restarts) the idle interval after a tick or a

@@ -57,8 +57,10 @@
     {{if .Act}}<div>
       {{if ne .Status "ready"}}<button data-act="requeue">Requeue</button>{{end}}
       {{if ne .Status "parked"}}<button data-act="park">Park</button>{{end}}
-      <button data-act="cancel" class="danger">Cancel</button>
+      <button data-act="investigate">Try to resolve</button>
+      <button data-act="cancel" class="danger">Kill</button>
     </div>{{end}}
+    {{if .Dead}}<div><button data-act="revive">Revive</button> <button data-act="investigate">Try to resolve</button></div>{{end}}
   </div>
   {{end}}
 </section>
@@ -83,13 +85,13 @@
     var act = b.dataset.act || b.dataset.all;
     var rows = b.dataset.act ? [b.closest('.row')] : Array.from(b.closest('section').querySelectorAll('.row'));
     if ((act === 'cancel' || rows.length > 1) &&
-        !confirm(act + ' ' + rows.length + ' job(s)?' + (act === 'cancel' ? ' Cancelled jobs never run.' : ''))) return;
+        !confirm((act === 'cancel' ? 'kill' : act) + ' ' + rows.length + ' job(s)?' + (act === 'cancel' ? ' A killed job does not run unless revived.' : ''))) return;
     b.disabled = true;
     fetch('/api/waiting/resolve', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({action: act, jobs: rows.map(function (r) { return {id: r.dataset.id, from: r.dataset.from}; })})
     }).then(function (res) {
-      return res.text().then(function (t) { if (!res.ok) alert(t); location.reload(); });
+      return res.text().then(function (t) { if (!res.ok) alert(t); else if (act === 'investigate') alert('Queued a job to look into it.'); location.reload(); });
     }).catch(function (err) { alert(err); b.disabled = false; });
   });
   setInterval(function () {
