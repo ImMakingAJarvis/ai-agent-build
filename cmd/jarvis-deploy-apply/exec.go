@@ -107,9 +107,19 @@ func (e *Exec) Apply(p Plan) (Result, error) {
 		res.Built = append(res.Built, b)
 	}
 	oldImage := map[string]string{}
+	pruned := false
 	for _, t := range p.Targets {
 		if t.Kind != "container" || !t.Build {
 			continue
+		}
+		if !pruned {
+			// Wipe the build cache before building (2026-12-16: it grew past
+			// 160 GB and a full disk stalled deploys). Slower builds are
+			// the accepted cost; a failed prune never blocks the deploy.
+			pruned = true
+			if o, err := e.Run("", "docker", "builder", "prune", "-af"); err != nil {
+				e.Log("builder prune failed (continuing): %v\n%s", err, tail(o))
+			}
 		}
 		if img := e.Compose[t.Name].Image; img != "" {
 			if id, err := e.Run("", "docker", "image", "inspect", "-f", "{{.Id}}", img); err == nil {

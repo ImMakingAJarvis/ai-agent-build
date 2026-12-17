@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# jarvis-docker-prune — free Docker disk every 6 hours (jarvis-docker-prune.timer).
+#
+# Removes the build cache (all of it) and dangling images. It never uses
+# `image prune -a`: tagged images that no container uses right now are the
+# rollback targets of jarvis-deploy-apply, and removing them broke a rollback
+# on 2026-12-16 ("No such image"). jarvis-deploy-apply also wipes the build
+# cache itself right before it builds images.
+#
+# Env: DRY=1 prints the disk usage and changes nothing.
+set -uo pipefail
+
+echo "before: $(df -h --output=pcent,avail / | tail -1 | xargs) on /"
+docker system df 2>&1 | sed 's/^/  /'
+if [ "${DRY:-0}" = 1 ]; then
+  echo "DRY=1: nothing removed"
+  exit 0
+fi
+rc=0
+docker builder prune -af 2>&1 | tail -1 || rc=1
+docker image prune -f 2>&1 | tail -1 || rc=1
+echo "after:  $(df -h --output=pcent,avail / | tail -1 | xargs) on /"
+exit $rc

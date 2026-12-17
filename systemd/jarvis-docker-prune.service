@@ -1,0 +1,14 @@
+[Unit]
+Description=Jarvis Docker prune — build cache and dangling images
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+User=agent
+Group=agent
+Environment=HOME=/home/agent
+# DRY=1 here to log without removing; the timer runs the real prune.
+# Environment=DRY=1
+ExecStart=/usr/local/bin/jarvis-docker-prune
+TimeoutStartSec=30min

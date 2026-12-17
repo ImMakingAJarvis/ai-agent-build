@@ -40,6 +40,7 @@ it every image target's build fails (2026-12-15: deploy
 
 - `cmd/<x>` rebuilds `/usr/local/bin/<x>` (host-service, cli, timer specs) and restarts its units; `internal/<pkg>` does the same for every cmd whose deps include it.
 - Container specs: `docker compose -p ai-agent-build build <svc>` then `up -d --no-deps <svc>`. Every compose command runs against a **snapshot** of `docker-compose.yml` taken at gather time (written into the run's temp dir), with `--project-directory <deploy tree>` so build contexts, `.env` and relative paths resolve exactly as when `-f` pointed inside the tree. The deploy tree can move to a newer merge while Apply runs; against the live file the plan and the execution would see different service sets.
+- Before the first image build of a run it runs `docker builder prune -af` (best effort; a failure is logged and the deploy continues). Slower builds are the accepted cost; the build cache had filled the disk (specs/docker-prune.md).
 - `systemd/<unit>` is installed (paths rewritten to the deploy tree), daemon-reload, restart.
 - `config/runtime.yaml` restarts loopd; `config/models.yaml` plane-bridge and task-runner; `docker-compose.yml` the services whose block changed.
 - `docs/**`, `specs/**`, `notes/**`, `*_test.go` do nothing.
