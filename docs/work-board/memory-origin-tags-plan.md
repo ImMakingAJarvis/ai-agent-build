@@ -9,8 +9,10 @@ leak-free runs, and cloud agents should not see all notes/transcripts.
 
 ## Rule
 
-Every doc gets `origin`: `cloud`, `local` or `shared`.
-Caller class `cloud` sees `cloud` + `shared`. Caller class `local` sees all.
+Every doc gets `origin`: `cloud` or `local`. (`shared` may be written as a
+label, e.g. for repo docs, but it is treated exactly as `local`: Nathan,
+2026-12-16, "cloud only gets cloud".)
+Caller class `cloud` sees only `cloud` docs. Caller class `local` sees all.
 Unknown/missing origin = `local` (fail closed). Unknown caller = `cloud`
 (fail closed).
 
@@ -24,9 +26,10 @@ Unknown/missing origin = `local` (fail closed). Unknown caller = `cloud`
    - `jobs` / `job`: from the job's driver/model fields in `job.json`
      (find the real field first; `agent-run` writes it). Cloud driver =
      `cloud`, anything else = `local`.
-   - `repo-doc`: `shared`, except `notes/**` and `docs/work-board/**` plans
-     = `local` (they quote local runs).
-   - `kanban`: `shared`. `queue`: `local`.
+   - `repo-doc`: `local` (a cloud worker reads the repo from its own
+     checkout, not through memory; only docs a cloud run itself wrote
+     and indexed are `cloud`).
+   - `kanban`: `local`. `queue`: `local`.
    - `POST /index` takes optional `origin` (default `local`);
      `jarvis-notes add` passes the writer's class.
 4. Caller class: new request field `caller` (`local`|`cloud`) on `/search`.
@@ -44,8 +47,9 @@ Unknown/missing origin = `local` (fail closed). Unknown caller = `cloud`
 
 ## Tests (go test ./specs/ must still pass; update specs/memory.md)
 
+- a doc labelled `shared` is hidden from cloud like `local`;
 - a cloud search never returns a `local` doc, for any query/source;
-- a local search returns cloud, shared and local docs;
+- a local search returns cloud, shared and local docs (everything);
 - migration: old DB without `origin` opens, all rows become `local`;
 - missing `caller` behaves as cloud.
 
