@@ -182,6 +182,11 @@ board"). `queue.ParseEventRoutingKey` enforces the segment counts.
 Definitions change → restart the broker; consumers re-declare with the
 same arguments (a different argument set fails with PRECONDITION_FAILED).
 
+The compose service carries a healthcheck (`rabbitmq-diagnostics -q
+ping`, 5s interval, 30s start period) since 2026-12-17, so dependents
+can gate on `service_healthy` — loopd does, after a stack restart left
+it dialing a broker that was still booting.
+
 Provisioning is one command, `scripts/jarvis-rabbit-env`: it reads the
 `rabbitmq-jarvis` secret and writes `rabbitmq.env`,
 `rabbitmq-host.env` and `rabbitmq-pass.env` (all 0600), merges

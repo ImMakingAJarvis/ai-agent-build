@@ -56,7 +56,12 @@ Whichever trigger fires is consumed and restarts the poll clock; every
 attempt Step makes past the gate counts on `loopd_claim_attempts_total`
 (served on `/metrics`). With no broker connection at start the gate is
 listener-less and the rule degrades to the poll timeout alone — the same
-liveness contract the capability tool keeps (card m6-4d).
+liveness contract the capability tool keeps (card m6-4d). Since
+2026-12-17 "at start" means after `LOOPD_BROKER_WAIT` (default 180s) of
+retrying the dial every 5s (`dialBroker`), and the compose service waits
+for rabbitmq's healthcheck before loopd starts at all — a one-shot dial
+left loopd broker-less for hours when it booted mid-restart (the
+2026-12-17 incident under Failure modes).
 
 Since ELR M9.2 the task lifecycle is also published as durable loop
 events: every published event fans out to the SSE stream and — when
@@ -701,7 +706,8 @@ reason.
   the artifact paths, one per line — the paths are what the task reads
   next; `error` fails the op with the Result's error; `timeout` fails it
   as timed out ("capability deadline passed"); `cancelled` cancels it. A
-  broker that is unreachable at start leaves the daemon up, and a
+  broker that is still unreachable after the startup wait
+  (`LOOPD_BROKER_WAIT`, default 180s) leaves the daemon up, and a
   capability op then fails with a clear error until a restart re-enables
   the tool.
 - `download` tool (card m8-5b): `runtime/tools.Download`, registered
@@ -850,6 +856,12 @@ reason.
   `loop`.
 - `LOOPD_NODE` (card loopd-doorbell-claim) — the node half of the
   doorbell key; default the container hostname.
+- `LOOPD_BROKER_WAIT` — how long the startup dial retries the broker
+  (every 5s) before loopd gives up and runs broker-less; a Go duration,
+  default `180s`. Unparsable = the default; `0s` or less = a single
+  attempt (the pre-2026-12-17 behavior). The compose service additionally
+  gates on rabbitmq's healthcheck (`depends_on: service_healthy`), so
+  this wait is the backstop for non-compose starts.
 - `LOOPD_REPO` — the git repo the task worktrees are cut from (ELR-104,
   M4.2d); unset, `NewSubmit`'s `ws.Create` fails and `POST /v1/tasks`
   answers 500. Since shared-mainline J3 the deploy points it at the
@@ -1549,6 +1561,18 @@ ignored. Never print the key.
 
 ## Failure modes
 
+- Broker-down at boot left loopd degraded for hours (2026-12-17, ~02:05
+  PST stack restart). loopd's container came up before RabbitMQ
+  accepted connections; the one-shot `queue.NewConn()` failed, and the
+  old code logged "broker unavailable, capability tool off until
+  restart" and stayed that way: capability tool off (loop tasks could
+  not submit cap.* work — including GPU capabilities, while the GPU
+  workers sat idle), durable loop.events publisher and consumer off
+  (backlog grew to ~1800), plane.inbound consumer off. Fixed: the dial
+  retries every 5s up to `LOOPD_BROKER_WAIT` (default 180s), and
+  compose holds loopd behind rabbitmq's healthcheck. Check after a
+  stack restart: no "broker unavailable" in `docker logs jarvis-loopd`,
+  and a consumer on `loop.events` (`rabbitmqctl list_consumers`).
 - Broker unreachable at start, or a doorbell consumer dies
   (card loopd-doorbell-claim): loopd stays up — the gate is built
   listener-less (no broker) or logs `loopd: claim gate

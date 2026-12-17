@@ -595,11 +595,12 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// its envelopes on it, and the loop's per-task cap consumer
 	// (Deps.Conn) consumes the Results on it. When it is unreachable at
 	// start — the container sets no RABBITMQ_URL, or the broker is
-	// mid-restart — loopd stays up without it: a capability op then
-	// fails with EnsureCapConsumer's clear error, and a restart with the
+	// mid-restart — loopd waits up to LOOPD_BROKER_WAIT for it to come
+	// back and only then stays up without it: a capability op fails
+	// with EnsureCapConsumer's clear error, and a restart with the
 	// broker back re-enables the tool.
 	var conn *queue.Conn
-	if c, err := queue.NewConn(); err != nil {
+	if c, err := dialBroker(processCtx, brokerWait()); err != nil {
 		log.Printf("loopd: broker unavailable, capability tool off until restart: %v", err)
 	} else {
 		conn = c
@@ -1645,4 +1646,70 @@ func (j storeJobs) SetWarmSlot(id string, s *int) error {
 	}
 	job.WarmSlot = s
 	return j.store.SetStatus(id, job.State)
+}
+
+// brokerWaitDefault is how long dialBroker retries the broker dial before
+// loopd starts broker-less. A stack restart brings RabbitMQ up tens of
+// seconds after loopd's container starts; the old one-shot dial left
+// loopd degraded for as long as it stayed up — no capability tool, no
+// loop.events publisher or consumer, no plane.inbound consumer (the
+// 2026-12-17 incident: two hours of it, the capability tool silently
+// off while the GPU workers sat idle). The compose file also holds
+// loopd behind rabbitmq's healthcheck; this wait is the in-process half
+// for hosts that do not use compose ordering.
+const brokerWaitDefault = 180 * time.Second
+
+// brokerRetryInterval is the pause between dial attempts in dialBroker.
+const brokerRetryInterval = 5 * time.Second
+
+// brokerWait reads LOOPD_BROKER_WAIT (a Go duration): how long the
+// startup dial retries before loopd gives up and runs degraded. Empty or
+// unparsable = the default; <= 0 = a single attempt, the pre-fix
+// behavior, for operators who want the degraded start immediately.
+func brokerWait() time.Duration {
+	v := os.Getenv("LOOPD_BROKER_WAIT")
+	if v == "" {
+		return brokerWaitDefault
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		log.Printf("loopd: LOOPD_BROKER_WAIT %q unparsable (%v), using %v", v, err, brokerWaitDefault)
+		return brokerWaitDefault
+	}
+	return d
+}
+
+// dialBroker dials the broker, retrying every brokerRetryInterval until
+// wait has elapsed or ctx ends. It returns the error of the last attempt
+// when the deadline passes, so main logs the reason it stayed degraded.
+func dialBroker(ctx context.Context, wait time.Duration) (*queue.Conn, error) {
+	if wait <= 0 {
+		return queue.NewConn()
+	}
+	start := time.Now()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	retry := time.NewTicker(brokerRetryInterval)
+	defer retry.Stop()
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		c, err := queue.NewConn()
+		if err == nil {
+			if attempt > 0 {
+				log.Printf("loopd: connected to broker after %d retries (%v)", attempt, time.Since(start).Round(time.Second))
+			}
+			return c, nil
+		}
+		lastErr = err
+		if attempt == 0 {
+			log.Printf("loopd: broker not reachable yet, retrying every %s for %s: %v", brokerRetryInterval, wait, err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, lastErr
+		case <-timer.C:
+			return nil, fmt.Errorf("no broker after %v: %w", wait, lastErr)
+		case <-retry.C:
+		}
+	}
 }
