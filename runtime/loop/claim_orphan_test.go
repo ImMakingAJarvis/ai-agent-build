@@ -71,3 +71,35 @@ func TestStepDropsAKilledJob(t *testing.T) {
 		t.Fatalf("job is %q, ready list %v", s, l.ready)
 	}
 }
+
+// A busy loop still takes back a claim it lost, and runs it.
+func TestStepRequeuesALostClaimWhileBusy(t *testing.T) {
+	eng := fake.New(1)
+	l, store, _ := newStepEnv(t, eng, sched.Params{})
+	ingestLoopJob(t, store, "a1", agentjob.ClassBuild)
+	if id, err := l.ClaimNext(); err != nil || id != "a1" {
+		t.Fatalf("claim = %q, %v", id, err)
+	}
+	l.ready = nil // lose it
+	ingestLoopJob(t, store, "b1", agentjob.ClassBuild)
+	if err := l.Submit("b1"); err != nil {
+		t.Fatal(err)
+	}
+	scriptDone(t, eng, "a1") // either may be ticked first
+	scriptDone(t, eng, "b1")
+	if _, err := l.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, store, "a1"); s == agentjob.Claimed {
+		t.Fatalf("lost claim is still %q", s)
+	}
+	if statusOf(t, store, "a1") == agentjob.Done {
+		return
+	}
+	for _, id := range l.ready {
+		if id == "a1" {
+			return
+		}
+	}
+	t.Fatalf("a1 was neither run nor listed: %v", l.ready)
+}
