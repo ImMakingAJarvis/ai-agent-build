@@ -213,8 +213,18 @@ policy, like the photo window: the voice service's call session opens it
 
 - Log: `~/.local/state/jarvis/agent.log` — the runner's own `==>` status
   lines, its stderr and the wrapper's messages. The round's raw output
-  stream is *not* tee'd there (it used to be, and grew the file to ~23 GB);
-  its copies are the job transcript and the live stream below.
+  stream is *not* tee'd there (it used to be, and grew the file to ~23 GB;
+  the file reached 24.9 GB and was a major part of the 2026-12-16
+  disk-full outage); its copies are the job transcript and the live stream
+  below. Capped by `/etc/logrotate.d/jarvis-agent-run` (repo:
+  `logrotate/jarvis-agent-run`, installed by `scripts/install_agent_run.sh`):
+  weekly or at 200 MB (`maxsize`), 3 compressed copies, `copytruncate` —
+  required because the unit holds the file open via `StandardOutput=append:`,
+  which never rotates on its own. Idle episodes log once at start and once
+  at end (`idle_state` in the loop), not on every 60 s poll: the per-poll
+  echoes filled the log with thousands of identical "queue empty,
+  idle-polling" lines. Real events (round start/finish, errors, driver
+  problems) still log every time.
 - Last driver: `~/.config/jarvis/driver` — written each round, but NOT
   part of routing since imp-20261214-adb1d2: a job with no spec driver
   takes the `local` default (reason `no-spec-driver`) rather than
@@ -262,7 +272,8 @@ policy, like the photo window: the voice service's call session opens it
 ## Deploy
 
     scripts/install_agent_run.sh      # installs agent-run, agent-local, agent-run-restart,
-                                      # jarvis-swap, the unit, and builds+installs jarvis-jobs
+                                      # jarvis-swap, the unit, the logrotate cap for
+                                      # agent.log, and builds+installs jarvis-jobs
     agent-run-restart                 # the running loop keeps the OLD script/binary until restarted
 
 A bash loop holds the old script's inode: installing a new script changes
