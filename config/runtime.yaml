@@ -58,10 +58,12 @@ workspace:
   base: origin/main
 
 # Review loop (cards L1.x, gate L1.11/L2.9): every done driver:loop task
-# gets a review child; it runs on the iGPU helper engine below. Fix memory
-# (L2) on by default — stated explicitly for the gate record.
+# gets a review child. It runs on the primary engine (the 4090 brain): the
+# iGPU helper took minutes per step on a 20k-token review (2026-12-16).
+# Set review_model: igpu to move reviews back to the helper below. Fix
+# memory (L2) on by default — stated explicitly for the gate record.
 review_enabled: true
-review_model: igpu
+review_model: ""
 review_max_rounds: 2
 fix_memory_enabled: true
 engines:
