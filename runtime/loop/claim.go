@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -78,18 +79,14 @@ func (l *Loop) ClaimNext() (string, error) {
 // fails: a claim that breaks every time (no worktree, say) must not loop.
 const maxReclaims = 3
 
-// requeueOrphans puts lost claims back to ready. A claim is held by being
-// in the ready list until its first tick marks the job running, so while
-// the list is empty and no tick runs, a claimed loop job is one nobody
-// will ever tick: left by a restart, or by a claim that failed half way.
-// The db modes have leases for this (RecoverLoopClaims).
+// requeueOrphans hands back claims nothing holds: a claimed loop job that
+// is not in the ready list and not in a tick was lost (a restart, a claim
+// that failed half way). It is set ready and, when it has its worktree,
+// put straight back in the list: ClaimNext only runs on an empty list,
+// which a busy loop may not reach for hours. A job that keeps getting
+// lost fails after maxReclaims. Only the scheduler goroutine may call it:
+// that is what makes an unlisted claim an abandoned one.
 func (l *Loop) requeueOrphans() error {
-	l.mu.Lock()
-	busy := len(l.ready) > 0 || l.inTick
-	l.mu.Unlock()
-	if busy {
-		return nil
-	}
 	jobs, err := l.deps.Store.List()
 	if err != nil {
 		return err
@@ -100,6 +97,10 @@ func (l *Loop) requeueOrphans() error {
 		}
 		st := agentjob.State{Status: agentjob.Ready}
 		l.mu.Lock()
+		if j.ID == l.tickJob || slices.Contains(l.ready, j.ID) {
+			l.mu.Unlock()
+			continue
+		}
 		if l.reclaims == nil {
 			l.reclaims = make(map[string]int)
 		}
@@ -114,6 +115,11 @@ func (l *Loop) requeueOrphans() error {
 			return err
 		}
 		log.Printf("loopd: claim on %s was lost: now %s", j.ID, st.Status)
+		if st.Status == agentjob.Ready && (j.Spec.Workspace != "" || l.deps.NewWorkspace == nil) {
+			if err := l.Submit(j.ID); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -289,4 +295,21 @@ func (g *ClaimGate) Close() {
 	if g.cancel != nil {
 		g.cancel()
 	}
+}
+
+// orphanSweep is how often Step looks for claims the loop has lost.
+const orphanSweep = time.Minute
+
+// sweepOrphans runs requeueOrphans from Step, at most once per
+// orphanSweep. Before boot recovery there is nothing to compare against.
+func (l *Loop) sweepOrphans() error {
+	bootMu.Lock()
+	_, booted := bootDone[l]
+	bootMu.Unlock()
+	now := l.deps.Now()
+	if !booted || now.Sub(l.lastSweep) < orphanSweep {
+		return nil
+	}
+	l.lastSweep = now
+	return l.requeueOrphans()
 }

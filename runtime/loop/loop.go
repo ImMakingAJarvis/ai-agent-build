@@ -228,6 +228,10 @@ type Loop struct {
 	// Guarded by mu; created lazily.
 	readyAt map[string]time.Time
 
+	// lastSweep is when Step last looked for lost claims (sweepOrphans).
+	// Only the scheduler goroutine touches it.
+	lastSweep time.Time
+
 	// chatPoll is how often Chat polls for a slot while none is free
 	// (card m5-5d); New sets the 50ms default and tests shorten it.
 	chatPoll time.Duration
@@ -1079,6 +1083,9 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	// the parent that waits on it, and a parent whose last child finished
 	// wakes.
 	if err := l.SweepChildren(); err != nil {
+		return false, err
+	}
+	if err := l.sweepOrphans(); err != nil {
 		return false, err
 	}
 	// The suspend gate (card m6-2c; per model from card m6-5c): with
