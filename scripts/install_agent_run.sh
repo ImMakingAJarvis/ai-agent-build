@@ -68,6 +68,10 @@ sudo cp systemd/agent-run.service.d/output-tokens.conf \
 sudo cp systemd/agent-run.service.d/effort.conf \
   "$SYSTEMD_DIR/agent-run.service.d/effort.conf"
 
+echo "==> Installing logrotate cap for agent.log (copytruncate; StandardOutput=append: never rotates)"
+sudo mkdir -p /etc/logrotate.d
+sudo cp "$REPO_ROOT/logrotate/jarvis-agent-run" /etc/logrotate.d/jarvis-agent-run
+
 echo "==> Notes/inhibit dir (agent owns, nathan can touch the disable file)"
 sudo mkdir -p "$NOTES_DIR"
 sudo chown agent:nathan "$NOTES_DIR"

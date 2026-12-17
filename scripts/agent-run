@@ -341,6 +341,14 @@ round=0
 # once per job, the failure once per streak, and the retry backs off.
 start_fail_job=""; start_fail_n=0
 cloud_remapped_job=""   # the job whose sonnet/opus→local remap was already announced
+# Idle-poll logging: the full-auto loop with an empty queue, and the auto
+# round blocked by another job's marker, re-poll every 60 s. Each poll used
+# to echo its state line, and agent.log (systemd append:, never rotated
+# until the logrotate cap landed) filled with the same line tens of thousands
+# of times. Log an idle episode ONCE when it begins and once when it ends;
+# real events (job start/finish, errors) still log as before.
+idle_state=""   # "" = not idle; "empty" = full auto, queue empty; "busy" = another auto job holds the marker
+idle_since=""   # when the current idle episode began
 
 # ---- Multiple local workers (card lw-4) -----------------------------------
 # The setting local_workers (jarvis-jobs workers --lane local [N]) says how
@@ -430,6 +438,12 @@ while :; do
   # only local-lane jobs and scripts/agent-cloud runs the sonnet/opus ones
   # beside it. Unset, this loop takes every job as before.
   fullauto=$(jarvis-jobs fullauto 2>/dev/null || echo off)
+  # Supervised mode is not idle-polling: close any idle episode (logged
+  # once) so a full auto that comes back logs a fresh start line.
+  if [[ "$fullauto" != "on" && -n "$idle_state" ]]; then
+    echo "==> idle over (${idle_state} since ${idle_since}; full auto off)"
+    idle_state=""; idle_since=""
+  fi
   lane_args=()
   [[ "${AGENT_LANES:-}" == split ]] && lane_args=(-lane local)
   # Doorbell dispatch (card agent-run-doorbells): in full auto mode this
@@ -467,7 +481,11 @@ while :; do
   driver_spec=""; driver_reason=""
   if [[ "$fullauto" == "on" ]]; then
     if [[ -z "$job_id" ]]; then
-      echo "==> full auto: queue empty, idle-polling (stop with !fullauto off)"
+      # Once per idle episode, not once per poll (see idle_state above).
+      if [[ "$idle_state" != "empty" ]]; then
+        idle_state="empty"; idle_since=$(date '+%F %T')
+        echo "==> full auto: queue empty, idle-polling (stop with !fullauto off; since ${idle_since})"
+      fi
       sleep 60
       continue
     fi
@@ -734,11 +752,22 @@ $q"); then
     # releases the marker when it ends; a stale one is taken over
     # automatically).
     if (( status == 3 )); then
-      echo "==> another auto job is running; idle-polling"
+      # Once per idle episode, not once per poll (see idle_state above).
+      if [[ "$idle_state" != "busy" ]]; then
+        idle_state="busy"; idle_since=$(date '+%F %T')
+        echo "==> another auto job is running; idle-polling (since ${idle_since})"
+      fi
       rm -f "$CONF/current-job"   # no round started — resume must not claim one
       stop_watcher
       sleep 60
       continue
+    fi
+    # The start was real (the round ran, or failed with its own backoff):
+    # any idle episode is over — logged once, here. Status 3 above is the
+    # exception: that is the busy idle state itself, not the end of one.
+    if [[ -n "$idle_state" ]]; then
+      echo "==> idle over (${idle_state} since ${idle_since}): ${job_id} runs"
+      idle_state=""; idle_since=""
     fi
     if (( status != 0 && SECONDS - run_started < 30 )) &&
        [[ "$(jarvis-jobs list 2>/dev/null | awk -v id="$job_id" '$2 == id {print $1}')" == "ready" ]]; then
