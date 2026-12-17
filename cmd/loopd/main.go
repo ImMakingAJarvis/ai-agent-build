@@ -1682,9 +1682,15 @@ func brokerWait() time.Duration {
 // dialBroker dials the broker, retrying every brokerRetryInterval until
 // wait has elapsed or ctx ends. It returns the error of the last attempt
 // when the deadline passes, so main logs the reason it stayed degraded.
+// A unit with NO broker URL configured is not a race to win: it fails on
+// the first attempt (the pre-wait behavior — loopd deliberately runs
+// without a broker there, and the tests start it that way).
 func dialBroker(ctx context.Context, wait time.Duration) (*queue.Conn, error) {
 	if wait <= 0 {
 		return queue.NewConn()
+	}
+	if _, err := queue.ResolveURL(); err != nil {
+		return queue.NewConn() // fails fast with the not-configured error
 	}
 	start := time.Now()
 	timer := time.NewTimer(wait)

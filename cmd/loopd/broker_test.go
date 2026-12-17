@@ -46,6 +46,21 @@ func TestDialBrokerZeroWaitIsSingleAttempt(t *testing.T) {
 	}
 }
 
+func TestDialBrokerNoURLFailsFast(t *testing.T) {
+	// No broker URL configured is not a race: the wait must not hold
+	// startup (newDeps runs in tests with no broker at all).
+	t.Setenv("RABBITMQ_URL", "")
+	t.Setenv("JARVIS_SETTINGS_FILE", "")
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	start := time.Now()
+	if _, err := dialBroker(context.Background(), time.Hour); err == nil {
+		t.Fatal("dialBroker succeeded with no broker configured")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("no-URL dial took %v; it must fail on the first attempt", elapsed)
+	}
+}
+
 func TestDialBrokerStopsOnContext(t *testing.T) {
 	t.Setenv("RABBITMQ_URL", deadBrokerURL)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -72,7 +87,7 @@ func TestBrokerWaitEnv(t *testing.T) {
 		t.Errorf("unparsable LOOPD_BROKER_WAIT = %v, want the default", d)
 	}
 	t.Setenv("LOOPD_BROKER_WAIT", "0s")
-	if d := brokerWait(); d <= 0 {
+	if d := brokerWait(); d != 0 {
 		t.Errorf("LOOPD_BROKER_WAIT=0s = %v, want 0 (single attempt)", d)
 	}
 }
