@@ -23,6 +23,9 @@ func (l *Loop) syncHold() error {
 		return err
 	}
 	on := false
+	if l.deps.Store.LocalOutranksLoop() {
+		return agentjob.SetRuntimeHold(l.deps.Store.Dir(), false)
+	}
 	for _, j := range jobs {
 		if j.RanWith != agentjob.DriverLoop {
 			continue

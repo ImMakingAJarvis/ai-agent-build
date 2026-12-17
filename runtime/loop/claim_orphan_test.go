@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
@@ -102,4 +103,41 @@ func TestStepRequeuesALostClaimWhileBusy(t *testing.T) {
 		}
 	}
 	t.Fatalf("a1 was neither run nor listed: %v", l.ready)
+}
+
+// A local fix that outranks the loop's work goes first: the loop claims
+// and ticks nothing, and the hold comes off.
+func TestStepYieldsToAHigherLocalJob(t *testing.T) {
+	l, store, _ := newStepEnv(t, fake.New(1), sched.Params{})
+	ingestLoopJob(t, store, "r1", agentjob.ClassBuild)
+	if _, err := store.ClaimLoop("r1", "round"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Submit("r1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.syncHold(); err != nil {
+		t.Fatal(err)
+	}
+	if !agentjob.RuntimeHold(store.Dir()) && !holdMarker(store) {
+		t.Fatal("hold should be on with a claimed loop job")
+	}
+	if _, err := store.Ingest(agentjob.Spec{ID: "f1", Title: "f1", Instructions: "x",
+		Driver: agentjob.DriverLocal, Class: agentjob.ClassFix, Priority: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if ran, err := l.Step(context.Background()); err != nil || ran {
+		t.Fatalf("step = %v, %v", ran, err)
+	}
+	if holdMarker(store) {
+		t.Fatal("hold still on while a higher local job waits")
+	}
+	if s := statusOf(t, store, "r1"); s != agentjob.Claimed {
+		t.Fatalf("r1 is %q: the loop ticked anyway", s)
+	}
+}
+
+func holdMarker(s *agentjob.Store) bool {
+	_, err := os.Stat(agentjob.RuntimeHoldPath(s.Dir()))
+	return err == nil
 }

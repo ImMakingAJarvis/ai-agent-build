@@ -1192,7 +1192,11 @@ reason.
   only together with `loop.lock`: `agentjob.RuntimeHold` is true exactly
   when the marker exists AND the non-blocking probe finds `loop.lock`
   held, so a marker a crashed daemon left behind is no hold (the kernel
-  released its flock).
+  released its flock). The hold yields to priority: while
+  `Store.LocalOutranksLoop` says a ready local job comes before every
+  ready or claimed loop job (band, then priority), `Step` claims and
+  ticks nothing and `syncHold` takes the marker down, so agent-run can
+  run it; the loop resumes when that job ends (`LocalRunning`).
 - Model suspend marker (card M6.2b): `<store>/suspended-models/<model>`
   — set by `Suspend`, cleared by `Resume`, written atomically (the
   content is the RFC3339 UTC set-time). A loopd restart in the middle
