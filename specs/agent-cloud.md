@@ -41,7 +41,10 @@ worktree, NoBrakes marker and signal directory.
   `dispatch.cloud.<node>`; the jobsd relay rings one when a cloud job
   becomes ready), so a wake no longer waits for the next poll. The 30 s
   fallback poll runs inside `next`; with the broker down it keeps
-  polling. A wake with nothing left (another worker took it) falls
+  polling. An installed binary that predates the flag (PR #680) exits 2
+  on it; the `next_job` helper retries the plain drain, so dispatch
+  degrades to polling instead of idling past a full queue. A wake with
+  nothing left (another worker took it) falls
   through to the idle path. Resolves the driver with
   `jarvis-jobs driver <id>` (the same resolver agent-run uses,
   `internal/agentjob/driver.go`), runs with

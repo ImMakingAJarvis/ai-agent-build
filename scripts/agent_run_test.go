@@ -29,6 +29,13 @@ cmd="$1"; shift
 case "$cmd" in
   nightly) exit 0 ;;
   next)
+    # Old-binary mode ($STUB/nowait): the -wait flag does not exist yet
+    # (pre-PR #680); Go's flag package exits 2 on the unknown flag.
+    if [[ -f "$STUB/nowait" ]]; then
+      for a in "$@"; do
+        [[ "$a" == "-wait" ]] && { echo "flag provided but not defined: -wait" >&2; exit 2; }
+      done
+    fi
     while IFS= read -r line; do
       [[ -n "$line" ]] || continue
       id="${line%%$'\t'*}"
@@ -134,6 +141,7 @@ type agentRunScenario struct {
 	answers  []string              // checkpoint answers, in order ("stop" after)
 	fullAuto bool
 	noCloud  bool           // writes $CONF/no-cloud (paid drivers remapped to local)
+	noWait   bool           // $STUB/nowait: the installed binary predates `next -wait` (exits 2 on it)
 	runFail  map[string]int // job id -> how many of its starts fail (exit 2, still ready)
 }
 
@@ -214,6 +222,9 @@ func runAgentRunMutate(t *testing.T, sc agentRunScenario, mutate func(stub strin
 	}
 	for id, n := range sc.runFail {
 		write(filepath.Join(stub, "runfail-"+id), strconv.Itoa(n)+"\n", 0o644)
+	}
+	if sc.noWait {
+		write(filepath.Join(stub, "nowait"), "the installed jarvis-jobs predates the -wait flag\n", 0o644)
 	}
 	write(filepath.Join(conf, "stage"), "3\n", 0o644)
 	if sc.noCloud {
@@ -397,6 +408,24 @@ func TestAgentRunFullAutoRunsIGPUJobOnItsSpecDriver(t *testing.T) {
 	}
 	if indexOf(log, "notify Full auto: running igpu: restart the brain (chat-1) on igpu.") < 0 {
 		t.Errorf("no full-auto dispatch note:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// The installed jarvis-jobs predates the -wait flag (PR #680 unmerged):
+// `next -wait` exits 2 on the unknown flag. The loop must fall back to the
+// plain drain and still dispatch — not read the flag error as "no job" and
+// idle-poll past a full queue (the 2026-12-17 stall: eight jobs ready,
+// agent.log full of "queue empty, idle-polling").
+func TestAgentRunFullAutoDispatchesOnABinaryWithoutWaitFlag(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:     []agentRunJob{igpuDirectJob},
+		queue:    []agentRunJob{igpuDirectJob},
+		fullAuto: true,
+		noWait:   true,
+	})
+	runs := withPrefix(log, "run ")
+	if len(runs) != 1 || !strings.HasPrefix(runs[0], "run chat-1 -driver igpu ") || !strings.Contains(runs[0], " -auto ") {
+		t.Fatalf("runs = %q, want chat-1 dispatched via the plain-drain fallback\nlog:\n%s", runs, strings.Join(log, "\n"))
 	}
 }
 

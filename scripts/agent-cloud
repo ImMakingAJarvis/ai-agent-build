@@ -58,6 +58,26 @@ declare -A worker_pids
 notify() { jarvis-discord notify "$1" || true; }
 log() { echo "==> $(date '+%F %T') cloud: $*"; }
 
+# next_job: doorbell dispatch (card agent-run-doorbells) with a graceful
+# degradation for binaries that predate the flag. `jarvis-jobs next -wait`
+# arrives with PR #680; an installed jarvis-jobs that predates it exits 2
+# on the unknown flag — and the loop used to read that as "no job",
+# idling as if the queue were empty (specs/jarvis-jobs.md, failure modes:
+# this stalled dispatch on 2026-12-17). Exit 2 means the flag is unknown,
+# so retry the plain drain (the pre-doorbell behaviour); any other
+# non-zero is the binary's own "no ready job" answer and passes through.
+next_job() {
+  local out rc
+  out=$(jarvis-jobs next -wait "$@" 2>/dev/null)
+  rc=$?
+  if (( rc == 2 )); then
+    out=$(jarvis-jobs next "$@" 2>/dev/null)
+    rc=$?
+  fi
+  (( rc == 0 )) || return "$rc"
+  printf '%s' "$out"
+}
+
 # get_cloud_workers reads the current cloud_workers setting (default 1).
 get_cloud_workers() {
   local n
@@ -152,10 +172,12 @@ worker_loop() {
     # rings one when a job becomes ready, so a wake no longer waits for
     # the next poll. The 30 s fallback poll lives inside `next`: with the
     # broker down the same drain runs on a timer, so the queue is never
-    # stranded and a failed round is never the outcome. On a real wake
-    # with nothing left (another worker took it) this falls through to
-    # the idle path below.
-    next=$(jarvis-jobs next -wait -lane cloud 2>/dev/null) || { idle "no ready cloud job"; continue; }
+    # stranded and a failed round is never the outcome. An installed
+    # binary without the flag (PR #680 unmerged) falls back to the plain
+    # drain via next_job — polling as before, never the idle below. On a
+    # real wake with nothing left (another worker took it) this falls
+    # through to the idle path below.
+    next=$(next_job -lane cloud) || { idle "no ready cloud job"; continue; }
     job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
     # The same resolver agent-run uses (internal/agentjob/driver.go). This
     # loop used to read the spec off `jarvis-jobs show` and then force
