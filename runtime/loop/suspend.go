@@ -312,6 +312,7 @@ func (l *Loop) removeReadyLocked(id string) {
 	for i, rid := range l.ready {
 		if rid == id {
 			delete(l.readyAt, id)
+			delete(l.starveWarned, id)
 			l.ready = append(l.ready[:i], l.ready[i+1:]...)
 			return
 		}

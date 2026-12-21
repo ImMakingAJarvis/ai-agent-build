@@ -173,11 +173,23 @@ so the scheduler sleeps the growing idle (at most 5 s) and the runtime hold mark
 (above) is the only thing agent-run's side sees. Ops already running
 keep going and their results still land through `HandleOpDone`, which
 the gate does not touch; once the local job finishes, the next step
-claims or ticks as usual. Failure mode: a local job stuck claimed or
-running with a live lease starves the runtime indefinitely — the daemon
-idles forever, never fails over; a dead-PID local job does not count in
-files mode and an expired-lease local claim does not count in db mode,
-so a crashed agent-run round releases the slot on its own.
+claims or ticks as usual. The sibling yield gate `Store.LocalOutranksLoop`
+(a ready local job outranks every ready loop job) stands down the same
+way. Failure mode, now bounded: a local job stuck claimed or running
+with a live lease (or a local lane that always has a ready job) used to
+starve the runtime indefinitely — the daemon idled forever, never failed
+over, and Plane card rounds (the task-runner's harness gives one 45
+minutes) burned their whole budget unclaimed and blocked the card after
+3 attempts (2026-12-16; 41 loop jobs sat ready for days). The
+**starvation guard** caps it: a job that has waited in the ready list
+past `Deps.StarveGrace` (`defaultStarveGrace`, 15 m — well under the
+harness budget, over the claim gate's 30 s poll) ticks through both
+gates, logged once per job (`starveCheck`; the warning clears with the
+ready interval in `removeReadyLocked`). The price is one loop round
+overlapping a local round — the engine serves both, as it already serves
+several chat rounds. A dead-PID local job does not count in files mode
+and an expired-lease local claim does not count in db mode, so a crashed
+agent-run round releases the slot on its own.
 The loop runs the hook layer (cards ELR-131, ELR-132; M4.9b/c):
 `Deps.Hooks` is the `runtime/hooks` runner built from the daemon's
 `.claude/settings.json` (ELR-131: exit 2 blocks with the stderr

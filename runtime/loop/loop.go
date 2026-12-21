@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -188,6 +189,15 @@ type Deps struct {
 	// cmd/loopd). nil claims as before.
 	ClaimAllowed func() bool
 
+	// StarveGrace bounds the local-lane yield gates in Step: a job that
+	// has waited in the ready list this long ticks through them even
+	// while a local job runs or outranks the loop. Zero means
+	// defaultStarveGrace. The gates have no bound of their own, and a
+	// local lane that always has work held loopd out for days (2026-12-16:
+	// Plane card rounds never claimed, the task-runner's 45-minute harness
+	// budget burned, cards blocked after 3 attempts).
+	StarveGrace time.Duration
+
 	// SnapshotWaiting, when set, is told when a job parks on the owner's
 	// approval (true) and when the approval is decided (false): the
 	// budget evicts a waiting task's snapshot before less recently used
@@ -227,6 +237,12 @@ type Loop struct {
 	// it, Step deletes it when it removes the id (removeReadyLocked).
 	// Guarded by mu; created lazily.
 	readyAt map[string]time.Time
+
+	// starveWarned records the jobs the starvation guard has already
+	// logged about, so a job ticking past the local-lane gates warns
+	// once, not on every Step. Guarded by mu; cleared with readyAt in
+	// removeReadyLocked.
+	starveWarned map[string]bool
 
 	// lastSweep is when Step last looked for lost claims (sweepOrphans).
 	// Only the scheduler goroutine touches it.
@@ -307,8 +323,19 @@ func New(d Deps) *Loop {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
+	if d.StarveGrace <= 0 {
+		d.StarveGrace = defaultStarveGrace
+	}
 	return &Loop{deps: d, chatPoll: 50 * time.Millisecond}
 }
+
+// defaultStarveGrace bounds how long the local-lane yield gates in Step
+// (LocalRunning, LocalOutranksLoop) may hold loop work: a ready job older
+// than this ticks through them. It sits well under the task-runner's
+// 45-minute harness budget (taskrunner.DefaultLoopdTimeout) so a card
+// round is ticked with time left to run, and over the claim gate's 30s
+// poll so a busy local lane still yields first, as designed.
+const defaultStarveGrace = 15 * time.Minute
 
 // backendFor resolves the engine and slot manager that serve a model:
 // the model's registry entry names the device, and the device's set
@@ -1071,6 +1098,33 @@ func (l *Loop) parkReadySuspendedModels() ([]string, error) {
 // instead of ticking. On slot.ErrNoSlot the list is left as it is and
 // ran is false; on success the job is removed (it is now waiting or done)
 // and ran is true.
+// starveCheck reports whether any job in the ready list has waited past
+// deps.StarveGrace — the local-lane yield gates in Step stand down when
+// it does. It logs the first time each job crosses the threshold, so a
+// persistent bypass is visible in the daemon log without spamming it
+// every scheduler pass. The scheduler goroutine calls it; removeReady-
+// Locked clears the warning with the ready interval.
+func (l *Loop) starveCheck() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	starved := false
+	for _, id := range l.ready {
+		ts, ok := l.readyAt[id]
+		if !ok || l.deps.Now().Sub(ts) < l.deps.StarveGrace {
+			continue
+		}
+		starved = true
+		if l.starveWarned == nil {
+			l.starveWarned = make(map[string]bool)
+		}
+		if !l.starveWarned[id] {
+			l.starveWarned[id] = true
+			log.Printf("loopd: %s has waited in the ready list past %s; ticking it past the local-lane gates", id, l.deps.StarveGrace)
+		}
+	}
+	return starved
+}
+
 func (l *Loop) Step(ctx context.Context) (bool, error) {
 	// The approval sweep runs before the step picks work (card ELR-110):
 	// a due reminder fires and an expired approval is denied "expired"
@@ -1114,20 +1168,30 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 		l.deps.Metrics.setReadyJobs(0)
 		return false, nil
 	}
+	// The starvation guard: the two yield gates below have no bound of
+	// their own, and a local lane that always has a running or ready job
+	// held loopd out indefinitely — 41 loop jobs sat ready for days while
+	// agent-run churned fix jobs, and Plane card rounds (the task-runner's
+	// harness gives one 45 minutes) burned their whole budget unclaimed
+	// and blocked the card (2026-12-16). A job that has waited in the
+	// ready list past deps.StarveGrace ticks through both gates: one
+	// round overlapping a local round is the price of the bound, and the
+	// engine serves both — it already serves several chat rounds at once.
+	starved := l.starveCheck()
 	// Slot 0 is shared with agent-run until M5 (card ELR-118): while a
 	// live local job runs, Step claims nothing and starts no tick —
 	// ran stays false, so the scheduler sleeps the growing idle
 	// (IdleWhileReady backs off). Ops already running keep going; their
 	// results come back through HandleOpDone, which this gate does not
 	// touch.
-	if l.deps.Store.LocalRunning() {
+	if !starved && l.deps.Store.LocalRunning() {
 		return false, nil
 	}
 	// A ready local job that outranks everything the loop has queued goes
 	// first: no claim, no tick, and the hold comes off so agent-run takes
 	// it. Without this a build review at priority 0 held a fix at
 	// priority 1000 for as long as the loop had work.
-	if l.deps.Store.LocalOutranksLoop() {
+	if !starved && l.deps.Store.LocalOutranksLoop() {
 		if err := l.syncHold(); err != nil {
 			return false, err
 		}
