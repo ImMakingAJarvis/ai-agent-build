@@ -315,3 +315,145 @@ func TestReleaseTreeCleansNotes(t *testing.T) {
 		t.Error("tree reported clean with uncommitted code.go present")
 	}
 }
+
+// TestCopyBackPreservesLiveMidFileEdit: an uncommitted live-checkout edit in
+// the MIDDLE of a note file (the notes-only commit cadence leaves those)
+// survives copy-back — the merge only ever appends, and lines the live copy
+// already has are not re-appended. The tree's edit at the line the live copy
+// changed re-appears at the tail (the union cannot know it replaced the
+// live line); nothing is lost either way.
+func TestCopyBackPreservesLiveMidFileEdit(t *testing.T) {
+	tree, live := t.TempDir(), t.TempDir()
+	rel := filepath.Join("notes", "conversations", "agent-2026-12-21.md")
+	write := func(dir, content string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := "# Day\n\n## 09:00 a\n- x\n## 10:00 b\n- y\n"
+	// The tree: base + the round's own section. The live copy: base with a
+	// mid-file edit ("## 10:00 b" rewritten) and nothing appended — the
+	// uncommitted "M notes/…" state of the live checkout.
+	write(tree, base+"## 11:00 tree\n- new\n")
+	write(live, "# Day\n\n## 09:00 a\n- x\n## 10:00 LIVE-EDIT\n- y\n")
+	if err := copyBackNotes(tree, live); err != nil {
+		t.Fatalf("copyBackNotes: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(live, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	if n := strings.Count(got, "LIVE-EDIT"); n != 1 {
+		t.Errorf("live mid-file edit appears %d times, want 1:\n%s", n, got)
+	}
+	if !strings.Contains(got, "## 11:00 tree") || !strings.Contains(got, "- new") {
+		t.Errorf("tree tail not appended:\n%s", got)
+	}
+	if !strings.Contains(got, "- x") || !strings.Contains(got, "- y") {
+		t.Errorf("shared base lines lost:\n%s", got)
+	}
+}
+
+// TestReleaseTreeKeptOnCopyBackFailure: a copy-back failure keeps the tree —
+// its notes exist nowhere else — without cleaning or releasing. A MainlineDir
+// that is a regular file makes every merge fail (the destination paths are
+// uncreatable), the failure the releaseTree comment promises to survive.
+func TestReleaseTreeKeptOnCopyBackFailure(t *testing.T) {
+	tree := t.TempDir()
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel := filepath.Join("notes", "conversations", "agent-2026-12-21.md")
+	p := filepath.Join(tree, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("## 12:00 keep me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	r := &Runner{
+		MainlineDir: blocker,
+		TreeRelease: func(string) error { released = true; return nil },
+	}
+	r.releaseTree("jfail", tree)
+	if released {
+		t.Error("tree released despite the copy-back failure")
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Errorf("tree note removed despite the copy-back failure: %v", err)
+	}
+}
+
+// TestFinishLandsNotesOnDoneAndFailed: end to end through finish(), a round
+// that wrote its conversation note inside the tree lands that note in the
+// live checkout on BOTH terminal statuses — Done (clean settle) and Failed
+// (runErr) — and the tree is released after the copy. (Verified live for the
+// done case 2026-12-21: job improve-refill-20261221-12's section is in
+// /home/agent/ai-agent-build/notes/conversations/agent-2026-12-21.md.)
+func TestFinishLandsNotesOnDoneAndFailed(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	t.Setenv("JARVIS_REDIS", "off")
+	s := newStore(t)
+	cases := []struct {
+		name   string
+		runErr error
+	}{
+		{"done", nil},
+		{"failed", errors.New("boom")},
+	}
+	for i, tc := range cases {
+		id := fmt.Sprintf("land%d", i)
+		ingestJob(t, s, id)
+		setRunning(t, s, id)
+		tree, live := t.TempDir(), t.TempDir()
+		rel := filepath.Join("notes", "conversations", "agent-2026-12-21.md")
+		p := filepath.Join(tree, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("## 12:00 "+tc.name+"\n- note\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		released := ""
+		r := &Runner{
+			Store:       s,
+			MainlineDir: live,
+			TreeRelease: func(jobID string) error { released = jobID; return nil },
+		}
+		j, err := s.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jf, err := r.finish(j, nil, "out", tc.runErr, 0, tree)
+		// finish() returns the run error on the failed path (the caller
+		// decides the outcome from it); the settle itself must have happened.
+		if tc.runErr == nil && err != nil {
+			t.Fatalf("%s: finish: %v", tc.name, err)
+		}
+		if tc.runErr != nil && err == nil {
+			t.Errorf("%s: finish swallowed the run error", tc.name)
+		}
+		// The statuses finish() settles on: "done" and "failed" (store.go).
+		if got := string(jf.Status); got != tc.name {
+			t.Errorf("%s: settled status = %q, want %q", tc.name, jf.Status, tc.name)
+		}
+		b, err := os.ReadFile(filepath.Join(live, rel))
+		if err != nil {
+			t.Fatalf("%s: note not in the live checkout: %v", tc.name, err)
+		}
+		if !strings.Contains(string(b), "## 12:00 "+tc.name) {
+			t.Errorf("%s: live copy lacks the round's note:\n%s", tc.name, b)
+		}
+		if released != id {
+			t.Errorf("%s: tree not released after the copy-back", tc.name)
+		}
+	}
+}
