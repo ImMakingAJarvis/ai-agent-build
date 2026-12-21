@@ -50,5 +50,11 @@ Use the MCP `GetLiveContext` tool, or
 - The Assist pipeline's STT (`stt.speech_to_phrase`) dead since ~10-23:
   wake word fires, then nothing (diagnosed 8 times, 10-26/27; needs the HA
   box).
-- The satellite speaks via google_translate, not Piper — tuning Piper did
-  nothing (2026-11-16).
+- The satellite's TTS engine is `tts.kokoro`, served by this box's
+  `kokoro-tts` container (specs/kokoro-tts.md), selected in the Assist
+  pipeline on 2026-12-20 and confirmed natural by the owner on 2026-12-21.
+  It was google_translate before that (2026-11-16) and Piper before it;
+  tuning the Piper add-on does nothing because it is out of the loop.
+  Changing the satellite voice is now an edit on this box, not on the HA
+  box — no SSH or Supervisor access needed for TTS (add-on options such as
+  the STT engine still do).
