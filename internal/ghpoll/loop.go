@@ -154,9 +154,13 @@ func (l *Loop) PollOnce(ctx context.Context) (Result, error) {
 	return res, nil
 }
 
-// Run polls every Interval until ctx is done, sleeping through a rate-limit
-// refusal rather than burning the budget on retries.
+// Run polls every Interval until ctx is done. The first poll runs immediately:
+// a service that waited a whole interval before looking would report an
+// unseeded, empty state for a minute after every restart, and would miss
+// anything that changed while it was down. A rate-limit refusal sleeps until
+// the budget is back rather than burning it on retries.
 func (l *Loop) Run(ctx context.Context) error {
+	l.poll(ctx)
 	t := time.NewTicker(l.interval())
 	defer t.Stop()
 	for {
@@ -164,25 +168,29 @@ func (l *Loop) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
+			l.poll(ctx)
 		}
-		pollCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		_, err := l.PollOnce(pollCtx)
-		cancel()
-		var rl RateLimited
-		switch {
-		case err == nil:
-		case errors.As(err, &rl):
-			wait := time.Until(rl.Reset)
-			if l.MaxRateLimitWait > 0 && wait > l.MaxRateLimitWait {
-				wait = l.MaxRateLimitWait
-			}
-			l.Log.Warn("rate limited", "wait", wait.String(), "err", err)
-			if sleep(ctx, wait) {
-				return nil
-			}
-		default:
-			l.Log.Error("poll failed", "err", err, "consecutive_errors", l.State.ConsecutiveErrors)
+	}
+}
+
+// poll is one tick: poll, and on a rate-limit refusal wait it out (capped, so
+// a long outage does not stall the loop past its own interval for long).
+func (l *Loop) poll(ctx context.Context) {
+	pollCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	_, err := l.PollOnce(pollCtx)
+	var rl RateLimited
+	switch {
+	case err == nil:
+	case errors.As(err, &rl):
+		wait := time.Until(rl.Reset)
+		if l.MaxRateLimitWait > 0 && wait > l.MaxRateLimitWait {
+			wait = l.MaxRateLimitWait
 		}
+		l.Log.Warn("rate limited", "wait", wait.String(), "err", err)
+		sleep(ctx, wait)
+	default:
+		l.Log.Error("poll failed", "err", err, "consecutive_errors", l.State.ConsecutiveErrors)
 	}
 }
 

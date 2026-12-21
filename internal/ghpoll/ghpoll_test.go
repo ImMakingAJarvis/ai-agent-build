@@ -591,3 +591,24 @@ func TestMigrateCapsTheReplay(t *testing.T) {
 		t.Fatalf("replay is not capped: %d", len(res.Replayed))
 	}
 }
+
+func TestRunPollsBeforeTheFirstTick(t *testing.T) {
+	src := &fakeSrc{pages: [][]PR{{pr(31, "open", "s", t0)}, {}}}
+	l := newLoop(NewState("o/r"), src, &fakePub{})
+	// An hour-long interval: if Run waited for a tick, nothing would happen.
+	l.Interval = time.Hour
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { l.Run(ctx); close(done) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for src.calls < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if src.calls < 1 {
+		t.Fatal("Run did not poll before the first tick — a restart would look empty for a minute")
+	}
+}
