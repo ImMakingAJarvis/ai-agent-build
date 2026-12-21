@@ -113,13 +113,30 @@ func TestParseSwapLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The last swap *event* is the IN; the OUT-complete/IN-complete lines are
-	// not events and must be skipped.
-	want := "2026-11-07 18:04 IN: photo window drained (queue watcher)"
+	// not events and must be skipped. The stamp carries no offset (that is how
+	// scripts/jarvis-swap writes it), so it is labelled host-local.
+	want := "2026-11-07 18:04 IN: photo window drained (queue watcher) (host-local time, not UTC)"
 	if got := parseSwapLog(path); got != want {
 		t.Errorf("parseSwapLog = %q, want %q", got, want)
 	}
 	if got := parseSwapLog(filepath.Join(dir, "missing.log")); got != "" {
 		t.Errorf("parseSwapLog(missing) = %q, want empty", got)
+	}
+}
+
+// A writer that stamps its own zone (imp-20261212-7aa5cb) needs no
+// host-local label: the stamp already says when it means.
+func TestParseSwapLogZonedStampNotLabelled(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "swap.log")
+	log := `2026-12-21T10:34:57-08:00 [jarvis-swap] === swap IN (reason=drained (all capability queues empty)) ===
+`
+	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := "2026-12-21T10:34 IN: drained (all capability queues empty)"
+	if got := parseSwapLog(path); got != want {
+		t.Errorf("parseSwapLog = %q, want %q (no host-local label on a zoned stamp)", got, want)
 	}
 }
 

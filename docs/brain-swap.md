@@ -194,6 +194,17 @@ are parked across the window, so the bracket carries them:
 - **The brain is down with NO maintenance window**: that is the
   2026-11-04 failure mode, not a swap. `jarvis-swap out` refuses to
   touch it and leaves it to the watchdog.
+- **"The journal has no entry for that restart" usually means the
+  journal is in local time, not that the stop bypassed the window.**
+  `swap.log` stamps `date '+%F %T'` — host-local (PST), no offset — while
+  docker, the job store and `resourced.log` (RFC3339 `-08:00`) are UTC.
+  Searching `swap.log` for `17:30–19:30Z` around a `18:35:00Z` container
+  start returns nothing and looks like an unattributed stop; the same
+  restart is at `10:34:57` in the log and is attributed to a closed
+  `image.generate` window (2026-12-21). Read `resourced.log` for the
+  actor, or add the offset, before calling anything a bypass. The machine
+  panel labels the parsed stamp "(host-local time, not UTC)" for this
+  reason; writer-side fix is proposal imp-20261212-7aa5cb.
 
 ## Invariants
 
