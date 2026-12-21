@@ -36,6 +36,8 @@ depends_on:
     why: "!restart/!fixnow signal files; liveness check via pgrep"
   - to: postgres
     why: "persists conversation logs and DM state to the shared Postgres DB"
+  - to: resourced
+    why: "presence lease (kind=chat) naming the bot on the Machines page; fail-open when down"
 ---
 
 ## Purpose
@@ -90,6 +92,14 @@ through the primary bot (nathan's, else the first running).
 - Publishes `image.describe` capability requests on `cap.image.describe`
   and waits for the Result on RabbitMQ's direct reply queue
   (`internal/hermes.CallCapability`, 90 s budget per DM).
+- **Presence lease on resourced** (plan machines-view, card mv-6): one
+  long-lived gpu lease taken at start (`cmd/jarvis-chat/lease.go`, holder
+  `jarvis-chat`, 0 MB — chat runs on the engine's reserved chat slot, not
+  a build slot), carrying `kind: "chat"` and `link` only when
+  `JARVIS_CHAT_LINK` names a home for the bot (omitempty — no URL known,
+  no key). Re-checked every 60 s (a resourced restart re-registers the
+  bot; a lease a killed container left behind is adopted), released on
+  SIGTERM; resourced down or denying runs the bot without a lease.
 - Logs every conversation to `notes/conversations/discord-<date>.md`.
 - **Inline web lookup** (job chat-1796889014-fec6): when a DM asks for news
   or anything current — `looksLikeLookup` in `cmd/jarvis-chat/lookup.go` —

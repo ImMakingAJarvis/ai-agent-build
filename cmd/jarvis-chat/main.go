@@ -221,6 +221,13 @@ func main() {
 
 	go watchQuestions(watchCtx, hub.forOwner)
 
+	// Presence lease on resourced (plan machines-view, card mv-6): one
+	// long-lived lease naming the bot on the Machines page — kind "chat",
+	// link when JARVIS_CHAT_LINK is set. Fail-open: resourced down or
+	// denying means the bot runs without a lease (cmd/jarvis-chat/lease.go).
+	leaseKeeper := newChatLeaseKeeper()
+	leaseKeeper.start()
+
 	log.Printf("jarvis-chat: %d bot(s) listening for messages", hub.count())
 
 	sig := make(chan os.Signal, 1)
@@ -233,6 +240,7 @@ func main() {
 
 	// Cleanup.
 	cancelWatch()
+	leaseKeeper.stop()
 	hub.stop()
 }
 
