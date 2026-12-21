@@ -10,6 +10,11 @@ Usage:
   python3 run_exercises.py --base-url http://127.0.0.1:11436/v1 \
       --out results.json [--model NAME] [--max-tokens 2048] [--temp 0.2]
 
+Authenticated endpoints (the Strata brain on :11434, a bench container on
+:11437) need a bearer token: --api-key KEY, or the JARVIS_API_KEY env var.
+Without one every request comes back 401 and the battery scores 0/5 for a
+reason that has nothing to do with the model.
+
 Exit code 0 = battery completed (some exercises may have failed),
 1 = the endpoint was unreachable or no exercises could be run.
 """
@@ -32,17 +37,27 @@ EXERCISES = os.path.join(HERE, "exercises")
 FENCE = re.compile(r"```(?:python)?\s*\n(.*?)```", re.DOTALL)
 
 
-def http_json(url, payload=None, timeout=600):
+CHECKS = re.compile(r"PASS (\d+) checks")
+
+
+def http_json(url, payload=None, timeout=600, api_key=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    req = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json"}
-    )
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
+    req = urllib.request.Request(url, data=data, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode())
 
 
-def pick_model(base_url):
-    models = http_json(base_url.rstrip("/") + "/models", timeout=30)
+def pick_model(base_url, api_key=None):
+    # An engine that does not serve /models is not an error: fall back so a
+    # --model or the engine's default still gets used.
+    try:
+        models = http_json(base_url.rstrip("/") + "/models", timeout=30,
+                           api_key=api_key)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return "default"
     data = models.get("data", [])
     return data[0]["id"] if data else "default"
 
@@ -54,7 +69,8 @@ def extract_code(content):
     return content or ""
 
 
-def run_exercise(ex_dir, base_url, model, max_tokens, temp, gen_timeout):
+def run_exercise(ex_dir, base_url, model, max_tokens, temp, gen_timeout,
+                 api_key=None):
     name = os.path.basename(ex_dir)
     with open(os.path.join(ex_dir, "task.md")) as f:
         task = f.read()
@@ -71,12 +87,12 @@ def run_exercise(ex_dir, base_url, model, max_tokens, temp, gen_timeout):
         "max_tokens": max_tokens,
         "stream": False,
     }
-    rec = {"name": name, "passed": False, "error": None,
+    rec = {"name": name, "passed": False, "error": None, "checks": None,
            "gen_seconds": None, "gen_tokens": None, "tests_tail": None}
     try:
         t0 = time.time()
         out = http_json(base_url.rstrip("/") + "/chat/completions", payload,
-                        timeout=gen_timeout)
+                        timeout=gen_timeout, api_key=api_key)
         rec["gen_seconds"] = round(time.time() - t0, 1)
         content = out["choices"][0]["message"]["content"]
         if out.get("usage", {}).get("completion_tokens") is not None:
@@ -96,6 +112,9 @@ def run_exercise(ex_dir, base_url, model, max_tokens, temp, gen_timeout):
                 capture_output=True, text=True, timeout=120,
             )
             rec["passed"] = p.returncode == 0
+            m = CHECKS.search(p.stdout or "")
+            if m:
+                rec["checks"] = int(m.group(1))
             tail = (p.stdout + p.stderr).strip().splitlines()
             rec["tests_tail"] = tail[-3:] if tail else None
             if not rec["passed"]:
@@ -117,9 +136,12 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=2048)
     ap.add_argument("--temp", type=float, default=0.2)
     ap.add_argument("--gen-timeout", type=int, default=600)
+    ap.add_argument("--api-key", default=os.environ.get("JARVIS_API_KEY"),
+                    help="bearer token for an authenticated endpoint "
+                         "(env: JARVIS_API_KEY)")
     args = ap.parse_args()
 
-    model = args.model or pick_model(args.base_url)
+    model = args.model or pick_model(args.base_url, args.api_key)
     results = []
     for d in sorted(os.listdir(EXERCISES)):
         ex_dir = os.path.join(EXERCISES, d)
@@ -127,23 +149,26 @@ def main():
             continue
         print(f"== {d} ==", flush=True)
         rec = run_exercise(ex_dir, args.base_url, model, args.max_tokens,
-                           args.temp, args.gen_timeout)
-        print(f"   passed={rec['passed']} gen={rec['gen_seconds']}s "
-              f"err={rec['error']}", flush=True)
+                           args.temp, args.gen_timeout, args.api_key)
+        print(f"   passed={rec['passed']} checks={rec['checks']} "
+              f"gen={rec['gen_seconds']}s err={rec['error']}", flush=True)
         results.append(rec)
 
     passed = sum(1 for r in results if r["passed"])
+    checks = sum(r["checks"] or 0 for r in results)
     doc = {
         "base_url": args.base_url,
         "model": model,
         "ts": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
         "pass_count": passed,
         "total": len(results),
+        "checks_passed": checks,
         "exercises": results,
     }
     with open(args.out, "w") as f:
         json.dump(doc, f, indent=2)
-    print(f"PASS {passed}/{len(results)} -> {args.out}")
+    print(f"PASS {passed}/{len(results)} exercises, {checks} checks "
+          f"-> {args.out}")
     if not results:
         return 1
     return 0

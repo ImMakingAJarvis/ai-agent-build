@@ -44,6 +44,21 @@ python3 run_exercises.py --base-url http://127.0.0.1:11436/v1 \
     --out results.json [--max-tokens 2048] [--temp 0.2]
 ```
 
+Authenticated endpoints — the Strata brain on :11434 and a bench container on
+:11437 — need a bearer token: `--api-key KEY` or the `JARVIS_API_KEY` env var.
+Without one every exercise answers 401 and the battery reads 0/5 for a reason
+that has nothing to do with the model; the per-exercise `error` now says so.
+`scripts/bench-nano-4090.sh` runs this battery against the model under test
+and against the brain, so both are scored on the same tasks.
+
+The battery is covered by `test_run_exercises.py`, which grades it against a
+stub endpoint (references → 86/86, broken → 0/86, missing key → 401) and needs
+no GPU:
+
+```bash
+python3 bench/coding/test_run_exercises.py
+```
+
 ## Standard 3-run prompt sweep
 
 Same method as the VRAM sweeps: `docs/benchmarks/moe-sweep-prompt.txt`

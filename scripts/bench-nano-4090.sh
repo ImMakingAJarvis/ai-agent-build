@@ -36,6 +36,15 @@ CTX=32768                       # one context for both plain and DMTP-5 runs
 # real prompt_tokens, so any drift is visible in the summary.
 REPS_8K=32
 REPS_32K=127
+# The scored coding battery (5 exercises, 86 checks) — bench/coding, run
+# against whichever endpoint is under test so Nano and the brain are scored
+# on the same tasks.
+BATTERY=bench/coding/run_exercises.py
+BATTERY_CHECKS=86
+
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)
+[ -n "$REPO_ROOT" ] || { echo "must run inside the ai-agent-build checkout" >&2; exit 2; }
+cd "$REPO_ROOT"
 
 mkdir -p "$RESULTS"
 SUMMARY="$RESULTS/summary.md"
@@ -146,13 +155,19 @@ spot_check() { # spot_check <label> <url> <key> — judged on: does the diff app
   local label=$1 url=$2 key=$3
   local before
   before=$(git show "$SPOT_COMMIT~1:$SPOT_FILE")
+  # The prompt inputs belong to this call: a label other than nano-dmtp5 has
+  # no pre-created files, and reading a missing one aborts the window round.
+  printf '%s\n' "$before" > "$RESULTS/spot-$label.before"
+  git log -1 --format=%B "$SPOT_COMMIT" | head -10 > "$RESULTS/spot-$label.intent"
   note ""
   note "### coding spot-check on $label — $SPOT_FILE @ $SPOT_COMMIT~1"
-  python3 - "$url" "$key" "$SPOT_FILE" <<PY > "$RESULTS/spot-$label.raw"
+  python3 - "$url" "$key" "$SPOT_FILE" \
+      "$RESULTS/spot-$label.before" "$RESULTS/spot-$label.intent" \
+      <<'PY' > "$RESULTS/spot-$label.raw"
 import sys, json, urllib.request
-url, key, path = sys.argv[1], sys.argv[2], sys.argv[3]
-before = open("$RESULTS/spot-$label.before").read()
-intent = open("$RESULTS/spot-$label.intent").read()
+url, key, path, before_path, intent_path = sys.argv[1:6]
+before = open(before_path).read()
+intent = open(intent_path).read()
 prompt = ("You are a coding assistant. Reply with ONLY a unified git diff, "
           "no prose and no code fences. Use these exact paths:\n"
           f"--- a/{path}\n+++ b/{path}\n\n"
@@ -177,6 +192,35 @@ PY
   fi
 }
 
+coding_battery() { # coding_battery <label> <url> <key> — scored, not a spot-check
+  local label=$1 url=$2 key=$3
+  note ""
+  note "### coding battery on $label — bench/coding, $BATTERY_CHECKS checks"
+  # The battery needs the bearer token: both Strata endpoints answer 401
+  # without one, which would score 0/N for an auth failure, not a coding one.
+  JARVIS_API_KEY="$key" timeout 5400 \
+    python3 "$BATTERY" --base-url "$url" \
+      --out "$RESULTS/coding-$label.json" \
+      > "$RESULTS/coding-$label.txt" 2>&1 \
+    || log "battery runner exited non-zero on $label (see $RESULTS/coding-$label.txt)"
+  [ -f "$RESULTS/coding-$label.json" ] || { note "- no results"; return 0; }
+  python3 - "$RESULTS/coding-$label.json" "$BATTERY_CHECKS" <<'PY' | tee -a "$SUMMARY"
+import json, sys
+path, total = sys.argv[1], int(sys.argv[2])
+try:
+    d = json.load(open(path))
+except Exception as e:
+    print(f"- coding battery: unreadable results ({e})")
+    raise SystemExit(0)
+print(f"- coding battery: **{d['pass_count']}/{d['total']} exercises, "
+      f"{d.get('checks_passed', 0)}/{total} checks** (model {d.get('model')})")
+for ex in d["exercises"]:
+    mark = "pass" if ex["passed"] else "FAIL"
+    detail = f" ({ex['error']})" if ex.get("error") else ""
+    print(f"  - {ex['name']}: {mark}{detail}")
+PY
+}
+
 phase_nano() {
   if brain_up; then
     log "ERROR: the brain is UP on $BRAIN_URL — this bench needs the 4090 free."
@@ -193,6 +237,7 @@ phase_nano() {
   git show "$SPOT_COMMIT~1:$SPOT_FILE" > "$RESULTS/spot-nano-dmtp5.before"
   git log -1 --format=%B "$SPOT_COMMIT" | head -10 > "$RESULTS/spot-nano-dmtp5.intent"
   spot_check nano-dmtp5 "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
+  coding_battery nano-dmtp5 "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   log "nano phase done — $SUMMARY"
 }
@@ -206,6 +251,8 @@ phase_brain() {
     tee "$RESULTS/bench-brain.txt" | \
     grep -iE "tok/s|prompt|decode|chat|4K|median" | tail -30 || true
   note "brain report: $RESULTS/bench-brain.txt"
+  # Same battery, same tasks as the Nano run — the comparison the job asks for.
+  coding_battery brain "$BRAIN_URL" "$bkey"
 }
 
 wait_brain() {
@@ -223,6 +270,11 @@ case "${1:-all}" in
   nano)  phase_nano ;;
   brain) phase_brain ;;
   all)   phase_nano; wait_brain; phase_brain ;;
-  *)     echo "usage: $0 [nano|brain|all]" >&2; exit 2 ;;
+  # Score any endpoint without a container — used to check the battery path
+  # before the window opens (BATTERY_URL, optional BATTERY_KEY).
+  battery)
+    : "${BATTERY_URL:?set BATTERY_URL to an OpenAI-compatible /v1 endpoint}"
+    coding_battery "${BATTERY_LABEL:-adhoc}" "$BATTERY_URL" "${BATTERY_KEY:-}" ;;
+  *)     echo "usage: $0 [nano|brain|all|battery]" >&2; exit 2 ;;
 esac
 log "done — summary: $SUMMARY"
