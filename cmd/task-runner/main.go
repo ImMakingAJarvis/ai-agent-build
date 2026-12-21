@@ -241,6 +241,21 @@ func run(log *slog.Logger) error {
 			emitEvent(queue.JobEventWith(msg, "run_task", "failed", map[string]any{"error": err.Error()}))
 			return nil
 		}
+		// The fix-class gate (internal/taskrunner/fixgate.go): a Plane
+		// run_task is background class — ready fix jobs the local driver
+		// can run always start first. The entry settles skipped through
+		// the yield/wait path (the card stays Ready, the bridge's catch-up
+		// re-triggers), never running, so a Plane job cannot hold the
+		// running slot behind a fix backlog. Chat preemption is untouched.
+		if fixes := taskrunner.ReadyLocalFixes(store, time.Now()); len(fixes) > 0 {
+			summary := fmt.Sprintf("deferred behind %d ready fix job(s): fix outranks Plane run_task", len(fixes))
+			log.Info("run_task deferred behind fix backlog", "job", msg.ID,
+				"fixes", len(fixes), "first", fixes[0].ID)
+			settle(msg, agentjob.State{Status: agentjob.Skipped, Summary: summary, FinishedAt: now()})
+			emitEvent(queue.JobEventWith(msg, "run_task", "progress",
+				map[string]any{"waiting": "fix backlog", "fixes": len(fixes)}))
+			return nil
+		}
 		log.Info("run_task picked up", "job", msg.ID, "item", job.Item.ID,
 			"name", job.Item.Name, "model", job.ModelID())
 		settle(msg, agentjob.State{Status: agentjob.Running, PID: os.Getpid(), StartedAt: now()})
