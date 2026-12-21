@@ -136,38 +136,41 @@ Question (job `chat-1796889518-8a45`): the ELR tasks reference vLLM — is vLLM 
 - **Verified live 2026-12-10** (host → `127.0.0.1:11434`): Strata's `/health` answers keyless 200 JSON (`"service": "strata"`); `/v1/models` returns the OpenAI list shape; `/v1/chat/completions` streams OpenAI SSE chunks, including `reasoning_content` deltas that OpenAI clients ignore. As far as an OpenAI-compatible client is concerned, Strata is a drop-in vLLM stand-in.
 - **Getting both**: no vLLM deployment is needed. Pointing ELR's OpenAI-compatible backend at Strata *is* "both" — the loop runs on the Strata brain through the same client that would talk to vLLM. Follow-up job queued: `chat-1796892082-elrst` (auth header + `vllm_api_key_file` config + loopd wiring of `vllm_url`, on `epics/ELR-1`). vLLM stays available in principle for non-MoE experiments on other hardware; the iGPU helper and voice engine remain on llama.cpp as carved out above.
 
-## DeepSeek-V4.1-Flash-1214 as a local planner (2026-12-21) — does not fit
+## DeepSeek-V4.1-Flash as a local planner (2026-12-21) — yes, on Xolotl
 
-Question (job `chat-1797849265-0e36`): Nathan pulled DeepSeek-V4.1-Flash-1214
-and wants it running as the planner.
+Question (job `chat-1797849265-0e36`): Nathan wants DeepSeek running as the
+planner. The first answer this round ("it cannot fit") was **wrong** and is
+corrected here; the owner's answer is what made the difference.
 
-- **What landed** (owner, 2026-12-16): `/mnt/data2t/deepseek-v4.1-flash-1214-ud-q2_k_xl/`,
-  7 GGUF shards, **312 GiB**, `DONE` marker present. Metadata read from shard
-  00001: `general.architecture deepseek41`, `general.size_label **748B-A16B**`,
-  `block_count 40`, `expert_count 384`, `expert_used_count 6`,
-  `context_length 1048576` (YaRN ×16 over a 65536 base).
-- **What the box has**: 122 GiB RAM (56 GiB available at the check, 7 GiB swap
-  already full) and 24 GB VRAM of which the Strata brain holds 23.1 GB.
-- **Why no runtime can host it**: every serving path here keeps the weights
-  resident — Strata and llama.cpp mmap them (a miss is an NVMe page-in per
-  token), and FreeToken's `--moe-strategy offload|hybrid|cpu` packs experts
-  into banks pinned in *host* RAM (`/home/agent/freetoken/docs/cli.md`).
-  Nothing on this chassis pages 312 GiB of experts from disk at decode speed:
-  16B active params ≈ several GiB of expert weights per token, so even a
-  perfect NVMe stream caps near ~1 tok/s and the page-in thrash would evict
-  everything else's cache.
-- **Headroom does not rescue a smaller quant**: 748B at the smallest quants
-  still lands over the line — the IQ2_XXS variant that was scripted the same
-  day (`/mnt/data2t/v41-xolotl/download-iq2xxs.py`, "~138 GB") is above 122
-  GiB by itself and never completed (no `model-iq2xxs` directory). The
-  2026-11-20 MoE scout already filed this family as out of scope
-  (`notes/ideas/moe-scout.md`).
-- **What can be the planner instead**: the brain (`qwen4-35b-a3b`, the live
-  `default_planner`), or `qwen3.8-flash-next` — 93 GiB of UD-IQ4_XS already in
-  `/home/agent/models/`, registered in `config/models.yaml` with
-  `roles: [planner]` and `enabled: false`. Arming it is a FreeToken `ft serve`
-  on :11436 and, per `docs/freetoken-runner.md`, must not run while the brain
-  holds the card — it needs the same swap window photo work uses.
+- **The wrong turn**: judged against the brain's runtimes it does not fit —
+  312 GiB of UD-Q2_K_XL weights against 122 GiB RAM, and Strata, llama.cpp
+  and FreeToken all keep experts resident (FreeToken pins them in host RAM).
+  That is true of *those* engines and says nothing about the model.
+- **The runtime that does**: **Xolotl** (the Indras-Mirror Strata fork,
+  `/mnt/data2t/v41-xolotl/xolotl-src`, engine `strata-dsv41` 0.1.59,
+  `engine-dsv41/0.1.59-linux-x86_64-cuda-cuda13`, archs 86/89/120, min driver
+  580.65 — this box runs it: driver 595.112.07, sm_89). It spreads the routed
+  experts across graphics memory, pinned host RAM and the NVMe drive, and
+  reads the 111 GB Engram n-gram table straight off the SSD a few rows per
+  token (`xolotl-src/docs/DEEPSEEK41.md`).
+- **This box, by its own fit check** (`./setup.sh --family deepseek41 --model
+  IST-DAS-2.00bpw --check`, 2026-12-21): the IST-DASLab
+  `DeepSeek-V4.1-Flash-1017-GSQ-RCO` **IQ2_XXS / 2.00 bpw** set — 138 GB model
+  + 111 GB Engram + 8 GB DSpark drafter = 257 GB — "fits (2,338 of 15,360
+  experts in graphics memory, the rest on the CPU)"; 123 GB of RAM caches all
+  112 GB of the CPU side's experts. Reference point in the same doc: a user's
+  RTX 4090 + 128 GB RAM ran the 2.00 set at 40.2 tok/s decode, 141 tok/s at
+  1.2K and 615 tok/s at 4.6K prompts.
+- **What is not true yet**: nothing is installed or serving. As of this round
+  the model is a stalled 32 GB partial shard; the download was restarted
+  (resumable, SHA-256 checked, ~145 MB/s) and the pack (`pack_gguf.py` with
+  the Engram, the drafter and `data/dsv41/profile-2.00.bin` as
+  `expert-profile.bin`) plus the smoke test are still ahead.
+- **Two constraints for the serving round**: the brain holds 23.1 of 24 GB, so
+  the engine gets its expert cache only in a **swap window** (same bracket
+  photo work uses), and Xolotl's default port is 8080 — the dashboard's. Pick
+  another (11437 is free; 11434-11436 are the brain, the iGPU helper and
+  FreeToken).
 
 ## Notes
 
