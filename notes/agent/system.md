@@ -1251,3 +1251,130 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-21T04:57Z HA Voice satellite (09897c) speaks via tts.kokoro since 2026-12-20 (kokoro-wyoming container jarvis-kokoro-tts :10210 on this box, CPU, no speed knob); Piper no longer in the satellite loop. Kokoro reads 'One, two, three, four, five.' in 1.67s vs google_translate 4.42s (2.65x fast); owner verdict pending (q-80db0646).
+
+- 2026-12-21T05:07Z postgres18 verify (2026-12-20): jarvis-postgres 18.7 healthy, fresh 12-15 init (no upgrade-from-older path), nightly backups ok, restore drill PASS 12-14 documented in PR #692; only defect found = compose healthcheck pg_isready -U postgres runs as root and FATAL-logs every 10s (proposal imp-20261221-9d990f)
+
+
+
+
+
+
+
+- 2026-12-21T05:59Z plane-bridge catch-up (5m) republishes a schedule event per Ready sub-item, so a card that cannot run (e.g. deferred behind a fix backlog) accumulates one jobs.cpu message per pass until consumed; the 2026-12-20 gate deploy drained days of duplicates (~2141 messages, 9 min) — queue empty after
+
+
+- 2026-12-21T06:15Z [improve-review-on-brain-driver-verify] loopd review routing verified 2026-12-21: config/runtime.yaml review_model:"" (#728) sends every loop-driver review child to the primary Strata brain — reviewBackend() returns the review pair only when review_model names an engine, and with no device: fields in models.yaml backendFor() always returns primary, so even a stale want_model:igpu cannot reach igpu. Setting review_model:igpu moves reviews to the iGPU helper with a per-tick health fallback to the brain.
+
+
+
+
+- 2026-12-21T06:44Z iGPU helper: model file is named by engine-igpu compose -m (qwen3.5-4b.gguf); /opt/jarvis-igpu/models/jarvis-igpu.gguf is a legacy alias the engine does not load. Brief /opt/jarvis-helper/context.md is read per question - redeploying needs no restart.
+
+
+
+- 2026-12-21T07:18Z no-cloud flag ($JARVIS_CONF/no-cloud) + AGENT_LANES=split strands cloud-driver ready jobs: agent-cloud idles on the flag, agent-run's local lane excludes cloud drivers at the picker, so opus/sonnet jobs never run while it is set (six sat ready 12-13→12-20). Queue plan + Workers panel now mark them; resolve via proposal imp-20261221-a02597 (requeue to local vs clear flag — Nathan's call).
+
+
+
+- 2026-12-21T07:22Z HA voice satellite speaks via tts.kokoro (this box's jarvis-kokoro-tts, :10210, compose service kokoro-tts) since 2026-12-20; Piper out of the loop. Changing the satellite voice is now an edit on the agent box, no HA Supervisor access needed. Kokoro has no tempo knob (bare compose, no CLI args/env).
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-21T08:44Z Two containers run with no compose project label and no owner in the repo: jarvis-home-agent (Nathan's hermes gateway, launched by /home/nathan/jarvis-home-agent/run.sh, 111.1.2.27:8642, image :latest) and jarvis-whisper-test (wyoming-whisper 3.13.0, 0.0.0.0:10300, still serving real audio as of 2026-12-20, client unidentified). Neither is in compose, neither has a spec, deploy-apply never touches them. Proposal imp-20261221-80ba65 pending.
+
+
+- 2026-12-21T08:58Z postgres: the job store runs in files mode (no ~/.local/share/jarvis/settings/jobs_backend.json, no JARVIS_JOBS_BACKEND); jarvis-jobs db status confirms backend=files, schema 2 of 2. The jarvis db holds 0 jobs but 106 job_events / 27 job_outbox / 1 worker (lane 'pgqtest') / 2 store_settings — all from a single 2026-12-15->16 pgqtest experiment; zero client connections since.
+- 2026-12-21T08:58Z postgres GOTCHA: the live jarvis db records schema_migrations version 2 as 'schema_migrations_grants', a name in no repo revision and not on origin/main. internal/jobdb/migrate.go skips by version NUMBER only, so the repo's 0002_transcript_ref.sql can never apply — jobs.transcript_ref is absent while 'jarvis-jobs db status' still reports 'schema 2 of 2'. Renumber before any db-mode flip (proposal imp-20261221-b1308f).
+- 2026-12-21T08:58Z postgres GOTCHA: psql via 'docker exec -u postgres jarvis-postgres psql' defaults to the postgres database, which holds a stale duplicate jobdb schema (8 tables, version 1, 0 rows) from a first bring-up run without -d jarvis. Always pass -d jarvis; an unqualified query silently inspects the wrong database.
+
+- 2026-12-21T08:59Z jarvis-stack-status is installed by scripts/install_agent_run.sh as of PR #776; /usr/local/bin copy had drifted (missing agent-cloud) because it had no installer
+
+
+- 2026-12-21T09:30Z Round briefs live in ~/.config/jarvis/stage3-{local,igpu,sonnet,opus}.txt, written by bootstrap.sh; check them with scripts/check-agent-loop-md.sh --installed (facts come from specs/engine.md)
+
+
+
+
+- 2026-12-21T10:02Z Plane writers are disjoint: plane-sync writes only items it mirrors (all in AAB), plane-bridge outbox only agent-named refs; no collision as of 2026-12-21
+
+
+
+- 2026-12-21T10:12Z Context-guard state is one global file (~/.local/state/jarvis/context-window.json, last writer wins); the round prompt's 'Context window (last check)' line therefore names the previous round's job — proposal imp-20261221-836e41.
+
+
+- 2026-12-21T10:37Z DeepSeek-V4.1-Flash-1214 (owner pull 2026-12-16, /mnt/data2t/deepseek-v4.1-flash-1214-ud-q2_k_xl) = 748B-A16B, 384 experts/6 used, 1M ctx YaRN, 312 GiB UD-Q2_K_XL over 7 shards — cannot run on this box (122 GiB RAM, brain holds 23.1/24 GB VRAM, no disk-paged expert runtime); the IQ2_XXS sibling download (~138 GB) never completed
+- 2026-12-21T10:42Z jarvis-rabbitmq live container (created 2026-12-16) has no healthcheck, so loopd's depends_on condition: service_healthy is unsatisfiable — 'docker compose up -d loopd' fails; recreate rabbitmq to land the healthcheck (imp-20261221-2832a5)
+
+
+- 2026-12-21T10:58Z rabbitmq delivery hold (PR #720) verified live 2026-12-21: consumer_timeout=14400000 (4h) in force on jarvis-rabbitmq, no rabbitmq policies/queue args involved; task-runner holds run_task deliveries unacked up to 3x45min (manual ack); held messages visible only in the loopback management UI (:15672), not the dashboard (ready-only depths) — visibility proposal imp-20261221-9d96c4
+
+
+
+
+- 2026-12-21T11:23Z No engine on the box can load Mistral 5 Nano yet: Strata 0.2.29 KNOWN_ARCHS lacks nemochonk (packs need 0.2.35+, release v0.2.36 2026-12-20); host llama-server 7170cad4d (2026-10-22) and iGPU 8c0ed85 predate src/models/nemochonk.cpp, which llama.cpp v1.2.0 has
+
+- 2026-12-21T11:38Z byDepRestart bookkeeping is per target index now: one spec can own several compose targets (-cpu/-gpu variants); cycle stalls force-take the min-left target instead of dumping alphabetical
+
+- 2026-12-21T11:55Z loopd /metrics on 127.0.0.1:9110 is unauthenticated: loopd_ops_running, loopd_ready_jobs, loopd_claim_attempts_total — use for lane verification
+
+
+
+
+
+- 2026-12-21T12:23Z igpu-bench.sh: -ngl 0 alone is not CPU-only on llama.cpp 1.1.1-dev — the Vulkan backend reserves compute buffers on every visible device, so with the brain holding the 4090 the run dies ErrorOutOfDeviceMemory and prints no rows with exit 0; use GGML_VK_VISIBLE_DEVICES= (empty). GGML_VK_VISIBLE_DEVICES=Vulkan1 does NOT select the iGPU (silent CPU fallback); select with -dev Vulkan1. Also -t 16 is 2.5-3x slower than the default 8 threads on this box.
+
+
+- 2026-12-21T12:32Z /opt/jarvis-igpu/models/jarvis-igpu.gguf is a root-owned symlink to qwen2.5-3b.gguf that NOTHING loads — the engine-igpu container runs -m qwen3.5-4b.gguf from compose. Swapping the helper model = edit compose -m (+ chat template + --ctx-size), never replace that file; writing through the symlink overwrites Qwen2.5-3B. Source of truth: specs/engine-igpu.md; enforced by specs/helper_model_drift_test.go.
+
+- 2026-12-21T12:44Z Strata (brain engine, through 0.2.36 built 2026-12-20) does NOT support nemotron_h_moe (Nemotron-Labs-Cascade-3 / Mamba2+MoE); FreeToken 0.2.1 neither. Only llama.cpp >= 59b7165 runs it; the box's Vulkan build 8c0ed85 (/opt/jarvis-igpu/bin) is validated with Cascade-3-30B Q4_0-experts-Q8_0 GGUF.
+- 2026-12-21T12:46Z dashboard serves every response uncompressed — no gzip/Content-Encoding anywhere in internal/ or cmd/; /improvements is 602 KB, gzip -9 gives 147 KB (proposal imp-20261221-ca35b7)
+
+- 2026-12-21T12:49Z docker data root is /mnt/data2t/docker (containerd snapshotter), 1.8TB/1.1TB free - not on /; notes/ideas/disk-budget.md is stale on this
+
+
+
+
+
+- 2026-12-21T13:31Z parked pile (2026-12-21): 129 of 256 parked jobs carry no park reason — the park path writes none; /parked page now shows the breakdown
+
+
+
+- 2026-12-21T14:01Z Jellyfin admin API rejects the creds in ~/.config/jarvis/jellyfin.env (401 on /System/Info, /Library/VirtualFolders, /Items; /Users/Authenticate 401 too) as of 2026-12-21 — only keyless /System/Info/Public and /web/ work. Re-issue before any rescan.
+
+
+- 2026-12-21T14:14Z task-runner blocked-card loop: runner's blockCard succeeds (no state-move errors) but the card is re-published ~3s later; internal/bridge/bridge.go:684 gates only the catch-up path on state=='Ready', the webhook path is ungated. reportBlocked (cmd/task-runner/main.go:287) leaves the job entry unsettled, which re-arms the card when the errq fix resolves. Local kanban store has no Blocked state — blocking is Plane-only.
+
+
+
+- 2026-12-21T14:43Z Dashboard nav has no /metrics link (verified 2026-12-21): the only Metrics link is {{metricsURL}} -> http://111.1.2.27:3000/d/home-ai-dashboard (nav.html:46, dashboard.go:352, JARVIS_GRAFANA_URL override); Grafana is published on 0.0.0.0:3000 and Prometheus on 0.0.0.0:9090, both reachable from the LAN and anonymous-read; all 17 homepage nav hrefs return 200. The 2026-12-21 backlog entry metrics-nav-deadlink is void.
+
+
+
+- 2026-12-21T15:02Z docker.service pins /mnt/data2t (hand-written drop-in 2026-12-17) but NOT /mnt/ssd1t - the model disk (brain weights + fstab-bound art/bench/vlm dirs), mounted nofail. Last boot won by 12s of luck. Proposal imp-20261221-aa4ab2.
+
+- 2026-12-21T15:17Z cmd/loopd has no errq/JobEnded wiring - it is a broker dispatcher; the failure hook lives in runnerFor (cmd/jarvis-jobs/main.go). agent-run logs to /home/agent/.local/state/jarvis/agent.log, not the journal.
+
+- 2026-12-21T15:21Z queue dispatch: AGENT_LANES=split + ~/.config/jarvis/no-cloud strands every sonnet/opus job — nextRunnableLane filters on the spec driver, ResolveDriver remaps to local only after a pick, and agent-cloud idles the cloud lane; agent-run then logs 'queue empty' with jobs ready. Diagnose with jarvis-jobs next -lane local / -lane cloud / plain.
+
+
+- 2026-12-21T15:45Z jarvis-jobs list filters by status positionally or via -state; unknown status now exits 2 (was: silent empty list). scripts/jobsdb.py is dead code against the unbuilt pgq-13 -json surface.

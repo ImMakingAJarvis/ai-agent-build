@@ -587,3 +587,102 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-21T07:19Z Owner decision 2026-12-21 (q-467c51a6): drop the GitHub webhook leg — 'we're not opening our system'; port 8103 stays closed, jarvis-repo-refresh.timer (5min) is the permanent refresh path
+
+
+
+
+- 2026-12-21T07:28Z [improve-task-runner-defer-storm] improve round: task-runner fix-gate defer storm inspected — posted proposal imp-20261221-b88cab (bounded defer + log dedup + worker heartbeat); awaiting approval
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-21T10:37Z 2026-12-21 Nathan wants DeepSeek-V4.1-Flash-1214 as the planner (q-060140e3 pending): it does not fit 122 GiB RAM — offered keep-the-brain vs arm qwen3.8-flash-next (93 GiB, pulled, disabled) on :11436 in a swap window; also asked whether to requeue the 6 ready opus plan jobs on the local planner
+- 2026-12-21T10:43Z improve round: PR #732 verified live (image rebuilt post-merge, retry path bounded-tested); gap filed as proposal, not implemented
+
+
+
+
+
+
+- 2026-12-21T11:23Z Nathan asked whether to bring Mistral 5 Nano in for coding; the two decisions parked with him are the Strata 0.2.36 upgrade and opening a manual swap window for the bench
+
+
+
+
+
+
+
+
+
+
+- 2026-12-21T12:44Z Nathan (2026-12-21): benchmark and run Nvidia Cascade 3 30B (Nemotron-Labs-Cascade-3-30B-A3B) with a good quant, unsloth if possible — candidate brain; adoption decision after 4090 numbers.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
