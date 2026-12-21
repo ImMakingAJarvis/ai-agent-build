@@ -698,6 +698,13 @@ The login is off, so pages answer without credentials (200):
     # the open health path (what the System map probes)
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/healthz
     curl -s http://111.1.2.27:8080/api/state | grep -o '"rabbitmq_healthy":[a-z]*'
+
+The Machines view's end-to-end acceptance is self-contained — it builds
+resourced + the dashboard, holds three named leases (chat, job, voice) on
+its own instances and asserts the `/api/machines` rows, links and named
+slot cubes (mv-7):
+
+    bash scripts/mv7-live-check.sh
     # the queue plan (pq-3) and the cloud-workers setting
     curl -s http://111.1.2.27:8080/api/queue/plan | head -c 300
     curl -s http://111.1.2.27:8080/api/cloud-workers
