@@ -146,6 +146,13 @@ latency dominates.
    - llama.cpp `master` / `v1.2.0` (2026-12-16) *does* have
      `src/models/nemochonk.cpp`, so the GGUF path opens up with a fresh build;
      our pinned builds predate it.
+   - The upgrade does not have to be a new image. Strata ships the model engine
+     as a package, and `v0.2.36` carries one built for exactly our platform:
+     `strata-nemochonk-0.1.88-linux-x86_64-cuda-cuda13.tar.gz` (557 MB, on the
+     `v0.2.36` release alongside 0.1.87). **Take 0.1.88, not 0.1.87** — the
+     `0.2.36.1` point update exists only to fix `[pp-pool]` expert-slot
+     restoration on reset/stop/prefill-only requests, and it names **Ada** —
+     which is the 4090 — among the affected cards.
 2. **The 4090 is not free.** The brain holds 23.1 of 24.0 GB and is serving
    this round. Running Nano means either the swap window (brain out, second
    Strata container up, brain back) or replacing the brain — an owner decision,
