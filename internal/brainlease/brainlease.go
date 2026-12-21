@@ -78,13 +78,30 @@ type Result struct {
 	Err error
 }
 
-// Acquire asks resourced for one build slot for holder.
-func (c *Client) Acquire(ctx context.Context, holder, capability string) Result {
+// JobLink is the URL a lease request points resourced back at: the job's
+// log page on the queue dashboard (card holder-job-client). An empty job
+// id gives an empty link, which `omitempty` drops from the body.
+func JobLink(jobID string) string {
+	if jobID == "" {
+		return ""
+	}
+	return "/jobs/" + jobID + "/log"
+}
+
+// Acquire asks resourced for one build slot for holder. The request is
+// always kind "job" — this client only ever asks on behalf of a queued
+// job — and carries link JobLink(jobID) when the dispatcher knows the
+// job's id, so resourced's ledger and the dashboard can point back at
+// the round's log. An empty jobID omits link (resourced accepts holders
+// that send neither); neither field changes queueing or grant behaviour.
+func (c *Client) Acquire(ctx context.Context, holder, capability, jobID string) Result {
 	body, err := json.Marshal(resources.Request{
 		Holder:     holder,
 		Capability: capability,
 		Device:     resources.DeviceBrainSlot,
 		Slots:      1,
+		Kind:       "job",
+		Link:       JobLink(jobID),
 	})
 	if err != nil {
 		return Result{Err: err}

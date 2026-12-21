@@ -69,7 +69,10 @@ targets that one round. Every local round takes a build-slot lease from
 `resourced` before it starts (device `brain-slot`; the ledger's pool is
 the runtime.yaml slots minus the chat slot) and releases it when the
 round ends — done, failed, killed, or owner death (the dispatcher
-reclaims a lease whose owner is gone). Strata has no per-request slot
+reclaims a lease whose owner is gone). That request carries `kind:
+"job"` and `link: "/jobs/<id>/log"` (card holder-job-client) so
+resourced's ledger points back at the round's log. Strata has no
+per-request slot
 pin, so the lease caps concurrency rather than pinning a slot; jobs
 tagged `needs-brain` still take the whole brain via the `brain-hold`
 marker and wait for the others to drain.
