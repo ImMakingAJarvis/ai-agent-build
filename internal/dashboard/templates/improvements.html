@@ -160,18 +160,21 @@
 <div class="wrap">
   {{ if gt .Pending 0 }}
   <div class="pile-banner">
-    <strong>{{ .Pending }}</strong> proposal{{ if gt .Pending 1 }}s{{ end }} waiting on a decision{{ if .OldestAge }} &middot; oldest <strong>{{ .OldestAge }}</strong>{{ end }}{{ if .LastDecisionTS }} &middot; last decision <span class="ts" data-ts="{{ .LastDecisionTS }}"></span>{{ else }} &middot; <strong>nothing decided yet</strong>{{ end }}
+    <strong>{{ .Pending }}</strong> proposal{{ if gt .Pending 1 }}s{{ end }} waiting on a decision{{ if .OldestAge }} &middot; oldest <strong>{{ .OldestAge }}</strong>{{ end }}{{ if gt .StaleCount 0 }} &middot; <a href="/improvements?status=proposed&stale=1"><strong>{{ .StaleCount }}</strong> stale (&gt;{{ .StaleAfter }})</a>{{ end }}{{ if .LastDecisionTS }} &middot; last decision <span class="ts" data-ts="{{ .LastDecisionTS }}"></span>{{ else }} &middot; <strong>nothing decided yet</strong>{{ end }}
     &middot; <a href="/improvements?status=proposed">the pile</a>
   </div>
   {{ end }}
   <div class="filters">
-    <a href="/improvements" class="{{ if eq .Status "" }}active{{ end }}">All</a>
+    <a href="/improvements" class="{{ if and (eq .Status "") (not .StaleFilter) }}active{{ end }}">All</a>
     {{ range .Filters }}
-    <a href="/improvements?status={{ . }}" class="{{ if eq $.Status . }}active{{ end }}">{{ . }} ({{ index $.Counts . }})</a>
+    <a href="/improvements?status={{ . }}" class="{{ if and (eq $.Status .) (not $.StaleFilter) }}active{{ end }}">{{ . }} ({{ index $.Counts . }})</a>
+    {{ end }}
+    {{ if gt .StaleCount 0 }}
+    <a href="/improvements?status=proposed&stale=1" class="{{ if .StaleFilter }}active{{ end }}">stale ({{ .StaleCount }})</a>
     {{ end }}
   </div>
   {{ if not .Proposals }}
-  <div class="card"><div class="empty">No proposals{{ if .Status }} with status "{{ .Status }}"{{ end }}. Improve runs post them here when idle work finds something worth the owner's decision.</div></div>
+  <div class="card"><div class="empty">No proposals{{ if .StaleFilter }} that are stale (undecided over 48h){{ else if .Status }} with status "{{ .Status }}"{{ end }}. Improve runs post them here when idle work finds something worth the owner's decision.</div></div>
   {{ else }}
   {{ range .Proposals }}
   <div class="card" data-id="{{ .ID }}">
