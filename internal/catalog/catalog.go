@@ -68,10 +68,29 @@ func (w Worker) Cost() string {
 	case strings.HasPrefix(w.Location, RemotePrefix):
 		return "runs off-box"
 	default:
-		// gpu without needs_brain_out: co-scheduled in the free VRAM
-		// the brain leaves behind (~6 GB idle).
-		return "runs alongside you in free VRAM"
+		// gpu without needs_brain_out: the placement co-schedules with
+		// the brain — but only when the brain leaves its footprint free.
+		// The worker's lease (internal/resources) denies below vram_mb,
+		// and the resident brain holds ~23 of the 4090's 24 GB, so today
+		// such a request waits in the lease queue for a grant instead of
+		// starting now. Saying only "runs alongside you in free VRAM"
+		// misled rounds into submitting gpu placements they expected to
+		// run in-round (improve job cap-catalog-accuracy, 2026-12-21:
+		// llm.small@gpu queued ~15 h for its grant).
+		if w.VRAMMB <= 0 {
+			return "co-schedules in free VRAM"
+		}
+		return fmt.Sprintf("co-schedules in free VRAM (needs %s free — with the brain resident it waits in the lease queue for a grant)", footprint(w.VRAMMB))
 	}
+}
+
+// footprint renders a VRAM floor the way the catalog shows it: GB with one
+// decimal above 1 GB, MB below.
+func footprint(mb int) string {
+	if mb < 1024 {
+		return fmt.Sprintf("%d MB", mb)
+	}
+	return fmt.Sprintf("%.1f GB", float64(mb)/1024)
 }
 
 // Capability is one entry of the catalog.
