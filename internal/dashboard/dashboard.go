@@ -716,6 +716,16 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("POST /api/secrets", s.requireOwner(s.secrets.handleSecretsAdd))
 	mux.Handle("DELETE /api/secrets/{name}", s.requireOwner(s.secrets.handleSecretsRemove))
 
+	// MCP tokens (dash-mcp-token-button): mint, list and revoke the bearer
+	// tokens POST /mcp authenticates against, from the browser instead of
+	// the CLI. Owner-only, same gate as secrets/users above. The token is
+	// returned once by POST /api/mcp-tokens and never stored or shown again
+	// (only its sha256 goes into the token file, via jobops.AddToken).
+	mux.Handle("GET /mcp-tokens", s.requireOwner(s.handleMCPTokensPage))
+	mux.Handle("GET /api/mcp-tokens", s.requireOwner(s.handleMCPTokensList))
+	mux.Handle("POST /api/mcp-tokens", s.requireOwner(s.handleMCPTokensAdd))
+	mux.Handle("DELETE /api/mcp-tokens/{caller}", s.requireOwner(s.handleMCPTokensRevoke))
+
 	// Multi-user (mu-6): the /users page — the owner's "Add user" flow —
 	// and its API. The token POSTed to /api/users goes straight to the
 	// secrets store as discord-bot-<id>; nothing here ever returns it.

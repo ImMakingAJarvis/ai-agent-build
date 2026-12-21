@@ -48,7 +48,10 @@ card**, host RAM/load/disk, swap
 window, VRAM, leases incl. the resourced FIFO queue — waiters marked with
 their wait age, waiting jobs; instants rendered viewer-localised from `data-at`), the
 kanban board + comments, plan upload, dead
-letters, secrets (write-only), the improve-loop approval page
+letters, secrets (write-only), **MCP tokens** (`/mcp-tokens`,
+dash-mcp-token-button: mint/list/revoke the bearer tokens `POST /mcp`
+authenticates against, from the browser instead of the CLI), the
+improve-loop approval page
 (`/improvements`), MoE benchmarks (the static doc report plus a live
 "Recent bench.run results" section scanned from the bench-worker
 artifact index), and the **System map**
@@ -538,20 +541,61 @@ was helped.
 Full mechanics — the tools, the role table, the paid-driver rule, both
 setups — are in `docs/jobs-mcp.md`.
 
+### The MCP tokens page (`/mcp-tokens`, dash-mcp-token-button)
+
+Owner-only (`requireOwner`, same gate as `/secrets` and `/users`): mint,
+list and revoke the bearer tokens `POST /mcp` authenticates against, from
+the browser instead of the CLI — so Nathan can issue a token for a new
+client (e.g. the laptop Hermes) without sudo or a shell on the box.
+
+| route | does |
+| --- | --- |
+| `GET /mcp-tokens` | the page (`templates/mcptokens.html`, `topnav`-carrying, standalone like `secrets.html`): a caller-name input, a role select (agent/reader/owner), a "Generate token" button, and a table of existing callers with Revoke |
+| `GET /api/mcp-tokens` | `[{caller, role, created}]` — never a hash, never a token |
+| `POST /api/mcp-tokens` | body `{"caller":"...","role":"..."}`; `role` defaults to `agent`, `owner` is honoured only when spelled out (the endpoint is itself owner-only, so this is not an escalation — it is the CLI's `mcp-token add <caller> owner` through a browser). `caller` must match `^[a-z0-9][a-z0-9-]{1,31}$` and may not already have a token (400/409). Answers `{"token":"jmcp_...","caller":...,"role":...}` **once** — the token crosses the wire only in this response; `jobops.AddToken` stores its sha256 and nothing else, same rule as the secrets page |
+| `DELETE /api/mcp-tokens/{caller}` | `jobops.RevokeToken` — removes every token for that caller (404 when it had none) |
+
+Every mint and revoke is appended to `JOBOPS_AUDIT` (`mcp_token_add` /
+`mcp_token_revoke`), keyed on the owner acting (`s.viewer(r).ID`) and the
+target caller/role in `args` — never the token itself, so the audit log
+cannot leak it by accident.
+
+The page shows the new token once in a box with a Copy button and the two
+ready-to-paste lines (`docs/jobs-mcp.md`, "From the dashboard"): the
+`~/.config/jarvis/mcp-token` save command (what `scripts/hermes_planner_mcp.py`
+will read, when that lands) and the `claude mcp add --transport http ...`
+line. It says plainly: *shown once; store it now* — the dashboard cannot
+show it again, exactly like the CLI's own "store it now; it is not shown
+again" line.
+
+The token format itself (`jmcp_` + 64 hex, `jobops.TokenPrefix`) is
+documented in `docs/jobs-mcp.md`, "The token format"; `jobops.AddToken`
+mints it, `jobops.Tokens.Lookup` does not check it (it hashes whatever the
+client sends), so a token minted before the prefix existed keeps working.
+
 ## Configuration
 
 - **`JOBOPS_TOKENS`** (jmc-5): the MCP token file `POST /mcp`
   authenticates against. Default `/home/agent/.config/jarvis/mcp-tokens.json`
-  (`jobops.DefaultTokenPath()`); the compose service bind-mounts it
-  read-only and sets the variable to the same path (PR #569). With no file
-  the endpoint answers 401 to everything — it never fails open.
+  (`jobops.DefaultTokenPath()`); the compose service sets the variable to
+  the same path (PR #569) and reaches it through the already-mounted
+  `~/.config/jarvis` directory — **no separate mount, read-only or
+  otherwise** (dash-mcp-token-button removed the `:ro` shadow-mount jmc-5
+  had added, since `POST`/`DELETE /api/mcp-tokens` now write this file
+  through `jobops.AddToken`/`RevokeToken`, the same functions the
+  `jarvis-jobs mcp-token` CLI calls). With no file the endpoint answers
+  401 to everything — it never fails open.
 - **`JOBOPS_AUDIT`** (jmc-6): the file every MCP write appends to through
   `jobops.FileAudit` — one JSON line per attempt, ok or refused, with the
   caller, the op, the job and the error. Default
   `<agentjob data dir>/jobops-audit.jsonl` (`jobops.DefaultAuditPath()`);
   the tests point it at a temp file with this variable. Since jmc-7 it is
   also what `GET /api/jobops/audit` reads for the Settings → Job changes
-  card, so the same variable moves both.
+  card, so the same variable moves both. Since dash-mcp-token-button it is
+  also where `POST`/`DELETE /api/mcp-tokens` record every mint and revoke
+  (`mcp_token_add` / `mcp_token_revoke`, keyed on the owner acting and the
+  target caller — never the token itself), so one file is the whole trail
+  of the MCP surface: reads, job writes, and the tokens that authorise them.
 - **The voice-call card** (Machine panel, 2026-12-14): the three call
   engines are probed every 5 s like the others, and the card names the one
   that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,

@@ -1,0 +1,343 @@
+{{ define "mcptokens.html" }}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS MCP tokens</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --fg: #c9d1d9;
+    --muted: #8b949e;
+    --border: #30363d;
+    --green: #3fb950;
+    --red: #f85149;
+    --yellow: #d29922;
+    --blue: #58a6ff;
+    --card: #161b22;
+    --card-hover: #1c2129;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    padding: 0;
+  }
+  .topbar {
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    position: sticky;
+    top: 0;
+    z-index: 100;
+  }
+  .topbar h1 { font-size: 1.1rem; font-weight: 600; }
+  .topbar a {
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 0.85rem;
+  }
+  .topbar a:hover { color: var(--fg); }
+  .topbar .spacer { flex: 1; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 24px; }
+  .note {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--yellow);
+    border-radius: 8px;
+    padding: 12px 16px;
+    font-size: 0.9rem;
+    color: var(--fg);
+    margin-bottom: 24px;
+  }
+  .note b { color: var(--yellow); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 24px;
+  }
+  .card h2 {
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin-bottom: 12px;
+  }
+  label { display: block; font-size: 0.8rem; color: var(--muted); margin: 10px 0 4px; }
+  input[type=text], select {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--fg);
+    padding: 8px 10px;
+    font-size: 0.9rem;
+    font-family: inherit;
+  }
+  input:focus, select:focus { outline: none; border-color: var(--blue); }
+  .btn {
+    margin-top: 14px;
+    padding: 8px 16px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    font-size: 0.85rem;
+    cursor: pointer;
+    font-weight: 500;
+    background: var(--card);
+    color: var(--fg);
+  }
+  .btn:hover { background: var(--card-hover); }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  .btn-primary { border-color: var(--green); color: var(--green); }
+  .btn-primary:hover { background: rgba(63,184,80,0.1); }
+  .btn-danger { border-color: var(--red); color: var(--red); padding: 4px 10px; margin: 0; font-size: 0.75rem; }
+  .btn-danger:hover { background: rgba(248,81,73,0.1); }
+  table { width: 100%; border-collapse: collapse; }
+  th {
+    text-align: left;
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  td { padding: 8px; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+  tr:last-child td { border-bottom: none; }
+  .name { font-weight: 600; }
+  .meta { color: var(--muted); font-size: 0.8rem; }
+  .empty { color: var(--muted); font-size: 0.85rem; padding: 8px 0; }
+  .msg { margin-top: 10px; font-size: 0.85rem; min-height: 1.2em; }
+  .msg.ok { color: var(--green); }
+  .msg.err { color: var(--red); }
+  .token-box {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+  }
+  .token-box code {
+    flex: 1;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.85rem;
+    color: var(--green);
+    word-break: break-all;
+  }
+  .token-box .btn { margin-top: 0; flex: none; }
+  .hint { font-size: 0.8rem; color: var(--muted); margin-bottom: 12px; }
+  pre {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.78rem;
+    color: var(--fg);
+    white-space: pre-wrap;
+    word-break: break-all;
+    margin-bottom: 6px;
+  }
+  pre + .btn { margin-top: 0; margin-bottom: 12px; }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<div class="topbar">
+  <h1>MCP tokens</h1>
+</div>
+<div class="wrap">
+  <div class="note">
+    <b>&#128273; Shown once; store it now.</b> A token is stored as a hash —
+    this dashboard cannot show it to you again once you leave the box below.
+    Copy it (or the ready-to-paste lines under it) before closing this page.
+  </div>
+
+  <div class="card">
+    <h2>Mint a token</h2>
+    <form id="add-form">
+      <label for="caller">Caller name</label>
+      <input type="text" id="caller" name="caller" autocomplete="off"
+             placeholder="e.g. hermes-laptop" required
+             pattern="[a-z0-9][a-z0-9-]{1,31}"
+             title="Lowercase letters, digits and hyphens, 2-32 characters, not starting with a hyphen.">
+      <label for="role">Role</label>
+      <select id="role" name="role">
+        <option value="agent" selected>agent &mdash; queue, message, change only its own jobs</option>
+        <option value="reader">reader &mdash; read the queue and nothing else</option>
+        <option value="owner">owner &mdash; every operation, paid drivers included</option>
+      </select>
+      <button type="submit" class="btn btn-primary">Generate token</button>
+      <div class="msg" id="add-msg"></div>
+    </form>
+  </div>
+
+  <div class="card" id="token-card" style="display:none">
+    <h2>New token &mdash; store it now</h2>
+    <div class="token-box">
+      <code id="token-value"></code>
+      <button type="button" class="btn" id="copy-token">Copy</button>
+    </div>
+    <div class="hint">Shown once &mdash; the dashboard cannot show it again after this page is closed or reloaded.</div>
+
+    <label>1. Save it on the client machine (e.g. the laptop):</label>
+    <pre id="save-cmd"></pre>
+    <button type="button" class="btn" id="copy-save">Copy</button>
+
+    <label>2. Connect Claude Code to it (run on the client machine):</label>
+    <pre id="mcp-cmd"></pre>
+    <button type="button" class="btn" id="copy-mcp">Copy</button>
+  </div>
+
+  <div class="card">
+    <h2>Callers</h2>
+    <table>
+      <thead>
+        <tr><th>Caller</th><th>Role</th><th>Created</th><th></th></tr>
+      </thead>
+      <tbody id="list-body">
+        <tr><td colspan="4" class="empty">Loading&hellip;</td></tr>
+      </tbody>
+    </table>
+    <div class="msg" id="list-msg"></div>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const msg = (el, text, ok) => {
+  el.textContent = text;
+  el.className = "msg" + (ok ? " ok" : " err");
+};
+const esc = (s) => String(s).replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// Local-time rendering (viewer's timezone, never raw UTC) plus a relative
+// age — same as secrets.html, so both pages read the same way.
+const fmtWhen = (iso) => {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return { when: String(iso), title: "", age: "" };
+  const when = d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const title = d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
+  const s = Math.floor((Date.now() - d.getTime()) / 1000);
+  let age;
+  if (s < 60) age = "just now";
+  else if (s < 3600) age = Math.floor(s / 60) + " min ago";
+  else if (s < 172800) age = Math.floor(s / 3600) + " h ago";
+  else age = Math.floor(s / 86400) + " d ago";
+  return { when, title, age };
+};
+const copyText = async (text, btn) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    const old = btn.textContent;
+    btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = old; }, 1200);
+  } catch (e) {
+    msg($("list-msg"), "Copy failed — select the text manually.", false);
+  }
+};
+
+async function loadList() {
+  const res = await fetch("/api/mcp-tokens");
+  if (!res.ok) {
+    $("list-body").innerHTML =
+      '<tr><td colspan="4" class="empty">Failed to load: ' + esc(res.statusText) + "</td></tr>";
+    return;
+  }
+  const items = await res.json();
+  if (!items.length) {
+    $("list-body").innerHTML =
+      '<tr><td colspan="4" class="empty">No tokens yet.</td></tr>';
+    return;
+  }
+  $("list-body").innerHTML = items.map((it) => {
+    const w = fmtWhen(it.created);
+    return "<tr>" +
+    '<td class="name">' + esc(it.caller) + "</td>" +
+    '<td class="meta">' + esc(it.role) + "</td>" +
+    '<td class="meta" title="' + esc(w.title) + '">' + esc(w.when) +
+      ' <span class="age">&middot; ' + esc(w.age) + "</span></td>" +
+    '<td style="text-align:right"><button class="btn btn-danger" ' +
+      'data-caller="' + esc(it.caller) + '">Revoke</button></td>' +
+    "</tr>";
+  }).join("");
+}
+
+async function revokeCaller(caller, btn) {
+  if (!confirm('Revoke the token for "' + caller + '"? Anything using it stops working immediately.')) return;
+  if (btn) btn.disabled = true; // no double deletes while the request is in flight
+  const res = await fetch("/api/mcp-tokens/" + encodeURIComponent(caller), { method: "DELETE" });
+  if (res.ok) {
+    msg($("list-msg"), 'Revoked "' + caller + '".', true);
+    loadList();
+  } else {
+    let detail = res.statusText;
+    try { detail = (await res.json()).error || detail; } catch (e) {}
+    msg($("list-msg"), 'Revoke of "' + caller + '" failed: ' + detail, false);
+    if (btn) btn.disabled = false;
+  }
+}
+
+$("add-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const caller = $("caller").value.trim();
+  const role = $("role").value;
+  const btn = e.target.querySelector("button[type=submit]");
+  btn.disabled = true; // no double mints while the request is in flight
+  let res = null;
+  try {
+    res = await fetch("/api/mcp-tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ caller, role }),
+    });
+  } catch (err) { /* network error — reported below, fields kept for retry */ }
+  btn.disabled = false;
+  if (!res) {
+    msg($("add-msg"), "Network error — the token was not minted.", false);
+    return;
+  }
+  let data = {};
+  try { data = await res.json(); } catch (err) {}
+  if (res.ok) {
+    $("caller").value = "";
+    msg($("add-msg"), 'Minted a token for "' + data.caller + '".', true);
+    showToken(data.token);
+    loadList();
+  } else {
+    msg($("add-msg"), data.error || res.statusText, false);
+  }
+});
+
+function showToken(token) {
+  $("token-value").textContent = token;
+  $("save-cmd").textContent =
+    "mkdir -p ~/.config/jarvis && umask 077 && printf '%s\\n' '" + token + "' > ~/.config/jarvis/mcp-token";
+  $("mcp-cmd").textContent =
+    'claude mcp add --transport http --scope user jarvis-jobs http://111.1.2.27:8080/mcp --header "Authorization: Bearer ' + token + '"';
+  $("token-card").style.display = "";
+}
+
+$("copy-token").addEventListener("click", () => copyText($("token-value").textContent, $("copy-token")));
+$("copy-save").addEventListener("click", () => copyText($("save-cmd").textContent, $("copy-save")));
+$("copy-mcp").addEventListener("click", () => copyText($("mcp-cmd").textContent, $("copy-mcp")));
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-caller]");
+  if (btn) revokeCaller(btn.dataset.caller, btn);
+});
+
+loadList();
+</script>
+</body>
+</html>
+{{ end }}
