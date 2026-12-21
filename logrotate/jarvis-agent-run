@@ -1,0 +1,23 @@
+# /etc/logrotate.d/jarvis-agent-run — cap the agent-run loop's log.
+# Installed by scripts/install_agent_run.sh (repo file: logrotate/jarvis-agent-run).
+#
+# agent-run.service writes stdout+stderr here with StandardOutput=append:,
+# which never rotates: systemd keeps appending to the same file forever. The
+# raw-round tee that once grew it to ~24 GB is gone, but the loop's own
+# status lines (and any stderr a round leaks) keep coming, and the file
+# helped cause the 2026-12-16 disk-full outage.
+#
+# copytruncate is required: agent-run holds the file open in append mode, so
+# a create-style rotation would leave it writing to the renamed old inode.
+# Cost: lines written during the copy window can be lost — acceptable for a
+# debug log whose real copies are the job transcripts.
+/home/agent/.local/state/jarvis/agent.log {
+    weekly
+    maxsize 200M
+    rotate 3
+    compress
+    delaycompress
+    copytruncate
+    missingok
+    notifempty
+}

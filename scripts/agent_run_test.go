@@ -51,6 +51,12 @@ case "$cmd" in
   driver) cat "$STUB/driver-$1" 2>/dev/null || exit 1 ;;
   run)
     echo "run $*" >> "$STUB/log"
+    # runexit3-<id>: this start exits 3 — another auto job holds the
+    # marker; the job stays ready and the loop must idle-poll.
+    if [[ -f "$STUB/runexit3-$1" ]]; then
+      echo "jarvis-jobs: acquire nobrakes:running: held by another round" >&2
+      exit 3
+    fi
     # runfail-<id> holds how many more starts of that job fail the way a
     # Redis OOM does: an error on stderr, exit 2, the job left ready.
     if [[ -f "$STUB/runfail-$1" ]] && (( $(cat "$STUB/runfail-$1") > 0 )); then
@@ -91,9 +97,25 @@ esac
 
 // sleep returns at once. The 60 s full-auto idle poll also turns full auto
 // off, so a full-auto scenario ends at a question instead of spinning.
+// Knobs for the idle-logging tests (all optional; without them the behaviour
+// is the original one): idlekeep=N keeps full auto ON for the first N 60 s
+// sleeps (repeated idle polling); fillafter=N moves queue.later into the
+// queue at sleep N (the idle episode ends with a job); emptyat=N empties the
+// queue AND turns full auto off at sleep N (the loop ends at the
+// empty-queue question).
 const stubSleep = `#!/bin/bash
 echo "sleep $1" >> "$STUB/log"
-[[ "$1" == 60 ]] && echo off > "$STUB/fullauto"
+[[ "$1" != 60 ]] && exit 0
+s=$(( $(cat "$STUB/sleeps" 2>/dev/null || echo 0) + 1 )); echo "$s" > "$STUB/sleeps"
+if [[ -f "$STUB/fillafter" && "$s" == "$(cat "$STUB/fillafter")" && -f "$STUB/queue.later" ]]; then
+  mv "$STUB/queue.later" "$STUB/queue"
+fi
+if [[ -f "$STUB/emptyat" && "$s" == "$(cat "$STUB/emptyat")" ]]; then
+  : > "$STUB/queue"; echo off > "$STUB/fullauto"; exit 0
+fi
+k=$(cat "$STUB/idlekeep" 2>/dev/null || echo 0)
+if (( k > 0 )); then echo $((k-1)) > "$STUB/idlekeep"; exit 0; fi
+echo off > "$STUB/fullauto"
 exit 0
 `
 
@@ -149,13 +171,17 @@ type agentRunScenario struct {
 // returns the stub log, one line per call.
 func runAgentRun(t *testing.T, sc agentRunScenario) []string {
 	t.Helper()
-	return runAgentRunMutate(t, sc, nil)
+	log, _ := runAgentRunOut(t, sc, nil)
+	return log
 }
 
-// runAgentRunMutate is runAgentRun with a hook to change the stub directory
+// runAgentRunOut is runAgentRun with a hook to change the stub directory
 // after the scenario is written and before the loop starts — for answers the
-// scenario struct cannot express, like a malformed resolver reply.
-func runAgentRunMutate(t *testing.T, sc agentRunScenario, mutate func(stub string)) []string {
+// scenario struct cannot express, like a malformed resolver reply. It also
+// returns the script's own stdout+stderr: the "==> ..." status lines that in
+// production go to agent.log (systemd append:), which the idle-logging tests
+// count.
+func runAgentRunOut(t *testing.T, sc agentRunScenario, mutate func(stub string)) ([]string, string) {
 	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -250,7 +276,7 @@ func runAgentRunMutate(t *testing.T, sc agentRunScenario, mutate func(stub strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.Split(strings.TrimSpace(string(b)), "\n")
+	return strings.Split(strings.TrimSpace(string(b)), "\n"), string(out)
 }
 
 func withPrefix(log []string, prefix string) []string {
@@ -705,7 +731,7 @@ func TestAgentRunFullAutoStopsWhenTheDriverIsUnreadable(t *testing.T) {
 	}
 	// Delete the driver-o1 stub: `jarvis-jobs driver` then exits non-zero,
 	// the way it does when the store cannot be read.
-	log := runAgentRunMutate(t, sc, func(stub string) {
+	log, _ := runAgentRunOut(t, sc, func(stub string) {
 		if err := os.Remove(filepath.Join(stub, "driver-o1")); err != nil {
 			t.Fatal(err)
 		}
@@ -729,7 +755,7 @@ func TestAgentRunFullAutoStopsOnAnUnusableResolverAnswer(t *testing.T) {
 		queue:    []agentRunJob{{id: "s1", title: "a sonnet job", driver: "sonnet"}},
 	}
 	// Overwrite the routing stub with a malformed answer (empty driver).
-	log := runAgentRunMutate(t, sc, func(stub string) {
+	log, _ := runAgentRunOut(t, sc, func(stub string) {
 		if err := os.WriteFile(filepath.Join(stub, "driver-s1"), []byte("\tspec\tsonnet\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -739,5 +765,87 @@ func TestAgentRunFullAutoStopsOnAnUnusableResolverAnswer(t *testing.T) {
 	}
 	if len(withPrefix(log, "notify Full auto: the driver resolver returned nothing usable")) != 1 {
 		t.Errorf("log = %q, want one \"resolver returned nothing usable\" notification", strings.Join(log, "\n"))
+	}
+}
+
+// The idle-poll state lines (agent.log was 24.9 GB, a major part of the
+// 2026-12-16 disk-full outage; job fix-agent-log-idle-spam): a full-auto
+// loop with an empty queue re-polls every 60 s and must log the idle state
+// ONCE when the episode begins and once when it ends — not on every poll.
+// Scenario: 3 empty polls, the queue fills (queue.later at sleep 3), a round
+// runs, then 2 more empty polls before full auto goes off and the loop ends
+// at the empty-queue question.
+func TestAgentRunFullAutoIdleLogsOncePerEpisode(t *testing.T) {
+	_, out := runAgentRunOut(t, agentRunScenario{
+		jobs:     []agentRunJob{localJob},
+		fullAuto: true,
+	}, func(stub string) {
+		for name, content := range map[string]string{
+			"queue.later": localJob.queueLine() + "\n",
+			"idlekeep":    "4\n",
+			"fillafter":   "3\n",
+		} {
+			if err := os.WriteFile(filepath.Join(stub, name), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	starts := 0
+	ends := 0
+	for _, l := range strings.Split(out, "\n") {
+		switch {
+		case strings.Contains(l, "queue empty, idle-polling"):
+			starts++
+		case strings.Contains(l, "idle over"):
+			ends++
+		}
+	}
+	// Two episodes (3 empty polls, then the round, then 2 more empty polls
+	// before full auto goes off): one start line and one end line each. The
+	// old per-poll echo would have logged 5 start lines here.
+	if starts != 2 {
+		t.Errorf("idle start lines = %d, want 2 (one per episode):\n%s", starts, out)
+	}
+	if ends != 2 {
+		t.Errorf("idle end lines = %d, want 2 (one per episode):\n%s", ends, out)
+	}
+	if runs := strings.Count(out, "job j1 on local"); runs != 1 {
+		t.Errorf("round start lines = %d, want 1 — the queue.later job must run:\n%s", runs, out)
+	}
+}
+
+// Same once-per-episode rule for the other idle path: `jarvis-jobs run -auto`
+// exiting 3 (another auto job holds the marker) re-polls every 60 s without
+// re-logging while the state holds.
+func TestAgentRunFullAutoMarkerBusyLogsOncePerEpisode(t *testing.T) {
+	log, out := runAgentRunOut(t, agentRunScenario{
+		jobs:     []agentRunJob{localJob},
+		queue:    []agentRunJob{localJob},
+		fullAuto: true,
+	}, func(stub string) {
+		for name, content := range map[string]string{
+			"runexit3-j1": "1\n",
+			"idlekeep":    "3\n",
+			"emptyat":     "3\n",
+		} {
+			if err := os.WriteFile(filepath.Join(stub, name), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	busy := 0
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "another auto job is running") {
+			busy++
+		}
+	}
+	// 3 blocked starts (emptyat=3 empties the queue and turns full auto off
+	// at sleep 3, so the loop ends at the question): one busy line, not three.
+	// The old per-poll echo would have logged 3 here.
+	if busy != 1 {
+		t.Errorf("busy idle lines = %d, want 1 (one per episode):\n%s", busy, out)
+	}
+	if runs := withPrefix(log, "run j1 "); len(runs) != 3 {
+		t.Errorf("run attempts = %d, want 3 (one per blocked start):\n%s", len(runs), strings.Join(log, "\n"))
 	}
 }
