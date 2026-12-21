@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobops"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
 // newMCPTokensServer builds a Server pointed at a throwaway token file and
@@ -135,7 +136,7 @@ func TestMCPTokensAddValidation(t *testing.T) {
 		{"leading hyphen", "-hermes", "agent", http.StatusBadRequest},
 		{"bad role", "hermes-laptop", "superuser", http.StatusBadRequest},
 		{"empty role defaults to agent", "hermes-laptop", "", http.StatusOK},
-		{"explicit owner role", "nathan-mac-2", "owner", http.StatusOK},
+		{"explicit owner role", "second-owner", "owner", http.StatusOK},
 		{"explicit reader role", "hermes-reader", "reader", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,8 +209,8 @@ func TestMCPTokensAudit(t *testing.T) {
 		// The caller is always the viewer: these routes sit behind
 		// requireOwner, so by the time a handler runs the actor is an
 		// owner (see mcpTokenAudit's comment).
-		if e.Caller != "nathan" {
-			t.Errorf("audit caller = %q, want nathan (the viewer)", e.Caller)
+		if e.Caller != users.DefaultOwner {
+			t.Errorf("audit caller = %q, want %q (the viewer)", e.Caller, users.DefaultOwner)
 		}
 		if e.Role != jobops.RoleOwner {
 			t.Errorf("audit role = %q, want owner", e.Role)
