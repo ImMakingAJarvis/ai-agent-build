@@ -129,8 +129,10 @@ func TestWorkersGrouping(t *testing.T) {
 	if len(loc.Running) != 1 || loc.Running[0].ID != "lr" {
 		t.Fatalf("local running = %+v, want [lr]", loc.Running)
 	}
-	if loc.Running[0].StartedAt != "2026-12-07 03:00" {
-		t.Errorf("local running started_at = %q, want 2026-12-07 03:00", loc.Running[0].StartedAt)
+	// RFC3339, not a server-formatted UTC string: the panel's [data-ts] span
+	// is localised in the browser (qLocaliseTimes), which needs the offset.
+	if loc.Running[0].StartedAt != "2026-12-07T03:00:00Z" {
+		t.Errorf("local running started_at = %q, want 2026-12-07T03:00:00Z", loc.Running[0].StartedAt)
 	}
 	if got := ids(loc.Queue); strings.Join(got, ",") != "lq1,lq2,lq3,lq4" {
 		t.Fatalf("local queue = %v, want [lq1 lq2 lq3 lq4]", got)

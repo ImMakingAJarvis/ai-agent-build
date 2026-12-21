@@ -230,7 +230,7 @@ async function refreshPending() {
           html += '<div class="pending-meta">priority=' + job.priority;
           if (job.force_api) html += ' force-api';
           if (job.model_override) html += ' override=' + esc(job.model_override);
-          if (job.created_at) html += ' &middot; ' + job.created_at;
+          if (job.created_at) html += ' &middot; ' + qTime(job.created_at);
           html += '</div></div>';
         }
       } else {
@@ -245,6 +245,24 @@ async function refreshPending() {
   btn.disabled = false;
 }
 function esc(s) { if (!s) return ''; const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+
+// qTime renders an API timestamp (RFC3339 UTC) in the viewer's own timezone,
+// the same thing the failed, errors, channels and secrets pages already do.
+// The queue used to print the server's UTC string verbatim, so on this box
+// (UTC-8) a job created 23:53Z read as "23:53" while it happened at 15:53
+// local — and near midnight the date was wrong as well. Defined here, next
+// to esc, because refreshPending above uses it: it is hoisted in this script
+// block, while qEsc below lives in a later one. An empty or unparseable
+// value falls back to whatever the API sent, so a malformed record still
+// shows something rather than "Invalid Date".
+function qTime(s) {
+  if (!s) return '';
+  var d = new Date(s);
+  if (isNaN(d.getTime())) return esc(s);
+  var local = d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+  var abs = d.toISOString().replace(/"/g, '&quot;');
+  return '<span title="' + abs + '">' + esc(local) + '</span>';
+}
 </script>
 
 {{end}}
@@ -566,12 +584,12 @@ function qpBlockedChains(blocked) {
 function qJobCard(j, draggable) {
   var meta = [];
   if (j.in_flight) {
-    meta.push('<span class="qjob-running" title="The round is running now &#8212; Log opens its live transcript">&#9654; in progress' + (j.started_at ? ' &middot; since ' + qEsc(j.started_at) : '') + '</span>');
+    meta.push('<span class="qjob-running" title="The round is running now &#8212; Log opens its live transcript">&#9654; in progress' + (j.started_at ? ' &middot; since ' + qTime(j.started_at) : '') + '</span>');
   }
   if (j.photo) meta.push('<span title="Photo job &#8212; runs in the brain-swap window on the iGPU">&#128247; photo</span>');
   if (j.blocked) meta.push('<span class="qjob-blocked" title="Waiting on: ' + qEsc((j.blocked_by || []).join(', ')) + '">&#9646; blocked</span>');
   meta.push('prio ' + j.priority);
-  if (j.created_at) meta.push(qEsc(j.created_at));
+  if (j.created_at) meta.push(qTime(j.created_at));
   if (j.driver) meta.push(qEsc(j.driver));
   if (j.depends_on && j.depends_on.length) meta.push('deps: ' + j.depends_on.map(qEsc).join(', '));
   // In-flight cards are read-only: no drag handle, no Edit button.
@@ -841,6 +859,21 @@ qLoad(true);
 // Keep the queue current like the rest of the dashboard, but never interrupt
 // a drag or an in-progress edit.
 setInterval(function () { if (!qDragged && !qBusy && !qEditing) qLoad(false); }, 15000);
+
+// Workers panel timestamps: /html/workers is swapped in by htmx every 15 s,
+// so its [data-ts] spans are localised after every swap, not once at load.
+// The API carries RFC3339 UTC; the page shows the viewer's own timezone,
+// with the absolute value in the tooltip — the same rule qTime follows for
+// the queue cards and the failed / errors / channels pages follow too.
+function qLocaliseTimes(root) {
+  (root && root.querySelectorAll ? root : document).querySelectorAll('[data-ts]').forEach(function (el) {
+    var d = new Date(el.getAttribute('data-ts'));
+    if (isNaN(d.getTime())) return;
+    el.textContent = d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+  });
+}
+document.addEventListener('htmx:afterSwap', function (e) { qLocaliseTimes(e.target); });
+qLocaliseTimes(document);
 </script>
 
 {{end}}
@@ -874,7 +907,7 @@ setInterval(function () { if (!qDragged && !qBusy && !qEditing) qLoad(false); },
     <div class="worker-line running">
       <span class="w-icon" title="Running now">&#9654;</span>
       {{ range $i, $j := $w.Running }}{{ if $i }}, {{ end }}<a href="/jobs/{{ $j.ID }}" title="{{ $j.ID }}">{{ $j.Title }}</a>{{ end }}
-      {{ with index $w.Running 0 }}{{ if .StartedAt }} <span class="w-since">since {{ .StartedAt }}</span>{{ end }}{{ end }}
+      {{ with index $w.Running 0 }}{{ if .StartedAt }} <span class="w-since">since <span data-ts="{{ .StartedAt }}" title="{{ .StartedAt }}">{{ .StartedAt }}</span></span>{{ end }}{{ end }}
     </div>
     {{ else }}
     <div class="worker-line idle"><span class="w-icon">&#9675;</span> idle</div>

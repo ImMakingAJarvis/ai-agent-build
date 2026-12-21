@@ -344,6 +344,16 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   nearest-root first, each with `blocked_by` (the dep that parked it).
   Other parked (nightly, manual stop), waiting and held jobs stay out
   of the plan view),
+  Queue and Workers timestamps are RFC3339 UTC on the wire and localised
+  in the browser (standing rule: never show raw UTC). `GET /api/queue`
+  carries `created_at`/`started_at` as RFC3339 — not a server-formatted
+  `2006-01-02 15:04`, which has no offset for the page to convert from —
+  and the queue cards render them with `qTime()`; the Workers panel's
+  "since" is a `data-ts` span that `qLocaliseTimes()` rewrites after
+  every `htmx:afterSwap` (its fragment is swapped in every 15 s). Both
+  were raw UTC until 2026-12-21, so on a UTC-8 viewer a job created
+  23:53Z read as "23:53" while it happened at 15:53 local, and near
+  midnight the date was wrong too),
   `/api/cloud-workers` (`GET` returns the pq-1 cloud-lane worker count
   with `min`/`max`/`default`; `POST {"workers": N}` sets it, 1..6,
   400 otherwise; lowering never stops a running round), `/api/jobs*` (records carry
