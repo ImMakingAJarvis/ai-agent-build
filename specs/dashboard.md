@@ -39,7 +39,10 @@ depends_on:
 
 The queue site Nathan uses. Static shell + async sections: queue (plan
 panel — Running / Runnable now / Waiting with reasons, pq-3 — above the
-bands: drag to reorder, edit, photo band), **Workers** (per-driver: what each model
+bands: drag to reorder, edit, photo band; the Gallery button mirrors the
+art service's live state from `/api/map/health` — dimmed "Gallery
+(offline)" while the swap window is shut and the art container is stopped,
+so a stopped gallery no longer reads as a crash, 2026-12-21), **Workers** (per-driver: what each model
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 **Cloud workers** (pq-1 setting switch, 1..6 parallel cloud-lane rounds),
