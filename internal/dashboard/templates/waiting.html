@@ -19,7 +19,11 @@
   button.danger { color: #f85149; }
   .ask { border: 2px solid #f85149; border-radius: 8px; background: #1f1315; padding: 10px 14px; margin: 10px 0; }
   .ask .tag { color: #f85149; font-weight: 700; }
+  .ask .when { color: #8b949e; white-space: nowrap; }
   .ask p { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ask.sent { border-color: #3fb950; background: #12211a; }
+  .ask.sent .tag { color: #3fb950; }
+  .ask .qdone { color: #3fb950; }
   textarea { width: 100%; box-sizing: border-box; min-height: 64px; background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 8px; font: inherit; }
   @media (max-width: 640px) { button { padding: 10px 14px; } }
 </style>
@@ -38,10 +42,14 @@
 <div class="muted">Answer here, or use Discord's Reply on the NEEDS-REPLY message. Only the job that asked gets it.</div>
 {{range .Questions}}
 <div class="ask">
-  <div><span class="tag">NEEDS-REPLY</span> <code>{{.ID}}</code> · <a href="/jobs/{{.Job}}">{{.Title}}</a></div>
-  <p>{{.Text}}</p>
-  <textarea data-q="{{.ID}}" placeholder="Your answer"></textarea>
-  <p><button data-answer="{{.ID}}">Send answer</button></p>
+  <div><span class="tag">NEEDS-REPLY</span> <code>{{.ID}}</code> · <a href="/jobs/{{.Job}}">{{.Title}}</a>
+    <span class="when">· asked {{askedAgo .AskedAt}}</span></div>
+  <div class="qbody">
+    <p>{{.Text}}</p>
+    <textarea placeholder="Your answer"></textarea>
+    <p><button data-answer="{{.ID}}">Send answer</button></p>
+  </div>
+  <div class="qdone" hidden>✅ Answer sent — the job wakes with it and works on it.</div>
 </div>
 {{end}}
 {{end}}
@@ -71,14 +79,27 @@
   document.addEventListener('click', function (e) {
     var b = e.target.closest('button'); if (!b) return;
     if (b.dataset.answer) {
-      var box = b.closest('.ask').querySelector('textarea');
+      var card = b.closest('.ask');
+      var box = card.querySelector('textarea');
       if (!box.value.trim()) { box.focus(); return; }
       b.disabled = true;
       fetch('/api/questions/answer', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({id: b.dataset.answer, answer: box.value})
       }).then(function (res) {
-        return res.text().then(function (t) { if (!res.ok) { alert(t); b.disabled = false; return; } location.reload(); });
+        return res.text().then(function (t) {
+          if (!res.ok) { alert(t); b.disabled = false; return; }
+          // Say what happened where it happened. A silent reload just makes
+          // the red block vanish, which reads the same as "nothing worked".
+          // The confirmation is the server-rendered .qdone, not built here:
+          // a job title is attacker-controlled text and must not reach
+          // innerHTML.
+          holdReload();
+          card.className = 'ask sent';
+          card.querySelector('.tag').textContent = '✅ ANSWERED';
+          card.querySelector('.qbody').hidden = true;
+          card.querySelector('.qdone').hidden = false;
+        });
       }).catch(function (err) { alert(err); b.disabled = false; });
       return;
     }
@@ -94,7 +115,13 @@
       return res.text().then(function (t) { if (!res.ok) alert(t); else if (act === 'investigate') alert('Queued a job to look into it.'); location.reload(); });
     }).catch(function (err) { alert(err); b.disabled = false; });
   });
+  // holdReload keeps the auto-refresh off long enough to read what it just
+  // replaced a question with (the answered block is not in the store's open
+  // list, so the next refresh would drop it unread).
+  var holdUntil = 0;
+  function holdReload() { holdUntil = Date.now() + 90000; }
   setInterval(function () {
+    if (Date.now() < holdUntil) return;
     var typing = Array.from(document.querySelectorAll('textarea')).some(function (t) { return t.value || t === document.activeElement; });
     if (!document.hidden && !typing) location.reload();
   }, 30000);

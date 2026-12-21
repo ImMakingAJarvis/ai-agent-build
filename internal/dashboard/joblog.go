@@ -69,6 +69,9 @@ func jobLogFuncs() template.FuncMap {
 		// wallText renders a wall time (the Local throughput panel); it lives in
 		// the shared map so every page that parses the whole template set has it.
 		"wallText": wallText,
+		// askedAgo labels how long an open NEEDS-REPLY question has waited;
+		// it lives in the shared map so every page has it.
+		"askedAgo": askedAgo,
 	}
 }
 

@@ -867,9 +867,13 @@ owner only, JSON body only; a job whose status changed since the page
 loaded is refused (409) and the rest still apply.
 
 Open questions from jobs are listed first on `/waiting`, each with an
-answer box, and every page shows a red bar and a count while one is open.
-`GET /api/questions`, `POST /api/questions/answer` `{id, answer}` (JSON
-only; a member sees and answers only their own).
+answer box and how long it has been waiting (`askedAgo`, a duration —
+never a wall time), and every page shows a red bar and a count while one
+is open. `GET /api/questions`, `POST /api/questions/answer` `{id, answer}`
+(JSON only; a member sees and answers only their own). A sent answer
+turns its block green in place and holds the 30s auto-refresh for 90s so
+the confirmation is readable — an answered question is no longer in the
+open list, so the next refresh would drop it unread.
 
 Actions on `/waiting` (`POST /api/waiting/resolve`): `requeue`, `park`,
 `cancel` (the Kill button), `revive` (a killed or failed job back to
