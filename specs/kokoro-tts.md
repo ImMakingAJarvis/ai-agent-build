@@ -9,6 +9,7 @@ compose: [kokoro-tts]
 units: []
 binaries: []
 ports: ["10210 (all interfaces)"]
+health: tcp://kokoro-tts:10210
 docs: [docs/services.md]
 depends_on: []
 ---
@@ -44,6 +45,10 @@ The image is about 2.4 GB compressed.
 ## Verify live
 
     docker logs jarvis-kokoro-tts
+
+The System map probes `tcp://kokoro-tts:10210` from the dashboard container
+(a bare TCP connect counts as up) — the kokoro node's dot on /map goes green
+there. In Home Assistant the voice shows up as the `tts.kokoro` entity.
 
 Then speak a test sentence from Home Assistant's voice assistant settings.
 
