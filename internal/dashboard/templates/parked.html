@@ -1,0 +1,92 @@
+{{ define "parked.html" }}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS Parked jobs</title>
+<style>
+  :root { --bg:#0d1117; --fg:#c9d1d9; --muted:#8b949e; --border:#30363d; --green:#3fb950; --red:#f85149; --yellow:#d29922; --blue:#58a6ff; --card:#161b22; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; background: var(--bg); color: var(--fg); }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 1.2rem; margin-bottom: 4px; }
+  .sub { color: var(--muted); font-size: 0.85rem; margin-bottom: 8px; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 8px; font-size: 0.82rem; margin-top: 10px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { font-size: 0.78rem; color: var(--muted); }
+  .pill { display: inline-block; font-size: 0.7rem; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--border); margin-right: 4px; }
+  .pill.dep { color: var(--yellow); border-color: var(--yellow); }
+  .pill.held { color: var(--red); border-color: var(--red); }
+  .pill.nightly, .pill.plan { color: var(--blue); border-color: var(--blue); }
+  .pill.none { color: var(--red); border-color: var(--red); background: rgba(248,81,73,0.08); }
+  .detail { color: var(--muted); font-size: 0.78rem; margin-top: 3px; word-break: break-word; }
+  .empty { color: var(--muted); padding: 14px 0; font-size: 0.9rem; }
+  .err { color: var(--red); margin: 10px 0; }
+  .ages { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 6px; font-size: 0.82rem; }
+  .ages div { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+  .ages b { font-size: 1.05rem; }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<div class="wrap">
+  <h1>Parked jobs</h1>
+  <p class="sub">Every job the agent store has in <strong>parked</strong> — out of the active queue — oldest first, with the reason it is parked. A parked job runs again only when something moves it: the dependency sweep when its blocker clears, <code>jarvis-jobs requeue</code>, or the nightly gate for nightly-tagged work.</p>
+  {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+
+  {{if .Total}}
+  <p class="sub">
+    <strong>{{.Total}}</strong> parked in the store.
+    {{range $k, $v := .ByReason}}<span class="pill {{if eq $k "dep-blocked"}}dep{{else if eq $k "held"}}held{{else if eq $k "nightly"}}nightly{{else if eq $k "plan"}}plan{{else}}none{{end}}">{{$v}} {{$k}}</span>{{end}}
+    Showing the oldest {{.Shown}}{{if gt .Total .Shown}} of {{.Total}}{{end}}.
+  </p>
+  <div class="ages">
+    <div><b>{{index .AgeBuckets 0}}</b> parked 0–7 days</div>
+    <div><b>{{index .AgeBuckets 1}}</b> 8–30 days</div>
+    <div><b>{{index .AgeBuckets 2}}</b> over 30 days</div>
+    <div><b>{{.NoReason}}</b> with no reason recorded</div>
+  </div>
+  {{if .NoReason}}
+  <p class="sub" style="margin-top:8px">"No reason recorded" means the round that parked it left nothing behind: the store has no park-reason field for that path, so the pile cannot be triaged from the record alone. See the improve proposal for the parked lifecycle.</p>
+  {{end}}
+  <table>
+    <tr><th>Job</th><th>Age</th><th>Why parked</th><th>Driver / source</th></tr>
+    {{range .Rows}}
+    <tr>
+      <td>
+        <a href="/jobs/{{.ID}}">{{.ID}}</a><br>
+        <span class="sub">{{.Title}}</span>
+      </td>
+      <td><time datetime="{{.Created}}" data-utc="{{.Created}}">{{.Created}}</time><br><span class="sub">{{.Age}}</span></td>
+      <td>
+        <span class="pill {{if eq .Reason "dep-blocked"}}dep{{else if eq .Reason "held"}}held{{else if eq .Reason "nightly"}}nightly{{else if eq .Reason "plan"}}plan{{else}}none{{end}}">{{.Reason}}</span>
+        {{if .DependsOn}}<span class="sub">{{.DependsOn}} deps</span>{{end}}
+        {{if .Detail}}<div class="detail">{{.Detail}}</div>{{end}}
+      </td>
+      <td>
+        {{if .Driver}}<code>{{.Driver}}</code><br>{{end}}
+        {{if .Source}}<span class="sub">{{.Source}}</span>{{end}}
+        {{if .Class}}<br><span class="sub">{{.Class}}</span>{{end}}
+      </td>
+    </tr>
+    {{end}}
+  </table>
+  {{else}}
+  <p class="empty">No parked jobs{{if .Err}} (the store could not be read){{else}} in the store{{end}}.</p>
+  {{end}}
+</div>
+<script>
+  // Instants arrive in UTC; show them in the viewer's timezone.
+  document.querySelectorAll('time[data-utc]').forEach(function (el) {
+    var d = new Date(el.getAttribute('data-utc'));
+    if (!isNaN(d)) { el.textContent = d.toLocaleString(); el.title = el.getAttribute('data-utc'); }
+  });
+</script>
+</body>
+</html>
+{{ end }}

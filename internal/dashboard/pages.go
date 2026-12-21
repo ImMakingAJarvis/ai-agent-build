@@ -78,6 +78,12 @@ type JobCounts struct {
 	Running int `json:"running"`
 	Waiting int `json:"waiting"`
 	Held    int `json:"held"` // parked + paused
+	// Parked and Paused split Held. The pile out of the active queue is not
+	// one thing: a dep-blocked or nightly job clears on its own schedule, a
+	// held one waits for the owner. Held stays for the total and for callers
+	// that only need "out of the queue".
+	Parked  int `json:"parked"`
+	Paused  int `json:"paused"`
 	Failed  int `json:"failed"`
 	Done    int `json:"done"`
 	Skipped int `json:"skipped"`
@@ -99,8 +105,12 @@ func countAgentJobs(jobs []agentjob.Job) JobCounts {
 			c.Running++
 		case agentjob.Waiting:
 			c.Waiting++
-		case agentjob.Parked, agentjob.Paused:
+		case agentjob.Parked:
 			c.Held++
+			c.Parked++
+		case agentjob.Paused:
+			c.Held++
+			c.Paused++
 		case agentjob.Failed:
 			c.Failed++
 		case agentjob.Done:
