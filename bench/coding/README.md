@@ -44,18 +44,25 @@ python3 run_exercises.py --base-url http://127.0.0.1:11436/v1 \
     --out results.json [--max-tokens 4096] [--temp 0.2]
 ```
 
-The default cap is 4096, not the 2048 this used to ship with: exercise 04's
-reference is 85 lines (the others are 10-35) and the brain's own reply to it
-truncates at 2048 — a limit the harness chose, reported as a coding failure.
-A reply cut off by the cap is now flagged (`truncated: true`, and the error
-says "reply truncated at N tokens") so it can never be confused with a model
-that wrote wrong code.
+The default cap is 8192, not the 2048 this used to ship with. Exercise 04's
+reference is 85 lines (the others are 10-35), and measured on the live brain
+it truncates at 2048, is borderline at 4096, and **passes all 25 checks at
+8192** (5583 tokens). A cap below that scores the model's verbosity rather
+than its coding, and reports the shortfall as a failure. A reply cut off by
+the cap is flagged (`truncated: true`, and the error says "reply truncated at
+N tokens") so it can never be confused with a model that wrote wrong code.
+
+`--only <exercise>` re-runs one exercise — a retry should not cost a second
+full battery, especially inside a scarce swap window.
 
 **Measured baseline** (2026-12-21, the live Strata brain
-`qwen4-35b-a3b-ud-iq4_xs`, 4096-token cap): **4/5 exercises, 61/86 checks**.
-Exercise 04 fails on a real bug — `ValueError: non-numeric operand: ['-', 1,
-10]`, unary minus inside a nested expression. The Nano Compact run is scored
-against this number; see `docs/benchmarks/mistral-5-nano-24gb-eval.md`.
+`qwen4-35b-a3b-ud-iq4_xs`, 8192-token cap): **4/5 exercises, 78/86 checks**.
+Exercise 04 fails at any cap below 8192 and passes at it; exercise 01 is
+intermittent — it passed in four of five runs and failed in the fifth on a
+genuine bug (`dict.popitem(last=False)` raises `TypeError` on a plain dict).
+At temp 0.2 **a single run is a sample, not a measurement**. The Nano Compact
+run is scored against this baseline; see
+`docs/benchmarks/mistral-5-nano-24gb-eval.md`.
 
 Authenticated endpoints — the Strata brain on :11434 and a bench container on
 :11437 — need a bearer token: `--api-key KEY` or the `JARVIS_API_KEY` env var.

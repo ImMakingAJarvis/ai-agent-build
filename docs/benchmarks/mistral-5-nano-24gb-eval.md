@@ -11,26 +11,35 @@ never open. Everything below is staged so the window round runs one command.
 ## The brain's baseline — already measured, do not redo it
 
 Scored 2026-12-21 against the live Strata brain (`qwen4-35b-a3b-ud-iq4_xs`,
-:11434) with `scripts/bench-nano-4090.sh battery`:
+:11434) with `scripts/bench-nano-4090.sh battery` at the 8192-token cap:
 
 | Exercise | Checks | Result |
 |---|---|---|
-| 01 LRU cache | 8 | pass |
+| 01 LRU cache | 8 | **fail** (intermittent — see below) |
 | 02 merge intervals | 8 | pass |
 | 03 topological sort | 9 | pass |
-| 04 s-expression eval | 25 | **fail** |
+| 04 s-expression eval | 25 | pass (5105 tokens) |
 | 05 longest increasing subseq. | 36 | pass |
-| **total** | **86** | **4/5 exercises, 61/86 checks** |
+| **total** | **86** | **4/5 exercises, 78/86 checks** |
 
-Exercise 04 fails on a real bug, not a harness limit: at a 4096-token cap the
-reply completes (3393 tokens) and raises `ValueError: non-numeric operand:
-['-', 1, 10]` — unary minus mishandled inside a nested expression. At the old
-2048 default the same exercise *truncates*, which is why the cap moved (see
-"Harness defects fixed" below). Nano is scored against this number, not
-against a second run of the brain.
+Two things about that number, both of which matter when reading Nano's:
 
-Raw results: `/var/tmp/nano-bench-results/coding-brain.json` and
-`coding-brain-4k.json`.
+- **Exercise 04 only passes at the 8192 cap.** At 2048 it truncates; at 4096
+  it is borderline (one run truncated, one stopped at 3393 tokens with a real
+  bug). At 8192 it writes 5105 tokens and passes all 25 checks. Scoring it at
+  a lower cap measures verbosity, not coding.
+- **The battery is not deterministic.** At temp 0.2 the same exercise can pass
+  or fail between runs: 01 passed in four of five runs and failed in the
+  fifth, on a genuine bug (`dict.popitem(last=False)` — an `OrderedDict` idiom
+  that raises `TypeError` on a plain dict). **A single run is a sample, not a
+  measurement.** Quote it as such, and use `--only <exercise>` to retry rather
+  than re-running all five.
+
+Nano is scored against this baseline on identical tasks.
+
+Raw results: `/var/tmp/nano-bench-results/coding-brain-8k.json` (the 8192
+run), plus `coding-brain.json` (2048) and `coding-brain-4k.json` (4096) kept
+as the evidence for the cap finding.
 
 ## What the iGPU round does
 
@@ -75,7 +84,7 @@ is already done (above) and which the window round should not spend time on.
 
 | Model | Exercises | Checks | Notes |
 |---|---|---|---|
-| brain `qwen4-35b-a3b-ud-iq4_xs` | 4/5 | 61/86 | measured 2026-12-21, 4096-token cap |
+| brain `qwen4-35b-a3b-ud-iq4_xs` | 4/5 | 78/86 | measured 2026-12-21, 8192-token cap; 01 intermittent |
 | Nano Compact, plain | — | — | pending window |
 | Nano Compact, DMTP-5 | — | — | pending window |
 
@@ -99,9 +108,11 @@ Each of these would have produced a *number* that meant something other than
    exercises, 86 checks) now runs against both models on identical tasks.
 4. **A truncated reply was graded as a coding failure.** `finish_reason` was
    discarded, so a reply cut off by the token cap looked identical to wrong
-   code. Measured: exercise 04 truncates at 2048 tokens. The cap is now 4096
-   and truncation is flagged in the result (`truncated: true`, and the error
-   says so).
+   code. Measured on the live brain: exercise 04 truncates at the old 2048
+   default, is borderline at 4096, and passes all 25 checks at 8192 (5583
+   tokens). The cap is now 8192 and truncation is flagged in the result
+   (`truncated: true`, and the error says so). `--only <exercise>` re-runs one
+   exercise, so a retry does not cost a second full battery.
 
 The battery is covered by `bench/coding/test_run_exercises.py` (6 tests, no
 GPU): references grade 5/5 and 86/86, broken solutions 0/86, a missing key

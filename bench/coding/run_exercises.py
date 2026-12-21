@@ -143,24 +143,35 @@ def main():
     ap.add_argument("--model", default=None,
                     help="model id (default: first id from /models)")
     ap.add_argument("--out", required=True, help="results JSON path")
-    # 4096, not 2048: exercise 04's reference is 85 lines (the others are
-    # 10-35) and the brain's own reply to it truncates at 2048 — a cap the
-    # harness chose, reported as a coding failure. Measured 2026-12-21:
-    # 04 truncates at 2048 (2048 tok), completes at 4096 (3393 tok) and then
-    # fails on a real bug, so the cap was hiding the reason.
-    ap.add_argument("--max-tokens", type=int, default=4096)
+    # 8192, not the 2048 this used to ship with. Measured 2026-12-21 on the
+    # live brain, exercise 04 (85-line reference, the others 10-35): 2048
+    # truncates; 4096 sometimes truncates and sometimes stops at 3393 tokens
+    # with a bug in it; 8192 lets it write 5583 tokens and **pass all 25
+    # checks**. A cap below that scores the model's verbosity, not its
+    # coding, and reports the shortfall as a failure.
+    ap.add_argument("--max-tokens", type=int, default=8192)
     ap.add_argument("--temp", type=float, default=0.2)
     ap.add_argument("--gen-timeout", type=int, default=600)
+    ap.add_argument("--only", default=None,
+                    help="run just this exercise directory (e.g. 04_sexp_eval)")
     ap.add_argument("--api-key", default=os.environ.get("JARVIS_API_KEY"),
                     help="bearer token for an authenticated endpoint "
                          "(env: JARVIS_API_KEY)")
     args = ap.parse_args()
 
     model = args.model or pick_model(args.base_url, args.api_key)
+    # --only re-runs one exercise. A swap window is scarce and a truncated
+    # exercise should not cost a second full battery to retry.
+    wanted = args.only
+    if wanted and wanted not in os.listdir(EXERCISES):
+        ap.error(f"--only {wanted!r} is not an exercise; pick one of: "
+                 + ", ".join(sorted(os.listdir(EXERCISES))))
     results = []
     for d in sorted(os.listdir(EXERCISES)):
         ex_dir = os.path.join(EXERCISES, d)
         if not os.path.isdir(ex_dir):
+            continue
+        if wanted and d != wanted:
             continue
         print(f"== {d} ==", flush=True)
         rec = run_exercise(ex_dir, args.base_url, model, args.max_tokens,
