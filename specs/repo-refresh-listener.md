@@ -22,16 +22,19 @@ events from the RabbitMQ events exchange (bound to the durable
 `merged=true` and `base.ref=main`, then executes `/usr/local/bin/jarvis-repo-refresh`
 to update the shared mainline stores.
 
-**Current state (2026-12-14, imp-20261214-62b510):** the GitHub webhook
-this path depends on was never registered on the repo (the app token gets
-403 on the hooks API; registration is a manual step for a human with repo
-admin). The listener and bridge are running and the local path
-(bridge → exchange → listener → refresh) is verified, but **no real
-webhook delivery has been received yet**, so `jarvis-repo-refresh.timer`
-(5 min) remains the working refresh path — not a backup. Once a real
-delivery is proven, the timer is stretched to ~30 min as a safety net
-(GitHub auto-disables hooks after repeated delivery failures); see
-`specs/jarvis-repo-refresh.md`.
+**Current state (2026-12-14, imp-20261214-62b510; owner decision 2026-12-21):**
+the GitHub webhook this path depends on was never registered on the repo (the
+app token gets 403 on the hooks API; registration is a manual step for a human
+with repo admin). **The owner decided on 2026-12-21 to DROP the webhook leg —
+"we're not opening our system"** — so no real webhook delivery will ever
+arrive and no real merge will ever reach this listener from GitHub. The
+listener and bridge keep running for local events (the local path
+bridge → exchange → listener → refresh is verified with
+`scripts/verify_github_bridge.sh`). `jarvis-repo-refresh.timer` (5 min) is
+the working refresh path — not a backup — and stays at 5 min; the earlier
+"stretch to ~30 min once a delivery is proven" plan is retired (never proven,
+never will be). See `specs/jarvis-repo-refresh.md`. The listener must stay
+enabled+active (found down 2026-12-16, restored 2026-12-20).
 
 The listener is durable and dead-lettered: a failed refresh is requeued
 (with a retry limit) and eventually dead-letters to
