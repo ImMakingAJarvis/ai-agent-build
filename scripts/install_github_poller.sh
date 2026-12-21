@@ -27,6 +27,19 @@ go build -o /tmp/github-poller ./cmd/github-poller
 echo "Installing binary and unit..."
 sudo install -m 755 /tmp/github-poller /usr/local/bin/github-poller
 sudo install -m 644 systemd/github-poller.service /etc/systemd/system/github-poller.service
+
+# The broker credentials live in their own env file, out of the unit and out of
+# this repo (the same drop-in github-bridge and repo-refresh-listener use).
+if [ -f /home/agent/.config/jarvis/rabbitmq-host.env ]; then
+    sudo mkdir -p /etc/systemd/system/github-poller.service.d
+    printf '[Service]\nEnvironmentFile=/home/agent/.config/jarvis/rabbitmq-host.env\n' \
+        | sudo tee /etc/systemd/system/github-poller.service.d/rabbitmq.conf >/dev/null
+    echo "installed the rabbitmq drop-in"
+else
+    echo "WARNING: /home/agent/.config/jarvis/rabbitmq-host.env is missing —"
+    echo "         the service will dial amqp://localhost:5672 and may not connect."
+fi
+
 sudo systemctl daemon-reload
 
 mkdir -p "$STATE_DIR"

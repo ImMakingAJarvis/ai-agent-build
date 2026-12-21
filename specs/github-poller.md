@@ -99,13 +99,23 @@ Environment (from `~/.config/jarvis/agent.env`; flags override):
 
     scripts/install_github_poller.sh
 
-which builds `cmd/github-poller`, installs the binary and unit, appends the
-`GITHUB_POLLER_*` block to `agent.env` (once), enables and starts the service,
-and prints the health checks. Manual equivalent:
+which builds `cmd/github-poller`, installs the binary and unit, writes the
+broker drop-in (`github-poller.service.d/rabbitmq.conf` →
+`EnvironmentFile=/home/agent/.config/jarvis/rabbitmq-host.env`, the same file
+github-bridge and repo-refresh-listener read — the broker credentials stay out
+of the unit and out of this repo), appends the `GITHUB_POLLER_*` block to
+`agent.env` (once), enables and starts the service, and prints the health
+checks. Manual equivalent:
 
     go build -o /usr/local/bin/github-poller ./cmd/github-poller
     sudo install -m 644 systemd/github-poller.service /etc/systemd/system/
+    sudo mkdir -p /etc/systemd/system/github-poller.service.d
+    printf '[Service]\nEnvironmentFile=/home/agent/.config/jarvis/rabbitmq-host.env\n' \
+      | sudo tee /etc/systemd/system/github-poller.service.d/rabbitmq.conf
     sudo systemctl daemon-reload && sudo systemctl enable --now github-poller
+
+`restart_on` names the binary and `agent.env`, so `jarvis-deploy-apply`
+restarts the service after a merge that touches either.
 
 **Migration from the hook path** (the cutover, in this order):
 
