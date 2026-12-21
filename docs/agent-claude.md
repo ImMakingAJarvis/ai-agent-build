@@ -119,12 +119,14 @@ contradicts the snapshot, or while debugging a specific failure.
 
 Stable facts (trust them; re-verify only when a job says otherwise):
 - **Brain**: Strata (`ghcr.io/niko1221/strata:0.2.29-cuda13`) serving
-  qwen4-35b-a3b-ud-iq4_xs (MoE, MTP drafting, vision off) in the
-  `jarvis-engine` container, port **11434**, 256K ctx, q4_0 KV. Since
-  the 2026-12-08 cutover (`scripts/engine_cutover`; model store
+  qwen4-35b-a3b-ud-iq4_xs (MoE, MTP drafting, vision on the GPU — the
+  brain reads images, BOX-13) in the `jarvis-engine` container, port
+  **11434**, 256K ctx, q4_0 KV, 4 slots (`PARALLEL=4`, KV is per slot).
+  Since the 2026-12-08 cutover (`scripts/engine_cutover`; model store
   `/mnt/ssd1t/strata-brain`, rollback GGUF `/opt/jarvis-engine/models/
-  jarvis-brain.gguf`). Holds ~22.6 GB of the 4090's 24.0 GB → ~1.4 GB
-  free. `/v1/*` and `/metrics` need `Authorization: Bearer $(cat
+  jarvis-brain.gguf`). Holds ~23.1 GB of the 4090's 24.0 GB → ~0.9 GB
+  free (measured 2026-12-21 with `VISION=gpu`; the text-only brain was
+  ~22.6 GB → ~1.4 GB). `/v1/*` and `/metrics` need `Authorization: Bearer $(cat
   /var/lib/jarvis/engine/strata-api-key)`; `/health` is keyless.
   Canonical: `docs/engine-choice.md`, `specs/engine.md`. This engine is
   serving this conversation — never stop or kill it (the round brief
@@ -170,7 +172,7 @@ Investigation + benchmarks: docs/igpu-model-handler.md.
 ## Brain swap — photo window (mechanical, do not re-plan)
 
 Photo generation (art :8120 / bench :8121) needs 12 GB free of the 4090's
-VRAM; the Strata brain holds ~22.6 GB of the 24.0, so photos run in a
+VRAM; the Strata brain holds ~23.1 GB of the 24.0, so photos run in a
 swap window: the brain
 stops, photo jobs run as code (the `jarvis-photo` executor, no model
 round at all), the brain comes back. The

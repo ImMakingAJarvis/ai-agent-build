@@ -10,7 +10,7 @@ modes.
 
 ## Why this exists
 
-The 4090 has 24.0 GB. The Strata brain holds ~22.6 GB of it (~1.4 GB free). The art service
+The 4090 has 24.0 GB. The Strata brain holds ~23.1 GB of it (~0.9 GB free, 2026-12-21 with `VISION=gpu`; the text-only brain was ~22.6 GB / ~1.4 GB free). The art service
 (Z-Image-Turbo, `127.0.0.1:8120`) and the t2i bench
 (`127.0.0.1:8121`) refuse to generate until **12 GB is free**
 (`min_free_mb: 12000`, `vram_wait_s: 90` on `/health`). So photo work can
