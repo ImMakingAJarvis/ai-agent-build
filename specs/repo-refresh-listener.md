@@ -85,6 +85,13 @@ bridge and the listener together.
   synthetic test payload with both empty.
 - RabbitMQ management UI (http://111.1.2.27:15672) → Queues →
   `repo-refresh-github` → consumer count ≥ 1.
+- Reconnect (does not disturb the broker — point a second copy at a dead
+  port and watch it keep trying instead of exiting):
+
+      go build -o /tmp/rrl ./cmd/repo-refresh-listener
+      RABBITMQ_URL=amqp://localhost:59999 timeout 13 /tmp/rrl
+      # expect repeated "subscribe failed, retrying" every 5 s and no exit;
+      # the process is still alive when timeout kills it (exit 124).
 - Merge a test PR and check:
   1. `journalctl -u github-bridge -f` shows "published event" with a
      github.com-range `remote` and a `delivery` id (cross-check it in the
@@ -100,11 +107,21 @@ After moving the deploy tree `jarvis-repo-refresh` runs `jarvis-deploy-apply -ol
 
 ## Failure modes
 
+- **RabbitMQ down at start**: the listener retries every 5 s
+  (`reconnectBackoff`) and logs `subscribe failed, retrying`; it does not
+  exit, so it comes up on its own when the broker returns.
+- **Broker connection dies mid-run** (broker restart, network drop): the
+  deliveries channel closes and the listener re-subscribes in-process —
+  new dial, re-declare, re-bind, same durable queue — after a 5 s
+  backoff, logging `subscription lost, reconnecting`. Events that arrive
+  while it is down wait in the durable queue.
+  This path used to `return nil` and exit **0**, which `Restart=on-failure`
+  does not restart: on 2026-12-21 the listener sat dead from 06:58 to
+  12:52 with the queue unconsumed and nothing alerting on it. The same
+  lesson is recorded in `internal/queue/consumer.go`.
 - **Refresh script fails**: the message is requeued (nack with requeue=true);
   after a few retries it dead-letters. Check the script manually
   (`/usr/local/bin/jarvis-repo-refresh`) and the dead-letter queue.
-- **RabbitMQ down**: the listener cannot consume; the service exits and
-  systemd restarts it (RestartSec=5).
 - **Event parsing error**: malformed payloads are rejected (nack, no
   requeue) and dead-lettered. Check the GitHub webhook settings and the
   bridge logs.
