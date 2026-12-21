@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/resources"
 )
 
 // writeTempFile writes content to a file under dir and returns its path.
@@ -158,8 +160,12 @@ func TestGatherMachinesHappyPath(t *testing.T) {
 	}
 	// The leases table: granted only (the queued waiter is mv-6's Waiting),
 	// sorted by node then slot, slotless last within a device.
-	if len(m.Waiting) != 0 {
-		t.Errorf("Waiting = %+v, want empty until mv-6", m.Waiting)
+	// The waiting list (mv-6): the queued lease, worded as a gpu wait.
+	if len(m.Waiting) != 1 {
+		t.Fatalf("Waiting = %+v, want the one queued lease", m.Waiting)
+	}
+	if w := m.Waiting[0]; w.ID != "q1" || w.Reason != "gpu 12 GB" || w.Position != 0 {
+		t.Errorf("Waiting[0] = %+v, want q1 / gpu 12 GB at 0", w)
 	}
 	if len(m.Leases) != 3 {
 		t.Fatalf("Leases = %d, want 3", len(m.Leases))
@@ -191,7 +197,7 @@ func TestGatherMachinesResourcedDown(t *testing.T) {
 		ResourcedURL: hub.URL, // answers 500
 		BrainURL:     hub.URL,
 		NVIDIAURL:    hub.URL,
-		WarmURL:      "http://127.0.0.1:1", // dead: no warm state, never an error
+		WarmURL:      "http://127.0.0.1:1",                   // dead: no warm state, never an error
 		WindowPath:   filepath.Join(dir, "swap-window.json"), // absent: closed window
 		RuntimePath:  filepath.Join(dir, "runtime.yaml"),     // absent: default slots
 		NodesPath:    filepath.Join(dir, "nodes.yaml"),
@@ -358,5 +364,221 @@ func TestProberFromEnvDefaults(t *testing.T) {
 	t.Setenv("JARVIS_BRAIN_URL", "")
 	if p := proberFromEnv(); p.BrainURL != "http://engine-x:8080" {
 		t.Errorf("BrainURL = %q, want the ENGINE_URL fallback", p.BrainURL)
+	}
+}
+
+// ---- mv-6: memory bars, the waiting list, the link fallback ---------------
+
+// TestBuildBarsUnaccountedEmitted: the device says it uses 900 MB more than
+// the accounted segments add up to — above the 512 MB floor, so one hatched
+// `unaccounted` segment of exactly that gap is drawn, after the free
+// remainder.
+func TestBuildBarsUnaccountedEmitted(t *testing.T) {
+	bars := buildBars([]barFacts{{
+		Domain:  "vram",
+		TotalMB: 24576,
+		UsedMB:  21500, // accounted 20600 + 900
+		Segments: []Seg{
+			{Name: "brain weights", MB: 17600},
+			{Name: "kv cache", MB: 2400},
+			{Name: "voice-hermes", MB: 600},
+		},
+	}})
+	if len(bars) != 1 {
+		t.Fatalf("bars = %+v, want 1", bars)
+	}
+	b := bars[0]
+	if b.Domain != "vram" || b.TotalMB != 24576 {
+		t.Errorf("bar = %+v", b)
+	}
+	var hatched []Seg
+	var sum float64
+	for _, s := range b.Segments {
+		if s.MB <= 0 {
+			t.Errorf("segment %q = %v MB, want none drawn", s.Name, s.MB)
+		}
+		sum += s.MB
+		if s.Hatched {
+			hatched = append(hatched, s)
+		}
+	}
+	if len(hatched) != 1 {
+		t.Fatalf("hatched = %+v, want exactly one unaccounted segment", hatched)
+	}
+	if hatched[0].Name != "unaccounted" || hatched[0].MB != 900 {
+		t.Errorf("hatched = %+v, want unaccounted 900", hatched[0])
+	}
+	// The gap is part of what the device uses, so free is the remainder
+	// after it and the bar still adds up to the pool.
+	last := b.Segments[len(b.Segments)-1]
+	if last.Name != "unaccounted" {
+		t.Errorf("last segment = %+v, want the gap last", last)
+	}
+	if b.Segments[3].Name != "free" || b.Segments[3].MB != 24576-20600-900 {
+		t.Errorf("free = %+v", b.Segments[3])
+	}
+	if sum > b.TotalMB {
+		t.Errorf("Σ segments = %v, over the %v MB pool", sum, b.TotalMB)
+	}
+}
+
+// TestBuildBarsUnaccountedSuppressed: a 300 MB delta is probe noise — no
+// hatched segment, and the gap is drawn as free memory instead.
+func TestBuildBarsUnaccountedSuppressed(t *testing.T) {
+	bars := buildBars([]barFacts{{
+		Domain: "vram", TotalMB: 24576, UsedMB: 20900, // accounted 20600 + 300
+		Segments: []Seg{
+			{Name: "brain weights", MB: 17600},
+			{Name: "kv cache", MB: 2400},
+			{Name: "voice-hermes", MB: 600},
+		},
+	}})
+	if len(bars) != 1 {
+		t.Fatalf("bars = %+v, want 1", bars)
+	}
+	for _, s := range bars[0].Segments {
+		if s.Hatched || s.Name == "unaccounted" {
+			t.Errorf("segment %+v drawn, want the 300 MB delta suppressed", s)
+		}
+	}
+	if free := bars[0].Segments[len(bars[0].Segments)-1]; free.Name != "free" ||
+		free.MB != 24576-20600 {
+		t.Errorf("last segment = %+v, want the whole remainder free", free)
+	}
+
+	// An under-measuring exporter (measured below the accounted total) draws
+	// no negative gap either.
+	under := buildBars([]barFacts{{
+		Domain: "vram", TotalMB: 24576, UsedMB: 19000,
+		Segments: []Seg{{Name: "brain weights", MB: 20600}},
+	}})
+	for _, s := range under[0].Segments {
+		if s.MB < 0 {
+			t.Errorf("segment %+v is negative", s)
+		}
+	}
+}
+
+// TestBuildBarsClamped: a lease that double-counts memory another lease
+// already drew is truncated at the pool's line — the bar never over-reports.
+func TestBuildBarsClamped(t *testing.T) {
+	bars := buildBars([]barFacts{{
+		Domain:  "ram",
+		TotalMB: 1024,
+		Segments: []Seg{
+			{Name: "os", MB: 900},
+			{Name: "overlapping lease", MB: 500},
+			{Name: "past the line", MB: 100},
+			{Name: "", MB: 50}, // unnamed and empty draw nothing
+		},
+	}})
+	segs := bars[0].Segments
+	if len(segs) != 2 || segs[1].Name != "overlapping lease" || segs[1].MB != 124 {
+		t.Fatalf("segments = %+v, want os 900 + the overlap truncated to 124", segs)
+	}
+}
+
+// TestBuildWaitingFIFO: two queued leases come back in the queue's own order
+// with Position 0..n-1 and the plan's reasons — gpu capacity for a plain gpu
+// waiter, the engine's slots for a brain-slot one, naming who holds them.
+func TestBuildWaitingFIFO(t *testing.T) {
+	two := 2
+	st := resources.State{
+		Leases: []resources.Lease{
+			{ID: "l1", Holder: "brain", Device: resources.DeviceBrainSlot, Slot: &two},
+			{ID: "l2", Holder: "photo-batch", Device: resources.DeviceBrainSlot, Slot: nil},
+		},
+		Queued: []resources.Lease{
+			{ID: "q1", Holder: "image-gen", Device: resources.DeviceGPU, VRAMMB: 12000, Kind: "job"},
+			{ID: "q2", Holder: "round", Device: resources.DeviceBrainSlot, Kind: "job"},
+		},
+	}
+	got := buildWaiting(st, nil, nil)
+	if len(got) != 2 {
+		t.Fatalf("waiting = %+v, want 2 rows", got)
+	}
+	if got[0].ID != "q1" || got[0].Position != 0 || got[0].Reason != "gpu 12 GB" ||
+		got[0].Kind != "job" || got[0].Behind != "" {
+		t.Errorf("row0 = %+v, want q1 / gpu 12 GB at 0", got[0])
+	}
+	if got[1].ID != "q2" || got[1].Position != 1 || got[1].Reason != "brain slot (any node)" {
+		t.Errorf("row1 = %+v, want q2 / brain slot (any node) at 1", got[1])
+	}
+	if got[1].Behind != "brain, photo-batch" {
+		t.Errorf("row1 Behind = %q, want the slot holders", got[1].Behind)
+	}
+
+	// A capability the catalog says needs the brain out waits on the window,
+	// and a game stream ends the wait before either.
+	out := buildWaiting(resources.State{
+		Queued: []resources.Lease{
+			{ID: "q3", Holder: "img", Device: resources.DeviceGPU, VRAMMB: 12288, Capability: "image.generate"},
+			{ID: "q4", Holder: "other", Device: resources.DeviceGPU, VRAMMB: 2048},
+		},
+	}, nil, map[string]bool{"image.generate": true})
+	if out[0].Reason != "swap window" {
+		t.Errorf("reason = %q, want swap window", out[0].Reason)
+	}
+	if out[1].Reason != "gpu 2 GB" {
+		t.Errorf("reason = %q, want gpu 2 GB", out[1].Reason)
+	}
+	streamed := buildWaiting(resources.State{
+		StreamActive: true,
+		Queued:       []resources.Lease{{ID: "q5", Holder: "img", Device: resources.DeviceGPU, VRAMMB: 12288}},
+	}, nil, nil)
+	if streamed[0].Reason != "game stream ends" {
+		t.Errorf("reason = %q, want game stream ends", streamed[0].Reason)
+	}
+
+	// Parked local jobs merge in after the ledger's queue, carrying their
+	// correlation ids as the row's id.
+	merged := buildWaiting(resources.State{
+		Queued: []resources.Lease{{ID: "q6", Holder: "img", Device: resources.DeviceGPU, VRAMMB: 1024}},
+	}, []machineWaiting{
+		{ID: "chat-1", Reason: "user", WaitOn: []string{"img1"}},
+		{ID: "chat-2", WaitOn: []string{"—"}}, // no correlation: the job id stands
+		{ID: "… and 4 more waiting", Overflow: true},
+	}, nil)
+	if len(merged) != 3 {
+		t.Fatalf("merged = %+v, want 3 rows", merged)
+	}
+	if merged[1].ID != "img1" || merged[1].Position != 1 || merged[1].Kind != "job" {
+		t.Errorf("row1 = %+v, want the correlation id img1 at position 1", merged[1])
+	}
+	if merged[2].ID != "chat-2" || merged[2].Position != 2 {
+		t.Errorf("row2 = %+v, want chat-2 at position 2", merged[2])
+	}
+}
+
+// TestFallbackLink: a Plane display id links to its browse page only when the
+// browse base is configured; a job id links to its log; anything else has no
+// page and links nowhere.
+func TestFallbackLink(t *testing.T) {
+	const browse = "http://111.1.2.222:8088/jarvis/browse"
+	t.Setenv("JARVIS_PLANE_BROWSE", browse)
+	if got := fallbackLink("PLANE-123"); got != browse+"/PLANE-123" {
+		t.Errorf("fallbackLink(PLANE-123) = %q, want %q", got, browse+"/PLANE-123")
+	}
+	t.Setenv("JARVIS_PLANE_BROWSE", "")
+	if got := fallbackLink("PLANE-123"); got != "" {
+		t.Errorf("fallbackLink with no browse base = %q, want no link", got)
+	}
+
+	t.Setenv("JARVIS_PLANE_BROWSE", browse+"/") // a trailing slash is trimmed
+	if got := fallbackLink("ELR-80"); got != browse+"/ELR-80" {
+		t.Errorf("fallbackLink(ELR-80) = %q, want %q", got, browse+"/ELR-80")
+	}
+
+	hex := "0123456789abcdef0123" // 20 hex characters: a job id
+	if got, want := fallbackLink(hex), "/jobs/"+hex+"/log"; got != want {
+		t.Errorf("fallbackLink(%q) = %q, want %q", hex, got, want)
+	}
+	if got, want := fallbackLink("job-42"), "/jobs/job-42/log"; got != want {
+		t.Errorf("fallbackLink(job-42) = %q, want %q", got, want)
+	}
+	for _, none := range []string{"hermes", "brain", "", "plane-1", "PLANE", "a1b2c3d4e5f"} {
+		if got := fallbackLink(none); got != "" {
+			t.Errorf("fallbackLink(%q) = %q, want no link", none, got)
+		}
 	}
 }

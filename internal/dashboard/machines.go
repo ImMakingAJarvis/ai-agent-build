@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -128,7 +129,7 @@ type Wait struct {
 	Reason   string `json:"reason,omitempty"`   // e.g. "gpu 24 GB", "swap window", "game stream ends"
 	Behind   string `json:"behind,omitempty"`   // the holders it waits behind, for a slot wait
 	Kind     string `json:"kind,omitempty"`     // the waiter's lease kind
-	Position int    `json:"position"`           // 1-based place in the FIFO
+	Position int    `json:"position"`           // 0-based place in the FIFO (the queue's own order)
 }
 
 // ---- probing --------------------------------------------------------------
@@ -549,12 +550,20 @@ func gatherMachines(ctx context.Context, p Prober) (Machines, []string) {
 		if l.Slot != nil {
 			row.Slot = strconv.Itoa(*l.Slot)
 		}
+		if row.Link == "" {
+			row.Link = fallbackLink(l.Holder) // a Plane ref or job id the holder names
+		}
 		if !l.Since.IsZero() {
 			row.Since = l.Since.UTC().Format(time.RFC3339)
 		}
 		out.Leases = append(out.Leases, row)
 	}
 	sortLeaseRows(out.Leases)
+
+	// The waiting list (mv-6): resourced's queue in FIFO order. The local
+	// brain jobs parked in `waiting` merge in on the card that owns the job
+	// store (the /machines page) — until then this is the ledger's half.
+	out.Waiting = buildWaiting(st, nil, nil)
 
 	return out, errs
 }
@@ -656,4 +665,270 @@ func leaseSortKey(slot string) int {
 		return math.MaxInt
 	}
 	return n
+}
+
+// ---- memory bars (mv-6) ---------------------------------------------------
+
+// unaccountedFloorMB is the noise floor of the hatched `unaccounted`
+// segment. The gap between what the device says it uses and what the ledger
+// accounts for is routinely a few hundred MB whenever a probe and a lease
+// grant race each other, so anything at or below this is drawn as free memory
+// rather than as a gap the operator cannot act on.
+const unaccountedFloorMB = 512.0
+
+// barFacts is one memory domain's inputs to buildBars.
+type barFacts struct {
+	// Domain is vram | ram | unified.
+	Domain string
+	// TotalMB is the pool's size; LimitMB is the mac's Metal wired limit —
+	// the tick drawn on a unified bar, zero everywhere else.
+	TotalMB float64
+	LimitMB float64
+	// UsedMB is what the device itself reports using (the nvidia exporter's
+	// nvidia_gpu_mem_used_mb, or the mac's wired memory). Zero means "not
+	// measured": no unaccounted segment is emitted.
+	UsedMB float64
+	// Segments is the accounted part in draw order, already named and sized
+	// by the caller — VRAM: brain weights, KV (slots × per-slot KV), the
+	// other gpu leases; RAM: OS/other, the ledger's snapshots and weights,
+	// the cpu/igpu leases. buildBars only orders, clamps and fills in the
+	// free remainder and the gap.
+	Segments []Seg
+}
+
+// buildBars turns one barFacts per domain into the memory bar card's payload.
+//
+// For a vram or ram bar the emitted segments are the accounted ones in order,
+// then `free` (what is left of the total), then — only when the device's own
+// measurement exceeds the accounted total by more than unaccountedFloorMB —
+// one hatched `unaccounted` segment for the gap. A lease overlap must never
+// over-report: the accounted segments are clamped so their sum fits the total,
+// the segment that crosses the line is truncated and everything past it drops.
+//
+// A unified (mac) bar is the exception: one bar whose LimitMB carries the
+// Metal wired limit as a tick, drawn from a single `wired` segment.
+func buildBars(facts []barFacts) []Bar {
+	out := make([]Bar, 0, len(facts))
+	for _, f := range facts {
+		b := Bar{Domain: f.Domain, TotalMB: f.TotalMB, LimitMB: f.LimitMB}
+		if f.Domain == "unified" {
+			used := f.UsedMB
+			if f.LimitMB > 0 && used > f.LimitMB {
+				used = f.LimitMB // a tick is a ceiling, not a fill
+			}
+			if f.TotalMB > 0 && used > f.TotalMB {
+				used = f.TotalMB
+			}
+			if used > 0 {
+				b.Segments = []Seg{{Name: "wired", MB: used}}
+			}
+			out = append(out, b)
+			continue
+		}
+
+		accounted, sum := clampSegments(f.Segments, f.TotalMB)
+
+		// The gap: what the device says it uses beyond what is accounted
+		// for. Never negative (an under-measuring exporter draws no gap),
+		// and below the floor it is noise, not a segment.
+		gap := f.UsedMB - sum
+		hatched := gap > unaccountedFloorMB
+
+		if gap < 0 {
+			gap = 0 // an under-measuring exporter draws no negative gap
+		}
+
+		// Free is the remainder of the pool. A suppressed gap stays inside
+		// it (that is what "below the floor it is drawn as free memory"
+		// means); a drawn one comes off it, so the bar always adds up to
+		// the pool.
+		free := f.TotalMB - sum
+		if hatched {
+			free -= gap
+		}
+		if free > 0 {
+			accounted = append(accounted, Seg{Name: "free", MB: free})
+		}
+		if hatched {
+			accounted = append(accounted, Seg{Name: "unaccounted", MB: gap, Hatched: true})
+		}
+		b.Segments = accounted
+		out = append(out, b)
+	}
+	return out
+}
+
+// clampSegments drops the segments that carry no memory and truncates the
+// ones that would push the bar past its total, returning the kept segments
+// and their sum. A lease that double-counts memory another lease already drew
+// is trimmed at the point it crosses the line rather than over-reporting the
+// pool.
+func clampSegments(segs []Seg, totalMB float64) ([]Seg, float64) {
+	kept := make([]Seg, 0, len(segs))
+	var sum float64
+	for _, s := range segs {
+		if s.MB <= 0 || s.Name == "" {
+			continue
+		}
+		if totalMB > 0 && sum+s.MB > totalMB {
+			s.MB = totalMB - sum // truncate at the line
+		}
+		if s.MB <= 0 {
+			break // the pool is full; the rest has nowhere to draw
+		}
+		kept = append(kept, s)
+		sum += s.MB
+		if totalMB > 0 && sum >= totalMB {
+			break
+		}
+	}
+	return kept, sum
+}
+
+// ---- the waiting list (mv-6) ----------------------------------------------
+
+// buildWaiting is the "who is waiting" list: resourced's queued leases in
+// FIFO order (Position 0..n-1 — the queue's own order, the ledger appends at
+// the tail), then the local brain jobs parked in `waiting` status, which is
+// the Machine panel's band. The parked jobs carry their correlation ids as
+// the row's ID so the row links back to the wait it is parked on.
+//
+// brainOut names the capabilities whose gpu placement needs the brain out
+// (the catalog's needs_brain_out); nil means unknown, and such a waiter is
+// worded as plain gpu capacity rather than as a swap wait.
+func buildWaiting(st resources.State, parked []machineWaiting, brainOut map[string]bool) []Wait {
+	holders := slotHolders(st.Leases)
+	var out []Wait
+	for _, l := range st.Queued {
+		out = append(out, Wait{
+			ID:       l.ID,
+			Reason:   leaseWaitReason(l, st, holders, brainOut),
+			Behind:   waitBehind(l, holders),
+			Kind:     l.Kind,
+			Position: len(out),
+		})
+	}
+	for _, p := range parked {
+		if p.Overflow {
+			continue // the panel's "… and N more" row is not a waiter
+		}
+		w := Wait{ID: p.ID, Reason: p.Reason, Kind: "job", Position: len(out)}
+		if len(p.WaitOn) > 0 {
+			var on []string
+			for _, c := range p.WaitOn {
+				if c != "" && c != "—" {
+					on = append(on, c)
+				}
+			}
+			if len(on) > 0 {
+				w.ID = strings.Join(on, " ")
+				w.Behind = strings.Join(on, ", ")
+			}
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// leaseWaitReason words one queued lease's wait in the plan's fixed vocabulary:
+// a brain-slot lease waits on a slot of the engine wherever it runs, a
+// game stream holds the GPU until it ends, a capability that needs the 4090
+// free of the brain waits on the swap window, and everything else waits on
+// gpu capacity (or on its own pool).
+func leaseWaitReason(l resources.Lease, st resources.State, holders []string, brainOut map[string]bool) string {
+	switch {
+	case l.Device == resources.DeviceBrainSlot || l.Slot != nil:
+		return "brain slot (any node)"
+	case st.StreamActive:
+		return "game stream ends"
+	case l.Device == resources.DeviceGPU && needsBrainOut(l.Capability, brainOut):
+		return "swap window"
+	case l.Device == resources.DeviceGPU:
+		return "gpu " + gbLabel(l.VRAMMB)
+	case l.Device != "":
+		return l.Device + " lease"
+	default:
+		return "queued"
+	}
+}
+
+// waitBehind names who the lease waits behind: for a brain-slot lease the
+// holders of the engine's slots, empty for everyone else (the reason already
+// says what blocks them).
+func waitBehind(l resources.Lease, holders []string) string {
+	if l.Device == resources.DeviceBrainSlot || l.Slot != nil {
+		return strings.Join(holders, ", ")
+	}
+	return ""
+}
+
+// needsBrainOut reports whether the catalog says a capability's gpu placement
+// needs the 4090 free of the brain. An empty map is "unknown", not "no".
+func needsBrainOut(capability string, brainOut map[string]bool) bool {
+	return capability != "" && brainOut[capability]
+}
+
+// gbLabel is a lease's memory as a whole-gigabyte figure, the way the plan
+// words a gpu wait ("gpu 24 GB"); a sub-gigabyte request rounds up to 1 GB
+// rather than reading "0 GB".
+func gbLabel(mb int64) string {
+	if mb <= 0 {
+		return "0 GB"
+	}
+	gb := (mb + 1023) / 1024
+	return strconv.FormatInt(gb, 10) + " GB"
+}
+
+// slotHolders names the leases that hold an engine slot right now, in ledger
+// order — the "behind" list of a brain-slot waiter.
+func slotHolders(leases []resources.Lease) []string {
+	var out []string
+	for _, l := range leases {
+		if l.Slot == nil && l.Device != resources.DeviceBrainSlot {
+			continue
+		}
+		if l.Holder == "" {
+			continue
+		}
+		out = append(out, l.Holder)
+	}
+	return out
+}
+
+// ---- the link fallback (mv-6) ---------------------------------------------
+
+var (
+	// planeRefRe is a display id — ELR-69, T2I-3: two to six upper-case
+	// letters, a dash, a sequence.
+	planeRefRe = regexp.MustCompile(`^[A-Z]{2,6}-\d+$`)
+	// hexIDRe is a job's correlation id or a kanban task's: at least twelve
+	// lower-case hex characters.
+	hexIDRe = regexp.MustCompile(`^[0-9a-f]{12,}`)
+)
+
+// fallbackLink turns a holder, correlation id or board reference into the
+// page it links to, for a lease that carried no link of its own. A Plane
+// display id becomes its browse page — but only when JARVIS_PLANE_BROWSE is
+// set to the browse base (e.g. http://111.1.2.222:8088/jarvis/browse); with
+// the environment unset there is no address to point at and the row simply
+// carries no link. A job's own id (a 12+ character hex id, or a `job-` id)
+// becomes the job log. Anything else — a person, a service name — has no
+// page and gets "".
+func fallbackLink(holder string) string {
+	h := strings.TrimSpace(holder)
+	if h == "" {
+		return ""
+	}
+	switch {
+	case planeRefRe.MatchString(h):
+		base := strings.TrimRight(strings.TrimSpace(os.Getenv("JARVIS_PLANE_BROWSE")), "/")
+		if base == "" {
+			return ""
+		}
+		return base + "/" + h
+	case hexIDRe.MatchString(h), strings.HasPrefix(h, "job-"):
+		return "/jobs/" + h + "/log"
+	default:
+		return ""
+	}
 }
