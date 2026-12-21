@@ -44,7 +44,10 @@ Home Assistant (MQTT integration) ← picks up entities automatically
 The broker is the existing `jarvis-rabbitmq` container with the
 `rabbitmq_mqtt` plugin enabled — no new software. Port 1883 is exposed on
 all interfaces in `docker-compose.yml` so the HA box on the LAN can
-subscribe.
+subscribe. **Authentication is required** — anonymous and `guest`
+connects are refused (CONNACK rc=4; the `guest` user does not exist on
+the broker). Verified 2026-12-21 with `scripts/mqtt_probe.py` on both
+the loopback and LAN paths; full posture in `specs/rabbitmq.md`.
 
 ## One-time setup on the Jarvis machine
 
@@ -58,22 +61,28 @@ docker logs --tail 20 jarvis-ha     # silence = healthy; errors repeat every 30s
 docker inspect jarvis-ha --format '{{.State.StartedAt}} restarts={{.RestartCount}}'
 ```
 
-## Status (verified live 2026-12-14)
+## Status (verified live 2026-12-21)
 
-- **Publisher: working.** The container publishes all eleven value
-  topics plus `jarvis/availability` (retained) every 30 s; values on the
-  broker are fresh.
+- **Publisher: working.** An authenticated subscribe from the LAN address
+  (`python3 scripts/mqtt_probe.py auth 111.1.2.27`) received all eleven
+  value topics plus `jarvis/availability` within one 30 s cycle.
+- **Auth posture: anonymous refused.** Credential-less and `guest`/`guest`
+  CONNECTs are rejected (rc=4) on both paths; only broker credentials can
+  connect — so the MQTT integration below needs the credentials, as its
+  step 1 says. Re-check anytime with the three `scripts/mqtt_probe.py`
+  commands in `specs/rabbitmq.md` "Verify live".
 - **Home Assistant side: NOT set up.** HA has no MQTT integration and
   shows no `sensor.jarvis_*` entities, so nothing consumes the sensors
   yet. The setup below is still owed.
-- **Discovery configs missing on the broker.** The publisher publishes
-  `homeassistant/sensor/<id>/config` once, at startup only; they are not
-  on the broker now, so a `docker compose restart ha` is needed to
-  re-publish them (and HA would not create the entities without the
-  integration anyway).
-- **Broker MQTT delivery is flaky** (retained snapshots and live
-  fan-out to subscribers were intermittently dropped during the 2026-12-14
-  check). Tracked in improvement proposal `imp-20261214-bd67ff`.
+- **Discovery configs missing on the broker — retained configs do not
+  survive a broker restart.** Evidence (2026-12-21): jarvis-ha started
+  01:03:14 UTC and re-published the discovery configs (no error logged);
+  the broker restarted 01:24:47 UTC; a subscribe to `homeassistant/#` at
+  10:00 UTC found none, while `jarvis/availability` (re-published every
+  30 s) was present. Same symptom as the 2026-12-14 check, where live
+  fan-out was also intermittently dropped. Workaround:
+  `docker compose restart ha` after any broker restart. Tracked in
+  improvement proposal `imp-20261214-bd67ff`.
 
 ## One-time setup in Home Assistant
 

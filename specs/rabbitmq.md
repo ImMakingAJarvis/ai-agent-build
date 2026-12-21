@@ -6,7 +6,7 @@ group: plumbing
 kind: container
 status: active
 compose: [rabbitmq]
-ports: ["5672 AMQP, 15672 mgmt, 15692 metrics (127.0.0.1)", "1883 MQTT (LAN)", "5671 AMQPS (111.1.2.27 only)"]
+ports: ["5672 AMQP, 15672 mgmt, 15692 metrics (127.0.0.1)", "1883 MQTT (all interfaces, authenticated)", "5671 AMQPS (111.1.2.27 only)"]
 health: tcp://rabbitmq:5672
 docs: [docs/event-driven.md, docs/scheduled-work.md]
 depends_on: []
@@ -145,6 +145,26 @@ board"). `queue.ParseEventRoutingKey` enforces the segment counts.
   `verify = verify_none` and `fail_if_no_peer_cert = false` (server auth
   only, no client certificates). The port is bound to 111.1.2.27 only.
 
+- **MQTT auth posture (verified live 2026-12-21)** — the `rabbitmq_mqtt`
+  plugin (3.13.7) authenticates through the same internal backend as
+  AMQP; there is no anonymous path. Probes from this box
+  (`scripts/mqtt_probe.py`, against both `127.0.0.1:1883` and the LAN
+  address `111.1.2.27:1883`): no credentials → CONNACK rc=4 (refused);
+  `guest`/`guest` → rc=4 — the `guest` user does not exist at all
+  (compose sets `RABBITMQ_DEFAULT_USER`, and provisioning never creates
+  guest); `jarvis` credentials → accepted, with all eleven
+  `jarvis/sensor/*` topics plus `jarvis/availability` arriving live.
+  Port 1883 is published on **all interfaces** with no host firewall rule
+  in front of it (Docker's iptables accept it), so authentication is the
+  only gate — and it holds. Anonymous writes are therefore impossible,
+  and binding MQTT to localhost would buy nothing while the HA box on the
+  LAN must subscribe; if the LAN exposure ever becomes unwanted, the fix
+  is a firewall allow for the HA box's IP, not the bind.
+  Auditor's note: on 3.13.7 MQTT connections do **not** appear in
+  `rabbitmqctl list_connections` (verified 2026-12-21: an open,
+  authenticated MQTT connection was absent from the listing) — never
+  conclude "no MQTT clients" from that command.
+
 - **Per-node users** — remote capworker nodes use least-privilege users
   named `node-<name>`, created **only** by `scripts/jarvis-node add`.
   Each user gets inbox-scoped permission regexes (the node can write to
@@ -206,6 +226,11 @@ consumer and restart the host services).
     docker exec jarvis-rabbitmq rabbitmqctl -q list_permissions -p /
     # the LAN-only TLS listener, from this box:
     openssl s_client -connect 111.1.2.27:5671 -servername rabbitmq </dev/null 2>&1 | head -3
+    # the MQTT auth posture (each exits 0 when the expectation holds:
+    # anon/guest refused, auth accepted with topics flowing):
+    python3 scripts/mqtt_probe.py anon 111.1.2.27
+    python3 scripts/mqtt_probe.py guest 111.1.2.27
+    python3 scripts/mqtt_probe.py auth 111.1.2.27
     # no consumer may carry an inline broker URL:
     ! grep -q 'jarvis-local' docker-compose.yml
 
@@ -229,6 +254,16 @@ consumer and restart the host services).
 
 - A 0-byte MQTT retained dets file made every boot fail (3,300+
   restarts, 2026-11-04) — the watchdog escalates this; a human deletes it.
+- `internal/queue/remote_user_live_test.go` provisions against the
+  **live** broker on this box (through `rabbitmq/remote-user.sh`); a run
+  killed before its `defer deleteRemoteUser` leaves a `remote-permtest-*`
+  user behind. ~50 had accumulated by 2026-12-21 (crypto/rand passwords,
+  unguessable; permissions scoped to their own cap queue plus configure/
+  write on the shared `tasks`/`events` exchanges) — clutter and standing
+  attack surface; cleanup and a crash-safe test are proposed via
+  `jarvis-improve`. Retained MQTT discovery configs
+  (`homeassistant/sensor/*/config`) likewise do not survive a broker
+  restart — see `specs/ha.md` and `ha/README.md`.
 - `x-priority` instead of `x-max-priority` made every queue plain FIFO
   (fixed 2026-11-02, PR #134).
 - Publish racing a bind is dropped as NO_ROUTE (2026-11-09) — wait for
