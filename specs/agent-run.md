@@ -211,6 +211,18 @@ policy, like the photo window: the voice service's call session opens it
   engine (`VOICE_CALL_ENGINE` in `~/.config/jarvis/local.env`, the same
   file jarvis-swap and the voice service read: moshi = the full-duplex
   model, brain = the legacy engine-voice 27B).
+- `jarvis-stack-status`'s `Services (systemd)` section covers the stack's
+  host units two ways: the core units (`agent-run`, `agent-cloud`,
+  `jarvis-watchdog`, `plane-bridge`, `task-runner`) are always listed,
+  running or not, and are the only ones that can make the report exit 1;
+  every other stack unit is discovered from `systemctl list-units
+  --state=running`, matched by name prefix or a `Jarvis` Description. A
+  new host unit therefore shows up with no script change. The transient
+  `jarvis-deploy-apply-*` units are excluded as per-merge noise. An
+  allowlist-only version of this list is what left `agent-cloud`,
+  `github-bridge`, `resourced` and `repo-refresh-listener` running but
+  invisible in every round's snapshot. Installed by
+  `scripts/install_agent_run.sh`.
 
 ## Data
 

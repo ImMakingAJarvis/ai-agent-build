@@ -36,6 +36,13 @@ sudo cp "$REPO_ROOT/scripts/agent-run-restart" "$BIN_DIR/agent-run-restart.tmp"
 sudo mv -f "$BIN_DIR/agent-run-restart.tmp" "$BIN_DIR/agent-run-restart"
 sudo chmod 755 "$BIN_DIR/agent-run-restart"
 
+# The round prompt's MACHINE SNAPSHOT comes from this script; without an
+# installer it was put in place by hand once and drifted behind the repo.
+echo "==> Installing jarvis-stack-status atomically"
+sudo cp "$REPO_ROOT/scripts/jarvis-stack-status" "$BIN_DIR/jarvis-stack-status.tmp"
+sudo mv -f "$BIN_DIR/jarvis-stack-status.tmp" "$BIN_DIR/jarvis-stack-status"
+sudo chmod 755 "$BIN_DIR/jarvis-stack-status"
+
 echo "==> Building and installing jarvis-jobs atomically (the round runner: J5 per-job worktrees)"
 # sudo's secure_path usually lacks /usr/local/go/bin, and building as root
 # would use an empty module cache — resolve go explicitly and build as the
