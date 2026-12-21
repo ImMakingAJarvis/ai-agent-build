@@ -30,6 +30,15 @@ func newStore(t *testing.T) *Store {
 	if os.Getenv("JARVIS_REDIS") == "" {
 		t.Setenv("JARVIS_REDIS", "off")
 	}
+	// Round transcripts default to /var/lib/jarvis/transcripts, which does
+	// not exist on a CI runner (mkdir: permission denied) and the round's
+	// output capture then comes up empty (CI run 50907930570,
+	// TestFixNowPreemptionSavesContext). The override exists for exactly
+	// this (internal/runner/transcript.go: TranscriptDirEnv) — but only
+	// when the test has not already set it (transcript_test.go does).
+	if os.Getenv("JARVIS_TRANSCRIPT_DIR") == "" {
+		t.Setenv("JARVIS_TRANSCRIPT_DIR", filepath.Join(t.TempDir(), "transcripts"))
+	}
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
