@@ -88,7 +88,8 @@ Every spec classed `core` in `docs/oss/inventory.md` (55), unchanged:
 
 ## What is left out
 
-Every `personal` and `dead` id from `docs/oss/inventory.md`:
+Every `personal` and `dead` id from `docs/oss/inventory.md`, minus the
+services retired after that snapshot was generated:
 
 - art (personal) — Z-Image-Turbo text-to-image and FLUX.2 klein reference images on the 4090, plus the LAN photo gallery with a send form.
 - bench (personal) — Picks the next art model — candidate models × fixed prompt set, blind swipe voting, per-model metrics (in progress).
@@ -101,8 +102,6 @@ Every `personal` and `dead` id from `docs/oss/inventory.md`:
 - sim-racetrack (personal) — The RAC sim's static page — a top-down B/W race track with an arrow-key car, a fake-camera "CAM" panel, and a logic-gate…
 - voice (personal) — STT → brain → TTS pipeline, the browser voice chat and the Jarvis Chat PWA, the HA voice integration endpoint.
 - jarvis-homeai (dead) — Presence-aware TTS announcements through Home Assistant; inert until HA_URL/HA_TOKEN are set and the binary is installed…
-- kafka (dead) — KRaft single-node Kafka for the (halted 2026-12-12) RabbitMQ→Kafka shadow migration — the topic set that mirrors the AMQ…
-- kshadow (dead) — Phase-1 dual-write mirror — binds "#" on the tasks and events exchanges and writes every AMQP delivery to the same-named…
 
 ## Configuration
 
@@ -128,7 +127,7 @@ retired entries kept, and no per-machine override layer.
 
 1. DeepSeek super agent trial: run the dsh harness as one more job driver (planned in `docs/work-board/deepseek-superagent-plan.md`), or leave it out of the release entirely?
 2. Do the personal services (voice, chat, art/photo, the HA sensor publisher) come back as plugins for other installs, or stay out of the OSS release for good?
-3. The RabbitMQ→Kafka shadow migration is halted (2026-12-12): remove the `kafka`/`kshadow` containers and the dead `jarvis-homeai` for good, or keep them for a later attempt?
+3. The dead `jarvis-homeai` container: remove it for good, or keep it for a later attempt?
 4. What is the single config file called and where does it live — `config/jarvis.yaml` in the repo, or an install-path file like `/etc/jarvis/config.yaml`?
 5. When does the M1 Max join as a cluster node — before the OSS release (so the cluster story ships with two nodes), or after?
 6. Postgres job store (JDB, `pgq-*`): migrate before the public release, or ship the file store with the Postgres seam documented and the migration as the first upgrade?

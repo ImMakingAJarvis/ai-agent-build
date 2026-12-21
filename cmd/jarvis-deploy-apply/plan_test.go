@@ -15,7 +15,6 @@ func fixture() Input {
 		{ID: "web", Kind: "container", Status: "active", Compose: []string{"web"}, Binaries: []string{"cmd/web"}},
 		{ID: "chat", Kind: "container", Status: "active", Compose: []string{"chat"}, Binaries: []string{"cmd/jarvis-chat"}},
 		{ID: "engine", Kind: "container", Status: "active", Compose: []string{"engine"}},
-		{ID: "kafka", Kind: "container", Status: "active", Compose: []string{"kafka"}},
 		{ID: "loopd", Kind: "container", Status: "active", Compose: []string{"loopd"}, Binaries: []string{"cmd/loopd"}},
 		{ID: "plane-bridge", Kind: "host-service", Status: "active", Units: []string{"plane-bridge.service"}, Binaries: []string{"cmd/plane-bridge"}},
 		{ID: "task-runner", Kind: "host-service", Status: "active", Units: []string{"task-runner.service"}, Binaries: []string{"cmd/task-runner"}},
@@ -26,7 +25,7 @@ func fixture() Input {
 	mk := func(n string) Svc {
 		return Svc{Name: n, Image: "jarvis/" + n + ":local", HasBuild: true, Dockerfile: "docker/go/Dockerfile", Bin: "cmd/" + n, Block: n + "-v1"}
 	}
-	compose := map[string]Svc{"web": mk("web"), "chat": mk("jarvis-chat"), "engine": mk("engine"), "kafka": mk("kafka"), "loopd": {Name: "loopd", Image: "jarvis/loopd:local", HasBuild: true, Dockerfile: "docker/loopd/Dockerfile", Block: "l1"}}
+	compose := map[string]Svc{"web": mk("web"), "chat": mk("jarvis-chat"), "engine": mk("engine"), "loopd": {Name: "loopd", Image: "jarvis/loopd:local", HasBuild: true, Dockerfile: "docker/loopd/Dockerfile", Block: "l1"}}
 	compose["chat"] = Svc{Name: "chat", Image: "jarvis/chat:local", HasBuild: true, Dockerfile: "docker/go/Dockerfile", Bin: "cmd/jarvis-chat", Block: "c1"}
 	old := map[string]Svc{}
 	for k, v := range compose {
@@ -37,7 +36,7 @@ func fixture() Input {
 			"svc": {"cmd/svc", "internal/shared"}, "tool": {"cmd/tool", "internal/shared"},
 			"tick": {"cmd/tick"}, "web": {"cmd/web", "internal/web"}, "jarvis-chat": {"cmd/jarvis-chat", "internal/shared"},
 			"loopd": {"cmd/loopd", "runtime"}, "plane-bridge": {"cmd/plane-bridge"}, "task-runner": {"cmd/task-runner"},
-			"held": {"cmd/held"}, "resourced": {"cmd/resourced"}, "engine": {"cmd/engine"}, "kafka": {"cmd/kafka"},
+			"held": {"cmd/held"}, "resourced": {"cmd/resourced"}, "engine": {"cmd/engine"},
 		},
 		Dockerfiles: map[string]string{
 			"docker/go/Dockerfile":    "ARG BIN\nCOPY go.mod go.sum ./\nCOPY . .\nRUN go build ./${BIN}\n",
@@ -114,7 +113,7 @@ func TestMappingTable(t *testing.T) {
 func TestGoModRebuildsEverythingButNeverList(t *testing.T) {
 	p := plan("go.mod")
 	for _, m := range p.Manual {
-		if m.Name != "engine" && m.Name != "kafka" && m.Name != "held.service" && m.Name != "held" {
+		if m.Name != "engine" && m.Name != "held.service" && m.Name != "held" {
 			t.Errorf("unexpected manual %s", m.Name)
 		}
 	}
@@ -129,12 +128,14 @@ func TestGoModRebuildsEverythingButNeverList(t *testing.T) {
 }
 
 func TestNeverList(t *testing.T) {
-	for _, n := range []string{"engine", "engine-voice", "kafka", "kafka-exporter", "kafka-init", "jarvis-stack.service"} {
+	for _, n := range []string{"engine", "engine-voice", "jarvis-stack.service"} {
 		if !never(n, "x") {
 			t.Errorf("%s must never auto-restart", n)
 		}
 	}
-	for _, n := range []string{"chat", "loopd", "dashboard", "engine-lan", "engine-igpu"} {
+	// kafka and its sidekicks were retired 2026-12-15; they are ordinary
+	// services now (they just no longer exist in compose).
+	for _, n := range []string{"chat", "loopd", "dashboard", "engine-lan", "engine-igpu", "kafka", "kafka-exporter"} {
 		if never(n, n) {
 			t.Errorf("%s wrongly on the never-list", n)
 		}
