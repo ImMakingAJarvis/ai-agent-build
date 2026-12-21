@@ -40,6 +40,11 @@ const (
 	LeaseDenied  = "denied"
 )
 
+// LeaseKindWorker is the Request.Kind every capability worker sends
+// (resources.AllowedKinds accepts it). It is fixed: a worker's lease is
+// always a worker's lease.
+const LeaseKindWorker = "worker"
+
 // LeaseSpec is one worker's lease request: who (holder), what
 // (capability), where (device) and what it will hold (vram_mb / ram_mb,
 // from the capability catalog's entry for the placement).
@@ -49,6 +54,12 @@ type LeaseSpec struct {
 	Device     string
 	VRAMMB     int64
 	RAMMB      int64
+	// Link is a URL back to whatever owns the job's work, sent as
+	// `link` only when one is genuinely known (Request leaves it out of
+	// the body otherwise). Nothing in the worker's inputs names a URL
+	// today — the catalog carries no endpoint and the AMQP request
+	// carries none either — so it stays empty and absent.
+	Link string
 }
 
 // LeaseDecision is the broker's answer to one request.
@@ -121,13 +132,22 @@ func (b *ResourcedBroker) Request(ctx context.Context, spec LeaseSpec) (LeaseDec
 		Reason   string `json:"reason"`
 		Position int    `json:"position"`
 	}
-	err := b.doJSON(ctx, http.MethodPost, "/lease", map[string]any{
+	// kind says who is asking — a capability worker, so a window
+	// controller can tell a worker's lease from the brain's or a
+	// chat round's. link is sent only when one is known.
+	body := map[string]any{
 		"holder":     spec.Holder,
 		"capability": spec.Capability,
 		"device":     spec.Device,
 		"vram_mb":    spec.VRAMMB,
 		"ram_mb":     spec.RAMMB,
-	}, &resp, http.StatusCreated, http.StatusAccepted, http.StatusConflict)
+		"kind":       LeaseKindWorker,
+	}
+	if spec.Link != "" {
+		body["link"] = spec.Link
+	}
+	err := b.doJSON(ctx, http.MethodPost, "/lease", body,
+		&resp, http.StatusCreated, http.StatusAccepted, http.StatusConflict)
 	if err != nil {
 		return LeaseDecision{}, err
 	}
