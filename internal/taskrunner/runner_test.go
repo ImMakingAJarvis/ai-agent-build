@@ -129,9 +129,13 @@ type fakeHarness struct {
 	writes    int
 	good, bad string
 	file      string
+	err       error // non-nil: Run returns it without writing (a starved lane, a cloud outage)
 }
 
 func (h *fakeHarness) Run(ctx context.Context, dir, prompt string, files []string) error {
+	if h.err != nil {
+		return h.err
+	}
 	h.mu.Lock()
 	h.writes++
 	n := h.writes
@@ -986,5 +990,47 @@ func TestRunNormalCardUnaffected(t *testing.T) {
 	}
 	if got := board.items["card1"].State; got != "s-done" {
 		t.Errorf("card state = %s, want s-done", got)
+	}
+}
+
+// TestRunStarvedYields: a starved lane (the loopd harness reports the
+// task was never picked up) must not spend the attempts or block the
+// card: the runner puts the card back in Ready and yields (Waiting), so
+// the bridge's catch-up re-triggers it when the runtime recovers — the
+// 2026-12-17..21 pattern burned 3 x 45m per card and blocked them with a
+// generic error instead.
+func TestRunStarvedYields(t *testing.T) {
+	board := newFakeBoard()
+	board.add(plane.WorkItem{ID: "epic1", Name: "Add a /health endpoint", State: "s-ready", SequenceID: 2})
+	board.add(plane.WorkItem{
+		ID: "card1", Name: "health endpoint", State: "s-ready", Parent: "epic1", SequenceID: 3,
+		DescriptionHTML: cardHTML("health", "add a /health endpoint", "health.py", "", "test -f health.py", "S", "local-27b"),
+	})
+	harness := &fakeHarness{err: &LoopdStarvedError{ID: "task-1"}}
+	r := testRunner(t, board, harness, contentChecker{file: "health.py", want: "ok"})
+
+	res, err := runJob(t, r, "card1", "epic1", "model:local-27b")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.Waiting {
+		t.Fatalf("Result = %+v, want Waiting", res)
+	}
+	if res.Blocked {
+		t.Error("a starved lane must not block the card")
+	}
+	if got := board.items["card1"].State; got != "s-ready" {
+		t.Errorf("card state = %s, want s-ready (back for the next re-trigger)", got)
+	}
+	if harness.writes != 0 {
+		t.Errorf("harness wrote %d times, want 0", harness.writes)
+	}
+	comments, _ := board.ListComments(context.Background(), "proj1", "card1")
+	var joined string
+	for _, c := range comments {
+		joined += c.CommentHTML + "\n"
+	}
+	if !strings.Contains(joined, "starved or wedged") {
+		t.Errorf("comments missing the starved note:\n%s", joined)
 	}
 }
