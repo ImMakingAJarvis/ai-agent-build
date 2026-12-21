@@ -156,7 +156,16 @@ marker and wait for the others to drain.
 ## Configuration
 
 - Unit `EnvironmentFile`: `~/.config/jarvis/agent.env`; drop-ins in
-  `systemd/agent-run.service.d/` (effort, output tokens).
+  `systemd/agent-run.service.d/` (effort, output tokens, rabbitmq-env).
+- `rabbitmq-env.conf` adds
+  `EnvironmentFile=/home/agent/.config/jarvis/rabbitmq-host.env`, the
+  0600 broker URL written by `scripts/jarvis-rabbit-env` (specs/rabbitmq.md).
+  Every binary a round spawns — `jarvis-photo`, `jarvis-mq`, `jarvis-jobs`,
+  `jarvis-review` — reaches the event bus through `internal/queue`, which
+  reads `RABBITMQ_URL` and refuses to guess a host, so the unit must carry
+  it. It is a plain `EnvironmentFile=` (no `-`): a missing file is a
+  provisioning error, and agent-run coming up with no broker reproduces the
+  bug silently. Same wiring as `plane-bridge`, `task-runner` and `resourced`.
 - `output-tokens.conf` pins the harness context window:
   `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
   both **262144**, matching the Strata brain's `/health max_context`
@@ -275,8 +284,8 @@ policy, like the photo window: the voice service's call session opens it
 ## Deploy
 
     scripts/install_agent_run.sh      # installs agent-run, agent-local, agent-run-restart,
-                                      # jarvis-swap, the unit, the logrotate cap for
-                                      # agent.log, and builds+installs jarvis-jobs
+                                      # jarvis-swap, the unit, its drop-ins, the logrotate
+                                      # cap for agent.log, and builds+installs jarvis-jobs
     agent-run-restart                 # the running loop keeps the OLD script/binary until restarted
 
 A bash loop holds the old script's inode: installing a new script changes
@@ -294,6 +303,9 @@ restart.
     systemctl is-active agent-run
     tail -n 20 ~/.local/state/jarvis/agent.log
     jarvis-stack-status
+    # the broker URL the rounds run with (a round's `jarvis-mq caps`
+    # prints real queue depths, never "-" and never the not-set error):
+    systemctl show agent-run -p EnvironmentFiles
 
 After a brief change, read the next round's `transcript.txt` head and
 confirm the new text is in the prompt.
@@ -353,6 +365,18 @@ the release (or the fallback note if the CLI failed).
 
 - **Failed round is parked, not failed (eq-3).** When the error queue is enabled, a round that ends Failed is reported and its job reads `waiting` (error-fix) instead of `failed`, so the loop's "failed → pause auto" check no longer triggers for it; the fix job (tag `error-fix`) runs next and Resolve returns the job to ready, or fails it if the fix fails or times out.
 - **Mid-round `jarvis-jobs finish <id> 1` lost the round's context (2026-12-15).** The CLI's finish handler passes empty output, so a job a round settled failed from inside the round (an honest blocked verdict — `plan-jobs-mcp-plan-1797294450-t8`) stored an empty Summary and its transcript, and the error queue filed a fix job whose report read "agent exited with status 1" with no log tail; the fixer had to reconstruct the whole round from the state files. `Runner.Finish` now reads the live `transcript.txt` back when the output argument is empty, so the settled job keeps the round's last words in `output.txt` and in the errq report's tail — and a Failed verdict the round set itself stays Failed (the history records that error) even when the agent process then exits 0 and the error queue did not park the job.
+
+- **No broker URL in the round's environment (2026-12-21).** The unit read
+  only `agent.env`, and the broker URL lives in the separate 0600
+  `rabbitmq-host.env`; `plane-bridge`, `task-runner` and `resourced` each had
+  an `EnvironmentFile=` drop-in for it but `agent-run` never did. Every broker
+  call from a round therefore failed with `RABBITMQ_URL is not set` — most
+  visibly a photo job dispatched as code dying at
+  `jarvis-photo: generate failed: connect to broker: RABBITMQ_URL is not set`
+  (job cap-workers-idle-lease, reported to the error queue) before it ever
+  touched the GPU. Fixed by `systemd/agent-run.service.d/rabbitmq-env.conf`,
+  installed by `install_agent_run.sh`. Drop-in changes need `daemon-reload`
+  and apply at the next `agent-run` start.
 
 ## Driver routing record (imp-20261214-adb1d2)
 
