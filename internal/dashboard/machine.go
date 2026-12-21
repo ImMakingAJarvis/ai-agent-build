@@ -27,6 +27,7 @@ import (
 	"sort"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/nobrakes"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 )
 
@@ -176,6 +177,27 @@ type MachineState struct {
 	Leases    []machineDeviceLeases `json:"leases,omitempty"`
 	CapDepths []machineCapDepth     `json:"cap_depths,omitempty"`
 	Waiting   []machineWaiting      `json:"waiting,omitempty"`
+	// Modes is the NoBrakes control surface: the three switches the owner
+	// flips with !automode / !fullauto / !keepgoing (and the CLI). They
+	// decide how the loop behaves, so they belong next to the machine
+	// state they change, not only in `jarvis-jobs fullauto`.
+	Modes *machineModes `json:"modes,omitempty"`
+}
+
+// machineModes is the state of the three NoBrakes switches, read straight
+// from the flag store (the same keys the CLI and the Discord commands
+// write). All three read "off" when their key is missing — the safe
+// default the store itself uses.
+type machineModes struct {
+	AutoMode   bool   `json:"auto_mode"`
+	FullAuto   bool   `json:"full_auto"`
+	KeepGoing  bool   `json:"keep_going"`
+	Reviewer   string `json:"reviewer,omitempty"` // full auto's reviewer, when set
+	NightlyDue string `json:"nightly,omitempty"`  // last nightly run date, when set
+	// Unavailable is set when the flag store could not be read: the
+	// switches are unknown, not off. The card says so instead of
+	// claiming a state it never read.
+	Unavailable string `json:"unavailable,omitempty"`
 }
 
 // probeTimeout bounds one machine probe. It was 2 s, but under host load 5-8
@@ -957,7 +979,7 @@ func (s *Server) gatherMachine() MachineState {
 	var rsProbe *resourcedProbe
 	var voiceUp *machineVoice
 	var wg sync.WaitGroup
-	wg.Add(8)
+	wg.Add(9)
 	go func() { defer wg.Done(); brainUp, brainModel = s.probeEngine(s.engineURL) }()
 	go func() { defer wg.Done(); igpuUp, igpuModel = s.probeEngine(s.igpuURL) }()
 	go func() { defer wg.Done(); artUp, artModel = s.probeArt() }()
@@ -966,6 +988,7 @@ func (s *Server) gatherMachine() MachineState {
 	go func() { defer wg.Done(); st.Measured = s.probeMeasured() }()
 	go func() { defer wg.Done(); rsProbe = s.probeResourced() }()
 	go func() { defer wg.Done(); st.Host = s.probeHost() }()
+	go func() { defer wg.Done(); st.Modes = s.probeModes() }()
 	wg.Wait()
 
 	// The window is open when jarvis-swap's state file exists; art being up
@@ -1016,6 +1039,52 @@ func (s *Server) gatherMachine() MachineState {
 	st.Hold = holdCounts(jobs)
 	st.Waiting = waitingBrainJobs(jobs, time.Now())
 	st.LastSwap = parseSwapLog(s.swapLog)
+	return st
+}
+
+// probeModes reads the three NoBrakes switches from the flag store: the
+// same keys the Discord !commands and the jarvis-jobs CLI write, so the
+// card cannot drift from what `jarvis-jobs fullauto` prints.
+//
+// It never fails the section: no client (JARVIS_REDIS off, or Redis was
+// unreachable at boot) and a read error both leave Modes nil-ish with
+// Unavailable set, and the card says the switches are unknown rather
+// than reporting "off" it never read.
+func (s *Server) probeModes() *machineModes {
+	if s.redis == nil {
+		return &machineModes{Unavailable: "no flag store (JARVIS_REDIS off or Redis unreachable)"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	flags := nobrakes.NewFromClient(s.redis)
+	st := &machineModes{}
+	var errs []string
+	if v, err := flags.GetAutoMode(ctx); err != nil {
+		errs = append(errs, "auto_mode: "+err.Error())
+	} else {
+		st.AutoMode = v == nobrakes.AutoModeOn
+	}
+	if v, err := flags.GetFullAuto(ctx); err != nil {
+		errs = append(errs, "full_auto: "+err.Error())
+	} else {
+		st.FullAuto = v == nobrakes.AutoModeOn
+	}
+	if v, err := flags.GetKeepGoing(ctx); err != nil {
+		errs = append(errs, "keep_going: "+err.Error())
+	} else {
+		st.KeepGoing = v == nobrakes.AutoModeOn
+	}
+	// The two companions are informational: a miss leaves them empty
+	// rather than failing the whole card.
+	if v, err := flags.GetFullAutoReviewer(ctx); err == nil {
+		st.Reviewer = v
+	}
+	if v, err := flags.GetNightlyFlag(ctx); err == nil {
+		st.NightlyDue = v
+	}
+	if len(errs) > 0 {
+		st.Unavailable = strings.Join(errs, "; ")
+	}
 	return st
 }
 

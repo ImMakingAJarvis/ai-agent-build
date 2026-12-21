@@ -135,6 +135,22 @@
       <div class="label">oldest wait first · job · waited (~ = from the round's claim time, not the park time) · wakes in · wait reason (driver) · waiting on (corr id)</div>
     </div>
     {{- end }}
+    {{- if .Modes }}
+    <div class="machine-card{{ if .Modes.Unavailable }} machine-warn{{ end }}">
+      <div class="name">Modes</div>
+      {{- if .Modes.Unavailable }}
+      <div class="model">unknown</div>
+      <div class="label">{{ .Modes.Unavailable }}</div>
+      {{- else }}
+      <div class="meas-list">
+        <div class="meas{{ if .Modes.FullAuto }} meas-on{{ end }}">full auto: {{ if .Modes.FullAuto }}on{{ else }}off{{ end }}{{ with .Modes.Reviewer }} ({{ . }}){{ end }}</div>
+        <div class="meas{{ if .Modes.AutoMode }} meas-on{{ end }}">auto mode: {{ if .Modes.AutoMode }}on{{ else }}off{{ end }}</div>
+        <div class="meas{{ if .Modes.KeepGoing }} meas-on{{ end }}">keep going: {{ if .Modes.KeepGoing }}on{{ else }}off{{ end }}</div>
+      </div>
+      <div class="label">!fullauto / !automode / !keepgoing · a switch, not a job{{ with .Modes.NightlyDue }} · nightly {{ . }}{{ end }}</div>
+      {{- end }}
+    </div>
+    {{- end }}
     <div class="machine-card">
       <div class="name">Measured VRAM</div>
       {{- if .Measured }}
