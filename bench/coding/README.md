@@ -41,8 +41,21 @@ against them, so a failed check is a model error, not a harness error.
 
 ```bash
 python3 run_exercises.py --base-url http://127.0.0.1:11436/v1 \
-    --out results.json [--max-tokens 2048] [--temp 0.2]
+    --out results.json [--max-tokens 4096] [--temp 0.2]
 ```
+
+The default cap is 4096, not the 2048 this used to ship with: exercise 04's
+reference is 85 lines (the others are 10-35) and the brain's own reply to it
+truncates at 2048 — a limit the harness chose, reported as a coding failure.
+A reply cut off by the cap is now flagged (`truncated: true`, and the error
+says "reply truncated at N tokens") so it can never be confused with a model
+that wrote wrong code.
+
+**Measured baseline** (2026-12-21, the live Strata brain
+`qwen4-35b-a3b-ud-iq4_xs`, 4096-token cap): **4/5 exercises, 61/86 checks**.
+Exercise 04 fails on a real bug — `ValueError: non-numeric operand: ['-', 1,
+10]`, unary minus inside a nested expression. The Nano Compact run is scored
+against this number; see `docs/benchmarks/mistral-5-nano-24gb-eval.md`.
 
 Authenticated endpoints — the Strata brain on :11434 and a bench container on
 :11437 — need a bearer token: `--api-key KEY` or the `JARVIS_API_KEY` env var.

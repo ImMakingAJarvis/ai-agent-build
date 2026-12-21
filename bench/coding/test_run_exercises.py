@@ -29,6 +29,7 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.0"
     serve_models = True
+    finish_reason = None
 
     def log_message(self, *a):  # keep the test output readable
         pass
@@ -58,7 +59,10 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
         json.loads(self.rfile.read(length) or b"{}")
         queue = type(self).responses
         content = queue.pop(0) if queue else "```python\npass\n```"
-        self._send(200, {"choices": [{"message": {"content": content}}],
+        choice = {"message": {"content": content}}
+        if type(self).finish_reason:
+            choice["finish_reason"] = type(self).finish_reason
+        self._send(200, {"choices": [choice],
                          "usage": {"completion_tokens": 42}})
 
 
@@ -83,6 +87,7 @@ class BatteryTest(unittest.TestCase):
     def setUp(self):
         StubHandler.responses = []
         StubHandler.serve_models = True
+        StubHandler.finish_reason = None
 
     def _program(self, contents=()):
         StubHandler.responses = list(contents)
@@ -132,6 +137,25 @@ class BatteryTest(unittest.TestCase):
         self.assertEqual(doc["pass_count"], 0)
         self.assertEqual(doc["checks_passed"], 0)
         self.assertTrue(all(e["error"] for e in doc["exercises"]))
+
+    def test_truncated_reply_is_labelled_not_blamed_on_the_model(self):
+        """A reply cut off by the token cap is a harness limit, not a bug.
+
+        finish_reason=length means the model never finished writing. Grading
+        that as a plain "tests failed" puts it in the same bucket as a model
+        that wrote wrong code — measured 2026-12-21, exercise 04 truncates at
+        2048 tokens and the reason was invisible in the result.
+        """
+        self._program("```python\ndef parse(text):\n    return 1\n```"
+                      for _ in self.exercise_dirs)
+        StubHandler.finish_reason = "length"
+        rc, doc = self._run(KEY)
+        self.assertEqual(rc, 0)
+        self.assertEqual(doc["pass_count"], 0)
+        for ex in doc["exercises"]:
+            self.assertTrue(ex["truncated"], f"{ex['name']}: not flagged")
+            self.assertIn("truncated", ex["error"] or "",
+                          f"{ex['name']}: error does not say truncated")
 
     def test_missing_api_key_is_a_401_not_a_score(self):
         """Without a token every exercise 401s — the runner must say so."""

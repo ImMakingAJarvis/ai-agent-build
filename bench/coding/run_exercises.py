@@ -88,7 +88,8 @@ def run_exercise(ex_dir, base_url, model, max_tokens, temp, gen_timeout,
         "stream": False,
     }
     rec = {"name": name, "passed": False, "error": None, "checks": None,
-           "gen_seconds": None, "gen_tokens": None, "tests_tail": None}
+           "gen_seconds": None, "gen_tokens": None, "tests_tail": None,
+           "truncated": False}
     try:
         t0 = time.time()
         out = http_json(base_url.rstrip("/") + "/chat/completions", payload,
@@ -97,6 +98,13 @@ def run_exercise(ex_dir, base_url, model, max_tokens, temp, gen_timeout,
         content = out["choices"][0]["message"]["content"]
         if out.get("usage", {}).get("completion_tokens") is not None:
             rec["gen_tokens"] = out["usage"]["completion_tokens"]
+        # A reply cut off by the token cap is a harness limit, not a coding
+        # failure: grading it as "tests failed" puts it in the same bucket as
+        # a model that wrote wrong code, which is the confusion this battery
+        # exists to avoid. Record it and say so in the error.
+        finish = out["choices"][0].get("finish_reason")
+        if finish == "length":
+            rec["truncated"] = True
         code = extract_code(content)
         if not code.strip():
             rec["error"] = "empty reply"
@@ -118,7 +126,9 @@ def run_exercise(ex_dir, base_url, model, max_tokens, temp, gen_timeout,
             tail = (p.stdout + p.stderr).strip().splitlines()
             rec["tests_tail"] = tail[-3:] if tail else None
             if not rec["passed"]:
-                rec["error"] = "tests failed"
+                rec["error"] = ("tests failed (reply truncated at "
+                                f"{max_tokens} tokens)" if rec["truncated"]
+                                else "tests failed")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     except (urllib.error.URLError, TimeoutError, OSError, KeyError,
@@ -133,7 +143,12 @@ def main():
     ap.add_argument("--model", default=None,
                     help="model id (default: first id from /models)")
     ap.add_argument("--out", required=True, help="results JSON path")
-    ap.add_argument("--max-tokens", type=int, default=2048)
+    # 4096, not 2048: exercise 04's reference is 85 lines (the others are
+    # 10-35) and the brain's own reply to it truncates at 2048 — a cap the
+    # harness chose, reported as a coding failure. Measured 2026-12-21:
+    # 04 truncates at 2048 (2048 tok), completes at 4096 (3393 tok) and then
+    # fails on a real bug, so the cap was hiding the reason.
+    ap.add_argument("--max-tokens", type=int, default=4096)
     ap.add_argument("--temp", type=float, default=0.2)
     ap.add_argument("--gen-timeout", type=int, default=600)
     ap.add_argument("--api-key", default=os.environ.get("JARVIS_API_KEY"),

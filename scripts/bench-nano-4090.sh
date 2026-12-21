@@ -17,16 +17,19 @@
 # jarvis-swap and never stops or restarts jarvis-engine.
 set -euo pipefail
 
-IMAGE=ghcr.io/niko1221/strata:0.2.36-cuda13
+# Overridable from the environment so `preflight` can be pointed at a
+# deliberately wrong path and prove its MISS branch (a readiness check nobody
+# has seen fail is a readiness check nobody trusts).
+IMAGE=${IMAGE:-ghcr.io/niko1221/strata:0.2.36-cuda13}
 NAME=jarvis-nano-bench
 HOST_PORT=11437                 # loopback-only; the brain stays on 11434
-PACKS=/mnt/data2t/mistral-5-nano
+PACKS=${PACKS:-/mnt/data2t/mistral-5-nano}
 MODEL_PATH=/data-nano           # where PACKS is mounted in the container
 RESULTS=/var/tmp/nano-bench-results
 STRATA_PY=/opt/strata/terminal/python/bin/python3
 BENCH_TOOL=/opt/strata/terminal/tools/strata_bench.py
 BRAIN_URL=http://127.0.0.1:11434
-BRAIN_KEY_FILE=/var/lib/jarvis/engine/strata-api-key
+BRAIN_KEY_FILE=${BRAIN_KEY_FILE:-/var/lib/jarvis/engine/strata-api-key}
 # Real patch task for the coding spot-check: a83578b0 "loopd: fail the broker
 # wait immediately when no broker URL is configured" — a 6-line single-file fix.
 SPOT_COMMIT=a83578b0
@@ -221,7 +224,81 @@ for ex in d["exercises"]:
 PY
 }
 
+# ---- preflight: everything the window round would otherwise discover ----
+# Runs with the brain UP and touches no GPU, so the igpu round can prove
+# readiness BEFORE the window opens instead of finding a missing pack 90 s
+# into it with the brain already down. Every MISS line names the fix.
+PF_FAILS=0
+pf_ok()  { printf '  ok    %s\n' "$*"; }
+pf_bad() { printf '  MISS  %s\n' "$*"; PF_FAILS=$((PF_FAILS + 1)); }
+
+preflight() {
+  PF_FAILS=0
+  log "preflight — readiness for the nano bench (no GPU touched)"
+
+  command -v docker >/dev/null 2>&1 && pf_ok "docker on PATH" \
+    || pf_bad "docker not on PATH"
+
+  if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    pf_ok "image $IMAGE pulled locally"
+  else
+    pf_bad "image $IMAGE missing — docker pull $IMAGE"
+  fi
+
+  # The model packs: a missing one is found by start_nano, i.e. mid-window.
+  [ -d "$PACKS" ] || pf_bad "$PACKS missing — the model packs are not mounted"
+  if [ -d "$PACKS" ]; then
+    local compact dmtp
+    compact=$(find "$PACKS" -maxdepth 1 -name '*Compact.strata' | head -1)
+    dmtp=$(find "$PACKS" -maxdepth 1 -name '*DMTP5.strata' | head -1)
+    [ -n "$compact" ] && pf_ok "Compact pack $(du -h "$compact" | cut -f1)" \
+      || pf_bad "no *Compact.strata in $PACKS — the plain phase cannot run"
+    [ -n "$dmtp" ] && pf_ok "DMTP5 pack $(du -h "$dmtp" | cut -f1)" \
+      || pf_bad "no *DMTP5.strata in $PACKS — the DMTP-5 phase cannot run"
+    [ -d "$PACKS/tokenizer" ] && pf_ok "tokenizer/ present" \
+      || pf_bad "$PACKS/tokenizer missing"
+  fi
+
+  [ -r "$BRAIN_KEY_FILE" ] && pf_ok "brain key readable at $BRAIN_KEY_FILE" \
+    || pf_bad "cannot read $BRAIN_KEY_FILE — the brain battery cannot be scored"
+
+  git rev-parse --verify "$SPOT_COMMIT~1" >/dev/null 2>&1 \
+    && pf_ok "spot-check commit $SPOT_COMMIT present" \
+    || pf_bad "commit $SPOT_COMMIT not in this checkout — the spot-check would fail"
+
+  # A stale bench container holds the port and the GPU.
+  if docker ps -q -f name="^/$NAME$" | grep -q .; then
+    pf_bad "container $NAME is still running — docker rm -f $NAME"
+  else
+    pf_ok "no stale $NAME container"
+  fi
+  if ss -ltn 2>/dev/null | grep -q ":$HOST_PORT "; then
+    pf_bad "port $HOST_PORT is taken — free it or change HOST_PORT"
+  else
+    pf_ok "port $HOST_PORT free"
+  fi
+
+  # Results land in $RESULTS; the two strata_bench runs plus the battery write
+  # a few hundred MB at most, but the box has filled before.
+  local free_kb
+  free_kb=$(df -Pk /var/tmp | awk 'NR==2{print $4}')
+  [ "$free_kb" -gt 2097152 ] && pf_ok "/var/tmp has $(awk -v k="$free_kb" 'BEGIN{printf "%.0f GB", k/1048576}') free" \
+    || pf_bad "/var/tmp has under 2 GB free — clear it before benching"
+
+  # Informational, not a failure: run BEFORE the window the brain is supposed
+  # to be up, and phase_nano carries the hard guard.
+  if brain_up; then
+    printf '  note  the brain is UP on %s — expected before the window; the nano phase refuses until it is down\n' "$BRAIN_URL"
+  else
+    pf_ok "brain is down — the window is open"
+  fi
+
+  log "preflight: $PF_FAILS problem(s)"
+  [ "$PF_FAILS" -eq 0 ]
+}
+
 phase_nano() {
+  preflight || { log "preflight failed — nothing was started."; exit 1; }
   if brain_up; then
     log "ERROR: the brain is UP on $BRAIN_URL — this bench needs the 4090 free."
     log "Open a swap window first (owner). Aborting; nothing was started."
@@ -270,11 +347,13 @@ case "${1:-all}" in
   nano)  phase_nano ;;
   brain) phase_brain ;;
   all)   phase_nano; wait_brain; phase_brain ;;
+  # Readiness check for the window round: runs with the brain UP, no GPU.
+  preflight) preflight ;;
   # Score any endpoint without a container — used to check the battery path
   # before the window opens (BATTERY_URL, optional BATTERY_KEY).
   battery)
     : "${BATTERY_URL:?set BATTERY_URL to an OpenAI-compatible /v1 endpoint}"
     coding_battery "${BATTERY_LABEL:-adhoc}" "$BATTERY_URL" "${BATTERY_KEY:-}" ;;
-  *)     echo "usage: $0 [nano|brain|all|battery]" >&2; exit 2 ;;
+  *)     echo "usage: $0 [nano|brain|all|preflight|battery]" >&2; exit 2 ;;
 esac
 log "done — summary: $SUMMARY"
