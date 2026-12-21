@@ -466,6 +466,7 @@ function qpReasonText(r) {
     return txt;
   }
   if (r.kind === 'brain') return 'waits for the brain';
+  if (r.kind === 'driver-off') return 'driver ' + (r.why || '?') + ' is off (no-cloud flag)';
   return 'not offered to the picker';
 }
 
@@ -507,8 +508,13 @@ function qRenderPlan(plan) {
     return qpRow(j, meta.join(' &middot; ') + ' &middot; <a href="/jobs/' + qEsc(j.id) + '">Log</a>');
   }, 'Nothing is running right now.');
   html += qpSection('qp-runnable', 'Runnable now', plan.runnable || [], function (j) {
+    // A ready job whose spec driver the no-cloud flag switched off is
+    // still in the picker's order, but no lane runs it: agent-cloud
+    // idles on the flag and agent-run's local lane excludes cloud
+    // drivers. Mark it so the owner sees why it never moves.
     return qpRow(j, qEsc(qBandLabel(j.class)) + ' &middot; prio ' + j.priority
-      + (j.driver ? ' &middot; ' + qEsc(j.driver) : ''));
+      + (j.driver ? ' &middot; ' + qEsc(j.driver) : '')
+      + (j.driver_off ? ' &middot; <span class="qp-driver-off" title="Paid drivers are switched off (no-cloud flag): nothing will run this job until the flag is cleared or the job moves to a local driver.">&#9888; driver off (no-cloud)</span>' : ''));
   }, 'Nothing is runnable &mdash; every ready job is waiting.');
   html += qpSection('qp-waiting', 'Waiting', plan.waiting || [], function (j) {
     var reasons = (j.reasons || []).map(qpReasonText).join(' &middot; ');
@@ -868,7 +874,7 @@ setInterval(function () { if (!qDragged && !qBusy && !qEditing) qLoad(false); },
 {{define "worker-row"}}
 {{ $w := . }}
 <div class="worker{{ if or $w.Running $w.Waiting }} worker-active{{ end }}">
-  <div class="worker-name">{{ $w.Driver }} <span class="worker-lane lane-{{ $w.Lane }}">{{ $w.Lane }}</span></div>
+  <div class="worker-name">{{ $w.Driver }} {{ if $w.CloudOff }}<span class="worker-lane lane-cloud worker-off" title="The owner's no-cloud flag is set: this paid driver does not run and the jobs queued here wait until the flag is cleared or the jobs move to a local driver.">cloud &middot; off</span>{{ else }}<span class="worker-lane lane-{{ $w.Lane }}">{{ $w.Lane }}</span>{{ end }}</div>
   <div class="worker-detail">
     {{ if $w.Running }}
     <div class="worker-line running">

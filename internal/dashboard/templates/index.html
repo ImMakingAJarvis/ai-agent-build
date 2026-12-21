@@ -352,6 +352,10 @@
     color: var(--muted);
   }
   .lane-cloud { color: var(--blue); border-color: var(--blue); }
+  /* Paid driver switched off by the owner's no-cloud flag: the lane chip
+     turns yellow and says so, so a queue full of cloud jobs is visibly
+     stranded rather than apparently ready. */
+  .worker-off { color: var(--yellow); border-color: var(--yellow); }
   .worker-detail { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   .worker-line { font-size: 0.82rem; line-height: 1.5; }
   .worker-line a { color: var(--fg); text-decoration: none; }
@@ -693,6 +697,7 @@
   .qp-chip { display: inline-block; padding: 1px 7px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); font-size: 0.66rem; flex: 0 0 auto; }
   .qp-running .qp-head { color: var(--green); }
   .qp-reason { color: var(--yellow); }
+  .qp-driver-off { color: var(--yellow); cursor: help; }
   .qp-empty { color: var(--muted); font-size: 0.72rem; font-style: italic; padding: 4px 8px; }
   /* Blocked cascades: the sweep's parked dep-blocked jobs, grouped
      under the chain root that unblocks them (failed / skipped /

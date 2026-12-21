@@ -273,7 +273,11 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   and below it the **Local throughput** panel
   (`/html/local-throughput`, refreshed every 30 s).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
-  grouped by effective driver),
+  grouped by effective driver; a paid cloud driver — sonnet, opus, haiku,
+  fable — carries `cloud_off: true` while the owner's `$JARVIS_CONF/
+  no-cloud` flag is set and agent-cloud idles on it, and the panel badges
+  its lane chip "cloud · off" so a queue of stranded cloud jobs reads as
+  stranded),
   `/api/resources` (uix-6: the machines → buckets → slices memory view.
   Every logged-in user may read it — it is registered inside `requireLogin`,
   not behind `requireOwner`. `GET` returns `{machines, owners,
@@ -329,11 +333,20 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   read-only: `running` = every claimed/running job with lane, worker,
   driver and start time, oldest first; `runnable` = `agentjob.Store.
   PlanReady` in picker order, minus needs-brain jobs (the brain hold and
-  swap window are stack-managed, the page does not track them);
+  swap window are stack-managed, the page does not track them); a
+  runnable row whose spec driver is a paid cloud driver while
+  `$JARVIS_CONF/no-cloud` is set carries `driver_off: true` — the picker
+  still lists it in order, but agent-cloud idles on the flag and
+  agent-run's local lane excludes cloud drivers, so nothing runs the job
+  until the flag is cleared or it moves to a local driver (the six opus
+  plan jobs that sat ready 2026-12-13 → 12-20 — job
+  improve-no-cloud-ready-jobs-starve);
   `waiting` = the other ready jobs, each with structured `reasons` —
   `deps` ("after <ids>"), `backoff` ("retry HH:MM: <reason>", RFC3339
   `at` so the page renders the viewer's timezone), `brain` ("waits for
-  the brain"), `external` ("not offered to the picker", task-runner
+  the brain"), `driver-off` ("driver <name> is off (no-cloud flag)",
+  appended to a waiting cloud-driver job's reasons under the same flag),
+  `external` ("not offered to the picker", task-runner
   owned) — plus a server-rendered `reason` text joined with " · ");
   `blocked` = the dependency cascades (improve-dep-blocked-cascade-ui):
   every parked job the sweep left out of the queue with `dep_block` set,

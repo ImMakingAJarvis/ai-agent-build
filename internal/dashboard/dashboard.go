@@ -1477,12 +1477,7 @@ func (s *Server) handleJobStop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "job is not running", http.StatusConflict)
 		return
 	}
-	conf := os.Getenv("JARVIS_CONF")
-	if conf == "" {
-		home, _ := os.UserHomeDir()
-		conf = filepath.Join(home, ".config", "jarvis")
-	}
-	if err := os.WriteFile(conf+"/stop-signal", nil, 0o644); err != nil {
+	if err := os.WriteFile(jarvisConfDir()+"/stop-signal", nil, 0o644); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
