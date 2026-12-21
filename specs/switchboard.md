@@ -66,6 +66,17 @@ Resubscribes after a broker restart.
 
 - Nil connection after a failed reconnect → SIGSEGV on broker restart
   (fixed 2026-11-09, EVB-17).
+- **Broker restart measured survivable, but a waiting job can lose its
+  wake deadline (2026-12-21, 14:58Z).** jarvis-rabbitmq was restarted by
+  hand while switchboard was up. switchboard logged
+  `broker unreachable, retrying next pass` for 5 s, then
+  `reconnected to broker, resuming listener queues`, and woke jobs again
+  normally — no crash, no exit. The one casualty was a job whose wake
+  deadline fell inside the gap (`gate-1797865067-s4 timed out waiting`,
+  deadline 14:59:25Z): the broker being away burns the same clock a
+  parked job's deadline is measured on, and nothing extends it. A job
+  parked on a corr during a broker restart can therefore time out for a
+  reason that has nothing to do with the worker it is waiting on.
 - Timeout pass keyed on listener files (fixed 2026-11-28,
   chat-1795918219-4739): a job yielded without a live listener (a plain
   `jarvis-jobs yield` on a detached-bench corr) was invisible to the

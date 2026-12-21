@@ -1576,12 +1576,29 @@ ignored. Never print the key.
 - Broker unreachable at start, or a doorbell consumer dies
   (card loopd-doorbell-claim): loopd stays up — the gate is built
   listener-less (no broker) or logs `loopd: claim gate
-  dispatch.<key>: … (retrying)` and re-attaches every 5 s with an
-  idempotent re-declare of the queue. In both cases claims still happen
-  on the `loop_claim_poll` timeout (default 30s) and on finished tasks,
-  so a lost doorbell costs at most a late claim — doorbells are signals,
-  the store stays the source of truth (the dispatch contract's own
-  guarantee).
+  dispatch.<key>: … (retrying)` every 5 s. In both cases claims still
+  happen on the `loop_claim_poll` timeout (default 30s) and on finished
+  tasks, so a lost doorbell costs at most a late claim — doorbells are
+  signals, the store stays the source of truth (the dispatch contract's
+  own guarantee).
+- **The 5 s retry does NOT re-dial, so a broker restart kills the
+  doorbell for the life of the process (measured 2026-12-21).** The
+  retry re-enters `ClaimGate.consume`, which opens a channel on the same
+  `*queue.Conn` captured once at `NewClaimGate` (`runtime/loop/claim.go`
+  `listen`/`consume`). An AMQP channel belongs to its connection: once
+  the broker restarts, every channel on that connection is dead and no
+  new one can be opened on it, so each attempt fails identically with
+  `declare exchange: Exception (504) Reason: "channel/connection is not
+  open"` and the loop never recovers. Observed live: jarvis-rabbitmq
+  restarted 14:58:50Z, loopd logged that error every 5 s for the next
+  1 h 30 m and counting — 2172 lines, zero recoveries — while the
+  broker itself was healthy and switchboard/task-runner/plane-bridge had
+  all reconnected. Only a `docker restart jarvis-loopd` clears it.
+  Claims were still expected to fall back to `loop_claim_poll` per the
+  entry above; that fallback was **not** verified end-to-end this round,
+  so do not read "loopd is fine, it just logs" — check
+  `rabbitmqctl list_consumers` for the `dispatch.loop.*` doorbells
+  after any broker restart, and restart loopd if they are absent.
 - agent-run starved behind parked loop jobs (2026-12-12, ~18:47 to
   the fix). Two loopctl benchmark jobs from that morning each had a fix
   side-task parked `waiting` on a `read_file` op stuck in
