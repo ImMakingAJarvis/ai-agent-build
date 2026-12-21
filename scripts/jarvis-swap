@@ -67,6 +67,16 @@
 #       --force     allow a run with NO round running (manual, or resourced's
 #                   automated open). Never bypasses a running round —
 #                   invariant 1: the brain never stops itself mid-round.
+#       --wait      wait for the queue to go quiet, then open: poll until no
+#                   local (brain) round is in flight (every 30 s, up to
+#                   --wait-secs, default 1800), then open as --force does.
+#                   The igpu round's lease primitive — "give me the 4090":
+#                   an igpu round may stop the brain (invariant 2), but the
+#                   guard aborts under a running round, and a busy queue is
+#                   never quiet on the first try. On timeout: abort, exit 1.
+#                   Invariant 1 still holds — the wait is the guard's, not
+#                   a bypass of it.
+#       --wait-secs N   the --wait timeout (default 1800)
 #   jarvis-swap in [--reason TEXT]
 #   jarvis-swap handoff                         write notes/brain-handoff.md
 #       scaffold (queue snapshot auto-filled; the brain fills in its context)
@@ -541,8 +551,49 @@ cmd_status() {
 ########################################
 # out
 ########################################
+# count_local_rounds echoes the ids of the running agent-job rounds whose
+# spec driver is local (or unreadable — when in doubt, assume the brain):
+# only those use the 4090, so only those block a swap out. The round guard
+# in cmd_out and wait_for_quiet count the same way.
+count_local_rounds() {
+  local running id drv local_rounds=""
+  running=$(jarvis-jobs list running 2>/dev/null | awk '$1 == "running" {print $2}')
+  for id in $running; do
+    # First line only: a body can carry a stale "driver:" line.
+    drv=$(jarvis-jobs show "$id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
+    [[ "$drv" == "local" || -z "$drv" ]] && local_rounds="${local_rounds:+$local_rounds }$id"
+  done
+  printf '%s' "$local_rounds"
+}
+
+# wait_for_quiet SECS POLL — the --wait lease primitive: poll until no
+# local (brain) round is in flight, or SECS elapse (exit 1). The guard in
+# cmd_out aborts a swap under a running round (invariant 1), and a busy
+# queue is never quiet on the first try — an igpu round that wants the 4090
+# waits for the lull instead of failing or bypassing the guard. The sleep
+# and the job listing are injectable for tests (SWAP_WAIT_POLL, a stubbed
+# jarvis-jobs on PATH).
+wait_for_quiet() {
+  local secs="$1" poll="${SWAP_WAIT_POLL:-30}" deadline ids n
+  deadline=$(( $(date +%s) + secs ))
+  while :; do
+    ids=$(count_local_rounds)
+    n=$(printf '%s\n' "$ids" | grep -c . || true)
+    [[ -n "$ids" ]] || n=0
+    if [[ "$n" -eq 0 ]]; then
+      return 0
+    fi
+    if (( $(date +%s) >= deadline )); then
+      log "ABORT: $n local round(s) still in flight ($ids) after ${secs}s of --wait"
+      return 1
+    fi
+    log "wait: $n local round(s) in flight ($ids) — rechecking in ${poll}s"
+    sleep "$poll"
+  done
+}
+
 cmd_out() {
-  local maintain="$MAINTAIN_DEFAULT" forcaps="" jobs="" reason="GPU capability work" job="" force=0 bump="$SWAP_PRIORITY_DEFAULT" game=0 voice=0 voice_engine="" already_out=0
+  local maintain="$MAINTAIN_DEFAULT" forcaps="" jobs="" reason="GPU capability work" job="" force=0 bump="$SWAP_PRIORITY_DEFAULT" game=0 voice=0 voice_engine="" already_out=0 wait=0 wait_secs=1800
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --for) forcaps="$2"; shift 2 ;;
@@ -552,6 +603,10 @@ cmd_out() {
       --job) job="$2"; shift 2 ;;
       --bump) bump="$2"; shift 2 ;;
       --force) force=1; shift ;;
+      --wait) wait=1; shift ;;
+      --wait-secs)
+        [[ "${2:-}" =~ ^[0-9]+$ ]] || { echo "bad --wait-secs: $2 (want seconds)" >&2; return 2; }
+        wait_secs="$2"; shift 2 ;;
       --game) game=1; shift ;;
       --voice) voice=1; shift ;;
       --voice-engine) voice_engine="$2"; shift 2 ;;
@@ -567,7 +622,19 @@ cmd_out() {
   [[ "$voice" == 1 && -z "$forcaps" ]] && forcaps="voice"
   [[ "$voice" == 1 && "$reason" == "GPU capability work" ]] && reason="voice call session"
 
-  log "=== swap OUT (for=${forcaps:-none} maintain=${maintain} jobs=${jobs:-none} reason=${reason} game=${game} voice=${voice}) ==="
+  log "=== swap OUT (for=${forcaps:-none} maintain=${maintain} jobs=${jobs:-none} reason=${reason} game=${game} voice=${voice} wait=${wait}) ==="
+
+  # --wait: the igpu-round lease primitive. Poll until no local (brain)
+  # round is in flight, then open as --force does. It never bypasses the
+  # guard below — it waits for the guard's quiet condition, so invariant 1
+  # (the brain never stops itself mid-round) holds by construction.
+  if [[ "$wait" -eq 1 ]]; then
+    if ! wait_for_quiet "$wait_secs"; then
+      notify "swap OUT --wait aborted: local round(s) still in flight after ${wait_secs}s (see $LOG)"
+      return 1
+    fi
+    force=1
+  fi
 
   # Round guard: this must run BETWEEN brain rounds, never under one. When
   # a swap job is dispatched as a round it is the only running job; a
@@ -582,22 +649,18 @@ cmd_out() {
   # window may open while one of those runs (the voice test run relies on
   # this — it is an igpu job that stops the brain). A job whose driver we
   # cannot read counts as local (when in doubt, assume it uses the brain).
-  # jarvis-jobs list prints "<status>  <id>  <text>" lines plus a "# N jobs:"
-  # footer — take only real running lines, ids in column 2.
   # Loop tasks are not agent-job rounds: they run in loopd's own runtime
   # (specs/loopd.md), never in agent-run, so they never appear in
   # `jarvis-jobs list` and a running loop tick can never trip this guard.
   # That is the whole of "a loop task does not make the swap refuse"
   # (card M6.3d) — parking the loop is the loopd suspend below, not this
   # guard's job.
-  local running local_rounds="" id drv
-  running=$(jarvis-jobs list running 2>/dev/null | awk '$1 == "running" {print $2}')
-  for id in $running; do
-    # First line only: a body can carry a stale "driver:" line.
-    drv=$(jarvis-jobs show "$id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
-    [[ "$drv" == "local" || -z "$drv" ]] && local_rounds="${local_rounds:+$local_rounds }$id"
-  done
-  local n
+  # --wait ran first: it returned only when the queue was quiet, so the
+  # guard's n==0 manual-run case is the one --wait opens with (force=1).
+  # A round claimed in the gap re-trips the n==1 abort below — correct:
+  # invariant 1 wins over the wait.
+  local local_rounds n
+  local_rounds=$(count_local_rounds)
   n=$(printf '%s\n' "$local_rounds" | grep -c . || true)
   [[ -n "$local_rounds" ]] || n=0
   if [[ "$n" -ge 2 ]]; then

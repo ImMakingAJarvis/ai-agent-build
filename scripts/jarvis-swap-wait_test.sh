@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# jarvis-swap-wait_test.sh — unit test for jarvis-swap's wait_for_quiet,
+# the `--wait` lease primitive that lets an igpu round take the 4090
+# between brain rounds (docs/brain-swap.md, "An igpu round leases the
+# 4090"). Sources jarvis-swap with JARVIS_SWAP_SOURCE_ONLY=1 and
+# redefines jarvis-jobs to report a controlled set of running rounds —
+# nothing touches the real brain or the real queue: wait_for_quiet only
+# reads the job list. Checks:
+#   1. a quiet queue returns 0 immediately (no poll),
+#   2. a local round that finishes mid-wait returns 0 on a later poll,
+#   3. a round that never finishes returns 1 at the deadline (bounded),
+#   4. an igpu round does NOT block the wait (it does not use the brain),
+#   5. an unreadable driver counts as local — when in doubt, the wait
+#      blocks (same rule as the round guard).
+# SWAP_WAIT_POLL=1 keeps the polls at one second.
+set -u
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+WORK=$(mktemp -d)
+cleanup() { rm -rf "$WORK"; }
+trap cleanup EXIT
+
+export JARVIS_SWAP_SOURCE_ONLY=1
+# shellcheck source=/dev/null
+source "$REPO/scripts/jarvis-swap"
+
+LOG="$WORK/swap-test.log"
+: > "$LOG"
+export SWAP_WAIT_POLL=1
+
+# The controlled job list: $WORK/running holds the ids of running rounds
+# (one per line, in the shape `jarvis-jobs list running` prints them);
+# $WORK/drivers/<id> holds the spec driver of each (absent = unreadable).
+: > "$WORK/running"
+mkdir -p "$WORK/drivers"
+jarvis-jobs() {
+  case "${1:-}" in
+    list)
+      if [[ "${2:-}" == "running" ]]; then
+        local id
+        for id in $(cat "$WORK/running" 2>/dev/null); do
+          echo "running  $id  test job"
+        done
+      fi
+      ;;
+    show)
+      local id="${2:-}"
+      echo "status: running"
+      echo "id: $id"
+      echo "title: test job"
+      [[ -f "$WORK/drivers/$id" ]] && echo "driver: $(cat "$WORK/drivers/$id")"
+      true
+      ;;
+    *) return 0 ;;
+  esac
+}
+
+pass=0; fail=0
+ok()  { pass=$((pass + 1)); echo "ok   - $1"; }
+bad() { fail=$((fail + 1)); echo "FAIL - $1"; }
+
+# 1. Quiet queue: 0 immediately, without polling.
+: > "$WORK/running"
+t0=$SECONDS
+wait_for_quiet 5; rc=$?
+[[ "$rc" -eq 0 ]] && ok "quiet queue returns 0" || bad "quiet queue returned $rc"
+[[ "$((SECONDS - t0))" -le 1 ]] && ok "quiet returns without polling" \
+  || bad "quiet returned after $((SECONDS - t0))s (want <=1)"
+
+# 2. One local round, finished after ~2 s: 0 on a later poll.
+printf 'jobA\n' > "$WORK/running"
+echo local > "$WORK/drivers/jobA"
+( sleep 2; : > "$WORK/running" ) &
+waiter=$!
+wait_for_quiet 15; rc=$?
+[[ "$rc" -eq 0 ]] && ok "wait returns 0 once the round finishes" \
+  || bad "wait returned $rc once the round finished"
+wait "$waiter" 2>/dev/null
+
+# 3. A round that never finishes: 1 at the deadline, not before.
+printf 'jobB\n' > "$WORK/running"
+echo local > "$WORK/drivers/jobB"
+t0=$SECONDS
+wait_for_quiet 3; rc=$?
+[[ "$rc" -eq 1 ]] && ok "timeout returns 1" || bad "timeout returned $rc"
+[[ "$((SECONDS - t0))" -ge 3 ]] && ok "timeout waited the full secs ($((SECONDS - t0))s)" \
+  || bad "timeout returned after $((SECONDS - t0))s (< 3)"
+
+# 4. An igpu round runs on the iGPU helper, not the brain: it does not
+#    block the wait.
+printf 'jobC\n' > "$WORK/running"
+echo igpu > "$WORK/drivers/jobC"
+wait_for_quiet 3; rc=$?
+[[ "$rc" -eq 0 ]] && ok "an igpu round does not block the wait" \
+  || bad "an igpu round blocked the wait (rc=$rc)"
+
+# 5. A running round whose driver cannot be read counts as local: the
+#    wait blocks (the guard's when-in-doubt rule).
+printf 'jobD\n' > "$WORK/running"
+wait_for_quiet 2; rc=$?
+[[ "$rc" -eq 1 ]] && ok "an unreadable driver counts as local (blocks)" \
+  || bad "an unreadable driver did not block (rc=$rc)"
+
+echo
+echo "wait_for_quiet: $pass passed, $fail failed"
+[[ "$fail" -eq 0 ]] || exit 1
+exit 0

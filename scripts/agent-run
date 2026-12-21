@@ -437,7 +437,35 @@ sync_sidecars() {
         # drain (next_job, above).
         if sjob=$(next_job -lane local); then
           sid="${sjob%%$'\t'*}"
-          jarvis-jobs run "$sid" -lane local -worker "$i" -round "$(date +%s)-side$i" >/dev/null 2>&1 || true
+          # The sidecar honours the spec driver exactly like the main loop:
+          # ONE resolver (`jarvis-jobs driver`) decides, and the round is
+          # given -driver/-driver-spec/-driver-reason. Without this the
+          # sidecar's implicit -driver local ran non-local jobs on the
+          # brain — bench-mistral5nano-4090 and chat-1797891358-4346 (both
+          # specced driver igpu) both ran local through -side0 rounds on
+          # 2026-12-21. Photo jobs are the main loop's (it dispatches them
+          # as code, with the notification): leave them ready. A driver the
+          # resolver will not decide is left ready too — never guessed
+          # (same rule as the main loop's fullauto path).
+          if is_photo_job "$sid"; then
+            sleep 10
+            continue
+          fi
+          if ! routing=$(jarvis-jobs driver "$sid" 2>&1); then
+            echo "==> sidecar$i: cannot resolve the driver for $sid (${routing%%$'\n'*}); no round started, the job stays ready"
+            sleep 60
+            continue
+          fi
+          d=${routing%%$'\t'*}
+          rest=${routing#*$'\t'}
+          driver_reason=${rest%%$'\t'*}
+          driver_spec=${rest#*$'\t'}
+          if ! [[ "$d" =~ ^(local|igpu|haiku|sonnet|opus|fable|superagent)$ ]]; then
+            echo "==> sidecar$i: the driver resolver returned nothing usable for $sid ('${d:-empty}'); no round started, the job stays ready"
+            sleep 60
+            continue
+          fi
+          jarvis-jobs run "$sid" -lane local -worker "$i" -driver "$d" -driver-spec "$driver_spec" -driver-reason "$driver_reason" -round "$(date +%s)-side$i" >/dev/null 2>&1 || true
         else
           sleep 10
         fi
