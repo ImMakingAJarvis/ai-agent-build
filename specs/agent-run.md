@@ -100,6 +100,14 @@ marker and wait for the others to drain.
 - **Restart discipline.** Never restart this service directly — the
   loop holds the queue and a running round. Use `agent-run-restart`
   (deferred until the round ends) so the new script/binary takes over.
+  The deferred waiter restarts only at a gap (`current-job` empty for
+  10 s) and follows the loop through any number of further rounds — it
+  never aborts because another round claimed the queue, and never kills
+  a running round (2026-12-21 fix; the old abort-on-new-round silently
+  lost a broker-URL restart — see Failure modes). After arming one,
+  confirm it with `systemctl status agent-run-restart-later` and, once
+  it fires, that the service picked the change up
+  (`systemctl show agent-run -p ExecMainStartTimestamp`).
   `scripts/install_agent_run.sh` installs the scripts atomically
   (temp file in `/usr/local/bin`, chmod to 755, then rename — the
   final name never exists with the wrong mode).
@@ -135,7 +143,10 @@ marker and wait for the others to drain.
   (linux; `setDriverProcAttr`, run_linux.go), so a killed Runner cannot
   orphan its round. Fencing refuses the killed round's late writes
   (`ErrLeaseLost` + `stale_write` event; specs/jarvis-jobs.md).
-- `agent-run-restart [--now]` — restart now if idle, else after the round.
+- `agent-run-restart [--now]` — restart now if idle, else arm the
+  deferred waiter (`agent-run-restart-later`), which restarts at the
+  first round gap and follows the loop through further rounds until one
+  comes (never aborting on a new round, never killing a running round).
 - **Outbound events** (plg-8): a round publishes `agent.<job>.started` when
   it begins and `agent.<job>.<done|failed|yielded>` on the status it
   settles on, on the `events` exchange (`queue.AgentEvent`, published with
@@ -353,6 +364,7 @@ the release (or the fallback note if the CLI failed).
 
 - **Failed round is parked, not failed (eq-3).** When the error queue is enabled, a round that ends Failed is reported and its job reads `waiting` (error-fix) instead of `failed`, so the loop's "failed → pause auto" check no longer triggers for it; the fix job (tag `error-fix`) runs next and Resolve returns the job to ready, or fails it if the fix fails or times out.
 - **Mid-round `jarvis-jobs finish <id> 1` lost the round's context (2026-12-15).** The CLI's finish handler passes empty output, so a job a round settled failed from inside the round (an honest blocked verdict — `plan-jobs-mcp-plan-1797294450-t8`) stored an empty Summary and its transcript, and the error queue filed a fix job whose report read "agent exited with status 1" with no log tail; the fixer had to reconstruct the whole round from the state files. `Runner.Finish` now reads the live `transcript.txt` back when the output argument is empty, so the settled job keeps the round's last words in `output.txt` and in the errq report's tail — and a Failed verdict the round set itself stays Failed (the history records that error) even when the agent process then exits 0 and the error queue did not park the job.
+- **The deferred restart aborted silently and the broker URL never reached the rounds (2026-12-21).** Job fix-cap-workers-idle-lease-1 installed the `rabbitmq-env.conf` drop-in (PR #740) and armed `agent-run-restart`; the waiter aborted because the next round claimed the loop first (its old rule: a different job in `current-job` = abort), and nothing re-armed it. The service kept running with the environment it started with 15 h earlier, so every round and every code executor it spawned (jarvis-photo, jarvis-mq, …) failed broker connects with "RABBITMQ_URL is not set" — the photo job dash-1797872308-c389 died that way and filed this fix job. Fixed: the waiter now follows the loop through further rounds and restarts at the first real gap instead of aborting; the restart need no longer expires with the first hand-off. Lesson: a pending restart is state, not a one-shot — after arming one, verify it fired (`ExecMainStartTimestamp`), and a unit that must apply env at start needs the restart confirmed, not assumed.
 
 ## Driver routing record (imp-20261214-adb1d2)
 
