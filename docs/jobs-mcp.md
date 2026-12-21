@@ -93,8 +93,14 @@ reading back than one that was helped.
 Each entry:
 
 ```json
-{"at":"2026-12-15T05:40:00Z","caller":"agent-bots","role":"agent","op":"job_add","job":"demo-1","args":{"driver":"local"},"ok":true}
+{"at":"2026-12-15T05:40:00Z","caller":"agent-bots","role":"agent","op":"add","job":"demo-1","args":{"driver":"local"},"ok":true}
 ```
+
+`op` is the jobops operation name (`add`, `message`, `requeue`, `skip`,
+`hold`, `release`, `stop`, `queue`, `show` — `internal/jobops`), **not** the
+MCP tool name: the line for a `job_add` call says `"op":"add"`, and the one
+for a `job_skip` says `"op":"skip"`. Reads are not audited — only the write
+operations are, refused or not.
 
 The dashboard shows the last 100 of them on **Settings → Job changes**
 (owner only), served by `GET /api/jobops/audit` (`?n=` looks further back,
@@ -166,5 +172,44 @@ curl -s http://127.0.0.1:8080/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-A wrong or revoked token is a 401; a well-formed call with a reader token
-gets the four read tools listed and a refusal on any write.
+A wrong or revoked token is a 401 — the same flat `{"error":"bad token"}` for
+a missing header and for an unknown one, so a caller cannot learn which ids
+are real.
+
+`tools/list` is **not** role-filtered: every valid token, reader included,
+is answered with all 13 tools. The role table is enforced on `tools/call`,
+where a refusal comes back as a normal result with `isError` set and the
+rule as its text — not as a JSON-RPC error. So a reader sees the write tools
+in the list and is told no when it calls one.
+
+### Re-checking the live endpoint
+
+After a dashboard deploy (or after touching the token file), run the matrix
+against the LAN address — the path a client on another machine actually
+takes. Mint a throwaway caller first; it is revoked at the end.
+
+```
+jarvis-jobs mcp-token add mcp-probe agent
+# copy the token it prints into TOK, then:
+TOK=<token>
+MCP=http://111.1.2.27:8080/mcp
+call() { curl -s "$MCP" -H "Authorization: Bearer $TOK" \
+  -H 'Content-Type: application/json' -d "$1"; }
+
+call '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'          # 13 tools
+call '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"queue","arguments":{}}}'
+                                                               # the active queue
+
+# Both of these must come back isError with the rule as the text, and both
+# must append a line to jobops-audit.jsonl with "ok":false:
+call '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"job_add","arguments":{"id":"mcp-probe-paid","title":"probe","instructions":"probe","driver":"sonnet"}}}'
+call '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"job_skip","arguments":{"id":"a-job-someone-else-created"}}}'
+
+jarvis-jobs mcp-token revoke mcp-probe
+```
+
+Verified end to end on 2026-12-21: 13 tools listed for agent and reader
+tokens, `queue` read, an agent `job_add` on `local` (created-by recorded,
+audited `ok:true`), and the paid-driver add, another caller's `job_hold`,
+the reader's `job_add` and `plan_upload` all refused with their rule text —
+five attempts, five audit lines, refusals included.
