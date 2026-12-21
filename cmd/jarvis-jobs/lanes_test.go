@@ -23,6 +23,12 @@ func laneStore(t *testing.T) *agentjob.Store {
 	t.Setenv("JARVIS_GAME_HOLD_FILE", filepath.Join(t.TempDir(), "game-hold"))
 	t.Setenv("JARVIS_BRAIN_HOLD_FILE", filepath.Join(t.TempDir(), "brain-hold"))
 	t.Setenv("JARVIS_CONF", t.TempDir())
+	// Point the build-slot pool at a dead port so the lane tests never see
+	// the box's real resourced (172.17.0.1:9104): there, live rounds lease
+	// every slot and localLaneFree fails the tests. Connection-refused is
+	// instant, and localLaneFree fails open when the pool is unreachable —
+	// the same path a CI runner takes.
+	t.Setenv("RESOURCED_URL", "http://127.0.0.1:1")
 	return s
 }
 
