@@ -158,9 +158,16 @@ Work that lives on Plane or between agents has its own channels:
 
 The work board is Plane at `http://111.1.2.222:8088` (workspace `jarvis`).
 **Board standard (2026-10-31, Nathan's call): one project per epic.**
-Each epic is its own Plane project with a short identifier prefix
-(currently E2E, TST, NBR, MOE, QDB, VCH, T2I, WBD, GLM, RCL, EVB, DRY, WRD, CTX, REV, BWT, RAC, ODO, J4V, ELR, QW4, HERMES, CHF, OPS, BOX, PAR, MAC — see
-`docs/work-board/NOTES.md`); the epic is the project's epic work item
+Each epic is its own Plane project with a short identifier prefix.
+The prefixes live in `PLANE_PROJECTS` in `~/.config/jarvis/agent.env`,
+and that file is the source of truth — do not trust a prefix list written
+down in a doc (this one was six prefixes stale when it was audited on
+2026-12-21; `plane-epic create` appends to the env file, never here):
+
+    grep '^PLANE_PROJECTS=' ~/.config/jarvis/agent.env
+
+`docs/work-board/NOTES.md` records what each project is for; the epic is
+the project's epic work item
 (label `epic`) and its tasks live in the same project, parented to it.
 The project is named after the epic title, and `plane-epic` resolves an
 existing project by name (case-insensitive) before creating, so a re-run

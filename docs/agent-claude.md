@@ -139,9 +139,14 @@ Stable facts (trust them; re-verify only when a job says otherwise):
 - **Photo generation** needs ~12 GB of free VRAM, so it runs in the
   brain's swap window (runbook `docs/brain-swap.md`, state
   `jarvis-swap status`).
-- **Services**: `agent-run` (job loop), `jarvis-watchdog`,
-  `plane-bridge` (Plane webhooks), `task-runner` (kanban; dashboard on
-  :8080), `jarvis-memory` (:8101). Plane at 111.1.2.222:8088.
+- **Host services (systemd)**: `agent-run` (job loop),
+  `jarvis-watchdog`, `plane-bridge` (Plane webhooks), `task-runner` (the
+  kanban `run_task` loop — it has no listener of its own; `specs/`
+  records its ports as none).
+- **Containers worth naming by port**: the dashboard container owns
+  **:8080** (queue, kanban UI, secrets, `/map`, `/notes`) — fetch it from
+  `111.1.2.27`, never from localhost. `jarvis-memory` serves **:8101** on
+  127.0.0.1. Plane is at 111.1.2.222:8088.
 
 ## Helper model — small, always-on, on the iGPU
 
