@@ -186,12 +186,16 @@ func mainErr(tree, oldC, newC string, dry, quiet bool, lockWait time.Duration) e
 		TmpDir: tmp, Sudo: os.Geteuid() != 0, Run: run, Compose: in.Compose, ComposeFile: composeFile, Notify: notify,
 		Log: log.Printf, Now: time.Now, Sleep: time.Sleep, Idle: chatIdle,
 		GateWait: 2 * time.Minute, SwapIdle: resourcedSwapIdle, SwapWait: 15 * time.Minute, Settle: 3 * time.Second,
-			// 3 min, not 90 s: a container whose dependency is coming up
-			// crash-loops through docker's restart backoff (10s doubling to
-			// 60s), so one backoff cycle plus a healthy start is over 90 s.
-			// Verify only runs after a successful restart, so the extra wait
-			// costs nothing when the target is fine.
-			Timeout: 3 * time.Minute, Probe: httpProbe,
+			// 5 min: a container whose dependency (rabbitmq) is briefly
+			// unavailable crash-loops through docker's restart backoff
+			// (10s doubling to 60s). Deploy 357c56d..92aad64 (2026-12-16)
+			// and deploy ca4c578..1102dd9 (2026-12-17) both failed with
+			// ha/worker crash-looping for the full 3-minute window while
+			// rabbitmq was recovering. 5 min gives one full backoff cycle
+			// plus a healthy start, even when the dependency takes a while
+			// to come back. Verify only runs after a successful restart, so
+			// the extra wait costs nothing when the target is fine.
+			Timeout: 5 * time.Minute, Probe: httpProbe,
 	}
 	var tw tailWriter
 	e.Log = func(format string, a ...any) {
