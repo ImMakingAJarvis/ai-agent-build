@@ -146,7 +146,9 @@ depends_on:
   body `unknown kind "<x>"` (`resources.ValidateKind`). Both are copied
   verbatim from the request onto the lease at queue time and grant time,
   serialise with `omitempty` (absent when unset), and never affect
-  ordering or grant logic.
+  ordering or grant logic. The brain's standing GPU lease is created
+  with `kind: brain` stamped on it (`RefreshBrainLease`, plan:
+  resourced-main-wiring); the resize path keeps the stamp.
 - Lease requests and voice windows carry an `owner` field (multi-user
   Jarvis, card mu-4): `POST /lease` accepts `{holder, owner, ...}`,
   `POST /window/voice` reads the owner from the `X-Owner` header

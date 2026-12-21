@@ -558,6 +558,10 @@ func (l *Ledger) RefreshBrainLease(measuredVRAMMB int64) (Lease, bool) {
 		Device: DeviceGPU,
 		VRAMMB: measuredVRAMMB,
 		Since:  time.Now().UTC(),
+		// The standing lease is the brain's own (plan:
+		// resourced-main-wiring): stamp kind so /state and consumers can
+		// tell it apart from worker leases without matching the holder.
+		Kind: BrainHolder,
 	}
 	l.active[lease.ID] = lease
 	return lease, true
