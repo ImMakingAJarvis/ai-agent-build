@@ -371,6 +371,58 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   listener on the LAN address. It is a deployment fact, not a stored
   setting, so no `settings.json` edit can move it, and it changes nothing
   about what this box dials),
+  `/api/machines` and `/machines` (the **Machines view** (MVW): the full
+  network-wide machine state in one aggregator. `GET /api/machines` answers
+  the JSON body; `GET /machines` server-renders the HTML page from the same
+  `gatherMachines` call, so the first paint is complete and the page works
+  without JS — the template's 3 s poll then redraws in place from the API.
+  **Response schema** (`{nodes[], leases[], waiting[], errors[]}`): `nodes[]`
+  — one per machine (the box `homeai` plus every `remote:<host>` node) with
+  `id`, `name`, `kind` (`desktop`|`laptop`), `state` (the node's own state
+  string: `up`, `away`, `asleep`, `draining`, …; `"?"` when unknown), `arch`,
+  `gpu`, `power_w` (float, watts), `last_report` (RFC3339, zero for the box —
+  it never goes away), `away` (bool), `last_seen` (RFC3339, set only for an
+  away node; the page prints "last seen <localised>"), `slots[]`, and `bars[]`.
+  `slots[]` — one per brain-slot cube: `id`, `reserved` (bool — the chat slot),
+  `holder` (resolved name: a lease holder, loopd's warm-map job, or "busy"
+  when the engine says the slot is processing and nothing names it; empty =
+  idle, never guessed), `kind` (the lease kind: `brain`|`chat`|`voice`|`job`|
+  `worker`|`game`), `link`, `warm` ("warm" when loopd's slot manager holds the
+  slot's cache warm; empty otherwise), `tokens` (the engine's `n_prompt_tokens`
+  for this slot), `ctx` (`n_ctx`; zero when the engine did not answer).
+  `bars[]` — one per memory domain (`vram`|`ram`|`unified`): `domain`,
+  `total_mb` (float), `limit_mb` (the mac node's Metal wired limit — the yellow
+  tick on the unified bar; zero when unset), and `segments[]` (each with `name`,
+  `mb` (float), and `hatched` (bool, marks the unaccounted gap: measured −
+  Σ segments, emitted only when positive and above the 512 MB noise floor)).
+  `leases[]` — the network-wide leases table, sorted by node then slot:
+  `holder`, `kind`, `where` (the device: `gpu`|`cpu`|`igpu`|`remote:<host>`),
+  `slot`, `mem` ("22.6 GB" / "512 MB"), `since` (RFC3339 UTC — the page
+  localises it), `link`. `waiting[]` — the queued waiters (mv-6's `buildWaiting`
+  fills the list): `id`, `reason` (e.g. "gpu 24 GB", "swap window", "game
+  stream ends"), `behind` (the holders it waits behind, for a slot wait),
+  `kind` (the waiter's lease kind), `position` (1-based place in the FIFO).
+  `errors[]` — never omitempty: `/api/machines` always carries the array
+  (empty when every probe answered) so a client can tell "no probe failures"
+  from a missing field. **Probe semantics**: every probe — resourced `/state`,
+  the engine's `/slots` (JARVIS_BRAIN_URL fallback ENGINE_URL), the nvidia
+  exporter, the swap-window.json file, the optional loopd warm map (LOOPD_URL
+  + token) — runs in parallel under the 2 s `probeTimeout`; a failure sets
+  only its own part to unknown (`State: "?"`, zero tokens, empty slots) and
+  appends one line to `errors`; the page is never blanked and never panics.
+  **Client polling**: the `/machines` page's template fetches `/api/machines`
+  every 3 s and redraws in place; on failure it keeps the last drawn content
+  (same pattern as `/resources`). The `prober` is built once from the
+  environment at startup (`proberFromEnv`); tests install a stub pointed at
+  `httptest` servers. Config: `RESOURCED_URL` (default `http://127.0.0.1:9104`),
+  `NVIDIA_EXPORTER_URL` (default `http://127.0.0.1:3001`), `LOOPD_URL` (unset
+  in the dashboard's env today, so the warm probe stays skipped until it is
+  configured), `LOOPD_TOKEN_FILE` (default `~/.local/share/jarvis/secrets/
+  loopd-token`), `JARVIS_BRAIN_URL` (the brain engine; falls back to
+  `ENGINE_URL`), `JARVIS_NODES_FILE` (default `/home/agent/deploy/ai-agent-build/
+  config/nodes.yaml` — the remote engine URLs that gate the remote `/slots`
+  probes; a missing file is not an error), `JARVIS_STATE_DIR` (the swap-window
+  file lives here, default `~/.local/state/jarvis`).),
   `/api/board-outbox` (read-only view of the board outbox
   directory `internal/boardoutbox` reads — depth plus the pending and
   dead-lettered Plane writes; it joins the same Dead Letters section,
