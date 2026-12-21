@@ -184,9 +184,19 @@ are parked across the window, so the bracket carries them:
   fails → autopause → the deadline re-arms the brain. Same recovery.
 - **A local job is queued mid-window**: `jarvis-jobs next` skips it
   (brain down); it runs after the window. Nothing to do.
-- **The window expires before the photos finish**: the watchdog re-arms
-  the brain; the window controller's next tick opens a fresh window
-  automatically (`out` runs again). Manual bracket: art+bench are still
+- **The window outlives the maintain deadline** (a manual `--maintain`
+  shorter than the batch, or `jarvis-swap in` keeps failing past the
+  default 4h): the watchdog re-arms the brain **on top of the still
+  loaded photo services** — the brain load fights art for VRAM and the
+  running photo jobs likely fail. That is the designed failsafe (the
+  brain can never be stranded off) and it self-heals: the controller
+  never re-opens an already-open window; it closes on max-window /
+  drained / max-brain-wait, and `in` unloads the photo services and
+  starts the brain cleanly. Leftover photo jobs wait for a later
+  window. The automatic path cannot reach this: the controller closes
+  at MAX_WINDOW (2h) before the default maintain (4h) expires. When
+  opening a window by hand, do not set `--maintain` shorter than the
+  work you expect it to carry. Manual bracket: art+bench are still
   loaded but gated (below 12 GB free), the flipped jobs are still igpu
   at priority 1000 — run a fresh window, or
   `jarvis-jobs requeue -driver local <id>` the remaining ones (the
