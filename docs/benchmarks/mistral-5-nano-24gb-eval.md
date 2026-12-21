@@ -160,12 +160,14 @@ latency dominates.
 
 ## What was done instead, this round
 
-- **The Compact pack + DMTP-5 drafter are being pulled** to
-  `/mnt/data2t/mistral-5-nano/` (38.2 GB + 1.1 GB, 1.1 TB free on that disk),
-  so the benchmark round starts from the files, not from a 15-minute download.
-  SHA-256 to check after the pull (from the Strata repo README):
-  - Compact `27d479070590101277acbeed0efdc0c525b0ee06bbc5b14d464e208560a60812`
-  - DMTP5 `af6e03223b72cf7533fee38bd378751f35c94bb081b6051ea75d68ab227aa86a`
+- **The Compact pack + DMTP-5 drafter are pulled and checksum-verified** to
+  `/mnt/data2t/mistral-5-nano/`, so the benchmark round starts from the files,
+  not from a 15-minute download. Both `sha256sum`s match the Strata repo README
+  (checked 2026-12-21 after the pull):
+  - Compact — 38,153,666,560 bytes (35.53 GiB) —
+    `27d479070590101277acbeed0efdc0c525b0ee06bbc5b14d464e208560a60812` ✓
+  - DMTP5 — 1,075,544,064 bytes (1.00 GiB) —
+    `af6e03223b72cf7533fee38bd378751f35c94bb081b6051ea75d68ab227aa86a` ✓
 - **`mistral-5-nano` is in the model registry** (`config/models.yaml`),
   `enabled: false`, with the facts above and the blockers named — it is on the
   list of AIs, hidden until it is benched and switched on.
