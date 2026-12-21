@@ -23,12 +23,37 @@ Every card spells these out, because they are easy to mix up:
 | name | hardware | OS | CPU arch | GPU API | Docker image platform | host binary target |
 |---|---|---|---|---|---|---|
 | **the box** | Ryzen + RTX 4090 24 GB, 111.1.2.27 | Linux | **amd64** (x86_64) | CUDA | `linux/amd64` | `linux/amd64` |
-| **the Mac** | M1 Max, 64 GB unified memory, `<mac-ip>` | macOS | **arm64** (Apple Silicon) | Metal | `linux/arm64` (no GPU) | `darwin/arm64` |
+| **the Mac** | M1 Max, 64 GB unified memory, **111.1.2.83** | macOS | **arm64** (Apple Silicon) | Metal | `linux/arm64` (no GPU) | `darwin/arm64` |
 
 - Node id: `mac-m1`. resourced device name: `remote:mac-m1`.
-- The Mac's LAN address is not known yet. Plans and code use `<mac-ip>`
-  or the `mac.host` fact (mac-3 adds it to `config/facts.yaml`). Nathan
-  gives the Mac a DHCP reservation (see Decisions).
+- The Mac's LAN address is **111.1.2.83** — DHCP reservation, resolved
+  2026-12-16 (`docs/mac-node-readiness.md`, PR #716). The `<mac-ip>`
+  placeholders left in the card snippets below mean that address; the
+  `mac.host` fact itself is still unwritten (mac-3 adds it to
+  `config/facts.yaml`).
+
+## LAN arrival — verified live 2026-12-21
+
+The Mac is on the LAN and reachable from the box (checked from this
+round, not from the readiness doc's 2026-12-16 note):
+
+- `ping 111.1.2.83` — 0% loss; ARP `de:98:7c:67:c9:c3` REACHABLE on the
+  10 GbE USB adapter; TCP 22 open.
+- **Reachable, but not registered anywhere yet** — the node is invisible
+  to the scheduler:
+  - resourced `/state` lists only `brain-slot`, `cpu`, `gpu`, `igpu`;
+    no `remote:mac-m1`. resourced still listens on `172.17.0.1:9104`
+    only, so the LAN cannot reach it (mac-3 adds the LAN listener).
+  - `mac.host` is not in `config/facts.yaml` and `config/nodes.yaml`
+    does not exist yet (both mac-3).
+  - SSH from the box to `agent@111.1.2.83` fails `Permission denied
+    (publickey)` — the box's key is not in the Mac's `authorized_keys`
+    yet (mac-2 carries that step; Nathan's own `ssh mac-m1` works from
+    the Mac side).
+- Plane: the MAC project holds MAC-2 (card mac-1, Blocked), MAC-3
+  (card mac-10, Ready) and MAC-4 (card mac-11, Blocked). **The mac-3
+  card — node registry, LAN listener, `mac.host` fact — has no Plane
+  item yet**, and it is the card that makes the node real to the stack.
 
 ## Today (checked live 2026-12-13)
 
@@ -402,9 +427,13 @@ are needed for the 20 GB copy.
 ## Decisions for Nathan
 
 1. **DHCP reservation** for the Mac, and its address (it becomes the
-   `mac.host` fact).
+   `mac.host` fact). — **RESOLVED 2026-12-16: 111.1.2.83** (mac-3
+   writes the fact).
 2. **Remote Login.** May the box's agent SSH into the Mac (Remote
-   Login, a key restricted to Nathan's user)?
+   Login, a key restricted to Nathan's user)? — **RESOLVED 2026-12-16:
+   yes**, Remote Login is on at 111.1.2.83; the box still needs its own
+   key in the Mac's `authorized_keys` (mac-2 carries that step; box→Mac
+   SSH fails publickey as of 2026-12-21). Original text:
    - Yes: the sonnet cards (mac-2, mac-7, mac-8, mac-13, mac-14) run
      their Mac commands themselves.
    - No: each of those cards writes the exact commands, Nathan runs
