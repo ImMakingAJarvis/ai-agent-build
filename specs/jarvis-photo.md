@@ -34,7 +34,8 @@ queues the optional follow-up job.
 ## Configuration
 
 - `ART_GALLERY_URL` (must be the LAN IP — never localhost),
-  `PHOTO_ART_WAIT_S`, `RABBITMQ_URL`.
+  `PHOTO_ART_WAIT_S`, `PHOTO_RESULT_WAIT_S` (cap on waiting for the
+  worker's Result, default 10 min), `RABBITMQ_URL`.
 
 ## Data
 
@@ -56,3 +57,9 @@ window, and `ls ~/.local/share/jarvis/photos/<id>.sent` exists.
   (2026-11-06, PR #182).
 - The caption's gallery link was loopback until a LAN default landed
   (PR #200).
+- A worker that exhausts its retry budget dead-letters the request; the
+  capworker SDK publishes a terminal error Result to the flow queue
+  before doing so, so this executor fails fast with the real reason
+  instead of waiting out `PHOTO_RESULT_WAIT_S` on a silent queue
+  (job dash-1797872308-c389, 2026-12-21: 10-minute timeout masking
+  "not enough free VRAM" / "cannot reach the art service").
