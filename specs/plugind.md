@@ -16,6 +16,8 @@ depends_on:
     why: "one queue plugin.<id> per plugin, bound to the events exchange"
   - to: redis
     why: "the board reads and claims a plugin's Env.Redis uses"
+  - to: postgres
+    why: "job store (dual/db mode)"
 restart_on: [config/models.yaml]
 ---
 

@@ -17,6 +17,8 @@ depends_on:
     why: "rabbitmq tool (caps, submit, listen, yield)"
   - to: jarvis-jobs
     why: "--job mode reads the job and finishes it"
+  - to: postgres
+    why: "job store (dual/db mode)"
 ---
 
 ## Purpose

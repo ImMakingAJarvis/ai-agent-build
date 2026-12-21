@@ -14,6 +14,8 @@ docs: []
 depends_on:
   - to: repo-refresh-listener
     why: "jarvis-repo-refresh, which the listener triggers on a merge, calls it with the old and new commit"
+  - to: postgres
+    why: "job store (dual/db mode)"
 ---
 
 ## Purpose

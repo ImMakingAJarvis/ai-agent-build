@@ -15,6 +15,8 @@ depends_on:
     why: "delivers the image to Nathan"
   - to: jarvis-jobs
     why: "reads prompt/size/reference sidecars, queues follow-ups"
+  - to: postgres
+    why: "job store (dual/db mode)"
 ---
 
 ## Purpose
