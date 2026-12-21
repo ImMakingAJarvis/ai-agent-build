@@ -174,10 +174,21 @@ so the scheduler sleeps the growing idle (at most 5 s) and the runtime hold mark
 keep going and their results still land through `HandleOpDone`, which
 the gate does not touch; once the local job finishes, the next step
 claims or ticks as usual. Failure mode: a local job stuck claimed or
-running with a live lease starves the runtime indefinitely — the daemon
-idles forever, never fails over; a dead-PID local job does not count in
-files mode and an expired-lease local claim does not count in db mode,
-so a crashed agent-run round releases the slot on its own.
+running with a live lease starves the runtime — the daemon idles over
+it; a dead-PID local job does not count in files mode and an
+expired-lease local claim does not count in db mode, so a crashed
+agent-run round releases the slot on its own. Starvation failover
+(`loop_claim_starve_after`, default 15m): the gates below cannot stay
+true forever on a busy box — a continuous local backlog keeps
+`LocalRunning` true and any ready local fix outranks the loop's
+build-class queue — so `Store.LoopStarved` (a driver-loop job ready,
+dependencies done, longer than the threshold) makes Step claim or tick
+that job anyway, gates or no gates. Without it 111 consecutive card
+rounds sat ready past the task-runner harness's 45m bound between
+2026-12-17 and 2026-12-20 while the local queue never emptied; every
+round was cancelled, its card blocked, and the blocked card queued yet
+another local fix job — the backlog feeding the gate that starved the
+runtime. 0 disables the failover (the pre-failover behaviour).
 The loop runs the hook layer (cards ELR-131, ELR-132; M4.9b/c):
 `Deps.Hooks` is the `runtime/hooks` runner built from the daemon's
 `.claude/settings.json` (ELR-131: exit 2 blocks with the stderr
@@ -1076,6 +1087,14 @@ reason.
   `config/runtime.yaml` sets it explicitly), 0 claims on every step
   (the pre-gate behaviour, an escape hatch), and a negative value is
   rejected by `Validate`. See Purpose ("Claim gating") for the rule.
+- `loop_claim_starve_after` — the starvation failover for Step's
+  coexistence gates (`Store.LocalRunning`, `Store.LocalOutranksLoop`):
+  a driver-loop job that has been ready, dependencies done, for longer
+  than this is claimed or ticked even while a local job runs or a local
+  job outranks the loop's queue; default 15m (well inside the
+  task-runner harness's 45m card-round bound), 0 disables the failover,
+  and a negative value is rejected by `Validate`. See Purpose
+  ("Slot 0 is shared with agent-run") for the incident it bounds.
 - `timeouts.stall_minutes` (cards m8-5a, m8-5d) — how long a Class
   Long op may make no progress before the runner's stall watchdog
   kills it; default 10, 0 turns the stall rule off (a Long op runs
@@ -1208,7 +1227,11 @@ reason.
   `Store.LocalOutranksLoop` says a ready local job comes before every
   ready or claimed loop job (band, then priority), `Step` claims and
   ticks nothing and `syncHold` takes the marker down, so agent-run can
-  run it; the loop resumes when that job ends (`LocalRunning`).
+  run it; the loop resumes when that job ends (`LocalRunning`). The
+  starvation failover (`loop_claim_starve_after`) lifts both yields:
+  a loop job ready past the threshold is claimed even while a local job
+  runs or outranks the queue, marker down — the two runtimes then share
+  the engine's parallel slots rather than idling each other out.
 - Model suspend marker (card M6.2b): `<store>/suspended-models/<model>`
   — set by `Suspend`, cleared by `Resume`, written atomically (the
   content is the RFC3339 UTC set-time). A loopd restart in the middle

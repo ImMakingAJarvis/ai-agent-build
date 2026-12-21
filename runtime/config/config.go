@@ -113,6 +113,15 @@ type Config struct {
 	// doorbell, a finished task, or this timeout — however long the
 	// scheduler has been waiting without either. Default 30s.
 	LoopClaimPoll time.Duration `yaml:"loop_claim_poll"`
+	// LoopClaimStarveAfter is the starvation failover for the
+	// coexistence gates in Step (LocalRunning, LocalOutranksLoop): a
+	// driver-loop job that has been ready this long, unclaimed, is
+	// claimed or ticked even while a local job runs or a local job
+	// outranks the loop's queue. 0 disables the failover (the
+	// pre-failover behaviour). Default 15m — the task-runner harness
+	// bounds a card round at 45m (DefaultLoopdTimeout), so the
+	// failover must fire well inside that.
+	LoopClaimStarveAfter time.Duration `yaml:"loop_claim_starve_after"`
 	// Approval is the parking the loop does for a tool call Decide wants a
 	// human answer for (card ELR-107, M4.3b): the op waits
 	// awaiting_approval until ApprovalExpiryHours are up, and the owner is
@@ -457,6 +466,7 @@ func Default() Config {
 	c.HeartbeatSilence = 5 * time.Minute
 	c.GPULeaseCapacity = 1
 	c.LoopClaimPoll = 30 * time.Second
+	c.LoopClaimStarveAfter = 15 * time.Minute
 	c.ApprovalExpiryHours = 24
 	c.ApprovalRemindMinutes = 60
 	c.Timeouts.QuickSeconds = 30
@@ -759,6 +769,11 @@ func (c Config) Validate() error {
 	// pre-gate behaviour, an escape hatch); negative is not.
 	if c.LoopClaimPoll < 0 {
 		return fmt.Errorf("loop_claim_poll: %v is negative", c.LoopClaimPoll)
+	}
+	// Starvation failover: loop_claim_starve_after 0 disables it (the
+	// pre-failover behaviour); negative is not a way to disable it.
+	if c.LoopClaimStarveAfter < 0 {
+		return fmt.Errorf("loop_claim_starve_after: %v is negative", c.LoopClaimStarveAfter)
 	}
 	if c.ApprovalExpiryHours < 0 {
 		return fmt.Errorf("approval_expiry_hours: %d is negative", c.ApprovalExpiryHours)

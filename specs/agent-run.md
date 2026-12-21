@@ -51,8 +51,14 @@ on the other side of the same slot. A dead-PID local job does not hold
 the slot, so a crashed round releases it (in db mode, an expired lease
 reaps the job to ready the same way). Failure mode from this side: a
 local job stuck running with a live PID (or live lease) starves the loop
-runtime — loopd idles forever rather than taking the engine away, so the
-stuck job must be finished or killed for runtime work to resume.
+runtime — loopd idles over it rather than taking the engine away. The
+starvation failover (`loop_claim_starve_after` in the loopd config,
+default 15m) bounds the wait: a loop job ready, unclaimed, past that
+threshold is claimed or ticked anyway (`Store.LoopStarved` lifts both
+of loopd's Step gates), so a continuously busy local queue no longer
+starves the runtime — the two share the engine's parallel slots instead.
+A genuinely stuck local job still holds slot 0 for the first 15m; finish
+or kill it if runtime work must resume sooner.
 
 ## Two local workers (card lw-4)
 
