@@ -812,10 +812,16 @@ is the only truth there.
 
 - **`next -wait` on an old binary.** The flag arrives with PR #680; an
   installed `jarvis-jobs` that predates it exits 2 on the unknown flag.
-  The loop scripts read a non-zero exit as "no job", so a doorbell script
-  installed ahead of the binary idles as if the queue were empty. Install
-  order: binary (`scripts/install_agent_run.sh` builds it from the tree)
-  first, scripts restart after.
+  The loop scripts used to read a non-zero exit as "no job", so a
+  doorbell script installed ahead of the binary idled as if the queue
+  were empty — and that is exactly what happened on 2026-12-17: #682's
+  scripts merged before #680's flag, and the box's agent-run idle-polled
+  past eight ready jobs. The scripts now degrade instead: `next_job`
+  retries the plain drain when `next -wait` exits 2, so an old binary
+  falls back to polling rather than stalling the queue. Install order
+  still matters for the doorbell wake itself: binary
+  (`scripts/install_agent_run.sh` builds it from the tree) first,
+  scripts restart after.
 - `plan-deliver` on a job that is not a planning job, or whose plan job
   names no `epic_job`, refuses before ingesting anything: the cards would
   have no parent to mirror under. A task whose executor is not an enabled

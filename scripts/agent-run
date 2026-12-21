@@ -65,6 +65,27 @@ M2="${AGENT_STAGE2_MODEL:-sonnet}"
 notify() { jarvis-discord notify "$1" || true; }
 gpu_ok() { nvidia-smi -L >/dev/null 2>&1; }
 
+# next_job: doorbell dispatch (card agent-run-doorbells) with a graceful
+# degradation for binaries that predate the flag. `jarvis-jobs next -wait`
+# arrives with PR #680; an installed jarvis-jobs that predates it exits 2
+# on the unknown flag — and the loops used to read that as "no job",
+# idling as if the queue were empty (specs/jarvis-jobs.md, failure
+# modes: this stalled dispatch on 2026-12-17 with eight jobs ready). Exit
+# 2 means the flag is unknown, so retry the plain drain (the pre-doorbell
+# behaviour, polling cadence); any other non-zero is the binary's own
+# "no ready job" answer and passes through untouched.
+next_job() {
+  local out rc
+  out=$(jarvis-jobs next -wait "$@" 2>/dev/null)
+  rc=$?
+  if (( rc == 2 )); then
+    out=$(jarvis-jobs next "$@" 2>/dev/null)
+    rc=$?
+  fi
+  (( rc == 0 )) || return "$rc"
+  printf '%s' "$out"
+}
+
 # Cloud (paid-API) drivers are off while $CONF/no-cloud exists — owner
 # 2026-11-30: "stop running jobs on Sonnet. Only local for the time
 # being." The loop remaps a sonnet/opus dispatch to local (with a Discord
@@ -403,8 +424,10 @@ sync_sidecars() {
         # drains the store first, then parks on the local lane's
         # doorbells — the jobsd relay rings one when a job becomes
         # ready, so the sidecar wakes the moment work lands instead of
-        # polling. The 30 s fallback poll lives inside `next`.
-        if sjob=$(jarvis-jobs next -wait -lane local 2>/dev/null); then
+        # polling. The 30 s fallback poll lives inside `next`. An
+        # installed binary without the flag falls back to the plain
+        # drain (next_job, above).
+        if sjob=$(next_job -lane local); then
           sid="${sjob%%$'\t'*}"
           jarvis-jobs run "$sid" -lane local -worker "$i" -round "$(date +%s)-side$i" >/dev/null 2>&1 || true
         else
@@ -439,10 +462,13 @@ while :; do
   # one when a job becomes ready, so a wake no longer waits for the next
   # poll. The 30 s fallback poll lives inside `next` (the timer runs
   # beside the subscription; broker down it is the only cadence), so the
-  # queue is never stranded. The supervised path keeps the plain `next`
-  # + 60 s idle-poll below: it must not park while its question is open.
+  # queue is never stranded. An installed binary without the flag (PR
+  # #680 unmerged) falls back to the plain drain via next_job — polling
+  # as before, never the "queue empty" idle below. The supervised path
+  # keeps the plain `next` + 60 s idle-poll: it must not park while its
+  # question is open.
   if [[ "$fullauto" == "on" ]]; then
-    if next=$(jarvis-jobs next -wait "${lane_args[@]}" 2>/dev/null); then
+    if next=$(next_job "${lane_args[@]}"); then
       job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
     fi
   else

@@ -85,7 +85,10 @@ marker and wait for the others to drain.
   (`dispatch.<pool>.<affinity>` — table in specs/jarvis-jobs.md) and
   wakes as soon as the jobsd relay rings one. The 30 s fallback poll
   lives inside `next`, so a dead broker degrades to polling, not
-  idling-forever. The supervised path and the sidecar workers poll as
+  idling-forever. An installed binary that predates the flag (PR #680)
+  exits 2 on it; the loop's `next_job` helper retries the plain drain,
+  so dispatch degrades to polling instead of idling past a full queue.
+  The supervised path and the sidecar workers poll as
   before (sidecars use `next -wait -lane local`).
 - **Lane recording.** Every auto round names the lane it runs in on
   `run -auto`: `-lane local` in split mode; `-lane cloud` when full
