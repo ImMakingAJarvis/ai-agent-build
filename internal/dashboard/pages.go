@@ -342,6 +342,20 @@ func (s *Server) handleMachinesPage(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, "machines.html", machines)
 }
 
+// handleMachinesAPI answers GET /api/machines: the whole Machines view as
+// one JSON body, the feed the /machines page's 3 s poll redraws from. The
+// errors array is always present — empty when every probe answered — so a
+// client can tell "no probe failures" from a missing field (the wire tag
+// carries no omitempty for exactly this reason).
+func (s *Server) handleMachinesAPI(w http.ResponseWriter, r *http.Request) {
+	machines, probeErrs := gatherMachines(r.Context(), s.prober)
+	if probeErrs == nil {
+		probeErrs = []string{}
+	}
+	machines.Errors = probeErrs
+	respondJSON(w, machines)
+}
+
 // roleOptions lists the enabled registry models with role as dropdown
 // options, in file order. The saved value is appended when it is no
 // longer offered (disabled or removed since it was saved) so re-saving

@@ -38,8 +38,11 @@ import (
 type Machines struct {
 	Nodes   []Node   `json:"nodes"`
 	Leases  []Lease  `json:"leases"`
-	Waiting []Wait   `json:"waiting,omitempty"` // mv-6 fills this
-	Errors  []string `json:"errors,omitempty"`
+	Waiting []Wait `json:"waiting,omitempty"` // mv-6 fills this
+	// Errors is never omitempty: /api/machines always carries the array
+	// (empty when every probe answered) so a client can tell "no probe
+	// failures" from a missing field.
+	Errors []string `json:"errors"`
 }
 
 // Node is one machine card: the box ("homeai") or a remote:<host> device.

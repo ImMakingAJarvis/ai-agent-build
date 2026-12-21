@@ -747,6 +747,11 @@ func (s *Server) routes() http.Handler {
 	// The resources page (uix-7): machine cards with VRAM/RAM bars. The
 	// page fetches /api/resources (uix-6) client-side every 5 s.
 	mux.HandleFunc("GET /resources", s.handleResourcesPage)
+	// Machines view (MVW): the server-rendered page and its JSON feed —
+	// the page's first paint comes from gatherMachines, its 3 s poll
+	// redraws from /api/machines.
+	mux.HandleFunc("GET /machines", s.handleMachinesPage)
+	mux.HandleFunc("GET /api/machines", s.handleMachinesAPI)
 	mux.HandleFunc("GET /notes", s.notes.handleNotesIndex(s))
 	mux.HandleFunc("GET /notes/{path...}", s.notes.handleNotesFile(s))
 	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))
