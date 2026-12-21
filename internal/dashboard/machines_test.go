@@ -360,3 +360,56 @@ func TestProberFromEnvDefaults(t *testing.T) {
 		t.Errorf("BrainURL = %q, want the ENGINE_URL fallback", p.BrainURL)
 	}
 }
+
+// TestGatherMachinesBrainSlotLeaseNamesCube is the mv-7 regression: the
+// leases resourced actually grants an agent round carry device
+// "brain-slot" and the slot index the ledger allocated (card lw-4) — the
+// box lease filter used to be gpu-only, so no real lease could ever name
+// a slot cube. The brain-slot lease must name its cube (holder, kind,
+// link), and the lease row must carry the same three.
+func TestGatherMachinesBrainSlotLeaseNamesCube(t *testing.T) {
+	dir := t.TempDir()
+	state := `{
+	  "devices":[{"name":"gpu","present":true,"vram_total_mb":24576},
+	            {"name":"brain-slot","present":true,"slots":3}],
+	  "leases":[{"id":"l1","holder":"job:abc","device":"brain-slot","slot":2,
+	             "kind":"job","link":"/jobs/abc/log","since":"2026-12-20T20:00:00Z"}],
+	  "queued":[],"stream_active":false}`
+	// The engine says nothing is processing: a named cube can only come
+	// from the lease, never from the "busy" fallback.
+	idleSlots := `[{"id":0,"is_processing":false,"n_ctx":262144},
+	             {"id":1,"is_processing":false,"n_ctx":262144},
+	             {"id":2,"is_processing":false,"n_ctx":262144},
+	             {"id":3,"is_processing":false,"n_ctx":262144}]`
+	runtimeYAML := writeTempFile(t, dir, "runtime.yaml", "slots: [0, 1, 2, 3]\nchat_slot: 1\n")
+	metrics := "nvidia_gpu_mem_used_mb {gpu=\"0\"} 22600\nnvidia_gpu_mem_total_mb {gpu=\"0\"} 24576\n"
+	hub := hubServer(t, state, idleSlots, "", metrics)
+	defer hub.Close()
+
+	p := Prober{
+		ResourcedURL: hub.URL,
+		BrainURL:     hub.URL,
+		NVIDIAURL:    hub.URL,
+		WindowPath:   filepath.Join(dir, "swap-window.json"), // absent: closed window
+		RuntimePath:  runtimeYAML,
+		NodesPath:    filepath.Join(dir, "nodes.yaml"),
+	}
+	m, errs := gatherMachines(context.Background(), p)
+	if len(errs) != 0 {
+		t.Fatalf("Errors = %v, want empty", errs)
+	}
+	box := m.Nodes[0]
+	if len(box.Slots) != 4 {
+		t.Fatalf("box.Slots = %d, want 4", len(box.Slots))
+	}
+	s2 := box.Slots[2]
+	if s2.Holder != "job:abc" || s2.Kind != "job" || s2.Link != "/jobs/abc/log" {
+		t.Errorf("slot2 = %+v, want the brain-slot lease's holder/kind/link", s2)
+	}
+	if s2.Holder == "busy" {
+		t.Errorf("slot2 must be named by the lease, not the busy fallback")
+	}
+	if len(m.Leases) != 1 || m.Leases[0].Holder != "job:abc" || m.Leases[0].Slot != "2" {
+		t.Errorf("leases = %+v, want the job row with slot 2", m.Leases)
+	}
+}
