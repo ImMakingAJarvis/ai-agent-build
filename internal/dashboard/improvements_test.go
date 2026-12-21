@@ -231,6 +231,61 @@ func TestImprovementsPageRenders(t *testing.T) {
 	}
 }
 
+// TestImprovementsBodiesCollapsed: the pile is the page's weight problem —
+// 137 cards carrying ~600 KB of HTML, 77% of it the why/proposal bodies.
+// Those bodies ship as closed <details> so the browser lays out titles, not
+// the full text; the markup and the expand-all control have to be there.
+func TestImprovementsBodiesCollapsed(t *testing.T) {
+	s, st := newImprovementsServer(t)
+	addProposal(t, st, "collapsed body")
+
+	w := httptest.NewRecorder()
+	s.improvements.handleImprovementsPage(s)(w, httptest.NewRequest("GET", "/improvements", nil))
+	body := w.Body.String()
+
+	if n := strings.Count(body, "<details class=\"block\">"); n != 2 {
+		t.Errorf("expected 2 collapsed blocks (why + proposal), got %d", n)
+	}
+	if strings.Contains(body, "<details class=\"block\" open") {
+		t.Error("a block ships open; the point is that they start collapsed")
+	}
+	for _, want := range []string{"the why", "the proposal text", `id="toggle-bodies"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("collapsed body lost %q", want)
+		}
+	}
+}
+
+// TestImprovementsTimestampsAreRFC3339: data-ts feeds new Date(), which is
+// only guaranteed to parse ISO-8601. Go's Time.String() is not, and strict
+// engines rendered "Invalid Date" on the card.
+func TestImprovementsTimestampsAreRFC3339(t *testing.T) {
+	s, st := newImprovementsServer(t)
+	p := addProposal(t, st, "dated")
+
+	w := httptest.NewRecorder()
+	s.improvements.handleImprovementsPage(s)(w, httptest.NewRequest("GET", "/improvements", nil))
+	body := w.Body.String()
+
+	if strings.Contains(body, "+0000 UTC") {
+		t.Error("a raw Go Time.String() reached data-ts")
+	}
+	_, err := time.Parse(time.RFC3339, p.CreatedAt.UTC().Format(time.RFC3339))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every data-ts on the page must be a bare RFC3339 stamp (or empty).
+	for _, m := range strings.Split(body, `data-ts="`)[1:] {
+		v := m[:strings.Index(m, `"`)]
+		if v == "" {
+			continue // no last decision yet
+		}
+		if _, err := time.Parse(time.RFC3339, v); err != nil {
+			t.Errorf("data-ts %q is not RFC3339: %v", v, err)
+		}
+	}
+}
+
 // TestImprovementsPileAge: the page shows how old the undecided pile is —
 // a banner with the pending count and the oldest wait, a per-card age that
 // goes stale past staleAge, and the last decision once anything is decided.
