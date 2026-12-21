@@ -133,6 +133,30 @@ func TestGetFullAutoCorruptValueIsOff(t *testing.T) {
 	}
 }
 
+// GetFullAutoStrict tells "the store says off" from "the store could not be
+// read": a corrupt value is an error there, a missing key is still off.
+func TestGetFullAutoStrictDistinguishesUnreadable(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	// A missing key: the store has never been set, full auto is off.
+	if v, err := s.GetFullAutoStrict(ctx); err != nil || v != AutoModeOff {
+		t.Fatalf("missing key = %q, %v; want off, nil", v, err)
+	}
+	if err := s.client.Set(ctx, FullAutoKey, "on", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.GetFullAutoStrict(ctx); err != nil || v != AutoModeOn {
+		t.Fatalf("on = %q, %v", v, err)
+	}
+	// A corrupt value: not an answer.
+	if err := s.client.Set(ctx, FullAutoKey, "banana", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.GetFullAutoStrict(ctx); err == nil {
+		t.Fatalf("corrupt value = %q, nil; want an error", v)
+	}
+}
+
 func TestFullAutoReviewerKey(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()

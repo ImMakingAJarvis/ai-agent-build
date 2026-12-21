@@ -59,6 +59,14 @@ set -uo pipefail
 CONF="${JARVIS_CONF:-$HOME/.config/jarvis}"
 STATE="$CONF/stage"
 DRIVER="$CONF/driver"
+# Set when a full-auto round failed and the loop paused the feature
+# (`jarvis-jobs autopause` turns full_auto off). The pause must not turn
+# into the supervised question on the next iteration — owner, 2026-12-20: a
+# failed run logs, backs off and keeps the loop alive, it never asks. While
+# it is set the loop idle-polls instead of asking; `!fullauto on` lifts it.
+# Declared here, above the reboot-resume path, which can pause too.
+paused_by_failure=""
+last_fullauto=""
 M1="${AGENT_STAGE1_MODEL:-haiku}"
 M2="${AGENT_STAGE2_MODEL:-sonnet}"
 
@@ -84,6 +92,34 @@ next_job() {
   fi
   (( rc == 0 )) || return "$rc"
   printf '%s' "$out"
+}
+
+# full_auto_mode: prints "on" or "off", the mode this iteration runs in.
+#
+# The rule (owner, 2026-12-20): the supervised branch is entered ONLY when
+# the flag store says "off" in words. Everything else — the CLI missing, a
+# non-zero exit, Redis unreachable, an empty or unrecognised answer — is
+# "on": keep running the queue. The supervised branch blocks on a Discord
+# question ("Who runs it?"), and on 2026-12-16 a flag read that fell back to
+# "off" parked the whole local queue behind that question for 6+ hours. A
+# flag nobody can read is not an instruction to stop and ask.
+#
+# The CLI reports an unreadable store as "unknown" (cmd/jarvis-jobs,
+# cmdFlag): "off" from it is an answer the store actually gave, so the loop
+# never has to guess about Redis. This helper is the loop's only reader of
+# the switch.
+full_auto_mode() {
+  local out rc
+  out=$(jarvis-jobs fullauto 2>/dev/null)
+  rc=$?
+  out=$(printf '%s' "$out" | tr 'A-Z' 'a-z' | tr -d '[:space:]')
+  case "$out" in
+    on) printf 'on' ;;
+    off) printf 'off' ;;
+    *)
+      echo "==> full-auto flag unreadable (exit $rc, store said '${out}'): running the queue as if it were on" >&2
+      printf 'on' ;;
+  esac
 }
 
 # Cloud (paid-API) drivers are off while $CONF/no-cloud exists — owner
@@ -254,13 +290,16 @@ if (( resume )); then
     # NoBrakes 6/6: if that was a full-auto round that failed, pause
     # autonomous execution and notify — same as the main loop path
     # (keep-going: notify without pausing when keep_going is on).
-    if [[ "$(jarvis-jobs fullauto 2>/dev/null || echo off)" == "on" ]]; then
+    if [[ "$(full_auto_mode)" == "on" ]]; then
       job_status=$(jarvis-jobs list 2>/dev/null | awk -v id="$jid" '$2 == id {print $1}')
       if [[ "$job_status" == "failed" ]]; then
         if [[ "$(jarvis-jobs keepgoing 2>/dev/null || echo off)" == "on" ]]; then
           jarvis-jobs failnote "$jid" || true
         else
           jarvis-jobs autopause "$jid" || true
+          # Same rule as the main loop path: the pause must not become the
+          # supervised question in the loop this script falls into next.
+          paused_by_failure=1
         fi
       fi
     fi
@@ -460,10 +499,21 @@ while :; do
   # Split lanes (AGENT_LANES=split, docs/agent-lanes.md): this loop takes
   # only local-lane jobs and scripts/agent-cloud runs the sonnet/opus ones
   # beside it. Unset, this loop takes every job as before.
-  fullauto=$(jarvis-jobs fullauto 2>/dev/null || echo off)
+  # Read on every iteration through full_auto_mode: only an explicit "off"
+  # supervises; an unreadable flag keeps the queue running.
+  fullauto=$(full_auto_mode)
+  # A failure pause is lifted when the flag comes back ON (!fullauto on),
+  # not merely while it is on: an idle-poll iteration under full auto must
+  # not clear it.
+  if [[ "$fullauto" == "on" && "$last_fullauto" == "off" ]]; then
+    paused_by_failure=""
+    [[ "$idle_state" == "paused" ]] && { idle_state=""; idle_since=""; }
+  fi
+  last_fullauto="$fullauto"
   # Supervised mode is not idle-polling: close any idle episode (logged
-  # once) so a full auto that comes back logs a fresh start line.
-  if [[ "$fullauto" != "on" && -n "$idle_state" ]]; then
+  # once) so a full auto that comes back logs a fresh start line. The pause
+  # episode is closed by the line above, when the flag comes back on.
+  if [[ "$fullauto" != "on" && -n "$idle_state" && "$idle_state" != "paused" ]]; then
     echo "==> idle over (${idle_state} since ${idle_since}; full auto off)"
     idle_state=""; idle_since=""
   fi
@@ -494,9 +544,11 @@ while :; do
   # the next ready job immediately — at any time of day, not just the
   # nightly window — without asking who runs it, for as long as the
   # queue has work; with an empty queue it idle-polls instead of
-  # asking. The flag is read fresh every iteration and fails safe to
-  # off (Redis disabled or unreachable), so the supervised ask below is
-  # the default. The owner overrides at any time: !fullauto off (or
+  # asking. The flag is read fresh every iteration through full_auto_mode,
+  # and only an explicit "off" supervises: a flag that cannot be read keeps
+  # the queue running (2026-12-16: a failed read fell back to off and parked
+  # the lane behind the question below for 6+ hours). The owner overrides at
+  # any time: !fullauto off (or
   # `jarvis-jobs fullauto off`) takes effect on the next iteration, and
   # !pause / !restart still work mid-run.
   auto_run=0   # NoBrakes 6/6: 1 when this round runs under the auto guard
@@ -606,6 +658,21 @@ while :; do
         note=""
         notify "Opus job ${job_title} (${job_id}): running on Opus, as you asked with !opus."
       fi
+    elif [[ -n "$paused_by_failure" ]]; then
+      # A full-auto round failed and the loop paused the feature, which
+      # turned full_auto off. Do NOT turn that into "Who runs it?": the
+      # question is what parked the lane on 2026-12-16, and the owner has
+      # already been told about the failure by `jarvis-jobs autopause`.
+      # Idle (never dispatch — the pause is the pause) until the flag reads
+      # on again (!fullauto on) or the owner stops the queue from Discord.
+      # Logged once per episode, like the other idle states.
+      if [[ "$idle_state" != "paused" ]]; then
+        idle_state="paused"; idle_since=$(date '+%F %T')
+        echo "==> autonomous execution is paused after a failed round; idle-polling, no question (since ${idle_since}; re-enable with !fullauto on)"
+      fi
+      rm -f "$CONF/current-job"
+      sleep 60
+      continue
     else
       if [[ -n "$job_id" ]]; then
         q="Next: $job_title ($job_id). Who runs it? You can also type instructions for this round."
@@ -831,12 +898,20 @@ $q"); then
   # Keep-going mode: when the keep_going flag is on, the failure path
   # notifies the owner but does NOT pause — the loop moves on to the next
   # ready job (jarvis-jobs failnote: no flag writes). The flag is read
-  # fresh and fails safe to off, so Redis trouble still pauses.
+  # fresh every iteration (keepgoing keeps failing safe to off, so Redis
+  # trouble still pauses).
   if (( auto_run )) && [[ "$job_status" == "failed" ]]; then
     if [[ "$(jarvis-jobs keepgoing 2>/dev/null || echo off)" == "on" ]]; then
       jarvis-jobs failnote "$job_id" || true
     else
       jarvis-jobs autopause "$job_id" || true
+      # The pause writes full_auto off. Without this the next iteration
+      # would read "off" and ask "Who runs it?" — a failed round must never
+      # become a Discord question (owner, 2026-12-20), so the loop logs,
+      # backs off below and idle-polls instead of asking.
+      paused_by_failure=1
+      echo "==> ${job_id} failed; autonomous execution paused — backing off 300s, no question"
+      sleep 300
     fi
   fi
   if [[ "$job_status" == "paused" ]]; then
