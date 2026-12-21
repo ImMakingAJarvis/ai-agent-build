@@ -74,3 +74,15 @@ The host unit `jarvis-engine-igpu.service` is **disabled legacy**
 - `-driver igpu` rounds silently ran on the brain because the runner
   dropped the driver env (2026-11-07, PR #191).
 - Small-model (4B) prose is weak; it is fine for tool use and mechanical steps only.
+- **Stale model symlink.** `/opt/jarvis-igpu/models/jarvis-igpu.gguf` is a
+  root-owned symlink to `qwen2.5-3b.gguf` left over from the 2026-10-28
+  helper; nothing loads it. PR #722 repointed compose at `qwen3.5-4b.gguf`
+  but left the docs, the helper brief, `install_helper.sh` and
+  `jarvis-helper --status` naming the symlink, so the documented "replace the
+  GGUF and restart" path was a silent no-op and `--status` printed the wrong
+  model with a 0-byte size. Writing *through* the symlink overwrites
+  Qwen2.5-3B while the helper keeps serving Qwen3.5-4B. Swap the model by
+  editing compose `-m` (plus template + `--ctx-size`), never by replacing the
+  file. `specs/helper_model_drift_test.go` fails when the named model and
+  compose diverge again; accepted leftovers are in
+  `config/helper-model-drift-allow.txt`.

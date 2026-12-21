@@ -22,7 +22,8 @@
 #   jarvis-helper --max-tokens N "question"
 #
 # Env: JARVIS_HELPER_URL (default http://127.0.0.1:11435/v1/chat/completions),
-# JARVIS_HELPER_MODEL (jarvis-igpu), JARVIS_HELPER_CONTEXT (context file),
+# JARVIS_HELPER_MODEL (jarvis-igpu — an alias llama-server does not
+# validate, so it need not track the GGUF filename), JARVIS_HELPER_CONTEXT (context file),
 # JARVIS_HELPER_TIMEOUT (curl seconds, default 300).
 #
 # If the engine is down: docker compose -p ai-agent-build -f
@@ -62,11 +63,25 @@ status() {
   else
     printf 'health:  DOWN — docker compose -p ai-agent-build -f docker-compose.yml restart engine-igpu (docker logs jarvis-engine-igpu)\n'
   fi
-  local f=/opt/jarvis-igpu/models/jarvis-igpu.gguf
-  if [[ -f "$f" ]]; then
-    printf 'model:   %s (%s)\n' "$f" "$(du -h "$f" | cut -f1)"
+  # Report what the engine actually holds loaded. The old code stat-ed a
+  # hardcoded /opt/jarvis-igpu/models/jarvis-igpu.gguf, which is a stale
+  # symlink to qwen2.5-3b.gguf: after the helper moved to Qwen3.5-4B
+  # (compose -m qwen3.5-4b.gguf) --status printed the wrong model with no
+  # error. Ask the engine instead; specs/engine-igpu.md is the source of truth.
+  local resp served=""
+  resp=$(curl -s --max-time 5 "http://127.0.0.1:11435/v1/models" 2>/dev/null)
+  if [[ -n "$resp" ]] && command -v jq >/dev/null 2>&1; then
+    served=$(printf '%s' "$resp" | jq -r '.models[0].name // empty' 2>/dev/null)
+  fi
+  if [[ -n "$served" ]]; then
+    printf 'model:   %s\n' "$served"
+    if [[ -f "$served" ]]; then
+      printf '         on disk: %s\n' "$(du -h "$served" | cut -f1)"
+    else
+      printf '         (path not visible from here)\n'
+    fi
   else
-    printf 'model:   MISSING at %s\n' "$f"
+    printf 'model:   unknown — engine did not answer /v1/models\n'
   fi
   return 0
 }

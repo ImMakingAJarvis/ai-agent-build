@@ -18,10 +18,22 @@ sudo install -d /opt/jarvis-helper
 sudo install -m 644 "$REPO_ROOT/scripts/jarvis-helper-context.md" /opt/jarvis-helper/context.md
 
 echo "==> Ensuring iGPU engine model is present"
-if [[ ! -s /opt/jarvis-igpu/models/jarvis-igpu.gguf ]]; then
-  echo "    MISSING: put the helper GGUF at /opt/jarvis-igpu/models/jarvis-igpu.gguf"
-  echo "    (current pick: Qwen/Qwen2.5-3B-Instruct-GGUF q4_k_m, ~2 GB)"
-  echo "    https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+# The helper serves whatever `-m` in compose names, so read the path from
+# the compose file rather than hard-coding a filename — a fixed name here
+# goes stale the moment the model changes (specs/engine-igpu.md).
+IGPU_MODEL="$(awk '
+  /^  engine-igpu:$/ { inblk = 1; next }
+  inblk && /^  [A-Za-z0-9_-]+:/ { exit }
+  inblk && match($0, /\/opt\/jarvis-igpu\/models\/[^"]+\.gguf/) {
+    print substr($0, RSTART, RLENGTH); exit
+  }' "$REPO_ROOT/docker-compose.yml")"
+if [[ -z "${IGPU_MODEL:-}" ]]; then
+  echo "    WARNING: could not read the helper model path from docker-compose.yml"
+elif [[ ! -s "$IGPU_MODEL" ]]; then
+  echo "    MISSING: $IGPU_MODEL — the file named by engine-igpu.command."
+  echo "    Put the GGUF there (or repoint -m), then re-run this script."
+  echo "    Note: /opt/jarvis-igpu/models/jarvis-igpu.gguf is a stale symlink;"
+  echo "    replacing it changes nothing the container serves."
 fi
 
 echo "==> Starting jarvis-engine-igpu (always-on container)"
