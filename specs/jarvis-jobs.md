@@ -343,6 +343,10 @@ Re-queueing or finishing the blocker returns its dependents to `ready`
 stop — no `dep_block`) are never touched; their dependents simply wait
 for them as for any unmet dep. `list` appends `[dep-blocked: <dep>:<reason>]`
 to such parked jobs and counts them in the trailing totals line.
+`dep-blocked` is a **virtual** `list` status, not a `Job` status:
+`jarvis-jobs list dep-blocked` prints exactly the parked jobs carrying a
+`dep_block`, so the count in the totals line has rows behind it (before
+this, the filter compared it against `Status` and printed nothing).
 
 ## What counts as using the brain
 
