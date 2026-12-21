@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +50,8 @@ type failedJobRow struct {
 	Error      string
 	Tail       string
 	HasTail    bool
+	Cause      failedCause
+	Age        string // "3d", "6w" — how long the failure has been sitting
 }
 
 // failedPage is the render data for GET /failed.
@@ -58,7 +61,25 @@ type failedPage struct {
 	Shown int
 	Bare  int // failed jobs whose error is only "exit status N"
 	Err   string
+
+	// Causes is the triage summary: one entry per cause present in the whole
+	// store (not just the shown rows), biggest first. Filter is the ?cause=
+	// value in effect, empty when the page is unfiltered.
+	Causes []failedCauseCount
+	Filter string
+	// Matched is how many failures carry the ?cause= filter (before the cap),
+	// so a filtered page can say "0 of 117" instead of showing an empty table.
+	Matched int
+	// Stale is how many of the whole pile are older than failedStaleDays —
+	// the pile is not one problem, it is this many rounds of the same problem.
+	Stale     int
+	StaleDays int
 }
+
+// failedStaleDays is the age at which a failure counts as "just sitting
+// there" on the page's summary line. Nothing is retired automatically; the
+// number only tells the reader which part of the pile is worth a decision.
+const failedStaleDays = 30
 
 // handleFailedPage renders the Failed jobs page.
 func (s *Server) handleFailedPage(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +103,10 @@ func (s *Server) failedPage(r *http.Request) failedPage {
 		return page
 	}
 	var failed []agentjob.Job
+	// evidence is the tail per job id, read once: the summary counts and the
+	// rows share it, and a failed pile of hundreds would otherwise pay for
+	// every output.txt twice.
+	evidence := map[string]string{}
 	for _, j := range s.filterAgentJobs(jobs, r) {
 		if j.Status != agentjob.Failed {
 			continue
@@ -92,13 +117,25 @@ func (s *Server) failedPage(r *http.Request) failedPage {
 		failed = append(failed, j)
 	}
 	page.Total = len(failed)
+	page.Causes, page.Stale = failedCauseTally(failed, st, evidence)
 	sortFailedJobs(failed)
 
+	page.Filter = strings.TrimSpace(r.URL.Query().Get("cause"))
+	now := time.Now()
+	page.StaleDays = failedStaleDays
+
 	for _, j := range failed {
+		tail, hasTail := failedTail(st, j)
+		evidence[j.ID] = tail
+		cause := failedCauseOf(j.Error, tail)
+		if page.Filter != "" && cause.ID != page.Filter {
+			continue
+		}
+		page.Matched++
 		if len(page.Rows) == failedShown {
 			break
 		}
-		row := failedJobRow{
+		page.Rows = append(page.Rows, failedJobRow{
 			ID:         j.ID,
 			Title:      j.Title,
 			Model:      j.Model,
@@ -106,12 +143,125 @@ func (s *Server) failedPage(r *http.Request) failedPage {
 			FinishedAt: j.FinishedAt,
 			Duration:   j.Duration,
 			Error:      strings.TrimSpace(j.Error),
-		}
-		row.Tail, row.HasTail = failedTail(st, j)
-		page.Rows = append(page.Rows, row)
+			Tail:       tail,
+			HasTail:    hasTail,
+			Cause:      cause,
+			Age:        failedAge(j.FinishedAt, now),
+		})
 	}
 	page.Shown = len(page.Rows)
 	return page
+}
+
+// failedCauseTally counts the whole failed pile by cause and reports how much
+// of it is older than failedStaleDays. The tails are read here (not in the row
+// loop) because the counts must cover every failure, not just the shown ones.
+func failedCauseTally(failed []agentjob.Job, st *agentjob.Store, evidence map[string]string) ([]failedCauseCount, int) {
+	now := time.Now()
+	byID := map[string]*failedCauseCount{}
+	var order []string
+	stale := 0
+	for _, j := range failed {
+		if t, ok := failedFinished(j); ok && now.Sub(t) > time.Duration(failedStaleDays)*24*time.Hour {
+			stale++
+		}
+		tail, _ := failedTail(st, j)
+		evidence[j.ID] = tail
+		c := failedCauseOf(j.Error, tail)
+		age := failedAge(j.FinishedAt, now)
+		e, ok := byID[c.ID]
+		if !ok {
+			e = &failedCauseCount{failedCause: c}
+			byID[c.ID] = e
+			order = append(order, c.ID)
+		}
+		e.N++
+		// The oldest failure in the bucket is the one a retirement pass would
+		// hit first, so keep the largest age seen.
+		if older(age, e.Oldest) {
+			e.Oldest = age
+		}
+	}
+	out := make([]failedCauseCount, 0, len(order))
+	for _, id := range order {
+		out = append(out, *byID[id])
+	}
+	sort.SliceStable(out, func(a, b int) bool {
+		if out[a].N != out[b].N {
+			return out[a].N > out[b].N
+		}
+		return out[a].Label < out[b].Label
+	})
+	return out, stale
+}
+
+// failedAge renders how long ago finishedAt was, coarse enough to read at a
+// glance ("4h", "3d", "6w", "5mo"). Empty when the job never finished a round.
+func failedAge(finishedAt string, now time.Time) string {
+	t, err := time.Parse(time.RFC3339, finishedAt)
+	if err != nil {
+		return ""
+	}
+	d := now.Sub(t)
+	if d < 0 {
+		return ""
+	}
+	switch {
+	case d < time.Hour:
+		return strconv.Itoa(max(int(d/time.Minute), 1)) + "m"
+	case d < 24*time.Hour:
+		return strconv.Itoa(max(int(d/time.Hour), 1)) + "h"
+	case d < 14*24*time.Hour:
+		return strconv.Itoa(max(int(d/time.Hour)/24, 1)) + "d"
+	case d < 60*24*time.Hour:
+		return strconv.Itoa(max(int(d/time.Hour)/24/7, 1)) + "w"
+	default:
+		return strconv.Itoa(max(int(d/time.Hour)/24/30, 1)) + "mo"
+	}
+}
+
+// older reports whether a is an older age than b. "" (unknown) is never older.
+func older(a, b string) bool {
+	if a == "" {
+		return false
+	}
+	if b == "" {
+		return true
+	}
+	return ageSeconds(a) > ageSeconds(b)
+}
+
+// ageSeconds parses failedAge's output back to a duration, for ordering.
+func ageSeconds(a string) int {
+	if a == "" {
+		return 0
+	}
+	n := 0
+	for _, r := range a[:len(a)-1] {
+		if r < '0' || r > '9' {
+			return 0
+		}
+		n = n*10 + int(r-'0')
+	}
+	switch a[len(a)-1] {
+	case 'm':
+		return n * 60
+	case 'h':
+		return n * 3600
+	case 'd':
+		return n * 86400
+	case 'w':
+		return n * 7 * 86400
+	case 'o':
+		return n * 30 * 86400
+	}
+	return 0
+}
+
+// failedFinished parses a job's finish instant.
+func failedFinished(j agentjob.Job) (time.Time, bool) {
+	t, err := time.Parse(time.RFC3339, j.FinishedAt)
+	return t, err == nil
 }
 
 // sortFailedJobs puts the newest failure first. A job with no FinishedAt

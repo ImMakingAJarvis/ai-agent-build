@@ -137,7 +137,21 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `output.txt`, falling back to `state.json`'s summary for jobs recorded
   before that file existed. The header tallies how many failed jobs carry
   only an exit status (`^exit status \d+$`), which is the triage question
-  this page answers. Read-only: it renders what the loop already wrote,
+  this page answers. Every failure is also **categorised**
+  (`internal/dashboard/failed_cause.go`): the recorded error when it says
+  more than a bare exit status, otherwise the output tail, matched against
+  an ordered rule list into one of 16 causes (`cloud-quota`, `budget`,
+  `model-registry`, `harness-noop`, `context-thrash`, `prompt-too-long`,
+  `output-token-max`, `vision-unsupported`, `engine-server-error`,
+  `engine-unreachable`, `auth`, `broker-config`, `swap-window`, `timeout`,
+  `interrupted`, `no-error`, `other`). Each cause carries the action it
+  implies and is shown as a per-row pill plus a summary bar of counts over
+  the whole store (not just the shown rows) with each bucket's oldest age;
+  a bucket links to `?cause=<id>`, which filters the table and reports how
+  many matched. The header also counts how many failures are older than
+  `failedStaleDays` (30) — the age at which a failure is worth a retry-or-
+  retire decision. A cause is a label: the page still requeues and retires
+  nothing. Read-only: it renders what the loop already wrote,
   it does not change what a round records — see the improve proposal for
   storing a stderr tail in `state.json`), `/improvements` (the improve-loop
   proposal approval page — phase 2; pile banner with pending count / oldest
@@ -704,6 +718,11 @@ The login is off, so pages answer without credentials (200):
     # the Failed jobs page: 200, the store's failed tally, and the Queue
     # page's failed chip links to it
     curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
+    # ...the cause summary bar (counts over the whole store, one pill per
+    # cause present) and a filter that narrows the table
+    curl -s http://111.1.2.27:8080/failed | grep -c 'href="/failed?cause='
+    curl -s 'http://111.1.2.27:8080/failed?cause=cloud-quota' \
+        | grep -o 'Showing <strong>cloud-quota</strong>: [0-9]*'
     curl -s http://111.1.2.27:8080/html/jobs-section \
         | grep -o 'class="jobcount jobcount-failed" href="/failed"'
     # the resources page (uix-7): 200, the client-side mount point, and
