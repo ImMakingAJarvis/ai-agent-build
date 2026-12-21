@@ -994,8 +994,62 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
-	jobs := s.filterJobRecords(s.readRecentJobs(50), r)
-	respondJSON(w, jobs)
+	respondJSON(w, s.filterJobRecords(s.recentJobsForState(r), r))
+}
+
+// jobsStateParam is the optional ?state= query parameter on GET /api/jobs.
+const jobsStateParam = "state"
+
+// recentJobsForState returns the most recent job records, newest first,
+// narrowed to one status when ?state= is given.
+//
+// The parameter was accepted but ignored until the improve job
+// jobs-api-state-filter-ignored (2026-12-21): every value — even a bogus one
+// — returned the same newest 50. The contract now is:
+//
+//   - no ?state (or empty) -> the newest 50 records (unchanged behaviour);
+//   - ?state=<s>           -> the newest 50 records whose status matches <s>,
+//     case-insensitively. A value that matches nothing — a live-queue state
+//     such as ready/waiting that never lands in the finished-work history, or
+//     a typo — yields an empty list, not an error and not "everything".
+//
+// Matching is on the record's status field, whose vocabulary is the history
+// store's (StatusClass): running, completed, failed, denied. The dashboard's
+// canonical queue-state word "done" is accepted as an alias of "completed" —
+// the two name the same finished-ok outcome and StatusClass already equates
+// them — so ?state=done returns the completed jobs.
+//
+// Filtering happens before the 50-record cap, and reads the full deduped
+// history (uniqueRecentJobs, cached 10s) rather than the newest tail, because
+// the tail is dominated by running records: ?state=failed must return the
+// newest 50 failed jobs, not "failed jobs among the newest 50". The unfiltered
+// path keeps the cheap tail read.
+func (s *Server) recentJobsForState(r *http.Request) []JobRecord {
+	const limit = 50
+	state := strings.TrimSpace(r.URL.Query().Get(jobsStateParam))
+	if state == "" {
+		return s.readRecentJobs(limit)
+	}
+	out := make([]JobRecord, 0, limit)
+	for _, rec := range s.uniqueRecentJobs() { // newest first
+		if recordMatchesState(rec.Status, state) {
+			out = append(out, rec)
+			if len(out) == limit {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// recordMatchesState reports whether a history record's status equals the
+// requested state, case-insensitively, treating done and completed as the
+// same finished-ok outcome.
+func recordMatchesState(status, state string) bool {
+	if strings.EqualFold(status, state) {
+		return true
+	}
+	return strings.EqualFold(state, "done") && strings.EqualFold(status, "completed")
 }
 
 func (s *Server) handleQueues(w http.ResponseWriter, r *http.Request) {
