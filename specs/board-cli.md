@@ -132,6 +132,32 @@ nightly, which auto-enqueues on the kanban task's `nightly` tag — that
 tag is one of the 27 unreconciled tasks, so retiring the store is not a
 delete.
 
+### Nothing writes a kanban task back (measured 2026-12-21)
+
+The write-back question — who moves a task off `in-progress` when its job
+ends — has no owner, because no code path writes the store at all. The
+only caller of `kanban.Store.UpdateTaskStatus` is the dashboard's
+`PATCH /api/kanban/tasks/{id}` handler (a human dragging a card);
+`UpdateTaskBranch` has **zero** callers; `jarvis-kanban` has no status
+verb (`show` / `comment` / `comments` only); task-runner, agent-run and
+the job store never open the kanban store on a job's finish. A task that
+starts work stays `in-progress` until Nathan moves it by hand.
+
+The three tasks stuck there (of 133) are all orphans of that gap:
+
+| task | last status change | why it never moved |
+|---|---|---|
+| `066c8a01` bench cache = vram-100MB | 2026-11-04 | no job link at all |
+| `5db2f79d` … (GLM-2) | 2026-11-10 | `plan-glm53-flash-vram-sweep-…-2` **failed** (exit 143) |
+| `937fdbe8` … (GLM-7) | 2026-11-10 | `plan-glm53-flash-vram-sweep-…-7` **failed** (killed) |
+
+The two sweep jobs do carry a `kanban_task_id`; nothing read it on the
+way out. The link is unused today regardless — 45 jobs in the store carry
+a `kanban_task_id` and the newest was created 2026-11-10, so a write-back
+wired now would have nothing to act on. That, and not a task-runner bug,
+is why the answer is proposal `imp-20261214-4d82a8` (reconcile or retire)
+rather than a fix in the runner.
+
 ## Deploy
 
     go build -o /tmp/jarvis-board ./cmd/jarvis-board && sudo install -m 755 /tmp/jarvis-board /usr/local/bin/jarvis-board
