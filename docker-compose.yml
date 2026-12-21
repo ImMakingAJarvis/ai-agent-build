@@ -43,6 +43,16 @@ services:
       # empty default so an unprovisioned box fails loudly at `compose config`
       # instead of booting a broker with an empty password.
       - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASS:?set RABBITMQ_PASS, or run scripts/jarvis-rabbit-env}
+    # Health probe (2026-12-17): loopd starts degraded — capability tool
+    # off, no loop.events consumer — when it boots before the broker
+    # accepts connections. The healthcheck lets dependents gate on
+    # service_healthy instead of racing the ~20s node start.
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
   # Live job stream: the agent runner XADDs the agent's stream-json output
   # as it happens (internal/agentjob/stream.go); the dashboard tails it for
@@ -1071,6 +1081,13 @@ services:
     image: jarvis/loopd:local
     container_name: jarvis-loopd
     restart: unless-stopped
+    # Wait for the broker to accept connections before starting (the
+    # 2026-12-17 race: loopd booted mid-restart, its one-shot dial
+    # failed, and it ran broker-less until someone noticed). dialBroker's
+    # LOOPD_BROKER_WAIT is the in-process backstop.
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     env_file:
       - /home/agent/.config/jarvis/agent.env
       # Broker credentials (scripts/jarvis-rabbit-env, 0600)
