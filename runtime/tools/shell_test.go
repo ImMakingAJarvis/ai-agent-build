@@ -153,7 +153,12 @@ func TestShellTimeoutKillsGroup(t *testing.T) {
 		Workspace: dir,
 		Args:      args,
 		LogPath:   filepath.Join(dir, "shell.log"),
-		Timeout:   100 * time.Millisecond,
+		// 1 s, not 100 ms: on a loaded CI runner the shell needs longer
+		// than 100 ms to fork and run `echo started`, so the timeout
+		// could fire before any output existed (CI run 50906677017).
+		// Still far below the 30.927 s sleep, so the kill path is
+		// unchanged.
+		Timeout: time.Second,
 	}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -169,7 +174,7 @@ func TestShellTimeoutKillsGroup(t *testing.T) {
 			t.Errorf("output too long for a short result: %d bytes", len(res.Output))
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("op did not end within 5 s of its 100 ms timeout")
+		t.Fatal("op did not end within 5 s of its 1 s timeout")
 	}
 	// The whole group must be gone: both bashes and the sleep. pgrep
 	// exits 1 when nothing matches.
