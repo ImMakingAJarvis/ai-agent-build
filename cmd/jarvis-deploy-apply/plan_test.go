@@ -201,6 +201,100 @@ func TestDepRestartOrder(t *testing.T) {
 	}
 }
 
+func indexOf(ts []Target, name string) int {
+	for i, t := range ts {
+		if t.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// A spec may list the same dependency twice for different reasons (64c8f241
+// added `to: postgres` where it already stood — ha, loopd, chat, resourced,
+// dashboard). The duplicate must not leave the dependent stuck with an
+// unbreakable count: the incident-range dry-run (2026-12-21) had ha "held
+// by" nothing yet unpicked, and the whole tail of the plan dumped into
+// alphabetical order — chat back before loopd.
+func TestDuplicateDepEdges(t *testing.T) {
+	in := fixture()
+	in.Specs = append(in.Specs,
+		specs.Spec{ID: "z-broker", Kind: "container", Status: "active", Compose: []string{"z-broker"}},
+		specs.Spec{ID: "a-dupapp", Kind: "container", Status: "active", Compose: []string{"a-dupapp"},
+			DependsOn: []specs.Edge{
+				{To: "z-broker", Why: "one"},
+				{To: "z-broker", Why: "two"},
+			}},
+	)
+	for _, n := range []string{"z-broker", "a-dupapp"} {
+		in.Compose[n] = Svc{Name: n, Image: "jarvis/" + n + ":local"}
+	}
+	in.Files = []string{"docker-compose.yml", "specs/z-broker.md", "specs/a-dupapp.md"}
+	p := BuildPlan(in)
+	if len(p.Targets) != 2 {
+		t.Fatalf("lost a target: %q", names(p.Targets))
+	}
+	if indexOf(p.Targets, "a-dupapp") < indexOf(p.Targets, "z-broker") {
+		t.Fatalf("duplicate edges deadlocked the order: %q", names(p.Targets))
+	}
+}
+
+// One spec can own several compose services (llm-small-worker owns its -cpu
+// and -gpu containers). Every target it owns must survive the ordering, and
+// a dependent waits for all of them: the taken-by-spec bookkeeping used to
+// drop every target after the first of a shared spec — 6 of 33 in the
+// incident-range plan, the -gpu workers among them never restarted.
+func TestSharedSpecKeepsEveryTarget(t *testing.T) {
+	in := fixture()
+	in.Specs = append(in.Specs,
+		specs.Spec{ID: "workerpair", Kind: "container", Status: "active",
+			Compose: []string{"workerpair-cpu", "workerpair-gpu"}},
+		specs.Spec{ID: "pair-consumer", Kind: "container", Status: "active",
+			Compose: []string{"pair-consumer"},
+			DependsOn: []specs.Edge{{To: "workerpair", Why: "leases"}}},
+	)
+	for _, n := range []string{"workerpair-cpu", "workerpair-gpu", "pair-consumer"} {
+		in.Compose[n] = Svc{Name: n, Image: "jarvis/" + n + ":local"}
+	}
+	in.Files = []string{"docker-compose.yml", "specs/workerpair.md", "specs/pair-consumer.md"}
+	p := BuildPlan(in)
+	if len(p.Targets) != 3 {
+		t.Fatalf("lost a target: %q", names(p.Targets))
+	}
+	c := indexOf(p.Targets, "pair-consumer")
+	for _, n := range []string{"workerpair-cpu", "workerpair-gpu"} {
+		if indexOf(p.Targets, n) > c {
+			t.Fatalf("%s restarts after its dependent: %q", n, names(p.Targets))
+		}
+	}
+}
+
+// A real cycle (the incident range's art→dashboard→resourced→art) must not
+// dump the whole remainder into input order: force-take breaks as few edges
+// as possible, and targets outside the cycle keep their dep order.
+func TestCycleForcesMinimalBreak(t *testing.T) {
+	in := fixture()
+	in.Specs = append(in.Specs,
+		specs.Spec{ID: "cycle-a", Kind: "container", Status: "active", Compose: []string{"cycle-a"},
+			DependsOn: []specs.Edge{{To: "cycle-b", Why: "x"}}},
+		specs.Spec{ID: "cycle-b", Kind: "container", Status: "active", Compose: []string{"cycle-b"},
+			DependsOn: []specs.Edge{{To: "cycle-a", Why: "x"}}},
+		specs.Spec{ID: "a-dep", Kind: "container", Status: "active", Compose: []string{"a-dep"},
+			DependsOn: []specs.Edge{{To: "cycle-a", Why: "x"}}},
+	)
+	for _, n := range []string{"cycle-a", "cycle-b", "a-dep"} {
+		in.Compose[n] = Svc{Name: n, Image: "jarvis/" + n + ":local"}
+	}
+	in.Files = []string{"docker-compose.yml", "specs/cycle-a.md", "specs/cycle-b.md", "specs/a-dep.md"}
+	p := BuildPlan(in)
+	if len(p.Targets) != 3 {
+		t.Fatalf("cycle lost targets: %q", names(p.Targets))
+	}
+	if indexOf(p.Targets, "a-dep") < indexOf(p.Targets, "cycle-a") {
+		t.Fatalf("a-dep restarts before cycle-a: %q", names(p.Targets))
+	}
+}
+
 // The 2026-12-14 incident commit touched scripts/jarvis-swap: resourced's
 // restart must wait for any swap in flight; nothing else carries the gate.
 func TestResourcedSwapGated(t *testing.T) {

@@ -142,26 +142,38 @@ func gated(name, specID string) bool {
 //
 // Edges come from the specs' depends_on (spec id -> spec id) and apply to
 // whatever targets those specs own — compose service, unit file or none.
-// Unknown and self edges are dropped, and a cycle keeps the alphabetical
-// order it started from rather than deadlocking the deploy.
+// Unknown and self edges are dropped, duplicate edges count once, every
+// target is kept even when two share one spec id, and a cycle is broken by
+// force-taking the target with the fewest unresolved deps — not by
+// deadlocking the deploy or dumping the remainder into alphabetical order.
 func byDepRestart(targets []Target, all []specs.Spec) []Target {
 	present := map[string]bool{}
 	for _, t := range targets {
 		present[t.Spec] = true
 	}
-	// depsOf[id] = the planned spec ids that must come before id.
+	// depsOf[id] = the planned spec ids that must come before id. A spec
+	// may legitimately list the same dependency twice for different
+	// reasons (64c8f241 added `to: postgres` to specs that already
+	// declared it — ha, loopd, chat, resourced, dashboard and more);
+	// count each edge once. dependents dedupes below, so a duplicated
+	// edge would otherwise leave left[] stuck above 0 forever and the
+	// target never ready: the incident-range dry-run had ha "held by"
+	// nothing yet unpicked, and the whole tail of the plan dumped.
 	depsOf := map[string][]string{}
 	for _, s := range all {
 		if !present[s.ID] {
 			continue
 		}
+		seen := map[string]bool{}
 		for _, e := range s.DependsOn {
-			if e.To != s.ID && present[e.To] {
+			if e.To != s.ID && present[e.To] && !seen[e.To] {
+				seen[e.To] = true
 				depsOf[s.ID] = append(depsOf[s.ID], e.To)
 			}
 		}
 	}
-	// dependents[id] = planned spec ids waiting on id (deduplicated).
+	// dependents[id] = planned spec ids waiting on id (deduplicated); it
+	// only feeds the unblocks() heuristic, which needs the spec-level view.
 	dependents := map[string][]string{}
 	for _, t := range targets {
 		for _, d := range depsOf[t.Spec] {
@@ -170,43 +182,71 @@ func byDepRestart(targets []Target, all []specs.Spec) []Target {
 			}
 		}
 	}
-	// Kahn: take the earliest target in the alphabetical order whose
-	// dependencies are already out.
-	// left[x] = how many of x's own dependencies are still to come.
-	left := map[string]int{}
-	taken := map[string]bool{}
-	for _, t := range targets {
-		left[t.Spec] = len(depsOf[t.Spec])
+	// idxOf[spec] = the target indices the spec owns. One spec can own
+	// several targets (llm-small-worker owns its -cpu and -gpu containers),
+	// so the bookkeeping is per index: the old taken-by-spec map skipped
+	// every target after the first of a shared spec and silently dropped
+	// 6 of the 33 targets in the incident-range plan (2026-12-21).
+	idxOf := map[string][]int{}
+	for i, t := range targets {
+		idxOf[t.Spec] = append(idxOf[t.Spec], i)
+	}
+	// Kahn: take the ready target whose dependencies are all out.
+	// left[i] = how many planned targets must still come before target i —
+	// one per target owned by a spec that target i's spec depends on, so a
+	// dependent waits for every variant of its dependency. waiting[j] = the
+	// indices decremented once target j is taken.
+	left := make([]int, len(targets))
+	waiting := make([][]int, len(targets))
+	for i, t := range targets {
+		for _, d := range depsOf[t.Spec] {
+			left[i] += len(idxOf[d])
+			for _, j := range idxOf[d] {
+				waiting[j] = append(waiting[j], i)
+			}
+		}
 	}
 	var out []Target
+	taken := make([]bool, len(targets))
 	for len(out) < len(targets) {
 		// The ready target that unblocks the most goes first, so a broker and
 		// its publisher are not split by an unrelated service; a tie keeps the
-		// alphabetical order.
+		// input order.
 		best := -1
-		for i, t := range targets {
-			if taken[t.Spec] || left[t.Spec] > 0 {
+		for i := range targets {
+			if taken[i] || left[i] > 0 {
 				continue
 			}
-			if best < 0 || unblocks(dependents, t.Spec) > unblocks(dependents, targets[best].Spec) {
+			if best < 0 || unblocks(dependents, targets[i].Spec) > unblocks(dependents, targets[best].Spec) {
 				best = i
 			}
 		}
 		if best < 0 {
-			// Cycle: the rest keep their alphabetical order.
-			for _, t := range targets {
-				if !taken[t.Spec] {
-					taken[t.Spec] = true
-					out = append(out, t)
+			// A real cycle among what is left: force-take the target with
+			// the fewest unresolved deps — it breaks the fewest edges —
+			// ties go to the one that unblocks the most, then to input
+			// order. The forced target restarts before one of its
+			// dependencies; every other target keeps dep order. Dumping
+			// the rest in input order (the old behavior) threw ordering
+			// away for targets outside the cycle too: the
+			// art→dashboard→resourced→art cycle dumped ha, chat, loopd
+			// and a dozen workers into alphabetical order, chat back
+			// before loopd (2026-12-21 dry-run of 357c56d..92aad64).
+			for i := range targets {
+				if taken[i] {
+					continue
+				}
+				if best < 0 || left[i] < left[best] ||
+					(left[i] == left[best] && unblocks(dependents, targets[i].Spec) > unblocks(dependents, targets[best].Spec)) {
+					best = i
 				}
 			}
-			break
 		}
 		t := targets[best]
-		taken[t.Spec] = true
+		taken[best] = true
 		out = append(out, t)
-		for _, dep := range dependents[t.Spec] {
-			left[dep]--
+		for _, i := range waiting[best] {
+			left[i]--
 		}
 	}
 	return out
