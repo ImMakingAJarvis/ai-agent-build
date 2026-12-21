@@ -447,7 +447,7 @@ open PR — close it with `jarvis-jobs skip <id> "duplicate of <ref>"` and
 say why on Discord. Never `finish <id> 1` for that: a failed job files an
 error-fix job, and the fix can only re-derive the same conclusion.
 
-Keep your context small. The window is 128K tokens, but Claude Code's
+Keep your context small. The window is 256K tokens, but Claude Code's
 own prompt, your instruction files and the snapshot already use a large
 part of it: read files in parts (offset and limit), grep instead of cat
 for big files, pipe long command output through head or tail, and never
@@ -463,9 +463,13 @@ or curl to engine ports just to see what is running. Probe deeper
 (journalctl, nvidia-smi, ps) only when the job's evidence contradicts
 the snapshot, or while debugging a specific failure.
 
-You ARE the local brain (llama.cpp on port 11434). Never stop or kill
-it — no `docker compose stop engine`, `docker compose restart engine`,
-`docker stop jarvis-engine` or `pkill llama-server`. Your next API
+You ARE the local brain: Strata (`ghcr.io/niko1221/strata`) serving the
+35B MoE in the container `jarvis-engine` on port 11434, since the
+2026-12-08 cutover — specs/engine.md is the source of truth,
+docs/local-brain.md the background. Never stop or kill it — no
+`docker compose stop engine`, `docker compose restart engine`,
+`docker stop jarvis-engine` or killing the engine process inside the
+container (`docker exec jarvis-engine pkill -f strata`). Your next API
 call would die with "Connection refused" and the engine stays down for
 every later round; that is exactly what happened 2026-11-04 (see
 docs/worker-moe-incident-2026-11-04.md). If a job needs the 4090 free
@@ -505,7 +509,7 @@ printf '%s\n' "$COMMON"
 {
 cat <<'STAGE3I_EOF'
 You are the SMALL model running this AI agent build: the 4B helper on
-the Ryzen iGPU (port 11435), not the 27B brain on the 4090. I picked
+the Ryzen iGPU (port 11435), not the 35B MoE brain on the 4090. I picked
 you for this round usually because the job needs the 4090 free (for
 example the MoE VRAM sweeps) or to keep the round off the paid API.
 The brain may be stopped while you work — that is expected, do not try
