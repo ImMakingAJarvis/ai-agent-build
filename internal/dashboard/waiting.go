@@ -41,10 +41,10 @@ type waitingPage struct {
 }
 
 func (s *Server) handleWaitingPage(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := s.tmpl.ExecuteTemplate(w, "waiting.html", s.waitingPage(r, time.Now())); err != nil {
-		http.Error(w, "render error", http.StatusInternalServerError)
-	}
+	// Buffered like renderPage: a template that fails mid-render must
+	// answer a clean 500, never a 200 with a truncated page (the
+	// superfluous-WriteHeader log line, 2026-12-21).
+	s.renderPage(w, "waiting.html", s.waitingPage(r, time.Now()))
 }
 
 func (s *Server) waitingPage(r *http.Request, now time.Time) waitingPage {
