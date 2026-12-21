@@ -63,10 +63,13 @@ sudo cp systemd/agent-cloud.service "$SYSTEMD_DIR/agent-cloud.service"
 
 echo "==> Installing agent-run drop-ins (no restart)"
 sudo mkdir -p "$SYSTEMD_DIR/agent-run.service.d"
-sudo cp systemd/agent-run.service.d/output-tokens.conf \
-  "$SYSTEMD_DIR/agent-run.service.d/output-tokens.conf"
-sudo cp systemd/agent-run.service.d/effort.conf \
-  "$SYSTEMD_DIR/agent-run.service.d/effort.conf"
+# Every drop-in in the tree, not a named list: a drop-in added to the repo
+# and left out of an explicit cp here is installed nowhere, which is how
+# rabbitmq-env.conf (the broker URL for every round) lived on this box only
+# and never in git until 2026-12-21. Copy the directory's *.conf instead; a
+# drop-in the box has and the repo does not is left alone (cp only writes
+# what the tree has), so this never deletes anything.
+sudo cp systemd/agent-run.service.d/*.conf "$SYSTEMD_DIR/agent-run.service.d/"
 
 echo "==> Installing logrotate cap for agent.log (copytruncate; StandardOutput=append: never rotates)"
 sudo mkdir -p /etc/logrotate.d
