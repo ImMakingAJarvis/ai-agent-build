@@ -65,6 +65,35 @@ func TestErrorsPageOpenAndResolved(t *testing.T) {
 	}
 }
 
+// The fix job's summary is the tail of a round's output; rendered inline it
+// made every row a ~1.4 KB run-on paragraph (improve job
+// errors-page-verify, 2026-12-20). It belongs in a collapsed block.
+func TestErrorsPageFixSummaryCollapsed(t *testing.T) {
+	s, _ := newImprovementsServer(t)
+	st := jobStore(t, s)
+	if _, err := st.Ingest(agentjob.Spec{ID: "job-a", Title: "job-a", Instructions: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	fix, _, err := errq.Submit(st, settings.Default(), errq.Report{SourceJob: "job-a", Source: "worker", Error: "boom"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := "first line\n\n- **Root cause:** the broker race"
+	if err := st.SetStatus(fix, agentjob.State{Status: agentjob.Done, Summary: notes}); err != nil {
+		t.Fatal(err)
+	}
+	if err := errq.Resolve(st, fix); err != nil {
+		t.Fatal(err)
+	}
+	body := errorsPageBody(t, s)
+	if !strings.Contains(body, `<details class="fixnotes">`) || !strings.Contains(body, notes) {
+		t.Errorf("fix summary not in a collapsed details block:\n%s", body)
+	}
+	if strings.Contains(body, `<span class="sub">`) {
+		t.Errorf("fix summary still rendered inline:\n%s", body)
+	}
+}
+
 func TestErrorsPageQuotaBanner(t *testing.T) {
 	s, _ := newImprovementsServer(t)
 	st := jobStore(t, s)
