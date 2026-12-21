@@ -22,7 +22,12 @@ temporal transformer plus the Mimi streaming audio codec (24 kHz in/out,
 model. bf16 wants ~16-18 GB of the 4090's VRAM, so it runs only inside a
 voice swap window — `jarvis-swap out --voice` stops the brain first.
 `VOICE_CALL_ENGINE=brain` in `~/.config/jarvis/local.env` switches calls
-back to `engine-voice` (the 27B GGUF) until the Moshi path is proven.
+back to `engine-voice` (the 27B GGUF); the Moshi path is proven live
+(2026-12-14: window opened, `moshi is ready (HTTP 200)`, a real call ran
+and ELR-139's MOSHI acceptance test passed), so `moshi` is the default
+again. `status: optional` here means profile-gated, not aspirational:
+the container only exists inside a voice window and its idle exit is
+by design.
 
 ## Interfaces
 
@@ -90,17 +95,21 @@ window the container is absent and the map shows it down — expected.
 - 2026-12-04 (ELR-141): first window attempt exited 1 during warmup —
   `torch._inductor ... Failed to find C compiler`. moshi's
   `torch_compile_lazy` hit inductor's CUDA JIT and the cuda-runtime base
-  image ships no gcc. Fixed on the branch with `NO_TORCH_COMPILE: "1"`
-  (eager mode); not yet live-verified (needs the 4090 free = a window).
+  image ships no gcc. Fixed with `NO_TORCH_COMPILE: "1"` (eager mode,
+  commit f8da4da3); live-verified 2026-12-14 — warmup completed, the
+  server reached `Running on http://0.0.0.0:8998`, the window reported
+  `moshi is ready (HTTP 200)` and real call frames were served. Eager
+  frame handling measured ~30 ms/frame, well inside the 80 ms budget.
 - The container keeps its last exit code, and a clean stop and a failed
   start used to read the same in `jarvis-swap status` ("container:
   exited"). As of 2026-12-14 the line carries the exit code and age plus
   a note: `exited (0) … — idle by design` (the normal idle state — these
   engines are compose profile `voice` and never start on their own),
-  `LAST EXIT FAILED (code 1)` (the warmup crash above — still on record
-  on `jarvis-moshi`, last exit 1 from 2026-12-03), or `UNEXPECTED — a
-  voice window is open and this engine is not up`. The dashboard's
-  Machine panel carries the same reading on its voice-call card.
+  `LAST EXIT FAILED (code 1)` (the warmup crash above — not seen since
+  the eager-mode fix; `jarvis-moshi` last exited 0 on 2026-12-15), or
+  `UNEXPECTED — a voice window is open and this engine is not up`. The
+  dashboard's Machine panel carries the same reading on its
+  voice-call card.
 - Readiness has no dedicated endpoint: the dashboard's health probe on
   `/` reads DOWN until the model finishes loading (several minutes), so
   a fresh window shows red briefly.
