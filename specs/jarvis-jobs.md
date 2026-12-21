@@ -73,10 +73,19 @@ into memory.
   each request carries a bearer token, which is hashed and looked up in
   constant time.
 - Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
-  sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
-  [status]` filters by owner and prints OWNER as the row's third field
-  (status, id, owner, title, PR URL — scripts that read only the first
-  two fields are unaffected). Jobs written before the field existed read
+  sets it (default `$JARVIS_USER`, else `nathan`); `list [-state STATUS]
+  [-owner ID] [status]` filters by owner and prints OWNER as the row's
+  third field (status, id, owner, title, PR URL — scripts that read only
+  the first two fields are unaffected). The status filter takes either
+  form — `-state failed` or the original positional `list failed` — and
+  both select the same rows; giving both and having them disagree is an
+  error. An unknown status is an error (exit 2) naming the accepted ones
+  (`ready, parked, claimed, running, waiting, paused, done, failed,
+  skipped, dep-blocked`): before this it printed no rows and exited 0,
+  which is indistinguishable from "nothing is failed" while triaging a
+  117-job failed pile. The accepted set is `listStates()` in
+  `cmd/jarvis-jobs/main.go`, the same list the `# N jobs:` tally walks,
+  so the two cannot drift. Jobs written before the field existed read
   as owner `nathan` (lazy fallback in `Store.Get`, no data migration);
   callers that pass no owner (voice, chat, plan upload, plane-bridge)
   read as `nathan` until mu-5 gives chat per-user bots.
@@ -138,10 +147,14 @@ into memory.
   and `vcs.time` from `debug.ReadBuildInfo` ("unknown" for a binary built
   outside a VCS checkout). Dispatched before the store opens — versioning
   the build must not require the store.
-- `show -json <id>` / `list -json [status]` (card pgq-13) — the
-  machine-readable reads: the whole Job document as JSON, and one Job per
-  line in List order (the status and `-owner` filters apply as they do to
-  the human rows; the `# N jobs:` tally does not ride along).
+- ~~`show -json <id>` / `list -json [status]` (card pgq-13)~~ — **not
+  implemented; do not use.** Verified 2026-12-21 against the installed
+  binary: `list -json` fails with "flag provided but not defined: -json"
+  and `show -json <id>` fails with "show <id>" (`show` takes exactly one
+  positional and no flags). Neither subcommand has a `-json` flag; the
+  only `-json` in the CLI is `audit -json`. Script against `list`'s fixed
+  row layout (status, id, owner, title, PR URL) or the dashboard's
+  `/api/jobs` until this is built.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result).
   `mark-running` also stamps a stand-in lease in the db modes (pgq-14):
   `lease_owner = standin:<user>`, `lease_until = now()+6h`, no keeper —

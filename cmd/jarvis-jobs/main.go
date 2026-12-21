@@ -5,7 +5,15 @@
 //	                               an existing one and fails with the fix
 //	                               when there is none (exit 2) — the flags
 //	                               and message commands work for any user
-//	jarvis-jobs list [-owner ID] [status]  all jobs, or only one status (e.g. failed);
+//	jarvis-jobs list [-state STATUS] [-owner ID] [status]
+//	                                       all jobs, or only one status
+//	                                       (ready, parked, claimed, running,
+//	                                       waiting, paused, done, failed,
+//	                                       skipped, dep-blocked). The status
+//	                                       may be given as -state or as the
+//	                                       trailing positional (e.g.
+//	                                       `list failed`); an unknown one is
+//	                                       an error, not an empty list.
 //	                                       -owner filters to one user's jobs
 //	jarvis-jobs tag <id> <tag>             add a tag to a job (e.g. needs-brain)
 //	jarvis-jobs next [-lane local|cloud]   print "<id>\t<title>" of the next
@@ -1781,6 +1789,34 @@ func stopJob(store *agentjob.Store, id string) error {
 	return nil
 }
 
+// depBlockedState is a virtual status: no job is ever *stored* as
+// "dep-blocked", it names the parked rows the dependency sweep left out of
+// the queue with DepBlock set. It is accepted by `list -state` because the
+// tool already prints that name in its own tally and in the row suffix —
+// rejecting it would have the CLI contradict itself.
+const depBlockedState = "dep-blocked"
+
+// listStates are the statuses `list -state` accepts, in the order the `# N
+// jobs:` tally prints them. The first nine are the store's Job statuses;
+// the last is virtual (see depBlockedState). One list feeds both the tally
+// and the validation, so a status added to the tally cannot be rejected by
+// the filter.
+func listStates() []string {
+	return []string{agentjob.Ready, agentjob.Parked, agentjob.Claimed,
+		agentjob.Running, agentjob.Waiting, agentjob.Paused, agentjob.Done,
+		agentjob.Failed, agentjob.Skipped, depBlockedState}
+}
+
+// knownListState reports whether s is one of listStates.
+func knownListState(s string) bool {
+	for _, st := range listStates() {
+		if st == s {
+			return true
+		}
+	}
+	return false
+}
+
 // cmdList prints all jobs in queue order, optionally filtered to one status
 // (e.g. `jarvis-jobs list failed`) and/or one owner (`-owner nathan`, mu-3).
 // Rows are "<status> <id> <owner> <title> <pr-url>" — scripts that read the
@@ -1791,6 +1827,7 @@ func stopJob(store *agentjob.Store, id string) error {
 func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	ownerFilter := fs.String("owner", "", "only jobs owned by this user")
+	stateFilter := fs.String("state", "", "only jobs in this status (ready, parked, waiting, …)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1805,9 +1842,23 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var filter string
+	// The status can be given either way: `-state failed` — what the HTTP
+	// API's `state=` query and ordinary flag habit suggest — or the
+	// original positional `list failed`. Both are accepted so neither
+	// form breaks; a pair that disagrees is an error rather than a silent
+	// pick.
+	filter := *stateFilter
 	if rest := fs.Args(); len(rest) > 0 {
+		if filter != "" && filter != rest[0] {
+			return fmt.Errorf("-state %s and positional %s disagree; give the status once", filter, rest[0])
+		}
 		filter = rest[0]
+	}
+	// An unknown status used to print no rows and exit 0 — identical to
+	// "nothing is in that state", which is precisely the wrong answer when
+	// triaging a failed or parked pile. Name the accepted ones instead.
+	if filter != "" && !knownListState(filter) {
+		return fmt.Errorf("unknown state %q; want one of: %s", filter, strings.Join(listStates(), ", "))
 	}
 	counts := map[string]int{}
 	depBlocked := 0
@@ -1840,9 +1891,10 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 		fmt.Fprintln(w, line)
 	}
 	var parts []string
-	for _, st := range []string{agentjob.Ready, agentjob.Parked, agentjob.Claimed,
-		agentjob.Running, agentjob.Waiting, agentjob.Paused, agentjob.Done,
-		agentjob.Failed, agentjob.Skipped} {
+	for _, st := range listStates() {
+		if st == depBlockedState {
+			continue // virtual: reported on its own line below
+		}
 		if n := counts[st]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, st))
 		}
