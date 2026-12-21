@@ -38,9 +38,15 @@ type Source interface {
 
 // RESTSource is the GitHub REST implementation. Token may be empty for a
 // public repo (the unauthenticated budget is far too small to poll with).
+//
+// TokenFn wins over Token when set. A GitHub App installation token lives about
+// an hour, so a long-running poller must not hold one string from start-up —
+// it asks for a token per fetch, and the minting side (ghapp.Config.Token)
+// serves it from its cache until the last few minutes.
 type RESTSource struct {
 	Repo    string // owner/name
 	Token   string
+	TokenFn func(ctx context.Context) (string, error)
 	APIBase string // default https://api.github.com
 	Client  *http.Client
 	PerPage int
@@ -82,8 +88,16 @@ func (s RESTSource) FetchPulls(ctx context.Context, etag string) ([]PR, string, 
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if s.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+s.Token)
+	token := s.Token
+	if s.TokenFn != nil {
+		tok, err := s.TokenFn(ctx)
+		if err != nil {
+			return nil, "", fmt.Errorf("ghpoll: get a GitHub token: %w", err)
+		}
+		token = tok
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)

@@ -222,35 +222,38 @@ func healthMux(l *ghpoll.Loop) *http.ServeMux {
 	return mux
 }
 
-// newSource builds the REST source, minting a GitHub App installation token
-// unless a token file names one. The unauthenticated budget (60/hour per IP)
+// newSource builds the REST source. The unauthenticated budget (60/hour per IP)
 // is too small to poll a repo with, so a missing token is fatal rather than a
 // slow degradation.
+//
+// The token is asked for per fetch, not minted once here: a GitHub App
+// installation token lives about an hour, and a poller that kept the string it
+// started with would start failing 401s an hour after every restart. ghapp
+// serves it from its cache until the last few minutes, so this is one file read
+// per poll, not a mint per poll. GITHUB_POLLER_TOKEN_FILE overrides it with a
+// static token for a box without the App's key.
 func newSource(repo string) (ghpoll.Source, error) {
-	token := ""
+	src := ghpoll.RESTSource{Repo: repo, APIBase: envOr("GITHUB_POLLER_API", "")}
 	if f := os.Getenv("GITHUB_POLLER_TOKEN_FILE"); f != "" {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			return nil, fmt.Errorf("read token file %s: %w", f, err)
 		}
-		token = strings.TrimSpace(string(data))
-	} else {
-		conf, err := ghapp.LoadConfig(envOr("GHAPP_CONF_DIR", filepath.Join(home(), ".config/ghapp")))
-		if err != nil {
-			return nil, fmt.Errorf("load the GitHub App config: %w (set GITHUB_POLLER_TOKEN_FILE, or fix %s)",
-				err, envOr("GHAPP_CONF_DIR", "~/.config/ghapp"))
-		}
-		tok, err := conf.Token(context.Background(), nil)
-		if err != nil {
-			return nil, fmt.Errorf("mint the GitHub App token: %w", err)
-		}
-		token = tok
+		src.Token = strings.TrimSpace(string(data))
+		return src, nil
 	}
-	return ghpoll.RESTSource{
-		Repo:    repo,
-		Token:   token,
-		APIBase: envOr("GITHUB_POLLER_API", ""),
-	}, nil
+	conf, err := ghapp.LoadConfig(envOr("GHAPP_CONF_DIR", filepath.Join(home(), ".config/ghapp")))
+	if err != nil {
+		return nil, fmt.Errorf("load the GitHub App config: %w (set GITHUB_POLLER_TOKEN_FILE, or fix %s)",
+			err, envOr("GHAPP_CONF_DIR", "~/.config/ghapp"))
+	}
+	// Prove the App can mint before the service starts: a bad key should fail
+	// at start-up, loudly, not an hour in.
+	if _, err := conf.Token(context.Background(), nil); err != nil {
+		return nil, fmt.Errorf("mint the GitHub App token: %w", err)
+	}
+	src.TokenFn = func(ctx context.Context) (string, error) { return conf.Token(ctx, nil) }
+	return src, nil
 }
 
 // amqpPublisher publishes to the events exchange in confirm mode, waiting for

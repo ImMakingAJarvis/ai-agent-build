@@ -612,3 +612,21 @@ func TestRunPollsBeforeTheFirstTick(t *testing.T) {
 		t.Fatal("Run did not poll before the first tick — a restart would look empty for a minute")
 	}
 }
+
+func TestTokenFnIsAskedPerFetch(t *testing.T) {
+	g := newGHServer(t, onePR)
+	var calls int
+	src := RESTSource{Repo: "o/r", APIBase: g.URL, TokenFn: func(ctx context.Context) (string, error) {
+		calls++
+		return fmt.Sprintf("tok-%d", calls), nil
+	}}
+	if _, _, err := src.FetchPulls(context.Background(), ""); err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if _, _, err := src.FetchPulls(context.Background(), `"v1"`); !errors.Is(err, ErrNotModified) {
+		t.Fatalf("want not-modified, got %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("the token was asked for %d times over 2 fetches — an App token lives ~1h, so a held string would 401 an hour into a restart", calls)
+	}
+}
