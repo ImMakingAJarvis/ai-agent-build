@@ -47,6 +47,25 @@ limit reached, credentials rejected) classifies as
 instead of burning the remaining attempts on the same error. While a game
 runs it pauses `jobs.gpu`.
 
+**Fix-class gate** (Nathan's rule, 2026-12-20): a Plane run_task is
+background class — before it starts a card, the handler asks
+`taskrunner.ReadyLocalFixes` (the store's ready fix-class jobs the local
+driver can run: ready, driver ""/local, deps done, not backed off except
+a runtime-hold back-off — the same predicate as
+`Store.LocalOutranksLoop`'s local branch). When any exist the job does
+not start: the store entry settles `skipped` with a "deferred behind N
+ready fix job(s)" summary (the yield/wait path a dependency wait uses),
+a `job.run_task.progress` waiting event goes out, and the message is
+acked. The card stays Ready, so the bridge's catch-up (≤5m) re-triggers
+the job; it starts on the first re-trigger after the fix backlog clears.
+A Plane job therefore never enters `running` behind a fix backlog and
+cannot hold the running slot (the bridge never re-triggers a running
+entry) while fix jobs wait — the 2026-12-17 BOX-19 shape. A job already
+mid-harness is not interrupted (the lane principle: a card already
+running is not interrupted); the local lane is independent, so agent-run
+claims a fix job that becomes ready during the run in parallel. Chat
+preemption is untouched (chat outranks everything).
+
 ## Interfaces
 
 - Owns `plane-run_task-*` store entries: agent-run and loopd never claim them (BOX-14).
@@ -124,3 +143,11 @@ runs it pauses `jobs.gpu`.
   local executor; Blocked → Ready re-triggers either way.
 
 - **Error queue (eq-3).** A card that moves to Blocked after its attempts (a run error, not a policy block) is reported to `internal/errq` (source `task-runner`, anchor entry, redacted tail) and its store job stays `waiting` on the fix instead of being settled Done. Resolve settles it Done; Sweep fails it after the fix deadline.
+- **Fix backlog ignored (2026-12-17, BOX-19).** The location queues are
+  claimed by RabbitMQ delivery, which knows nothing of the job store's
+  band order: a background Plane job started the moment its schedule
+  event was published, and the entry settled `running` — held for days
+  while ~10 ready fix jobs (including the error-fix BOX-19 itself waited
+  on) sat unclaimed, because the bridge never re-triggers a running
+  entry. Fixed 2026-12-20 by the fix-class gate above (defer to `skipped`
+  + bridge re-trigger instead of starting behind a fix backlog).
