@@ -72,7 +72,10 @@ decides when a swap window is needed and opens it for the whole ready
 batch (`jarvis-jobs photo-ready` lists it), and closes it — brain back —
 as soon as the batch drains. The agent-run photo bracket that did this
 before EVB-27 was removed. Photo jobs get the tag from image-queue
-ingestion, or by hand: `jarvis-jobs add ... -tags photo`. The brain's
+ingestion, or by hand: `jarvis-jobs add ... -tags photo` (the jobs MCP's
+`job_add` carries no `tags`/`prompt` field yet — see docs/jobs-mcp.md and
+Nathan's rule that jobs are queued through the MCP, not by putting files in
+the jobs directory). The brain's
 part is now only:
 
 1. If the round leaves a job parked on a result that arrives in the
@@ -86,7 +89,10 @@ part is now only:
    lines; do NOT re-plan — the point is to resume, not restart thinking).
 3. Make sure the photo work is queued (image-queue ingestion, or
    `jarvis-jobs add` with `-tags photo -prompt "..."` — the prompt is
-   stored in the job's prompt sidecar that the executor reads).
+   stored in the job's prompt sidecar that the executor reads). Queueing
+   is the MCP's job in general (`job_add`, docs/jobs-mcp.md); the photo
+   tag and prompt are the fields it does not carry yet, so this one stays
+   on the CLI. Never create the job's directory by hand.
 4. End the round. The window controller opens the window on its next tick (30s).
 
 Then the window controller carries it (no brain required):

@@ -12,6 +12,12 @@ The endpoint is **not** the Discord session and not the login cookie. An MCP
 client is a program: no browser, no cookies. It authenticates with its own
 bearer token, checked against the token file below on every request.
 
+**This is how jobs are scheduled** (Nathan, 2026-12-17: nobody schedules
+work by putting something in a folder). Adding, requeuing, holding, skipping
+and messaging a job is a tool call here — not a `job.json` written into
+`~/.local/share/jarvis/jobs/<id>/` and not `jarvis-jobs add` except for the
+fields listed under "What the CLI still carries" below.
+
 ## The tools
 
 Four read tools (jmc-5) and nine write tools (jmc-6). Every write is
@@ -41,6 +47,30 @@ the "an agent changes only its own jobs" rule live in one table
 | `job_message` | Append a `text` line to a job's conversation log. |
 | `plan_upload` | Upload a plan file and queue the planning job, as `POST /api/plans` does. Takes `filename`, `text`, optional `title`, `class`, `priority`. Refused over 60 KB — split the plan. |
 | `board_comment` | Queue a comment on a work-board item (Plane), as `jarvis-board comment` does. Takes `ref` (e.g. `T2I-3`) and `text`. |
+
+## What the CLI still carries
+
+`job_add` takes `id`, `title`, `instructions`, `driver`, `class`,
+`priority`, `depends_on` and `acceptance` — and nothing else. These job
+fields exist in the store but have no MCP tool yet, so they stay on
+`jarvis-jobs` (the box-local CLI the runner itself uses):
+
+| Field | CLI flag |
+| --- | --- |
+| reasoning effort | `add -effort` / `run -effort` |
+| tags (incl. `photo`, `nightly`, `eq5-*`) | `add -tags` / `tag` |
+| photo prompt + follow-up sidecars | `add -prompt`, `add -followup` |
+| kanban task link | `add -kanban-task` |
+| owner and source | `add -owner`, `add -source` |
+| rewriting `instructions` after the fact | no path yet — post a `job_message` correction, or skip and `job_add` a fresh job |
+
+So a photo job is queued by image-queue ingestion or by
+`jarvis-jobs add -tags photo -prompt "…"` (docs/brain-swap.md), and a job
+whose instructions turn out to be wrong is corrected with `job_message`
+until an edit tool exists. Everything else — new work, requeue, skip, hold,
+release, stop, message, plan upload, board comment — goes through the tools
+above. Filling these gaps in `job_add` is the follow-up that would let the
+CLI retire to runner-internal.
 
 ## The role table
 

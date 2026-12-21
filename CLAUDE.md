@@ -84,7 +84,12 @@ Rules:
 - If a stacked PR was already auto-closed, replace it: open a new PR
   from the same head branch against `main`, comment the cross-reference
   on the closed one, and re-point any queued job that references the old
-  number (`~/.local/share/jarvis/jobs/<id>/job.json` `instructions`).
+  number. Queued jobs are changed through the jobs MCP (`job_message`,
+  `job_requeue`; docs/jobs-mcp.md) — never by editing
+  `~/.local/share/jarvis/jobs/<id>/job.json` by hand. There is no MCP tool
+  that rewrites a job's `instructions` yet: post the correction as a
+  `job_message`, or skip the job and `job_add` a fresh one with the right
+  number.
 - A PR closed seconds after a merge, by the bot account, with no comment,
   is a base-branch deletion — check for it instead of assuming the work
   was withdrawn.

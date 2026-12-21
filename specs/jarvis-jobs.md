@@ -7,7 +7,7 @@ kind: cli
 status: active
 binaries: [cmd/jarvis-jobs, cmd/jarvis-migrate, scripts/jarvis-notes, scripts/test-pg]
 ports: ["— (files under ~/.local/share/jarvis)"]
-docs: [docs/agent-jobs.md, docs/event-driven.md, docs/agent-notes.md]
+docs: [docs/agent-jobs.md, docs/event-driven.md, docs/agent-notes.md, docs/jobs-mcp.md]
 depends_on:
   - to: redis
     why: "NoBrakes flags (automode, fullauto, keepgoing, running marker)"
@@ -41,6 +41,20 @@ while real work sits parked (chat-1795918219-4739). `jarvis-notes` keeps the don
 into memory.
 
 ## Interfaces
+
+This CLI is the **runner's own interface and the box-local fallback**; it is
+not how work gets scheduled. Queueing and changing jobs goes through the
+dashboard's jobs MCP (`POST /mcp` — `job_add`, `job_requeue`, `job_skip`,
+`job_hold`, `job_release`, `job_stop`, `job_message`, `plan_upload`,
+`board_comment`; docs/jobs-mcp.md, specs/dashboard.md), which is what
+Nathan's rule of 2026-12-17 names: nobody schedules a job by putting
+something in the jobs directory. The store's `job.json` / `state.json` are
+the worker's ingest target and the runner's record, never a hand-edited
+scheduling surface. The CLI stays the path for the fields the MCP does not
+carry yet (`add -effort`, `-tags`, `-prompt`, `-followup`, `-kanban-task`,
+`-owner`, `-source`; no tool rewrites `instructions`) and for the commands
+only the box runs (`next`, `run`, `finish`, `yield`, `wake`, `photo-ready`,
+the NoBrakes switches, `restart`, `mcp-token`).
 
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
 - `jarvis-jobs skip <id> [reason...]` closes a job the round is not going
