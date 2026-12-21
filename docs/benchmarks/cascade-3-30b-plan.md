@@ -100,11 +100,28 @@ must never do this — the brain serves the round.
    used, the table, max context observed, comparison against the current brain
    (qwen4-35b-a3b-ud-iq4_xs) numbers from docs/benchmarks/, one-line verdict.
 
-## iGPU validation bench (this round, no window)
+## iGPU validation bench — DONE (2026-12-21, bench.run corr=cas1, status ok)
 
-`bench.run` capability (llama-bench mode) on the iGPU: loads the GGUF with
-`-dev Vulkan0 -ngl 99`, proving the file + llama.cpp combination serves sane
-output before any engine-stop window is spent. Not a decision number.
+`bench.run` capability (llama-bench mode) on the iGPU: AMD Ryzen 7 7800X3D
+(RADV Vulkan, UMA, 64 GB shared), llama.cpp 1.1.1-dev 8c0ed85, `-dev Vulkan0
+-ngl 99 -p 512 -n 512 -r 2`, 3m48s total. The GGUF loaded and generated:
+
+| test | t/s | spread |
+|---|---|---|
+| pp512 | 56.3 | 0.37 |
+| tg512 | 5.56 | 0.02 |
+
+Header reports `nemotron_h_moe 31B.A3.5B Q4_0`, 17.59 GiB (31B total /
+3.5B active per the file header). Verdict: file + llama.cpp combination is
+good — the 4090 window is safe to spend. These are **not decision numbers**
+(2-CU RDNA2, no matrix cores, no shader cache in the container); the 4090
+runner will be far faster. Artifacts:
+`~/.local/share/jarvis/artifacts/cap-bench.run/cas1/` (report.md, index.json).
+
+Note for the 4090 runner: worker containers see only the AMD Vulkan ICD; on
+the **host** both `radeon_icd.json` and `nvidia_icd.json` are installed —
+select the NVIDIA device explicitly (`llama-server --list-devices`, then
+`--device` / `GGML_VK_VISIBLE_DEVICES`).
 
 ## Adoption
 
