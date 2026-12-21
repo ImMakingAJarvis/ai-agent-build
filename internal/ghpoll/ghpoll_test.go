@@ -359,7 +359,7 @@ func TestFetchPullsPlain403IsNotARateLimit(t *testing.T) {
 func TestFetchPullsMergedFromMergedAt(t *testing.T) {
 	body := `[{"number":17,"state":"closed","title":"m","html_url":"u","draft":false,
 	  "merged_at":"2026-12-21T10:05:00Z","updated_at":"2026-12-21T10:05:00Z",
-	  "user":{"login":"nathan"},
+	  "user":{"login":"dev17"},
 	  "head":{"ref":"h","sha":"s1","repo":{"full_name":"fork/ai-agent-build"}},
 	  "base":{"ref":"main","repo":{"full_name":"o/r"}}}]`
 	g := newGHServer(t, body)
