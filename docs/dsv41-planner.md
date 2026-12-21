@@ -1,0 +1,109 @@
+# DeepSeek-V4.1-Flash as the local planner (Xolotl)
+
+Runbook for the engine Nathan picked on 2026-12-21: **Xolotl** (the
+Indras-Mirror Strata fork) serving **ISTA-DASLab
+DeepSeek-V4.1-Flash-1017-GSQ-RCO IQ2_XXS / 2.00 bpw** — 257 GB — as the
+local **planner**. Spec: `specs/engine-dsv41.md`. Decision record:
+`docs/engine-choice.md`, "DeepSeek-V4.1-Flash as a local planner".
+
+## Why this engine and not the brain's
+
+The first answer to "does it fit here" was *no*, and it was wrong: it judged
+the model against runtimes that keep experts resident (Strata, llama.cpp,
+FreeToken pins them in host RAM). Xolotl is a DeepSeek-V4.1-specific engine
+that spreads the routed experts three ways — ~2,338 of 15,360 (≈20 GB) on the
+4090, the other 112 GB cached in host RAM, and the 111 GB Engram n-gram table
+read a few rows per token straight off the NVMe drive. `setup.sh --check` on
+this box: **it fits** (123 GB of RAM caches all of the CPU side's experts).
+
+Reference point in the same doc: a user's RTX 4090 + 128 GB RAM ran the 2.00
+set at 40.2 tok/s decode (141 tok/s at a 1.2K prompt, 615 at 4.6K) with
+`--dspark on --dspark-conf 0.65`, and 16–22 tok/s with `--dspark auto`.
+
+## What is on the box
+
+| What | Where |
+| --- | --- |
+| Source + engine | `/mnt/data2t/v41-xolotl/xolotl-src` (engine `engine-dsv41/0.1.59-linux-x86_64-cuda-cuda13/strata-dsv41`) |
+| Weights | `/mnt/data2t/v41-xolotl/Xolotl-data/models/deepseek-v4.1-flash-IST-DAS-2.00bpw/` |
+| Pack | `/mnt/data2t/v41-xolotl/Xolotl-data/packs/deepseek-v4.1-flash-ist-das-2.00bpw/` |
+| Server config | `xolotl-src/strata-deepseek-v4.1-flash-ist-das-2.00bpw.json` |
+| Logs / pid | `~/.local/share/jarvis/dsv41/` |
+| Control | `scripts/dsv41-planner` (`status`, `preflight`, `start`, `stop`, `smoke`) |
+
+Port **11437**, loopback only. Not 8080 (the dashboard); 11434/11435/11436 are
+the brain, the iGPU helper and FreeToken. The engine has no API key, so it is
+never bound to the LAN — there is no LAN URL for it.
+
+## Install (2026-12-21, job `xolotl-dsv41-serve-1`)
+
+    cd /mnt/data2t/v41-xolotl/xolotl-src
+    HF_TOKEN=$(jarvis-secrets get hugging-face) STRATA_DSV41_NO_SMOKE=1 \
+      setsid nohup ./setup.sh --family deepseek41 --model IST-DAS-2.00bpw \
+        --yes --no-start --port 11437 --data-dir /mnt/data2t/v41-xolotl/Xolotl-data \
+        >> /mnt/data2t/v41-xolotl/setup-iq2xxs-20261221b.log 2>&1 &
+
+Two things that cost a round each:
+
+1. **setup runs the GPU smoke test even with `--no-start`** (only
+   `STRATA_DSV41_NO_SMOKE=1` skips it). Started without that flag while the
+   brain held 23.1 of 24 GB, it would have failed the install on a CUDA
+   allocation — the run was stopped (the download resumes from its chunk
+   manifest) and restarted with the flag.
+2. **The default port is 8080**, the dashboard's. Pass `--port 11437` so the
+   config and the start script setup writes are right the first time.
+
+The download is resumable and SHA-256 checked; setup then builds the pack
+(`pack_gguf.py --engram --engram-meta --dspark-gguf`, no `--skip-tensors`, no
+`--dense-override` — those pack without an error and give garbage), copies
+`data/dsv41/profile-2.00.bin` in as `expert-profile.bin`, and runs
+`strata-dsv41 --pack-info`.
+
+## Serving it (needs the 4090, so a swap window)
+
+The brain holds ~23 GB of the 24 GB card. **Never stop the brain from a local
+round** — the window controller does it (docs/brain-swap.md), or the owner
+gives a go-ahead. In the window:
+
+    scripts/dsv41-planner preflight        # pack, config, port 11437 free, card free, RAM free
+    scripts/dsv41-planner start            # waits for /health; loading takes minutes
+    scripts/dsv41-planner status
+    # one real completion, and the tokens/s recorded from its usage block:
+    curl -s http://127.0.0.1:11437/v1/chat/completions -H 'Content-Type: application/json' \
+      -d '{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"Name the capital of France in one word."}]}'
+    scripts/dsv41-planner smoke            # with the server stopped: the reply must name Paris
+    scripts/dsv41-planner stop             # the card goes back to the brain
+
+Register it only after that run — `config/models.yaml`, next to the other
+planner candidates, `enabled: false` until the owner flips
+`default_planner`:
+
+```yaml
+  - id: deepseek-v4.1-flash-xolotl
+    display_name: DeepSeek V4.1 Flash (IST-DAS 2.00 bpw, Xolotl)
+    location: local
+    engine: openai-compatible
+    endpoint: http://localhost:11437/v1
+    roles: [planner]
+    context_tokens: 8192          # raise only after a measured run at the new size
+    vram_gb: <measured>
+    ram_gb: <measured>
+    cost_per_mtok: 0
+    enabled: false
+    home_location: gpu
+    fallback_location: none       # the card is shared with the brain: no CPU fallback
+    capabilities: [chat]
+    arch: moe
+    tool_protocol: openai
+    start: "scripts/dsv41-planner start"
+    stop: "scripts/dsv41-planner stop"
+```
+
+## What it is for once it serves
+
+Six priority-5 **opus** plan jobs are the work to hand it: `dsh-plan-1`,
+`plugin-arch-plan-1`, `rb-plan-1`, `dash-plan-1`, `m1-plan-1`, `oss-plan-1`.
+As of 2026-12-21 all six are **`skipped`**, not ready — they were parked behind
+the no-cloud flag — so handing them over means `jarvis-jobs requeue` on each
+once the planner is proven, and that is the owner's call (it is the same call
+as flipping `default_planner`), not the worker's.

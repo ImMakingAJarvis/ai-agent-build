@@ -1,0 +1,124 @@
+---
+id: engine-dsv41
+name: Planner engine (Xolotl DeepSeek-V4.1-Flash)
+summary: DeepSeek-V4.1-Flash IST-DAS 2.00 bpw on the Xolotl Strata fork — the local planner candidate; spreads 257 GB of weights over the 4090, host RAM and the NVMe drive.
+group: brain
+kind: cli
+status: disabled
+compose: []
+units: []
+binaries: [scripts/dsv41-planner]
+ports: ["11437 (127.0.0.1)"]
+docs: [docs/dsv41-planner.md, docs/engine-choice.md]
+assumes: []
+depends_on:
+  - to: engine
+    why: "shares the one 4090: the brain holds ~23 GB of its 24 GB, so this engine only runs in a swap window"
+  - to: resourced
+    why: "the window controller stops and re-arms the brain around a run of this engine"
+---
+
+## Purpose
+
+The local **planner** candidate Nathan picked on 2026-12-21
+(job `xolotl-dsv41-serve-1`): **DeepSeek-V4.1-Flash-1017**, IST-DASLab's
+`GSQ-RCO` **IQ2_XXS / 2.00 bpw** set, served by **Xolotl** — the Indras-Mirror
+Strata fork at `/mnt/data2t/v41-xolotl/xolotl-src`, engine
+`strata-dsv41` 0.1.59 (CUDA 13, sm_86/89/120, needs driver ≥ 580.65; this box
+runs 595.112.07). The first answer to "can it run here" was *no* and was
+wrong: Strata, llama.cpp and FreeToken keep experts resident, Xolotl does not —
+it puts ~2,338 of the 15,360 routed experts (≈20 GB) on the card, caches the
+other 112 GB in host RAM and reads the 111 GB Engram n-gram table straight off
+the SSD. `setup.sh --check` on this box says the 2.00 bpw set fits.
+
+**Status: installed, not serving.** The pack was still downloading when this
+spec was written; `status: disabled` until the first live run in a swap window
+turns it on and the numbers below are measured.
+
+It is a host process started on demand, so `kind: cli` — no container and no
+systemd unit on purpose: a unit would let something start a 20 GB-VRAM engine
+while the brain is still holding the card, and the two cannot share it.
+
+## Interfaces
+
+- `http://127.0.0.1:11437/v1/chat/completions` — OpenAI-compatible, plus
+  `/v1/messages` (Anthropic), streaming, stop and `/metrics`. Any API key, any
+  model name. Loopback only: it has no auth, so it is never bound to the LAN.
+- Thinking is on by default; `reasoning_effort: "none"` or
+  `chat_template_kwargs.enable_thinking: false` turns it off.
+- Managed by `scripts/dsv41-planner` (`status`, `preflight`, `start`, `stop`,
+  `smoke`). Port 8080 is the dashboard's — never use it here.
+
+## Configuration
+
+- `Xolotl-data/packs/deepseek-v4.1-flash-ist-das-2.00bpw/` — the engine's pack
+  (`ds4.txt`, `tensors.txt`, `tokenizer/`, `expert-profile.bin` from
+  `data/dsv41/profile-2.00.bin`). A few MB; no weights are copied.
+- `xolotl-src/strata-deepseek-v4.1-flash-ist-das-2.00bpw.json` — the server
+  config setup.sh writes (exe, args, port, `engine_ready_s: 3600`).
+- Context: 8192, the size the engine was checked at; `--context` raises it, and
+  the pack's own `max_position_embeddings` is the limit. Every position costs
+  KV in graphics memory, so fewer experts stay on the card.
+- `--dspark auto` (never `off`: off still loads the drafter and its 7 GB of
+  experts), `--dspark-conf 0.65` for the ISTA recipe.
+- Env overrides for the script: `JARVIS_DSV41_SRC`, `JARVIS_DSV41_DATA`,
+  `JARVIS_DSV41_PORT`, `JARVIS_DSV41_FORCE`, `JARVIS_DSV41_CARD_FREE_MIB`.
+
+## Data
+
+- Weights: `Xolotl-data/models/deepseek-v4.1-flash-IST-DAS-2.00bpw/` — 4 IQ2_XXS
+  shards (138 GB) + `engram-IQ4_NL.gguf` (111 GB) + the DSpark drafter (8 GB),
+  257 GB, SHA-256 pinned by setup. The Engram and the drafter are shared by
+  every IST-DAS set.
+- Nothing else persistent; logs go to `~/.local/share/jarvis/dsv41/`.
+
+## Deploy
+
+No container, no unit — a host process started by hand inside a swap window:
+
+    scripts/dsv41-planner preflight     # pack, config, port, card, RAM
+    scripts/dsv41-planner start         # refuses while the brain is up
+    scripts/dsv41-planner stop
+
+The install itself is `xolotl-src/setup.sh --family deepseek41 --model
+IST-DAS-2.00bpw --yes --no-start --port 11437 --data-dir <Xolotl-data>` with
+`HF_TOKEN` and **`STRATA_DSV41_NO_SMOKE=1`** (setup runs the GPU smoke test
+even with `--no-start`; see Failure modes). It resumes and SHA-256-checks.
+
+## Verify live
+
+From the host, with the engine up (this is the check that turns `status`
+active):
+
+    scripts/dsv41-planner status                       # [ok] API healthy on 127.0.0.1:11437
+    curl -s http://127.0.0.1:11437/v1/chat/completions -H 'Content-Type: application/json' \
+      -d '{"model":"x","messages":[{"role":"user","content":"What is the capital of France?"}]}'
+
+and, with the card free and the server stopped, the pack test — the reply must
+name Paris:
+
+    scripts/dsv41-planner smoke
+
+There is no `health:` probe in the front matter on purpose: the server binds
+loopback and has no API key, so the dashboard container cannot reach it.
+
+## Failure modes
+
+- **The card is not free.** The brain holds ~23 GB of 24 GB; starting anyway
+  leaves the engine unable to size its expert cache. `start` and `smoke`
+  refuse while `:11434/health` answers. Never stop the brain by hand from a
+  local round — the window controller does it (docs/brain-swap.md).
+- **setup.py runs the smoke test even with `--no-start`** (it fails the install
+  when the engine cannot allocate). Set `STRATA_DSV41_NO_SMOKE=1` for any run
+  made while the brain is up, and run `scripts/dsv41-planner smoke` in the
+  window instead.
+- **The port is 8080 by default** — the dashboard's. Always pass `--port`.
+- **A pack built with `--skip-tensors` or `--dense-override` loads and answers
+  garbage.** The IST-DAS recipe is `pack_gguf.py --engram --engram-meta
+  --dspark-gguf` and nothing else; `--pack-info` plus the Paris test is the
+  check.
+- **Loading takes minutes** (`engine_ready_s: 3600`): the first experts are
+  read from the SSD. A `start` that looks stuck is usually still loading.
+- Reference speed on an RTX 4090 + 128 GB RAM (one user report, not measured
+  here): 40.2 tok/s decode with `--dspark on --dspark-conf 0.65`, 16–22 tok/s
+  with `--dspark auto`, 141 tok/s at a 1.2K prompt, 615 at 4.6K.
