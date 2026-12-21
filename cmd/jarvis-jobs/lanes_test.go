@@ -23,6 +23,15 @@ func laneStore(t *testing.T) *agentjob.Store {
 	t.Setenv("JARVIS_GAME_HOLD_FILE", filepath.Join(t.TempDir(), "game-hold"))
 	t.Setenv("JARVIS_BRAIN_HOLD_FILE", filepath.Join(t.TempDir(), "brain-hold"))
 	t.Setenv("JARVIS_CONF", t.TempDir())
+	// localLaneFree asks the real resourced for the brain-slot pool. On a
+	// busy box all slots can be leased by running rounds, and the local
+	// lane then answers "full" — the lane assertions below got "" instead
+	// of a job and failed depending on machine load (PR #810's round saw
+	// this on main at 5b29c215; a clean re-run passed). Point the client at
+	// a dead port so the pool is unknown and the cap fails open, the same
+	// way it does when resourced is down. Connection-refused is instant, so
+	// this adds no poll latency.
+	t.Setenv("RESOURCED_URL", "http://127.0.0.1:1")
 	return s
 }
 
