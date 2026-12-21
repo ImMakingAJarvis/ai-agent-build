@@ -67,7 +67,14 @@ type Config struct {
 	Fit           fit.Source
 	PlanQueue     PlanQueuePublisher
 	LocationQueue LocationQueuePublisher
-	Log           *slog.Logger
+	// Wake is the job-wake hook (chat-first card C4): after an update
+	// event's comments are appended to the job's log, the consumer calls
+	// it once with the job id, on the path the API's message handler
+	// uses — publish user.message, then let the loop act on it (a job
+	// waiting on its user goes ready and is submitted). cmd/loopd wires
+	// it to the loop; nil wakes nothing and the comments still land.
+	Wake func(jobID string) error
+	Log  *slog.Logger
 }
 
 // Consumer applies planetask events to the internal task store.
@@ -390,8 +397,10 @@ func (c *Consumer) publishRun(spec agentjob.Spec, loc placement.Location) error 
 
 // applyUpdate appends each comment to the item's job message log (the
 // same shape the API's add-message handler records: a user message whose
-// content is the JSON-marshaled text). A missing job is logged and
-// skipped, never an error.
+// content is the JSON-marshaled text), then wakes the job through
+// cfg.Wake — a Plane comment is the owner talking to the job, so a job
+// waiting on its user must come back, not just accumulate text. A missing
+// job is logged and skipped, never an error.
 func (c *Consumer) applyUpdate(e planetask.Event) error {
 	if len(e.Comments) == 0 {
 		return nil
@@ -413,6 +422,17 @@ func (c *Consumer) applyUpdate(e planetask.Event) error {
 			return fmt.Errorf("planein: appending comment to %s: %w", id, err)
 		}
 		c.cfg.Log.Info("appended a plane comment to the job log", "job", id)
+	}
+	// Card C4: the comments are on the job's log, so the job hears about
+	// them the way an API message does — one wake for the whole event,
+	// not one per comment. A wake that fails is logged, not returned:
+	// the delivery would be requeued and AppendMessages is not idempotent,
+	// so retrying would store the same comment twice. The comment is
+	// still in the log for the next prompt either way.
+	if c.cfg.Wake != nil {
+		if err := c.cfg.Wake(id); err != nil {
+			c.cfg.Log.Warn("waking the job after a plane comment failed", "job", id, "err", err)
+		}
 	}
 	return nil
 }
