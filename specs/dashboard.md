@@ -137,7 +137,17 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `output.txt`, falling back to `state.json`'s summary for jobs recorded
   before that file existed. The header tallies how many failed jobs carry
   only an exit status (`^exit status \d+$`), which is the triage question
-  this page answers. Read-only: it renders what the loop already wrote,
+  this page answers, plus two whole-store views over every failed job (not
+  only the 50 rows): **a recency line** — how many finished in the last
+  24 h and the last 7 days, so "117 failed" can be read as a loop that is
+  failing now or as a pile of corpses — and **a cause table**, the store
+  grouped by the error the round recorded (`failedCause`: first line,
+  whitespace-collapsed, cut at 96 runes; an empty error is its own
+  "no error recorded" bucket), biggest group first with each group's
+  newest finished time, capped at 6 rows and the remainder counted on one
+  line ("N smaller causes (M jobs) not listed"). Only the recorded error
+  is grouped — a bare exit status stays its own cause, because what
+  explains it is the per-row tail. Read-only: it renders what the loop already wrote,
   it does not change what a round records — see the improve proposal for
   storing a stderr tail in `state.json`), `/improvements` (the improve-loop
   proposal approval page — phase 2; pile banner with pending count / oldest
