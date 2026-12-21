@@ -326,6 +326,10 @@ type Server struct {
 	swapLog       string
 	windowPath    string
 	httpClient    *http.Client
+	// prober (MVW, machines.go): the endpoint set gatherMachines probes for
+	// the /machines page and its /api/machines feed. Built once from the
+	// environment at startup; tests install a stub pointed at httptest.
+	prober Prober
 
 	// Pre-compiled templates (parsed once at startup).
 	tmpl *template.Template
@@ -518,6 +522,7 @@ func New() (*Server, error) {
 		swapLog:        filepath.Join(stateDir, "swap.log"),
 		windowPath:     filepath.Join(stateDir, "swap-window.json"),
 		httpClient:     &http.Client{Timeout: probeTimeout},
+		prober:         proberFromEnv(),
 	}
 	// The log serve path scrubs known secret values (redact.go); the
 	// secrets page refreshes it whenever the store changes.

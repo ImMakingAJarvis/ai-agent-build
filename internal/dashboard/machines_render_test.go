@@ -1,6 +1,9 @@
 package dashboard
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -224,5 +227,87 @@ func TestMachinesTemplatePolling(t *testing.T) {
 	}
 	if !strings.Contains(out, "fetch('/api/machines')") {
 		t.Error("the page does not fetch /api/machines")
+	}
+}
+
+// TestMachinesPage drives the GET /machines handler end to end with a stub
+// prober: one desktop node (the box, state ok), one chat lease on it
+// (holder hermes) and one queued waiter. The first paint must be complete
+// without any JS round, and everything the probes returned goes through
+// html/template — including a holder that carries markup, which must come
+// out escaped and never raw.
+func TestMachinesPage(t *testing.T) {
+	dir := t.TempDir()
+	since := time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
+	state := `{
+	  "devices":[{"name":"gpu","present":true,"vram_total_mb":24576}],
+	  "leases":[
+	    {"id":"l1","holder":"hermes","device":"gpu","vram_mb":2048,"slot":1,"kind":"chat","link":"https://example.invalid/x","since":"` + since + `"}],
+	  "queued":[
+	    {"id":"q1","holder":"photo-batch","device":"gpu","vram_mb":12000,"queued_at":"` + since + `"}],
+	  "stream_active":false}`
+	slots := `[
+	 {"id":0,"is_processing":false,"id_task":0,"n_ctx":262144,"n_prompt_tokens":0},
+	 {"id":1,"is_processing":false,"id_task":0,"n_ctx":262144,"n_prompt_tokens":0}]`
+	hub := hubServer(t, state, slots, `{"slots":[]}`, "")
+	runtimeYAML := writeTempFile(t, dir, "runtime.yaml", "slots: [0, 1]\nchat_slot: 1\n")
+	// swap-window.json absent = the window is closed; nodes.yaml absent = no
+	// remote devices to probe; WarmURL unset = no warm state, never an error.
+	p := Prober{
+		ResourcedURL: hub.URL,
+		BrainURL:     hub.URL,
+		NVIDIAURL:    hub.URL,
+		WindowPath:   filepath.Join(dir, "swap-window.json"),
+		RuntimePath:  runtimeYAML,
+		NodesPath:    filepath.Join(dir, "nodes.yaml"),
+	}
+	tmpl, err := parseTemplates(t)
+	if err != nil {
+		t.Fatalf("parse templates: %v", err)
+	}
+	s := &Server{tmpl: tmpl, prober: p}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /machines", s.handleMachinesPage)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/machines", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status %d, body %.400s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("Content-Type = %q, want text/html", ct)
+	}
+	body := rec.Body.String()
+	// The first paint carries the whole view: the container, the node and the
+	// lease (holder, kind and its https link as an anchor) — no JS needed.
+	for _, want := range []string{
+		`<div id="machines">`,
+		"homeai",
+		"hermes",
+		"chat",
+		`<a href="https://example.invalid/x">https://example.invalid/x</a>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the first paint is missing %q", want)
+		}
+	}
+
+	// The holder is drawn through html/template, never raw: point the same
+	// stub at a lease whose holder carries markup and assert the escaped
+	// form lands in the page while the markup itself does not.
+	evil := strings.Replace(state, `"holder":"hermes"`, `"holder":"hermes<script>alert(1)</script>"`, 1)
+	evilHub := hubServer(t, evil, slots, `{"slots":[]}`, "")
+	s.prober.ResourcedURL = evilHub.URL
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/machines", nil))
+	if rec.Code != 200 {
+		t.Fatalf("escaping pass: status %d", rec.Code)
+	}
+	body = rec.Body.String()
+	if !strings.Contains(body, "hermes&lt;script&gt;") {
+		t.Error("the holder did not come out html/template-escaped")
+	}
+	if strings.Contains(body, "hermes<script>") {
+		t.Error("raw markup from the lease holder reached the page")
 	}
 }
