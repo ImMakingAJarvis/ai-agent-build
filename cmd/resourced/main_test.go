@@ -631,3 +631,89 @@ func TestWindowVoiceHTTP(t *testing.T) {
 		t.Fatalf("extend with 0 minutes: %d, want 409", code)
 	}
 }
+
+// TestVoiceLeaseKind: the voice holder names itself on the ledger (plan
+// machines-view, card holder-voice). The voice path is Python and posts no
+// lease of its own — POST /window/voice is its request to resourced — so
+// the voice window's GPU lease is created server-side (SetVoiceLease) and
+// stamped kind=voice there, the way the brain's standing lease is stamped
+// kind=brain. This drives the real HTTP surface: the window request the
+// voice service sends (captured), then GET /state, whose voice lease row
+// must carry kind "voice" always and the link only when the operator
+// named the call page (VOICE_CALL_LINK → ledger.SetVoiceLink); with no
+// URL genuinely known the link key stays absent (omitempty).
+func TestVoiceLeaseKind(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	// One ledger for both sides, as in production: the service's /state
+	// and the window controller's voice lease.
+	w := &world{depth: map[string]int{}, ledger: svc.ledger}
+	svc.window = newTestWindowController(t, &fakeSwap{}, w, &fakePub{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /window/voice", svc.handleWindowVoicePost)
+	mux.HandleFunc("GET /state", svc.handleState)
+
+	// The voice client's request: headers only, empty body — what
+	// voice_service.py posts today. Capture the body it sends.
+	req := httptest.NewRequest("POST", "/window/voice", strings.NewReader(""))
+	req.Header.Set("X-Reason", "voice call session")
+	captured, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatalf("read request body: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /window/voice: %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if len(captured) != 0 {
+		t.Errorf("window request body = %q, want empty (the voice service posts headers only)", captured)
+	}
+
+	// The lease the window put in the ledger, as /state serialises it:
+	// kind=voice always, link key absent while no URL is known.
+	lease := voiceLeaseInState(t, mux)
+	if lease["holder"] != "voice" || lease["device"] != "gpu" {
+		t.Fatalf("voice lease = %v", lease)
+	}
+	if lease["kind"] != "voice" {
+		t.Fatalf("voice lease kind = %v, want voice", lease["kind"])
+	}
+	if _, ok := lease["link"]; ok {
+		t.Fatalf("voice lease link = %v, want the key absent when no URL is known", lease["link"])
+	}
+
+	// The operator names the call page (resourced reads VOICE_CALL_LINK
+	// into SetVoiceLink at wiring). The steady-state tick re-asserts the
+	// lease (ensureVoiceLease → SetVoiceLease's resize path): the kind
+	// survives and the link rides it.
+	svc.ledger.SetVoiceLink("https://111.1.2.27:8443")
+	if _, created := svc.ledger.SetVoiceLease(17500, "nathan"); created {
+		t.Fatal("re-assert created a second voice lease, want an in-place resize")
+	}
+	lease = voiceLeaseInState(t, mux)
+	if lease["kind"] != "voice" {
+		t.Fatalf("resize dropped the kind: %v", lease)
+	}
+	if lease["link"] != "https://111.1.2.27:8443" {
+		t.Fatalf("voice lease link = %v, want the call page", lease["link"])
+	}
+}
+
+// voiceLeaseInState fetches GET /state and returns the voice window's
+// lease row as its JSON shape (the Machines page reads exactly this).
+func voiceLeaseInState(t *testing.T, h http.Handler) map[string]any {
+	t.Helper()
+	code, st := doWith(t, h, "GET", "/state", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /state: %d", code)
+	}
+	leases, _ := st["leases"].([]any)
+	for _, l := range leases {
+		m, _ := l.(map[string]any)
+		if m != nil && m["holder"] == "voice" {
+			return m
+		}
+	}
+	t.Fatalf("no voice lease in /state: %v", st["leases"])
+	return nil
+}

@@ -15,6 +15,7 @@ cmd/jarvis-improve/main.go:users
 cmd/jarvis-jobs/main.go:users
 cmd/jarvis-users/main.go:users
 cmd/resourced/main.go:users
+cmd/resourced/main_test.go:users
 cmd/resourced/priority_test.go:users
 cmd/resourced/window_test.go:users
 cmd/resourced/swapjournal_test.go:users

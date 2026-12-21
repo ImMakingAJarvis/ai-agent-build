@@ -146,7 +146,11 @@ depends_on:
   body `unknown kind "<x>"` (`resources.ValidateKind`). Both are copied
   verbatim from the request onto the lease at queue time and grant time,
   serialise with `omitempty` (absent when unset), and never affect
-  ordering or grant logic.
+  ordering or grant logic. The voice window's lease never passes this
+  door — the voice path is Python and posts no lease — so
+  `SetVoiceLease` stamps it server-side with `kind: voice` and carries
+  `link` from `VOICE_CALL_LINK` (absent when unset; plan
+  machines-view, card holder-voice).
 - Lease requests and voice windows carry an `owner` field (multi-user
   Jarvis, card mu-4): `POST /lease` accepts `{holder, owner, ...}`,
   `POST /window/voice` reads the owner from the `X-Owner` header
@@ -199,7 +203,9 @@ depends_on:
   `JARVIS_CONF` (the restart-signal dir), `VOICE_SERVICE_URL` (default
   `http://127.0.0.1:8100`), `VOICE_PREEMPT_GRACE` (default 10s) /
   `VOICE_PREEMPT_POLL` (1s) / `VOICE_YIELD_TRIES` (3) /
-  `VOICE_YIELD_WAIT` (5s) — the vc-4 preemption knobs.
+  `VOICE_YIELD_WAIT` (5s) — the vc-4 preemption knobs — and
+  `VOICE_CALL_LINK` (the voice call page URL stamped as `link` on the
+  voice window's lease; unset = no URL known, the key stays absent).
   `SWAP_JOURNAL_FILE` (default `~/.local/state/jarvis/swap-inflight.json`)
   — the swap journal (see Data).
   `GUARD_INTERVAL` (default 5m: the local-workers auto guard's tick,

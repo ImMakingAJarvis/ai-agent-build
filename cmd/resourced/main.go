@@ -682,6 +682,14 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 	settingFile := settingsFilePath()
 	setGPUPriority(newGPUPriority(settingFile, log))
 	log.Info("gpu priority list source", "file", settingFile)
+	// The voice call page the voice window's lease links to (plan
+	// machines-view, card holder-voice): the voice service is Python and
+	// posts no lease of its own — the window controller stamps the voice
+	// lease in the ledger — so the holder names where it lives through the
+	// operator. Unset = no URL genuinely known: the lease's link stays
+	// absent (omitempty) and the Machines page falls back to its
+	// holder-prefix rule.
+	ledger.SetVoiceLink(strings.TrimSpace(os.Getenv("VOICE_CALL_LINK")))
 	log.Info("swap window controller wired", "caps", caps,
 		"max_window", cfg.MaxWindow.String(),
 		"max_brain_wait", cfg.MaxBrainWait.String(),
