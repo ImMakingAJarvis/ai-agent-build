@@ -1369,3 +1369,259 @@
 - 2026-12-15T10:48Z [plan-plugins-plan-part1-1797287312-t14] github-bridge: persistent confirmed publishes with MessageId = X-GitHub-Delivery, routing key/body unchanged; live-verified against the broker (delivery_mode 2, message_id). PR #607 open, deploy after merge.
 
 - 2026-12-15T11:11Z [plan-jobs-db-plan-part1-1797287312-t13] pgq-13 shipped: Postgres read path + file mirror for agentjob db modes, version/show -json/list -json CLI; PR #608 open (stacks on #590), both files+db test gates green
+
+- 2026-12-15T11:16Z [plan-jobs-mcp-plan-1797294450-t1] jmc-1: internal/jobops — job operations (Queue/Show/Add/Requeue/Skip/Hold/Release/Stop/Message), Caller/Role types, check() permission table, paid-driver owner-only guard, audit hook; 68 sub-tests (PR #610)
+
+- 2026-12-15T11:19Z [plan-jobs-db-plan-part2-1797287312-t14] runner: removed the stdout tee in jarvis-jobs run/run-auto so the raw round stream stops landing in agent.log/agent-cloud.log; transcript.txt + live stream unchanged (PR #611)
+
+- 2026-12-15T11:22Z review-settle plugin (plg-11) — merge-listener logic as plugin, PR #612, stacked on #595/#605
+
+- 2026-12-15T11:41Z [plan-jobs-db-plan-part1-1797287312-t14] pgq-14: job leases, reaper, fencing — advisory-lock claim, keeper, stale-write fence, drain-node/db claim-as CLI, specs updated (PR #613, stacks on #608)
+
+- 2026-12-15T11:45Z [plan-jobs-mcp-plan-1797294450-t2] jmc-2: jarvis-jobs CLI (skip/requeue/stop/add) through jobops + new hold/release subcommands, 12 tests, PR #614 (stacks on #610)
+
+- 2026-12-15T11:50Z [plan-jobs-db-plan-part2-1797287312-t15] runner-job-notes: rounds write job-notes.md (<=40 lines), stored under the job at round end with truncation + result-text fallback; new internal/runner package (PR #615)
+
+- 2026-12-15T11:54Z [plan-plugins-plan-part1-1797287312-t16] review-bot plugin (plg-12): github.pull_request trigger with allow-list/bot/draft/reviewed/daily-cap filters, review via reviewrequest.RequestReview, opt-in, registry entry — PR #616 (stacked on #605, #595)
+
+- 2026-12-15T11:58Z [plan-review-bot-plan-1797287312-t5] rvb-5: reviewrequest RequestReviewMode — mode on the message+record, review-bot plugin asks for bot mode, local→sonnet mapping, spec updated (PR #617, stacked on #543/#550/#595/#605/#616)
+
+- 2026-12-15T12:08Z [plan-jobs-db-plan-part1-1797287312-t15] pgq-15: Postgres outage retry/spool/replay for the job store — SettleWrite spools the final write after 10s×15min of retries, db replay drains it fenced (stale_write if the lease moved), CLI loud on outage (PR #618, stacks on #613)
+
+
+
+- 2026-12-15T12:15Z [plan-jobs-db-plan-part2-1797287312-t16] runner transcript sidecars: raw round streams zstd-compressed to /var/lib/jarvis/transcripts/<job>-<round>.jsonl.zst, path into jobs.transcript_ref (pg backend only), never-fail semantics (PR #620)
+
+- 2026-12-15T12:23Z [plan-plugins-plan-part1-1797287312-t17] message-board plugin: board's one writer — msgboard append, Plane mirror w/ CommentPrefix + echo guard, waiting-addressee wakes, claim release on done/failed/PR close (PR #621)
+
+- 2026-12-15T12:28Z [plan-review-bot-plan-1797287312-t6] rvb-6: review-bot review loop — changes_requested → rvfix job, synchronize gated, approved DM once per head; spec plugin-review-bot (PR #622)
+
+
+- 2026-12-15T12:35Z [plan-jobs-mcp-plan-1797294450-t5] jmc-5: dashboard POST /mcp — bearer auth (jobops token file, hot reload on mtime, fails closed) and the four read tools queue/job_show/job_log/jobs_recent; 11 tests, PR #623 stacked on jmc-3
+
+
+- 2026-12-15T12:43Z [plan-jobs-db-plan-part2-1797287312-t17] t17: dashboard job page shows round notes + transcript sidecar path link, tests + scratch live check (PR #624)
+
+- 2026-12-15T12:50Z [plan-plugins-plan-part1-1797287312-t18] jarvis-mq board+claim CLI with settings gate, hook fixtures, spec updated (PR #625)
+
+- 2026-12-15T12:56Z rvb-7: review-bot hourly reconcile — sched.hourly.tick lists open PRs and requests the review the webhook missed, max 3/tick (PR #626, stacked on #622)
+
+- 2026-12-15T13:07Z [plan-jobs-db-plan-part1-1797287312-t17] pgq-17: jobsd queue daemon — outbox→doorbell relay, reaper, back-off timer, db-mode mirror pass, housekeeping; metrics :9113; compose service jobsd + specs/jobsd.md + Prometheus scrape; PR #627 (stacked on t14), MERGEABLE, NOT VERIFIED LIVE until the pgq stack merges
+
+- 2026-12-15T13:12Z jmc-6: MCP write tools on POST /mcp (job_add/requeue/skip/hold/release/stop/message, plan_upload, board_comment), uploadPlan extracted from handlePlanUpload, jobops.MayWrite (PR #628, stacked on t5)
+
+
+- 2026-12-15T13:17Z plg-8: agent.<job>.<started|done|failed|yielded> events from the round runner, stacked on #545 (PR #630)
+
+- 2026-12-15T13:21Z [plan-review-bot-plan-1797287312-t8] rvb-8: docs/review-bot.md + spec updates + /settings help strings + spec-manifest drift test; fixed errq brace and facts-drift allowlist baseline (PR #631)
+
+- 2026-12-15T13:32Z [plan-jobs-db-plan-part1-1797287312-t18] pgq-18: doorbell waits for pickers — lane pools, next -wait, worker rows, jarvis-jobs nodes (PR #632, stacks on #627)
+
+- 2026-12-15T13:38Z [plan-jobs-mcp-plan-1797294450-t7] jmc-7: dashboard job-changes audit card + GET /api/jobops/audit, docs/jobs-mcp.md, specs (PR #633)
+
+- 2026-12-15T13:41Z [plan-jobs-db-plan-part2-1797287312-t19] docs-agent-run-and-cloud: job-notes + transcript docs in agent-run.md, created agent-cloud.md (PR #634)
+
+- 2026-12-15T13:47Z [plan-plugins-plan-part1-1797287312-t20] plg-20: BOARD brief after MAILBOX in round prompt, 15s timeout, never stalls round (PR #635, stacked on #630)
+
+- 2026-12-15T13:55Z pgq-19: loopd claims on doorbells — claim gate (loop_claim_poll 30s, dispatch.loop.any/box consumer, loopd_claim_attempts_total); before-rate ~300 claims/min empty-handed (PR #636)
+
+
+- 2026-12-15T14:06Z [fix-plan-jobs-mcp-plan-1797294450-t8-1] fix(agentjob): mid-round jarvis-jobs finish keeps the round's context + Failed verdict; errq test brace repaired (PR #637)
+
+- 2026-12-15T14:09Z [plan-plugins-plan-part1-1797287312-t21] wire event publisher into jarvis-jobs (plg-8): agent.<job>.<state> publish on OnEnd, PublishEventConfirmed in internal/queue, subject sanitisation, tests (PR #638)
+
+- 2026-12-15T14:25Z rvb-9 (live review-bot end-to-end) BLOCKED twice — prerequisites absent: no review App (~/.config/ghapp-review missing), no plugind host/container, /settings has no plugins section, 10 unmerged PRs (#543 #550 #583 #589 #595 #616 #617 #622 #626 #631); github-bridge saw 0 pull_request_review events in 3d; Discord+RVB-1 notified, no throwaway PR opened
+
+- 2026-12-15T14:27Z [fix-plan-review-bot-plan-1797287312-t9-1] error-fix rvb-9: source job skipped with documented reason — blocked on human prerequisites (review App, plugind deploy, PR stack merge, webhook subscription); no code change
+
+- 2026-12-15T14:55Z [plan-jobs-db-plan-part1-1797287312-t21] pgq-21: jobsdb read seam + jarvis-jobs purge; all file readers off the job folder; e2e-cap-echo 4/4 after rabbitmq repair (PR #639)
+
+
+
+- 2026-12-15T14:57Z Job plan-jobs-mcp-plan-1797294450-t13 is a duplicate of t5 (jmc-5, PR #623). The dashboard /mcp endpoint with bearer auth and four read tools is already implemented and OPEN for review.
+- 2026-12-15T15:01Z [fix-plan-jobs-mcp-plan-1797294450-t13-1] fix-plan-jobs-mcp-plan-1797294450-t13-1: duplicate-close path — jarvis-jobs skip <id> [reason], brief guidance, specs/jarvis-jobs.md, + errq hook_test brace fix (PR #640); t13 closed as duplicate of t5/PR #623
+
+- 2026-12-15T15:03Z plg-17 worktreestore half: Ensure pins core.hooksPath=scripts/git-hooks (idempotent, ErrHooksPathConflict aborts), scripts/git-hooks/pre-commit runs jarvis-mq claim check-staged; 3 tests + CLI sandbox e2e (PR #641, open)
+
+- 2026-12-15T15:15Z [plan-jobs-db-plan-part1-1797287312-t20] pgq-20 live dispatch check: lease expiry PASS; doorbell latency + broker-down FAIL on unmerged pgq-17/18 (dispatch.<pool>.any never declared; wait.go error path never polls); PR #642, findings on #632/#627
+- 2026-12-15T15:15Z [plan-jobs-db-plan-part1-1797287312-t20] pgq-20 live dispatch check: lease expiry PASS; doorbell latency + broker-down FAIL on unmerged pgq-17/18 (dispatch.<pool>.any never declared; wait.go error path never polls); PR #642, findings on #632/#627
+
+- 2026-12-15T15:23Z pgq-20 fix: doorbell wait polls the table on broker errors, WaitDoorbell skips 404 queues per-queue, migration 0002 grants schema_migrations (live DB 1->2, verified as jarvis_app) — PR #643 stacked on t18
+
+
+
+
+- 2026-12-15T15:32Z [fix-plan-jobs-db-plan-part1-1797287312-t22-1] errq: blocked rounds file no fix job; errq test build restored (PR #644)
+
+- 2026-12-15T15:35Z board-hook.sh fail-open script + settings.json registration (plg-16) (PR #645)
+
+
+
+
+- 2026-12-15T16:09Z [plan-jobs-db-plan-part1-1797287312-t24] pgq-24: /stats page + docs/jobs-database.md + internal/jobdb/queries (PR #647)
+
+- 2026-12-15T16:14Z [plan-plugins-plan-part1-1797287312-t25] plg-7 dashboard plugin endpoints: /api/plugins proxy + PUT /api/settings/plugins/{id} + generic settings renderer, 9 tests vs fake plugind (PR #648)
+
+- 2026-12-15T16:17Z [plan-jobs-mcp-plan-1797294450-t9] round-locked requeue refusal regression test through CLI boundary (PR #649)
+
+
+- 2026-12-15T17:47Z [plan-jobs-db-plan-part1-1797287312-t20] pgq-20 live dispatch check: resumed round verified earlier round's work complete (PR #642 results+findings, fix PR #643); no rework, job closed done
+
+- 2026-12-15T17:55Z [plan-plugins-plan-part1-1797287312-t26] plg-18: dashboard /channels page — posts, presence, claims, owner composer/release, miniredis tests (PR #650, stacks on #621)
+
+- 2026-12-15T17:59Z [plan-jobs-mcp-plan-1797294450-t10] cli-mcp-token: jarvis-jobs mcp-token add|list|revoke over $JOBOPS_TOKENS, subprocess test, specs (PR #651, stacked on #619)
+
+
+- 2026-12-15T18:27Z [fix-plan-jobs-db-plan-part1-1797287312-t25-1] agentjob: own-round mid-round `finish` CLI defers errq report to the round settle; finish+requeue files no fix job (PR #652)
+- 2026-12-15T18:28Z [fix-plan-jobs-db-plan-part1-1797287312-t25-1] agentjob: own-round mid-round finish CLI defers errq report to the round settle; finish+requeue files no fix job (PR #652)
+
+- 2026-12-15T18:34Z [plan-plugins-plan-part1-1797287312-t27] docs: plugin queues, event families and message board section — specs/rabbitmq.md, specs/jarvis-mq.md, docs/event-driven.md (PR #653)
+
+- 2026-12-15T18:48Z [plan-jobs-db-plan-part1-1797287312-t25] pgq-25: retired Kafka, kafka-exporter, kshadow — 6610 lines removed, PR #654 open+mergeable
+
+- 2026-12-15T18:52Z [plan-plugins-plan-part1-1797287312-t28] specs: plugin kind, plugins group, registry cross-check + import guard (PR #655, stacks on #589)
+
+
+- 2026-12-15T19:04Z [plan-plugins-plan-part1-1797287312-t29] plugin specs (echo, weekly-audit, review-settle, message-board) + docs/plugins.md + facts-drift-allowlist completion + pluginq live-test ListDead limit fix (PR #657, job t29)
+
+- 2026-12-15T19:07Z jarvis-jobs db mode command: read + switch backend mode, dbonly guard (PR #658, stacked on #656)
+
+- 2026-12-15T19:11Z [plan-plugins-plan-part1-1797287312-t30] compose-plugind: dashboard PLUGIND_URL=http://plugind:9120 + spec env list (PR #659, stacked on #589; plugind service itself lands with #589)
+
+
+- 2026-12-15T19:23Z [plan-plugins-plan-part1-1797287312-t31] cutover: sched-audit removed from code/compose/definitions/specs — weekly-audit plugin (plugind) takes the sched.weekly tick; live queue delete queued for the plugind deploy window (PR #661)
+
+
+- 2026-12-15T19:27Z cutover: review-sweep merge listener dropped, compose_test.go added, spec updated; review-merge-github queue removal ordered behind #612 deploy (PR #662)
+
+
+
+- 2026-12-15T19:30Z [plan-plugins-plan-part1-1797287312-t33] plg-19 (plugins live run) verified blocked, not built: plugin stack plg-5..plg-20 is 10 open PRs, none on main; plugind/messageboard//channels absent; evidence + ordered PR list posted on PLG-1
+
+- 2026-12-15T19:33Z queue: RunSink mirrors round lifecycle to a run ledger — RunRecord/RunSink/SetRunSink in internal/queue/history.go, all four jobs.jsonl paths dispatch, sink errors non-fatal (PR #664)
+
+- 2026-12-15T19:36Z [plan-jobs-db-plan-part1-1797287312-t32] jobdb RunSink (job_runs ledger, attempt numbering) — PR #665 stacked on #664/#571
+
+- 2026-12-15T19:40Z [plan-jobs-db-plan-part1-1797287312-t33] job_runs ledger wired into jarvis-jobs runnerFor + worker for non-files modes, nil in files mode (PR #666, stacked on #665/#656)
+
+- 2026-12-15T19:45Z [plan-jobs-db-plan-part1-1797287312-t34] agentjob: Postgres read path (Get/List/Children/StalledWaiting, listLite) + parity tests, TestDBBackend live 5/5 (PR #667, stacks on #656)
+- 2026-12-15T19:45Z [plan-jobs-db-plan-part1-1797287312-t34] agentjob: Postgres read path (Get/List/Children/StalledWaiting, listLite) + parity tests, TestDBBackend live 5/5 (PR #667, stacks on #656)
+
+- 2026-12-15T19:52Z [plan-jobs-db-plan-part1-1797287312-t35] pgq-t35: agentjob mirrorJob — db-mode writes commit through FOR UPDATE, files mirror the row; reads routed by dbAuthoritative; 6 mirror tests pass vs real Postgres (PR #668, stacks on #667)
+
+- 2026-12-15T20:00Z [plan-jobs-db-plan-part1-1797287312-t36] jarvis-jobs version + show -json/list -json machine contract, db mode all-modes, typed jobdb UnreachableError (PR #669, stacks on #667)
+
+- 2026-12-15T20:06Z jobdb-lease-claim (t37): agentjob lease.go — advisory-lock ClaimLease transaction, job_lease_seconds setting, per-Store keeper; 8 TestLease* green against real PG; also fixed errq hook_test.go brace dropped by #467 merge
+- 2026-12-15T20:09Z [plan-jobs-db-plan-part1-1797287312-t37] jobdb-lease-claim (pgq-t37): internal/agentjob/lease.go advisory-lock claim tx + TTL setting + keeper; PR #670 (base #667)
+
+- 2026-12-15T20:16Z [plan-jobs-db-plan-part1-1797287312-t38] agentjob lease reaping + ErrLeaseLost fencing, 15 tests (PR #671, stacked on #670)
+
+- 2026-12-15T20:19Z agentjob: driver children in own process group + Pdeathsig; group-kill on all cancel paths (PR #672)
+
+- 2026-12-15T20:28Z [plan-jobs-db-plan-part1-1797287312-t40] jarvis-jobs operator lease commands: mark-running --worker, drain-node [--release], db claim-as + lease contract in specs/jarvis-jobs, loopd, agent-run (PR #673, stacked on #671)
+
+- 2026-12-15T20:33Z [plan-jobs-db-plan-part1-1797287312-t41] agentjob spool.go: classify/retry-15min/spool/Replay + tests, acceptance gate green (PR #674, stacked on #667)
+
+- 2026-12-15T20:42Z jobs-spool-cmd (t42): finish-path spool retry via SettleWrite, db replay/db status spool line, next replays spool first, fail-loud CLI contract (exact jobdb: cannot reach postgres line, exit 1); PR #675 stacked on #669/#674
+
+- 2026-12-15T20:44Z [plan-jobs-db-plan-part1-1797287312-t43] internal/queue/dispatch.go dispatch contract + tests (PR #676)
+
+- 2026-12-15T20:49Z jobdb relay: outbox pass (FOR UPDATE SKIP LOCKED, whole-pass rollback), LISTEN+2s tick, reaper/backoff_over/mirror/prune housekeeping; 10 live tests pass (PR #677, stacked on t42)
+
+- 2026-12-15T20:59Z [plan-jobs-db-plan-part1-1797287312-t45] jobsd: outbox relay service cmd/jobsd, :9113 metrics (pending/publish/mirror/pass), compose service jobsd, spec — live-verified, PR #678 (plan t45)
+
+- 2026-12-15T21:02Z [plan-jobs-db-plan-part1-1797287312-t46] jobsd-specs-docs (t46): specs/jobsd.md completed (five relay mechanisms, verify-live fixed), specs/rabbitmq.md dispatch exchange + drop-head doorbell queues (x-max-length 100/drop-head/1h TTL), specs/prometheus.md jobsd scrape, docs/event-driven.md doorbell flow section + Queues row; allowlisted 22 inherited users-fact drift hits so go test ./specs/ green (PR #679, stacked on #678)
+
+- 2026-12-15T21:13Z [plan-jobs-db-plan-part1-1797287312-t47] jobs-lanes-and-next-wait: lane→pool table, next -wait doorbell wait, nodes, db default-affinity (PR #680, stacked on #679)
+
+- 2026-12-15T21:18Z [plan-jobs-db-plan-part1-1797287312-t48] agentjob workers-table upsert: UpsertWorker (merge info, last_seen=now, logged-once swallow) + ListWorkers, 3 jobdbtest tests green vs real jarvis_test (PR #681, stacked on #680)
+
+- 2026-12-15T21:21Z [plan-jobs-db-plan-part1-1797287312-t49] t49 doorbell dispatch: agent-run/agent-cloud use jarvis-jobs next -wait, lane recorded on auto rounds, atomic install (chmod before rename), lane/pool table + doorbell flow documented (PR #682)
+
+- 2026-12-15T21:28Z [plan-jobs-db-plan-part1-1797287312-t50] loopd claim gate: claims only on doorbell / loop_claim_poll timeout / finished task; loopd_claim_attempts_total metric; PR #683 (stacked on #676), verify job verify-loopd-claim-gate-683 queued
+
+- 2026-12-15T21:34Z [plan-jobs-db-plan-part1-1797287312-t51] scripts/jobsdb.py: one Python read path for the agent-job queue — contract-shaped rows, cached files/CLI/psycopg(jarvis_reader) backend choice, fail-loud; selftest + 32 tests green, live-verified (PR #684)
+
+
+- 2026-12-15T21:39Z [plan-jobs-db-plan-part1-1797287312-t52] jobsdb: five Python job-queue consumers read through jobsdb, not folder walks; psycopg in memory+voice images, voice tls/settings mounts (PR #685, stacked on #684)
+
+- 2026-12-15T21:44Z jarvis-jobs purge full contract: counts, exit-1 e2e guard, recoverable <id>.purged folder (PR #686, stacked on #639)
+
+- 2026-12-15T22:08Z [plan-jobs-db-plan-part1-1797287312-t54] t54: bench_runtime jstatus → show -json+jq (PR #687); other 5 scripts' conversion already in open PR #686, not duplicated
+
+- 2026-12-15T22:11Z [plan-jobs-db-plan-part1-1797287312-t55] t55 readers-specs: specs/engine.md documents engine_ctx_bump (show -json read gate), specs/jarvis-jobs.md documents bench_runtime.sh via show -json; 22 pre-existing users-drift hits allowlisted so go test ./specs/ is green on main (PR #688; rest of card ships in #686)
+
+- 2026-12-15T22:16Z [plan-jobs-db-plan-part1-1797287312-t56] jobdb-queries-sql: embedded read-only panel queries + Query/QueryNames API + EXPLAIN test, verified live via scripts/test-pg (PR #689)
+
+- 2026-12-15T22:22Z [plan-jobs-db-plan-part1-1797287312-t57] job-store dashboard pages: /ledger /jobs/{id}/timeline /history /nodes /stats — read-only jarvis_reader pool, SQL <details> toggles, moment.js times (PR #690, stacked on #689)
+
+- 2026-12-15T22:27Z [plan-jobs-db-plan-part1-1797287312-t58] t58 jobsdb-docs: docs/jobs-database.md (connection/roles/7 tables/verbatim event kinds/7 verbatim examples) + dashboard spec docs entry + 24 facts-drift allowlist lines; go test ./specs green; PR #691 (stacked on #690)
+
+- 2026-12-15T22:31Z [plan-jobs-db-plan-part1-1797287312-t59] Live gate t59: Postgres 18.7 deployed+healthy, backup dump jarvis-20261215T2230Z.dump on NAS, restore drill PASS (jobs 2/2). No repo files. PR #692
+
+
+
+- 2026-12-15T22:40Z [fix-plan-jobs-db-plan-part1-1797287312-t61-1] fix: jarvis-jobs finish now refuses a job whose round lock is still held — the t61 'agent exited with status 1' was the round finishing itself (PR #694)
+
+- 2026-12-15T22:41Z [test-pgq-1] test-pgq-1: dispatch check only, no build — job had empty instructions; verified per-job worktree/branch/claim worked
+
+- 2026-12-15T23:18Z [chat-1797374511-0491] merged all 12 failed PRs (610,611,612,616,621,625,637,657,662,682,684,688) with conflict fixes; main greened via 610's merge; dead queue cleaned
+- 2026-12-15T23:23Z [fix-deploy-357c56d-dc1b45b-1] fix-deploy 357c56d..dc1b45b: provisioned RABBITMQ_PASS (secret rabbitmq-jarvis + 0600 env files + deploy-tree .env); durable fix in PR #695 (ensureRabbitmqPass in jarvis-deploy-apply, jarvis-stack EnvironmentFile, jarvis-rabbit-env writes pass env); verified compose config + cap-echo build live (PR #695)
+- 2026-12-15T23:27Z [fix-deploy-357c56d-6ccde41-1] deploy-apply: lenient spec-front-matter fallback + installed the current binary — un-dead-locked the deploy pipeline (PR #696; RABBITMQ_PASS half already in #695)
+- 2026-12-15T23:32Z [fix-deploy-357c56d-615402d-1] deploy fix: compose RABBITMQ_PASS now sourced by jarvis-deploy-apply from rabbitmq-pass.env; jarvis-rabbit-env writes it; stack unit versioned (PR #697)
+
+- 2026-12-15T23:37Z [fix-verify-loopd-claim-gate-683-1] error-fix verify-loopd-claim-gate-683: root cause = GitHub auto-closed PR #683 when #676's head branch was deleted on merge; replacement PR #698 (mergeable, tests green) + verify job re-pointed; CLAUDE.md stacked-PR rule in PR #699
+- 2026-12-15T23:39Z [plan-jobs-db-plan-part1-1797287312-t62] ops: live gate t62 (dbonly flip) reported BLOCKED — db CLI not on main, store still files-only (PR #700)
+- 2026-12-15T23:49Z [plan-jobs-db-plan-part1-1797287312-t63] Retired Kafka from the stack: compose services, kq/kshadow/kafka-exporter code, dashboard /kafka page+API, prometheus job, specs; RETIRED banner on migration plan (PR #701)
+- 2026-12-15T23:53Z improve-swap-controller-inflight-abort: verdict — Dec-13 vc-6 ABORT loop was correct round-guard behavior (vc-6's own test curls hit the guard; job done, PR #439 merged); vc-4 yield-retry now deployed; game-path yield gap proposed as imp-20261215-224d57
+- 2026-12-16T00:05Z [chat-1797378579-fb8a] merged #699 #700 #698 #701 #695 #696; 0 of 75 open PRs left ready (35 conflicting, 8 draft, 32 stacked)
+- 2026-12-16T00:08Z [chat-1797378579-fb8a] merged #699 #700 #698 #701 #695 #696; 0 of 75 open PRs left ready (35 conflicting, 8 draft, 32 stacked)
+- 2026-12-16T00:19Z [fix-deploy-357c56d-d9884d5-1] deploy-apply snapshot fix: compose now runs against the gather-time docker-compose.yml snapshot (--project-directory tree), fixing 'no such service: kshadow' when repo-refresh moves the tree mid-Apply (PR #702, 2 tests, gate green, binary installed)
+- 2026-12-16T00:30Z [fix-rabbitenv-adduser-20261215-1] jarvis-rabbit-env: add_user 2-arg fix + set_user_tags; pre-commit hook board-claim rename (PR #703)
+- 2026-12-16T00:36Z [fix-deploy-357c56d-92aad64-1] deploy-apply: dependency-ordered restarts + 3min verify budget + explanatory failure message; pre-commit hook subcommand fix (PR #704)
+- 2026-12-16T00:47Z [plan-jobs-db-plan-part1-1797287312-t61] pgqtest doorbell latency gate: 20 iters min 32.1/p50 38.9/p95 42.6/max 45.4 ms, broker-down fallback 28.5s poll pickup, all pgq jobs purged (PR #705)
+- 2026-12-16T00:49Z [improve-refill-20261215-1] improve refill 20261215: appended 10 new backlog entries (kafka-retire-verify, jobs-db-stacked-pr-bases, pg-backup-offbox, loopd-claim-gate-deploy, deploy-failure-notification, review-bot-plugin-effectiveness, run-sink-visibility, transcript-prune-timer-verify, hooks-path-precommit-check, postgres-lan-exposure)
+- 2026-12-16T01:17Z [improve-jobs-db-stacked-pr-bases] improve: retargeted 31 open stacked PRs to main (jobs-db/plugins/review-bot/jobs-mcp stacks); #655 left (empty zombie PR, recommend close); CLAUDE.md retarget-command fix PR #707; proposal imp-20261216-2e12de for claim-hook/stale-jarvis-mq
+- 2026-12-16T01:32Z [improve-deploy-failure-notification] improve-deploy-failure-notification: deploy alerts verified live (Discord per-failure + errq fix PRs #695-#704 + /errors page); proposed imp-20261216-8f3b02 for compose rollback image preservation
+
+
+- 2026-12-16T02:34Z improve refill 20261216: appended 9 new backlog entries (plugind-never-started, review-settle-cutover-gap, containerd-snapshot-disk-pressure, deploy-apply-rollback-orphan, review-worker-amqp-dsn-leak, job-store-transcript-growth, jobs-db-mode-flip-blocked, rabbitmq-queue-lifecycle-check, dashboard-plugin-settings-ui); posted proposal imp-20261216-4572c2 (docker prune policy — disk at 89%)
+- 2026-12-16T02:35Z improve refill 20261216 (corrected count): appended 10 lines to the live backlog — 9 new targets + 1 correction (correction-hooks-path-precommit-check: the pre-commit hook execs 'jarvis-mq claim check-staged', not a subcommand, so it exits 2 on every commit in every job worktree; PR #708 fixes that file). Also posted proposal imp-20261216-4572c2 (docker prune policy — / at 89%, 184G containerd snapshots, no prune automation). Answered Nathan: the message-board plugin uses Redis stream + JSONL, NOT per-file RabbitMQ queues
+- 2026-12-16T03:07Z [improve-deploy-apply-rollback-orphan] deploy-apply rollback recovery runbook (docs/deploy-rollback-recovery.md, PR #710) + improve proposal imp-20261216-e9dac5 (rollback-failure record, rebuild-from-old-commit, --collect) — improve-deploy-apply-rollback-orphan
+- 2026-12-16T03:47Z [improve-correction-hooks-path-precommit-check] improve round: pre-commit hook claim→board break verified live; fix already in PR #708 (cross-referenced, comment 7758473795); fail-open proposal imp-20261216-f60ac2 queued for Nathan; no duplicate PR
+- 2026-12-16T03:59Z [improve-refill-20261216-2] improve refill 20261216: appended 8 new backlog entries
+- 2026-12-16T04:17Z [fix-plane-run_task-4d3b90ba-b3fd-45f1-a9b9-50916138e2b7] task-runner: cloud cards Block on the first deterministic API failure (usage limit / bad key) instead of retrying 3x — PR #711, error queue 120e4385
+- 2026-12-16T04:23Z [improve-driver-child-process-group-verify] improve: verified #672 driver-child group-kill live (real Run+stop-signal path: driver+grandchild killed, job parked, no orphans); killed 221 pre-#672 orphaned test-loop processes (ppid 1); zero new orphans since merge
+- 2026-12-16T04:32Z [improve-message-board-plugin-verify] improve round: message-board plugin (PR #621) verified merged+tests green but never run live (plugind undeployed, no switch UI, 0 board keys); posted proposal imp-20261216-817178 — no PR
+- 2026-12-16T06:53Z [fix-deploy-a22d38b-4f70eaf-1] kokoro-tts deploy failure fixed: removed leftover hand-started test container holding :10210 (PR #713 body said to remove it pre-deploy); compose service started from deploy tree, verified live via Wyoming handshake; deploy job retried (state-only fix, no PR)
+- 2026-12-16T10:27Z Chat-first C1: HandleUserMessage loop wake + api Deps.OnUserMessage wiring (branch epic-CHF-1/task-15)
+- 2026-12-16T14:00Z hrm-2: OpenAI paths on loopd — POST /v1/chat/completions + GET /v1/models, array content accepted, spec updated (epic HERMES-1 task 4)
+- 2026-12-16T18:54Z hrm-2: OpenAI paths on loopd — /v1/chat/completions alias, GET /v1/models, array content (uncommitted, runner commits)
+- 2026-12-16T22:48Z [task-1797460810-991027ba] hrm-2: OpenAI paths on loopd — POST /v1/chat/completions + GET /v1/models, array content joined, 400 OpenAI-shaped error, spec updated (epic HERMES-1 task 4)
+- 2026-12-16T23:10Z resourced: additive kind/link on Request+Lease, ValidateKind door (PR #726, job plan-machines-view-plan-1797412083-t1)
+- 2026-12-17T11:55Z GPU worker investigation: workers running correctly but queues empty; started reviews on PRs 721, 719, 708 with local model
+
+- 2026-12-17T12:46Z [fix-agent-log-idle-spam] agent-run idle-poll spam fixed + logrotate cap for agent.log (PR #730)
+- 2026-12-21T01:23Z [fix-class-outranks-plane-jobs] task-runner fix-class gate: ready fix-class jobs now defer Plane run_task jobs (settle skipped + bridge re-trigger) instead of the Plane job taking the running slot; TestFixOutranksPlaneRunTask + spec update (PR #733)
+- 2026-12-21T01:34Z [docs-jobs-via-mcp-not-files] docs: queue jobs via the jobs MCP, not by writing job.json/state.json — agent-jobs.md, agent-claude.md standing rule, jobs-mcp.md CLI-gap table, brain-swap/agent-run/CLAUDE.md, specs/jarvis-jobs + specs/dashboard (PR #734)
+- 2026-12-21T01:36Z [fix-fullauto-never-ask-discord] agent-run: full-auto flag only supervises when explicitly off; unreadable flag keeps the queue running, failed round idles instead of asking (PR #735)
+- 2026-12-21T01:56Z [fix-deploy-ca4c578-1102dd9-1] deploy-apply: increased verify timeout 3min→5min to handle transient rabbitmq unavailability (PR #737)
+- 2026-12-21T01:58Z [chat-1797456611-526e] HA: removed 12 stale duplicate entities for the REMAC M1 Smart Curtain (re-provisioned Matter node 000C -> 000D); runbook ha/stale-entities.md (PR #738)
+- 2026-12-21T02:09Z dashboard: MCP token mint/list/revoke page + API (/mcp-tokens, /api/mcp-tokens), jmcp_ token prefix, audit-logged (PR #739)
+- 2026-12-21T02:16Z [fix-cap-workers-idle-lease-1] agent-run had no RABBITMQ_URL: added systemd/agent-run.service.d/rabbitmq-env.conf + installer step, specs updated (PR #740)
+- 2026-12-21T02:17Z [fix-plane-run_task-d97898cf-c2ba-4574-aa3f-c99e896558ad-1] loopd: starvation failover for the Step coexistence gates (PR #741) — root cause of the 4-day 'card blocked' streak (111 parked card rounds); loop_claim_starve_after=15m claims a starved loop job anyway
+- 2026-12-21T02:28Z loopd starvation guard: bound the local-lane yield gates (LocalRunning/LocalOutranksLoop) — 41 loop jobs starved 5 days, Plane cards blocked after 3 attempts; PR #742
+- 2026-12-21T02:35Z [fix-plane-run_task-34c2afbf-59ec-45f0-864d-45ce0e0720a9-1] CHF-18 / card C4: a Plane comment wakes the job (PR #743) — restored the lost C1 HandleUserMessage in the same PR
+- 2026-12-21T02:40Z resourced: brain lease from engine process memory (card E1), TestBrainLeaseFromProcessMemory added (PR #744)
+- 2026-12-21T02:45Z [fix-plane-run_task-27fb28a4-43d7-47c8-84f4-499d14e34028-1] task-runner: starved-lane yield — loopd task ready ≥10m with no ops/tokens/round → card back to Ready + Result{Waiting} instead of 3×45m burn + block (PR #745, MAC-2 root cause: 3.5-day loopd scheduling freeze)
+- 2026-12-21T02:47Z [fix-plane-run_task-38886a8d-01d0-43bd-8130-7bfcdc8ffa84-1] loopd: a ready local job no longer starves the loop's own job — Plane card rounds were claiming nothing for the whole 45m harness bound (PR #746)
+- 2026-12-21T02:54Z System health check: all green (uptime 9d, disks <=79%, 46 containers up); fixed swap 100%-full caused by 8 GiB stale /tmp build caches — cleaned to 2.7 GiB, swap 5.3 GiB free (job chat-1797803953-d96b)
+- 2026-12-21T03:11Z loopd: capability tool — catalog check + progress ticks while waiting (fixes 'stalled: no progress' on capability{memory_search}); committed on epic-CHF-1/task-15 (e72eb5d1), NOT VERIFIED LIVE: no docker/root in this container
+- 2026-12-21T03:26Z capability tool fix: refuse catalog-unlisted/invalid capability names up front + ProgressTick keeps quiet Long ops (capability wait) alive; tests+spec (review-c9a412ec, 148x stall timeout)
+- 2026-12-21T03:43Z capability tool stall diagnosed: cap.request_changes had no worker; fix (catalog check + ProgressTick) verified, deploy pending loopd restart
+- 2026-12-21T03:58Z [plan-machines-view-plan-1797412083-t2] resourced: standing brain lease stamped kind=brain + kind-validation tests at the HTTP door; full gate green (PR #747)
+- 2026-12-21T04:08Z [plan-machines-view-plan-1797412083-t4] dashboard: Machine panel probes lifted to named functions for the Machines view (PR #750)
+- 2026-12-21T04:09Z [plan-machines-view-plan-1797412083-t11] nav.html: added Machines nav entry (href /machines), one-element addition, existing entries byte-identical; live-verified via spare-port render (PR #749)
+- 2026-12-21T04:12Z [plan-machines-view-plan-1797412083-t12] Machine panel title links to /machines (PR #751)
+- 2026-12-21T04:22Z [plan-machines-view-plan-1797412083-t14] jarvis-chat: presence lease on resourced (kind=chat, link when JARVIS_CHAT_LINK set) — Machines page can name the bot's cube (PR #752, plan machines-view t14)
+- 2026-12-21T04:23Z [plan-machines-view-plan-1797412083-t5] machines.go: MVW aggregator — wire types + gatherMachines (parallel probes, failure isolation, slotHolder/nodeStateFor); stacked PR #753 on #750 (retarget before merge)

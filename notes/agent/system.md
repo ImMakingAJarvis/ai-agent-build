@@ -814,3 +814,440 @@
 
 
 
+- 2026-12-14T20:46Z notes canonical store = /home/agent/ai-agent-build/notes (worktree notes copy back at job finish, then the tree is cleaned — commit 6072039); the git half of persistence is manual, enforced by nothing
+
+- 2026-12-14T21:01Z dashboard serves job logs through runtime/redact since PR #502: transcripts stay raw on disk, HTTP serve path (HTML log, events stream, raw stream, live SSE) is scrubbed; redactor refreshes on secret add/remove
+
+- 2026-12-14T21:03Z Alerting boundary: jarvis-watchdog covers only jarvis-engine/-igpu, rabbitmq, worker + agent-run(failed) + agent.log; the other ~38 containers are covered solely by Docker restart policies (silent crash loops), only jarvis-engine and jarvis-sim-racetrack have HEALTHCHECK, and Prometheus has no rule files/alerts. See specs/jarvis-watchdog.md Coverage (PR #503).
+
+
+- 2026-12-14T21:13Z jobs.jsonl lives at ~/.local/share/jarvis/jobs.jsonl (data dir), NOT inside jobs/ — 51MB, ~260k lines, last-record-per-id wins; agentjob.Open(dir) puts per-job dirs under dir/jobs/
+
+
+
+
+
+- 2026-12-14T21:56Z jarvis-redis is a keep: per-job live streams (jarvis:job:<id>, XADD by agent-run, tailed by dashboard /jobs/{id}) + NoBrakes flag store (nobrakes:*) + !fixnow context; RabbitMQ carries the capability bus, not these
+
+
+
+
+- 2026-12-14T22:43Z jarvis-jobs plan-deliver --job <plan job> --tasks list.json files a plan's TaskList into the store via planworker.Deliverer (jobs <plan>-t<n> + task.submitted events); --keep-executor keeps the cards' own executors, --dry-run validates without writing
+
+
+- 2026-12-14T23:17Z errq transient rule: bare EOF / 'use of closed network connection' count as connection errors (reConnClosed, case-sensitive); local-engine health wait is TransientWaitMaxLocal=15m (a swap window), cloud stays 5m.
+
+- 2026-12-14T23:23Z go test ./specs/ currently fails on origin/main: users fact-drift hits in cmd/jarvis-chat, cmd/resourced, internal/agentjob etc. — pre-existing, not caused by feature branches.
+
+- 2026-12-14T23:32Z cmd/plandeliver runs the real planworker.Deliverer from the agent lane (plan jobs whose worker run failed); prompts/task.schema.json requires epic minLength 1 and rejects deps not in the same TaskList, so cross-plan deps cannot be expressed
+
+- 2026-12-14T23:36Z plan_epic jobs can fall back to the agent-run loop (worker plan handler unavailable); the planning run's deliverable is ingesting the plan's cards as jobs <plan-job-id>-t<N> with depends_on wired, as the PLG delivery does
+
+
+
+- 2026-12-14T23:47Z go test ./specs/ TestFactsDriftLiterals is RED on main (e3444bb): 19 hits for fact 'users' across cmd/jarvis-chat/*.go, specs/chat.md, specs/jarvis-discord.md, specs/memory.md — pre-existing, unrelated to PR #522
+
+- 2026-12-14T23:52Z Stray job store /home/nathan/.local/share/jarvis/jobs holds 7 ready jobs that never ran (2026-12-13); agent store is /home/agent/.local/share/jarvis/jobs
+
+
+
+
+
+
+- 2026-12-15T00:09Z Jarvis Postgres: container jarvis-postgres (postgres:18.7), LAN 111.1.2.27:5432, TLS via /var/lib/jarvis/tls CA, scram-sha-256; roles jarvis_owner/app/reader/nathan + groups jarvis_read/worker; db jarvis (owner jarvis_owner, PUBLIC locked); data /var/lib/jarvis/postgres; bring up with scripts/setup_postgres.sh
+
+- 2026-12-15T00:15Z jarvis-bench container is Exited (since ~2026-12-12); bench code deploys via scripts/install_bench.sh to /opt/jarvis-bench and starts with docker compose up -d bench; status page verified in a throwaway jarvis/art:local container (uid 1001 — bind-mounted dirs must be chowned 1001:1001)
+
+- 2026-12-15T00:19Z internal/settingsui: a section's Field.Key IS its settings.json key, so Values/ToKeys marshal settings.Settings and pick keys — no per-section code. Widget sections (cloud-lane, users) own no settings.json key.
+
+
+- 2026-12-15T00:25Z docker-compose.yml now sources RABBITMQ_URL from /home/agent/.config/jarvis/rabbitmq.env (env_file) for 23 services; a missing env file makes 'docker compose up' refuse the WHOLE project, so provision it (scripts/jarvis-rabbit-env) before deploying. RABBITMQ_PASS has no default (:?).
+
+
+- 2026-12-15T00:39Z planworker.Deliverer maps depends_on only within one TaskList and silently drops cross-epic ids (internal/planworker/deliver.go:135); cross-epic gates must be added to the stored job spec after delivery
+- 2026-12-15T00:39Z agentjob.readyCandidates (internal/agentjob/group.go:267) is the dep gate the runner uses; SweepDeps parks only on failed/skipped/missing deps, so a ready dep just delays
+
+
+
+- 2026-12-15T02:18Z origin/main (cca04a8, 2026-12-14) is red: internal/errq/hook_test.go:226 missing closing brace (vet/test fail to parse; stash errq-eof-fix-1797287312 from a parallel job) and specs facts_drift fails on specs/memory.md + specs/postgres.md spelling fact users
+
+
+- 2026-12-15T02:26Z internal/queue: one delivery budget now — applyRetryBudget (pluginq.go) is called by both ConsumeLoopEvents and ConsumePlugin; MaxAttempts=3 then dead-letter to jarvis.dlx
+
+
+
+- 2026-12-15T02:34Z setup_postgres.sh --profile-only re-writes /etc/profile.d/jarvis-pg.sh only; an unrecognised arg is now an error (was: silent full re-setup). scripts/jarvis-infra-restart postgres --yes calls it after an endpoint moves.
+
+- 2026-12-15T02:41Z voice WS /voice/ws had a latent TTS cancel race: finally-block worker.cancel() dropped all audio on a fast one-burst LLM reply (fixed 2026-12-14, PR #549). Voice deploy: code to /opt/jarvis-voice + compose build/up per specs/voice.md; second in-container instance on a spare port can verify new code without restarting the live service (needs voice_prompts copied alongside).
+
+- 2026-12-15T02:43Z Agent-job queue semantics: a plan card is marked done when the worker's round ends (PR opened), NOT when the PR merges — a downstream card with depends_on that card can be dispatched against an API that is not on origin/main yet. Before building on a 'done' dependency, check the dep's PR state (gh pr view <n> --json state,mergedAt).
+
+
+
+
+
+
+- 2026-12-15T02:59Z NAS backup share is JarvissFolder (not 'Jarviss' — that name never existed; Nathan's 2026-11-04 clarification was misread for months). /mnt/jarvis automounts it on access (mnt-jarvis.automount, cifs soft/30s/nofail, uid 1001, unmounts after 600s idle); backup tree /mnt/jarvis/backups/jarvis-db; install: scripts/install_nas_mount.sh; creds /etc/jarvis-nas.credentials (root 600)
+
+
+
+- 2026-12-15T03:09Z GitHub App ThisAppIsMakingAJarvis (id 5313087) declares repository_creation:write at the app level but installation 173893356 was never granted it — the granted set is a subset of the declared set. The fix is a one-time owner action: accept the pending permission change on the installation.
+
+- 2026-12-15T03:13Z Dashboard container gets RABBITMQ_URL inline from docker-compose.yml's dashboard service environment: (~line 719), NOT from its env_files — neither /home/agent/.config/jarvis/agent.env nor dashboard.env defines it. Relevant now that queue.ResolveURL() has no default: moving that line into an env file would break dashboard startup.
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-15T03:42Z jobdb.Migrate takes pg_advisory_lock(7710001) BEFORE creating schema_migrations — CREATE TABLE IF NOT EXISTS is not race-free (23505 pg_type_typname_nsp_index); the plan's step order is wrong here.
+- 2026-12-15T03:43Z Postgres: a database with no line in postgres/pg_hba.conf is unreachable over TCP; jarvis_test lines ship in PR #571 and only reach the server when the deploy tree picks the merge up.
+
+- 2026-12-15T03:45Z agent-run context window is set by systemd/agent-run.service.d/output-tokens.conf (MAX_CONTEXT_TOKENS + AUTO_COMPACT_WINDOW) and must move with the engine's CONTEXT; it applies to every driver, local and cloud. Installed at /etc/systemd/system/ and defaults in /usr/local/bin/agent-local — a repo change needs install_agent_run.sh + daemon-reload, and only lands on the next agent-run start.
+
+- 2026-12-15T03:50Z dashboard RESOURCED_URL env overrides the resourced /state endpoint (default http://127.0.0.1:9104) — useful for fixture-driven live checks of /api/resources on a spare port
+
+
+
+
+
+
+- 2026-12-15T04:46Z repo-refresh-listener was found down and disabled 2026-12-14 (restarted + systemctl enable); dead.repo-refresh-github holds 176 stale cap.capwr-* capability dead-letters
+
+
+
+- 2026-12-15T05:17Z scripts/jarvis-node add needs rabbitmq/remote-user.sh in permission-regex mode (PR #574); without it add stops at a message naming the call. Its revoke refuses to run at all unless jarvis-jobs has drain-node.
+- 2026-12-15T05:17Z psql \password works with the password piped on stdin (docker exec -i ... psql -c '\password <role>'), two lines: value then confirmation.
+
+
+
+- 2026-12-15T05:30Z Plane project identifier for the OSR epic is OSS (item OSS-1 'Open-source product'), not OSR — job cards saying OSR-<n> map to OSS-<n>
+
+
+- 2026-12-15T06:09Z GitHub webhook not registered or misconfigured - github-bridge service healthy but not receiving events from GitHub (verified with test webhooks, real PR merges not triggering)
+
+- 2026-12-15T06:11Z go test ./specs/ is red on origin/main as of 2026-12-14: 22 facts_drift_test lines, all the 'users' fact (specs/chat.md, jarvis-discord.md, memory.md, postgres.md, internal/dashboard/*_test.go); fix open as PR #581. Check any new spec failure against that baseline.
+
+- 2026-12-15T06:12Z Live RabbitMQ (jarvis-rabbitmq) serves plaintext amqp on 5672 only — no ssl listener, no 5671, as of 2026-12-14. Any status/settings surface must not advertise amqps/5671 until PR #533 (compose TLS port) merges and the broker is reconfigured.
+
+- 2026-12-15T06:34Z gh CLI auth is 401 but git pushes via a ghapp-token credential helper; GH_TOKEN=$(ghapp-token) gh <cmd> works for API calls (PR #590)
+
+
+- 2026-12-15T06:44Z agent-cloud is a boot unit and was disabled while AGENT_LANES=split — enabled 2026-12-14; the cloud lane never started after a reboot
+
+
+
+
+
+- 2026-12-15T10:04Z jarvis-postgres (rebuilt 2026-12-15 from deploy tree/main) has a pg_hba.conf without the jarvis_test lines that exist on the pgq stack branches — scripts/test-pg needs JARVIS_TEST_PG_DSN pointed at a scratch server (e.g. docker run postgres:18 trust on 127.0.0.1:55433) until the stack merges
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-15T10:44Z Sonnet API at usage limit until 2027-01-01 (errq 2026-12-14); cloud-lane jobs must run local for now
+
+
+
+
+- 2026-12-15T11:19Z jarvis-watchdog logwatch (agent.log ECONNREFUSED/api_error round-death signature) is dormant since PR #611 removed the runner's stdout tee; agent.log now holds only runner status lines. Round output lives in ~/.local/share/jarvis/jobs/<id>/transcript.txt and Redis stream jarvis:job:<id>.
+
+
+- 2026-12-15T11:41Z agentjob db modes: claims carry leases (job_lease_seconds, default 180, 60..1800); keeper renews at ttl/6; reaper reaps expired leases only (no PID/loop.lock checks, NULL-lease left alone); fencing refuses stale writes with ErrLeaseLost + stale_write event; JARVIS_WORKER_ID names the worker; drain-node <node> requeues a box's leases
+
+
+- 2026-12-15T11:50Z agentjob round prompts now end with runner.JobNotesSpec; Runner.finish stores <job>/job-notes.md (or capped result text) via internal/runner.SaveRoundNotes — FileStore interface, pgq job_files store implements it later
+
+
+
+
+
+
+
+
+
+- 2026-12-15T12:29Z JDB (jobs-in-Postgres) is NOT on main as of 2026-12-15: no internal/jobdb, no 'jarvis-jobs db' subcommand, no scripts/jarvis-infra-restart. Only pgq-2 (#529) merged; pgq-6..pgq-15 are open PRs #571,#578,#586,#590,#596,#601,#608,#613,#618, all mergeable with 1 review request and 0 reviews. The live job store is still files-only (~/.local/share/jarvis/jobs). Live cutover jobs pgq-12/pgq-16 must not run until that stack merges.
+
+- 2026-12-15T12:36Z dashboard /mcp is registered on an outer mux in Server.handler() ahead of requireLogin — an MCP client has no Discord session, so the session gate would only redirect it; the route carries its own bearer check
+- 2026-12-15T12:36Z /home/agent/.config/jarvis/mcp-tokens.json exists but holds 0 tokens as of 2026-12-15 — no reader token has been minted yet, so POST /mcp fails closed for everyone until one is
+
+- 2026-12-15T12:37Z [plan-dashboard-friendly-plan-1797287312-t11] uix epic (/settings sections, /resources) is not on main: settingsui is declared but unimported, /resources 404s. Blocker PRs uix-3 #542, uix-7 #566, uix-8 #573, uix-9 #593, uix-10 #598, uix-5 #588 all open. Live check job uix-11 blocked on them.
+
+
+
+- 2026-12-15T12:56Z Review App conf ~/.config/ghapp-review does not exist on the box yet (review-bot plan step 5) — the review-bot reconcile cannot mint a token until Nathan creates it
+- 2026-12-15T12:56Z plugind has no compose service yet (plg-5, PR #589) — plugins have no host on main; the review-bot reconcile's REVIEW_APP_CONF mount is recorded in specs/plugin-review-bot.md instead
+
+
+
+
+
+
+- 2026-12-15T13:32Z The box's RabbitMQ has no dispatch.* queues until jobsd (pgq-17) is deployed; a consumer on them gets 404 NOT_FOUND, which queue.WaitDoorbell reports as ErrQueueNotDeclared — not a dead broker.
+
+- 2026-12-15T13:38Z jobops.ReadAudit reverses only when n>0 AND n<len(entries) — a log shorter than n comes back oldest-first; callers promising 'newest first' must sort themselves
+
+
+
+
+- 2026-12-15T13:57Z [plan-jobs-mcp-plan-1797294450-t8] plane-epic create parses flags Go-flag style: the flag must come BEFORE the positional title (plane-epic create --identifier JMC "Title"); the usage text shows <title> --identifier XXX and fails with a usage dump if followed literally. JMC Plane project + JMC-1 epic created 2026-12-15 (was missing; jmc-7/jmc-8 reference it).
+
+- 2026-12-15T14:06Z jarvis-jobs finish <id> <code> from inside a round now reads the live transcript.txt back when output is empty, so errq reports keep the round's last words; a round-set Failed verdict survives a 0 exit (2026-12-15, PR #637)
+
+
+- 2026-12-15T14:26Z github-bridge publishes github.pull_request but has logged zero github.pull_request_review events (3 days to 2026-12-15) — the main App's 'Pull request review' subscription is unconfirmed; rvb-9 and plg-12 need it
+
+
+- 2026-12-15T14:56Z jarvis-rabbitmq: compose pins hostname 9eb3df113aa5 (mnesia dir rabbit@<hostname> must survive recreates) and ulimits.nofile 65536 (1024 soft cannot recover ~1020 durable queues). Recreate without the pin = empty node, 403 logins. specs/rabbitmq.md has both failure modes.
+- 2026-12-15T14:56Z rabbitmq queue count 2026-12-15: 1020 durable queues and growing — fd headroom is fine at 65536, but a queue-cleanup pass (stale flow.*/taskreplies.* e2e leftovers) may be worth an improve item
+
+
+
+- 2026-12-15T15:01Z jarvis-jobs skip <id> [reason...] records the reason in the job state summary and files no errq fix job — the sanctioned close for a duplicate job (PR #640, 2026-12-15)
+
+
+- 2026-12-15T15:15Z jarvis Postgres: schema_migrations needed GRANT SELECT to jarvis_app/jarvis_worker for jobsd startup (applied on live DB 2026-12-15; migration 0001 still lacks it). pgqtest pool dispatch test: declare dispatch.<pool>.any bound <pool>.# via rabbitmqadmin -u jarvis -p jarvis-local; management API 405s for guest
+
+- 2026-12-15T15:23Z jobdb schema_migrations: service roles (jarvis_app/worker/read) need SELECT — permission-denied is fatal at jobdb.Require startup; granted by migration 0002
+
+
+
+
+- 2026-12-15T15:33Z go test ./... on main also fails in runtime/loop, runtime/tools and specs (facts-drift, 'users' fact) — pre-existing, reproduce on a clean origin/main worktree
+
+
+- 2026-12-15T15:47Z pgq-23 (dashboard ledger/history/nodes) cannot be built until pgq-6 #571 (internal/jobdb pool + schema 0001), pgq-13 #608 (events read path) and pgq-11 #601 (job_runs writer) merge — internal/jobdb is not on origin/main and main's go.mod has no pgx, so a jobsdb.go importing it would not compile and the live /ledger curl check cannot pass (services deploy from main only).
+
+
+- 2026-12-15T16:00Z [plan-jobs-mcp-plan-1797294450-t8] JMC (jobs MCP) is NOT live as of 2026-12-15: origin/main has no internal/jobops or internal/mcpserver, dashboard POST /mcp -> 405, GET /api/jobops/audit -> 404, 'jarvis-jobs mcp-token' unknown command. Chain open in PRs #610 #614 #619 #623 #628 #633. jmc-8 (live check) cannot run until those merge and the dashboard image is rebuilt.
+
+- 2026-12-15T16:09Z sudo -iu nathan bash -lc '<one-liner>' re-parses the command in nathan's login shell, breaking loop variables/quoting — put loops in a script file and run: sudo -iu nathan bash /path/script.sh
+
+- 2026-12-15T16:15Z dashboard: PLUGIND_URL=http://plugind:9120 (plg-7); plugind absent → /api/plugins 502 and /settings Plugins banner; go vet ./... was broken on main by merge 95ec58e (missing brace in errq hook_test.go), fixed on the plg-7 branch
+
+
+- 2026-12-15T17:44Z pgq-25 (retire Kafka/kafka-exporter/kshadow) blocked on Nathan's Retire/Keep answer 2026-12-15 — asked twice (08:18, 09:19), no reply; job requeued, removal scope mapped in notes/conversations/agent-2026-12-15.md; containers still running, nothing changed
+
+
+- 2026-12-15T17:55Z dashboard /channels (plg-18) reads msgboard Redis keys directly; claims key builders are unexported so channels.go mirrors jarvis:board:claims:* prefixes; posting goes out as board.<ch>.post events for the message-board plugin to append (it is the board's one writer)
+
+- 2026-12-15T17:59Z jobops.TokensPath()/AuditPath() honour $JOBOPS_TOKENS/$JOBOPS_AUDIT; jarvis-jobs audit subcommand reads the NoBrakes log (<dataDir>/nobrakes/audit.jsonl), NOT the jobops audit log (<dataDir>/jobops-audit.jsonl) — two different logs
+
+
+- 2026-12-15T18:28Z jarvis-jobs finish from inside the job's own live round writes state only — OnEnd (errq report, worktree release) fires once at the runner's settle at process exit; recorded Failed survives the settle
+
+
+- 2026-12-15T18:48Z Kafka stack retired 2026-12-15 (pgq-25, PR #654). Volume ai-agent-build_kafka_data to be deleted by 2027-01-14. Containers stopped by hand after merge (deploy-apply never touched kafka*).
+
+
+
+- 2026-12-15T19:05Z the shared 'dead' queue on this box holds real dead letters (253 on 2026-12-15); ListDead(max) peeks oldest-first, so tests probing fresh dead letters need a limit that clears the pile
+
+
+- 2026-12-15T19:11Z pre-existing red on main 2026-12-15: specs TestFactsDriftLiterals fails on origin/main (users-fact drift, many files); #589 branch adds internal/queue TestPluginMessageDeadLettersInsteadOfLooping which fails consistently there — both flagged, neither blocks compose work
+
+
+
+
+
+
+
+- 2026-12-15T19:30Z plugind is not deployed: no cmd/plugind, no plugind compose service, no internal/plugins/ on origin/main as of 357c56d — plugin tasks plg-4..plg-20 are all unmerged PRs
+
+
+
+
+- 2026-12-15T19:45Z go test ./specs TestFactsDriftLiterals fails on pristine origin/main (users-fact literals) and internal/errq hook_test.go has a syntax error on main (fix: PR #644) — repo-wide go vet/test gates are red independent of feature branches
+
+- 2026-12-15T19:53Z agentjob db/dbonly modes: mirror failures log to <dataDir>/jobdb-errors.log under prefix 'agentjob: mirror:' (MirrorLogPrefix) — stable counter token; files-mode store never opens a pool
+
+- 2026-12-15T20:00Z main's go vet is red from merge #467 dropping a brace in internal/errq/hook_test.go (fix: PR #644); internal/settings + one dashboard test fail on machine-env postgres leakage — both pre-existing, verified on clean base
+
+
+
+
+- 2026-12-15T20:29Z go test ./specs/ fails on origin/main: TestFactsDriftLiterals flags 24 'fact users' literals repo-wide (setup_postgres.sh, specs/chat.md, specs/postgres.md, ...) — pre-existing, unrelated to the jobs-db stack
+
+
+
+
+- 2026-12-15T20:50Z internal/jobdb schema facts for relay work: outbox column is published_at (partial index job_outbox_pending); not_before is a generated column on jobs, not on job_outbox; job_events is append-only by trigger job_events_append_only, so deletes must disable/restore it in one tx; spec/state are jsonb so Postgres re-renders them (never byte-compare).
+
+- 2026-12-15T20:59Z jarvis_test_owner role password (throwaway jobdb test DB, 111.1.2.27:5432/jarvis_test) now equals the postgres-owner secret value; DSN: sslmode=verify-full, sslrootcert=/etc/jarvis/jarvis-ca.crt
+
+- 2026-12-15T21:02Z docker/jarvis-go runtime image is debian:trixie-slim with NO wget/curl (only ca-certificates, procps, pciutils) — to scrape a jarvis-go service's metrics port use a container that has wget, e.g. docker exec jarvis-prometheus wget -qO- http://<svc>:<port>/metrics (prom image is busybox-based)
+
+- 2026-12-15T21:13Z errq.Redact redacts URL userinfo (scheme://user:pass@host → password replaced); it did not before 2026-12-15, so AMQP/Postgres dial errors leaked the broker password in logs
+
+- 2026-12-15T21:18Z jarvis_test DB on jarvis-postgres is owned by jarvis_test_owner; jarvis_owner needed GRANT CREATE on it for jobdbtest schemas (granted 2026-12-15)
+
+- 2026-12-15T21:21Z agent-run/agent-cloud doorbell dispatch (PR #682) is inert until PR #680 merges and jarvis-jobs is rebuilt — old binary exits 2 on -wait and the loops fall to the idle path; install binary before restarting the loops
+
+- 2026-12-15T21:28Z internal/errq/hook_test.go had a missing closing brace on main (since 95ec58e) breaking go vet ./... and the whole test suite; fixed in PR #683. specs TestFactsDriftLiterals (users fact) fails identically on clean origin/main — pre-existing.
+
+
+
+
+
+- 2026-12-15T22:08Z show -json exists in two competing stacks: #669 fixed row {id,spec,state,status,...} vs #639/#686 whole flattened Job{Spec,State} doc; .kwh/.model are top-level in the latter, nested under .state in the former
+
+
+
+- 2026-12-15T22:22Z dashboard reads the job store via JARVIS_JOBSDB_DSN (user jarvis_reader, 5s statement_timeout); unset => the five pages render a notice, not an error
+
+- 2026-12-15T22:28Z jobs DB roles: nathan is SELECT-only via jarvis_read group (job text's 'ad-hoc writes' was wrong); go vet ./... is pre-existing-red on origin/main at internal/errq/hook_test.go:226
+
+
+
+
+- 2026-12-15T22:40Z jarvis-jobs finish <id> <code> is for rounds that ran OUTSIDE Runner.Run (post-reboot resume only). A round still holding its round.lock gets exit 2 'a round is live on this job'; the runner settles a live round when the round ends, so never call finish from inside your own round.
+
+- 2026-12-15T22:41Z job test-pgq-1 and pgq-live-1/2 are e2e dispatch probes for the jobs-DB queue; 'pgqtest' appears nowhere in the repo code
+
+- 2026-12-15T23:18Z RabbitMQ dead queue on the shared broker accumulates probe/test junk; peek 200 can hide a message. Cleanup: internal/queue DropDead; dashboard GET/POST /api/dead-letters on :8080
+
+- 2026-12-15T23:23Z RABBITMQ_PASS provisioning: scripts/jarvis-rabbit-env writes ~/.config/jarvis/{rabbitmq.env,rabbitmq-host.env,rabbitmq-pass.env} (0600) and merges the var into /home/agent/deploy/ai-agent-build/.env; consumers: jarvis-stack.service EnvironmentFile + jarvis-deploy-apply ensureRabbitmqPass (systemd-run gives no env). Broker password still the legacy jarvis-local — rotation is a deliberate follow-up job.
+
+
+- 2026-12-15T23:33Z jarvis-deploy-apply runs via bare systemd-run (no env): compose interpolation vars must be self-loaded; rabbitmq-pass.env (0600) is the RABBITMQ_PASS source read by jarvis-stack.service and deploy-apply
+
+
+- 2026-12-15T23:38Z GitHub auto-closes a PR when its base branch is deleted (merge + branch delete). Closed PRs cannot be retargeted/reopened with the base gone — recovery is a fresh PR from the same head branch against main. Stacked PRs must be retargeted before the base merges (CLAUDE.md rule, 2026-12-15).
+
+
+- 2026-12-15T23:48Z [plan-jobs-db-plan-part1-1797287312-t63] Kafka retired 2026-12-15 (Nathan, Discord): no kafka/kafka-init/kafka-exporter/kshadow services, no internal/kq|kshadow, no /kafka dashboard page; RabbitMQ is the broker. kafka_data volume deleted on/after 2027-01-14 (PR #701).
+
+
+
+- 2026-12-16T00:19Z rabbitmq box state 2026-12-15: broker user table was empty after recreating rabbitmq from the deploy tree (it had been mounted from a foreign worktree); user jarvis created by hand (administrator, full perms on /). TLS for 5671 is a self-signed stopgap in /var/lib/jarvis/rabbitmq-tls — jarvis-ca is not installed anywhere. scripts/jarvis-rabbit-env cannot create the user (passes TAGS as 3rd add_user arg); fix job fix-rabbitenv-adduser-20261215-1 queued.
+
+
+
+- 2026-12-16T00:36Z scripts/git-hooks/pre-commit ran 'jarvis-mq claim check-staged' (claim is a subcommand of board) until PR #704 — job commits failed on it; worktrees pick the fix up from main
+
+- 2026-12-16T00:47Z jarvis-secrets honours JARVIS_DATA_DIR — fetch secrets before exporting a scratch data dir; scripts/git-hooks/pre-commit requires jarvis-mq with a claim subcommand (installed binary lacks it; plugin off)
+
+
+
+
+
+
+
+- 2026-12-16T01:17Z gh pr edit --base fails repo-wide since 2026-12-15 (Projects-classic projectCards GraphQL deprecation) — retarget PRs with: gh api -X PATCH repos/<o>/<r>/pulls/<n> -f base=main; a child whose head is fully in main gets 422 'no new commits' (zombie PR — close it)
+- 2026-12-16T01:17Z scripts/git-hooks/pre-commit (plg-17 claim gate) aborts job commits when the host jarvis-mq lacks the claim subcommand (exits rc=2); host binary was stale vs origin/main 2026-12-15 (claim merged via #698); proposal imp-20261216-2e12de
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-16T01:47Z Round ledger = file ~/.local/share/jarvis/jobs.jsonl (append-only: running line + terminal line, readers dedupe; 50MB/260K rows as of 2026-12-15, 0 unparseable). RunSink (#664) is seam-only, unwired until PR #666. Job-store backend is files mode; jobdb Postgres schema never provisioned (jobdb-errors.log: permission denied schema_migrations). Global history viewer = open PR #690 (jobs-db epic).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-16T03:31Z RabbitMQ queue leak verdict 2026-12-15: still latent + re-accumulating. Current node 90 queues (10 with msgs), list_policies empty. 642->90 drop is an artifact: 7+ orphaned rabbit@<container-id> mnesia node dirs on the shared volume; each container recreation changes hostname -> fresh empty node, old queues/messages silently lost. Current node regrew 57 ephemeral queues (40 flow.*, 17 cap.test.*) in ~2.5h. Proposals: imp-20261214-73ee71 (TTL fix, unapplied) + imp-20261216-5443bc (hostname pin, prune stale node dirs).
+
+
+
+
+
+
+
+
+
+- 2026-12-16T04:17Z scripts/git-hooks/pre-commit is stale: calls retired 'jarvis-mq claim check-staged' (now under 'board'); blocks commits in job worktrees until fixed
+
+
+
+- 2026-12-16T04:23Z agentjob test runs leaked ~221 'while sleep 0.1' orphan processes before PR #672 (Setpgid+Pdeathsig); none since the 2026-12-15 merge — group-kill verified. Residual: /tmp/uix7-dashboard + /tmp/dash-verify orphan binaries
+
+
+
+
+
+
+- 2026-12-16T06:53Z hand-started test containers squatting compose ports break deploy-apply (kokoro-tts :10210 on 2026-12-15; jarvis-whisper-test :10300 is the same pattern, port unclaimed today) — check docker ps port bindings before compose up; docker logs of kokoro-wyoming stay empty (buffered stdout), verify via handshake instead
+
+
+
+
+
+- 2026-12-17T12:46Z agent.log capped by /etc/logrotate.d/jarvis-agent-run (weekly or 200MB, 3 compressed copies, copytruncate — StandardOutput=append: never rotates); installed by scripts/install_agent_run.sh
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-21T01:59Z HA WebSocket config/entity_registry/remove takes a singular entity_id (not entries:[ids]); back-to-back removals on one connection answer id_reuse 'Identifier values have to increase' and change nothing - reconnect per entity. Matter unique_ids embed the node id, which is what separates a re-provisioned device's old and new entity sets.
+
+
+
+
+- 2026-12-21T02:17Z loopd claims nothing while a local job runs (ELR-118) or a ready local fix outranks the loop queue (#729); since PR #741 a loop job ready >loop_claim_starve_after (15m) is claimed anyway — after deploy, the ready loop backlog should drain
+
+
+
+
+- 2026-12-21T02:35Z A loopd round can report a card 'done' without ever pushing its branch — card C1 (task-1797402342-253b7c23, 2026-12-16) is gone from main with no PR and no remote branch. Before building a card that depends on another, grep the tree for the symbol it names, not the job log.
+
+- 2026-12-21T02:41Z resourced brain standing lease = sum of strata*/llama-server process used_memory from nvidia-smi compute-apps; fallback = used total minus declared co-tenant leases (E1, 2026-12-20)
+
+- 2026-12-21T02:45Z loopd scheduling gates: Store.LocalRunning() (a live local job blocks ALL claims) and Store.LocalOutranksLoop() (ready local fix job {fix,0} outranks every ready loop job) sit upstream of the tick — the queue page's 'starts now' ignores them, so loopd idles by design while local fix jobs wait for agent-run. loopd container TZ=UTC vs host UTC-8 when aligning timelines; docker logs survive restart but not recreate; Prometheus does not scrape loopd.
+
+
+
+
+
+- 2026-12-21T03:53Z loopd container mounts config/capabilities.yaml at /etc/jarvis/capabilities.yaml (the capability tool's catalog guard) — 2026-12-21
+
+
+
+
+
+
