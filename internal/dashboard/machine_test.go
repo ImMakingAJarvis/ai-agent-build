@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -747,5 +748,67 @@ func TestMachineSectionRendersVoiceCard(t *testing.T) {
 	}
 	if n := strings.Count(out, "loaded model"); n != 1 {
 		t.Errorf("\"loaded model\" appears %d times, want 1 (only the up card)", n)
+	}
+}
+
+// The named probes are the reuse surface for the Machines view; they take the
+// client and deadline from the caller instead of the Server, so test them
+// directly as well as through the panel's thin wrappers.
+func TestNamedProbes(t *testing.T) {
+	res := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/state":
+			w.Write([]byte(`{"leases":[{"holder":"brain","device":"gpu","vram_mb":17600}],
+				"window":{"open":false,"reason":"idle"}}`))
+		case "/slots":
+			w.Write([]byte(`[{"id":0,"is_processing":true,"n_ctx":262144,"n_prompt_tokens":31200},
+				{"id":1,"is_processing":false,"n_ctx":0,"n_prompt_tokens":0}]`))
+		case "/metrics":
+			w.Write([]byte("nvidia_gpu_mem_used_mb {gpu=\"0\"} 20376\nnvidia_gpu_mem_total_mb {gpu=\"0\"} 24564\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer res.Close()
+	hc := &http.Client{}
+
+	p, err := probeResourcedState(context.Background(), hc, res.URL, probeTimeout)
+	if err != nil {
+		t.Fatalf("probeResourcedState: %v", err)
+	}
+	// Up means resourced answered (the panel's degrade flag), not that the
+	// window is open.
+	if !p.Window.Up || p.Window.Open || p.Window.Reason != "idle" || len(p.Leases) != 1 {
+		t.Errorf("probe = %+v", p)
+	}
+
+	slotsOut, err := probeEngineSlots(context.Background(), hc, res.URL, probeTimeout)
+	if err != nil {
+		t.Fatalf("probeEngineSlots: %v", err)
+	}
+	if len(slotsOut) != 2 || !slotsOut[0].IsProcessing || slotsOut[0].NContext != 262144 ||
+		slotsOut[0].NPromptTokens != 31200 || slotsOut[1].IsProcessing {
+		t.Errorf("slots = %+v", slotsOut)
+	}
+
+	vram, err := probeGPUExporter(context.Background(), hc, res.URL, probeTimeout)
+	if err != nil || vram == nil || vram.UsedMB != 20376 || vram.TotalMB != 24564 {
+		t.Errorf("probeGPUExporter = %+v, %v", vram, err)
+	}
+
+	// A dead endpoint is an error from the named probe, and the panel
+	// wrapper still degrades to nil.
+	dead := "http://127.0.0.1:1"
+	if _, err := probeResourcedState(context.Background(), hc, dead, probeTimeout); err == nil {
+		t.Error("probeResourcedState on a dead endpoint = nil error")
+	}
+	if _, err := probeEngineSlots(context.Background(), hc, dead, probeTimeout); err == nil {
+		t.Error("probeEngineSlots on a dead endpoint = nil error")
+	}
+	if v, err := probeGPUExporter(context.Background(), hc, dead, probeTimeout); err == nil || v != nil {
+		t.Errorf("probeGPUExporter on a dead endpoint = %v, %v", v, err)
+	}
+	if (&Server{nvidiaURL: dead, httpClient: hc}).probeVRAM() != nil {
+		t.Error("probeVRAM on a dead endpoint must be nil")
 	}
 }
