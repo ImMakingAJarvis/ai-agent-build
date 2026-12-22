@@ -565,6 +565,50 @@ func TestRevokeGPULeasesFor(t *testing.T) {
 	}
 }
 
+// TestReclaimOnOvercommit: the brain comes back over leases granted while
+// it was out (2026-12-22), so State asks workers to hand leases back:
+// newest first, only as many as it takes, never the brain, the voice
+// window, a 0 MB lease or another device.
+func TestReclaimOnOvercommit(t *testing.T) {
+	marked := func(l *Ledger) string {
+		var out []string
+		for _, lease := range l.State().Leases {
+			if lease.Reclaim {
+				out = append(out, lease.Holder)
+			}
+		}
+		return strings.Join(out, ",")
+	}
+	l := testLedger()
+	l.RefreshBrainLease(0)
+	l.SetVoiceLease(1000, "")
+	for _, r := range []Request{
+		req("small", DeviceGPU, 5500, 0),
+		req("describe", DeviceGPU, 3244, 0),
+		req("presence", DeviceGPU, 0, 0),
+		req("cpu", DeviceCPU, 0, 512),
+	} {
+		status(t, l.Request(r), Outcome{Status: Granted})
+	}
+	for _, tt := range []struct {
+		brainMB int64
+		want    string
+	}{
+		{0, ""},
+		{14832, ""}, // exactly full
+		{14833, "describe"},
+		{18076, "describe"},
+		{18077, "small,describe"},
+		{23022, "small,describe"},
+		{0, ""}, // derived on every read: nothing sticks
+	} {
+		l.RefreshBrainLease(tt.brainMB)
+		if got := marked(l); got != tt.want {
+			t.Errorf("brain at %d MB: reclaim = %q, want %q", tt.brainMB, got, tt.want)
+		}
+	}
+}
+
 // TestGrantOrdering: leases list in grant (id) order, l10 before l2.
 func TestGrantOrdering(t *testing.T) {
 	l := testLedger()
