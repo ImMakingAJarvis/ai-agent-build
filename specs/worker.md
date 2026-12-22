@@ -64,7 +64,7 @@ full brief, with line breaks kept as `<br>`.
 Executor policy (`planworker.ExecutorPolicy`): the decompose prompt states
 it, and delivery enforces it — a task without a cloud tag gets the default
 executor, a tagged one the cloud executor, whatever the model wrote (an
-override is logged). Env: `PLAN_DEFAULT_EXECUTOR` (`qwen4-35b-a3b`),
+override is logged). Env: `PLAN_DEFAULT_EXECUTOR` (`mistral-5-nano`),
 `PLAN_CLOUD_EXECUTOR` (`claude-sonnet-5-5`), `PLAN_CLOUD_TAGS`
 (`needs-local-model,benchmark,timing,self-test`).
 `enqueue` is the test-publish CLI. Not the same queue as the agentjob
@@ -167,8 +167,8 @@ Three worker families share this stack; do not mix them up:
 - A local planner only runs when the engine's served name matches the
   registry id (open since 2026-11-02, "D1 naming gap"). Closed for
   resident planners: the handler matches the registry id against the
-  served name at a `-` boundary either way, so `qwen4-35b-a3b` is
-  served by Strata as `qwen4-35b-a3b-ud-iq4_xs`. A mismatch still fails
+  served name at a `-` boundary either way, or against the
+  entry's `served_name` (`mistral-5-nano` is served as `nemochonk-compact`). A mismatch still fails
   the job with "engine … does not serve …" and never swaps.
 - Went silent after a broker restart: the consume loops exited on the
   closed deliveries channels and never re-subscribed (2026-11-22, one

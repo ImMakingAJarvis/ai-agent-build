@@ -118,37 +118,31 @@ models:
   # 95.2B total / 6.7B active MoE, native MXFP4, 1M context, text+image in.
   # Full research: docs/benchmarks/mistral-5-nano-24gb-eval.md.
   #
-  # NO quant of this model fits 24 GB of VRAM (the smallest published GGUF is
-  # 26.8 GB). It runs on this card the way Strata runs every split pack: hot
-  # experts in VRAM, the rest cached in system RAM — Compact is 35.5 GiB across
-  # both, minimum 10 GB VRAM + 32 GB RAM. So it needs a swap window (the brain
-  # holds 23.1 of 24.0 GB) or the brain replaced; that call is the owner's.
-  #
-  # Hidden until the bench: no engine on this box can load it yet (Strata
-  # 0.2.29 has no nemochonk arch, the packs need 0.2.35+; both pinned
-  # llama.cpp builds predate src/models/nemochonk.cpp). vram/ram are the
-  # Compact-pack split, not a measured residency.
+  # The live brain since 2026-12-22 (specs/engine.md): the Compact pack
+  # (35.5 GiB) on Strata, hot experts in VRAM and the rest in system RAM.
+  # Benched the same day (jarvis-benchrun #9): coding battery 86/86, ~126-176
+  # tok/s write with the drafter, ~109-142 without. One request at a time.
+  # Strata reports it as "nemochonk-compact", hence served_name.
   - id: mistral-5-nano
-    display_name: Mistral 5 Nano (MoE 95B-A7B)
+    display_name: Mistral 5 Nano (MoE 95B-A7B, Strata)
     location: local
     engine: openai-compatible
-    # Its own Strata container, never the brain's port — two engines cannot
-    # share the 4090. Free port: 11435 is the iGPU helper, 11436 FreeToken.
-    endpoint: http://localhost:11437/v1
+    endpoint: http://localhost:11434/v1
+    served_name: nemochonk-compact
     roles: [executor, planner]
-    context_tokens: 524288   # 512K verified on 12-24 GB cards; the model's full 1M needs more VRAM
+    context_tokens: 262144
     vram_gb: 22
     ram_gb: 24
     thinking: ""   # effort is a per-request low/high/max knob, not a token budget
     cost_per_mtok: 0
-    enabled: false
+    enabled: true
     home_location: gpu
     fallback_location: cpu
     capabilities: [chat]
     arch: moe
     tool_protocol: openai
-    start: ""   # second Strata container in the swap window; not a compose command yet
-    stop: ""
+    start: "docker compose up -d engine"
+    stop: "docker compose stop engine"
 
   # Qwen 4 35B-A3B MoE (35B total / 3B active) — the quant-bench + brain
   # decision rollout (docs/benchmarks/qwen4-35b-a3b-plan.md, Plane QW4).
@@ -159,18 +153,17 @@ models:
   # Hidden until the bench (QW4-3/4) picks a quant and QW4-5 records the
   # decision; vram/ram mirror the sibling MoE placeholders.
   - id: qwen4-35b-a3b
-    # Live brain since the 2026-12-08 Strata cutover (specs/engine.md):
-    # Unsloth UD-IQ4_XS, 256K context, served by Strata on the brain port
-    # (OpenAI-compatible, Bearer key — clients read ENGINE_AUTH_FILE).
-    # Executor and planner (2026-12-13, Nathan: the default planning
-    # worker is local). The plan worker treats an `openai-compatible`
-    # engine as resident: Strata serves this one model from container
-    # start, so a plan job runs on it in place and never unloads or
-    # swaps it (internal/planworker residentEngine).
-    display_name: Qwen 4 35B-A3B (MoE, Strata)
+    # The brain from 2026-12-08 to 2026-12-22, now the rollback. The id stays
+    # enabled as an alias of whatever the brain port serves: board cards
+    # labelled model:qwen4-35b-a3b and saved settings that name it run on
+    # mistral-5-nano (hence served_name). With the entry disabled, the
+    # task-runner would block every one of those cards. Disable it once no
+    # open card carries the label.
+    display_name: Local brain (old Qwen 4 name)
     location: local
     engine: openai-compatible
     endpoint: http://localhost:11434/v1
+    served_name: nemochonk-compact
     roles: [executor, planner]
     context_tokens: 262144
     vram_gb: 22
@@ -184,8 +177,8 @@ models:
     arch: moe
     kv_type: q4_0
     tool_protocol: openai
-    start: "docker compose up -d engine"
-    stop: "docker compose stop engine"
+    start: ""
+    stop: ""
 
   # Small local vision models behind the image.describe capability
   # (EVB-21). They are capability resources, not conversational models:
@@ -395,7 +388,7 @@ models:
 
   # Claude Haiku and Opus. Plane assignees haiku-bot and opus-bot map to
   # these ids (internal/planeassign). Same Anthropic key as Sonnet and
-  # Fable. Finished tasks are assigned to jarvis-bot2 (qwen4-35b-a3b), not
+  # Fable. Finished tasks are assigned to jarvis-bot2 (mistral-5-nano), not
   # to these users. Haiku is also a cloud executor (Nathan, 2026-12-12):
   # the cheapest one, for small, fully spelled-out cards labelled
   # model:claude-haiku-5-5. Opus stays planner-only.

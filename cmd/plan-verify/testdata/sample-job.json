@@ -1,6 +1,6 @@
 {
   "trigger": "plan_epic",
-  "model_id": "qwen4-35b-a3b",
+  "model_id": "mistral-5-nano",
   "effort": "low",
   "board": {
     "url": "http://111.1.2.222:8088",

@@ -22,8 +22,8 @@ func newSettingsSectionsServer(t *testing.T) *Server {
 	registryPath := filepath.Join(dir, "models.yaml")
 	registryData := `
 models:
-  - id: qwen4-35b-a3b
-    display_name: Qwen4 35B A3B
+  - id: mistral-5-nano
+    display_name: Mistral 5 Nano
     location: local
     engine: ollama
     endpoint: http://localhost:11434/v1

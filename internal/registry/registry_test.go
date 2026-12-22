@@ -64,17 +64,17 @@ func TestLoadRealRegistry(t *testing.T) {
 			t.Fatal("missing qwen3.8-27b entry (kept as the rollback)")
 		}
 		if m.Enabled {
-			t.Error("qwen3.8-27b should be disabled: the live brain is qwen4-35b-a3b (2026-12-12)")
+			t.Error("qwen3.8-27b should be disabled: it is an old brain")
 		}
 	})
 
-	t.Run("qwen4-35b-a3b", func(t *testing.T) {
-		m, ok := byID["qwen4-35b-a3b"]
+	t.Run("mistral-5-nano", func(t *testing.T) {
+		m, ok := byID["mistral-5-nano"]
 		if !ok {
-			t.Fatal("missing qwen4-35b-a3b entry")
+			t.Fatal("missing mistral-5-nano entry")
 		}
 		if !m.Enabled {
-			t.Error("qwen4-35b-a3b should be enabled (the live brain)")
+			t.Error("mistral-5-nano should be enabled (the live brain)")
 		}
 		if !hasRole(m, "executor") || !hasRole(m, "planner") {
 			t.Errorf("roles = %v, want executor + planner (the default planning worker is local)", m.Roles)
@@ -87,6 +87,14 @@ func TestLoadRealRegistry(t *testing.T) {
 		}
 		if m.CostPerMTok != 0 {
 			t.Errorf("cost_per_mtok = %v, want 0 for a local model", m.CostPerMTok)
+		}
+		if m.ServedName != "nemochonk-compact" {
+			t.Errorf("served_name = %q, want the name Strata reports", m.ServedName)
+		}
+		// Open board cards still carry the old id; it must reach the brain.
+		q := byID["qwen4-35b-a3b"]
+		if !q.Enabled || !hasRole(q, "executor") || q.Endpoint != m.Endpoint || q.ServedName != m.ServedName {
+			t.Errorf("qwen4-35b-a3b = %+v, want an enabled alias of the brain", q)
 		}
 	})
 
@@ -126,30 +134,6 @@ func TestLoadRealRegistry(t *testing.T) {
 		}
 		if m.HomeLocation != "gpu" || m.FallbackLocation != "cpu" {
 			t.Errorf("home/fallback = %s/%s, want gpu/cpu", m.HomeLocation, m.FallbackLocation)
-		}
-	})
-
-	t.Run("mistral-5-nano", func(t *testing.T) {
-		m, ok := byID["mistral-5-nano"]
-		if !ok {
-			t.Fatal("missing mistral-5-nano entry")
-		}
-		if m.Enabled {
-			t.Error("mistral-5-nano must stay disabled until the Strata 0.2.35+ bench runs (docs/benchmarks/mistral-5-nano-24gb-eval.md)")
-		}
-		if m.Location != "local" || m.Engine != "openai-compatible" {
-			t.Errorf("location/engine = %s/%s, want local/openai-compatible: it runs on its own Strata container", m.Location, m.Engine)
-		}
-		// Not the brain's port and not the iGPU helper's: a second engine
-		// needs its own, and two engines cannot share the 4090.
-		if m.Endpoint != "http://localhost:11437/v1" {
-			t.Errorf("endpoint = %s, want the 11437 second-engine port", m.Endpoint)
-		}
-		if m.Arch != "moe" {
-			t.Errorf("arch = %q, want moe (95.2B total / 6.7B active)", m.Arch)
-		}
-		if m.CostPerMTok != 0 {
-			t.Errorf("cost_per_mtok = %v, want 0 for a local model", m.CostPerMTok)
 		}
 	})
 
@@ -412,12 +396,12 @@ func TestByRoleRealRegistry(t *testing.T) {
 		want []string
 	}{
 		// qwen3.8-flash-next and glm5.3-flash are planners but disabled,
-		// so they must not appear. qwen4-35b-a3b is the local planner
-		// (the default since 2026-12-13) and comes first in file order.
+		// so they must not appear. qwen4-35b-a3b is an alias of the brain.
+		// mistral-5-nano is the local planner (the brain since 2026-12-22) and comes first in file order.
 		// claude-fable-5-1 is an enabled planner (opt-in cloud planner,
 		// chat-1794348211-f033) and the default split executor.
-		{"planner", []string{"qwen4-35b-a3b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
-		{"executor", []string{"qwen4-35b-a3b", "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
+		{"planner", []string{"mistral-5-nano", "qwen4-35b-a3b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
+		{"executor", []string{"mistral-5-nano", "qwen4-35b-a3b", "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
 		{"reviewer", []string{"claude-sonnet-5-5"}},
 	}
 	for _, tc := range cases {

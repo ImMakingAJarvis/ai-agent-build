@@ -2,7 +2,7 @@
 // its cursor, and how wide it looks back.
 //
 // One cursor per user, because each bot in the hub has its own owner and
-// its own DM channel: replaying nathan's cursor for a member's bot would
+// its own DM channel: replaying the owner's cursor for a member's bot would
 // skip or resurrect the wrong messages.
 package main
 

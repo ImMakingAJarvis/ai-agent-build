@@ -106,8 +106,8 @@ acceptance checks and executors from the registry.
 - **D1 naming gap**: the engine does not serve the registry id →
   `handler.Run` fails with "engine … does not serve …" and never swaps;
   check 2 then reports the loaded set unchanged. Resident planners match
-  at a `-` boundary either way (`qwen4-35b-a3b` ↔
-  `qwen4-35b-a3b-ud-iq4_xs`).
+  at a `-` boundary either way, or by the registry entry's `served_name`
+  (`mistral-5-nano` ↔ `nemochonk-compact`).
 - **A swap happened anyway**: check 2 fails when the loaded-model set
   changes across the run. On the `openai-compatible` engine (Strata) the
   handler treats the planner as resident and must never unload it — a

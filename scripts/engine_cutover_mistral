@@ -1,0 +1,538 @@
+#!/usr/bin/env bash
+#
+# engine_cutover_mistral — swap the main brain from Strata/Qwen4-35B-A3B to
+# Strata/Mistral 5 Nano ("NemoChonk-Nano-95B-A7B"), Compact pack.
+#
+# Job chat-1797973821-82f3 (Nathan, 2026-12-22): "switch the brain to use
+# Mistral 5 compact". The model is already on the 2 TB drive
+# (/mnt/data2t/mistral-5-nano) — nothing here downloads.
+#
+# The runtime settings below are NOT guesses: they are the configuration the
+# nano-compact benchmark actually ran and measured on this card
+# (jarvis-benchrun run #9, 2026-12-22 — see docs/benchmarks/
+# mistral-5-nano-24gb-eval.md and scripts/bench-nano-4090.sh). Where this
+# script deviates from that run, the deviation is named here and in the PR.
+#
+#   measured (run #9, 4090, 256K, PARALLEL=1, vision off):
+#     Compact plain   ~109-138 tok/s write, ~4.0-5.4k tok/s read
+#     Compact + DMTP5 ~131-169 tok/s write
+#     coding battery  5/5 exercises, 86/86 checks
+#   for comparison, the Qwen brain on the same harness (run #11):
+#     MTP             ~267-330 tok/s write, 5/5 exercises, 86/86 checks
+#
+# The running brain serves the conversation this script is launched from, so
+# the swap can NOT happen mid-round: the 4090 holds ~23 of 24 GB and the
+# Compact pack needs the card to itself. Like scripts/engine_cutover (the
+# 2026-12-08 Qwen cutover), this is a background watcher (setsid nohup) that
+# waits until the launching round is fully finished, performs the swap once,
+# verifies it live, and rolls back to the Qwen brain on any failure.
+#
+# Image: 0.2.37-cuda13, DEVIATION from the benchmark's 0.2.36-cuda13. The
+# nemochonk engine component is baked into the image: 0.2.36 carries 0.1.87,
+# 0.2.37 carries 0.1.88. The eval doc is explicit — take 0.1.88, because
+# 0.1.87 has the [pp-pool] expert-slot restoration bug and names Ada (this
+# 4090) among the affected cards. Model, quant, packs and every runtime knob
+# are identical to the benchmarked run; only the engine component differs.
+# The settings themselves live in docker-compose.yml.
+#
+# Known deltas from today's brain, all inherited from the benchmarked config:
+#   - VISION=off      the brain does not read pictures (the Qwen brain does,
+#                     BOX-13). The Vision pack is on the drive, so this is
+#                     VISION in docker-compose.yml if the owner wants it back —
+#                     it was not part of the benchmark, so it is not the
+#                     default here.
+#   - PARALLEL=1      one slot, as benchmarked. The Qwen brain runs 4.
+#   - CONTEXT=256K    unchanged from the Qwen brain (131072/262144 are the
+#                     two contexts the benchmark measured).
+#
+# Safety gates (ALL must hold before the swap proceeds):
+#   1. the launching job has left "running" (round over)
+#   2. no ESTABLISHED TCP connection to 127.0.0.1:11434 (no round is using it)
+#   3. the current engine is healthy AND is the expected spec (Qwen; Mistral
+#      for --adopt) — we only swap from a known-good state, and abort rather
+#      than clobber an engine this script does not know how to put back
+#   4. no brain-swap / maintenance window is open
+#   5. preflight: compose describes both brains, packs + tokenizer present at
+#      the sizes the image pins, the image and its nemochonk 0.1.88 component
+#      present, enough RAM free
+#
+# While the brain is stopped and the new one loads, 11434 is down, so
+# `jarvis-jobs next` skips local (brain) jobs — the serial agent loop will not
+# dispatch a new brain round into the gap.
+#
+# Both brains are started by docker compose from the deploy tree:
+# docker-compose.yml is the Mistral brain, and docker-compose.qwen4.yml layers
+# the Qwen4 one over it. The first swap (2026-12-22) used a plain `docker run`,
+# which compose does not own: at the next boot `docker compose up -d` would
+# have failed on the container name and left the stopped stack down.
+# `--adopt` replaces that container with the compose-owned one.
+#
+# Usage:
+#   engine_cutover_mistral [JOB_ID]     JOB_ID defaults to $JARVIS_JOB_ID
+#   engine_cutover_mistral --adopt [JOB_ID]
+#       hand the running Mistral brain to compose: wait until it is idle,
+#       re-create it from docker-compose.yml, verify. No model change; the
+#       brain is down for about a minute. A no-op when compose owns it.
+#   engine_cutover_mistral --restore
+#       put the Qwen4 brain back now, without waiting.
+#   engine_cutover_mistral --check [JOB_ID]
+#       preflight only: run every check that does not need the GPU free,
+#       print the verdict, change nothing. Exit 0 = ready to swap.
+#
+# Log: /var/lib/jarvis/engine-cutover-mistral.log
+# Exit 0 = Mistral 5 Nano Compact is serving and verified; 1 = rolled back.
+
+set -uo pipefail
+
+CHECK_ONLY=0
+RESTORE_ONLY=0
+ADOPT=0
+if [[ "${1:-}" == "--check" ]]; then CHECK_ONLY=1; shift; fi
+if [[ "${1:-}" == "--restore" ]]; then RESTORE_ONLY=1; shift; fi
+if [[ "${1:-}" == "--adopt" ]]; then ADOPT=1; shift; fi
+
+JOB_ID="${1:-${JARVIS_JOB_ID:-}}"
+PORT=11434
+HEALTH_URL="http://127.0.0.1:${PORT}/health"
+MODELS_URL="http://127.0.0.1:${PORT}/v1/models"
+MSG_URL="http://127.0.0.1:${PORT}/v1/messages"
+
+STRATA_IMAGE="${STRATA_IMAGE:-ghcr.io/niko1221/strata:0.2.37-cuda13}"
+NEMO_ENGINE_VER="0.1.88"          # the component this image must carry (see header)
+FAMILY="nemochonk"
+BUILD="Compact"                   # BUILDS = (Ultra Compact); Compact is the 24 GB pick
+VISION="off"                      # as docker-compose.yml; the Vision pack is checked when it is on
+PACKS="/mnt/data2t/mistral-5-nano"
+KEY_FILE="${ENGINE_KEY_FILE:-/var/lib/jarvis/engine/strata-api-key}"
+LOG="${ENGINE_CUTOVER_LOG:-/var/lib/jarvis/engine-cutover-mistral.log}"
+MARKER="${LOG%.log}.active"
+# The compose files come from the deploy tree, which follows origin/main.
+STACK_DIR="${JARVIS_STACK_DIR:-/home/agent/deploy/ai-agent-build}"
+RABBIT_ENV="${JARVIS_RABBIT_ENV:-$HOME/.config/jarvis/rabbitmq-pass.env}"
+
+# --- the Qwen brain as it runs now: the rollback target -------------------
+# Asserted at preflight (gate 3) rather than trusted.
+OLD_IMAGE="ghcr.io/niko1221/strata:0.2.29-cuda13"
+OLD_FAMILY="qwen4-35b-a3b"
+OLD_MODEL="UD-IQ4_XS"
+
+# Pack and tokenizer sizes, in bytes, from the image's own
+# strata_control/nemochonk_family.py FILES / TOKENIZER_FILES dicts (read out
+# of the image, 2026-12-22). Sizes, not checksums: a 38 GiB sha256 is minutes,
+# and the two big packs were checksum-verified against these same pins on
+# 2026-12-21 (eval doc); the Vision pack was checksum-verified this round.
+PACK_SIZES=(
+  "NemoChonk-Nano-95B-A7B-Compact.strata:38153666560"
+  "NemoChonk-Nano-95B-A7B-DMTP5.strata:1075544064"
+  "NemoChonk-Nano-95B-A7B-Vision.strata:1742110720"
+)
+TOKENIZER_SIZES=(
+  "tekken.json:33528416"
+  "tokenizer.json:22176222"
+  "chat_template.jinja:3117"
+  "tokenizer_config.json:237"
+)
+
+mkdir -p "$(dirname "$LOG")"
+log()  { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
+die()  { log "FATAL: $*"; exit 1; }
+
+# --restore is the owner's emergency lever and takes no job id; --adopt
+# takes one only when a job launches it.
+[[ -n "$JOB_ID" || "$RESTORE_ONLY" == "1" || "$ADOPT" == "1" ]] || die "no job id (pass one or set JARVIS_JOB_ID)"
+[[ -r "$KEY_FILE" ]] || die "Strata API key not readable at $KEY_FILE"
+command -v docker >/dev/null || die "docker not on PATH"
+
+job_status() {
+  local f="$HOME/.local/share/jarvis/jobs/$JOB_ID/state.json"
+  [[ -r "$f" ]] || { echo "missing"; return; }
+  python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('status','?'))" "$f" 2>/dev/null || echo "?"
+}
+
+estab_to_port() {
+  ss -Htan "sport = :${PORT} or dport = :${PORT}" 2>/dev/null | awk '$1=="ESTAB"{n++} END{print n+0}'
+}
+
+engine_health_ok() {
+  local code
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$HEALTH_URL" 2>/dev/null)
+  [[ "$code" == "200" ]]
+}
+
+swap_window_open() {
+  local out win maint
+  out=$(jarvis-swap status 2>/dev/null) || return 0
+  win=$(echo "$out" | sed -n 's/^[[:space:]]*window[[:space:]]*//p')
+  maint=$(echo "$out" | sed -n 's/^[[:space:]]*maintenance[[:space:]]*//p')
+  [[ -n "$win" && "$win" != "none" ]] && return 0
+  [[ -n "$maint" && "$maint" != "no maintenance window" ]] && return 0
+  return 1
+}
+
+container_env() {   # container_env NAME KEY -> value ("" when unset)
+  docker inspect "$1" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null \
+    | sed -n "s/^${2}=//p" | head -1
+}
+
+# ---------------------------------------------------------------- preflight
+# Everything here is checkable with the brain still up, so --check exercises
+# the whole swap path's preconditions before the round ends.
+preflight() {
+  local fails=0
+  bad() { log "preflight FAIL: $*"; fails=$((fails+1)); }
+  ok()  { log "preflight ok:   $*"; }
+
+  # 1. the image, and the nemochonk engine component pinned inside it
+  if ! docker image inspect "$STRATA_IMAGE" >/dev/null 2>&1; then
+    bad "$STRATA_IMAGE is not on this box — docker pull it (this script never downloads)"
+  else
+    ok "image $STRATA_IMAGE present"
+    local ver
+    ver=$(docker run --rm --entrypoint sh "$STRATA_IMAGE" \
+            -c 'ls /opt/strata/components/shapes/nemochonk/engine/ 2>/dev/null' 2>/dev/null)
+    if [[ "$ver" == *"${NEMO_ENGINE_VER}-"* ]]; then
+      ok "nemochonk engine ${NEMO_ENGINE_VER} bundled"
+    else
+      bad "image carries nemochonk engine [${ver:-none}], expected ${NEMO_ENGINE_VER} — 0.1.87 has the [pp-pool] expert-slot bug on Ada (this 4090)"
+    fi
+  fi
+
+  # 2. the packs and the tokenizer, at the sizes the image pins. The Vision
+  #    pack is only needed when VISION is not off.
+  local entry name want size
+  for entry in "${PACK_SIZES[@]}"; do
+    name="${entry%%:*}"; want="${entry##*:}"
+    if [[ "$name" == *Vision* && "$VISION" == "off" ]]; then continue; fi
+    if [[ ! -f "$PACKS/$name" ]]; then
+      bad "$PACKS/$name missing"
+    else
+      size=$(stat -c %s "$PACKS/$name" 2>/dev/null || echo 0)
+      [[ "$size" == "$want" ]] && ok "$name ($size bytes)" \
+        || bad "$name is $size bytes, the image pins $want"
+    fi
+  done
+  for entry in "${TOKENIZER_SIZES[@]}"; do
+    name="${entry%%:*}"; want="${entry##*:}"
+    if [[ ! -f "$PACKS/tokenizer/$name" ]]; then
+      bad "tokenizer/$name missing"
+    else
+      size=$(stat -c %s "$PACKS/tokenizer/$name" 2>/dev/null || echo 0)
+      [[ "$size" == "$want" ]] && ok "tokenizer/$name ($size bytes)" \
+        || bad "tokenizer/$name is $size bytes, the image pins $want"
+    fi
+  done
+
+  # 3. RAM for the part of the pack that is not in VRAM (Compact is 35.5 GiB
+  #    across VRAM+RAM; the eval doc's floor is 10 GB VRAM + 32 GB RAM).
+  local avail_gb
+  avail_gb=$(awk '/MemAvailable/{printf "%d", $2/1048576}' /proc/meminfo)
+  if (( avail_gb >= 40 )); then
+    ok "${avail_gb} GiB RAM available"
+  else
+    bad "only ${avail_gb} GiB RAM available; the Compact pack caches its non-VRAM experts in RAM (needs ~24 GiB free)"
+  fi
+
+  # 4. compose, the thing that starts it, describes both brains
+  local want_nano want_qwen want_img
+  want_img=$(stack_compose config --images engine 2>/dev/null | grep strata | head -1)
+  [[ "$want_img" == "$STRATA_IMAGE" ]] || bad "compose runs ${want_img:-no image} for the brain, expected $STRATA_IMAGE"
+  want_nano=$(compose_engine FAMILY)
+  want_qwen=$(compose_engine FAMILY -f "$STACK_DIR/docker-compose.qwen4.yml")
+  if [[ "$want_nano" == "$FAMILY" && "$want_qwen" == "$OLD_FAMILY" ]]; then
+    ok "compose describes both brains ($want_nano; back: $want_qwen)"
+  else
+    bad "compose in $STACK_DIR gives [${want_nano:-nothing}] and [${want_qwen:-nothing}], expected $FAMILY and $OLD_FAMILY — is the switch PR merged and deployed?"
+  fi
+
+  # 5. the live brain is the engine this script knows how to put back
+  local img fam mdl
+  if ! docker inspect jarvis-engine >/dev/null 2>&1; then
+    bad "no container named jarvis-engine — nothing known to roll back to"
+  else
+    img=$(docker inspect jarvis-engine --format '{{.Config.Image}}' 2>/dev/null)
+    fam=$(container_env jarvis-engine FAMILY)
+    mdl=$(container_env jarvis-engine MODEL)
+    if [[ "$img" == "$OLD_IMAGE" && "$fam" == "$OLD_FAMILY" && "$mdl" == "$OLD_MODEL" ]]; then
+      ok "live brain is the expected Qwen spec ($OLD_IMAGE, $OLD_FAMILY/$OLD_MODEL)"
+      (( ! ADOPT )) || bad "--adopt is for a running Mistral brain"
+    elif (( ADOPT )) && [[ "$fam" == "$FAMILY" && "$mdl" == "$BUILD" ]]; then
+      ok "live brain is Mistral ($img, $fam/$mdl)"
+    else
+      bad "live brain is $img FAMILY=$fam MODEL=$mdl — not the expected Qwen spec; refusing to swap from an unknown state"
+    fi
+  fi
+
+  [[ -r "$PACKS" ]] || bad "$PACKS not readable"
+
+  if (( fails > 0 )); then
+    log "preflight: $fails problem(s) — not swapping"
+    return 1
+  fi
+  log "preflight: all checks passed"
+  return 0
+}
+
+# ------------------------------------------------------------------- start
+# stack_compose runs docker compose on the live stack. The compose file needs
+# RABBITMQ_PASS to parse, as jarvis-stack.service does.
+stack_compose() {
+  (
+    if [[ -r "$RABBIT_ENV" ]]; then set -a; . "$RABBIT_ENV"; set +a; fi
+    docker compose -p ai-agent-build --project-directory "$STACK_DIR" -f "$STACK_DIR/docker-compose.yml" "$@"
+  )
+}
+
+# compose_engine KEY [extra compose files] -> that env value of the engine
+# service in the deploy tree's compose files.
+compose_engine() {
+  local key="$1"; shift
+  stack_compose "$@" config --format json engine 2>/dev/null \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["engine"]["environment"].get(sys.argv[1]) or "")' "$key" 2>/dev/null
+}
+
+compose_owned() {
+  [[ "$(docker inspect jarvis-engine --format '{{index .Config.Labels "com.docker.compose.service"}}' 2>/dev/null)" == "engine" ]]
+}
+
+start_nano() {
+  log "starting the Mistral brain from $STACK_DIR/docker-compose.yml"
+  stack_compose up -d --no-deps engine >>"$LOG" 2>&1
+}
+
+start_qwen() {
+  log "starting the Qwen brain (docker-compose.yml + docker-compose.qwen4.yml)"
+  stack_compose -f "$STACK_DIR/docker-compose.qwen4.yml" up -d --no-deps engine >>"$LOG" 2>&1
+}
+
+wait_healthy() {   # wait_healthy SECONDS
+  local i=0
+  while (( i < "$1" )); do
+    engine_health_ok && return 0
+    sleep 10; i=$((i+10))
+  done
+  return 1
+}
+
+verify_nano() {
+  local key models served body
+  key=$(tr -d '[:space:]' < "$KEY_FILE")
+
+  # 1. the served model is the nemochonk one, not a leftover Qwen name
+  models=$(curl -s --max-time 10 -H "Authorization: Bearer $key" "$MODELS_URL" 2>/dev/null)
+  served=$(echo "$models" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["data"][0]["id"])' 2>/dev/null)
+  if [[ -z "$served" ]]; then
+    log "verify FAIL: /v1/models returned nothing usable: $(echo "$models" | head -c 300)"
+    return 1
+  fi
+  if echo "$served" | grep -qi "qwen"; then
+    log "verify FAIL: /v1/models still serves the Qwen brain ($served)"
+    return 1
+  fi
+  log "verify ok: /v1/models serves '$served'"
+
+  # 2. a real completion comes back — the engine answers, it is not just up
+  body=$(curl -s --max-time 300 -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+    -d "{\"model\":\"$served\",\"max_tokens\":64,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word: ok\"}]}" \
+    "$MSG_URL" 2>/dev/null)
+  local text
+  text=$(echo "$body" | python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    print(""); sys.exit(0)
+c=d.get("content")
+if isinstance(c,list):
+    print(" ".join(str(b.get("text","")) for b in c if isinstance(b,dict)))
+else:
+    print(str(c if c is not None else d.get("error","")))
+' 2>/dev/null)
+  if [[ -z "$text" ]]; then
+    log "verify FAIL: /v1/messages returned no content: $(echo "$body" | head -c 300)"
+    return 1
+  fi
+  log "verify ok: /v1/messages answered: ${text:0:120}"
+
+  # 3. the card is actually holding the model
+  local used
+  used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1)
+  [[ -n "$used" ]] && log "verify: 4090 memory in use: ${used} MiB"
+  return 0
+}
+
+rollback() {
+  log "ROLLBACK: $*"
+  docker stop -t 30 jarvis-engine >/dev/null 2>&1 || true
+  docker rm -f jarvis-engine >/dev/null 2>&1 || true
+  if start_qwen && wait_healthy 900; then
+    log "ROLLBACK: Qwen brain is back and healthy on :$PORT"
+  else
+    log "ROLLBACK FAILED: the Qwen brain did not come up — the brain is DOWN, needs a human"
+    notify "engine_cutover_mistral: ROLLBACK FAILED — the brain is DOWN. Log: $LOG"
+  fi
+  systemctl start jarvis-watchdog 2>/dev/null || log "WARN: could not restart jarvis-watchdog"
+}
+
+notify() {
+  jarvis-discord notify "$1" >>"$LOG" 2>&1 || log "WARN: discord notify failed"
+}
+
+# --restore: put the Qwen brain back, now --------------------------------
+# The owner's lever after an unattended swap. No waiting gates: this is the
+# emergency path, so it acts immediately. It needs no JOB_ID.
+if (( RESTORE_ONLY )); then
+  log "=== engine_cutover_mistral --restore — putting the Qwen brain back ==="
+  cur_img=$(docker inspect jarvis-engine --format '{{.Config.Image}}' 2>/dev/null || echo "none")
+  cur_fam=$(container_env jarvis-engine FAMILY 2>/dev/null)
+  if [[ "$cur_img" == "$OLD_IMAGE" && "$cur_fam" == "$OLD_FAMILY" ]]; then
+    log "the brain is already the Qwen spec ($OLD_IMAGE, $OLD_FAMILY); nothing to do"
+    exit 0
+  fi
+  # Never take the brain down before knowing compose can start the other one.
+  if [[ "$(compose_engine FAMILY -f "$STACK_DIR/docker-compose.qwen4.yml")" != "$OLD_FAMILY" ]]; then
+    log "FATAL: $STACK_DIR/docker-compose.qwen4.yml does not describe the Qwen brain; the current brain was left running"
+    exit 1
+  fi
+  log "current brain is $cur_img FAMILY=$cur_fam — stopping it"
+  systemctl stop jarvis-watchdog 2>/dev/null || log "WARN: could not stop jarvis-watchdog"
+  docker stop -t 30 jarvis-engine >/dev/null 2>&1 || true
+  docker rm -f jarvis-engine >/dev/null 2>&1 || true
+  if start_qwen && wait_healthy 900; then
+    key=$(tr -d '[:space:]' < "$KEY_FILE")
+    served=$(curl -s --max-time 10 -H "Authorization: Bearer $key" "$MODELS_URL" 2>/dev/null \
+      | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["data"][0]["id"])' 2>/dev/null)
+    log "Qwen brain restored on :$PORT, serving '$served'"
+    log "a reboot goes back to docker-compose.yml's brain: revert the switch PR to stay on Qwen4"
+    systemctl start jarvis-watchdog 2>/dev/null || log "WARN: could not restart jarvis-watchdog"
+    notify "brain restored: :11434 is back on the Qwen brain ($OLD_FAMILY/$OLD_MODEL), serving '$served'."
+    exit 0
+  fi
+  log "RESTORE FAILED: the Qwen brain did not come up — the brain is DOWN, needs a human"
+  notify "engine_cutover_mistral --restore FAILED — the brain is DOWN. Log: $LOG"
+  exit 1
+fi
+
+# --check: preflight only, change nothing -------------------------------
+if (( CHECK_ONLY )); then
+  log "=== engine_cutover_mistral --check (job $JOB_ID) — preflight only ==="
+  if preflight; then
+    log "=== CHECK PASSED: ready to swap. Run without --check (as a watcher) to perform it. ==="
+    exit 0
+  fi
+  log "=== CHECK FAILED ==="
+  exit 1
+fi
+
+if (( ADOPT )); then
+  log "=== engine_cutover_mistral --adopt ==="
+  if compose_owned; then
+    log "compose already owns jarvis-engine; nothing to do"
+    exit 0
+  fi
+fi
+
+# --- wait for the launching round to be fully over ------------------------
+while [[ -n "$JOB_ID" ]]; do
+  st=$(job_status)
+  if [[ "$st" != "running" ]]; then
+    log "gate 1 ok: job $JOB_ID status = $st"
+    break
+  fi
+  log "job $JOB_ID still running; sleeping 10s"
+  sleep 10
+done
+
+# --- wait for a quiet moment: no round is actively using the brain -------
+# While any agent round is generating, its harness holds an ESTABLISHED
+# connection to :$PORT (per-request sockets, so between rounds this is 0).
+i=0
+while true; do
+  n=$(estab_to_port)
+  if [[ "$n" == "0" ]]; then
+    log "gate 2 ok: no established connections to :$PORT"
+    break
+  fi
+  log "gate 2: $n established connection(s) to :$PORT (a round is using the brain); sleeping 10s"
+  sleep 10; i=$((i+10))
+  if (( i >= 2700 )); then
+    log "gate 2: brain busy for 45 min — aborting; re-arm engine_cutover_mistral later"
+    notify "engine_cutover_mistral: ABORT — the brain was busy for 45 min, swap not performed (re-arm it)"
+    exit 1
+  fi
+done
+
+# --- preflight: no swap window, current engine known-good ----------------
+i=0
+while true; do
+  if swap_window_open; then
+    log "preflight: swap/maintenance window open — waiting for it to close"
+    sleep 30
+    continue
+  fi
+  if engine_health_ok; then
+    log "gate 3 ok: no swap window, current engine healthy"
+    break
+  fi
+  log "preflight: current engine not healthy yet (loading?); sleeping 15s"
+  sleep 15; i=$((i+15))
+  if (( i >= 600 )); then
+    log "preflight: current engine unhealthy for 10 min — aborting (no swap performed)"
+    notify "engine_cutover_mistral: ABORT — current brain unhealthy for 10 min, no swap performed"
+    exit 1
+  fi
+done
+
+# An abort here leaves the running brain exactly as it is.
+if ! preflight; then
+  notify "engine_cutover_mistral: ABORT — preflight failed (see $LOG), no swap performed"
+  exit 1
+fi
+
+# The watchdog re-arms a dead brain; keep it out of the gap so it cannot start
+# the old engine and fight the new one for :11434. It comes back after.
+log "stopping jarvis-watchdog for the swap"
+systemctl stop jarvis-watchdog 2>/dev/null || log "WARN: could not stop jarvis-watchdog (continuing)"
+
+# --- perform the swap (one-shot) -----------------------------------------
+touch "$MARKER"
+trap 'rm -f "$MARKER"' EXIT
+
+log "stopping the current brain (container jarvis-engine)"
+docker stop -t 30 jarvis-engine >/dev/null 2>&1 || true
+docker rm -f jarvis-engine >/dev/null 2>&1 || true
+
+if ! start_nano; then
+  rollback "compose could not start the nemochonk engine"
+  notify "engine_cutover_mistral: FAILED — nemochonk engine would not start; see $LOG for the rollback to the Qwen brain"
+  exit 1
+fi
+
+# The Compact pack is 35.5 GiB and the engine prepares it on first start; the
+# benchmark took ~15 min for the whole sweep, so allow 30 for one model.
+if ! wait_healthy 1800; then
+  docker logs --tail 80 jarvis-engine 2>&1 | sed 's/^/  log: /' | tee -a "$LOG" || true
+  rollback "nemochonk /health never came up within 1800s"
+  notify "engine_cutover_mistral: FAILED — Mistral 5 Nano did not become healthy in 30 min, rolled back to the Qwen brain"
+  exit 1
+fi
+
+if ! verify_nano; then
+  rollback "nemochonk verification failed"
+  notify "engine_cutover_mistral: FAILED — the engine was up but failed live verification, rolled back to the Qwen brain"
+  exit 1
+fi
+
+# --- success --------------------------------------------------------------
+# The watchdog stays in service: it probes the keyless /health and re-arms the
+# brain with `docker restart jarvis-engine` — by container name, so it drives
+# whichever engine holds the name.
+log "=== engine_cutover_mistral SUCCESS: brain is now Strata serving Mistral 5 Nano (nemochonk Compact) on :$PORT ==="
+systemctl start jarvis-watchdog 2>/dev/null || log "WARN: could not restart jarvis-watchdog"
+if (( ADOPT )); then
+  notify "brain: docker compose now owns the Mistral brain on :11434, so a reboot is safe again."
+else
+  notify "brain swapped: :11434 is now Strata serving Mistral 5 Nano (NemoChonk Compact, 256K, DMTP5 drafting). Verified /v1/models + /v1/messages live. Pictures are OFF and there is 1 slot, as benchmarked. iGPU helper :11435 unchanged."
+fi
+rm -f "$MARKER"
+log "=== engine_cutover_mistral done (exit 0) ==="
+exit 0

@@ -120,7 +120,7 @@ func TestSettingsPutSavesAndReturns(t *testing.T) {
 		CloudTags:       []string{"benchmark"},
 		PlannerEffort:   "low",
 		// Omitted from the body: the error-queue keys keep their defaults.
-		ErrorFixer:        "qwen4-35b-a3b",
+		ErrorFixer:        "mistral-5-nano",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 		GPUPriority:       settings.Default().GPUPriority,
@@ -274,11 +274,11 @@ func TestSettingsPageRendersErrorsSection(t *testing.T) {
 	if !strings.Contains(body, `value="exec-only"`) {
 		t.Errorf("fixer dropdown missing the executor model exec-only")
 	}
-	// qwen4-35b-a3b (the local brain, the ladder's bottom rung) is the
+	// mistral-5-nano (the local brain, the ladder's bottom rung) is the
 	// default fixer; withCurrent appends it (it is not in the tiny test
 	// registry) so the selected value round-trips.
-	if !strings.Contains(body, `qwen4-35b-a3b`) {
-		t.Errorf("fixer dropdown missing the current default qwen4-35b-a3b")
+	if !strings.Contains(body, `mistral-5-nano`) {
+		t.Errorf("fixer dropdown missing the current default mistral-5-nano")
 	}
 	// off-model is disabled and must not be offered as a fixer.
 	if strings.Contains(body, `value="off-model"`) {

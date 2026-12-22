@@ -79,7 +79,7 @@ func TestLoadMissingFileReturnsDefault(t *testing.T) {
 	if !reflect.DeepEqual(s, want) {
 		t.Fatalf("Load = %+v, want Default %+v", s, want)
 	}
-	if s.DefaultExecutor != "qwen4-35b-a3b" || s.CloudExecutor != "claude-sonnet-5-5" ||
+	if s.DefaultExecutor != "mistral-5-nano" || s.CloudExecutor != "claude-sonnet-5-5" ||
 		s.PlannerEffort != "high" || len(s.CloudTags) != 3 {
 		t.Fatalf("Default() = %+v", s)
 	}
@@ -148,7 +148,7 @@ func TestValidateAcceptsDefaultAgainstMatchingRegistry(t *testing.T) {
 	// so the check is about the mechanics, not the live models.yaml.
 	reg := &registry.File{Models: []registry.Model{
 		{ID: "claude-opus-5-5", Enabled: true, Roles: []string{"planner"}},
-		{ID: "qwen4-35b-a3b", Enabled: true, Roles: []string{"executor", "planner"}},
+		{ID: "mistral-5-nano", Enabled: true, Roles: []string{"executor", "planner"}},
 		{ID: "claude-sonnet-5-5", Enabled: true, Roles: []string{"planner", "executor"}},
 	}}
 	if err := Default().Validate(reg); err != nil {
@@ -244,7 +244,7 @@ func errqBase() Settings {
 
 func TestErrorQueueDefaultsAndRange(t *testing.T) {
 	d := Default()
-	if d.ErrorFixer != "qwen4-35b-a3b" || d.ErrorWaitMinutes != 120 || !d.ErrorQueueEnabled {
+	if d.ErrorFixer != "mistral-5-nano" || d.ErrorWaitMinutes != 120 || !d.ErrorQueueEnabled {
 		t.Fatalf("defaults: %+v", d)
 	}
 	reg := testReg(t)
@@ -412,7 +412,7 @@ func TestGPUPriorityDefaultAndValidation(t *testing.T) {
 	}
 	reg := &registry.File{Models: []registry.Model{
 		{ID: "claude-opus-5-5", Enabled: true, Roles: []string{"planner"}},
-		{ID: "qwen4-35b-a3b", Enabled: true, Roles: []string{"executor", "planner"}},
+		{ID: "mistral-5-nano", Enabled: true, Roles: []string{"executor", "planner"}},
 		{ID: "claude-sonnet-5-5", Enabled: true, Roles: []string{"executor"}},
 	}}
 	if err := d.Validate(reg); err != nil {
@@ -478,7 +478,7 @@ func TestValidateInfraRabbitHostOptional(t *testing.T) {
 // so the dashboard PUT /api/settings refuses to save it.
 func TestValidateCarriesInfra(t *testing.T) {
 	reg := &registry.File{Models: []registry.Model{
-		{ID: "qwen4-35b-a3b", Enabled: true, Roles: []string{"executor", "planner"}},
+		{ID: "mistral-5-nano", Enabled: true, Roles: []string{"executor", "planner"}},
 	}}
 	s := Default()
 	s.Infra.Postgres.Port = 0

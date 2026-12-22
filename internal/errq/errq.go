@@ -145,7 +145,7 @@ const BlockedMarker = "BLOCKED:"
 func FixerDriver(fixer string) string {
 	f := strings.ToLower(strings.TrimSpace(fixer))
 	switch {
-	case f == "", f == "local", strings.Contains(f, "qwen"), strings.Contains(f, "glm"),
+	case f == "", f == "local", strings.Contains(f, "mistral"), strings.Contains(f, "qwen"), strings.Contains(f, "glm"),
 		strings.Contains(f, "brain"):
 		return "local"
 	case strings.Contains(f, "haiku"):
