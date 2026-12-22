@@ -393,10 +393,18 @@ services:
   # Stock Jellyfin — the Reel plan's day-1 baseline (docs/reel/jellyfin-baseline.md).
   # Runs on this box, not the Synology, so transcoding can use the 4090's NVENC.
   # Media is bind-mounted read-only: the demo library in /var/lib/jarvis/jellyfin/demo
-  # until the NAS share (jarvissdrive) is mounted at /mnt/jarvis — then swap the
-  # second mount to /mnt/jarvis/<media> and restart the container (docs, below).
+  # stays the in-use library until real media lands on the NAS. Do NOT point this
+  # at /mnt/jarvis: that mount is //111.1.2.222/JarvissFolder (backups + setup,
+  # spec specs/nas.md) and carries no media, and it is an *automount* with
+  # TimeoutIdleSec=600 + soft — a container bind of an automounted path goes
+  # stale/empty after 10 idle minutes. The NAS media share is the separate
+  # "Plex" share, reachable but empty as of 2026-12-21; when it has content,
+  # add a dedicated persistent ro mount of its own (not the backups automount)
+  # and restart the container. Details + the exact blocker:
+  # docs/reel/jellyfin-baseline.md → Libraries.
   # Config: /var/lib/jarvis/jellyfin/config on the host; admin credentials live in
-  # /home/agent/.config/jarvis/jellyfin.env (chmod 600, never in the repo).
+  # /home/agent/.config/jarvis/jellyfin.env (chmod 600, never in the repo) —
+  # note those creds stopped authenticating on 2026-12-21 (admin API 401).
   jellyfin:
     image: jellyfin/jellyfin:12.4
     container_name: jarvis-jellyfin
