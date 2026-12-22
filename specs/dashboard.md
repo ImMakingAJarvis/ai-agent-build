@@ -1237,7 +1237,24 @@ binary on a spare port with the switch on and a fake Discord (the
 `GET /waiting` (linked from the nav) shows how many local worker places
 are in use, then every job that is not moving: working jobs that hold a
 place, loop claims nobody is working, waiting jobs with what they wait
-for, and parked or blocked jobs. `POST /api/waiting/resolve`
+for, and parked or blocked jobs.
+
+Each waiting row's reason (`waitReason`, `internal/dashboard/waiting.go`)
+says four things: the correlation ids it waits for and their job statuses,
+the runtime's own `wait_reason` in words (`operation`, `approval`, `model`,
+`child`, `user`; an unrecognised value passes through), the yielding round's
+note, and **whether the wait ends on its own** — `due back in <d>` while the
+`wait_until` deadline is ahead, `deadline passed <d> ago and it has not been
+woken` once it is behind (the switchboard's timeout pass is overdue or not
+running; the same condition `Store.StalledWaiting` reports to the picker),
+or `no deadline: it will not time out on its own`. That last case is real:
+`Store.Yield` always sets a future deadline (invariant 2) but a loopd park
+carries none, and the switchboard skips deadline-less waits by design —
+`review-bd2eea97` waited nine hours on an operation with no recorded reason
+before this line existed. Durations use the page's own buckets (minutes,
+hours+minutes, days), never a wall time.
+
+`POST /api/waiting/resolve`
 `{action: requeue|park|cancel, jobs: [{id, from}]}` acts on them —
 owner only, JSON body only; a job whose status changed since the page
 loaded is refused (409) and the rest still apply.
