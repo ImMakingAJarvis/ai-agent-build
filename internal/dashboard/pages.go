@@ -175,11 +175,12 @@ func agentLess(a, b agentjob.Job) bool {
 // options are the enabled registry models with each field's role, read
 // per request; Current is the saved document the form preselects.
 type settingsPageData struct {
-	Planners    []modelOption // enabled registry models, planner role
-	Executors   []modelOption // enabled registry models, executor role
-	Clouds      []modelOption // enabled cloud models, executor role
-	Fixers      []modelOption // error fixers (eq-2): executor models + cloud models
-	Efforts     []string      // settings.Efforts, in order
+	Planners    []modelOption     // enabled registry models, planner role
+	Executors   []modelOption     // enabled registry models, executor role
+	Clouds      []modelOption     // enabled cloud models, executor role
+	Fixers      []modelOption     // error fixers (eq-2): executor models + cloud models
+	Efforts     []string          // settings.Efforts, in order
+	Downloaded  []downloadedModel // model files on the drives, newest first
 	Current     settings.Settings
 	TagsText    string            // Current.CloudTags joined with ", " for the text box
 	RegistryErr string            // non-empty when the registry could not be read
@@ -237,7 +238,6 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		data.LoadErr = err.Error()
 		st = settings.Default()
 	}
-	data.Current = st
 	data.TagsText = strings.Join(st.CloudTags, ", ")
 
 	// pgq-3: the shared endpoints, and the services that must be restarted
@@ -257,11 +257,15 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		data.RegistryErr = err.Error()
 	} else {
+		st = canonicalModels(reg, st)
 		data.Planners = roleOptions(reg, "planner", st.DefaultPlanner)
 		data.Executors = roleOptions(reg, "executor", st.DefaultExecutor)
 		data.Clouds = cloudExecutorOptions(reg, st.CloudExecutor)
 		data.Fixers = fixerOptions(reg, st.ErrorFixer)
 	}
+
+	data.Current = st
+	data.Downloaded = downloadedModels(loadModelLibrary(modelFetchDir()).Models)
 
 	// plg-7: the Plugins section. The manifests come from the plugin host
 	// (the one declaration source — a new plugin needs no dashboard
@@ -290,6 +294,9 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 				}
 				opts := make([]modelOption, 0, len(models))
 				for _, m := range models {
+					if m.AliasOf != "" {
+						continue
+					}
 					opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
 				}
 				modelRoles[role] = opts
@@ -379,6 +386,9 @@ func roleOptions(reg *registry.File, role, current string) []modelOption {
 	}
 	opts := make([]modelOption, 0, len(models)+1)
 	for _, m := range models {
+		if m.AliasOf != "" {
+			continue
+		}
 		opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
 	}
 	return withCurrent(opts, reg, current)
@@ -394,7 +404,7 @@ func cloudExecutorOptions(reg *registry.File, current string) []modelOption {
 	}
 	var opts []modelOption
 	for _, m := range models {
-		if m.Location == "cloud" {
+		if m.Location == "cloud" && m.AliasOf == "" {
 			opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
 		}
 	}
@@ -415,13 +425,27 @@ func fixerOptions(reg *registry.File, current string) []modelOption {
 		seen[o.Value] = true
 	}
 	for _, m := range reg.Models {
-		if !m.Enabled || m.Location != "cloud" || seen[m.ID] {
+		if !m.Enabled || m.AliasOf != "" || m.Location != "cloud" || seen[m.ID] {
 			continue
 		}
 		seen[m.ID] = true
 		opts = append(opts, modelOption{Value: m.ID, Label: modelLabel(m)})
 	}
+	if current == "local" { // a driver name, not a registry id (errq.FixerDriver)
+		return append(opts, modelOption{Value: current, Label: "Local brain, whichever model it runs (local)"})
+	}
 	return withCurrent(opts, reg, current)
+}
+
+// canonicalModels replaces old model names in the saved settings with the
+// model they stand for (alias_of), so the form selects what really runs and
+// the next save stores it.
+func canonicalModels(reg *registry.File, st settings.Settings) settings.Settings {
+	st.DefaultPlanner = reg.Canonical(st.DefaultPlanner)
+	st.DefaultExecutor = reg.Canonical(st.DefaultExecutor)
+	st.CloudExecutor = reg.Canonical(st.CloudExecutor)
+	st.ErrorFixer = reg.Canonical(st.ErrorFixer)
+	return st
 }
 
 // withCurrent appends current to opts when no option carries it, so a

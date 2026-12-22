@@ -650,3 +650,23 @@ func TestLoadNoDevicesUnchanged(t *testing.T) {
 		t.Fatal("DeviceByID found a device in a file with no devices section")
 	}
 }
+
+func TestAliasOf(t *testing.T) {
+	f, err := Load("../../config/models.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"qwen4-35b-a3b": "mistral-5-nano", "mistral-5-nano": "mistral-5-nano", "nope": "nope"} {
+		if got := f.Canonical(id); got != want {
+			t.Errorf("Canonical(%q) = %q, want %q", id, got, want)
+		}
+	}
+	for i := range f.Models {
+		if f.Models[i].AliasOf != "" {
+			f.Models[i].AliasOf = "nope"
+		}
+	}
+	if f.Validate() == nil {
+		t.Error("an alias of an unknown model passed validation")
+	}
+}

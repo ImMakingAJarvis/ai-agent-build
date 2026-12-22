@@ -69,6 +69,11 @@ The `/settings` cards are declared data, not hand-written HTML:
 a core feature's `settings.json` keys, or a widget card for a value that
 lives behind another API), and the dashboard renders and saves them from
 that declaration. `docs/settings-sections.md` is how a feature adds one.
+Model dropdowns offer the enabled registry models. An entry with `alias_of`
+is an old name: it is not offered, and a saved setting that uses it shows as
+its target. The plan-flow card also lists the language-model files that
+jarvis-modelfetch found (`library.json`), so a finished download appears on
+the next page load; it becomes selectable once `config/models.yaml` has it.
 
 ## Interfaces
 

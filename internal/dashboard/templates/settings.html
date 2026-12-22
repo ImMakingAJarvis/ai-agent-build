@@ -230,6 +230,16 @@
              placeholder="benchmark, self-test, timing">
       <span class="hint">Comma-separated task tags that force the cloud executor.</span>
 
+      {{if .Downloaded}}
+      <label>Downloaded models</label>
+      <details id="downloaded-models">
+        <summary>{{len .Downloaded}} on this computer, newest first</summary>
+        <ul>{{range .Downloaded}}<li title="{{.Path}}">{{.Name}} ({{.Size}})</li>{{end}}</ul>
+      </details>
+      <span class="hint">A new download shows up here by itself. It can be picked above once
+      it is set up to run (an entry in config/models.yaml).</span>
+      {{end}}
+
       <label for="f-effort">Planner effort</label>
       <select id="f-effort" name="planner_effort">
         {{range .Efforts}}<option value="{{.}}"{{if eq $.Current.PlannerEffort .}} selected{{end}}>{{.}}</option>{{end}}

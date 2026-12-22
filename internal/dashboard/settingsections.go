@@ -25,8 +25,8 @@ type sectionResponse struct {
 
 // sectionsResponse is the top-level shape returned by GET /api/settings/sections.
 type sectionsResponse struct {
-	Groups   []string            `json:"groups"`
-	Sections []sectionResponse   `json:"sections"`
+	Groups   []string                       `json:"groups"`
+	Sections []sectionResponse              `json:"sections"`
 	Options  map[string][]map[string]string `json:"options"`
 }
 
@@ -57,6 +57,9 @@ func (s *Server) handleSettingsSectionsGet(w http.ResponseWriter, r *http.Reques
 
 	// Build the sections list with their current values.
 	sections := make([]sectionResponse, 0, len(allSections))
+	if reg != nil {
+		st = canonicalModels(reg, st)
+	}
 	for _, sec := range allSections {
 		// Get the section's values from the stored settings.
 		values, err := settingsui.Values(sec, st)
