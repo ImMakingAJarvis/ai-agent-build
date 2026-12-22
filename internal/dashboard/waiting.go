@@ -169,6 +169,16 @@ func parkReason(j agentjob.Job) string {
 	return "parked"
 }
 
+// askedAgo labels an open question with how long it has been waiting for the
+// owner. It is a duration, never a wall time, so no viewer's timezone can
+// misread it; the page refreshes every 30s, so it does not go stale.
+func askedAgo(stamp string) string {
+	if s := age(time.Now(), stamp); s != "" {
+		return s + " ago"
+	}
+	return "just now"
+}
+
 // age renders how long ago the first parsable stamp was ("" when none).
 func age(now time.Time, stamps ...string) string {
 	for _, v := range stamps {
