@@ -11,7 +11,9 @@
 #   3. a round that never finishes returns 1 at the deadline (bounded),
 #   4. an igpu round does NOT block the wait (it does not use the brain),
 #   5. an unreadable driver counts as local — when in doubt, the wait
-#      blocks (same rule as the round guard).
+#      blocks (same rule as the round guard),
+#   6. the count is the number of ids, not the number of lines (the ids
+#      arrive on one line; a line count always said 1).
 # SWAP_WAIT_POLL=1 keeps the polls at one second.
 set -u
 
@@ -100,6 +102,29 @@ printf 'jobD\n' > "$WORK/running"
 wait_for_quiet 2; rc=$?
 [[ "$rc" -eq 1 ]] && ok "an unreadable driver counts as local (blocks)" \
   || bad "an unreadable driver did not block (rc=$rc)"
+
+# 6. The count is the number of ids, not the number of lines. The wait
+#    logs "N local round(s) in flight (…)": count_local_rounds returns the
+#    ids space-separated on ONE line, so a line count always said 1 and the
+#    guard's "≥2 rounds" branch was unreachable (live log 2026-12-22:
+#    "1 local round(s) in flight (a b c)" with three rounds up).
+: > "$WORK/running"
+printf 'jobE\njobF\njobG\n' > "$WORK/running"
+echo local > "$WORK/drivers/jobE"; echo local > "$WORK/drivers/jobF"; echo local > "$WORK/drivers/jobG"
+[[ "$(count_ids "$(count_local_rounds)")" -eq 3 ]] \
+  && ok "count_ids counts every id on the one line" \
+  || bad "count_ids said $(count_ids "$(count_local_rounds)") for three local rounds"
+[[ "$(count_ids "")" -eq 0 ]] && ok "count_ids of an empty list is 0" \
+  || bad "count_ids of an empty list said $(count_ids "")"
+# The wait still blocks (decision unchanged) and the deadline message now
+# names the true count.
+: > "$LOG"
+wait_for_quiet 2; rc=$?
+[[ "$rc" -eq 1 ]] && ok "three local rounds still block the wait" \
+  || bad "three local rounds did not block (rc=$rc)"
+grep -q "3 local round(s) still in flight" "$LOG" \
+  && ok "the deadline message reports the real count" \
+  || bad "the deadline message did not report 3: $(grep 'still in flight' "$LOG" | tail -1)"
 
 echo
 echo "wait_for_quiet: $pass passed, $fail failed"
