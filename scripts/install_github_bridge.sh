@@ -37,16 +37,11 @@ if [ ! -f "$SECRET_FILE" ]; then
     echo "Secret written to $SECRET_FILE"
 fi
 echo
-echo "You need to register this webhook on GitHub (manual — the app token"
-echo "gets 403 on the hooks API, so only a human with repo admin can do it):"
-echo "  1. Go to https://github.com/ImMakingAJarvis/ai-agent-build/settings/hooks"
-echo "  2. Click 'Add webhook'"
-echo "  3. Payload URL: http://111.1.2.27:8103/webhook/github"
-echo "  4. Content type: application/json"
-echo "  5. Secret: the value of $SECRET_FILE (cat it yourself; not printed here)"
-echo "  6. Events: Pull requests"
-echo "  7. Click 'Add webhook', then 'Edit' -> recent deliveries to confirm"
-echo "     GitHub reaches the payload URL."
+echo "NOTE: the GitHub webhook leg is RETIRED — owner decision 2026-12-21"
+echo "(\"we're not opening our system\"): do NOT register a hook for this"
+echo "repo and do NOT expose port 8103. The bridge keeps running for"
+echo "local/LAN event sources; repo refresh runs on"
+echo "jarvis-repo-refresh.timer (5 min) only."
 echo
 
 # Enable and start services
@@ -77,15 +72,11 @@ echo
 echo "=== Installation complete ==="
 echo
 echo "Next steps:"
-echo "1. Register the webhook on GitHub (manual step above; the app token"
-echo "   cannot do it — 403 on the hooks API)."
-echo "2. Verify the GitHub leg: merge a PR (or replay a delivery from the"
-echo "   hooks page) and check:"
-echo "   journalctl -u github-bridge -f        # 'published event' with a github.com remote"
-echo "   journalctl -u repo-refresh-listener -f  # 'merge detected' with a real title/repo"
-echo
-echo "Keep jarvis-repo-refresh.timer (5 min) running until a real webhook"
-echo "delivery is proven — GitHub auto-disables hooks after repeated delivery"
-echo "failures, and the timer is the safety net that catches that. Once the"
-echo "webhook is proven, stretch the timer to ~30 min rather than disabling"
-echo "it (specs/jarvis-repo-refresh.md has the edit)."
+echo "- Nothing to register: the GitHub webhook leg is retired (owner"
+echo "  decision 2026-12-21, \"we're not opening our system\")."
+echo "- Repo refresh runs on jarvis-repo-refresh.timer (5 min) only — keep"
+echo "  it enabled; do NOT disable or stretch it (the earlier \"stretch to"
+echo "  ~30 min once a delivery is proven\" plan is retired; see"
+echo "  specs/jarvis-repo-refresh.md)."
+echo "- The local path still works and is testable any time with"
+echo "  scripts/verify_github_bridge.sh."

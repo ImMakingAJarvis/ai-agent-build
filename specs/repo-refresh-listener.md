@@ -33,18 +33,19 @@ The 5-minute `jarvis-repo-refresh.timer` stays the deploy cadence and the
 backstop (`specs/jarvis-repo-refresh.md`). A run with nothing new does
 nothing, so the two never deploy the same range twice.
 
-**Current state (2026-12-14):** the GitHub webhook this path depends on
-was never registered on the repo (the app token gets 403 on the hooks
-API; registration is a manual step for a human with repo admin). homeai
-(111.1.2.27) is also LAN-only, so GitHub cannot reach `github-bridge`
-on :8103 without a public route. **No real webhook delivery has been
-received.** The one "merge detected" (PR #351, 2026-12-12) was a
-synthetic test payload. Nathan disabled the unit on 2026-12-14; an
-improvement round (imp-20261214-62b510) re-enabled it the same evening,
-so check `systemctl is-enabled` before assuming either. It is harmless
-while no events arrive. Connecting it needs: the route, the repo
-webhook with the bridge's secret, then
-`sudo systemctl enable --now repo-refresh-listener`.
+**Current state (2026-12-14, imp-20261214-62b510; owner decision 2026-12-21):**
+the GitHub webhook this path depends on was never registered on the repo (the
+app token gets 403 on the hooks API; registration is a manual step for a human
+with repo admin). **The owner decided on 2026-12-21 to DROP the webhook leg —
+"we're not opening our system"** — so no real webhook delivery will ever
+arrive and no real merge will ever reach this listener from GitHub. The
+listener and bridge keep running for local events (the local path
+bridge → exchange → listener → refresh is verified with
+`scripts/verify_github_bridge.sh`). `jarvis-repo-refresh.timer` (5 min) is
+the working refresh path — not a backup — and stays at 5 min; the earlier
+"stretch to ~30 min once a delivery is proven" plan is retired (never proven,
+never will be). See `specs/jarvis-repo-refresh.md`. The listener must stay
+enabled+active (found down 2026-12-16, restored 2026-12-20).
 
 The listener is durable and dead-lettered: a failed refresh is requeued
 (with a retry limit) and eventually dead-letters to

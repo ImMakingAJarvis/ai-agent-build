@@ -33,15 +33,19 @@ burst of merges is built and restarted once. Five minutes is short
 enough to wait for and long enough to batch several merges. Do not
 disable it or stretch it.
 
-Current state (2026-12-14, also imp-20261214-62b510): it is the ONLY
-working refresh path. The event-driven path (`github-bridge` →
-`repo-refresh-listener`) is installed and locally verified, but the
-GitHub webhook was never registered (the app token gets 403 on the hooks
-API; a manual step for Nathan) and homeai is LAN-only, so no real merge
-events arrive. If that path is ever connected, the listener only
-triggers a run early, once per batch of merges. GitHub auto-disables
-hooks after repeated delivery failures, and this timer is what catches
-that.
+**Current state (2026-12-14, imp-20261214-62b510; owner decision 2026-12-21):
+this timer is the ONLY refresh path, and it STAYS at 5 minutes.** The
+event-driven path (`github-bridge` → `repo-refresh-listener`, specs for both)
+is installed, running and locally verified, but the GitHub webhook was never
+registered on the repo (the app token gets 403 on the hooks API — a manual
+step for a human with repo admin) and zero deliveries arrived across 6+
+merged PRs (2026-12-15 → 12-20). **The owner decided on 2026-12-21 to DROP
+the webhook leg — "we're not opening our system"** — so this timer is not a
+safety net, it is the permanent path: keep `OnUnitActiveSec=5min`, do NOT
+disable it, and do NOT stretch it. The earlier note here ("stretch to ~30
+min once a real delivery is proven") is RETIRED — a delivery will never
+arrive (the throwaway test merges of 2026-12-14/15, PRs #580 and #592,
+confirmed the leg dead with the host side clean).
 
 ## Interfaces
 

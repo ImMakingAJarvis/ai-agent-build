@@ -27,15 +27,19 @@ main, once per batch of merges (the listener drains its queue and runs
 one refresh). The 5-minute `jarvis-repo-refresh.timer` stays the deploy
 cadence either way.
 
-**Current state (2026-12-14):** the webhook has never been registered on
-the repo. The bridge has been running since 2026-12-12 with zero
-deliveries, and the 5-minute timer is the only working refresh path. The
-app token (`ghapp-token`) gets 403 on the hooks API, so registration is a
-**manual step for a human with repo admin** (Nathan). homeai is also
-LAN-only, so GitHub needs a public route (tunnel) to reach :8103 first.
-The local path (signed POST → verify → publish → listener → refresh) is
-verified with `scripts/verify_github_bridge.sh`; the GitHub → bridge leg
-is unverified until the hook exists and a delivery lands.
+**Current state (2026-12-14, imp-20261214-62b510; owner decision 2026-12-21):**
+the webhook was never registered on the repo — the bridge ran since 2026-12-12
+with zero deliveries (confirmed across 6+ merged PRs, #728–#733 among them)
+while the host side stayed clean (LISTEN `*:8103`, no firewall rules, machine
+holds 111.1.2.27/24 directly). Registration is a **manual step for a human
+with repo admin** (the app token `ghapp-token` gets 403 on the hooks API).
+**The owner decided on 2026-12-21 to DROP the GitHub webhook leg — "we're not
+opening our system"** (port 8103 stays unexposed), so the GitHub → bridge leg
+is not proven and never will be by webhook. Repo refresh depends solely on
+the 5-minute `jarvis-repo-refresh.timer` (see `specs/jarvis-repo-refresh.md`).
+The bridge keeps running for local/LAN event sources; the local path
+(signed POST → verify → publish → listener → refresh) stays covered by
+`scripts/verify_github_bridge.sh`.
 
 The bridge publishes confirmed: every event goes out persistent
 (`delivery_mode: 2`) on a channel in confirm mode, and the handler waits for
@@ -81,8 +85,11 @@ Environment (from `~/.config/jarvis/agent.env`):
 3. Reload systemd: `sudo systemctl daemon-reload`.
 4. Generate secret: `openssl rand -hex 32 > ~/.config/jarvis/github-webhook-secret`
    (chmod 600).
-5. Register webhook on GitHub — **manual, by a human with repo admin**
-   (the app token gets 403 on the hooks API and cannot do this):
+5. ~~Register webhook on GitHub~~ — **RETIRED, owner decision 2026-12-21
+   ("we're not opening our system"): do not register the hook, do not
+   expose port 8103.** The steps are kept for reference only, should that
+   decision ever be revisited. They were manual, by a human with repo
+   admin (the app token gets 403 on the hooks API and cannot do this):
    - URL: `https://github.com/ImMakingAJarvis/ai-agent-build/settings/hooks`
    - Payload URL: `http://111.1.2.27:8103/webhook/github`
    - Content type: `application/json`
