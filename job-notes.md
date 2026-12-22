@@ -1,41 +1,41 @@
-# Job notes: dashboard spec — document /api/machines, /machines, probes and polling
-
-**Status**: Complete
-
-## What was done
-
-Added comprehensive documentation to `specs/dashboard.md` for the Machines view (MVW):
-- `GET /api/machines` — full JSON response schema with all fields (nodes, leases, waiting, errors)
-- `GET /machines` — server-rendered HTML page, first paint from gatherMachines
-- Probe failure semantics — parallel probes under 2s timeout, failure isolation, errors array
-- Client polling behavior — 3s fetch-redraw pattern, keeps last content on failure
-- Configuration — all env vars (RESOURCED_URL, NVIDIA_EXPORTER_URL, LOOPD_URL, JARVIS_BRAIN_URL, etc.)
+# job-notes: improve-bench-code-recipes-smoke
 
 ## Decisions
+- The job's premise was off: `jarvis-benchrun recipes` lists only the four 4090
+  recipes (cascade3, nano-compact, nano-ultra, qwen4), and scripts/jarvis-benchrun
+  opens a swap window for EVERY queued run (session() has no windowless path).
+  The CPU-placed code-run path is the `bench.run` capability (`--location cpu`,
+  bench-worker container, never touches the 4090). Smoke-tested that instead.
+- The smoke run exposed a real bug, fixed it (bounded UI/dashboard fix → apply
+  per improve rules) rather than filing a proposal.
 
-- Inserted the new section after `/api/infra` and before `/api/board-outbox` to keep related resource/machine endpoints together
-- Documented the exact wire types from `machines.go` (Node, Slot, Bar, Lease, Wait) to match the implementation
-- Included probe semantics and error handling as required by the job
-- Documented all config env vars discovered in `proberFromEnv()`
+## Discoveries for future rounds
+- bench-worker default OutDir is NESTED: `<artifacts>/cap-<capability>/<corr>/`
+  (internal/capworker/capworker.go:580). The /benchmarks live section
+  (internal/dashboard/benchruns.go loadBenchRuns) used to scan top-level dirs
+  only, so default-OutDir results were invisible — only the explicit-out-dir
+  `bench-gate-1794356619` row showed since 2026-11-11. PR #872 fixes the scan
+  (top-level + one level inside cap-bench.run/).
+- Nested results that will appear once #872 deploys: smoke1 (cpu, 2026-12-22),
+  brsmoke1 (igpu, 2026-12-21), cas1 (igpu, 2026-12-21) — earlier smoke attempts
+  that "disappeared" for this same reason.
+- Smoke evidence: bench.run cpu, llama3.2:1b, p512/n512 r2 → 1m10s, pp512
+  296.6 tok/s, tg512 16.3 tok/s; Result status=ok on flow queue; swap window
+  stayed `none`, engine StartedAt unchanged (brain untouched).
 
-## Discovery notes
+## Gotchas
+- `jarvis-mq listen <queue>` needs exactly one of --wake/--forward/--notify;
+  bare listen exits immediately with a usage error (the docs' 4-command pattern
+  assumes --wake $JARVIS_JOB_ID).
+- `jarvis-discord notify --item none` fails ("none" is not a valid item) —
+  omit --item when there is no board item.
+- `jarvis-mq results <queue>` 404s while nothing has been published to it yet.
+- Verification recipe used: build the branch's cmd/dashboard, run with
+  DASHBOARD_ADDR=:8097 BENCH_ARTIFACTS_DIR=<real tree>, curl /benchmarks —
+  live-equivalent check without touching the compose container.
 
-The implementation was already merged (commit 25014b02, 2026-12-20) with:
-- `internal/dashboard/machines.go` — gatherMachines aggregator and wire types
-- `internal/dashboard/pages.go` — handleMachinesPage and handleMachinesAPI handlers
-- `internal/dashboard/dashboard.go` — route registration for GET /machines and GET /api/machines
-- `internal/dashboard/machines_render_test.go` — test coverage
-
-The spec now matches the implementation.
-
-## Acceptance criteria
-
-✅ `grep -q '/api/machines' specs/dashboard.md` — passes
-✅ `grep -q '/machines' specs/dashboard.md` — passes
-✅ All existing spec text intact (additive change only)
-✅ Documentation matches implementation (verified against commit 25014b02)
-
-## Left for future rounds
-
-- The `/machines` page and `/api/machines` endpoint need to be verified live on the running dashboard (the job only asked for spec documentation)
-- The MVW plan may have additional cards (mv-6 buildWaiting, etc.) that could benefit from more detailed documentation if they expand the API
+## What is left
+- After merge: `docker compose build dashboard && docker compose up -d
+  dashboard`, then confirm http://111.1.2.27:8080/benchmarks lists smoke1
+  (live container runs the old image until rebuilt).
+- Nothing else; PR #872 open, MERGEABLE (gh-pr-wait 0), Discord notified.
