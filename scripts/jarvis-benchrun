@@ -237,6 +237,26 @@ def write_result(db, run, status, error=None):
     tmp.replace(d / "result.json")
 
 
+def write_queue_snapshot(db):
+    """DATA/queue.json — the dashboard reads it."""
+    runs = db.execute("""
+        SELECT * FROM runs
+        WHERE status IN ('queued', 'running')
+           OR id IN (SELECT id FROM runs ORDER BY id DESC LIMIT 30)
+        ORDER BY id DESC
+    """).fetchall()
+
+    snapshot = {
+        "updated": time.time(),
+        "service": "up",
+        "runs": [dict(r) for r in runs]
+    }
+
+    tmp = DATA / "queue.json.tmp"
+    tmp.write_text(json.dumps(snapshot, indent=2))
+    tmp.replace(DATA / "queue.json")
+
+
 def finish(db, run, status, error=None):
     db.execute("UPDATE runs SET status=?, error=?, finished_at=? WHERE id=?",
                (status, error, time.time(), run["id"]))
@@ -244,6 +264,10 @@ def finish(db, run, status, error=None):
         write_result(db, run, status, error)
     except OSError as e:
         log(f"result.json for #{run['id']} not written: {e}")
+    try:
+        write_queue_snapshot(db)
+    except OSError as e:
+        log(f"queue.json not written: {e}")
 
 
 def queued(db):
@@ -366,15 +390,122 @@ def recover(db):
     HOLD.unlink(missing_ok=True)
 
 
+def write_recipes_snapshot(db):
+    """DATA/recipes.json — the dashboard reads it."""
+    recipes = []
+    for path in sorted((REPO / "bench/recipes").glob("*.json")):
+        try:
+            r = load_recipe(path.stem)
+            recipes.append({
+                "name": path.stem,
+                "description": r.get("description", ""),
+                "timeout_minutes": r.get("timeout_minutes", 60)
+            })
+        except (ValueError, OSError):
+            continue
+
+    tmp = DATA / "recipes.json.tmp"
+    tmp.write_text(json.dumps(recipes, indent=2))
+    tmp.replace(DATA / "recipes.json")
+
+
+def ingest_requests(db):
+    """DATA/requests/ — dashboard writes here, we ingest and delete."""
+    requests_dir = DATA / "requests"
+    rejected_dir = requests_dir / "rejected"
+    requests_dir.mkdir(parents=True, exist_ok=True)
+    rejected_dir.mkdir(parents=True, exist_ok=True)
+
+    for path in sorted(requests_dir.glob("*.json")):
+        try:
+            if path.stat().st_size > 4096:
+                raise ValueError("file too large")
+
+            req = json.loads(path.read_text())
+            action = req.get("action")
+
+            if action == "submit":
+                recipes = req.get("recipes", [])
+                priority = req.get("priority", 0)
+
+                # Validate structure
+                if not isinstance(recipes, list) or len(recipes) < 1 or len(recipes) > 8:
+                    raise ValueError("recipes must be a list of 1-8 strings")
+                if not all(isinstance(r, str) for r in recipes):
+                    raise ValueError("recipes must be strings")
+                if not isinstance(priority, int):
+                    raise ValueError("priority must be an int")
+
+                # Validate all recipes exist (all or nothing)
+                for name in recipes:
+                    load_recipe(name)
+
+                # Check for duplicates and insert
+                for name in recipes:
+                    existing = db.execute(
+                        "SELECT id FROM runs WHERE recipe=? AND status='queued'",
+                        (name,)
+                    ).fetchone()
+                    if existing:
+                        continue  # skip duplicate
+
+                    db.execute(
+                        "INSERT INTO runs (recipe, priority, queued_at) VALUES (?,?,?)",
+                        (name, priority, time.time())
+                    )
+
+                path.unlink()
+
+            elif action == "cancel":
+                run_id = req.get("id")
+                if not isinstance(run_id, int):
+                    raise ValueError("id must be an int")
+
+                # Cancel only queued rows
+                db.execute(
+                    "UPDATE runs SET status='cancelled', finished_at=? WHERE id=? AND status='queued'",
+                    (time.time(), run_id)
+                )
+                path.unlink()
+
+            else:
+                raise ValueError(f"unknown action: {action}")
+
+        except Exception as e:
+            # Move to rejected with reason
+            try:
+                rejected_path = rejected_dir / path.name
+                path.rename(rejected_path)
+                (rejected_dir / f"{path.name}.reason").write_text(str(e))
+            except OSError:
+                pass  # best effort
+
+
 def serve(once):
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stopping.set())
     db = connect()
     recover(db)
+    write_recipes_snapshot(db)
+    write_queue_snapshot(db)
+
+    last_recipes_refresh = time.time()
+
     while not stopping.is_set():
         wait = POLL_S
+
+        # Refresh recipes every 60 s
+        if time.time() - last_recipes_refresh >= 60:
+            write_recipes_snapshot(db)
+            last_recipes_refresh = time.time()
+
+        ingest_requests(db)
+
         if queued(db) and not session(db):
             wait = RETRY_S if window_for() is None else 60
+
+        write_queue_snapshot(db)
+
         if once:
             return
         stopping.wait(wait)
