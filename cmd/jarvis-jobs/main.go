@@ -67,9 +67,12 @@
 //	jarvis-jobs nightly            NoBrakes: read the Redis auto_mode flag;
 //	                               if on and today's nightly window is
 //	                               unprocessed, enqueue parked nightly jobs
-//	jarvis-jobs fullauto [on|off]  NoBrakes: read (prints "on"/"off") or
-//	                               set the full-auto flag — on = the loop
-//	                               runs every ready job without asking
+//	jarvis-jobs fullauto [on|off]  NoBrakes: read (prints "on"/"off", or
+//	                               "unknown" when the flag store cannot be
+//	                               read — the loop reads that as keep
+//	                               running) or set the full-auto flag —
+//	                               on = the loop runs every ready job
+//	                               without asking
 //	jarvis-jobs automode [on|off]  NoBrakes: read or set the auto_mode flag
 //	                               (the nightly-batch switch)
 //	jarvis-jobs keepgoing [on|off] NoBrakes: read or set the keep-going
@@ -545,12 +548,18 @@ func cmdNightly(store *agentjob.Store) error {
 // "off"; `jarvis-jobs <switch> on|off` sets the flag and prints the stored
 // state. name is the human name of the switch for the messages.
 //
-// A get never fails the caller: with Redis disabled ($JARVIS_REDIS=off),
-// unreachable, or holding a corrupt value it prints "off" (and a warning
-// on stderr) and returns nil — the agent-run loop relies on that to fail
-// safe on every iteration. A set that cannot reach Redis returns an error
-// instead: an operator must never believe a switch they flipped is on.
-func cmdFlag(w io.Writer, args []string, name string,
+// A get never fails the caller: with Redis disabled ($JARVIS_REDIS=off) it
+// prints "off" (NoBrakes is deliberately off on this box); when the store is
+// unreachable or holds a corrupt value it prints unreadable (and a warning on
+// stderr) and returns nil. unreadable is what that last case prints: "off"
+// for the switches whose conservative answer is off (automode, keepgoing),
+// "unknown" for fullauto, whose conservative answer is keep running —
+// agent-run treats anything but an explicit "off" as full auto, because
+// falling back to the supervised Discord question parked the local queue for
+// 6+ hours on 2026-12-16 (specs/agent-run.md). A set that cannot reach Redis
+// returns an error instead: an operator must never believe a switch they
+// flipped is on.
+func cmdFlag(w io.Writer, args []string, name, unreadable string,
 	get func(ctx context.Context, st *nobrakes.Store) (string, error),
 	set func(ctx context.Context, st *nobrakes.Store, on bool) error) error {
 	setFlag := false
@@ -578,8 +587,8 @@ func cmdFlag(w io.Writer, args []string, name string,
 	st, err := nobrakes.New(addr)
 	if err != nil {
 		if !setFlag {
-			fmt.Fprintf(os.Stderr, "jarvis-jobs: nobrakes %s: redis %s unreachable (%v) — treating %s as off\n", name, addr, err, name)
-			fmt.Fprintln(w, "off")
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: nobrakes %s: redis %s unreachable (%v) — answer %s\n", name, addr, err, unreadable)
+			fmt.Fprintln(w, unreadable)
 			return nil
 		}
 		return fmt.Errorf("nobrakes %s: redis %s unreachable: %w", name, addr, err)
@@ -593,8 +602,8 @@ func cmdFlag(w io.Writer, args []string, name string,
 	}
 	v, err := get(ctx, st)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "jarvis-jobs: nobrakes %s: read: %v — treating %s as off\n", name, err, name)
-		fmt.Fprintln(w, "off")
+		fmt.Fprintf(os.Stderr, "jarvis-jobs: nobrakes %s: read: %v — answer %s\n", name, err, unreadable)
+		fmt.Fprintln(w, unreadable)
 		return nil
 	}
 	fmt.Fprintln(w, v)
@@ -602,10 +611,12 @@ func cmdFlag(w io.Writer, args []string, name string,
 }
 
 // cmdFullAuto reads or sets the NoBrakes full-auto flag
-// (nobrakes:full_auto): `jarvis-jobs fullauto [on|off]`.
+// (nobrakes:full_auto): `jarvis-jobs fullauto [on|off]`. An unreadable store
+// answers "unknown", not "off": agent-run reads that as keep running, so a
+// dead Redis never drops the lane into the supervised question.
 func cmdFullAuto(w io.Writer, args []string) error {
-	return cmdFlag(w, args, "full auto",
-		func(ctx context.Context, st *nobrakes.Store) (string, error) { return st.GetFullAuto(ctx) },
+	return cmdFlag(w, args, "full auto", "unknown",
+		func(ctx context.Context, st *nobrakes.Store) (string, error) { return st.GetFullAutoStrict(ctx) },
 		func(ctx context.Context, st *nobrakes.Store, on bool) error { return st.SetFullAuto(ctx, on) })
 }
 
@@ -613,7 +624,7 @@ func cmdFullAuto(w io.Writer, args []string) error {
 // (nobrakes:auto_mode): `jarvis-jobs automode [on|off]`. The nightly gate
 // (`jarvis-jobs nightly`) is the only reader of this flag in the loop.
 func cmdAutoMode(w io.Writer, args []string) error {
-	return cmdFlag(w, args, "auto mode",
+	return cmdFlag(w, args, "auto mode", "off",
 		func(ctx context.Context, st *nobrakes.Store) (string, error) { return st.GetAutoMode(ctx) },
 		func(ctx context.Context, st *nobrakes.Store, on bool) error { return st.SetAutoMode(ctx, on) })
 }
@@ -622,7 +633,7 @@ func cmdAutoMode(w io.Writer, args []string) error {
 // (nobrakes:keep_going): `jarvis-jobs keepgoing [on|off]`. When on, a
 // failed auto job notifies the owner without pausing autonomous execution.
 func cmdKeepGoing(w io.Writer, args []string) error {
-	return cmdFlag(w, args, "keep going",
+	return cmdFlag(w, args, "keep going", "off",
 		func(ctx context.Context, st *nobrakes.Store) (string, error) { return st.GetKeepGoing(ctx) },
 		func(ctx context.Context, st *nobrakes.Store, on bool) error { return st.SetKeepGoing(ctx, on) })
 }

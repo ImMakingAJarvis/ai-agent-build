@@ -93,6 +93,24 @@ marker and wait for the others to drain.
 - With `AGENT_LANES=split` it takes only local-lane jobs
   (`jarvis-jobs next -lane local`); `agent-cloud` runs sonnet/opus jobs
   beside it (docs/agent-lanes.md). Unset: it takes every job, as before.
+- **Full auto is only off when it says off** (owner, 2026-12-20). The loop
+  reads the switch once per iteration through `full_auto_mode`
+  (`scripts/agent-run`), which prints `on` for anything that is not an
+  explicit `off`: `jarvis-jobs fullauto` answering `unknown` (an unreachable
+  or corrupt flag store), a non-zero exit, no output, or the CLI missing all
+  mean **keep running the queue**. The supervised branch — which blocks on
+  the Discord "Who runs it?" question — is reached only when the store says
+  `off` in words. `jarvis-jobs fullauto` reports an unreadable store as
+  `unknown` (`cmdFlag`'s `unreadable` argument, `nobrakes.Store.
+  GetFullAutoStrict`); `automode` and `keepgoing` keep answering `off`,
+  where off is the conservative answer.
+- **A failed round never becomes a question.** A full-auto round that fails
+  pauses the feature (`jarvis-jobs autopause`, which DMs the owner and
+  writes `full_auto` off); the loop marks that pause (`paused_by_failure`),
+  backs off 300 s and then idle-polls in place of the question, dispatching
+  nothing, until the flag comes back on (`!fullauto on`) — an idle-poll
+  iteration that still reads `on` does not lift the pause. The same mark is
+  set on the reboot-resume path.
 - **Doorbell dispatch (card agent-run-doorbells).** In full auto the
   loop blocks on `jarvis-jobs next -wait` instead of polling: it drains
   the ready set, then parks on the lane's doorbell queues
@@ -332,6 +350,14 @@ the release (or the fallback note if the CLI failed).
 - Ran an old script after install (2026-11-06).
 - Supervised dispatch asked "who runs it?" for photo jobs that run as code
   (2026-11-07, PR #191).
+- **The whole local queue parked for 6+ hours behind one Discord question
+  (2026-12-16).** The flag was read as
+  `jarvis-jobs fullauto 2>/dev/null || echo off`, so any failure of the read
+  — Redis down, a corrupt value, the CLI exiting non-zero — dropped the loop
+  into the supervised branch, which blocks on "Who runs it?" until the owner
+  answers. Now only an explicit `off` supervises (`full_auto_mode`), an
+  unreadable store answers `unknown`, and a failure pause idles instead of
+  asking (`paused_by_failure`).
 - Full auto re-dispatched a job that could not start (Redis full, so
   `jarvis-jobs run -auto` could not take the `nobrakes:running` marker and
   exited 2) with no pause, and posted "Full auto: running ..." to Discord
