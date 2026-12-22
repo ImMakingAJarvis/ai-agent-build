@@ -12,6 +12,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -151,6 +152,12 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "jarvis-worktree:", strings.TrimPrefix(err.Error(), "worktreestore: "))
+		// Exit 3 = the directory exists but is not a registered
+		// worktree (ErrNotWorktree): the jarvis-worktree-prune sweep
+		// keeps it for manual review and does not count it as an error.
+		if errors.Is(err, worktreestore.ErrNotWorktree) {
+			os.Exit(3)
+		}
 		os.Exit(1)
 	}
 }
