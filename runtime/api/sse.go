@@ -26,15 +26,16 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
+	// Subscribe before answering: a client that has the 200 must not miss an
+	// event published right after it. The subscriber's identity (card m9-6b)
+	// is not part of the stream; the broker tracks it for Subs() and the
+	// Connections page.
+	_, ch, cancel := b.Subscribe()
+	defer cancel()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
-
-	// The subscriber's identity (card m9-6b) is not part of the stream;
-	// the broker tracks it for Subs() and the Connections page.
-	_, ch, cancel := b.Subscribe()
-	defer cancel()
 	for {
 		select {
 		case <-r.Context().Done():

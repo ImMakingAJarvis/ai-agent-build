@@ -503,6 +503,8 @@ reason.
 - Event stream (ELR-96, M4.1d), behind the same Guard:
   `GET /v1/events` streams the runtime's events as server-sent events —
   `id: <id>\nevent: <type>\ndata: <json>\n\n`, flushed after each event.
+  The subscription starts before the 200 is sent, so a connected client
+  misses nothing published after it.
   The stream ends when the client goes away or the broker closes. The
   broker is `runtime/api.Broker`: `NewBroker(buffer)` gives each
   subscriber a buffered channel, `Publish` assigns the increasing id and

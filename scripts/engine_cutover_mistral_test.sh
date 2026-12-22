@@ -18,8 +18,8 @@ case "$*" in
   compose*config*--images*) echo "$nano" ;;
   compose*qwen4.yml*config*) [[ -f "$T/broken" ]] && exit 1; echo '{"services":{"engine":{"environment":{"FAMILY":"qwen4-35b-a3b"}}}}' ;;
   compose*config*) [[ -f "$T/broken" ]] && exit 1; echo '{"services":{"engine":{"environment":{"FAMILY":"nemochonk"}}}}' ;;
-  compose*qwen4.yml*up*) echo qwen4-35b-a3b > "$T/fam"; echo engine > "$T/owner" ;;
-  compose*up*) echo nemochonk > "$T/fam"; echo engine > "$T/owner" ;;
+  compose*qwen4.yml*up*) [[ -f "$T/noup" ]] && exit 1; echo qwen4-35b-a3b > "$T/fam"; echo engine > "$T/owner" ;;
+  compose*up*) [[ -f "$T/noup" ]] && exit 1; echo nemochonk > "$T/fam"; echo engine > "$T/owner" ;;
   inspect*Labels*) echo "$owner" ;;
   inspect*Config.Image*) [[ $fam == nemochonk ]] && echo $nano || echo $qwen ;;
   inspect*Config.Env*) echo "FAMILY=$fam"; [[ $fam == nemochonk ]] && echo MODEL=Compact || echo MODEL=UD-IQ4_XS ;;
@@ -38,7 +38,20 @@ cat > "$T/bin/stat" <<'F'
 #!/usr/bin/env bash
 f="${@: -1}"; sed -n "s/^  \"$(basename "$f"):\([0-9]*\)\"$/\1/p" "$SCRIPT"
 F
-for c in ss systemctl nvidia-smi jarvis-discord sleep; do printf '#!/bin/sh\nexit 0\n' > "$T/bin/$c"; done
+cat > "$T/bin/sudo" <<'F'
+#!/usr/bin/env bash
+# sudo -n systemctl start|stop jarvis-watchdog
+[[ $1 == -n && $2 == systemctl ]] || exit 1
+[[ $3 == start && -f "$T/nostart" ]] && exit 1
+echo "$3" > "$T/watchdog"
+F
+cat > "$T/bin/jarvis-discord" <<'F'
+#!/usr/bin/env bash
+echo "$*" >> "$T/discord"
+F
+# Plain systemctl asks for a password: the script must not use it.
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/systemctl"
+for c in ss nvidia-smi sleep; do printf '#!/bin/sh\nexit 0\n' > "$T/bin/$c"; done
 printf '#!/bin/sh\necho "  window       none"; echo "  maintenance  no maintenance window"\n' > "$T/bin/jarvis-swap"
 chmod +x "$T"/bin/*
 
@@ -50,7 +63,7 @@ for f in Compact DMTP5 Vision; do : > "$T/packs/NemoChonk-Nano-95B-A7B-$f.strata
 for f in tekken.json tokenizer.json chat_template.jinja tokenizer_config.json; do : > "$T/packs/tokenizer/$f"; done
 
 run() { # run FAMILY OWNER args...
-  echo "$1" > "$T/fam"; echo "$2" > "$T/owner"; : > "$T/calls"; shift 2
+  echo "$1" > "$T/fam"; echo "$2" > "$T/owner"; : > "$T/calls"; : > "$T/discord"; echo start > "$T/watchdog"; shift 2
   env -u JARVIS_JOB_ID T="$T" SCRIPT="$SCRIPT" PATH="$T/bin:$PATH" ENGINE_KEY_FILE="$T/key" \
     ENGINE_CUTOVER_LOG="$T/log" JARVIS_STACK_DIR="$T/stack" JARVIS_RABBIT_ENV="$T/none" \
     bash "$SCRIPT" "$@" > "$T/out" 2>&1
@@ -62,6 +75,18 @@ check "adopt succeeds" "[[ $rc == 0 ]]"
 check "adopt removes the old container, then starts it with compose" "[[ \$(grep -nE '^docker rm|compose.* up ' '$T/calls' | sed 's/.*docker \([a-z]*\).*/\1/' | xargs) == 'rm compose' ]]"
 check "adopt never uses a plain docker run -d" "! grep -q '^docker run -d' '$T/calls'"
 check "adopt ends on Mistral, owned by compose" "[[ \$(cat '$T/fam')/\$(cat '$T/owner') == nemochonk/engine ]]"
+
+check "adopt turns the watchdog back on" "[[ \$(cat '$T/watchdog') == start ]]"
+
+touch "$T/nostart"
+run nemochonk "" --adopt; rc=$?
+check "a watchdog that stays off is reported" "[[ $rc == 0 && \$(cat '$T/watchdog') == stop ]] && grep -q 'watchdog is OFF' '$T/discord'"
+rm "$T/nostart"
+
+touch "$T/noup"
+run nemochonk engine --restore; rc=$?
+check "a failed restore still turns the watchdog back on" "[[ $rc == 1 && \$(cat '$T/watchdog') == start ]] && removed"
+rm "$T/noup"
 
 run nemochonk engine --adopt; rc=$?
 check "adopt is a no-op when compose owns it" "[[ $rc == 0 ]] && ! removed"

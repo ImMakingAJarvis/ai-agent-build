@@ -370,7 +370,23 @@ rollback() {
     log "ROLLBACK FAILED: the Qwen brain did not come up — the brain is DOWN, needs a human"
     notify "engine_cutover_mistral: ROLLBACK FAILED — the brain is DOWN. Log: $LOG"
   fi
-  systemctl start jarvis-watchdog 2>/dev/null || log "WARN: could not restart jarvis-watchdog"
+  watchdog_on
+}
+
+# agent may use sudo without a password; plain systemctl asks for one, and a
+# missed prompt left the watchdog off (2026-12-22).
+WATCHDOG_OFF=0
+watchdog_off() {
+  WATCHDOG_OFF=1
+  trap watchdog_on EXIT # back on however this script ends
+  sudo -n systemctl stop jarvis-watchdog 2>/dev/null || log "WARN: could not stop jarvis-watchdog (continuing)"
+}
+watchdog_on() {
+  (( WATCHDOG_OFF )) || return 0
+  WATCHDOG_OFF=0
+  sudo -n systemctl start jarvis-watchdog 2>/dev/null && return 0
+  log "WARN: jarvis-watchdog is OFF; turn it on with: sudo systemctl start jarvis-watchdog"
+  notify "jarvis-watchdog is OFF after the brain swap. Turn it on: sudo systemctl start jarvis-watchdog"
 }
 
 notify() {
@@ -394,7 +410,7 @@ if (( RESTORE_ONLY )); then
     exit 1
   fi
   log "current brain is $cur_img FAMILY=$cur_fam — stopping it"
-  systemctl stop jarvis-watchdog 2>/dev/null || log "WARN: could not stop jarvis-watchdog"
+  watchdog_off
   docker stop -t 30 jarvis-engine >/dev/null 2>&1 || true
   docker rm -f jarvis-engine >/dev/null 2>&1 || true
   if start_qwen && wait_healthy 900; then
@@ -403,7 +419,7 @@ if (( RESTORE_ONLY )); then
       | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["data"][0]["id"])' 2>/dev/null)
     log "Qwen brain restored on :$PORT, serving '$served'"
     log "a reboot goes back to docker-compose.yml's brain: revert the switch PR to stay on Qwen4"
-    systemctl start jarvis-watchdog 2>/dev/null || log "WARN: could not restart jarvis-watchdog"
+    watchdog_on
     notify "brain restored: :11434 is back on the Qwen brain ($OLD_FAMILY/$OLD_MODEL), serving '$served'."
     exit 0
   fi
@@ -491,11 +507,11 @@ fi
 # The watchdog re-arms a dead brain; keep it out of the gap so it cannot start
 # the old engine and fight the new one for :11434. It comes back after.
 log "stopping jarvis-watchdog for the swap"
-systemctl stop jarvis-watchdog 2>/dev/null || log "WARN: could not stop jarvis-watchdog (continuing)"
+watchdog_off
 
 # --- perform the swap (one-shot) -----------------------------------------
 touch "$MARKER"
-trap 'rm -f "$MARKER"' EXIT
+trap 'rm -f "$MARKER"; watchdog_on' EXIT
 
 log "stopping the current brain (container jarvis-engine)"
 docker stop -t 30 jarvis-engine >/dev/null 2>&1 || true
@@ -527,7 +543,7 @@ fi
 # brain with `docker restart jarvis-engine` — by container name, so it drives
 # whichever engine holds the name.
 log "=== engine_cutover_mistral SUCCESS: brain is now Strata serving Mistral 5 Nano (nemochonk Compact) on :$PORT ==="
-systemctl start jarvis-watchdog 2>/dev/null || log "WARN: could not restart jarvis-watchdog"
+watchdog_on
 if (( ADOPT )); then
   notify "brain: docker compose now owns the Mistral brain on :11434, so a reboot is safe again."
 else
