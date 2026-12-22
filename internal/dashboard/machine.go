@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -332,8 +333,32 @@ func swapEventDetail(rest string) string {
 	return d
 }
 
+// swapZoneRe matches a UTC designator or a numeric offset sitting against
+// the timestamp at the head of a log line: RFC3339's "Z"/"+01:00", or the
+// "+0100" form. It exists so parseSwapLog can tell a stamp that names its
+// own zone from a bare local one.
+var swapZoneRe = regexp.MustCompile(`(?:Z|[+-]\d{2}:?\d{2})(?:\s|$)`)
+
+// swapStampHasZone reports whether the head of a log line carries a UTC
+// designator or offset with its timestamp.
+func swapStampHasZone(line string) bool {
+	head := line
+	const limit = 48 // the stamp plus a wide margin; never past the event text
+	if len(head) > limit {
+		head = head[:limit]
+	}
+	return swapZoneRe.MatchString(head)
+}
+
 // parseSwapLog returns the last swap event in the jarvis-swap log, formatted
 // as "YYYY-MM-DD HH:MM IN|OUT[: reason]"; "" when the log has none.
+//
+// scripts/jarvis-swap stamps its log with a bare `date '+%F %T'` — host-local
+// time, no offset — while this container runs UTC and the docker/job stores
+// the operator correlates it with are UTC. Read bare as UTC the stamp is 8 h
+// off, which is how a fully-journalled window reads as "a brain restart with
+// no window record". So a stamp that names no zone is labelled as host-local
+// here; a writer that emits an offset (imp-20261212-7aa5cb) needs no label.
 func parseSwapLog(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -368,6 +393,9 @@ func parseSwapLog(path string) string {
 		}
 		if d := swapEventDetail(rest); d != "" {
 			s += ": " + d
+		}
+		if when != "" && !swapStampHasZone(lines[i]) {
+			s += " (host-local time, not UTC)"
 		}
 		return s
 	}
