@@ -108,6 +108,18 @@ through the primary bot (nathan's, else the first running).
   results in the system prompt. A lookup is answered in that round; it is
   never turned into a queued job. Questions that name our own machinery
   (queue, repo, service, "we") skip the search.
+- **Grounding rule (2026-12-21, job chat-1797891326-cd5d).** Asked "How did
+  the Mistral test go?", the brain answered with a benchmark that does not
+  exist — "12% improvement in token efficiency",
+  `internal-bench/results/mistral-20261221.txt` (no such directory anywhere
+  on the box) — and then SCHEDULEd a worker job to act on the invented
+  result. `voices.GroundingRule` (in `internal/voices`, carried by every
+  registered voice) now states that the only machine facts the chat may use
+  are the ones the daemon put in the prompt (status block, web results,
+  memory-service hits), forbids quoting a number, percentage, path or
+  benchmark it was not given, and forbids a SCHEDULE whose premise is
+  invented. `go test ./internal/voices/` fails when a voice is registered
+  without it.
 - **SCHEDULE blocks never reach the owner.** The brain's job-scheduling
   block is parsed out of the reply (`parseSchedule` in
   `cmd/jarvis-chat/schedule.go`) and replaced by a "Queued agent job <id> —

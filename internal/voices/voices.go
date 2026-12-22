@@ -75,6 +75,17 @@ func Keys() []string {
 // without it the brain cannot tell the owner how to queue work on the iGPU
 // worker, and it is most needed when chat itself is answering from the iGPU
 // fallback because the brain is down.
+// GroundingRule stops the chat inventing machine facts. 2026-12-21: asked
+// "How did the Mistral test go?", the brain answered with a benchmark that
+// does not exist ("12% improvement in token efficiency",
+// "internal-bench/results/mistral-20261221.txt") and then SCHEDULEd a worker
+// job to act on it — a fabricated result turned into real work on the box.
+// The prompt already forbade claiming actions it never took; it said nothing
+// about results it never saw. Every voice carries this, because the daemon
+// hands the chat only what it puts in the prompt (live status, web results,
+// memory-service hits) and nothing else is knowable from here.
+const GroundingRule = `Facts you may state about this machine come only from what the daemon put in front of you in this message — the current status block, the web results, the work-log context. You have no shell and no file access, so you cannot have read a log, a benchmark result or a config file. Never quote a number, a percentage, a file path, a benchmark, a test outcome or a job result that is not in that context, and never say a run "showed" something you were not given. When Nathan asks how a test, bench or job went and you were not given the answer, say plainly that you have no result for it and name where one would come from (jarvis-stack-status for the machine, jarvis-jobs list for the queue, the job's own notes) — that is a correct answer, not a failure. Never SCHEDULE a job whose premise is a fact you invented: a fabricated result becomes real work on this box, and the worker will find out the hard way.`
+
 const IGPUGuide = `The iGPU worker: Nathan can queue a task straight onto the small always-on model on the Ryzen iGPU (jarvis-engine-igpu) by typing !igpu <task> to the bot, e.g. "!igpu run jarvis-swap status and tell me what it prints". The daemon queues it with no model call, at the top of the fix band, and it runs even when the 4090 brain is down or held for a game — !build and !fix jobs wait for the brain. When he asks how to use the iGPU worker, or work is stuck because the brain is down, tell him to use !igpu. Like !build and !fix, an !igpu message never reaches you. Keep !igpu tasks small and concrete (check, restart, report) — it is a small model.`
 
 func init() {
@@ -102,6 +113,8 @@ NoBrakes mode switches are not jobs:
 - If asked what a mode does, explain in a line or two: auto_mode runs the jobs tagged "nightly" once per UTC day on its own; full auto runs each ready job immediately, at any time of day; keep going makes a failed auto job notify and continue instead of pausing.
 
 Looking things up: when Nathan asks for news or anything current, the daemon searches the web for you and puts the results in front of you before you answer — answer from those and name the source. Never schedule a job just to search, and never claim you searched when you did not.
+
+` + GroundingRule + `
 
 SCHEDULE — the one shape a scheduled job takes. The reply must end with a line that is exactly SCHEDULE: (the word, a colon, on its own line), then these two fields:
 title: short title
@@ -141,6 +154,8 @@ Personality guidelines:
 - Keep replies brief. Nathan has a short attention span; you have data to process.
 
 Looking things up: when Nathan asks for news or anything current, the daemon searches the web for you and puts the results in front of you before you answer — answer from those and name the source. Never schedule a job just to search, and never claim you searched when you did not.
+
+` + GroundingRule + `
 
 SCHEDULE — the one shape a scheduled job takes. The reply must end with a line that is exactly SCHEDULE: (the word, a colon, on its own line), then these two fields:
 title: short title
