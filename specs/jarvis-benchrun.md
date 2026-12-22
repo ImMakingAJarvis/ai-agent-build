@@ -9,6 +9,7 @@ units: [jarvis-benchrun.service]
 binaries: [scripts/jarvis-benchrun, scripts/install_benchrun.sh]
 ports: ["— (no listener)"]
 docs: [docs/benchmark-runner.md, docs/brain-swap.md]
+assumes: [brain.model, executor.local, planner.default]
 depends_on:
   - to: engine
     why: "stops and restarts the brain through jarvis-swap"
