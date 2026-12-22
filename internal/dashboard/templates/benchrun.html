@@ -503,14 +503,18 @@
       if (!r.ok) throw new Error(r.status);
       return r.json();
     }).then(function (j) { state = j; lost = false; }, function () { lost = true; })
-      .then(function () { drawAll(); if (!lost) loadResults(); });
+      .then(function () { drawAll(); if (!lost) loadResults(); schedule(); });
   }
-  function tick() {
+  // Every poll sets the next one, so a poll after an action also picks up
+  // the faster pace that action calls for.
+  var timer = 0;
+  function schedule() {
     var calm = state.phase === 'idle' && !state.pending.length;
-    setTimeout(function () { (document.hidden ? Promise.resolve() : poll()).then(tick, tick); }, calm ? 15000 : 5000);
+    clearTimeout(timer);
+    timer = setTimeout(function () { if (document.hidden) schedule(); else poll(); }, calm ? 15000 : 5000);
   }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
-  drawAll(); drawResults(); drawCompare(); loadResults(); tick();
+  drawAll(); drawResults(); drawCompare(); loadResults(); schedule();
 })();
 </script>
 {{end}}
