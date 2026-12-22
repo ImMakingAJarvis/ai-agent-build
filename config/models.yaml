@@ -124,10 +124,27 @@ models:
   # both, minimum 10 GB VRAM + 32 GB RAM. So it needs a swap window (the brain
   # holds 23.1 of 24.0 GB) or the brain replaced; that call is the owner's.
   #
-  # Hidden until the bench: no engine on this box can load it yet (Strata
-  # 0.2.29 has no nemochonk arch, the packs need 0.2.35+; both pinned
-  # llama.cpp builds predate src/models/nemochonk.cpp). vram/ram are the
-  # Compact-pack split, not a measured residency.
+  # BENCHED 2026-12-22 (jarvis-benchrun run #9, recipe nano-compact, in an
+  # owner-opened swap window; scripts/bench-nano-4090.sh nano). Measured on
+  # this 4090 at 128K and 256K, PARALLEL=1, vision off:
+  #   Compact plain    ~109-138 tok/s write, ~4.0-5.4k tok/s read
+  #   Compact + DMTP5  ~131-169 tok/s write   (the drafter helps here, unlike
+  #                                            Strata's own "net slower" note)
+  #   coding battery   5/5 exercises, 86/86 checks
+  # The Qwen brain on the same harness and window (run #11) scores the same
+  # 5/5, 86/86 at ~267-330 tok/s write — so on this box Nano ties the brain on
+  # the battery at roughly half the decode speed. The case for it is the
+  # intelligence-index gap in the eval doc, not this battery.
+  #
+  # The earlier blocker is gone: Strata 0.2.36+ carries the nemochonk arch
+  # (0.2.36 bundles engine 0.1.87, 0.2.37 bundles 0.1.88 — take 0.1.88, it
+  # fixes the [pp-pool] expert-slot bug on Ada). The packs are on the 2 TB
+  # drive at /mnt/data2t/mistral-5-nano, checksum-verified.
+  #
+  # Still enabled: false: the owner asked for the brain to move onto it
+  # (2026-12-22) and scripts/engine_cutover_mistral performs that swap, but
+  # the entry flips only once the swapped brain is confirmed serving. vram/ram
+  # are the Compact-pack split, not a measured residency.
   - id: mistral-5-nano
     display_name: Mistral 5 Nano (MoE 95B-A7B)
     location: local

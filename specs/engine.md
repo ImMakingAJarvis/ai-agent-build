@@ -6,7 +6,7 @@ group: brain
 kind: container
 status: active
 compose: [engine]
-binaries: [scripts/engine_cutover, scripts/engine_ctx_bump, scripts/install_engine.sh]
+binaries: [scripts/engine_cutover, scripts/engine_cutover_mistral, scripts/engine_ctx_bump, scripts/install_engine.sh]
 ports: ["11434 (127.0.0.1; container jarvis-engine, internal port 8080)"]
 health: http://jarvis-engine:8080/health
 docs: [docs/local-brain.md, docs/worker-moe-incident-2026-11-04.md, docs/brain-swap.md, docs/engine-choice.md]
@@ -136,6 +136,47 @@ job folder's `state.json` (card pgq-21 read seam), so it works in every
 job-store backend mode; a job the store does not know reads as `missing`,
 which is not `running` — gate 1 passes, as it always did for an
 unreadable state file.
+
+### The Mistral 5 Nano cutover
+
+`scripts/engine_cutover_mistral [JOB_ID]` is the second model swap: it moves
+the brain from Qwen4-35B-A3B to **Mistral 5 Nano** (`nemochonk`, the
+NemoChonk-Nano-95B-A7B **Compact** pack), on the owner's instruction
+(2026-12-22, job chat-1797973821-82f3). Same watcher shape and the same
+gates as `engine_cutover` — launching round over, brain idle, no swap window
+open — plus a preflight that checks the packs, the image's nemochonk engine
+component and free RAM, and rolls back to the Qwen spec on any failure. Log:
+`/var/lib/jarvis/engine-cutover-mistral.log`.
+
+    scripts/engine_cutover_mistral --check <JOB_ID>   # preflight only, changes nothing
+    setsid nohup scripts/engine_cutover_mistral <JOB_ID> &
+
+Facts it depends on, all measured or read off the image on 2026-12-22:
+
+- **Packs** (never downloaded — already on the 2 TB drive):
+  `/mnt/data2t/mistral-5-nano` — Compact 38,153,666,560 B, DMTP5
+  1,075,544,064 B, Vision 1,742,110,720 B, plus `tokenizer/`. Sizes and
+  sha256s are pinned by the image's own `strata_control/nemochonk_family.py`.
+- **Image**: `ghcr.io/niko1221/strata:0.2.37-cuda13`, which bundles nemochonk
+  engine **0.1.88**. The benchmark ran on 0.2.36, which bundles 0.1.87 — that
+  one carries the `[pp-pool]` expert-slot restoration bug and names Ada (this
+  4090) among the affected cards, so the cutover takes 0.2.37. Set
+  `STRATA_IMAGE` to the 0.2.36 tag to run the benchmarked image instead.
+- **Runtime settings** are the benchmarked ones, not guesses:
+  `CONTEXT=262144`, `PARALLEL=1`, `VISION=off`, `DRAFTING=mtp`, `TUNE=skip`,
+  packs mounted read-only at `/data-nano`, and the model in its own
+  `/data` (`/mnt/ssd1t/strata-nano`) so the Qwen store is untouched and
+  rollback is clean. `VISION=off` and one slot are **deltas from today's
+  brain** (pictures on, 4 slots) — they were not part of the benchmark.
+- **Measured** (jarvis-benchrun #9 vs the brain's #11, same window): Nano
+  ~131-169 tok/s write with DMTP5 and 5/5 exercises / 86/86 checks; the Qwen
+  brain ~267-330 tok/s and the same 5/5, 86/86. Research and the full tables:
+  `docs/benchmarks/mistral-5-nano-24gb-eval.md`.
+
+The swap is a `docker run`, so **`docker compose up -d engine` would revert
+the brain to the Qwen spec** until `docker-compose.yml` is updated to match —
+do that, and flip `mistral-5-nano` to `enabled: true` with the brain's
+endpoint, only after the swapped brain is confirmed serving.
 
 ## Verify live
 
