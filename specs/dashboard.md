@@ -992,8 +992,9 @@ binary on a spare port with the switch on and a fake Discord (the
   shared settings' RabbitMQ endpoint. The old hard-coded
   `amqp://jarvis:jarvis-local@localhost:5672` fallback is gone, so a
   stack that names neither source fails at startup with the resolver's
-  own message on stderr and exit 1, rather than serving a queue tile and
-  a kshadow tile pointed at a broker nobody configured. Compose sets
+  own message on stderr and exit 1, rather than serving a queue tile
+  pointed at a broker nobody configured (the kshadow tile it used to
+  serve went with the 2026-12-15 Kafka retirement, PR #701). Compose sets
   `RABBITMQ_URL` inline for this service, so the deployed dashboard is
   unaffected.
 - **The login switch without the OAuth secrets is a setup page, not an
