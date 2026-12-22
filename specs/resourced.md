@@ -161,6 +161,10 @@ depends_on:
   `SetVoiceLease` stamps it server-side with `kind: voice` and carries
   `link` from `VOICE_CALL_LINK` (absent when unset; plan
   machines-view, card holder-voice).
+  The agent-round dispatcher
+  (`internal/brainlease`, holder `job:<id>`) sends `kind: "job"` plus
+  `link: "/jobs/<id>/log"` (card holder-job-client); `link` is omitted
+  when the job id is unknown.
 - Lease requests and voice windows carry an `owner` field (multi-user
   Jarvis, card mu-4): `POST /lease` accepts `{holder, owner, ...}`,
   `POST /window/voice` reads the owner from the `X-Owner` header
