@@ -88,9 +88,8 @@ canon_effort() {
     off|false|none|no|0) echo off ;;
     low) echo low ;;
     medium) echo medium ;;
-    high|xhigh|max) echo xhigh ;;
-    unknown|auto|"") echo medium ;;
-    *) echo medium ;;
+    xhigh|max) echo xhigh ;;
+    *) echo high ;;
   esac
 }
 

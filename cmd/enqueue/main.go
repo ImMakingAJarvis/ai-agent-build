@@ -26,7 +26,7 @@ func main() {
 	forceAPI := flag.Bool("force-api", false, "force dispatch to Claude API")
 	modelOverride := flag.String("model-override", "", "override model selection")
 	effort := flag.String("effort", "",
-		"reasoning effort: off, low, medium, high, xhigh, max (default: off for voice, medium otherwise)")
+		"reasoning effort: off, low, medium, high, xhigh, max (default: off for voice, high otherwise)")
 	flag.Parse()
 
 	if *prompt == "" {
