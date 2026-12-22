@@ -159,15 +159,18 @@
   .plg-switch input { accent-color: var(--green); width: 16px; height: 16px; }
   .plg .plg-save { margin-top: 8px; }
   /* jmc-7: the read-only "Job changes" audit card */
-  .audit { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  /* narrow screens: the six columns do not fit a phone, so the card scrolls
+     the table horizontally instead of squeezing Job and Result off-screen */
+  .audit-wrap { overflow-x: auto; }
+  .audit { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 0.85rem; }
   .audit th { text-align: left; color: var(--muted); font-size: 0.75rem; font-weight: 500;
               text-transform: uppercase; letter-spacing: 0.04em; padding: 6px 8px;
               border-bottom: 1px solid var(--border); }
   .audit td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
   .audit tr:last-child td { border-bottom: none; }
   .audit .at { white-space: nowrap; color: var(--muted); }
-  .audit .caller { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .audit .role { color: var(--muted); font-size: 0.78rem; }
+  .audit .caller { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+  .audit .role { color: var(--muted); font-size: 0.78rem; white-space: nowrap; }
   .audit .job { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
   .audit .op { font-weight: 500; }
   .audit .ok { color: var(--green); }
@@ -592,7 +595,10 @@
       tr.appendChild(cell("job", e.job || "—"));
       tr.appendChild(cell(e.ok ? "ok" : "bad", e.ok ? "ok" : "refused"));
     });
-    body.appendChild(table);
+    var wrap = document.createElement("div");
+    wrap.className = "audit-wrap";
+    wrap.appendChild(table);
+    body.appendChild(wrap);
   }
 
   fetch("/api/jobops/audit")
