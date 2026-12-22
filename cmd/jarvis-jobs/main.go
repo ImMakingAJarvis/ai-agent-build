@@ -1967,7 +1967,13 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	ownerFilter := fs.String("owner", "", "only jobs owned by this user")
 	stateFilter := fs.String("state", "", "only jobs in this status (ready, parked, waiting, …)")
-	asJSON := fs.Bool("json", false, "print a JSON array (lite fields, no instructions) — the stable machine contract")
+	// The title rides inside .spec.title, not at the top level: the row's
+	// shape is the jobs table's and may not change without a version bump
+	// (see "The JSON contract" below). Saying so here is the whole fix —
+	// an improve round read the top-level keys, found no title, and filed
+	// the job as "the list carries no title" (jobs-list-title-field,
+	// 2026-12-22) when 2558 of 2627 jobs had one all along.
+	asJSON := fs.Bool("json", false, "print a JSON array (lite fields, no instructions; the job's title is at .spec.title) — the stable machine contract")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
