@@ -44,3 +44,23 @@ The command runs in the repo with the brain stopped. It writes results
 under `$RUN_DIR` and numbers as `$RUN_DIR/metrics.jsonl`, one
 `{"name": "write", "value": 101.6, "unit": "tok/s"}` per line. Exit 0 means
 the run is good. Use a port other than 11434 and 11435.
+
+## Triggering from the dashboard
+
+The dashboard container can write files but cannot run `jarvis-benchrun` (it
+has no model and cannot touch SQLite). Instead, it writes a JSON request file
+to `~/.local/share/jarvis/benchmarks/requests/`:
+
+    {"action": "submit", "recipes": ["nano-ultra"], "priority": 0}
+
+The runner ingests these on each poll tick (5 s), validates them, and either
+queues the runs or moves the file to `requests/rejected/` with a `.reason`
+file. Cancel works the same way: `{"action": "cancel", "id": 12}`.
+
+The runner also publishes two JSON snapshots the dashboard reads without
+touching the database:
+
+- `recipes.json` — every recipe's name, description, timeout (rewritten every
+  60 s and at serve start).
+- `queue.json` — the 30 newest runs plus all queued/running rows, plus a
+  `service: "up"` field (rewritten every tick and after every status change).

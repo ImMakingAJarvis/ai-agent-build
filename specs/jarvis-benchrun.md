@@ -29,6 +29,14 @@ database; the service does the rest. See docs/benchmark-runner.md.
 
 - `jarvis-benchrun submit <recipe>... [--priority N]`, `list`, `show <id>`,
   `cancel <id>`, `recipes`, `serve [--once]`.
+- **Spool directory**: `DATA/requests/` — the dashboard writes JSON request
+  files here. Submit: `{"action":"submit","recipes":["name1","name2"],"priority":0}`.
+  Cancel: `{"action":"cancel","id":12}`. Files are ingested on each poll tick;
+  valid requests are deleted, invalid ones moved to `requests/rejected/` with a
+  `.reason` file next to them.
+- **Snapshots**: `DATA/recipes.json` (array of `{name,description,timeout_minutes}`)
+  and `DATA/queue.json` (`{updated,service,runs:[{id,recipe,status,...}]}`) are
+  written atomically for the dashboard to read without touching SQLite.
 - Recipes: `bench/recipes/<name>.json` — `cmd`, optional `preflight`
   (brain still up, must not touch the GPU), `cleanup`, `env`,
   `timeout_minutes`. The command writes `$RUN_DIR/metrics.jsonl` lines
@@ -49,6 +57,11 @@ database; the service does the rest. See docs/benchmark-runner.md.
 
 - `~/.local/share/jarvis/benchmarks/bench.db` (SQLite: `runs`, `metrics`),
   `runs/<id>-<recipe>/` (logs, raw results).
+- `requests/` — spool directory; dashboard writes JSON requests here.
+  `rejected/` — invalid requests moved here with `.reason` files.
+- `recipes.json` — atomic snapshot of available recipes for the dashboard.
+- `queue.json` — atomic snapshot of the 30 newest runs plus all queued/running
+  rows for the dashboard.
 - On finish — done or failed, including an interrupted run closed by
   `recover` — `runs/<id>-<recipe>/result.json`:
   `{"id","recipe","status","finished_at" (RFC3339),"error",
