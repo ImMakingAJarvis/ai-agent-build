@@ -77,6 +77,7 @@ const (
 	LeaseGone    LeasePresence = iota // not active, not queued: released, denied, or a resourced restart (the ledger is in-memory)
 	LeaseInQueue                      // still waiting in the FIFO
 	LeaseActive                       // granted
+	LeaseReclaim                      // granted, but resourced wants it back once the worker is idle (GPU over-committed)
 )
 
 func (p LeasePresence) String() string {
@@ -85,6 +86,8 @@ func (p LeasePresence) String() string {
 		return "in the queue"
 	case LeaseActive:
 		return "active"
+	case LeaseReclaim:
+		return "active, reclaim asked"
 	default:
 		return "gone"
 	}
@@ -163,11 +166,13 @@ func (b *ResourcedBroker) Release(ctx context.Context, leaseID string) error {
 }
 
 // State reports where a lease stands (GET /state, scanned for the id):
-// active when granted, in the queue while waiting, gone otherwise.
+// active when granted (LeaseReclaim when resourced asks for it back), in
+// the queue while waiting, gone otherwise.
 func (b *ResourcedBroker) State(ctx context.Context, leaseID string) (LeasePresence, error) {
 	var st struct {
 		Leases []struct {
-			ID string `json:"id"`
+			ID      string `json:"id"`
+			Reclaim bool   `json:"reclaim"`
 		} `json:"leases"`
 		Queued []struct {
 			ID string `json:"id"`
@@ -178,6 +183,9 @@ func (b *ResourcedBroker) State(ctx context.Context, leaseID string) (LeasePrese
 	}
 	for _, l := range st.Leases {
 		if l.ID == leaseID {
+			if l.Reclaim {
+				return LeaseReclaim, nil
+			}
 			return LeaseActive, nil
 		}
 	}
@@ -302,6 +310,7 @@ type leaseManager struct {
 	mu      sync.Mutex
 	state   leaseState
 	leaseID string
+	reclaim bool          // the last check of the held lease said resourced wants it back
 	reason  string        // last deny reason (for logs)
 	askedAt time.Time     // last request to the broker (rate limit)
 	lostCh  chan struct{} // closed when a held lease is lost
@@ -382,6 +391,38 @@ func (lm *leaseManager) releaseHeld(ctx context.Context) {
 	}
 }
 
+// yield gives the held lease back when resourced asked for it and the
+// worker is idle. free unloads the worker's resources first: a lease must
+// not leave the ledger while the VRAM is still in use, so a failed free
+// keeps the lease and the next poll retries. lm.mu is held from the idle
+// check until the lease is dropped, and a delivery counts itself in flight
+// before it checks holding(). So a delivery is either seen here or
+// requeued, never run without a lease. The re-ask waits a poll interval,
+// like releaseHeld's, and queues while the GPU is full.
+func (lm *leaseManager) yield(ctx context.Context, idle func() bool, free func() error) {
+	lm.mu.Lock()
+	if lm.state != leaseHeld || !lm.reclaim || !idle() {
+		lm.mu.Unlock()
+		return
+	}
+	if err := free(); err != nil {
+		lm.log.Printf("capworker lease: %s@%s: resourced wants the lease back, but the unload failed — keeping it: %v", lm.spec.Capability, lm.spec.Device, err)
+		lm.mu.Unlock()
+		return
+	}
+	id := lm.leaseID
+	lm.log.Printf("capworker lease: %s@%s: GPU over-committed, giving lease %s back while idle", lm.spec.Capability, lm.spec.Device, id)
+	lm.state = leaseNone
+	lm.leaseID = ""
+	lm.reclaim = false
+	lm.askedAt = time.Now()
+	lm.resetLost()
+	lm.mu.Unlock()
+	if err := lm.broker.Release(ctx, id); err != nil {
+		lm.log.Printf("capworker lease: release %s: %v", id, err)
+	}
+}
+
 // release gives back whatever the worker holds or is queued for (the
 // shutdown path: the ledger is in-memory with no TTL, so an orphaned
 // lease would block the restarted worker's fresh request).
@@ -422,7 +463,7 @@ func (lm *leaseManager) advanceLocked(ctx context.Context) {
 		switch {
 		case err != nil:
 			lm.transitionFailOpen("state check failed", err)
-		case presence == LeaseActive:
+		case presence == LeaseActive || presence == LeaseReclaim:
 			lm.log.Printf("capworker lease: %s@%s granted after the queue (lease %s)", lm.spec.Capability, lm.spec.Device, lm.leaseID)
 			lm.state = leaseHeld
 			lm.resetLost()
@@ -439,6 +480,7 @@ func (lm *leaseManager) advanceLocked(ctx context.Context) {
 		}
 		lm.askedAt = now
 		presence, err := lm.broker.State(ctx, lm.leaseID)
+		lm.reclaim = err == nil && presence == LeaseReclaim
 		switch {
 		case err != nil:
 			// A network blip mid-hold does not mean the lease is gone
@@ -446,7 +488,7 @@ func (lm *leaseManager) advanceLocked(ctx context.Context) {
 			// re-check on the next tick. Losing the lease over a blip
 			// would thrash the consumer.
 			lm.log.Printf("capworker lease: state check failed, keeping the lease: %v", err)
-		case presence != LeaseActive:
+		case presence != LeaseActive && presence != LeaseReclaim:
 			lm.log.Printf("capworker lease: %s@%s lost (state %s) — cancelling the consumer after the current delivery", lm.spec.Capability, lm.spec.Device, presence)
 			lm.state = leaseNone
 			lm.leaseID = ""

@@ -779,7 +779,9 @@ func (wc *windowController) closeWindow(ctx context.Context, reason, cls string)
 	// loads; the workers re-ask on their own poll tick (queued while the
 	// brain is home, granted in the next window). The brain's standing
 	// lease and the needs-brain-out=false capabilities (llm.small) keep
-	// theirs. If the close then fails, the window is still open and the
+	// theirs while they fit beside it; once the brain is back and they do
+	// not, GET /state marks them reclaim and the workers yield when idle.
+	// If the close then fails, the window is still open and the
 	// re-asks are granted again — the revocation self-heals.
 	if wc.revoke != nil {
 		for _, lease := range wc.revoke(wc.caps) {

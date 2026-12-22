@@ -93,6 +93,10 @@ type Lease struct {
 	// omitempty, so holders that send nothing serialise as before.
 	Kind string `json:"kind,omitempty"`
 	Link string `json:"link,omitempty"`
+	// Reclaim asks the holder to give this lease back as soon as it is
+	// idle: the GPU is over-committed (markReclaim). Set only on the
+	// leases State returns, never stored.
+	Reclaim bool `json:"reclaim,omitempty"`
 }
 
 // Request is a POST /lease body.
@@ -689,7 +693,8 @@ func (l *Ledger) StreamActive() bool {
 // 1 and 3: a working brain is not evicted). Capabilities whose gpu
 // placement does not need the brain out (llm.small) are not in the
 // window's cap set, so their leases survive a normal close — that is
-// exactly what co-schedules with the brain. CPU and iGPU leases stay —
+// exactly what co-schedules with the brain. When they do not fit beside
+// it, State marks them Reclaim and the idle workers give them back. CPU and iGPU leases stay —
 // a revocation is about the 4090. Revoked workers re-ask on their own
 // poll tick (lease.go: lost → re-ask), so a revocation can never leave
 // a worker un-leasable: while the brain is home the re-ask queues, and
@@ -767,11 +772,31 @@ func (l *Ledger) State() State {
 		leases = append(leases, lease)
 	}
 	sort.Slice(leases, func(i, j int) bool { return lessID(leases[i].ID, leases[j].ID) })
+	markReclaim(leases, -l.freeVRAMLocked())
 	return State{
 		Devices:      l.devicesSortedLocked(),
 		Leases:       leases,
 		Queued:       append([]Lease{}, l.queued...),
 		StreamActive: l.streamActive,
+	}
+}
+
+// markReclaim sets Reclaim on enough worker GPU leases to cover overMB,
+// newest first. leases is in grant order. The GPU gets over-committed when
+// the brain comes home over leases granted while it was out: the brain's
+// lease is measured, not granted, so nothing checks that it fits. The
+// ledger only asks, because it cannot tell an idle worker from one running
+// a job; the worker yields when it is idle (capworker.yieldLease). The
+// brain and the voice window are never asked.
+func markReclaim(leases []Lease, overMB int64) {
+	for i := len(leases) - 1; i >= 0 && overMB > 0; i-- {
+		lease := &leases[i]
+		if lease.Device != DeviceGPU || lease.VRAMMB <= 0 ||
+			lease.Holder == BrainHolder || lease.Holder == VoiceHolder {
+			continue
+		}
+		lease.Reclaim = true
+		overMB -= lease.VRAMMB
 	}
 }
 

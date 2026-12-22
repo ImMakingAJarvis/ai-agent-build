@@ -51,6 +51,9 @@ then `jarvis-mq results flow.<that id>`.
 
 ## Failure modes
 
+- When the GPU is over-committed (the brain back after a window), the idle
+  gpu worker unloads and hands its lease back, then waits in the lease
+  queue (`reclaim`, specs/resourced.md). A running job finishes first.
 - The GPU worker logs lease refusals while the brain is busy — expected.
 - A bare `--reply-to` name (not `flow.*`) drops the Result silently
   (2026-11-10).

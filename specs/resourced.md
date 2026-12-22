@@ -52,6 +52,15 @@ depends_on:
   The voice window holds its own GPU lease (moshi's ~17.5 GB footprint,
   ELR-138) — registered when the window opens, released when it closes;
   the game's revocation path takes it as well.
+- **Reclaim** (2026-12-22): the brain's lease is measured, not granted,
+  so the brain can come home over worker leases granted while it was out.
+  While the GPU leases total more than the card, `GET /state` marks worker
+  leases `reclaim: true`, newest first, as many as cover the excess (never
+  the brain's or the voice window's). It is a request, not a revocation:
+  the ledger cannot tell an idle worker from one running a job. An idle
+  capability worker unloads and releases the lease on its next poll (30 s)
+  and re-asks one poll later, which queues until there is room; a busy one
+  does so after its job. Leases that fit beside the brain are kept.
 - **Window controller** (EVB-27, 30 s tick): opens a swap window when
   `needs_brain_out` work is queued and no local round runs, drains it,
   closes it (brain back) on drain / `MAX_WINDOW` / `MAX_BRAIN_WAIT`. It
@@ -129,6 +138,9 @@ depends_on:
 
 ## Interfaces
 
+- `GET /state` leases carry `reclaim: true` when the holder should give
+  the lease back once idle (see Reclaim above); absent otherwise. It is
+  worked out on every read and never stored.
 - `POST /lease`, `DELETE /lease/<id>`, `GET /state`, `GET /healthz`,
   `GET /metrics`, `POST /measure`, `POST/DELETE /window/voice`,
   `POST /window/voice/extend`.
@@ -377,6 +389,14 @@ the unit — create it with `scripts/jarvis-rabbit-env` (needs the
   `scripts/jarvis-rabbit-env` has written the file and the unit is
   restarted. Deliberate fail-loud: a resourced without its broker URL
   cannot publish window events or read cap depths.
+- Idle workers kept 8.7 GB of GPU leases after a window closed
+  (2026-12-22): they were granted again after their idle unload, never
+  unloaded a second time, and the close only revokes the
+  `needs_brain_out` capabilities. The ledger totalled 31 GB on a 24 GB
+  card. Fixed with `reclaim`; a worker image built before it ignores the
+  field and keeps its lease, so rebuild the GPU worker images with
+  resourced. If the ledger stays over 24 GB, look for `reclaim` in
+  `/state` and the holder's image date.
 - A stranded window left the brain down until its deadline (2026-11-06,
   11-07); stale queued messages burned a 2 h empty window (2026-11-12).
 - Game black screen: the retry timer was never re-armed, so the brain kept
