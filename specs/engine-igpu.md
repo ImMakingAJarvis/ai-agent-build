@@ -72,6 +72,12 @@ The host unit `jarvis-engine-igpu.service` is **disabled legacy**
     jarvis-helper --status
     # /health is 200 even while the device is wedged — check the crash count:
     jarvis-watchdog status | grep igpu        # "(device-lost crashes in 10m: N)"
+    # the crash count is detection; -ub 128 is prevention, and it lives in the
+    # container's args, not in the image — a compose edit or a container created
+    # before PR #832 silently drops it. Assert it on the running container:
+    docker inspect jarvis-engine-igpu \
+      --format '{{json .Config.Cmd}}' | grep -q '"-ub","128"' \
+      && echo "ubatch ok" || echo "REGRESSION: running without -ub 128"
 
 ## Failure modes
 
