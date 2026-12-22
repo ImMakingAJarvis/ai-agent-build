@@ -3,20 +3,34 @@ package dashboard
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 )
 
-// The "jarvis-benchrun runs" section of /benchmarks: the 4090 benchmark
+// The finished runs on /benchmarks: the 4090 benchmark
 // runner's own results (scripts/jarvis-benchrun, specs/jarvis-benchrun.md).
 // On finish — done or failed — the runner writes
 // $DATA/runs/<id>-<recipe>/result.json next to the run's logs; the dashboard
 // container mounts ~/.local/share/jarvis, so the page lists real runner runs
 // without any new service. Bounded scan on purpose, like loadBenchRuns:
 // top-level directories only, one small JSON each, newest `limit` kept.
+
+const (
+	// benchResultsLimit is how many finished runs the page gets: enough
+	// history to compare a recipe with its earlier runs.
+	benchResultsLimit = 60
+	// benchLogTail bounds each log file in handleBenchRunLog.
+	benchLogTail = 128 << 10
+)
+
+// benchRunDirRE is the runner's run_dir_for(): f"{id:05d}-{recipe}".
+var benchRunDirRE = regexp.MustCompile(`^[0-9]{5,}-[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // benchrunMetric is one name/value/unit triple of a result.
 type benchrunMetric struct {
@@ -26,24 +40,16 @@ type benchrunMetric struct {
 }
 
 // benchrunResult is the result.json the runner writes; this is the subset
-// the page renders.
+// the page renders. Dir is the run's directory name under the runs root,
+// filled in by the loader: it is where the logs are.
 type benchrunResult struct {
+	Dir        string           `json:"dir"`
 	ID         int              `json:"id"`
 	Recipe     string           `json:"recipe"`
 	Status     string           `json:"status"`
 	FinishedAt string           `json:"finished_at"`
 	Error      string           `json:"error"`
 	Metrics    []benchrunMetric `json:"metrics"`
-}
-
-// benchrunRow is one rendered line of the section.
-type benchrunRow struct {
-	Finished time.Time
-	ID       int
-	Recipe   string
-	Status   string
-	Metrics  string
-	Error    string
 }
 
 // benchrunResultsDir is the runner's runs root ($DATA/runs in the script;
@@ -66,12 +72,16 @@ func benchrunResultsDir() string {
 // and unparseable JSON are skipped; a missing or unreadable root yields no
 // rows (the section then shows its empty state) — the static report on the
 // page must still render.
-func loadBenchrunResults(root string, limit int) []benchrunRow {
+func loadBenchrunResults(root string, limit int) []benchrunResult {
 	ents, err := os.ReadDir(root)
 	if err != nil {
 		return nil
 	}
-	var rows []benchrunRow
+	type dated struct {
+		benchrunResult
+		finished time.Time
+	}
+	var rows []dated
 	for _, e := range ents {
 		if !e.IsDir() {
 			continue
@@ -88,35 +98,63 @@ func loadBenchrunResults(root string, limit int) []benchrunRow {
 		if err != nil {
 			continue
 		}
-		rows = append(rows, benchrunRow{
-			Finished: fin,
-			ID:       r.ID,
-			Recipe:   r.Recipe,
-			Status:   r.Status,
-			Metrics:  benchrunMetrics(r.Metrics),
-			Error:    r.Error,
-		})
+		r.Dir = e.Name()
+		if r.Metrics == nil {
+			r.Metrics = []benchrunMetric{} // never null: the page's JS walks it
+		}
+		rows = append(rows, dated{r, fin})
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Finished.After(rows[j].Finished) })
+	sort.Slice(rows, func(i, j int) bool { return rows[i].finished.After(rows[j].finished) })
 	if limit > 0 && len(rows) > limit {
 		rows = rows[:limit]
 	}
-	return rows
+	var out []benchrunResult
+	for _, r := range rows {
+		out = append(out, r.benchrunResult)
+	}
+	return out
 }
 
-// benchrunMetrics renders the metric list as one display string
-// ("pp131072 276.5 tok/s · tg32 17.8 tok/s"); an empty list is "—".
-func benchrunMetrics(ms []benchrunMetric) string {
-	if len(ms) == 0 {
-		return "—"
+// handleBenchResultsJSON is GET /api/benchruns/results: the finished runs
+// the page lists and compares. Apart from the queue feed because it scans
+// the runs root, so the page asks only when a run has finished.
+func (s *Server) handleBenchResultsJSON(w http.ResponseWriter, r *http.Request) {
+	res := loadBenchrunResults(benchrunResultsDir(), benchResultsLimit)
+	if res == nil {
+		res = []benchrunResult{}
 	}
-	parts := make([]string, 0, len(ms))
-	for _, m := range ms {
-		if m.Unit != "" {
-			parts = append(parts, fmt.Sprintf("%s %g %s", m.Name, m.Value, m.Unit))
+	respondJSONStatus(w, map[string]any{"results": res}, http.StatusOK)
+}
+
+// handleBenchRunLog is GET /api/benchruns/logs/{dir}: the tails of one run's
+// preflight.log and run.log as plain text. A failed run's error says only
+// "exit 1 (see run.log)", so without this the reason needs a terminal. The
+// directory name must have the runner's own <id>-<recipe> shape, which has no
+// path separator in it, and the file names are fixed; secret values are
+// scrubbed the way job logs are.
+func (s *Server) handleBenchRunLog(w http.ResponseWriter, r *http.Request) {
+	dir := r.PathValue("dir")
+	if !benchRunDirRE.MatchString(dir) {
+		http.Error(w, "bad run directory name", http.StatusBadRequest)
+		return
+	}
+	var out strings.Builder
+	for _, name := range []string{"preflight.log", "run.log"} {
+		text, size, _, err := tailFile(filepath.Join(benchrunResultsDir(), dir, name), benchLogTail)
+		if err != nil {
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("%s %g", m.Name, m.Value))
+		fmt.Fprintf(&out, "===== %s/%s (%d bytes", dir, name, size)
+		if size > benchLogTail {
+			fmt.Fprintf(&out, ", last %d KiB shown", benchLogTail>>10)
+		}
+		fmt.Fprintf(&out, ") =====\n%s\n", s.scrub().apply(text))
 	}
-	return strings.Join(parts, " · ")
+	if out.Len() == 0 {
+		http.Error(w, "no logs in "+dir, http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	io.WriteString(w, out.String())
 }

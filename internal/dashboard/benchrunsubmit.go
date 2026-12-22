@@ -33,8 +33,8 @@ import (
 const (
 	// benchQueueStaleAfter is how old DATA/queue.json may be before the page
 	// says the runner is not responding and submit refuses with 409. The
-	// runner rewrites it on every poll tick (BENCHRUN_POLL_S, 30 s) and
-	// after every status change, so 90 s is three misses.
+	// runner rewrites it at least every 15 s, also while a window is open
+	// (its Publisher thread), so 90 s is several misses, not one slow tick.
 	benchQueueStaleAfter = 90 * time.Second
 	// benchMaxRecipes matches the runner's own ingest cap: a batch bigger
 	// than this is rejected there into requests/rejected/ instead.
@@ -44,37 +44,35 @@ const (
 // recipeInfo is one entry of DATA/recipes.json — the runner's snapshot of
 // bench/recipes/*.json (name, description, timeout_minutes).
 type recipeInfo struct {
-	Name           string `json:"name"`
-	Description    string `json:"description"`
-	TimeoutMinutes int    `json:"timeout_minutes"`
+	Name           string  `json:"name"`
+	Description    string  `json:"description"`
+	TimeoutMinutes float64 `json:"timeout_minutes"`
 }
 
 // queueRow is one run row of DATA/queue.json, the subset the page shows.
+// Times are unix seconds; 0 means the runner has not set it yet (JSON null).
 type queueRow struct {
-	ID       int     `json:"id"`
-	Recipe   string  `json:"recipe"`
-	Status   string  `json:"status"`
-	QueuedAt float64 `json:"queued_at"`
-	Error    string  `json:"error"`
+	ID         int     `json:"id"`
+	Recipe     string  `json:"recipe"`
+	Status     string  `json:"status"`
+	Priority   int     `json:"priority"`
+	QueuedAt   float64 `json:"queued_at"`
+	StartedAt  float64 `json:"started_at"`
+	FinishedAt float64 `json:"finished_at"`
+	RunS       float64 `json:"run_s"`
+	Error      string  `json:"error"`
 }
 
 // queueInfo is DATA/queue.json plus the liveness verdict: Alive says whether
-// the runner has touched the file recently enough to be believed.
+// the runner has touched the file recently enough to be believed. Present
+// and Readable tell "never installed" and "broken file" from "went quiet".
 type queueInfo struct {
-	Alive   bool
-	Updated float64
-	Runs    []queueRow
-}
-
-// QueuedAtText renders the row's queued_at for the template's
-// <time data-at> — the page's script converts it to the viewer's timezone
-// (standing rule: never raw UTC in a UI). Empty when the runner recorded no
-// queued_at, so the cell shows an em dash instead of year 1.
-func (q queueRow) QueuedAtText() string {
-	if q.QueuedAt <= 0 {
-		return ""
-	}
-	return time.Unix(int64(q.QueuedAt), 0).UTC().Format(time.RFC3339)
+	Alive    bool
+	Present  bool
+	Readable bool
+	Age      time.Duration
+	Updated  float64
+	Runs     []queueRow
 }
 
 // benchDataDir is the runner's $DATA: the parent of the runs root the
@@ -118,7 +116,8 @@ func loadBenchQueue(dataDir string) queueInfo {
 	if err != nil {
 		return queueInfo{}
 	}
-	q := queueInfo{Alive: time.Since(fi.ModTime()) < benchQueueStaleAfter}
+	age := time.Since(fi.ModTime())
+	q := queueInfo{Present: true, Age: age, Alive: age < benchQueueStaleAfter}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return q
@@ -130,6 +129,7 @@ func loadBenchQueue(dataDir string) queueInfo {
 	if err := json.Unmarshal(b, &snap); err != nil {
 		return q
 	}
+	q.Readable = true
 	q.Updated = snap.Updated
 	q.Runs = snap.Runs
 	return q
@@ -253,12 +253,25 @@ func (s *Server) handleBenchrunSubmit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if q := loadBenchQueue(dataDir); !q.Alive {
+	q := loadBenchQueue(dataDir)
+	if !q.Alive {
 		respondJSONStatus(w, map[string]any{
 			"error": "the benchmark runner service is not responding — queue.json is stale, " +
 				"so the request would sit unseen (systemctl status jarvis-benchrun)",
 		}, http.StatusConflict)
 		return
+	}
+	// The runner skips a recipe that is already queued without a word, so
+	// answering ok here would promise a run that never appears.
+	for _, n := range names {
+		for _, row := range q.Runs {
+			if row.Recipe == n && row.Status == "queued" {
+				respondJSONStatus(w, map[string]any{
+					"error": fmt.Sprintf("%s is already queued as run #%d", n, row.ID),
+				}, http.StatusConflict)
+				return
+			}
+		}
 	}
 	payload := map[string]any{"action": "submit", "recipes": names, "priority": 0}
 	if _, err := writeBenchRequest(dataDir, "submit", payload); err != nil {
@@ -308,21 +321,4 @@ func (s *Server) handleBenchrunCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondJSONStatus(w, map[string]any{"ok": true, "cancelled": id}, http.StatusOK)
-}
-
-// handleBenchQueueJSON is GET /api/benchruns/queue, the queue table's 15 s
-// refresh feed. It answers the same snapshot the server-side render read, so
-// the table and the submit button's own 409 can never disagree about
-// whether the runner is up.
-func (s *Server) handleBenchQueueJSON(w http.ResponseWriter, r *http.Request) {
-	q := loadBenchQueue(benchDataDir())
-	runs := q.Runs
-	if runs == nil {
-		runs = []queueRow{} // never null: the page's JS walks it
-	}
-	respondJSONStatus(w, map[string]any{
-		"alive":   q.Alive,
-		"updated": q.Updated,
-		"runs":    runs,
-	}, http.StatusOK)
 }

@@ -105,15 +105,13 @@ type moeOllama struct {
 
 // moeBench is everything the /benchmarks page renders.
 type moeBench struct {
-	Tiles        [][2]string
-	Runs         []benchRunRow // live bench-worker results (see benchruns.go)
-	BenchRuns    []benchrunRow // jarvis-benchrun results (see benchrunresults.go)
-	BenchRecipes []recipeInfo  // DATA/recipes.json — what may be submitted
-	BenchQueue   queueInfo     // DATA/queue.json — the queue table (see benchrunsubmit.go)
-	Ollama    moeOllama
-	Qwen      moeModel
-	Glm       moeModel
-	Sources   []string
+	Tiles   [][2]string
+	Runs    []benchRunRow // live bench-worker results (see benchruns.go)
+	Bench   benchState    // the 4090 benchmark runner (see benchrunstate.go)
+	Ollama  moeOllama
+	Qwen    moeModel
+	Glm     moeModel
+	Sources []string
 }
 
 // barWidth renders v's share of max as a CSS width (e.g. "48.5%").
@@ -401,18 +399,14 @@ func moeBenchData() moeBench {
 // (fixed data transcribed from docs/moe-benchmark.md and docs/benchmarks/)
 // plus two live sections — "Recent bench.run results", a bounded scan of
 // the bench-worker artifact index.json files under benchArtifactsDir(), and
-// "jarvis-benchrun runs", a bounded scan of the 4090 benchmark runner's
-// result.json files under benchrunResultsDir().
+// the run-a-benchmark section of the 4090 benchmark runner
+// (templates/benchrun.html, benchrunstate.go).
 func (s *Server) handleMoeBenchPage(w http.ResponseWriter, r *http.Request) {
 	data := moeBenchData()
 	data.Runs = loadBenchRuns(benchArtifactsDir(), 12)
-	data.BenchRuns = loadBenchrunResults(benchrunResultsDir(), 20)
-	// The run-a-benchmark box and its queue table read the runner's own
-	// snapshots under $DATA (benchrunsubmit.go); both are optional, and a
-	// missing one leaves the box empty rather than breaking the report.
-	benchDir := benchDataDir()
-	data.BenchRecipes = loadBenchRecipes(benchDir)
-	data.BenchQueue = loadBenchQueue(benchDir)
+	// The runner section (templates/benchrun.html) draws itself from this
+	// state and then keeps it fresh from the JSON endpoints.
+	data.Bench = s.benchState()
 	var buf bytes.Buffer
 	if err := s.tmpl.ExecuteTemplate(&buf, "moebench", data); err != nil {
 		http.Error(w, "render error", http.StatusInternalServerError)

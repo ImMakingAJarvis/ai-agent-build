@@ -32,11 +32,15 @@ database; the service does the rest. See docs/benchmark-runner.md.
 - **Spool directory**: `DATA/requests/` — the dashboard writes JSON request
   files here. Submit: `{"action":"submit","recipes":["name1","name2"],"priority":0}`.
   Cancel: `{"action":"cancel","id":12}`. Files are ingested on each poll tick;
-  valid requests are deleted, invalid ones moved to `requests/rejected/` with a
+  while a window is open only cancels are (submits wait for it to close and
+  get a window of their own, so every run passes preflight and fits the
+  watchdog deadline); valid requests are deleted, invalid ones moved to `requests/rejected/` with a
   `.reason` file next to them.
 - **Snapshots**: `DATA/recipes.json` (array of `{name,description,timeout_minutes}`)
   and `DATA/queue.json` (`{updated,service,runs:[{id,recipe,status,...}]}`) are
-  written atomically for the dashboard to read without touching SQLite.
+  written atomically for the dashboard to read without touching SQLite. A
+  second thread (`Publisher`) rewrites `queue.json` at least every 15 s, also
+  while a run is in flight, so its age says whether the service is alive.
 - Recipes: `bench/recipes/<name>.json` — `cmd`, optional `preflight`
   (brain still up, must not touch the GPU), `cleanup`, `env`,
   `timeout_minutes`. The command writes `$RUN_DIR/metrics.jsonl` lines

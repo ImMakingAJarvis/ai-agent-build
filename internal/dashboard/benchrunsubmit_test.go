@@ -277,6 +277,46 @@ func TestBenchSubmitRejects(t *testing.T) {
 	}
 }
 
+// TestBenchSubmitAlreadyQueued: the runner drops a recipe that is already
+// queued without a word, so the page has to say so instead of answering ok. A
+// running or finished run of the same recipe does not stand in the way.
+func TestBenchSubmitAlreadyQueued(t *testing.T) {
+	data := benchData(t)
+	benchWriteJSON(t, filepath.Join(data, "recipes.json"), benchRecipesJSON)
+	benchWriteJSON(t, filepath.Join(data, "queue.json"), `{"updated":1,"runs":[
+		{"id":7,"recipe":"nano-compact","status":"queued"},
+		{"id":6,"recipe":"nano-ultra","status":"running"}]}`)
+	s := newTestServer(t)
+
+	rec := benchPost(t, s, "/api/benchruns/submit", "application/json",
+		`{"recipes":["nano-ultra","nano-compact"]}`, nil)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already queued as run #7") {
+		t.Errorf("code=%d body=%s, want 409 naming run #7", rec.Code, rec.Body.String())
+	}
+	if files := benchRequestFiles(t, data); len(files) != 0 {
+		t.Errorf("a refused submit wrote %v", files)
+	}
+	rec = benchPost(t, s, "/api/benchruns/submit", "application/json", `{"recipes":["nano-ultra"]}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Errorf("a running recipe may be queued again: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestBenchSubmitWriteFails: a requests path that cannot be written is a 500
+// that says so, never an ok.
+func TestBenchSubmitWriteFails(t *testing.T) {
+	data := benchData(t)
+	benchWriteJSON(t, filepath.Join(data, "recipes.json"), benchRecipesJSON)
+	benchWriteJSON(t, filepath.Join(data, "queue.json"), `{"updated":1,"runs":[]}`)
+	benchWriteJSON(t, filepath.Join(data, "requests"), "a file where the directory belongs")
+	s := newTestServer(t)
+
+	rec := benchPost(t, s, "/api/benchruns/submit", "application/json", `{"recipes":["nano-compact"]}`, nil)
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "could not write the request file") {
+		t.Errorf("code=%d body=%s, want 500", rec.Code, rec.Body.String())
+	}
+}
+
 // TestBenchSubmitServiceDownIs409 is the same 409 as its own test: it needs
 // its own BENCHRUN_RESULTS_DIR, so it cannot share the table above.
 func TestBenchSubmitServiceDownIs409(t *testing.T) {
@@ -404,66 +444,5 @@ func TestBenchQueueJSON(t *testing.T) {
 	rec = get()
 	if !strings.Contains(rec.Body.String(), `"alive":true`) || !strings.Contains(rec.Body.String(), `"recipe":"nano-compact"`) {
 		t.Errorf("feed = %s", rec.Body.String())
-	}
-}
-
-// TestBenchmarksPageRunBox: /benchmarks renders the run-a-benchmark box from
-// recipes.json, the queue table from queue.json with Cancel only on queued
-// rows, the "runner service not responding" line when the snapshot is stale,
-// and the empty state when the runner has published nothing at all.
-func TestBenchmarksPageRunBox(t *testing.T) {
-	data := benchData(t)
-	benchWriteJSON(t, filepath.Join(data, "recipes.json"), benchRecipesJSON)
-	benchWriteJSON(t, filepath.Join(data, "queue.json"), `{"updated":1,"runs":[
-		{"id":7,"recipe":"nano-compact","status":"queued","queued_at":1766400000},
-		{"id":6,"recipe":"nano-ultra","status":"done","queued_at":1766390000,"error":"preflight failed"}]}`)
-
-	s := newTestServer(t)
-	body := moeGet(t, s, "/benchmarks")
-	for _, want := range []string{
-		"Run a benchmark",
-		`value="nano-compact"`, "Nano 4B compact battery", "up to 45 min",
-		"Every run uses 128K and 256K context.",
-		"This stops the brain on the 4090 until the queued runs finish.",
-		"benchmark(s)?", // the browser confirm before a submit
-		`<tbody id="bench-queue-body">`,
-		"#7", `data-cancel="7"`,
-		"preflight failed",
-		"refreshQueue", "15000", // the 15 s queue refresh
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("body missing %q", want)
-		}
-	}
-	// The runner is up: the red line is in the DOM but hidden, and a done
-	// row gets no Cancel button.
-	if !strings.Contains(body, `id="bench-down" style="display:none"`) {
-		t.Error("the down line should be hidden while the runner is alive")
-	}
-	if strings.Contains(body, `data-cancel="6"`) {
-		t.Error("a done row must not offer Cancel")
-	}
-
-	// Stale snapshot: the red line shows, and so does the Cancel button on
-	// the row the snapshot still calls queued.
-	stale := time.Now().Add(-2 * benchQueueStaleAfter)
-	if err := os.Chtimes(filepath.Join(data, "queue.json"), stale, stale); err != nil {
-		t.Fatal(err)
-	}
-	body = moeGet(t, s, "/benchmarks")
-	if !strings.Contains(body, `id="bench-down">runner service not responding`) {
-		t.Error("the down line must show when queue.json is stale")
-	}
-
-	// Nothing published: no checkboxes, an empty queue, still a full page.
-	t.Setenv("BENCHRUN_RESULTS_DIR", filepath.Join(data, "nowhere", "runs"))
-	body = moeGet(t, s, "/benchmarks")
-	for _, want := range []string{
-		"No recipes published yet", "Nothing in the queue.",
-		"id=\"bench-down\">runner service not responding", "Ollama A/B",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("empty-state body missing %q", want)
-		}
 	}
 }
