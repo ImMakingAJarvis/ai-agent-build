@@ -280,6 +280,19 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   leading `~`. A wait older than `waitStaleAfter` (48 h) is flagged
   `meas-stale` and sorts ahead of the rest. The card only *shows* age;
   nothing nudges or expires a wait — that rule is proposed separately.
+- The machine section's "Modes" card (2026-12-21, backlog
+  `discord-mode-switch-verify`) shows the three NoBrakes switches —
+  full auto (with its stored reviewer), auto mode and keep going — read
+  from the same Redis keys the `!fullauto` / `!automode` / `!keepgoing`
+  Discord commands and the `jarvis-jobs fullauto|automode|keepgoing` CLI
+  write (`nobrakes:full_auto`, `nobrakes:auto_mode`,
+  `nobrakes:keep_going`, via `nobrakes.NewFromClient` over the dashboard's
+  existing Redis client). It is the only dashboard surface for them: the
+  owner used to have to run the CLI to see a mode he had flipped. A missing
+  or corrupt key reads **off** (the store's safe default). With no flag
+  store (`JARVIS_REDIS` off, or Redis unreachable at boot) or a read error
+  the card says **unknown** with the reason — it never reports a switch
+  state it did not read. Read-only: the card changes nothing.
 - Job pages (2026-12-12, backlog `jobs-page`): the Recent Jobs section
   carries a counts strip — the agent job store's live tally (`JobCounts`,
   `internal/dashboard/pages.go`: ready / running / waiting / parked /
@@ -911,6 +924,10 @@ slot cubes (mv-7):
     curl -s http://111.1.2.27:8080/api/infra | grep -o '"advertised_rabbitmq":"[^"]*"'
     curl -s http://111.1.2.27:8080/settings | grep -o 'connect to <b>[^<]*</b>'
     scripts/jarvis-infra-restart rabbitmq   # the same list, from the CLI
+    # the Modes card (backlog discord-mode-switch-verify): the three
+    # switches render, and agree with the CLI that writes the same keys
+    curl -s http://111.1.2.27:8080/html/machine | grep -o 'full auto: o[nf]*'
+    jarvis-jobs fullauto    # the same value the card shows
     # the notes pages, and that a section anchor exists in the rendered file
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
     # the Errors page (eq-4): 200, "Open (N)" heading, nav link present

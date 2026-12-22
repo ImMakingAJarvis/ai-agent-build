@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
 )
@@ -810,5 +813,111 @@ func TestNamedProbes(t *testing.T) {
 	}
 	if (&Server{nvidiaURL: dead, httpClient: hc}).probeVRAM() != nil {
 		t.Error("probeVRAM on a dead endpoint must be nil")
+	}
+}
+
+// TestProbeModesReadsFlagStore: the Modes card reads the same Redis keys
+// the Discord !commands and the jarvis-jobs CLI write, so a switch the
+// owner flipped shows up without a second source of truth. A missing key
+// reads off (the store's safe default), and the companions come through.
+func TestProbeModesReadsFlagStore(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { rdb.Close() })
+	s := &Server{redis: rdb}
+
+	// Empty store: all three off, nothing unavailable.
+	st := s.probeModes()
+	if st == nil || st.Unavailable != "" {
+		t.Fatalf("empty store: %+v", st)
+	}
+	if st.AutoMode || st.FullAuto || st.KeepGoing {
+		t.Errorf("empty store reads on: %+v", st)
+	}
+
+	mr.Set("nobrakes:full_auto", "on")
+	mr.Set("nobrakes:full_auto_reviewer", "sonnet")
+	mr.Set("nobrakes:auto_mode", "off")
+	st = s.probeModes()
+	if !st.FullAuto {
+		t.Error("full_auto=on not read")
+	}
+	if st.Reviewer != "sonnet" {
+		t.Errorf("reviewer = %q, want sonnet", st.Reviewer)
+	}
+	if st.AutoMode {
+		t.Error("auto_mode=off read as on")
+	}
+
+	// A corrupt value is off, never a guess (the store's rule).
+	mr.Set("nobrakes:keep_going", "maybe")
+	if s.probeModes().KeepGoing {
+		t.Error("corrupt keep_going read as on")
+	}
+}
+
+// TestProbeModesWithoutRedis: no flag store means the switches are
+// unknown, not off — the card must say so rather than claim a state it
+// never read.
+func TestProbeModesWithoutRedis(t *testing.T) {
+	s := &Server{}
+	st := s.probeModes()
+	if st == nil {
+		t.Fatal("nil Modes with no redis")
+	}
+	if st.Unavailable == "" {
+		t.Error("no-redis Modes reports no Unavailable reason")
+	}
+	if st.AutoMode || st.FullAuto || st.KeepGoing {
+		t.Error("no-redis Modes claims a switch is on")
+	}
+}
+
+// TestMachineModesCardRenders: the three switches are visible on the
+// machine panel, with the on ones marked and the command names next to
+// them (the owner reads this on his phone).
+func TestMachineModesCardRenders(t *testing.T) {
+	tmpl, err := template.New("machine-section").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "machine-section", MachineState{
+		Swap: "brain running", SwapTone: "ok",
+		Modes: &machineModes{FullAuto: true, Reviewer: "sonnet"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"Modes",
+		"full auto: on (sonnet)",
+		"auto mode: off",
+		"keep going: off",
+		"!fullauto / !automode / !keepgoing",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("machine card lacks %q", want)
+		}
+	}
+	// Only the on switch is marked.
+	if n := strings.Count(out, "meas-on"); n != 1 {
+		t.Errorf("meas-on appears %d times, want 1 (only full auto)", n)
+	}
+
+	// Unknown is not rendered as off.
+	buf.Reset()
+	if err := tmpl.ExecuteTemplate(&buf, "machine-section", MachineState{
+		Swap: "brain running", SwapTone: "ok",
+		Modes: &machineModes{Unavailable: "no flag store"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out = buf.String()
+	if !strings.Contains(out, "unknown") || !strings.Contains(out, "no flag store") {
+		t.Error("unavailable Modes card does not say unknown + reason")
+	}
+	if strings.Contains(out, "full auto: off") {
+		t.Error("unavailable Modes card claims a state it never read")
 	}
 }
