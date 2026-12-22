@@ -4,7 +4,7 @@ name: Repo refresh listener
 summary: Batched merge trigger — drains queued GitHub merge events and runs jarvis-repo-refresh once per batch; the 5-minute timer is the backstop.
 group: plumbing
 kind: host-service
-status: disabled
+status: active
 units: [repo-refresh-listener.service]
 binaries: [cmd/repo-refresh-listener]
 depends_on:
@@ -60,9 +60,15 @@ The listener is durable and dead-lettered: a failed refresh is requeued
 
 ## Configuration
 
-Environment (from `~/.config/jarvis/agent.env`):
+Environment:
 
-- `RABBITMQ_URL` — RabbitMQ URL (default `amqp://localhost:5672`).
+- `RABBITMQ_URL` — RabbitMQ URL (default `amqp://localhost:5672`). On this
+  host it comes from the systemd drop-in
+  `/etc/systemd/system/repo-refresh-listener.service.d/rabbitmq.conf`
+  (broker user `jarvis`), **not** from `~/.config/jarvis/agent.env` — the
+  drop-in is easy to miss when debugging auth (the default URL has no
+  credentials and the broker has no `guest` user, so a bare
+  `amqp://localhost:5672` gets a 403).
 - `REFRESH_SETTLE` — quiet time before a batch runs (Go duration or
   seconds; default `30s`).
 - `REFRESH_SETTLE_MAX` — longest a batch waits after its first event
@@ -84,10 +90,15 @@ Environment (from `~/.config/jarvis/agent.env`):
 2. Install unit: `sudo install -m 644 systemd/repo-refresh-listener.service
    /etc/systemd/system/repo-refresh-listener.service`.
 3. Reload systemd: `sudo systemctl daemon-reload`.
-4. Enable and start: `sudo systemctl enable --now repo-refresh-listener.service`.
+4. Enable: `sudo systemctl enable repo-refresh-listener.service`, then
+   **restart**: `sudo systemctl restart repo-refresh-listener.service`.
+   `enable --now` / `start` alone is a no-op on a running unit — after
+   replacing the binary the old process keeps running the old code (2026-12-22:
+   the #821 reconnect fix sat installed-but-inactive for ~12 h this way;
+   `scripts/install_github_bridge.sh` now restarts).
 
 The installer script `scripts/install_github_bridge.sh` installs both the
-bridge and the listener together.
+bridge and the listener together (and restarts them).
 
 ## Verify live
 
@@ -110,6 +121,24 @@ bridge and the listener together.
       RABBITMQ_URL=amqp://localhost:59999 timeout 13 /tmp/rrl
       # expect repeated "subscribe failed, retrying" every 5 s and no exit;
       # the process is still alive when timeout kills it (exit 124).
+- Reconnect, connection lost mid-run (the #821 path; the broker itself is
+  never touched — the test copy talks to it through a local socat proxy and
+  the proxy is killed and restored). Run as `agent` with the broker URL
+  from the drop-in above, port swapped to 15673:
+
+      socat TCP-LISTEN:15673,reuseaddr TCP:127.0.0.1:5672 &   # no fork!
+      RABBITMQ_URL=amqp://jarvis:<pw>@127.0.0.1:15673/ \
+        REPO_REFRESH_SCRIPT=/bin/true /tmp/rrl &
+      # expect "repo-refresh-listener ready", then kill the socat:
+      # "subscription lost, reconnecting" within ~1 s, and a second
+      # "ready" ~5 s later once the proxy is back up (backoff 5 s).
+      # Gotchas: no-fork socat serves ONE connection — never probe its port
+      # with a TCP connect (the probe consumes that connection and kills the
+      # proxy before the listener dials; check with `ss -ltnH` instead), and
+      # a forked socat's child outlives the parent kill, so nothing gets
+      # severed and the test proves nothing. Verified live 2026-12-22
+      # against the deployed binary: loss detected in 0.5 s, re-subscribed
+      # 5.5 s later, process alive throughout.
 - Merge a test PR and check:
   1. `journalctl -u github-bridge -f` shows "published event" with a
      github.com-range `remote` and a `delivery` id (cross-check it in the
@@ -132,7 +161,10 @@ After moving the deploy tree `jarvis-repo-refresh` runs `jarvis-deploy-apply -ol
   deliveries channel closes and the listener re-subscribes in-process —
   new dial, re-declare, re-bind, same durable queue — after a 5 s
   backoff, logging `subscription lost, reconnecting`. Events that arrive
-  while it is down wait in the durable queue.
+  while it is down wait in the durable queue. Verified live 2026-12-22
+  with the socat-proxy test above (loss detected in 0.5 s, re-subscribed
+  5.5 s later). No real broker disconnect had occurred since the fix
+  merged (rabbitmq up since 2026-12-21T14:58Z, 0 restarts).
   This path used to `return nil` and exit **0**, which `Restart=on-failure`
   does not restart: on 2026-12-21 the listener sat dead from 06:58 to
   12:52 with the queue unconsumed and nothing alerting on it. The same
