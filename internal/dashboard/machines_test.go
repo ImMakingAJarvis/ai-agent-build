@@ -582,7 +582,6 @@ func TestFallbackLink(t *testing.T) {
 		}
 	}
 }
-}
 
 // TestGatherMachinesBrainSlotLeaseNamesCube is the mv-7 regression: the
 // leases resourced actually grants an agent round carry device

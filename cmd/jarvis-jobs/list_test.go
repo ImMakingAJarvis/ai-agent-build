@@ -71,15 +71,6 @@ func TestCmdListFilterAndSummary(t *testing.T) {
 // summary counts parked jobs the dependency sweep left out of the queue with
 // DepBlock set, and `list dep-blocked` used to print no rows for that number.
 func TestCmdListDepBlockedFilter(t *testing.T) {
-	}
-}
-
-// TestCmdListStateFlag covers `list -state STATUS`: the flag form of the
-// status filter (the positional `list failed` stays working), the pair
-// that disagrees, and the unknown status that used to print an empty list
-// and exit 0 — indistinguishable from "nothing is failed" while triaging a
-// failed pile.
-func TestCmdListStateFlag(t *testing.T) {
 	s, err := agentjob.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -147,6 +138,17 @@ func TestCmdListStateFlag(t *testing.T) {
 	}
 }
 
+// TestCmdListStateFlag covers `list -state STATUS`: the flag form of the
+// status filter (the positional `list failed` stays working), the pair
+// that disagrees, and the unknown status that used to print an empty list
+// and exit 0 — indistinguishable from "nothing is failed" while triaging a
+// failed pile.
+func TestCmdListStateFlag(t *testing.T) {
+	s, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
 	seedJobs(t, s, "a", agentjob.Ready)
 	seedJobs(t, s, "b", agentjob.Failed)
 	seedJobs(t, s, "c", agentjob.Done)
