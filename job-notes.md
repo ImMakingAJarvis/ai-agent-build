@@ -1,41 +1,41 @@
-# Job notes: dashboard spec — document /api/machines, /machines, probes and polling
+# Job notes: board-outbox notfound class (improve round)
 
-**Status**: Complete
+**Status**: Complete — proposal imp-20261222-24b694 posted, PR #858 open (MERGEABLE).
 
-## What was done
+## Decisions made and why
+- **No redelivery.** All 5 dead entries are stale/undeliverable: RVB project never
+  existed, QDB-27 card is gone, PR #806 merged, PR #658 auto-closed, ELR-69 comment
+  obsolete. Requeueing would just die again (notfound is permanent by design).
+- **System fixes proposed, not implemented** (improve rules): fail-fast `ResolveItemRef`
+  diagnostics, enqueue-time ref validation, per-entry dashboard requeue/drop →
+  imp-20261222-24b694.
+- **UI part applied** (bounded, low-risk): comment preview on board-outbox dead rows in
+  `sections.html` — PR #858. The API already sent `comment_html`; the JS ignored it.
 
-Added comprehensive documentation to `specs/dashboard.md` for the Machines view (MVW):
-- `GET /api/machines` — full JSON response schema with all fields (nodes, leases, waiting, errors)
-- `GET /machines` — server-rendered HTML page, first paint from gatherMachines
-- Probe failure semantics — parallel probes under 2s timeout, failure isolation, errors array
-- Client polling behavior — 3s fetch-redraw pattern, keeps last content on failure
-- Configuration — all env vars (RESOURCED_URL, NVIDIA_EXPORTER_URL, LOOPD_URL, JARVIS_BRAIN_URL, etc.)
+## Discoveries a future round needs
+- The RVB-1 error `no work item "RVB-1" in project c9336196-…` — c9336196 is **AAB**.
+  `ResolveItemRef` (internal/plane/plane.go:496) falls through to the default project
+  when no project matches the prefix, so the error names the wrong project. Proposal
+  item (1) fixes it.
+- FIX-DASH caller: job `fix-dash-1797872308-c389-1` transcript ~line 4135,
+  `jarvis-board comment fix-dash-1797872308-c389 …` at 2026-12-21T17:07:56Z — an errq
+  fix job used its source job id as a board ref. RVB-1 ×2 are the same class (review-bot
+  task slugs; RVB absent from `PLANE_PROJECTS` and from Plane's 39 projects).
+- QDB project (8d3b9636) holds exactly 1 work item (seq 1) — QDB-27 deleted or never
+  created. Plane v1 work-items list is workspace-scoped:
+  `/api/v1/workspaces/jarvis/projects/<id>/work-items/`.
+- Dashboard Dead Letters: requeue/drop are **AMQP-only**; board outbox read-only by
+  design. CLI `jarvis-board outbox requeue` requeues ALL dead entries; no drop path.
+- Syncer `permanent()` treats `plane.ErrNotFound` as terminal → dead-lettered without
+  retry (RVB entries died ~2s after enqueue).
 
-## Decisions
+## Gotchas
+- `strings.Cut(item, "-")` in ResolveItemRef takes the FIRST dash (`fix-dash-…` → prefix
+  `fix`); `WorkItemByRef` uses `LastIndex` — they disagree on multi-dash ids.
+- Node is available for `node --check` on extracted `<script>` blocks; go tests don't
+  catch JS syntax errors.
 
-- Inserted the new section after `/api/infra` and before `/api/board-outbox` to keep related resource/machine endpoints together
-- Documented the exact wire types from `machines.go` (Node, Slot, Bar, Lease, Wait) to match the implementation
-- Included probe semantics and error handling as required by the job
-- Documented all config env vars discovered in `proberFromEnv()`
-
-## Discovery notes
-
-The implementation was already merged (commit 25014b02, 2026-12-20) with:
-- `internal/dashboard/machines.go` — gatherMachines aggregator and wire types
-- `internal/dashboard/pages.go` — handleMachinesPage and handleMachinesAPI handlers
-- `internal/dashboard/dashboard.go` — route registration for GET /machines and GET /api/machines
-- `internal/dashboard/machines_render_test.go` — test coverage
-
-The spec now matches the implementation.
-
-## Acceptance criteria
-
-✅ `grep -q '/api/machines' specs/dashboard.md` — passes
-✅ `grep -q '/machines' specs/dashboard.md` — passes
-✅ All existing spec text intact (additive change only)
-✅ Documentation matches implementation (verified against commit 25014b02)
-
-## Left for future rounds
-
-- The `/machines` page and `/api/machines` endpoint need to be verified live on the running dashboard (the job only asked for spec documentation)
-- The MVW plan may have additional cards (mv-6 buildWaiting, etc.) that could benefit from more detailed documentation if they expand the API
+## What is left
+- PR #858 merge + dashboard image rebuild → verify the preview renders live (PR body
+  carries NOT VERIFIED LIVE). imp-20261222-24b694 awaits approval.
+- The 5 dead entries stay listed until a drop path exists (designed behaviour).
