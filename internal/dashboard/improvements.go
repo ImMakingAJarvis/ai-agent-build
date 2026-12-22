@@ -37,6 +37,15 @@ type proposalRow struct {
 	// Stale marks an undecided proposal past staleAge: the pile has not
 	// moved and the page should say so.
 	Stale bool
+	// CreatedTS and DecidedTS are the two timestamps in RFC3339, the form
+	// the .ts script hook feeds to new Date(). They exist because the
+	// embedded Proposal's own fields would reach the template through
+	// Go's Time.String() ("2026-12-14 11:09:34.273526037 +0000 UTC"),
+	// which is not a portable date string — ECMA-262 guarantees Date.parse
+	// only ISO-8601, and stricter engines answer Invalid Date for the
+	// rest, so the card showed a broken time on some phones.
+	CreatedTS string
+	DecidedTS string
 }
 
 // staleAge is the wait after which an undecided proposal is flagged. The
@@ -146,11 +155,16 @@ func (is *improvementsState) handleImprovementsPage(s *Server) http.HandlerFunc 
 			if staleFilter && !stale {
 				continue
 			}
-			rows = append(rows, proposalRow{
-				Proposal: p,
-				Age:      ageString(waited),
-				Stale:    stale,
-			})
+			row := proposalRow{
+				Proposal:  p,
+				Age:       ageString(waited),
+				Stale:     stale,
+				CreatedTS: p.CreatedAt.UTC().Format(time.RFC3339),
+			}
+			if p.DecidedAt != nil {
+				row.DecidedTS = p.DecidedAt.UTC().Format(time.RFC3339)
+			}
+			rows = append(rows, row)
 		}
 		page := improvementsPage{
 			Status:      status,

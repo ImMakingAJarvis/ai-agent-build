@@ -150,7 +150,11 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   proposal approval page — phase 2; pile banner with pending count / oldest
   wait / stale count (undecided past 48 h, linked) / last decision, per-card
   age, stale flag past 48 h, and a `?stale=1` view narrowing the list to the
-  stale proposals via a filter chip), `/notes` and `/notes/{path...}`
+  stale proposals via a filter chip.   Each card's why
+  and proposal ship as collapsed `<details>` (the pile reached 148 cards and
+  ~600 KB of HTML, 76% of it those bodies) with an expand-all toggle; `data-ts`
+  carries RFC3339, not Go's `Time.String()`, so `new Date()` parses it),
+  `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below),
   `/resources` (uix-7: the memory view — one card per machine (label plus
   a green/grey online dot), one bar row per bucket: the label with used /

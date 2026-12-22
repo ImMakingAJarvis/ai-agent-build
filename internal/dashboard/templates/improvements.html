@@ -78,13 +78,29 @@
   .pill.scheduled { color: var(--purple); border-color: var(--purple); }
   .pill.rejected { color: var(--red); border-color: var(--red); }
   .block { margin: 10px 0; }
-  .block h3 {
+  /* Why/Proposal are collapsed <details>, not open blocks: the pile ran to
+     137 cards and ~600 KB of HTML, and laying all of that text out is what
+     made the page crawl on a phone. Closed by default the page is a
+     scannable list of titles; the body is one tap away. */
+  .block > summary {
     font-size: 0.75rem;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--muted);
-    margin-bottom: 4px;
+    cursor: pointer;
+    list-style: none;
+    padding: 6px 0;
+    user-select: none;
   }
+  .block > summary::-webkit-details-marker { display: none; }
+  .block > summary::before {
+    content: "\25B8"; /* ▸ closed */
+    display: inline-block;
+    margin-right: 6px;
+    transition: transform 0.1s ease-in-out;
+  }
+  .block[open] > summary::before { transform: rotate(90deg); }
+  .block > summary:hover { color: var(--fg); }
   .block pre {
     white-space: pre-wrap;
     font-family: inherit;
@@ -136,6 +152,7 @@
     .filters a { padding: 10px 12px; }
     .btn { padding: 10px 14px; }
     .actions input[type=text] { min-width: 0; }
+    .block > summary { padding: 12px 0; } /* thumb-sized, it is a tap target */
   }
   .pile-banner {
     background: var(--card);
@@ -172,6 +189,9 @@
     {{ if gt .StaleCount 0 }}
     <a href="/improvements?status=proposed&stale=1" class="{{ if .StaleFilter }}active{{ end }}">stale ({{ .StaleCount }})</a>
     {{ end }}
+    {{ if .Proposals }}
+    <button type="button" class="btn" id="toggle-bodies">Expand all</button>
+    {{ end }}
   </div>
   {{ if not .Proposals }}
   <div class="card"><div class="empty">No proposals{{ if .StaleFilter }} that are stale (undecided over 48h){{ else if .Status }} with status "{{ .Status }}"{{ end }}. Improve runs post them here when idle work finds something worth the owner's decision.</div></div>
@@ -182,13 +202,13 @@
     <div class="meta">
       {{ .ID }}
       {{ if .Area }} &middot; {{ .Area }}{{ end }}
-      &middot; created <span class="ts" data-ts="{{ .CreatedAt }}"></span>{{ if and (eq .Status "proposed") .Age }} <span class="age{{ if .Stale }} stale{{ end }}">({{ .Age }} waiting)</span>{{ end }}
+      &middot; created <span class="ts" data-ts="{{ .CreatedTS }}"></span>{{ if and (eq .Status "proposed") .Age }} <span class="age{{ if .Stale }} stale{{ end }}">({{ .Age }} waiting)</span>{{ end }}
       {{ if .JobID }} &middot; <a href="/jobs/{{ .JobID }}">job {{ .JobID }}</a>{{ end }}
     </div>
     {{ if .Why }}
-    <div class="block"><h3>Why</h3><pre>{{ .Why }}</pre></div>
+    <details class="block"><summary>Why</summary><pre>{{ .Why }}</pre></details>
     {{ end }}
-    <div class="block"><h3>Proposal</h3><pre>{{ .Proposal }}</pre></div>
+    <details class="block"><summary>Proposal</summary><pre>{{ .Proposal }}</pre></details>
     {{ if eq .Status "proposed" }}
     <div class="actions">
       <input type="text" class="note" placeholder="note (optional, recorded with the decision)">
@@ -198,7 +218,7 @@
     {{ else }}
     <div class="decided {{ .Status }}">
       {{ if eq .Status "rejected" }}Rejected{{ else }}Approved{{ end }}
-      {{ if .DecidedAt }}<span class="ts" data-ts="{{ .DecidedAt }}"></span>{{ end }}
+      {{ if .DecidedAt }}<span class="ts" data-ts="{{ .DecidedTS }}"></span>{{ end }}
       {{ if .DecidedBy }} by {{ .DecidedBy }}{{ end }}
       {{ if .Note }} &middot; {{ .Note }}{{ end }}
     </div>
@@ -209,12 +229,27 @@
   {{ end }}
 </div>
 <script>
-// Times render in the viewer's local timezone (the stored value is UTC
-// RFC3339); the page never shows raw UTC.
+// Times render in the viewer's local timezone (data-ts is UTC RFC3339);
+// the page never shows raw UTC. An unparseable value is left blank rather
+// than printed — "Invalid Date" on a card is worse than no time.
 document.querySelectorAll(".ts").forEach((el) => {
   const at = el.getAttribute("data-ts");
-  if (at) el.textContent = new Date(at).toLocaleString();
+  if (!at) return;
+  const d = new Date(at);
+  if (!isNaN(d.getTime())) el.textContent = d.toLocaleString();
 });
+
+// Why/Proposal are collapsed by default (see the CSS note); this flips the
+// whole list when the owner wants to read rather than scan.
+const toggleBodies = document.getElementById("toggle-bodies");
+if (toggleBodies) {
+  toggleBodies.addEventListener("click", () => {
+    const open = toggleBodies.getAttribute("data-open") === "true";
+    document.querySelectorAll("details.block").forEach((d) => { d.open = !open; });
+    toggleBodies.setAttribute("data-open", String(!open));
+    toggleBodies.textContent = open ? "Expand all" : "Collapse all";
+  });
+}
 
 const esc = (s) => s.replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
