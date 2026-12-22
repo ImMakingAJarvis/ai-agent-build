@@ -152,3 +152,24 @@ func TestBenchmarksPageRunSection(t *testing.T) {
 		}
 	}
 }
+
+// The Cancel button's only feedback used to be the row moving, up to 15 s
+// later in calm mode, and the disabled button kept reading "Cancel" until the
+// next poll. Both the request and its confirmation are now on the page.
+func TestBenchmarksPageCancelFeedback(t *testing.T) {
+	data := benchData(t)
+	benchWriteJSON(t, filepath.Join(data, "queue.json"),
+		`{"updated":1,"runs":[{"id":7,"recipe":"qwen4","status":"queued"}]}`)
+	s := newTestServer(t)
+	body := moeGet(t, s, "/benchmarks")
+	for _, want := range []string{
+		"btn.textContent = 'Cancelling\\u2026'",
+		"msg('ok', 'Cancel sent for run #'",
+		"It stays queued if the runner is down.",
+		"Run #' + id + ' was not cancelled",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body missing %q", want)
+		}
+	}
+}
