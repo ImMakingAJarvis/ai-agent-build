@@ -23,6 +23,11 @@ All entities live under one device, **Jarvis Agent**, and go unavailable
 automatically if the publisher or broker drops (last-will + availability
 topic).
 
+Other HA housekeeping lives next to this file:
+[`stale-entities.md`](stale-entities.md) — how to find and remove the
+duplicate `unavailable` entities a re-provisioned Matter device leaves
+behind.
+
 ## How it works
 
 ```
