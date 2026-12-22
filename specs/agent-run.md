@@ -7,7 +7,7 @@ kind: host-service
 status: active
 units: [agent-run.service, jarvis-transcript-prune.service, jarvis-transcript-prune.timer]
 restart: manual
-binaries: [scripts/agent-run, scripts/agent-local, scripts/agent-resume, scripts/agent-reboot, scripts/agent-run-restart, scripts/install_agent_run.sh, scripts/notes-stop-hook.sh, scripts/owner-message-hook.sh, scripts/brain-guard-hook.sh, scripts/context-guard-hook.sh, scripts/gh-pr-wait, scripts/jarvis-stack-status, scripts/jarvis-transcript-prune, scripts/install_claude_md.sh]
+binaries: [scripts/agent-run, scripts/agent-local, scripts/agent-resume, scripts/agent-reboot, scripts/agent-run-restart, scripts/install_agent_run.sh, scripts/notes-stop-hook.sh, scripts/owner-message-hook.sh, scripts/brain-guard-hook.sh, scripts/context-guard-hook.sh, scripts/gh-pr-wait, scripts/jarvis-stack-status, scripts/jarvis-transcript-prune, scripts/install_transcript_prune.sh, scripts/install_claude_md.sh]
 ports: ["— (no listener)"]
 docs: [docs/agent-run.md, docs/agent-claude.md, docs/context-window.md, docs/nobrakes/safety.md]
 depends_on:
@@ -292,6 +292,8 @@ policy, like the photo window: the voice service's call session opens it
                                       # jarvis-swap, the unit, the logrotate cap for
                                       # agent.log, and builds+installs jarvis-jobs
     agent-run-restart                 # the running loop keeps the OLD script/binary until restarted
+    scripts/install_transcript_prune.sh  # installs jarvis-transcript-prune + the
+                                         # jarvis-transcript-prune.service/.timer units, enables the 03:30 timer
 
 A bash loop holds the old script's inode: installing a new script changes
 nothing until the service restarts (2026-11-06). The same holds for
