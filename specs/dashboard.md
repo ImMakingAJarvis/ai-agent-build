@@ -304,6 +304,24 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   - Both writers are atomic (temp file `.pending-*` in `requests/`, then
     rename) and the name is `<unixnano>-<action>.json`, because the runner
     ingests `sorted(glob("*.json"))` and caps a request at 4 KiB.
+- The **Models section** of `/benchmarks` (templates/models.html,
+  internal/dashboard/modelfetch.go): search Hugging Face, pick a quant,
+  download it to homeai, and see where every model file lives. No model in
+  the path. Everything is **owner-only**; the POSTs only write request files
+  for the host service `jarvis-modelfetch` (specs/jarvis-modelfetch.md).
+  - `GET /api/models/search?q=` — the 20 most downloaded GGUF repositories
+    for a name; a pasted link or `org/name` answers `{exact:true}` with that
+    one. Asks huggingface.co, 15 s limit.
+  - `GET /api/models/files?repo=` — `{gated, quants[]}`: files grouped by
+    quant, split parts together, with size and a fit hint by size alone
+    (up to 20 GB fits the 4090, up to 120 GB needs RAM too).
+  - `GET /api/models/library` — `library.json` plus `alive` (younger than
+    60 s) and `pending`.
+  - `POST /api/models/download` `{"repo","files":[]}` and
+    `POST /api/models/cancel` `{"id":N}` — 400 for bad names or a download
+    that is not in progress, 409 while the service is down.
+  - `MODELFETCH_DATA` moves the data directory (default
+    `~/.local/share/jarvis/modelfetch`).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Resources, Kanban, Logs,
   Channels, Benchmarks, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Settings;

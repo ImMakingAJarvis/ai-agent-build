@@ -709,6 +709,13 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/benchruns/queue", s.handleBenchQueueJSON)
 	mux.HandleFunc("GET /api/benchruns/results", s.handleBenchResultsJSON)
 	mux.Handle("GET /api/benchruns/logs/{dir}", s.requireOwner(s.handleBenchRunLog))
+	// The Models section (modelfetch.go). Owner-only: it fills the model drive
+	// and shows its paths.
+	mux.Handle("GET /api/models/library", s.requireOwner(s.handleModelLibrary))
+	mux.Handle("GET /api/models/search", s.requireOwner(s.handleModelSearch))
+	mux.Handle("GET /api/models/files", s.requireOwner(s.handleModelFiles))
+	mux.Handle("POST /api/models/download", s.requireOwner(s.handleModelDownload))
+	mux.Handle("POST /api/models/cancel", s.requireOwner(s.handleModelCancel))
 	mux.Handle("POST /api/benchruns/submit", s.requireOwner(s.handleBenchrunSubmit))
 	mux.Handle("POST /api/benchruns/cancel", s.requireOwner(s.handleBenchrunCancel))
 	mux.HandleFunc("GET /stats", s.handleStatsPage)
