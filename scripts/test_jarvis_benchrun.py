@@ -60,6 +60,12 @@ class BenchrunTest(unittest.TestCase):
         self.assertEqual(value, 5)
         self.assertFalse((self.root / "hold").exists())
 
+    def test_recipes_cannot_shrink_the_context(self):
+        self.recipe("a", 'test "$CONTEXTS" = "131072 262144"', env={"CONTEXTS": "32768"})
+        self.b.main(["submit", "a"])
+        self.b.main(["serve", "--once"])
+        self.assertEqual(self.runs()[0]["status"], "done")
+
     def test_failed_preflight_leaves_the_brain_alone(self):
         self.recipe("a", "true", preflight=["false"])
         self.b.main(["submit", "a"])

@@ -29,6 +29,9 @@ REPO = Path(os.environ.get("BENCHRUN_REPO", "/home/agent/ai-agent-build"))
 HOLD = Path(os.environ.get("BENCHRUN_HOLD_FILE", STATE / "bench-hold"))
 WINDOW = Path(os.environ.get("SWAP_WINDOW_STATE", STATE / "swap-window.json"))
 WINDOW_TAG = "gpu-bench"
+# Every 4090 benchmark runs at these context windows, nothing smaller (owner,
+# 2026-12-21). A recipe cannot override them.
+CONTEXTS = "131072 262144"
 
 POLL_S = float(os.environ.get("BENCHRUN_POLL_S", "5"))
 BEAT_S = 20          # readers treat a marker older than 120 s as dead
@@ -185,6 +188,7 @@ def run_cmd(cmd, env, logfile, timeout_s, watch_window):
 
 def recipe_env(recipe, run_dir):
     env = dict(os.environ, **{k: str(v) for k, v in recipe["env"].items()})
+    env["CONTEXTS"] = CONTEXTS
     env["RUN_DIR"] = str(run_dir)
     env["RESULTS"] = str(run_dir)
     return env

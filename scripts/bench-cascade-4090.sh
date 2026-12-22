@@ -7,7 +7,6 @@ set -euo pipefail
 GGUF=${GGUF:-/opt/jarvis-igpu/models/cascade-3/cascade-3-Q4_0-experts-Q8_0.gguf}
 BIN=${BIN:-/opt/jarvis-igpu/bin}
 RESULTS=${RESULTS:-/var/tmp/cascade-bench-results}
-CTX=${CTX:-65536}
 HOST_PORT=11437
 BRAIN_URL=http://127.0.0.1:11434
 BATTERY=bench/coding/run_exercises.py
@@ -42,7 +41,10 @@ preflight() {
 
 SERVER_PID=""
 stop_server() {
-  [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null && wait "$SERVER_PID" 2>/dev/null
+  if [ -n "$SERVER_PID" ]; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true # 143: we killed it
+  fi
   SERVER_PID=""
 }
 trap stop_server EXIT
@@ -50,6 +52,7 @@ trap stop_server EXIT
 start_server() { # start_server <ctx>
   "$BIN/llama-server" -m "$GGUF" --host 127.0.0.1 --port "$HOST_PORT" \
     -dev "$DEVICE" -ngl 99 --ctx-size "$1" --parallel 1 --jinja \
+    -fit off -fa on -ctk q8_0 -ctv q8_0 \
     > "$RESULTS/llama-server-$1.log" 2>&1 &
   SERVER_PID=$!
   local i
@@ -71,20 +74,19 @@ run() {
   DEVICE=$(nvidia_device)
   note "# Cascade-3 30B-A3B Q4_0/experts Q8_0 — RTX 4090, llama.cpp Vulkan ($(date -u +%F))"
 
-  # The brain's rounds pass 58K tokens, so try a long context first.
-  if ! start_server "$CTX"; then
-    log "no load at ctx $CTX — trying 32768"
-    CTX=32768
-    start_server "$CTX"
-  fi
-  metric context "$CTX" tokens
-  metric vram_used "$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)" MiB
-  probe 32 8K "http://127.0.0.1:$HOST_PORT" none | tee -a "$SUMMARY"
-  if [ "$CTX" -gt 32768 ]; then
-    probe 127 32K "http://127.0.0.1:$HOST_PORT" none | tee -a "$SUMMARY"
-  fi
-  coding_battery cascade "http://127.0.0.1:$HOST_PORT" none
-  [ -f "$RESULTS/coding-cascade.json" ] || { log "ERROR: no coding results"; exit 1; }
+  local ctx k
+  for ctx in $CONTEXTS; do
+    k="$((ctx / 1024))K"
+    # No smaller fallback: a window that will not load is a failed run.
+    start_server "$ctx" || { log "ERROR: no load at $k"; exit 1; }
+    note ""
+    note "## $k context"
+    metric "cascade-$k.vram_used" "$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)" MiB
+    probes "cascade-$k" "http://127.0.0.1:$HOST_PORT" none "$ctx"
+    coding_battery "cascade-$k" "http://127.0.0.1:$HOST_PORT" none
+    [ -f "$RESULTS/coding-cascade-$k.json" ] || { log "ERROR: no coding results at $k"; exit 1; }
+    stop_server
+  done
 }
 
 case "${1:-}" in

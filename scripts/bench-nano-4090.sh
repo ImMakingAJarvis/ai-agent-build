@@ -36,11 +36,6 @@ BRAIN_KEY_FILE=${BRAIN_KEY_FILE:-/var/lib/jarvis/engine/strata-api-key}
 # wait immediately when no broker URL is configured" — a 6-line single-file fix.
 SPOT_COMMIT=a83578b0
 SPOT_FILE=cmd/loopd/main.go
-CTX=32768                       # one context for both plain and DMTP-5 runs
-# ~250 tokens per block; 32 blocks ~ 8K, 127 ~ 32K.  The engine reports the
-# real prompt_tokens, so any drift is visible in the summary.
-REPS_8K=32
-REPS_32K=127
 # The scored coding battery (5 exercises, 86 checks) — bench/coding, run
 # against whichever endpoint is under test so Nano and the brain are scored
 # on the same tasks.
@@ -73,14 +68,14 @@ run_bench() { # run_bench <url> <key> <label> [extra strata_bench args...]
 # probe() and coding_battery()
 . "$REPO_ROOT/scripts/bench-lib.sh"
 
-start_nano() { # start_nano <off|mtp>  ->  sets NANO_KEY
-  local drafting=$1
+start_nano() { # start_nano <off|mtp> <ctx>  ->  sets NANO_KEY
+  local drafting=$1 ctx=$2
   NANO_KEY=$(openssl rand -hex 16)
   docker rm -f "$NAME" >/dev/null 2>&1 || true
-  log "starting $NAME (DRAFTING=$drafting, ctx=$CTX) on 127.0.0.1:$HOST_PORT"
+  log "starting $NAME (DRAFTING=$drafting, ctx=$ctx) on 127.0.0.1:$HOST_PORT"
   docker run -d --name "$NAME" --gpus all \
     -e NVIDIA_VISIBLE_DEVICES=all \
-    -e FAMILY=nemochonk -e MODEL="$MODEL" -e CONTEXT="$CTX" \
+    -e FAMILY=nemochonk -e MODEL="$MODEL" -e CONTEXT="$ctx" \
     -e VISION=off -e DRAFTING="$drafting" -e TUNE=skip -e PARALLEL=1 \
     -e MODEL_PATH="$MODEL_PATH" -e PORT=8080 -e API_KEY="$NANO_KEY" \
     -v "$PACKS":"$MODEL_PATH":ro -v "$RESULTS/ctnr-data":/data \
@@ -101,17 +96,16 @@ start_nano() { # start_nano <off|mtp>  ->  sets NANO_KEY
   log "ERROR: $NAME not ready in 900s"; docker logs --tail 30 "$NAME" 2>&1 | tail -30; return 1
 }
 
-bench_container() { # bench_container <label> <off|mtp>
-  local label=$1 drafting=$2
+bench_container() { # bench_container <label> <off|mtp> <ctx>
+  local label=$1 drafting=$2 ctx=$3
   note ""
-  note "## $label (DRAFTING=$drafting, ctx=$CTX, PARALLEL=1, vision off)"
-  start_nano "$drafting"
+  note "## $label (DRAFTING=$drafting, ctx=$ctx, PARALLEL=1, vision off)"
+  start_nano "$drafting" "$ctx"
   log "strata_bench --long --runs 3 against $NAME"
   run_bench "http://127.0.0.1:$HOST_PORT" "$NANO_KEY" "bench-$label" --long --runs 3 | \
     tee "$RESULTS/bench-$label.txt" | \
     grep -iE "tok/s|prompt|decode|chat|4K|16K|32K|median" | tail -40 || true
-  probe "$REPS_8K"  "8K-$label"  "http://127.0.0.1:$HOST_PORT" "$NANO_KEY" | tee -a "$SUMMARY"
-  probe "$REPS_32K" "32K-$label" "http://127.0.0.1:$HOST_PORT" "$NANO_KEY" | tee -a "$SUMMARY"
+  probes "$label" "http://127.0.0.1:$HOST_PORT" "$NANO_KEY" "$ctx"
   if [ -f "$RESULTS/bench-$label/README.md" ]; then
     note "strata_bench report: $RESULTS/bench-$label/README.md"
   fi
@@ -241,17 +235,22 @@ phase_nano() {
   fi
   note "# Mistral 5 Nano $MODEL — RTX 4090 bench ($(date -u +%F))"
   note ""
-  note "Container $IMAGE, FAMILY=nemochonk MODEL=$MODEL, ctx=$CTX, PARALLEL=1, vision off."
-  bench_container plain off
-  bench_container dmtp5 mtp
-  # spot-check on the DMTP-5 container (the fast, drafting-on config)
-  start_nano mtp
-  git show "$SPOT_COMMIT~1:$SPOT_FILE" > "$RESULTS/spot-nano-dmtp5.before"
-  git log -1 --format=%B "$SPOT_COMMIT" | head -10 > "$RESULTS/spot-nano-dmtp5.intent"
-  spot_check nano-dmtp5 "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
-  coding_battery nano-dmtp5 "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
-  [ -f "$RESULTS/coding-nano-dmtp5.json" ] || { log "ERROR: no coding results"; exit 1; }
+  note "Container $IMAGE, FAMILY=nemochonk MODEL=$MODEL, contexts $CONTEXTS, PARALLEL=1, vision off."
+  local ctx k first=yes
+  for ctx in $CONTEXTS; do
+    k="$((ctx / 1024))K"
+    bench_container "plain-$k" off "$ctx"
+    bench_container "dmtp5-$k" mtp "$ctx"
+    # quality checks on the drafting-on config, at this window
+    start_nano mtp "$ctx"
+    if [ "$first" = yes ]; then
+      spot_check nano-dmtp5 "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
+      first=no
+    fi
+    coding_battery "nano-dmtp5-$k" "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    [ -f "$RESULTS/coding-nano-dmtp5-$k.json" ] || { log "ERROR: no coding results at $k"; exit 1; }
+  done
   log "nano phase done — $SUMMARY"
 }
 

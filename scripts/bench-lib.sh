@@ -2,6 +2,16 @@
 # Needs: $RESULTS (metrics.jsonl goes there), $BATTERY, $BATTERY_CHECKS,
 # note() and log().
 
+# Every 4090 benchmark runs at these context windows, nothing smaller.
+CONTEXTS=${CONTEXTS:-"131072 262144"}
+
+# probes <label> <url> <key> <ctx> — short, medium, and ~90% of the window.
+probes() {
+  probe 32 "$1.8K" "$2" "$3" | tee -a "$SUMMARY"
+  probe 127 "$1.32K" "$2" "$3" | tee -a "$SUMMARY"
+  probe $(($4 * 9 / 10 / 230)) "$1.full" "$2" "$3" | tee -a "$SUMMARY"
+}
+
 # ---- prompt-read probe (strata_bench's ladder is 4K/16K/32K; the job asks 8K) ----
 probe() { # probe <reps> <label> <url> <key>
   local reps=$1 label=$2 url=$3 key=$4
@@ -56,7 +66,7 @@ coding_battery() { # coding_battery <label> <url> <key> — scored, not a spot-c
       > "$RESULTS/coding-$label.txt" 2>&1 \
     || log "battery runner exited non-zero on $label (see $RESULTS/coding-$label.txt)"
   [ -f "$RESULTS/coding-$label.json" ] || { note "- no results"; return 0; }
-  python3 - "$RESULTS/coding-$label.json" "$BATTERY_CHECKS" "$RESULTS/metrics.jsonl" <<'PY' | tee -a "$SUMMARY"
+  python3 - "$RESULTS/coding-$label.json" "$BATTERY_CHECKS" "$RESULTS/metrics.jsonl" "$label" <<'PY' | tee -a "$SUMMARY"
 import json, sys
 path, total = sys.argv[1], int(sys.argv[2])
 try:
@@ -69,7 +79,7 @@ print(f"- coding battery: **{d['pass_count']}/{d['total']} exercises, "
 with open(sys.argv[3], "a") as f:
     for name, value, unit in (("coding.checks_passed", d.get("checks_passed", 0), "checks"),
                               ("coding.exercises_passed", d["pass_count"], "exercises")):
-        f.write(json.dumps({"name": name, "value": value, "unit": unit}) + "\n")
+        f.write(json.dumps({"name": f"{sys.argv[4]}.{name}", "value": value, "unit": unit}) + "\n")
 for ex in d["exercises"]:
     mark = "pass" if ex["passed"] else "FAIL"
     detail = f" ({ex['error']})" if ex.get("error") else ""

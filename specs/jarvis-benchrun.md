@@ -33,6 +33,8 @@ database; the service does the rest. See docs/benchmark-runner.md.
   (brain still up, must not touch the GPU), `cleanup`, `env`,
   `timeout_minutes`. The command writes `$RUN_DIR/metrics.jsonl` lines
   `{"name","value","unit"}`.
+- The command gets `CONTEXTS="131072 262144"` and must run every one; a
+  recipe cannot override it.
 - Marker `~/.local/state/jarvis/bench-hold`, refreshed every 20 s; readers
   treat it as dead after 2 min.
 - Window: `jarvis-swap out --wait --bare --for gpu-bench`.
