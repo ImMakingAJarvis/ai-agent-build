@@ -364,7 +364,7 @@ func main() {
 		round := fs.String("round", "", "round label")
 		note := fs.String("note", "", "typed instructions for this round")
 		effort := fs.String("effort", "",
-			"reasoning effort for this round: off, low, medium, high, xhigh, max (default: job spec, else medium)")
+			"reasoning effort for this round: off, low, medium, high, xhigh, max (default: job spec, else high)")
 		auto := fs.Bool("auto", false,
 			"NoBrakes: run under the auto-execution guard (take the running marker; exit 3 while another auto job holds it)")
 		lane := fs.String("lane", "", "dispatch lane running this round: \"\" (agent-run) or cloud (agent-cloud); a lane has its own running marker and signal files")
@@ -2181,7 +2181,7 @@ func cmdAdd(store *agentjob.Store, args []string, stdin io.Reader) error {
 	class := fs.String("class", agentjob.ClassBuild, "fix, build or background (fix runs before build, build before background)")
 	priority := fs.Int("priority", 0, "higher runs first within the class")
 	instructions := fs.String("instructions", "", "job body (default: stdin)")
-	effort := fs.String("effort", "", "reasoning effort: off, low, medium, high, xhigh, max (default medium)")
+	effort := fs.String("effort", "", "reasoning effort: off, low, medium, high, xhigh, max (default high)")
 	depends := fs.String("depends", "", "comma-separated job ids this job waits on (they must be done first)")
 	tags := fs.String("tags", "", "comma-separated tags (nightly: stored parked until the NoBrakes nightly gate enqueues it)")
 	kanbanTask := fs.String("kanban-task", "", "kanban task id this job was created from (NoBrakes: the task's nightly tag then decides auto-eligibility)")

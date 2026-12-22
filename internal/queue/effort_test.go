@@ -6,19 +6,19 @@ func TestCanonicalEffort(t *testing.T) {
 	cases := []struct {
 		raw, kind, want string
 	}{
-		{"", "coding", EffortMedium},
+		{"", "coding", EffortHigh},
 		{"", "voice", EffortOff},
-		{"unknown", "coding", EffortMedium},
+		{"unknown", "coding", EffortHigh},
 		{"unknown", "voice", EffortOff},
-		{"auto", "coding", EffortMedium},
+		{"auto", "coding", EffortHigh},
 		{"off", "coding", EffortOff},
 		{"false", "coding", EffortOff},
 		{"low", "coding", EffortLow},
 		{"medium", "coding", EffortMedium},
-		{"high", "coding", EffortXHigh},
+		{"high", "coding", EffortHigh},
 		{"max", "coding", EffortXHigh},
 		{"xhigh", "coding", EffortXHigh},
-		{"HIGH", "coding", EffortXHigh},
+		{"HIGH", "coding", EffortHigh},
 	}
 	for _, c := range cases {
 		if got := CanonicalEffort(c.raw, c.kind); got != c.want {
