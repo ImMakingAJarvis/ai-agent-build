@@ -7,6 +7,7 @@ kind: host-service
 status: active
 units: [github-bridge.service]
 binaries: [cmd/github-bridge]
+docs: [docs/review-bot.md]
 ports: ["8103 (webhook receiver, /healthz)"]
 health: http://host.docker.internal:8103/healthz
 depends_on:
@@ -87,7 +88,8 @@ Environment (from `~/.config/jarvis/agent.env`):
    - Content type: `application/json`
    - Secret: the value from the secret file (never print it into logs or
      chat — read the file yourself)
-   - Events: Pull requests
+   - Events: **Pull requests** and **Pull request reviews** (the review
+     bot needs both, `docs/review-bot.md`)
    - After adding: hooks page → Edit → recent deliveries must show a 200
      from the payload URL. A connection error means 111.1.2.27:8103 is not
      reachable from the internet (port forward / firewall; the LAN healthz

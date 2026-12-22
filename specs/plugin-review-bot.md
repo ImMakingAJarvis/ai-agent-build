@@ -7,7 +7,7 @@ kind: plugin
 status: optional
 plugins: [review-bot]
 health: http://plugind:9120/plugins/review-bot/health
-docs: [docs/plugins.md]
+docs: [docs/plugins.md, docs/review-bot.md]
 depends_on:
   - to: plugind
     why: "the host that runs it (queue plugin.review-bot, the settings switch, the delivery)"

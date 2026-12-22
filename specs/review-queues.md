@@ -8,7 +8,7 @@ status: active
 compose: [review-sonnet, review-opus, review-fable, review-sweep]
 binaries: [cmd/review-worker, cmd/review-sweep, cmd/rev-seed]
 ports: ["— (no listener)"]
-docs: [docs/pr-review-build-plan.md, docs/event-driven.md]
+docs: [docs/review-bot.md, docs/pr-review-build-plan.md, docs/event-driven.md]
 depends_on:
   - to: postgres
     why: "job store (dual/db mode)"
@@ -65,7 +65,9 @@ never sees a GitHub token. A failed gate is itself a
 `changes_requested` verdict quoting the gate output. The record gains
 `mode`, `last_verdict`, `last_reviewed_sha` and `last_review_id`; the
 short summary still goes to the Plane item so the board keeps the round
-history.
+history. The loop around bot mode — what requests a review, the skip
+reasons, the round cap and the review App — is `docs/review-bot.md`,
+specced in `specs/plugin-review-bot.md`.
 
 **Request mode (rvb-5).** `reviewrequest.RequestReviewMode` carries a
 review mode on the request: `"mode": "bot"` on the queue message (an

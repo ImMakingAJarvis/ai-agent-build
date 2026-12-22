@@ -6,7 +6,7 @@ group: external
 kind: external
 status: external
 ports: ["— (cloud)"]
-docs: [docs/agent-claude.md]
+docs: [docs/agent-claude.md, docs/review-bot.md]
 depends_on: []
 ---
 
@@ -25,6 +25,17 @@ Where every change lands as a PR. The agent authenticates as a GitHub App
 - `internal/ghapp` library: reads `GHAPP_ID` and `GHAPP_ORG` from
   `<dir>/env`, signs JWTs with `<dir>/key.pem`, caches installation
   tokens in `<dir>/token.cache` (mode 0600, format: `<unix-exp> <token>`).
+- **Second App — the review App** (`jarvis-review-bot`): GitHub will not
+  let a PR's author approve its own PR, so the review bot (plugin
+  `review-bot`, `docs/review-bot.md`) posts its verdicts as a separate
+  App. Permissions: *Pull requests* Read and write, *Contents*
+  Read-only, *Metadata* Read-only, everything else No access; installed
+  on `ai-agent-build` only, webhooks off (github-bridge has the only
+  one). Its credentials live in `~/.config/ghapp-review/` (`env`,
+  `key.pem`, `token.cache`), mounted `ro` into the reviewer containers
+  as `REVIEW_APP_CONF` (`specs/review-queues.md`); the worker mints the
+  installation token with `internal/ghapp` at review time. The owner
+  creates and installs the App — the checklist is in `docs/review-bot.md`.
 
 ## Data
 
