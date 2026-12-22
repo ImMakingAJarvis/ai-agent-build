@@ -74,18 +74,35 @@ the card, so it belongs to the window round, not to the install.
 
 ## Serving it (needs the 4090, so a swap window)
 
-The brain holds ~23 GB of the 24 GB card. **Never stop the brain from a local
-round** — the window controller does it (docs/brain-swap.md), or the owner
-gives a go-ahead. In the window:
+The brain holds ~23.6 GB of the 24 GB card, so the engine only runs with it
+down. **Never stop the brain from a local (brain) round.** The owner put this
+one on the **igpu** driver (2026-12-21, answering q-23e6e554): the iGPU helper
+runs on the Ryzen's integrated GPU and is untouched by the 4090, and an igpu
+round is allowed to open and close the window by hand. The whole window:
 
+    jarvis-swap handoff                    # "In flight" + "First thing on return"
+    jarvis-swap out                        # the brain stops (~2 min bracket)
     scripts/dsv41-planner preflight        # pack, config, port 11437 free, card free, RAM free
     scripts/dsv41-planner start            # waits for /health; loading takes minutes
     scripts/dsv41-planner status
     # one real completion, and the tokens/s recorded from its usage block:
     curl -s http://127.0.0.1:11437/v1/chat/completions -H 'Content-Type: application/json' \
       -d '{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"Name the capital of France in one word."}]}'
-    scripts/dsv41-planner smoke            # with the server stopped: the reply must name Paris
     scripts/dsv41-planner stop             # the card goes back to the brain
+    scripts/dsv41-planner smoke            # server stopped: the reply must name Paris
+    jarvis-swap in                         # the brain comes back
+    jarvis-swap status
+
+Guard rails for that round:
+
+- If the engine cannot size its expert cache, or anything else goes wrong:
+  `scripts/dsv41-planner stop` and `jarvis-swap in` **before** anything else.
+- The watchdog maintain window re-arms the brain at its deadline no matter what
+  the round did — check `jarvis-swap status` before concluding the brain is
+  down, and never start a second brain by hand.
+- `--dspark auto` decides on its own; the 40.2 tok/s figure in the docs came
+  from `--dspark on --dspark-conf 0.65` on an RTX 4090 48 GB, so record which
+  one this box actually got before quoting a speed.
 
 Register it only after that run — `config/models.yaml`, next to the other
 planner candidates, `enabled: false` until the owner flips

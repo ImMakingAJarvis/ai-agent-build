@@ -91,6 +91,11 @@ No container, no unit — a host process started by hand inside a swap window:
     scripts/dsv41-planner start         # refuses while the brain is up
     scripts/dsv41-planner stop
 
+The swap window around it is not this script's: the first launch is on the
+**igpu** driver (the owner, 2026-12-21, q-23e6e554), and only an igpu round may
+open and close the window by hand — a brain round never does. Procedure:
+`docs/dsv41-planner.md`, "Serving it".
+
 The install itself is `xolotl-src/setup.sh --family deepseek41 --model
 IST-DAS-2.00bpw --yes --no-start --port 11437 --data-dir <Xolotl-data>` with
 `HF_TOKEN` and **`STRATA_DSV41_NO_SMOKE=1`** (setup runs the GPU smoke test
