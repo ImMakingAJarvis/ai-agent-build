@@ -747,6 +747,10 @@ func (s *Server) routes() http.Handler {
 	// The failed band on the Queue page is a count; this is where the
 	// owner clicks it to see which jobs failed and why.
 	mux.HandleFunc("GET /failed", s.handleFailedPage)
+	// The parked count on the Queue page is one merged "held" number; this
+	// is where the owner clicks it to see which jobs are parked and why —
+	// the pile the improve rounds keep finding work hiding in.
+	mux.HandleFunc("GET /parked", s.handleParkedPage)
 	// Waiting page: what is stuck or waiting, and the buttons that resolve
 	// it. Acting on a job is owner-only.
 	mux.HandleFunc("GET /waiting", s.handleWaitingPage)

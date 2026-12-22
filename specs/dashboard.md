@@ -146,7 +146,21 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   only an exit status (`^exit status \d+$`), which is the triage question
   this page answers. Read-only: it renders what the loop already wrote,
   it does not change what a round records — see the improve proposal for
-  storing a stderr tail in `state.json`), `/improvements` (the improve-loop
+  storing a stderr tail in `state.json`),
+  `/parked` (the Queue page's held chip used to be one merged
+  "parked or paused" number with no way through it, so the largest
+  non-done bucket in the store was invisible without the CLI — this is
+  where it goes: every job with status `parked`, **oldest first**, capped
+  at 100 rows, each with its id linked to `/jobs/{id}`, age, driver,
+  source, class and the reason it is out of the queue. The reason is one
+  of `held` (the owner pulled it — checked first, since `SweepDeps` never
+  moves a held job), `dep-blocked` (`state.json`'s `dep_block`, e.g.
+  `root:skipped`), `nightly` (nightly-tagged, the gate enqueues it),
+  `plan` (plan child or a recorded wait reason), or `no reason recorded`
+  — the park path that left nothing behind, which is the bucket the
+  improve round for the parked lifecycle is about. The header breaks the
+  pile down by reason and by age (0–7 / 8–30 / over 30 days).
+  Read-only: retiring jobs is a queue-behaviour change, not this page), `/improvements` (the improve-loop
   proposal approval page — phase 2; pile banner with pending count / oldest
   wait / stale count (undecided past 48 h, linked) / last decision, per-card
   age, stale flag past 48 h, and a `?stale=1` view narrowing the list to the
@@ -255,8 +269,10 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   nothing nudges or expires a wait — that rule is proposed separately.
 - Job pages (2026-12-12, backlog `jobs-page`): the Recent Jobs section
   carries a counts strip — the agent job store's live tally (`JobCounts`,
-  `internal/dashboard/pages.go`: ready / running / waiting / held / failed /
-  done / skipped) above the `jobs.jsonl` table, so the queue's state does not
+  `internal/dashboard/pages.go`: ready / running / waiting / parked /
+  paused / failed / done / skipped — `held` is still counted for the total
+  but the strip shows parked and paused apart, the parked chip linking to
+  `/parked`) above the `jobs.jsonl` table, so the queue's state does not
   need the Workers panel or the CLI. Status cells are coloured by
   `StatusClass`, which covers both stores' vocabulary (the agent store's
   `done`/`ready`/`waiting`/`parked`/`paused`/`skipped` used to render
@@ -862,6 +878,14 @@ slot cubes (mv-7):
     curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
     curl -s http://111.1.2.27:8080/html/jobs-section \
         | grep -o 'class="jobcount jobcount-failed" href="/failed"'
+    # the Parked jobs page: 200, the store's parked tally, the reason and
+    # age breakdown, and the Queue page's held chip linking to it
+    curl -s http://111.1.2.27:8080/parked | grep -o 'parked in the store'
+    curl -s http://111.1.2.27:8080/parked \
+        | grep -oP '(?<=class="pill )[^"]*">[0-9]+ (dep-blocked|held|no reason recorded)'
+    curl -s http://111.1.2.27:8080/parked | grep -c 'href="/jobs/'   # rows link to the job log
+    curl -s http://111.1.2.27:8080/html/jobs-section \
+        | grep -o 'class="jobcount jobcount-held" href="/parked"'
     # the resources page (uix-7): 200, the client-side mount point, and
     # the nav link (the bars themselves need /api/resources — uix-6)
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/resources
