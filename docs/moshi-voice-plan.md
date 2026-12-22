@@ -30,7 +30,7 @@ channel.
   `python -m moshi.server`. **torch must come from the cu124 wheel index**
   (plain pip pulls the CPU build and the 4090 goes unused). Python
   3.10–3.14.
-- VRAM: bf16 ≈ 16–18 GB of the 4090's 24.5 GB. The brain holds ~18.5 GB,
+- VRAM: bf16 ≈ 16–18 GB of the 4090's 24.0 GB. The brain holds ~23 GB,
   so Moshi runs only with the brain out — the voice swap window, exactly
   where engine-voice runs today. The two engines never coexist.
 - Server protocol (WS `GET /api/chat`): the server first sends

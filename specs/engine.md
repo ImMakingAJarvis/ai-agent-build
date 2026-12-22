@@ -82,9 +82,10 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
   plus `Strata-data/` ~89 GB of prepared pack, dense weights,
   tokenizer, expert profile and run state).
 - API key: `/var/lib/jarvis/engine/strata-api-key`.
-- VRAM: holds ~17–20 GB of the 4090's 24.5 GB at idle — photo
-  generation still runs in the brain's swap window (the resourced
-  window controller is unchanged).
+- VRAM: holds ~23 GB of the 4090's 24.0 GB at idle (2026-12-21 snapshot;
+  the footprint drifts with model/config — live value via
+  `jarvis-stack-status`) — photo generation still runs in the brain's
+  swap window (the resourced window controller is unchanged).
 - Rollback assets (llama.cpp era), inspected intact 2026-12-14:
   - `/opt/jarvis-engine/models/jarvis-brain.gguf` — Qwen3.8-27B,
     GGUF v3 magic, 16.4 GB, dated 2026-10-23 (the cutover's
