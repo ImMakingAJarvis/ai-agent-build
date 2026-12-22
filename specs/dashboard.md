@@ -281,6 +281,11 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   - `GET /api/benchruns/results` — `{results[]}`: the newest 60
     `result.json` files, each with its run directory name (`dir`). Fetched
     on load and again only when a run has finished.
+  - `GET /api/benchruns/live` — **owner-only**: the running benchmark's
+    `live.json` (benchrunlive.go): what it is asking and the answer so far,
+    scrubbed like job logs. 204 when there is nothing to show or nothing newer
+    than `?since=<updated>`. The page polls it every 0.7 s while a run is in
+    flight and the tab is visible. It reads a file and never the engine.
   - `GET /api/benchruns/logs/{dir}` — **owner-only**, plain text: the last
     128 KiB of that run's `preflight.log` and `run.log`, scrubbed like job
     logs (redact.go). `{dir}` must look like `<id>-<recipe>`; other files

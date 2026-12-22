@@ -57,6 +57,13 @@
 .br-run summary { cursor: pointer; color: var(--series-1); font-size: .8rem; }
 .br-run a { color: var(--series-1); }
 .br-stale { opacity: .6; }
+.br-live { border: 1px solid var(--series-1); border-radius: 10px; padding: 14px; margin: 14px 0; background: var(--surface-1); }
+.br-live-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+.br-live-grid[hidden] { display: none; }
+.br-live-grid > div { min-width: 0; }
+.br-live-k { color: var(--muted); font-size: .75rem; margin-bottom: 4px; }
+.br-live pre { height: 340px; overflow: auto; margin: 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--gridline); border-radius: 8px; font: .78rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#br-live-think { color: var(--muted); font-style: italic; }
 .br-pick { display: flex; gap: 12px; flex-wrap: wrap; margin: 10px 0; }
 .br-pick label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: .75rem; min-width: 0; flex: 1 1 200px; }
 .br-sel { background: var(--bg); color: var(--text-primary); border: 1px solid var(--baseline); border-radius: 6px; padding: 8px; font-size: .82rem; width: 100%; }
@@ -75,6 +82,8 @@
 @media (max-width: 720px) {
   .br-status { grid-template-columns: 1fr 1fr; }
   .br-stat:last-child { grid-column: 1 / -1; }
+  .br-live-grid { grid-template-columns: 1fr; }
+  .br-live pre { height: 240px; }
   .br-recipe { grid-template-columns: auto 1fr; }
   .br-time { grid-column: 2; }
   #br-compare .dtable th, #br-compare .dtable td { padding: 6px 4px; font-size: .74rem; white-space: normal; }
@@ -89,6 +98,15 @@
 <div id="br-status" class="br-status"></div>
 <div id="br-down" role="alert"></div>
 <div id="br-msg" role="status"></div>
+
+<div id="br-live" class="br-live" hidden>
+<div class="br-run-head"><span class="chip run">live</span><span class="br-name" id="br-live-label"></span><span class="br-id" id="br-live-run"></span></div>
+<div class="br-meta" id="br-live-state"></div>
+<div class="br-live-grid" id="br-live-grid">
+<div><div class="br-live-k" id="br-live-pk">Asked</div><pre id="br-live-prompt" tabindex="0" aria-label="Prompt"></pre></div>
+<div><div class="br-live-k">Response</div><pre id="br-live-out" tabindex="0" aria-label="Response"><span id="br-live-think"></span><span id="br-live-reply"></span></pre></div>
+</div>
+</div>
 
 <div class="bench-box">
 <h3 class="h3">Recipes</h3>
@@ -485,6 +503,49 @@
     $(id).focus();
   });
 
+  // ---- live view ----
+  // Reads a file the benchmark's client writes, never the engine under test.
+  var live = null, liveTimer = 0, liveOff = false;
+  // Appends what is new, so a selection or scroll position survives.
+  function grow(id, text) {
+    var el = $(id), old = el.textContent;
+    if (old === text) return;
+    if (old && text.indexOf(old) === 0) el.appendChild(document.createTextNode(text.slice(old.length)));
+    else el.textContent = text;
+  }
+  function drawLive() {
+    var on = live && state.phase === 'running' && state.runs.some(function (r) { return r.id === live.run && r.status === 'running'; });
+    $('br-live').hidden = !on;
+    if (!on) return;
+    var now = live.now + (Date.now() - live.got) / 1000, step = live.state === 'step', text;
+    var busy = live.state === 'waiting' || live.state === 'answering';
+    if (step) text = 'Started ' + dur(now - live.started) + ' ago';
+    else if (busy && now - live.updated > 15) text = 'No update for ' + dur(now - live.updated);
+    else if (live.state === 'waiting') text = 'Reading the prompt, ' + dur(now - live.started);
+    else if (live.state === 'answering') text = (live.reply ? 'Answering, ' : 'Thinking, ') + dur(now - live.first);
+    else if (live.state === 'failed') text = 'Failed: ' + live.error;
+    else text = 'Finished ' + dur(now - live.updated) + ' ago; waiting for the next request';
+    $('br-live-label').textContent = live.label;
+    $('br-live-run').textContent = '#' + live.run + ' ' + live.recipe;
+    $('br-live-state').textContent = text;
+    $('br-live-grid').hidden = step;
+    $('br-live-pk').textContent = 'Asked (' + num(live.prompt_chars) + ' characters)';
+    grow('br-live-prompt', live.prompt);
+    var out = $('br-live-out'), stick = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+    grow('br-live-think', live.thinking + (live.thinking && live.reply ? '\n\n' : ''));
+    grow('br-live-reply', live.reply);
+    if (stick) out.scrollTop = out.scrollHeight;
+  }
+  function pollLive() {
+    clearTimeout(liveTimer);
+    if (liveOff || document.hidden || state.phase !== 'running') { drawLive(); return; }
+    fetch('/api/benchruns/live' + (live ? '?since=' + live.updated : '')).then(function (r) {
+      if (r.status === 403) liveOff = true; // a member: the text is the owner's
+      return r.status === 200 ? r.json() : null;
+    }).then(function (j) { if (j) { j.got = Date.now(); live = j; } }, function () {})
+      .then(function () { drawLive(); clearTimeout(liveTimer); liveTimer = setTimeout(pollLive, 700); });
+  }
+
   // ---- polling ----
   function drawAll() { drawStatus(); drawRecipes(); drawQueue(); }
   function loadResults() {
@@ -503,7 +564,7 @@
       if (!r.ok) throw new Error(r.status);
       return r.json();
     }).then(function (j) { state = j; lost = false; }, function () { lost = true; })
-      .then(function () { drawAll(); if (!lost) loadResults(); schedule(); });
+      .then(function () { drawAll(); if (!lost) loadResults(); schedule(); pollLive(); });
   }
   // Every poll sets the next one, so a poll after an action also picks up
   // the faster pace that action calls for.
@@ -514,7 +575,7 @@
     timer = setTimeout(function () { if (document.hidden) schedule(); else poll(); }, calm ? 15000 : 5000);
   }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
-  drawAll(); drawResults(); drawCompare(); loadResults(); schedule();
+  drawAll(); drawResults(); drawCompare(); loadResults(); schedule(); pollLive();
 })();
 </script>
 {{end}}

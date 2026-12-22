@@ -46,6 +46,7 @@ trap stop_server EXIT
 # The brain's weights are mounted read-only and everything else Strata writes
 # goes under $RESULTS, so a bench cannot change what the brain starts from.
 start_server() { # start_server <off|mtp> <ctx>  ->  sets KEY
+  live_step "Loading the model (drafting $1, context $2)"
   KEY=$(openssl rand -hex 16)
   stop_server
   docker run -d --name "$NAME" --gpus all -e NVIDIA_VISIBLE_DEVICES=all \

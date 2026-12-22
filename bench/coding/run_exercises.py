@@ -31,6 +31,8 @@ import time
 import urllib.error
 import urllib.request
 
+import livefeed
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXERCISES = os.path.join(HERE, "exercises")
 
@@ -85,24 +87,23 @@ def run_exercise(ex_dir, base_url, model, max_tokens, temp, gen_timeout,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": temp,
         "max_tokens": max_tokens,
-        "stream": False,
     }
     rec = {"name": name, "passed": False, "error": None, "checks": None,
            "gen_seconds": None, "gen_tokens": None, "tests_tail": None,
            "truncated": False}
     try:
         t0 = time.time()
-        out = http_json(base_url.rstrip("/") + "/chat/completions", payload,
-                        timeout=gen_timeout, api_key=api_key)
+        # Streamed so the dashboard can show the reply as it is written.
+        content, finish, usage = livefeed.chat(
+            base_url.rstrip("/") + "/chat/completions", payload,
+            f"Coding exercise {name}", gen_timeout, api_key)
         rec["gen_seconds"] = round(time.time() - t0, 1)
-        content = out["choices"][0]["message"]["content"]
-        if out.get("usage", {}).get("completion_tokens") is not None:
-            rec["gen_tokens"] = out["usage"]["completion_tokens"]
+        if usage.get("completion_tokens") is not None:
+            rec["gen_tokens"] = usage["completion_tokens"]
         # A reply cut off by the token cap is a harness limit, not a coding
         # failure: grading it as "tests failed" puts it in the same bucket as
         # a model that wrote wrong code, which is the confusion this battery
         # exists to avoid. Record it and say so in the error.
-        finish = out["choices"][0].get("finish_reason")
         if finish == "length":
             rec["truncated"] = True
         code = extract_code(content)

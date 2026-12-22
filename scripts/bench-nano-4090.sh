@@ -70,6 +70,7 @@ run_bench() { # run_bench <url> <key> <label> [extra strata_bench args...]
 
 start_nano() { # start_nano <off|mtp> <ctx>  ->  sets NANO_KEY
   local drafting=$1 ctx=$2
+  live_step "Loading the model (drafting $drafting, context $ctx)"
   NANO_KEY=$(openssl rand -hex 16)
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   log "starting $NAME (DRAFTING=$drafting, ctx=$ctx) on 127.0.0.1:$HOST_PORT"
@@ -101,6 +102,7 @@ bench_container() { # bench_container <label> <off|mtp> <ctx>
   note ""
   note "## $label (DRAFTING=$drafting, ctx=$ctx, PARALLEL=1, vision off)"
   start_nano "$drafting" "$ctx"
+  live_step "Strata speed suite, $label (this tool does not share its text)"
   log "strata_bench --long --runs 3 against $NAME"
   run_bench "http://127.0.0.1:$HOST_PORT" "$NANO_KEY" "bench-$label" --long --runs 3 | \
     tee "$RESULTS/bench-$label.txt" | \
@@ -122,10 +124,11 @@ spot_check() { # spot_check <label> <url> <key> — judged on: does the diff app
   git log -1 --format=%B "$SPOT_COMMIT" | head -10 > "$RESULTS/spot-$label.intent"
   note ""
   note "### coding spot-check on $label — $SPOT_FILE @ $SPOT_COMMIT~1"
-  python3 - "$url" "$key" "$SPOT_FILE" \
+  PYTHONPATH="$LIVEFEED_DIR" python3 - "$url" "$key" "$SPOT_FILE" \
       "$RESULTS/spot-$label.before" "$RESULTS/spot-$label.intent" \
       <<'PY' > "$RESULTS/spot-$label.raw"
-import sys, json, urllib.request
+import sys
+import livefeed
 url, key, path, before_path, intent_path = sys.argv[1:6]
 before = open(before_path).read()
 intent = open(intent_path).read()
@@ -135,11 +138,8 @@ prompt = ("You are a coding assistant. Reply with ONLY a unified git diff, "
           f"Fix this file (its state BEFORE the fix):\n{intent}\n\n{before}")
 body = {"model": "nano", "temperature": 0, "max_tokens": 2000,
         "messages": [{"role": "user", "content": prompt}]}
-req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions",
-    data=json.dumps(body).encode(),
-    headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
-with urllib.request.urlopen(req, timeout=600) as r:
-    print(json.load(r)["choices"][0]["message"]["content"])
+print(livefeed.chat(url.rstrip("/") + "/v1/chat/completions", body,
+                    "Coding spot-check", 600, key)[0])
 PY
   sed -e '/^```/d' "$RESULTS/spot-$label.raw" > "$RESULTS/spot-$label.diff"
   local tmp applied=no

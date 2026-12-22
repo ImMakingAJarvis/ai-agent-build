@@ -46,6 +46,14 @@ under `$RUN_DIR` and numbers as `$RUN_DIR/metrics.jsonl`, one
 `{"name": "write", "value": 101.6, "unit": "tok/s"}` per line. Exit 0 means
 the run is good. Use a port other than 11434 and 11435.
 
+## Live view
+
+While a run is in flight, `/benchmarks` shows the prompt and the reply as it
+is written. A new script gets this for free from `probes` and `coding_battery`
+(scripts/bench-lib.sh); for its own requests use `livefeed.chat`, and
+`live_step "text"` for work that has no text to show. When measuring speed,
+take the timestamp first, then call `Feed.add`.
+
 ## Triggering from the dashboard
 
 The dashboard container can write files but cannot run `jarvis-benchrun` (it
