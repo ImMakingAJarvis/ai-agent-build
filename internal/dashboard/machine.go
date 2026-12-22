@@ -28,6 +28,7 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/slots"
 )
 
 // machineEngine is one loaded-model card: what is running where.
@@ -417,16 +418,17 @@ func holdCounts(jobs []agentjob.Job) machineHold {
 	return h
 }
 
-// getBody fetches url and returns the body, or an error. Bodies are capped:
-// these are small JSON/metrics payloads, never transcripts.
-func (s *Server) getBody(url string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-	defer cancel()
+// getProbeBody is the shared probe request: GET url under ctx, body capped
+// at 1 MiB — these are small JSON/metrics payloads, never transcripts. The
+// caller owns the deadline (see probeTimeout); the client is passed in so a
+// caller with its own transport (the Server's, which tests swap) stays
+// usable from a package-level probe.
+func getProbeBody(ctx context.Context, hc *http.Client, url string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
-	res, err := s.httpClient.Do(req)
+	res, err := hc.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -439,6 +441,13 @@ func (s *Server) getBody(url string) (string, error) {
 		return "", err
 	}
 	return string(b), nil
+}
+
+// getBody fetches url with the Server's client and the probe deadline.
+func (s *Server) getBody(url string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	return getProbeBody(ctx, s.httpClient, url)
 }
 
 // loadEngineAuthKey reads the brain's Bearer key (Strata, 2026-12-08): the
@@ -617,11 +626,26 @@ func (s *Server) probeArt() (up bool, model string) {
 
 // probeVRAM reads the 4090's memory from the nvidia exporter.
 func (s *Server) probeVRAM() *machineVRAM {
-	body, err := s.getBody(s.nvidiaURL + "/metrics")
+	vram, err := probeGPUExporter(context.Background(), s.httpClient, s.nvidiaURL, probeTimeout)
 	if err != nil {
 		return nil
 	}
-	return parseVRAMMetrics(body)
+	return vram
+}
+
+// probeGPUExporter reads one nvidia-exporter's /metrics and picks out the
+// first GPU's used/total VRAM and power draw (nvidia_gpu_mem_used_mb and
+// friends, via parseVRAMMetrics). The exporter can answer 200 with no total
+// yet, which is a nil VRAM rather than an error — the panel renders no VRAM
+// card in that case.
+func probeGPUExporter(ctx context.Context, hc *http.Client, baseURL string, timeout time.Duration) (*machineVRAM, error) {
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	body, err := getProbeBody(pctx, hc, baseURL+"/metrics")
+	if err != nil {
+		return nil, err
+	}
+	return parseVRAMMetrics(body), nil
 }
 
 // probeMeasured reads resourced's measured-VRAM overlay (EVB-28): the
@@ -659,9 +683,23 @@ type resourcedProbe struct {
 // probeResourced reads the broker's /state (EVB-30). Nil when resourced
 // is down — the panel degrades to the swap-file view it had before.
 func (s *Server) probeResourced() *resourcedProbe {
-	body, err := s.getBody(s.resourcedURL + "/state")
+	p, err := probeResourcedState(context.Background(), s.httpClient, s.resourcedURL, probeTimeout)
 	if err != nil {
 		return nil
+	}
+	return p
+}
+
+// probeResourcedState reads resourced's GET /state (EVB-30): the granted
+// leases and FIFO waiters per device, the swap-window state and the
+// per-capability queue-depth snapshot. An error means the broker is
+// unreachable or its body is not the shape we decode; callers degrade.
+func probeResourcedState(ctx context.Context, hc *http.Client, baseURL string, timeout time.Duration) (*resourcedProbe, error) {
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	body, err := getProbeBody(pctx, hc, baseURL+"/state")
+	if err != nil {
+		return nil, err
 	}
 	var out struct {
 		Leases []struct {
@@ -687,7 +725,7 @@ func (s *Server) probeResourced() *resourcedProbe {
 		} `json:"window"`
 	}
 	if err := json.Unmarshal([]byte(body), &out); err != nil {
-		return nil
+		return nil, fmt.Errorf("decode %s/state: %w", baseURL, err)
 	}
 	p := &resourcedProbe{}
 	if out.Window.Open {
@@ -744,7 +782,26 @@ func (s *Server) probeResourced() *resourcedProbe {
 	}
 	sort.Slice(depths, func(i, j int) bool { return depths[i].Cap < depths[j].Cap })
 	p.CapDepths = depths
-	return p
+	return p, nil
+}
+
+// probeEngineSlots reads an engine's llama.cpp GET /slots: the parallel
+// slots with their is_processing flag, context size (n_ctx) and prompt-token
+// counts (the slots.SlotInfo shape the engine already serves). Unlike
+// /v1/models it says whether a round is actually decoding, not just that the
+// engine is up; the Machines view uses it per node.
+func probeEngineSlots(ctx context.Context, hc *http.Client, baseURL string, timeout time.Duration) ([]slots.SlotInfo, error) {
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	body, err := getProbeBody(pctx, hc, baseURL+"/slots")
+	if err != nil {
+		return nil, err
+	}
+	var out []slots.SlotInfo
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		return nil, fmt.Errorf("decode %s/slots: %w", baseURL, err)
+	}
+	return out, nil
 }
 
 // shortDur renders a duration as the panel's short form: "45s", "12m",
