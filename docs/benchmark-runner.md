@@ -15,6 +15,16 @@ brain back → numbers in the database, one Discord line per run.
 opens only when no brain round is running, so a round that waits for its
 own benchmark would wait for itself.
 
+`cascade3` runs on llama.cpp (scripts/bench-cascade-4090.sh); the Nano
+recipes run on Strata. Both score the same tasks (scripts/bench-lib.sh).
+
+## Context windows
+
+Every 4090 benchmark runs at **128K and 256K**, nothing smaller. The runner
+sets `CONTEXTS="131072 262144"`; a script loops over it and fails if a window
+will not load. Only small CPU or iGPU models (not run by this runner) may
+use less.
+
 ## Adding a benchmark
 
 Add `bench/recipes/<name>.json` and, if needed, a script it calls:

@@ -4,5 +4,5 @@
   "cmd": ["bash", "scripts/bench-nano-4090.sh", "nano"],
   "cleanup": ["docker", "rm", "-f", "jarvis-nano-bench"],
   "env": {"MODEL": "Ultra", "PACKS": "/mnt/data2t/mistral-5-nano-ultra"},
-  "timeout_minutes": 120
+  "timeout_minutes": 300
 }

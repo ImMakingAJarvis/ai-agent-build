@@ -240,5 +240,6 @@ services within ~5 minutes; no hand deploy of config.
 
 Queue them with `jarvis-benchrun submit <recipe>` (`jarvis-benchrun
 recipes` lists them; docs/benchmark-runner.md adds one), then end the turn.
-Do not stop the engine or call `jarvis-swap` yourself, and do not create a
+4090 benchmarks run at 128K and 256K context, nothing smaller (small CPU or
+iGPU models are the only exception). Do not stop the engine or call `jarvis-swap` yourself, and do not create a
 model-driven job to babysit a benchmark.

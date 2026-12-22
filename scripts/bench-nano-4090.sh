@@ -36,11 +36,6 @@ BRAIN_KEY_FILE=${BRAIN_KEY_FILE:-/var/lib/jarvis/engine/strata-api-key}
 # wait immediately when no broker URL is configured" — a 6-line single-file fix.
 SPOT_COMMIT=a83578b0
 SPOT_FILE=cmd/loopd/main.go
-CTX=32768                       # one context for both plain and DMTP-5 runs
-# ~250 tokens per block; 32 blocks ~ 8K, 127 ~ 32K.  The engine reports the
-# real prompt_tokens, so any drift is visible in the summary.
-REPS_8K=32
-REPS_32K=127
 # The scored coding battery (5 exercises, 86 checks) — bench/coding, run
 # against whichever endpoint is under test so Nano and the brain are scored
 # on the same tasks.
@@ -70,56 +65,17 @@ run_bench() { # run_bench <url> <key> <label> [extra strata_bench args...]
     --url "$url" --api-key "$key" --out "/out/$label" "$@" 2>&1
 }
 
-# ---- prompt-read probe (strata_bench's ladder is 4K/16K/32K; the job asks 8K) ----
-probe() { # probe <reps> <label> <url> <key>
-  local reps=$1 label=$2 url=$3 key=$4
-  python3 - "$reps" "$url" "$key" "$label" "$RESULTS/metrics.jsonl" <<'PY'
-import sys, json, time, urllib.request
-reps, url, key, label, out = int(sys.argv[1]), *sys.argv[2:6]
-block = ("Strata keeps the experts it is using on the GPU and caches the rest "
-         "across system RAM, so a split pack is sized for VRAM plus RAM rather "
-         "than VRAM alone. " * 6)
-# The label leads the prompt so no run reuses another's prompt cache.
-text = f"Run {label} {time.time()}.\n" + block * reps + "\nSummarise the above in detail."
-body = {"model": "nano", "stream": True, "temperature": 0, "max_tokens": 256,
-        "stream_options": {"include_usage": True},
-        "messages": [{"role": "user", "content": text}]}
-req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions",
-    data=json.dumps(body).encode(),
-    headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
-t0 = time.time(); first = last = None; usage = {}
-with urllib.request.urlopen(req, timeout=900) as r:
-    for raw in r:
-        line = raw.decode().strip()
-        if not line.startswith("data:") or line[5:].strip() == "[DONE]":
-            continue
-        j = json.loads(line[5:])
-        usage = j.get("usage") or usage
-        delta = (j.get("choices") or [{}])[0].get("delta") or {}
-        if delta.get("content") or delta.get("reasoning_content"):
-            last = time.time()
-            first = first or last
-pt, ct = usage.get("prompt_tokens"), usage.get("completion_tokens")
-ttft = first - t0 if first else None
-read = pt / ttft if pt and ttft else None
-write = (ct - 1) / (last - first) if ct and first and last > first else None
-print(f"PROBE {label}: prompt_tokens={pt} read_tok_s={read} write_tok_s={write} ttft_s={ttft}")
-with open(out, "a") as f:
-    for name, value, unit in (("prompt_tokens", pt, "tokens"), ("read", read, "tok/s"),
-                              ("write", write, "tok/s"), ("ttft", ttft, "s")):
-        if value is not None:
-            f.write(json.dumps({"name": f"{label}.{name}", "value": value, "unit": unit}) + "\n")
-PY
-}
+# probe() and coding_battery()
+. "$REPO_ROOT/scripts/bench-lib.sh"
 
-start_nano() { # start_nano <off|mtp>  ->  sets NANO_KEY
-  local drafting=$1
+start_nano() { # start_nano <off|mtp> <ctx>  ->  sets NANO_KEY
+  local drafting=$1 ctx=$2
   NANO_KEY=$(openssl rand -hex 16)
   docker rm -f "$NAME" >/dev/null 2>&1 || true
-  log "starting $NAME (DRAFTING=$drafting, ctx=$CTX) on 127.0.0.1:$HOST_PORT"
+  log "starting $NAME (DRAFTING=$drafting, ctx=$ctx) on 127.0.0.1:$HOST_PORT"
   docker run -d --name "$NAME" --gpus all \
     -e NVIDIA_VISIBLE_DEVICES=all \
-    -e FAMILY=nemochonk -e MODEL="$MODEL" -e CONTEXT="$CTX" \
+    -e FAMILY=nemochonk -e MODEL="$MODEL" -e CONTEXT="$ctx" \
     -e VISION=off -e DRAFTING="$drafting" -e TUNE=skip -e PARALLEL=1 \
     -e MODEL_PATH="$MODEL_PATH" -e PORT=8080 -e API_KEY="$NANO_KEY" \
     -v "$PACKS":"$MODEL_PATH":ro -v "$RESULTS/ctnr-data":/data \
@@ -140,17 +96,16 @@ start_nano() { # start_nano <off|mtp>  ->  sets NANO_KEY
   log "ERROR: $NAME not ready in 900s"; docker logs --tail 30 "$NAME" 2>&1 | tail -30; return 1
 }
 
-bench_container() { # bench_container <label> <off|mtp>
-  local label=$1 drafting=$2
+bench_container() { # bench_container <label> <off|mtp> <ctx>
+  local label=$1 drafting=$2 ctx=$3
   note ""
-  note "## $label (DRAFTING=$drafting, ctx=$CTX, PARALLEL=1, vision off)"
-  start_nano "$drafting"
+  note "## $label (DRAFTING=$drafting, ctx=$ctx, PARALLEL=1, vision off)"
+  start_nano "$drafting" "$ctx"
   log "strata_bench --long --runs 3 against $NAME"
   run_bench "http://127.0.0.1:$HOST_PORT" "$NANO_KEY" "bench-$label" --long --runs 3 | \
     tee "$RESULTS/bench-$label.txt" | \
     grep -iE "tok/s|prompt|decode|chat|4K|16K|32K|median" | tail -40 || true
-  probe "$REPS_8K"  "8K-$label"  "http://127.0.0.1:$HOST_PORT" "$NANO_KEY" | tee -a "$SUMMARY"
-  probe "$REPS_32K" "32K-$label" "http://127.0.0.1:$HOST_PORT" "$NANO_KEY" | tee -a "$SUMMARY"
+  probes "$label" "http://127.0.0.1:$HOST_PORT" "$NANO_KEY" "$ctx"
   if [ -f "$RESULTS/bench-$label/README.md" ]; then
     note "strata_bench report: $RESULTS/bench-$label/README.md"
   fi
@@ -196,39 +151,6 @@ PY
   if [ "$applied" = yes ]; then
     note '```diff'; cat "$RESULTS/spot-$label.diff" >> "$SUMMARY"; note '```'
   fi
-}
-
-coding_battery() { # coding_battery <label> <url> <key> — scored, not a spot-check
-  local label=$1 url=$2 key=$3
-  note ""
-  note "### coding battery on $label — bench/coding, $BATTERY_CHECKS checks"
-  # The battery needs the bearer token: both Strata endpoints answer 401
-  # without one, which would score 0/N for an auth failure, not a coding one.
-  JARVIS_API_KEY="$key" timeout 5400 \
-    python3 "$BATTERY" --base-url "$url" \
-      --out "$RESULTS/coding-$label.json" \
-      > "$RESULTS/coding-$label.txt" 2>&1 \
-    || log "battery runner exited non-zero on $label (see $RESULTS/coding-$label.txt)"
-  [ -f "$RESULTS/coding-$label.json" ] || { note "- no results"; return 0; }
-  python3 - "$RESULTS/coding-$label.json" "$BATTERY_CHECKS" "$RESULTS/metrics.jsonl" <<'PY' | tee -a "$SUMMARY"
-import json, sys
-path, total = sys.argv[1], int(sys.argv[2])
-try:
-    d = json.load(open(path))
-except Exception as e:
-    print(f"- coding battery: unreadable results ({e})")
-    raise SystemExit(0)
-print(f"- coding battery: **{d['pass_count']}/{d['total']} exercises, "
-      f"{d.get('checks_passed', 0)}/{total} checks** (model {d.get('model')})")
-with open(sys.argv[3], "a") as f:
-    for name, value, unit in (("coding.checks_passed", d.get("checks_passed", 0), "checks"),
-                              ("coding.exercises_passed", d["pass_count"], "exercises")):
-        f.write(json.dumps({"name": name, "value": value, "unit": unit}) + "\n")
-for ex in d["exercises"]:
-    mark = "pass" if ex["passed"] else "FAIL"
-    detail = f" ({ex['error']})" if ex.get("error") else ""
-    print(f"  - {ex['name']}: {mark}{detail}")
-PY
 }
 
 # ---- preflight: everything the window round would otherwise discover ----
@@ -313,17 +235,22 @@ phase_nano() {
   fi
   note "# Mistral 5 Nano $MODEL — RTX 4090 bench ($(date -u +%F))"
   note ""
-  note "Container $IMAGE, FAMILY=nemochonk MODEL=$MODEL, ctx=$CTX, PARALLEL=1, vision off."
-  bench_container plain off
-  bench_container dmtp5 mtp
-  # spot-check on the DMTP-5 container (the fast, drafting-on config)
-  start_nano mtp
-  git show "$SPOT_COMMIT~1:$SPOT_FILE" > "$RESULTS/spot-nano-dmtp5.before"
-  git log -1 --format=%B "$SPOT_COMMIT" | head -10 > "$RESULTS/spot-nano-dmtp5.intent"
-  spot_check nano-dmtp5 "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
-  coding_battery nano-dmtp5 "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
-  [ -f "$RESULTS/coding-nano-dmtp5.json" ] || { log "ERROR: no coding results"; exit 1; }
+  note "Container $IMAGE, FAMILY=nemochonk MODEL=$MODEL, contexts $CONTEXTS, PARALLEL=1, vision off."
+  local ctx k first=yes
+  for ctx in $CONTEXTS; do
+    k="$((ctx / 1024))K"
+    bench_container "plain-$k" off "$ctx"
+    bench_container "dmtp5-$k" mtp "$ctx"
+    # quality checks on the drafting-on config, at this window
+    start_nano mtp "$ctx"
+    if [ "$first" = yes ]; then
+      spot_check nano-dmtp5 "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
+      first=no
+    fi
+    coding_battery "nano-dmtp5-$k" "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    [ -f "$RESULTS/coding-nano-dmtp5-$k.json" ] || { log "ERROR: no coding results at $k"; exit 1; }
+  done
   log "nano phase done — $SUMMARY"
 }
 

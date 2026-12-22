@@ -1,0 +1,6 @@
+{
+  "description": "Nemotron Cascade-3 30B (17.6 GiB, llama.cpp): speed and the coding battery",
+  "preflight": ["bash", "scripts/bench-cascade-4090.sh", "preflight"],
+  "cmd": ["bash", "scripts/bench-cascade-4090.sh", "run"],
+  "timeout_minutes": 180
+}
