@@ -13,8 +13,10 @@ nvidia-smi / journalctl. Prints a snapshot of the stack:
      and memory in use (process RSS, plus GPU VRAM when nvidia-smi
      answers). A new engine shows up without changing this script.
   3. Host — free RAM, load average, uptime, and free space on /.
-  4. Services — active state of the fixed list of jarvis systemd units
-     (the ones that are not already covered by the engine section).
+  4. Services — active state of the jarvis systemd units (the ones not
+     already covered by the engine section). The core units are always
+     listed, running or not; every other stack unit is discovered from
+     the running units, so a new one appears without editing this script.
   5. Queue — agent job counts per state (jarvis-jobs list).
   6. Swap — brain-swap window state (jarvis-swap status): whether a
      maintenance window is open and the brain engine's state.
@@ -348,18 +350,69 @@ def host_info():
     return info
 
 
-# Systemd units that are part of the stack but not covered by the engine
-# section (engines are reported via known_engines + the /proc scan).
-SERVICES = ["agent-run", "agent-cloud", "jarvis-watchdog", "plane-bridge", "task-runner"]
+# Core systemd units of the stack that are not covered by the engine section
+# (engines are reported via known_engines + the /proc scan). These are always
+# reported — running or not — and only these drive the exit code: a core unit
+# that is down is the "something is down" signal the snapshot exists for.
+CORE_SERVICES = ["agent-run", "agent-cloud", "jarvis-watchdog", "plane-bridge",
+                 "task-runner"]
+
+# Everything else in the stack is discovered from the running units instead of
+# listed, so a new host unit shows up without anyone editing this script. A
+# pure allowlist drifted here: agent-cloud, github-bridge, resourced and
+# repo-refresh-listener were all active and invisible in every round's
+# snapshot, so a round could not see the cloud lane or the webhook bridge.
+SERVICE_NAME_PREFIXES = ("jarvis-", "agent-", "github-bridge", "task-runner",
+                         "resourced", "plane-bridge", "repo-refresh")
+SERVICE_DESC_MARKER = "jarvis"
+# jarvis-deploy-apply runs one transient unit per merge; they carry a stack
+# prefix but are per-merge noise that would add a dozen rows to every snapshot.
+SERVICE_NAME_EXCLUDES = ("jarvis-deploy-apply-",)
+
+
+def is_stack_unit(name, desc):
+    """True when a unit belongs to the stack: stack name prefix, or a
+    Description that mentions Jarvis (most units self-describe that way)."""
+    if name.startswith(SERVICE_NAME_EXCLUDES):
+        return False
+    return (name.startswith(SERVICE_NAME_PREFIXES)
+            or SERVICE_DESC_MARKER in desc.lower())
+
+
+def discovered_services():
+    """Running stack units, {name: "running"}. --state=running keeps stopped
+    and failed one-shots out; {} when systemctl fails."""
+    rc, out = sh(["systemctl", "list-units", "--type=service",
+                  "--state=running", "--plain", "--no-legend", "--no-pager"],
+                 timeout=10)
+    if rc != 0:
+        return {}
+    found = {}
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if not parts:
+            continue
+        name = parts[0][:-len(".service")] if parts[0].endswith(".service") else parts[0]
+        desc = parts[1] if len(parts) > 1 else ""
+        if is_stack_unit(name, desc):
+            found[name] = "running"
+    return found
 
 
 def services_states():
-    """Active state of each service in SERVICES; {} when systemctl fails."""
-    rc, out = sh(["systemctl", "is-active"] + SERVICES, timeout=10)
-    if rc not in (0, 1):  # 1 = at least one inactive, states still printed
-        return {}
-    states = out.split()
-    return {name: states[i] if i < len(states) else "?" for i, name in enumerate(SERVICES)}
+    """Core services' active state plus every other running stack unit;
+    {} when systemctl fails."""
+    states = {}
+    rc, out = sh(["systemctl", "is-active"] + CORE_SERVICES, timeout=10)
+    if rc in (0, 1):  # 1 = at least one inactive, states still printed
+        got = out.split()
+        states = {name: got[i] if i < len(got) else "?"
+                  for i, name in enumerate(CORE_SERVICES)}
+    # setdefault, not update: a discovered core unit would otherwise overwrite
+    # is-active's "active" with list-units' "running" and trip the down check.
+    for name, state in discovered_services().items():
+        states.setdefault(name, state)
+    return states
 
 
 def queue_counts():
@@ -636,7 +689,7 @@ def build_report(include_stopped):
     report["context"] = context_state()
     report["compose_drift"] = compose_env_drift(report["containers"])
     for name, state in report["services"].items():
-        if state != "active":
+        if name in CORE_SERVICES and state != "active":
             report["problems"].append(f"service {name} is {state}")
 
     # known engines that are up but produced no process, or down outright
@@ -733,9 +786,11 @@ def print_human(r):
     svcs = r.get("services") or {}
     if svcs:
         print("Services (systemd):")
-        for name in SERVICES:
-            if name in svcs:
-                print(f"  {name:<20} {svcs[name]}")
+        # core units first in a stable order, then the discovered ones
+        ordered = [n for n in CORE_SERVICES if n in svcs]
+        ordered += sorted(n for n in svcs if n not in CORE_SERVICES)
+        for name in ordered:
+            print(f"  {name:<20} {svcs[name]}")
         print()
 
     q = r.get("queue") or {}
