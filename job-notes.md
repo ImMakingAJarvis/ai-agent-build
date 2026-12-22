@@ -30,7 +30,6 @@
   retry (RVB entries died ~2s after enqueue).
 
 ## Gotchas
-- `job-notes.md` is tracked on main (a previous round committed it) — overwrite it.
 - `strings.Cut(item, "-")` in ResolveItemRef takes the FIRST dash (`fix-dash-…` → prefix
   `fix`); `WorkItemByRef` uses `LastIndex` — they disagree on multi-dash ids.
 - Node is available for `node --check` on extracted `<script>` blocks; go tests don't
