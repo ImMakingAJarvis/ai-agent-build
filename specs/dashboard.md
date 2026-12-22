@@ -680,6 +680,14 @@ client sends), so a token minted before the prefix existed keeps working.
   tree, whose `config/` is bind-mounted read-only into the container at
   the same path). Reloaded per request, so a registry merge needs no
   restart; an unreadable registry makes PUT answer 500, never saves.
+- `JARVIS_PLANE_BROWSE` (optional, MVW mv-6) — the Plane **browse base**
+  the Machines view's link fallback builds from (`<base>/<REF>`, e.g.
+  `http://111.1.2.222:8088/jarvis/browse/ELR-80`). A lease holder that is
+  a Plane display id (`^[A-Z]{2,6}-\d+$`) links there; with the env unset
+  the row carries no link at all (the dashboard has no other way to reach
+  Plane). A holder that is a job id (12+ hex characters, or a `job-`
+  prefix) links to the dashboard's own `/jobs/<id>/log` whatever this env
+  says; any other holder (a person, a service name) links nowhere.
 - `JARVIS_USERS_FILE` (mu-8) — the users store the /settings per-user
   section reads; default `<data dir>/users.json`
   (`~/.local/share/jarvis/users.json`, bind-mounted like the rest of the
