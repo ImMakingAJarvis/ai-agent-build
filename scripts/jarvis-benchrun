@@ -3,6 +3,7 @@
 
     jarvis-benchrun submit <recipe> [<recipe>...] [--priority N]
     jarvis-benchrun list | show <id> | cancel <id> | recipes
+    jarvis-benchrun compare [recipe...]       (newest done run per recipe)
     jarvis-benchrun serve [--once]          (jarvis-benchrun.service)
 
 `submit` queues a run in the benchmark database. The service takes it from
@@ -216,6 +217,30 @@ def ingest(db, run_id, run_dir):
     return n
 
 
+def headline(name):
+    """The metrics worth putting in front of people: the coding score and
+    throughput. Recipe metrics carry a label prefix (`strata.read`), so both
+    the bare and the prefixed form count."""
+    return (name == "coding.checks_passed" or name.endswith(".coding.checks_passed")
+            or name.endswith(".read") or name.endswith(".write"))
+
+
+def headline_metrics(db, run_id):
+    """[(name, value)] of a run's headline metrics, in name order."""
+    rows = db.execute("SELECT name, value FROM metrics WHERE run_id=?", (run_id,))
+    return sorted(((r["name"], r["value"]) for r in rows if headline(r["name"])))
+
+
+def fmt_num(value):
+    """%g, unless that would lose the number (a token count, say)."""
+    short = f"{value:g}"
+    return short if float(short) == value else repr(value)
+
+
+def fmt_metric(name, value):
+    return f"{name}={fmt_num(value)}"
+
+
 def finish(db, run_id, status, error=None):
     db.execute("UPDATE runs SET status=?, error=?, finished_at=? WHERE id=?",
                (status, error, time.time(), run_id))
@@ -279,10 +304,16 @@ def run_one(db, run, swap_out_s):
         db.execute("UPDATE runs SET status='queued', error=? WHERE id=?",
                    ("preempted; will rerun", run["id"]))
         db.execute("DELETE FROM metrics WHERE run_id=?", (run["id"],))
+        status = "queued"
     else:
-        finish(db, run["id"], "failed" if why else "done", why)
-    notify(f"benchmark #{run['id']} {run['recipe']}: {why or 'done'}, {n} numbers. "
-           f"jarvis-benchrun show {run['id']}")
+        status = "failed" if why else "done"
+        finish(db, run["id"], status, why)
+    line = f"benchmark #{run['id']} {run['recipe']}: {why or 'done'}, {n} numbers."
+    if status == "done":
+        got = [fmt_metric(k, v) for k, v in headline_metrics(db, run["id"])]
+        if got:
+            line += " " + " ".join(got)
+    notify(line + f" jarvis-benchrun show {run['id']}")
     return why
 
 
@@ -366,6 +397,38 @@ def show(db, run_id):
         print(f"  {m['name']:40} {m['value']:g} {m['unit']}")
 
 
+def newest_done(db):
+    """{recipe: run} — the newest `done` run of every recipe that has one."""
+    rows = db.execute("SELECT * FROM runs WHERE status='done' "
+                      "ORDER BY finished_at, id").fetchall()
+    newest = {}
+    for r in rows:  # later rows win
+        newest[r["recipe"]] = r
+    return newest
+
+
+def compare(db, recipes):
+    """One table: metric names as rows, recipes as columns, '-' where missing."""
+    newest = newest_done(db)
+    cols = list(recipes) if recipes else sorted(newest)
+    if not cols:
+        sys.exit("no recipe has a done run")
+    widths = [max(14, len(c)) for c in cols]
+    cells, names = {}, []
+    for recipe in cols:
+        run = newest.get(recipe)
+        for name, value in (headline_metrics(db, run["id"]) if run else ()):
+            cells.setdefault((name, recipe), fmt_num(value))
+            if name not in names:
+                names.append(name)
+    width = max([38] + [len(n) for n in names])
+    head = f"{'metric':{width}} " + " ".join(f"{c:>{w}}" for c, w in zip(cols, widths))
+    print(head)
+    for name in sorted(names):
+        vals = " ".join(f"{cells.get((name, c), '-'):>{w}}" for c, w in zip(cols, widths))
+        print(f"{name:{width}} {vals}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="jarvis-benchrun")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -374,6 +437,7 @@ def main(argv=None):
     s.add_argument("--priority", type=int, default=0)
     sub.add_parser("list")
     sub.add_parser("recipes")
+    sub.add_parser("compare").add_argument("recipes", nargs="*")
     for name in ("show", "cancel"):
         sub.add_parser(name).add_argument("id", type=int)
     sub.add_parser("serve").add_argument("--once", action="store_true")
@@ -399,6 +463,8 @@ def main(argv=None):
     elif a.cmd == "list":
         for r in db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 30"):
             print(f"#{r['id']:<5} {r['status']:10} {r['recipe']:24} {r['error'] or ''}")
+    elif a.cmd == "compare":
+        compare(db, a.recipes)
     elif a.cmd == "show":
         show(db, a.id)
     elif a.cmd == "cancel":

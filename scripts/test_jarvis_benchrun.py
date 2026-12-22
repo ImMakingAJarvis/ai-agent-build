@@ -1,6 +1,8 @@
 """jarvis-benchrun against a fake jarvis-swap: no GPU, no brain."""
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -12,6 +14,21 @@ echo "$1" >> "$FAKE_LOG"
 if [ "$1" = out ]; then echo '{"for":["gpu-bench"]}' > "$SWAP_WINDOW_STATE"; fi
 if [ "$1" = in ]; then rm -f "$SWAP_WINDOW_STATE"; fi
 """
+FAKE_DISCORD = """#!/usr/bin/env bash
+echo "$*" >> "$DISCORD_LOG"
+"""
+
+def metrics_run(label, checks):
+    """Shell that writes the metrics `headline` picks out of $RUN_DIR, under
+    the label prefix bench-lib.sh uses, plus a metric it should ignore."""
+    lines = [f"{label}.coding.checks_passed", f"{label}.read", f"{label}.write"]
+    out = []
+    for name in lines:
+        value = checks if name.endswith("checks_passed") else 101.5
+        out.append(json.dumps({"name": name, "value": value, "unit": "u"}))
+    out.append(json.dumps({"name": f"{label}.ttft", "value": 1.25, "unit": "s"}))
+    body = "; ".join(f"echo '{line}'" for line in out)
+    return "{ " + body + "; } > \"$RUN_DIR/metrics.jsonl\""
 
 
 class BenchrunTest(unittest.TestCase):
@@ -21,16 +38,18 @@ class BenchrunTest(unittest.TestCase):
         root = Path(tmp.name)
         (root / "bin").mkdir()
         (root / "repo/bench/recipes").mkdir(parents=True)
-        for name, body in (("jarvis-swap", FAKE_SWAP), ("jarvis-discord", "#!/bin/sh\n")):
+        for name, body in (("jarvis-swap", FAKE_SWAP), ("jarvis-discord", FAKE_DISCORD)):
             (root / "bin" / name).write_text(body)
             (root / "bin" / name).chmod(0o755)
         self.root, self.log = root, root / "swap.calls"
+        self.dlog = root / "discord.calls"
         old = dict(os.environ)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(old)))
         os.environ.update(
             PATH=f"{root / 'bin'}:{old['PATH']}", FAKE_LOG=str(self.log),
             BENCHRUN_DATA=str(root / "data"), BENCHRUN_REPO=str(root / "repo"),
             BENCHRUN_HOLD_FILE=str(root / "hold"), BENCHRUN_POLL_S="0.1",
+            DISCORD_LOG=str(self.dlog),
             SWAP_WINDOW_STATE=str(root / "window.json"))
         path = str(Path(__file__).with_name("jarvis-benchrun"))
         loader = importlib.machinery.SourceFileLoader("benchrun", path)
@@ -103,6 +122,50 @@ class BenchrunTest(unittest.TestCase):
         self.b.main(["serve", "--once"])
         self.assertEqual(self.calls(), ["in"])
         self.assertEqual(self.runs()[0]["status"], "failed")
+
+    def test_done_line_carries_the_coding_score_and_throughput(self):
+        self.recipe("a", metrics_run("strata", 42))
+        self.recipe("nope", "exit 1")
+        self.b.main(["submit", "a", "nope"])
+        self.b.main(["serve", "--once"])
+        sent = self.dlog.read_text().splitlines()
+        done = [line for line in sent if ": done" in line][0]
+        for want in ("strata.coding.checks_passed=42", "strata.read=101.5",
+                     "strata.write=101.5"):
+            self.assertIn(want, done)
+        self.assertNotIn("ttft", done)          # not a headline metric
+        self.assertNotIn("coding.checks_passed",
+                         [line for line in sent if "nope" in line][0])  # a failed run has none
+
+    def test_compare_prints_one_table_with_dash_for_missing(self):
+        self.recipe("a", metrics_run("strata", 42))
+        self.recipe("b", "echo '{\"name\":\"b.read\",\"value\":88,\"unit\":\"tok/s\"}' "
+                         "> \"$RUN_DIR/metrics.jsonl\"")
+        self.b.main(["submit", "a", "b"])
+        self.b.main(["serve", "--once"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.b.main(["compare"])
+        rows = {line.split()[0]: line.split() for line in out.getvalue().splitlines()[1:]}
+        self.assertEqual(sorted(rows), ["b.read", "strata.coding.checks_passed",
+                                        "strata.read", "strata.write"])
+        cols = out.getvalue().splitlines()
+        self.assertEqual(cols[0].split(), ["metric", "a", "b"])
+        self.assertEqual(rows["b.read"][1:], ["-", "88"])
+        self.assertEqual(rows["strata.read"][1:], ["101.5", "-"])
+        # one column, in the order asked for
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.b.main(["compare", "b", "a"])
+        self.assertEqual(out.getvalue().splitlines()[0].split(), ["metric", "b", "a"])
+
+    def test_compare_without_a_done_run_says_so(self):
+        self.recipe("a", "exit 1")
+        self.b.main(["submit", "a"])
+        self.b.main(["serve", "--once"])
+        self.assertEqual(self.runs()[0]["status"], "failed")
+        with self.assertRaises(SystemExit):
+            self.b.main(["compare"])
 
     def test_unknown_recipe_queues_nothing(self):
         self.recipe("a", "true")
