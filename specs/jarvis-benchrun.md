@@ -49,6 +49,13 @@ database; the service does the rest. See docs/benchmark-runner.md.
 
 - `~/.local/share/jarvis/benchmarks/bench.db` (SQLite: `runs`, `metrics`),
   `runs/<id>-<recipe>/` (logs, raw results).
+- On finish — done or failed, including an interrupted run closed by
+  `recover` — `runs/<id>-<recipe>/result.json`:
+  `{"id","recipe","status","finished_at" (RFC3339),"error",
+  "metrics":[{"name","value","unit"}]}`, written atomically (temp +
+  rename). The dashboard's `/benchmarks` page lists the newest 20 from
+  it (internal/dashboard/benchrunresults.go); a failed write is logged
+  and never fails the run. Cancelled runs get no result.json.
 
 ## Deploy
 

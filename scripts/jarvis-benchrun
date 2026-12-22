@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 HOME = Path.home()
@@ -216,9 +217,33 @@ def ingest(db, run_id, run_dir):
     return n
 
 
-def finish(db, run_id, status, error=None):
+def write_result(db, run, status, error=None):
+    """$DATA/runs/<id>-<recipe>/result.json — the finished-run record the
+    dashboard's /benchmarks page lists (internal/dashboard/benchrunresults.go).
+    Written atomically so the page never reads a half file."""
+    d = run_dir_for(run)
+    metrics = [dict(m) for m in db.execute(
+        "SELECT name, value, unit FROM metrics WHERE run_id=?", (run["id"],))]
+    result = {
+        "id": run["id"],
+        "recipe": run["recipe"],
+        "status": status,
+        "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "error": error or "",
+        "metrics": metrics,
+    }
+    tmp = d / "result.json.tmp"
+    tmp.write_text(json.dumps(result, indent=2) + "\n")
+    tmp.replace(d / "result.json")
+
+
+def finish(db, run, status, error=None):
     db.execute("UPDATE runs SET status=?, error=?, finished_at=? WHERE id=?",
-               (status, error, time.time(), run_id))
+               (status, error, time.time(), run["id"]))
+    try:
+        write_result(db, run, status, error)
+    except OSError as e:
+        log(f"result.json for #{run['id']} not written: {e}")
 
 
 def queued(db):
@@ -249,7 +274,7 @@ def preflight(db):
         if why == "stopped":
             return 0
         if why:
-            finish(db, run["id"], "failed", f"preflight: {why}")
+            finish(db, run, "failed", f"preflight: {why}")
             notify(f"benchmark #{run['id']} {run['recipe']}: preflight failed "
                    f"({why}). The brain was not touched.")
         else:
@@ -280,7 +305,7 @@ def run_one(db, run, swap_out_s):
                    ("preempted; will rerun", run["id"]))
         db.execute("DELETE FROM metrics WHERE run_id=?", (run["id"],))
     else:
-        finish(db, run["id"], "failed" if why else "done", why)
+        finish(db, run, "failed" if why else "done", why)
     notify(f"benchmark #{run['id']} {run['recipe']}: {why or 'done'}, {n} numbers. "
            f"jarvis-benchrun show {run['id']}")
     return why
@@ -328,7 +353,7 @@ def session(db):
 def recover(db):
     """After a crash or reboot: close our window, fail what was mid-run."""
     for run in db.execute("SELECT * FROM runs WHERE status='running'").fetchall():
-        finish(db, run["id"], "failed", "interrupted: the service restarted mid-run")
+        finish(db, run, "failed", "interrupted: the service restarted mid-run")
         try:
             recipe = load_recipe(run["recipe"])
             if recipe.get("cleanup"):

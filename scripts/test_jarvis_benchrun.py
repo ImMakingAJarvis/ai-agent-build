@@ -104,6 +104,28 @@ class BenchrunTest(unittest.TestCase):
         self.assertEqual(self.calls(), ["in"])
         self.assertEqual(self.runs()[0]["status"], "failed")
 
+    def test_result_json_written_on_finish(self):
+        self.recipe("a", 'echo \'{"name":"write","value":5,"unit":"tok/s"}\' > "$RUN_DIR/metrics.jsonl"')
+        self.recipe("bad", "exit 3")
+        self.b.main(["submit", "a", "bad"])
+        self.b.main(["serve", "--once"])
+        runs = self.root / "data" / "runs"
+        done = json.loads((runs / "00001-a" / "result.json").read_text())
+        failed = json.loads((runs / "00002-bad" / "result.json").read_text())
+        self.assertEqual(done["id"], 1)
+        self.assertEqual(done["recipe"], "a")
+        self.assertEqual(done["status"], "done")
+        self.assertEqual(done["error"], "")
+        self.assertEqual(done["metrics"], [{"name": "write", "value": 5, "unit": "tok/s"}])
+        # finished_at is RFC3339 with an offset.
+        self.assertRegex(done["finished_at"],
+                         r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}([+-]\d{2}:\d{2}|Z)$")
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("exit 3", failed["error"])
+        self.assertEqual(failed["metrics"], [])
+        # The dashboard reads only result.json; the temp file must be gone.
+        self.assertFalse((runs / "00001-a" / "result.json.tmp").exists())
+
     def test_unknown_recipe_queues_nothing(self):
         self.recipe("a", "true")
         with self.assertRaises(SystemExit):
