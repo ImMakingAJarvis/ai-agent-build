@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -108,9 +109,20 @@ func newApprovalLoop(t *testing.T, store *agentjob.Store, tools ...ops.Tool) *lo
 		Config:   config.Config{SpillBytes: 1 << 20},
 		Now:      time.Now,
 	})
+	// The op runs in its own goroutine and OnDone writes job state after
+	// the OpDone status is already observable — a test that ends there
+	// races t.TempDir's RemoveAll against those writes (seen on CI,
+	// run 50906677017: "unlinkat .../jobs/j1: directory not empty").
+	// The cleanup is registered after the store's TempDir cleanup, so LIFO
+	// runs it first: every in-flight HandleOpDone finishes before the
+	// temp dir is removed.
+	var wg sync.WaitGroup
 	runner.OnDone = func(jobID, opID string, res ops.Result) {
+		wg.Add(1)
+		defer wg.Done()
 		_ = l.HandleOpDone(jobID, opID, res)
 	}
+	t.Cleanup(wg.Wait)
 	return l
 }
 

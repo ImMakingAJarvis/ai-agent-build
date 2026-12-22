@@ -205,9 +205,12 @@ func TestHealthUp(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(loading.Close)
-	dead := httptest.NewServer(nil)
-	deadURL := dead.URL
-	dead.Close()
+	// A port nothing listens on: 127.0.0.1:1 is privileged, never bound on
+	// a Linux runner, so the probe gets a deterministic connection
+	// refused. The httptest new-then-close dance is not: the closed port
+	// can be handed to another listener in between (CI run 50909199634
+	// probed it and got an answer).
+	deadURL := "http://127.0.0.1:1"
 	// A single transient failure recovers on retry: the engine counts as down
 	// only after 2 consecutive failed probes (postmortem: under load 5-8 a
 	// slow /health read as down and local jobs backed off engine-down:local).

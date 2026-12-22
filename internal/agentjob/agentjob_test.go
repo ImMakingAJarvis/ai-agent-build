@@ -21,6 +21,24 @@ import (
 
 func newStore(t *testing.T) *Store {
 	t.Helper()
+	// The store's event stream dials $JARVIS_REDIS (default 127.0.0.1:6379)
+	// lazily; on a CI runner the dials fail with retries and slow every
+	// store op past the tests' timing windows. "off" is the supported
+	// no-stream mode (same as cmd/jarvis-jobs' datadir tests) — but only
+	// when the test has not already pointed JARVIS_REDIS at its own
+	// miniredis (the fixnow tests do that before calling newStore).
+	if os.Getenv("JARVIS_REDIS") == "" {
+		t.Setenv("JARVIS_REDIS", "off")
+	}
+	// Round transcripts default to /var/lib/jarvis/transcripts, which does
+	// not exist on a CI runner (mkdir: permission denied) and the round's
+	// output capture then comes up empty (CI run 50907930570,
+	// TestFixNowPreemptionSavesContext). The override exists for exactly
+	// this (internal/runner/transcript.go: TranscriptDirEnv) — but only
+	// when the test has not already set it (transcript_test.go does).
+	if os.Getenv("JARVIS_TRANSCRIPT_DIR") == "" {
+		t.Setenv("JARVIS_TRANSCRIPT_DIR", filepath.Join(t.TempDir(), "transcripts"))
+	}
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -328,9 +346,14 @@ func TestRunPreservesDriverEnv(t *testing.T) {
 		Store: s,
 		Command: func(driver, prompt, effort string) *exec.Cmd {
 			// The real driver command, with only the binary swapped for
-			// something that prints the env it was given.
+			// something that prints the env it was given. Err must be
+			// cleared too: exec.Command resolves the driver binary at
+			// construction, and on a machine (or CI runner) without
+			// agent-local in PATH the failed LookPath would otherwise
+			// fail the swapped-in command as well.
 			c := defaultCommand(driver, prompt, effort)
 			c.Path, c.Args = "/bin/sh", []string{"/bin/sh", "-c", "printenv"}
+			c.Err = nil
 			return c
 		},
 		PRLookup:    func(string) string { return "" },
