@@ -60,6 +60,8 @@ involved):
 - `!photo <prompt>` — generate a photo with the local art model.
 - `!photoassist <prompt>` — photo with iterative prompt assistance.
 - `!photocheck <prompt>` — generate, critique, improve the prompt, regenerate.
+- `!photonow <prompt>` / `!photoassistnow <prompt>` — the "now" variants:
+  top priority, preempting the running round (like `!fixnow`).
 
   **Attach an image to any of these** and the photo becomes the
   reference: the generation routes to the reference-capable model
@@ -86,6 +88,12 @@ involved):
 - `!keepgoing on` / `!keepgoing off` — NoBrakes keep-going switch (a failed
   auto job notifies without pausing autonomous execution). See
   docs/nobrakes/redis.md.
+- `!review <pr> <reviewer>` / `!review-release <pr>` — request a review of
+  an open PR (`!review 268 sonnet`) or release a held Fable review.
+  See docs/review-bot.md.
+
+The NoBrakes switches also answer to the underscored spellings
+(`!auto_mode`, `!full_auto`, `!keep_going`).
 
 The full reference — daemon commands, plain-language (Hermes) actions,
 checkpoint buttons, access levels — is in docs/system-frame.md §3.
