@@ -57,7 +57,10 @@ authenticates against, from the browser instead of the CLI), the
 improve-loop approval page
 (`/improvements`), MoE benchmarks (the static doc report plus a live
 "Recent bench.run results" section scanned from the bench-worker
-artifact index), and the **System map**
+artifact index, a Mistral 5 Nano section at `#mistral` — transcribed from
+`docs/benchmarks/mistral-5-nano-24gb-eval.md`, every row labelled vendor or
+measured-here, with a standing "not measured on this box yet" callout until
+job `bench-mistral5nano-4090` runs), and the **System map**
 (`/map`), drawn from `specs/` (with a lane of shared facts from
 `config/facts.yaml` and an edge from each spec that `assumes` one). The agent-jobs panel with live
 human-readable logs is retired (card m9-6f): loopd's `/ui/` and
