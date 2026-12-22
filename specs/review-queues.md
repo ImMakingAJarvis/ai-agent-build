@@ -154,8 +154,17 @@ carries it.
 
 Confirm the running thing is the new one: fresh `Created` timestamps,
 the log line `review-worker: consuming review.<model> as <model>
-(prefetch=1, manual ack)`, and — per plan job 12a — `docker inspect`
+(prefetch=1, manual ack)`, that every container runs the image its tag
+points at now (below), and — per plan job 12a — `docker inspect`
 shows an empty `HostConfig.DeviceRequests` on all four containers.
+
+`review-sonnet`, `review-opus` and `review-fable` share ONE image name,
+`jarvis/review-worker:local`, so a `docker compose build` moves the tag
+for all three at once while `docker compose up -d <svc>` recreates only
+the services you name. The ones you did not name keep running the older
+build, now unreachable by any tag — `docker images` then reports nothing
+about what they run, and only `docker inspect` shows it. Always build and
+up all four together, and check the image id afterwards.
 
 ## Verify live
 
@@ -163,6 +172,24 @@ shows an empty `HostConfig.DeviceRequests` on all four containers.
     docker inspect jarvis-review-sonnet jarvis-review-opus jarvis-review-fable jarvis-review-sweep \
       --format '{{.Name}} {{json .HostConfig.DeviceRequests}}'   # all []
     docker exec jarvis-review-sonnet ls /config/ghapp-review    # env key.pem
+
+Every container must run the image its tag points at *now*, not an older
+build stranded under no tag (2026-12-21: `review-sonnet`/`review-opus`
+ran `d2bf142c26f5` for four days while the tag moved to `97b6ba39e712`;
+the binaries happened to be identical, but nothing on the box said so):
+
+    docker inspect jarvis-review-sonnet jarvis-review-opus jarvis-review-fable \
+      --format '{{.Name}} {{.Image}}'                    # the three reviewers
+    docker image inspect jarvis/review-worker:local --format 'tag {{.Id}}'
+    docker inspect jarvis-review-sweep --format '{{.Name}} {{.Image}}'
+    docker image inspect jarvis/review-sweep:local --format 'tag {{.Id}}'
+
+The ids must match per image — three reviewers against
+`review-worker:local`, the sweep against `review-sweep:local`. A
+container whose id is not the tag's is stale: recreate it with
+`docker compose up -d <svc>` (a `docker restart` keeps the old image).
+`jarvis-image-freshness -stale-only` reports the same drift as
+`container runs <id>, the tag is now <id>`.
 
 A quiet `review-sweep` logs nothing beyond its startup lines; a
 `review-sweep: pass:` line is an error, and the 18:00 digest on Discord
