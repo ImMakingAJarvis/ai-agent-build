@@ -8,7 +8,7 @@ status: active
 units: [jarvis-modelfetch.service]
 binaries: [scripts/jarvis-modelfetch, scripts/install_modelfetch.sh]
 ports: ["— (no listener)"]
-docs: []
+docs: [docs/model-retention.md]
 depends_on: []
 ---
 
@@ -48,7 +48,8 @@ benchmark recipe.
   matches; on a mismatch it is deleted.
 - Refused up front when it would leave less than 100 GB free.
 - Cancelling deletes the partial file. Nothing else is ever deleted, and
-  existing models are only read.
+  existing models are only read. Manual, owner-gated retention for models
+  on the drives: `docs/model-retention.md` (keep-list, candidate rule).
 
 ## Configuration
 
