@@ -68,6 +68,14 @@ Notes:
 - **`dead` is a mailbox, not a queue**: read get-style so listing never
   destroys a dead letter (`ListDead`), `RequeueDead` republishes to the
   queue named in `x-death` (recreated if it is gone), `DropDead` discards.
+  `ListDead(max)` returns the **newest** `max` letters, newest-first: an
+  AMQP `Get` only reaches the head, but a freshly dead-lettered message
+  lands at the **tail**, so it drains toward the tail (bounded by
+  `deadScanMax`) rather than peeking the head. The head-only version hid
+  every new letter behind a backlog — the dashboard's `ListDead(50)` showed
+  the oldest 50 of a 74-letter queue and a brand-new dead letter (and its
+  requeue/drop buttons) never appeared (EVB-35 hit the same trap in the
+  live tests).
 - **Events are fire-and-forget and never the source of truth** — a lost
   event is acceptable, so publishing one never blocks or fails the
   emitting job.
