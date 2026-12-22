@@ -1,41 +1,40 @@
-# Job notes: dashboard spec — document /api/machines, /machines, probes and polling
+# Job notes: improve-benchrun-spool-snapshots-verify
 
-**Status**: Complete
+## Summary
+Verified the spool directory and JSON snapshots from PR #860. The feature is working correctly and needs no fixes.
 
-## What was done
+## Findings
 
-Added comprehensive documentation to `specs/dashboard.md` for the Machines view (MVW):
-- `GET /api/machines` — full JSON response schema with all fields (nodes, leases, waiting, errors)
-- `GET /machines` — server-rendered HTML page, first paint from gatherMachines
-- Probe failure semantics — parallel probes under 2s timeout, failure isolation, errors array
-- Client polling behavior — 3s fetch-redraw pattern, keeps last content on failure
-- Configuration — all env vars (RESOURCED_URL, NVIDIA_EXPORTER_URL, LOOPD_URL, JARVIS_BRAIN_URL, etc.)
+### Spool directory (DATA/requests/)
+- Location: `~/.local/share/jarvis/benchmarks/requests/`
+- Status: Correctly implemented, with `rejected/` subdirectory for invalid requests
+- No pending requests in the queue
+- No rejected requests found
 
-## Decisions
+### JSON snapshots
+- `queue.json`: Writing correctly, updated 2026-12-22 03:17 (current)
+  - Contains 11 runs with correct schema: id, recipe, status, timestamps, metrics
+  - Shows runs 1-11 with correct statuses (done/failed)
+- `recipes.json`: Writing correctly, 4 recipes available (cascade3, nano-compact, nano-ultra, qwen4)
 
-- Inserted the new section after `/api/infra` and before `/api/board-outbox` to keep related resource/machine endpoints together
-- Documented the exact wire types from `machines.go` (Node, Slot, Bar, Lease, Wait) to match the implementation
-- Included probe semantics and error handling as required by the job
-- Documented all config env vars discovered in `proberFromEnv()`
+### Result snapshots (runs/<id>-<recipe>/result.json)
+- Runs 8-11 (finished after commit c5892602 on 2026-12-21 18:03): Have result.json ✓
+- Runs 1-7 (finished before the commit): Missing result.json (expected - feature didn't exist yet)
+- This is working as designed: the writer was added in c5892602 and only writes for runs that finish after that commit
 
-## Discovery notes
+### Dashboard integration
+- `/api/benchruns/results`: Returns the 4 runs with result.json (8-11) correctly
+- `/benchmarks` page: 
+  - "Recent bench.run results" section shows bench-worker artifacts (separate from benchrun results)
+  - Results section loads from `/api/benchruns/results` and displays correctly
+  - Compare feature works with the available results
 
-The implementation was already merged (commit 25014b02, 2026-12-20) with:
-- `internal/dashboard/machines.go` — gatherMachines aggregator and wire types
-- `internal/dashboard/pages.go` — handleMachinesPage and handleMachinesAPI handlers
-- `internal/dashboard/dashboard.go` — route registration for GET /machines and GET /api/machines
-- `internal/dashboard/machines_render_test.go` — test coverage
+### Tests
+- All benchrun tests pass (Go and Python)
+- Spool and snapshot tests all pass
+- Result.json writing test passes
 
-The spec now matches the implementation.
+## Conclusion
+PR #860's implementation is solid. The spool directory correctly accepts requests, the snapshots are written atomically and kept fresh, and the result.json files are written for completed runs. The "missing" result.json files for runs 1-7 are expected (the feature was added after those runs completed). No stale or broken snapshots found.
 
-## Acceptance criteria
-
-✅ `grep -q '/api/machines' specs/dashboard.md` — passes
-✅ `grep -q '/machines' specs/dashboard.md` — passes
-✅ All existing spec text intact (additive change only)
-✅ Documentation matches implementation (verified against commit 25014b02)
-
-## Left for future rounds
-
-- The `/machines` page and `/api/machines` endpoint need to be verified live on the running dashboard (the job only asked for spec documentation)
-- The MVW plan may have additional cards (mv-6 buildWaiting, etc.) that could benefit from more detailed documentation if they expand the API
+The system is working as designed. No fixes needed.
