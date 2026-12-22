@@ -307,6 +307,16 @@ services:
         "--port", "11435",
         "-dev", "Vulkan0",
         "-ngl", "99",
+        # ubatch 512 (the llama.cpp default) puts ~7 s of GPU work into one
+        # Vulkan submission at depth 0 and over the amdgpu compute-ring
+        # timeout (10 s) once the context is deep — the kernel resets the
+        # ring, the Vulkan queue is lost and llama-server aborts with
+        # "vk::Queue::submit: ErrorDeviceLost", killing whatever round was
+        # talking to it (2026-12-21: four wedges 22:56-23:23Z, the Mistral
+        # Nano bench round died with it). 128 keeps a submission ~4x under
+        # the timeout for 2% of the prefill throughput (measured 2026-12-21:
+        # pp2048 70.2 vs 71.6 tok/s at depth 0).
+        "-ub", "128",
         "--ctx-size", "65536",
         "--jinja",
         # The GGUF's own template rejects the mid-conversation system

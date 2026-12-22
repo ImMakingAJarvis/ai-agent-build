@@ -33,7 +33,11 @@ round driver (jobs that need the 4090 free), and the `jarvis-helper` CLI
 
 ## Configuration
 
-- Compose `command:` (`-dev Vulkan0 -ngl 99 --ctx-size 65536 --metrics`).
+- Compose `command:` (`-dev Vulkan0 -ngl 99 -ub 128 --ctx-size 65536
+  --metrics`). `-ub 128` is not a tuning nicety: llama.cpp's default 512
+  puts more than the amdgpu compute ring's 10 s timeout of GPU work into a
+  single Vulkan submission once the context is deep, which wedges the ring
+  and kills the process (see Failure modes). Do not raise it back.
 - Chat template: `models/qwen3.5-chat-template.jinja`, mounted read-only.
   It differs from the GGUF's own only in accepting system messages
   mid-conversation (Claude Code sends them). Drop it, or replace it, when
@@ -87,9 +91,13 @@ The host unit `jarvis-engine-igpu.service` is **disabled legacy**
   `/health` answered 200 throughout — before, during and after the wedge — so
   an HTTP probe cannot see it. `jarvis-watchdog` now scans the container log
   for the `DeviceLostError` / "context is lost" signature and escalates
-  (job `fix-bench-nano-igpu-window-1`). The wedge itself is a driver/hardware
-  event (the amdgpu ring timeout fires on a long prefill); the repo-level fix
-  is detection, not prevention.
+  (job `fix-bench-nano-igpu-window-1`, PR #828) — that is detection.
+  **Prevention is `-ub 128`** (PR #832): one Vulkan submission carries a whole
+  prefill ubatch, and llama.cpp's default 512 is ~7 s of GPU work at depth 0
+  (pp2048 = 71.6 tok/s) and ~18 s once the context is deep — past the ring's
+  10 s timeout. Reproduced with `llama-bench -p 2048 -d 32768 -ub 512` inside
+  the container (two ring resets 3 s apart, process dead); `-ub 128` runs the
+  same case clean and costs 2% of the prefill throughput.
 - Small-model (4B) prose is weak; it is fine for tool use and mechanical steps only.
 - `jarvis-helper --status` used to describe
   `/opt/jarvis-igpu/models/jarvis-igpu.gguf`, a legacy alias the engine
