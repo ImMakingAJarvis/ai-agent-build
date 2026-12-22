@@ -91,7 +91,19 @@ Groups (map lanes, left → right): `external`, `face`, `agent`, `board`,
 
 `health` is written as the dashboard container sees the network: compose
 service names (`http://memory:8101/health`), the iGPU by container name,
-host services through `host.docker.internal`.
+host services through `host.docker.internal`. **Never `localhost` or
+`127.0.0.1`** — `/api/map/health` dials the target from inside the
+dashboard container, so a loopback target probes the dashboard and
+reports "connection refused" for a service that is perfectly up
+(livekit-proxy, fixed 2026-12-22). `go test ./specs/` rejects it.
+
+`status: optional` means "not running is normal": a compose profile or a
+window service (moshi/voicechat/engine-voice behind the `voice` profile,
+art and bench inside a photo swap window). The map keeps such a node's
+dot neutral when its probe fails and does not count it in the red "down"
+total; anything else that fails its probe is red. So when a service is
+only up part of the time, the honest spec says `optional` and the Verify
+section says when it runs.
 
 ## The plugin kind
 

@@ -4,7 +4,7 @@ name: T2I benchmark service (jarvis-bench)
 summary: Picks the next art model — candidate models × fixed prompt set, blind swipe voting, per-model metrics (in progress).
 group: media
 kind: container
-status: active
+status: optional  # up only inside a photo swap window — see Verify live
 compose: [bench]
 binaries: [scripts/install_bench.sh]
 ports: ["8121 (127.0.0.1)"]
@@ -46,6 +46,11 @@ in the swap window alongside art.
     scripts/install_bench.sh
 
 ## Verify live
+
+Only meaningful inside a photo swap window: bench rides along with art
+(`jarvis-swap out` starts both, `jarvis-swap in` stops both), so it is
+`status: optional` and the System map keeps its dot neutral between
+windows instead of counting it down.
 
     curl -s 127.0.0.1:8121/health
     # the status page, checked from inside the container (the art image
