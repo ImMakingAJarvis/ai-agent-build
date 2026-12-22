@@ -253,6 +253,36 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   (it only reads `internal/msgboard`'s Redis keys). While the plugin is
   off (its settings switch, default off) the page is read-only history and
   posting is a 409. Posts poll every 3 s, the channel list every 15 s.
+- **Benchmarks (`/benchmarks`) — run a benchmark, watch the queue, cancel**
+  (internal/dashboard/benchrunsubmit.go): the 4090 benchmark runner's own
+  exchange, with no model and no SQLite in the container. The page's
+  "jarvis-benchrun runs" section carries a Run box (a checkbox per recipe
+  from `DATA/recipes.json`, with its description and "up to N min"), the
+  fixed line "Every run uses 128K and 256K context.", a `confirm()` before
+  any submit ("This stops the brain on the 4090 until the queued runs
+  finish. Chat is down meanwhile. Run N benchmark(s)?") and a Queue table
+  that re-reads `GET /api/benchruns/queue` every 15 s.
+  - `GET /api/benchruns/queue` — `{alive, updated, runs[]}`; `alive` is the
+    mtime verdict on `DATA/queue.json` (see Data), so the table and the
+    submit gate can never disagree about the runner being up.
+  - `POST /api/benchruns/submit` — form (`recipes=a&recipes=b`) or JSON
+    (`{"recipes":[...]}`), **owner-only** (`requireOwner`, the same gate as
+    a channel post: this takes the brain off the 4090). Every name must be
+    in `DATA/recipes.json` or the whole request is a 400 and **nothing is
+    written**; empty picks and more than 8 names are 400s too (8 is the
+    runner's own ingest cap). A runner that is not publishing is a **409**,
+    because the file would sit in `requests/` unseen. On success it writes
+    exactly one `DATA/requests/<unixnano>-submit.json`
+    (`{"action":"submit","recipes":[...],"priority":0}`) and answers
+    `{"ok":true,...}`.
+  - `POST /api/benchruns/cancel` — `{"id":N}` (or `id=N`), owner-only. Only
+    a row the snapshot calls `queued` is cancellable (the runner's own
+    UPDATE is scoped that way, so anything else would be accepted and do
+    nothing): a running, finished or unknown id is a 400. Writes one
+    `DATA/requests/<unixnano>-cancel.json` (`{"action":"cancel","id":N}`).
+  - Both writers are atomic (temp file `.pending-*` in `requests/`, then
+    rename) and the name is `<unixnano>-<action>.json`, because the runner
+    ingests `sorted(glob("*.json"))` and caps a request at 4 KiB.
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Resources, Kanban, Logs,
   Channels, Benchmarks, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Settings;
@@ -820,7 +850,9 @@ client sends), so a token minted before the prefix existed keeps working.
   and optionally `BENCHRUN_RESULTS_DIR` (the jarvis-benchrun runs root
   its "jarvis-benchrun runs" section scans; default
   `$HOME/.local/share/jarvis/benchmarks/runs`, matching the runner's
-  `$DATA/runs`);
+  `$DATA/runs` — its **parent** is the runner's `$DATA`, where the
+  run-a-benchmark box reads `recipes.json`/`queue.json` and writes
+  `requests/*.json`, so one variable moves the whole exchange);
   `env_file: agent.env` **and `dashboard.env`**;
   `extra_hosts: host.docker.internal:host-gateway`.
 - **Login: OFF by default — the LAN bypass.** `DASHBOARD_AUTH=on`
@@ -915,6 +947,13 @@ no-JS fallback.
   lists — bounded scan, top-level dirs only, newest 12 — and the
   `benchmarks/runs/*/result.json` finished-run records the page's
   "jarvis-benchrun runs" section lists — bounded scan, newest 20),
+  and **writes** under `benchmarks/` (the runner's `$DATA`, the parent of
+  `BENCHRUN_RESULTS_DIR`): reads `recipes.json` (what may be submitted) and
+  `queue.json` (the run table; `Alive` is its mtime being under 90 s old —
+  the runner rewrites it every poll tick, so a stale file means the service
+  is down), and writes `requests/<unixnano>-<submit|cancel>.json` for
+  `jarvis-benchrun` to ingest on its next tick. The container never touches
+  `bench.db` and never runs the runner (specs/jarvis-benchrun.md),
   `~/.local/state/jarvis` (swap-window state, logs), read-only the notes
   tree at `NOTES_DIR` and the deploy tree's `config/` (the model registry
   for settings validation).

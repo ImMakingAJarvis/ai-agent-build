@@ -105,9 +105,11 @@ type moeOllama struct {
 
 // moeBench is everything the /benchmarks page renders.
 type moeBench struct {
-	Tiles     [][2]string
-	Runs      []benchRunRow // live bench-worker results (see benchruns.go)
-	BenchRuns []benchrunRow // jarvis-benchrun results (see benchrunresults.go)
+	Tiles        [][2]string
+	Runs         []benchRunRow // live bench-worker results (see benchruns.go)
+	BenchRuns    []benchrunRow // jarvis-benchrun results (see benchrunresults.go)
+	BenchRecipes []recipeInfo  // DATA/recipes.json — what may be submitted
+	BenchQueue   queueInfo     // DATA/queue.json — the queue table (see benchrunsubmit.go)
 	Ollama    moeOllama
 	Qwen      moeModel
 	Glm       moeModel
@@ -405,6 +407,12 @@ func (s *Server) handleMoeBenchPage(w http.ResponseWriter, r *http.Request) {
 	data := moeBenchData()
 	data.Runs = loadBenchRuns(benchArtifactsDir(), 12)
 	data.BenchRuns = loadBenchrunResults(benchrunResultsDir(), 20)
+	// The run-a-benchmark box and its queue table read the runner's own
+	// snapshots under $DATA (benchrunsubmit.go); both are optional, and a
+	// missing one leaves the box empty rather than breaking the report.
+	benchDir := benchDataDir()
+	data.BenchRecipes = loadBenchRecipes(benchDir)
+	data.BenchQueue = loadBenchQueue(benchDir)
 	var buf bytes.Buffer
 	if err := s.tmpl.ExecuteTemplate(&buf, "moebench", data); err != nil {
 		http.Error(w, "render error", http.StatusInternalServerError)
