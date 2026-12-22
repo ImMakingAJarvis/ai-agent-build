@@ -155,7 +155,7 @@ type planInfo struct {
 	Title      string `json:"title"`
 	File       string `json:"file"`
 	Size       int64  `json:"size"`
-	UploadedAt string `json:"uploaded_at"`
+	UploadedAt string `json:"uploaded_at"` // RFC3339 UTC; the page renders it locally
 	JobStatus  string `json:"job_status"`
 }
 
@@ -528,7 +528,13 @@ func (ps *plansState) list(s *Server, r *http.Request) ([]planInfo, error) {
 		if j, err := st.Get(e.Name()); err == nil {
 			p.Title = strings.TrimPrefix(j.Title, "Plan: ")
 			p.JobStatus = j.Status
-			p.UploadedAt = j.CreatedAt.UTC().Format("2006-01-02 15:04")
+			// RFC3339 UTC, not a server-formatted "2006-01-02 15:04": the
+			// plans table renders this through the data-ts span that
+			// qLocaliseTimes() rewrites to the viewer's own timezone on
+			// every swap (standing rule: never show the owner raw UTC).
+			// This matches what queueTime() and /api/queue/plan already
+			// emit, so the JSON list and the page agree.
+			p.UploadedAt = j.CreatedAt.UTC().Format(time.RFC3339)
 			p.Owner = j.Owner
 		}
 		// A member sees only their own plans (§6). A plan whose job is
