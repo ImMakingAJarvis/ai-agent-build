@@ -12,6 +12,14 @@ import (
 	"time"
 )
 
+// TokenPrefix marks a token as one this package minted: every token
+// AddToken generates starts with it, so a secret scanner (or a human
+// skimming a config file) can tell a Jarvis jobs-MCP bearer token from
+// any other 64-character string at a glance. Lookup does not check it —
+// it hashes whatever the client sends — so tokens minted before this
+// prefix existed keep working unchanged.
+const TokenPrefix = "jmcp_"
+
 // Token is one entry in the token store: the sha256 of the bearer token, the
 // caller identity, the role it carries, and when it was created.
 type Token struct {
@@ -47,6 +55,12 @@ func LoadTokens(path string) (Tokens, error) {
 // Lookup finds a token by its bearer string. The bearer is hashed with SHA256
 // and compared in constant time to every stored hash. Returns the Caller and
 // true if found, or an empty Caller and false if not.
+//
+// It does not check TokenPrefix: whatever the client sends is hashed as-is
+// and matched against whatever was stored, prefix or no prefix. That is what
+// keeps tokens minted before TokenPrefix existed working — their stored hash
+// is of the bare 64-character string, and a client still sending that bare
+// string matches it exactly as before.
 func (t Tokens) Lookup(bearer string) (Caller, bool) {
 	h := sha256.Sum256([]byte(bearer))
 	bearerHash := hex.EncodeToString(h[:])
@@ -64,15 +78,16 @@ func (t Tokens) Lookup(bearer string) (Caller, bool) {
 }
 
 // AddToken generates a new token for the given caller and role, stores it in
-// the file at path, and returns the bearer token. The token is 32 random bytes
-// hex-encoded (64 characters). The file is written atomically with mode 0600.
+// the file at path, and returns the bearer token. The token is TokenPrefix +
+// 32 random bytes hex-encoded (64 characters, 69 total) — see TokenPrefix for
+// why. The file is written atomically with mode 0600.
 func AddToken(path, caller string, role Role) (token string, err error) {
 	// Generate 32 random bytes.
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", fmt.Errorf("generating token: %w", err)
 	}
-	token = hex.EncodeToString(buf)
+	token = TokenPrefix + hex.EncodeToString(buf)
 
 	// Hash it for storage.
 	h := sha256.Sum256([]byte(token))

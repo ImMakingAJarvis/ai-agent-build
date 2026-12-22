@@ -79,13 +79,17 @@ the NoBrakes switches, `restart`, `mcp-token`).
   downgrade cannot be written.
 - `jarvis-jobs mcp-token add|list|revoke` — manage MCP (Model Context Protocol)
   tokens for the MCP server (card jmc-5). `add <caller> <owner|agent|reader>`
-  generates a 32-byte hex token, stores its SHA256 in
+  generates `jmcp_` + 32 random bytes hex-encoded (`jobops.TokenPrefix`, 69
+  characters total — the prefix is a marker for secret scanners and for a
+  human, not a check: `Lookup` hashes whatever the client sends, so a token
+  minted before the prefix existed keeps working), stores its SHA256 in
   `~/.config/jarvis/mcp-tokens.json` (0600), and prints the token once with a
   warning that it is not shown again. `list` shows callers, roles and creation
   times (never the hashes). `revoke <caller>` removes all tokens for that
   caller. The token store is read by the MCP server to authenticate requests;
   each request carries a bearer token, which is hashed and looked up in
-  constant time.
+  constant time. The dashboard's `/mcp-tokens` page (dash-mcp-token-button)
+  calls the same `jobops.AddToken`/`RevokeToken` — see `specs/dashboard.md`.
 - Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
   sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
   [status]` filters by owner and prints OWNER as the row's third field

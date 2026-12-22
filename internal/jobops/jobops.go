@@ -47,6 +47,14 @@ const (
 	OpHold    = "hold"
 	OpRelease = "release"
 	OpStop    = "stop"
+
+	// OpMCPAddToken / OpMCPRevokeToken are not job operations — they are
+	// about the token store itself, not a queued job — but they go through
+	// the same audit log so the whole MCP surface (reads, writes, and the
+	// tokens that authorise them) is one trail to read back. The dashboard's
+	// "MCP tokens" page (POST/GET/DELETE /api/mcp-tokens) writes them.
+	OpMCPAddToken    = "mcp_token_add"
+	OpMCPRevokeToken = "mcp_token_revoke"
 )
 
 // Caller is who is asking. ID is the identity the token or the CLI carried

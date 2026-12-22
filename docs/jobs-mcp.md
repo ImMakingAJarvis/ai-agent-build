@@ -133,6 +133,10 @@ there deletes an entry.
 
 ## Setup
 
+Every token below can also be minted from the dashboard's **MCP tokens**
+page (`/mcp-tokens`) instead of the CLI — see
+[Managing tokens → From the dashboard](#from-the-dashboard).
+
 ### Nathan's Mac
 
 Mint an owner token on the box, as `agent`:
@@ -184,6 +188,43 @@ jarvis-jobs mcp-token revoke <caller>                    # delete it
 The store is `~/.config/jarvis/mcp-tokens.json` (`jobops.DefaultTokenPath`),
 override with `JOBOPS_TOKENS`. The dashboard reads it read-only and re-reads
 when its mtime moves, so **a rotation or a revocation needs no restart**.
+
+### From the dashboard
+
+**MCP tokens** (`/mcp-tokens`, owner only) is the same three operations in a
+browser — mint a token for a new client (e.g. the laptop Hermes) without sudo
+or a shell on the box:
+
+| | |
+| --- | --- |
+| `GET /api/mcp-tokens` | caller, role, created for every token — never a hash or a token |
+| `POST /api/mcp-tokens` | body `{"caller":"hermes-laptop","role":"agent"}`; returns `{"token":"jmcp_...","caller":...,"role":...}` **once** |
+| `DELETE /api/mcp-tokens/{caller}` | revoke every token for that caller |
+
+All three sit behind `requireOwner`, same as `/api/secrets` and `/api/users`.
+`role` defaults to `agent`; `owner` is honoured only when the request spells
+it out — the endpoint grants no role the caller does not already have (it is
+itself owner-only), so it is the CLI's `mcp-token add <caller> owner` through
+a browser, not an escalation. `caller` must match
+`^[a-z0-9][a-z0-9-]{1,31}$` and may not already have a token (409). Every
+mint and revoke is written to the same audit file above, as `mcp_token_add`
+/ `mcp_token_revoke`, keyed on the owner acting and the target caller — never
+the token itself.
+
+The page shows the token once in a box with a Copy button and the two
+ready-to-paste lines: the `~/.config/jarvis/mcp-token` save command and the
+`claude mcp add ...` line from Setup above. It says plainly: *shown once;
+store it now* — the dashboard cannot show it again, exactly like the CLI.
+
+### The token format
+
+Every token `jobops.AddToken` mints — from the CLI or the dashboard — is
+`jmcp_` + 32 random bytes hex-encoded (64 characters, 69 total):
+`jobops.TokenPrefix`. The prefix is cosmetic — a marker for secret scanners
+and for a human skimming a config file — but `Lookup` does not check it: it
+hashes whatever the client sends, so a token minted before the prefix
+existed (bare 64 characters, no prefix) keeps working unchanged. Old tokens
+are never migrated or re-minted; they just keep working next to new ones.
 
 ## Checking it works
 
