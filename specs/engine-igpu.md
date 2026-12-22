@@ -46,7 +46,10 @@ round driver (jobs that need the 4090 free), and the `jarvis-helper` CLI
 
 - Binary + model: `/opt/jarvis-igpu` (read-only); the model file is
   `/opt/jarvis-igpu/models/qwen3.5-4b.gguf`.
-- Helper brief: `/opt/jarvis-helper/context.md` (installed from the repo).
+- Helper brief: `/opt/jarvis-helper/context.md` (installed from
+  `scripts/jarvis-helper-context.md`; re-read on every question, so
+  redeploying needs no restart). `jarvis-helper --status` compares it
+  against the repo copy and flags drift.
 
 ## Deploy
 
@@ -60,7 +63,8 @@ The host unit `jarvis-engine-igpu.service` is **disabled legacy**
 
     curl -s 127.0.0.1:11435/health
     docker exec jarvis-dashboard wget -qO- http://jarvis-engine-igpu:11435/health
-    jarvis-helper --status
+    jarvis-helper --status   # served model + ctx from /props, brief freshness
+    bash scripts/jarvis_helper_test.sh
 
 ## Failure modes
 
@@ -74,3 +78,19 @@ The host unit `jarvis-engine-igpu.service` is **disabled legacy**
 - `-driver igpu` rounds silently ran on the brain because the runner
   dropped the driver env (2026-11-07, PR #191).
 - Small-model (4B) prose is weak; it is fine for tool use and mechanical steps only.
+- `jarvis-helper --status` used to describe
+  `/opt/jarvis-igpu/models/jarvis-igpu.gguf`, a legacy alias the engine
+  does not load. It stayed symlinked to `qwen2.5-3b.gguf` after the
+  Qwen3.5-4B upgrade, so `--status` reported a model that was not running
+  (and printed size 0). It now reads `GET /props` for the served model
+  and `--ctx-size`. The alias is also the file the documented model-swap
+  procedure edits — editing it changes nothing while compose names
+  `qwen3.5-4b.gguf` (2026-12-20).
+- The deployed brief silently lags the repo when
+  `scripts/install_helper.sh` is skipped after a brief change: four days
+  after the Qwen3.5-4B upgrade the helper was still answering from the
+  pre-upgrade brief, and told the agent to run `docker compose` from
+  `/home/agent/ai-agent-build` — the working checkout the agent's own
+  CLAUDE.md forbids. `--status` now compares the deployed copy against
+  the repo's and prints `STALE`. The brief is read per question, so
+  redeploying it needs no engine restart.
