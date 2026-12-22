@@ -156,9 +156,6 @@ the NoBrakes switches, `restart`, `mcp-token`).
   below); a lane has its own NoBrakes marker (`nobrakes:running:<lane>`)
   and signal dir; tag `needs-brain` keeps a cloud bench/gate exclusive
   with local rounds (`brain-hold` marker).
-  (docs/agent-lanes.md); a lane has its own NoBrakes marker
-  (`nobrakes:running:<lane>`) and signal dir; tag `needs-brain` keeps a
-  cloud bench/gate exclusive with local rounds (`brain-hold` marker).
 - `next -wait [-lane …]` — like `next`, but in the db-backed modes it
   waits up to 60 s on the lane's dispatch doorbells for a job, re-reading
   the store every 30 s, then answers "no job" (exit 1) so the caller's loop
