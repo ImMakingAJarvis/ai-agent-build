@@ -677,6 +677,12 @@ func (s *Store) Get(id string) (Job, error) {
 	if s.readsDB() {
 		return s.getDB(id)
 	}
+	return s.getFiles(id)
+}
+
+// getFiles reads one job from its documents on disk: the files mode read,
+// and Finish's fallback in db mode while the database is unreachable.
+func (s *Store) getFiles(id string) (Job, error) {
 	var j Job
 	b, err := os.ReadFile(filepath.Join(s.JobDir(id), "job.json"))
 	if err != nil {

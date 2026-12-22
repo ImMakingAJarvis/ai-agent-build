@@ -1088,6 +1088,40 @@ services:
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
 
+  # ---------------- jobsd (outbox relay, metrics port 9113) ----------------
+  # The PostgreSQL outbox relay (plan task jobsd-service): turns job_outbox
+  # rows into dispatch-exchange doorbells and mirrors job documents.
+  # Internal network only — no published port; the metrics/healthz listener
+  # (:9113) is scraped over the compose network. Exits non-zero when the
+  # database or the broker is unreachable at start, so restart: always
+  # (below) brings it back.
+  jobsd:
+    build:
+      context: .
+      dockerfile: docker/jarvis-go/Dockerfile
+      args: { BIN: cmd/jobsd }
+    image: jarvis/jobsd:local
+    container_name: jarvis-jobsd
+    restart: always
+    env_file:
+      - /home/agent/.config/jarvis/agent.env
+    environment:
+      HOME: /home/agent
+      JARVIS_CONF: /home/agent/.config/jarvis
+      RABBITMQ_URL: amqp://jarvis:jarvis-local@rabbitmq:5672
+      LISTEN_ADDR: ":9113"
+    expose:
+      - "9113"
+    volumes:
+      - /home/agent/.config/jarvis:/home/agent/.config/jarvis
+      - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
+      - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+
   # ---------------- loopd (event-loop runtime, port 9110) -----------------
   # The event-loop agent runtime daemon (epic ELR-1): schedules ticks for
   # jobs with driver loop. A normal service since card ELR-100 (M4.1h) —

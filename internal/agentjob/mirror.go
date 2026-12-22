@@ -23,6 +23,11 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/jobdb"
 )
 
+// MirrorJob is mirrorFiles for jobsd's mirror pass, which carries writes
+// made by other nodes back to this node's files. It does nothing outside db
+// mode, so it can never overwrite the files where they are the truth.
+func (s *Store) MirrorJob(id string) { s.mirrorFiles(id) }
+
 // mirrorFiles rewrites one job's files from its row. It does nothing in
 // modes that do not mirror (files, dual — those write the files first and
 // mirror after; dbonly — no files at all).

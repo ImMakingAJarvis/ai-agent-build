@@ -195,7 +195,7 @@ func (s *Store) createDB(sp Spec, st State, ev Event) (bool, error) {
 	row := jobdb.JobRow{
 		ID: sp.ID, Spec: specB, State: stateB,
 		Pool: "default", Grp: sp.Group(),
-		Affinity: affinityFromJob(Job{Spec: sp}),
+		Affinity: AffinityForJob(Job{Spec: sp}),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dbTxTimeout)
 	defer cancel()
@@ -327,7 +327,7 @@ func (s *Store) updateDB(id string, ev Event, fn func(*Job) error) (Job, error) 
 		row := jobdb.JobRow{
 			ID: id, Spec: newSpec, State: newState,
 			Pool: "default", Grp: next.Spec.Group(),
-			Affinity: affinityFromJob(Job{Spec: next.Spec}),
+			Affinity: AffinityForJob(Job{Spec: next.Spec}),
 		}
 		_, err := tx.Exec(ctx, `
 			UPDATE jobs
@@ -356,7 +356,7 @@ func (s *Store) updateDB(id string, ev Event, fn func(*Job) error) (Job, error) 
 		row := jobdb.JobRow{
 			ID: id, Spec: newSpec, State: newState,
 			Pool: "default", Grp: next.Spec.Group(),
-			Affinity: affinityFromJob(Job{Spec: next.Spec}),
+			Affinity: AffinityForJob(Job{Spec: next.Spec}),
 		}
 		if err := s.outboxRules(ctx, tx, row, &before.State, next.State, ev, from); err != nil {
 			return next, err

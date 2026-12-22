@@ -43,6 +43,8 @@ const dbUsage = `usage: jarvis-jobs db <subcommand>
             jarvis-jobs db mode files      stop mirroring
             jarvis-jobs db mode db|dbonly the database is the source of
                                            truth (pgq-26 serves both)
+  replay    apply the writes spooled during a database outage
+  default-affinity <lane>  the doorbell affinity a lane listens on
   backfill copy the file store into Postgres (jobs, synthetic events,
             coordination files, settings, jobs.jsonl history); never
             overwrites a row — safe to run twice
@@ -76,6 +78,20 @@ func dbCmd(args []string) int {
 		return dbMode(args[1:])
 	case "backfill":
 		return dbBackfill(args[1:])
+	case "replay":
+		s, err := agentjob.OpenExisting(agentjob.DataDir())
+		if err != nil {
+			die("%v", err)
+		}
+		if err := cmdDBReplay(s, args[1:], os.Stdout); err != nil {
+			failErr(err)
+		}
+		return 0
+	case "default-affinity":
+		if err := cmdDBDefaultAffinity(args[1:], os.Stdout); err != nil {
+			die("%v", err)
+		}
+		return 0
 	case "verify":
 		return dbVerify(args[1:])
 	case "export":
@@ -183,6 +199,11 @@ var statusTables = []string{
 }
 
 func dbStatus() int {
+	// The spool is local, and printed before the database is dialled: it is
+	// what an operator needs to see during an outage.
+	if err := printSpool(os.Stdout); err != nil {
+		die("%v", err)
+	}
 	ctx := context.Background()
 	pool, err := openOwner(ctx)
 	if err != nil {

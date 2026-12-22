@@ -31,8 +31,8 @@ func TestMigrateFreshSchema(t *testing.T) {
 	if err := jobdb.Migrate(ctx, pool); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if v, _ := jobdb.Version(ctx, pool); v != 2 {
-		t.Fatalf("Version after Migrate = %d; want 2", v)
+	if v, _ := jobdb.Version(ctx, pool); v != 3 {
+		t.Fatalf("Version after Migrate = %d; want 3", v)
 	}
 	if err := jobdb.Require(ctx, pool, 1); err != nil {
 		t.Fatalf("Require(1) after Migrate: %v", err)
@@ -42,8 +42,8 @@ func TestMigrateFreshSchema(t *testing.T) {
 	if err := jobdb.Migrate(ctx, pool); err != nil {
 		t.Fatalf("second Migrate: %v", err)
 	}
-	if v, _ := jobdb.Version(ctx, pool); v != 2 {
-		t.Fatalf("Version after a second Migrate = %d; want 2", v)
+	if v, _ := jobdb.Version(ctx, pool); v != 3 {
+		t.Fatalf("Version after a second Migrate = %d; want 3", v)
 	}
 	var n int
 	if err := pool.QueryRow(ctx,
@@ -72,8 +72,8 @@ func TestMigrateSerialises(t *testing.T) {
 			t.Fatalf("concurrent Migrate: %v", err)
 		}
 	}
-	if v, _ := jobdb.Version(ctx, pool); v != 2 {
-		t.Errorf("Version after concurrent Migrate = %d; want 2", v)
+	if v, _ := jobdb.Version(ctx, pool); v != 3 {
+		t.Errorf("Version after concurrent Migrate = %d; want 3", v)
 	}
 	var rows int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE version = 1`).Scan(&rows); err != nil {
