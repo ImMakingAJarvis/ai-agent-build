@@ -131,7 +131,11 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   waiters, deadline — and the last 50 resolved with each waiter's outcome
   resumed / failed / timed out; read-only, from the job store and
   `<store>/errq/*.json` via `errq.List`; times rendered in the viewer's
-  timezone; eq-4), `/failed` (the failed band on the Queue page is a
+  timezone; eq-4). In both tables the Error cell shows the fix job's title
+  with its summary (`agentjob.Summary`, the tail of the fixer's output) in
+  a collapsed `<details class="fixnotes">` block — rendered inline it made
+  every row a multi-paragraph blob (improve job errors-page-verify,
+  2026-12-20) — `/failed` (the failed band on the Queue page is a
   count with no way through it — this is where it goes: every job in the
   agent store with status `failed`, newest `finished_at` first, capped at
   50 rows, each with its id linked to `/jobs/{id}`, model, driver,
