@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,6 +9,23 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 )
+
+// TestWaitingPageRenderErrorIsClean500 pins the buffered render: a
+// template that fails mid-render must answer 500 with the error text,
+// never a 200 with a truncated page (the superfluous-WriteHeader log
+// line from /waiting, 2026-12-21).
+func TestWaitingPageRenderErrorIsClean500(t *testing.T) {
+	s := newTestServer(t)
+	s.tmpl = template.Must(template.New("waiting.html").Parse("partial{{.Nope}}"))
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, httptest.NewRequest("GET", "/waiting", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "partial") {
+		t.Error("a partial render must not reach the client")
+	}
+}
 
 func TestWaitReason(t *testing.T) {
 	j := agentjob.Job{Spec: agentjob.Spec{ID: "a"}}
