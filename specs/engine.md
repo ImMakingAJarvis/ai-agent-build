@@ -210,3 +210,13 @@ loaded (BOX-13). Full vision smoke: POST a small PNG to
   "brain stumbled", 2026-12-09). The script now passes
   `--network-alias engine`; consumers should still use the canonical
   `http://jarvis-engine:8080` + Bearer key (see specs/chat.md).
+- **A round brief that outlives the engine**: the stage-3 briefs in
+  `bootstrap.sh` (installed to `~/.config/jarvis/stage3-*.txt` by
+  `agent-run`) tell the local model it *is* the brain and what it must
+  not kill. After this cutover the local brief still read "llama.cpp on
+  port 11434" with `pkill llama-server` protection for weeks — a
+  protection over a process that no longer exists.
+  `scripts/check-agent-loop-md.sh --templates` compares the briefs
+  against this spec (engine name, container, port, context) and fails on
+  retired prose; `go test ./scripts/` runs it, `--installed DIR` reports
+  on the briefs a machine has actually installed.
