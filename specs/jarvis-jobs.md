@@ -99,26 +99,21 @@ the NoBrakes switches, `restart`, `mcp-token`).
   table's row shape); the list view is lite — its `spec` never carries
   `instructions`. An unknown id under `show -json` prints one line to
   stderr and exits 1; an empty list prints `[]`, never nothing.
-- `jarvis-jobs db mode [files|dual|db|dbonly]` — print (with the source:
-  `$JARVIS_JOBS_BACKEND`, the settings file, or the default) or switch
-  the job store's backend mode. All four modes are accepted now that the
-  read path exists (internal/agentjob/dbbackend.go); the switch writes
-  `<dataDir>/settings/jobs_backend.json` and warns when the env override
-  would mask it.
 - `jarvis-jobs db replay` — apply the spool directory's pending writes
-  (card jobs-spool-cmd), oldest first, each file deleted only after its
-  transaction committed; prints `replayed: N`. A dead database surfaces
-  through the unreachable-postgres line below (exit 1); an apply failure
-  keeps the files for the next attempt. `next` replays the spool before
-  it starts serving, so a round that finished during an outage lands in
-  the database before the next claim (best-effort there: in files/dual
-  mode a replay failure is a stderr note, never a refusal to serve).
-- `jarvis-jobs db status` — the backend mode plus the spool line: how
-  many writes are waiting in
-  `~/.local/state/jarvis/jobdb-spool/` (`$JARVIS_SPOOL_DIR` overrides)
-  and the age of the oldest, plus any quarantined `*.bad` files. It
-  never touches the database — during an outage it is the command an
-  operator reaches for.
+  (card jobs-spool-cmd) through the store's write path, oldest first, each
+  file deleted only after its write committed; prints `replayed: N`. A job
+  that moved on since (lease reaped, requeued, claimed again) keeps its
+  newer state and gets a `stale_write` event. `next` replays the spool
+  before it serves (best effort).
+- `jarvis-jobs db status` also prints the spool, before it dials the
+  database: writes waiting in `~/.local/state/jarvis/jobdb-spool/`
+  (`$JARVIS_SPOOL_DIR` overrides), the age of the oldest, and quarantined
+  `*.bad` files.
+- `jarvis-jobs purge [-force] <id>` — remove a job for good: its `jobs`,
+  `job_files`, `job_runs` and unpublished `job_outbox` rows, plus one
+  `purged` event. Only jobs tagged `e2e` without `-force` (refusal: exit 1).
+  In files and dbonly modes the folder is renamed to `<id>.purged` and
+  sealed, not deleted.
 - `jarvis-jobs db default-affinity <lane>` — the affinity key a lane
   maps to (`""`→`any`, `local`→`box`, `cloud`→`any`), printed as
   `<lane>\t<affinity>`. It is the affinity half of the doorbell routing
@@ -161,35 +156,16 @@ the NoBrakes switches, `restart`, `mcp-token`).
   below); a lane has its own NoBrakes marker (`nobrakes:running:<lane>`)
   and signal dir; tag `needs-brain` keeps a cloud bench/gate exclusive
   with local rounds (`brain-hold` marker).
-- `next -wait [-lane …]` — doorbell dispatch (card agent-run-doorbells,
-  PR #680): drains the ready set, then subscribes to the lane's
-  doorbell queues (`dispatch.<pool>.<affinity>`) instead of returning
-  "nothing" — it prints `ID<TAB>Title` the moment a wake or the fallback
-  poll finds a job, and exits 0 only when it hands one out. The 30 s
-  fallback poll runs **inside** `next` beside the subscription; with the
-  broker down it logs "doorbells unavailable (…) — polling every 30s"
-  once per streak and keeps polling, so the queue is never stranded.
-  `next -wait` does not claim — claiming is still `run`'s job.
-  agent-run uses it in full auto (and for its sidecar workers);
-  agent-cloud uses it on the cloud lane.
   (docs/agent-lanes.md); a lane has its own NoBrakes marker
   (`nobrakes:running:<lane>`) and signal dir; tag `needs-brain` keeps a
   cloud bench/gate exclusive with local rounds (`brain-hold` marker).
-- `next -wait [-lane …]` — block until a job is offerable, then print it
-  and exit 0 (card jobs-lanes-and-next-wait). It **drains the store
-  first** — every job ready right now is handed out before it subscribes,
-  and the whole ready set is re-scanned after every wake, so a doorbell
-  published and lost while this worker was busy can never strand a job —
-  then subscribes to the lane's doorbells (`dispatch.<pool>.any` and
-  `dispatch.<pool>.<node>` for each pool the lane serves, via
-  `queue.WaitDoorbell`) and re-scans on each one. Like plain `next` it
-  does **not** claim: the claim belongs to `jarvis-jobs run <id>`, and
-  `Store.Claim` refuses a job that is not ready, so a CLI that claimed on
-  its way out would break the run that follows it. With the broker down it
-  is not a failed round: it logs `doorbells unavailable (…) — polling
-  every 30s` once per streak — through `errq.Redact`, which takes the
-  password out of the DSN a dial error carries — and serves the queue on
-  the 30 s timer.
+- `next -wait [-lane …]` — like `next`, but in the db-backed modes it
+  waits up to 60 s on the lane's dispatch doorbells for a job, re-reading
+  the store every 30 s, then answers "no job" (exit 1) so the caller's loop
+  keeps its other duties. In files mode nothing publishes doorbells and it
+  answers at once, exactly like `next`. It listens on the lane's pools and
+  on `default.<affinity>`, the key the database write path uses. It does
+  not claim.
 - The lane→pool table (`cmd/jarvis-jobs/lanes.go`) is the whole of a
   lane's reach: `""`→{brain, igpu, cloud}, `local`→{brain, igpu},
   `cloud`→{cloud}. A pool outside it — a test pool such as `pgqtest` —
@@ -789,8 +765,8 @@ publishes `dispatch.<pool>.<affinity>` for the job's pool → every `next
 -wait` parked on that queue re-scans its ready set and hands out a job.
 No ready set change, no ring: a wake is a hint to re-check, never the
 work itself. The loop workers (agent-run full auto, agent-cloud) call
-`next -wait` instead of polling; the 30 s fallback poll inside `next`
-keeps the drain running when the broker is down. The round's lane and
+`next -wait`, which answers within 60 s; the 30 s poll inside it keeps the
+drain running when the broker is down. The round's lane and
 worker index are recorded on the job state (`run -lane`, `run -worker`),
 so `jarvis-jobs list running` and the workers view name the lane each
 round serves.
@@ -956,7 +932,7 @@ minutes old (specs/jarvis-benchrun.md).
   which only names the databases it lists. Set `JARVIS_TEST_PG_DSN` to run
   the suites against a server or database this script does not create.
 
-- **`next -wait` on an old binary.** The flag arrives with PR #680; an
+- **`next -wait` on an old binary.** An
   installed `jarvis-jobs` that predates it exits 2 on the unknown flag.
   The loop scripts used to read a non-zero exit as "no job", so a
   doorbell script installed ahead of the binary idled as if the queue
@@ -1024,26 +1000,17 @@ minutes old (specs/jarvis-benchrun.md).
 
 ### Database down mid-round (card jobs-spool-cmd)
 
-- The round's last write (the finish-path settle of `job.json`/
-  `state.json` plus the ledger event into the database) goes through
-  `SettleWrite`: a connection failure is retried with exponential
-  backoff for 15 minutes (`spoolRetryWindow`; a failed dial counts as a
-  connection failure — pgx v5.13's `ConnectError` carries no
-  `SafeToRetry` method, so `classify` also matches `*net.OpError` with
-  Op `dial`). When the window closes the full payload is spooled to
-  `~/.local/state/jarvis/jobdb-spool/` as one 0600 file per write. The
-  round is **not** failed by an outage: the record is safe on disk, the
-  event goes to `<dataDir>/jobdb-errors.log`, and in files/dual mode a
-  hard database error is logged and swallowed (the handleDBError
-  philosophy); only db/dbonly modes surface it.
-- A hard error (missing/bad DSN, schema behind, bad data) is never
-  spooled — retrying or replaying it would fail the same way forever.
-  The pool's sticky-error cache does not stick connection failures:
-  every retry re-dials, so a database that comes back inside the window
-  is actually reached.
-- Recovery is automatic on the read side: `next` replays the spool
-  before serving; `jarvis-jobs db replay` is the operator command
-  (prints `replayed: N`).
+- Applies where the database is the truth (db and dbonly); in files and
+  dual mode the files are the record. The round's settle goes through
+  `SettleWrite`: a connection failure is retried with exponential backoff
+  for 15 minutes (`spoolRetryWindow`; a failed dial counts — pgx v5.13's
+  `ConnectError` has no `SafeToRetry`, so `classify` also matches
+  `*net.OpError` with Op `dial`). Then the settled state is spooled to
+  `~/.local/state/jarvis/jobdb-spool/`, one 0600 file per write, and the
+  round is not failed. In db mode `Finish` reads the job from the file
+  mirror when the database is already down.
+- A hard error (missing or bad DSN, schema behind, bad data) is returned,
+  never spooled. A connection failure does not stick in the pool cache.
 
 ### Spool growth (operator remedy)
 

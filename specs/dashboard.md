@@ -1,7 +1,7 @@
 ---
 id: dashboard
 name: Dashboard (queue site)
-summary: The JARVIS UI on :8080 — queue, jobs and live logs, machine panel, kanban, plans, plan-flow settings, secrets, benchmarks, the system map.
+summary: The JARVIS UI on :8080 — queue, jobs and live logs, machine panel, kanban, plans, plan-flow settings, secrets, benchmarks, job stats, the system map.
 group: face
 kind: container
 status: active
@@ -103,7 +103,11 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   straight to the secrets store as `discord-bot-<id>` (never logged,
   never echoed), and the generated invite URL with a Test button that
   probes the token against the Discord API and shows online/offline),
-  `/benchmarks`, `/map`, `/settings` (pf-2, the plan-flow
+  `/benchmarks`, `/stats` (pgq-24, jobs-database statistics: runs per
+  model and per driver per day over 30 days with wall time, tokens, cost,
+  kWh and power cost; failures per day; top 10 error first lines over 7
+  days — every panel carries the SQL that produced it, read from the
+  jobs database through the read-only role), `/map`, `/settings` (pf-2, the plan-flow
   defaults form — dropdowns for planner / executor / cloud executor
   built from the enabled registry models with that role, a comma box
   for the cloud tags, an effort select, the GPU priority list (pf-7: one draggable row per
@@ -776,6 +780,15 @@ client sends), so a token minted before the prefix existed keeps working.
   (`mcp_token_add` / `mcp_token_revoke`, keyed on the owner acting and the
   target caller — never the token itself), so one file is the whole trail
   of the MCP surface: reads, job writes, and the tokens that authorise them.
+- **The /stats page reads Postgres through the read-only role** (pgq-24):
+  `infra.PostgresReaderDSN()` — the same endpoint, TLS and CA as the app
+  DSN (`internal/infra`, settings `infra.postgres`), but connecting as
+  `jarvis_reader` with the password from the secrets store name
+  `postgres-reader` (overridable with `JARVIS_PG_READER_USER` /
+  `JARVIS_PG_READER_PASSWORD_SECRET`; `$JARVIS_PG_DSN` still wins
+  outright). The four panel queries are embedded from
+  `internal/jobdb/queries/stats_*.sql`. The pool is opened lazily on the first
+  /stats request and cached; a failed open is retried on the next one.
 - **The voice-call card** (Machine panel, 2026-12-14): the three call
   engines are probed every 5 s like the others, and the card names the one
   that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,
@@ -944,6 +957,10 @@ slot cubes (mv-7):
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
     # the Errors page (eq-4): 200, "Open (N)" heading, nav link present
     curl -s http://111.1.2.27:8080/errors | grep -o 'Open ([0-9]*)'
+    # the /stats page (pgq-24): 200, all four panel titles, and the SQL
+    # toggle present even when the reader pool cannot connect
+    curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/stats
+    curl -s http://111.1.2.27:8080/stats | grep -c 'Runs per model, per day\|Top error first lines'
     # the Failed jobs page: 200, the store's failed tally, and the Queue
     # page's failed chip links to it
     curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
@@ -1034,6 +1051,12 @@ binary on a spare port with the switch on and a fake Discord (the
   serve went with the 2026-12-15 Kafka retirement, PR #701). Compose sets
   `RABBITMQ_URL` inline for this service, so the deployed dashboard is
   unaffected.
+- **/stats with Postgres unreachable is a page of errors, never a 500**
+  (pgq-24). If the reader DSN cannot be built (no settings, missing
+  `postgres-reader` secret) or the pool cannot ping, each panel renders
+  its error line **and its SQL** — the query text is the answer a reader
+  wants even when the data cannot be fetched. The failure is not cached:
+  the next request retries the open.
 - **The login switch without the OAuth secrets is a setup page, not an
   illusion.** `DASHBOARD_AUTH=on` with `discord-oauth-client-id` /
   `-secret` missing from the secrets store: gated pages answer a 503

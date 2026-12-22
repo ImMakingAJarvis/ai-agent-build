@@ -1090,11 +1090,9 @@ services:
 
   # ---------------- jobsd (outbox relay, metrics port 9113) ----------------
   # The PostgreSQL outbox relay (plan task jobsd-service): turns job_outbox
-  # rows into dispatch-exchange doorbells and mirrors job documents.
-  # Internal network only — no published port; the metrics/healthz listener
-  # (:9113) is scraped over the compose network. Exits non-zero when the
-  # database or the broker is unreachable at start, so restart: always
-  # (below) brings it back.
+  # rows into dispatch-exchange doorbells and mirrors job documents. Idle
+  # while the job store is in files mode. Internal network only: the
+  # metrics/healthz listener (:9113) is scraped over the compose network.
   jobsd:
     build:
       context: .

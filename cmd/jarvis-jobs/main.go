@@ -156,7 +156,7 @@ func failErr(err error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: jarvis-jobs init|list [status]|next [-wait]|nodes|version|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db replay|db default-affinity|db claim-as|mcp-token")
+		die("usage: jarvis-jobs init|list [status]|next [-wait]|nodes|version|purge|photo-ready|run|finish|restart|stop|skip|requeue|show|pause|add|order|message|nightly|audit|fullauto|automode|keepgoing|autopause|failnote|running|enqueue|mark-running|drain-node|plan-deliver|yield|waiting|wake|db migrate|db status|db replay|db default-affinity|db claim-as|mcp-token")
 	}
 	cmd, args := os.Args[1], os.Args[2:]
 	// The store is opened lazily and never created by a subcommand: only
@@ -504,6 +504,16 @@ func main() {
 	case "workers":
 		store := openStore()
 		if err := cmdWorkers(store, args); err != nil {
+			failErr(err)
+		}
+	case "purge":
+		store := openStore()
+		if err := cmdPurge(store, args, os.Stdout); err != nil {
+			var refused *purgeRefused
+			if errors.As(err, &refused) {
+				fmt.Fprintf(os.Stderr, "jarvis-jobs: %v\n", err)
+				os.Exit(purgeRefusedCode)
+			}
 			failErr(err)
 		}
 	case "nodes":
