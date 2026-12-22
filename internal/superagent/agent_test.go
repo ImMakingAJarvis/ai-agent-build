@@ -50,6 +50,8 @@ func TestRunHappyPath(t *testing.T) {
 		// step 2: verify, then finish
 		actionOf("shell", map[string]any{"cmd": "grep jarvis f.txt"}),
 		actionOf("finish", map[string]any{"ok": true, "summary": "f.txt contains jarvis"}),
+		// a claimed finish is verified, not trusted
+		`{"ok": true, "summary": "f.txt contains jarvis"}`,
 	}
 	a, fm := testAgent(t, dir, replies)
 	res, err := a.Run(context.Background(), "make a file")
@@ -62,10 +64,10 @@ func TestRunHappyPath(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "f.txt")); err != nil {
 		t.Fatalf("f.txt not created: %v", err)
 	}
-	if fm.calls != 5 {
-		t.Fatalf("model calls = %d, want 5", fm.calls)
+	if fm.calls != 6 {
+		t.Fatalf("model calls = %d, want 6", fm.calls)
 	}
-	if len(res.StepNotes) != 1 || res.Steps != 2 || res.Turns != 4 {
+	if len(res.StepNotes) != 1 || res.Steps != 2 || res.Turns != 5 {
 		t.Fatalf("res = %+v", res)
 	}
 }
@@ -254,5 +256,50 @@ func TestRunYield(t *testing.T) {
 	}
 	if j.Status != agentjob.Waiting {
 		t.Fatalf("job status = %q, want waiting", j.Status)
+	}
+}
+
+// A finish whose acceptance check fails is rejected without asking the
+// model, and the run replans; with no replans left it ends not OK.
+func TestFinishCheckedByAcceptanceCommands(t *testing.T) {
+	dir := t.TempDir()
+	replies := []string{
+		`{"steps": ["claim it is done"], "done_criteria": "f.txt exists"}`,
+		actionOf("finish", map[string]any{"ok": true, "summary": "all done"}),
+	}
+	a, _ := testAgent(t, dir, replies)
+	a.Replans = 0
+	a.Checks = []string{"test -s f.txt"}
+	res, err := a.Run(context.Background(), "make f.txt")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.OK || !strings.Contains(res.Summary, "acceptance check failed") {
+		t.Fatalf("res = %+v, want not OK with the failed check", res)
+	}
+}
+
+// A finish the verifier rejects triggers a replan while replans last.
+func TestFinishRejectedReplans(t *testing.T) {
+	dir := t.TempDir()
+	replies := []string{
+		`{"steps": ["claim it is done"], "done_criteria": "f.txt exists"}`,
+		actionOf("finish", map[string]any{"ok": true, "summary": "all done"}),
+		`{"ok": false, "summary": "no evidence f.txt exists"}`,
+		// replan
+		`{"steps": ["write f.txt"], "done_criteria": "f.txt exists"}`,
+		actionOf("write_file", map[string]any{"path": "f.txt", "content": "x\n"}),
+		actionOf("finish", map[string]any{"ok": true, "summary": "wrote f.txt"}),
+		`{"ok": true, "summary": "f.txt exists"}`,
+	}
+	a, _ := testAgent(t, dir, replies)
+	a.Replans = 1
+	a.Checks = []string{"test -s f.txt"}
+	res, err := a.Run(context.Background(), "make f.txt")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.OK {
+		t.Fatalf("res = %+v, want OK after the replan", res)
 	}
 }
