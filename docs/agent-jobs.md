@@ -60,9 +60,9 @@ runner-internal only.
 The other ingress paths are the system's own, not a way for an agent to
 schedule: Discord `!fix` / `!build` and SCHEDULE blocks, `sched-tick`, plan
 delivery and the image queue all publish RabbitMQ messages the worker
-ingests, and `scripts/migrate_tasks_to_queue` (`-dry-run` first; idempotent;
-needs the current worker binary — an older one treats agent messages as text
-jobs) is a one-off history migration.
+ingests. (The one-off TASKS.md history migration ran through
+`scripts/migrate_tasks_to_queue` / `cmd/jarvis-migrate`; both are retired —
+deleted 2026-12-22, migration complete, TASKS.md is history.)
 
 ### Box-local reads and the runner's own commands
 

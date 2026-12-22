@@ -41,7 +41,7 @@ Assistant box (**111.1.2.200**) and Plane (**111.1.2.222:8088**).
    │   • jarvis-voice tool schedule_job (jarvis-jobs add) ───────────────────────┘
    │   • plane-bridge (Plane webhook :8102) ─────────────────────────────────────┘
    │   • NoBrakes nightly (→ agentjob store)
-   │   • enqueue CLI (→ RabbitMQ raw queues)
+   │   • testtools/enqueue test CLI (→ RabbitMQ raw queues)
    │
    │  face:   jarvis-voice 8100/8443 (STT→brain→TTS, PWA /app) ◄─ jarvis_voice HA integration
    │          dashboard 8080 (jobs, kanban API, live streams, Stop/Talk)
@@ -179,7 +179,7 @@ Config in `~/.config/jarvis/` (secrets: `discord.env`; multi-bot:
 | Voice ("build me X" — LLM tool `schedule_job`) | **agentjob store** | `jarvis-voice` → `jarvis-jobs add -source voice` |
 | Plane board changes | **agentjob store** | `plane-bridge` (webhook :8102) → `agentjob.Open(DataDir())`; catch-up sync on every start |
 | Dashboard job page (Stop work / Talk box) | job signals | writes `stop-signal` / parks the job; Talk box relays to the running round |
-| `enqueue` CLI, wake bridge | **RabbitMQ raw queues** | `amqp://rabbitmq:5672` → `voice` / `fix` / `coding` / `background` |
+| `testtools/enqueue` test CLI, wake bridge | **RabbitMQ raw queues** | `amqp://rabbitmq:5672` → `voice` / `fix` / `coding` / `background` |
 | NoBrakes nightly (`automode` on) | **agentjob store** | auto-enqueue, at most once per UTC date (`nobrakes:nightly_flag`) |
 | Kanban task with an ID in its title | — | the agent reads the board entry before building (no queue hop) |
 

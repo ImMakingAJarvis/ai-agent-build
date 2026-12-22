@@ -5,7 +5,7 @@ summary: The file-based job queue agent-run pulls from — add, next, run, yield
 group: agent
 kind: cli
 status: active
-binaries: [cmd/jarvis-jobs, cmd/jarvis-migrate, scripts/jarvis-notes, scripts/test-pg]
+binaries: [cmd/jarvis-jobs, scripts/jarvis-notes, scripts/test-pg]
 ports: ["— (files under ~/.local/share/jarvis)"]
 docs: [docs/agent-jobs.md, docs/event-driven.md, docs/agent-notes.md, docs/jobs-mcp.md]
 depends_on:
@@ -249,7 +249,9 @@ the NoBrakes switches, `restart`, `mcp-token`).
   not a silent store write. Any other job takes the old store path (the
   stop-signal file + poll, `Store.Pause`, the agent-run-restart helper).
 - Statuses: ready, claimed, running, waiting, parked, done, failed, skipped.
-- `jarvis-migrate` — one-time TASKS.md → queue migration.
+- `jarvis-migrate` — one-time TASKS.md → queue migration; **retired
+  2026-12-22** (migration complete — ledger `migrated.txt`, 31 ids; TASKS.md
+  is history). Deleted from the repo; recover from git history if ever needed.
 - **One write path** (card pgq-7): every mutation of a job goes through
   `Store.create` / `Store.update` (`internal/agentjob/seam.go`). `update`
   takes the per-job flock (`jobs/<id>/lock`, `LOCK_EX` — flock is per open
@@ -1049,7 +1051,8 @@ minutes old (specs/jarvis-benchrun.md).
   refuses a missing store with `ErrNoStore` ("no job store at <dir>/jobs —
   the job store belongs to the agent user: run `sudo -u agent jarvis-jobs …`
   or set `JARVIS_DATA_DIR`") and creates nothing; `jarvis-jobs` (except the
-  new `init`) and `jarvis-migrate` use it and exit 2. The store is opened
+  new `init`) uses it and exits 2 (so did `jarvis-migrate`, retired
+  2026-12-22). The store is opened
   lazily, so `fullauto`, `automode`, `keepgoing`, `message`, `running` and
   `audit` still work for any user. Only `jarvis-jobs init` calls `Open`
   (first install and tests). The stray store is left in place — Nathan

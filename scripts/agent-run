@@ -849,7 +849,7 @@ $q"); rc=$?
   fi
 
   if [[ -z "$job_id" ]]; then
-    msg="No job to run, and typed instructions need a queued job. Add one with jarvis-enqueue or the migration script."
+    msg="No job to run, and typed instructions need a queued job. Add one with jarvis-jobs add."
     continue
   fi
 
