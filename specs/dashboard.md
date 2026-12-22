@@ -148,7 +148,9 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   it does not change what a round records — see the improve proposal for
   storing a stderr tail in `state.json`), `/improvements` (the improve-loop
   proposal approval page — phase 2; pile banner with pending count / oldest
-  wait / last decision, per-card age, stale flag past 48 h), `/notes` and `/notes/{path...}`
+  wait / stale count (undecided past 48 h, linked) / last decision, per-card
+  age, stale flag past 48 h, and a `?stale=1` view narrowing the list to the
+  stale proposals via a filter chip), `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below),
   `/resources` (uix-7: the memory view — one card per machine (label plus
   a green/grey online dot), one bar row per bucket: the label with used /

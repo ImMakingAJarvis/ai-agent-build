@@ -231,6 +231,29 @@ func TestImprovementsPageRenders(t *testing.T) {
 	}
 }
 
+// ageProposal rewrites a proposal's created_at to make it look d old —
+// Store.Add stamps now, and the stale signal keys off created_at.
+func ageProposal(t *testing.T, st *improve.Store, p improve.Proposal, d time.Duration) {
+	t.Helper()
+	path := filepath.Join(st.Dir, p.ID+".json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["created_at"] = time.Now().Add(-d).UTC().Format(time.RFC3339)
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestImprovementsPileAge: the page shows how old the undecided pile is —
 // a banner with the pending count and the oldest wait, a per-card age that
 // goes stale past staleAge, and the last decision once anything is decided.
@@ -240,30 +263,8 @@ func TestImprovementsPileAge(t *testing.T) {
 	s, st := newImprovementsServer(t)
 	old := addProposal(t, st, "old proposal")
 	fresh := addProposal(t, st, "fresh proposal")
-
-	// Age them by rewriting created_at — Store.Add stamps now.
-	age := func(p improve.Proposal, d time.Duration) {
-		t.Helper()
-		path := filepath.Join(st.Dir, p.ID+".json")
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var m map[string]any
-		if err := json.Unmarshal(b, &m); err != nil {
-			t.Fatal(err)
-		}
-		m["created_at"] = time.Now().Add(-d).UTC().Format(time.RFC3339)
-		out, err := json.Marshal(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, out, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	age(old, 72*time.Hour)
-	age(fresh, time.Hour)
+	ageProposal(t, st, old, 72*time.Hour)
+	ageProposal(t, st, fresh, time.Hour)
 
 	get := func() string {
 		t.Helper()
@@ -282,6 +283,9 @@ func TestImprovementsPileAge(t *testing.T) {
 		"nothing decided yet",
 		"(3d waiting)",
 		"(1h waiting)",
+		// The banner names the stale count, not just the pending one —
+		// one of the two proposals is past 48h.
+		"1</strong> stale (&gt;48h)",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page missing %q", want)
@@ -310,5 +314,71 @@ func TestImprovementsPileAge(t *testing.T) {
 	}
 	if strings.Contains(body, "(1h waiting)") {
 		t.Error("a decided proposal should not carry a waiting age")
+	}
+}
+
+// TestImprovementsStaleFilter: ?stale=1 narrows the list to the undecided
+// proposals past staleAge, the filter chip carries the count, and the
+// banner's stale link is the view's entry point. The premise-stale case
+// (imp-20261212-50f30f reading urgent nine days after its loopd/voice
+// premises stopped being true) is what the count-and-view exist for: the
+// owner sees how much of the pile is aged and reviews it in one pass.
+func TestImprovementsStaleFilter(t *testing.T) {
+	s, st := newImprovementsServer(t)
+	old := addProposal(t, st, "aged proposal")
+	fresh := addProposal(t, st, "young proposal")
+	decided := addProposal(t, st, "decided proposal")
+	ageProposal(t, st, old, 72*time.Hour)
+	ageProposal(t, st, fresh, time.Hour)
+	if w := postDecide(t, s, decided.ID, false, ""); w.Code != http.StatusOK {
+		t.Fatalf("reject: %d", w.Code)
+	}
+	// A decided proposal is never stale even when old.
+	ageProposal(t, st, decided, 96*time.Hour)
+
+	get := func(query string) string {
+		w := httptest.NewRecorder()
+		s.improvements.handleImprovementsPage(s)(w, httptest.NewRequest("GET", "/improvements"+query, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("page %q: %d %s", query, w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+
+	// The chip names the count and the view is reachable from it.
+	all := get("")
+	if !strings.Contains(all, `href="/improvements?status=proposed&stale=1"`) {
+		t.Fatal("page lacks the stale view link")
+	}
+	if !strings.Contains(all, ">stale (1)</a>") {
+		t.Fatal("filter chip misses the stale count")
+	}
+
+	stale := get("?status=proposed&stale=1")
+	if !strings.Contains(stale, "aged proposal") {
+		t.Error("stale view drops the aged proposal")
+	}
+	if strings.Contains(stale, "young proposal") || strings.Contains(stale, "decided proposal") {
+		t.Error("stale view leaks a non-stale proposal")
+	}
+	if !strings.Contains(stale, `class="filters"` ) || !strings.Contains(stale, `stale (1)</a>`) {
+		t.Error("stale view lacks the filter row")
+	}
+	// The stale chip is the active one in this view.
+	if !strings.Contains(stale, `class="active">stale (1)`) {
+		t.Error("stale chip not active in the stale view")
+	}
+
+	// stale=1 without a status filter narrows the same way.
+	if body := get("?stale=1"); !strings.Contains(body, "aged proposal") || strings.Contains(body, "young proposal") {
+		t.Error("?stale=1 alone does not narrow to the stale pile")
+	}
+
+	// Any other value of the param is ignored, not an error.
+	if w := httptest.NewRecorder(); func() int {
+		s.improvements.handleImprovementsPage(s)(w, httptest.NewRequest("GET", "/improvements?stale=yes", nil))
+		return w.Code
+	}() != http.StatusOK {
+		t.Error("?stale=yes should be ignored, not rejected")
 	}
 }
