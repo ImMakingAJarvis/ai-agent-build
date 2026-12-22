@@ -1,11 +1,12 @@
 # loopd runtime config (LOOPD_CONFIG; mounted read-only into the loopd
 # container at /etc/jarvis/runtime.yaml). Keys: specs/loopd.md.
-# The brain engine runs PARALLEL=4 (compose `engine`, card mu-7): slot 1 is
-# the reserved chat slot (docs/runtime/chat.md, gate: docs/runtime/gate-chat.md),
-# slots 0, 2 and 3 take builds. Keep `slots`, `sched.slots` and the compose
-# PARALLEL equal. Strata's KV is per slot (full 256K each, not one pool), so
-# the shared-context budget is off (docs/engine-choice.md, "Strata parallelism").
-slots: [0, 1, 2, 3]
+# The brain engine runs PARALLEL=1 (compose `engine`): Strata answers one
+# request at a time on Mistral 5 Nano. Keep `slots`, `sched.slots` and the
+# compose PARALLEL equal. With one slot there is no reserved chat slot: chat
+# and builds share slot 0, and chat waits for the answer being written.
+# Leave chat_slot at 1: loopd ignores it with a single slot, but the build
+# slots are `slots` minus `chat_slot`, so 0 would leave no slot for jobs.
+slots: [0]
 chat_slot: 1
 # Claim gate (card loopd-doorbell-claim): loopd claims a task only on a
 # dispatch doorbell (dispatch.<pool>.any / dispatch.<pool>.<node>), a
@@ -17,7 +18,7 @@ loop_claim_poll: 30s
 # harness's 45m card-round bound (DefaultLoopdTimeout).
 loop_claim_starve_after: 15m
 sched:
-  slots: 4
+  slots: 1
   shared_context: false
 # Engine (cutover, 2026-12-10): the Strata brain listens on 8080 inside
 # the jarvis-engine container — the host's 11434 mapping is loopback-only

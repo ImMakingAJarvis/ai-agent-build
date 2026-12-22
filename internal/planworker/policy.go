@@ -16,12 +16,12 @@ type ExecutorPolicy struct {
 	CloudTags       []string
 }
 
-// DefaultExecutorPolicy is the policy when nothing overrides it: Qwen4 on
+// DefaultExecutorPolicy is the policy when nothing overrides it: Mistral 5 Nano on
 // Strata locally, Sonnet for tagged tasks. PLAN_DEFAULT_EXECUTOR,
 // PLAN_CLOUD_EXECUTOR and PLAN_CLOUD_TAGS (comma separated) override it.
 func DefaultExecutorPolicy() ExecutorPolicy {
 	p := ExecutorPolicy{
-		DefaultExecutor: "qwen4-35b-a3b",
+		DefaultExecutor: "mistral-5-nano",
 		CloudExecutor:   "claude-sonnet-5-5",
 		CloudTags:       []string{"needs-local-model", "benchmark", "timing", "self-test"},
 	}

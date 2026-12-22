@@ -118,54 +118,31 @@ models:
   # 95.2B total / 6.7B active MoE, native MXFP4, 1M context, text+image in.
   # Full research: docs/benchmarks/mistral-5-nano-24gb-eval.md.
   #
-  # NO quant of this model fits 24 GB of VRAM (the smallest published GGUF is
-  # 26.8 GB). It runs on this card the way Strata runs every split pack: hot
-  # experts in VRAM, the rest cached in system RAM — Compact is 35.5 GiB across
-  # both, minimum 10 GB VRAM + 32 GB RAM. So it needs a swap window (the brain
-  # holds 23.1 of 24.0 GB) or the brain replaced; that call is the owner's.
-  #
-  # BENCHED 2026-12-22 (jarvis-benchrun run #9, recipe nano-compact, in an
-  # owner-opened swap window; scripts/bench-nano-4090.sh nano). Measured on
-  # this 4090 at 128K and 256K, PARALLEL=1, vision off:
-  #   Compact plain    ~109-138 tok/s write, ~4.0-5.4k tok/s read
-  #   Compact + DMTP5  ~131-169 tok/s write   (the drafter helps here, unlike
-  #                                            Strata's own "net slower" note)
-  #   coding battery   5/5 exercises, 86/86 checks
-  # The Qwen brain on the same harness and window (run #11) scores the same
-  # 5/5, 86/86 at ~267-330 tok/s write — so on this box Nano ties the brain on
-  # the battery at roughly half the decode speed. The case for it is the
-  # intelligence-index gap in the eval doc, not this battery.
-  #
-  # The earlier blocker is gone: Strata 0.2.36+ carries the nemochonk arch
-  # (0.2.36 bundles engine 0.1.87, 0.2.37 bundles 0.1.88 — take 0.1.88, it
-  # fixes the [pp-pool] expert-slot bug on Ada). The packs are on the 2 TB
-  # drive at /mnt/data2t/mistral-5-nano, checksum-verified.
-  #
-  # Still enabled: false: the owner asked for the brain to move onto it
-  # (2026-12-22) and scripts/engine_cutover_mistral performs that swap, but
-  # the entry flips only once the swapped brain is confirmed serving. vram/ram
-  # are the Compact-pack split, not a measured residency.
+  # The live brain since 2026-12-22 (specs/engine.md): the Compact pack
+  # (35.5 GiB) on Strata, hot experts in VRAM and the rest in system RAM.
+  # Benched the same day (jarvis-benchrun #9): coding battery 86/86, ~126-176
+  # tok/s write with the drafter, ~109-142 without. One request at a time.
+  # Strata reports it as "nemochonk-compact", hence served_name.
   - id: mistral-5-nano
-    display_name: Mistral 5 Nano (MoE 95B-A7B)
+    display_name: Mistral 5 Nano (MoE 95B-A7B, Strata)
     location: local
     engine: openai-compatible
-    # Its own Strata container, never the brain's port — two engines cannot
-    # share the 4090. Free port: 11435 is the iGPU helper, 11436 FreeToken.
-    endpoint: http://localhost:11437/v1
+    endpoint: http://localhost:11434/v1
+    served_name: nemochonk-compact
     roles: [executor, planner]
-    context_tokens: 524288   # 512K verified on 12-24 GB cards; the model's full 1M needs more VRAM
+    context_tokens: 262144
     vram_gb: 22
     ram_gb: 24
     thinking: ""   # effort is a per-request low/high/max knob, not a token budget
     cost_per_mtok: 0
-    enabled: false
+    enabled: true
     home_location: gpu
     fallback_location: cpu
     capabilities: [chat]
     arch: moe
     tool_protocol: openai
-    start: ""   # second Strata container in the swap window; not a compose command yet
-    stop: ""
+    start: "docker compose up -d engine"
+    stop: "docker compose stop engine"
 
   # Qwen 4 35B-A3B MoE (35B total / 3B active) — the quant-bench + brain
   # decision rollout (docs/benchmarks/qwen4-35b-a3b-plan.md, Plane QW4).
@@ -176,7 +153,8 @@ models:
   # Hidden until the bench (QW4-3/4) picks a quant and QW4-5 records the
   # decision; vram/ram mirror the sibling MoE placeholders.
   - id: qwen4-35b-a3b
-    # Live brain since the 2026-12-08 Strata cutover (specs/engine.md):
+    # The brain from 2026-12-08 to 2026-12-22, now the rollback (disabled:
+    # the brain port serves mistral-5-nano). specs/engine.md:
     # Unsloth UD-IQ4_XS, 256K context, served by Strata on the brain port
     # (OpenAI-compatible, Bearer key — clients read ENGINE_AUTH_FILE).
     # Executor and planner (2026-12-13, Nathan: the default planning
@@ -194,15 +172,15 @@ models:
     ram_gb: 0
     thinking: ""
     cost_per_mtok: 0
-    enabled: true
+    enabled: false
     home_location: gpu
     fallback_location: cpu
     capabilities: [chat]
     arch: moe
     kv_type: q4_0
     tool_protocol: openai
-    start: "docker compose up -d engine"
-    stop: "docker compose stop engine"
+    start: ""
+    stop: ""
 
   # Small local vision models behind the image.describe capability
   # (EVB-21). They are capability resources, not conversational models:
@@ -412,7 +390,7 @@ models:
 
   # Claude Haiku and Opus. Plane assignees haiku-bot and opus-bot map to
   # these ids (internal/planeassign). Same Anthropic key as Sonnet and
-  # Fable. Finished tasks are assigned to jarvis-bot2 (qwen4-35b-a3b), not
+  # Fable. Finished tasks are assigned to jarvis-bot2 (mistral-5-nano), not
   # to these users. Haiku is also a cloud executor (Nathan, 2026-12-12):
   # the cheapest one, for small, fully spelled-out cards labelled
   # model:claude-haiku-5-5. Opus stays planner-only.

@@ -37,6 +37,7 @@ type Model struct {
 	Engine           string   `yaml:"engine"`
 	Endpoint         string   `yaml:"endpoint"`
 	Roles            []string `yaml:"roles"`
+	ServedName       string   `yaml:"served_name,omitempty"` // the name the engine reports in /v1/models when it is not the id or the id plus a suffix
 	ContextTokens    int      `yaml:"context_tokens"`
 	VRAMGB           float64  `yaml:"vram_gb"`
 	RAMGB            float64  `yaml:"ram_gb"`

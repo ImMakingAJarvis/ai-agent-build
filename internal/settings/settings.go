@@ -184,7 +184,7 @@ var Efforts = []string{"off", "low", "medium", "high"}
 
 // Default returns the defaults every fresh install starts from.
 //
-// The planner and the executor are both the local brain, qwen4-35b-a3b on
+// The planner and the executor are both the local brain, mistral-5-nano on
 // Strata (Nathan, 2026-12-13: the default planning worker is local — cloud
 // models are opt-in). Planning ran on claude-opus-5-5 from PR #400
 // (2026-12-12) until then; the brain's registry entry carries the planner
@@ -193,15 +193,15 @@ var Efforts = []string{"off", "low", "medium", "high"}
 // (internal/planworker, residentEngine).
 func Default() Settings {
 	return Settings{
-		DefaultPlanner:  "qwen4-35b-a3b",
-		DefaultExecutor: "qwen4-35b-a3b",
+		DefaultPlanner:  "mistral-5-nano",
+		DefaultExecutor: "mistral-5-nano",
 		CloudExecutor:   "claude-sonnet-5-5",
 		CloudTags:       []string{"benchmark", "self-test", "timing"},
 		PlannerEffort:   "high",
 
 		// The error fixer's STARTING rung (internal/errq Ladder: local →
 		// haiku → sonnet → opus). Local first, for free (2026-12-13).
-		ErrorFixer:        "qwen4-35b-a3b",
+		ErrorFixer:        "mistral-5-nano",
 		ErrorWaitMinutes:  120,
 		ErrorQueueEnabled: true,
 

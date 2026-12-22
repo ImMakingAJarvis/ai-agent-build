@@ -1,0 +1,19 @@
+# The Qwen4 brain, layered over docker-compose.yml by
+# `scripts/engine_cutover_mistral --restore` (specs/engine.md). Compose still
+# owns the container, so a reboot works; but a reboot, or any plain
+# `docker compose up -d`, goes back to what docker-compose.yml says. To stay on
+# Qwen4, also revert the PR that switched the brain.
+services:
+  engine:
+    image: ghcr.io/niko1221/strata:0.2.29-cuda13
+    environment:
+      FAMILY: qwen4-35b-a3b
+      MODEL: UD-IQ4_XS
+      MODEL_PATH: !reset null
+      CONTEXT: 256k
+      PARALLEL: "4"
+      KV: q4_0
+      DRAFTING: mtp
+      VISION: gpu
+    volumes:
+      - /mnt/ssd1t/strata-brain:/data

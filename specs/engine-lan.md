@@ -76,7 +76,7 @@ Compose `engine-lan` env:
   bind-mounted read-only). Missing file is non-fatal: `/v1/*` then
   answers the engine's own 401.
 - `GATEWAY_VERSION` — string reported by `/api/version`
-  (default `strata-0.2.29`).
+  (default `strata-0.2.37`).
 - `MODEL_FAMILY`, `MODEL_QUANT`, `MODEL_PARAM_SIZE` — cosmetic
   `details` in `/api/tags` and `/api/show`.
 
@@ -101,7 +101,7 @@ From the host, on the LAN address the owner's clients use:
     curl -s http://111.1.2.27:11440/api/tags
     curl -s http://111.1.2.27:11440/v1/models        # keyless: gateway injects
     curl -s http://111.1.2.27:11440/api/chat -H 'Content-Type: application/json' \
-      -d '{"model":"qwen4","messages":[{"role":"user","content":"say ok"}],"stream":false,"options":{"num_predict":8}}'
+      -d '{"model":"nemochonk-compact","messages":[{"role":"user","content":"say ok"}],"stream":false,"options":{"num_predict":8}}'
 
 Also from inside the container (the image is distroless-slim, no curl —
 use bash's /dev/tcp): `docker exec jarvis-engine-lan bash -c 'exec 3<>/dev/tcp/127.0.0.1/11440 && echo -e "GET /health HTTP/1.0\r\n\r" >&3 && head -1 <&3'`.

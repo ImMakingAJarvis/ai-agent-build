@@ -72,22 +72,19 @@ services:
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
 
   # ---------------- the brain ----------------
-  # Strata engine (GGUF-native, MoE-only) serving Qwen4-35B-A3B UD-IQ4_XS
-  # with the MTP draft layer (DRAFTING=mtp) — the MoE brain decision of
-  # 2026-12-08 (job chat-1796789476-a410; see docs/engine-choice.md).
-  # The model is downloaded once from Hugging Face into /mnt/ssd1t/strata-brain
-  # (bind-mounted at /data; ~50 GB with prepared packs) and stays there across
-  # restarts — the SSD keeps / off the edge (the 4090 box runs at ~95% of /).
+  # Strata serving Mistral 5 Nano (NemoChonk-Nano-95B-A7B, Compact pack) with
+  # the DMTP5 drafter: the brain since 2026-12-22 (specs/engine.md, "The
+  # Mistral 5 Nano cutover"). The packs are already on the 2 TB drive and
+  # mounted read-only; the engine's own state is in /mnt/ssd1t/strata-nano.
   # Non-MOE engines stay on llama.cpp: engine-voice (11436) and engine-igpu (11435).
   # The Bearer API key lives OUTSIDE the repo at
   # /var/lib/jarvis/engine/strata-api-key (0600), bind-mounted read-only;
   # every client that talks to :11434 sends it (agent-local, health_check,
-  # voice_service, ...). /health and /metrics are keyless.
-  # Rollback: git revert this block + `docker compose up -d engine` — the
-  # old llama.cpp 27B weights are still at
-  # /opt/jarvis-engine/models/jarvis-brain.gguf (engine-voice uses them).
+  # voice_service, ...). /health is keyless.
+  # Back to Qwen4: `scripts/engine_cutover_mistral --restore`, which layers
+  # docker-compose.qwen4.yml on this file; then revert the switch PR.
   engine:
-    image: ghcr.io/niko1221/strata:0.2.29-cuda13
+    image: ghcr.io/niko1221/strata:0.2.37-cuda13
     container_name: jarvis-engine
     restart: unless-stopped
     runtime: nvidia
@@ -95,13 +92,13 @@ services:
     # device is requested — this env var selects all GPUs.
     environment:
       NVIDIA_VISIBLE_DEVICES: "all"
-      FAMILY: qwen4-35b-a3b
-      MODEL: UD-IQ4_XS
-      CONTEXT: 256k
-      PARALLEL: "4"   # mu-7: 4 slots, measured 2026-12-13 — docs/engine-choice.md "Strata parallelism"
-      KV: q4_0
+      FAMILY: nemochonk
+      MODEL: Compact
+      MODEL_PATH: /data-nano
+      CONTEXT: "262144"
+      PARALLEL: "1"   # Strata answers one request at a time on this model
       DRAFTING: mtp
-      VISION: gpu   # BOX-13: picture reader (mmproj-BF16) on the 4090; ~free in VRAM, see specs/engine.md
+      VISION: "off"   # as benchmarked; Discord pictures go through the vision worker
       TUNE: skip
       PORT: "8080"
       API_KEY_FILE: /opt/strata-key/strata-api-key
@@ -109,17 +106,13 @@ services:
     ports:
       - "127.0.0.1:11434:8080"
     volumes:
-      - /mnt/ssd1t/strata-brain:/data
+      - /mnt/ssd1t/strata-nano:/data
+      - /mnt/data2t/mistral-5-nano:/data-nano:ro
       - /var/lib/jarvis/engine:/opt/strata-key:ro
-    # The entrypoint runs `strata launch --no-tui --access lan --port 8080
-    # --data-dir /data/Strata-data` with the env above mapped to flags
-    # (FAMILY/MODEL/CONTEXT/KV/DRAFTING/TUNE/PARALLEL). PARALLEL=4 slots, each
-    # with the full 256K context (per-slot KV, not a shared pool); keep
-    # config/runtime.yaml `slots`/`sched.slots` equal to it.
-    # /metrics stays keyless, so the prometheus "llama_engine" scrape of
-    # jarvis-engine:8080 (the internal port; 11434 is only the host-side
-    # loopback mapping above) keeps working — metric names are strata:*,
-    # not llamacpp:* (token-ledger folds whatever it finds).
+    # The entrypoint maps the env above to `strata launch` flags. Keep
+    # config/runtime.yaml `slots`/`sched.slots` equal to PARALLEL.
+    # Prometheus' "llama_engine" job scrapes jarvis-engine:8080 (the internal
+    # port; 11434 is only the host-side loopback mapping above).
 
   # ---------------- engine-lan (LAN gateway, port 11440) --------------------
   # Opens the brain to the LAN so off-box clients (e.g. Hermes on the Mac)
@@ -143,10 +136,10 @@ services:
       LISTEN_ADDR: ":11440"
       ENGINE_URL: "http://jarvis-engine:8080"
       API_KEY_FILE: "/opt/strata-key/strata-api-key"
-      GATEWAY_VERSION: "strata-0.2.29"
-      MODEL_FAMILY: "qwen4"
-      MODEL_QUANT: "IQ4_XS"
-      MODEL_PARAM_SIZE: "35B-A3B"
+      GATEWAY_VERSION: "strata-0.2.37"
+      MODEL_FAMILY: "nemochonk"
+      MODEL_QUANT: "Compact"
+      MODEL_PARAM_SIZE: "95B-A7B"
     ports:
       - "11440:11440"
     volumes:

@@ -8,9 +8,6 @@ TASKS.md:users
 # added 2026-12-15: `users` hits that landed after the 2026-12-14 pass —
 # added 2026-12-15 (merge sweep): fact-literal hits in files the
 # allowlist entries, not `assumes` — no code consumes the fact at runtime.
-cmd/jarvis-impact/main_test.go:brain.model
-cmd/jarvis-impact/main_test.go:executor.local
-cmd/jarvis-impact/main_test.go:planner.default
 cmd/jarvis-improve/main.go:users
 cmd/jarvis-jobs/main.go:users
 cmd/jarvis-users/main.go:users
@@ -24,32 +21,14 @@ config/review.yaml:retired:qwen3.8-27b
 docker-compose.yml:brain.model
 docker-compose.yml:executor.local
 docker-compose.yml:planner.default
-docs/agent-claude.md:brain.model
-docs/agent-claude.md:executor.local
-docs/agent-claude.md:planner.default
 docs/agent-claude.md:users
 docs/agent-loop.md:users
-docs/benchmarks/qwen4-35b-a3b-plan.md:brain.model
-docs/benchmarks/qwen4-35b-a3b-plan.md:executor.local
-docs/benchmarks/qwen4-35b-a3b-plan.md:planner.default
 docs/brain-swap.md:brain.model
 docs/brain-swap.md:executor.local
 docs/brain-swap.md:planner.default
 docs/chromecast-audio.md:users
-docs/context-window.md:brain.model
-docs/context-window.md:executor.local
-docs/context-window.md:planner.default
-docs/engine-choice.md:brain.model
-docs/engine-choice.md:executor.local
 docs/jobs-mcp.md:users
-docs/engine-choice.md:planner.default
 docs/jobs/j1-jobs-database.md:users
-docs/local-brain.md:brain.model
-docs/local-brain.md:executor.local
-docs/local-brain.md:planner.default
-docs/modal-smarter-ai.md:brain.model
-docs/modal-smarter-ai.md:executor.local
-docs/modal-smarter-ai.md:planner.default
 docs/multi-user.md:users
 docs/oss/scrub-report.md:users
 docs/phase4-voice-ha-log-capture.md:users
@@ -65,9 +44,6 @@ docs/wakeword-pulse-then-stop-diagnosis.md:users
 internal/agentjob/approval_test.go:users
 internal/agentjob/loopfields_test.go:retired:qwen3.8-27b
 internal/agentjob/modelsuspend_test.go:retired:qwen3.8-27b
-internal/agentjob/driver_test.go:brain.model
-internal/agentjob/driver_test.go:executor.local
-internal/agentjob/driver_test.go:planner.default
 internal/agentjob/owner_test.go:users
 internal/agentjob/store.go:users
 internal/bridge/bridge.go:executor.local_email
@@ -82,9 +58,6 @@ internal/dashboard/auth_test.go:users
 internal/dashboard/channels.go:users
 internal/dashboard/channels_test.go:users
 internal/dashboard/dashboard.go:users
-internal/dashboard/enginelogs_test.go:brain.model
-internal/dashboard/enginelogs_test.go:executor.local
-internal/dashboard/enginelogs_test.go:planner.default
 internal/dashboard/improvements.go:users
 internal/dashboard/improvements_test.go:users
 internal/dashboard/kanban.go:users
@@ -111,9 +84,6 @@ internal/jobops/jobops_test.go:users
 internal/jobops/rules.go:users
 internal/kanban/model.go:users
 internal/kanban/store_test.go:users
-internal/models/slot_test.go:brain.model
-internal/models/slot_test.go:executor.local
-internal/models/slot_test.go:planner.default
 internal/placement/placement.go:retired:qwen3.8-27b
 internal/placement/placement_test.go:retired:qwen3.8-27b
 internal/planeassign/planeassign.go:brain.model
@@ -169,9 +139,6 @@ internal/settings/settings_test.go:executor.local
 internal/settings/settings_test.go:planner.default
 internal/streamwatcher/streamwatcher.go:users
 internal/streamwatcher/streamwatcher_test.go:users
-internal/tokenledger/tokenledger_test.go:brain.model
-internal/tokenledger/tokenledger_test.go:executor.local
-internal/tokenledger/tokenledger_test.go:planner.default
 internal/users/users.go:users
 internal/users/users_test.go:users
 # jobs-db/jobops/plugin cards landed - test fixtures and comments that
@@ -180,27 +147,17 @@ internal/users/users_test.go:users
 # owner, test fixtures using the id as a sample user, the postgres LOGIN
 # prose about default-owner behaviour. Per specs/facts.md these are
 # role named for the owner (live DB; bash cannot call facts.Get), and spec
-runtime/web/models_test.go:brain.model
-runtime/web/models_test.go:executor.local
-runtime/web/models_test.go:planner.default
 scripts/e2e-event-flow.sh:users
 scripts/install_agent_run.sh:users
 scripts/install_dashboard.sh:users
 scripts/install_resourced.sh:users
 scripts/install_watchdog.sh:users
-scripts/jarvis-helper-context.md:brain.model
-scripts/jarvis-helper-context.md:executor.local
-scripts/jarvis-helper-context.md:planner.default
 scripts/jarvis-helper-context.md:users
-scripts/moe-128k-point.sh:brain.model
-scripts/moe-128k-point.sh:executor.local
-scripts/moe-128k-point.sh:planner.default
 scripts/plane-setup.sh:executor.local_email
 scripts/plane-setup.sh:planner.default_email
 scripts/plane-setup.sh:users
 scripts/skip_stale_setup_jobs.sh:users
 # shrink only — fc-5 empties this
-specs/dashboard.md:brain.model
 specs/dashboard.md:users
 specs/engine.md:executor.local
 specs/home-assistant.md:users
@@ -213,9 +170,19 @@ specs/resourced.md:users
 
 # added by the 2026-12-21 backlog merge: benchmark write-ups, one runbook
 # and a test fixture that spell shared values; no runtime consumer.
-docs/benchmarks/cascade-3-30b-plan.md:brain.model
-docs/benchmarks/cascade-3-30b-plan.md:executor.local
-docs/benchmarks/cascade-3-30b-plan.md:planner.default
 ha/stale-entities.md:users
 scripts/stack_status_queue_test.sh:users
 internal/jobdb/schema_test.go:users
+# added 2026-12-22: files that name the model that became the brain
+bench/coding/README.md:brain.model
+bench/coding/README.md:executor.local
+bench/coding/README.md:planner.default
+docs/benchmarks/mistral-5-nano-24gb-eval.md:brain.model
+docs/benchmarks/mistral-5-nano-24gb-eval.md:executor.local
+docs/benchmarks/mistral-5-nano-24gb-eval.md:planner.default
+internal/reviewplane/keys_test.go:brain.model
+internal/reviewplane/keys_test.go:executor.local
+internal/reviewplane/keys_test.go:planner.default
+scripts/bench-nano-4090.sh:brain.model
+scripts/bench-nano-4090.sh:executor.local
+scripts/bench-nano-4090.sh:planner.default

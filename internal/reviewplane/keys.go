@@ -25,6 +25,7 @@ var keyNames = map[string]string{
 	"haiku":             "plane-haiku-bot",
 	"qwen3.8-27b":       "plane-jarvis-big-brain",
 	"qwen4-35b-a3b":     "plane-jarvis-big-brain",
+	"mistral-5-nano":    "plane-jarvis-big-brain",
 }
 
 // KeyName returns the secret name that holds the Plane API key for modelID,

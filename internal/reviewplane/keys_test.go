@@ -29,6 +29,7 @@ func TestKeys(t *testing.T) {
 			{model: "claude-fable-5-1", want: "plane-fable-bot"},
 			{model: "haiku", want: "plane-haiku-bot"},
 			{model: "qwen3.8-27b", want: "plane-jarvis-big-brain"},
+			{model: "mistral-5-nano", want: "plane-jarvis-big-brain"},
 		}
 		for _, row := range rows {
 			if got := KeyName(row.model); got != row.want {

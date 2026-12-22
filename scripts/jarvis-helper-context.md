@@ -26,7 +26,7 @@ Be brief: the direct answer, then the command(s) if any. Max ~10 lines.
 
 | service | port(s) | what it is |
 |---|---|---|
-| engine | 11434 (127.0.0.1) | the brain: Strata serving qwen4-35b-a3b (UD-IQ4_XS, MTP drafting) since the 2026-12-08 swap; `/v1/*` needs a Bearer key (see Key paths), `/health`+`/metrics` are keyless. Before the swap it was llama.cpp serving jarvis-brain (qwen3.8 27B GGUF, no key) |
+| engine | 11434 (127.0.0.1) | the brain: Strata serving Mistral 5 Nano (nemochonk Compact, one request at a time) since the 2026-12-22 swap; `/v1/*` needs a Bearer key (see Key paths), `/health` is keyless. Before the swap it was Qwen4-35B-A3B; `scripts/engine_cutover_mistral --restore` puts that back |
 | engine-lan | 11440 | LAN gateway for the brain: proxies `/v1/*` to engine and injects the Bearer key server-side (it is the auth boundary) — off-box clients use `http://111.1.2.27:11440` with no key of their own |
 | engine-igpu | 11435 (127.0.0.1) | you: Vulkan llama.cpp serving jarvis-igpu (Qwen3.5-4B GGUF) on the Ryzen iGPU — always on, never stopped by photo swap windows |
 | art | 8120 | photo generation (Z-Image-Turbo 6B + FLUX.2 [klein] 4B reference model) + gallery site — runs only in a brain swap window; outside one the container is stopped and the gallery is unreachable |
@@ -123,6 +123,6 @@ path — prefer `docker compose` for the running stack.
 
 ## Model endpoints (OpenAI-compatible)
 
-- Brain: `http://127.0.0.1:11434/v1/chat/completions` — Strata (2026-12-08): send `Authorization: Bearer $(cat /var/lib/jarvis/engine/strata-api-key)`; the model id comes from `/v1/models` (qwen4 family). Pre-swap llama.cpp: no key, model `jarvis-brain`
+- Brain: `http://127.0.0.1:11434/v1/chat/completions` — Strata: send `Authorization: Bearer $(cat /var/lib/jarvis/engine/strata-api-key)`; the model id comes from `/v1/models` (`nemochonk-compact`)
 - Brain over LAN: `http://111.1.2.27:11440/v1/chat/completions` (engine-lan; it injects the Bearer key server-side — clients send no key)
 - Helper: `http://127.0.0.1:11435/v1/chat/completions`, model `jarvis-igpu`

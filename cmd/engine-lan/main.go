@@ -26,7 +26,7 @@
 //	API_KEY_FILE    file holding the engine's Bearer key. Default
 //	                "/opt/strata-key/strata-api-key".
 //	GATEWAY_VERSION version string reported by /api/version. Default
-//	                "strata-0.2.29".
+//	                "strata-0.2.37".
 //	MODEL_FAMILY / MODEL_QUANT / MODEL_PARAM_SIZE
 //	                cosmetic details for /api/tags and /api/show.
 package main
@@ -99,7 +99,7 @@ func main() {
 		upstream: up,
 		client:   &http.Client{}, // no overall timeout: generations are long
 		apiKey:   apiKey,
-		version:  envOr("GATEWAY_VERSION", "strata-0.2.29"),
+		version:  envOr("GATEWAY_VERSION", "strata-0.2.37"),
 		family:   os.Getenv("MODEL_FAMILY"),
 		quant:    os.Getenv("MODEL_QUANT"),
 		params:   os.Getenv("MODEL_PARAM_SIZE"),

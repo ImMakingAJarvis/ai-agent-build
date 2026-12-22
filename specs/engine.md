@@ -1,7 +1,7 @@
 ---
 id: engine
-name: Brain engine (Strata, Qwen4-35B-A3B)
-summary: The local brain — Strata serving Qwen4-35B-A3B (UD-IQ4_XS, MTP drafting) on the 4090; every local round, chat and voice reply runs on it.
+name: Brain engine (Strata, Mistral 5 Nano)
+summary: The local brain — Strata serving Mistral 5 Nano (NemoChonk-Nano-95B-A7B, Compact pack, DMTP5 drafting) on the 4090; every local round, chat and voice reply runs on it.
 group: brain
 kind: container
 status: active
@@ -16,14 +16,16 @@ depends_on: []
 
 ## Purpose
 
-The brain: Strata (`ghcr.io/niko1221/strata:0.2.29-cuda13`) serving
-Qwen4-35B-A3B — a 35B MoE with ~3B active parameters — as the Unsloth
-UD-IQ4_XS GGUF, 256K context, q4_0 KV cache, MTP (multi-token-prediction)
-drafting, vision on the GPU (the brain reads images). It is the model behind `agent-run` local rounds
-(Claude Code talks to it through `ANTHROPIC_BASE_URL` + Bearer key), the
-Discord bot and voice.
+The brain: Strata (`ghcr.io/niko1221/strata:0.2.37-cuda13`) serving
+Mistral 5 Nano — NemoChonk-Nano-95B-A7B, a 95B MoE with ~7B active
+parameters — as the Compact pack: hot experts in VRAM, the rest in system
+RAM. 256K context, one request at a time, pictures off. It is the model
+behind `agent-run` local rounds (Claude Code talks to it through
+`ANTHROPIC_BASE_URL` + Bearer key), the Discord bot and voice. It replaced
+Qwen4-35B-A3B on 2026-12-22 ("The Mistral 5 Nano cutover" below); Qwen4 is
+the rollback.
 
-Swapped in from the llama.cpp Qwen3.8-27B dense brain on 2026-12-08
+Qwen4 had been swapped in from the llama.cpp Qwen3.8-27B dense brain on 2026-12-08
 (job `chat-1796789476-a410`): the MoE is far faster per active
 parameter, and Strata's MoE-only engine (which rejected the dense `qwen35`
 GGUF — `docs/engine-choice.md`, "Strata evaluation") runs it natively
@@ -47,8 +49,8 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
 - No `/api/ps` either (verified live 2026-12-13: 404), and nothing loads
   or unloads a model from a client — the one model is loaded when the
   container starts. `/v1/models` is the only "what is loaded" probe, and
-  it reports the served name `qwen4-35b-a3b-ud-iq4_xs` (family + quant),
-  not the registry id `qwen4-35b-a3b`.
+  it reports the served name `nemochonk-compact`, not the registry id
+  `mistral-5-nano`; the registry entry's `served_name` ties the two together.
 - It is also the default **planner** since 2026-12-13 (Nathan; the
   registry entry carries the `planner` role, `internal/settings.Default`).
   Plan jobs therefore run here **resident**: `internal/planworker`
@@ -58,12 +60,18 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
 
 ## Configuration
 
-- Engine settings are the container env (compose `engine` block or the
-  `docker run` in `scripts/engine_cutover`): `FAMILY=qwen4-35b-a3b`,
-  `MODEL=UD-IQ4_XS` (the launcher matches build names case-insensitively
-  and normalizes to the catalog spelling), `CONTEXT=256k`, `KV=q4_0`,
-  `DRAFTING=mtp`, `VISION=gpu`, `TUNE=skip`, `PARALLEL=4` (mu-7: 4 slots, each with the full 256K — KV is per slot; 0.62 GiB VRAM + 1.41 GiB pinned RAM per slot; `docs/engine-choice.md` "Strata parallelism"; `config/runtime.yaml` `slots`/`sched.slots` must match), `PORT=8080`,
-  `API_KEY_FILE=/opt/strata-key/strata-api-key`.
+- Engine settings are the container env in the compose `engine` block:
+  `FAMILY=nemochonk`, `MODEL=Compact`, `MODEL_PATH=/data-nano`,
+  `CONTEXT=262144`, `PARALLEL=1`, `DRAFTING=mtp`, `VISION=off`,
+  `TUNE=skip`, `PORT=8080`, `API_KEY_FILE=/opt/strata-key/strata-api-key`.
+- **One slot.** Strata answers one request at a time on this model, whatever
+  `PARALLEL` says; others wait their turn. `config/runtime.yaml` `slots` /
+  `sched.slots` must match: `[0]` and 1, so one local round runs at a time and
+  chat waits for the answer being written. `chat_slot` stays 1 there, because
+  the build slots are `slots` minus `chat_slot`.
+- **Drafting** applies to greedy requests only. A request that names no
+  temperature gets the model card's 1.0 and is not drafted: the first agent
+  round (2026-12-22) had 0 drafted tokens and wrote ~101 tok/s.
 - API key: host file `/var/lib/jarvis/engine/strata-api-key` (0600),
   bind-mounted read-only at `/opt/strata-key` into the engine and voice
   containers. No endpoint returns it; `/health` needs no key, `/metrics`
@@ -76,13 +84,12 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
 
 ## Data
 
-- Model + prepared packs + presets: `/mnt/ssd1t/strata-brain`
-  (bind-mounted at `/data`; ~120 GB measured 2026-12-14: the model
-  shards 31 GB — UD-IQ4_XS trunk ~19.9 GB, Q4_K_XL shard ~11.5 GB —
-  plus `Strata-data/` ~89 GB of prepared pack, dense weights,
-  tokenizer, expert profile and run state).
+- Model: `/mnt/data2t/mistral-5-nano` (Compact, DMTP5, Vision and tokenizer),
+  read-only at `/data-nano`. Engine state: `/mnt/ssd1t/strata-nano` at `/data`.
+- The Qwen4 rollback's model and packs: `/mnt/ssd1t/strata-brain` (~120 GB).
+  Keep it while Qwen4 is the rollback.
 - API key: `/var/lib/jarvis/engine/strata-api-key`.
-- VRAM: holds ~17–20 GB of the 4090's 24.5 GB at idle — photo
+- VRAM: holds ~23.4 GiB of the 4090's 24 GiB, plus ~31 GiB of pinned RAM — photo
   generation still runs in the brain's swap window (the resourced
   window controller is unchanged).
 - Rollback assets (llama.cpp era), inspected intact 2026-12-14:
@@ -116,14 +123,16 @@ stops the old container, starts Strata (`docker run`, container name
 back to the old llama.cpp spec on any failure. Log:
 `/var/lib/jarvis/engine-cutover.log`.
 
-Since mu-7 (2026-12-13) the live container is compose-managed (recreated with `PARALLEL=4`); before that it was a **standalone container, not compose-managed**
-(on purpose — the swap must not depend on the PR being merged). Once the
-swap PR is merged, formalize it between rounds with
-`docker rm -f jarvis-engine && docker compose up -d engine` (same image
-and env). Rollback by hand: `docker rm -f jarvis-engine` and start the
-old spec (the cutover's `start_old_engine` is the reference).
+**Compose must own the container.** `jarvis-stack` stops the stack at
+shutdown and runs `docker compose up -d` at boot. A `jarvis-engine` made by a
+plain `docker run` (as `scripts/engine_cutover` does, and as the first Mistral
+swap did) holds the name, so that `up` fails and the stopped services stay
+down. Hand such a container to compose with
+`scripts/engine_cutover_mistral --adopt`.
 
-The sibling watcher `scripts/engine_ctx_bump [JOB_ID] [NEW_CONTEXT]`
+The watcher `scripts/engine_ctx_bump [JOB_ID] [NEW_CONTEXT]` works on the
+Qwen4 brain only and refuses any other (for Mistral, change `CONTEXT` in
+compose). It
 (changes only the brain's `CONTEXT` env — default target 256k — removing
 and re-creating the container; ~15 s of downtime while Strata loads) runs
 the same gates as the cutover — the launching round over, the brain idle,
@@ -150,6 +159,16 @@ component and free RAM, and rolls back to the Qwen spec on any failure. Log:
 
     scripts/engine_cutover_mistral --check <JOB_ID>   # preflight only, changes nothing
     setsid nohup scripts/engine_cutover_mistral <JOB_ID> &
+    scripts/engine_cutover_mistral --adopt            # compose takes over a docker-run Mistral brain
+    scripts/engine_cutover_mistral --restore          # back to Qwen4, now
+
+All of them start the brain with compose from the deploy tree:
+`docker-compose.yml` is Mistral, and `docker-compose.qwen4.yml` layered over it
+is Qwen4. `--adopt` waits until the brain is idle, re-creates the container
+(about a minute of downtime) and verifies it; it is a no-op when compose
+already owns it. After `--restore`, a reboot or a plain `docker compose up -d`
+brings Mistral back, so revert the switch PR to stay on Qwen4. Test:
+`scripts/engine_cutover_mistral_test.sh`.
 
 Facts it depends on, all measured or read off the image on 2026-12-22:
 
@@ -173,10 +192,7 @@ Facts it depends on, all measured or read off the image on 2026-12-22:
   brain ~267-330 tok/s and the same 5/5, 86/86. Research and the full tables:
   `docs/benchmarks/mistral-5-nano-24gb-eval.md`.
 
-The swap is a `docker run`, so **`docker compose up -d engine` would revert
-the brain to the Qwen spec** until `docker-compose.yml` is updated to match —
-do that, and flip `mistral-5-nano` to `enabled: true` with the brain's
-endpoint, only after the swapped brain is confirmed serving.
+The swap ran on 2026-12-22 at 13:22 PST.
 
 ## Verify live
 
@@ -189,8 +205,11 @@ endpoint, only after the swapped brain is confirmed serving.
              "messages":[{"role":"user","content":"Reply with exactly: OK"}]}' \
         127.0.0.1:11434/v1/messages
 
-`/health` also reports `"images": true` when the mmproj vision projector is
-loaded (BOX-13). Full vision smoke: POST a small PNG to
+`docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' jarvis-engine`
+prints `engine` when compose owns the container.
+
+`/health` reports `"images": false` with `VISION=off`. With the picture reader
+on (the Qwen4 brain, BOX-13), a full vision smoke: POST a small PNG to
 `127.0.0.1:11434/v1/chat/completions` with an `image_url` data URI and a
 "describe this" prompt — it should answer with what is in the picture
 (verified 2026-12-13: a 900×300 sentence-card PNG answered correctly).
