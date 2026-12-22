@@ -36,12 +36,12 @@ After a failed-then-failed deploy:
 - **Half-built images**: a `jarvis/<svc>:local` tag can point at an
   image that never ran (kshadow's 16:03 build). Harmless;
   `jarvis-image-freshness -stale-only` reports it NO-CONTAINER.
-- **Orphan containers**: services retired from compose (the Kafka
-  retire, `e10e4ed`) leave exited containers behind
-  (`jarvis-kshadow`, `jarvis-kafka`, `jarvis-kafka-exporter`,
-  `jarvis-kafka-init`). `jarvis-kshadow` references image
-  `sha256:291da8ee…`, which **no longer exists in docker** — it can
-  never start again. Pure garbage.
+- **Orphan containers**: services retired from compose (the 2026-12-15
+  retire, `e10e4ed`, left four of them) leave exited containers behind.
+  One of them referenced image `sha256:291da8ee…`, which **no longer
+  exists in docker** — it can never start again. Pure garbage: compose
+  never removes a container, so retirement does not clean up after
+  itself.
 - **Failed transient units accumulate**: the launcher
   (`scripts/jarvis-repo-refresh`) uses `systemd-run` without
   `--collect`, so every failed run stays in `systemctl --failed`
@@ -95,9 +95,11 @@ Only rebuild the old image by hand if the service must stay up *now*:
         build <svc>            # tags jarvis/<svc>:local — check the tag first!
     # then (b)'s up --force-recreate, and remove the worktree when done
 
-**(d) Orphan containers from retired services** (exited, not in compose):
+**(d) Orphan containers from retired services** (exited, not in compose —
+list them first, remove one name at a time):
 
-    docker rm jarvis-kshadow jarvis-kafka jarvis-kafka-exporter jarvis-kafka-init
+    docker ps -a --filter status=exited --format '{{.Names}}	{{.Image}}'
+    docker rm <name>
 
 Before removing any exited container, check it is not a data store with
 unbacked-up volume state (`docker inspect <c> --format '{{json .Mounts}}'`).

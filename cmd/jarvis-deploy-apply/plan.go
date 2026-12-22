@@ -109,12 +109,11 @@ func (p Plan) Empty() bool {
 }
 
 // never names are not auto-restarted, whatever a spec says: the Strata
-// brain serves the running round, voice owns the GPU, Kafka work is halted.
+// brain serves the running round, voice owns the GPU.
 func never(name, specID string) bool {
 	for _, n := range []string{name, specID} {
 		// jarvis-stack: its ExecStop is `compose stop` for every container.
-		if n == "engine" || n == "engine-voice" || n == "jarvis-stack" || n == "jarvis-stack.service" ||
-			strings.HasPrefix(n, "kafka") {
+		if n == "engine" || n == "engine-voice" || n == "jarvis-stack" || n == "jarvis-stack.service" {
 			return true
 		}
 	}
