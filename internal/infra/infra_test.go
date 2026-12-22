@@ -25,7 +25,8 @@ func setup(t *testing.T) string {
 	t.Setenv("XDG_CACHE_HOME", "")
 	for _, k := range []string{"JARVIS_SETTINGS_FILE", "JARVIS_SETTINGS_URL", "JARVIS_PG_DSN",
 		"RABBITMQ_URL", "JARVIS_PG_USER", "JARVIS_PG_PASSWORD_SECRET", "JARVIS_MQ_USER",
-		"JARVIS_MQ_PASSWORD_SECRET", "JARVIS_CA_FILE"} {
+		"JARVIS_MQ_PASSWORD_SECRET", "JARVIS_CA_FILE",
+		"JARVIS_PG_READER_USER", "JARVIS_PG_READER_PASSWORD_SECRET"} {
 		t.Setenv(k, "")
 	}
 	st, err := secrets.Open(dir)
@@ -34,6 +35,9 @@ func setup(t *testing.T) string {
 	}
 	if err := st.Put("postgres-app", "pw:with/special"); err != nil {
 		t.Fatalf("put postgres secret: %v", err)
+	}
+	if err := st.Put("postgres-reader", "reader-pw"); err != nil {
+		t.Fatalf("put reader secret: %v", err)
 	}
 	if err := st.Put("rabbitmq-jarvis", "mq-pw"); err != nil {
 		t.Fatalf("put rabbit secret: %v", err)
@@ -124,6 +128,33 @@ func TestPostgresDSNNeedsACAWHENtlsIsOn(t *testing.T) {
 	writeSettings(t, dir, pgInfra(true)) // no CA file anywhere
 	if _, err := PostgresDSNFor("x"); err == nil {
 		t.Fatal("PostgresDSNFor accepted tls with no CA file")
+	}
+}
+
+func TestPostgresReaderDSN(t *testing.T) {
+	dir := setup(t)
+	writeSettings(t, dir, pgInfra(false))
+	dsn, err := PostgresReaderDSN()
+	if err != nil {
+		t.Fatalf("PostgresReaderDSN: %v", err)
+	}
+	if !strings.Contains(dsn, "jarvis_reader:reader-pw@111.1.2.27:5432/jarvis") {
+		t.Errorf("dsn = %s, want the reader role on the configured endpoint", Redact(dsn))
+	}
+	if !strings.Contains(dsn, "application_name=jarvis-reader") {
+		t.Errorf("dsn = %s, want the reader app name", Redact(dsn))
+	}
+}
+
+func TestPostgresReaderDSNEnvWins(t *testing.T) {
+	setup(t)
+	t.Setenv("JARVIS_PG_DSN", "postgres://other/ignore-me")
+	dsn, err := PostgresReaderDSN()
+	if err != nil {
+		t.Fatalf("PostgresReaderDSN: %v", err)
+	}
+	if dsn != "postgres://other/ignore-me" {
+		t.Errorf("dsn = %s, want the env value", dsn)
 	}
 }
 

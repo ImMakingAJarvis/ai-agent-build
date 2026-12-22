@@ -703,6 +703,7 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("DELETE /api/claims", s.requireOwner(s.handleClaimRelease))
 	mux.HandleFunc("GET /logs", s.handleLogsPage)
 	mux.HandleFunc("GET /benchmarks", s.handleMoeBenchPage)
+	mux.HandleFunc("GET /stats", s.handleStatsPage)
 	mux.HandleFunc("GET /map", s.handleMapPage)
 	mux.HandleFunc("GET /api/map", s.handleMapAPI)
 	mux.HandleFunc("GET /api/map/health", s.handleMapHealth)

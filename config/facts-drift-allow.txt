@@ -218,3 +218,4 @@ docs/benchmarks/cascade-3-30b-plan.md:executor.local
 docs/benchmarks/cascade-3-30b-plan.md:planner.default
 ha/stale-entities.md:users
 scripts/stack_status_queue_test.sh:users
+internal/jobdb/schema_test.go:users

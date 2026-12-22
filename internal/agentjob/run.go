@@ -1445,6 +1445,11 @@ func (r *Runner) publishAgentEvent(j Job, state, treeDir string) {
 // (power.json) before the reboot — at most one sampling interval is lost.
 func (r *Runner) Finish(id string, exitCode int, output string) (Job, error) {
 	j, err := r.Store.Get(id)
+	if err != nil && r.Store.mirrorsFiles() && classify(err) {
+		// The database is down but the mirror has the job: finish the
+		// round from it, and let settle retry and spool the result.
+		j, err = r.Store.getFiles(id)
+	}
 	if err != nil {
 		return j, err
 	}
@@ -1610,7 +1615,7 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 			gateRequeued = fmt.Errorf("acceptance check failed (%s); requeued", g.Failed)
 		}
 	}
-	if err := r.Store.SetStatus(id, j.State); err != nil {
+	if err := r.settle(id, j.State); err != nil {
 		return j, err
 	}
 	// agent.<job>.<done|failed|yielded> (plg-8), next to the error-queue
@@ -1670,3 +1675,4 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	}
 	return j, runErr
 }
+
