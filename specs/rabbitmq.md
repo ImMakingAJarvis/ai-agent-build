@@ -227,6 +227,21 @@ consumer and restart the host services).
   of the deploy tree or an unprovisioned box still fails loudly until
   the script runs.
 
+- **A host service with no `EnvironmentFile` for `rabbitmq-host.env` gets
+  no broker.** The three URL files are only useful if each consumer is
+  pointed at one; nothing enforces that, so a host unit that reaches the
+  bus through `internal/queue` fails at its first call with
+  `RABBITMQ_URL is not set` instead of at deploy time. `agent-run` was
+  missing it until 2026-12-21 (job cap-workers-idle-lease: a photo job
+  dispatched as code died in `jarvis-photo` at `connect to broker`, and
+  every round's `jarvis-mq`/`jarvis-photo`/`jarvis-jobs` broker call with
+  it) — it now carries `systemd/agent-run.service.d/rabbitmq-env.conf`.
+  When adding a host unit that touches the bus, give it the same drop-in.
+  `github-bridge` still has the older shape: an inline
+  `Environment=RABBITMQ_URL=…` drop-in holding a hardcoded password,
+  which this spec forbids and which `systemctl show github-bridge
+  -p EnvironmentFiles` shows is not even loaded.
+
 - A 0-byte MQTT retained dets file made every boot fail (3,300+
   restarts, 2026-11-04) — the watchdog escalates this; a human deletes it.
 - `x-priority` instead of `x-max-priority` made every queue plain FIFO

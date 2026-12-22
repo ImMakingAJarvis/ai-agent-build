@@ -67,6 +67,15 @@ sudo cp systemd/agent-run.service.d/output-tokens.conf \
   "$SYSTEMD_DIR/agent-run.service.d/output-tokens.conf"
 sudo cp systemd/agent-run.service.d/effort.conf \
   "$SYSTEMD_DIR/agent-run.service.d/effort.conf"
+# Broker URL for every binary a round spawns (jarvis-photo, jarvis-mq,
+# jarvis-jobs). Missing this = "RABBITMQ_URL is not set" on every broker
+# call from a round. specs/rabbitmq.md, "Failure modes".
+if [[ ! -f /home/agent/.config/jarvis/rabbitmq-host.env ]]; then
+  echo "WARNING: no rabbitmq-host.env — run scripts/jarvis-rabbit-env first."
+  echo "         agent-run will refuse to start until it exists (plain EnvironmentFile=)."
+fi
+sudo cp systemd/agent-run.service.d/rabbitmq-env.conf \
+  "$SYSTEMD_DIR/agent-run.service.d/rabbitmq-env.conf"
 
 echo "==> Installing logrotate cap for agent.log (copytruncate; StandardOutput=append: never rotates)"
 sudo mkdir -p /etc/logrotate.d
