@@ -1,41 +1,23 @@
-# Job notes: dashboard spec — document /api/machines, /machines, probes and polling
-
-**Status**: Complete
-
-## What was done
-
-Added comprehensive documentation to `specs/dashboard.md` for the Machines view (MVW):
-- `GET /api/machines` — full JSON response schema with all fields (nodes, leases, waiting, errors)
-- `GET /machines` — server-rendered HTML page, first paint from gatherMachines
-- Probe failure semantics — parallel probes under 2s timeout, failure isolation, errors array
-- Client polling behavior — 3s fetch-redraw pattern, keeps last content on failure
-- Configuration — all env vars (RESOURCED_URL, NVIDIA_EXPORTER_URL, LOOPD_URL, JARVIS_BRAIN_URL, etc.)
+# job-notes — improve-jobs-list-title-field
 
 ## Decisions
+- **The job's premise was stale, and I said so instead of building it.** `jarvis-jobs list -json` already carries the title at `.spec.title` (2558/2627 jobs); `/api/jobs` carries `title` on 48/50 records; `/parked` and `/failed` already print it under the id link. Building "titles in the list output" would have been rebuilding shipped work.
+- **No top-level `title` key added to the CLI contract.** `cmd/jarvis-jobs/main.go`'s "The JSON contract" comment forbids shape changes without a version bump. The confusion that produced this job is fixed by naming the path in `list --help` and `specs/jarvis-jobs.md` instead.
+- **`queueJob.Title` left raw on purpose.** `/api/queue`'s title feeds the inline Edit dialog, which prefills from it and posts it back through `/api/queue/edit` → `st.Edit`. A synthetic label there would be persisted into `job.json` as a job's real title on the next save. Do not "fix" blank queue titles by substituting a label.
+- **Parent label, not the brief's first line.** Every title-less job is a `spawn_task` side-task and all of them open with the identical "Fix side-task. Your parent job's tool call failed…" line — a brief fallback would fill the pile with the same text. The parent id/title is unique and says where the failure happened. One level deep only.
 
-- Inserted the new section after `/api/infra` and before `/api/board-outbox` to keep related resource/machine endpoints together
-- Documented the exact wire types from `machines.go` (Node, Slot, Bar, Lease, Wait) to match the implementation
-- Included probe semantics and error handling as required by the job
-- Documented all config env vars discovered in `proberFromEnv()`
+## Discoveries for a future round
+- Title-less jobs are real and ongoing: 8/184 parked, 7/112 failed, all `task-*`/`review-*` side-tasks. Their `job.json` has `title: ""` and no `spec` wrapper — the CLI's `spec` object *is* job.json, so `spec.title == ""` means the job was created without one.
+- The dashboard's Recent Jobs table had no title column at all; `JobRecord.Title` was already populated and simply unused by the template.
+- `displayTitle` existed but was wired only into `waiting.go` and `workers.go`. It is now also a template func (`jobLogFuncs`).
+- Live-verification recipe that does not touch the running service: `docker build -f docker/jarvis-go/Dockerfile --build-arg BIN=cmd/dashboard -t <tmp tag> .`, then run it on a spare port with the same `--env-file`, `-e HOME=/home/agent`, `-e DASHBOARD_ADDR=:8099`, a throwaway `RABBITMQ_URL`, the data dirs mounted **`:ro`**, and an empty scratch dir over `…/jarvis/secrets`. Without `HOME` it panics on `/.local`; without the secrets scratch it panics on `chmod … read-only file system`. The throwaway read the real store (184 parked, same as `:8080`).
 
-## Discovery notes
+## Gotchas
+- `gofmt -l` flags ~30 dashboard files at HEAD — the repo is not gofmt-clean under this Go version. Do not reformat unrelated files; check `git show HEAD:<file> | gofmt -d` before blaming your edit.
+- `jarvis-discord notify --item none` fails ("none" is not a Plane id). Call it with no `--item`.
+- `jarvis-notes add` writes to the **live** checkout's `notes/agent/`, not the worktree's. The worktree note is still what the Stop hook wants.
 
-The implementation was already merged (commit 25014b02, 2026-12-20) with:
-- `internal/dashboard/machines.go` — gatherMachines aggregator and wire types
-- `internal/dashboard/pages.go` — handleMachinesPage and handleMachinesAPI handlers
-- `internal/dashboard/dashboard.go` — route registration for GET /machines and GET /api/machines
-- `internal/dashboard/machines_render_test.go` — test coverage
-
-The spec now matches the implementation.
-
-## Acceptance criteria
-
-✅ `grep -q '/api/machines' specs/dashboard.md` — passes
-✅ `grep -q '/machines' specs/dashboard.md` — passes
-✅ All existing spec text intact (additive change only)
-✅ Documentation matches implementation (verified against commit 25014b02)
-
-## Left for future rounds
-
-- The `/machines` page and `/api/machines` endpoint need to be verified live on the running dashboard (the job only asked for spec documentation)
-- The MVW plan may have additional cards (mv-6 buildWaiting, etc.) that could benefit from more detailed documentation if they expand the API
+## What is left
+- PR #879 is open, MERGEABLE, not deployed. The dashboard image runs older code until it merges — deploy is a compose build of `dashboard`, not a config change.
+- A *failed*-page side-task row is unit-tested only: none of the 7 untitled failures is inside `/failed`'s shown window, so there was no live row to look at. Say so if asked for live proof of that page.
+- The queue's ready set has no untitled jobs today, so the queue surface has no observed blank titles — it was left alone deliberately, not overlooked.
