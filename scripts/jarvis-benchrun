@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS metrics (
 """
 
 stopping = threading.Event()
+# The main loop and the Publisher thread both write queue.json and read
+# requests/; one at a time.
+spool_lock = threading.RLock()
 
 
 def log(msg):
@@ -138,6 +141,40 @@ class Hold:
         self.done.set()
         self.thread.join()
         HOLD.unlink(missing_ok=True)
+
+
+class Publisher:
+    """Keeps the dashboard's view live while the main loop is busy.
+
+    The main loop sits inside session() for a whole window (hours) and sleeps
+    RETRY_S after one that would not open. queue.json would go stale — the page
+    then reports a dead service — and a cancel would wait for the window to
+    end, by which time the run it names has run. This thread rewrites the
+    snapshot and applies cancels; submits stay the main loop's, because a run
+    that joined an open window would skip its preflight and overrun the
+    watchdog deadline that window was opened with."""
+
+    def __enter__(self):
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._beat, daemon=True)
+        self.thread.start()
+        return self
+
+    def _beat(self):
+        db = None
+        while not self.done.wait(min(15, POLL_S * 3)):
+            try:
+                db = db or connect()  # sqlite connections are per thread
+                ingest_requests(db, cancels_only=True)
+                write_queue_snapshot(db)
+            except (OSError, sqlite3.Error) as e:
+                log(f"snapshot refresh failed: {e}")
+        if db:
+            db.close()
+
+    def __exit__(self, *exc):
+        self.done.set()
+        self.thread.join()
 
 
 def swap(*args):
@@ -239,22 +276,23 @@ def write_result(db, run, status, error=None):
 
 def write_queue_snapshot(db):
     """DATA/queue.json — the dashboard reads it."""
-    runs = db.execute("""
-        SELECT * FROM runs
-        WHERE status IN ('queued', 'running')
-           OR id IN (SELECT id FROM runs ORDER BY id DESC LIMIT 30)
-        ORDER BY id DESC
-    """).fetchall()
+    with spool_lock:  # around the query too, so an older read never lands last
+        runs = db.execute("""
+            SELECT * FROM runs
+            WHERE status IN ('queued', 'running')
+               OR id IN (SELECT id FROM runs ORDER BY id DESC LIMIT 30)
+            ORDER BY id DESC
+        """).fetchall()
 
-    snapshot = {
-        "updated": time.time(),
-        "service": "up",
-        "runs": [dict(r) for r in runs]
-    }
+        snapshot = {
+            "updated": time.time(),
+            "service": "up",
+            "runs": [dict(r) for r in runs]
+        }
 
-    tmp = DATA / "queue.json.tmp"
-    tmp.write_text(json.dumps(snapshot, indent=2))
-    tmp.replace(DATA / "queue.json")
+        tmp = DATA / "queue.json.tmp"
+        tmp.write_text(json.dumps(snapshot, indent=2))
+        tmp.replace(DATA / "queue.json")
 
 
 def finish(db, run, status, error=None):
@@ -409,8 +447,14 @@ def write_recipes_snapshot(db):
     tmp.replace(DATA / "recipes.json")
 
 
-def ingest_requests(db):
-    """DATA/requests/ — dashboard writes here, we ingest and delete."""
+def ingest_requests(db, cancels_only=False):
+    """DATA/requests/ — dashboard writes here, we ingest and delete.
+    cancels_only leaves submits in place for the main loop."""
+    with spool_lock:
+        _ingest_requests(db, cancels_only)
+
+
+def _ingest_requests(db, cancels_only):
     requests_dir = DATA / "requests"
     rejected_dir = requests_dir / "rejected"
     requests_dir.mkdir(parents=True, exist_ok=True)
@@ -424,6 +468,8 @@ def ingest_requests(db):
             req = json.loads(path.read_text())
             action = req.get("action")
 
+            if cancels_only and action == "submit":
+                continue
             if action == "submit":
                 recipes = req.get("recipes", [])
                 priority = req.get("priority", 0)
@@ -485,6 +531,11 @@ def serve(once):
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stopping.set())
     db = connect()
+    with Publisher():
+        serve_loop(db, once)
+
+
+def serve_loop(db, once):
     recover(db)
     write_recipes_snapshot(db)
     write_queue_snapshot(db)

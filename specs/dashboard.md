@@ -57,8 +57,8 @@ authenticates against, from the browser instead of the CLI), the
 improve-loop approval page
 (`/improvements`), MoE benchmarks (the static doc report plus a live
 "Recent bench.run results" section scanned from the bench-worker
-artifact index and a "jarvis-benchrun runs" section scanned from the
-4090 benchmark runner's `result.json` files), and the **System map**
+artifact index, and at the top the section that runs 4090 benchmarks
+through jarvis-benchrun and shows their results), and the **System map**
 (`/map`), drawn from `specs/` (with a lane of shared facts from
 `config/facts.yaml` and an edge from each spec that `assumes` one). The agent-jobs panel with live
 human-readable logs is retired (card m9-6f): loopd's `/ui/` and
@@ -253,26 +253,47 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   (it only reads `internal/msgboard`'s Redis keys). While the plugin is
   off (its settings switch, default off) the page is read-only history and
   posting is a 409. Posts poll every 3 s, the channel list every 15 s.
-- **Benchmarks (`/benchmarks`) — run a benchmark, watch the queue, cancel**
-  (internal/dashboard/benchrunsubmit.go): the 4090 benchmark runner's own
-  exchange, with no model and no SQLite in the container. The page's
-  "jarvis-benchrun runs" section carries a Run box (a checkbox per recipe
-  from `DATA/recipes.json`, with its description and "up to N min"), the
-  fixed line "Every run uses 128K and 256K context.", a `confirm()` before
-  any submit ("This stops the brain on the 4090 until the queued runs
-  finish. Chat is down meanwhile. Run N benchmark(s)?") and a Queue table
-  that re-reads `GET /api/benchruns/queue` every 15 s.
-  - `GET /api/benchruns/queue` — `{alive, updated, runs[]}`; `alive` is the
-    mtime verdict on `DATA/queue.json` (see Data), so the table and the
-    submit gate can never disagree about the runner being up.
+- **Benchmarks (`/benchmarks`) — run, watch, cancel and compare**
+  (templates/benchrun.html, internal/dashboard/benchrunstate.go,
+  benchrunsubmit.go, benchrunresults.go): the 4090 benchmark runner's
+  section at the top of the page, with no model and no SQLite in the
+  container. It shows the runner (up / down), the brain (on the 4090, out
+  for a benchmark, out for another window) and what is happening now; a
+  recipe list with descriptions and time limits; the fixed line "Every run
+  uses 128K and 256K context."; the queue; finished runs with their
+  metrics, error text and logs; and two runs of one recipe side by side.
+  Launching goes through a dialog that says chat goes down and for how long
+  at most (the sum of the picked recipes' timeouts). While the runner is
+  down, or the dashboard stops answering, nothing can be launched and the
+  page says why. The state is inlined on load, then polled: every 5 s while
+  something is queued, running or down, every 15 s when idle, not at all in
+  a hidden tab.
+  - `GET /api/benchruns/queue` — `{now, phase, alive, present, readable,
+    age_s, updated, window, runs[], recipes, pending[], rejected[],
+    max_recipes}`. `alive` is the mtime verdict on `DATA/queue.json` (see
+    Data), the same one the submit gate uses. `phase` is one of `down`,
+    `running`, `starting`, `blocked` (queued behind another window),
+    `waiting` (preflight, or a brain round finishing), `restoring`, `idle`.
+    `window` is `swap-window.json` (`ours` = it is for exactly `gpu-bench`).
+    `recipes` is null when `recipes.json` is missing or broken. `pending`
+    lists request files the runner has not taken yet, `rejected` those it
+    refused in the last 24 h with its reason (at most 20 each).
+  - `GET /api/benchruns/results` — `{results[]}`: the newest 60
+    `result.json` files, each with its run directory name (`dir`). Fetched
+    on load and again only when a run has finished.
+  - `GET /api/benchruns/logs/{dir}` — **owner-only**, plain text: the last
+    128 KiB of that run's `preflight.log` and `run.log`, scrubbed like job
+    logs (redact.go). `{dir}` must look like `<id>-<recipe>`; other files
+    are not served.
   - `POST /api/benchruns/submit` — form (`recipes=a&recipes=b`) or JSON
     (`{"recipes":[...]}`), **owner-only** (`requireOwner`, the same gate as
     a channel post: this takes the brain off the 4090). Every name must be
     in `DATA/recipes.json` or the whole request is a 400 and **nothing is
     written**; empty picks and more than 8 names are 400s too (8 is the
     runner's own ingest cap). A runner that is not publishing is a **409**,
-    because the file would sit in `requests/` unseen. On success it writes
-    exactly one `DATA/requests/<unixnano>-submit.json`
+    because the file would sit in `requests/` unseen; so is a recipe that is
+    already queued, because the runner skips it silently. On success it
+    writes exactly one `DATA/requests/<unixnano>-submit.json`
     (`{"action":"submit","recipes":[...],"priority":0}`) and answers
     `{"ok":true,...}`.
   - `POST /api/benchruns/cancel` — `{"id":N}` (or `id=N`), owner-only. Only
@@ -848,7 +869,7 @@ client sends), so a token minted before the prefix existed keeps working.
   (the bench-worker artifact root the live half of `/benchmarks` scans;
   default `$HOME/.local/share/jarvis/artifacts`, matching `BW_OUT_DIR`)
   and optionally `BENCHRUN_RESULTS_DIR` (the jarvis-benchrun runs root
-  its "jarvis-benchrun runs" section scans; default
+  its results list scans; default
   `$HOME/.local/share/jarvis/benchmarks/runs`, matching the runner's
   `$DATA/runs` — its **parent** is the runner's `$DATA`, where the
   run-a-benchmark box reads `recipes.json`/`queue.json` and writes
@@ -945,13 +966,15 @@ no-JS fallback.
   users store the /settings per-user section reads, mu-8, the
   `artifacts/*/index.json` bench.run index the `/benchmarks` live section
   lists — bounded scan, top-level dirs only, newest 12 — and the
-  `benchmarks/runs/*/result.json` finished-run records the page's
-  "jarvis-benchrun runs" section lists — bounded scan, newest 20),
+  `benchmarks/runs/*/result.json` finished-run records the page lists —
+  one small file per run, newest 60 — with the run's `preflight.log` and
+  `run.log` tails),
   and **writes** under `benchmarks/` (the runner's `$DATA`, the parent of
   `BENCHRUN_RESULTS_DIR`): reads `recipes.json` (what may be submitted) and
   `queue.json` (the run table; `Alive` is its mtime being under 90 s old —
-  the runner rewrites it every poll tick, so a stale file means the service
-  is down), and writes `requests/<unixnano>-<submit|cancel>.json` for
+  the runner rewrites it at least every 15 s, so a stale file means the
+  service is down), `requests/` and `requests/rejected/` (what the runner has
+  not taken or has refused), and writes `requests/<unixnano>-<submit|cancel>.json` for
   `jarvis-benchrun` to ingest on its next tick. The container never touches
   `bench.db` and never runs the runner (specs/jarvis-benchrun.md),
   `~/.local/state/jarvis` (swap-window state, logs), read-only the notes

@@ -56,7 +56,8 @@ to `~/.local/share/jarvis/benchmarks/requests/`:
 
 The runner ingests these on each poll tick (5 s), validates them, and either
 queues the runs or moves the file to `requests/rejected/` with a `.reason`
-file. Cancel works the same way: `{"action": "cancel", "id": 12}`.
+file. Cancel works the same way: `{"action": "cancel", "id": 12}`. While a
+window is open only cancels are ingested; a submit waits for it to close.
 
 The runner also publishes two JSON snapshots the dashboard reads without
 touching the database:
@@ -64,4 +65,5 @@ touching the database:
 - `recipes.json` — every recipe's name, description, timeout (rewritten every
   60 s and at serve start).
 - `queue.json` — the 30 newest runs plus all queued/running rows, plus a
-  `service: "up"` field (rewritten every tick and after every status change).
+  `service: "up"` field (rewritten at least every 15 s, also during a run, and
+  after every status change).

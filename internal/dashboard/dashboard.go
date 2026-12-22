@@ -707,6 +707,8 @@ func (s *Server) routes() http.Handler {
 	// for any logged-in viewer, the two writes — which take the brain off
 	// the 4090 — are owner-only, the same gate as a channel post.
 	mux.HandleFunc("GET /api/benchruns/queue", s.handleBenchQueueJSON)
+	mux.HandleFunc("GET /api/benchruns/results", s.handleBenchResultsJSON)
+	mux.Handle("GET /api/benchruns/logs/{dir}", s.requireOwner(s.handleBenchRunLog))
 	mux.Handle("POST /api/benchruns/submit", s.requireOwner(s.handleBenchrunSubmit))
 	mux.Handle("POST /api/benchruns/cancel", s.requireOwner(s.handleBenchrunCancel))
 	mux.HandleFunc("GET /stats", s.handleStatsPage)

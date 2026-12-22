@@ -1,0 +1,512 @@
+{{- /* The run-a-benchmark section of /benchmarks (benchrunstate.go): pick
+     recipes, confirm the brain-out window, watch the queue, read and compare
+     results. The state is inlined on load and then polled from
+     GET /api/benchruns/queue; one renderer, the script below. Uses the host
+     page's CSS variables (moebench.html). */ -}}
+{{define "benchrun-section"}}
+<style>
+.br-status { display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 12px; margin: 14px 0; }
+.br-stat { background: var(--surface-1); border: 1px solid var(--gridline); border-left: 3px solid var(--baseline); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+.br-stat.good { border-left-color: var(--good); }
+.br-stat.warn { border-left-color: var(--warning); }
+.br-stat.crit { border-left-color: var(--critical); }
+.br-stat-k { color: var(--muted); font-size: .72rem; }
+.br-stat-v { font-size: .95rem; font-weight: 650; }
+.br-stat-d { color: var(--text-secondary); font-size: .78rem; overflow-wrap: anywhere; }
+.br-alert { border: 1px solid var(--critical); background: rgba(208,59,59,.12); border-radius: 8px; padding: 12px 14px; margin: 14px 0; font-size: .85rem; overflow-wrap: anywhere; }
+.br-alert strong { display: block; color: #f08a8a; }
+.br-alert.warn { border-color: rgba(250,178,25,.5); background: rgba(250,178,25,.08); }
+.br-alert.warn strong { color: var(--warning); }
+.br-alert.ok { border-color: rgba(12,163,12,.5); background: rgba(12,163,12,.1); }
+.br-alert.ok strong { color: #35c235; }
+.br-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.br-recipe { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 12px; align-items: center; border: 1px solid var(--gridline); border-radius: 8px; padding: 10px 12px; cursor: pointer; }
+.br-recipe:hover { border-color: var(--baseline); }
+.br-recipe:has(input:checked) { border-color: var(--series-1); background: rgba(57,135,229,.1); }
+.br-recipe:has(input:disabled) { cursor: not-allowed; opacity: .55; }
+.br-recipe input { width: 18px; height: 18px; accent-color: var(--series-1); }
+.br-name { font-weight: 650; font-size: .9rem; overflow-wrap: anywhere; }
+.br-desc { color: var(--text-secondary); font-size: .82rem; }
+.br-time { color: var(--text-secondary); font-size: .8rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.br-launch { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 14px; }
+.br-launch .btn { margin-top: 0; padding: 9px 18px; font-size: .85rem; }
+.br-sum { font-size: .83rem; color: var(--text-secondary); }
+.btn:disabled { background: var(--baseline); color: var(--muted); cursor: not-allowed; filter: none; }
+.btn:focus-visible, .br-sel:focus-visible, summary:focus-visible, .br-recipe:focus-within { outline: 2px solid var(--series-1); outline-offset: 2px; }
+.btn-stop { background: var(--critical); }
+.br-run { background: var(--surface-1); border: 1px solid var(--gridline); border-radius: 10px; padding: 12px 14px; }
+.br-run.live { border-color: var(--series-1); }
+.br-run-head { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+.br-run-head .btn, .br-run-head .br-right { margin-left: auto; }
+.br-id { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.br-meta { color: var(--muted); font-size: .78rem; margin-top: 4px; }
+.br-err { color: #f08a8a; font-size: .8rem; margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+.br-err.note { color: var(--warning); }
+.br-bar { height: 6px; border-radius: 3px; background: var(--gridline); margin-top: 10px; overflow: hidden; }
+.br-bar div { height: 100%; background: var(--series-1); }
+.chip.run { color: #7db4f5; background: rgba(57,135,229,.14); box-shadow: inset 0 0 0 1px rgba(57,135,229,.5); }
+.chip.off { color: var(--text-secondary); background: transparent; box-shadow: inset 0 0 0 1px var(--baseline); }
+.br-nums { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 8px 16px; margin-top: 10px; }
+.br-num-v { font-size: 1rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.br-num-v small { font-size: .72rem; font-weight: 500; color: var(--muted); }
+.br-num-k { color: var(--muted); font-size: .74rem; overflow-wrap: anywhere; }
+.br-run details { margin-top: 10px; }
+.br-run summary { cursor: pointer; color: var(--series-1); font-size: .8rem; }
+.br-run a { color: var(--series-1); }
+.br-stale { opacity: .6; }
+.br-pick { display: flex; gap: 12px; flex-wrap: wrap; margin: 10px 0; }
+.br-pick label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: .75rem; min-width: 0; flex: 1 1 200px; }
+.br-sel { background: var(--bg); color: var(--text-primary); border: 1px solid var(--baseline); border-radius: 6px; padding: 8px; font-size: .82rem; width: 100%; }
+.br-better { color: #35c235; }
+.br-worse { color: #f08a8a; }
+#br-dialog { margin: auto; width: min(520px, calc(100vw - 32px)); background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--baseline); border-top: 4px solid var(--critical); border-radius: 10px; padding: 20px; }
+#br-dialog::backdrop { background: rgba(0,0,0,.7); }
+#br-dialog h3 { font-size: 1.1rem; margin-bottom: 8px; }
+#br-dialog p, #br-dialog li { font-size: .87rem; color: var(--text-secondary); margin-bottom: 8px; }
+#br-dialog ul { padding-left: 18px; }
+#br-dialog b { color: var(--text-primary); }
+.br-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.br-actions .btn { margin-top: 0; padding: 9px 16px; }
+.btn-plain { background: transparent; box-shadow: inset 0 0 0 1px var(--baseline); color: var(--text-primary); }
+@media (max-width: 720px) {
+  .br-status { grid-template-columns: 1fr 1fr; }
+  .br-stat:last-child { grid-column: 1 / -1; }
+  .br-recipe { grid-template-columns: auto 1fr; }
+  .br-time { grid-column: 2; }
+  #br-compare .dtable th, #br-compare .dtable td { padding: 6px 4px; font-size: .74rem; white-space: normal; }
+  #br-compare .dtable td:first-child { overflow-wrap: anywhere; }
+  .br-launch .btn, .br-actions .btn { width: 100%; min-height: 44px; }
+  .br-run-head .btn { min-height: 40px; padding: 8px 14px; }
+}
+</style>
+<section class="section" id="benchrun">
+<h2 class="section-title">Run a benchmark on the 4090</h2>
+<noscript><p class="br-alert">This section needs JavaScript.</p></noscript>
+<div id="br-status" class="br-status"></div>
+<div id="br-down" role="alert"></div>
+<div id="br-msg" role="status"></div>
+
+<div class="bench-box">
+<h3 class="h3">Recipes</h3>
+<div class="br-alert warn"><strong>Chat is down while benchmarks run.</strong>The brain stops on the 4090 for the whole window and comes back after the last run.</div>
+<form id="br-form">
+<div id="br-recipes" class="br-list"></div>
+<div class="br-launch"><button type="submit" class="btn" id="br-go" disabled>Run</button><span class="br-sum" id="br-sum"></span></div>
+</form>
+<p class="footnote">Every run uses 128K and 256K context.</p>
+</div>
+
+<h3 class="h3">Queue</h3>
+<div id="br-queue" class="br-list"></div>
+
+<h3 class="h3">Results</h3>
+<div id="br-results" class="br-list"></div>
+
+<h3 class="h3">Compare two runs</h3>
+<div id="br-compare" class="bench-box"></div>
+
+<dialog id="br-dialog" aria-labelledby="br-dialog-title"><h3 id="br-dialog-title"></h3><div id="br-dialog-body"></div>
+<div class="br-actions"><button type="button" class="btn btn-plain" id="br-no">Not now</button><button type="button" class="btn btn-stop" id="br-yes"></button></div>
+</dialog>
+</section>
+<script>
+(function () {
+  var state = {{.}};
+  var results = null, resultsKey = '', resultsErr = false; // null = not loaded yet
+  var picked = {}, showAll = false, lost = false, busy = false;
+  var cmp = {recipe: '', a: 0, b: 0};
+  var SHOW = 5;
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+    });
+  }
+  // Rewrites an element only when its HTML changed, so a poll does not steal
+  // focus or close an open <details>.
+  var drawn = {};
+  function draw(id, html) {
+    if (drawn[id] === html) return false;
+    drawn[id] = html;
+    $(id).innerHTML = html;
+    return true;
+  }
+  function dur(s) {
+    s = Math.max(0, Math.round(s));
+    if (s < 60) return s + ' s';
+    var m = Math.floor(s / 60);
+    if (m < 60) return m + ' min';
+    return Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+  }
+  function mins(m) { return dur(m * 60); }
+  function when(unix) { return new Date(unix * 1000).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'}); }
+  function num(v) {
+    var a = Math.abs(v);
+    return v.toLocaleString([], {maximumFractionDigits: a >= 1000 ? 0 : a >= 100 ? 1 : 2});
+  }
+  function logDir(dir) {
+    return '<a href="/api/benchruns/logs/' + encodeURIComponent(dir) + '" target="_blank" rel="noopener"><code>' + esc(dir) + '</code></a>';
+  }
+  function recipe(name) { return (state.recipes || []).find(function (r) { return r.name === name; }); }
+  function limitOf(name) { var r = recipe(name); return r ? r.timeout_minutes : 0; }
+  function queuedRun(name) {
+    return state.runs.find(function (r) { return r.recipe === name && r.status === 'queued'; });
+  }
+  function requested(name) {
+    return state.pending.some(function (p) { return p.action === 'submit' && p.recipes.indexOf(name) >= 0; });
+  }
+  function selection() {
+    return (state.recipes || []).filter(function (r) { return picked[r.name]; });
+  }
+  function total(list) { return list.reduce(function (n, r) { return n + r.timeout_minutes; }, 0); }
+
+  // ---- status ----
+  function stat(tone, k, v, d) {
+    return '<div class="br-stat ' + tone + '"><div class="br-stat-k">' + k + '</div><div class="br-stat-v">' + v
+      + '</div><div class="br-stat-d">' + d + '</div></div>';
+  }
+  function drawStatus() {
+    var w = state.window, up = state.alive;
+    var runner = up ? stat('good', 'Runner', 'Up', 'jarvis-benchrun is responding')
+      : stat('crit', 'Runner', 'Down', state.present ? 'last seen ' + dur(state.age_s) + ' ago' : 'has never reported');
+    var since = Date.parse(w.opened_at);
+    var ago = isNaN(since) ? '' : ' for ' + dur(state.now - since / 1000);
+    var brain = !w.open ? stat('good', 'Brain', 'On the 4090', 'chat is available')
+      : w.ours ? stat('warn', 'Brain', 'Out' + ago, 'chat is down for a benchmark')
+      : stat('warn', 'Brain', 'Out' + ago, 'window held for ' + esc(w.for.join(', ') || 'something else'));
+    var run = state.runs.find(function (r) { return r.status === 'running'; });
+    var waiting = state.runs.filter(function (r) { return r.status === 'queued'; }).length;
+    var more = waiting ? waiting + ' more queued' : 'nothing else queued';
+    var now = {
+      down: ['crit', 'Unknown', 'the runner is not reporting'],
+      idle: ['', 'Idle', 'nothing queued'],
+      waiting: ['warn', 'Preparing', 'Checks run first, then the brain finishes the round it is on (up to 4 h). Chat stays up until then.'],
+      blocked: ['warn', 'Waiting for the 4090', 'another window holds it; runs start after it closes'],
+      starting: ['warn', 'Starting the next run', more],
+      restoring: ['warn', 'Bringing the brain back', 'all runs finished']
+    }[state.phase];
+    if (state.phase === 'running') {
+      now = ['warn', 'Run #' + run.id + ' ' + esc(run.recipe),
+        (run.started_at ? 'running for ' + dur(state.now - run.started_at) + ' &middot; ' : '') + more];
+    }
+    draw('br-status', runner + brain + stat(now[0], 'Now', now[1], now[2]));
+
+    var html = '';
+    if (lost) {
+      html = '<div class="br-alert"><strong>The dashboard is not answering.</strong>What you see is from ' + esc(when(state.now)) + '. Retrying.</div>';
+    } else if (!up) {
+      html = '<div class="br-alert"><strong>The benchmark runner is down, so nothing can be started.</strong>'
+        + (state.present
+          ? 'Its last update was ' + dur(state.age_s) + ' ago; the queue below is from then. Check <code>systemctl status jarvis-benchrun</code> on homeai.'
+          : 'It has never written a queue file. If it is not installed yet, run <code>scripts/install_benchrun.sh</code> on homeai.')
+        + (w.ours ? ' <b>The brain is still out for a benchmark.</b> Restarting the service brings it back; otherwise the watchdog does at its deadline.' : '')
+        + '</div>';
+    } else if (!state.readable) {
+      html = '<div class="br-alert"><strong>The queue file cannot be read.</strong>The runner is up but <code>queue.json</code> is not valid, so the queue below may be missing runs.</div>';
+    }
+    draw('br-down', html);
+  }
+
+  // ---- recipes ----
+  function blocked() { return lost || !state.alive; }
+  function drawRecipes() {
+    var html;
+    if (!state.recipes) {
+      html = '<p class="empty">No recipes yet. The runner publishes <code>recipes.json</code> when it starts; the file is missing or unreadable.</p>';
+    } else if (!state.recipes.length) {
+      html = '<p class="empty">The runner found no recipes. Its checkout has no <code>bench/recipes/*.json</code>; check <code>BENCHRUN_REPO</code>.</p>';
+    } else {
+      html = state.recipes.map(function (r) {
+        var q = queuedRun(r.name), taken = q || requested(r.name);
+        if (taken) delete picked[r.name];
+        return '<label class="br-recipe"><input type="checkbox" value="' + esc(r.name) + '"'
+          + (taken || blocked() ? ' disabled' : '') + '><span class="br-name">' + esc(r.name) + '</span>'
+          + '<span class="br-time">' + (taken ? (q ? 'queued as #' + q.id : 'requested') : 'up to ' + mins(r.timeout_minutes)) + '</span>'
+          + '<span></span><span class="br-desc">' + esc(r.description || 'No description') + '</span></label>';
+      }).join('');
+    }
+    draw('br-recipes', html);
+    $('br-recipes').querySelectorAll('input').forEach(function (i) { i.checked = !!picked[i.value]; });
+    drawLaunch();
+  }
+  function drawLaunch() {
+    var sel = selection(), go = $('br-go'), over = sel.length > state.max_recipes;
+    go.disabled = busy || blocked() || !sel.length || over;
+    go.textContent = busy ? 'Sending\u2026' : sel.length > 1 ? 'Run ' + sel.length + ' benchmarks\u2026' : 'Run benchmark\u2026';
+    $('br-sum').textContent = lost ? 'Unavailable: the dashboard is not answering.'
+      : !state.alive ? 'Unavailable: the benchmark runner is down.'
+      : over ? 'Pick at most ' + state.max_recipes + ' at a time.'
+      : sel.length ? 'At most ' + mins(total(sel)) + ' with the brain out.'
+      : (state.recipes || []).length ? 'Pick one or more. They run back to back in one window.' : '';
+  }
+
+  // ---- queue ----
+  var CHIP = {running: 'run', queued: 'warn', requested: 'off', done: 'good', failed: 'crit', cancelled: 'off'};
+  function chip(s) { return '<span class="chip ' + (CHIP[s] || 'off') + '">' + esc(s) + '</span>'; }
+  function drawQueue() {
+    var rank = {running: 0, queued: 1};
+    var active = state.runs.filter(function (r) { return r.status in rank; }).sort(function (x, y) {
+      return rank[x.status] - rank[y.status] || y.priority - x.priority || x.id - y.id;
+    });
+    var ended = state.runs.filter(function (r) { return !(r.status in rank); })
+      .sort(function (x, y) { return y.finished_at - x.finished_at; }).slice(0, 5);
+    var html = active.map(function (r) {
+      var limit = limitOf(r.recipe), right = '', meta, bar = '';
+      if (r.status === 'running') {
+        var ran = state.alive ? state.now - r.started_at : state.updated - r.started_at;
+        meta = r.started_at ? (state.alive ? 'Running for ' : 'Had run for ') + dur(ran) + (limit ? ' of at most ' + mins(limit) : '') : 'Running';
+        if (r.started_at && limit) bar = '<div class="br-bar"><div style="width:' + Math.min(100, ran / limit / 0.6).toFixed(1) + '%"></div></div>';
+      } else {
+        meta = 'Queued ' + esc(when(r.queued_at)) + (limit ? ' &middot; up to ' + mins(limit) : '');
+        var asked = state.pending.some(function (p) { return p.action === 'cancel' && p.id === r.id; });
+        right = '<button type="button" class="btn btn-sm" data-cancel="' + r.id + '"' + (asked || lost ? ' disabled' : '')
+          + ' aria-label="Cancel run ' + r.id + '">' + (asked ? 'Cancelling\u2026' : 'Cancel') + '</button>';
+      }
+      return '<div class="br-run' + (r.status === 'running' ? ' live' : '') + '"><div class="br-run-head">' + chip(r.status)
+        + '<span class="br-name">' + esc(r.recipe) + '</span><span class="br-id">#' + r.id + '</span>' + right + '</div>'
+        + '<div class="br-meta">' + meta + '</div>' + bar
+        + (r.error ? '<div class="br-err note">' + esc(r.error) + '</div>' : '') + '</div>';
+    }).join('');
+    html += state.pending.filter(function (p) { return p.action === 'submit'; }).map(function (p) {
+      var why = !state.alive ? 'Waiting for the runner to come back.'
+        : state.window.ours ? 'The runner takes it after the current window closes, then opens a new one.'
+        : 'Waiting for the runner to pick it up.';
+      return '<div class="br-run"><div class="br-run-head">' + chip('requested') + '<span class="br-name">' + esc(p.recipes.join(', ')) + '</span></div>'
+        + '<div class="br-meta">Sent ' + esc(when(p.at)) + ' &middot; ' + why + '</div></div>';
+    }).join('');
+    if (!html) html = '<p class="empty">Nothing in the queue.</p>';
+    html += state.rejected.map(function (p) {
+      var what = p.action === 'cancel' ? 'cancel run #' + p.id : p.recipes.join(', ') || 'unreadable request';
+      return '<div class="br-run"><div class="br-run-head"><span class="chip crit">refused</span><span class="br-name">' + esc(what) + '</span></div>'
+        + '<div class="br-meta">Sent ' + esc(when(p.at)) + ' &middot; the runner refused this request</div>'
+        + '<div class="br-err">' + esc(p.reason || 'no reason given') + '</div></div>';
+    }).join('');
+    if (ended.length) {
+      html += '<div class="br-run"><div class="br-meta">Last finished</div>' + ended.map(function (r) {
+        return '<div class="br-run-head" style="margin-top:8px">' + chip(r.status) + '<span class="br-name">' + esc(r.recipe)
+          + '</span><span class="br-id">#' + r.id + '</span><span class="br-id br-right">' + (r.finished_at ? esc(when(r.finished_at)) : '') + '</span></div>';
+      }).join('') + '</div>';
+    }
+    draw('br-queue', html);
+    $('br-queue').className = 'br-list' + (blocked() ? ' br-stale' : '');
+  }
+
+  // ---- results ----
+  // Scripts name metrics "<setup>.<probe>.<what>" (mtp-128K.full.write). A
+  // preempted run that ran again has some names twice; the last one counts.
+  function byName(run) {
+    var m = {};
+    run.metrics.forEach(function (x) { m[x.name] = x; });
+    return m;
+  }
+  function headline(run) {
+    var m = byName(run), names = Object.keys(m);
+    var speed = names.filter(function (n) { return m[n].unit === 'tok/s'; });
+    var full = speed.filter(function (n) { return /\.full\.(read|write)$/.test(n); });
+    return (full.length ? full : speed.length ? speed : names).slice(-4).map(function (n) { return m[n]; });
+  }
+  function table(head, rows) {
+    return '<div class="table-wrap"><table class="dtable"><thead><tr>' + head.map(function (h, i) {
+      return '<th' + (i ? ' class="num"' : '') + '>' + h + '</th>';
+    }).join('') + '</tr></thead><tbody>' + rows.map(function (r) {
+      return '<tr>' + r.map(function (c, i) { return '<td' + (i ? ' class="num"' : '') + '>' + c + '</td>'; }).join('') + '</tr>';
+    }).join('') + '</tbody></table></div>';
+  }
+  // One column per setup, one row per probe.
+  function allMetrics(run) {
+    var m = byName(run), cols = [], rows = [], cell = {};
+    Object.keys(m).forEach(function (n) {
+      var i = n.indexOf('.'), col = i > 0 ? n.slice(0, i) : 'value', row = i > 0 ? n.slice(i + 1) : n;
+      if (cols.indexOf(col) < 0) cols.push(col);
+      if (rows.indexOf(row) < 0) rows.push(row);
+      cell[row + '\n' + col] = m[n];
+    });
+    return table(['Metric'].concat(cols.map(esc)), rows.map(function (r) {
+      return [esc(r)].concat(cols.map(function (c) {
+        var x = cell[r + '\n' + c];
+        return x ? num(x.value) + ' ' + esc(x.unit) : '&mdash;';
+      }));
+    }));
+  }
+  function comparable(name) {
+    return results.filter(function (r) { return r.recipe === name && r.metrics.length; });
+  }
+  function drawResults() {
+    if (!results) {
+      draw('br-results', resultsErr ? '<p class="empty">Could not load the results. Retrying.</p>' : '<p class="empty">Loading results\u2026</p>');
+      return;
+    }
+    var html = results.slice(0, showAll ? results.length : SHOW).map(function (r) {
+      var row = state.runs.find(function (q) { return q.id === r.id; });
+      var pair = r.metrics.length && comparable(r.recipe).length > 1;
+      return '<div class="br-run"><div class="br-run-head">' + chip(r.status) + '<span class="br-name">' + esc(r.recipe) + '</span><span class="br-id">#' + r.id + '</span>'
+        + (pair ? '<button type="button" class="btn btn-sm" data-compare="' + r.id + '" aria-label="Compare run ' + r.id + '">Compare</button>' : '') + '</div>'
+        + '<div class="br-meta">Finished ' + esc(when(Date.parse(r.finished_at) / 1000)) + (row && row.run_s ? ' &middot; took ' + dur(row.run_s) : '')
+        + ' &middot; logs: ' + logDir(r.dir) + '</div>'
+        + (r.error ? '<div class="br-err">' + esc(r.error) + '</div>' : '')
+        + (r.metrics.length ? '<div class="br-nums">' + headline(r).map(function (m) {
+            return '<div><div class="br-num-v">' + num(m.value) + ' <small>' + esc(m.unit) + '</small></div><div class="br-num-k">' + esc(m.name) + '</div></div>';
+          }).join('') + '</div><details><summary>All ' + Object.keys(byName(r)).length + ' metrics</summary>' + allMetrics(r) + '</details>'
+          : '<div class="br-meta">No metrics recorded.</div>') + '</div>';
+    }).join('');
+    if (!html) html = '<p class="empty">No finished runs yet.</p>';
+    else if (!showAll && results.length > SHOW) html += '<div><button type="button" class="btn btn-sm" id="br-all">Show all ' + results.length + '</button></div>';
+    draw('br-results', html);
+  }
+
+  // ---- compare ----
+  // Which way is better, by unit; 0 = just a difference.
+  function better(unit) { return /^(tok\/s|checks|exercises)$/.test(unit) ? 1 : /^(s|ms)$/.test(unit) ? -1 : 0; }
+  function drawCompare() {
+    if (!results) { draw('br-compare', '<p class="empty">Loading results\u2026</p>'); return; }
+    var names = [];
+    results.forEach(function (r) { if (names.indexOf(r.recipe) < 0 && comparable(r.recipe).length > 1) names.push(r.recipe); });
+    if (!names.length) { draw('br-compare', '<p class="empty">Needs two runs of the same recipe with metrics.</p>'); return; }
+    if (names.indexOf(cmp.recipe) < 0) cmp = {recipe: names[0], a: 0, b: 0};
+    var runs = comparable(cmp.recipe);
+    function find(id) { return runs.find(function (r) { return r.id === id; }); }
+    var b = find(cmp.b) || runs[0];
+    var a = find(cmp.a) || runs.find(function (r) { return r !== b; });
+    cmp.a = a.id; cmp.b = b.id;
+    function sel(id, label, opts, val) {
+      return '<label>' + label + '<select class="br-sel" id="' + id + '">' + opts.map(function (o) {
+        return '<option value="' + esc(o[0]) + '"' + (o[0] === val ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+      }).join('') + '</select></label>';
+    }
+    var opts = runs.map(function (r) {
+      return [r.id, '#' + r.id + ' \u00b7 ' + when(Date.parse(r.finished_at) / 1000) + (r.status === 'done' ? '' : ' \u00b7 ' + r.status)];
+    });
+    var ma = byName(a), mb = byName(b);
+    var keys = Object.keys(mb).concat(Object.keys(ma).filter(function (n) { return !(n in mb); }));
+    // Speed first, then the rest, each in the order the script wrote them.
+    function slow(n) { return (mb[n] || ma[n]).unit === 'tok/s' ? 0 : 1; }
+    keys = keys.map(function (n, i) { return [n, i]; }).sort(function (x, y) { return slow(x[0]) - slow(y[0]) || x[1] - y[1]; });
+    var rows = keys.map(function (k) {
+      var n = k[0], x = ma[n], y = mb[n], d = '&mdash;';
+      if (x && y) {
+        if (x.value === y.value) d = 'same';
+        else if (x.value) {
+          var p = (y.value - x.value) / Math.abs(x.value) * 100, dir = better(y.unit) * (p > 0 ? 1 : -1);
+          d = (p > 0 ? '+' : '\u2212') + Math.abs(p).toFixed(1) + '%';
+          if (dir && Math.abs(p) >= 1) d = '<span class="' + (dir > 0 ? 'br-better' : 'br-worse') + '">' + d + (dir > 0 ? ' better' : ' worse') + '</span>';
+        }
+      }
+      function val(m) { return m ? num(m.value) + ' ' + esc(m.unit) : '&mdash;'; }
+      return [esc(n), val(x), val(y), d];
+    });
+    draw('br-compare', '<div class="br-pick">' + sel('br-cr', 'Recipe', names.map(function (n) { return [n, n]; }), cmp.recipe)
+      + sel('br-ca', 'Baseline', opts, a.id) + sel('br-cb', 'Compared with', opts, b.id) + '</div>'
+      + (a === b ? '<p class="empty">Pick two different runs.</p>' : table(['Metric', '#' + a.id, '#' + b.id, 'Change'], rows)));
+  }
+
+  // ---- actions ----
+  function msg(tone, title, text) {
+    draw('br-msg', title ? '<div class="br-alert ' + tone + '"><strong>' + esc(title) + '</strong>' + esc(text || '') + '</div>' : '');
+  }
+  function post(url, obj) {
+    return fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(obj)}).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error(j.error || 'the dashboard answered ' + r.status);
+        return j;
+      });
+    });
+  }
+  var onYes = null;
+  function ask(title, body, yes, fn) {
+    $('br-dialog-title').textContent = title;
+    $('br-dialog-body').innerHTML = body;
+    $('br-yes').textContent = yes;
+    onYes = fn;
+    $('br-dialog').showModal();
+    $('br-no').focus();
+  }
+  $('br-no').addEventListener('click', function () { $('br-dialog').close(); });
+  $('br-yes').addEventListener('click', function () { $('br-dialog').close(); onYes(); });
+
+  $('br-form').addEventListener('change', function (ev) {
+    if (ev.target.checked) picked[ev.target.value] = true; else delete picked[ev.target.value];
+    drawLaunch();
+  });
+  $('br-form').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var sel = selection();
+    if (!sel.length || $('br-go').disabled) return;
+    var sum = total(sel), names = sel.map(function (r) { return r.name; });
+    var ahead = state.runs.filter(function (r) { return r.status === 'queued' || r.status === 'running'; }).length;
+    ask('This takes chat down for up to ' + mins(sum),
+      '<p>The brain stops on the 4090 for the whole window. <b>Chat and agent rounds are unavailable</b> until the last run finishes.</p><ul>'
+      + sel.map(function (r) { return '<li><b>' + esc(r.name) + '</b>, up to ' + mins(r.timeout_minutes) + '</li>'; }).join('') + '</ul>'
+      + '<p>That is the upper limit from the recipes&rsquo; timeouts; stopping and starting the brain adds a few minutes. '
+      + (ahead ? '' : 'Started now, the runs would be over by ' + esc(when(state.now + sum * 60)) + ' at the latest.') + '</p>'
+      + '<p>If the brain is in the middle of a round, the window waits for it.</p>'
+      + (ahead ? '<p><b>' + ahead + ' run' + (ahead > 1 ? 's are' : ' is') + ' already ahead</b>, so this adds to the time chat is down.</p>' : ''),
+      sel.length > 1 ? 'Stop the brain and run ' + sel.length : 'Stop the brain and run', function () {
+        busy = true; msg(); drawLaunch();
+        post('/api/benchruns/submit', {recipes: names}).then(function () {
+          picked = {};
+          msg('ok', 'Sent to the runner: ' + names.join(', '), 'It shows up in the queue within a few seconds.');
+        }).catch(function (e) {
+          msg('', 'Nothing was started', e.message);
+        }).then(function () { busy = false; return poll(); });
+      });
+  });
+  $('br-queue').addEventListener('click', function (ev) {
+    var btn = ev.target.closest('button[data-cancel]');
+    if (!btn) return;
+    var id = Number(btn.getAttribute('data-cancel'));
+    msg();
+    btn.disabled = true;
+    post('/api/benchruns/cancel', {id: id}).catch(function (e) {
+      msg('', 'Run #' + id + ' was not cancelled', e.message);
+      delete drawn['br-queue']; // redraw, so the button comes back
+    }).then(poll);
+  });
+  $('br-results').addEventListener('click', function (ev) {
+    if (ev.target.id === 'br-all') { showAll = true; drawResults(); return; }
+    var btn = ev.target.closest('button[data-compare]');
+    if (!btn) return;
+    var run = results.find(function (r) { return r.id === Number(btn.getAttribute('data-compare')); });
+    var runs = comparable(run.recipe), i = runs.indexOf(run);
+    // With the run before it; the oldest one goes with the next.
+    var other = runs[i + 1] || runs[i - 1];
+    cmp = {recipe: run.recipe, a: Math.min(run.id, other.id), b: Math.max(run.id, other.id)};
+    drawCompare();
+    $('br-compare').scrollIntoView({block: 'start'});
+  });
+  $('br-compare').addEventListener('change', function (ev) {
+    var id = ev.target.id;
+    if (id === 'br-cr') cmp = {recipe: ev.target.value, a: 0, b: 0};
+    else cmp[id === 'br-ca' ? 'a' : 'b'] = Number(ev.target.value);
+    drawCompare();
+    $(id).focus();
+  });
+
+  // ---- polling ----
+  function drawAll() { drawStatus(); drawRecipes(); drawQueue(); }
+  function loadResults() {
+    // Only finished runs change the results; their ids are the cache key.
+    var key = state.runs.filter(function (r) { return r.finished_at; }).map(function (r) { return r.id; }).join();
+    if (results && key === resultsKey) return;
+    fetch('/api/benchruns/results').then(function (r) {
+      if (!r.ok) throw new Error(r.status);
+      return r.json();
+    }).then(function (j) { results = j.results; resultsKey = key; resultsErr = false; })
+      .catch(function () { resultsErr = true; })
+      .then(function () { drawResults(); drawCompare(); });
+  }
+  function poll() {
+    return fetch('/api/benchruns/queue').then(function (r) {
+      if (!r.ok) throw new Error(r.status);
+      return r.json();
+    }).then(function (j) { state = j; lost = false; }, function () { lost = true; })
+      .then(function () { drawAll(); if (!lost) loadResults(); });
+  }
+  function tick() {
+    var calm = state.phase === 'idle' && !state.pending.length;
+    setTimeout(function () { (document.hidden ? Promise.resolve() : poll()).then(tick, tick); }, calm ? 15000 : 5000);
+  }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
+  drawAll(); drawResults(); drawCompare(); loadResults(); tick();
+})();
+</script>
+{{end}}
