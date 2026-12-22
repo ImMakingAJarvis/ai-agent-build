@@ -43,7 +43,12 @@ The voice call window gets its own line after the engines: the moshi
 container's state and readiness (host port 8124 — any 2xx on /, moshi has
 no /health) and the selected call engine (VOICE_CALL_ENGINE in
 ~/.config/jarvis/local.env, the same file jarvis-swap and the voice
-service read — docs/voice-call.md).
+service read — docs/voice-call.md). The state is classified rather than
+simply probed: `ready` (2xx), `loading` (up, model still warming),
+`idle` (the by-design stopped state — compose profile "voice", restart
+policy "no", it only exists inside a voice swap window), `failed` (its
+last window ended on a non-zero exit) or `down` (a voice window is open
+and it is not up — the report's only voice problem). specs/moshi.md.
 
 Usage:
   jarvis-stack-status          human-readable report
@@ -155,6 +160,22 @@ def human_bytes(n):
         if n < 1024 or unit == "TiB":
             return f"{n:.0f} {unit}" if unit in ("B", "KiB") else f"{n:.1f} {unit}"
         n /= 1024
+
+
+def human_age(secs):
+    """Seconds -> '42s' / '7m' / '3h 5m' / '7d 4h' (coarser as it ages)."""
+    secs = int(secs)
+    if secs < 0:
+        return "?"
+    if secs < 60:
+        return f"{secs}s"
+    if secs < 3600:
+        return f"{secs // 60}m"
+    if secs < 86400:
+        m = (secs % 3600) // 60
+        return f"{secs // 3600}h" if not m else f"{secs // 3600}h {m}m"
+    h = (secs % 86400) // 3600
+    return f"{secs // 86400}d" if not h else f"{secs // 86400}d {h}h"
 
 
 def human_params(n):
@@ -516,15 +537,75 @@ def known_engine_states(container_ids):
     return states
 
 
+# The swap-window marker jarvis-swap writes while a window is open
+# (scripts/jarvis-swap: WINDOW_STATE). Its "for" list says what the window
+# is for; "voice" in it means a voice call has the engines reserved.
+SWAP_WINDOW_STATE = os.environ.get(
+    "SWAP_WINDOW_STATE",
+    os.path.expanduser("~/.local/state/jarvis/swap-window.json"))
+
+
+def voice_window_open():
+    """True while the open swap window asked for a voice call. Reads the same
+    marker jarvis-swap's own `voice_idle_note` reads; no file = no window."""
+    try:
+        with open(SWAP_WINDOW_STATE) as f:
+            body = f.read()
+    except OSError:
+        return False
+    m = re.search(r'"for":\s*\[([^\]]*)\]', body)
+    return bool(m) and "voice" in m.group(1)
+
+
+def container_exit_age(container):
+    """(exit_code, '7d 4h') for a stopped container, or (None, None) when the
+    container does not exist or never ran. Mirrors jarvis-swap's ctr_state:
+    the exit code and the age are what tell an expected stop from a failed
+    start."""
+    rc, out = sh(["docker", "inspect", "-f",
+                  "{{.State.ExitCode}} {{.State.FinishedAt}}", container],
+                 timeout=5)
+    if rc != 0:
+        return None, None
+    parts = out.strip().split(None, 1)
+    code = int(parts[0]) if parts and parts[0].lstrip("-").isdigit() else None
+    finished = parts[1] if len(parts) > 1 else ""
+    # docker renders FinishedAt as RFC3339 with a 'Z' or an offset; strptime
+    # only copes with the Z form, so fall back to no age rather than guess.
+    try:
+        ended = datetime.strptime(finished[:19], "%Y-%m-%dT%H:%M:%S")
+        ended = ended.replace(tzinfo=timezone.utc)
+        age = human_age((datetime.now(timezone.utc) - ended).total_seconds())
+    except ValueError:
+        age = None
+    return code, age
+
+
 def voice_window_info():
     """The voice call window (docs/voice-call.md): the moshi container
     (host port 8124) and the selected call engine. VOICE_CALL_ENGINE is read
     from ~/.config/jarvis/local.env — the same file jarvis-swap and the voice
     service read, so one file switches both sides of the window. moshi has no
-    /health: any 2xx on / means it is loaded and ready."""
+    /health: any 2xx on / means it is loaded and ready.
+
+    The state is classified, not just probed: moshi is compose profile
+    "voice" with restart policy "no", so outside a voice window it is absent
+    or exited (0) BY DESIGN (specs/moshi.md) and "down" would be a false
+    alarm in a report that is read every round. The only readings that mean
+    something is wrong are a window that asked for voice with moshi not up
+    (`unexpected`, and the report's only voice problem) and a non-zero last
+    exit — the latter is a note, not a problem: nothing is running now, and
+    the next window starts the container fresh.
+    """
     rc, out = sh(["docker", "inspect", "-f", "{{.State.Status}}",
                   "jarvis-moshi"], timeout=5)
-    state = out.strip() if rc == 0 else "stopped"
+    # docker inspect cannot tell "no such container" from "docker is down";
+    # build_report already reports an unreachable docker, so read it as the
+    # profile-gated absent container it is in practice.
+    state = out.strip() if rc == 0 else "missing"
+    exit_code, age = (None, None)
+    if state not in ("running", "missing"):
+        exit_code, age = container_exit_age("jarvis-moshi")
     engine = "moshi"
     try:
         with open(os.path.expanduser("~/.config/jarvis/local.env")) as f:
@@ -535,9 +616,40 @@ def voice_window_info():
     except OSError:
         pass
     ok, code = http_status("http://127.0.0.1:8124/")
-    ready = "2xx" if ok else "down"
+    window_open = voice_window_open()
+
+    if ok:
+        ready, note, unexpected = "ready", "", False
+    elif state == "running":
+        # Up but not answering yet: moshi loads the model and warms up for
+        # minutes before its first 2xx on /.
+        ready = "loading"
+        note = "container is up and still loading (no 2xx on / yet)"
+        unexpected = False
+    elif window_open:
+        ready = "down"
+        note = "UNEXPECTED — a voice window is open and moshi is not up"
+        unexpected = True
+    elif exit_code not in (None, 0):
+        ready = "failed"
+        note = (f"last exit {exit_code} — moshi did not come up cleanly in "
+                f"the last window (it is idle now, so nothing is broken)")
+        unexpected = False
+    else:
+        ready = "idle"
+        note = ('idle by design — compose profile "voice", restart policy '
+                '"no": it only exists inside a voice swap window')
+        unexpected = False
+
+    state_text = state if state in ("running", "missing") else \
+        f"{state} ({exit_code if exit_code is not None else '?'})"
+    if age:
+        state_text += f" {age} ago"
     return {"container": "jarvis-moshi", "state": state, "engine": engine,
-            "ready": ready, "code": code if ok else None}
+            "ready": ready, "code": code if ok else None,
+            "state_text": state_text, "exit_code": exit_code,
+            "note": note, "unexpected": unexpected,
+            "window_open": window_open}
 
 
 def compose_env_drift(running):
@@ -639,6 +751,14 @@ def build_report(include_stopped):
     container_ids = {}
     report["known_engines"] = known_engine_states(container_ids)
     report["voice"] = voice_window_info()
+    # The one voice reading that is a live failure: a voice window is open
+    # (calls are being served) and moshi is not up to answer them. Every
+    # other stopped reading is the profile-gated idle state (see
+    # voice_window_info) and stays out of the verdict.
+    if report["voice"]["unexpected"]:
+        report["problems"].append(
+            "voice: a voice window is open but jarvis-moshi is not up "
+            "(8124 not answering)")
 
     raw = find_llama_servers()
     vram = gpu_vram()
@@ -798,8 +918,11 @@ def print_human(r):
 
     v = r.get("voice")
     if v:
-        print(f"Voice:  moshi (8124) {v['ready']:<5}  "
-              f"(container: {v['container']} {v['state']}, engine: {v['engine']})")
+        print(f"Voice:  moshi (8124) {v['ready']:<8} "
+              f"(container: {v['container']} {v.get('state_text') or v['state']}, "
+              f"engine: {v['engine']})")
+        if v.get("note"):
+            print(f"        {v['note']}")
 
     h = r.get("host") or {}
     if h:
