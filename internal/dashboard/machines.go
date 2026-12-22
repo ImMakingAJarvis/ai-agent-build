@@ -627,6 +627,13 @@ func nodeBanner(streamActive, windowOpen bool, windowFor []string) string {
 	return b
 }
 
+// MBToGB is DivGB for the Machines bars, whose MB figures are float64
+// (templates/machines.html labels each segment with its name and GB; Go
+// templates do no arithmetic, so the conversion happens here). "22.6".
+func MBToGB(mb float64) string {
+	return strconv.FormatFloat(mb/1024, 'f', 1, 64)
+}
+
 // leaseMem is a lease's memory as a display string: vram_mb, or ram_mb when
 // the lease draws none (a remote node may account its pools either way —
 // the same rule resources.go's remoteBucket uses).
