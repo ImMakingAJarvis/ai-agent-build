@@ -290,6 +290,25 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   answered 404 “No job with this ID is on disk” while its record was on
   disk. `jobVisibleFor` uses the same lookup, so the owner the scope check
   resolves is the owner the page renders. A genuinely absent id still 404s.
+- **`GET /api/jobs?state=<s>` filters the finished-work history** (improve job
+  `jobs-api-state-filter-ignored`, 2026-12-21): the `state` parameter was
+  accepted but ignored — every value, bogus included, returned the same newest
+  50 records. `handleJobs` → `recentJobsForState` now narrows to records whose
+  `status` matches `<s>` case-insensitively, `done` accepted as an alias of
+  `completed` (the two name the same finished-ok outcome; `StatusClass` already
+  equates them). Matching is on the `jobs.jsonl` vocabulary — `running` /
+  `completed` / `failed` / `denied` — so live-queue states that never land in
+  the history (`ready`, `waiting`, `parked`, `skipped`) and typos yield an
+  **empty list, not "everything"**; the queue's own state tally stays on
+  `JobCounts` and `/api/queues`. No `state` (or empty) returns the newest 50 as
+  before. Filtering runs **before** the 50-record cap and scans the full
+  deduped history (`uniqueRecentJobs`, cached 10 s) rather than the newest tail,
+  because the tail is dominated by `running` records: `?state=failed` returns
+  the newest 50 failed jobs, not "failed among the newest 50". No consumer
+  passed `?state=` before this (the MCP `jobs_recent` tool reads the store
+  directly; `scripts/measure_slots.sh` calls `/api/jobs` bare), so the previous
+  ignore-everything behaviour misled nobody in-tree. Tests:
+  `internal/dashboard/jobstate_test.go`.
 - **`/jobs/{id}` shows the round's notes and the transcript sidecar link**
   (plan-jobs-db-part2, cards `runner-job-notes` / `runner-transcript-ref`,
   2026-12-15): above the log controls the page renders a **Round notes**
