@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -309,5 +310,89 @@ func TestMachinesPage(t *testing.T) {
 	}
 	if strings.Contains(body, "hermes<script>") {
 		t.Error("raw markup from the lease holder reached the page")
+	}
+}
+
+// TestMachinesRoutes drives both MVW routes through the real router
+// (s.routes(), no auth — Serve applies requireLogin around it): the stub
+// prober answers with one desktop node and one lease; GET /api/machines must
+// hand back the Machines struct as JSON with the errors array always present,
+// and GET /machines must serve the rendered page.
+func TestMachinesRoutes(t *testing.T) {
+	dir := t.TempDir()
+	since := time.Now().UTC().Add(-5 * time.Minute).Format(time.RFC3339)
+	state := `{
+	  "devices":[{"name":"gpu","present":true,"vram_total_mb":24576}],
+	  "leases":[
+	    {"id":"l1","holder":"hermes","device":"gpu","vram_mb":2048,"slot":1,"kind":"chat","link":"https://example.invalid/x","since":"` + since + `"}],
+	  "stream_active":false}`
+	slots := `[
+	 {"id":0,"is_processing":false,"id_task":0,"n_ctx":262144,"n_prompt_tokens":0},
+	 {"id":1,"is_processing":false,"id_task":0,"n_ctx":262144,"n_prompt_tokens":0}]`
+	hub := hubServer(t, state, slots, `{"slots":[]}`, "")
+	runtimeYAML := writeTempFile(t, dir, "runtime.yaml", "slots: [0, 1]\nchat_slot: 1\n")
+	// swap-window.json and nodes.yaml absent: window closed, no remotes.
+	// WarmURL unset: no warm state, never an error.
+	tmpl, err := parseTemplates(t)
+	if err != nil {
+		t.Fatalf("parse templates: %v", err)
+	}
+	s := &Server{
+		tmpl: tmpl,
+		prober: Prober{
+			ResourcedURL: hub.URL,
+			BrainURL:     hub.URL,
+			NVIDIAURL:    hub.URL,
+			WindowPath:   filepath.Join(dir, "swap-window.json"),
+			RuntimePath:  runtimeYAML,
+			NodesPath:    filepath.Join(dir, "nodes.yaml"),
+		},
+	}
+
+	// GET /api/machines: 200, JSON, one node and one lease — and the errors
+	// key present even though every probe answered.
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, httptest.NewRequest("GET", "/api/machines", nil))
+	if rec.Code != 200 {
+		t.Fatalf("GET /api/machines: status %d, body %.300s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("body is not JSON: %v (%.200s)", err, rec.Body.String())
+	}
+	if _, ok := raw["errors"]; !ok {
+		t.Error(`the JSON body has no "errors" key — it must always be present (empty array when no probe failed)`)
+	}
+	var m Machines
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatalf("body does not unmarshal into Machines: %v", err)
+	}
+	if len(m.Nodes) != 1 || m.Nodes[0].ID != "homeai" {
+		t.Errorf("Nodes = %+v, want exactly one homeai node", m.Nodes)
+	}
+	if len(m.Leases) != 1 {
+		t.Fatalf("Leases = %+v, want exactly one lease", m.Leases)
+	}
+	if m.Leases[0].Holder != "hermes" || m.Leases[0].Kind != "chat" || m.Leases[0].Slot != "1" {
+		t.Errorf("Leases[0] = %+v, want the hermes chat lease on slot 1", m.Leases[0])
+	}
+	if len(m.Errors) != 0 {
+		t.Errorf("Errors = %v, want empty (every probe answered)", m.Errors)
+	}
+
+	// GET /machines: 200, text/html, the rendered view's mount point.
+	rec = httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, httptest.NewRequest("GET", "/machines", nil))
+	if rec.Code != 200 {
+		t.Fatalf("GET /machines: status %d, body %.300s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("Content-Type = %q, want text/html", ct)
+	}
+	if !strings.Contains(rec.Body.String(), `id="machines"`) {
+		t.Error(`the page is missing the id="machines" mount point`)
 	}
 }

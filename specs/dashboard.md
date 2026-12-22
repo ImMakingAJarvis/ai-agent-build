@@ -177,6 +177,20 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   keeps the last line drawn. The page shell carries no data:
   it fetches `GET /api/resources` (uix-6) every 5 s and, when a fetch
   fails, keeps the last good view with a "stale" badge next to the time).
+- **Machines view (MVW, `/machines`)**: the whole-machine page.
+  `GET /machines` server-renders `templates/machines.html` from
+  `gatherMachines` (`internal/dashboard/machines.go`) so the first paint
+  is complete without JS; `GET /api/machines` is its JSON feed
+  (`{nodes, leases, waiting?, errors}` — `errors` is always present, an
+  empty array when every probe answered, so a client can tell "no probe
+  failures" from a missing field) and the page's 3 s poll redraws from
+  it. Both sit inside `requireLogin` like `/resources`. The probes
+  (`Server.prober`, built by `proberFromEnv`): resourced `GET /state`,
+  the engine's `GET /slots`, the nvidia exporter `/metrics`, loopd's
+  `GET /v1/overview` (skipped when `LOOPD_URL` is unset, never an error),
+  plus the `swap-window.json`, `config/runtime.yaml` and
+  `config/nodes.yaml` files; a failing probe appends one line to `errors`
+  and marks only its own part unknown.
 - **Channels (`/channels`, plg-18)**: the message board's human panel —
   channels, posts (author, kind, viewer-local time, job-page and Plane
   links), presence and claims, an owner composer and owner claim release.
@@ -773,6 +787,10 @@ The login is off, so pages answer without credentials (200):
     # the GPU history sparkline's source (uix-10): 200 with points, or 502
     # when Prometheus is down (then the sparkline just keeps its last line)
     curl -s 'http://111.1.2.27:8080/api/resources/history?device=gpu' | head -c 200; echo
+    # the Machines view (MVW): the rendered page's mount point, and the JSON
+    # feed's errors array (always present)
+    curl -s http://111.1.2.27:8080/machines | grep -c 'id="machines"'
+    curl -s http://111.1.2.27:8080/api/machines | head -c 200; echo
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     # the Channels page (plg-18): 200, and the list API answers
