@@ -291,3 +291,24 @@ consumer and restart the host services).
   and sets tags in a separate `set_user_tags` call (fixed 2026-12-15
   after a live failure on jarvis-rabbitmq; the user had to be created
   by hand).
+
+- **A broker restart mid-flight is survivable for most consumers, with
+  one measured exception (2026-12-21, 14:58:50Z).** jarvis-rabbitmq was
+  restarted by hand (dockerd logged `hasBeenManuallyStopped=true
+  restartCount=0`, exit 0, no OOM). Recovery measured from the logs:
+  switchboard reconnected and resumed listener queues in 5 s, task-runner
+  re-subscribed in 10 s, plane-bridge reported "publishers live again"
+  in 13 s. Two costs showed up: one job's wake deadline expired inside
+  the window (`gate-1797865067-s4 timed out waiting`), and loopd's claim
+  gate never reconnected at all — see `specs/loopd.md`, "The 5 s retry
+  does NOT re-dial". After any broker restart, check
+  `rabbitmqctl list_consumers` for `dispatch.loop.*` and for the wake
+  deadlines of jobs that were `waiting`.
+- **Restart the broker before its consumers, not after.** In the same
+  event jarvis-switchboard was stopped at 14:58:18Z and started at
+  14:58:48Z — 30 s *before* the broker came back at 14:58:50Z — so it
+  spent its first seconds on `broker unreachable, retrying next pass`,
+  including one `lookup rabbitmq on 127.0.0.11:53: server misbehaving`
+  while docker's embedded DNS was rebuilding the container's network.
+  `scripts/jarvis-infra-restart` orders dependents after their endpoint
+  for exactly this reason; a hand `docker restart` does not.
