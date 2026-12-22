@@ -512,6 +512,19 @@ sidecar `<job>-<round>.jsonl.zst` under `/var/lib/jarvis/transcripts`
 (see specs/agent-run.md). Only on the pg backend; a failed write is
 logged and leaves the column NULL.
 
+The read-only panel queries live beside the migrations
+(`internal/jobdb/queries/*.sql`, embedded): `Query(name)` returns the file
+text, `QueryNames()` lists them, `Example(name)` the doc copy under
+`queries/examples/` that the test asserts is byte-identical. Panels:
+`ledger` (recent events joined to jobs, `$1` limit), `job_timeline` (one
+job's events), `history` (one job's `job_runs`), `nodes` (workers with
+heartbeat freshness `$1` interval and lease state), `stats_by_state`,
+`stats_by_pool` (counts over a `created_at` window `$1`–`$2`) and
+`stats_duration` (p50/p95 duration and cost over a `finished_at` window).
+`queries_test.go` EXPLAINs every query against a migrated `jobdbtest`
+schema, so a typo or a renamed column fails the build (live under
+`scripts/test-pg`).
+
 `jarvis-jobs db` is the owner-side half, dispatched before the file store
 is opened so a broken store cannot hide it:
 
