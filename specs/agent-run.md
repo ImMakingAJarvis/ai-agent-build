@@ -506,6 +506,22 @@ the release (or the fallback note if the CLI failed).
   agent-run --value)/environ | grep -c RABBITMQ_URL` (expect 1), or
   `jarvis-mq queues` from a round.
 
+- **A woken round re-attached a session that no longer fit its driver's
+  context window and died on its first API call (2026-12-22, job
+  xolotl-dsv41-serve-1).** The job's spec driver is `igpu` (64K window),
+  but its earlier wakes had run on the brain lane and grown the recorded
+  Claude session to ~200K tokens; the retry re-attached that session
+  (`--resume`) under the 64K igpu driver, so the request — and the
+  auto-compaction of it, which re-sends the whole history — exceeded the
+  engine's `--ctx-size`: "Prompt is too long · automatic compaction
+  failed: API Error: 400 request (153419 tokens) exceeds the available
+  context size (65536 tokens)". `Runner.resumeSessionID` now measures the
+  session's last usage record (the same estimate the context-guard hook
+  takes) and refuses the re-attach when it exceeds the current driver's
+  window minus a 16K margin — the round then starts fresh, with the
+  continuation block carrying the job state. Paid drivers have no fixed
+  local window and are never refused on size.
+
 ## Driver routing record (imp-20261214-adb1d2)
 
 `driver_ran != driver_spec` must carry a reason from a closed set
