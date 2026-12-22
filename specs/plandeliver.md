@@ -13,6 +13,8 @@ depends_on:
     why: "plandeliver reuses planworker.Deliverer, the delivery step of the worker's plan pipeline"
   - to: rabbitmq
     why: "publishes the task.submitted loop events the board listener mirrors to Plane"
+  - to: postgres
+    why: "job store (dual/db mode)"
 ---
 
 ## Purpose

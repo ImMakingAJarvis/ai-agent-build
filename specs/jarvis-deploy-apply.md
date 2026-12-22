@@ -14,6 +14,8 @@ docs: []
 depends_on:
   - to: jarvis-repo-refresh
     why: "jarvis-repo-refresh (the 5-minute timer) calls it with the old and new commit of the deploy tree"
+  - to: postgres
+    why: "job store (dual/db mode)"
 ---
 
 ## Purpose
