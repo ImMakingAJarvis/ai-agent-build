@@ -97,5 +97,26 @@ then this table is the coverage boundary.
 
 - A swap window is a legitimate brain-down — the window opens a
   maintenance window first; without it the watchdog fights the window.
+- The maintain deadline is an absolute failsafe: if it expires while a
+  swap-window marker is still open (a manual `--maintain` shorter than
+  the work, or `jarvis-swap in` failing past the deadline), the watchdog
+  starts the brain on top of the still-loaded photo/call services — VRAM
+  contention, those jobs likely fail; it self-heals at the next window
+  close (`in` unloads them, then starts the brain). The automatic path
+  cannot reach this: resourced closes windows at MAX_WINDOW (2h), before
+  the default maintain (4h) expires. Audit trail: `grep maintenance
+  ~/.local/state/jarvis/watchdog.log`.
+- Maintain history is in the file log, not the journal: the unit has
+  `StandardOutput=journal` but `log()` only appends to
+  `~/.local/state/jarvis/watchdog.log`, so `journalctl -u
+  jarvis-watchdog` never shows a maintenance line — zero journal hits is
+  not zero usage. Expiry is also Discord-notified; the "expired" state
+  in `maintain status` exists <60s (the next pass clears the file), so
+  the stack snapshot and the dashboard can never show it.
+- Who arms maintain: only `jarvis-swap` (`out` arms it — capability /
+  photo default 4h, voice the call duration + 30m via resourced's
+  `--maintain`, game 4h re-armed by the resourced stream keepalive; `in`
+  clears it), the benchmark scripts, and nothing else. Workers and the
+  window controller do not call `maintain` directly for photo windows.
 - Before the docker-only change the watchdog resurrected a disabled host
   unit during a cutover (2026-11-08).
