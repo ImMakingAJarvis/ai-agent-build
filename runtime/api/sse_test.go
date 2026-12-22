@@ -84,6 +84,31 @@ func TestSSEStreamsEvent(t *testing.T) {
 	}
 }
 
+// subsAtHeader records how many subscribers the broker has when the handler
+// sends the status line.
+type subsAtHeader struct {
+	*httptest.ResponseRecorder
+	b    *Broker
+	subs int
+}
+
+func (w *subsAtHeader) WriteHeader(code int) {
+	w.subs = len(w.b.Subs())
+	w.ResponseRecorder.WriteHeader(code)
+}
+
+// The client may act on the 200 at once, so the subscription comes first.
+func TestSSESubscribesBeforeAnswering(t *testing.T) {
+	s, b := newSSEServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the stream ends right after it starts
+	w := &subsAtHeader{ResponseRecorder: httptest.NewRecorder(), b: b}
+	s.handleEvents(w, httptest.NewRequest(http.MethodGet, "/v1/events", nil).WithContext(ctx))
+	if w.Code != http.StatusOK || w.subs != 1 {
+		t.Fatalf("code %d with %d subscribers at the status line, want 200 with 1", w.Code, w.subs)
+	}
+}
+
 func TestSSERedactsData(t *testing.T) {
 	secret := "ghp_" + strings.Repeat("a", 36)
 	s, b := newSSEServer(t, secret)
