@@ -921,9 +921,14 @@ func contextWindowFor(driver string) int {
 var usageTokRe = regexp.MustCompile(`"(input_tokens|cache_read_input_tokens|cache_creation_input_tokens|output_tokens)":([0-9]+)`)
 
 // sessionPromptTokens returns the estimated prompt size (tokens) of a
-// Claude Code session: the last usage record in the session transcript —
-// the same measurement scripts/context-guard-hook.sh takes before every
-// tool call. 0 when the file cannot be read or holds no usage yet. Only a
+// Claude Code session: the last real usage record in the session
+// transcript — the same measurement scripts/context-guard-hook.sh takes
+// before every tool call. Synthetic API-error records are skipped: they
+// carry zeroed usage, and the record that killed a round ("Prompt is too
+// long", 400) is written to the transcript as its LAST usage line —
+// measuring it would report 0 and blind the resume guard on exactly the
+// session it exists to catch (job xolotl-dsv41-serve-1, 2026-12-22).
+// 0 when the file cannot be read or holds no real usage yet. Only a
 // bounded tail is scanned: the newest usage always sits within one
 // tool-result line of the file end.
 func sessionPromptTokens(path string) int {
@@ -944,9 +949,15 @@ func sessionPromptTokens(path string) int {
 	}
 	var last string
 	for _, line := range strings.Split(string(data), "\n") {
-		if strings.Contains(line, `"usage":{`) {
-			last = line
+		if !strings.Contains(line, `"usage":{`) {
+			continue
 		}
+		// Synthetic API-error records carry zeroed usage and would mask
+		// the last real measurement if they sit at the transcript's end.
+		if strings.Contains(line, `"isApiErrorMessage":true`) || strings.Contains(line, `"model":"<synthetic>"`) {
+			continue
+		}
+		last = line
 	}
 	if last == "" {
 		return 0

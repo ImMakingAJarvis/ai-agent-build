@@ -516,11 +516,16 @@ the release (or the fallback note if the CLI failed).
   engine's `--ctx-size`: "Prompt is too long · automatic compaction
   failed: API Error: 400 request (153419 tokens) exceeds the available
   context size (65536 tokens)". `Runner.resumeSessionID` now measures the
-  session's last usage record (the same estimate the context-guard hook
-  takes) and refuses the re-attach when it exceeds the current driver's
-  window minus a 16K margin — the round then starts fresh, with the
-  continuation block carrying the job state. Paid drivers have no fixed
-  local window and are never refused on size.
+  session's last REAL usage record (the same estimate the context-guard
+  hook takes) and refuses the re-attach when it exceeds the current
+  driver's window minus a 16K margin — the round then starts fresh, with
+  the continuation block carrying the job state. Synthetic API-error
+  records are skipped in that measurement: the 400 that killed the round
+  is written to the transcript as its last usage line with zeroed token
+  counts, and reading it would report 0 and re-blind the guard on
+  exactly the session it exists to catch (found while verifying the
+  guard against the real xolotl transcript, 2026-12-22). Paid drivers
+  have no fixed local window and are never refused on size.
 
 ## Driver routing record (imp-20261214-adb1d2)
 

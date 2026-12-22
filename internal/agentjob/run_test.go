@@ -388,6 +388,49 @@ func TestResumeSessionIDWindowFit(t *testing.T) {
 	}
 }
 
+// TestSessionPromptTokensSkipsSyntheticErrors: a session whose last round
+// died with "Prompt is too long" ends its transcript with a synthetic
+// zero-usage error record (the real xolotl-dsv41-serve-1 shape,
+// 2026-12-22). The measurement must skip it and read the last REAL usage
+// record — otherwise the session that just died on size measures 0, the
+// guard stays blind and every wake re-attaches what the engine rejected.
+func TestSessionPromptTokensSkipsSyntheticErrors(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	s := newStore(t)
+	parkJob(t, s, "w1")
+	c := &Continuation{JobID: "w1", WaitOn: []string{"w1-x"}, At: time.Now().UTC().Format(time.RFC3339)}
+	c.SessionID = "sess-died"
+	if err := s.WriteContinuation(c); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Store: s}
+	sf := claudeSessionFile(cwd, "sess-died")
+	if err := os.MkdirAll(filepath.Dir(sf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The last real assistant record: 1 + 14 + 202507 + 762 = 203284 tokens.
+	real := `{"type":"assistant","message":{"model":"test-model","usage":{"input_tokens":1,"cache_creation_input_tokens":14,"cache_read_input_tokens":202507,"output_tokens":762}}}` + "\n"
+	// The record the failed round wrote last: synthetic, zeroed usage.
+	errRec := `{"type":"assistant","message":{"model":"<synthetic>","usage":{"output_tokens_details":null,"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0}},"content":[{"type":"text","text":"Prompt is too long · automatic compaction failed: API Error: 400 request (159488 tokens) exceeds the available context size (65536 tokens)"}]},"error":"invalid_request","isApiErrorMessage":true}` + "\n"
+	if err := os.WriteFile(sf, []byte(real+errRec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionPromptTokens(sf); got != 203284 {
+		t.Fatalf("sessionPromptTokens = %d, want 203284 (last real usage, error record skipped)", got)
+	}
+	// The guard fires for the igpu driver on the session that died on size.
+	if got := r.resumeSessionID("w1", "", "igpu"); got != "" {
+		t.Errorf("igpu: resumeSessionID %q, want empty (session that died on size)", got)
+	}
+	// ...and still re-attaches it on the driver whose window it fits.
+	if got := r.resumeSessionID("w1", "", "local"); got != "sess-died" {
+		t.Errorf("local: resumeSessionID %q, want sess-died", got)
+	}
+}
+
 // TestContextWindowFor: the driver's fixed context window, mirroring what
 // agent-local exports. 0 = no fixed local window (paid drivers).
 func TestContextWindowFor(t *testing.T) {
