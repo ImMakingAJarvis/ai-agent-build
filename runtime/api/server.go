@@ -59,6 +59,11 @@ type Deps struct {
 	// loop's HandleApprovalDecided, wired by cmd/loopd. nil records the
 	// decision without acting on it.
 	OnApprovalDecided func(jobID, approvalID string) error
+	// OnUserMessage acts on a user message the API appended to a job's
+	// conversation (card C1, chat-first): the loop's HandleUserMessage,
+	// wired by cmd/loopd. It wakes a job waiting on the user; a nil hook
+	// records the message without acting on it.
+	OnUserMessage func(jobID string) error
 	// Slots maps each engine slot to the job it is warm for (card ELR-125,
 	// M4.8b): slot.Manager.Warm, wired by cmd/loopd. GET /v1/overview
 	// serves it sorted by slot id; nil answers the empty list.
