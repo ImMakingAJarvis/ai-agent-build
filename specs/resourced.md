@@ -189,6 +189,30 @@ depends_on:
 - Events: `lease.*`, `window.*` (`window.preempted{tenant, by, reason}`
   since vc-4), `stream.*`.
 
+### Lease kind and link (resourced-lease-kind-link)
+
+Two optional string annotations ride on a lease request so consumers of
+`GET /state` (the dashboard's machine view, a queue UI) can label what a
+lease is for:
+
+- `kind` — a label from the closed set `brain`, `chat`, `voice`, `job`,
+  `worker`, `game`. Any other non-empty value is refused at the door:
+  `POST /lease` answers HTTP 400 with a body containing
+  `unknown kind "<x>"` (`resources.ValidateKind`, checked before the
+  request is queued). An absent or empty kind stays valid and behaves
+  exactly as before, so existing holders need no change.
+- `link` — an arbitrary URL or reference string chosen by the holder
+  (a board item, a job id, a screenshot). Resourced never interprets or
+  fetches it; it only carries it through for consumers to render.
+
+Both appear on the request body and on the lease object `GET /state`
+returns, serialise with `omitempty` (absent when unset), and are copied
+verbatim request→lease at queue time and at grant time
+(`Ledger.newLeaseLocked` — the single point every lease is built at), so
+a queued lease already shows them and a granted one keeps them. They are
+inert: ordering, budget accounting and grant logic ignore them. The
+brain's standing GPU lease is stamped `kind: brain`.
+
 ## Configuration
 
 - Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`
