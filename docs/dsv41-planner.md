@@ -59,6 +59,19 @@ The download is resumable and SHA-256 checked; setup then builds the pack
 `data/dsv41/profile-2.00.bin` in as `expert-profile.bin`, and runs
 `strata-dsv41 --pack-info`.
 
+**It landed 2026-12-21 16:14** (log `setup-iq2xxs-20261221b.log`): 4 IQ2_XXS
+shards (138 GB) + the Engram (111 GB) + the DSpark drafter (8 GB) + the vision
+tower `mmproj-BF16.gguf` (0.97 GB), every file SHA-256 verified; the pack holds
+48,786 tensors, Engram 2 layers × 24 hash columns, the drafter and the picture
+tower, and `--pack-info` reported every file present. The config setup wrote
+has port **11437**, `--max-context 8192`, `--dspark auto --dspark-conf 0.65`,
+`--vision on`, `engine_ready_s: 3600`. `scripts/dsv41-planner preflight` passes
+everything except the two card checks — the brain is up and holds 23.6 GB of
+the 24 — which is exactly what the swap window is for.
+
+The 16-token Paris test was **skipped** (`STRATA_DSV41_NO_SMOKE=1`): it needs
+the card, so it belongs to the window round, not to the install.
+
 ## Serving it (needs the 4090, so a swap window)
 
 The brain holds ~23 GB of the 24 GB card. **Never stop the brain from a local

@@ -31,9 +31,12 @@ it puts ~2,338 of the 15,360 routed experts (≈20 GB) on the card, caches the
 other 112 GB in host RAM and reads the 111 GB Engram n-gram table straight off
 the SSD. `setup.sh --check` on this box says the 2.00 bpw set fits.
 
-**Status: installed, not serving.** The pack was still downloading when this
-spec was written; `status: disabled` until the first live run in a swap window
-turns it on and the numbers below are measured.
+**Status: installed and packed, not serving.** The 257 GB set landed on
+2026-12-21 (SHA-256 checked by setup), the pack is built and
+`strata-dsv41 --pack-info` reports every file present. `status: disabled`
+until the first live run in a swap window — which needs the whole card, and
+the brain holds 23.6 GB of its 24 — turns it on, and the vram/ram numbers in
+`config/models.yaml` are measured then, not before.
 
 It is a host process started on demand, so `kind: cli` — no container and no
 systemd unit on purpose: a unit would let something start a 20 GB-VRAM engine
@@ -66,11 +69,19 @@ while the brain is still holding the card, and the two cannot share it.
 
 ## Data
 
-- Weights: `Xolotl-data/models/deepseek-v4.1-flash-IST-DAS-2.00bpw/` — 4 IQ2_XXS
-  shards (138 GB) + `engram-IQ4_NL.gguf` (111 GB) + the DSpark drafter (8 GB),
-  257 GB, SHA-256 pinned by setup. The Engram and the drafter are shared by
-  every IST-DAS set.
-- Nothing else persistent; logs go to `~/.local/share/jarvis/dsv41/`.
+- Weights: `Xolotl-data/models/deepseek-v4.1-flash-IST-DAS-2.00bpw/` — the 4
+  IQ2_XXS shards (138 GB), each with a `.done` marker setup writes after its
+  SHA-256 check.
+- Shared, in `Xolotl-data/models/deepseek-v4.1-flash-shared/` (downloaded once
+  for every IST-DAS set): `DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf` (111 GB),
+  `dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf` (8 GB), `mmproj-BF16.gguf`
+  (0.97 GB, the picture tower) and one 5.8 MB Unsloth metadata shard.
+- Pack `Xolotl-data/packs/deepseek-v4.1-flash-ist-das-2.00bpw/`: `ds4.txt`,
+  `tensors.txt` (48,786 tensors), `engram.bin`, `expert-profile.bin`
+  (66 KB, from `data/dsv41/profile-2.00.bin`), `tokenizer/`. A few MB — no
+  weights are copied, the engine reads the shards in place.
+- Nothing else persistent; logs and the pid file go to
+  `~/.local/share/jarvis/dsv41/`.
 
 ## Deploy
 
