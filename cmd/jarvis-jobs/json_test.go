@@ -180,6 +180,10 @@ func TestListJSON(t *testing.T) {
 func TestShowJSONUnknownIDExit(t *testing.T) {
 	bin := buildJarvisJobs(t)
 	dataDir := t.TempDir()
+	// The CLI only reads an existing store; it never creates one.
+	if _, err := agentjob.Open(dataDir); err != nil {
+		t.Fatal(err)
+	}
 
 	cmd := exec.Command(bin, "show", "-json", "no-such-job")
 	cmd.Env = append(os.Environ(), "JARVIS_DATA_DIR="+dataDir)
