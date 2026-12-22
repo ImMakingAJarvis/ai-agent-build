@@ -61,6 +61,8 @@ The host unit `jarvis-engine-igpu.service` is **disabled legacy**
     curl -s 127.0.0.1:11435/health
     docker exec jarvis-dashboard wget -qO- http://jarvis-engine-igpu:11435/health
     jarvis-helper --status
+    # /health is 200 even while the device is wedged — check the crash count:
+    jarvis-watchdog status | grep igpu        # "(device-lost crashes in 10m: N)"
 
 ## Failure modes
 
@@ -73,4 +75,14 @@ The host unit `jarvis-engine-igpu.service` is **disabled legacy**
   cutover (2026-11-08).
 - `-driver igpu` rounds silently ran on the brain because the runner
   dropped the driver env (2026-11-07, PR #191).
+- **Vulkan device loss under a long round (2026-12-21).** The kernel wedged
+  the iGPU's compute ring (`amdgpu … ring comp_1.x.0 timeout` → `radv: the CS
+  has been cancelled because the context is lost`), llama-server aborted with
+  `vk::Queue::submit: ErrorDeviceLost`, and the round died on an HTTP 500.
+  `/health` answered 200 throughout — before, during and after the wedge — so
+  an HTTP probe cannot see it. `jarvis-watchdog` now scans the container log
+  for the `DeviceLostError` / "context is lost" signature and escalates
+  (job `fix-bench-nano-igpu-window-1`). The wedge itself is a driver/hardware
+  event (the amdgpu ring timeout fires on a long prefill); the repo-level fix
+  is detection, not prevention.
 - Small-model (4B) prose is weak; it is fine for tool use and mechanical steps only.
