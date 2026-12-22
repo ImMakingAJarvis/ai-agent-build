@@ -269,8 +269,14 @@ sane, do "Next steps", continue the job. Resume, don't re-plan.
 runs in your swap window — the window bracket (brain out → back) costs
 ~2 min and is shared, so if you will need several GPU capabilities, submit
 them ALL in this round before yielding: one window, one wake. A capability
-that "runs alongside you" (cpu / igpu / spare VRAM) costs no window —
-prefer it when it is good enough.
+whose placement "runs alongside you on cpu/igpu" costs no window and starts
+now — prefer it when it is good enough. A `gpu` placement marked
+"co-schedules in free VRAM" costs no window either, but it only starts when
+the brain has left its footprint free (the GB in the catalog line): the
+resident brain holds ~23 of the 4090's 24 GB, so `image.describe@gpu`
+(3.2 GB) and `llm.small@gpu` (5.4 GB) wait in the lease queue for a grant —
+observed for hours — and the capability's cpu placement takes the request.
+Read those as "when a window opens", not as in-round work.
 
 **Fan-out**: N independent sub-tasks = N submits with N corr ids in one
 round, then `yield --wait-on c1,c2,...` on all of them — one park, one

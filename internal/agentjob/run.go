@@ -666,7 +666,7 @@ func (r *Runner) continuationBlock(j Job) string {
 // requests. The ~2 min figure is measured, not guessed (2026-11-12
 // Phase 4 gate run: window open → brain back, image included —
 // docs/archive/e2e-event-flow-gate-2026-11-12.md).
-const capsCostModel = "Cost model: submitting a capability that is \"needs brain out\" costs ~2 min of swap (the window bracket, shared); batch requests — if you will need several such capabilities, submit them all before yielding (one window, one wake). Capabilities that \"run alongside you\" cost no window; prefer a cpu/igpu placement when it is good enough."
+const capsCostModel = "Cost model: submitting a capability that is \"needs brain out\" costs ~2 min of swap (the window bracket, shared); batch requests — if you will need several such capabilities, submit them all before yielding (one window, one wake). A cpu or igpu placement costs no window and starts now. A gpu placement marked \"co-schedules in free VRAM\" costs no window either, but it only starts when the brain has left its footprint (the GB in the line) free — with the brain resident (~23 of 24 GB) it waits in the lease queue for a grant, possibly for hours, so prefer the capability's cpu/igpu placement when that is good enough."
 
 // askOwnerNote tells a round how to get an answer it cannot do without.
 const askOwnerNote = "\n\nIf you cannot go on without the owner's answer, run `jarvis-jobs ask $JARVIS_JOB_ID \"<one clear question>\" --done \"<what you finished>\"` and end the round: the job waits, the owner is told, and the next round gets the answer. Do not use jarvis-discord ask or a task comment for that.\n"
