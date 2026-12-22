@@ -39,9 +39,16 @@ depends_on:
 
 ## Purpose
 
-- **Ledger**: the brain's standing GPU lease (measured live from
-  nvidia-smi) plus worker leases. `POST /lease` grants when it fits,
-  queues FIFO when it might, denies with a reason when it never will.
+- **Ledger**: the brain's standing GPU lease plus worker leases.
+  `POST /lease` grants when it fits, queues FIFO when it might, denies
+  with a reason when it never will. Since card E1 (brain lease from
+  real usage) the brain's lease is the engine process's OWN memory:
+  `nvidia-smi --query-compute-apps=pid,used_memory` on every refresh,
+  summed over the processes whose `/proc/<pid>/comm` looks like the
+  brain (`strata*`, `llama-server`) — co-tenants' usage never enters
+  it. When the probe finds no brain process (brain down, nvidia-smi
+  failed) it falls back to the EVB-28 accounting: used total minus the
+  co-tenants' declared GPU leases, clamped at 0.
   The voice window holds its own GPU lease (moshi's ~17.5 GB footprint,
   ELR-138) — registered when the window opens, released when it closes;
   the game's revocation path takes it as well.
@@ -287,6 +294,9 @@ the unit — create it with `scripts/jarvis-rabbit-env` (needs the
 ## Verify live
 
     curl -s 172.17.0.1:9104/state | head -c 400
+    # E1 (brain lease from real usage): the brain's standing lease is
+    # the strata process's own memory — near 22000 MB while Strata runs:
+    curl -s 172.17.0.1:9104/state | jq '.leases[] | select(.holder=="brain") | .vram_mb'
     curl -s 172.17.0.1:9104/state | jq .swap   # {"busy":false} between swaps
     grep "swap journal" ~/.local/state/jarvis/resourced.log | tail -n 3
     jarvis-swap status
