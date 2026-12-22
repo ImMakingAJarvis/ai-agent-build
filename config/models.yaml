@@ -114,6 +114,42 @@ models:
     start: ""   # runs on demand via `ft serve` (FreeToken), not a compose command
     stop: ""
 
+  # Mistral 5 Nano — "NemoChonk-Nano-95B-A7B-Preview", released 2026-12-16.
+  # 95.2B total / 6.7B active MoE, native MXFP4, 1M context, text+image in.
+  # Full research: docs/benchmarks/mistral-5-nano-24gb-eval.md.
+  #
+  # NO quant of this model fits 24 GB of VRAM (the smallest published GGUF is
+  # 26.8 GB). It runs on this card the way Strata runs every split pack: hot
+  # experts in VRAM, the rest cached in system RAM — Compact is 35.5 GiB across
+  # both, minimum 10 GB VRAM + 32 GB RAM. So it needs a swap window (the brain
+  # holds 23.1 of 24.0 GB) or the brain replaced; that call is the owner's.
+  #
+  # Hidden until the bench: no engine on this box can load it yet (Strata
+  # 0.2.29 has no nemochonk arch, the packs need 0.2.35+; both pinned
+  # llama.cpp builds predate src/models/nemochonk.cpp). vram/ram are the
+  # Compact-pack split, not a measured residency.
+  - id: mistral-5-nano
+    display_name: Mistral 5 Nano (MoE 95B-A7B)
+    location: local
+    engine: openai-compatible
+    # Its own Strata container, never the brain's port — two engines cannot
+    # share the 4090. Free port: 11435 is the iGPU helper, 11436 FreeToken.
+    endpoint: http://localhost:11437/v1
+    roles: [executor, planner]
+    context_tokens: 524288   # 512K verified on 12-24 GB cards; the model's full 1M needs more VRAM
+    vram_gb: 22
+    ram_gb: 24
+    thinking: ""   # effort is a per-request low/high/max knob, not a token budget
+    cost_per_mtok: 0
+    enabled: false
+    home_location: gpu
+    fallback_location: cpu
+    capabilities: [chat]
+    arch: moe
+    tool_protocol: openai
+    start: ""   # second Strata container in the swap window; not a compose command yet
+    stop: ""
+
   # Qwen 4 35B-A3B MoE (35B total / 3B active) — the quant-bench + brain
   # decision rollout (docs/benchmarks/qwen4-35b-a3b-plan.md, Plane QW4).
   # Served like the sibling MoEs (FreeToken ft serve, hybrid strategy,
