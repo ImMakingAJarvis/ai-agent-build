@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,16 +33,7 @@ const (
 	// failedTailCap bounds a single read: output.txt is written bounded,
 	// but the fallback path can hand us a job with no cap on it.
 	failedTailCap = 64 << 10
-	// failedCauseShown is how many cause rows the breakdown lists; the
-	// rest are counted on one line underneath.
-	failedCauseShown = 6
-	// failedCauseLen caps one cause label, in runes.
-	failedCauseLen = 96
 )
-
-// noErrorCause is the bucket for a failed job the store recorded no error
-// for at all — a round that was killed before it wrote anything.
-const noErrorCause = "no error recorded"
 
 // bareExitRe matches the error strings that say nothing on their own —
 // the round's process just returned a code.
@@ -58,15 +50,10 @@ type failedJobRow struct {
 	Error      string
 	Tail       string
 	HasTail    bool
+	Cause      failedCause
+	Age        string // "3d", "6w" — how long the failure has been sitting
 }
 
-// failedCauseRow is one cause group in the breakdown: how many failures
-// share it and when the newest one happened.
-type failedCauseRow struct {
-	Cause  string
-	Count  int
-	Newest string // RFC3339 of the newest finished_at in the group, may be ""
-}
 
 // failedPage is the render data for GET /failed.
 type failedPage struct {
@@ -74,17 +61,30 @@ type failedPage struct {
 	Total int // failed jobs in the whole store (before the cap)
 	Shown int
 	Bare  int // failed jobs whose error is only "exit status N"
-	// Causes is the whole store grouped by recorded error, biggest first
-	// (failedCauseShown rows, then MoreCauses/MoreJobs on one line).
-	Causes     []failedCauseRow
-	MoreCauses int // distinct causes past the shown rows
-	MoreJobs   int // failed jobs those extra causes hold
 	// Recent24/Recent7 count failures finished in the last 24 h / 7 days:
 	// the difference between 117 corpses and a loop that is failing now.
 	Recent24 int
 	Recent7  int
-	Err      string
+	Err   string
+
+	// Causes is the triage summary: one entry per cause present in the whole
+	// store (not just the shown rows), biggest first. Filter is the ?cause=
+	// value in effect, empty when the page is unfiltered.
+	Causes []failedCauseCount
+	Filter string
+	// Matched is how many failures carry the ?cause= filter (before the cap),
+	// so a filtered page can say "0 of 117" instead of showing an empty table.
+	Matched int
+	// Stale is how many of the whole pile are older than failedStaleDays —
+	// the pile is not one problem, it is this many rounds of the same problem.
+	Stale     int
+	StaleDays int
 }
+
+// failedStaleDays is the age at which a failure counts as "just sitting
+// there" on the page's summary line. Nothing is retired automatically; the
+// number only tells the reader which part of the pile is worth a decision.
+const failedStaleDays = 30
 
 // handleFailedPage renders the Failed jobs page.
 func (s *Server) handleFailedPage(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +108,10 @@ func (s *Server) failedPage(r *http.Request) failedPage {
 		return page
 	}
 	var failed []agentjob.Job
+	// evidence is the tail per job id, read once: the summary counts and the
+	// rows share it, and a failed pile of hundreds would otherwise pay for
+	// every output.txt twice.
+	evidence := map[string]string{}
 	for _, j := range s.filterAgentJobs(jobs, r) {
 		if j.Status != agentjob.Failed {
 			continue
@@ -118,15 +122,26 @@ func (s *Server) failedPage(r *http.Request) failedPage {
 		failed = append(failed, j)
 	}
 	page.Total = len(failed)
-	page.Causes, page.MoreCauses, page.MoreJobs = failedCauses(failed)
 	page.Recent24, page.Recent7 = recentFailures(failed)
+	page.Causes, page.Stale = failedCauseTally(failed, st, evidence)
 	sortFailedJobs(failed)
 
+	page.Filter = strings.TrimSpace(r.URL.Query().Get("cause"))
+	now := time.Now()
+	page.StaleDays = failedStaleDays
+
 	for _, j := range failed {
+		tail, hasTail := failedTail(st, j)
+		evidence[j.ID] = tail
+		cause := failedCauseOf(j.Error, tail)
+		if page.Filter != "" && cause.ID != page.Filter {
+			continue
+		}
+		page.Matched++
 		if len(page.Rows) == failedShown {
 			break
 		}
-		row := failedJobRow{
+		page.Rows = append(page.Rows, failedJobRow{
 			ID:         j.ID,
 			Title:      j.Title,
 			Model:      j.Model,
@@ -134,12 +149,125 @@ func (s *Server) failedPage(r *http.Request) failedPage {
 			FinishedAt: j.FinishedAt,
 			Duration:   j.Duration,
 			Error:      strings.TrimSpace(j.Error),
-		}
-		row.Tail, row.HasTail = failedTail(st, j)
-		page.Rows = append(page.Rows, row)
+			Tail:       tail,
+			HasTail:    hasTail,
+			Cause:      cause,
+			Age:        failedAge(j.FinishedAt, now),
+		})
 	}
 	page.Shown = len(page.Rows)
 	return page
+}
+
+// failedCauseTally counts the whole failed pile by cause and reports how much
+// of it is older than failedStaleDays. The tails are read here (not in the row
+// loop) because the counts must cover every failure, not just the shown ones.
+func failedCauseTally(failed []agentjob.Job, st *agentjob.Store, evidence map[string]string) ([]failedCauseCount, int) {
+	now := time.Now()
+	byID := map[string]*failedCauseCount{}
+	var order []string
+	stale := 0
+	for _, j := range failed {
+		if t, ok := failedFinished(j); ok && now.Sub(t) > time.Duration(failedStaleDays)*24*time.Hour {
+			stale++
+		}
+		tail, _ := failedTail(st, j)
+		evidence[j.ID] = tail
+		c := failedCauseOf(j.Error, tail)
+		age := failedAge(j.FinishedAt, now)
+		e, ok := byID[c.ID]
+		if !ok {
+			e = &failedCauseCount{failedCause: c}
+			byID[c.ID] = e
+			order = append(order, c.ID)
+		}
+		e.N++
+		// The oldest failure in the bucket is the one a retirement pass would
+		// hit first, so keep the largest age seen.
+		if older(age, e.Oldest) {
+			e.Oldest = age
+		}
+	}
+	out := make([]failedCauseCount, 0, len(order))
+	for _, id := range order {
+		out = append(out, *byID[id])
+	}
+	sort.SliceStable(out, func(a, b int) bool {
+		if out[a].N != out[b].N {
+			return out[a].N > out[b].N
+		}
+		return out[a].Label < out[b].Label
+	})
+	return out, stale
+}
+
+// failedAge renders how long ago finishedAt was, coarse enough to read at a
+// glance ("4h", "3d", "6w", "5mo"). Empty when the job never finished a round.
+func failedAge(finishedAt string, now time.Time) string {
+	t, err := time.Parse(time.RFC3339, finishedAt)
+	if err != nil {
+		return ""
+	}
+	d := now.Sub(t)
+	if d < 0 {
+		return ""
+	}
+	switch {
+	case d < time.Hour:
+		return strconv.Itoa(max(int(d/time.Minute), 1)) + "m"
+	case d < 24*time.Hour:
+		return strconv.Itoa(max(int(d/time.Hour), 1)) + "h"
+	case d < 14*24*time.Hour:
+		return strconv.Itoa(max(int(d/time.Hour)/24, 1)) + "d"
+	case d < 60*24*time.Hour:
+		return strconv.Itoa(max(int(d/time.Hour)/24/7, 1)) + "w"
+	default:
+		return strconv.Itoa(max(int(d/time.Hour)/24/30, 1)) + "mo"
+	}
+}
+
+// older reports whether a is an older age than b. "" (unknown) is never older.
+func older(a, b string) bool {
+	if a == "" {
+		return false
+	}
+	if b == "" {
+		return true
+	}
+	return ageSeconds(a) > ageSeconds(b)
+}
+
+// ageSeconds parses failedAge's output back to a duration, for ordering.
+func ageSeconds(a string) int {
+	if a == "" {
+		return 0
+	}
+	n := 0
+	for _, r := range a[:len(a)-1] {
+		if r < '0' || r > '9' {
+			return 0
+		}
+		n = n*10 + int(r-'0')
+	}
+	switch a[len(a)-1] {
+	case 'm':
+		return n * 60
+	case 'h':
+		return n * 3600
+	case 'd':
+		return n * 86400
+	case 'w':
+		return n * 7 * 86400
+	case 'o':
+		return n * 30 * 86400
+	}
+	return 0
+}
+
+// failedFinished parses a job's finish instant.
+func failedFinished(j agentjob.Job) (time.Time, bool) {
+	t, err := time.Parse(time.RFC3339, j.FinishedAt)
+	return t, err == nil
 }
 
 // sortFailedJobs puts the newest failure first. A job with no FinishedAt
@@ -172,74 +300,7 @@ func finishedAt(j agentjob.Job) time.Time {
 	return t
 }
 
-// failedCause buckets an error string into the line that names it: the
-// first line, whitespace-collapsed and capped at failedCauseLen runes.
-// Most of what the store records repeats across jobs ("exit status 1",
-// "model gave 3 unusable replies in a row"), so grouping turns a hundred
-// rows into a handful of causes. Only the recorded error is read — a bare
-// exit status stays its own cause, because what explains it is the tail,
-// which is per job and already on the row.
-func failedCause(errText string) string {
-	s := strings.TrimSpace(errText)
-	if s == "" {
-		return noErrorCause
-	}
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	s = strings.Join(strings.Fields(s), " ")
-	if r := []rune(s); len(r) > failedCauseLen {
-		s = string(r[:failedCauseLen-1]) + "…"
-	}
-	return s
-}
 
-// failedCauses groups failed jobs by cause, biggest group first. It
-// returns the rows to show (at most failedCauseShown) plus how many
-// distinct causes and jobs are left off them.
-func failedCauses(failed []agentjob.Job) (rows []failedCauseRow, more int, moreJobs int) {
-	type group struct {
-		count  int
-		newest time.Time
-	}
-	groups := map[string]*group{}
-	for _, j := range failed {
-		cause := failedCause(j.Error)
-		g := groups[cause]
-		if g == nil {
-			g = &group{}
-			groups[cause] = g
-		}
-		g.count++
-		if t := finishedAt(j); t.After(g.newest) {
-			g.newest = t
-		}
-	}
-	for cause, g := range groups {
-		row := failedCauseRow{Cause: cause, Count: g.count}
-		if !g.newest.IsZero() {
-			row.Newest = g.newest.Format(time.RFC3339)
-		}
-		rows = append(rows, row)
-	}
-	sort.Slice(rows, func(a, b int) bool {
-		if rows[a].Count != rows[b].Count {
-			return rows[a].Count > rows[b].Count
-		}
-		if rows[a].Newest != rows[b].Newest {
-			return rows[a].Newest > rows[b].Newest
-		}
-		return rows[a].Cause < rows[b].Cause
-	})
-	if len(rows) > failedCauseShown {
-		for _, row := range rows[failedCauseShown:] {
-			more++
-			moreJobs += row.Count
-		}
-		rows = rows[:failedCauseShown]
-	}
-	return rows, more, moreJobs
-}
 
 // recentFailures counts failures finished within the last 24 h and 7 days,
 // read against now. A job with no readable finished_at counts as neither.

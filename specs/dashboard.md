@@ -147,17 +147,24 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `output.txt`, falling back to `state.json`'s summary for jobs recorded
   before that file existed. The header tallies how many failed jobs carry
   only an exit status (`^exit status \d+$`), which is the triage question
-  this page answers, plus two whole-store views over every failed job (not
-  only the 50 rows): **a recency line** — how many finished in the last
+  this page answers, plus **a recency line** over every failed job (not
+  only the 50 rows) — how many finished in the last
   24 h and the last 7 days, so "117 failed" can be read as a loop that is
-  failing now or as a pile of corpses — and **a cause table**, the store
-  grouped by the error the round recorded (`failedCause`: first line,
-  whitespace-collapsed, cut at 96 runes; an empty error is its own
-  "no error recorded" bucket), biggest group first with each group's
-  newest finished time, capped at 6 rows and the remainder counted on one
-  line ("N smaller causes (M jobs) not listed"). Only the recorded error
-  is grouped — a bare exit status stays its own cause, because what
-  explains it is the per-row tail. Read-only: it renders what the loop already wrote,
+  failing now or as a pile of corpses. Every failure is also **categorised**
+  (`internal/dashboard/failed_cause.go`): the recorded error when it says
+  more than a bare exit status, otherwise the output tail, matched against
+  an ordered rule list into one of 16 causes (`cloud-quota`, `budget`,
+  `model-registry`, `harness-noop`, `context-thrash`, `prompt-too-long`,
+  `output-token-max`, `vision-unsupported`, `engine-server-error`,
+  `engine-unreachable`, `auth`, `broker-config`, `swap-window`, `timeout`,
+  `interrupted`, `no-error`, `other`). Each cause carries the action it
+  implies and is shown as a per-row pill plus a summary bar of counts over
+  the whole store (not just the shown rows) with each bucket's oldest age;
+  a bucket links to `?cause=<id>`, which filters the table and reports how
+  many matched. The header also counts how many failures are older than
+  `failedStaleDays` (30) — the age at which a failure is worth a retry-or-
+  retire decision. A cause is a label: the page still requeues and retires
+  nothing. Read-only: it renders what the loop already wrote,
   it does not change what a round records — see the improve proposal for
   storing a stderr tail in `state.json`),
   `/parked` (the Queue page's held chip used to be one merged
@@ -935,6 +942,11 @@ slot cubes (mv-7):
     # the Failed jobs page: 200, the store's failed tally, and the Queue
     # page's failed chip links to it
     curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
+    # ...the cause summary bar (counts over the whole store, one pill per
+    # cause present) and a filter that narrows the table
+    curl -s http://111.1.2.27:8080/failed | grep -c 'href="/failed?cause='
+    curl -s 'http://111.1.2.27:8080/failed?cause=cloud-quota' \
+        | grep -o 'Showing <strong>cloud-quota</strong>: [0-9]*'
     curl -s http://111.1.2.27:8080/html/jobs-section \
         | grep -o 'class="jobcount jobcount-failed" href="/failed"'
     # the Parked jobs page: 200, the store's parked tally, the reason and

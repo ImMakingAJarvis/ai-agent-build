@@ -154,43 +154,6 @@ func TestTailLinesKeepsLastLinesWithinBounds(t *testing.T) {
 // TestFailedCauseBreakdown: 117 failures read as a handful of causes.
 // The biggest group leads, a cause seen once sits below it, and causes
 // past the cap are counted on one line instead of dropped silently.
-func TestFailedCauseBreakdown(t *testing.T) {
-	s, _ := newImprovementsServer(t)
-	seedFailed(t, s, "c-bare-1", agentjob.Failed, "exit status 1", "2026-12-20T01:00:00Z", "")
-	seedFailed(t, s, "c-bare-2", agentjob.Failed, "exit status 1", "2026-12-20T02:00:00Z", "")
-	seedFailed(t, s, "c-bare-3", agentjob.Failed, "exit status 1", "2026-12-19T02:00:00Z", "")
-	seedFailed(t, s, "c-budget", agentjob.Failed, "budget: tick or token limit reached", "2026-12-18T02:00:00Z", "")
-	seedFailed(t, s, "c-quiet", agentjob.Failed, "", "2026-12-17T02:00:00Z", "")
-	// Seven more distinct one-off causes, so the cap bites.
-	for i := 0; i < 7; i++ {
-		seedFailed(t, s, "c-one-"+strconv.Itoa(i), agentjob.Failed,
-			"one-off cause "+strconv.Itoa(i), "2026-12-16T02:00:00Z", "")
-	}
-	page := s.failedPage(httptest.NewRequest("GET", "/failed", nil))
-	if len(page.Causes) != failedCauseShown {
-		t.Fatalf("causes = %d rows, want %d: %+v", len(page.Causes), failedCauseShown, page.Causes)
-	}
-	if page.Causes[0].Cause != "exit status 1" || page.Causes[0].Count != 3 {
-		t.Fatalf("top cause = %+v, want exit status 1 ×3", page.Causes[0])
-	}
-	if page.Causes[0].Newest != "2026-12-20T02:00:00Z" {
-		t.Errorf("newest in the top group = %q", page.Causes[0].Newest)
-	}
-	// 10 distinct causes in the seed, 6 shown: the other four are the
-	// one-offs that tie on count and lose on the newest-finished tiebreak.
-	if page.MoreCauses != 4 || page.MoreJobs != 4 {
-		t.Fatalf("overflow = %d causes / %d jobs, want 4 / 4", page.MoreCauses, page.MoreJobs)
-	}
-	body := failedPageBody(t, s)
-	for _, want := range []string{
-		"What is failing", "no error recorded", "4 smaller causes (4 jobs) not listed",
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("page missing %q", want)
-		}
-	}
-}
-
 // TestFailedPageRecentTally: the first question about a hundred failures
 // is whether the loop is still failing, so the page answers it with the
 // last 24 h and 7 days.
@@ -211,24 +174,3 @@ func TestFailedPageRecentTally(t *testing.T) {
 	}
 }
 
-func TestFailedCauseTrimsToTheNamingLine(t *testing.T) {
-	for _, tc := range []struct{ in, want string }{
-		{"", noErrorCause},
-		{"   ", noErrorCause},
-		{"exit status 1", "exit status 1"},
-		{"model gave 3 unusable replies\nand more", "model gave 3 unusable replies"},
-		{"connect  to\tthe   broker", "connect to the broker"},
-	} {
-		if got := failedCause(tc.in); got != tc.want {
-			t.Errorf("failedCause(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-	// The cap cuts on a rune boundary, not through one.
-	long := failedCause(strings.Repeat("é", failedCauseLen*2))
-	if n := len([]rune(long)); n != failedCauseLen {
-		t.Fatalf("long cause = %d runes, want %d", n, failedCauseLen)
-	}
-	if !strings.HasSuffix(long, "…") {
-		t.Errorf("long cause is not marked as cut: %q", long)
-	}
-}

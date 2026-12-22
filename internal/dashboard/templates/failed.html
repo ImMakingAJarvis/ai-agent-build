@@ -27,45 +27,51 @@
   .empty { color: var(--muted); padding: 14px 0; font-size: 0.9rem; }
   .err { color: var(--red); margin: 10px 0; }
   .fail-msg { color: var(--red); }
-  table.causes { max-width: 760px; margin-top: 12px; }
-  table.causes th { color: var(--fg); }
-  table.causes td { padding: 5px 10px; }
-  .cause-n { color: var(--red); font-weight: 600; white-space: nowrap; }
+  .causes { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 4px; }
+  .cause { display: inline-flex; align-items: baseline; gap: 6px; font-size: 0.78rem; padding: 4px 10px;
+           border: 1px solid var(--border); border-radius: 14px; background: var(--card); color: var(--fg); }
+  .cause:hover { border-color: var(--blue); text-decoration: none; }
+  .cause.on { border-color: var(--blue); background: #132a44; }
+  .cause b { color: var(--blue); font-variant-numeric: tabular-nums; }
+  .cause .age { color: var(--muted); font-size: 0.72rem; }
+  .cause-row { display: inline-block; font-size: 0.7rem; padding: 1px 8px; border-radius: 10px;
+               border: 1px solid var(--border); white-space: nowrap; }
+  .cause-row .act { display: block; color: var(--muted); font-size: 0.7rem; white-space: normal; margin-top: 3px; max-width: 22em; }
 </style>
 </head>
 <body>
 {{template "topnav"}}
 <div class="wrap">
   <h1>Failed jobs</h1>
-  <p class="sub">Every job the agent store has in <strong>failed</strong>, newest first. The tail under each error is the end of that round's own output — what a bare "exit status 1" does not say.</p>
+  <p class="sub">Every job the agent store has in <strong>failed</strong>, newest first, grouped by cause. The tail under each error is the end of that round's own output — what a bare "exit status 1" does not say. Causes are a label for triage: nothing here requeues or retires a job.</p>
   {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
 
   {{if .Total}}
   <p class="sub">
     <strong>{{.Total}}</strong> failed in the store.
     {{if .Bare}}<span class="pill bare">{{.Bare}} carry only an exit status</span>{{end}}
-    Showing the newest {{.Shown}}{{if gt .Total .Shown}} of {{.Total}}{{end}}.
+    {{if .Stale}}<span class="pill">{{.Stale}} are older than {{.StaleDays}} days</span>{{end}}
+  </p>
+
+  <div class="causes">
+    {{range .Causes}}
+    <a class="cause{{if eq $.Filter .ID}} on{{end}}" href="/failed?cause={{.ID}}"
+       title="{{.Action}}{{if .Oldest}} · oldest {{.Oldest}}{{end}}">
+      <b>{{.N}}</b> {{.Label}}{{if .Oldest}} <span class="age">oldest {{.Oldest}}</span>{{end}}
+    </a>
+    {{end}}
+    {{if .Filter}}<a class="cause" href="/failed">clear the {{.Filter}} filter</a>{{end}}
+  </div>
+
+  <p class="sub">
+    {{if .Filter}}Showing <strong>{{.Filter}}</strong>: {{.Matched}}{{if gt .Matched .Shown}}, the newest {{.Shown}} here{{end}}.
+    {{else}}Newest {{.Shown}}{{if gt .Total .Shown}} of {{.Total}}{{end}}.{{end}}
   </p>
   <p class="sub">
     {{if .Recent24}}<strong>{{.Recent24}}</strong> failed in the last 24 h, {{end}}<strong>{{.Recent7}}</strong> in the last 7 days.
   </p>
-  {{if .Causes}}
-  <table class="causes">
-    <tr><th colspan="3">What is failing — all {{.Total}}, by the error the store recorded</th></tr>
-    {{range .Causes}}
-    <tr>
-      <td class="cause-n">{{.Count}}</td>
-      <td>{{.Cause}}</td>
-      <td class="sub">{{if .Newest}}newest <time datetime="{{.Newest}}" data-utc="{{.Newest}}">{{.Newest}}</time>{{else}}no finished time{{end}}</td>
-    </tr>
-    {{end}}
-    {{if .MoreCauses}}
-    <tr><td></td><td class="sub" colspan="2">{{.MoreCauses}} smaller {{if eq .MoreCauses 1}}cause{{else}}causes{{end}} ({{.MoreJobs}} jobs) not listed</td></tr>
-    {{end}}
-  </table>
-  {{end}}
   <table>
-    <tr><th>Job</th><th>Model</th><th>Finished</th><th>Duration</th><th>Error &amp; tail</th></tr>
+    <tr><th>Job</th><th>Cause</th><th>Model</th><th>Finished</th><th>Error &amp; tail</th></tr>
     {{range .Rows}}
     <tr>
       <td>
@@ -73,11 +79,19 @@
         <span class="sub">{{.Title}}</span>
       </td>
       <td>
+        <span class="cause-row" title="{{.Cause.Action}}">{{.Cause.Label}}</span>
+        <span class="act">{{.Cause.Action}}</span>
+      </td>
+      <td>
         {{if .Model}}<code>{{.Model}}</code><br>{{end}}
         {{if .Driver}}<span class="sub">{{.Driver}}</span>{{end}}
       </td>
-      <td>{{if .FinishedAt}}<time datetime="{{.FinishedAt}}" data-utc="{{.FinishedAt}}">{{.FinishedAt}}</time>{{else}}<span class="sub">never ran</span>{{end}}</td>
-      <td>{{if .Duration}}{{.Duration}}{{else}}—{{end}}</td>
+      <td>
+        {{if .FinishedAt}}<time datetime="{{.FinishedAt}}" data-utc="{{.FinishedAt}}">{{.FinishedAt}}</time>
+        {{if .Age}}<br><span class="sub">{{.Age}} ago</span>{{else}}<br><span class="sub">no finish recorded</span>{{end}}
+        {{else}}<span class="sub">never ran</span>{{end}}
+        {{if .Duration}}<br><span class="sub">{{.Duration}}</span>{{end}}
+      </td>
       <td>
         <span class="fail-msg">{{if .Error}}{{.Error}}{{else}}no error recorded{{end}}</span>
         {{if .HasTail}}<div class="tail">{{.Tail}}</div>{{end}}
@@ -85,6 +99,9 @@
     </tr>
     {{end}}
   </table>
+  {{if and .Filter (not .Rows)}}
+  <p class="empty">No failure in the store is categorised <strong>{{.Filter}}</strong>. <a href="/failed">Show all {{.Total}}</a>.</p>
+  {{end}}
   {{else}}
   <p class="empty">No failed jobs{{if .Err}} (the store could not be read){{else}} in the store{{end}}.</p>
   {{end}}
