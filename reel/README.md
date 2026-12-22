@@ -4,6 +4,14 @@ Self-hosted media server: Go, SQLite, REST with an OpenAPI contract, one
 binary in Docker. See `../docs/reel/decisions.md` for the Gate 1 decisions
 (license: MIT, built from scratch).
 
+## Status
+
+**Parked, not deployed (2026-12-22).** The code is CI-green through plan
+job -5, but job -6 (web UI) failed and jobs -7..-16 are dep-blocked behind
+it, so Gate 2+ has not run. See `../specs/reel.md` for the module's spec and
+`../docs/reel/decisions.md` for Gate 1. RCL-1 stays in Backlog until the
+owner decides to resume the epic; Jellyfin remains the live server.
+
 `openapi.yaml` is the API contract: server and app changes start as a spec
 change, reviewed first.
 
