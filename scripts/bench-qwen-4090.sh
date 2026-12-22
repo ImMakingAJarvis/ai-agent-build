@@ -5,7 +5,14 @@
 # brain already out. Phases: preflight | run.
 set -euo pipefail
 
-IMAGE=${IMAGE:-ghcr.io/niko1221/strata:0.2.29-cuda13} # what jarvis-engine runs
+# Image, family and quant come from the brain's own container, so this always
+# measures what the brain is serving (the container exists while stopped).
+engine_env() { docker inspect jarvis-engine --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n "s/^$1=//p"; }
+IMAGE=$(docker inspect jarvis-engine --format '{{.Config.Image}}')
+FAMILY=$(engine_env FAMILY)
+MODEL=$(engine_env MODEL)
+KV=$(engine_env KV)
+PACK=$FAMILY-$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')
 NAME=jarvis-qwen-bench
 HOST_PORT=11437
 BRAIN_DATA=${BRAIN_DATA:-/mnt/ssd1t/strata-brain/Strata-data}
@@ -26,7 +33,7 @@ note() { printf '%s\n' "$*" | tee -a "$SUMMARY"; }
 preflight() {
   local fails=0 d
   docker image inspect "$IMAGE" >/dev/null 2>&1 || { log "MISS image $IMAGE"; fails=1; }
-  for d in models/qwen4-35b-a3b packs/qwen4-35b-a3b-ud-iq4_xs; do
+  for d in "models/$FAMILY" "packs/$PACK"; do
     [ -d "$BRAIN_DATA/$d" ] || { log "MISS $BRAIN_DATA/$d"; fails=1; }
   done
   if ss -ltn | grep -q ":$HOST_PORT "; then log "MISS port $HOST_PORT is taken"; fails=1; fi
@@ -42,7 +49,7 @@ start_server() { # start_server <off|mtp> <ctx>  ->  sets KEY
   KEY=$(openssl rand -hex 16)
   stop_server
   docker run -d --name "$NAME" --gpus all -e NVIDIA_VISIBLE_DEVICES=all \
-    -e FAMILY=qwen4-35b-a3b -e MODEL=UD-IQ4_XS -e CONTEXT="$2" -e KV=q4_0 \
+    -e FAMILY="$FAMILY" -e MODEL="$MODEL" -e CONTEXT="$2" -e KV="$KV" \
     -e VISION=off -e DRAFTING="$1" -e TUNE=skip -e PARALLEL=1 \
     -e PORT=8080 -e API_KEY="$KEY" \
     -v "$RESULTS/ctnr-data":/data \
@@ -67,7 +74,7 @@ run() {
   if curl -sf -m 5 "$BRAIN_URL/health" >/dev/null 2>&1; then
     log "ERROR: the brain is up — this needs the 4090 free"; exit 1
   fi
-  note "# Qwen4-35B-A3B UD-IQ4_XS — RTX 4090, Strata ($(date -u +%F))"
+  note "# $FAMILY $MODEL — RTX 4090, Strata ($(date -u +%F))"
   local ctx k drafting label url=http://127.0.0.1:$HOST_PORT
   for ctx in $CONTEXTS; do
     k="$((ctx / 1024))K"
