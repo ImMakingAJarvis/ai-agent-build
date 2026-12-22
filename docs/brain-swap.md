@@ -121,14 +121,52 @@ Then the window controller carries it (no brain required):
    notes/archive/` (the continuations stay in the job store), and record
    `jarvis-notes`. Done.
 
+### An igpu round leases the 4090 (non-photo GPU work)
+
+A photo batch gets its window from the capability queue (the photo
+executor publishes `image.generate`; the controller watches that depth).
+Other 4090 work — benchmarks, model evals — has no capability queue, so
+the window comes from the round itself: an **igpu-driver job** leases
+the 4090 with `jarvis-swap out --wait`:
+
+1. Run the job's preflight (checks that touch no GPU and no brain are
+   safe any time; a MISS is a stop, not a thing to work around).
+2. `jarvis-swap out --wait --maintain 2h --reason "<job-id>: <what>"`
+   — polls until no local (brain) round is in flight (30 s poll, capped
+   by `--wait-secs`, default 1800 s), then stops the brain. This is the
+   sanctioned igpu caller of `out` (invariant 2 below); `--wait` never
+   bypasses the round guard — it waits for the guard's quiet condition,
+   so invariant 1 holds by construction. On timeout it aborts with exit
+   1: requeue the job and it retries.
+3. Run the GPU work. The brain is down; local jobs wait through the
+   window as always (`jarvis-jobs next` skips them).
+4. `jarvis-swap in` — brain back. Idempotent: if the controller or the
+   watchdog deadline already closed the window, `in` on a closed window
+   just confirms the brain is serving.
+5. Verify with `jarvis-swap status`: brain healthy, no maintenance
+   window.
+
+The `--maintain` deadline is the failsafe: a round that dies mid-window
+leaves the watchdog to re-arm the brain at expiry. The window controller
+adopts a manual open only when a photo batch exists; with none, the
+leasing round owns the close (step 4). Note the sidecar fix of
+2026-12-21: before it, an igpu-specced job could be picked up by a local
+sidecar and run on the brain — the lease above assumes the job's driver
+is honoured (specs/agent-run.md, "Two local workers").
+
+The canonical example is the Mistral 5 Nano bench
+(`docs/benchmarks/mistral-5-nano-24gb-eval.md`): preflight →
+`out --wait` → `scripts/bench-nano-4090.sh nano` → `in` → paste the
+numbers.
+
 ### Manual bracket (fallback)
 
 For a one-off window from a terminal, or when the window controller is
 inhibited (`touch /var/lib/jarvis/resourced.disabled`), the manual
 bracket still works: from a brain round, enqueue two
 fix jobs, both `-driver igpu -priority 100` — **swap-out** (instructions:
-"Brain swap OUT. Run exactly `jarvis-swap out --jobs <photo ids>
---maintain 4h --job <this job's id>`. Then `jarvis-swap status`. If it
+"Brain swap OUT. Run exactly `jarvis-swap out --wait --jobs <photo ids>
+--maintain 4h --reason manual bracket`. Then `jarvis-swap status`. If it
 exited 0, finish the job (exit 0). If not, `jarvis-discord notify 'swap
 OUT failed: <last line of ~/.local/state/jarvis/swap.log>'` and finish
 with a failure. Do nothing else.") and **swap-in** (same but

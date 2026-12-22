@@ -153,8 +153,13 @@ depends_on:
   (default `nathan`). The ledger records the owner on each lease;
   `GET /state` returns leases with their owner, and the window state
   includes the owner of the active window.
-- `jarvis-swap out --for <caps> | --game | --voice`, `in`, `status`,
-  `handoff`. Only resourced calls `out` between rounds. The bracket
+- `jarvis-swap out --for <caps> | --game | --voice [--wait
+  [--wait-secs N]]`, `in`, `status`, `handoff`. `--wait` is the igpu
+  round's lease primitive: it polls until no local (brain) round is in
+  flight (30 s poll, default 1800 s cap), then opens as `--force` does —
+  it waits for the round guard's quiet condition, never bypasses it.
+  Only resourced calls `out` between rounds; an igpu round may call it
+  with `--wait` (docs/brain-swap.md). The bracket
   parks the loop's model through loopd (docs/runtime/suspend.md):
   `out` calls `POST /v1/models/brain/suspend` before `docker stop`
   (grace 0 for `--game`), and `in` calls

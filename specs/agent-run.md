@@ -65,7 +65,14 @@ subshells (one per extra worker); each polls
 `jarvis-jobs next -wait -lane local` and runs
 `jarvis-jobs run <id> -lane local -worker <n>`, so its lane signals land
 in `$JARVIS_CONF/lanes/local-<n>` and the dashboard's Stop button
-targets that one round. Every local round takes a build-slot lease from
+targets that one round. A sidecar honours the spec driver like the main
+loop: it resolves the driver with `jarvis-jobs driver <id>` (the same
+closed-set resolver) and passes `-driver/-driver-spec/-driver-reason`;
+a photo-tagged job is left ready (the main loop dispatches it as code),
+and a job whose driver will not resolve is left ready too — never
+guessed. Before 2026-12-21 the sidecar passed no `-driver`, so its
+implicit `local` ran igpu-specced jobs on the brain (two Mistral Nano
+bench jobs landed local through `-side0` rounds). Every local round takes a build-slot lease from
 `resourced` before it starts (device `brain-slot`; the ledger's pool is
 the runtime.yaml slots minus the chat slot) and releases it when the
 round ends — done, failed, killed, or owner death (the dispatcher
