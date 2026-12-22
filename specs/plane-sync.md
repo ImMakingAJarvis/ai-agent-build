@@ -48,7 +48,21 @@ loop's own `loop.events` queue — and writes them to Plane:
 - `task.ready` — move the item to In Progress. **Not wired**: no
   publisher emits `task.ready` (2026-12-21), so this never fires.
 - `task.done` — post the summary as a comment, then move the item to
-  Done (Blocked when the payload `status` is `failed`).
+  Done (Blocked when the payload `status` is `failed`). **Half-wired in
+  practice** (verified live 2026-12-22): the failure half lands, the
+  success half does not. Of the 428 items in the map, 12 ever took a
+  second event and all 12 are `Blocked`; none is `Done`. The 20 most
+  recently updated items are all `Backlog`, five of them jobs whose
+  queue status is `done` (`fix-0665472f` → AAB-490,
+  `review-cc5e058f-c1` → AAB-488, `review-df29df97-c4` → AAB-489,
+  `review-9ee11279` → AAB-487, `review-8353e263` → AAB-484). Cause:
+  `task.done` has exactly one publisher, `runtime/loop`'s
+  `acceptancePass` (runtime/loop/loop.go:846) — a job settled by any
+  other path (`internal/errq`, `runtime/loop/tick.go`, the queue's own
+  settle) publishes nothing, so its item stays in `Backlog`. The
+  listener's own "no Plane item for job; skipping" line has never
+  appeared in the container log, so the events never reach the broker
+  rather than being dropped on arrival. Tracked as imp-20261221-ee3eaa.
 - `user.message` — post the text as a comment.
 
 Every comment it posts carries the `plane-sync: ` prefix and the writes
@@ -75,6 +89,15 @@ and the gaps verified in it on 2026-12-21 — is specs/plane.md,
   guard (`BRIDGE_MIRROR_MAP`).
 - Writes through the plane v1 API (`CreateWorkItem`, `SetState`,
   `AddComment`); state names are resolved once per project and cached.
+- No listener, no probe: the spec names no `health:` target, so the
+  service is absent from `/api/map/health` and its node on `/map`
+  renders "no health probe in its spec" (verified 2026-12-22 against
+  http://111.1.2.27:8080/map). Liveness is only visible as the
+  `plane.sync` queue's consumer count in RabbitMQ.
+- Logs: the create is the only success line (`planesync: created Plane
+  item`). A comment or a state move writes nothing to the log, so a
+  dead lifecycle path is invisible in `docker logs jarvis-plane-sync` —
+  which is how the `task.done` gap above went unnoticed.
 
 ## Configuration
 
@@ -114,9 +137,20 @@ appear and move:
     curl -s -X POST -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
       -d '{"title":"plane-sync verify","prompt":"reply with ok and stop"}' \
       http://127.0.0.1:9110/v1/tasks
-    # the item appears in $PLANE_PROJECT, moves to In Progress on the
-    # next claim, and to Done (or Blocked) with a "plane-sync: "
-    # summary comment when the task finishes
+    # the item appears in $PLANE_PROJECT within a second or two
+
+Only the **create** is verifiable this way today (last verified
+2026-12-22: AAB-490 for `fix-0665472f`, log line
+`planesync: created Plane item`). Do not wait for the moves: In
+Progress cannot happen (`task.ready` has no publisher) and Done cannot
+happen on the success path (`task.done` reaches the broker only from
+`acceptancePass`) — see the `task.done` bullet above and
+imp-20261221-ee3eaa. The item will sit in `Backlog`. Check the
+consumer instead of the card:
+
+    docker exec jarvis-rabbitmq rabbitmqctl list_queues name messages consumers \
+      | grep plane.sync          # want: plane.sync  0  1
+    jarvis-board item <item-uuid>   # the mirrored card and its state
 
 ## Failure modes
 
