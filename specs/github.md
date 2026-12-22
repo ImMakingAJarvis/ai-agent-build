@@ -1,7 +1,7 @@
 ---
 id: github
 name: GitHub
-summary: The repo (ImMakingAJarvis/ai-agent-build) — branches, PRs, the only CI (reel).
+summary: The repo (ImMakingAJarvis/ai-agent-build) — branches, PRs, and the two CI gates (go for the root module, reel for reel/**).
 group: external
 kind: external
 status: external
@@ -43,10 +43,20 @@ Where every change lands as a PR. The agent authenticates as a GitHub App
 
 ## Deploy
 
-Not deployed from this repo. CI: only `.github/workflows/reel-ci.yml`
-(for `reel/**`) — build, vet, lint, tests with a coverage profile,
-OpenAPI spec validation, a contract test against the running server,
-and a Docker image build (ODO-43); the root module has no CI.
+Not deployed from this repo. Two CI gates.
+`.github/workflows/go-ci.yml` gates the root module (`internal/`, `cmd/`,
+`specs/`) on every pull request into main — `go build ./...`,
+`go vet ./...`, `go test ./...`, including the specs tests — with no path
+filter: those tests read docker-compose.yml, `config/facts.yaml` and
+`systemd/` units even on a docs-only PR, and a skipped gate is worse than
+a slow one (added by #820, 2026-12-22; the suite is hermetic on a bare
+runner — the one live-box probe, `cmd/jarvis-jobs`' lane tests against
+resourced at 172.17.0.1:9104, was pinned to a dead port in b6225187).
+`.github/workflows/reel-ci.yml` still covers `reel/**` only: build, vet,
+lint, tests with a coverage profile, OpenAPI spec validation, a contract
+test against the running server, and a Docker image build (ODO-43). A
+third workflow, `assign-pr-to-owner.yml`, is not a gate — it requests
+the owner's review on every ready PR.
 
 ## Verify live
 
