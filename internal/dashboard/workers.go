@@ -44,6 +44,12 @@ type workerState struct {
 	// hundreds of ready jobs; the full list is the Queue section).
 	QueueExtra int `json:"queue_extra,omitempty"`
 	Held       int `json:"held"`
+	// CloudOff marks a paid cloud driver (sonnet, opus, haiku, fable)
+	// while the owner's no-cloud flag ($JARVIS_CONF/no-cloud) is set:
+	// agent-cloud idles on the flag, so the jobs queued here wait until
+	// it is cleared or the jobs move to a local driver. The panel badges
+	// the row; the queue plan marks the jobs themselves (driver_off).
+	CloudOff bool `json:"cloud_off,omitempty"`
 }
 
 // workersResponse is the body of GET /api/workers.
@@ -155,6 +161,10 @@ func (s *Server) loadWorkers(st *agentjob.Store) (workersResponse, error) {
 	sort.Strings(extra)
 	order = append(order, extra...)
 
+	// The paid drivers' off state is owner config, not store state: read
+	// the no-cloud flag once per request so the panel can badge a cloud
+	// driver whose queued jobs nothing will run while it is set.
+	cloudOff := noCloudFlag()
 	workers := make([]workerState, 0, len(order))
 	for _, d := range order {
 		ws, ok := byDriver[d]
@@ -165,6 +175,9 @@ func (s *Server) loadWorkers(st *agentjob.Store) (workersResponse, error) {
 		}
 		w := *ws
 		w.QueueExtra = max(0, len(w.Queue)-3)
+		if cloudOff && agentjob.IsCloudDriver(w.Driver) {
+			w.CloudOff = true
+		}
 		workers = append(workers, w)
 	}
 	return workersResponse{Workers: workers}, nil
