@@ -1,0 +1,48 @@
+# Python gate for the main repo. go-ci.yml gates the Go module and reel-ci.yml
+# gates reel/**; the repo also carries 60+ Python files that ship as services
+# (scripts/voice_service.py, scripts/memory_service.py, scripts/art_service.py,
+# scripts/livekit_agent.py, bench/app.py), CLIs (scripts/jobsdb.py,
+# scripts/improve_topup.py, ...) and 20 test files — and until 2026-12-22 no
+# CI ran a single line of it. A PR touching any of that merged on "the tests
+# passed locally" or not at all.
+#
+# Two steps, both cheap on a bare runner:
+#   1. py_compile over every tracked .py — the syntax gate. Catches a broken
+#      merge of any Python file, service or throwaway script alike.
+#   2. scripts/ci_pytests.py — runs the 20 test files and classifies each
+#      outcome: pass / skip (died on a third-party ModuleNotFoundError — the
+#      bare runner has no numpy, httpx, fastapi, ...) / FAIL (anything else,
+#      including a missing *local* module, which is our bug). Only FAIL is
+#      red, so the gate is green on a bare runner while the stdlib-only
+#      suites run for real; skips are printed so a run reports what it did
+#      not cover. The runner's docstring has the full rationale.
+#
+# No path filter, like go-ci.yml: the tests read repo config (compose,
+# facts) and a skipped gate is worse than a slow one.
+
+name: python
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: py_compile (syntax gate, all tracked .py)
+        run: git ls-files -z '*.py' | xargs -0 python3 -m py_compile
+      - name: Python tests (pass/skip/fail classifier)
+        run: python3 scripts/ci_pytests.py
