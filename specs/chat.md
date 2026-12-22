@@ -98,8 +98,9 @@ through the primary bot (nathan's, else the first running).
   a build slot), carrying `kind: "chat"` and `link` only when
   `JARVIS_CHAT_LINK` names a home for the bot (omitempty — no URL known,
   no key). Re-checked every 60 s (a resourced restart re-registers the
-  bot; a lease a killed container left behind is adopted), released on
-  SIGTERM; resourced down or denying runs the bot without a lease.
+  bot; a lease a killed container left behind is adopted, and so is the
+  bot's own request still waiting in the queue — never a second one),
+  released on SIGTERM; resourced down or denying runs the bot without a lease.
 - Logs every conversation to `notes/conversations/discord-<date>.md`.
 - **Inline web lookup** (job chat-1796889014-fec6): when a DM asks for news
   or anything current — `looksLikeLookup` in `cmd/jarvis-chat/lookup.go` —

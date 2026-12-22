@@ -62,12 +62,12 @@ func TestChatLeaseRequestCarriesKindChat(t *testing.T) {
 	c := newCaptureServer(t, `{"devices":[],"leases":[],"queued":[]}`)
 
 	client := &chatLeaseClient{url: c.srv.URL}
-	id, err := client.acquire(context.Background(), chatLeaseRequest())
+	id, status, err := client.acquire(context.Background(), chatLeaseRequest())
 	if err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
-	if id != "l9" {
-		t.Errorf("lease id = %q, want l9", id)
+	if id != "l9" || status != resources.Granted {
+		t.Errorf("lease = %q %q, want l9 granted", id, status)
 	}
 	if c.method != http.MethodPost || c.path != "/lease" {
 		t.Errorf("request = %s %s, want POST /lease", c.method, c.path)
@@ -96,7 +96,7 @@ func TestChatLeaseLinkWhenKnown(t *testing.T) {
 	c := newCaptureServer(t, `{"devices":[],"leases":[],"queued":[]}`)
 
 	client := &chatLeaseClient{url: c.srv.URL}
-	if _, err := client.acquire(context.Background(), chatLeaseRequest()); err != nil {
+	if _, _, err := client.acquire(context.Background(), chatLeaseRequest()); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 	if c.body["link"] != "http://111.1.2.27:8080/machines" {
@@ -128,6 +128,33 @@ func TestChatLeaseEnsureAdoptsExisting(t *testing.T) {
 	k.mu.Unlock()
 	if id != "l4" {
 		t.Errorf("held lease id = %q, want l4 (adopted)", id)
+	}
+}
+
+// TestChatLeaseEnsureAdoptsQueued: the bot's request still waiting in the
+// queue is its lease too — a tick must not queue another one behind it
+// (2026-12-22: one more jarvis-chat row per minute while the GPU was
+// over-committed). Once granted, the same id is kept.
+func TestChatLeaseEnsureAdoptsQueued(t *testing.T) {
+	const lease = `{"id":"l7","holder":"jarvis-chat","device":"gpu","kind":"chat"}`
+	k := &chatLeaseKeeper{done: make(chan struct{})}
+	for _, tt := range []struct {
+		state string
+		want  resources.Status
+	}{
+		{`{"devices":[],"leases":[],"queued":[` + lease + `]}`, resources.Queued},
+		{`{"devices":[],"leases":[],"queued":[` + lease + `]}`, resources.Queued},
+		{`{"devices":[],"leases":[` + lease + `],"queued":[]}`, resources.Granted},
+	} {
+		c := newCaptureServer(t, tt.state)
+		k.client = &chatLeaseClient{url: c.srv.URL}
+		k.ensure(context.Background())
+		if c.posts != 0 {
+			t.Errorf("%s: ensure POSTed %d times, want 0", tt.want, c.posts)
+		}
+		if k.id != "l7" || k.status != tt.want {
+			t.Errorf("lease = %q %q, want l7 %s", k.id, k.status, tt.want)
+		}
 	}
 }
 

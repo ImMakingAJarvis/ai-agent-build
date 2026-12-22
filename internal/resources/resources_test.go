@@ -105,6 +105,39 @@ func TestCoScheduling(t *testing.T) {
 	}
 }
 
+// TestZeroVRAMOnOvercommittedGPU: the brain comes back over leases granted
+// while it was out, so the free remainder is negative (2026-12-22). Work
+// that needs no VRAM is still granted, on request and from the queue; work
+// that needs some waits.
+func TestZeroVRAMOnOvercommittedGPU(t *testing.T) {
+	l := testLedger()
+	l.RefreshBrainLease(0)
+	if got := l.Request(req("llm-small", DeviceGPU, 5500, 0)); got.Status != Granted {
+		t.Fatalf("worker with the brain out = %q, want granted", got.Status)
+	}
+	hold := l.Request(req("big-ram", DeviceCPU, 0, 131072))
+	if hold.Status != Granted {
+		t.Fatalf("RAM holder = %q, want granted", hold.Status)
+	}
+	waiting := l.Request(req("cpu-waiting", DeviceCPU, 0, 64))
+	if waiting.Status != Queued {
+		t.Fatalf("cpu worker with the RAM pool full = %q, want queued", waiting.Status)
+	}
+	l.RefreshBrainLease(23245) // 23245 + 5500 > 24576
+
+	if got := l.Request(req("jarvis-chat", DeviceGPU, 0, 0)); got.Status != Granted {
+		t.Errorf("0 MB presence lease = %q, want granted", got.Status)
+	}
+	if got := l.Request(req("image-describe", DeviceGPU, 3244, 0)); got.Status != Queued {
+		t.Errorf("worker that needs VRAM = %q, want queued", got.Status)
+	}
+	l.Release(hold.Lease.ID)
+	moved := l.Reevaluate()
+	if len(moved) != 1 || moved[0].Status != Granted || moved[0].Lease.ID != waiting.Lease.ID {
+		t.Errorf("Reevaluate = %+v, want only the cpu worker granted", moved)
+	}
+}
+
 // TestRAMLiveGate is rule 5's RAM half: RAM-only workers (cpu, iGPU) are
 // grantable any time, but their request must also fit the live free-RAM
 // reading (SetLiveFreeRAM) — not the pool alone. Fitting the pool but
