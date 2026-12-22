@@ -51,6 +51,14 @@ Queue a photo (`!photo a blue square` or `jarvis-jobs add ... -tags photo
 ## Failure modes
 
 - A message without a prompt burns its retry budget and dead-letters (by
-  design).
+  design). At the budget the SDK publishes a terminal error Result to the
+  request's ReplyTo before dead-lettering, so the waiting forwarder fails
+  with the real reason instead of timing out on silence.
+- The art service refuses with "not enough free VRAM … (waited 90s for
+  the brain to go idle)" when a generation is consumed while the brain is
+  still up — e.g. a worker holding a GPU lease granted in an earlier
+  window/brain state (job dash-1797872308-c389, 2026-12-21). The refusal
+  burns an attempt; three of them dead-letter the request (with the
+  notify above).
 - Leftover messages on `cap.image.generate` keep a window open with
   nothing useful to do (2026-11-12) — purge stale requests.

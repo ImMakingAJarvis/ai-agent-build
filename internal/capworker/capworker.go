@@ -81,6 +81,12 @@ import (
 // forwards).
 const resultConfirmTimeout = 10 * time.Second
 
+// deadLetterNotifyTimeout bounds the terminal-error notify published to a
+// dead-lettered request's ReplyTo: the dead-letter itself must never wait
+// on a wedged broker (the DLX copy is the guarantee, the notify is the
+// courtesy to the waiter).
+const deadLetterNotifyTimeout = 15 * time.Second
+
 // PostStepTimeout is the wall clock a post step may use (card m6-5f).
 const PostStepTimeout = 5 * time.Minute
 
@@ -790,11 +796,19 @@ func (w *Worker) stamp(req queue.Message, res queue.Result) queue.Result {
 // budget, queue/dlx.go). Under the budget: republish with the bumped
 // x-attempts header — the copy is confirmed by the broker before the
 // failed delivery is acked, so the message cannot be lost. At the budget:
-// nack without requeue, which dead-letters the message (reason "rejected").
+// notify the requester with the terminal error Result, then nack without
+// requeue, which dead-letters the message (reason "rejected").
 func (w *Worker) retryOrFail(ctx context.Context, del amqp.Delivery, req queue.Message, herr error) {
 	n := queue.AttemptCount(del) + 1
 	if n >= queue.MaxAttempts {
 		w.log.Printf("capworker %s: %s failed %d/%d times, dead-lettering: %v", w.cfg.Cap, req.CorrelationID, n, queue.MaxAttempts, herr)
+		// The requester may be blocking on ReplyTo (jarvis-photo polls
+		// the flow queue; a submit-and-wait caller does the same): publish
+		// the terminal error Result BEFORE the dead-letter so the waiter
+		// fails at once with the real reason instead of burning its own
+		// timeout on a silence that was already terminal. Best effort —
+		// a failed notify still dead-letters (the DLX keeps the message).
+		w.notifyDeadLettered(ctx, req, herr, n)
 		w.emit(req, "failed", map[string]any{"error": herr.Error(), "attempts": n})
 		del.Nack(false, false)
 		return
@@ -848,6 +862,28 @@ func (w *Worker) retryOrFail(ctx context.Context, del amqp.Delivery, req queue.M
 		w.log.Printf("capworker %s: %s: ack after retry: %v (the retry is already on the queue)", w.cfg.Cap, req.CorrelationID, err)
 	}
 	w.log.Printf("capworker %s: %s failed (attempt %d/%d), republished: %v", w.cfg.Cap, req.CorrelationID, n, queue.MaxAttempts, herr)
+}
+
+// notifyDeadLettered publishes the terminal error Result of a
+// dead-lettered request to its ReplyTo, so a waiter on the flow queue
+// (jarvis-photo, a submit-and-wait caller) learns the real failure reason
+// instead of timing out on silence. Bounded by deadLetterNotifyTimeout:
+// the dead-letter must not wait on a wedged broker. Best effort — errors
+// are logged, never fatal; the DLX copy remains the guarantee.
+func (w *Worker) notifyDeadLettered(ctx context.Context, req queue.Message, herr error, attempts int) {
+	if req.ReplyTo == "" {
+		return
+	}
+	nctx, cancel := context.WithTimeout(ctx, deadLetterNotifyTimeout)
+	defer cancel()
+	res := w.stamp(req, queue.Result{
+		Status: queue.ResultError,
+		Error:  herr.Error(),
+		Data:   map[string]any{"attempts": attempts},
+	})
+	if perr := w.publishResult(nctx, req.ReplyTo, res); perr != nil {
+		w.log.Printf("capworker %s: dead-letter notify %s: %v (dead-lettering anyway)", w.cfg.Cap, req.CorrelationID, perr)
+	}
 }
 
 // publishResult publishes the Result to the target queue (the request's
