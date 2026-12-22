@@ -25,8 +25,11 @@ func TestCmdMCPTokenAdd(t *testing.T) {
 	if token == "" {
 		t.Error("AddToken returned empty token")
 	}
-	if len(token) != 64 {
-		t.Errorf("token length = %d, want 64", len(token))
+	if !strings.HasPrefix(token, jobops.TokenPrefix) {
+		t.Errorf("token = %q, want it to start with %q", token, jobops.TokenPrefix)
+	}
+	if len(token) != len(jobops.TokenPrefix)+64 {
+		t.Errorf("token length = %d, want %d (%q + 32 bytes hex)", len(token), len(jobops.TokenPrefix)+64, jobops.TokenPrefix)
 	}
 }
 

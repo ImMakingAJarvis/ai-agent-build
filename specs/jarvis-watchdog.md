@@ -47,7 +47,7 @@ hourly restart cap, then escalated):
 | Target | Probe | Action |
 |---|---|---|
 | brain | HTTP `:11434/health` + container `jarvis-engine` | start/restart (10 min grace when running-but-not-serving) |
-| iGPU helper | HTTP `:11435/health` + container `jarvis-engine-igpu` | `docker restart` |
+| iGPU helper | HTTP `:11435/health` + container `jarvis-engine-igpu` + container-log device-lost scan | `docker restart` when down; **escalate** (no restart) when `/health` is 200 but the log shows `DeviceLostError`/"context is lost" in the last `$WD_IGPU_LOG_WINDOW` (default 10m) — the wedge is invisible to an HTTP probe |
 | engine container | `jarvis-engine` state + docker-network attachment | compose start; zombie (up, no network) escalates only |
 | rabbitmq | container `jarvis-rabbitmq` | `docker start` + verify; dets-corruption pointer on repeat |
 | worker | container `jarvis-worker` | `docker start`, only after the broker is back |
@@ -79,6 +79,11 @@ then this table is the coverage boundary.
 ## Configuration
 
 - Unit `systemd/jarvis-watchdog.service`, runs as `agent`.
+- Env overrides (see the script header): `WD_STATE`, `WD_LOG`, `WD_AGENT_LOG`,
+  `WD_BRAIN_URL`, `WD_IGPU_URL`, `WD_*_UNIT`, `WD_*_CT`, `WD_REPO`,
+  `WD_INTERVAL`, `WD_MAX_RESTARTS`, `WD_NOTIFY_CMD`, `WD_*_START/RESTART`
+  commands, and `WD_IGPU_LOG_WINDOW` (how far back `docker logs` is read for
+  the iGPU device-lost signature; default `10m`).
 
 ## Data
 
@@ -97,5 +102,32 @@ then this table is the coverage boundary.
 
 - A swap window is a legitimate brain-down — the window opens a
   maintenance window first; without it the watchdog fights the window.
+- The maintain deadline is an absolute failsafe: if it expires while a
+  swap-window marker is still open (a manual `--maintain` shorter than
+  the work, or `jarvis-swap in` failing past the deadline), the watchdog
+  starts the brain on top of the still-loaded photo/call services — VRAM
+  contention, those jobs likely fail; it self-heals at the next window
+  close (`in` unloads them, then starts the brain). The automatic path
+  cannot reach this: resourced closes windows at MAX_WINDOW (2h), before
+  the default maintain (4h) expires. Audit trail: `grep maintenance
+  ~/.local/state/jarvis/watchdog.log`.
+- Maintain history is in the file log, not the journal: the unit has
+  `StandardOutput=journal` but `log()` only appends to
+  `~/.local/state/jarvis/watchdog.log`, so `journalctl -u
+  jarvis-watchdog` never shows a maintenance line — zero journal hits is
+  not zero usage. Expiry is also Discord-notified; the "expired" state
+  in `maintain status` exists <60s (the next pass clears the file), so
+  the stack snapshot and the dashboard can never show it.
+- Who arms maintain: only `jarvis-swap` (`out` arms it — capability /
+  photo default 4h, voice the call duration + 30m via resourced's
+  `--maintain`, game 4h re-armed by the resourced stream keepalive; `in`
+  clears it), the benchmark scripts, and nothing else. Workers and the
+  window controller do not call `maintain` directly for photo windows.
 - Before the docker-only change the watchdog resurrected a disabled host
   unit during a cutover (2026-11-08).
+- An iGPU **wedge** is not a down: `/health` stays 200 while the Vulkan
+  device is lost, so the HTTP probe sees nothing. The device-lost log scan
+  (added 2026-12-21, job `fix-bench-nano-igpu-window-1`) is the only signal;
+  it escalates rather than restarting, because the engine usually recovers on
+  its own (docker's restart policy) and the wedge is a driver/hardware event
+  the watchdog cannot clear.

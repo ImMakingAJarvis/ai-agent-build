@@ -39,9 +39,16 @@ depends_on:
 
 ## Purpose
 
-- **Ledger**: the brain's standing GPU lease (measured live from
-  nvidia-smi) plus worker leases. `POST /lease` grants when it fits,
-  queues FIFO when it might, denies with a reason when it never will.
+- **Ledger**: the brain's standing GPU lease plus worker leases.
+  `POST /lease` grants when it fits, queues FIFO when it might, denies
+  with a reason when it never will. Since card E1 (brain lease from
+  real usage) the brain's lease is the engine process's OWN memory:
+  `nvidia-smi --query-compute-apps=pid,used_memory` on every refresh,
+  summed over the processes whose `/proc/<pid>/comm` looks like the
+  brain (`strata*`, `llama-server`) — co-tenants' usage never enters
+  it. When the probe finds no brain process (brain down, nvidia-smi
+  failed) it falls back to the EVB-28 accounting: used total minus the
+  co-tenants' declared GPU leases, clamped at 0.
   The voice window holds its own GPU lease (moshi's ~17.5 GB footprint,
   ELR-138) — registered when the window opens, released when it closes;
   the game's revocation path takes it as well.
@@ -146,7 +153,18 @@ depends_on:
   body `unknown kind "<x>"` (`resources.ValidateKind`). Both are copied
   verbatim from the request onto the lease at queue time and grant time,
   serialise with `omitempty` (absent when unset), and never affect
-  ordering or grant logic.
+  ordering or grant logic. The brain's standing GPU lease is created
+  with `kind: brain` stamped on it (`RefreshBrainLease`, plan:
+  resourced-main-wiring); the resize path keeps the stamp.
+  The voice window's lease never passes this
+  door — the voice path is Python and posts no lease — so
+  `SetVoiceLease` stamps it server-side with `kind: voice` and carries
+  `link` from `VOICE_CALL_LINK` (absent when unset; plan
+  machines-view, card holder-voice).
+  The agent-round dispatcher
+  (`internal/brainlease`, holder `job:<id>`) sends `kind: "job"` plus
+  `link: "/jobs/<id>/log"` (card holder-job-client); `link` is omitted
+  when the job id is unknown.
 - Lease requests and voice windows carry an `owner` field (multi-user
   Jarvis, card mu-4): `POST /lease` accepts `{holder, owner, ...}`,
   `POST /window/voice` reads the owner from the `X-Owner` header
@@ -180,6 +198,30 @@ depends_on:
 - Events: `lease.*`, `window.*` (`window.preempted{tenant, by, reason}`
   since vc-4), `stream.*`.
 
+### Lease kind and link (resourced-lease-kind-link)
+
+Two optional string annotations ride on a lease request so consumers of
+`GET /state` (the dashboard's machine view, a queue UI) can label what a
+lease is for:
+
+- `kind` — a label from the closed set `brain`, `chat`, `voice`, `job`,
+  `worker`, `game`. Any other non-empty value is refused at the door:
+  `POST /lease` answers HTTP 400 with a body containing
+  `unknown kind "<x>"` (`resources.ValidateKind`, checked before the
+  request is queued). An absent or empty kind stays valid and behaves
+  exactly as before, so existing holders need no change.
+- `link` — an arbitrary URL or reference string chosen by the holder
+  (a board item, a job id, a screenshot). Resourced never interprets or
+  fetches it; it only carries it through for consumers to render.
+
+Both appear on the request body and on the lease object `GET /state`
+returns, serialise with `omitempty` (absent when unset), and are copied
+verbatim request→lease at queue time and at grant time
+(`Ledger.newLeaseLocked` — the single point every lease is built at), so
+a queued lease already shows them and a granted one keeps them. They are
+inert: ordering, budget accounting and grant logic ignore them. The
+brain's standing GPU lease is stamped `kind: brain`.
+
 ## Configuration
 
 - Unit env (`systemd/resourced.service`): `LISTEN_ADDR`, `RABBITMQ_URL`
@@ -204,7 +246,9 @@ depends_on:
   `JARVIS_CONF` (the restart-signal dir), `VOICE_SERVICE_URL` (default
   `http://127.0.0.1:8100`), `VOICE_PREEMPT_GRACE` (default 10s) /
   `VOICE_PREEMPT_POLL` (1s) / `VOICE_YIELD_TRIES` (3) /
-  `VOICE_YIELD_WAIT` (5s) — the vc-4 preemption knobs.
+  `VOICE_YIELD_WAIT` (5s) — the vc-4 preemption knobs — and
+  `VOICE_CALL_LINK` (the voice call page URL stamped as `link` on the
+  voice window's lease; unset = no URL known, the key stays absent).
   `SWAP_JOURNAL_FILE` (default `~/.local/state/jarvis/swap-inflight.json`)
   — the swap journal (see Data).
   `GUARD_INTERVAL` (default 5m: the local-workers auto guard's tick,
@@ -287,6 +331,9 @@ the unit — create it with `scripts/jarvis-rabbit-env` (needs the
 ## Verify live
 
     curl -s 172.17.0.1:9104/state | head -c 400
+    # E1 (brain lease from real usage): the brain's standing lease is
+    # the strata process's own memory — near 22000 MB while Strata runs:
+    curl -s 172.17.0.1:9104/state | jq '.leases[] | select(.holder=="brain") | .vram_mb'
     curl -s 172.17.0.1:9104/state | jq .swap   # {"busy":false} between swaps
     grep "swap journal" ~/.local/state/jarvis/resourced.log | tail -n 3
     jarvis-swap status

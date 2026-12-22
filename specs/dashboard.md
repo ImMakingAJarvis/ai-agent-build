@@ -39,7 +39,10 @@ depends_on:
 
 The queue site Nathan uses. Static shell + async sections: queue (plan
 panel — Running / Runnable now / Waiting with reasons, pq-3 — above the
-bands: drag to reorder, edit, photo band), **Workers** (per-driver: what each model
+bands: drag to reorder, edit, photo band; the Gallery button mirrors the
+art service's live state from `/api/map/health` — dimmed "Gallery
+(offline)" while the swap window is shut and the art container is stopped,
+so a stopped gallery no longer reads as a crash, 2026-12-21), **Workers** (per-driver: what each model
 worker is running now, has yielded, has queued, and holds parked — always
 shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 **Cloud workers** (pq-1 setting switch, 1..6 parallel cloud-lane rounds),
@@ -48,7 +51,10 @@ card**, host RAM/load/disk, swap
 window, VRAM, leases incl. the resourced FIFO queue — waiters marked with
 their wait age, waiting jobs; instants rendered viewer-localised from `data-at`), the
 kanban board + comments, plan upload, dead
-letters, secrets (write-only), the improve-loop approval page
+letters, secrets (write-only), **MCP tokens** (`/mcp-tokens`,
+dash-mcp-token-button: mint/list/revoke the bearer tokens `POST /mcp`
+authenticates against, from the browser instead of the CLI), the
+improve-loop approval page
 (`/improvements`), MoE benchmarks (the static doc report plus a live
 "Recent bench.run results" section scanned from the bench-worker
 artifact index), and the **System map**
@@ -128,7 +134,11 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   waiters, deadline — and the last 50 resolved with each waiter's outcome
   resumed / failed / timed out; read-only, from the job store and
   `<store>/errq/*.json` via `errq.List`; times rendered in the viewer's
-  timezone; eq-4), `/failed` (the failed band on the Queue page is a
+  timezone; eq-4). In both tables the Error cell shows the fix job's title
+  with its summary (`agentjob.Summary`, the tail of the fixer's output) in
+  a collapsed `<details class="fixnotes">` block — rendered inline it made
+  every row a multi-paragraph blob (improve job errors-page-verify,
+  2026-12-20) — `/failed` (the failed band on the Queue page is a
   count with no way through it — this is where it goes: every job in the
   agent store with status `failed`, newest `finished_at` first, capped at
   50 rows, each with its id linked to `/jobs/{id}`, model, driver,
@@ -137,11 +147,48 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `output.txt`, falling back to `state.json`'s summary for jobs recorded
   before that file existed. The header tallies how many failed jobs carry
   only an exit status (`^exit status \d+$`), which is the triage question
-  this page answers. Read-only: it renders what the loop already wrote,
+  this page answers, plus **a recency line** over every failed job (not
+  only the 50 rows) — how many finished in the last
+  24 h and the last 7 days, so "117 failed" can be read as a loop that is
+  failing now or as a pile of corpses. Every failure is also **categorised**
+  (`internal/dashboard/failed_cause.go`): the recorded error when it says
+  more than a bare exit status, otherwise the output tail, matched against
+  an ordered rule list into one of 16 causes (`cloud-quota`, `budget`,
+  `model-registry`, `harness-noop`, `context-thrash`, `prompt-too-long`,
+  `output-token-max`, `vision-unsupported`, `engine-server-error`,
+  `engine-unreachable`, `auth`, `broker-config`, `swap-window`, `timeout`,
+  `interrupted`, `no-error`, `other`). Each cause carries the action it
+  implies and is shown as a per-row pill plus a summary bar of counts over
+  the whole store (not just the shown rows) with each bucket's oldest age;
+  a bucket links to `?cause=<id>`, which filters the table and reports how
+  many matched. The header also counts how many failures are older than
+  `failedStaleDays` (30) — the age at which a failure is worth a retry-or-
+  retire decision. A cause is a label: the page still requeues and retires
+  nothing. Read-only: it renders what the loop already wrote,
   it does not change what a round records — see the improve proposal for
-  storing a stderr tail in `state.json`), `/improvements` (the improve-loop
+  storing a stderr tail in `state.json`),
+  `/parked` (the Queue page's held chip used to be one merged
+  "parked or paused" number with no way through it, so the largest
+  non-done bucket in the store was invisible without the CLI — this is
+  where it goes: every job with status `parked`, **oldest first**, capped
+  at 100 rows, each with its id linked to `/jobs/{id}`, age, driver,
+  source, class and the reason it is out of the queue. The reason is one
+  of `held` (the owner pulled it — checked first, since `SweepDeps` never
+  moves a held job), `dep-blocked` (`state.json`'s `dep_block`, e.g.
+  `root:skipped`), `nightly` (nightly-tagged, the gate enqueues it),
+  `plan` (plan child or a recorded wait reason), or `no reason recorded`
+  — the park path that left nothing behind, which is the bucket the
+  improve round for the parked lifecycle is about. The header breaks the
+  pile down by reason and by age (0–7 / 8–30 / over 30 days).
+  Read-only: retiring jobs is a queue-behaviour change, not this page), `/improvements` (the improve-loop
   proposal approval page — phase 2; pile banner with pending count / oldest
-  wait / last decision, per-card age, stale flag past 48 h), `/notes` and `/notes/{path...}`
+  wait / stale count (undecided past 48 h, linked) / last decision, per-card
+  age, stale flag past 48 h, and a `?stale=1` view narrowing the list to the
+  stale proposals via a filter chip.   Each card's why
+  and proposal ship as collapsed `<details>` (the pile reached 148 cards and
+  ~600 KB of HTML, 76% of it those bodies) with an expand-all toggle; `data-ts`
+  carries RFC3339, not Go's `Time.String()`, so `new Date()` parses it),
+  `/notes` and `/notes/{path...}`
   (the agent's notes tree, read-only and linkable — see below),
   `/resources` (uix-7: the memory view — one card per machine (label plus
   a green/grey online dot), one bar row per bucket: the label with used /
@@ -174,6 +221,20 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   keeps the last line drawn. The page shell carries no data:
   it fetches `GET /api/resources` (uix-6) every 5 s and, when a fetch
   fails, keeps the last good view with a "stale" badge next to the time).
+- **Machines view (MVW, `/machines`)**: the whole-machine page.
+  `GET /machines` server-renders `templates/machines.html` from
+  `gatherMachines` (`internal/dashboard/machines.go`) so the first paint
+  is complete without JS; `GET /api/machines` is its JSON feed
+  (`{nodes, leases, waiting?, errors}` — `errors` is always present, an
+  empty array when every probe answered, so a client can tell "no probe
+  failures" from a missing field) and the page's 3 s poll redraws from
+  it. Both sit inside `requireLogin` like `/resources`. The probes
+  (`Server.prober`, built by `proberFromEnv`): resourced `GET /state`,
+  the engine's `GET /slots`, the nvidia exporter `/metrics`, loopd's
+  `GET /v1/overview` (skipped when `LOOPD_URL` is unset, never an error),
+  plus the `swap-window.json`, `config/runtime.yaml` and
+  `config/nodes.yaml` files; a failing probe appends one line to `errors`
+  and marks only its own part unknown.
 - **Channels (`/channels`, plg-18)**: the message board's human panel —
   channels, posts (author, kind, viewer-local time, job-page and Plane
   links), presence and claims, an owner composer and owner claim release.
@@ -226,10 +287,25 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   leading `~`. A wait older than `waitStaleAfter` (48 h) is flagged
   `meas-stale` and sorts ahead of the rest. The card only *shows* age;
   nothing nudges or expires a wait — that rule is proposed separately.
+- The machine section's "Modes" card (2026-12-21, backlog
+  `discord-mode-switch-verify`) shows the three NoBrakes switches —
+  full auto (with its stored reviewer), auto mode and keep going — read
+  from the same Redis keys the `!fullauto` / `!automode` / `!keepgoing`
+  Discord commands and the `jarvis-jobs fullauto|automode|keepgoing` CLI
+  write (`nobrakes:full_auto`, `nobrakes:auto_mode`,
+  `nobrakes:keep_going`, via `nobrakes.NewFromClient` over the dashboard's
+  existing Redis client). It is the only dashboard surface for them: the
+  owner used to have to run the CLI to see a mode he had flipped. A missing
+  or corrupt key reads **off** (the store's safe default). With no flag
+  store (`JARVIS_REDIS` off, or Redis unreachable at boot) or a read error
+  the card says **unknown** with the reason — it never reports a switch
+  state it did not read. Read-only: the card changes nothing.
 - Job pages (2026-12-12, backlog `jobs-page`): the Recent Jobs section
   carries a counts strip — the agent job store's live tally (`JobCounts`,
-  `internal/dashboard/pages.go`: ready / running / waiting / held / failed /
-  done / skipped) above the `jobs.jsonl` table, so the queue's state does not
+  `internal/dashboard/pages.go`: ready / running / waiting / parked /
+  paused / failed / done / skipped — `held` is still counted for the total
+  but the strip shows parked and paused apart, the parked chip linking to
+  `/parked`) above the `jobs.jsonl` table, so the queue's state does not
   need the Workers panel or the CLI. Status cells are coloured by
   `StatusClass`, which covers both stores' vocabulary (the agent store's
   `done`/`ready`/`waiting`/`parked`/`paused`/`skipped` used to render
@@ -247,6 +323,25 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   answered 404 “No job with this ID is on disk” while its record was on
   disk. `jobVisibleFor` uses the same lookup, so the owner the scope check
   resolves is the owner the page renders. A genuinely absent id still 404s.
+- **`GET /api/jobs?state=<s>` filters the finished-work history** (improve job
+  `jobs-api-state-filter-ignored`, 2026-12-21): the `state` parameter was
+  accepted but ignored — every value, bogus included, returned the same newest
+  50 records. `handleJobs` → `recentJobsForState` now narrows to records whose
+  `status` matches `<s>` case-insensitively, `done` accepted as an alias of
+  `completed` (the two name the same finished-ok outcome; `StatusClass` already
+  equates them). Matching is on the `jobs.jsonl` vocabulary — `running` /
+  `completed` / `failed` / `denied` — so live-queue states that never land in
+  the history (`ready`, `waiting`, `parked`, `skipped`) and typos yield an
+  **empty list, not "everything"**; the queue's own state tally stays on
+  `JobCounts` and `/api/queues`. No `state` (or empty) returns the newest 50 as
+  before. Filtering runs **before** the 50-record cap and scans the full
+  deduped history (`uniqueRecentJobs`, cached 10 s) rather than the newest tail,
+  because the tail is dominated by `running` records: `?state=failed` returns
+  the newest 50 failed jobs, not "failed among the newest 50". No consumer
+  passed `?state=` before this (the MCP `jobs_recent` tool reads the store
+  directly; `scripts/measure_slots.sh` calls `/api/jobs` bare), so the previous
+  ignore-everything behaviour misled nobody in-tree. Tests:
+  `internal/dashboard/jobstate_test.go`.
 - **`/jobs/{id}` shows the round's notes and the transcript sidecar link**
   (plan-jobs-db-part2, cards `runner-job-notes` / `runner-transcript-ref`,
   2026-12-15): above the log controls the page renders a **Round notes**
@@ -273,7 +368,11 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   and below it the **Local throughput** panel
   (`/html/local-throughput`, refreshed every 30 s).
 - APIs: `/api/workers` (per-worker state: running / waiting / queue / held,
-  grouped by effective driver),
+  grouped by effective driver; a paid cloud driver — sonnet, opus, haiku,
+  fable — carries `cloud_off: true` while the owner's `$JARVIS_CONF/
+  no-cloud` flag is set and agent-cloud idles on it, and the panel badges
+  its lane chip "cloud · off" so a queue of stranded cloud jobs reads as
+  stranded),
   `/api/resources` (uix-6: the machines → buckets → slices memory view.
   Every logged-in user may read it — it is registered inside `requireLogin`,
   not behind `requireOwner`. `GET` returns `{machines, owners,
@@ -329,11 +428,20 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   read-only: `running` = every claimed/running job with lane, worker,
   driver and start time, oldest first; `runnable` = `agentjob.Store.
   PlanReady` in picker order, minus needs-brain jobs (the brain hold and
-  swap window are stack-managed, the page does not track them);
+  swap window are stack-managed, the page does not track them); a
+  runnable row whose spec driver is a paid cloud driver while
+  `$JARVIS_CONF/no-cloud` is set carries `driver_off: true` — the picker
+  still lists it in order, but agent-cloud idles on the flag and
+  agent-run's local lane excludes cloud drivers, so nothing runs the job
+  until the flag is cleared or it moves to a local driver (the six opus
+  plan jobs that sat ready 2026-12-13 → 12-20 — job
+  improve-no-cloud-ready-jobs-starve);
   `waiting` = the other ready jobs, each with structured `reasons` —
   `deps` ("after <ids>"), `backoff` ("retry HH:MM: <reason>", RFC3339
   `at` so the page renders the viewer's timezone), `brain` ("waits for
-  the brain"), `external` ("not offered to the picker", task-runner
+  the brain"), `driver-off` ("driver <name> is off (no-cloud flag)",
+  appended to a waiting cloud-driver job's reasons under the same flag),
+  `external` ("not offered to the picker", task-runner
   owned) — plus a server-rendered `reason` text joined with " · ");
   `blocked` = the dependency cascades (improve-dep-blocked-cascade-ui):
   every parked job the sweep left out of the queue with `dep_block` set,
@@ -344,6 +452,16 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   nearest-root first, each with `blocked_by` (the dep that parked it).
   Other parked (nightly, manual stop), waiting and held jobs stay out
   of the plan view),
+  Queue and Workers timestamps are RFC3339 UTC on the wire and localised
+  in the browser (standing rule: never show raw UTC). `GET /api/queue`
+  carries `created_at`/`started_at` as RFC3339 — not a server-formatted
+  `2006-01-02 15:04`, which has no offset for the page to convert from —
+  and the queue cards render them with `qTime()`; the Workers panel's
+  "since" is a `data-ts` span that `qLocaliseTimes()` rewrites after
+  every `htmx:afterSwap` (its fragment is swapped in every 15 s). Both
+  were raw UTC until 2026-12-21, so on a UTC-8 viewer a job created
+  23:53Z read as "23:53" while it happened at 15:53 local, and near
+  midnight the date was wrong too),
   `/api/cloud-workers` (`GET` returns the pq-1 cloud-lane worker count
   with `min`/`max`/`default`; `POST {"workers": N}` sets it, 1..6,
   400 otherwise; lowering never stops a running round), `/api/jobs*` (records carry
@@ -371,6 +489,58 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   listener on the LAN address. It is a deployment fact, not a stored
   setting, so no `settings.json` edit can move it, and it changes nothing
   about what this box dials),
+  `/api/machines` and `/machines` (the **Machines view** (MVW): the full
+  network-wide machine state in one aggregator. `GET /api/machines` answers
+  the JSON body; `GET /machines` server-renders the HTML page from the same
+  `gatherMachines` call, so the first paint is complete and the page works
+  without JS — the template's 3 s poll then redraws in place from the API.
+  **Response schema** (`{nodes[], leases[], waiting[], errors[]}`): `nodes[]`
+  — one per machine (the box `homeai` plus every `remote:<host>` node) with
+  `id`, `name`, `kind` (`desktop`|`laptop`), `state` (the node's own state
+  string: `up`, `away`, `asleep`, `draining`, …; `"?"` when unknown), `arch`,
+  `gpu`, `power_w` (float, watts), `last_report` (RFC3339, zero for the box —
+  it never goes away), `away` (bool), `last_seen` (RFC3339, set only for an
+  away node; the page prints "last seen <localised>"), `slots[]`, and `bars[]`.
+  `slots[]` — one per brain-slot cube: `id`, `reserved` (bool — the chat slot),
+  `holder` (resolved name: a lease holder, loopd's warm-map job, or "busy"
+  when the engine says the slot is processing and nothing names it; empty =
+  idle, never guessed), `kind` (the lease kind: `brain`|`chat`|`voice`|`job`|
+  `worker`|`game`), `link`, `warm` ("warm" when loopd's slot manager holds the
+  slot's cache warm; empty otherwise), `tokens` (the engine's `n_prompt_tokens`
+  for this slot), `ctx` (`n_ctx`; zero when the engine did not answer).
+  `bars[]` — one per memory domain (`vram`|`ram`|`unified`): `domain`,
+  `total_mb` (float), `limit_mb` (the mac node's Metal wired limit — the yellow
+  tick on the unified bar; zero when unset), and `segments[]` (each with `name`,
+  `mb` (float), and `hatched` (bool, marks the unaccounted gap: measured −
+  Σ segments, emitted only when positive and above the 512 MB noise floor)).
+  `leases[]` — the network-wide leases table, sorted by node then slot:
+  `holder`, `kind`, `where` (the device: `gpu`|`cpu`|`igpu`|`remote:<host>`),
+  `slot`, `mem` ("22.6 GB" / "512 MB"), `since` (RFC3339 UTC — the page
+  localises it), `link`. `waiting[]` — the queued waiters (mv-6's `buildWaiting`
+  fills the list): `id`, `reason` (e.g. "gpu 24 GB", "swap window", "game
+  stream ends"), `behind` (the holders it waits behind, for a slot wait),
+  `kind` (the waiter's lease kind), `position` (1-based place in the FIFO).
+  `errors[]` — never omitempty: `/api/machines` always carries the array
+  (empty when every probe answered) so a client can tell "no probe failures"
+  from a missing field. **Probe semantics**: every probe — resourced `/state`,
+  the engine's `/slots` (JARVIS_BRAIN_URL fallback ENGINE_URL), the nvidia
+  exporter, the swap-window.json file, the optional loopd warm map (LOOPD_URL
+  + token) — runs in parallel under the 2 s `probeTimeout`; a failure sets
+  only its own part to unknown (`State: "?"`, zero tokens, empty slots) and
+  appends one line to `errors`; the page is never blanked and never panics.
+  **Client polling**: the `/machines` page's template fetches `/api/machines`
+  every 3 s and redraws in place; on failure it keeps the last drawn content
+  (same pattern as `/resources`). The `prober` is built once from the
+  environment at startup (`proberFromEnv`); tests install a stub pointed at
+  `httptest` servers. Config: `RESOURCED_URL` (default `http://127.0.0.1:9104`),
+  `NVIDIA_EXPORTER_URL` (default `http://127.0.0.1:3001`), `LOOPD_URL` (unset
+  in the dashboard's env today, so the warm probe stays skipped until it is
+  configured), `LOOPD_TOKEN_FILE` (default `~/.local/share/jarvis/secrets/
+  loopd-token`), `JARVIS_BRAIN_URL` (the brain engine; falls back to
+  `ENGINE_URL`), `JARVIS_NODES_FILE` (default `/home/agent/deploy/ai-agent-build/
+  config/nodes.yaml` — the remote engine URLs that gate the remote `/slots`
+  probes; a missing file is not an error), `JARVIS_STATE_DIR` (the swap-window
+  file lives here, default `~/.local/state/jarvis`).),
   `/api/board-outbox` (read-only view of the board outbox
   directory `internal/boardoutbox` reads — depth plus the pending and
   dead-lettered Plane writes; it joins the same Dead Letters section,
@@ -462,7 +632,12 @@ rather than serving the last good set.
 The authenticated `jobops.Caller` goes into the request context; the handlers
 build `jobops.Ops{Store, Audit: FileAudit(...)}` from it and let the jobops
 rules decide what that role may do — the dashboard never re-implements a
-role check. The four read tools:
+role check. `tools/list` is not role-filtered either: every valid token, a
+reader included, is answered with all 13 tools, and a role refuses on
+`tools/call` (as an `isError` result carrying the rule's text, not as a
+JSON-RPC error).
+
+The four read tools:
 
 | tool | args | result |
 | --- | --- | --- |
@@ -538,20 +713,69 @@ was helped.
 Full mechanics — the tools, the role table, the paid-driver rule, both
 setups — are in `docs/jobs-mcp.md`.
 
+`POST /mcp` is also the **sanctioned way to schedule and change work**
+(Nathan, 2026-12-17): jobs are added, requeued, held, skipped and messaged
+through these tools, not by writing `~/.local/share/jarvis/jobs/<id>/`
+files. `jarvis-jobs` stays the box-local CLI the runner uses, and the path
+for the job fields `job_add` does not carry yet (`effort`, `tags`, `prompt`,
+`followup`, `kanban-task`, `owner`, `source`; there is no tool that rewrites
+a job's `instructions`).
+
+### The MCP tokens page (`/mcp-tokens`, dash-mcp-token-button)
+
+Owner-only (`requireOwner`, same gate as `/secrets` and `/users`): mint,
+list and revoke the bearer tokens `POST /mcp` authenticates against, from
+the browser instead of the CLI — so Nathan can issue a token for a new
+client (e.g. the laptop Hermes) without sudo or a shell on the box.
+
+| route | does |
+| --- | --- |
+| `GET /mcp-tokens` | the page (`templates/mcptokens.html`, `topnav`-carrying, standalone like `secrets.html`): a caller-name input, a role select (agent/reader/owner), a "Generate token" button, and a table of existing callers with Revoke |
+| `GET /api/mcp-tokens` | `[{caller, role, created}]` — never a hash, never a token |
+| `POST /api/mcp-tokens` | body `{"caller":"...","role":"..."}`; `role` defaults to `agent`, `owner` is honoured only when spelled out (the endpoint is itself owner-only, so this is not an escalation — it is the CLI's `mcp-token add <caller> owner` through a browser). `caller` must match `^[a-z0-9][a-z0-9-]{1,31}$` and may not already have a token (400/409). Answers `{"token":"jmcp_...","caller":...,"role":...}` **once** — the token crosses the wire only in this response; `jobops.AddToken` stores its sha256 and nothing else, same rule as the secrets page |
+| `DELETE /api/mcp-tokens/{caller}` | `jobops.RevokeToken` — removes every token for that caller (404 when it had none) |
+
+Every mint and revoke is appended to `JOBOPS_AUDIT` (`mcp_token_add` /
+`mcp_token_revoke`), keyed on the owner acting (`s.viewer(r).ID`) and the
+target caller/role in `args` — never the token itself, so the audit log
+cannot leak it by accident.
+
+The page shows the new token once in a box with a Copy button and the two
+ready-to-paste lines (`docs/jobs-mcp.md`, "From the dashboard"): the
+`~/.config/jarvis/mcp-token` save command (what `scripts/hermes_planner_mcp.py`
+will read, when that lands) and the `claude mcp add --transport http ...`
+line. It says plainly: *shown once; store it now* — the dashboard cannot
+show it again, exactly like the CLI's own "store it now; it is not shown
+again" line.
+
+The token format itself (`jmcp_` + 64 hex, `jobops.TokenPrefix`) is
+documented in `docs/jobs-mcp.md`, "The token format"; `jobops.AddToken`
+mints it, `jobops.Tokens.Lookup` does not check it (it hashes whatever the
+client sends), so a token minted before the prefix existed keeps working.
+
 ## Configuration
 
 - **`JOBOPS_TOKENS`** (jmc-5): the MCP token file `POST /mcp`
   authenticates against. Default `/home/agent/.config/jarvis/mcp-tokens.json`
-  (`jobops.DefaultTokenPath()`); the compose service bind-mounts it
-  read-only and sets the variable to the same path (PR #569). With no file
-  the endpoint answers 401 to everything — it never fails open.
+  (`jobops.DefaultTokenPath()`); the compose service sets the variable to
+  the same path (PR #569) and reaches it through the already-mounted
+  `~/.config/jarvis` directory — **no separate mount, read-only or
+  otherwise** (dash-mcp-token-button removed the `:ro` shadow-mount jmc-5
+  had added, since `POST`/`DELETE /api/mcp-tokens` now write this file
+  through `jobops.AddToken`/`RevokeToken`, the same functions the
+  `jarvis-jobs mcp-token` CLI calls). With no file the endpoint answers
+  401 to everything — it never fails open.
 - **`JOBOPS_AUDIT`** (jmc-6): the file every MCP write appends to through
   `jobops.FileAudit` — one JSON line per attempt, ok or refused, with the
   caller, the op, the job and the error. Default
   `<agentjob data dir>/jobops-audit.jsonl` (`jobops.DefaultAuditPath()`);
   the tests point it at a temp file with this variable. Since jmc-7 it is
   also what `GET /api/jobops/audit` reads for the Settings → Job changes
-  card, so the same variable moves both.
+  card, so the same variable moves both. Since dash-mcp-token-button it is
+  also where `POST`/`DELETE /api/mcp-tokens` record every mint and revoke
+  (`mcp_token_add` / `mcp_token_revoke`, keyed on the owner acting and the
+  target caller — never the token itself), so one file is the whole trail
+  of the MCP surface: reads, job writes, and the tokens that authorise them.
 - **The voice-call card** (Machine panel, 2026-12-14): the three call
   engines are probed every 5 s like the others, and the card names the one
   that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,
@@ -628,6 +852,14 @@ setups — are in `docs/jobs-mcp.md`.
   tree, whose `config/` is bind-mounted read-only into the container at
   the same path). Reloaded per request, so a registry merge needs no
   restart; an unreadable registry makes PUT answer 500, never saves.
+- `JARVIS_PLANE_BROWSE` (optional, MVW mv-6) — the Plane **browse base**
+  the Machines view's link fallback builds from (`<base>/<REF>`, e.g.
+  `http://111.1.2.222:8088/jarvis/browse/ELR-80`). A lease holder that is
+  a Plane display id (`^[A-Z]{2,6}-\d+$`) links there; with the env unset
+  the row carries no link at all (the dashboard has no other way to reach
+  Plane). A holder that is a job id (12+ hex characters, or a `job-`
+  prefix) links to the dashboard's own `/jobs/<id>/log` whatever this env
+  says; any other holder (a person, a service name) links nowhere.
 - `JARVIS_USERS_FILE` (mu-8) — the users store the /settings per-user
   section reads; default `<data dir>/users.json`
   (`~/.local/share/jarvis/users.json`, bind-mounted like the rest of the
@@ -684,6 +916,13 @@ The login is off, so pages answer without credentials (200):
     # the open health path (what the System map probes)
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/healthz
     curl -s http://111.1.2.27:8080/api/state | grep -o '"rabbitmq_healthy":[a-z]*'
+
+The Machines view's end-to-end acceptance is self-contained — it builds
+resourced + the dashboard, holds three named leases (chat, job, voice) on
+its own instances and asserts the `/api/machines` rows, links and named
+slot cubes (mv-7):
+
+    bash scripts/mv7-live-check.sh
     # the queue plan (pq-3) and the cloud-workers setting
     curl -s http://111.1.2.27:8080/api/queue/plan | head -c 300
     curl -s http://111.1.2.27:8080/api/cloud-workers
@@ -697,6 +936,10 @@ The login is off, so pages answer without credentials (200):
     curl -s http://111.1.2.27:8080/api/infra | grep -o '"advertised_rabbitmq":"[^"]*"'
     curl -s http://111.1.2.27:8080/settings | grep -o 'connect to <b>[^<]*</b>'
     scripts/jarvis-infra-restart rabbitmq   # the same list, from the CLI
+    # the Modes card (backlog discord-mode-switch-verify): the three
+    # switches render, and agree with the CLI that writes the same keys
+    curl -s http://111.1.2.27:8080/html/machine | grep -o 'full auto: o[nf]*'
+    jarvis-jobs fullauto    # the same value the card shows
     # the notes pages, and that a section anchor exists in the rendered file
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/notes
     # the Errors page (eq-4): 200, "Open (N)" heading, nav link present
@@ -704,8 +947,21 @@ The login is off, so pages answer without credentials (200):
     # the Failed jobs page: 200, the store's failed tally, and the Queue
     # page's failed chip links to it
     curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'
+    # ...the cause summary bar (counts over the whole store, one pill per
+    # cause present) and a filter that narrows the table
+    curl -s http://111.1.2.27:8080/failed | grep -c 'href="/failed?cause='
+    curl -s 'http://111.1.2.27:8080/failed?cause=cloud-quota' \
+        | grep -o 'Showing <strong>cloud-quota</strong>: [0-9]*'
     curl -s http://111.1.2.27:8080/html/jobs-section \
         | grep -o 'class="jobcount jobcount-failed" href="/failed"'
+    # the Parked jobs page: 200, the store's parked tally, the reason and
+    # age breakdown, and the Queue page's held chip linking to it
+    curl -s http://111.1.2.27:8080/parked | grep -o 'parked in the store'
+    curl -s http://111.1.2.27:8080/parked \
+        | grep -oP '(?<=class="pill )[^"]*">[0-9]+ (dep-blocked|held|no reason recorded)'
+    curl -s http://111.1.2.27:8080/parked | grep -c 'href="/jobs/'   # rows link to the job log
+    curl -s http://111.1.2.27:8080/html/jobs-section \
+        | grep -o 'class="jobcount jobcount-held" href="/parked"'
     # the resources page (uix-7): 200, the client-side mount point, and
     # the nav link (the bars themselves need /api/resources — uix-6)
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/resources
@@ -713,6 +969,10 @@ The login is off, so pages answer without credentials (200):
     # the GPU history sparkline's source (uix-10): 200 with points, or 502
     # when Prometheus is down (then the sparkline just keeps its last line)
     curl -s 'http://111.1.2.27:8080/api/resources/history?device=gpu' | head -c 200; echo
+    # the Machines view (MVW): the rendered page's mount point, and the JSON
+    # feed's errors array (always present)
+    curl -s http://111.1.2.27:8080/machines | grep -c 'id="machines"'
+    curl -s http://111.1.2.27:8080/api/machines | head -c 200; echo
     curl -s http://111.1.2.27:8080/notes/conversations/agent-2026-12-12.md \
         | grep -c 'id="00-55-elr-80-b3-after-gate-a-sonnet"'
     # the Channels page (plg-18): 200, and the list API answers
@@ -769,8 +1029,9 @@ binary on a spare port with the switch on and a fake Discord (the
   shared settings' RabbitMQ endpoint. The old hard-coded
   `amqp://jarvis:jarvis-local@localhost:5672` fallback is gone, so a
   stack that names neither source fails at startup with the resolver's
-  own message on stderr and exit 1, rather than serving a queue tile and
-  a kshadow tile pointed at a broker nobody configured. Compose sets
+  own message on stderr and exit 1, rather than serving a queue tile
+  pointed at a broker nobody configured (the kshadow tile it used to
+  serve went with the 2026-12-15 Kafka retirement, PR #701). Compose sets
   `RABBITMQ_URL` inline for this service, so the deployed dashboard is
   unaffected.
 - **The login switch without the OAuth secrets is a setup page, not an
@@ -867,9 +1128,13 @@ owner only, JSON body only; a job whose status changed since the page
 loaded is refused (409) and the rest still apply.
 
 Open questions from jobs are listed first on `/waiting`, each with an
-answer box, and every page shows a red bar and a count while one is open.
-`GET /api/questions`, `POST /api/questions/answer` `{id, answer}` (JSON
-only; a member sees and answers only their own).
+answer box and how long it has been waiting (`askedAgo`, a duration —
+never a wall time), and every page shows a red bar and a count while one
+is open. `GET /api/questions`, `POST /api/questions/answer` `{id, answer}`
+(JSON only; a member sees and answers only their own). A sent answer
+turns its block green in place and holds the 30s auto-refresh for 90s so
+the confirmation is readable — an answered question is no longer in the
+open list, so the next refresh would drop it unread.
 
 Actions on `/waiting` (`POST /api/waiting/resolve`): `requeue`, `park`,
 `cancel` (the Kill button), `revive` (a killed or failed job back to

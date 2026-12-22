@@ -8,6 +8,7 @@ package nobrakes
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -136,6 +137,27 @@ func (s *Store) GetAutoMode(ctx context.Context) (string, error) {
 // "off" so a fresh or wiped Redis is safe by default.
 func (s *Store) GetFullAuto(ctx context.Context) (string, error) {
 	return s.getFlag(ctx, FullAutoKey)
+}
+
+// GetFullAutoStrict is GetFullAuto for a reader that must not mistake
+// "could not read the flag" for "the flag is off": a value that is neither
+// "on" nor "off" is an error here (a missing key is still an answer — the
+// store has never been set, so full auto is off).
+//
+// `jarvis-jobs fullauto` uses it: agent-run runs the queue whenever the flag
+// does not say "off", and on 2026-12-16 a full-auto read that came back off
+// parked the local lane behind the supervised Discord question for 6+ hours.
+func (s *Store) GetFullAutoStrict(ctx context.Context) (string, error) {
+	v, err := s.client.Get(ctx, FullAutoKey).Result()
+	switch {
+	case err == redis.Nil:
+		return AutoModeOff, nil
+	case err != nil:
+		return "", err
+	case v != AutoModeOn && v != AutoModeOff:
+		return "", fmt.Errorf("corrupt value %q (want %q or %q)", v, AutoModeOn, AutoModeOff)
+	}
+	return v, nil
 }
 
 // AutoModeOn reports whether autonomous nightly execution is enabled.

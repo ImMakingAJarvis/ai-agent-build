@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+#
+# dsv41-planner — the Xolotl DeepSeek-V4.1-Flash planner engine (port 11437).
+# Spec: specs/engine-dsv41.md.  Runbook: docs/dsv41-planner.md.
+#
+#   dsv41-planner status                  # is it serving, what is on the card
+#   dsv41-planner preflight               # every check a start needs; exit 1 if not ready
+#   dsv41-planner start [--dry-run] [--wait SECS]
+#   dsv41-planner stop
+#   dsv41-planner smoke [--tokens N]      # the 16-token Paris test (the card must be free)
+#
+# The engine wants the whole 4090: its expert cache is ~20 GB of the 24 GB and
+# the rest of the routed experts are cached in host RAM (112 GB of 123 GB).
+# The brain (compose service `engine`, :11434) holds ~23 GB of that card, so
+# `start` and `smoke` refuse to run while the brain is healthy.  This script
+# never stops the brain and never touches the swap window — that is the window
+# controller's job (docs/brain-swap.md).  JARVIS_DSV41_FORCE=1 overrides the
+# refusal for a card that is free for some other reason.
+#
+# Stops are by PID (the recorded process group), never by a pattern match.
+set -euo pipefail
+
+XOLOTL=${JARVIS_DSV41_SRC:-/mnt/data2t/v41-xolotl/xolotl-src}
+DATA=${JARVIS_DSV41_DATA:-/mnt/data2t/v41-xolotl/Xolotl-data}
+TAG=deepseek-v4.1-flash-ist-das-2.00bpw
+ENGINE_DIR=$XOLOTL/engine-dsv41/0.1.59-linux-x86_64-cuda-cuda13
+EXE=$ENGINE_DIR/strata-dsv41
+PY=$XOLOTL/.venv/bin/python
+PACK=$DATA/packs/$TAG
+CFG=$XOLOTL/strata-$TAG.json
+PORT=${JARVIS_DSV41_PORT:-11437}
+BRAIN_PORT=${JARVIS_DSV41_BRAIN_PORT:-11434}
+STATE=${JARVIS_DSV41_STATE:-$HOME/.local/share/jarvis/dsv41}
+PIDFILE=$STATE/server.pid
+LOG=$STATE/server.log
+# What the engine needs left on the card before it will start: everything but
+# its own expert cache, KV and compute buffers.
+CARD_FREE_MIB=${JARVIS_DSV41_CARD_FREE_MIB:-4000}
+RAM_FREE_GIB=${JARVIS_DSV41_RAM_FREE_GIB:-20}
+
+say() { printf '%s\n' "$*"; }
+ok() { say "  [ok]   $*"; }
+bad() { say "  [FAIL] $*"; }
+
+health() { curl -sf -m "${2:-3}" -H 'Accept: application/json' "http://127.0.0.1:$1/health" >/dev/null 2>&1; }
+
+brain_up() { health "$BRAIN_PORT"; }
+
+card_used_mib() { nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '; }
+
+mem_available_gib() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
+
+server_pid() { [ -f "$PIDFILE" ] && cat "$PIDFILE" || true; }
+
+alive() { local p=${1:-}; [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+
+# TERM the process group when the pid is its leader (setsid), else the pid and
+# its direct children.  Never a pattern match: another job's command line can
+# contain the same words.
+terminate() {
+  local pid=$1 sig=$2 pgid
+  pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)
+  if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then
+    kill "-$sig" "-$pid" 2>/dev/null || true
+  else
+    kill "-$sig" "$pid" 2>/dev/null || true
+    local c
+    for c in $(ps -o pid= --ppid "$pid" 2>/dev/null || true); do kill "-$sig" "$c" 2>/dev/null || true; done
+  fi
+}
+
+cmd_status() {
+  local pid; pid=$(server_pid)
+  if alive "$pid"; then ok "server running (pid $pid)"; else say "  server not running${pid:+ (stale pid $pid)}"; fi
+  if health "$PORT" 5; then ok "API healthy on 127.0.0.1:$PORT"; else bad "no API answer on 127.0.0.1:$PORT"; fi
+  if brain_up; then say "  brain (:${BRAIN_PORT}) is up — the card is NOT free for this engine"
+  else ok "brain (:${BRAIN_PORT}) is down — the card is free"; fi
+  say "  card: $(card_used_mib) MiB used of 24576; host RAM available: $(mem_available_gib) GiB"
+  if [ -f "$PACK/ds4.txt" ]; then ok "pack: $PACK"; else bad "pack missing: $PACK"; fi
+  say "  log: $LOG"
+}
+
+cmd_preflight() {
+  local rc=0
+  say "preflight for the dsv41 planner on :$PORT"
+  if [ -x "$EXE" ]; then ok "engine: $EXE"; else bad "engine missing or not executable: $EXE"; rc=1; fi
+  if [ -f "$CFG" ]; then ok "config: $CFG"; else bad "config missing (run setup.sh with --port $PORT first): $CFG"; rc=1; fi
+  local f
+  for f in ds4.txt tensors.txt tokenizer/vocab.json expert-profile.bin; do
+    if [ -f "$PACK/$f" ]; then ok "pack file: $f"; else bad "pack file missing: $PACK/$f"; rc=1; fi
+  done
+  if health "$PORT" 2; then bad "something already answers on :$PORT"; rc=1; else ok "port $PORT is free"; fi
+  if brain_up; then bad "the brain (:${BRAIN_PORT}) is up and holds the card — open a swap window first"; rc=1
+  else ok "the brain is down"; fi
+  local used; used=$(card_used_mib)
+  if [ -n "$used" ] && [ "$used" -gt "$CARD_FREE_MIB" ]; then
+    bad "card has ${used} MiB used, need under ${CARD_FREE_MIB}"; rc=1
+  else ok "card is free (${used:-?} MiB used)"; fi
+  local ram; ram=$(mem_available_gib)
+  if [ "$ram" -lt "$RAM_FREE_GIB" ]; then bad "host RAM available ${ram} GiB, need ${RAM_FREE_GIB}"; rc=1
+  else ok "host RAM available ${ram} GiB"; fi
+  if [ -d "$XOLOTL/serve" ] && [ -x "$PY" ]; then ok "server: $XOLOTL/serve, python $PY"
+  else bad "serve/server.py or .venv/bin/python missing under $XOLOTL"; rc=1; fi
+  [ $rc -eq 0 ] && say "ready to start" || say "NOT ready (exit $rc)"
+  return $rc
+}
+
+cmd_start() {
+  local dry=0 wait=1800
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --dry-run) dry=1; shift ;;
+      --wait) wait=$2; shift 2 ;;
+      *) say "unknown argument: $1"; return 2 ;;
+    esac
+  done
+  local pid; pid=$(server_pid)
+  if alive "$pid"; then say "already running (pid $pid)"; return 0; fi
+  if ! cmd_preflight; then
+    if [ "$dry" = "1" ]; then say "  (preflight failed — a real start would refuse; JARVIS_DSV41_FORCE=1 overrides)"
+    elif [ "${JARVIS_DSV41_FORCE:-0}" = "1" ]; then say "  (JARVIS_DSV41_FORCE=1: starting anyway)"
+    else say "refusing to start: preflight failed. The brain must be down (swap window) — see docs/brain-swap.md."; return 1; fi
+  fi
+  local serve_cmd
+  serve_cmd="cd $XOLOTL && LD_LIBRARY_PATH=$ENGINE_DIR $PY serve/server.py --engine strata --config $CFG --port $PORT"
+  if [ $dry -eq 1 ]; then say "would run:"; say "  $serve_cmd"; say "  (log $LOG, pid file $PIDFILE, wait up to ${wait}s for /health)"; return 0; fi
+  mkdir -p "$STATE"
+  say "starting (log $LOG); the engine reads its first experts from the SSD — this takes minutes"
+  ( cd "$XOLOTL" && setsid nohup env LD_LIBRARY_PATH="$ENGINE_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+      "$PY" serve/server.py --engine strata --config "$CFG" --port "$PORT" >>"$LOG" 2>&1 < /dev/null &
+    echo $! > "$PIDFILE" )
+  local waited=0
+  while [ "$waited" -lt "$wait" ]; do
+    sleep 10; waited=$((waited + 10))
+    if health "$PORT" 5; then ok "API healthy after ${waited}s on 127.0.0.1:$PORT"; return 0; fi
+    if ! alive "$(server_pid)"; then bad "the server exited; last log lines:"; tail -20 "$LOG" 2>/dev/null || true; return 1; fi
+    [ $((waited % 120)) -eq 0 ] && say "  ...still loading (${waited}s)"
+  done
+  bad "no /health after ${wait}s; the server is left running (pid $(server_pid)) — check $LOG"
+  return 1
+}
+
+cmd_stop() {
+  local pid; pid=$(server_pid)
+  if ! alive "$pid"; then say "not running"; rm -f "$PIDFILE"; return 0; fi
+  say "stopping pid $pid (process group, TERM then KILL)"
+  terminate "$pid" TERM
+  local i=0
+  while [ $i -lt 30 ] && alive "$pid"; do sleep 2; i=$((i + 2)); done
+  if alive "$pid"; then say "  ignoring TERM after 30s: KILL"; terminate "$pid" KILL; sleep 3; fi
+  if alive "$pid"; then bad "pid $pid still alive"; return 1; fi
+  rm -f "$PIDFILE"
+  ok "stopped; the card is free for the brain again"
+}
+
+cmd_smoke() {
+  local tokens=16
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --tokens) tokens=$2; shift 2 ;;
+      *) say "unknown argument: $1"; return 2 ;;
+    esac
+  done
+  if brain_up; then say "refusing: the brain (:${BRAIN_PORT}) is up — the engine needs the card"; return 1; fi
+  local pid; pid=$(server_pid)
+  if alive "$pid"; then say "refusing: the planner server is already running (pid $pid) — stop it first, smoke starts its own engine"; return 1; fi
+  if [ ! -f "$PACK/tokenizer/vocab.json" ]; then say "refusing: no pack at $PACK"; return 1; fi
+  say "smoke: $tokens tokens, the reply must name Paris (minutes — the engine reads from the SSD)"
+  LD_LIBRARY_PATH="$ENGINE_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    "$PY" "$XOLOTL/tools/dsv41/smoke.py" --exe "$EXE" --pack "$PACK" --tokens "$tokens"
+}
+
+case ${1:-status} in
+  status) shift || true; cmd_status "$@" ;;
+  preflight) shift || true; cmd_preflight "$@" ;;
+  start) shift || true; cmd_start "$@" ;;
+  stop) shift || true; cmd_stop "$@" ;;
+  smoke) shift || true; cmd_smoke "$@" ;;
+  -h|--help|help) sed -n '2,22p' "$0" ;;
+  *) say "unknown command: $1 (status|preflight|start|stop|smoke)"; exit 2 ;;
+esac

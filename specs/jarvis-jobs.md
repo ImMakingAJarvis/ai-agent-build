@@ -7,7 +7,7 @@ kind: cli
 status: active
 binaries: [cmd/jarvis-jobs, cmd/jarvis-migrate, scripts/jarvis-notes, scripts/test-pg]
 ports: ["— (files under ~/.local/share/jarvis)"]
-docs: [docs/agent-jobs.md, docs/event-driven.md, docs/agent-notes.md]
+docs: [docs/agent-jobs.md, docs/event-driven.md, docs/agent-notes.md, docs/jobs-mcp.md]
 depends_on:
   - to: redis
     why: "NoBrakes flags (automode, fullauto, keepgoing, running marker)"
@@ -42,6 +42,20 @@ into memory.
 
 ## Interfaces
 
+This CLI is the **runner's own interface and the box-local fallback**; it is
+not how work gets scheduled. Queueing and changing jobs goes through the
+dashboard's jobs MCP (`POST /mcp` — `job_add`, `job_requeue`, `job_skip`,
+`job_hold`, `job_release`, `job_stop`, `job_message`, `plan_upload`,
+`board_comment`; docs/jobs-mcp.md, specs/dashboard.md), which is what
+Nathan's rule of 2026-12-17 names: nobody schedules a job by putting
+something in the jobs directory. The store's `job.json` / `state.json` are
+the worker's ingest target and the runner's record, never a hand-edited
+scheduling surface. The CLI stays the path for the fields the MCP does not
+carry yet (`add -effort`, `-tags`, `-prompt`, `-followup`, `-kanban-task`,
+`-owner`, `-source`; no tool rewrites `instructions`) and for the commands
+only the box runs (`next`, `run`, `finish`, `yield`, `wake`, `photo-ready`,
+the NoBrakes switches, `restart`, `mcp-token`).
+
 - `jarvis-jobs add|show|list|next|run|finish|requeue|skip|edit|message|tag`
 - `jarvis-jobs skip <id> [reason...]` closes a job the round is not going
   to do: status `skipped`, the reason in the state's `summary` (so
@@ -65,18 +79,31 @@ into memory.
   downgrade cannot be written.
 - `jarvis-jobs mcp-token add|list|revoke` — manage MCP (Model Context Protocol)
   tokens for the MCP server (card jmc-5). `add <caller> <owner|agent|reader>`
-  generates a 32-byte hex token, stores its SHA256 in
+  generates `jmcp_` + 32 random bytes hex-encoded (`jobops.TokenPrefix`, 69
+  characters total — the prefix is a marker for secret scanners and for a
+  human, not a check: `Lookup` hashes whatever the client sends, so a token
+  minted before the prefix existed keeps working), stores its SHA256 in
   `~/.config/jarvis/mcp-tokens.json` (0600), and prints the token once with a
   warning that it is not shown again. `list` shows callers, roles and creation
   times (never the hashes). `revoke <caller>` removes all tokens for that
   caller. The token store is read by the MCP server to authenticate requests;
   each request carries a bearer token, which is hashed and looked up in
-  constant time.
+  constant time. The dashboard's `/mcp-tokens` page (dash-mcp-token-button)
+  calls the same `jobops.AddToken`/`RevokeToken` — see `specs/dashboard.md`.
 - Every job has an `owner` (mu-3, docs/multi-user.md): `add -owner ID`
-  sets it (default `$JARVIS_USER`, else `nathan`); `list [-owner ID]
-  [status]` filters by owner and prints OWNER as the row's third field
-  (status, id, owner, title, PR URL — scripts that read only the first
-  two fields are unaffected). Jobs written before the field existed read
+  sets it (default `$JARVIS_USER`, else `nathan`); `list [-state STATUS]
+  [-owner ID] [status]` filters by owner and prints OWNER as the row's
+  third field (status, id, owner, title, PR URL — scripts that read only
+  the first two fields are unaffected). The status filter takes either
+  form — `-state failed` or the original positional `list failed` — and
+  both select the same rows; giving both and having them disagree is an
+  error. An unknown status is an error (exit 2) naming the accepted ones
+  (`ready, parked, claimed, running, waiting, paused, done, failed,
+  skipped, dep-blocked`): before this it printed no rows and exited 0,
+  which is indistinguishable from "nothing is failed" while triaging a
+  117-job failed pile. The accepted set is `listStates()` in
+  `cmd/jarvis-jobs/main.go`, the same list the `# N jobs:` tally walks,
+  so the two cannot drift. Jobs written before the field existed read
   as owner `nathan` (lazy fallback in `Store.Get`, no data migration);
   callers that pass no owner (voice, chat, plan upload, plane-bridge)
   read as `nathan` until mu-5 gives chat per-user bots.
@@ -138,10 +165,14 @@ into memory.
   and `vcs.time` from `debug.ReadBuildInfo` ("unknown" for a binary built
   outside a VCS checkout). Dispatched before the store opens — versioning
   the build must not require the store.
-- `show -json <id>` / `list -json [status]` (card pgq-13) — the
-  machine-readable reads: the whole Job document as JSON, and one Job per
-  line in List order (the status and `-owner` filters apply as they do to
-  the human rows; the `# N jobs:` tally does not ride along).
+- ~~`show -json <id>` / `list -json [status]` (card pgq-13)~~ — **not
+  implemented; do not use.** Verified 2026-12-21 against the installed
+  binary: `list -json` fails with "flag provided but not defined: -json"
+  and `show -json <id>` fails with "show <id>" (`show` takes exactly one
+  positional and no flags). Neither subcommand has a `-json` flag; the
+  only `-json` in the CLI is `audit -json`. Script against `list`'s fixed
+  row layout (status, id, owner, title, PR URL) or the dashboard's
+  `/api/jobs` until this is built.
 - `jarvis-jobs yield|waiting|wake|mark-running` (park on a result).
   `mark-running` also stamps a stand-in lease in the db modes (pgq-14):
   `lease_owner = standin:<user>`, `lease_until = now()+6h`, no keeper —
@@ -246,6 +277,16 @@ into memory.
   (~11K tokens of the 64K window). The 32K window they overflowed (job
   `chat-1795017563-20e9`) is why they were skipped until 2026-12-16.
 
+- **Finish gate** (`internal/agentjob/acceptance.go`, 2026-12-14): a
+  round that ends done must pass the runnable part of `Spec.Acceptance`
+  (inline `code` spans starting with go test/vet/build, gofmt -l,
+  python3 -m py_compile, python3 scripts/test_, bash -n, shellcheck,
+  node --check, test -s/-f/-x/-d; never curl or other live steps) in the
+  job's worktree, after `go build ./...` when Go files changed. The report
+  is `acceptance.txt` in the job dir. A failure requeues the job
+  (`gate_fails` +1, the next prompt starts with the failed check); the
+  `MaxGateFails` (2nd) failure fails it. No runnable check or no worktree:
+  not run. Every round's prompt lists the commands (ACCEPTANCE GATE).
 - Plan worker runs are never picked by the agent lanes
   (`agentjob.PlanWorkerOwned`): jobs tagged `plan-worker` (dashboard plan
   uploads) or whose instructions are a planworker.Job JSON with a
@@ -343,6 +384,10 @@ Re-queueing or finishing the blocker returns its dependents to `ready`
 stop — no `dep_block`) are never touched; their dependents simply wait
 for them as for any unmet dep. `list` appends `[dep-blocked: <dep>:<reason>]`
 to such parked jobs and counts them in the trailing totals line.
+`dep-blocked` is a **virtual** `list` status, not a `Job` status:
+`jarvis-jobs list dep-blocked` prints exactly the parked jobs carrying a
+`dep_block`, so the count in the totals line has rows behind it (before
+this, the filter compared it against `Status` and printed nothing).
 
 ## What counts as using the brain
 
@@ -501,6 +546,19 @@ column belongs to the document writers): the path of the round's zstd
 sidecar `<job>-<round>.jsonl.zst` under `/var/lib/jarvis/transcripts`
 (see specs/agent-run.md). Only on the pg backend; a failed write is
 logged and leaves the column NULL.
+
+The read-only panel queries live beside the migrations
+(`internal/jobdb/queries/*.sql`, embedded): `Query(name)` returns the file
+text, `QueryNames()` lists them, `Example(name)` the doc copy under
+`queries/examples/` that the test asserts is byte-identical. Panels:
+`ledger` (recent events joined to jobs, `$1` limit), `job_timeline` (one
+job's events), `history` (one job's `job_runs`), `nodes` (workers with
+heartbeat freshness `$1` interval and lease state), `stats_by_state`,
+`stats_by_pool` (counts over a `created_at` window `$1`–`$2`) and
+`stats_duration` (p50/p95 duration and cost over a `finished_at` window).
+`queries_test.go` EXPLAINs every query against a migrated `jobdbtest`
+schema, so a typo or a renamed column fails the build (live under
+`scripts/test-pg`).
 
 `jarvis-jobs db` is the owner-side half, dispatched before the file store
 is opened so a broken store cannot hide it:

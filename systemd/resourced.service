@@ -53,6 +53,10 @@ Environment=SUNSHINE_STREAM_PORT=48010
 #Environment=STEAM_GAME_EXCLUDES=
 # The brain engine's HTTP endpoint the game keepalive probes.
 #Environment=BRAIN_URL=http://127.0.0.1:11434
+# The voice call page the voice window's lease links to on the Machines
+# page (plan machines-view, card holder-voice). Unset = no URL known:
+# the lease's link key stays absent.
+#Environment=VOICE_CALL_LINK=https://111.1.2.27:8443
 # plan §7.2 defaults (no Nathan answer in the Discord logs, PR #231)
 Environment=MAX_WINDOW=2h
 Environment=MAX_BRAIN_WAIT=20m

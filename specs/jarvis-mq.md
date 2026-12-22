@@ -13,6 +13,8 @@ depends_on:
     why: "every subcommand talks to the broker"
   - to: switchboard
     why: "listen/unlisten write the switchboard's listener store"
+  - to: postgres
+    why: "job store (dual/db mode)"
 ---
 
 ## Purpose

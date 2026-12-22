@@ -14,6 +14,8 @@ depends_on:
     why: "improve jobs are queued into and claimed from the agentjob store"
   - to: discord
     why: "improve runs notify PRs; the owner is the approver"
+  - to: postgres
+    why: "job store (dual/db mode)"
 ---
 
 ## Purpose

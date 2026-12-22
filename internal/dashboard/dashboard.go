@@ -326,6 +326,10 @@ type Server struct {
 	swapLog       string
 	windowPath    string
 	httpClient    *http.Client
+	// prober (MVW, machines.go): the endpoint set gatherMachines probes for
+	// the /machines page and its /api/machines feed. Built once from the
+	// environment at startup; tests install a stub pointed at httptest.
+	prober Prober
 
 	// Pre-compiled templates (parsed once at startup).
 	tmpl *template.Template
@@ -518,6 +522,7 @@ func New() (*Server, error) {
 		swapLog:        filepath.Join(stateDir, "swap.log"),
 		windowPath:     filepath.Join(stateDir, "swap-window.json"),
 		httpClient:     &http.Client{Timeout: probeTimeout},
+		prober:         proberFromEnv(),
 	}
 	// The log serve path scrubs known secret values (redact.go); the
 	// secrets page refreshes it whenever the store changes.
@@ -716,6 +721,16 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("POST /api/secrets", s.requireOwner(s.secrets.handleSecretsAdd))
 	mux.Handle("DELETE /api/secrets/{name}", s.requireOwner(s.secrets.handleSecretsRemove))
 
+	// MCP tokens (dash-mcp-token-button): mint, list and revoke the bearer
+	// tokens POST /mcp authenticates against, from the browser instead of
+	// the CLI. Owner-only, same gate as secrets/users above. The token is
+	// returned once by POST /api/mcp-tokens and never stored or shown again
+	// (only its sha256 goes into the token file, via jobops.AddToken).
+	mux.Handle("GET /mcp-tokens", s.requireOwner(s.handleMCPTokensPage))
+	mux.Handle("GET /api/mcp-tokens", s.requireOwner(s.handleMCPTokensList))
+	mux.Handle("POST /api/mcp-tokens", s.requireOwner(s.handleMCPTokensAdd))
+	mux.Handle("DELETE /api/mcp-tokens/{caller}", s.requireOwner(s.handleMCPTokensRevoke))
+
 	// Multi-user (mu-6): the /users page — the owner's "Add user" flow —
 	// and its API. The token POSTed to /api/users goes straight to the
 	// secrets store as discord-bot-<id>; nothing here ever returns it.
@@ -732,6 +747,10 @@ func (s *Server) routes() http.Handler {
 	// The failed band on the Queue page is a count; this is where the
 	// owner clicks it to see which jobs failed and why.
 	mux.HandleFunc("GET /failed", s.handleFailedPage)
+	// The parked count on the Queue page is one merged "held" number; this
+	// is where the owner clicks it to see which jobs are parked and why —
+	// the pile the improve rounds keep finding work hiding in.
+	mux.HandleFunc("GET /parked", s.handleParkedPage)
 	// Waiting page: what is stuck or waiting, and the buttons that resolve
 	// it. Acting on a job is owner-only.
 	mux.HandleFunc("GET /waiting", s.handleWaitingPage)
@@ -742,6 +761,11 @@ func (s *Server) routes() http.Handler {
 	// The resources page (uix-7): machine cards with VRAM/RAM bars. The
 	// page fetches /api/resources (uix-6) client-side every 5 s.
 	mux.HandleFunc("GET /resources", s.handleResourcesPage)
+	// Machines view (MVW): the server-rendered page and its JSON feed —
+	// the page's first paint comes from gatherMachines, its 3 s poll
+	// redraws from /api/machines.
+	mux.HandleFunc("GET /machines", s.handleMachinesPage)
+	mux.HandleFunc("GET /api/machines", s.handleMachinesAPI)
 	mux.HandleFunc("GET /notes", s.notes.handleNotesIndex(s))
 	mux.HandleFunc("GET /notes/{path...}", s.notes.handleNotesFile(s))
 	mux.HandleFunc("POST /api/improvements/{id}/decide", s.improvements.handleImprovementDecide(s))
@@ -994,8 +1018,62 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
-	jobs := s.filterJobRecords(s.readRecentJobs(50), r)
-	respondJSON(w, jobs)
+	respondJSON(w, s.filterJobRecords(s.recentJobsForState(r), r))
+}
+
+// jobsStateParam is the optional ?state= query parameter on GET /api/jobs.
+const jobsStateParam = "state"
+
+// recentJobsForState returns the most recent job records, newest first,
+// narrowed to one status when ?state= is given.
+//
+// The parameter was accepted but ignored until the improve job
+// jobs-api-state-filter-ignored (2026-12-21): every value — even a bogus one
+// — returned the same newest 50. The contract now is:
+//
+//   - no ?state (or empty) -> the newest 50 records (unchanged behaviour);
+//   - ?state=<s>           -> the newest 50 records whose status matches <s>,
+//     case-insensitively. A value that matches nothing — a live-queue state
+//     such as ready/waiting that never lands in the finished-work history, or
+//     a typo — yields an empty list, not an error and not "everything".
+//
+// Matching is on the record's status field, whose vocabulary is the history
+// store's (StatusClass): running, completed, failed, denied. The dashboard's
+// canonical queue-state word "done" is accepted as an alias of "completed" —
+// the two name the same finished-ok outcome and StatusClass already equates
+// them — so ?state=done returns the completed jobs.
+//
+// Filtering happens before the 50-record cap, and reads the full deduped
+// history (uniqueRecentJobs, cached 10s) rather than the newest tail, because
+// the tail is dominated by running records: ?state=failed must return the
+// newest 50 failed jobs, not "failed jobs among the newest 50". The unfiltered
+// path keeps the cheap tail read.
+func (s *Server) recentJobsForState(r *http.Request) []JobRecord {
+	const limit = 50
+	state := strings.TrimSpace(r.URL.Query().Get(jobsStateParam))
+	if state == "" {
+		return s.readRecentJobs(limit)
+	}
+	out := make([]JobRecord, 0, limit)
+	for _, rec := range s.uniqueRecentJobs() { // newest first
+		if recordMatchesState(rec.Status, state) {
+			out = append(out, rec)
+			if len(out) == limit {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// recordMatchesState reports whether a history record's status equals the
+// requested state, case-insensitively, treating done and completed as the
+// same finished-ok outcome.
+func recordMatchesState(status, state string) bool {
+	if strings.EqualFold(status, state) {
+		return true
+	}
+	return strings.EqualFold(state, "done") && strings.EqualFold(status, "completed")
 }
 
 func (s *Server) handleQueues(w http.ResponseWriter, r *http.Request) {
@@ -1477,12 +1555,7 @@ func (s *Server) handleJobStop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "job is not running", http.StatusConflict)
 		return
 	}
-	conf := os.Getenv("JARVIS_CONF")
-	if conf == "" {
-		home, _ := os.UserHomeDir()
-		conf = filepath.Join(home, ".config", "jarvis")
-	}
-	if err := os.WriteFile(conf+"/stop-signal", nil, 0o644); err != nil {
+	if err := os.WriteFile(jarvisConfDir()+"/stop-signal", nil, 0o644); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

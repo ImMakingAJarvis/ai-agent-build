@@ -516,3 +516,92 @@ capabilities:
 		t.Fatal("an unknown capability must be an error")
 	}
 }
+
+// ---------------- the request's kind / link annotations ----------------
+
+// captureLeaseRequest returns a server that answers every POST /lease
+// with 201 and records the bodies it was sent.
+func captureLeaseRequest(t *testing.T) (*httptest.Server, *[]map[string]any) {
+	t.Helper()
+	var bodies []map[string]any
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/lease" {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode lease body: %v", err)
+			}
+			mu.Lock()
+			bodies = append(bodies, body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(map[string]any{
+				"status": LeaseGranted,
+				"lease":  map[string]any{"id": "lease-1"},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &bodies
+}
+
+// TestRequestKindWorker: every request a capability worker makes says so
+// — kind "worker" — alongside the keys it has always sent.
+func TestRequestKindWorker(t *testing.T) {
+	srv, bodies := captureLeaseRequest(t)
+	b := NewResourcedBroker(srv.URL)
+
+	d, err := b.Request(context.Background(), LeaseSpec{
+		Holder: "gpu-worker", Capability: "cap.test", Device: "gpu", VRAMMB: 2048,
+	})
+	if err != nil || d.Status != LeaseGranted || d.LeaseID != "lease-1" {
+		t.Fatalf("request = %+v, %v (want granted with lease-1)", d, err)
+	}
+	body := (*bodies)[0]
+	if body["kind"] != LeaseKindWorker {
+		t.Fatalf("kind = %v, want %q", body["kind"], LeaseKindWorker)
+	}
+	// The pre-existing keys are unchanged.
+	for k, want := range map[string]any{
+		"holder": "gpu-worker", "capability": "cap.test", "device": "gpu",
+		"vram_mb": float64(2048), "ram_mb": float64(0),
+	} {
+		if body[k] != want {
+			t.Fatalf("body[%q] = %v, want %v", k, body[k], want)
+		}
+	}
+}
+
+// TestRequestKindNoLinkWhenUnknown: no URL is known for a worker's job
+// today, so `link` is absent from the body rather than sent empty.
+func TestRequestKindNoLinkWhenUnknown(t *testing.T) {
+	srv, bodies := captureLeaseRequest(t)
+	b := NewResourcedBroker(srv.URL)
+
+	if _, err := b.Request(context.Background(), LeaseSpec{Holder: "w", Device: "cpu"}); err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	if v, ok := (*bodies)[0]["link"]; ok {
+		t.Fatalf("link = %v, want the key absent (no URL is known for this job)", v)
+	}
+}
+
+// TestRequestKindLinkSentWhenKnown: when a caller does know a URL, it
+// rides along as `link`.
+func TestRequestKindLinkSentWhenKnown(t *testing.T) {
+	srv, bodies := captureLeaseRequest(t)
+	b := NewResourcedBroker(srv.URL)
+
+	spec := LeaseSpec{Holder: "w", Device: "cpu", Link: "http://111.1.2.27:8080/notes"}
+	if _, err := b.Request(context.Background(), spec); err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	if got := (*bodies)[0]["link"]; got != spec.Link {
+		t.Fatalf("link = %v, want %q", got, spec.Link)
+	}
+	if (*bodies)[0]["kind"] != LeaseKindWorker {
+		t.Fatalf("kind = %v, want %q alongside the link", (*bodies)[0]["kind"], LeaseKindWorker)
+	}
+}

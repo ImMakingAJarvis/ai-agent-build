@@ -6,7 +6,7 @@ group: plumbing
 kind: container
 status: active
 compose: [rabbitmq]
-ports: ["5672 AMQP, 15672 mgmt, 15692 metrics (127.0.0.1)", "1883 MQTT (LAN)", "5671 AMQPS (111.1.2.27 only)"]
+ports: ["5672 AMQP, 15672 mgmt, 15692 metrics (127.0.0.1)", "1883 MQTT (all interfaces, authenticated)", "5671 AMQPS (111.1.2.27 only)"]
 health: tcp://rabbitmq:5672
 docs: [docs/event-driven.md, docs/scheduled-work.md]
 depends_on: []
@@ -145,6 +145,26 @@ board"). `queue.ParseEventRoutingKey` enforces the segment counts.
   `verify = verify_none` and `fail_if_no_peer_cert = false` (server auth
   only, no client certificates). The port is bound to 111.1.2.27 only.
 
+- **MQTT auth posture (verified live 2026-12-21)** — the `rabbitmq_mqtt`
+  plugin (3.13.7) authenticates through the same internal backend as
+  AMQP; there is no anonymous path. Probes from this box
+  (`scripts/mqtt_probe.py`, against both `127.0.0.1:1883` and the LAN
+  address `111.1.2.27:1883`): no credentials → CONNACK rc=4 (refused);
+  `guest`/`guest` → rc=4 — the `guest` user does not exist at all
+  (compose sets `RABBITMQ_DEFAULT_USER`, and provisioning never creates
+  guest); `jarvis` credentials → accepted, with all eleven
+  `jarvis/sensor/*` topics plus `jarvis/availability` arriving live.
+  Port 1883 is published on **all interfaces** with no host firewall rule
+  in front of it (Docker's iptables accept it), so authentication is the
+  only gate — and it holds. Anonymous writes are therefore impossible,
+  and binding MQTT to localhost would buy nothing while the HA box on the
+  LAN must subscribe; if the LAN exposure ever becomes unwanted, the fix
+  is a firewall allow for the HA box's IP, not the bind.
+  Auditor's note: on 3.13.7 MQTT connections do **not** appear in
+  `rabbitmqctl list_connections` (verified 2026-12-21: an open,
+  authenticated MQTT connection was absent from the listing) — never
+  conclude "no MQTT clients" from that command.
+
 - **Per-node users** — remote capworker nodes use least-privilege users
   named `node-<name>`, created **only** by `scripts/jarvis-node add`.
   Each user gets inbox-scoped permission regexes (the node can write to
@@ -206,6 +226,11 @@ consumer and restart the host services).
     docker exec jarvis-rabbitmq rabbitmqctl -q list_permissions -p /
     # the LAN-only TLS listener, from this box:
     openssl s_client -connect 111.1.2.27:5671 -servername rabbitmq </dev/null 2>&1 | head -3
+    # the MQTT auth posture (each exits 0 when the expectation holds:
+    # anon/guest refused, auth accepted with topics flowing):
+    python3 scripts/mqtt_probe.py anon 111.1.2.27
+    python3 scripts/mqtt_probe.py guest 111.1.2.27
+    python3 scripts/mqtt_probe.py auth 111.1.2.27
     # no consumer may carry an inline broker URL:
     ! grep -q 'jarvis-local' docker-compose.yml
 
@@ -227,8 +252,33 @@ consumer and restart the host services).
   of the deploy tree or an unprovisioned box still fails loudly until
   the script runs.
 
+- **A host service with no `EnvironmentFile` for `rabbitmq-host.env` gets
+  no broker.** The three URL files are only useful if each consumer is
+  pointed at one; nothing enforces that, so a host unit that reaches the
+  bus through `internal/queue` fails at its first call with
+  `RABBITMQ_URL is not set` instead of at deploy time. `agent-run` was
+  missing it until 2026-12-21 (job cap-workers-idle-lease: a photo job
+  dispatched as code died in `jarvis-photo` at `connect to broker`, and
+  every round's `jarvis-mq`/`jarvis-photo`/`jarvis-jobs` broker call with
+  it) — it now carries `systemd/agent-run.service.d/rabbitmq-env.conf`.
+  When adding a host unit that touches the bus, give it the same drop-in.
+  `github-bridge` still has the older shape: an inline
+  `Environment=RABBITMQ_URL=…` drop-in holding a hardcoded password,
+  which this spec forbids and which `systemctl show github-bridge
+  -p EnvironmentFiles` shows is not even loaded.
+
 - A 0-byte MQTT retained dets file made every boot fail (3,300+
   restarts, 2026-11-04) — the watchdog escalates this; a human deletes it.
+- `internal/queue/remote_user_live_test.go` provisions against the
+  **live** broker on this box (through `rabbitmq/remote-user.sh`); a run
+  killed before its `defer deleteRemoteUser` leaves a `remote-permtest-*`
+  user behind. ~50 had accumulated by 2026-12-21 (crypto/rand passwords,
+  unguessable; permissions scoped to their own cap queue plus configure/
+  write on the shared `tasks`/`events` exchanges) — clutter and standing
+  attack surface; cleanup and a crash-safe test are proposed via
+  `jarvis-improve`. Retained MQTT discovery configs
+  (`homeassistant/sensor/*/config`) likewise do not survive a broker
+  restart — see `specs/ha.md` and `ha/README.md`.
 - `x-priority` instead of `x-max-priority` made every queue plain FIFO
   (fixed 2026-11-02, PR #134).
 - Publish racing a bind is dropped as NO_ROUTE (2026-11-09) — wait for
@@ -241,3 +291,24 @@ consumer and restart the host services).
   and sets tags in a separate `set_user_tags` call (fixed 2026-12-15
   after a live failure on jarvis-rabbitmq; the user had to be created
   by hand).
+
+- **A broker restart mid-flight is survivable for most consumers, with
+  one measured exception (2026-12-21, 14:58:50Z).** jarvis-rabbitmq was
+  restarted by hand (dockerd logged `hasBeenManuallyStopped=true
+  restartCount=0`, exit 0, no OOM). Recovery measured from the logs:
+  switchboard reconnected and resumed listener queues in 5 s, task-runner
+  re-subscribed in 10 s, plane-bridge reported "publishers live again"
+  in 13 s. Two costs showed up: one job's wake deadline expired inside
+  the window (`gate-1797865067-s4 timed out waiting`), and loopd's claim
+  gate never reconnected at all — see `specs/loopd.md`, "The 5 s retry
+  does NOT re-dial". After any broker restart, check
+  `rabbitmqctl list_consumers` for `dispatch.loop.*` and for the wake
+  deadlines of jobs that were `waiting`.
+- **Restart the broker before its consumers, not after.** In the same
+  event jarvis-switchboard was stopped at 14:58:18Z and started at
+  14:58:48Z — 30 s *before* the broker came back at 14:58:50Z — so it
+  spent its first seconds on `broker unreachable, retrying next pass`,
+  including one `lookup rabbitmq on 127.0.0.11:53: server misbehaving`
+  while docker's embedded DNS was rebuilding the container's network.
+  `scripts/jarvis-infra-restart` orders dependents after their endpoint
+  for exactly this reason; a hand `docker restart` does not.

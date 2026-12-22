@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -129,8 +131,10 @@ func TestWorkersGrouping(t *testing.T) {
 	if len(loc.Running) != 1 || loc.Running[0].ID != "lr" {
 		t.Fatalf("local running = %+v, want [lr]", loc.Running)
 	}
-	if loc.Running[0].StartedAt != "2026-12-07 03:00" {
-		t.Errorf("local running started_at = %q, want 2026-12-07 03:00", loc.Running[0].StartedAt)
+	// RFC3339, not a server-formatted UTC string: the panel's [data-ts] span
+	// is localised in the browser (qLocaliseTimes), which needs the offset.
+	if loc.Running[0].StartedAt != "2026-12-07T03:00:00Z" {
+		t.Errorf("local running started_at = %q, want 2026-12-07T03:00:00Z", loc.Running[0].StartedAt)
 	}
 	if got := ids(loc.Queue); strings.Join(got, ",") != "lq1,lq2,lq3,lq4" {
 		t.Fatalf("local queue = %v, want [lq1 lq2 lq3 lq4]", got)
@@ -353,5 +357,64 @@ func TestWorkersUntitledJobIsVisible(t *testing.T) {
 	}
 	if want := `title="` + id + `">` + id + "</a>"; !strings.Contains(w.Body.String(), want) {
 		t.Errorf("html/workers missing a visible link for the untitled job; want %q in:\n%s", want, w.Body.String())
+	}
+}
+
+// TestWorkersCloudOffBadge pins the Workers panel's off badge: while the
+// owner's no-cloud flag ($JARVIS_CONF/no-cloud) is set, every paid cloud
+// driver row — even an idle one — is marked CloudOff in the API and
+// badged in the rendered fragment, because agent-cloud idles on the flag
+// and the jobs queued here wait for it. Local drivers are never marked,
+// and clearing the flag clears the marks.
+func TestWorkersCloudOffBadge(t *testing.T) {
+	s := newTestServer(t)
+	conf := t.TempDir()
+	t.Setenv("JARVIS_CONF", conf)
+	flag := filepath.Join(conf, "no-cloud")
+
+	ingestWorkerJob(t, "wco-q", agentjob.ClassBuild, 5, "opus")
+	h := s.routes()
+
+	// No flag: nobody is marked.
+	for _, w := range getWorkers(t, s).Workers {
+		if w.CloudOff {
+			t.Errorf("%s worker marked CloudOff without the flag", w.Driver)
+		}
+	}
+
+	if err := os.WriteFile(flag, []byte("paid drivers off\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := getWorkers(t, s)
+	for _, driver := range []string{"sonnet", "opus"} {
+		w := workerBy(r, driver)
+		if w == nil || !w.CloudOff {
+			t.Errorf("%s worker missing or not marked CloudOff: %+v", driver, w)
+		}
+	}
+	for _, driver := range []string{"local", "igpu"} {
+		if w := workerBy(r, driver); w != nil && w.CloudOff {
+			t.Errorf("%s worker marked CloudOff", driver)
+		}
+	}
+
+	// The rendered fragment badges the two cloud rows (sonnet, opus) and
+	// nothing else; the CSS lives in index.html, not in this fragment.
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/html/workers", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /html/workers: %d %s", w.Code, w.Body.String())
+	}
+	if n := strings.Count(w.Body.String(), "worker-off"); n != 2 {
+		t.Errorf("fragment has %d off badges, want 2 (sonnet, opus):\n%s", n, w.Body.String())
+	}
+
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	for _, wk := range getWorkers(t, s).Workers {
+		if wk.CloudOff {
+			t.Errorf("%s worker still marked after the flag cleared", wk.Driver)
+		}
 	}
 }

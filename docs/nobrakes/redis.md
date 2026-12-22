@@ -36,7 +36,7 @@ secrets. To change memory/eviction, edit that line and
 |---|---|---|---|
 | `nobrakes:auto_mode` | string | `"on"` or `"off"` | `"off"` (also the read result for a missing or corrupt value — the feature fails safe) |
 | `nobrakes:nightly_flag` | string | `""` or a UTC date `"YYYY-MM-DD"` | `""` |
-| `nobrakes:full_auto` | string | `"on"` or `"off"` | `"off"` (also the read result for a missing or corrupt value — the feature fails safe) |
+| `nobrakes:full_auto` | string | `"on"` or `"off"` | `"off"` (a missing key is off; a **corrupt** value reads as `unknown` from `jarvis-jobs fullauto`, which the loop takes as keep running) |
 | `nobrakes:full_auto_reviewer` | string | a reviewer id from `config/review.yaml` | absent (no reviewer stored) |
 | `nobrakes:keep_going` | string | `"on"` or `"off"` | `"off"` (also the read result for a missing or corrupt value — the feature fails safe) |
 | `nobrakes:running` | string | the id of the one auto job currently executing | absent (no auto job running) |
@@ -62,8 +62,11 @@ secrets. To change memory/eviction, edit that line and
   independent of `auto_mode` (the nightly batch) — the two can be combined.
   Written by the operator (`jarvis-jobs fullauto on|off`, Discord
   `!fullauto`), read by the agent-run loop at the top of every stage-3
-  iteration. Missing or corrupt values read as `"off"` — the supervised
-  ask path is the default.
+  iteration. A missing key reads as `"off"`. A **corrupt** value is not an
+  answer: `jarvis-jobs fullauto` prints `unknown` for it (and for an
+  unreachable store), and the loop reads anything but an explicit `off` as
+  keep running — a flag nobody can read must not park the lane behind the
+  supervised question (2026-12-16, specs/agent-run.md).
 - **`nobrakes:keep_going`** — the keep-going switch. When `"on"`, a
   failed auto-executed job does **not** pause autonomous execution: the
   owner is still notified (`jarvis-jobs failnote`), `auto_mode` and
@@ -213,8 +216,11 @@ job **immediately, at any time of day** — not just the nightly window — for
 as long as the queue has work. Each iteration:
 
 1. **flag read**: `jarvis-jobs fullauto` reads `nobrakes:full_auto` fresh
-   (the read fails safe to `"off"` — Redis disabled or unreachable, corrupt
-   value, or a read error — so the loop can never stall or run blind).
+   through the loop's `full_auto_mode` helper. Only an explicit `"off"`
+   supervises; `unknown` (an unreachable or corrupt store), a non-zero exit,
+   no output or a missing CLI all mean **keep running**, and the read is
+   logged. With `$JARVIS_REDIS=off` the CLI answers `"off"` — NoBrakes is
+   deliberately off on that box, which is an answer, not a failure.
 2. **on + a ready job** → the job runs right away, without a Discord
    question. The driver is the job's own spec driver (`jarvis-jobs show`
    reports it as `driver:` — e.g. a sonnet-gated job runs on Sonnet),
@@ -222,8 +228,11 @@ as long as the queue has work. Each iteration:
    Discord notify announces what is running.
 3. **on + empty queue** → the loop idle-polls (60 s) instead of asking;
    newly queued jobs start on the next pass.
-4. **off** → the supervised path is unchanged: the loop asks on Discord
-   which driver runs the job (or to skip/stop).
+4. **off** → the supervised path: the loop asks on Discord which driver runs
+   the job (or to skip/stop) — reached only when the store said `off`.
+5. **a failed auto round** → autopause DMs the owner and writes the flag
+   off; the loop marks the pause, backs off 300 s and idle-polls instead of
+   asking, until the flag comes back on.
 
 The two switches are independent: `auto_mode` still controls the nightly
 auto-enqueue (section above), `full_auto` controls per-job execution. The

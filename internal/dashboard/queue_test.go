@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
@@ -467,8 +468,10 @@ func TestQueuePhotoInFlight(t *testing.T) {
 	if prun == nil || !prun.InFlight || !prun.Photo {
 		t.Fatalf("p-run not flagged in flight: %+v", r.Bands[0].Jobs)
 	}
-	if prun.StartedAt != "2026-11-06 03:00" {
-		t.Errorf("p-run started_at = %q, want 2026-11-06 03:00", prun.StartedAt)
+	// RFC3339, not a server-formatted UTC string: the page renders it in the
+	// viewer's timezone (qTime), which needs the offset to convert from.
+	if prun.StartedAt != "2026-11-06T03:00:00Z" {
+		t.Errorf("p-run started_at = %q, want 2026-11-06T03:00:00Z", prun.StartedAt)
 	}
 	if prun.Prompt != "a red fox in a snowstorm" {
 		t.Errorf("p-run prompt = %q, want the sidecar prompt", prun.Prompt)
@@ -657,5 +660,67 @@ func TestQueueEdit(t *testing.T) {
 	// A bad id is a 400.
 	if w, _ := postEdit(t, s, "../etc", "x", "y"); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad id: status %d, want %d", w.Code, http.StatusBadRequest)
+	}
+}
+
+// TestQueueTimestampsAreRFC3339 pins the wire format of the queue cards'
+// timestamps. They used to be pre-formatted server-side as UTC
+// "2006-01-02 15:04", which carries no offset: the page printed them
+// verbatim, so a job created 23:53Z read as "23:53" on a UTC-8 viewer that
+// saw it at 15:53 local, and near midnight the date was wrong too. RFC3339
+// gives the browser an offset to convert from, and qTime in sections.html
+// renders it with toLocaleString — the standing rule that a UI never shows
+// raw UTC.
+func TestQueueTimestampsAreRFC3339(t *testing.T) {
+	s := newTestServer(t)
+	ingestAgentJob(t, "ts1", agentjob.ClassBuild, 5, nil)
+
+	r := getQueue(t, s)
+	got := ""
+	for _, b := range r.Bands {
+		for _, j := range b.Jobs {
+			if j.ID == "ts1" {
+				got = j.CreatedAt
+			}
+		}
+	}
+	if got == "" {
+		t.Fatal("ts1 not in the queue response")
+	}
+	parsed, err := time.Parse(time.RFC3339, got)
+	if err != nil {
+		t.Fatalf("created_at %q is not RFC3339: %v", got, err)
+	}
+	// The stored value is now, so a format that silently dropped the date
+	// or the seconds would still parse; check it round-trips to the job.
+	st, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := st.Get("ts1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !parsed.UTC().Equal(j.CreatedAt.UTC().Truncate(time.Second)) {
+		t.Errorf("created_at %s != the job's %s", parsed.UTC().Format(time.RFC3339), j.CreatedAt.UTC().Format(time.RFC3339))
+	}
+}
+
+// TestQueueTimeHelperIsLocal checks the page half of the same change: the
+// queue's script renders timestamps through qTime (toLocaleString), not by
+// printing the API string.
+func TestQueueTimeHelperIsLocal(t *testing.T) {
+	rec := httptest.NewRecorder()
+	s := newTestServer(t)
+	s.handleIndex(rec, httptest.NewRequest("GET", "/", nil))
+	body := rec.Body.String()
+	for _, w := range []string{"function qTime(s)", "toLocaleString", "qTime(j.created_at)", "qTime(j.started_at)"} {
+		if !strings.Contains(body, w) {
+			t.Errorf("queue markup lacks %q", w)
+		}
+	}
+	// The old behaviour printed the raw field; make sure it is gone.
+	if strings.Contains(body, "meta.push(qEsc(j.created_at))") {
+		t.Error("queue still prints created_at raw (qEsc), want qTime")
 	}
 }

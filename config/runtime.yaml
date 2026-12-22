@@ -11,6 +11,11 @@ chat_slot: 1
 # dispatch doorbell (dispatch.<pool>.any / dispatch.<pool>.<node>), a
 # finished task, or this poll fallback — 0 claims on every step.
 loop_claim_poll: 30s
+# Starvation failover: the Step gates (a live local job, or a ready local
+# job outranking the loop's queue) yield to a loop job that has been ready
+# this long, unclaimed — 0 disables. Must stay well inside the task-runner
+# harness's 45m card-round bound (DefaultLoopdTimeout).
+loop_claim_starve_after: 15m
 sched:
   slots: 4
   shared_context: false

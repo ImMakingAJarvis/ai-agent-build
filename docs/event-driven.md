@@ -155,6 +155,12 @@ continuation's `result_refs` in step with `results.json`.
   time); the dashboard's Dead Letters section lists them and can requeue
   one back to its original queue (recreated if it is gone) or drop it.
   A message is either processed, dead-lettered with a reason, or requeued.
+  A capability worker that exhausts its delivery budget also publishes a
+  terminal error Result (the handler's real reason, attempt count) to the
+  request's ReplyTo before rejecting — so a submitter blocking on the
+  flow queue (`jarvis-photo`, `jarvis-mq submit --reply-to …`) fails at
+  once with the cause instead of waiting out its own timeout on silence
+  (job dash-1797872308-c389, 2026-12-21).
 
 ## Mailboxes (agent to agent)
 

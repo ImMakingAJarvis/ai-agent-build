@@ -7,6 +7,7 @@ kind: host-service
 status: active
 units: [github-bridge.service]
 binaries: [cmd/github-bridge]
+docs: [docs/review-bot.md]
 ports: ["8103 (webhook receiver, /healthz)"]
 health: http://host.docker.internal:8103/healthz
 depends_on:
@@ -22,16 +23,23 @@ them to the RabbitMQ "events" topic exchange with routing key
 `github.<event_type>`. Downstream consumers filter for what they need:
 `repo-refresh-listener` watches `github.pull_request` with `action=closed`
 and `merged=true` to trigger `jarvis-repo-refresh` when a PR merges into
-main.
+main, once per batch of merges (the listener drains its queue and runs
+one refresh). The 5-minute `jarvis-repo-refresh.timer` stays the deploy
+cadence either way.
 
-**Current state (2026-12-14, imp-20261214-62b510):** the webhook has never
-been registered on the repo — the bridge has been running since 2026-12-12
-with zero deliveries while the 5-minute `jarvis-repo-refresh.timer` is the
-only working refresh path. The app token (`ghapp-token`) gets 403 on the
-hooks API, so registration is a **manual step for a human with repo admin**
-(Nathan). The local path (signed POST → verify → publish → listener →
-refresh) is verified with `scripts/verify_github_bridge.sh`; the GitHub →
-bridge leg is unverified until the hook exists and a delivery lands.
+**Current state (2026-12-14, imp-20261214-62b510; owner decision 2026-12-21):**
+the webhook was never registered on the repo — the bridge ran since 2026-12-12
+with zero deliveries (confirmed across 6+ merged PRs, #728–#733 among them)
+while the host side stayed clean (LISTEN `*:8103`, no firewall rules, machine
+holds 111.1.2.27/24 directly). Registration is a **manual step for a human
+with repo admin** (the app token `ghapp-token` gets 403 on the hooks API).
+**The owner decided on 2026-12-21 to DROP the GitHub webhook leg — "we're not
+opening our system"** (port 8103 stays unexposed), so the GitHub → bridge leg
+is not proven and never will be by webhook. Repo refresh depends solely on
+the 5-minute `jarvis-repo-refresh.timer` (see `specs/jarvis-repo-refresh.md`).
+The bridge keeps running for local/LAN event sources; the local path
+(signed POST → verify → publish → listener → refresh) stays covered by
+`scripts/verify_github_bridge.sh`.
 
 The bridge publishes confirmed: every event goes out persistent
 (`delivery_mode: 2`) on a channel in confirm mode, and the handler waits for
@@ -77,14 +85,18 @@ Environment (from `~/.config/jarvis/agent.env`):
 3. Reload systemd: `sudo systemctl daemon-reload`.
 4. Generate secret: `openssl rand -hex 32 > ~/.config/jarvis/github-webhook-secret`
    (chmod 600).
-5. Register webhook on GitHub — **manual, by a human with repo admin**
-   (the app token gets 403 on the hooks API and cannot do this):
+5. ~~Register webhook on GitHub~~ — **RETIRED, owner decision 2026-12-21
+   ("we're not opening our system"): do not register the hook, do not
+   expose port 8103.** The steps are kept for reference only, should that
+   decision ever be revisited. They were manual, by a human with repo
+   admin (the app token gets 403 on the hooks API and cannot do this):
    - URL: `https://github.com/ImMakingAJarvis/ai-agent-build/settings/hooks`
    - Payload URL: `http://111.1.2.27:8103/webhook/github`
    - Content type: `application/json`
    - Secret: the value from the secret file (never print it into logs or
      chat — read the file yourself)
-   - Events: Pull requests
+   - Events: **Pull requests** and **Pull request reviews** (the review
+     bot needs both, `docs/review-bot.md`)
    - After adding: hooks page → Edit → recent deliveries must show a 200
      from the payload URL. A connection error means 111.1.2.27:8103 is not
      reachable from the internet (port forward / firewall; the LAN healthz

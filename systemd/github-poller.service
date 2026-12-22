@@ -1,0 +1,17 @@
+[Unit]
+Description=Jarvis GitHub Poller (GitHub pulls → RabbitMQ events, no webhook)
+After=network-online.target rabbitmq.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+EnvironmentFile=/home/agent/.config/jarvis/agent.env
+ExecStart=/usr/local/bin/github-poller
+Restart=on-failure
+RestartSec=10
+SyslogIdentifier=github-poller
+
+[Install]
+WantedBy=multi-user.target

@@ -27,18 +27,25 @@ only from there, and hands the old..new range to `jarvis-deploy-apply`
 (BOX-16) when it is installed. Plan: `docs/shared-mainline-workers.md` §1
 (job J2); the store itself is spec'd in `specs/jarvis-worktree.md` (J1).
 
-**Current state (2026-12-14, imp-20261214-62b510): this timer is the ONLY
-working refresh path.** The event-driven path
-(`github-bridge` → `repo-refresh-listener`, specs for both) is installed,
-running and locally verified, but the GitHub webhook was never registered
-on the repo (manual step pending with the repo owner — the app token gets
-403 on the hooks API), so no real merge events arrive. Once a real webhook
-delivery is proven (bridge logs "published event" from a github.com remote
-and the listener logs "merge detected" with a real title/repo), stretch
-this timer from 5 min to ~30 min as a safety net — do NOT disable it:
-GitHub auto-disables hooks after repeated delivery failures, and the timer
-is what catches that. Edit `systemd/jarvis-repo-refresh.timer`
-(`OnUnitActiveSec=30min`) and reinstall.
+**This timer is the deploy cadence and stays at 5 minutes** (Nathan,
+2026-12-14): one run deploys everything merged since the last run, so a
+burst of merges is built and restarted once. Five minutes is short
+enough to wait for and long enough to batch several merges. Do not
+disable it or stretch it.
+
+**Current state (2026-12-14, imp-20261214-62b510; owner decision 2026-12-21):
+this timer is the ONLY refresh path, and it STAYS at 5 minutes.** The
+event-driven path (`github-bridge` → `repo-refresh-listener`, specs for both)
+is installed, running and locally verified, but the GitHub webhook was never
+registered on the repo (the app token gets 403 on the hooks API — a manual
+step for a human with repo admin) and zero deliveries arrived across 6+
+merged PRs (2026-12-15 → 12-20). **The owner decided on 2026-12-21 to DROP
+the webhook leg — "we're not opening our system"** — so this timer is not a
+safety net, it is the permanent path: keep `OnUnitActiveSec=5min`, do NOT
+disable it, and do NOT stretch it. The earlier note here ("stretch to ~30
+min once a real delivery is proven") is RETIRED — a delivery will never
+arrive (the throwaway test merges of 2026-12-14/15, PRs #580 and #592,
+confirmed the leg dead with the host side clean).
 
 ## Interfaces
 

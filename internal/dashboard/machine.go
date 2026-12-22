@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,7 +28,9 @@ import (
 	"sort"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/nobrakes"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/slots"
 )
 
 // machineEngine is one loaded-model card: what is running where.
@@ -176,6 +179,27 @@ type MachineState struct {
 	Leases    []machineDeviceLeases `json:"leases,omitempty"`
 	CapDepths []machineCapDepth     `json:"cap_depths,omitempty"`
 	Waiting   []machineWaiting      `json:"waiting,omitempty"`
+	// Modes is the NoBrakes control surface: the three switches the owner
+	// flips with !automode / !fullauto / !keepgoing (and the CLI). They
+	// decide how the loop behaves, so they belong next to the machine
+	// state they change, not only in `jarvis-jobs fullauto`.
+	Modes *machineModes `json:"modes,omitempty"`
+}
+
+// machineModes is the state of the three NoBrakes switches, read straight
+// from the flag store (the same keys the CLI and the Discord commands
+// write). All three read "off" when their key is missing — the safe
+// default the store itself uses.
+type machineModes struct {
+	AutoMode   bool   `json:"auto_mode"`
+	FullAuto   bool   `json:"full_auto"`
+	KeepGoing  bool   `json:"keep_going"`
+	Reviewer   string `json:"reviewer,omitempty"` // full auto's reviewer, when set
+	NightlyDue string `json:"nightly,omitempty"`  // last nightly run date, when set
+	// Unavailable is set when the flag store could not be read: the
+	// switches are unknown, not off. The card says so instead of
+	// claiming a state it never read.
+	Unavailable string `json:"unavailable,omitempty"`
 }
 
 // probeTimeout bounds one machine probe. It was 2 s, but under host load 5-8
@@ -309,8 +333,32 @@ func swapEventDetail(rest string) string {
 	return d
 }
 
+// swapZoneRe matches a UTC designator or a numeric offset sitting against
+// the timestamp at the head of a log line: RFC3339's "Z"/"+01:00", or the
+// "+0100" form. It exists so parseSwapLog can tell a stamp that names its
+// own zone from a bare local one.
+var swapZoneRe = regexp.MustCompile(`(?:Z|[+-]\d{2}:?\d{2})(?:\s|$)`)
+
+// swapStampHasZone reports whether the head of a log line carries a UTC
+// designator or offset with its timestamp.
+func swapStampHasZone(line string) bool {
+	head := line
+	const limit = 48 // the stamp plus a wide margin; never past the event text
+	if len(head) > limit {
+		head = head[:limit]
+	}
+	return swapZoneRe.MatchString(head)
+}
+
 // parseSwapLog returns the last swap event in the jarvis-swap log, formatted
 // as "YYYY-MM-DD HH:MM IN|OUT[: reason]"; "" when the log has none.
+//
+// scripts/jarvis-swap stamps its log with a bare `date '+%F %T'` — host-local
+// time, no offset — while this container runs UTC and the docker/job stores
+// the operator correlates it with are UTC. Read bare as UTC the stamp is 8 h
+// off, which is how a fully-journalled window reads as "a brain restart with
+// no window record". So a stamp that names no zone is labelled as host-local
+// here; a writer that emits an offset (imp-20261212-7aa5cb) needs no label.
 func parseSwapLog(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -345,6 +393,9 @@ func parseSwapLog(path string) string {
 		}
 		if d := swapEventDetail(rest); d != "" {
 			s += ": " + d
+		}
+		if when != "" && !swapStampHasZone(lines[i]) {
+			s += " (host-local time, not UTC)"
 		}
 		return s
 	}
@@ -417,16 +468,17 @@ func holdCounts(jobs []agentjob.Job) machineHold {
 	return h
 }
 
-// getBody fetches url and returns the body, or an error. Bodies are capped:
-// these are small JSON/metrics payloads, never transcripts.
-func (s *Server) getBody(url string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-	defer cancel()
+// getProbeBody is the shared probe request: GET url under ctx, body capped
+// at 1 MiB — these are small JSON/metrics payloads, never transcripts. The
+// caller owns the deadline (see probeTimeout); the client is passed in so a
+// caller with its own transport (the Server's, which tests swap) stays
+// usable from a package-level probe.
+func getProbeBody(ctx context.Context, hc *http.Client, url string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
-	res, err := s.httpClient.Do(req)
+	res, err := hc.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -439,6 +491,13 @@ func (s *Server) getBody(url string) (string, error) {
 		return "", err
 	}
 	return string(b), nil
+}
+
+// getBody fetches url with the Server's client and the probe deadline.
+func (s *Server) getBody(url string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	return getProbeBody(ctx, s.httpClient, url)
 }
 
 // loadEngineAuthKey reads the brain's Bearer key (Strata, 2026-12-08): the
@@ -617,11 +676,26 @@ func (s *Server) probeArt() (up bool, model string) {
 
 // probeVRAM reads the 4090's memory from the nvidia exporter.
 func (s *Server) probeVRAM() *machineVRAM {
-	body, err := s.getBody(s.nvidiaURL + "/metrics")
+	vram, err := probeGPUExporter(context.Background(), s.httpClient, s.nvidiaURL, probeTimeout)
 	if err != nil {
 		return nil
 	}
-	return parseVRAMMetrics(body)
+	return vram
+}
+
+// probeGPUExporter reads one nvidia-exporter's /metrics and picks out the
+// first GPU's used/total VRAM and power draw (nvidia_gpu_mem_used_mb and
+// friends, via parseVRAMMetrics). The exporter can answer 200 with no total
+// yet, which is a nil VRAM rather than an error — the panel renders no VRAM
+// card in that case.
+func probeGPUExporter(ctx context.Context, hc *http.Client, baseURL string, timeout time.Duration) (*machineVRAM, error) {
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	body, err := getProbeBody(pctx, hc, baseURL+"/metrics")
+	if err != nil {
+		return nil, err
+	}
+	return parseVRAMMetrics(body), nil
 }
 
 // probeMeasured reads resourced's measured-VRAM overlay (EVB-28): the
@@ -659,9 +733,23 @@ type resourcedProbe struct {
 // probeResourced reads the broker's /state (EVB-30). Nil when resourced
 // is down — the panel degrades to the swap-file view it had before.
 func (s *Server) probeResourced() *resourcedProbe {
-	body, err := s.getBody(s.resourcedURL + "/state")
+	p, err := probeResourcedState(context.Background(), s.httpClient, s.resourcedURL, probeTimeout)
 	if err != nil {
 		return nil
+	}
+	return p
+}
+
+// probeResourcedState reads resourced's GET /state (EVB-30): the granted
+// leases and FIFO waiters per device, the swap-window state and the
+// per-capability queue-depth snapshot. An error means the broker is
+// unreachable or its body is not the shape we decode; callers degrade.
+func probeResourcedState(ctx context.Context, hc *http.Client, baseURL string, timeout time.Duration) (*resourcedProbe, error) {
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	body, err := getProbeBody(pctx, hc, baseURL+"/state")
+	if err != nil {
+		return nil, err
 	}
 	var out struct {
 		Leases []struct {
@@ -687,7 +775,7 @@ func (s *Server) probeResourced() *resourcedProbe {
 		} `json:"window"`
 	}
 	if err := json.Unmarshal([]byte(body), &out); err != nil {
-		return nil
+		return nil, fmt.Errorf("decode %s/state: %w", baseURL, err)
 	}
 	p := &resourcedProbe{}
 	if out.Window.Open {
@@ -744,7 +832,26 @@ func (s *Server) probeResourced() *resourcedProbe {
 	}
 	sort.Slice(depths, func(i, j int) bool { return depths[i].Cap < depths[j].Cap })
 	p.CapDepths = depths
-	return p
+	return p, nil
+}
+
+// probeEngineSlots reads an engine's llama.cpp GET /slots: the parallel
+// slots with their is_processing flag, context size (n_ctx) and prompt-token
+// counts (the slots.SlotInfo shape the engine already serves). Unlike
+// /v1/models it says whether a round is actually decoding, not just that the
+// engine is up; the Machines view uses it per node.
+func probeEngineSlots(ctx context.Context, hc *http.Client, baseURL string, timeout time.Duration) ([]slots.SlotInfo, error) {
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	body, err := getProbeBody(pctx, hc, baseURL+"/slots")
+	if err != nil {
+		return nil, err
+	}
+	var out []slots.SlotInfo
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		return nil, fmt.Errorf("decode %s/slots: %w", baseURL, err)
+	}
+	return out, nil
 }
 
 // shortDur renders a duration as the panel's short form: "45s", "12m",
@@ -957,7 +1064,7 @@ func (s *Server) gatherMachine() MachineState {
 	var rsProbe *resourcedProbe
 	var voiceUp *machineVoice
 	var wg sync.WaitGroup
-	wg.Add(8)
+	wg.Add(9)
 	go func() { defer wg.Done(); brainUp, brainModel = s.probeEngine(s.engineURL) }()
 	go func() { defer wg.Done(); igpuUp, igpuModel = s.probeEngine(s.igpuURL) }()
 	go func() { defer wg.Done(); artUp, artModel = s.probeArt() }()
@@ -966,6 +1073,7 @@ func (s *Server) gatherMachine() MachineState {
 	go func() { defer wg.Done(); st.Measured = s.probeMeasured() }()
 	go func() { defer wg.Done(); rsProbe = s.probeResourced() }()
 	go func() { defer wg.Done(); st.Host = s.probeHost() }()
+	go func() { defer wg.Done(); st.Modes = s.probeModes() }()
 	wg.Wait()
 
 	// The window is open when jarvis-swap's state file exists; art being up
@@ -1016,6 +1124,52 @@ func (s *Server) gatherMachine() MachineState {
 	st.Hold = holdCounts(jobs)
 	st.Waiting = waitingBrainJobs(jobs, time.Now())
 	st.LastSwap = parseSwapLog(s.swapLog)
+	return st
+}
+
+// probeModes reads the three NoBrakes switches from the flag store: the
+// same keys the Discord !commands and the jarvis-jobs CLI write, so the
+// card cannot drift from what `jarvis-jobs fullauto` prints.
+//
+// It never fails the section: no client (JARVIS_REDIS off, or Redis was
+// unreachable at boot) and a read error both leave Modes nil-ish with
+// Unavailable set, and the card says the switches are unknown rather
+// than reporting "off" it never read.
+func (s *Server) probeModes() *machineModes {
+	if s.redis == nil {
+		return &machineModes{Unavailable: "no flag store (JARVIS_REDIS off or Redis unreachable)"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	flags := nobrakes.NewFromClient(s.redis)
+	st := &machineModes{}
+	var errs []string
+	if v, err := flags.GetAutoMode(ctx); err != nil {
+		errs = append(errs, "auto_mode: "+err.Error())
+	} else {
+		st.AutoMode = v == nobrakes.AutoModeOn
+	}
+	if v, err := flags.GetFullAuto(ctx); err != nil {
+		errs = append(errs, "full_auto: "+err.Error())
+	} else {
+		st.FullAuto = v == nobrakes.AutoModeOn
+	}
+	if v, err := flags.GetKeepGoing(ctx); err != nil {
+		errs = append(errs, "keep_going: "+err.Error())
+	} else {
+		st.KeepGoing = v == nobrakes.AutoModeOn
+	}
+	// The two companions are informational: a miss leaves them empty
+	// rather than failing the whole card.
+	if v, err := flags.GetFullAutoReviewer(ctx); err == nil {
+		st.Reviewer = v
+	}
+	if v, err := flags.GetNightlyFlag(ctx); err == nil {
+		st.NightlyDue = v
+	}
+	if len(errs) > 0 {
+		st.Unavailable = strings.Join(errs, "; ")
+	}
 	return st
 }
 

@@ -1,0 +1,631 @@
+{{ define "machines.html" }}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS Machines</title>
+<style>
+  :root {
+    --bg: #0d1117; --fg: #c9d1d9; --muted: #8b949e; --border: #30363d;
+    --card: #161b22; --track: #21262d;
+    --green: #3fb950; --red: #f85149; --amber: #d29922; --blue: #58a6ff;
+    --accent: #a371f7; --case: #1b212b; --case-edge: #39414d;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--bg); color: var(--fg); font-size: 14px;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topbar {
+    background: var(--card); border-bottom: 1px solid var(--border);
+    padding: 10px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
+  }
+  .topbar h1 { font-size: 1.05rem; font-weight: 600; }
+  .topbar h1 span { color: var(--accent); }
+  .topbar nav { display: flex; gap: 14px; font-size: 13px; }
+  .topbar .grow { flex: 1; }
+  .topbar .stats { font-size: 12px; color: var(--muted); }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 16px; }
+  .errs { margin: 10px 0 0; }
+  .errline {
+    color: var(--amber); font-size: 0.8rem; padding: 6px 10px; margin-bottom: 4px;
+    border: 1px solid var(--amber); border-radius: 6px; background: rgba(210,153,34,0.08);
+  }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 0.75rem; color: var(--muted); margin-bottom: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+
+  /* ---- the grid of cards -------------------------------------------------- */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px 14px; position: relative; overflow: hidden;
+  }
+  /* away / asleep greys the whole card (the laptop leaving the house is
+     normal, not an error) and the status line prints "last seen HH:MM". */
+  .card--away { opacity: 0.55; filter: saturate(0.5); }
+  .banner {
+    margin: -12px -14px 10px; padding: 5px 12px; font-size: 0.78rem; font-weight: 600;
+    color: #0d1117; background: var(--amber); text-align: center;
+  }
+  .card h2 { font-size: 0.95rem; display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+  .card h2 .kind { font-size: 0.7rem; font-weight: 400; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .status { font-size: 0.75rem; color: var(--muted); margin-top: 10px; display: flex; flex-wrap: wrap; gap: 2px 8px; }
+  .status .kv b { color: var(--fg); font-weight: 600; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 5px; vertical-align: -1px; background: #6e7681; }
+  .dot.on { background: var(--green); }
+  .dot.away { background: var(--amber); }
+  .dot.unknown { background: var(--muted); }
+
+  /* ---- chassis ----------------------------------------------------------- */
+  /* The SVG is the chassis only (case / screen / trapezoid / cube positions);
+     the cubes themselves are HTML on top so they can be real links with
+     tooltips. The viewBox is 1 user unit == 1 CSS px, so a cube's CSS
+     left/top matches its placeholder rect in the SVG. */
+  .chassis { position: relative; }
+  .chassis svg { display: block; }
+  .chassis .case { fill: var(--case); stroke: var(--case-edge); stroke-width: 1.5; }
+  .chassis .pos { fill: none; stroke: var(--case-edge); stroke-width: 1; stroke-dasharray: 2 2; rx: 3; }
+  .chassis .vent { stroke: var(--case-edge); stroke-width: 1; }
+  .chassis .led { fill: var(--green); }
+  .chassis--away .led { fill: #6e7681; }
+
+  /* ---- slot cubes -------------------------------------------------------- */
+  /* Colour is a CLASS, never an inline style: .cube--chat blue, --voice
+     purple, --job green, --worker amber, --idle grey, --warm grey + outline.
+     Positions are classes too (pos-0..pos-3), one set per chassis variant. */
+  .cube-slot {
+    position: absolute; width: 40px;
+    display: grid; grid-template-columns: 20px 1fr; grid-template-rows: 20px 4px;
+    column-gap: 6px; row-gap: 1px;
+  }
+  .cube {
+    grid-row: 1; grid-column: 1; width: 20px; height: 20px; border-radius: 4px;
+    background: #6e7681; box-shadow: inset 0 -2px 0 rgba(0,0,0,0.25);
+  }
+  .cube-link { grid-row: 1; grid-column: 1; width: 20px; height: 20px; display: block; }
+  .cube-link .cube { width: 20px; height: 20px; }
+  .cube--chat   { background: var(--blue); }
+  .cube--voice  { background: var(--accent); }
+  .cube--job    { background: var(--green); }
+  .cube--worker { background: var(--amber); }
+  .cube--idle   { background: #6e7681; }
+  .cube--warm   { background: #6e7681; outline: 1px solid var(--fg); outline-offset: -1px; }
+  /* the thin token bar sits directly under its cube; the numbers sit to the
+     right of it, in the case's empty space. */
+  .cube-bar {
+    grid-row: 2; grid-column: 1; width: 20px; height: 4px; border-radius: 2px;
+    background: var(--track); overflow: hidden;
+  }
+  .cube-fill { display: block; height: 100%; background: var(--blue); }
+  .cube-tok {
+    grid-row: 2; grid-column: 2; align-self: center; font-size: 8px; color: var(--muted);
+    white-space: nowrap; font-variant-numeric: tabular-nums;
+  }
+  /* a reserved slot (config/runtime.yaml chat_slot) carries a small chat tag */
+  .cube-tag {
+    grid-row: 1; grid-column: 2; align-self: start; font-size: 8px; line-height: 1.3;
+    color: var(--blue); border: 1px solid var(--blue); border-radius: 3px; padding: 0 3px;
+  }
+  /* desktop tower: four cubes down the case */
+  .chassis--desktop .pos-0 { left: 20px; top: 22px; }
+  .chassis--desktop .pos-1 { left: 20px; top: 54px; }
+  .chassis--desktop .pos-2 { left: 20px; top: 86px; }
+  .chassis--desktop .pos-3 { left: 20px; top: 118px; }
+  /* laptop: four cubes across the screen */
+  .chassis--laptop .pos-0 { left: 20px; top: 26px; }
+  .chassis--laptop .pos-1 { left: 52px; top: 26px; }
+  .chassis--laptop .pos-2 { left: 84px; top: 26px; }
+  .chassis--laptop .pos-3 { left: 116px; top: 26px; }
+  /* 32 px between laptop cubes leaves no room for the numbers beside them;
+     there they stay in the bar's tooltip (the tower has 60 px to spare). */
+  .chassis--laptop .cube-tok { display: none; }
+
+  /* ---- stacked memory bars ---------------------------------------------- */
+  .bars { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .bar-row .bar-head {
+    display: flex; justify-content: space-between; gap: 8px;
+    font-size: 0.72rem; color: var(--muted); margin-bottom: 3px;
+  }
+  .bar {
+    position: relative; display: flex; height: 20px; border-radius: 10px;
+    background: var(--track); border: 1px solid var(--border); overflow: hidden;
+  }
+  .seg {
+    flex: 0 0 auto; height: 100%; display: flex; align-items: center; justify-content: center;
+    overflow: hidden; background: var(--amber); container-type: inline-size;
+  }
+  .seg-label { font-size: 0.65rem; font-weight: 600; color: #0d1117; white-space: nowrap; padding: 0 5px; }
+  /* A segment narrower than its label keeps that label in its title tooltip
+     instead — the container query drops it rather than clipping it. Browsers
+     without container queries fall back to the clipped label. */
+  @container (max-width: 62px) { .seg-label { display: none; } }
+  /* the unaccounted gap (measured - sum of segments) is hatched */
+  .seg--hatched {
+    background-color: transparent;
+    background-image: repeating-linear-gradient(45deg,
+      rgba(139,148,158,0.55) 0 3px, transparent 3px 7px);
+    border-right: 1px dashed var(--muted);
+  }
+  .seg--hatched .seg-label { color: var(--muted); }
+  .seg--brain   { background: var(--amber); }
+  .seg--chat    { background: var(--blue); }
+  .seg--voice   { background: var(--accent); }
+  .seg--job     { background: var(--green); }
+  .seg--worker  { background: var(--amber); }
+  .seg--game    { background: var(--red); }
+  .seg--system  { background: #586069; }
+  .seg--system .seg-label { color: var(--fg); }
+  /* the unified bar's tick at LimitMB (the mac node's Metal wired limit) */
+  .tick {
+    position: absolute; top: 0; bottom: 0; width: 2px; background: var(--yellow, #d29922);
+    z-index: 2; box-shadow: 0 0 0 1px rgba(0,0,0,0.4);
+  }
+  .empty { color: var(--muted); font-size: 0.75rem; margin-top: 10px; }
+  .none { color: var(--muted); font-size: 0.8rem; padding: 20px; text-align: center; }
+
+  /* ---- leases table + waiting list (mv-5) --------------------------------
+     Both sections are redrawn wholesale by the poll script below, so the
+     server markup and the JS renderer build the same structure. */
+  .section { margin-top: 18px; }
+  .section h3 {
+    font-size: 0.78rem; font-weight: 600; color: var(--muted);
+    text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px;
+  }
+  .tablewrap {
+    overflow-x: auto; background: var(--card);
+    border: 1px solid var(--border); border-radius: 10px;
+  }
+  table.leases { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  .leases th, .leases td {
+    text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .leases th {
+    color: var(--muted); font-weight: 600; font-size: 0.7rem;
+    text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .leases tbody tr:last-child td { border-bottom: none; }
+  .leases td a { max-width: 340px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: bottom; }
+  .waits { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+  .wait {
+    background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px 10px; font-size: 0.8rem; display: flex; flex-wrap: wrap;
+    gap: 4px 10px; align-items: baseline;
+  }
+  .wait-id { color: var(--muted); font-size: 0.7rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .wait-behind { color: var(--amber); }
+</style>
+</head>
+<body>
+<div id="machines">
+  <div class="topbar">
+    <h1>JARVIS <span>Machines</span></h1>
+    <nav><a href="/map">map</a><a href="/resources">resources</a><a href="/">jobs</a></nav>
+    <div class="grow"></div>
+    <div class="stats" id="m-count">{{ len .Nodes }} node{{ if ne (len .Nodes) 1 }}s{{ end }}</div>
+  </div>
+  <div class="wrap">
+    {{ if .Errors }}
+    <div class="errs" role="status">
+      {{ range .Errors }}<div class="errline">{{ . }}</div>{{ end }}
+    </div>
+    {{ end }}
+
+    <div class="legend">
+      <span><i class="cube--chat"></i>chat</span>
+      <span><i class="cube--voice"></i>voice</span>
+      <span><i class="cube--job"></i>job</span>
+      <span><i class="cube--worker"></i>worker / brain</span>
+      <span><i class="cube--idle"></i>idle</span>
+      <span><i class="cube--warm"></i>warm cache</span>
+    </div>
+
+    {{/* #m-grid, #m-leases and #m-waiting are the redraw targets of the
+         poll script at the foot of the page: it rebuilds their innerHTML
+         from /api/machines, mirroring exactly the markup below. */}}
+    <div id="m-grid">
+    {{ if not .Nodes }}<div class="none">no machines probed</div>{{ end }}
+
+    <div class="grid">
+      {{ range .Nodes }}
+      {{ $away := or (eq .State "away") (eq .State "asleep") }}
+      <article class="card{{ if $away }} card--away{{ end }}">
+        {{ if .Banner }}<div class="banner">{{ .Banner }}</div>{{ end }}
+        <h2>{{ .Name }}<span class="kind">{{ if .Kind }}{{ .Kind }}{{ else }}unknown{{ end }}</span></h2>
+
+        <div class="chassis{{ if eq .Kind "laptop" }} chassis--laptop{{ else }} chassis--desktop{{ end }}{{ if $away }} chassis--away{{ end }}">
+          {{ if eq .Kind "laptop" }}
+          {{/* laptop: a screen carrying the cubes, over a base trapezoid */}}
+          <svg class="chassis-svg" width="160" height="110" viewBox="0 0 160 110" role="img" aria-label="{{ .Name }} laptop chassis">
+            <rect class="case" x="6" y="6" width="148" height="80" rx="6"></rect>
+            <polygon class="case" points="2,104 158,104 140,88 20,88"></polygon>
+            <rect class="pos" x="20" y="26" width="20" height="20"></rect>
+            <rect class="pos" x="52" y="26" width="20" height="20"></rect>
+            <rect class="pos" x="84" y="26" width="20" height="20"></rect>
+            <rect class="pos" x="116" y="26" width="20" height="20"></rect>
+          </svg>
+          {{ else }}
+          {{/* desktop: a tower case with four cube positions */}}
+          <svg class="chassis-svg" width="120" height="160" viewBox="0 0 120 160" role="img" aria-label="{{ .Name }} tower chassis">
+            <rect class="case" x="8" y="8" width="104" height="144" rx="6"></rect>
+            <line class="vent" x1="20" y1="148" x2="100" y2="148"></line>
+            <circle class="led" cx="100" cy="16" r="2.5"></circle>
+            <rect class="pos" x="20" y="22" width="20" height="20"></rect>
+            <rect class="pos" x="20" y="54" width="20" height="20"></rect>
+            <rect class="pos" x="20" y="86" width="20" height="20"></rect>
+            <rect class="pos" x="20" y="118" width="20" height="20"></rect>
+          </svg>
+          {{ end }}
+
+          {{ if not .Slots }}
+          <div class="empty">slots unknown — no engine URL for this node</div>
+          {{ end }}
+          {{ range $i, $s := .Slots }}
+          {{/* The holder's link is only ever emitted as an anchor when its
+               scheme is http or https; anything else renders the cube bare. */}}
+          {{ $link := $s.Link }}
+          {{ $safe := or (and (ge (len $link) 7) (eq (slice $link 0 7) "http://")) (and (ge (len $link) 8) (eq (slice $link 0 8) "https://")) }}
+          {{ $kind := $s.Kind }}
+          <div class="cube-slot pos-{{ $i }}"{{ if $s.Reserved }} data-reserved="1"{{ end }}>
+            {{- if $s.Reserved }}<span class="cube-tag">chat</span>{{ end -}}
+            {{- if $s.Holder }}
+              {{- if $safe }}<a class="cube-link" href="{{ $link }}" title="slot {{ $s.ID }} — {{ $kind }} ({{ $s.Holder }})"><span class="cube {{ template "machines-cube-class" $s }}"></span></a>
+              {{- else }}<span class="cube {{ template "machines-cube-class" $s }}" title="slot {{ $s.ID }} — {{ $kind }} ({{ $s.Holder }}), link not clickable"></span>{{ end }}
+            {{- else }}<span class="cube {{ template "machines-cube-class" $s }}" title="slot {{ $s.ID }} — idle"></span>{{ end }}
+            {{- if gt $s.Ctx 0 }}
+            {{/* Go templates have no arithmetic, so the fill is a CSS calc of
+                 the two raw numbers; .cube-bar clips anything over 100%. */}}
+            <span class="cube-bar" title="tokens {{ $s.Tokens }} / {{ $s.Ctx }}"><span class="cube-fill" style="width: calc({{ $s.Tokens }} / {{ $s.Ctx }} * 100%);"></span></span>
+            <span class="cube-tok" title="tokens / n_ctx">{{ $s.Tokens }}/{{ $s.Ctx }}</span>
+            {{- end }}
+          </div>
+          {{ end }}
+        </div>
+
+        <div class="status">
+          <span class="kv"><span class="dot{{ if eq .State "up" }} on{{ else if $away }} away{{ else }} unknown{{ end }}"></span>{{ if .State }}{{ .State }}{{ else }}unknown{{ end }}</span>
+          {{ if .Arch }}<span class="kv">arch <b>{{ .Arch }}</b></span>{{ end }}
+          {{ if .GPU }}<span class="kv">gpu <b>{{ .GPU }}</b></span>{{ end }}
+          {{ if gt .PowerW 0.0 }}<span class="kv"><b>{{ printf "%.0f" .PowerW }}</b> W</span>{{ end }}
+          {{ if not .LastReport.IsZero }}
+          <span class="kv">heartbeat <time class="js-local-hm" data-at="{{ .LastReport.Format "2006-01-02T15:04:05Z07:00" }}">--:--</time></span>
+          {{ end }}
+          {{ if .LastSeen }}
+          <span class="kv">last seen <time class="js-local-hm" data-at="{{ .LastSeen }}">--:--</time></span>
+          {{ end }}
+        </div>
+
+        {{ if .Bars }}
+        <div class="bars">
+          {{ range .Bars }}
+          {{/* Widths are CSS calc() of the raw MB numbers: html/template has no
+               arithmetic, and a segment's share of the bar is exactly its MB
+               over the domain total. A segment too narrow to carry its label
+               (the CSS container query below) keeps it in the title only. */}}
+          {{ $total := .TotalMB }}
+          <div class="bar-row">
+            <div class="bar-head">
+              <span>{{ .Domain }}</span>
+              <span>{{ mbToGB $total }} GB</span>
+            </div>
+            {{ if gt $total 0.0 }}
+            <div class="bar">
+              {{ range .Segments }}
+              <span class="seg{{ if .Hatched }} seg--hatched{{ else }} seg--{{ .Name }}{{ end }}" style="width: calc({{ .MB }} / {{ $total }} * 100%);" title="{{ .Name }} — {{ mbToGB .MB }} GB">
+                <span class="seg-label">{{ .Name }} {{ mbToGB .MB }} GB</span>
+              </span>
+              {{ end }}
+              {{ if gt .LimitMB 0.0 }}
+              <span class="tick" style="left: calc({{ .LimitMB }} / {{ $total }} * 100%);" title="limit {{ mbToGB .LimitMB }} GB"></span>
+              {{ end }}
+            </div>
+            {{ end }}
+          </div>
+          {{ end }}
+        </div>
+        {{ end }}
+      </article>
+      {{ end }}
+    </div>
+    </div>{{/* /#m-grid */}}
+
+    {{/* Leases: one table for the whole network. gatherMachines sorts the
+         rows (sortLeaseRows: node, then slot); the template only draws.
+         Columns in the plan's fixed order: holder, kind, where, slot, mem,
+         since, link. */}}
+    <div class="section" id="m-leases">
+      <h3>Leases</h3>
+      {{ if .Leases }}
+      <div class="tablewrap">
+        <table class="leases">
+          <thead>
+            <tr><th>holder</th><th>kind</th><th>where</th><th>slot</th><th>mem</th><th>since</th><th>link</th></tr>
+          </thead>
+          <tbody>
+          {{ range .Leases }}
+          {{/* The link becomes an anchor only when its scheme is http or
+               https; anything else (a javascript: URL, a file:// path) is
+               drawn as plain text so it can never be clicked. */}}
+          {{ $link := .Link }}
+          {{ $safe := or (and (ge (len $link) 7) (eq (slice $link 0 7) "http://")) (and (ge (len $link) 8) (eq (slice $link 0 8) "https://")) }}
+          <tr>
+            <td>{{ .Holder }}</td>
+            <td>{{ .Kind }}</td>
+            <td>{{ .Where }}</td>
+            <td>{{ .Slot }}</td>
+            <td>{{ .Mem }}</td>
+            <td>{{ if .Since }}<time class="js-local-dt" data-at="{{ .Since }}">--</time>{{ end }}</td>
+            <td>{{ if $safe }}<a href="{{ $link }}">{{ $link }}</a>{{ else if $link }}{{ $link }}{{ end }}</td>
+          </tr>
+          {{ end }}
+          </tbody>
+        </table>
+      </div>
+      {{ else }}
+      <div class="empty">no leases held</div>
+      {{ end }}
+    </div>
+
+    {{/* Waiting: the resourced queue in FIFO order (the slice order is the
+         order). Each row says what it waits for and, for a slot wait, whom
+         it waits behind; a queued job carries its correlation id. */}}
+    <div class="section" id="m-waiting">
+      <h3>Waiting</h3>
+      {{ if .Waiting }}
+      <ol class="waits">
+        {{ range .Waiting }}
+        <li class="wait">
+          {{ if .ID }}<span class="wait-id">{{ .ID }}</span>{{ end }}
+          <span class="wait-reason">{{ .Reason }}</span>
+          {{ if .Behind }}<span class="wait-behind">behind {{ .Behind }}</span>{{ end }}
+        </li>
+        {{ end }}
+      </ol>
+      {{ else }}
+      <div class="empty">nobody waiting</div>
+      {{ end }}
+    </div>
+  </div>
+</div>
+<script>
+// Two jobs: localising every instant on the page (times are the viewer's
+// local clock, never raw UTC — every <time> carries its RFC3339 instant in
+// data-at) and the 3 s poll that redraws the machine grid, the leases table
+// and the waiting list inside #machines from /api/machines. The renderers
+// below mirror the server-side template exactly; the page is server-rendered
+// on first load from the same gatherMachines call, so it is never empty and
+// works without JS. On any fetch or parse failure the last drawn content
+// stays — the page is never blanked.
+(function () {
+  "use strict";
+
+  function esc(v) {
+    return String(v == null ? "" : v)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  // The same gate as the template: an anchor only for an http(s) scheme, so
+  // a javascript: or file:// link can never become an href here either.
+  function safeHref(u) {
+    return !!u && (u.indexOf("http://") === 0 || u.indexOf("https://") === 0);
+  }
+
+  // MBToGB from Go: one decimal, no unit (the markup appends " GB").
+  function mbToGB(mb) { return (Number(mb) / 1024).toFixed(1); }
+
+  // The "machines-cube-class" template: a named lease kind wins, any other
+  // holder is amber worker, no holder is the warm cache or idle.
+  function cubeClass(s) {
+    if (s.holder) {
+      if (s.kind === "chat") return "cube--chat";
+      if (s.kind === "voice") return "cube--voice";
+      if (s.kind === "job") return "cube--job";
+      return "cube--worker";
+    }
+    if (s.warm === "warm") return "cube--warm";
+    return "cube--idle";
+  }
+
+  function localizeTimes(root) {
+    if (!root) return;
+    var i, d;
+    var hm = root.querySelectorAll("time.js-local-hm");
+    for (i = 0; i < hm.length; i++) {
+      d = new Date(hm[i].getAttribute("data-at"));
+      if (isNaN(d.getTime())) continue;
+      hm[i].textContent = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      hm[i].title = d.toLocaleString();
+    }
+    var j, d2;
+    var dt = root.querySelectorAll("time.js-local-dt");
+    for (j = 0; j < dt.length; j++) {
+      d2 = new Date(dt[j].getAttribute("data-at"));
+      if (isNaN(d2.getTime())) continue;
+      dt[j].textContent = d2.toLocaleString();
+      dt[j].title = d2.toString();
+    }
+  }
+
+  function chassisSVG(n, laptop) {
+    if (laptop) {
+      return '<svg class="chassis-svg" width="160" height="110" viewBox="0 0 160 110" role="img" aria-label="' + esc(n.name) + ' laptop chassis">' +
+        '<rect class="case" x="6" y="6" width="148" height="80" rx="6"></rect>' +
+        '<polygon class="case" points="2,104 158,104 140,88 20,88"></polygon>' +
+        '<rect class="pos" x="20" y="26" width="20" height="20"></rect>' +
+        '<rect class="pos" x="52" y="26" width="20" height="20"></rect>' +
+        '<rect class="pos" x="84" y="26" width="20" height="20"></rect>' +
+        '<rect class="pos" x="116" y="26" width="20" height="20"></rect>' +
+        '</svg>';
+    }
+    return '<svg class="chassis-svg" width="120" height="160" viewBox="0 0 120 160" role="img" aria-label="' + esc(n.name) + ' tower chassis">' +
+      '<rect class="case" x="8" y="8" width="104" height="144" rx="6"></rect>' +
+      '<line class="vent" x1="20" y1="148" x2="100" y2="148"></line>' +
+      '<circle class="led" cx="100" cy="16" r="2.5"></circle>' +
+      '<rect class="pos" x="20" y="22" width="20" height="20"></rect>' +
+      '<rect class="pos" x="20" y="54" width="20" height="20"></rect>' +
+      '<rect class="pos" x="20" y="86" width="20" height="20"></rect>' +
+      '<rect class="pos" x="20" y="118" width="20" height="20"></rect>' +
+      '</svg>';
+  }
+
+  function cubeHTML(s, i) {
+    var cls = cubeClass(s);
+    var h = '<div class="cube-slot pos-' + i + '"' + (s.reserved ? ' data-reserved="1"' : '') + '>';
+    if (s.reserved) h += '<span class="cube-tag">chat</span>';
+    if (s.holder) {
+      var title = "slot " + s.id + " — " + (s.kind || "") + " (" + s.holder + ")";
+      if (safeHref(s.link)) {
+        h += '<a class="cube-link" href="' + esc(s.link) + '" title="' + esc(title) + '"><span class="cube ' + cls + '"></span></a>';
+      } else {
+        h += '<span class="cube ' + cls + '" title="' + esc(title + ", link not clickable") + '"></span>';
+      }
+    } else {
+      h += '<span class="cube ' + cls + '" title="slot ' + s.id + ' — idle"></span>';
+    }
+    if (s.ctx > 0) {
+      h += '<span class="cube-bar" title="tokens ' + s.tokens + ' / ' + s.ctx + '"><span class="cube-fill" style="width: calc(' + s.tokens + ' / ' + s.ctx + ' * 100%);"></span></span>';
+      h += '<span class="cube-tok" title="tokens / n_ctx">' + s.tokens + '/' + s.ctx + '</span>';
+    }
+    return h + '</div>';
+  }
+
+  function statusHTML(n, away) {
+    var h = '<div class="status">';
+    var dot = n.state === "up" ? " on" : (away ? " away" : " unknown");
+    h += '<span class="kv"><span class="dot' + dot + '"></span>' + esc(n.state || "unknown") + '</span>';
+    if (n.arch) h += '<span class="kv">arch <b>' + esc(n.arch) + '</b></span>';
+    if (n.gpu) h += '<span class="kv">gpu <b>' + esc(n.gpu) + '</b></span>';
+    if (n.power_w > 0) h += '<span class="kv"><b>' + Math.round(n.power_w) + '</b> W</span>';
+    // last_report marshals as RFC3339; the zero time (a node that never
+    // reported) starts with 0001- and is skipped, as .IsZero is server-side.
+    if (n.last_report && n.last_report.indexOf("0001-") !== 0) {
+      h += '<span class="kv">heartbeat <time class="js-local-hm" data-at="' + esc(n.last_report) + '">--:--</time></span>';
+    }
+    if (n.last_seen) {
+      h += '<span class="kv">last seen <time class="js-local-hm" data-at="' + esc(n.last_seen) + '">--:--</time></span>';
+    }
+    return h + '</div>';
+  }
+
+  function barsHTML(n) {
+    if (!n.bars || !n.bars.length) return "";
+    var h = '<div class="bars">';
+    n.bars.forEach(function (b) {
+      var total = Number(b.total_mb) || 0;
+      h += '<div class="bar-row"><div class="bar-head"><span>' + esc(b.domain) + '</span><span>' + mbToGB(total) + ' GB</span></div>';
+      if (total > 0) {
+        h += '<div class="bar">';
+        (b.segments || []).forEach(function (sg) {
+          var mb = Number(sg.mb) || 0;
+          var cls = sg.hatched ? " seg--hatched" : " seg--" + (sg.name || "");
+          h += '<span class="seg' + cls + '" style="width: calc(' + mb + ' / ' + total + ' * 100%);" title="' + esc(sg.name) + ' — ' + mbToGB(mb) + ' GB">';
+          h += '<span class="seg-label">' + esc(sg.name) + ' ' + mbToGB(mb) + ' GB</span></span>';
+        });
+        if (Number(b.limit_mb) > 0) {
+          h += '<span class="tick" style="left: calc(' + b.limit_mb + ' / ' + total + ' * 100%);" title="limit ' + mbToGB(b.limit_mb) + ' GB"></span>';
+        }
+        h += '</div>';
+      }
+      h += '</div>';
+    });
+    return h + '</div>';
+  }
+
+  function cardHTML(n) {
+    var away = n.state === "away" || n.state === "asleep";
+    var laptop = n.kind === "laptop";
+    var h = '<article class="card' + (away ? ' card--away' : '') + '">';
+    if (n.banner) h += '<div class="banner">' + esc(n.banner) + '</div>';
+    h += '<h2>' + esc(n.name) + '<span class="kind">' + esc(n.kind || "unknown") + '</span></h2>';
+    h += '<div class="chassis' + (laptop ? ' chassis--laptop' : ' chassis--desktop') + (away ? ' chassis--away' : '') + '">';
+    h += chassisSVG(n, laptop);
+    var slots = n.slots || [];
+    if (!slots.length) h += '<div class="empty">slots unknown — no engine URL for this node</div>';
+    slots.forEach(function (s, i) { h += cubeHTML(s, i); });
+    h += '</div>';
+    h += statusHTML(n, away);
+    h += barsHTML(n);
+    return h + '</article>';
+  }
+
+  // The leases table and the waiting list, mirroring the #m-leases and
+  // #m-waiting sections above (h3 included: a redraw replaces the whole
+  // section). Lease rows arrive sorted by gatherMachines (node, then slot);
+  // the renderer draws the order it is given.
+  function leasesHTML(leases) {
+    var h = '<h3>Leases</h3>';
+    if (!leases || !leases.length) return h + '<div class="empty">no leases held</div>';
+    h += '<div class="tablewrap"><table class="leases">';
+    h += '<thead><tr><th>holder</th><th>kind</th><th>where</th><th>slot</th><th>mem</th><th>since</th><th>link</th></tr></thead><tbody>';
+    leases.forEach(function (l) {
+      h += '<tr><td>' + esc(l.holder) + '</td><td>' + esc(l.kind) + '</td><td>' + esc(l.where) + '</td>';
+      h += '<td>' + esc(l.slot) + '</td><td>' + esc(l.mem) + '</td><td>';
+      if (l.since) h += '<time class="js-local-dt" data-at="' + esc(l.since) + '">--</time>';
+      h += '</td><td>';
+      if (safeHref(l.link)) h += '<a href="' + esc(l.link) + '">' + esc(l.link) + '</a>';
+      else if (l.link) h += esc(l.link);
+      h += '</td></tr>';
+    });
+    return h + '</tbody></table></div>';
+  }
+
+  function waitingHTML(waits) {
+    var h = '<h3>Waiting</h3>';
+    if (!waits || !waits.length) return h + '<div class="empty">nobody waiting</div>';
+    h += '<ol class="waits">';
+    waits.forEach(function (w) {
+      h += '<li class="wait">';
+      if (w.id) h += '<span class="wait-id">' + esc(w.id) + '</span>';
+      h += '<span class="wait-reason">' + esc(w.reason) + '</span>';
+      if (w.behind) h += '<span class="wait-behind">behind ' + esc(w.behind) + '</span>';
+      h += '</li>';
+    });
+    return h + '</ol>';
+  }
+
+  function redraw(d) {
+    if (!d || typeof d !== "object") throw new Error("not a machines payload");
+    var nodes = d.nodes || [];
+    var grid = document.getElementById("m-grid");
+    if (grid) {
+      grid.innerHTML = nodes.length
+        ? '<div class="grid">' + nodes.map(cardHTML).join("") + '</div>'
+        : '<div class="none">no machines probed</div>';
+    }
+    var le = document.getElementById("m-leases");
+    if (le) le.innerHTML = leasesHTML(d.leases);
+    var we = document.getElementById("m-waiting");
+    if (we) we.innerHTML = waitingHTML(d.waiting);
+    var ct = document.getElementById("m-count");
+    if (ct) ct.textContent = nodes.length + " node" + (nodes.length === 1 ? "" : "s");
+    localizeTimes(document.getElementById("machines"));
+  }
+
+  function poll() {
+    fetch('/api/machines').then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(redraw).catch(function () {
+      // fetch or parse failed: keep the last drawn content, never blank.
+    });
+  }
+
+  localizeTimes(document.getElementById("machines"));
+  setInterval(poll, 3000);
+})();
+</script>
+</body>
+</html>
+{{ end }}
+
+{{/* The cube colour class. A named lease kind wins; any other holder (brain,
+     game, an unrecognised kind) is amber worker; an empty holder is the warm
+     cache when loopd holds it warm, otherwise idle. */}}
+{{ define "machines-cube-class" }}
+{{- if .Holder -}}
+{{- if eq .Kind "chat" }}cube--chat{{- else if eq .Kind "voice" }}cube--voice{{- else if eq .Kind "job" }}cube--job{{- else }}cube--worker{{ end -}}
+{{- else if eq .Warm "warm" -}}cube--warm{{- else -}}cube--idle{{- end -}}
+{{ end }}

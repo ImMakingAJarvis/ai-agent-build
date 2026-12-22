@@ -15,10 +15,16 @@
 #
 # A round is "running" while $CONF/current-job exists: agent-run writes it
 # before each round and removes it after. The deferred waiter polls that
-# file; when the armed round clears it restarts the service. If the file
-# comes back with a different job (a new round already owns the loop) it
-# aborts instead of killing that round. If the service goes inactive while
-# waiting, it restarts it at once.
+# file and restarts the service only at a gap: current-job empty for 10 s
+# (the loop's post-round bookkeeping window), so a running round is never
+# killed. If a new round takes the loop first, the waiter follows that
+# round and restarts at the next gap — the restart need does not expire
+# (2026-12-21: the old abort-on-new-round silently lost a broker-URL
+# restart; the queue never went idle and every round for 15 h ran without
+# RABBITMQ_URL, killing photo jobs at the broker connect). The per-round
+# WAIT_TIMEOUT is a hung-round guard only: it resets whenever the waiter
+# observes a different round. If the service goes inactive while waiting,
+# it restarts it at once.
 #
 # Inherited from agent-run's own rules: nothing restarts while
 # /var/lib/jarvis/agent-run.disabled exists or while the resume-pending
@@ -47,7 +53,14 @@ if [[ "${1:-}" == "--wait" ]]; then
   armed="${2:-?}"
   say "waiting for round $armed to end before restarting $UNIT"
   deadline=$(( $(date +%s) + WAIT_TIMEOUT ))
-  while (( $(date +%s) < deadline )); do
+  watched="$armed"
+  follow() {  # a different round owns the loop: wait for it too, never abort
+    say "a new round ($1) owns the loop; waiting for it to end as well"
+    watched="$1"
+    deadline=$(( $(date +%s) + WAIT_TIMEOUT ))
+    sleep "$WAIT_SECS"
+  }
+  while :; do
     if ! systemctl is-active --quiet "$UNIT"; then
       say "$UNIT went inactive; restarting it now"
       if sudo systemctl restart "$UNIT"; then
@@ -57,26 +70,26 @@ if [[ "${1:-}" == "--wait" ]]; then
       exit 1
     fi
     cur=$(job_now)
-    if [[ -n "$cur" && "$cur" != "$armed" ]]; then
-      say "a new round ($cur) owns the loop; aborting deferred restart"
-      exit 0
+    if [[ -n "$cur" && "$cur" != "$watched" ]]; then
+      follow "$cur"
+      continue
     fi
     if [[ -z "$cur" ]]; then
       sleep 10   # let the loop finish post-round bookkeeping
       cur=$(job_now)
-      if [[ -n "$cur" && "$cur" != "$armed" ]]; then
-        say "a new round ($cur) started while settling; aborting deferred restart"
-        exit 0
+      if [[ -n "$cur" ]]; then
+        follow "$cur"
+        continue
       fi
       break
     fi
+    if (( $(date +%s) >= deadline )); then
+      die "round $cur still running after $WAIT_TIMEOUTs; aborting deferred restart"
+    fi
     sleep "$WAIT_SECS"
   done
-  if (( $(date +%s) >= deadline )); then
-    die "round $armed still running after $WAIT_TIMEOUTs; aborting deferred restart"
-  fi
   rm -f "$CONF/current-job"   # bookkeeping may have been cut short
-  say "round $armed is over; restarting $UNIT"
+  say "round $watched is over; restarting $UNIT"
   sudo systemctl restart "$UNIT"
   sleep 2
   if systemctl is-active --quiet "$UNIT"; then

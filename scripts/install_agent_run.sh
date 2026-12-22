@@ -36,6 +36,13 @@ sudo cp "$REPO_ROOT/scripts/agent-run-restart" "$BIN_DIR/agent-run-restart.tmp"
 sudo mv -f "$BIN_DIR/agent-run-restart.tmp" "$BIN_DIR/agent-run-restart"
 sudo chmod 755 "$BIN_DIR/agent-run-restart"
 
+# The round prompt's MACHINE SNAPSHOT comes from this script; without an
+# installer it was put in place by hand once and drifted behind the repo.
+echo "==> Installing jarvis-stack-status atomically"
+sudo cp "$REPO_ROOT/scripts/jarvis-stack-status" "$BIN_DIR/jarvis-stack-status.tmp"
+sudo mv -f "$BIN_DIR/jarvis-stack-status.tmp" "$BIN_DIR/jarvis-stack-status"
+sudo chmod 755 "$BIN_DIR/jarvis-stack-status"
+
 echo "==> Building and installing jarvis-jobs atomically (the round runner: J5 per-job worktrees)"
 # sudo's secure_path usually lacks /usr/local/go/bin, and building as root
 # would use an empty module cache — resolve go explicitly and build as the
@@ -63,10 +70,20 @@ sudo cp systemd/agent-cloud.service "$SYSTEMD_DIR/agent-cloud.service"
 
 echo "==> Installing agent-run drop-ins (no restart)"
 sudo mkdir -p "$SYSTEMD_DIR/agent-run.service.d"
-sudo cp systemd/agent-run.service.d/output-tokens.conf \
-  "$SYSTEMD_DIR/agent-run.service.d/output-tokens.conf"
-sudo cp systemd/agent-run.service.d/effort.conf \
-  "$SYSTEMD_DIR/agent-run.service.d/effort.conf"
+# Broker URL for every binary a round spawns (jarvis-photo, jarvis-mq,
+# jarvis-jobs). Missing this = "RABBITMQ_URL is not set" on every broker
+# call from a round. specs/rabbitmq.md, "Failure modes".
+if [[ ! -f /home/agent/.config/jarvis/rabbitmq-host.env ]]; then
+  echo "WARNING: no rabbitmq-host.env — run scripts/jarvis-rabbit-env first."
+  echo "         agent-run will refuse to start until it exists (plain EnvironmentFile=)."
+fi
+# Every drop-in in the tree, not a named list: a drop-in added to the repo
+# and left out of an explicit cp here is installed nowhere, which is how
+# rabbitmq-env.conf (the broker URL for every round) lived on this box only
+# and never in git until 2026-12-21. Copy the directory's *.conf instead; a
+# drop-in the box has and the repo does not is left alone (cp only writes
+# what the tree has), so this never deletes anything.
+sudo cp systemd/agent-run.service.d/*.conf "$SYSTEMD_DIR/agent-run.service.d/"
 
 echo "==> Installing logrotate cap for agent.log (copytruncate; StandardOutput=append: never rotates)"
 sudo mkdir -p /etc/logrotate.d

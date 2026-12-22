@@ -9,6 +9,9 @@
 # What it watches (one pass every 60 s by default):
 #   brain        host 11434 (docker container jarvis-engine) -> compose start/restart engine
 #   igpu         host 11435 (docker container jarvis-engine-igpu) -> docker restart
+#                 when down; ESCALATE (no restart) when /health is 200 but the
+#                 container log shows a Vulkan device-lost crash in the last
+#                 $WD_IGPU_LOG_WINDOW — the wedge is invisible to an HTTP probe
 #   engine-ct    docker container jarvis-engine            -> compose start when stopped
 #                 or missing; ESCALATE (no auto-fix) when it is a network-less zombie
 #   rabbitmq     docker container jarvis-rabbitmq          -> docker start; persistent
@@ -57,6 +60,11 @@ BRAIN_RESTART_CMD="${WD_BRAIN_RESTART_CMD:-docker restart}"
 IGPU_URL="${WD_IGPU_URL:-http://127.0.0.1:11435}"
 IGPU_UNIT="${WD_IGPU_UNIT:-jarvis-engine-igpu}"   # docker container name (compose service: engine-igpu)
 IGPU_RESTART_CMD="${WD_IGPU_RESTART_CMD:-docker restart}"
+# How far back `docker logs` is read for the Vulkan device-lost signature.
+# A wedged iGPU is found by its crash line, not by /health (which stays 200
+# while the comp ring is resetting), so the window only has to cover the
+# passes since the last one — 10 min is generous and cheap.
+IGPU_LOG_WINDOW="${WD_IGPU_LOG_WINDOW:-10m}"
 ENGINE_CT="${WD_ENGINE_CT:-jarvis-engine}"
 RABBITMQ_CT="${WD_RABBITMQ_CT:-jarvis-rabbitmq}"
 WORKER_CT="${WD_WORKER_CT:-jarvis-worker}"
@@ -212,10 +220,36 @@ check_brain() {
   do_brain_restart "If rounds were dying on 'Connection refused', they should recover."
 }
 
+# igpu_crash_count — number of Vulkan device-lost aborts in the container's
+# recent logs. The iGPU helper's failure mode is a lost Vulkan device: the
+# kernel cancels the compute ring ("radv/amdgpu: The CS has been cancelled
+# because the context is lost"), the process aborts with vk::DeviceLostError,
+# and docker's restart policy brings it back. /health answers 200 the whole
+# time, so an HTTP probe cannot see it — the crash line in the container log
+# is the only signal. Counts the vk::DeviceLostError abort line, which appears
+# exactly once per crash (the radv/what() lines would triple-count). Returns 0
+# when the container is missing or the log cannot be read (a missing container
+# is check_engine_container's and docker's business, not a crash).
+igpu_crash_count() {
+  local n
+  n=$(timeout 10 docker logs --since "$IGPU_LOG_WINDOW" "$IGPU_UNIT" 2>&1 \
+        | grep -ac 'DeviceLostError' 2>/dev/null) || n=0
+  echo "${n:-0}"
+}
+
 check_igpu() {
-  local code
+  local code crashes
   code=$(http_probe "$IGPU_URL")
-  [[ "$code" != "000" ]] && return 0
+  if [[ "$code" != "000" ]]; then
+    # Up, but it may have been crashing and restarting underneath us.
+    crashes=$(igpu_crash_count)
+    if (( crashes == 0 )); then
+      return 0
+    fi
+    log "iGPU helper serving but $crashes Vulkan device-lost crash(es) in the last $IGPU_LOG_WINDOW"
+    escalate igpu "iGPU helper ($IGPU_UNIT) lost its Vulkan device $crashes time(s) in $IGPU_LOG_WINDOW (kernel wedged the compute ring; rounds die on 'vk::Queue::submit: ErrorDeviceLost'). It is serving again — the crashes are the thing to look at: docker logs --since $IGPU_LOG_WINDOW $IGPU_UNIT"
+    return 0
+  fi
   log "iGPU helper DOWN (no response on $IGPU_URL/health)"
   if restart_limit igpu; then
     $IGPU_RESTART_CMD "$IGPU_UNIT" && { log "restarted $IGPU_UNIT"; notify "iGPU helper ($IGPU_UNIT) was down — restarted it."; } \
@@ -470,7 +504,7 @@ cmd_status() {
   off=$(cat "$OFFSET_FILE" 2>/dev/null || echo "<unset>")
   echo "jarvis-watchdog status — $(date '+%Y-%m-%d %H:%M:%S %Z')"
   echo "  brain          $BRAIN_URL  -> $(http_probe "$BRAIN_URL")"
-  echo "  igpu           $IGPU_URL  -> $(http_probe "$IGPU_URL")"
+  echo "  igpu           $IGPU_URL  -> $(http_probe "$IGPU_URL")  (device-lost crashes in ${IGPU_LOG_WINDOW}: $(igpu_crash_count))"
   echo "  engine ct      $ENGINE_CT  -> $(docker_state "$ENGINE_CT")"
   echo "  rabbitmq       $RABBITMQ_CT -> $(docker_state "$RABBITMQ_CT")"
   echo "  worker         $WORKER_CT  -> $(docker_state "$WORKER_CT")"

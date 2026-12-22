@@ -54,15 +54,18 @@ func TestCmdFullAutoSetGetRoundtrip(t *testing.T) {
 	}
 }
 
-func TestCmdFullAutoCorruptValueIsOff(t *testing.T) {
+// A corrupt value is not an answer: it reads as "unknown", which agent-run
+// takes as keep running (an unreadable flag must never park the lane behind
+// the supervised Discord question).
+func TestCmdFullAutoCorruptValueIsUnknown(t *testing.T) {
 	mr := newFullAutoRedis(t)
 	mr.Set("nobrakes:full_auto", "banana")
 	var out bytes.Buffer
 	if err := cmdFullAuto(&out, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); got != "off\n" {
-		t.Fatalf("get with corrupt value = %q, want off", got)
+	if got := out.String(); got != "unknown\n" {
+		t.Fatalf("get with corrupt value = %q, want unknown", got)
 	}
 }
 
@@ -86,12 +89,13 @@ func TestCmdFullAutoRedisDisabled(t *testing.T) {
 func TestCmdFullAutoUnreachable(t *testing.T) {
 	t.Setenv("JARVIS_REDIS", "redis://127.0.0.1:1")
 	var out bytes.Buffer
-	// A get fails safe to off: the loop must never stall on a dead Redis.
+	// A get never fails the loop, and it does not claim "off": a dead Redis
+	// answers "unknown", which agent-run reads as keep running.
 	if err := cmdFullAuto(&out, nil); err != nil {
 		t.Fatalf("get with unreachable redis: %v", err)
 	}
-	if got := out.String(); got != "off\n" {
-		t.Fatalf("get with unreachable redis = %q, want off", got)
+	if got := out.String(); got != "unknown\n" {
+		t.Fatalf("get with unreachable redis = %q, want unknown", got)
 	}
 	// A set reports the failure to the operator.
 	out.Reset()

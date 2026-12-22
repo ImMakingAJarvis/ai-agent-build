@@ -208,6 +208,13 @@ type Ledger struct {
 	// `slots` minus `chat_slot`, card lw-4). Empty = no brain-slot pool:
 	// every brain-slot request is denied.
 	brainSlots []int
+	// voiceLink is the URL the voice window's lease carries as its link
+	// (plan machines-view: the holder says where it lives — for voice that
+	// is the call page, known to the operator via VOICE_CALL_LINK on
+	// resourced). Empty = no URL genuinely known: the lease's link stays
+	// absent (omitempty) and the Machines page falls back to its
+	// holder-prefix rule.
+	voiceLink string
 }
 
 // New builds an empty ledger over the given devices.
@@ -558,9 +565,27 @@ func (l *Ledger) RefreshBrainLease(measuredVRAMMB int64) (Lease, bool) {
 		Device: DeviceGPU,
 		VRAMMB: measuredVRAMMB,
 		Since:  time.Now().UTC(),
+		// The standing lease is the brain's own (plan:
+		// resourced-main-wiring): stamp kind so /state and consumers can
+		// tell it apart from worker leases without matching the holder.
+		Kind: BrainHolder,
 	}
 	l.active[lease.ID] = lease
 	return lease, true
+}
+
+// SetVoiceLink records the URL the voice window's lease carries as its
+// link (plan machines-view, card holder-voice): the voice call page. The
+// voice service is Python and posts no lease of its own — the window
+// controller creates the voice lease here — so the holder names where it
+// lives through the operator: resourced reads VOICE_CALL_LINK and calls
+// this once at wiring. Empty (the default) = no URL genuinely known: the
+// lease's link stays absent (omitempty) and the Machines page falls back
+// to its holder-prefix rule.
+func (l *Ledger) SetVoiceLink(url string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.voiceLink = url
 }
 
 // SetVoiceLease registers the voice window's GPU lease (ELR-138,
@@ -577,6 +602,11 @@ func (l *Ledger) RefreshBrainLease(measuredVRAMMB int64) (Lease, bool) {
 //
 // The owner parameter (multi-user Jarvis) records who initiated the voice
 // window; empty string defaults to "nathan".
+//
+// The lease is stamped kind=voice (plan machines-view: the Machines page
+// names every holder by the kind it reports — the voice window's GPU
+// lease is the voice holder's only row, created here rather than posted
+// by a client) and carries the link from SetVoiceLink when one is known.
 func (l *Ledger) SetVoiceLease(vramMB int64, owner string) (Lease, bool) {
 	if vramMB < 0 {
 		vramMB = 0
@@ -587,6 +617,8 @@ func (l *Ledger) SetVoiceLease(vramMB int64, owner string) (Lease, bool) {
 		if lease.Holder == VoiceHolder && lease.Device == DeviceGPU {
 			lease.VRAMMB = vramMB
 			lease.Owner = owner
+			lease.Kind = VoiceHolder
+			lease.Link = l.voiceLink
 			l.active[lease.ID] = lease
 			return lease, false
 		}
@@ -599,6 +631,8 @@ func (l *Ledger) SetVoiceLease(vramMB int64, owner string) (Lease, bool) {
 		Device:      DeviceGPU,
 		VRAMMB:      vramMB,
 		Preemptible: false, // a live call is not evicted by the scheduler; only the game's force path takes the 4090
+		Kind:        VoiceHolder,
+		Link:        l.voiceLink, // "" keeps the key absent (omitempty)
 		Since:       time.Now().UTC(),
 	}
 	l.active[lease.ID] = lease

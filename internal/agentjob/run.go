@@ -66,6 +66,9 @@ type Runner struct {
 	// PRLookup finds a PR URL for a branch when the output has none. The
 	// default asks gh. Return "" if there is none.
 	PRLookup func(branch string) string
+	// CheckRunner runs one acceptance command for the finish gate
+	// (acceptance.go); nil runs it with bash in the worktree.
+	CheckRunner CheckRunner
 	// OnEnd, if set, is called once a round has settled a job in a
 	// terminal status (done or failed) with the tail of the round's
 	// output. The error queue hangs here (internal/errq: a failed job
@@ -663,7 +666,7 @@ func (r *Runner) continuationBlock(j Job) string {
 // requests. The ~2 min figure is measured, not guessed (2026-11-12
 // Phase 4 gate run: window open → brain back, image included —
 // docs/archive/e2e-event-flow-gate-2026-11-12.md).
-const capsCostModel = "Cost model: submitting a capability that is \"needs brain out\" costs ~2 min of swap (the window bracket, shared); batch requests — if you will need several such capabilities, submit them all before yielding (one window, one wake). Capabilities that \"run alongside you\" cost no window; prefer a cpu/igpu placement when it is good enough."
+const capsCostModel = "Cost model: submitting a capability that is \"needs brain out\" costs ~2 min of swap (the window bracket, shared); batch requests — if you will need several such capabilities, submit them all before yielding (one window, one wake). A cpu or igpu placement costs no window and starts now. A gpu placement marked \"co-schedules in free VRAM\" costs no window either, but it only starts when the brain has left its footprint (the GB in the line) free — with the brain resident (~23 of 24 GB) it waits in the lease queue for a grant, possibly for hours, so prefer the capability's cpu/igpu placement when that is good enough."
 
 // askOwnerNote tells a round how to get an answer it cannot do without.
 const askOwnerNote = "\n\nIf you cannot go on without the owner's answer, run `jarvis-jobs ask $JARVIS_JOB_ID \"<one clear question>\" --done \"<what you finished>\"` and end the round: the job waits, the owner is told, and the next round gets the answer. Do not use jarvis-discord ask or a task comment for that.\n"
@@ -711,6 +714,7 @@ func (r *Runner) Prompt(j Job, driver, note string) string {
 		b.WriteString(fixNowResumeBlock(fc))
 	}
 	b.WriteString(j.Instructions)
+	b.WriteString(r.acceptancePromptBlock(j))
 	if r.Store != nil {
 		b.WriteString(r.Store.answersBlock(j.ID))
 	}
@@ -1584,6 +1588,28 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 			photoFailed = true
 		}
 	}
+	// The finish gate: a round that ended done must pass the runnable
+	// part of its acceptance check (acceptance.go). A failure requeues the
+	// job with the report, or fails it after MaxGateFails.
+	var gateErr, gateRequeued error
+	if j.Status == Done && len(j.Acceptance) > 0 {
+		g := RunAcceptance(context.Background(), treeDir, j.Acceptance, r.CheckRunner)
+		r.Store.WriteFile(id, AcceptanceFile, []byte(g.Report))
+		switch {
+		case g.Passed:
+			j.GateFails = 0
+		case j.GateFails+1 >= MaxGateFails:
+			j.GateFails++
+			j.Status = Failed
+			j.Error = fmt.Sprintf("acceptance check failed %d times (last: %s); see %s", j.GateFails, g.Failed, AcceptanceFile)
+			gateErr = errors.New(j.Error)
+		default:
+			j.GateFails++
+			j.Status, j.Error, j.FinishedAt = Ready, "", ""
+			j.Summary = fmt.Sprintf("acceptance check failed (%s); requeued (%d of %d) — ", g.Failed, j.GateFails, MaxGateFails) + j.Summary
+			gateRequeued = fmt.Errorf("acceptance check failed (%s); requeued", g.Failed)
+		}
+	}
 	if err := r.Store.SetStatus(id, j.State); err != nil {
 		return j, err
 	}
@@ -1609,11 +1635,15 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 		}
 		rec.PRURL, rec.Summary = pr, j.Summary
 		rec.Kwh, rec.PowerCost = j.Kwh, j.PowerCost
-		if runErr != nil || photoFailed || j.Status == Failed {
+		if runErr != nil || photoFailed || gateErr != nil || gateRequeued != nil || j.Status == Failed {
 			failErr := runErr
 			switch {
 			case photoFailed:
 				failErr = errors.New(j.Error)
+			case gateErr != nil:
+				failErr = gateErr
+			case gateRequeued != nil:
+				failErr = gateRequeued
 			case restarted:
 				failErr = errors.New("restarted by owner")
 			case cur.Status == Parked:
@@ -1634,6 +1664,9 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	// (the agent-run loop would otherwise notify a done that never happened).
 	if photoFailed {
 		return j, errors.New(j.Error)
+	}
+	if gateErr != nil {
+		return j, gateErr
 	}
 	return j, runErr
 }

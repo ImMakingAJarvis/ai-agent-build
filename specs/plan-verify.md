@@ -12,6 +12,8 @@ assumes: [planner.default, executor.local, brain.model]
 depends_on:
   - to: engine
     why: "the planner model runs on the live brain engine (registry endpoint, port 11434); the run is real model output"
+  - to: postgres
+    why: "job store (dual/db mode)"
 ---
 
 ## Purpose

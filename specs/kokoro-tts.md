@@ -9,6 +9,7 @@ compose: [kokoro-tts]
 units: []
 binaries: []
 ports: ["10210 (all interfaces)"]
+health: tcp://kokoro-tts:10210
 docs: [docs/services.md]
 depends_on: []
 ---
@@ -18,6 +19,11 @@ depends_on: []
 A more natural local voice for Home Assistant than its Piper add-on. It
 runs on the CPU and reserves no GPU, so it needs no resourced lease and
 never swaps the brain out.
+
+It is the voice the HA Voice satellite actually speaks with: the Assist
+pipeline's engine is `tts.kokoro` since 2026-12-20 (verified by a
+controlled broadcast moving `tts.kokoro`'s state and by the owner hearing
+it — "It sounded great", 2026-12-21). Piper is out of the loop.
 
 ## Interfaces
 
@@ -45,9 +51,22 @@ The image is about 2.4 GB compressed.
 
     docker logs jarvis-kokoro-tts
 
+The System map probes `tcp://kokoro-tts:10210` from the dashboard container
+(a bare TCP connect counts as up) — the kokoro node's dot on /map goes green
+there. In Home Assistant the voice shows up as the `tts.kokoro` entity.
+
 Then speak a test sentence from Home Assistant's voice assistant settings.
 
 ## Failure modes
 
 - Home Assistant cannot connect: the container is down, or :10210 is blocked.
 - Slow replies: measured 2026-12-15 on the box CPU (4 cores), first sound 1.2 s for a short sentence, 2.4 s for a three-sentence reply (8.8 s of audio in 6.5 s).
+- Speech comes out measurably fast on enumerations, and the owner has
+  accepted it as natural — do not "fix" it without asking him. Measured
+  2026-12-20 (`notes/samples/tts-2026-12-20/`): "One, two, three, four,
+  five." = 1.67 s here vs 4.42 s for google_translate (2.65x), while a
+  flowing sentence was only 1.35x (3.68 s vs 4.94 s). All five words were
+  present and complete — a tempo preference, not truncation.
+- There is no tempo knob: the compose service passes no CLI args and no
+  environment, and the image exposes none, so slowing it means a different
+  image or voice, not a config edit.

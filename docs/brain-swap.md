@@ -10,7 +10,7 @@ modes.
 
 ## Why this exists
 
-The 4090 has 24.0 GB. The Strata brain holds ~22.6 GB of it (~1.4 GB free). The art service
+The 4090 has 24.0 GB. The Strata brain holds ~23.1 GB of it (~0.9 GB free, 2026-12-21 with `VISION=gpu`; the text-only brain was ~22.6 GB / ~1.4 GB free). The art service
 (Z-Image-Turbo, `127.0.0.1:8120`) and the t2i bench
 (`127.0.0.1:8121`) refuse to generate until **12 GB is free**
 (`min_free_mb: 12000`, `vram_wait_s: 90` on `/health`). So photo work can
@@ -72,7 +72,10 @@ decides when a swap window is needed and opens it for the whole ready
 batch (`jarvis-jobs photo-ready` lists it), and closes it — brain back —
 as soon as the batch drains. The agent-run photo bracket that did this
 before EVB-27 was removed. Photo jobs get the tag from image-queue
-ingestion, or by hand: `jarvis-jobs add ... -tags photo`. The brain's
+ingestion, or by hand: `jarvis-jobs add ... -tags photo` (the jobs MCP's
+`job_add` carries no `tags`/`prompt` field yet — see docs/jobs-mcp.md and
+Nathan's rule that jobs are queued through the MCP, not by putting files in
+the jobs directory). The brain's
 part is now only:
 
 1. If the round leaves a job parked on a result that arrives in the
@@ -86,7 +89,10 @@ part is now only:
    lines; do NOT re-plan — the point is to resume, not restart thinking).
 3. Make sure the photo work is queued (image-queue ingestion, or
    `jarvis-jobs add` with `-tags photo -prompt "..."` — the prompt is
-   stored in the job's prompt sidecar that the executor reads).
+   stored in the job's prompt sidecar that the executor reads). Queueing
+   is the MCP's job in general (`job_add`, docs/jobs-mcp.md); the photo
+   tag and prompt are the fields it does not carry yet, so this one stays
+   on the CLI. Never create the job's directory by hand.
 4. End the round. The window controller opens the window on its next tick (30s).
 
 Then the window controller carries it (no brain required):
@@ -222,9 +228,19 @@ are parked across the window, so the bracket carries them:
   fails → autopause → the deadline re-arms the brain. Same recovery.
 - **A local job is queued mid-window**: `jarvis-jobs next` skips it
   (brain down); it runs after the window. Nothing to do.
-- **The window expires before the photos finish**: the watchdog re-arms
-  the brain; the window controller's next tick opens a fresh window
-  automatically (`out` runs again). Manual bracket: art+bench are still
+- **The window outlives the maintain deadline** (a manual `--maintain`
+  shorter than the batch, or `jarvis-swap in` keeps failing past the
+  default 4h): the watchdog re-arms the brain **on top of the still
+  loaded photo services** — the brain load fights art for VRAM and the
+  running photo jobs likely fail. That is the designed failsafe (the
+  brain can never be stranded off) and it self-heals: the controller
+  never re-opens an already-open window; it closes on max-window /
+  drained / max-brain-wait, and `in` unloads the photo services and
+  starts the brain cleanly. Leftover photo jobs wait for a later
+  window. The automatic path cannot reach this: the controller closes
+  at MAX_WINDOW (2h) before the default maintain (4h) expires. When
+  opening a window by hand, do not set `--maintain` shorter than the
+  work you expect it to carry. Manual bracket: art+bench are still
   loaded but gated (below 12 GB free), the flipped jobs are still igpu
   at priority 1000 — run a fresh window, or
   `jarvis-jobs requeue -driver local <id>` the remaining ones (the
@@ -232,6 +248,17 @@ are parked across the window, so the bracket carries them:
 - **The brain is down with NO maintenance window**: that is the
   2026-11-04 failure mode, not a swap. `jarvis-swap out` refuses to
   touch it and leaves it to the watchdog.
+- **"The journal has no entry for that restart" usually means the
+  journal is in local time, not that the stop bypassed the window.**
+  `swap.log` stamps `date '+%F %T'` — host-local (PST), no offset — while
+  docker, the job store and `resourced.log` (RFC3339 `-08:00`) are UTC.
+  Searching `swap.log` for `17:30–19:30Z` around a `18:35:00Z` container
+  start returns nothing and looks like an unattributed stop; the same
+  restart is at `10:34:57` in the log and is attributed to a closed
+  `image.generate` window (2026-12-21). Read `resourced.log` for the
+  actor, or add the offset, before calling anything a bypass. The machine
+  panel labels the parsed stamp "(host-local time, not UTC)" for this
+  reason; writer-side fix is proposal imp-20261212-7aa5cb.
 
 ## Invariants
 

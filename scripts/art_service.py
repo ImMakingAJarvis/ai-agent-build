@@ -518,6 +518,7 @@ async function refresh() {
       const m = document.createElement('div'); m.className = 'm';
       m.textContent = [
         fmtWhen(it.modified),
+        it.model ? it.model : null,
         it.seed != null ? 'seed ' + it.seed : null,
         it.seconds != null ? it.seconds + 's' : null,
       ].filter(Boolean).join(' \\u00b7 ');

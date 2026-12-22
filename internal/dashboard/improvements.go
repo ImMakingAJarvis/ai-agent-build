@@ -37,6 +37,15 @@ type proposalRow struct {
 	// Stale marks an undecided proposal past staleAge: the pile has not
 	// moved and the page should say so.
 	Stale bool
+	// CreatedTS and DecidedTS are the two timestamps in RFC3339, the form
+	// the .ts script hook feeds to new Date(). They exist because the
+	// embedded Proposal's own fields would reach the template through
+	// Go's Time.String() ("2026-12-14 11:09:34.273526037 +0000 UTC"),
+	// which is not a portable date string — ECMA-262 guarantees Date.parse
+	// only ISO-8601, and stricter engines answer Invalid Date for the
+	// rest, so the card showed a broken time on some phones.
+	CreatedTS string
+	DecidedTS string
 }
 
 // staleAge is the wait after which an undecided proposal is flagged. The
@@ -61,6 +70,18 @@ type improvementsPage struct {
 	Pending        int
 	OldestAge      string
 	LastDecisionTS string
+
+	// StaleCount is how many undecided proposals are past staleAge — the
+	// banner names the number so the pile's age is visible without
+	// scanning rows. StaleFilter records ?stale=1, which narrows the list
+	// to the stale ones (imp-20261212-50f30f sat nine days reading urgent
+	// after its premises stopped being true; the count and the view are
+	// what tell the owner to re-check before deciding). StaleAfter is the
+	// threshold as the page words it ("48h"), rendered from the constant
+	// so the copy cannot drift from the code.
+	StaleCount  int
+	StaleFilter bool
+	StaleAfter  string
 }
 
 // ageString renders a wait the way the page shows it: minutes under an
@@ -94,6 +115,11 @@ func (is *improvementsState) handleImprovementsPage(s *Server) http.HandlerFunc 
 			http.Error(w, "unknown status filter "+status, http.StatusBadRequest)
 			return
 		}
+		// ?stale=1 (or true) narrows the list to the stale undecided
+		// proposals; any other value is ignored, not an error — it is a
+		// view toggle, not a filter the links depend on.
+		staleQ := strings.TrimSpace(r.URL.Query().Get("stale"))
+		staleFilter := staleQ == "1" || strings.EqualFold(staleQ, "true")
 		all, err := is.store.List("")
 		if err != nil {
 			http.Error(w, "proposal store: "+err.Error(), http.StatusInternalServerError)
@@ -102,10 +128,16 @@ func (is *improvementsState) handleImprovementsPage(s *Server) http.HandlerFunc 
 		counts := map[string]int{}
 		now := time.Now()
 		var oldest, lastDecision time.Time
+		staleCount := 0
 		for _, p := range all {
 			counts[p.Status]++
-			if p.Status == improve.StatusProposed && (oldest.IsZero() || p.CreatedAt.Before(oldest)) {
-				oldest = p.CreatedAt
+			if p.Status == improve.StatusProposed {
+				if oldest.IsZero() || p.CreatedAt.Before(oldest) {
+					oldest = p.CreatedAt
+				}
+				if now.Sub(p.CreatedAt) >= staleAge {
+					staleCount++
+				}
 			}
 			if p.DecidedAt != nil && p.DecidedAt.After(lastDecision) {
 				lastDecision = *p.DecidedAt
@@ -119,18 +151,30 @@ func (is *improvementsState) handleImprovementsPage(s *Server) http.HandlerFunc 
 		rows := make([]proposalRow, 0, len(ps))
 		for _, p := range ps {
 			waited := now.Sub(p.CreatedAt)
-			rows = append(rows, proposalRow{
-				Proposal: p,
-				Age:      ageString(waited),
-				Stale:    p.Status == improve.StatusProposed && waited >= staleAge,
-			})
+			stale := p.Status == improve.StatusProposed && waited >= staleAge
+			if staleFilter && !stale {
+				continue
+			}
+			row := proposalRow{
+				Proposal:  p,
+				Age:       ageString(waited),
+				Stale:     stale,
+				CreatedTS: p.CreatedAt.UTC().Format(time.RFC3339),
+			}
+			if p.DecidedAt != nil {
+				row.DecidedTS = p.DecidedAt.UTC().Format(time.RFC3339)
+			}
+			rows = append(rows, row)
 		}
 		page := improvementsPage{
-			Status:    status,
-			Filters:   []string{improve.StatusProposed, improve.StatusApproved, improve.StatusScheduled, improve.StatusRejected},
-			Counts:    counts,
-			Proposals: rows,
-			Pending:   counts[improve.StatusProposed],
+			Status:      status,
+			Filters:     []string{improve.StatusProposed, improve.StatusApproved, improve.StatusScheduled, improve.StatusRejected},
+			Counts:      counts,
+			Proposals:   rows,
+			Pending:     counts[improve.StatusProposed],
+			StaleCount:  staleCount,
+			StaleFilter: staleFilter,
+			StaleAfter:  fmt.Sprintf("%dh", int(staleAge.Hours())),
 		}
 		if !oldest.IsZero() {
 			page.OldestAge = ageString(now.Sub(oldest))

@@ -151,3 +151,26 @@ func TestTailLinesKeepsLastLinesWithinBounds(t *testing.T) {
 		t.Errorf("empty input produced a tail")
 	}
 }
+// TestFailedCauseBreakdown: 117 failures read as a handful of causes.
+// The biggest group leads, a cause seen once sits below it, and causes
+// past the cap are counted on one line instead of dropped silently.
+// TestFailedPageRecentTally: the first question about a hundred failures
+// is whether the loop is still failing, so the page answers it with the
+// last 24 h and 7 days.
+func TestFailedPageRecentTally(t *testing.T) {
+	s, _ := newImprovementsServer(t)
+	now := time.Now()
+	seedFailed(t, s, "r-now", agentjob.Failed, "exit status 1", now.Add(-2*time.Hour).Format(time.RFC3339), "")
+	seedFailed(t, s, "r-week", agentjob.Failed, "exit status 1", now.Add(-3*24*time.Hour).Format(time.RFC3339), "")
+	seedFailed(t, s, "r-old", agentjob.Failed, "exit status 1", now.Add(-90*24*time.Hour).Format(time.RFC3339), "")
+	seedFailed(t, s, "r-never", agentjob.Failed, "exit status 1", "", "")
+
+	page := s.failedPage(httptest.NewRequest("GET", "/failed", nil))
+	if page.Recent24 != 1 || page.Recent7 != 2 {
+		t.Fatalf("recent = %d/24h %d/7d, want 1/2", page.Recent24, page.Recent7)
+	}
+	if body := failedPageBody(t, s); !strings.Contains(body, "1</strong> failed in the last 24 h") {
+		t.Errorf("page does not state the 24 h count")
+	}
+}
+

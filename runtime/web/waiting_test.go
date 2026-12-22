@@ -53,8 +53,8 @@ var sampleWaiting = Waiting{
 				Snapshot: &Snapshot{File: "state/voice-stream-3.snap", Tokens: 18010, Bytes: 70211, Tier: "cold"}},
 		}},
 		{Reason: "approval", Tasks: []WaitTask{
-			{ID: "kafka-migrate-2", Title: "Kafka migrate", WaitingSince: "2026-11-28T22:20:00Z", Seconds: 12000,
-				Snapshot: &Snapshot{File: "state/kafka-migrate-2.snap", Tokens: 52331, Bytes: 201908, Tier: "archived"}},
+			{ID: "misc-migrate-2", Title: "Migration job", WaitingSince: "2026-11-28T22:20:00Z", Seconds: 12000,
+				Snapshot: &Snapshot{File: "state/misc-migrate-2.snap", Tokens: 52331, Bytes: 201908, Tier: "archived"}},
 		}},
 		{Reason: "model", Tasks: []WaitTask{
 			{ID: "think-gate-1", Title: "Think gate", WaitingSince: "2026-11-29T01:48:00Z", Seconds: 42},
@@ -101,7 +101,7 @@ func TestWaitingRendersFiveGroupsInOrder(t *testing.T) {
 	for _, want := range []string{
 		"Waiting on an operation (2)", "Waiting on an approval (1)",
 		"Waiting on a model (1)", "Waiting on a child (0)", "Waiting on the user (1)",
-		"elr-m4-5b-photo-batch", "kafka-migrate-2", "think-gate-1", "discord-ask-77",
+		"elr-m4-5b-photo-batch", "misc-migrate-2", "think-gate-1", "discord-ask-77",
 		"Photo batch", "Ask Nathan",
 	} {
 		if !strings.Contains(body, want) {

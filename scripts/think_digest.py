@@ -14,10 +14,15 @@ limit: titles are clipped to MAX_TITLE and, if the message still exceeds
 MSG_BUDGET, note lines are dropped from the end. `--dry-run` prints the
 message instead of DMing it (the marker is not moved).
 
+Weekly audit reports (notes/audits/audit-*.md) written in the same window are
+appended after the note links, unnumbered — the report is a deliverable, not a
+vote option, and before this the only channel it had was the audit round's own
+end-of-round notify, which gets lost.
+
 The marker is ~/.local/state/jarvis/think-digest.last (epoch seconds); a
 missing marker means "since 24 h ago". Env: JARVIS_REPO_DIR (where
-notes/ideas/ lives), JARVIS_DATA_DIR (job store), THINK_DIGEST_STATE
-(marker path, for tests).
+notes/ideas/ and notes/audits/ live), JARVIS_DATA_DIR (job store),
+THINK_DIGEST_STATE (marker path, for tests).
 """
 
 import glob
@@ -29,6 +34,12 @@ import time
 
 REPO = os.environ.get("JARVIS_REPO_DIR", "/home/agent/ai-agent-build")
 IDEAS = os.path.join(REPO, "notes", "ideas")
+# The weekly audit's report. It is a deliverable like a think note but it
+# lives under its own directory, so nothing picked it up: /notes lists it and
+# the audit's own end-of-round Discord notify is the only channel it ever had.
+# The digest is the one message Nathan reliably reads, so a new report is
+# announced here too.
+AUDITS = os.path.join(REPO, "notes", "audits")
 DATA_DIR = os.environ.get("JARVIS_DATA_DIR",
                           os.path.expanduser("~/.local/share/jarvis"))
 MARKER = os.environ.get("THINK_DIGEST_STATE",
@@ -53,6 +64,24 @@ def notes_since(marker):
     if not os.path.isdir(IDEAS):
         return out
     for f in sorted(glob.glob(os.path.join(IDEAS, "*.md"))):
+        try:
+            if os.path.getmtime(f) > marker:
+                out.append(f)
+        except OSError:
+            continue
+    return out
+
+
+def audits_since(marker):
+    """Weekly audit reports written since marker (newest last).
+
+    Separate from notes_since because the reports live in notes/audits/ and
+    are linked from a different path on the dashboard.
+    """
+    out = []
+    if not os.path.isdir(AUDITS):
+        return out
+    for f in sorted(glob.glob(os.path.join(AUDITS, "audit-*.md"))):
         try:
             if os.path.getmtime(f) > marker:
                 out.append(f)
@@ -107,12 +136,15 @@ def clip_title(title, limit=MAX_TITLE):
     return cut.rstrip(" —-,;:") + "…"
 
 
-def build_message(notes, done, failed):
-    """Render the digest DM: head, numbered note links, overflow, ask.
+def build_message(notes, done, failed, audits=()):
+    """Render the digest DM: head, numbered note links, audit, overflow, ask.
 
-    `notes` are paths (already filtered to the window, sorted). Never
-    returns a message over MSG_BUDGET: if the rendered text is still too
-    long, note lines are dropped from the end (counted as hidden).
+    `notes` are think-note paths (already filtered to the window, sorted);
+    `audits` are weekly audit report paths, rendered after the note links so
+    the audit never displaces a numbered vote option. Never returns a message
+    over MSG_BUDGET: if the rendered text is still too long, note lines are
+    dropped from the end (counted as hidden) — the audit line is kept, since
+    it is the only route the weekly report has to the owner.
     """
     head = f"Overnight thinking: {done} think job" + ("s" if done != 1 else "") + " done"
     if failed:
@@ -131,10 +163,27 @@ def build_message(notes, done, failed):
             msg += "\n" + "\n".join(lines)
         if hidden > 0:
             msg += f"\n…and {hidden} more in the notes: {DASHBOARD}/notes"
+        msg += audit_block(audits)
         msg += "\n" + ask
         if len(msg) <= MSG_BUDGET or not lines:
             return msg
         lines.pop()
+
+
+def audit_block(audits):
+    """The weekly-audit line(s), or "" when there are none this window.
+
+    Kept out of the numbered list on purpose: the ask invites a reply with a
+    number, and an audit report is not a vote option.
+    """
+    if not audits:
+        return ""
+    out = []
+    for f in audits:
+        title = first_heading(f) or os.path.basename(f)[:-3]
+        out.append(f"\nWeekly audit: [{clip_title(title)}]"
+                   f"({DASHBOARD}/notes/audits/{os.path.basename(f)})")
+    return "".join(out)
 
 
 def main():
@@ -142,12 +191,13 @@ def main():
     now = time.time()
     marker = read_marker(now)
     notes = notes_since(marker)
+    audits = audits_since(marker)
     done, failed = think_results_since(marker)
-    if not notes and not done and not failed:
+    if not notes and not audits and not done and not failed:
         print("think-digest: nothing new; no message", flush=True)
         return 0
 
-    msg = build_message(notes, done, failed)
+    msg = build_message(notes, done, failed, audits)
     if dry:
         print(msg, flush=True)
         return 0
@@ -161,7 +211,8 @@ def main():
     os.makedirs(os.path.dirname(MARKER), exist_ok=True)
     with open(MARKER, "w") as f:
         f.write(str(now))
-    print(f"think-digest: sent ({len(notes)} notes, {done} done, {failed} failed)",
+    print(f"think-digest: sent ({len(notes)} notes, {len(audits)} audits, "
+          f"{done} done, {failed} failed)",
           flush=True)
     return 0
 

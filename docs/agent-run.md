@@ -82,7 +82,9 @@ human view. What this loop still does:
   `jarvis-photo` executor, no model round, not even the iGPU helper).
 - **`jarvis-jobs photo-ready`** lists the batch (ready + tagged, in run
   order; empty output = drained). The tag is set by image-queue
-  ingestion or `jarvis-jobs add -tags photo`.
+  ingestion or `jarvis-jobs add -tags photo` — the CLI, because the jobs
+  MCP's `job_add` carries no `tags` field yet; every other job is queued
+  and changed through it (`job_add`, `job_requeue`, …, docs/jobs-mcp.md).
 - **`jarvis-swap out` / `in`** do the heavy lifting: `out` opens the
   watchdog maintenance window first (the brain re-arms at the
   deadline), stops the brain container, brings art+bench up, and flips
@@ -132,7 +134,10 @@ The job log page's **Stop work** button (or `jarvis-jobs stop <id>`) writes
 round and parks the job. A parked job is out of the active queue — `Next()`
 never returns it — so the loop skips to the next work: in full auto the
 next ready job starts immediately, in supervised mode the next checkpoint
-asks about it. Re-queue a parked job with `jarvis-jobs requeue <id>`.
+asks about it. Re-queue a parked job with the `job_release` / `job_requeue`
+MCP tool (Nathan's rule: jobs are changed through the jobs MCP, not by
+touching the store — docs/jobs-mcp.md); `jarvis-jobs requeue <id>` is the
+box-local equivalent the runner and Nathan on the shell use.
 
 - Like `!restart`, the signal file is consumed by the watcher and a stale
   one is cleared before each round, so a stop sent between rounds cannot
@@ -253,4 +258,8 @@ plan runner-transcript-ref):
 - **Pruning.** `scripts/jarvis-transcript-prune` deletes `.jsonl` and
   `.jsonl.zst` files older than `TRANSCRIPT_KEEP_DAYS` (default **30**) from
   the directory (override with `JARVIS_TRANSCRIPT_DIR`), on the 03:30 nightly
-  timer `jarvis-transcript-prune.timer` (`Persistent=true`).
+  timer `jarvis-transcript-prune.timer` (`Persistent=true`). Install with
+  `scripts/install_transcript_prune.sh` (same pattern as
+  `install_worktree_prune.sh`; PR #629 shipped the script and units but no
+  installer, so the timer sat uninstalled until 2026-12-15). The script takes
+  `--dry-run` to log what it would delete without deleting.

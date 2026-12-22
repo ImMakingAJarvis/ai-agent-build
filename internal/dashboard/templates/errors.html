@@ -32,6 +32,22 @@
   .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .banner { background: var(--card); border: 1px solid var(--yellow); border-radius: 8px; padding: 12px 14px; margin: 12px 0; font-size: 0.88rem; }
   .banner b { color: var(--yellow); }
+  /* The fix job's summary is the tail of a round's output (up to 600 chars
+     of markdown prose, agentjob.Summary). Rendered inline it turned every
+     row into a ~1.4 KB run-on paragraph — the table stopped being
+     scannable at all. It now sits behind a collapsed <details>, with its
+     newlines preserved when opened (improve job errors-page-verify,
+     2026-12-20). */
+  .errcell { max-width: 460px; }
+  .fixnotes { margin-top: 3px; }
+  .fixnotes > summary { cursor: pointer; color: var(--muted); font-size: 0.75rem; list-style: none; }
+  .fixnotes > summary::-webkit-details-marker { display: none; }
+  .fixnotes > summary::before { content: "▸ "; }
+  .fixnotes[open] > summary::before { content: "▾ "; }
+  .fixnotes > summary:hover { color: var(--fg); }
+  .sum { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); font-size: 0.78rem;
+         border-left: 2px solid var(--border); padding: 2px 0 2px 8px; margin-top: 4px;
+         max-height: 18em; overflow-y: auto; }
 </style>
 </head>
 <body>
@@ -57,7 +73,7 @@
     <tr><th>Error</th><th>Fingerprint</th><th>Source job</th><th>First seen</th><th>Count</th><th>Fix job</th><th>Waiting</th><th>Deadline</th></tr>
     {{range .Open}}
     <tr>
-      <td>{{.FixTitle}}{{if .IsQuota}}<br><span class="pill quota">quota</span>{{end}}</td>
+      <td class="errcell">{{.FixTitle}}{{if .IsQuota}} <span class="pill quota">quota</span>{{end}}{{template "fixnotes" .}}</td>
       <td><code>{{printf "%.10s" .Fingerprint}}</code></td>
       <td><a href="/jobs/{{.SourceJob}}">{{.SourceJob}}</a></td>
       <td><time data-at="{{.FirstSeen.Format "2006-01-02T15:04:05Z07:00"}}">{{.FirstSeen.Format "2006-01-02 15:04"}} UTC</time></td>
@@ -78,7 +94,7 @@
     <tr><th>Error</th><th>Fingerprint</th><th>Source job</th><th>First seen</th><th>Count</th><th>Fix job</th><th>Outcome</th><th>Resolved</th></tr>
     {{range .Resolved}}
     <tr>
-      <td>{{.FixTitle}}{{if .FixSummary}}<br><span class="sub">{{.FixSummary}}</span>{{end}}{{if .IsQuota}} <span class="pill quota">quota</span>{{end}}</td>
+      <td class="errcell">{{.FixTitle}}{{if .IsQuota}} <span class="pill quota">quota</span>{{end}}{{template "fixnotes" .}}</td>
       <td><code>{{printf "%.10s" .Fingerprint}}</code></td>
       <td><a href="/jobs/{{.SourceJob}}">{{.SourceJob}}</a></td>
       <td><time data-at="{{.FirstSeen.Format "2006-01-02T15:04:05Z07:00"}}">{{.FirstSeen.Format "2006-01-02 15:04"}} UTC</time></td>
@@ -101,4 +117,11 @@
 </script>
 </body>
 </html>
+{{ end }}
+
+{{/* The fix job's summary, collapsed. Shared by both tables. */}}
+{{ define "fixnotes" }}
+{{if .FixSummary}}
+<details class="fixnotes"><summary>fix notes</summary><div class="sum">{{.FixSummary}}</div></details>
+{{end}}
 {{ end }}

@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
@@ -113,13 +117,30 @@ func TestParseSwapLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The last swap *event* is the IN; the OUT-complete/IN-complete lines are
-	// not events and must be skipped.
-	want := "2026-11-07 18:04 IN: photo window drained (queue watcher)"
+	// not events and must be skipped. The stamp carries no offset (that is how
+	// scripts/jarvis-swap writes it), so it is labelled host-local.
+	want := "2026-11-07 18:04 IN: photo window drained (queue watcher) (host-local time, not UTC)"
 	if got := parseSwapLog(path); got != want {
 		t.Errorf("parseSwapLog = %q, want %q", got, want)
 	}
 	if got := parseSwapLog(filepath.Join(dir, "missing.log")); got != "" {
 		t.Errorf("parseSwapLog(missing) = %q, want empty", got)
+	}
+}
+
+// A writer that stamps its own zone (imp-20261212-7aa5cb) needs no
+// host-local label: the stamp already says when it means.
+func TestParseSwapLogZonedStampNotLabelled(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "swap.log")
+	log := `2026-12-21T10:34:57-08:00 [jarvis-swap] === swap IN (reason=drained (all capability queues empty)) ===
+`
+	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := "2026-12-21T10:34 IN: drained (all capability queues empty)"
+	if got := parseSwapLog(path); got != want {
+		t.Errorf("parseSwapLog = %q, want %q (no host-local label on a zoned stamp)", got, want)
 	}
 }
 
@@ -747,5 +768,173 @@ func TestMachineSectionRendersVoiceCard(t *testing.T) {
 	}
 	if n := strings.Count(out, "loaded model"); n != 1 {
 		t.Errorf("\"loaded model\" appears %d times, want 1 (only the up card)", n)
+	}
+}
+
+// The named probes are the reuse surface for the Machines view; they take the
+// client and deadline from the caller instead of the Server, so test them
+// directly as well as through the panel's thin wrappers.
+func TestNamedProbes(t *testing.T) {
+	res := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/state":
+			w.Write([]byte(`{"leases":[{"holder":"brain","device":"gpu","vram_mb":17600}],
+				"window":{"open":false,"reason":"idle"}}`))
+		case "/slots":
+			w.Write([]byte(`[{"id":0,"is_processing":true,"n_ctx":262144,"n_prompt_tokens":31200},
+				{"id":1,"is_processing":false,"n_ctx":0,"n_prompt_tokens":0}]`))
+		case "/metrics":
+			w.Write([]byte("nvidia_gpu_mem_used_mb {gpu=\"0\"} 20376\nnvidia_gpu_mem_total_mb {gpu=\"0\"} 24564\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer res.Close()
+	hc := &http.Client{}
+
+	p, err := probeResourcedState(context.Background(), hc, res.URL, probeTimeout)
+	if err != nil {
+		t.Fatalf("probeResourcedState: %v", err)
+	}
+	// Up means resourced answered (the panel's degrade flag), not that the
+	// window is open.
+	if !p.Window.Up || p.Window.Open || p.Window.Reason != "idle" || len(p.Leases) != 1 {
+		t.Errorf("probe = %+v", p)
+	}
+
+	slotsOut, err := probeEngineSlots(context.Background(), hc, res.URL, probeTimeout)
+	if err != nil {
+		t.Fatalf("probeEngineSlots: %v", err)
+	}
+	if len(slotsOut) != 2 || !slotsOut[0].IsProcessing || slotsOut[0].NContext != 262144 ||
+		slotsOut[0].NPromptTokens != 31200 || slotsOut[1].IsProcessing {
+		t.Errorf("slots = %+v", slotsOut)
+	}
+
+	vram, err := probeGPUExporter(context.Background(), hc, res.URL, probeTimeout)
+	if err != nil || vram == nil || vram.UsedMB != 20376 || vram.TotalMB != 24564 {
+		t.Errorf("probeGPUExporter = %+v, %v", vram, err)
+	}
+
+	// A dead endpoint is an error from the named probe, and the panel
+	// wrapper still degrades to nil.
+	dead := "http://127.0.0.1:1"
+	if _, err := probeResourcedState(context.Background(), hc, dead, probeTimeout); err == nil {
+		t.Error("probeResourcedState on a dead endpoint = nil error")
+	}
+	if _, err := probeEngineSlots(context.Background(), hc, dead, probeTimeout); err == nil {
+		t.Error("probeEngineSlots on a dead endpoint = nil error")
+	}
+	if v, err := probeGPUExporter(context.Background(), hc, dead, probeTimeout); err == nil || v != nil {
+		t.Errorf("probeGPUExporter on a dead endpoint = %v, %v", v, err)
+	}
+	if (&Server{nvidiaURL: dead, httpClient: hc}).probeVRAM() != nil {
+		t.Error("probeVRAM on a dead endpoint must be nil")
+	}
+}
+
+// TestProbeModesReadsFlagStore: the Modes card reads the same Redis keys
+// the Discord !commands and the jarvis-jobs CLI write, so a switch the
+// owner flipped shows up without a second source of truth. A missing key
+// reads off (the store's safe default), and the companions come through.
+func TestProbeModesReadsFlagStore(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { rdb.Close() })
+	s := &Server{redis: rdb}
+
+	// Empty store: all three off, nothing unavailable.
+	st := s.probeModes()
+	if st == nil || st.Unavailable != "" {
+		t.Fatalf("empty store: %+v", st)
+	}
+	if st.AutoMode || st.FullAuto || st.KeepGoing {
+		t.Errorf("empty store reads on: %+v", st)
+	}
+
+	mr.Set("nobrakes:full_auto", "on")
+	mr.Set("nobrakes:full_auto_reviewer", "sonnet")
+	mr.Set("nobrakes:auto_mode", "off")
+	st = s.probeModes()
+	if !st.FullAuto {
+		t.Error("full_auto=on not read")
+	}
+	if st.Reviewer != "sonnet" {
+		t.Errorf("reviewer = %q, want sonnet", st.Reviewer)
+	}
+	if st.AutoMode {
+		t.Error("auto_mode=off read as on")
+	}
+
+	// A corrupt value is off, never a guess (the store's rule).
+	mr.Set("nobrakes:keep_going", "maybe")
+	if s.probeModes().KeepGoing {
+		t.Error("corrupt keep_going read as on")
+	}
+}
+
+// TestProbeModesWithoutRedis: no flag store means the switches are
+// unknown, not off — the card must say so rather than claim a state it
+// never read.
+func TestProbeModesWithoutRedis(t *testing.T) {
+	s := &Server{}
+	st := s.probeModes()
+	if st == nil {
+		t.Fatal("nil Modes with no redis")
+	}
+	if st.Unavailable == "" {
+		t.Error("no-redis Modes reports no Unavailable reason")
+	}
+	if st.AutoMode || st.FullAuto || st.KeepGoing {
+		t.Error("no-redis Modes claims a switch is on")
+	}
+}
+
+// TestMachineModesCardRenders: the three switches are visible on the
+// machine panel, with the on ones marked and the command names next to
+// them (the owner reads this on his phone).
+func TestMachineModesCardRenders(t *testing.T) {
+	tmpl, err := template.New("machine-section").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "machine-section", MachineState{
+		Swap: "brain running", SwapTone: "ok",
+		Modes: &machineModes{FullAuto: true, Reviewer: "sonnet"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"Modes",
+		"full auto: on (sonnet)",
+		"auto mode: off",
+		"keep going: off",
+		"!fullauto / !automode / !keepgoing",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("machine card lacks %q", want)
+		}
+	}
+	// Only the on switch is marked.
+	if n := strings.Count(out, "meas-on"); n != 1 {
+		t.Errorf("meas-on appears %d times, want 1 (only full auto)", n)
+	}
+
+	// Unknown is not rendered as off.
+	buf.Reset()
+	if err := tmpl.ExecuteTemplate(&buf, "machine-section", MachineState{
+		Swap: "brain running", SwapTone: "ok",
+		Modes: &machineModes{Unavailable: "no flag store"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out = buf.String()
+	if !strings.Contains(out, "unknown") || !strings.Contains(out, "no flag store") {
+		t.Error("unavailable Modes card does not say unknown + reason")
+	}
+	if strings.Contains(out, "full auto: off") {
+		t.Error("unavailable Modes card claims a state it never read")
 	}
 }

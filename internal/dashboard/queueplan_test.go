@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -399,5 +401,86 @@ func TestQueuePlanBlockedBranching(t *testing.T) {
 	}
 	if len(r.Blocked[1].Jobs) != 1 || r.Blocked[1].Jobs[0].ID != "qp-br-solo" {
 		t.Errorf("qp-br-another chain wrong: %+v", r.Blocked[1].Jobs)
+	}
+}
+
+// TestQueuePlanNoCloudDriverOff pins the stranded-job marker: a ready job
+// whose spec driver is a paid cloud driver, while the owner's no-cloud flag
+// ($JARVIS_CONF/no-cloud) is set, stays in the picker's order but is marked
+// driver_off — agent-cloud idles on the flag and agent-run's local lane
+// excludes cloud drivers, so nothing will ever run it — and carries a
+// "driver-off" waiting reason when it waits on something else anyway. The
+// six opus plan jobs that sat ready for a week (2026-12-13 → 12-20) are
+// exactly this case. Local-driver jobs are never marked, and clearing the
+// flag clears every mark.
+func TestQueuePlanNoCloudDriverOff(t *testing.T) {
+	s := newTestServer(t)
+	conf := t.TempDir()
+	t.Setenv("JARVIS_CONF", conf)
+	flag := filepath.Join(conf, "no-cloud")
+
+	st, err := agentjob.Open(agentjob.DataDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingest := func(id, driver string, deps []string) {
+		t.Helper()
+		if _, err := st.Ingest(agentjob.Spec{ID: id, Title: "T-" + id, Class: "build",
+			Priority: 5, Driver: driver, DependsOn: deps}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ingest("qpc-opus", "opus", nil)
+	ingest("qpc-sonnet", "sonnet", nil)
+	ingest("qpc-local", "", nil)
+	ingest("qpc-dep", "opus", []string{"qpc-missing"})
+
+	all := func(r queuePlanResponse) map[string]planJob {
+		byID := map[string]planJob{}
+		for _, j := range append(append(append([]planJob{}, r.Running...), r.Runnable...), r.Waiting...) {
+			byID[j.ID] = j
+		}
+		return byID
+	}
+
+	// Flag set: the cloud jobs are marked, the local one is not, and the
+	// dep-blocked cloud job carries both reasons.
+	if err := os.WriteFile(flag, []byte("paid drivers off\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	byID := all(getQueuePlan(t, s))
+	if !byID["qpc-opus"].DriverOff || !byID["qpc-sonnet"].DriverOff {
+		t.Errorf("cloud jobs not marked: opus=%+v sonnet=%+v", byID["qpc-opus"], byID["qpc-sonnet"])
+	}
+	if byID["qpc-local"].DriverOff {
+		t.Errorf("local job marked: %+v", byID["qpc-local"])
+	}
+	dep := byID["qpc-dep"]
+	var driverOff bool
+	for _, reason := range dep.Reasons {
+		if reason.Kind == "driver-off" && reason.Why == "opus" {
+			driverOff = true
+		}
+	}
+	if !driverOff {
+		t.Errorf("qpc-dep missing the driver-off reason: %+v", dep.Reasons)
+	}
+	if !strings.Contains(dep.Reason, "driver opus is off (no-cloud flag)") {
+		t.Errorf("qpc-dep reason text = %q", dep.Reason)
+	}
+
+	// Flag cleared: no marks and no reasons anywhere.
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	for id, j := range all(getQueuePlan(t, s)) {
+		if j.DriverOff {
+			t.Errorf("%s still marked after the flag cleared", id)
+		}
+		for _, reason := range j.Reasons {
+			if reason.Kind == "driver-off" {
+				t.Errorf("%s still carries a driver-off reason", id)
+			}
+		}
 	}
 }

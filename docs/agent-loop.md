@@ -530,7 +530,8 @@ The UI's mock-ups live under `docs/runtime/mockups/` and are checked by
 
 ## Slots and the brain
 
-The brain is the one llama.cpp engine (`jarvis-engine`). A task's tick runs
+The brain is the Strata engine in `jarvis-engine` (specs/engine.md; the
+llama.cpp client below is what the secondary engines still run). A task's tick runs
 in one engine slot, pinned in the request (`id_slot`), so the task keeps its
 KV cache between ticks. `slots` in the loopd config lists the slots the
 runtime may use; the default is `[0]`.

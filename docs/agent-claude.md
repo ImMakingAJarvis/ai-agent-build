@@ -94,6 +94,17 @@ and the template are `specs/README.md` and `specs/_template.md`.
   Opus and Fable run only when the job spec or the owner names them.
 - **A mode change is a switch, not a job.** `!automode`, `!fullauto`,
   `!keepgoing` flip flags; never queue work for them.
+- **Queue jobs through the jobs MCP, never by writing files** (Nathan,
+  2026-12-17: nobody schedules work by putting something in a folder).
+  Adding, requeuing, holding, skipping and messaging a job is an MCP tool
+  call (`job_add`, `job_requeue`, … — see "Jarvis jobs MCP" below). Never
+  write or edit `~/.local/share/jarvis/jobs/<id>/job.json` or `state.json`
+  to schedule or unstick anything: those files are the store the worker
+  ingests into and the runner reads from, a hand-dropped job has no recorded
+  creator (so no agent may change it later) and it never reaches the audit
+  trail. `jarvis-jobs` is the box-local CLI the runner itself uses; reach for
+  it to queue only for a field `job_add` does not carry yet (`-tags` /
+  `-prompt` on photo jobs, `-effort`, `-kanban-task`, `-owner`, `-source`).
 
 ## Machine state — the snapshot is in every round prompt
 
@@ -119,12 +130,14 @@ contradicts the snapshot, or while debugging a specific failure.
 
 Stable facts (trust them; re-verify only when a job says otherwise):
 - **Brain**: Strata (`ghcr.io/niko1221/strata:0.2.29-cuda13`) serving
-  qwen4-35b-a3b-ud-iq4_xs (MoE, MTP drafting, vision off) in the
-  `jarvis-engine` container, port **11434**, 256K ctx, q4_0 KV. Since
-  the 2026-12-08 cutover (`scripts/engine_cutover`; model store
+  qwen4-35b-a3b-ud-iq4_xs (MoE, MTP drafting, vision on the GPU — the
+  brain reads images, BOX-13) in the `jarvis-engine` container, port
+  **11434**, 256K ctx, q4_0 KV, 4 slots (`PARALLEL=4`, KV is per slot).
+  Since the 2026-12-08 cutover (`scripts/engine_cutover`; model store
   `/mnt/ssd1t/strata-brain`, rollback GGUF `/opt/jarvis-engine/models/
-  jarvis-brain.gguf`). Holds ~22.6 GB of the 4090's 24.0 GB → ~1.4 GB
-  free. `/v1/*` and `/metrics` need `Authorization: Bearer $(cat
+  jarvis-brain.gguf`). Holds ~23.1 GB of the 4090's 24.0 GB → ~0.9 GB
+  free (measured 2026-12-21 with `VISION=gpu`; the text-only brain was
+  ~22.6 GB → ~1.4 GB). `/v1/*` and `/metrics` need `Authorization: Bearer $(cat
   /var/lib/jarvis/engine/strata-api-key)`; `/health` is keyless.
   Canonical: `docs/engine-choice.md`, `specs/engine.md`. This engine is
   serving this conversation — never stop or kill it (the round brief
@@ -139,9 +152,14 @@ Stable facts (trust them; re-verify only when a job says otherwise):
 - **Photo generation** needs ~12 GB of free VRAM, so it runs in the
   brain's swap window (runbook `docs/brain-swap.md`, state
   `jarvis-swap status`).
-- **Services**: `agent-run` (job loop), `jarvis-watchdog`,
-  `plane-bridge` (Plane webhooks), `task-runner` (kanban; dashboard on
-  :8080), `jarvis-memory` (:8101). Plane at 111.1.2.222:8088.
+- **Host services (systemd)**: `agent-run` (job loop),
+  `jarvis-watchdog`, `plane-bridge` (Plane webhooks), `task-runner` (the
+  kanban `run_task` loop — it has no listener of its own; `specs/`
+  records its ports as none).
+- **Containers worth naming by port**: the dashboard container owns
+  **:8080** (queue, kanban UI, secrets, `/map`, `/notes`) — fetch it from
+  `111.1.2.27`, never from localhost. `jarvis-memory` serves **:8101** on
+  127.0.0.1. Plane is at 111.1.2.222:8088.
 
 ## Helper model — small, always-on, on the iGPU
 
@@ -158,19 +176,28 @@ else (then read the doc it points at — its pointers can be vague).
     jarvis-helper --raw "anything"         # no setup context
     jarvis-helper --status                 # health
 
-Expect ~13 s prompt processing + ~13 tok/s decode on the iGPU. If the
-engine is down: `docker restart jarvis-engine-igpu` (or `docker compose
-restart engine-igpu`). Swapping the model: replace
-`/opt/jarvis-igpu/models/jarvis-igpu.gguf` (keep a `.bak`), restart the
-container, re-test — the container bind-mounts `/opt/jarvis-igpu`. If the
-setup changes substantially, update
+Expect ~7.4 tok/s decode on the iGPU (2026-12-16 bench,
+docs/igpu-model-handler.md). If the engine is down: `docker restart
+jarvis-engine-igpu` (or `docker compose restart engine-igpu`).
+
+**Swapping the model is a compose edit, not a file swap.** The container
+loads `-m /opt/jarvis-igpu/models/qwen3.5-4b.gguf`, named in
+`docker-compose.yml`'s `engine-igpu.command`. Change that `-m` — plus the
+chat template and `--ctx-size`, which are model-specific — then
+`docker compose build engine-igpu && docker compose up -d engine-igpu`.
+Do **not** replace `/opt/jarvis-igpu/models/jarvis-igpu.gguf`: it is a
+stale root-owned symlink to `qwen2.5-3b.gguf` that nothing loads, and
+writing through it overwrites Qwen2.5-3B while the helper keeps serving
+Qwen3.5-4B — a silent no-op. Source of truth: `specs/engine-igpu.md`.
+
+If the setup changes substantially, update
 `scripts/jarvis-helper-context.md` and re-run `scripts/install_helper.sh`.
 Investigation + benchmarks: docs/igpu-model-handler.md.
 
 ## Brain swap — photo window (mechanical, do not re-plan)
 
 Photo generation (art :8120 / bench :8121) needs 12 GB free of the 4090's
-VRAM; the Strata brain holds ~22.6 GB of the 24.0, so photos run in a
+VRAM; the Strata brain holds ~23.1 GB of the 24.0, so photos run in a
 swap window: the brain
 stops, photo jobs run as code (the `jarvis-photo` executor, no model
 round at all), the brain comes back. The
@@ -186,7 +213,9 @@ When photo work needs the GPU, in your own round:
 2. Make sure the photo work is queued with the `photo` tag (image-queue
    ingestion sets it; otherwise `jarvis-jobs add ... -tags photo
    -prompt "..."` — the executor reads the prompt from the job's
-   sidecar).
+   sidecar). This is the one queueing case the jobs MCP does not cover:
+   `job_add` carries no `tags` or `prompt` field. Never drop a photo
+   job's directory in by hand.
 3. End the round — the window controller opens it on its next tick (30s).
 4. Next brain round after the window: read `notes/brain-handoff.md`, do
    "First thing on return", verify the photos, `mkdir -p notes/archive &&
@@ -240,8 +269,14 @@ sane, do "Next steps", continue the job. Resume, don't re-plan.
 runs in your swap window — the window bracket (brain out → back) costs
 ~2 min and is shared, so if you will need several GPU capabilities, submit
 them ALL in this round before yielding: one window, one wake. A capability
-that "runs alongside you" (cpu / igpu / spare VRAM) costs no window —
-prefer it when it is good enough.
+whose placement "runs alongside you on cpu/igpu" costs no window and starts
+now — prefer it when it is good enough. A `gpu` placement marked
+"co-schedules in free VRAM" costs no window either, but it only starts when
+the brain has left its footprint free (the GB in the catalog line): the
+resident brain holds ~23 of the 4090's 24 GB, so `image.describe@gpu`
+(3.2 GB) and `llm.small@gpu` (5.4 GB) wait in the lease queue for a grant —
+observed for hours — and the capability's cpu placement takes the request.
+Read those as "when a window opens", not as in-round work.
 
 **Fan-out**: N independent sub-tasks = N submits with N corr ids in one
 round, then `yield --wait-on c1,c2,...` on all of them — one park, one
@@ -455,6 +490,15 @@ work around; ask with `jarvis-mq ask nathan`.
 Every attempted write — refusals included — lands in
 `<dataDir>/jobops-audit.jsonl`, shown on Settings → Job changes. Full
 mechanics, the role table and Nathan's Mac setup: `docs/jobs-mcp.md`.
+
+**This is the way to queue work.** New work, requeues, holds, skips and
+corrections are MCP calls — not a `job.json` in the jobs directory and not
+`jarvis-jobs add` (Nathan, 2026-12-17; standing rule above). `job_add`
+carries `id`, `title`, `instructions`, `driver`, `class`, `priority`,
+`depends_on`, `acceptance`; the fields it does not carry yet (`effort`,
+`tags`, `prompt`, `followup`, `kanban-task`, `owner`, `source`, and
+rewriting `instructions`) are still CLI-only, which is why photo jobs keep
+using image-queue ingestion or `jarvis-jobs add -tags photo -prompt "…"`.
 
 ## Before you call a PR done
 
