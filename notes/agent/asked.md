@@ -686,3 +686,85 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-21T20:44Z Nathan 2026-12-21: drop the GitHub webhook leg (port 8103 stays closed, 5-min repo-refresh timer permanent); owner floated poller-conversion via queue site — proposal imp-20261221-892cc2 awaits his A/B pick
+
+
+
+- 2026-12-21T21:00Z [improve-bench-nano-igpu-redispatch] Nathan answered the Mistral 5 Nano bench ask 'Give it to the iGPU' (2026-12-21T11:37:54Z) — meaning the igpu driver lane, not the 7800X3D iGPU hardware (2 RDNA2 CUs cannot run a 95B MoE; both pinned llama.cpp builds predate nemochonk, packs are Strata/CUDA format). The bench still needs an owner-opened swap window.
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-21T22:20Z Nathan approved re-dispatching the Mistral Nano bench on the igpu driver; he was told the image-description result he acted on was fabricated
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+- 2026-12-22T00:27Z Nathan decided (2026-12-21, q-23e6e554): the DeepSeek-V4.1-Flash planner's first launch and verification run on the igpu driver, not the brain
+
+
+
+
+
+
+
+
+
+- 2026-12-22T02:59Z Nathan wants the Mistral results posted; real bench blocked on the Strata 0.2.36 upgrade and an owner-opened swap window
+
+
+- 2026-12-22T11:45Z improve job delegated stale-close-vs-requeue decisions per job; CDJ-plush photo request from Nov was never delivered - owner offered a fresh re-run instead of auto-requeue

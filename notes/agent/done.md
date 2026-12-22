@@ -1686,3 +1686,199 @@
 - 2026-12-21T15:21Z [improve-ready-plan-jobs-triage] ready-plan-jobs-triage: six voice Plan: jobs (m1/rb/dash/dsh/oss/plugin-arch-plan-1) skipped as superseded — every plan is on main; cause of the 8-day stall was the lane filter routing on the spec driver while no-cloud idles the cloud lane (proposals imp-20261221-8d6157, imp-20261221-b6ee01); PR #799 fixes raw-UTC queue/Workers timestamps
 - 2026-12-21T15:28Z [improve-refill-20261221-9] improve refill 20261221: appended 8 new backlog entries (notes-persist-cadence-gap, jobs-cli-state-filter, merge-allow-empty-audit, kafka-retire-leftovers, unexplained-strata-pull, voice-window-not-implemented, memory-duplicate-job-source, broker-switchboard-together-restart)
 - 2026-12-21T15:45Z jarvis-jobs: list -state + unknown-state error; corrected spec's phantom -json flags (PR #800)
+- 2026-12-21T15:46Z notes-persist cadence gap: updated the one open notes-only PR (#754) with the disk-only 12-16/12-17 days + disk supersedes for buckets/11-20/12-12..15/12-20 (all superset-verified); nudge = imp-20261214-628be1, still unapproved
+- 2026-12-21T15:59Z [improve-merge-allow-empty-audit] merge-allow audit: merge_allow is advisory (reviewturn.Decide has no runtime caller); 92/300 recent merges by the bot identity on 2026-12-15/16; docs/review-merge-gate-audit.md + proposal imp-20261221-1e9ef8 (PR #801)
+- 2026-12-21T16:00Z [improve-kafka-retire-leftovers] kafka-retire-leftovers: retire checklist (docs/service-retirement.md) + scripts/retire-leftovers.sh read-only sweep + specs/dashboard.md stale kshadow line fixed (PR #802); live cleanup filed as imp-20261221-3a005d
+- 2026-12-21T16:14Z [improve-voice-window-not-implemented] improve: voice-window-not-implemented — premise false (window implemented + verified live since 12-14, ELR-139 passed); fixed stale specs/moshi.md failure-mode claims (PR #803)
+- 2026-12-21T16:27Z improve round: memory job/jobs source split verified as file-class split, not duplication (0 path overlap); proposal imp-20261221-51fa5b posted (document names vs merge)
+- 2026-12-21T16:31Z [improve-broker-switchboard-together-restart] broker-switchboard-together-restart: cause of the 2026-12-21T14:58Z rabbitmq+switchboard restart is a hand stop/start (dockerd hasBeenManuallyStopped=true, Created unchanged) — not deploy-apply, not a job round, not infra-restart; prior round's deploy-apply guess corrected. loopd's claim gate never re-dials after a broker restart (2172+ identical 'channel/connection is not open' lines over 1h30m) — still degraded. PR #804 docs only; proposals imp-20261221-47d19d + imp-20261221-d49eca.
+- 2026-12-21T16:44Z [improve-refill-20261221-10] improve refill 20261221: appended 7 new backlog entries (art-gallery-crash-verify, loopd-tick-cap-verify, watchdog-maintain-window-audit, engine-facts-drift-audit, discord-mode-switch-verify, failed-pile-triage, worktree-midround-wipe)
+- 2026-12-21T17:00Z [improve-loopd-tick-cap-verify] loopd-tick-cap-verify: all 3 PR #714 fixes verified live on loopd (tick_max_tokens=16384 default effective; /tmp exec probed in-container; task-runner cancel deployed+route live) — cancel unexercised since Dec 20 deploy, proposal imp-20261221-59b9cc for cancel logging
+- 2026-12-21T17:03Z [improve-art-gallery-crash-verify] art gallery crash diagnosis: gallery sound, 'crash'=art container stopped by swap window close; dashboard Gallery button now mirrors art state (PR #805)
+- 2026-12-21T17:16Z [improve-watchdog-maintain-window-audit] watchdog maintain-window audit: verdict + docs PR #808 (deadline-re-arm runbook fix, 3 spec failure modes, journal-vs-file-log audit trap)
+- 2026-12-21T17:32Z [improve-discord-mode-switch-verify] dashboard: Modes card on the Machine panel — the three NoBrakes switches (!fullauto/!automode/!keepgoing) now visible on the dashboard, reading the same Redis keys the CLI writes (PR #809)
+- 2026-12-21T17:34Z [improve-failed-pile-triage] failed-pile triage: /failed categorises all 117 failed jobs into 16 causes with per-cause actions, counts over the whole store and ?cause= filtering (PR #810); lifecycle proposal imp-20261221-9c044c
+- 2026-12-21T18:00Z [improve-refill-20261221-11] improve refill 20261221: appended 7 new backlog entries (photo-retry-after-fix, e2e-gate-job-pollution, memory-notes-index-timeout, cascade-3-run-followthrough, fix-class-rank-deploy-check, jarvis-jobs-lanes-flaky, jobs-mcp-endpoint-verify); live backlog had been 100% consumed
+- 2026-12-21T18:14Z [improve-e2e-gate-job-pollution] improve round e2e-gate-job-pollution: proposal imp-20261221-6ae2cb — tag e2e gate stand-in jobs so dashboard history can exclude them (no code; system improvement)
+- 2026-12-21T18:16Z revived orphaned photo job dash-1797872308-c389 (errq retry was lost when the fixer's first round skipped it while parked) + posted proposal imp-20261221-03610c for the errq Resolve silent-drop gap
+- 2026-12-21T18:31Z [fix-dash-1797872308-c389-2] capworker: dead-letter now notifies the requester with a terminal error Result on ReplyTo (fixes jarvis-photo 10min silent timeout, job dash-1797872308-c389) (PR #811)
+- 2026-12-21T19:00Z jobs-MCP endpoint verified live over the LAN path; two doc claims corrected (tools/list is not role-filtered; audit op names are jobops ops, not tool names) + doc test (PR #813)
+- 2026-12-21T19:14Z [improve-refill-20261221-12] improve refill 20261221-12: appended 8 new backlog entries (notes copy-back verify, HA MCP health, CLAUDE.md machine-state audit, scheduled-proposal status stall, plane-bridge project coverage, AMQP LAN exposure, orphan volume hygiene, switchboard wait-state persistence)
+- 2026-12-21T19:45Z [improve-claudemd-machine-state-audit] claudemd machine-state audit: fixed task-runner/:8080 misattribution + 27-vs-33 Plane prefix list in agent instruction files; added scripts/check-agent-claude-md.sh guard (PR #815)
+- 2026-12-21T20:00Z IMPROVE: plane-bridge webhook coverage audit — workspace webhook is_active=false since Nov 29 (catch-up masking it); proposal imp-20261221-8a7f32
+- 2026-12-21T20:01Z [improve-amqp-lan-exposure-check] amqp-lan-exposure-check: verdict — guest absent+loopback-locked, all consumers internal w/ secret creds, 5671 intended but TLS material self-signed; proposal imp-20261221-c58797 filed
+- 2026-12-21T20:14Z [improve-switchboard-wait-state-persistence] switchboard wait-state audit: verdict = persisted, restarts orphan nothing (live-proven across 14:58Z restart + controlled 20:14Z restart); listener-file leak -> proposal imp-20261221-00079f
+- 2026-12-21T20:31Z [improve-refill-20261221-13] improve refill 20261221: appended 6 new backlog entries (live file now 223) — github-webhook-leg-decommission, monitoring-ui-lan-exposure, bench-nano-igpu-redispatch, owner-ask-quality-rule, engine-restart-1835-attribution, stack-status-band-breakdown; proposal imp-20261221-ace2f4 posted
+- 2026-12-21T20:44Z github-webhook-leg-decommission: live-inspected (bridge up, :8103 LAN-open, zero real deliveries, listener zombie, timer verified) and posted decommission proposal imp-20261221-892cc2 superseding imp-20261214-62b510
+- 2026-12-21T20:45Z [improve-monitoring-ui-lan-exposure] improve monitoring-ui-lan-exposure: live-verified Grafana admin/admin open on LAN + Prometheus/exporters bound on all interfaces with zero LAN consumers; posted proposal imp-20261221-1447f2 (password change + 127.0.0.1 rebinds), no PR — system change awaits approval
+- 2026-12-21T20:52Z [chat-1797885797-b138] github-poller: the GitHub bridge's polling half — polls pulls (ETag), publishes github.pull_request with the webhook path's payload shape; seeded first poll, -migrate -since replay; live-verified poll+publish+real event (PR #816) (PR #816)
+- 2026-12-21T21:15Z engine-restart-1835 attribution: the 2026-12-21T18:35Z brain start was a clean image.generate window (resourced.log 10:32:27/10:34:57-08:00), not a bypass — swap.log looked empty only because it stamps naive host-local time. PR #817 labels the machine panel's swap stamp '(host-local time, not UTC)' + failure mode in specs/engine.md and docs/brain-swap.md; proposal imp-20261221-170349 for the audit side.
+- 2026-12-21T21:16Z [improve-stack-status-band-breakdown] stack-status: queue band composition (top job-id families per band, human + --json) — PR #818
+- 2026-12-21T21:29Z [improve-refill-20261221-14] improve refill 20261221: appended 7 new backlog entries (ci-main-module-gate, audit-weekly-output-check, odo-repo-activity-check, cap-catalog-accuracy, image-describe-output-path, fable-review-gate-check, swap-handoff-note-lifecycle)
+- 2026-12-21T21:46Z [improve-ci-main-module-gate] ci: go gate for main module on PR-to-main + hermetic lanes_test (RESOURCED_URL pin) (PR #820)
+- 2026-12-21T21:48Z [improve-audit-weekly-output-check] audit-weekly: the weekly report now reaches the 08:00 digest — think_digest reads notes/audits/ over the same window (PR #819); findings→action loop filed as imp-20261221-a42eb4
+- 2026-12-21T22:19Z chat: GroundingRule — the brain invented a Mistral benchmark and queued a job on it; prompt now forbids invented results (PR #823)
+- 2026-12-21T22:20Z [chat-1797891358-4346] Mistral Nano coding bench: harness fixed (auth + spot-check inputs + scored 86-check battery on both models), PR #824; bench itself still needs an owner window
+- 2026-12-21T22:28Z [chat-1797891358-4346] Mistral Nano coding bench: scored the brain baseline (4/5 exercises, 78/86 checks at an 8192-token cap), fixed a 4th harness defect (the token cap was deciding the score; truncation now flagged), added a GPU-free preflight and the iGPU round's brief (PR #824)
+- 2026-12-21T22:37Z [improve-swap-handoff-note-lifecycle] swap: igpu rounds lease the 4090 — sidecar driver resolution fix + jarvis-swap out --wait; bench-nano-igpu-window queued for the Nano numbers (PR #825)
+- 2026-12-21T22:45Z improve refill 20261221: appended 6 new backlog entries (remote-branch-hygiene, third-party-image-currency, agent-mailbox-roundtrip, audio-transcribe-e2e, kanban-inprogress-writeback, finish-guard-enforcement); live backlog now 236 entries
+- 2026-12-21T23:21Z [improve-agent-mailbox-roundtrip] agent-mailbox round trip verified live (ask --wake -> answer --corr, --board mirror once each on EVB-37); 3 broken legs filed as proposals imp-20261221-aa4046/-f64daa/-f7be7d
+- 2026-12-21T23:25Z audio.transcribe E2E traced: path verified (wav 161s/19s, mp4+aac 3s), video-only clip fail-fast fix (PR #826), proposal imp-20261221-f9ba70 for artifact indexing
+- 2026-12-21T23:29Z kanban write-back investigation: no code path writes a kanban status (only the dashboard PATCH handler); 3 stuck in-progress tasks are failed 2026-11-10 sweep jobs; recorded in specs/board-cli.md (PR #827)
+- 2026-12-21T23:32Z improve-finish-guard-enforcement: audit complete — enforcement verified with live evidence (lock held by running jobs, live finish refusal, no settled-job leaks), 2 MCP bypass paths proposed (imp-20261221-8db87c), no PR per improve rules
+- 2026-12-21T23:40Z [chat-1797849265-0e36] DeepSeek-V4.1-Flash corrected: Xolotl (strata-dsv41) runs the IQ2_XXS set on this box — fit check says 2,338/15,360 experts in VRAM; download restarted (257 GB), PR #781 corrected, job xolotl-dsv41-serve-1 queued
+- 2026-12-22T00:12Z [fix-bench-nano-igpu-window-1] watchdog: detect iGPU Vulkan device-lost wedges invisible to /health — scans container log for DeviceLostError, escalates deduped; tested 6/6, deployed+verified live (PR #828)
+- 2026-12-22T00:16Z [xolotl-dsv41-serve-1] DeepSeek-V4.1-Flash planner installed on Xolotl: 257 GB SHA-checked, pack verified (--pack-info), port 11437, serve script + spec + runbook (PR #829)
+- 2026-12-22T00:25Z [improve-refill-20261221-16] improve refill 20261221: appended 7 new backlog entries (igpu vulkan crash-loop, failed deploy-apply unit pile, worktree prune releases 0, rabbit permtest user leak, sched-audit orphan container, silent pg restore drill, installed CLI drift) + proposal imp-20261222-9ffe09 (disk reclaim 176G)
+- 2026-12-22T00:31Z iGPU device-lost crashes diagnosed; routed to open PR #828 + prevention proposal imp-20261222-750981 (no PR — #828 covers it)
+- 2026-12-22T00:44Z [improve-worktree-prune-released-zero] worktree-prune released-zero triaged: 250/270 finished trees notes-only-dirty (structural), 5 exit-128 unregistered-dir errors, 20 tree-only notes files; proposal imp-20261222-015306 posted (no PR — system change)
+- 2026-12-22T01:44Z iGPU Vulkan device-lost root-caused and fixed: -ub 128 on engine-igpu (llama.cpp default 512 exceeds the amdgpu 10s compute-ring timeout on a deep-context prefill) — PR #832, engine recreated live, 15.3K-token prompt clean, bench-nano-igpu-window requeued
+
+
+- 2026-12-22T01:48Z improve refill 20261222: appended 7 new backlog entries (benchrun-deploy-verify, dsv41-pack-verify, igpu-ubatch-fix-verify, review-fable-idle-check, installed-cli-drift-audio, audio-transcribe-failfast-verify, igpu-device-lost-recovery)
+
+- 2026-12-22T01:53Z [fix-deploy-ab81767-c9274f5-1] deploy-apply: a unit the host does not know is a MANUAL step, not a failed deploy (skipped host targets, Input.HostUnits from systemctl list-unit-files); BENCHRUN_REPO defaults to the deploy tree; jarvis-benchrun installed and active (PR #834)
+- 2026-12-22T01:54Z [chat-1797904238-0e4c] benchrun: recipes/unit point at the deploy tree, recipes fails loudly, installer refuses a stale checkout; installed + verified live (PR #835)
+
+
+- 2026-12-22T01:58Z [benchrun-compare-notify] jarvis-benchrun: headline numbers in the Discord line + compare subcommand (PR #836)
+
+- 2026-12-22T02:04Z [benchrun-dashboard] jarvis-benchrun results on dashboard /benchmarks: runner writes result.json on finish, dashboard scans newest 20 (PR #837)
+
+
+- 2026-12-22T02:12Z [improve-dsv41-pack-verify] dsv41 planner: packinfo verb + fixed the bare --pack-info check the spec/runbook told people to run (PR #838)
+
+- 2026-12-22T02:17Z [improve-igpu-ubatch-fix-verify] igpu -ub 128 fix verified live (args, deploy tree, 0 crashes, clean helper call); spec Verify live now asserts the running args (PR #839)
+
+- 2026-12-22T02:18Z review-fable idle-check: verdict keep (dormant release gate, registered+reachable, never fired, 2.9MiB idle) — proposal imp-20261222-664c2e (dashboard review visibility + bot-mode wiring)
+
+
+- 2026-12-22T02:58Z Mistral 5 Nano section on the dashboard /benchmarks page, vendor numbers labelled, 'not measured here' callout (PR #840)
+
+
+- 2026-12-22T03:22Z [fix-xolotl-dsv41-serve-1-2] agentjob: resumeSessionID refuses to re-attach a session that outgrew the driver's context window (fix for xolotl-dsv41-serve-1 'Prompt is too long' crash) — PR #842
+
+- 2026-12-22T03:27Z [improve-installed-cli-drift-audio] image-freshness: a service sharing another's image (capability-worker cpu placements) was called RUNTIME-ONLY, hiding real drift — fixed, PR #843
+
+- 2026-12-22T03:30Z [improve-audio-transcribe-failfast-verify] audio-transcribe fail-fast (PR #826) verified live on the running worker; multi-clip batch-abort found and proposed as imp-20261222-00c59d; spec updated in PR #844
+
+- 2026-12-22T03:35Z [improve-igpu-device-lost-recovery] improve igpu-device-lost-recovery: verified iGPU Vulkan device-lost recovery is fully automatic (driver ring reset 9/9 + docker restart policy 1-5s, no manual restart ever needed; watchdog detection fired live 12-21 16:00 → Discord); recovery path recorded in specs/engine-igpu (PR #845)
+
+- 2026-12-22T03:47Z [improve-refill-20261222-2] improve refill 20261222: appended 8 new backlog entries
+
+
+
+- 2026-12-22T04:29Z [improve-cap-deadletter-e2e] cap-deadletter-e2e: verified #811 dead-letter e2e live (malformed echo dead-lettered, terminal error Result reached ReplyTo = wake trigger); fixed dashboard ListDead head-peek bug (showed oldest 50 of 74, fresh letters + requeue/drop invisible) -> newest window; dead_at via qTime; PR #847
+
+
+- 2026-12-22T04:45Z [improve-chat-grounding-rule-deploy] verified #823 grounding rule live in jarvis-chat image (binary carries all 5 strings), spec+test agree; brain round prompts correctly omit it (chat-specific rule) — no-op improve round
+
+- 2026-12-22T04:49Z [improve-tts-sim-test-lan-exposure] LAN-exposure audit (kokoro-tts/sim-racetrack/whisper-test): all three binds intended, verdicts recorded in docs/services.md, whisper-test identified as HA's STT (PR #848)
+
+- 2026-12-22T05:01Z [improve-swap-help-engine-footprint-stale] improve: stale brain VRAM footprint claims corrected in jarvis-swap help (now points at jarvis-stack-status), specs/engine.md, render-network, moshi-voice-plan, art-model, modal-smarter-ai, art_service.py, think-backlog (PR #849)
+
+- 2026-12-22T05:02Z [improve-hermes-agent-container-provenance] improve round: hermes-agent provenance corroborated existing pending proposal imp-20261221-80ba65 (keep + spec + pin); no duplicate filed
+
+- 2026-12-22T05:16Z [improve-refill-20261222-3] improve refill 20261222: appended 9 new backlog entries (5 completed-project verifies for #830/#809/#806/#810/#822, 4 durable-stack: plane-sync, review-sweep, queue-worker legacy queues, events.live-test 434-message backlog)
+
+
+- 2026-12-22T05:32Z improve-nobrakes-switches-live-verify: verified Modes card on Machine panel renders real flag state from Redis — no UI changes needed
+
+- 2026-12-22T05:47Z [improve-agent-run-restart-follow-verify] agent-run-restart follow-verify: verified the 2026-12-21 19:04 deferred restart live (armed mid-round, restarted at the gap, no round killed) and that both installed scripts are byte-identical to origin/main; added scripts/agent_run_restart_test.go — 4 stub-driven tests that fail on the pre-#806 script — plus the after-arming recipe in specs/agent-run.md (PR #850)
+
+
+
+- 2026-12-22T06:03Z [improve-plane-sync-outward-verify] plane-sync outward audit: spec corrected to match live behaviour (PR #851); proposal imp-20261222-800906 filed for a health probe
+
+- 2026-12-22T06:15Z review-sweep container audit: proposal imp-20261222-83e8d1 posted (keep, not decommission; needs reconnect + health hook + deploy-tree config mount). Two job premises corrected: it IS a compose service and DOES have a spec.
+
+- 2026-12-22T06:18Z [improve-queue-worker-legacy-queues] improve: worker legacy-queues audit — verdict KEEP (background=live plan pipeline; voice/fix/image/coding dormant, no producers); proposal imp-20261222-bf73e4 posted
+
+- 2026-12-22T06:32Z improve-events-live-test-backlog: events.live-test verdict = purge/delete + fix TestEventPublishLive '#' binding; proposal imp-20261222-87a1fc posted (queue soaks worker heartbeats, 1305+ msgs, 0 consumers)
+
+- 2026-12-22T06:48Z [improve-refill-20261222-4] improve refill 20261222: appended 6 new backlog entries (deploy-apply-unknown-unit-verify, repo-refresh-listener-reconnect-verify, jobs-mcp-write-tools-e2e, ci-red-pr-review-gap, external-deps-watch-gap, discord-command-surface-audit) — live backlog now 273
+
+- 2026-12-22T07:02Z [improve-deploy-apply-unknown-unit-verify] verified PR #834 live: installed jarvis-deploy-apply dry-run turns host-unknown units into MANUAL steps (exit 0). Filed proposal imp-20261222-388bff — manual hint names the wrong install script when a spec owns several (installScript returns the first).
+
+
+- 2026-12-22T07:16Z [improve-jobs-mcp-write-tools-e2e] improve: jobs-mcp write-tools e2e — verified the POST /mcp write path live (7/9 tools, both refusal rules fire, all writes+refusals audited); target already good, no change/PR
+
+
+- 2026-12-22T07:30Z improve external-deps-watch-gap: live-confirmed Plane/HA unmonitored + 5 silent dead board writes; proposal imp-20261222-32cc2d posted (no PR — system change, rule 3)
+
+
+- 2026-12-22T07:49Z improve refill 20261222: appended 7 new backlog entries (map-health-probe-audit, jobsdb-epic-conflict-rot, stale-review-waiting-pile, review-worker-image-rebuild, board-outbox-notfound-class, machine-panel-swap-stamp-verify, backlog-archive-pass); posted proposal imp-20261222-e2dd21 (reviewer-flow offload for the 23-PR open wave)
+
+- 2026-12-22T08:04Z [improve-map-health-probe-audit] System map probes audited + fixed, window services (art/bench) marked optional, localhost probes banned in specs (PR #855)
+
+- 2026-12-22T08:06Z Triaged the jobs-db part-1 stack: closed #647 #674 #675 #677 #678 #679 #680 #686 with per-PR verdicts, replacement PR #854 (mergeable, 4 ahead/0 behind main) carries the rest; proposal imp-20261222-fe21c6 names the 2 pieces in neither (docs/jobs-database.md, 4 folder-walking scripts)
+
+
+
+
+- 2026-12-22T08:17Z stale-review-waiting-pile: producer named (EnsureReview task-done path), orphaned-capability-op deadlock found (requeue does not clear it), proposal imp-20261222-83c6d4 posted, Nathan notified re review-bd2eea97
+
+
+- 2026-12-22T08:34Z board-outbox notfound class inspected: all 5 dead entries stale/undeliverable (RVB project never existed, QDB-27 card gone, PR #806 merged, #658 closed); proposal imp-20261222-24b694 posted; comment preview on board-outbox dead rows PR #858
+
+- 2026-12-22T08:37Z [improve-machine-panel-swap-stamp-verify] machine-panel-swap-stamp-verify: #817's host-local swap-stamp label verified live on :8080; found+fixed Leases-card bug (time.Time struct truthiness rendered every granted lease as 'queued' with year-1 data-at) (PR #859)
+
+
+- 2026-12-22T08:45Z [benchrun-dashboard-runner] dashboard /benchmarks run-a-benchmark box, queue table and cancel (PR #861)
+
+- 2026-12-22T08:48Z [improve-backlog-archive-pass] improve-backlog-archive-pass: live improve backlog trimmed 393->19 lines (280 consumed entries archived to backlog-archive.md), docs+spec PR #863, auto-archive proposal imp-20261222-d54763
+
+
+
+- 2026-12-22T10:48Z [watchdog-chat-bot-down] watchdog: chat bot (jarvis-chat) down → auto docker start + Discord report, cap/failure escalates with docker-logs pointer; 13-case fake-docker test; PR #868
+
+- 2026-12-22T10:49Z [improve-refill-20261222-6] improve refill 20261222: appended 8 new backlog entries (modelfetch deploy gap, benchmarks live view, card titles, spool snapshots, github poll dedup, photo failed-jobs triage, digest audit announcement, nano battery)
+
+- 2026-12-22T11:01Z [improve-modelfetch-host-deploy-verify] jarvis-modelfetch host service installed (active, boot-enabled) and verified live: library.json published, HF search/files endpoints answer with quants+sizes+fit hints, real 27MB download sha256-checked via dashboard API; spec Verify-live updated (PR #869)
+
+
+- 2026-12-22T11:16Z [improve-taskrunner-card-titles-verify] Verified PR #862 (loopd card-task titles): fix deployed in running task-runner (binary 00:55 PST, cardName symbol), real parked-card prompt through deployed logic returns the card name; zero card tasks created since restart (pipeline idle/parked since 12-21), 160 pre-fix tasks keep honest generic titles with card name in instructions — nothing mislabelled; honest no-op, no PR
+
+- 2026-12-22T11:18Z [improve-benchrun-spool-snapshots-verify] improve: verified benchrun spool snapshots - all working correctly (no fixes needed)
+
+
+- 2026-12-22T11:44Z [improve-photo-failed-jobs-triage] photo-failed-jobs-triage: stale-closed 7 November photo chat-jobs (4x CDJ-plush, 2x test-image, 1x numbers-in-4-squares; 5x no-delivery-marker, 2x context-thrash, all pre-cutover, never delivered) via jarvis-jobs skip with per-job reasons; verified gone from /failed on :8080; no requeue (same igpu driver failed 7/7); CDJ offer to Nathan on Discord
+
+
+- 2026-12-22T12:01Z [improve-nano-coding-battery-verify] nano-coding-battery-verify: battery re-run live on the Strata brain /v1 — 5/5 exercises, 86/86 checks (2026-12-21 run: 78/86); no PR, measured score handed to open PR #840 which owns the /benchmarks section
+
+- 2026-12-22T12:16Z [improve-refill-20261222-7] improve refill 20261222: appended 8 new backlog entries (moshi-idle-line-honesty, jobsdb-parity-after-rebuild, cpu-cap-workers-image-refresh, rabbitmq-restart-cause, bench-code-recipes-smoke, benchmarks-docs-drift-check, engine-restart-window-check, voice-engine-default-check)
+
+- 2026-12-22T12:32Z [improve-moshi-idle-line-honesty] stack-status: the Voice line classifies moshi as ready/loading/idle/failed/down — an exited (0) container outside a voice window is now 'idle by design', not 'down'; only an open voice window with moshi down is a problem (PR #871)
+
+
+
+
+- 2026-12-22T13:04Z [improve-bench-code-recipes-smoke] improve bench-code-recipes-smoke: /benchmarks hid bench-worker default-OutDir results (nested cap-<cap>/<corr>/); loadBenchRuns now scans cap-bench.run/ one level deeper; smoke run on cpu proved brain-untouched path (PR #872)
+
+
+
+- 2026-12-22T13:18Z [improve-voice-engine-default-check] voice-engine-default-check: verified the call-engine resolution order (per-call override -> VOICE_CALL_ENGINE/local.env -> default moshi; a call tonight runs on moshi) and fixed two specs/voice.md statements that did not match the code (missing voicechat depends_on edge; engine_up probes engine-voice only) (PR #874)
+
+- 2026-12-22T13:32Z [improve-refill-20261222-8] improve refill 20261222: appended 6 new backlog entries (benchmarks-cancel-verify, repo-refresh-resubscribe-check, whisper-test-container-audit, phase-task-failed-jobs-triage, jobs-store-done-prune-audit, jobops-audit-visibility)
+
+- 2026-12-22T13:48Z benchmarks /benchmarks Cancel button now confirms what it sent and relabels at click (PR #875)
+
+- 2026-12-22T13:55Z [improve-repo-refresh-resubscribe-check] repo-refresh-listener: #821 reconnect fix activated (was installed but never restarted into service); installer fixed to restart; channel-loss reconnect test added to spec and verified live (PR #876)
+
+
+- 2026-12-22T14:03Z [improve-phase-task-failed-jobs-triage] Triaged the 12 phase-* + 20 task-* failed jobs by family; docs/failed-pile-triage-phase-task-2026-12-22.md (PR #877)
+
+
+- 2026-12-22T14:20Z [improve-jobops-audit-visibility] dashboard: job-changes audit table scrolls inside its card on narrow screens; audit page verified live (PR #878)
+
+- 2026-12-22T14:34Z [improve-refill-20261222-9] improve refill 20261222: appended 7 new backlog entries (bench-runs-disk-growth, jobsdb-postgres-dark-store, unusable-replies-root-cause, jobs-list-title-field, dsv41-planner-first-run, notes-dangling-commits-recover, review-sweep-eod-digest-stale)
+
+- 2026-12-22T14:46Z [improve-bench-runs-disk-growth] improve: bench-runs disk growth - inspected, no code; 2 proposals filed (imp-20261222-1aad0c bench-runs ctnr-data retention, imp-20261222-506d7b engine conversation-spill retention)
+
+
+
+- 2026-12-22T15:07Z [improve-jobs-list-title-field] dashboard: Title column on Recent Jobs + side-task labels on /parked and /failed (PR #879)
+
+- 2026-12-22T15:18Z [improve-dsv41-planner-first-run] dsv41 planner audit: not installed (138 GB shards deleted, pack cannot load); preflight now gates on --pack-info (PR #880)
+
