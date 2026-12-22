@@ -41,7 +41,10 @@ depends_on:
 
 - **Ledger**: the brain's standing GPU lease plus worker leases.
   `POST /lease` grants when it fits, queues FIFO when it might, denies
-  with a reason when it never will. Since card E1 (brain lease from
+  with a reason when it never will. A request for 0 MB VRAM never waits
+  on the GPU, even while the ledger is over-committed (the brain back
+  over leases granted while it was out).
+  Since card E1 (brain lease from
   real usage) the brain's lease is the engine process's OWN memory:
   `nvidia-smi --query-compute-apps=pid,used_memory` on every refresh,
   summed over the processes whose `/proc/<pid>/comm` looks like the

@@ -403,7 +403,7 @@ func (l *Ledger) Request(req Request) Outcome {
 		return Outcome{Status: Queued, Lease: lease, Position: len(l.queued)}
 	}
 
-	if req.VRAMMB <= l.freeVRAMLocked() && l.ramFitsLocked(req.RAMMB) {
+	if l.vramFitsLocked(req.VRAMMB) && l.ramFitsLocked(req.RAMMB) {
 		lease := l.newLeaseLocked(req)
 		l.active[lease.ID] = lease
 		return Outcome{Status: Granted, Lease: lease}
@@ -514,7 +514,7 @@ func (l *Ledger) Reevaluate() []Outcome {
 			// queue until the stream ends (Request keeps adding them,
 			// this keeps them from jumping the hold).
 			kept = append(kept, lease)
-		case lease.VRAMMB <= l.freeVRAMLocked() && l.ramFitsLocked(lease.RAMMB):
+		case l.vramFitsLocked(lease.VRAMMB) && l.ramFitsLocked(lease.RAMMB):
 			lease.Since = time.Now().UTC()
 			l.active[lease.ID] = lease
 			out = append(out, Outcome{Status: Granted, Lease: lease})
@@ -833,6 +833,14 @@ func (l *Ledger) freeVRAMLocked() int64 {
 		}
 	}
 	return dev.VRAMTotalMB - used
+}
+
+// vramFitsLocked reports whether a request for vramMB fits the free GPU
+// remainder. A request for no VRAM always fits: the remainder goes
+// negative when the brain comes back over leases granted while it was
+// out, and that must not hold CPU workers or 0 MB presence leases.
+func (l *Ledger) vramFitsLocked(vramMB int64) bool {
+	return vramMB <= 0 || vramMB <= l.freeVRAMLocked()
 }
 
 // freeRAMLocked is the free remainder of the shared RAM pool: total −
