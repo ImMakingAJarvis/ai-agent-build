@@ -988,7 +988,9 @@ no-JS fallback.
   defaults, pf-1, plus its `users` override map, mu-8, `users.json` — the
   users store the /settings per-user section reads, mu-8, the
   `artifacts/*/index.json` bench.run index the `/benchmarks` live section
-  lists — bounded scan, top-level dirs only, newest 12 — and the
+  lists — bounded scan, top-level dirs plus one level inside
+  `artifacts/cap-bench.run/` (the bench-worker's default OutDir groups
+  requests as `cap-<capability>/<corr>/`), newest 12 — and the
   `benchmarks/runs/*/result.json` finished-run records the page lists —
   one small file per run, newest 60 — with the run's `preflight.log` and
   `run.log` tails),

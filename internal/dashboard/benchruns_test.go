@@ -54,10 +54,29 @@ const liveBenchIndex = `{
   }
 }`
 
+// nestedLlamaBenchIndex is a llama-bench index like the bench-worker writes
+// for a request without an explicit OutDir: <root>/cap-bench.run/<corr>/.
+const nestedLlamaBenchIndex = `{
+  "capability": "bench.run",
+  "correlation": "nested1",
+  "worker": "bench.run@cpu/bench-worker",
+  "created": "2026-12-01T00:00:00Z",
+  "bench": "llama-bench",
+  "model": "llama3.2:1b",
+  "model_name": "llama 1B Q8_0",
+  "device": "cpu",
+  "prompt_tokens": 512,
+  "gen_tokens": 512,
+  "runs": 2,
+  "scores": {"pp512": {"spread": 1.2, "tps": 100.5}, "tg512": {"spread": 0.4, "tps": 20.1}}
+}`
+
 func TestLoadBenchRuns(t *testing.T) {
 	root := t.TempDir()
 	writeBenchIndex(t, root, "bench-gate-1794356619", llamaBenchIndex)
 	writeBenchIndex(t, root, "cap-live", liveBenchIndex)
+	// The worker's default OutDir grouping: cap-bench.run/<corr>/index.json.
+	writeBenchIndex(t, root, "cap-bench.run/nested1", nestedLlamaBenchIndex)
 	// Not bench.run, broken JSON, a stray file, and a dir without an
 	// index: all skipped.
 	writeBenchIndex(t, root, "cap-img", `{"capability": "image.describe", "correlation": "img1"}`)
@@ -69,14 +88,21 @@ func TestLoadBenchRuns(t *testing.T) {
 	os.MkdirAll(filepath.Join(root, "empty-dir"), 0o755)
 
 	rows := loadBenchRuns(root, 12)
-	if len(rows) != 2 {
-		t.Fatalf("rows = %d, want 2 ( %+v)", len(rows), rows)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3 ( %+v)", len(rows), rows)
 	}
-	// Newest first: the live run (2026-12-13) before the gate bench.
-	if rows[0].Corr != "live-2" || rows[1].Corr != "bench-gate-1794356619" {
-		t.Errorf("order = %s, %s; want live-2 first", rows[0].Corr, rows[1].Corr)
+	// Newest first: the live run (2026-12-13), the nested default-OutDir run
+	// (2026-12-01), then the top-level gate bench (2026-11-11).
+	if rows[0].Corr != "live-2" || rows[1].Corr != "nested1" ||
+		rows[2].Corr != "bench-gate-1794356619" {
+		t.Errorf("order = %s, %s, %s; want live-2, nested1, bench-gate",
+			rows[0].Corr, rows[1].Corr, rows[2].Corr)
 	}
-	got := rows[1]
+	nested := rows[1]
+	if nested.Device != "cpu" || nested.Workload != "pp512 tg512 ×2" {
+		t.Errorf("nested device/workload = %q / %q", nested.Device, nested.Workload)
+	}
+	got := rows[2]
 	if got.Target != "llama 1B Q8_0 · 1.22 GiB" {
 		t.Errorf("target = %q", got.Target)
 	}
