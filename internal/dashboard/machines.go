@@ -479,9 +479,13 @@ func gatherMachines(ctx context.Context, p Prober) (Machines, []string) {
 	if slotIDs, chatSlot, err := p.slotLayout(); err != nil {
 		errs = append(errs, "runtime.yaml: "+err.Error())
 	} else {
+		// The box's slot cubes are named by box-local leases carrying a
+		// Slot: the brain-slot build leases (card lw-4 — the ledger
+		// allocates the slot index only on that device) plus any gpu
+		// lease. Remote-device leases never name a box slot.
 		var boxLeases []resources.Lease
 		for _, l := range st.Leases {
-			if l.Device == resources.DeviceGPU {
+			if l.Device == resources.DeviceGPU || l.Device == resources.DeviceBrainSlot {
 				boxLeases = append(boxLeases, l)
 			}
 		}
