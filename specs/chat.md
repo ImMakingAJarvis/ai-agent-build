@@ -120,6 +120,20 @@ through the primary bot (nathan's, else the first running).
   benchmark it was not given, and forbids a SCHEDULE whose premise is
   invented. `go test ./internal/voices/` fails when a voice is registered
   without it.
+- **Missed DMs are fetched back** (`internal/chat/catchup.go`). Discord does
+  not queue gateway events for a bot that is down, so a DM Nathan sends while
+  jarvis-chat is stopped or disconnected used to arrive nowhere. On startup —
+  that is, on the gateway `READY` — and on every `RESUMED`, the bot pages the
+  owner DM channel (`ChannelMessages` with `after`, page until empty), sorts
+  oldest first and runs each message through the same handler a live
+  `MESSAGE_CREATE` takes. Rules: only the owner's own messages (the bot's own
+  DMs share the channel and would be replayed as instructions); one message ID
+  handled once per process — live events and catch-up pages both go through
+  `Discord.claim`, so the race between them drops the second arrival; messages
+  older than the catch-up window are **not** executed, counted, and reported in
+  a single DM ("N of them were older than 6h and were not run"); a fetch error
+  is logged and the daemon carries on. A DM handled live advances the cursor
+  too, so a reconnect does not page back over the week's traffic.
 - **SCHEDULE blocks never reach the owner.** The brain's job-scheduling
   block is parsed out of the reply (`parseSchedule` in
   `cmd/jarvis-chat/schedule.go`) and replaced by a "Queued agent job <id> —
@@ -164,6 +178,17 @@ through the primary bot (nathan's, else the first running).
   never logged, never printed by the daemon.
 - `pid: host` + procps in the image so the agent-run liveness check sees
   host processes.
+- **Missed-DM catch-up** (`JARVIS_CHAT_CATCHUP_DIR`,
+  `JARVIS_CHAT_CATCHUP_WINDOW`). The cursor lives at
+  `<dir>/chat-catchup-<userID>.json`, one per bot — each user has their own
+  owner and DM channel. `<dir>` defaults to `~/.local/share/jarvis`, which is
+  bind-mounted into the container, so the cursor survives a recreate; on any
+  other path every redeploy would look like a first run and drop the DMs sent
+  while the bot was coming back. `JARVIS_CHAT_CATCHUP_WINDOW` is a Go duration
+  (default `6h`); an unparseable value falls back to the default. Catch-up is
+  off unless a state path is configured, so the other `chat.NewDiscord`
+  consumers (review-sweep, loopd, switchboard, plugind, jarvis-discord) keep
+  notifying only and never replay DMs.
 
 ## Data
 
@@ -175,6 +200,12 @@ through the primary bot (nathan's, else the first running).
   image-describe workers and every agent round, so the path resolves
   everywhere.
 - Conversation logs under `notes/conversations/` (mounted).
+- **Catch-up cursor** `~/.local/share/jarvis/chat-catchup-<userID>.json`:
+  `{"last_id":"<snowflake>","updated":"<RFC3339>"}`, the newest owner DM the
+  bot has handled. Written atomically (temp file + `rename`, fsync'd) so a
+  crash mid-write cannot leave a truncated file. The cursor only ever moves
+  forward; a file that exists but cannot be parsed is logged and the pass is
+  skipped — reading it as "no state" would replay the owner's whole history.
 
 ## Deploy
 
@@ -217,6 +248,18 @@ The describe leg alone, from the host:
 
     jarvis-mq call image.describe --input-ref <path> --timeout 180s
 
+Missed-DM catch-up (needs the owner to send a DM while the bot is down, so
+check it from the log and the cursor file):
+
+    docker exec jarvis-chat cat /home/agent/.local/share/jarvis/chat-catchup-*.json
+
+The ID must be the snowflake of the newest owner DM the bot has handled, and
+it must move forward after each DM. To exercise it: note the ID, send a DM
+while the container is stopped (`docker compose stop chat`), start it again,
+and confirm the DM was answered and the ID moved. With the bot stopped long
+enough the DM is over the 6h window and the owner gets the "not run" notice
+instead — that is the acceptance path, not a failure.
+
 ## Failure modes
 
 Most of its breakages were host assumptions that do not hold in the
@@ -246,6 +289,16 @@ container:
   redeploy (`docker compose build chat && docker compose up -d chat`)
   from a compose that sets `ENGINE_URL=http://jarvis-engine:8080` +
   `ENGINE_AUTH_FILE`; `docker restart` keeps the old env.
+- **Catch-up cursor on a path that is not a volume.** Every container
+  recreate then reads as a first run: the bot records the newest DM and runs
+  nothing, so the DMs sent while it was down are dropped again. The default
+  (`~/.local/share/jarvis`) is mounted; `JARVIS_CHAT_CATCHUP_DIR` pointing
+  somewhere else is not.
+- **Cursor moved to the wrong place by hand, or a truncated file.** A file
+  that cannot be parsed is logged (`catch-up: catch-up state …`) and the pass
+  is skipped rather than treated as "no state" — the bot keeps listening but
+  never catches up until the file is removed. Deleting it is safe: the next
+  pass records the newest DM and runs nothing.
 
 ## Jobs' questions (NEEDS-REPLY)
 

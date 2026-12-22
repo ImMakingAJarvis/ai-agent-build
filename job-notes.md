@@ -1,41 +1,56 @@
-# Job notes: dashboard spec — document /api/machines, /machines, probes and polling
-
-**Status**: Complete
-
-## What was done
-
-Added comprehensive documentation to `specs/dashboard.md` for the Machines view (MVW):
-- `GET /api/machines` — full JSON response schema with all fields (nodes, leases, waiting, errors)
-- `GET /machines` — server-rendered HTML page, first paint from gatherMachines
-- Probe failure semantics — parallel probes under 2s timeout, failure isolation, errors array
-- Client polling behavior — 3s fetch-redraw pattern, keeps last content on failure
-- Configuration — all env vars (RESOURCED_URL, NVIDIA_EXPORTER_URL, LOOPD_URL, JARVIS_BRAIN_URL, etc.)
+# chat-catchup-missed-dms
 
 ## Decisions
 
-- Inserted the new section after `/api/infra` and before `/api/board-outbox` to keep related resource/machine endpoints together
-- Documented the exact wire types from `machines.go` (Node, Slot, Bar, Lease, Wait) to match the implementation
-- Included probe semantics and error handling as required by the job
-- Documented all config env vars discovered in `proberFromEnv()`
+- **Cursor per user, not one file.** The bot hub runs N `discordgo` clients,
+  each with its own owner and DM channel; a single cursor would make one
+  user's traffic advance (or block) another's. Path
+  `~/.local/share/jarvis/chat-catchup-<userID>.json`, directory overridable
+  with `JARVIS_CHAT_CATCHUP_DIR`.
+- **Live messages advance the cursor too**, not just catch-up passes. Without
+  it a bot connected for a week still points at a week-old ID, and the next
+  RESUMED pages back over everything handled in between — held off only by
+  the in-memory `seen` set, which is bounded (1024) and gone at restart.
+- **Corrupt cursor file is an error, not "no state".** Reading it as empty
+  would replay the owner's whole DM history. The pass is skipped and logged.
+- **Catch-up is off unless `Config.StateFile` is set.** Five other binaries
+  call `chat.NewDiscord` (review-sweep, loopd, switchboard, plugind,
+  jarvis-discord) and must keep notifying only.
+- **Cursor saved after each message**, not once at the end, so a crash
+  mid-outage resumes from the last message handled.
 
-## Discovery notes
+## Discoveries for a future round
 
-The implementation was already merged (commit 25014b02, 2026-12-20) with:
-- `internal/dashboard/machines.go` — gatherMachines aggregator and wire types
-- `internal/dashboard/pages.go` — handleMachinesPage and handleMachinesAPI handlers
-- `internal/dashboard/dashboard.go` — route registration for GET /machines and GET /api/machines
-- `internal/dashboard/machines_render_test.go` — test coverage
+- Discord pages `after=<id>` by returning the messages *immediately following*
+  it, newest first — so forward paging sets `after` to the **oldest** ID of
+  the page, not the newest. The loop takes the min by numeric snowflake
+  compare rather than by slice position, so it still moves forward if a
+  response ever comes back ascending.
+- `discordgo` dispatches handlers on the *second* parameter's type, so the
+  READY and RESUMED hooks must be `func(*discordgo.Session, *discordgo.Ready)`
+  and `...(*discordgo.Resumed)`. The first parameter type is never checked,
+  but reflect would fail on a mismatch.
+- `Session` has no interface in the library; the catch-up only needs one REST
+  call, so `dmFetcher` (a one-method interface) covers it and `*Session`
+  satisfies it. No existing test or call site changed.
+- `discordgo.SnowflakeTimestamp` is the exported fallback when a message
+  carries no `Timestamp`.
 
-The spec now matches the implementation.
+## Gotchas
 
-## Acceptance criteria
+- The bot's own DMs live in the same channel as the owner's. Without the
+  author filter the catch-up replays its own confirmations as instructions.
+- `docker compose config -q` fails on this box with `RABBITMQ_PASS is missing`
+  — pre-existing, unrelated to chat; env_file values are not used for
+  interpolation. Validate compose edits with a YAML parse instead.
+- `go test ./cmd/jarvis-chat/` takes ~33s; the rest is fast.
 
-✅ `grep -q '/api/machines' specs/dashboard.md` — passes
-✅ `grep -q '/machines' specs/dashboard.md` — passes
-✅ All existing spec text intact (additive change only)
-✅ Documentation matches implementation (verified against commit 25014b02)
+## Left
 
-## Left for future rounds
-
-- The `/machines` page and `/api/machines` endpoint need to be verified live on the running dashboard (the job only asked for spec documentation)
-- The MVW plan may have additional cards (mv-6 buildWaiting, etc.) that could benefit from more detailed documentation if they expand the API
+- **NOT VERIFIED LIVE** — the acceptance path needs Nathan to DM the bot while
+  `jarvis-chat` is stopped. Steps are in `specs/chat.md` → *Verify live*. The
+  PR body carries the `NOT VERIFIED LIVE` line.
+- The catch-up does not distinguish "bot was down" from "gateway reconnected
+  after a blip" — both just page from the cursor. Fine today; a longer outage
+  than 20 pages (2000 messages) reports the remainder as skipped rather than
+  replaying it.
