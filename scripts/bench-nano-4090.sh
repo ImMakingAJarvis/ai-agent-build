@@ -247,7 +247,7 @@ phase_nano() {
       spot_check nano-dmtp5 "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
       first=no
     fi
-    coding_battery "nano-dmtp5-$k" "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
+    coding_battery "nano-dmtp5-$k" "http://127.0.0.1:$HOST_PORT/v1" "$NANO_KEY"
     docker rm -f "$NAME" >/dev/null 2>&1 || true
     [ -f "$RESULTS/coding-nano-dmtp5-$k.json" ] || { log "ERROR: no coding results at $k"; exit 1; }
   done
@@ -264,7 +264,7 @@ phase_brain() {
     grep -iE "tok/s|prompt|decode|chat|4K|median" | tail -30 || true
   note "brain report: $RESULTS/bench-brain.txt"
   # Same battery, same tasks as the Nano run — the comparison the job asks for.
-  coding_battery brain "$BRAIN_URL" "$bkey"
+  coding_battery brain "$BRAIN_URL/v1" "$bkey"
 }
 
 wait_brain() {
