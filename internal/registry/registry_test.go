@@ -91,8 +91,10 @@ func TestLoadRealRegistry(t *testing.T) {
 		if m.ServedName != "nemochonk-compact" {
 			t.Errorf("served_name = %q, want the name Strata reports", m.ServedName)
 		}
-		if q, ok := byID["qwen4-35b-a3b"]; !ok || q.Enabled {
-			t.Error("qwen4-35b-a3b should stay in the registry, disabled: it is the rollback")
+		// Open board cards still carry the old id; it must reach the brain.
+		q := byID["qwen4-35b-a3b"]
+		if !q.Enabled || !hasRole(q, "executor") || q.Endpoint != m.Endpoint || q.ServedName != m.ServedName {
+			t.Errorf("qwen4-35b-a3b = %+v, want an enabled alias of the brain", q)
 		}
 	})
 
@@ -394,12 +396,12 @@ func TestByRoleRealRegistry(t *testing.T) {
 		want []string
 	}{
 		// qwen3.8-flash-next and glm5.3-flash are planners but disabled,
-		// so they must not appear; nor must qwen4-35b-a3b, the rollback.
+		// so they must not appear. qwen4-35b-a3b is an alias of the brain.
 		// mistral-5-nano is the local planner (the brain since 2026-12-22) and comes first in file order.
 		// claude-fable-5-1 is an enabled planner (opt-in cloud planner,
 		// chat-1794348211-f033) and the default split executor.
-		{"planner", []string{"mistral-5-nano", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
-		{"executor", []string{"mistral-5-nano", "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
+		{"planner", []string{"mistral-5-nano", "qwen4-35b-a3b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
+		{"executor", []string{"mistral-5-nano", "qwen4-35b-a3b", "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
 		{"reviewer", []string{"claude-sonnet-5-5"}},
 	}
 	for _, tc := range cases {

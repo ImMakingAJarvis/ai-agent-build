@@ -153,26 +153,24 @@ models:
   # Hidden until the bench (QW4-3/4) picks a quant and QW4-5 records the
   # decision; vram/ram mirror the sibling MoE placeholders.
   - id: qwen4-35b-a3b
-    # The brain from 2026-12-08 to 2026-12-22, now the rollback (disabled:
-    # the brain port serves mistral-5-nano). specs/engine.md:
-    # Unsloth UD-IQ4_XS, 256K context, served by Strata on the brain port
-    # (OpenAI-compatible, Bearer key — clients read ENGINE_AUTH_FILE).
-    # Executor and planner (2026-12-13, Nathan: the default planning
-    # worker is local). The plan worker treats an `openai-compatible`
-    # engine as resident: Strata serves this one model from container
-    # start, so a plan job runs on it in place and never unloads or
-    # swaps it (internal/planworker residentEngine).
-    display_name: Qwen 4 35B-A3B (MoE, Strata)
+    # The brain from 2026-12-08 to 2026-12-22, now the rollback. The id stays
+    # enabled as an alias of whatever the brain port serves: board cards
+    # labelled model:qwen4-35b-a3b and saved settings that name it run on
+    # mistral-5-nano (hence served_name). With the entry disabled, the
+    # task-runner would block every one of those cards. Disable it once no
+    # open card carries the label.
+    display_name: Local brain (old Qwen 4 name)
     location: local
     engine: openai-compatible
     endpoint: http://localhost:11434/v1
+    served_name: nemochonk-compact
     roles: [executor, planner]
     context_tokens: 262144
     vram_gb: 22
     ram_gb: 0
     thinking: ""
     cost_per_mtok: 0
-    enabled: false
+    enabled: true
     home_location: gpu
     fallback_location: cpu
     capabilities: [chat]

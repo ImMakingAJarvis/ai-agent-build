@@ -28,6 +28,7 @@ func TestEmailForModel(t *testing.T) {
 		{"claude-sonnet-5-5", "sonnet-bot@nathan.homes"},
 		{"claude-opus-5-5", "opus-bot@nathan.homes"},
 		{"mistral-5-nano", QwenEmail},
+		{"qwen4-35b-a3b", QwenEmail},
 		{" mistral-5-nano ", QwenEmail},
 		{"CLAUDE-SONNET-5-5", "sonnet-bot@nathan.homes"},
 	} {

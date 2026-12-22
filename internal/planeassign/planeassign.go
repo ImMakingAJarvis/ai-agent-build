@@ -27,6 +27,7 @@ type user struct {
 // disabled until the model is pulled, so assigning it does not run a job.
 var users = []user{
 	{QwenEmail, "mistral-5-nano"},
+	{QwenEmail, "qwen4-35b-a3b"}, // the old id, an alias of the brain (config/models.yaml)
 	{"jarvis-big-brain@nathan.homes", "qwen3.8-flash-next"},
 	{"fable-bot@nathan.homes", "claude-fable-5-1"},
 	{"sonnet-bot@nathan.homes", "claude-sonnet-5-5"},

@@ -69,6 +69,8 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
   `sched.slots` must match: `[0]` and 1, so one local round runs at a time and
   chat waits for the answer being written. `chat_slot` stays 1 there, because
   the build slots are `slots` minus `chat_slot`.
+- The registry keeps `qwen4-35b-a3b` enabled as an alias of the brain, so
+  open board cards labelled with it still run. Disable it when none are left.
 - **Drafting** applies to greedy requests only. A request that names no
   temperature gets the model card's 1.0 and is not drafted: the first agent
   round (2026-12-22) had 0 drafted tokens and wrote ~101 tok/s.
