@@ -1315,6 +1315,14 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 			exclude[j.ID] = true
 			continue
 		}
+		// A benchmark is waiting for, or holding, the 4090
+		// (specs/jarvis-benchrun.md): a new brain round would keep
+		// `jarvis-swap out --wait` from ever finding the queue quiet.
+		if d == "local" && benchHoldActive() {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — a benchmark wants the 4090 (it stays ready)\n", j.ID)
+			exclude[j.ID] = true
+			continue
+		}
 		// While the loop runtime has unfinished tasks — its marker present
 		// and its loop.lock still held (card ELR-116) — a new local round
 		// would start on slot 0 under the event loop. Skip driver-local
@@ -1416,6 +1424,24 @@ func gameHoldActive() bool {
 	}
 	_, err = os.Stat(filepath.Join(home, ".local", "state", "jarvis", "game-hold"))
 	return err == nil
+}
+
+// benchHoldFresh is how old jarvis-benchrun's marker may be and still
+// count: it refreshes it every 20 s, so a dead runner stops holding the
+// queue on its own.
+const benchHoldFresh = 2 * time.Minute
+
+func benchHoldActive() bool {
+	p := os.Getenv("JARVIS_BENCH_HOLD_FILE")
+	if p == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		p = filepath.Join(home, ".local", "state", "jarvis", "bench-hold")
+	}
+	st, err := os.Stat(p)
+	return err == nil && time.Since(st.ModTime()) < benchHoldFresh
 }
 
 // effectiveDriver is the driver scripts/agent-run would run this job on:

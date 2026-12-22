@@ -122,6 +122,11 @@ depends_on:
   - Nothing closes a voice window except the call ending, its time limit
     (vc-3), the watchdog maintain window, or a game.
 
+- **Benchmark window**: a window `for:["gpu-bench"]` is jarvis-benchrun's;
+  the tick holds it while `~/.local/state/jarvis/bench-hold`
+  (`BENCH_HOLD_FILE`) is under 2 minutes old, and applies the normal
+  policy once it is stale.
+
 ## Interfaces
 
 - `POST /lease`, `DELETE /lease/<id>`, `GET /state`, `GET /healthz`,

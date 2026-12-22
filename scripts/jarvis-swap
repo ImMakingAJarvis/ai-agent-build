@@ -58,6 +58,8 @@
 #                   window it does not own — a game/capability window stays
 #                   as it is and the voice session degrades (normal LLM
 #                   path) instead.
+#       --bare      start nothing in the window (jarvis-benchrun: the
+#                   benchmark brings its own server and needs the whole card)
 #       --maintain  watchdog window length (default 4h; 45s|30m|2h|seconds)
 #       --jobs      comma-separated queued job ids to flip to the igpu
 #                   driver (jarvis-jobs requeue -driver igpu -priority N <id>)
@@ -593,7 +595,7 @@ wait_for_quiet() {
 }
 
 cmd_out() {
-  local maintain="$MAINTAIN_DEFAULT" forcaps="" jobs="" reason="GPU capability work" job="" force=0 bump="$SWAP_PRIORITY_DEFAULT" game=0 voice=0 voice_engine="" already_out=0 wait=0 wait_secs=1800
+  local maintain="$MAINTAIN_DEFAULT" forcaps="" jobs="" reason="GPU capability work" job="" force=0 bump="$SWAP_PRIORITY_DEFAULT" game=0 voice=0 voice_engine="" already_out=0 wait=0 wait_secs=1800 bare=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --for) forcaps="$2"; shift 2 ;;
@@ -604,6 +606,7 @@ cmd_out() {
       --bump) bump="$2"; shift 2 ;;
       --force) force=1; shift ;;
       --wait) wait=1; shift ;;
+      --bare) bare=1; shift ;;
       --wait-secs)
         [[ "${2:-}" =~ ^[0-9]+$ ]] || { echo "bad --wait-secs: $2 (want seconds)" >&2; return 2; }
         wait_secs="$2"; shift 2 ;;
@@ -855,6 +858,8 @@ cmd_out() {
     fi
   elif [[ "$game" == 1 ]]; then
     log "game window: no photo services — the 4090's VRAM is the game's"
+  elif [[ "$bare" == 1 ]]; then
+    log "bare window: nothing to start — the 4090 is the caller's"
   else
     if [[ "$DRY_RUN" == 0 ]]; then
       (cd "$REPO" && docker compose up -d art bench) || {
@@ -924,6 +929,8 @@ cmd_out() {
     else
       notify "brain swap OUT: voice call in progress ($reason). The brain is out and the call engine is on :11436; it ends on goodbye or 5 quiet minutes (window until ${until:-?})."
     fi
+  elif [[ "$bare" == 1 ]]; then
+    notify "brain swap OUT: brain paused for $reason (window until ${until:-?}). It comes back by itself when the work is done."
   else
     notify "brain swap OUT: brain paused for GPU capability work ($reason; window serves ${forcaps:-?}). art+bench on the 4090; capability jobs run as code (no model round), window until ${until:-?}. I pick up from notes/brain-handoff.md when I am back. Flipped: ${flipped:-none}."
   fi

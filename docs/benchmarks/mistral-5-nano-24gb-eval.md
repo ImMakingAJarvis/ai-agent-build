@@ -202,7 +202,7 @@ never open. Everything below is staged so the window round runs one command.
 
 ## The brain's baseline — already measured, do not redo it
 
-Scored 2026-12-21 against the live Strata brain (`qwen4-35b-a3b-ud-iq4_xs`,
+Scored 2026-12-21 against the live Strata brain (the `brain.model` fact,
 :11434) with `scripts/bench-nano-4090.sh battery` at the 8192-token cap:
 
 | Exercise | Checks | Result |
@@ -276,7 +276,7 @@ is already done (above) and which the window round should not spend time on.
 
 | Model | Exercises | Checks | Notes |
 |---|---|---|---|
-| brain `qwen4-35b-a3b-ud-iq4_xs` | 4/5 | 78/86 | measured 2026-12-21, 8192-token cap; 01 intermittent |
+| brain (`brain.model`) | 4/5 | 78/86 | measured 2026-12-21, 8192-token cap; 01 intermittent |
 | Nano Compact, plain | — | — | pending window |
 | Nano Compact, DMTP-5 | — | — | pending window |
 

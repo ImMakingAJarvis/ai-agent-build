@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Bench Mistral 5 Nano (mistralai/NemoChonk-Nano-95B-A7B, Strata "Compact" pack)
+# Bench Mistral 5 Nano (mistralai/NemoChonk-Nano-95B-A7B, Strata split pack:
+# MODEL=Compact (default) or Ultra)
 # on the RTX 4090, as a SECOND Strata container — never touching the live brain.
 #
 # Run this inside an owner-opened swap window (the brain is DOWN): the Compact
@@ -25,7 +26,8 @@ NAME=jarvis-nano-bench
 HOST_PORT=11437                 # loopback-only; the brain stays on 11434
 PACKS=${PACKS:-/mnt/data2t/mistral-5-nano}
 MODEL_PATH=/data-nano           # where PACKS is mounted in the container
-RESULTS=/var/tmp/nano-bench-results
+RESULTS=${RESULTS:-/var/tmp/nano-bench-results}
+MODEL=${MODEL:-Compact}     # which pack: Compact | Ultra
 STRATA_PY=/opt/strata/terminal/python/bin/python3
 BENCH_TOOL=/opt/strata/terminal/tools/strata_bench.py
 BRAIN_URL=http://127.0.0.1:11434
@@ -71,41 +73,42 @@ run_bench() { # run_bench <url> <key> <label> [extra strata_bench args...]
 # ---- prompt-read probe (strata_bench's ladder is 4K/16K/32K; the job asks 8K) ----
 probe() { # probe <reps> <label> <url> <key>
   local reps=$1 label=$2 url=$3 key=$4
-  python3 - "$reps" "$url" "$key" "$label" <<'PY'
+  python3 - "$reps" "$url" "$key" "$label" "$RESULTS/metrics.jsonl" <<'PY'
 import sys, json, time, urllib.request
-reps, url, key, label = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+reps, url, key, label, out = int(sys.argv[1]), *sys.argv[2:6]
 block = ("Strata keeps the experts it is using on the GPU and caches the rest "
          "across system RAM, so a split pack is sized for VRAM plus RAM rather "
          "than VRAM alone. " * 6)
-text = block * reps
-body = {"model": "nano", "stream": True, "temperature": 0, "max_tokens": 4,
+# The label leads the prompt so no run reuses another's prompt cache.
+text = f"Run {label} {time.time()}.\n" + block * reps + "\nSummarise the above in detail."
+body = {"model": "nano", "stream": True, "temperature": 0, "max_tokens": 256,
+        "stream_options": {"include_usage": True},
         "messages": [{"role": "user", "content": text}]}
 req = urllib.request.Request(url.rstrip("/") + "/v1/chat/completions",
     data=json.dumps(body).encode(),
     headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
-t0 = time.time(); first = None; timings = None; usage = None
+t0 = time.time(); first = last = None; usage = {}
 with urllib.request.urlopen(req, timeout=900) as r:
     for raw in r:
         line = raw.decode().strip()
-        if not line.startswith("data:"):
+        if not line.startswith("data:") or line[5:].strip() == "[DONE]":
             continue
-        payload = line[5:].strip()
-        if payload == "[DONE]":
-            break
-        try:
-            j = json.loads(payload)
-        except Exception:
-            continue
-        if j.get("timings"):
-            timings = j["timings"]
-        if j.get("usage"):
-            usage = j["usage"]
-        if first is None:
-            first = time.time() - t0
-pt = (usage or {}).get("prompt_tokens")
-pps = (timings or {}).get("prompt_per_second")
-ttft = round(first, 2) if first else None
-print(f"PROBE {label}: prompt_tokens={pt} prompt_per_second={pps} ttft_s={ttft}")
+        j = json.loads(line[5:])
+        usage = j.get("usage") or usage
+        delta = (j.get("choices") or [{}])[0].get("delta") or {}
+        if delta.get("content") or delta.get("reasoning_content"):
+            last = time.time()
+            first = first or last
+pt, ct = usage.get("prompt_tokens"), usage.get("completion_tokens")
+ttft = first - t0 if first else None
+read = pt / ttft if pt and ttft else None
+write = (ct - 1) / (last - first) if ct and first and last > first else None
+print(f"PROBE {label}: prompt_tokens={pt} read_tok_s={read} write_tok_s={write} ttft_s={ttft}")
+with open(out, "a") as f:
+    for name, value, unit in (("prompt_tokens", pt, "tokens"), ("read", read, "tok/s"),
+                              ("write", write, "tok/s"), ("ttft", ttft, "s")):
+        if value is not None:
+            f.write(json.dumps({"name": f"{label}.{name}", "value": value, "unit": unit}) + "\n")
 PY
 }
 
@@ -116,7 +119,7 @@ start_nano() { # start_nano <off|mtp>  ->  sets NANO_KEY
   log "starting $NAME (DRAFTING=$drafting, ctx=$CTX) on 127.0.0.1:$HOST_PORT"
   docker run -d --name "$NAME" --gpus all \
     -e NVIDIA_VISIBLE_DEVICES=all \
-    -e FAMILY=nemochonk -e MODEL=Compact -e CONTEXT="$CTX" \
+    -e FAMILY=nemochonk -e MODEL="$MODEL" -e CONTEXT="$CTX" \
     -e VISION=off -e DRAFTING="$drafting" -e TUNE=skip -e PARALLEL=1 \
     -e MODEL_PATH="$MODEL_PATH" -e PORT=8080 -e API_KEY="$NANO_KEY" \
     -v "$PACKS":"$MODEL_PATH":ro -v "$RESULTS/ctnr-data":/data \
@@ -207,7 +210,7 @@ coding_battery() { # coding_battery <label> <url> <key> — scored, not a spot-c
       > "$RESULTS/coding-$label.txt" 2>&1 \
     || log "battery runner exited non-zero on $label (see $RESULTS/coding-$label.txt)"
   [ -f "$RESULTS/coding-$label.json" ] || { note "- no results"; return 0; }
-  python3 - "$RESULTS/coding-$label.json" "$BATTERY_CHECKS" <<'PY' | tee -a "$SUMMARY"
+  python3 - "$RESULTS/coding-$label.json" "$BATTERY_CHECKS" "$RESULTS/metrics.jsonl" <<'PY' | tee -a "$SUMMARY"
 import json, sys
 path, total = sys.argv[1], int(sys.argv[2])
 try:
@@ -217,6 +220,10 @@ except Exception as e:
     raise SystemExit(0)
 print(f"- coding battery: **{d['pass_count']}/{d['total']} exercises, "
       f"{d.get('checks_passed', 0)}/{total} checks** (model {d.get('model')})")
+with open(sys.argv[3], "a") as f:
+    for name, value, unit in (("coding.checks_passed", d.get("checks_passed", 0), "checks"),
+                              ("coding.exercises_passed", d["pass_count"], "exercises")):
+        f.write(json.dumps({"name": name, "value": value, "unit": unit}) + "\n")
 for ex in d["exercises"]:
     mark = "pass" if ex["passed"] else "FAIL"
     detail = f" ({ex['error']})" if ex.get("error") else ""
@@ -249,10 +256,10 @@ preflight() {
   [ -d "$PACKS" ] || pf_bad "$PACKS missing — the model packs are not mounted"
   if [ -d "$PACKS" ]; then
     local compact dmtp
-    compact=$(find "$PACKS" -maxdepth 1 -name '*Compact.strata' | head -1)
+    compact=$(find "$PACKS" -maxdepth 1 -name "*$MODEL.strata" | head -1)
     dmtp=$(find "$PACKS" -maxdepth 1 -name '*DMTP5.strata' | head -1)
-    [ -n "$compact" ] && pf_ok "Compact pack $(du -h "$compact" | cut -f1)" \
-      || pf_bad "no *Compact.strata in $PACKS — the plain phase cannot run"
+    [ -n "$compact" ] && pf_ok "$MODEL pack $(du -h "$compact" | cut -f1)" \
+      || pf_bad "no *$MODEL.strata in $PACKS — the plain phase cannot run"
     [ -n "$dmtp" ] && pf_ok "DMTP5 pack $(du -h "$dmtp" | cut -f1)" \
       || pf_bad "no *DMTP5.strata in $PACKS — the DMTP-5 phase cannot run"
     [ -d "$PACKS/tokenizer" ] && pf_ok "tokenizer/ present" \
@@ -304,9 +311,9 @@ phase_nano() {
     log "Open a swap window first (owner). Aborting; nothing was started."
     exit 1
   fi
-  note "# Mistral 5 Nano Compact — RTX 4090 bench ($(date -u +%F))"
+  note "# Mistral 5 Nano $MODEL — RTX 4090 bench ($(date -u +%F))"
   note ""
-  note "Container $IMAGE, FAMILY=nemochonk MODEL=Compact, ctx=$CTX, PARALLEL=1, vision off."
+  note "Container $IMAGE, FAMILY=nemochonk MODEL=$MODEL, ctx=$CTX, PARALLEL=1, vision off."
   bench_container plain off
   bench_container dmtp5 mtp
   # spot-check on the DMTP-5 container (the fast, drafting-on config)
@@ -316,6 +323,7 @@ phase_nano() {
   spot_check nano-dmtp5 "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
   coding_battery nano-dmtp5 "http://127.0.0.1:$HOST_PORT" "$NANO_KEY"
   docker rm -f "$NAME" >/dev/null 2>&1 || true
+  [ -f "$RESULTS/coding-nano-dmtp5.json" ] || { log "ERROR: no coding results"; exit 1; }
   log "nano phase done — $SUMMARY"
 }
 

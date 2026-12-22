@@ -1,0 +1,36 @@
+# Benchmarking on the 4090
+
+Nothing here needs a model to orchestrate it.
+
+    jarvis-benchrun recipes                    # what can be run
+    jarvis-benchrun submit nano-ultra nano-compact
+    jarvis-benchrun list
+    jarvis-benchrun show 3                     # numbers and where the logs are
+
+After `submit`: preflight → new brain rounds are held → the round in flight
+finishes → brain out → every queued run, one after another in one window →
+brain back → numbers in the database, one Discord line per run.
+
+**A brain round that submits must end its turn right after.** The window
+opens only when no brain round is running, so a round that waits for its
+own benchmark would wait for itself.
+
+## Adding a benchmark
+
+Add `bench/recipes/<name>.json` and, if needed, a script it calls:
+
+```json
+{
+  "description": "one line",
+  "preflight": ["bash", "scripts/my-bench.sh", "preflight"],
+  "cmd": ["bash", "scripts/my-bench.sh", "run"],
+  "cleanup": ["docker", "rm", "-f", "my-bench-container"],
+  "env": {"ANY": "value"},
+  "timeout_minutes": 60
+}
+```
+
+The command runs in the repo with the brain stopped. It writes results
+under `$RUN_DIR` and numbers as `$RUN_DIR/metrics.jsonl`, one
+`{"name": "write", "value": 101.6, "unit": "tok/s"}` per line. Exit 0 means
+the run is good. Use a port other than 11434 and 11435.

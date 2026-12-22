@@ -855,6 +855,12 @@ lease but not for a `waiting` job. The files-mode PID/`loop.lock`
 reclamation tests skip in db modes (`skipUnlessPIDRecovery`) — the lease
 is the only truth there.
 
+## Benchmark hold
+
+`next` hands out no driver-local job while
+`~/.local/state/jarvis/bench-hold` (`JARVIS_BENCH_HOLD_FILE`) is under 2
+minutes old (specs/jarvis-benchrun.md).
+
 ## Failure modes
 
 

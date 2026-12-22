@@ -561,3 +561,40 @@ func TestGameHoldStillWorks(t *testing.T) {
 		t.Fatalf("game hold, no runtime hold: nextRunnable got %v, want igpujob", j)
 	}
 }
+
+// A fresh benchmark marker holds driver-local jobs; a stale one (the
+// runner died) holds nothing.
+func TestNextRunnableSkipsLocalJobsUnderBenchHold(t *testing.T) {
+	s, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	seedWithDriver(t, s, "localjob", "local", 10)
+	seedWithDriver(t, s, "igpujob", "igpu", 1)
+	t.Setenv("JARVIS_BRAIN_URL", upServer(t))
+	t.Setenv("JARVIS_IGPU_URL", upServer(t))
+	t.Setenv("JARVIS_GAME_HOLD_FILE", filepath.Join(t.TempDir(), "none"))
+	hold := filepath.Join(t.TempDir(), "bench-hold")
+	t.Setenv("JARVIS_BENCH_HOLD_FILE", hold)
+	if err := os.WriteFile(hold, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	next := func() string {
+		j, err := nextRunnable(s)
+		if err != nil || j == nil {
+			t.Fatalf("nextRunnable: %v %v", j, err)
+		}
+		return j.ID
+	}
+	if got := next(); got != "igpujob" {
+		t.Fatalf("fresh marker: got %s, want igpujob", got)
+	}
+	old := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(hold, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := next(); got != "localjob" {
+		t.Fatalf("stale marker: got %s, want localjob", got)
+	}
+}
