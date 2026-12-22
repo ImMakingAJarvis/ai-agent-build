@@ -478,7 +478,15 @@
     var id = Number(btn.getAttribute('data-cancel'));
     msg();
     btn.disabled = true;
-    post('/api/benchruns/cancel', {id: id}).catch(function (e) {
+    btn.textContent = 'Cancelling\u2026'; // the poll may be 15 s out; do not leave it reading "Cancel"
+    post('/api/benchruns/cancel', {id: id}).then(function () {
+      // The request only reaches the runner on its next pass, so say what was
+      // sent (as the submit button does), not a cancellation that has yet to
+      // happen. Without this the only feedback is the row moving.
+      msg('ok', 'Cancel sent for run #' + id,
+        'The runner drops it from the queue on its next pass, within a few seconds. '
+        + 'It stays queued if the runner is down.');
+    }).catch(function (e) {
       msg('', 'Run #' + id + ' was not cancelled', e.message);
       delete drawn['br-queue']; // redraw, so the button comes back
     }).then(poll);

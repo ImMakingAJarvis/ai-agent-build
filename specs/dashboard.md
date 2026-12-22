@@ -306,6 +306,10 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
     UPDATE is scoped that way, so anything else would be accepted and do
     nothing): a running, finished or unknown id is a 400. Writes one
     `DATA/requests/<unixnano>-cancel.json` (`{"action":"cancel","id":N}`).
+    The page disables the button, relabels it "Cancelling…" at once and, on
+    a 2xx, says the request was **sent** (the runner takes it on its next
+    pass, and a runner that is down leaves the row queued) — the same
+    wording the submit button uses, because nothing is cancelled yet.
   - Both writers are atomic (temp file `.pending-*` in `requests/`, then
     rename) and the name is `<unixnano>-<action>.json`, because the runner
     ingests `sorted(glob("*.json"))` and caps a request at 4 KiB.
