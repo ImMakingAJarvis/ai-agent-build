@@ -286,7 +286,19 @@ policy, like the photo window: the voice service's call session opens it
   state and readiness (host :8124, any 2xx on /) plus the selected
   engine (`VOICE_CALL_ENGINE` in `~/.config/jarvis/local.env`, the same
   file jarvis-swap and the voice service read: moshi = the full-duplex
-  model, brain = the legacy engine-voice 27B).
+  model, brain = the legacy engine-voice 27B). The state is classified,
+  not just probed (`ready` / `loading` / `idle` / `failed` / `down`):
+  moshi is compose profile `voice` with restart policy `no`, so outside a
+  voice window an exited (0) container is the by-design idle state
+  (`specs/moshi.md`) and reads `idle — idle by design`, never `down`.
+  Only an open voice window with moshi not up is a live failure — it is
+  the report's single voice problem and makes the report exit 1. A
+  non-zero last exit reads `failed` with a note but stays out of the
+  verdict: nothing is running, and the next window starts the container
+  fresh. The window is read from the same marker `jarvis-swap` reads
+  (`SWAP_WINDOW_STATE`, default `~/.local/state/jarvis/swap-window.json`),
+  its `for` list containing `voice`. Test:
+  `bash scripts/stack_status_voice_test.sh`.
 - `jarvis-stack-status`'s `Services (systemd)` section covers the stack's
   host units two ways: the core units (`agent-run`, `agent-cloud`,
   `jarvis-watchdog`, `plane-bridge`, `task-runner`) are always listed,

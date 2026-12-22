@@ -938,3 +938,48 @@ func TestMachineModesCardRenders(t *testing.T) {
 		t.Error("unavailable Modes card claims a state it never read")
 	}
 }
+
+// TestMachineLeasesCardRendersSinceVsQueued: a granted lease shows its
+// hold instant as "since"; only a FIFO waiter shows "queued <age>".
+// time.Time is a struct — always truthy in a template — so the old
+// `{{ if $l.QueuedAt }}` sent every lease down the queued branch: granted
+// leases read "queued" with an empty age and a year-1 data-at
+// (0001-01-01T00:00:00Z), which the page's localiser then renders as an
+// absurd date in the viewer's zone. Live evidence 2026-12-22: every lease
+// on /html/machine read "queued 00:00" with data-at="0001-01-01T00:00:00Z".
+func TestMachineLeasesCardRendersSinceVsQueued(t *testing.T) {
+	tmpl, err := template.New("machine-section").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	since := time.Date(2026, 12, 22, 2, 59, 9, 0, time.UTC)
+	queued := time.Date(2026, 12, 22, 8, 30, 0, 0, time.UTC)
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "machine-section", MachineState{
+		Swap: "brain running", SwapTone: "ok",
+		Leases: []machineDeviceLeases{
+			{Device: "brain-slot", Leases: []machineLease{
+				{Holder: "job:granted", Capability: "agent-round", Since: since},
+				{Holder: "job:waiter", Capability: "image.generate", QueuedAt: queued, QueuedFor: "4m"},
+			}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, `job:granted`) || !strings.Contains(out, "since <span") {
+		t.Errorf("granted lease does not render as 'since': %s", out)
+	}
+	if !strings.Contains(out, `data-at="2026-12-22T02:59:09Z"`) {
+		t.Error("granted lease lacks its since data-at")
+	}
+	if !strings.Contains(out, "queued 4m") || !strings.Contains(out, `data-at="2026-12-22T08:30:00Z"`) {
+		t.Error("queued waiter lacks 'queued 4m' with its queued-at data-at")
+	}
+	if strings.Contains(out, "0001-01-01") {
+		t.Error("a zero time.Time leaked into data-at — a granted lease took the queued branch")
+	}
+	if n := strings.Count(out, "<b>queued "); n != 1 {
+		t.Errorf("'<b>queued ' appears %d times, want 1 (the waiter only)", n)
+	}
+}

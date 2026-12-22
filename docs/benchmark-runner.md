@@ -1,5 +1,11 @@
 # Benchmarking on the 4090
 
+Everything below is also on one page — <http://111.1.2.27:8080/benchmarks> —
+which shows, top to bottom: the run box (pick recipes, **Run**), the live
+prompt/reply while a run is in flight, the **Queue** table, **Results**, and
+**Compare two runs**. Cancelling is a button there. Below that, the **Models**
+section adds a model from Hugging Face (see the end of this doc).
+
 Nothing here needs a model to orchestrate it.
 
     jarvis-benchrun recipes                    # what can be run
@@ -70,8 +76,35 @@ window is open only cancels are ingested; a submit waits for it to close.
 The runner also publishes two JSON snapshots the dashboard reads without
 touching the database:
 
-- `recipes.json` — every recipe's name, description, timeout (rewritten every
-  60 s and at serve start).
-- `queue.json` — the 30 newest runs plus all queued/running rows, plus a
-  `service: "up"` field (rewritten at least every 15 s, also during a run, and
-  after every status change).
+- `recipes.json` — every recipe's `{name, description, timeout_minutes}`
+  (rewritten every 60 s and at serve start).
+- `queue.json` — the 30 newest runs plus all queued/running rows, plus an
+  `updated` timestamp and a `service: "up"` field (rewritten at least every
+  15 s, also during a run, and after every status change).
+
+The page treats a `queue.json` older than 90 s as the runner being down and
+refuses a submit (HTTP 409) rather than queueing a run nobody will pick up.
+
+## Models (Hugging Face downloader)
+
+The **Models** section of the same page adds a GGUF model to the machine with
+no model in the path. The dashboard container does not mount the model drive,
+so it writes a request and the host service `jarvis-modelfetch`
+(scripts/jarvis-modelfetch, specs/jarvis-modelfetch.md) does the download:
+
+- The section is owner-only; search goes to Hugging Face and answers with
+  repositories that have `.gguf` files, most downloaded first. A pasted
+  `huggingface.co` link or a bare `org/repo` opens that repository alone.
+- It writes `~/.local/share/jarvis/modelfetch/requests/<unixnano>-<download|
+  cancel>.json` — `{"action": "download", "repo": "org/name", "files":
+  ["x.gguf"]}` or `{"action": "cancel", "id": N}` — taken within 2 s; a bad
+  one lands in `requests/rejected/` with a `.reason` file.
+- The service republishes `library.json` every 2 s: the downloads (with
+  progress), the models already on the drives, and free space. One download at
+  a time, into `<file>.part`, resumed after a drop; the real name lands only
+  after its sha256 matches. A download refused when it would leave under
+  100 GB free.
+
+Downloading is not deploying: it does not load the model, register it in
+`config/models.yaml`, or create a benchmark recipe. For that, add
+`bench/recipes/<name>.json` above and run it.

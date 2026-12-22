@@ -57,7 +57,10 @@ and the think fallback is paused (`think-paused` flag).
   `config/improve-backlog.md` and the LIVE file
   `<JARVIS_DATA_DIR>/improve/backlog.md`, appended by refill runs
   (operational data — never PR'd). One `- <slug>: <target>` line per
-  entry; the slug becomes the job id `improve-<slug>`.
+  entry; the slug becomes the job id `improve-<slug>`. Consumed entries
+  (slug has a job in the store, any status) are moved out of the live
+  file to `<JARVIS_DATA_DIR>/improve/backlog-archive.md` by an archive
+  pass (first 2026-12-22); slugs there stay taken.
 
 ## Data
 
@@ -65,6 +68,10 @@ and the think fallback is paused (`think-paused` flag).
   `<JARVIS_DATA_DIR>/improve/proposals/<id>.json` (id `imp-<YYYYMMDD>-
   <6hex>`; statuses proposed → approved → scheduled, or rejected). Go
   package `internal/improve`.
+- Live-backlog archive: `<JARVIS_DATA_DIR>/improve/backlog-archive.md` —
+  consumed entries moved out of the live file (manual passes for now;
+  auto-archiving proposed in imp-20261222-d54763). The job store is
+  still the claim ledger: archiving never re-opens a slug.
 - Improve jobs and their transcripts in the agentjob store like any job.
 
 ## Deploy

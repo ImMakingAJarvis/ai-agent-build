@@ -8,7 +8,7 @@ status: active
 units: [jarvis-modelfetch.service]
 binaries: [scripts/jarvis-modelfetch, scripts/install_modelfetch.sh]
 ports: ["— (no listener)"]
-docs: []
+docs: [docs/benchmark-runner.md]
 depends_on: []
 ---
 
