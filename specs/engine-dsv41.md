@@ -33,7 +33,7 @@ the SSD. `setup.sh --check` on this box says the 2.00 bpw set fits.
 
 **Status: installed and packed, not serving.** The 257 GB set landed on
 2026-12-21 (SHA-256 checked by setup), the pack is built and
-`strata-dsv41 --pack-info` reports every file present. `status: disabled`
+`scripts/dsv41-planner packinfo` reports every file present. `status: disabled`
 until the first live run in a swap window — which needs the whole card, and
 the brain holds 23.6 GB of its 24 — turns it on, and the vram/ram numbers in
 `config/models.yaml` are measured then, not before.
@@ -49,8 +49,12 @@ while the brain is still holding the card, and the two cannot share it.
   model name. Loopback only: it has no auth, so it is never bound to the LAN.
 - Thinking is on by default; `reasoning_effort: "none"` or
   `chat_template_kwargs.enable_thinking: false` turns it off.
-- Managed by `scripts/dsv41-planner` (`status`, `preflight`, `start`, `stop`,
-  `smoke`). Port 8080 is the dashboard's — never use it here.
+- Managed by `scripts/dsv41-planner` (`status`, `preflight`, `packinfo`,
+  `start`, `stop`, `smoke`). Port 8080 is the dashboard's — never use it here.
+- `packinfo` is the engine's own `strata-dsv41 --pack <pack> --pack-info`:
+  host only, no device, no weights, so it runs with the brain resident. The
+  raw binary needs `--pack`; bare `--pack-info` prints the usage line and
+  exits 0, which looks like a pass and checks nothing.
 
 ## Configuration
 
@@ -87,6 +91,7 @@ while the brain is still holding the card, and the two cannot share it.
 
 No container, no unit — a host process started by hand inside a swap window:
 
+    scripts/dsv41-planner packinfo      # the pack, any round (no card needed)
     scripts/dsv41-planner preflight     # pack, config, port, card, RAM
     scripts/dsv41-planner start         # refuses while the brain is up
     scripts/dsv41-planner stop
@@ -110,7 +115,17 @@ active):
     curl -s http://127.0.0.1:11437/v1/chat/completions -H 'Content-Type: application/json' \
       -d '{"model":"x","messages":[{"role":"user","content":"What is the capital of France?"}]}'
 
-and, with the card free and the server stopped, the pack test — the reply must
+and the pack itself, which needs no card and so is checkable in any round:
+
+    scripts/dsv41-planner packinfo         # exit 0 = every file present, every
+                                           # tensor a device type
+
+Last run 2026-12-21 with the brain resident: `no GPU kernel: none`,
+`files: 7, all present and long enough`, 48,786 tensors + 7 `file` lines
+(48,793 lines in `tensors.txt`), 132.1 GB of experts at 1.94 bpw over
+40 layers × 384 experts with 6 picks a token.
+
+With the card free and the server stopped, the pack test — the reply must
 name Paris:
 
     scripts/dsv41-planner smoke
@@ -131,8 +146,11 @@ loopback and has no API key, so the dashboard container cannot reach it.
 - **The port is 8080 by default** — the dashboard's. Always pass `--port`.
 - **A pack built with `--skip-tensors` or `--dense-override` loads and answers
   garbage.** The IST-DAS recipe is `pack_gguf.py --engram --engram-meta
-  --dspark-gguf` and nothing else; `--pack-info` plus the Paris test is the
+  --dspark-gguf` and nothing else; `packinfo` plus the Paris test is the
   check.
+- **Bare `strata-dsv41 --pack-info` (no `--pack`) prints the usage line and
+  exits 0.** It reads as a pass and verifies nothing; the engine takes the pack
+  path as an argument. `scripts/dsv41-planner packinfo` owns the invocation.
 - **Loading takes minutes** (`engine_ready_s: 3600`): the first experts are
   read from the SSD. A `start` that looks stuck is usually still loading.
 - Reference speed on an RTX 4090 + 128 GB RAM (one user report, not measured
