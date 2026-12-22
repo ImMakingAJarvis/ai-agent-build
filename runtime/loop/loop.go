@@ -1132,19 +1132,23 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 	if l.deps.Store.LocalRunning() && !starved {
 		return false, nil
 	}
-	// A ready local job that outranks everything the loop has queued goes
-	// first: no claim, no tick, and the hold comes off so agent-run takes
-	// it. Without this a build review at priority 0 held a fix at
-	// priority 1000 for as long as the loop had work.
+	// A ready local job that outranks the loop's queue drops the runtime
+	// hold so agent-run takes that job off slot 0 — but it must NOT stop
+	// the loop from claiming. The two runtimes claim disjoint sets
+	// (agentjob.Store.Next refuses DriverLoop, NextLoop takes only
+	// DriverLoop), so a ready local job never runs the loop's job and
+	// yielding to it cannot make it run sooner; the only real contention
+	// is a live local round, and LocalRunning above already gates that.
+	// Yielding on the mere-ready comparison starved loop jobs for as long
+	// as the local queue kept refilling: a Plane card round (class fix,
+	// priority 0) sat ready behind 15 ready local fix jobs for the whole
+	// 45-minute task-runner bound and the card blocked with its
+	// acceptance check failing on files no round had written
+	// (2026-12-18, task-1797604556-897f7876 / BOX-3).
 	if l.deps.Store.LocalOutranksLoop() {
 		if err := l.syncHold(); err != nil {
 			return false, err
 		}
-		if !starved {
-			return false, nil
-		}
-		// Starved: the hold is off (agent-run keeps the local work) and
-		// Step falls through to claim or tick the loop job anyway.
 	}
 	l.mu.Lock()
 	if len(l.ready) == 0 {

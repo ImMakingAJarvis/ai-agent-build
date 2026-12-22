@@ -105,10 +105,22 @@ func TestStepRequeuesALostClaimWhileBusy(t *testing.T) {
 	t.Fatalf("a1 was neither run nor listed: %v", l.ready)
 }
 
-// A local fix that outranks the loop's work goes first: the loop claims
-// and ticks nothing, and the hold comes off.
+// A local fix that outranks the loop's work takes slot 0: the hold comes
+// off so agent-run runs it. The loop keeps working its own job — the two
+// runtimes claim disjoint sets (agentjob.Store.Next refuses DriverLoop,
+// NextLoop takes only DriverLoop), so idling the loop here could not make
+// the local job run sooner; it only starved it. A *running* local round is
+// the real contention and TestStepClaimsNothingOverALocalJob covers it.
+//
+// This test used to assert "the loop claims and ticks nothing". That half
+// was ELR-118's outrank rule going past the hold it was written for, and
+// on 2026-12-18 it starved a Plane card round for the whole 45-minute
+// task-runner bound (15 ready local fix jobs at priority 100 against the
+// card's fix-class priority-0 loop job); see step_outrank_test.go.
 func TestStepYieldsToAHigherLocalJob(t *testing.T) {
-	l, store, _ := newStepEnv(t, fake.New(1), sched.Params{})
+	eng := fake.New(1)
+	l, store, _ := newStepEnv(t, eng, sched.Params{})
+	scriptDone(t, eng, "r1")
 	ingestLoopJob(t, store, "r1", agentjob.ClassBuild)
 	if _, err := store.ClaimLoop("r1", "round"); err != nil {
 		t.Fatal(err)
@@ -126,14 +138,19 @@ func TestStepYieldsToAHigherLocalJob(t *testing.T) {
 		Driver: agentjob.DriverLocal, Class: agentjob.ClassFix, Priority: 1000}); err != nil {
 		t.Fatal(err)
 	}
-	if ran, err := l.Step(context.Background()); err != nil || ran {
-		t.Fatalf("step = %v, %v", ran, err)
+	if !store.LocalOutranksLoop() {
+		t.Fatal("setup: the local fix at priority 1000 should outrank the loop's build job")
+	}
+	if ran, err := l.Step(context.Background()); err != nil {
+		t.Fatalf("step = %v", err)
+	} else if !ran {
+		t.Fatal("step did not run: the loop idled while a local job only ranked higher")
 	}
 	if holdMarker(store) {
 		t.Fatal("hold still on while a higher local job waits")
 	}
-	if s := statusOf(t, store, "r1"); s != agentjob.Claimed {
-		t.Fatalf("r1 is %q: the loop ticked anyway", s)
+	if s := statusOf(t, store, "r1"); s == agentjob.Claimed {
+		t.Fatalf("r1 is still %q: the loop ticked nothing while a local job only ranked higher", s)
 	}
 }
 

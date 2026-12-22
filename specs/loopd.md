@@ -189,7 +189,7 @@ running with a live lease starves the runtime — the daemon idles over
 it; a dead-PID local job does not count in files mode and an
 expired-lease local claim does not count in db mode, so a crashed
 agent-run round releases the slot on its own. Starvation failover
-(`loop_claim_starve_after`, default 15m): the gates below cannot stay
+(`loop_claim_starve_after`, default 15m): the `LocalRunning` gate cannot stay
 true forever on a busy box — a continuous local backlog keeps
 `LocalRunning` true and any ready local fix outranks the loop's
 build-class queue — so `Store.LoopStarved` (a driver-loop job ready,
@@ -200,6 +200,19 @@ rounds sat ready past the task-runner harness's 45m bound between
 round was cancelled, its card blocked, and the blocked card queued yet
 another local fix job — the backlog feeding the gate that starved the
 runtime. 0 disables the failover (the pre-failover behaviour).
+
+A local job that only *ranks* above the loop's queue (`Store.
+LocalOutranksLoop`) does **not** stop the claim: it drops the runtime
+hold so agent-run takes that job off slot 0, and Step goes on to claim
+and tick the loop's own job. The two runtimes claim disjoint sets —
+`Store.Next` refuses `DriverLoop`, `NextLoop` takes only `DriverLoop` —
+so idling the loop could never make the local job run sooner, and on a
+box with a standing local backlog it starved the loop instead: a Plane
+card round (loop job, class fix, priority 0) sat ready behind 15 ready
+local fix jobs for the whole 45-minute task-runner bound on
+2026-12-18 and the card blocked with its acceptance check failing on
+files no round had written. Only a live local round is real contention,
+and `LocalRunning` above is the gate for it.
 The loop runs the hook layer (cards ELR-131, ELR-132; M4.9b/c):
 `Deps.Hooks` is the `runtime/hooks` runner built from the daemon's
 `.claude/settings.json` (ELR-131: exit 2 blocks with the stderr
