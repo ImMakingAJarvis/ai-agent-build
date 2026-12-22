@@ -1792,8 +1792,33 @@ func stopJob(store *agentjob.Store, id string) error {
 	return nil
 }
 
+// FilterDepBlocked is a *virtual* list status: dep-blocked is not a Job
+// status but a parked job the dependency sweep left out of the queue with
+// DepBlock set. It is already counted in the trailing "# ... N dep-blocked"
+// total, so `list dep-blocked` has to match it or that count is a dead end.
+const FilterDepBlocked = "dep-blocked"
+
+// depBlocked reports whether j is a parked job waiting on a dependency.
+func depBlocked(j agentjob.Job) bool {
+	return j.Status == agentjob.Parked && j.DepBlock != ""
+}
+
+// matchListFilter reports whether j passes the `list` filter, which is a
+// real status (ready, parked, failed, …) or the virtual FilterDepBlocked.
+func matchListFilter(j agentjob.Job, filter string) bool {
+	if filter == "" {
+		return true
+	}
+	if filter == FilterDepBlocked {
+		return depBlocked(j)
+	}
+	return j.Status == filter
+}
+
 // cmdList prints all jobs in queue order, optionally filtered to one status
 // (e.g. `jarvis-jobs list failed`) and/or one owner (`-owner nathan`, mu-3).
+// `list dep-blocked` is the virtual status named by the summary's
+// dep-blocked total: every parked job with a dependency holding it.
 // Rows are "<status> <id> <owner> <title> <pr-url>" — scripts that read the
 // first two fields (jarvis-stack-status, agent-run, jarvis-swap) are
 // unaffected by the owner column. The trailing "# ..." line reports the
@@ -1821,22 +1846,22 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 		filter = rest[0]
 	}
 	counts := map[string]int{}
-	depBlocked := 0
+	depBlockedCount := 0
 	for _, j := range jobs {
 		counts[j.Status]++
-		if j.Status == agentjob.Parked && j.DepBlock != "" {
-			depBlocked++
+		if depBlocked(j) {
+			depBlockedCount++
 		}
 	}
 	for _, j := range jobs {
-		if filter != "" && j.Status != filter {
+		if !matchListFilter(j, filter) {
 			continue
 		}
 		if *ownerFilter != "" && j.Owner != *ownerFilter {
 			continue
 		}
 		line := fmt.Sprintf("%-10s %-40s %-10s %s %s", j.Status, j.ID, j.Owner, j.Title, j.PRURL)
-		if j.Status == agentjob.Parked && j.DepBlock != "" {
+		if depBlocked(j) {
 			line += "  [dep-blocked: " + j.DepBlock + "]"
 		}
 		// A local round's engine slot (card lw-4): which of the build
@@ -1858,11 +1883,11 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 			parts = append(parts, fmt.Sprintf("%d %s", n, st))
 		}
 	}
-	if depBlocked > 0 {
+	if depBlockedCount > 0 {
 		// Trailing, so scripts that split the line on the status fields
 		// (jarvis-stack-status reads the first field of each row) are
 		// unaffected.
-		parts = append(parts, fmt.Sprintf("%d dep-blocked", depBlocked))
+		parts = append(parts, fmt.Sprintf("%d dep-blocked", depBlockedCount))
 	}
 	fmt.Fprintf(w, "# %d jobs: %s\n", len(jobs), strings.Join(parts, ", "))
 	return nil
