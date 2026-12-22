@@ -47,6 +47,12 @@ database; the service does the rest. See docs/benchmark-runner.md.
   `{"name","value","unit"}`.
 - The command gets `CONTEXTS="131072 262144"` and must run every one; a
   recipe cannot override it.
+- **Live view**: the bench clients write `$RUN_DIR/live.json`
+  (bench/coding/livefeed.py: `{label,state,prompt,thinking,reply,...}`) and
+  `/benchmarks` shows it. The speed probe hands text over after taking its
+  timestamp and a side thread writes the file at most every 0.4 s, so it stays
+  out of the numbers. `BENCH_LIVE=0` turns it off. `strata_bench` does not
+  expose its text, so that step shows a name only.
 - Marker `~/.local/state/jarvis/bench-hold`, refreshed every 20 s; readers
   treat it as dead after 2 min.
 - Window: `jarvis-swap out --wait --bare --for gpu-bench`.
