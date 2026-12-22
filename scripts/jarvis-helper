@@ -90,7 +90,7 @@ status() {
     printf 'model:   engine not answering /props — alias file %s -> %s\n' \
       "$f" "$(readlink "$f" 2>/dev/null || echo 'not a symlink')"
   else
-    printf 'model:   MISSING at %s\n' "$f"
+    printf 'model:   unknown — engine did not answer /v1/models\n'
   fi
   return 0
 }

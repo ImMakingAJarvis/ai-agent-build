@@ -1,0 +1,29 @@
+# Accepted references to the stale helper model name `jarvis-igpu.gguf`
+# (enforced by specs/helper_model_drift_test.go). One path per line; `#`
+# comments. The name outlived the model: PR #722 repointed
+# docker-compose.yml's engine-igpu `-m` at qwen3.5-4b.gguf, but
+# /opt/jarvis-igpu/models/jarvis-igpu.gguf is still a root-owned symlink to
+# qwen2.5-3b.gguf that nothing loads.
+#
+# Every entry here should be deleted once the code names the served model.
+# Shrink this file; do not add to it without a reason.
+
+# --- warning prose and bug-explaining comments (keep) -------------------
+# install_helper.sh tells the operator that replacing the symlink changes
+# nothing; jarvis-helper records why --status stopped stat-ing a file.
+scripts/install_helper.sh
+scripts/jarvis-helper
+
+# --- real drift, proposed for a follow-up (fix, then delete here) -------
+# JARVIS_FRONTEND_MODEL defaults to the old name, so planworker.workModel's
+# "never unload the front-end" guard cannot match the name the iGPU engine
+# reports (/opt/jarvis-igpu/models/qwen3.5-4b.gguf). Latent today: no
+# config/models.yaml entry routes to :11435, so no swap reaches the helper.
+# Tracked separately — a runtime default, not a doc.
+cmd/plan-verify/main.go
+cmd/worker/main.go
+
+# The disabled legacy rollback unit still loads through the symlink. It is
+# the pre-container path, so Qwen2.5-3B is arguably intended — but it should
+# name qwen2.5-3b.gguf directly so removing the symlink cannot break it.
+systemd/jarvis-engine-igpu.service

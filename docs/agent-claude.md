@@ -169,12 +169,21 @@ else (then read the doc it points at — its pointers can be vague).
     jarvis-helper --raw "anything"         # no setup context
     jarvis-helper --status                 # health
 
-Expect ~13 s prompt processing + ~13 tok/s decode on the iGPU. If the
-engine is down: `docker restart jarvis-engine-igpu` (or `docker compose
-restart engine-igpu`). Swapping the model: replace
-`/opt/jarvis-igpu/models/jarvis-igpu.gguf` (keep a `.bak`), restart the
-container, re-test — the container bind-mounts `/opt/jarvis-igpu`. If the
-setup changes substantially, update
+Expect ~7.4 tok/s decode on the iGPU (2026-12-16 bench,
+docs/igpu-model-handler.md). If the engine is down: `docker restart
+jarvis-engine-igpu` (or `docker compose restart engine-igpu`).
+
+**Swapping the model is a compose edit, not a file swap.** The container
+loads `-m /opt/jarvis-igpu/models/qwen3.5-4b.gguf`, named in
+`docker-compose.yml`'s `engine-igpu.command`. Change that `-m` — plus the
+chat template and `--ctx-size`, which are model-specific — then
+`docker compose build engine-igpu && docker compose up -d engine-igpu`.
+Do **not** replace `/opt/jarvis-igpu/models/jarvis-igpu.gguf`: it is a
+stale root-owned symlink to `qwen2.5-3b.gguf` that nothing loads, and
+writing through it overwrites Qwen2.5-3B while the helper keeps serving
+Qwen3.5-4B — a silent no-op. Source of truth: `specs/engine-igpu.md`.
+
+If the setup changes substantially, update
 `scripts/jarvis-helper-context.md` and re-run `scripts/install_helper.sh`.
 Investigation + benchmarks: docs/igpu-model-handler.md.
 
