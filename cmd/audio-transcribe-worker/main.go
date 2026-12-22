@@ -79,6 +79,17 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 )
 
+// exitNoAudio is the exit status transcribe.py uses when the input has no
+// audio stream at all (a video-only clip) — see runTranscribe. It is the
+// script's "this input cannot be transcribed" signal, distinct from every
+// failure another attempt could fix.
+const exitNoAudio = 75
+
+// errNoAudioStream marks an input the model can never transcribe. The
+// handler answers it with a terminal error Result rather than a Go error,
+// so the retry budget is not spent on a deterministic failure.
+var errNoAudioStream = errors.New("no audio stream in input")
+
 const (
 	capability = "audio.transcribe"
 	workerName = "audio.transcribe@cpu/audio-transcribe-worker"
@@ -242,6 +253,14 @@ type indexFile struct {
 // python3 transcribe.py <clip> <out.json> <model dir> <threads> <beam>.
 // The subprocess's stderr (progress lines) goes straight to the worker's
 // stderr; its exit status and the written JSON are the contract.
+//
+// A distinct exit status (exitNoAudio) means the input carries no audio
+// stream at all — a video-only clip. That is a property of the input, not
+// a fault another attempt can fix, so runTranscribe reports it as
+// errNoAudioStream and the handler finishes the request with a terminal
+// Result instead of burning the retry budget. Measured 2026-12-21: a
+// video-only mp4 burned all 3 attempts and dead-lettered with the opaque
+// "transcribe <path>: exit status 1".
 func (h handler) runTranscribe(ctx context.Context, clip, outPath string) error {
 	args := []string{h.script, clip, outPath, filepath.Join(h.modelDir, h.modelSubdir),
 		strconv.Itoa(h.threads), strconv.Itoa(h.beam)}
@@ -249,6 +268,10 @@ func (h handler) runTranscribe(ctx context.Context, clip, outPath string) error 
 	cmd.Stderr = os.Stderr
 	log.Printf("audio-transcribe-worker: %s: %s %s", "transcribe", h.python, strings.Join(args, " "))
 	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == exitNoAudio {
+			return fmt.Errorf("%w: %s", errNoAudioStream, clip)
+		}
 		return fmt.Errorf("transcribe %s: %w", clip, err)
 	}
 	return nil
@@ -276,6 +299,18 @@ func (h handler) Handle(ctx context.Context, req queue.Message) (queue.Result, e
 		txtPath := filepath.Join(req.OutDir, stem+".txt")
 
 		if err := h.runTranscribe(ctx, p, resPath); err != nil {
+			if errors.Is(err, errNoAudioStream) {
+				// A video-only clip: finish now with a readable reason
+				// instead of burning the retry budget on a failure no
+				// later attempt can change.
+				log.Printf("audio-transcribe-worker: %s: %v — finishing without a retry", req.CorrelationID, err)
+				return queue.Result{
+					Status:  queue.ResultError,
+					Summary: fmt.Sprintf("%s has no audio stream — nothing to transcribe", filepath.Base(p)),
+					Error:   err.Error(),
+					Data:    map[string]any{"file": p, "reason": "no_audio_stream"},
+				}, nil
+			}
 			return queue.Result{}, err
 		}
 		b, err := os.ReadFile(resPath)
