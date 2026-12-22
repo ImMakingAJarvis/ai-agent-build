@@ -17,6 +17,10 @@
 #   rabbitmq     docker container jarvis-rabbitmq          -> docker start; persistent
 #                 boot failure escalates with the dets-corruption pointer (§3 of the doc)
 #   worker       docker container jarvis-worker            -> docker start (broker first)
+#   chat         docker container jarvis-chat              -> docker start when
+#                 stopped (no broker dependency); failed start or the hourly
+#                 cap escalates with the docker-logs pointer. A running-but-
+#                 hung bot is invisible to this check.
 #   agent-run    systemd unit agent-run                    -> reset-failed + start ONLY
 #                 when state is "failed" (crash-loop past the start limit); an
 #                 intentional stop (dashboard Stop button) is left alone
@@ -68,6 +72,7 @@ IGPU_LOG_WINDOW="${WD_IGPU_LOG_WINDOW:-10m}"
 ENGINE_CT="${WD_ENGINE_CT:-jarvis-engine}"
 RABBITMQ_CT="${WD_RABBITMQ_CT:-jarvis-rabbitmq}"
 WORKER_CT="${WD_WORKER_CT:-jarvis-worker}"
+CHAT_CT="${WD_CHAT_CT:-jarvis-chat}"
 AGENTRUN_UNIT="${WD_AGENTRUN_UNIT:-agent-run}"
 AGENTRUN_RESET_CMD="${WD_AGENTRUN_RESET_CMD:-sudo systemctl reset-failed}"
 AGENTRUN_START_CMD="${WD_AGENTRUN_START_CMD:-sudo systemctl start}"
@@ -362,6 +367,28 @@ check_worker() {
   fi
 }
 
+# check_chat — the Discord bot container. Modelled on check_worker but with
+# NO rabbitmq dependency: the bot does not need the broker to come up, and a
+# down bot means Nathan loses his face on Discord, so it is started on sight.
+# Only the stopped state is seen — a running-but-hung bot (gateway dead,
+# container up) is invisible to this check.
+check_chat() {
+  local st
+  st=$(docker_state "$CHAT_CT")
+  [[ "$st" == running ]] && return 0
+  log "chat container not running (state: $st) — starting"
+  if restart_limit chat; then
+    if docker start "$CHAT_CT" >/dev/null 2>&1; then
+      log "chat container started"
+      notify "jarvis-chat was down — restarted it"
+    else
+      escalate chat "docker start $CHAT_CT failed — look with: docker logs $CHAT_CT"
+    fi
+  else
+    escalate chat "jarvis-chat still down after $MAX_RESTARTS attempts in the last hour — look with: docker logs $CHAT_CT"
+  fi
+}
+
 check_agent_run() {
   local st
   st=$(systemctl is-active "$AGENTRUN_UNIT" 2>/dev/null || echo unknown)
@@ -440,6 +467,7 @@ run_checks() {
   check_engine_container
   check_rabbitmq
   check_worker
+  check_chat
   check_agent_run
   watch_agent_log
 }
@@ -508,6 +536,7 @@ cmd_status() {
   echo "  engine ct      $ENGINE_CT  -> $(docker_state "$ENGINE_CT")"
   echo "  rabbitmq       $RABBITMQ_CT -> $(docker_state "$RABBITMQ_CT")"
   echo "  worker         $WORKER_CT  -> $(docker_state "$WORKER_CT")"
+  echo "  chat           $CHAT_CT -> $(docker_state "$CHAT_CT")"
   echo "  agent-run      $AGENTRUN_UNIT -> $(systemctl is-active "$AGENTRUN_UNIT" 2>/dev/null)"
   echo "  maintenance    $(cmd_maintain status)"
   echo "  agent.log      $AGENT_LOG (watch offset: $off)"

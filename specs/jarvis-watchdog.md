@@ -1,7 +1,7 @@
 ---
 id: jarvis-watchdog
 name: Watchdog
-summary: Host failsafe — restarts a dead brain, iGPU, broker or worker, watches agent.log for round deaths, escalates to Discord. Covers 4 containers + agent-run; the other ~38 containers rely on Docker restart policies only (see Coverage).
+summary: Host failsafe — restarts a dead brain, iGPU, broker, worker or chat bot, watches agent.log for round deaths, escalates to Discord. Covers 5 containers + agent-run; the other ~37 containers rely on Docker restart policies only (see Coverage).
 group: agent
 kind: host-service
 status: active
@@ -18,6 +18,8 @@ depends_on:
     why: "watches the broker container"
   - to: worker
     why: "watches the worker container"
+  - to: chat
+    why: "watches the chat bot container"
   - to: agent-run
     why: "watches the unit state and tails agent.log"
   - to: discord
@@ -27,7 +29,7 @@ depends_on:
 ## Purpose
 
 Shipped 2026-11-05 after the brain was dark for 5 hours. Every 60 s:
-probe the brain, iGPU helper, engine/rabbitmq/worker containers and the
+probe the brain, iGPU helper, engine/rabbitmq/worker/chat containers and the
 agent-run unit; restart what is dead, at most 3 restarts per component per
 hour, then escalate to Discord and cool down. Tails agent.log for round
 deaths carrying the ECONNREFUSED signature. Escalates deployment
@@ -51,12 +53,13 @@ hourly restart cap, then escalated):
 | engine container | `jarvis-engine` state + docker-network attachment | compose start; zombie (up, no network) escalates only |
 | rabbitmq | container `jarvis-rabbitmq` | `docker start` + verify; dets-corruption pointer on repeat |
 | worker | container `jarvis-worker` | `docker start`, only after the broker is back |
+| chat bot | container `jarvis-chat` | `docker start` when stopped (no broker dependency); a failed start or the hourly cap escalates with the `docker logs jarvis-chat` pointer. A **running-but-hung bot is NOT detected** — only the stopped state is. |
 | agent-run | unit state — **only** `failed` | reset-failed + start; intentional stops left alone |
 | agent.log | ECONNREFUSED / api_error round deaths | probes brain, restarts if down, notifies. **Dormant since the runner stopped tee'ing the round stream to stdout** (2026-12-15, plan-jobs-db-plan-part2-t14): agent.log now carries only the runner's `==>` status lines, so the signature never matches. The other watchdog checks are unaffected. Repointing logwatch at the per-job `transcript.txt` is a separate job. |
 
-**Not covered**: every other compose container (~38 of 42 running as of
+**Not covered**: every other compose container (~37 of 42 running as of
 2026-12-14: dashboard, voice, switchboard, memory, plane-sync, sched-tick/
-audit, review workers, chat, token-ledger, livekit, redis, the
+audit, review workers, token-ledger, livekit, redis, the
 capability workers, grafana, prometheus, exporters, jellyfin, …) and the
 other systemd units (plane-bridge, task-runner). What notices a silent
 death there today:
@@ -65,7 +68,9 @@ death there today:
   `always`/`unless-stopped`, so an exited container is restarted, but a
   crash loop is silent (backoff, no notify) and a running-but-hung
   service is invisible: only `jarvis-engine` and `jarvis-sim-racetrack`
-  carry a HEALTHCHECK.
+  carry a HEALTHCHECK. The chat check sees only a **stopped**
+  `jarvis-chat`; a running-but-hung bot (container up, Discord gateway
+  dead) is not detected.
 - Prometheus scrapes node/GPU/broker/engine metrics but has **no rule
   files and no alerting** (and no cadvisor), so container state never
   becomes an alert.
