@@ -38,6 +38,7 @@ type Model struct {
 	Endpoint         string   `yaml:"endpoint"`
 	Roles            []string `yaml:"roles"`
 	ServedName       string   `yaml:"served_name,omitempty"` // the name the engine reports in /v1/models when it is not the id or the id plus a suffix
+	AliasOf          string   `yaml:"alias_of,omitempty"`    // the id this entry is only an old name for: it still runs, but pickers offer the target instead
 	ContextTokens    int      `yaml:"context_tokens"`
 	VRAMGB           float64  `yaml:"vram_gb"`
 	RAMGB            float64  `yaml:"ram_gb"`
@@ -138,6 +139,15 @@ func (f *File) ByRole(role string) ([]Model, error) {
 		}
 	}
 	return out, nil
+}
+
+// Canonical returns the id that id is an old name for (alias_of), or id
+// itself, also when the registry does not have it.
+func (f *File) Canonical(id string) string {
+	if m, ok := f.Get(id); ok && m.AliasOf != "" {
+		return m.AliasOf
+	}
+	return id
 }
 
 // Get returns the entry with the given id, enabled or not. The boolean is
@@ -292,6 +302,14 @@ func (f *File) Validate() error {
 			return fmt.Errorf("duplicate model id %q (entries %d and %d)", m.ID, prev+1, i+1)
 		}
 		seen[m.ID] = i
+	}
+	for i, m := range f.Models {
+		if m.AliasOf == "" {
+			continue
+		}
+		if t, ok := f.Get(m.AliasOf); !ok || t.AliasOf != "" {
+			return fmt.Errorf("model %s: alias_of %q is not a model of its own in the registry", label(m.ID, i), m.AliasOf)
+		}
 	}
 	if f.DefaultSplitExecutor != "" {
 		if _, ok := seen[f.DefaultSplitExecutor]; !ok {

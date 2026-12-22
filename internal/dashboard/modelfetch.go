@@ -142,6 +142,32 @@ func loadModelLibrary(dir string) modelLibrary {
 	return lib
 }
 
+// downloadedModel is one row of the settings page's list of model files.
+type downloadedModel struct {
+	Name, Quant, Size, Path string
+}
+
+// downloadedModels picks the language models out of the library, newest
+// first and one row per file name. The library also lists image models,
+// picture add-ons and parts of other programs.
+func downloadedModels(all []modelOnDisk) []downloadedModel {
+	all = append([]modelOnDisk(nil), all...)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].Modified > all[j].Modified })
+	seen := map[string]bool{}
+	var out []downloadedModel
+	for _, m := range all {
+		name := strings.ToLower(m.Name)
+		// What the owner downloaded here always shows, however small.
+		small := m.Repo == "" && m.Size < 1e9
+		if seen[name] || small || !strings.HasSuffix(name, ".gguf") || strings.HasPrefix(name, "mmproj") {
+			continue
+		}
+		seen[name] = true
+		out = append(out, downloadedModel{m.Name, ggufQuant(m.Name), fmt.Sprintf("%.1f GB", float64(m.Size)/1e9), m.Path})
+	}
+	return out
+}
+
 func (s *Server) handleModelLibrary(w http.ResponseWriter, r *http.Request) {
 	respondJSONStatus(w, loadModelLibrary(modelFetchDir()), http.StatusOK)
 }

@@ -163,6 +163,7 @@ models:
     location: local
     engine: openai-compatible
     endpoint: http://localhost:11434/v1
+    alias_of: mistral-5-nano
     served_name: nemochonk-compact
     roles: [executor, planner]
     context_tokens: 262144
