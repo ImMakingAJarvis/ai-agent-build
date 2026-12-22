@@ -47,7 +47,7 @@ hourly restart cap, then escalated):
 | Target | Probe | Action |
 |---|---|---|
 | brain | HTTP `:11434/health` + container `jarvis-engine` | start/restart (10 min grace when running-but-not-serving) |
-| iGPU helper | HTTP `:11435/health` + container `jarvis-engine-igpu` | `docker restart` |
+| iGPU helper | HTTP `:11435/health` + container `jarvis-engine-igpu` + container-log device-lost scan | `docker restart` when down; **escalate** (no restart) when `/health` is 200 but the log shows `DeviceLostError`/"context is lost" in the last `$WD_IGPU_LOG_WINDOW` (default 10m) — the wedge is invisible to an HTTP probe |
 | engine container | `jarvis-engine` state + docker-network attachment | compose start; zombie (up, no network) escalates only |
 | rabbitmq | container `jarvis-rabbitmq` | `docker start` + verify; dets-corruption pointer on repeat |
 | worker | container `jarvis-worker` | `docker start`, only after the broker is back |
@@ -79,6 +79,11 @@ then this table is the coverage boundary.
 ## Configuration
 
 - Unit `systemd/jarvis-watchdog.service`, runs as `agent`.
+- Env overrides (see the script header): `WD_STATE`, `WD_LOG`, `WD_AGENT_LOG`,
+  `WD_BRAIN_URL`, `WD_IGPU_URL`, `WD_*_UNIT`, `WD_*_CT`, `WD_REPO`,
+  `WD_INTERVAL`, `WD_MAX_RESTARTS`, `WD_NOTIFY_CMD`, `WD_*_START/RESTART`
+  commands, and `WD_IGPU_LOG_WINDOW` (how far back `docker logs` is read for
+  the iGPU device-lost signature; default `10m`).
 
 ## Data
 
@@ -120,3 +125,9 @@ then this table is the coverage boundary.
   window controller do not call `maintain` directly for photo windows.
 - Before the docker-only change the watchdog resurrected a disabled host
   unit during a cutover (2026-11-08).
+- An iGPU **wedge** is not a down: `/health` stays 200 while the Vulkan
+  device is lost, so the HTTP probe sees nothing. The device-lost log scan
+  (added 2026-12-21, job `fix-bench-nano-igpu-window-1`) is the only signal;
+  it escalates rather than restarting, because the engine usually recovers on
+  its own (docker's restart policy) and the wedge is a driver/hardware event
+  the watchdog cannot clear.
