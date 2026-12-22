@@ -1,10 +1,10 @@
 ---
 id: repo-refresh-listener
 name: Repo refresh listener
-summary: Consumes GitHub pull_request merge events from RabbitMQ and triggers jarvis-repo-refresh.
+summary: Batched merge trigger — drains queued GitHub merge events and runs jarvis-repo-refresh once per batch; the 5-minute timer is the backstop.
 group: plumbing
 kind: host-service
-status: active
+status: disabled
 units: [repo-refresh-listener.service]
 binaries: [cmd/repo-refresh-listener]
 depends_on:
@@ -16,22 +16,35 @@ depends_on:
 
 ## Purpose
 
-The merge-driven mainline store refresher. Consumes `github.pull_request`
-events from the RabbitMQ events exchange (bound to the durable
-`repo-refresh-github` queue), filters for `action=closed` with
-`merged=true` and `base.ref=main`, then executes `/usr/local/bin/jarvis-repo-refresh`
-to update the shared mainline stores.
+Deploys soon after merges without deploying once per merge. Consumes
+`github.pull_request` events from the RabbitMQ events exchange (bound to
+the durable `repo-refresh-github` queue). Merges into main are
+`action=closed`, `merged=true`, `base.ref=main`.
 
-**Current state (2026-12-14, imp-20261214-62b510):** the GitHub webhook
-this path depends on was never registered on the repo (the app token gets
-403 on the hooks API; registration is a manual step for a human with repo
-admin). The listener and bridge are running and the local path
-(bridge → exchange → listener → refresh) is verified, but **no real
-webhook delivery has been received yet**, so `jarvis-repo-refresh.timer`
-(5 min) remains the working refresh path — not a backup. Once a real
-delivery is proven, the timer is stretched to ~30 min as a safety net
-(GitHub auto-disables hooks after repeated delivery failures); see
-`specs/jarvis-repo-refresh.md`.
+**The queue is drained per run** (Nathan, 2026-12-14). When an event
+arrives, the listener keeps collecting until no new event has arrived for
+`REFRESH_SETTLE` (default 30s), at most `REFRESH_SETTLE_MAX` (default 5m)
+after the first one. It then runs `/usr/local/bin/jarvis-repo-refresh`
+**once** for the whole batch and acks every event in it. The script
+deploys everything up to `origin/main`, so one run covers all the merges.
+A burst of merges is one deploy.
+
+The 5-minute `jarvis-repo-refresh.timer` stays the deploy cadence and the
+backstop (`specs/jarvis-repo-refresh.md`). A run with nothing new does
+nothing, so the two never deploy the same range twice.
+
+**Current state (2026-12-14):** the GitHub webhook this path depends on
+was never registered on the repo (the app token gets 403 on the hooks
+API; registration is a manual step for a human with repo admin). homeai
+(111.1.2.27) is also LAN-only, so GitHub cannot reach `github-bridge`
+on :8103 without a public route. **No real webhook delivery has been
+received.** The one "merge detected" (PR #351, 2026-12-12) was a
+synthetic test payload. Nathan disabled the unit on 2026-12-14; an
+improvement round (imp-20261214-62b510) re-enabled it the same evening,
+so check `systemctl is-enabled` before assuming either. It is harmless
+while no events arrive. Connecting it needs: the route, the repo
+webhook with the bridge's secret, then
+`sudo systemctl enable --now repo-refresh-listener`.
 
 The listener is durable and dead-lettered: a failed refresh is requeued
 (with a retry limit) and eventually dead-letters to
@@ -49,6 +62,10 @@ The listener is durable and dead-lettered: a failed refresh is requeued
 Environment (from `~/.config/jarvis/agent.env`):
 
 - `RABBITMQ_URL` — RabbitMQ URL (default `amqp://localhost:5672`).
+- `REFRESH_SETTLE` — quiet time before a batch runs (Go duration or
+  seconds; default `30s`).
+- `REFRESH_SETTLE_MAX` — longest a batch waits after its first event
+  (default `5m`).
 - `REPO_REFRESH_SCRIPT` — path to the refresh script (default
   `/usr/local/bin/jarvis-repo-refresh`).
 
@@ -73,24 +90,24 @@ bridge and the listener together.
 
 ## Verify live
 
-- `systemctl status repo-refresh-listener` — active (running), and
-  `enabled` (it was found disabled on 2026-12-14 and would not have
-  survived a reboot; re-enabled in imp-20261214-62b510).
+- `systemctl is-enabled repo-refresh-listener` — deploys do not depend
+  on it (check `systemctl list-timers jarvis-repo-refresh.timer`
+  instead).
 - `scripts/verify_github_bridge.sh` — end-to-end self-test of the local
   path (signed synthetic event → bridge → exchange → listener → refresh).
   Does not cover the GitHub → bridge leg.
-- `journalctl -u repo-refresh-listener -f` — watch for "merge detected"
-  lines when a PR merges. A real delivery logs a non-empty `title` and
-  `repo`; the only pre-2026-12-14 "merge detected" (pr=351) was a
-  synthetic test payload with both empty.
+- `journalctl -u repo-refresh-listener -f` — watch for "merges detected,
+  triggering one refresh" lines with the batch's PR numbers. A real
+  delivery has non-empty titles and repo; the pr=351 line had both empty
+  (synthetic).
 - RabbitMQ management UI (http://111.1.2.27:15672) → Queues →
   `repo-refresh-github` → consumer count ≥ 1.
 - Merge a test PR and check:
   1. `journalctl -u github-bridge -f` shows "published event" with a
      github.com-range `remote` and a `delivery` id (cross-check it in the
      hooks page recent deliveries).
-  2. `journalctl -u repo-refresh-listener -f` shows "merge detected,
-     triggering refresh" with a real title/repo.
+  2. `journalctl -u repo-refresh-listener -f` shows "merges detected,
+     triggering one refresh" with the batch's PR numbers.
   3. The refresher script runs (check `/var/lib/jarvis/repos/` mtimes or
      `journalctl -u jarvis-repo-refresh.service`).
 
@@ -108,6 +125,10 @@ After moving the deploy tree `jarvis-repo-refresh` runs `jarvis-deploy-apply -ol
 - **Event parsing error**: malformed payloads are rejected (nack, no
   requeue) and dead-lettered. Check the GitHub webhook settings and the
   bridge logs.
-- **Multiple merges in quick succession**: the listener processes one at a
-  time (prefetch=1); the refresher script uses flock to serialize concurrent
-  runs.
+- **Multiple merges in quick succession**: one batch, one refresh
+  (prefetch 200; the settle window collects them). The refresher script's
+  flock serializes it with the timer.
+- **Refresh fails**: every merge event in the batch is requeued, so the
+  next batch retries them together.
+- **No events arrive** (2026-12-12 until it was disabled): harmless,
+  because the timer deploys every 5 minutes anyway.
