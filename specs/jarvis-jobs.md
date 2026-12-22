@@ -97,8 +97,13 @@ the NoBrakes switches, `restart`, `mcp-token`).
   shape. Keys, fixed: `id, spec, state, status, priority, pool,
   affinity, not_before, created_at, updated_at` (mirrors the jobs
   table's row shape); the list view is lite — its `spec` never carries
-  `instructions`. An unknown id under `show -json` prints one line to
-  stderr and exits 1; an empty list prints `[]`, never nothing.
+  `instructions`. The job's title is therefore at **`.spec.title`**, not a
+  top-level key (the row shape may not change without a version bump);
+  `list --help` says so, because an improve round read only the top-level
+  keys and filed the list as carrying no title when 2558 of 2627 jobs had
+  one (2026-12-22, `jobs-list-title-field`). An unknown id under
+  `show -json` prints one line to stderr and exits 1; an empty list
+  prints `[]`, never nothing.
 - `jarvis-jobs db replay` — apply the spool directory's pending writes
   (card jobs-spool-cmd) through the store's write path, oldest first, each
   file deleted only after its write committed; prints `replayed: N`. A job

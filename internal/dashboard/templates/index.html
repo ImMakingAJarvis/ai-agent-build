@@ -302,6 +302,16 @@
     font-size: 0.7rem;
     margin-left: 4px;
   }
+  /* The Recent Jobs title cell: titles run to a sentence or more and the
+     table is already wide, so the cell clips to one line and the full text
+     rides in the title attribute (the row's Log link and the job page carry
+     it in full). Same clipping rule as .error-text below. */
+  .job-title {
+    max-width: 260px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .error-text {
     color: var(--red);
     font-size: 0.75rem;

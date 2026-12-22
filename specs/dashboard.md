@@ -184,7 +184,14 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `plan` (plan child or a recorded wait reason), or `no reason recorded`
   — the park path that left nothing behind, which is the bucket the
   improve round for the parked lifecycle is about. The header breaks the
-  pile down by reason and by age (0–7 / 8–30 / over 30 days).
+  pile down by reason and by age (0–7 / 8–30 / over 30 days). Both this
+  page and `/failed` label a job with **no title of its own** by the job it
+  was spawned from — `side-task of <parent title>`, or the parent's id when
+  that parent is untitled (`jobLabel`, one level deep) — because a
+  spawn_task side-task carries only its brief and every one of them opens
+  with the same "Fix side-task…" line, so a blank title cell told the
+  triager nothing and the brief's first line would have told them the same
+  thing a hundred times.
   Read-only: retiring jobs is a queue-behaviour change, not this page), `/improvements` (the improve-loop
   proposal approval page — phase 2; pile banner with pending count / oldest
   wait / stale count (undecided past 48 h, linked) / last decision, per-card
@@ -393,7 +400,14 @@ that declaration. `docs/settings-sections.md` is how a feature adds one.
   `<time data-utc>` and the page's script formats it (the shell re-runs it on
   every `htmx:afterSwap`, so paged-in rows are local too). The table also
   has an Owner column (mu-3): the job's user, `nathan` when the record
-  carries no owner (read-time fallback, same rule as the job store).
+  carries no owner (read-time fallback, same rule as the job store), and a
+  Title column (improve job `jobs-list-title-field`, 2026-12-22): the
+  record's `title` — the one field that says what a job *was*, where the id
+  only says which one ran — clipped to one line with the full text in the
+  cell's `title` attribute and linked to `/jobs/{id}`. `jobs.jsonl` writes
+  a record's title when the round finishes, so a **running** row has none
+  yet, and spawn_task side-tasks never carry one; both fall back to the id
+  (`displayTitle`) so no cell is blank.
 - **`/jobs/{id}` resolves from the whole history file, not a recent
   window** (improve job `jobs-jsonl-spec-drift`, 2026-12-14): the store is
   consulted first, then `jobs.jsonl` for ids with no job directory. That
