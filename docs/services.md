@@ -83,8 +83,10 @@ the driver lib is injected by the nvidia runtime.
 ## Verifying the stack
 
 ```bash
-docker compose ps                 # 17 services (18 with --profile optional)
-curl -s 127.0.0.1:11434/v1/models | head -c 100                    # engine: serving jarvis-brain
+docker compose ps                 # 47 services; 4 are profile-gated (3 "voice", 1 "optional")
+KEY=$(tr -d '[:space:]' < /var/lib/jarvis/engine/strata-api-key)
+curl -s -H "Authorization: Bearer $KEY" 127.0.0.1:11434/v1/models | head -c 100   # engine: /v1/* needs the key
+curl -s 127.0.0.1:11434/health | head -c 60                         # engine: keyless
 curl -s 127.0.0.1:11435/health | head -c 60                        # igpu helper: {"status":"ok"}
 curl -s 127.0.0.1:8120/health | head -c 200                        # art: model loaded + GPU
 curl -s -o /dev/null -w '%{http_code}\n' 127.0.0.1:8120/            # art gallery: 200
@@ -102,9 +104,9 @@ curl -s -o /dev/null -w '%{http_code}\n' 127.0.0.1:15672/           # rabbitmq m
 
 Three layers:
 
-1. `docker.service` is enabled; every container has `restart: unless-stopped`
-   (chat: `always`), so after boot or a crash dockerd restarts them with
-   backoff. A crashed service therefore comes back on its own.
+1. `docker.service` is enabled; every **running** container has a restart
+   policy, so after boot or a crash dockerd restarts them with backoff.
+   A crashed service therefore comes back on its own.
 2. `jarvis-stack.service` (repo: `systemd/jarvis-stack.service`, install with
    `scripts/install_stack.sh`) runs `docker compose up -d` at boot as a
    oneshot with `RemainAfterExit=yes` — belt and braces, and it re-creates
@@ -112,6 +114,117 @@ Three layers:
 3. The `engine` container is the one that matters most: same flags as the old
    unit, `shm_size: 16gb`, nvidia runtime. If the brain crashes, dockerd
    restarts it (model reload ≈ 30–60 s).
+
+### Restart-policy matrix (verified live 2026-12-21)
+
+Measured with `docker inspect` over every container, not read off the compose
+file — the two differ (proposal `imp-20261214-d4408b` tracks the drift).
+
+| Policy | Running | Stopped |
+|---|---|---|
+| `always` | 18 | 0 |
+| `unless-stopped` | 28 | 3 |
+| `no` | **0** | 7 |
+
+**No running container is at `restart: no`** — nothing that is up today would
+be left down by a reboot. The 7 stopped `no` containers are all deliberate:
+`jarvis-engine-voice`, `jarvis-moshi` (compose `voice` profile, commented
+"must not auto-start"), `jarvis-kafka-init` (one-shot), `evb37-demo` (demo),
+and three anonymous `sha256:` containers. The 3 stopped `unless-stopped` ones
+are `jarvis-kafka`, `jarvis-kafka-exporter`, `jarvis-kshadow` — the halted
+Kafka migration and a retired shadow service; they stay stopped because
+nothing was started, and `unless-stopped` means a later `docker start` will
+not resurrect them at the next boot either.
+
+Two things the matrix does **not** cover, both worth knowing before you rely
+on a reboot:
+
+- **Profile-gated services are not in `jarvis-stack`'s `up -d`.** Four compose
+  services have no container and are not started by the boot unit:
+  `engine-voice`/`moshi`/`voicechat` (profile `voice`) and `wake-queue`
+  (profile `optional`). That is intended. But `plane-sync` also carries
+  `profiles: ["loop"]` *while running* — so the boot unit skips it and it
+  comes back **only** via dockerd's `unless-stopped`. If its container is ever
+  removed, `docker compose up -d` will not bring it back; that needs
+  `docker compose --profile loop up -d plane-sync`.
+- **Three running containers are not in the compose file at all** —
+  `jarvis-home-agent`, `jarvis-sched-audit`, `jarvis-whisper-test`. Each has a
+  restart policy, so dockerd keeps it up across a reboot, but nothing
+  *recreates* it: delete one and it is gone for good.
+
+### What a reboot does *not* protect: `/mnt/ssd1t`
+
+`docker.service` has **no mount ordering for `/mnt/ssd1t`**. It does have one
+for `/mnt/data2t`, but that is a hand-written drop-in
+(`/etc/systemd/system/docker.service.d/data2t.conf`, added 2026-12-17) and
+nothing equivalent exists for ssd1t — the disk that holds the model weights.
+
+The blast radius, all of it model data:
+
+| Consumer | Path |
+|---|---|
+| `jarvis-engine` (the brain) | `/mnt/ssd1t/strata-brain` → `/data` (~50 GB of weights) |
+| `jarvis-art` | `/var/lib/jarvis/art/{model,models}` ← fstab binds from ssd1t |
+| `jarvis-bench` | `/var/lib/jarvis/bench/models` ← fstab bind from ssd1t |
+| `jarvis-image-describe-worker-gpu` | `/opt/jarvis-vlm/models` ← fstab bind from ssd1t |
+
+`/mnt/ssd1t` is mounted `nofail`, so a slow or failed mount does not stop
+boot — dockerd just starts anyway, bind-mounts the (empty or auto-created)
+path, and the engine finds no model. On the 2026-12-11 boot ssd1t mounted at
+`18:32:47` and dockerd started at `18:32:59`: **12 seconds of margin, and no
+dependency enforcing it.** That margin is luck, not design. The fix is a
+`RequiresMountsFor=/mnt/ssd1t` drop-in on `docker.service` (same shape as
+`data2t.conf`); it is raised as a proposal, not applied here, because it is a
+live systemd change.
+
+## Post-reboot verification
+
+Run this after any reboot, before trusting the box. It is ordered: each step
+assumes the one above it.
+
+```bash
+# 1. The data disk is up BEFORE anything reads weights off it.
+findmnt /mnt/ssd1t || sudo systemctl start mnt-ssd1t.mount
+ls /mnt/ssd1t/strata-brain/            # must not be empty
+
+# 2. Containers came back, and none is crash-looping.
+docker ps -q | wc -l                    # 46 on 2026-12-21; a low number means something did not return
+docker ps -a --format '{{.Names}}' | while read c; do
+  n=$(docker inspect -f '{{.RestartCount}}' $c); [ "$n" -gt 5 ] && echo "$c $n"; done
+# Two names are *expected* in that second list and are not a regression:
+# jarvis-kafka (58, the halted migration, deliberately stopped) and
+# jarvis-review-sweep (7). Anything else climbing is a real crash loop.
+
+# 3. The four host services are enabled (they were) and active.
+for u in agent-run jarvis-watchdog plane-bridge task-runner resourced jarvis-stack; do
+  printf '%-18s %s/%s\n' $u "$(systemctl is-enabled $u)" "$(systemctl is-active $u)"; done
+
+# 4. The boot unit actually ran (it is a oneshot with RemainAfterExit).
+systemctl status jarvis-stack --no-pager | head -5
+
+# 5. The brain: model reloaded, key file readable, /v1 authorised.
+KEY=$(tr -d '[:space:]' < /var/lib/jarvis/engine/strata-api-key)
+curl -s 127.0.0.1:11434/health | head -c 60
+curl -s -H "Authorization: Bearer $KEY" 127.0.0.1:11434/v1/models | head -c 80
+nvidia-smi --query-gpu=memory.used,memory.total --format=csv   # ~23.1/24.0 GiB used, ~1 GiB free
+
+# 6. The window controller can open the photo window (it needs the broker).
+jarvis-swap status
+```
+
+Notes on what is *supposed* to happen here:
+
+- **The brain API key does not need re-issuing.** `/var/lib/jarvis/engine/
+  strata-api-key` is a static 0600 file on the root filesystem, bind-mounted
+  read-only into the engine and every consumer. Nothing regenerates it at
+  start, so a restart re-reads the same key and no consumer goes stale.
+- **A round that was running when the box went down resumes by itself.** A
+  claimed job whose owner process is gone is ready again on the next
+  `jarvis-jobs next` (docs/agent-jobs.md) — do not requeue it by hand.
+- **`jarvis-stack` failing is not fatal.** Its own unit comment says boot
+  still works through the containers' restart policies; a red
+  `jarvis-stack` means *drift* (a service added or changed in the compose file
+  that dockerd cannot recreate), not a dead stack.
 
 ## Rollback to the native units
 
