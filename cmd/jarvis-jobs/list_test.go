@@ -71,6 +71,15 @@ func TestCmdListFilterAndSummary(t *testing.T) {
 // summary counts parked jobs the dependency sweep left out of the queue with
 // DepBlock set, and `list dep-blocked` used to print no rows for that number.
 func TestCmdListDepBlockedFilter(t *testing.T) {
+	}
+}
+
+// TestCmdListStateFlag covers `list -state STATUS`: the flag form of the
+// status filter (the positional `list failed` stays working), the pair
+// that disagrees, and the unknown status that used to print an empty list
+// and exit 0 — indistinguishable from "nothing is failed" while triaging a
+// failed pile.
+func TestCmdListStateFlag(t *testing.T) {
 	s, err := agentjob.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -135,5 +144,68 @@ func TestCmdListDepBlockedFilter(t *testing.T) {
 	}
 	if lines := strings.Count(strings.TrimRight(empty.String(), "\n"), "\n"); lines != 0 {
 		t.Errorf("dep-blocked filter printed rows for an unblocked store:\n%s", empty.String())
+	}
+}
+
+	seedJobs(t, s, "a", agentjob.Ready)
+	seedJobs(t, s, "b", agentjob.Failed)
+	seedJobs(t, s, "c", agentjob.Done)
+
+	var st bytes.Buffer
+	if err := cmdList(s, []string{"-state", "failed"}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.String(); !strings.Contains(got, "failed     b") ||
+		strings.Contains(got, " a ") || strings.Contains(got, " c ") {
+		t.Errorf("-state failed did not filter to b:\n%s", got)
+	}
+
+	// Every accepted state is accepted, and the positional form still works
+	// for the same state.
+	for _, state := range listStates() {
+		var buf bytes.Buffer
+		if err := cmdList(s, []string{"-state", state}, &buf); err != nil {
+			t.Errorf("-state %s rejected: %v", state, err)
+		}
+		pos := bytes.Buffer{}
+		if err := cmdList(s, []string{state}, &pos); err != nil {
+			t.Errorf("positional %s rejected: %v", state, err)
+		}
+		if buf.String() != pos.String() {
+			t.Errorf("-state %s and positional %s disagree:\n%s\n---\n%s", state, state, buf.String(), pos.String())
+		}
+	}
+
+	// The two forms combined when they agree; an error when they do not.
+	var both bytes.Buffer
+	if err := cmdList(s, []string{"-state", "done", "done"}, &both); err != nil {
+		t.Errorf("agreeing -state and positional rejected: %v", err)
+	}
+	if err := cmdList(s, []string{"-state", "done", "failed"}, &bytes.Buffer{}); err == nil {
+		t.Error("disagreeing -state and positional should fail")
+	}
+
+	// An unknown state names the accepted ones instead of printing nothing.
+	errBuf := bytes.Buffer{}
+	err = cmdList(s, []string{"-state", "faild"}, &errBuf)
+	if err == nil {
+		t.Fatalf("unknown state accepted:\n%s", errBuf.String())
+	}
+	if !strings.Contains(err.Error(), "faild") || !strings.Contains(err.Error(), "failed") {
+		t.Errorf("error should name the bad state and the valid list: %v", err)
+	}
+	if errBuf.Len() != 0 {
+		t.Errorf("unknown state printed rows before failing:\n%s", errBuf.String())
+	}
+
+	// -state composes with -owner.
+	var combo bytes.Buffer
+	if err := cmdList(s, []string{"-state", "failed", "-owner", "someone-else"}, &combo); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		if strings.Contains(combo.String(), " "+id+" ") {
+			t.Errorf("-owner leak, %s shown:\n%s", id, combo.String())
+		}
 	}
 }
