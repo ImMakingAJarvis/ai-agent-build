@@ -271,7 +271,11 @@ box default Moshi; an older resourced reads only the X-Reason header) → resour
 --voice`: brain out, call engine up) → active; goodbye, 5-min idle
 (`VOICE_SESSION_IDLE_S`) or the call's time limit → `end()` → `DELETE
 /window/voice` → brain back. The window is opened and closed on
-resourced's tick policy only — never from a round, never by hand.
+resourced's tick policy only — never from a round, never by hand. The
+service takes no lease of its own: resourced stamps the window's GPU
+lease (holder `voice`) with `kind: voice`, and its `link` to the call
+page rides resourced's `VOICE_CALL_LINK` (absent when unset) — that is
+what the Machines page (`/machines`) names the voice holder by.
 
 - **Per-call time limit (card vc-6):** a call carries the minutes it
   started with — the page's picker (15/30/60/120/240, default 60) or the

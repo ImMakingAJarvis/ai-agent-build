@@ -299,6 +299,18 @@ func TestVoiceLease(t *testing.T) {
 	if lease.Holder != VoiceHolder || lease.Device != DeviceGPU || lease.VRAMMB != 17500 || lease.Preemptible {
 		t.Errorf("voice lease = %+v", lease)
 	}
+	// The lease is stamped kind=voice (plan machines-view, card
+	// holder-voice: the Machines page names the holder by the kind it
+	// reports), and the link key stays absent until the operator names
+	// the call page (SetVoiceLink).
+	if lease.Kind != VoiceHolder {
+		t.Errorf("voice lease kind = %q, want %q", lease.Kind, VoiceHolder)
+	}
+	if b, err := json.Marshal(lease); err != nil {
+		t.Errorf("marshal: %v", err)
+	} else if strings.Contains(string(b), `"link"`) {
+		t.Errorf("lease without a known link must omit the key: %s", b)
+	}
 	// A second set resizes in place, like the brain's standing lease.
 	resized, created := l.SetVoiceLease(17000, "nathan")
 	if created || resized.ID != lease.ID {
@@ -307,6 +319,17 @@ func TestVoiceLease(t *testing.T) {
 	if resized.VRAMMB != 17000 {
 		t.Errorf("resize = %d MB, want 17000", resized.VRAMMB)
 	}
+	if resized.Kind != VoiceHolder {
+		t.Errorf("resize dropped the kind: %+v", resized)
+	}
+	// With the call page named, the resize path carries it (the
+	// steady-state tick re-asserts the lease while a call runs).
+	l.SetVoiceLink("https://voice.example/call")
+	resized, created = l.SetVoiceLease(17000, "nathan")
+	if created || resized.Kind != VoiceHolder || resized.Link != "https://voice.example/call" {
+		t.Errorf("resize with a link: created=%v %+v", created, resized)
+	}
+	l.SetVoiceLink("")
 	// It counts against the free remainder like any other GPU lease
 	// (the probe request is withdrawn — a revocation takes queued too).
 	if got := l.Request(req("w", DeviceGPU, 24576, 0)); got.Status != Queued {
