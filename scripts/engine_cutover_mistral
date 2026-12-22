@@ -71,7 +71,9 @@
 set -uo pipefail
 
 CHECK_ONLY=0
+RESTORE_ONLY=0
 if [[ "${1:-}" == "--check" ]]; then CHECK_ONLY=1; shift; fi
+if [[ "${1:-}" == "--restore" ]]; then RESTORE_ONLY=1; shift; fi
 
 JOB_ID="${1:-${JARVIS_JOB_ID:-}}"
 PORT=11434
@@ -124,7 +126,8 @@ mkdir -p "$(dirname "$LOG")"
 log()  { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
 die()  { log "FATAL: $*"; exit 1; }
 
-[[ -n "$JOB_ID" ]] || die "no job id (pass one or set JARVIS_JOB_ID)"
+# --restore is the owner's emergency lever and takes no job id.
+[[ -n "$JOB_ID" || "$RESTORE_ONLY" == "1" ]] || die "no job id (pass one or set JARVIS_JOB_ID)"
 [[ -r "$KEY_FILE" ]] || die "Strata API key not readable at $KEY_FILE"
 command -v docker >/dev/null || die "docker not on PATH"
 
@@ -375,6 +378,35 @@ rollback() {
 notify() {
   jarvis-discord notify "$1" >>"$LOG" 2>&1 || log "WARN: discord notify failed"
 }
+
+# --restore: put the Qwen brain back, now --------------------------------
+# The owner's lever after an unattended swap. No waiting gates: this is the
+# emergency path, so it acts immediately. It needs no JOB_ID.
+if (( RESTORE_ONLY )); then
+  log "=== engine_cutover_mistral --restore — putting the Qwen brain back ==="
+  cur_img=$(docker inspect jarvis-engine --format '{{.Config.Image}}' 2>/dev/null || echo "none")
+  cur_fam=$(container_env jarvis-engine FAMILY 2>/dev/null)
+  if [[ "$cur_img" == "$OLD_IMAGE" && "$cur_fam" == "$OLD_FAMILY" ]]; then
+    log "the brain is already the Qwen spec ($OLD_IMAGE, $OLD_FAMILY); nothing to do"
+    exit 0
+  fi
+  log "current brain is $cur_img FAMILY=$cur_fam — stopping it"
+  systemctl stop jarvis-watchdog 2>/dev/null || log "WARN: could not stop jarvis-watchdog"
+  docker stop -t 30 jarvis-engine >/dev/null 2>&1 || true
+  docker rm -f jarvis-engine >/dev/null 2>&1 || true
+  if start_qwen && wait_healthy 900; then
+    key=$(tr -d '[:space:]' < "$KEY_FILE")
+    served=$(curl -s --max-time 10 -H "Authorization: Bearer $key" "$MODELS_URL" 2>/dev/null \
+      | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["data"][0]["id"])' 2>/dev/null)
+    log "Qwen brain restored on :$PORT, serving '$served'"
+    systemctl start jarvis-watchdog 2>/dev/null || log "WARN: could not restart jarvis-watchdog"
+    notify "brain restored: :11434 is back on the Qwen brain ($OLD_FAMILY/$OLD_MODEL), serving '$served'."
+    exit 0
+  fi
+  log "RESTORE FAILED: the Qwen brain did not come up — the brain is DOWN, needs a human"
+  notify "engine_cutover_mistral --restore FAILED — the brain is DOWN. Log: $LOG"
+  exit 1
+fi
 
 # --check: preflight only, change nothing -------------------------------
 if (( CHECK_ONLY )); then
