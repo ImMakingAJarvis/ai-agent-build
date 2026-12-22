@@ -632,7 +632,12 @@ rather than serving the last good set.
 The authenticated `jobops.Caller` goes into the request context; the handlers
 build `jobops.Ops{Store, Audit: FileAudit(...)}` from it and let the jobops
 rules decide what that role may do — the dashboard never re-implements a
-role check. The four read tools:
+role check. `tools/list` is not role-filtered either: every valid token, a
+reader included, is answered with all 13 tools, and a role refuses on
+`tools/call` (as an `isError` result carrying the rule's text, not as a
+JSON-RPC error).
+
+The four read tools:
 
 | tool | args | result |
 | --- | --- | --- |
