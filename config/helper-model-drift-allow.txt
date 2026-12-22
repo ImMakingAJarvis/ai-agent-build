@@ -13,6 +13,8 @@
 # nothing; jarvis-helper records why --status stopped stat-ing a file.
 scripts/install_helper.sh
 scripts/jarvis-helper
+# its test asserts --status never reports the legacy alias
+scripts/jarvis_helper_test.sh
 
 # --- real drift, proposed for a follow-up (fix, then delete here) -------
 # JARVIS_FRONTEND_MODEL defaults to the old name, so planworker.workModel's

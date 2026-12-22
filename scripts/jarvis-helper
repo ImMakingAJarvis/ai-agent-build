@@ -85,12 +85,14 @@ status() {
       return 0
     fi
   fi
-  local f=/opt/jarvis-igpu/models/jarvis-igpu.gguf
-  if [[ -f "$f" ]]; then
-    printf 'model:   engine not answering /props — alias file %s -> %s\n' \
-      "$f" "$(readlink "$f" 2>/dev/null || echo 'not a symlink')"
+  # Older llama.cpp builds lack /props fields; /v1/models still names it.
+  local served
+  served=$(curl -s --max-time 5 "http://127.0.0.1:11435/v1/models" 2>/dev/null \
+    | jq -r '.models[0].name // empty' 2>/dev/null)
+  if [[ -n "$served" ]]; then
+    printf 'model:   %s\n' "$served"
   else
-    printf 'model:   unknown — engine did not answer /v1/models\n'
+    printf 'model:   unknown — engine not answering /props or /v1/models\n'
   fi
   return 0
 }
