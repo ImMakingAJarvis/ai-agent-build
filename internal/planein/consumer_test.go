@@ -3,6 +3,7 @@ package planein
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -418,5 +419,144 @@ func TestPlaceUnreadableMemoryIsNotBlocked(t *testing.T) {
 	loc, reason := c.place(agentjob.Spec{WantModel: "split-model"})
 	if reason != "" || loc == "" {
 		t.Fatalf("place = %q, %q; want a location and no reason", loc, reason)
+	}
+}
+
+// wakeStub records the job ids the consumer woke (card C4).
+type wakeStub struct {
+	ids  []string
+	err  error
+	text []string // the comments the stub saw appended, for ordering
+}
+
+func (w *wakeStub) wake(jobID string) error {
+	w.ids = append(w.ids, jobID)
+	return w.err
+}
+
+// newWakeConsumer is newTestConsumer with a wake hook wired (card C4).
+func newWakeConsumer(t *testing.T, wake func(string) error) (*Consumer, *agentjob.Store) {
+	t.Helper()
+	store, err := agentjob.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("opening store: %v", err)
+	}
+	c := New(Config{
+		Store:         store,
+		Registry:      testRegistry(),
+		Fit:           stubFit{r: fit.Readings{FreeVRAMGB: 8, FreeRAMGB: 64}},
+		PlanQueue:     &stubPlanQueue{},
+		LocationQueue: &stubLocationQueue{},
+		Wake:          wake,
+		Log:           testLog(),
+	})
+	return c, store
+}
+
+// TestPlaneCommentWakesJob (chat-first card C4): a Plane comment on a
+// card lands in the job's log AND wakes the job, so a job waiting on its
+// owner comes back. One wake for the whole event, not one per comment.
+func TestPlaneCommentWakesJob(t *testing.T) {
+	const itemID = "task-20"
+	const jobID = "plane-run_task-" + itemID
+	w := &wakeStub{}
+	c, store := newWakeConsumer(t, w.wake)
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: jobID, Title: "t", Class: agentjob.ClassBackground, Priority: 100,
+	}); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if err := store.SetStatus(jobID, agentjob.State{
+		Status: agentjob.Waiting, WaitReason: agentjob.WaitUser,
+	}); err != nil {
+		t.Fatalf("set waiting: %v", err)
+	}
+
+	e := planetask.Event{
+		Action:   planetask.ActionUpdate,
+		ItemID:   itemID,
+		Comments: []string{"still blocked?", "and again"},
+	}
+	if err := c.Apply(e); err != nil {
+		t.Fatalf("Apply update: %v", err)
+	}
+	if len(w.ids) != 1 || w.ids[0] != jobID {
+		t.Errorf("wake calls = %v, want one wake of %s", w.ids, jobID)
+	}
+	msgs, err := store.Messages(jobID)
+	if err != nil {
+		t.Fatalf("messages: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("messages = %d, want the 2 comments", len(msgs))
+	}
+	for i, want := range []string{"still blocked?", "and again"} {
+		if msgs[i].Role != "user" {
+			t.Errorf("message %d role = %q, want user", i, msgs[i].Role)
+		}
+		var text string
+		if err := json.Unmarshal(msgs[i].Content, &text); err != nil {
+			t.Fatalf("message %d content is not a JSON string: %v", i, err)
+		}
+		if text != want {
+			t.Errorf("message %d = %q, want %q", i, text, want)
+		}
+	}
+}
+
+// TestPlaneCommentWakeWithoutHook: with no wake wired (a consumer built
+// without cmd/loopd's hook) the comments still land and nothing fails.
+func TestPlaneCommentWakeWithoutHook(t *testing.T) {
+	const itemID = "task-21"
+	c, store := newWakeConsumer(t, nil)
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "plane-run_task-" + itemID, Title: "t",
+		Class: agentjob.ClassBackground, Priority: 100,
+	}); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	e := planetask.Event{Action: planetask.ActionUpdate, ItemID: itemID, Comments: []string{"hi"}}
+	if err := c.Apply(e); err != nil {
+		t.Fatalf("Apply update without a wake hook must not fail: %v", err)
+	}
+	msgs, err := store.Messages("plane-run_task-" + itemID)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("messages = %v, %v; want the one comment", msgs, err)
+	}
+}
+
+// TestPlaneCommentWakeFailureIsLoggedNotReturned: the comments are
+// already in the log when the wake fails, so the delivery must not be
+// nacked — a requeue would append the same comment a second time.
+func TestPlaneCommentWakeFailureIsLoggedNotReturned(t *testing.T) {
+	const itemID = "task-22"
+	w := &wakeStub{err: errors.New("loop is down")}
+	c, store := newWakeConsumer(t, w.wake)
+	if _, err := store.Ingest(agentjob.Spec{
+		ID: "plane-run_task-" + itemID, Title: "t",
+		Class: agentjob.ClassBackground, Priority: 100,
+	}); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	e := planetask.Event{Action: planetask.ActionUpdate, ItemID: itemID, Comments: []string{"hi"}}
+	if err := c.Apply(e); err != nil {
+		t.Fatalf("a failed wake must not fail Apply: %v", err)
+	}
+	if len(w.ids) != 1 {
+		t.Errorf("wake calls = %d, want 1", len(w.ids))
+	}
+}
+
+// TestPlaneCommentWakesNoJob: an update for an item with no internal job
+// appends nothing and wakes nothing.
+func TestPlaneCommentWakesNoJob(t *testing.T) {
+	w := &wakeStub{}
+	c, _ := newWakeConsumer(t, w.wake)
+	e := planetask.Event{Action: planetask.ActionUpdate, ItemID: "nope", Comments: []string{"hi"}}
+	if err := c.Apply(e); err != nil {
+		t.Fatalf("Apply update for an unknown item must not fail: %v", err)
+	}
+	if len(w.ids) != 0 {
+		t.Errorf("wake calls = %v, want none", w.ids)
 	}
 }

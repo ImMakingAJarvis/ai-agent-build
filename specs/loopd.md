@@ -72,9 +72,20 @@ planein consumer (`internal/planein`, card m9-2h): a consumer on the
 durable `plane.inbound` queue (bound `plane.#`) applies the planetask
 events plane-bridge publishes — `create`/`schedule` ingest the plan/run
 job and publish it to the plan or location lane, `update` appends
-comments to the job's message log, `cancel` parks it — idempotently,
-deduped on the stable job id `plane-<trigger>-<item>`. With no
-`RABBITMQ_URL` both legs stay off and the loop runs unchanged.
+comments to the job's message log and wakes the job, `cancel` parks it —
+idempotently, deduped on the stable job id `plane-<trigger>-<item>`.
+With no `RABBITMQ_URL` both legs stay off and the loop runs unchanged.
+
+A Plane comment wakes its job (chat-first card C4): after the comments of
+an `update` are appended, the consumer calls `Config.Wake` — once for the
+whole event — which cmd/loopd wires to `loop.Loop.HandleUserMessage`
+(`runtime/loop/usermsg.go`, card C1's loop half) behind the same
+`user.message` publish the API's message handler emits. Rule 6 of
+`runtime/lifecycle` ends the wait: a job waiting on its user goes ready
+and is submitted; a job waiting on an op, a child or the model, or a
+finished one, is left alone. A failed wake is logged, not returned — the
+delivery is not requeued, because `AppendMessages` would store the
+comment twice.
 
 Producers of `task.submitted` beyond loopd itself (pf-5,
 docs/plane-to-queue.md): the dashboard's plan upload publishes one for

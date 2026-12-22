@@ -1,8 +1,6 @@
-// usermsg_test.go covers HandleUserMessage (card C1, epic Chat-first and
-// async waits): a job waiting on the user wakes back to ready and is
-// submitted, every other state — a job waiting on an operation, a ready
-// job, a finished job — is unchanged, and the wake is a one-shot (a
-// repeated call is the same no-op nil).
+// usermsg_test.go covers HandleUserMessage (chat-first card C1): the
+// loop half of "wait for Nathan" — a user message takes a job waiting on
+// its user back to ready, and leaves every other wait alone.
 package loop
 
 import (
@@ -10,91 +8,97 @@ import (
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/engine/fake"
+	"github.com/ImMakingAJarvis/ai-agent-build/runtime/perm"
 )
 
-// setUserWait writes j's state onto the store (the park the API's
-// message endpoint would arrive at).
-func setUserWait(t *testing.T, store *agentjob.Store, st agentjob.State) {
+// setUserWait puts the tick job into waiting on its user.
+func setUserWait(t *testing.T, store *agentjob.Store, status, reason string) {
 	t.Helper()
-	if err := store.SetStatus(tickJobID, st); err != nil {
-		t.Fatal(err)
+	if err := store.SetStatus(tickJobID, agentjob.State{Status: status, WaitReason: reason}); err != nil {
+		t.Fatalf("set status %s/%s: %v", status, reason, err)
 	}
 }
 
-// TestHandleUserMessageWakesWaitingJob is the card's named acceptance
-// test: a job in waiting with WaitReason user wakes to ready and is
-// submitted onto the ready list; a job waiting on an operation is
-// unchanged.
-func TestHandleUserMessageWakesWaitingJob(t *testing.T) {
-	eng := fake.New(1)
-	l, store, _ := newTickEnv(t, eng)
+func userWaitEnv(t *testing.T) (*Loop, *agentjob.Store) {
+	t.Helper()
+	l, store := newApprovalEnv(t, fake.New(1), perm.Rules{})
+	setUserWait(t, store, agentjob.Waiting, agentjob.WaitUser)
+	return l, store
+}
 
-	// A job waiting on the user: the wake makes it ready and submits it.
-	setUserWait(t, store, agentjob.State{
-		Status:     agentjob.Waiting,
-		WaitReason: agentjob.WaitUser,
-	})
+// TestHandleUserMessageWakesAUserWait: the wait ends, the job is ready
+// and it is back in the ready list — the tick can pick it up again.
+func TestHandleUserMessageWakesAUserWait(t *testing.T) {
+	l, store := userWaitEnv(t)
 	if err := l.HandleUserMessage(tickJobID); err != nil {
 		t.Fatalf("HandleUserMessage: %v", err)
 	}
 	j, err := store.Get(tickJobID)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("get: %v", err)
 	}
-	if j.Status != agentjob.Ready {
-		t.Errorf("status = %q, want %s", j.Status, agentjob.Ready)
+	if j.Status != agentjob.Ready || j.State.WaitReason != "" {
+		t.Errorf("status = %s/%q, want ready with no wait", j.Status, j.State.WaitReason)
 	}
-	if j.WaitReason != "" {
-		t.Errorf("wait_reason = %q, want empty (the wait is over)", j.WaitReason)
+	if ids := readyIDs(l); len(ids) != 1 || ids[0] != tickJobID {
+		t.Errorf("ready list = %v, want [%s] submitted back", ids, tickJobID)
 	}
-	l.mu.Lock()
-	ready := make([]string, len(l.ready))
-	copy(ready, l.ready)
-	l.mu.Unlock()
-	if len(ready) != 1 || ready[0] != tickJobID {
-		t.Errorf("ready list = %v, want [%s] (the job was submitted)", ready, tickJobID)
-	}
+}
 
-	// A repeated call is the same no-op: the wake already cleared the
-	// wait, and the job stays where it is.
+// TestHandleUserMessageIsIdempotent: a second message on an already
+// ready job changes nothing (the same comment can reach the loop from
+// the API and from the plane consumer).
+func TestHandleUserMessageIsIdempotent(t *testing.T) {
+	l, _ := userWaitEnv(t)
 	if err := l.HandleUserMessage(tickJobID); err != nil {
-		t.Fatalf("second HandleUserMessage: %v, want the no-op nil", err)
+		t.Fatalf("first: %v", err)
 	}
-	j, err = store.Get(tickJobID)
-	if err != nil {
-		t.Fatal(err)
+	if err := l.HandleUserMessage(tickJobID); err != nil {
+		t.Fatalf("second: %v", err)
 	}
-	if j.Status != agentjob.Ready {
-		t.Errorf("status after the second call = %q, want %s", j.Status, agentjob.Ready)
+	if ids := readyIDs(l); len(ids) != 1 || ids[0] != tickJobID {
+		t.Errorf("ready list = %v, want [%s] exactly once", ids, tickJobID)
 	}
+}
 
-	// A job waiting on an operation is unchanged.
-	setUserWait(t, store, agentjob.State{
-		Status:     agentjob.Waiting,
-		WaitReason: agentjob.WaitOperation,
-	})
-	if err := l.HandleUserMessage(tickJobID); err != nil {
-		t.Fatalf("HandleUserMessage on an op wait: %v", err)
+// TestHandleUserMessageLeavesOtherWaits: a job waiting on an operation,
+// on a child or on the model keeps waiting — only the user wait ends.
+func TestHandleUserMessageLeavesOtherWaits(t *testing.T) {
+	for _, reason := range []string{agentjob.WaitOperation, agentjob.WaitChild, agentjob.WaitModel} {
+		t.Run(reason, func(t *testing.T) {
+			l, store := newApprovalEnv(t, fake.New(1), perm.Rules{})
+			setUserWait(t, store, agentjob.Waiting, reason)
+			if err := l.HandleUserMessage(tickJobID); err != nil {
+				t.Fatalf("HandleUserMessage: %v", err)
+			}
+			j, err := store.Get(tickJobID)
+			if err != nil {
+				t.Fatalf("get: %v", err)
+			}
+			if j.Status != agentjob.Waiting || j.State.WaitReason != reason {
+				t.Errorf("status = %s/%q, want it untouched", j.Status, j.State.WaitReason)
+			}
+		})
 	}
-	j, err = store.Get(tickJobID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if j.Status != agentjob.Waiting || j.WaitReason != agentjob.WaitOperation {
-		t.Errorf("state = (%q, %q), want unchanged (%s, %s)",
-			j.Status, j.WaitReason, agentjob.Waiting, agentjob.WaitOperation)
-	}
+}
 
-	// A finished job never changes (lifecycle rule 1).
-	setUserWait(t, store, agentjob.State{Status: agentjob.Done})
-	if err := l.HandleUserMessage(tickJobID); err != nil {
-		t.Fatalf("HandleUserMessage on a done job: %v", err)
-	}
-	j, err = store.Get(tickJobID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if j.Status != agentjob.Done {
-		t.Errorf("status = %q, want %s (finished is finished)", j.Status, agentjob.Done)
+// TestHandleUserMessageLeavesFinished: a done, failed or parked job is
+// not revived by a message that lands after it finished.
+func TestHandleUserMessageLeavesFinished(t *testing.T) {
+	for _, status := range []string{agentjob.Done, agentjob.Failed, agentjob.Parked} {
+		t.Run(status, func(t *testing.T) {
+			l, store := newApprovalEnv(t, fake.New(1), perm.Rules{})
+			setUserWait(t, store, status, "")
+			if err := l.HandleUserMessage(tickJobID); err != nil {
+				t.Fatalf("HandleUserMessage: %v", err)
+			}
+			j, err := store.Get(tickJobID)
+			if err != nil {
+				t.Fatalf("get: %v", err)
+			}
+			if j.Status != status {
+				t.Errorf("status = %s, want %s untouched", j.Status, status)
+			}
+		})
 	}
 }

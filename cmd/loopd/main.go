@@ -33,8 +33,8 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/approver"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/chat"
-	"github.com/ImMakingAJarvis/ai-agent-build/internal/planein"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/fit"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planein"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/api"
@@ -654,6 +654,25 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		}
 	}
 
+	// wakePlaneJob is the hook the planein consumer calls after it puts a
+	// Plane comment on a job's log (chat-first card C4): a comment is the
+	// owner talking to the job, so a job waiting on its user comes back.
+	// The loop is built further down, so the handler sits behind this
+	// mutex — the consumer's goroutine reads it on every comment, and
+	// before the loop exists there is nothing to wake (the comment stays
+	// in the log for the job's next prompt).
+	var wakeMu sync.Mutex
+	var wakeJob func(jobID string) error
+	wakePlaneJob := func(jobID string) error {
+		wakeMu.Lock()
+		f := wakeJob
+		wakeMu.Unlock()
+		if f == nil {
+			return nil
+		}
+		return f(jobID)
+	}
+
 	// The planein consumer (card m9-2h): planetask events from the
 	// bridge's webhooks and the plan pipeline land on plane.inbound, and
 	// this consumer applies them — plan and run job ingest + queue
@@ -675,6 +694,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 			Registry:      modelReg,
 			PlanQueue:     queue.NewPlanPublisher(conn, queue.BackgroundQueue),
 			LocationQueue: queue.NewLocationPublisher(conn),
+			Wake:          wakePlaneJob,
 			Log:           slog.New(slog.NewTextHandler(os.Stderr, nil)),
 		})
 		go func() {
@@ -849,6 +869,23 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	// and the overview's models hook reads it for ModelInfo.TPS. alpha
 	// is config.rate_alpha (default 0.3); NewRates normalizes it.
 	rates := sched.NewRates(cfg.RateAlpha)
+
+	// publishLoopEvent is the loop's event fan-out (card m9-2a): the SSE
+	// broker always, the durable loop.events queue when it is on. The
+	// loop's deps and the plane comment wake below share it, so a Plane
+	// comment reaches Plane's own view of the card the same way an API
+	// message does.
+	publishLoopEvent := func(jobID, typ string, data map[string]string) {
+		var raw []byte
+		if data != nil {
+			raw, _ = json.Marshal(data)
+		}
+		broker.Publish(api.Event{Type: typ, JobID: jobID, Data: raw})
+		if publishDurable != nil {
+			publishDurable(jobID, typ, "", data)
+		}
+	}
+
 	l = loop.New(loop.Deps{
 		Engine: eng,
 		Slots:  mgr,
@@ -905,16 +942,7 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 		// broker always, the durable loop.events queue when it is on.
 		// (The deps value is not built yet — the loop is — so the closure
 		// captures the two pieces directly.)
-		Publish: func(jobID, typ string, data map[string]string) {
-			var raw []byte
-			if data != nil {
-				raw, _ = json.Marshal(data)
-			}
-			broker.Publish(api.Event{Type: typ, JobID: jobID, Data: raw})
-			if publishDurable != nil {
-				publishDurable(jobID, typ, "", data)
-			}
-		},
+		Publish: publishLoopEvent,
 		// Catalog (card m9-4g, M9.4g): the capability catalog text the
 		// router's brain classify prompts with at the first tick of an
 		// ambiguous job. "" when the toolbox is missing or wedged, so a
@@ -969,6 +997,17 @@ func newDeps(cfg config.Config, processCtx context.Context) (deps, error) {
 	if l.Suspended() {
 		log.Printf("loopd: model %s is suspended; ticks are held", cfg.Engine.Model)
 	}
+
+	// The plane comment wake (chat-first card C4) is now whole: publish
+	// user.message on the loop's fan-out — the event the API emits for
+	// the same message, and the one planesync mirrors back onto the card
+	// — then let the loop apply lifecycle rule 6 and submit the job.
+	wakeMu.Lock()
+	wakeJob = func(jobID string) error {
+		publishLoopEvent(jobID, queue.EvUserMessage, map[string]string{"source": "plane"})
+		return l.HandleUserMessage(jobID)
+	}
+	wakeMu.Unlock()
 
 	// The secrets store (card m9-6l): encrypted secret files under
 	// secrets.dir, keyed by the 0600 key file. A store that will not

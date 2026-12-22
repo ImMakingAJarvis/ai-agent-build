@@ -1,62 +1,64 @@
-// usermsg.go is the loop side of the user-message wake (card C1, epic
-// Chat-first and async waits): POST /v1/tasks/{id}/messages already
-// appended the message to the job's log and published "user.message";
-// HandleUserMessage acts on that event. A job waiting on the user (an
-// open question the model asked, WaitReason user) wakes back to ready —
-// lifecycle.Transition rule 6 — and goes back onto the ready list so the
-// next tick reads the new message. Every other state is unchanged: a job
-// waiting on an operation, a child, the model or the approval, a ready
-// or a finished job, is not touched. The shape follows
-// HandleApprovalDecided: the store is the truth, the transition is the
-// one pure function, and a repeated or unmatched event is a no-op nil.
 package loop
 
 import (
-	"fmt"
-
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/runtime/lifecycle"
 )
 
-// HandleUserMessage acts on a user message the API appended to jobID's
-// conversation (card C1): a job that was waiting on the user (Status
-// waiting, WaitReason user) wakes to ready and is submitted back onto
-// the ready list; any other state — including a job waiting on an
-// operation — changes nothing (lifecycle.Transition leaves it and the
-// Changed flag says so). A message for an unknown job is an error; an
-// unmatched state is a no-op nil, and a repeated call is that same no-op
-// (the wake already cleared the wait).
+// HandleUserMessage applies lifecycle rule 6 to one job (chat-first card
+// C1, the loop half of "wait for Nathan"): a user message — typed into
+// the task, posted through the API, or mirrored in from a Plane comment
+// (card C4) — takes a job that is waiting on its user back to ready and
+// submits it. The same shape as HandleApprovalDecided: load, transition,
+// write the new state when it changed, submit when the new status is
+// ready.
+//
+// Every other state is left alone and this returns nil, so a message
+// that lands on a running job, a job waiting on an op/child/model, or a
+// finished one changes nothing — calling it twice is safe, which matters
+// because the same comment can reach the loop from the API and from the
+// plane consumer.
 func (l *Loop) HandleUserMessage(jobID string) error {
 	j, err := l.deps.Store.Get(jobID)
 	if err != nil {
-		return fmt.Errorf("loop: user message for job %s: %w", jobID, err)
+		return err
+	}
+	switch j.State.Status {
+	case agentjob.Done, agentjob.Failed, agentjob.Parked:
+		// The job left the queue; the message lapses with it.
+		return nil
+	}
+	// The ladder the wake settles onto: rule 6 only fires for a user
+	// wait, but the outcome still has to respect an op or a child that
+	// opened while the job waited.
+	open, err := l.openOps(jobID)
+	if err != nil {
+		return err
+	}
+	children, err := l.deps.Store.OpenChildren(jobID)
+	if err != nil {
+		return err
 	}
 	out := lifecycle.Transition(lifecycle.In{
-		Status:     j.State.Status,
-		WaitReason: j.State.WaitReason,
-		Event:      queue.EvUserMessage,
+		Status:       j.State.Status,
+		WaitReason:   j.State.WaitReason,
+		Event:        queue.EvUserMessage,
+		OpenOps:      open,
+		OpenChildren: children,
 	})
 	if !out.Changed {
-		// Not waiting on the user (or already woken): nothing changes.
-		return nil
+		return nil // not a user wait (or already ready): nothing changes
 	}
 	st := j.State
 	st.Status = out.Status
 	st.WaitReason = out.WaitReason
-	st.WaitingSince = "" // the wait is over; nothing is being waited on
-	st.Snapshot = nil    // the snapshot holds the pre-message conversation
+	st.WaitingSince = "" // the wait is over
+	st.Snapshot = nil    // it holds the pre-message conversation
 	if err := l.deps.Store.SetStatus(jobID, st); err != nil {
 		return err
 	}
-	// The wake put it back on the ready list: hand it to Submit so the
-	// loop schedules a tick and publishes task.submitted.
 	if out.Status == agentjob.Ready {
-		// Drop a stale ready entry first (a requeue path may have left
-		// one); the caller holds no lock here, so take it for the call.
-		l.mu.Lock()
-		l.removeReadyLocked(jobID)
-		l.mu.Unlock()
 		return l.Submit(jobID)
 	}
 	return nil
