@@ -38,6 +38,15 @@ database; the service does the rest. See docs/benchmark-runner.md.
 - Marker `~/.local/state/jarvis/bench-hold`, refreshed every 20 s; readers
   treat it as dead after 2 min.
 - Window: `jarvis-swap out --wait --bare --for gpu-bench`.
+- **A second request source: the dashboard.** `/benchmarks` (internal/
+  dashboard/benchrunsubmit.go, specs/dashboard.md) writes
+  `$DATA/requests/<unixnano>-<submit|cancel>.json` — `{"action":"submit",
+  "recipes":[...],"priority":0}` or `{"action":"cancel","id":N}` — and the
+  service ingests them on its poll tick alongside CLI submits. It reads
+  `$DATA/recipes.json` for what it may offer and `$DATA/queue.json` for the
+  table, and treats a `queue.json` older than 90 s as the service being
+  down (submit then answers 409). The dashboard writes the files; only this
+  service opens `bench.db`.
 
 ## Configuration
 

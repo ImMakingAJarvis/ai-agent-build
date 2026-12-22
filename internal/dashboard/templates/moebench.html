@@ -109,6 +109,17 @@ table.dtable { width: 100%; border-collapse: collapse; font-size: .82rem; }
 .chip.good { color: var(--good); background: rgba(12,163,12,.12); box-shadow: inset 0 0 0 1px rgba(12,163,12,.45); }
 .chip.warn { color: var(--warning); background: rgba(250,178,25,.1); box-shadow: inset 0 0 0 1px rgba(250,178,25,.4); }
 .chip.crit { color: var(--critical); background: rgba(208,59,59,.12); box-shadow: inset 0 0 0 1px rgba(208,59,59,.45); }
+.bench-box { background: var(--surface-1); border: 1px solid var(--gridline); border-radius: 10px; padding: 14px 16px; margin: 14px 0; }
+.bench-box .h3 { margin-top: 0; }
+.bench-recipe { display: flex; align-items: baseline; gap: 8px; padding: 4px 0; font-size: .82rem; color: var(--text-secondary); cursor: pointer; }
+.bench-recipe input { accent-color: var(--series-1); cursor: pointer; }
+.bench-name { font-weight: 650; color: var(--text-primary); }
+.bench-desc { flex: 1; }
+.btn { background: var(--series-1); color: #fff; border: 0; border-radius: 6px; padding: 6px 16px; font-size: .8rem; font-weight: 650; cursor: pointer; margin-top: 10px; }
+.btn:hover { filter: brightness(1.12); }
+.btn-sm { padding: 3px 10px; font-size: .72rem; margin-top: 0; background: var(--surface-1); color: var(--text-secondary); box-shadow: inset 0 0 0 1px var(--baseline); }
+.btn-sm:hover { color: var(--text-primary); }
+.down-line { color: var(--critical); font-size: .82rem; font-weight: 650; margin: 10px 0; }
 .chart { background: var(--surface-1); border: 1px solid var(--gridline); border-radius: 10px; padding: 16px 18px 14px; margin: 14px 0; }
 .chart-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
 .chart-title { font-size: .85rem; font-weight: 600; }
@@ -190,6 +201,50 @@ table.dtable { width: 100%; border-collapse: collapse; font-size: .82rem; }
 <section class="section">
 <h2 class="section-title">jarvis-benchrun runs</h2>
 <p class="section-sub">The 4090 benchmark runner&rsquo;s finished runs (jarvis-benchrun, brain out of the way) &middot; newest first, up to 20</p>
+
+<p class="down-line" id="bench-down"{{if .BenchQueue.Alive}} style="display:none"{{end}}>runner service not responding</p>
+
+<div class="bench-box">
+<h3 class="h3">Run a benchmark</h3>
+{{if .BenchRecipes}}
+<form id="bench-run-form">
+{{range .BenchRecipes}}
+<label class="bench-recipe">
+<input type="checkbox" name="recipes" value="{{ .Name }}">
+<span class="bench-name">{{ .Name }}</span>
+<span class="bench-desc">{{ .Description }}</span>
+<span class="footnote">up to {{ .TimeoutMinutes }} min</span>
+</label>
+{{end}}
+<button type="submit" class="btn">Run</button>
+</form>
+<p class="footnote">Every run uses 128K and 256K context.</p>
+{{else}}
+<p class="empty">No recipes published yet &mdash; the runner writes <code>recipes.json</code> under its data directory on its next tick.</p>
+{{end}}
+</div>
+
+<h3 class="h3">Queue</h3>
+<div class="table-wrap">
+<table class="dtable">
+<tr><th>Run</th><th>Recipe</th><th>Status</th><th>Queued</th><th>Error</th><th></th></tr>
+<tbody id="bench-queue-body">
+{{range .BenchQueue.Runs}}
+<tr>
+<td>#{{ .ID }}</td>
+<td><code>{{ .Recipe }}</code></td>
+<td><span class="chip {{if eq .Status "done"}}good{{else if eq .Status "failed"}}crit{{else}}warn{{end}}">{{ .Status }}</span></td>
+<td>{{if .QueuedAtText}}<time data-at="{{ .QueuedAtText }}">{{ .QueuedAtText }} UTC</time>{{else}}&mdash;{{end}}</td>
+<td>{{if .Error}}{{ .Error }}{{else}}&mdash;{{end}}</td>
+<td>{{if eq .Status "queued"}}<button type="button" class="btn btn-sm" data-cancel="{{ .ID }}">Cancel</button>{{end}}</td>
+</tr>
+{{else}}
+<tr><td colspan="6" class="empty">Nothing in the queue.</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+
 {{if .BenchRuns}}
 <div class="table-wrap">
 <table class="dtable">
@@ -281,6 +336,82 @@ document.querySelectorAll('time[data-at]').forEach(function (el) {
   var d = new Date(el.getAttribute('data-at'));
   if (!isNaN(d)) el.textContent = d.toLocaleString();
 });
+
+// The run-a-benchmark box: submit and cancel post JSON to the owner-gated
+// endpoints (benchrunsubmit.go); the queue table re-reads the runner's own
+// snapshot every 15 s. Plain fetch, no libraries — the server-rendered rows
+// above are what a browser without JS still sees.
+(function () {
+  var form = document.getElementById('bench-run-form');
+  var body = document.getElementById('bench-queue-body');
+  var down = document.getElementById('bench-down');
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c];
+    });
+  }
+  function post(url, obj) {
+    return fetch(url, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(obj)
+    }).then(function (r) {
+      return r.json().then(function (j) { return {code: r.status, body: j}; });
+    });
+  }
+  window.benchCancel = function (id) {
+    if (!confirm('Cancel run #' + id + '? It leaves the queue; the brain comes back once nothing is queued.')) return;
+    post('/api/benchruns/cancel', {id: id}).then(function (res) {
+      if (res.code >= 400) { alert(res.body.error || 'cancel failed'); return; }
+      refreshQueue();
+    }).catch(function (e) { alert('cancel failed: ' + e); });
+  };
+  function submitBenchmarks(ev) {
+    ev.preventDefault();
+    var picked = Array.prototype.slice.call(form.querySelectorAll('input:checked'))
+      .map(function (i) { return i.value; });
+    if (!picked.length) { alert('Pick at least one recipe.'); return; }
+    if (!confirm('This stops the brain on the 4090 until the queued runs finish. '
+        + 'Chat is down meanwhile. Run ' + picked.length + ' benchmark(s)?')) return;
+    post('/api/benchruns/submit', {recipes: picked}).then(function (res) {
+      if (res.code >= 400) { alert(res.body.error || 'submit failed'); return; }
+      Array.prototype.forEach.call(form.querySelectorAll('input:checked'),
+        function (i) { i.checked = false; });
+      refreshQueue();
+    }).catch(function (e) { alert('submit failed: ' + e); });
+  }
+  function refreshQueue() {
+    fetch('/api/benchruns/queue').then(function (r) { return r.json(); }).then(function (q) {
+      var rows = q.runs || [];
+      var html = rows.map(function (run) {
+        var chip = run.status === 'done' ? 'good' : (run.status === 'failed' ? 'crit' : 'warn');
+        var when = run.queued_at
+          ? '<time data-at="' + new Date(run.queued_at * 1000).toISOString() + '">'
+              + new Date(run.queued_at * 1000).toLocaleString() + '</time>'
+          : '&mdash;';
+        var cancel = run.status === 'queued'
+          ? '<button type="button" class="btn btn-sm" data-cancel="' + run.id + '">Cancel</button>'
+          : '';
+        return '<tr><td>#' + run.id + '</td><td><code>' + esc(run.recipe) + '</code></td>'
+          + '<td><span class="chip ' + chip + '">' + esc(run.status) + '</span></td>'
+          + '<td>' + when + '</td><td>' + (run.error ? esc(run.error) : '&mdash;') + '</td>'
+          + '<td>' + cancel + '</td></tr>';
+      }).join('');
+      body.innerHTML = html || '<tr><td colspan="6" class="empty">Nothing in the queue.</td></tr>';
+      if (down) down.style.display = q.alive ? 'none' : '';
+    }).catch(function () { /* the next tick tries again */ });
+  }
+  if (form) form.addEventListener('submit', submitBenchmarks);
+  // One listener on the tbody, so the rows the refresh rewrites are wired
+  // without inline handlers (and without html/template's attribute spacing).
+  if (body) {
+    body.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-cancel]') : null;
+      if (btn) benchCancel(btn.getAttribute('data-cancel'));
+    });
+    setInterval(refreshQueue, 15000);
+  }
+})();
 </script>
 
 <footer class="footer">

@@ -703,6 +703,12 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("DELETE /api/claims", s.requireOwner(s.handleClaimRelease))
 	mux.HandleFunc("GET /logs", s.handleLogsPage)
 	mux.HandleFunc("GET /benchmarks", s.handleMoeBenchPage)
+	// The /benchmarks run-a-benchmark box (benchrunsubmit.go): the reads are
+	// for any logged-in viewer, the two writes — which take the brain off
+	// the 4090 — are owner-only, the same gate as a channel post.
+	mux.HandleFunc("GET /api/benchruns/queue", s.handleBenchQueueJSON)
+	mux.Handle("POST /api/benchruns/submit", s.requireOwner(s.handleBenchrunSubmit))
+	mux.Handle("POST /api/benchruns/cancel", s.requireOwner(s.handleBenchrunCancel))
 	mux.HandleFunc("GET /stats", s.handleStatsPage)
 	mux.HandleFunc("GET /map", s.handleMapPage)
 	mux.HandleFunc("GET /api/map", s.handleMapAPI)
