@@ -191,9 +191,29 @@ container whose id is not the tag's is stale: recreate it with
 `jarvis-image-freshness -stale-only` reports the same drift as
 `container runs <id>, the tag is now <id>`.
 
-A quiet `review-sweep` logs nothing beyond its startup lines; a
-`review-sweep: pass:` line is an error, and the 18:00 digest on Discord
-is the pass it was waiting for. Merge handling no longer lives in this
+A healthy `review-sweep` is **completely silent** — not "quiet beyond
+its startup lines": `cmd/review-sweep/main.go` writes no startup line at
+all. Its only `log` calls are a `Fatalf` when the config, broker or job
+store fails to open, a line per action it takes (a revival, or the
+owner-ask action), the `pass:` and `end of day:` error lines, and
+`stopping`. So
+`docker logs jarvis-review-sweep` printing **nothing whatsoever** is
+the normal state of a working sweep, not a dead container. Confirm
+liveness from the container, not the log:
+
+    docker inspect jarvis-review-sweep \
+      --format '{{.State.Status}} started={{.State.StartedAt}} restarts={{.RestartCount}}'
+
+and the absence of any `review-sweep: pass:` line (that line *is* an
+error). Verified 2026-12-22: 7 h up, zero log lines, looping every five
+minutes as designed.
+
+The 18:00 digest reports **that day's revivals**, not the open PR pile:
+`Digest` returns nothing when `RevivalsOn` is empty, so a day with
+nothing to revive sends no digest and `last-digest` legitimately keeps
+an older date. An unchanged `last-digest` is therefore not staleness —
+read it as "no revival has happened since that day". Check the pile
+elsewhere; see the failure mode below. Merge handling no longer lives in this
 service — it is verified on the review-settle plugin side, and after a
 real merge the record's `settled_at` field still appears in
 `pr-<n>.json`. The retired queue is gone from the broker:
@@ -210,5 +230,24 @@ real merge the record's `settled_at` field still appears in
   The review-settle plugin fixes the no-retry loss: unparseable and
   settle-failing deliveries retry through the host's attempt budget
   before dead-lettering (`specs/plugin-review-settle.md`).
+- **The sweep cannot see a PR nobody asked it about.** `Once` walks
+  `pr-<n>.json` in its dir and nothing else; a PR with no record is
+  invisible, so the five-minute check never queues a review for it and
+  never logs. Requesting the first review is the review-bot plugin's
+  job (`specs/plugin-review-bot.md`), and that plugin is opt-in
+  (`DefaultEnabled` false). With its switch off, open PRs accumulate
+  unreviewed while *both* components stay completely silent — the
+  sweep has no records to act on and the plugin logs nothing because
+  the host skips every delivery. This is the 2026-12-22 state: 30 open
+  PRs, 0 comments, 0 labels, one settled record (`pr-351`),
+  `last-digest` 2026-12-12, and
+  `GET /api/plugins` reporting `review-bot enabled=false state=disabled
+  handled=0 skipped=87`. The symptom reads exactly like a dead sweep,
+  so check the plugin switch before suspecting this service:
+
+      curl -s http://111.1.2.27:8080/api/plugins | jq '.[] | {ID,Enabled,State,Handled,Skipped}'
+
+  A rising `Skipped` with `Handled=0` is a disabled plugin, not a
+  broken one.
 - None yet: the services are defined but not brought up as of
   2026-11-19 (plan job 12 defers `docker compose up` to the merge).
