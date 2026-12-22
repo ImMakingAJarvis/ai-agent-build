@@ -24,6 +24,7 @@ os.environ["THINK_DIGEST_STATE"] = os.path.join(_TMP, "state", "think-digest.las
 import think_digest as td  # noqa: E402
 
 IDEAS = os.path.join(_TMP, "notes", "ideas")
+AUDITS = os.path.join(_TMP, "notes", "audits")
 
 
 def _note(name, heading):
@@ -120,6 +121,73 @@ def test_budget_valve_drops_lines_instead_of_overflowing():
 def test_read_marker_missing_file_falls_back_to_24h():
     now = 1_000_000.0
     assert td.read_marker(now) == now - 86400
+
+
+def _audit(name, heading):
+    os.makedirs(AUDITS, exist_ok=True)
+    p = os.path.join(AUDITS, name)
+    with open(p, "w") as f:
+        f.write(f"# {heading}\n\nbody\n")
+    return p
+
+
+def test_audit_report_is_linked_but_not_numbered():
+    # The audit is a deliverable, not a vote option: the ask invites a reply
+    # with a number, so the report must not take one.
+    p = _audit("audit-2026-12-21.md", "Weekly notes & files audit — 2026-12-21")
+    m = td.build_message([], 0, 0, [p])
+    url = f"{td.DASHBOARD}/notes/audits/audit-2026-12-21.md"
+    assert url in m
+    assert "Weekly audit:" in m
+    assert "1. [" not in m  # no numbered line claims it
+    assert "localhost" not in m and "127.0.0.1" not in m
+
+
+def test_audit_line_survives_the_budget_valve():
+    # Note lines are the droppable part; the audit is the report's only route
+    # to the owner, so it stays even when every note line is dropped.
+    notes = [_note(f"long-{i}.md", "word " * 60) for i in range(8)]
+    p = _audit("audit-2026-12-21.md", "Weekly audit")
+    old = td.MSG_BUDGET
+    try:
+        td.MSG_BUDGET = 400
+        m = td.build_message(notes, 0, 0, [p])
+        assert len(m) <= 400, f"message is {len(m)} chars over a 400 budget"
+        assert "/notes/audits/audit-2026-12-21.md" in m
+    finally:
+        td.MSG_BUDGET = old
+
+
+def test_no_audit_line_when_no_report_this_window():
+    m = td.build_message([], 1, 0, [])
+    assert "Weekly audit" not in m
+
+
+def test_audits_since_filters_by_window():
+    os.makedirs(AUDITS, exist_ok=True)
+    old = _audit("audit-2026-12-14.md", "old")
+    now = _audit("audit-2026-12-21.md", "new")
+    # mtimes are set explicitly: both files are written inside one clock tick,
+    # so without this the "old" report would look newer than the marker.
+    os.utime(old, (1_000, 1_000))
+    os.utime(now, (2_000, 2_000))
+    assert td.audits_since(1_500) == [now]
+    assert td.audits_since(2_500) == []
+    # A non-audit file in the same directory is not picked up.
+    other = os.path.join(AUDITS, "notes.md")
+    with open(other, "w") as f:
+        f.write("# not an audit\n")
+    os.utime(other, (3_000, 3_000))
+    assert td.audits_since(2_500) == []
+
+
+def test_audits_since_missing_dir_is_empty():
+    saved = td.AUDITS
+    td.AUDITS = os.path.join(_TMP, "no-such-dir")
+    try:
+        assert td.audits_since(0) == []
+    finally:
+        td.AUDITS = saved
 
 
 def main():
