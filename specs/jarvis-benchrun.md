@@ -80,7 +80,7 @@ is the deploy tree for the same reason.
     jarvis-benchrun recipes && systemctl is-active jarvis-benchrun
 
 `recipes` lists `bench/recipes/*.json` from `BENCHRUN_REPO` (nano-compact,
-nano-ultra). An empty list with exit 0 means `BENCHRUN_REPO` points at a
+nano-ultra, …). An empty list with exit 0 means `BENCHRUN_REPO` points at a
 checkout without `bench/recipes` — not that the runner is broken. The service
 idle-polls the queue; it only takes the brain out when a run is queued, and
 `/var/lib/jarvis/benchrun.disabled` stops it starting at all.
