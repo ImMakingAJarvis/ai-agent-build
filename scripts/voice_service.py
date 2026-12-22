@@ -2757,8 +2757,9 @@ async def voice_json_endpoint(req: TextRequest, request: Request):
 
     Header X-Audio: 0 returns JSON instead of synthesizing audio: the
     satellite reads only X-Reply and speaks the text with HA's own TTS
-    (google_translate), so edge-tts here is dead weight (~1-6 s of network
-    TTS per turn). A missing/other header keeps the old audio body.
+    (tts.kokoro since 2026-12-20), so edge-tts here is dead weight
+    (~1-6 s of network TTS per turn). A missing/other header keeps the
+    old audio body.
     """
     start = time.time()
     turn = turn_begin()

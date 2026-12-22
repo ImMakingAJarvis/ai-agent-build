@@ -47,6 +47,14 @@ limit reached, credentials rejected) classifies as
 instead of burning the remaining attempts on the same error. While a game
 runs it pauses `jobs.gpu`.
 
+**Starved lane** (2026-12-21): the loopd harness also watches for a task
+loopd never started — ready with no ops, no tokens and no round for
+`StarveAfter` (default 10m, below the 45m round bound). That classifies
+as `LoopdStarvedError`: the runner puts the card back in Ready and yields
+(the entry settles skipped, the bridge's catch-up re-triggers), instead
+of spending the remaining 45-minute attempts on a runtime that is not
+scheduling and Blocking the card with a generic error.
+
 **Fix-class gate** (Nathan's rule, 2026-12-20): a Plane run_task is
 background class — before it starts a card, the handler asks
 `taskrunner.ReadyLocalFixes` (the store's ready fix-class jobs the local
@@ -123,6 +131,17 @@ preemption is untouched (chat outranks everything).
 - A loopd round that outlives its 45-minute bound (or a runner that stops
   mid-round) is cancelled in loopd (`POST /v1/tasks/{id}/cancel`), so it
   cannot keep editing the worktree under the retry.
+- loopd stopped scheduling loop work entirely from 2026-12-17 12:38 UTC
+  until the 2026-12-21 01:25 UTC restart (review jobs and every card
+  task frozen at ready; the exact wedge was lost with the container's
+  logs). Cards burned 3 × 45m per attempt cycle and Blocked with a
+  generic error — ~16 cards over the window (error queue fingerprint
+  120e4385, reported for MAC-2). The harness now yields a starved lane
+  back to Ready after 10m (above), so a wedged loopd costs one wait per
+  re-trigger, not three attempts plus a block. The queue page's
+  "starts now" entries do not account for the LocalRunning /
+  LocalOutranksLoop gates — loopd idles by design while local fix jobs
+  wait for agent-run.
 - Acceptance checks ran in `/` (no `cmd.Dir`), re-runs of Blocked cards
   died on `git worktree add` (both fixed 2026-11-08, EVB-3).
 - Location workers died silently after a broker restart (fixed

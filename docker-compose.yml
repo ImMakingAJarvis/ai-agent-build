@@ -307,6 +307,16 @@ services:
         "--port", "11435",
         "-dev", "Vulkan0",
         "-ngl", "99",
+        # ubatch 512 (the llama.cpp default) puts ~7 s of GPU work into one
+        # Vulkan submission at depth 0 and over the amdgpu compute-ring
+        # timeout (10 s) once the context is deep — the kernel resets the
+        # ring, the Vulkan queue is lost and llama-server aborts with
+        # "vk::Queue::submit: ErrorDeviceLost", killing whatever round was
+        # talking to it (2026-12-21: four wedges 22:56-23:23Z, the Mistral
+        # Nano bench round died with it). 128 keeps a submission ~4x under
+        # the timeout for 2% of the prefill throughput (measured 2026-12-21:
+        # pp2048 70.2 vs 71.6 tok/s at depth 0).
+        "-ub", "128",
         "--ctx-size", "65536",
         "--jinja",
         # The GGUF's own template rejects the mid-conversation system
@@ -393,10 +403,18 @@ services:
   # Stock Jellyfin — the Reel plan's day-1 baseline (docs/reel/jellyfin-baseline.md).
   # Runs on this box, not the Synology, so transcoding can use the 4090's NVENC.
   # Media is bind-mounted read-only: the demo library in /var/lib/jarvis/jellyfin/demo
-  # until the NAS share (jarvissdrive) is mounted at /mnt/jarvis — then swap the
-  # second mount to /mnt/jarvis/<media> and restart the container (docs, below).
+  # stays the in-use library until real media lands on the NAS. Do NOT point this
+  # at /mnt/jarvis: that mount is //111.1.2.222/JarvissFolder (backups + setup,
+  # spec specs/nas.md) and carries no media, and it is an *automount* with
+  # TimeoutIdleSec=600 + soft — a container bind of an automounted path goes
+  # stale/empty after 10 idle minutes. The NAS media share is the separate
+  # "Plex" share, reachable but empty as of 2026-12-21; when it has content,
+  # add a dedicated persistent ro mount of its own (not the backups automount)
+  # and restart the container. Details + the exact blocker:
+  # docs/reel/jellyfin-baseline.md → Libraries.
   # Config: /var/lib/jarvis/jellyfin/config on the host; admin credentials live in
-  # /home/agent/.config/jarvis/jellyfin.env (chmod 600, never in the repo).
+  # /home/agent/.config/jarvis/jellyfin.env (chmod 600, never in the repo) —
+  # note those creds stopped authenticating on 2026-12-21 (admin API 401).
   jellyfin:
     image: jellyfin/jellyfin:12.4
     container_name: jarvis-jellyfin
@@ -720,12 +738,18 @@ services:
       # it. Until the plugind service lands, the address does not resolve
       # and both answer 502 — the settings page shows its banner.
       PLUGIND_URL: http://plugind:9120
-      # MCP token file (jobops.TokensPath): read-only bind mount below.
+      # MCP token file (jobops.TokensPath). It lives under the config
+      # directory mounted below, so no separate mount is needed — and none
+      # should be added: dash-mcp-token-button's POST/DELETE
+      # /api/mcp-tokens write this file (jobops.AddToken/RevokeToken), the
+      # same functions the jarvis-jobs CLI calls. An earlier commit
+      # (jmc-5, when the dashboard only ever read it) shadow-mounted it
+      # read-only on top of this directory mount; that shadow is gone, so
+      # the file is writable through the directory mount like everything
+      # else in ~/.config/jarvis.
       JOBOPS_TOKENS: /home/agent/.config/jarvis/mcp-tokens.json
     volumes:
       - /home/agent/.config/jarvis:/home/agent/.config/jarvis
-      # MCP tokens file (JOBOPS_TOKENS): bind-mount read-only at the same path.
-      - /home/agent/.config/jarvis/mcp-tokens.json:/home/agent/.config/jarvis/mcp-tokens.json:ro
       - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
       - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
       # Strata brain's Bearer key (2026-12-08 swap), read by the machine

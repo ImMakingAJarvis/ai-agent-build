@@ -271,6 +271,7 @@ func TestWorkerRetriesThenDeadLetters(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(30 * time.Second)
+	deadSeen := false
 	for time.Now().Before(deadline) {
 		dead, err := c.ListDead(deadPeekMax)
 		if err != nil {
@@ -281,12 +282,34 @@ func TestWorkerRetriesThenDeadLetters(t *testing.T) {
 				if d.Reason != "rejected" {
 					t.Errorf("death reason = %q, want rejected", d.Reason)
 				}
-				return
+				deadSeen = true
+				break
 			}
+		}
+		if deadSeen {
+			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	t.Fatalf("message on %s never dead-lettered within 30s", capQ)
+	if !deadSeen {
+		t.Fatalf("message on %s never dead-lettered within 30s", capQ)
+	}
+
+	// The dead letter must not be silence to the requester: the terminal
+	// error Result (the handler's real reason) is published to ReplyTo
+	// before the nack, so a waiter on the flow queue fails fast instead of
+	// burning its own timeout (job dash-1797872308-c389: jarvis-photo
+	// timed out after 10m on a request dead-lettered 7 minutes earlier).
+	res := waitResult(t, c, flowQ, corr, 10*time.Second)
+	if res.Status != queue.ResultError {
+		t.Errorf("result status = %q, want %q", res.Status, queue.ResultError)
+	}
+	if !strings.Contains(res.Error, "deliberate failure") {
+		t.Errorf("result error = %q, want the handler's reason", res.Error)
+	}
+	if got, _ := res.Data["attempts"].(float64); got != queue.MaxAttempts {
+		t.Errorf("result attempts = %v, want %d", res.Data["attempts"], queue.MaxAttempts)
+	}
 }
 
 // failingHandler always fails, to exercise the retry/dead-letter path.

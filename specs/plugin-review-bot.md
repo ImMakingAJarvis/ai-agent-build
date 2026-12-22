@@ -7,7 +7,7 @@ kind: plugin
 status: optional
 plugins: [review-bot]
 health: http://plugind:9120/plugins/review-bot/health
-docs: [docs/plugins.md]
+docs: [docs/plugins.md, docs/review-bot.md]
 depends_on:
   - to: plugind
     why: "the host that runs it (queue plugin.review-bot, the settings switch, the delivery)"
@@ -31,9 +31,9 @@ Nathan switches it on at /settings.
 
 ## Interfaces
 
-- Listens on `github.pull_request` (the host binds the durable
-  `plugin.review-bot` queue to the `events` exchange on that pattern —
-  the same stream `cmd/github-bridge` publishes).
+- Listens on `github.pull_request`, `github.pull_request_review` and
+  `sched.hourly.tick` (the host binds the durable `plugin.review-bot`
+  queue to the `events` exchange on those patterns).
 - Health: `GET http://plugind:9120/plugins/review-bot/health`.
 - The review request itself publishes a `review_request` to the
   reviewer's inbox queue and lands the reviewer job in the job store —
@@ -48,7 +48,10 @@ Nathan switches it on at /settings.
   `config/review.yaml`), `max_reviews_per_day` (1-50, default 5; at
   the cap the bot DMs the owner once per PR and stops), `dm_chat_id`
   (Discord chat for that DM; empty means the owner DM Notify sends
-  to).
+  to), `bot_login` (the review bot's GitHub login), `fix_driver` (who
+  fixes a PR after changes are requested), `authors` (logins the hourly
+  reconcile reviews; empty means any), `require_label` (label the
+  reconcile requires; empty means none). See `docs/review-bot.md`.
 - Review config: `$REVIEW_CONFIG`, then `/config/review.yaml` (the
   compose mount), then `config/review.yaml`.
 - `DefaultEnabled` false, `Concurrency` and `Timeout` at the host

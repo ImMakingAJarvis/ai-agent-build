@@ -89,6 +89,6 @@ sudo usermod -aG video,render agent
 sudo install -m 644 systemd/jarvis-engine-igpu.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl disable jarvis-engine-igpu 2>/dev/null || true
-log "Unit installed but DISABLED (rollback path). Model: put a GGUF at /opt/jarvis-igpu/models/jarvis-igpu.gguf, then run the container:"
+log "Unit installed but DISABLED (rollback path). The container loads -m /opt/jarvis-igpu/models/qwen3.5-4b.gguf (named in docker-compose.yml engine-igpu.command); put the GGUF there, then run the container:"
 log "  docker compose -p ai-agent-build -f docker-compose.yml up -d engine-igpu"
 log "  (or scripts/install_helper.sh, which also deploys the jarvis-helper CLI)"

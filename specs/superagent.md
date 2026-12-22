@@ -17,6 +17,8 @@ depends_on:
     why: "rabbitmq tool (caps, submit, listen, yield)"
   - to: jarvis-jobs
     why: "--job mode reads the job and finishes it"
+  - to: postgres
+    why: "job store (dual/db mode)"
 ---
 
 ## Purpose
@@ -36,6 +38,13 @@ to the work dir. Selected with `-driver superagent`.
 
 - `SUPERAGENT_MODEL` pins a different engine model (default: the brain).
 - Step/turn/replan/timeout bounds are flags (docs/superagent.md).
+
+- A `finish` with ok is verified, not trusted: the verifier runs first,
+  and with `--job` it runs the job's acceptance commands
+  (`agentjob.AcceptanceCommands`) itself through the shell tool, under
+  the Guard. A failing command means not done; a rejected finish replans
+  while replans last. The agentjob finish gate runs the same commands
+  again after the process exits.
 
 ## Data
 

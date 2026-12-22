@@ -5,7 +5,8 @@
 // and worker), Runnable now (the ready jobs the picker will offer, in
 // the picker's own order — Store.PlanReady) and Waiting (every other
 // ready job, each with structured reasons built from store state:
-// unmet dependencies, a not_before back-off, or the needs-brain tag).
+// unmet dependencies, a not_before back-off, the needs-brain tag, or a
+// spec driver the owner's no-cloud flag has switched off).
 // GET /api/queue/plan returns all three; the queue section renders the
 // plan above the band view (which stays for drag-reorder and editing).
 package dashboard
@@ -13,6 +14,8 @@ package dashboard
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -20,16 +23,58 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 )
 
+// jarvisConfDir is the owner's config directory: $JARVIS_CONF, else
+// ~/.config/jarvis. The dashboard container has it mounted (the Stop
+// button writes its signal files there), so the no-cloud flag below is
+// visible from inside the container.
+func jarvisConfDir() string {
+	if conf := os.Getenv("JARVIS_CONF"); conf != "" {
+		return conf
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "jarvis")
+}
+
+// noCloudFlag reports the owner's kill switch: $JARVIS_CONF/no-cloud
+// exists while the paid drivers are off (owner 2026-11-30; the same file
+// cmd/jarvis-jobs, agent-run and agent-cloud read). While it is set, a
+// ready job whose spec driver is a paid cloud driver has no lane that
+// will run it: agent-cloud idles on the flag and agent-run's local lane
+// excludes cloud drivers — so the queue plan marks it (driver_off).
+func noCloudFlag() bool {
+	_, err := os.Stat(filepath.Join(jarvisConfDir(), "no-cloud"))
+	return err == nil
+}
+
+// cloudDriverOff reports whether the job's spec driver is a paid cloud
+// driver the owner's no-cloud flag has switched off, and which one. A
+// photo-tagged job never matches: it runs as code in the swap window
+// whatever its spec driver says (agentjob.ResolveDriver checks photo
+// first), so the flag does not strand it.
+func cloudDriverOff(j agentjob.Job, cloudOff bool) (string, bool) {
+	if !cloudOff || j.HasTag(agentjob.TagPhoto) {
+		return "", false
+	}
+	d := strings.TrimSpace(j.Driver)
+	if !agentjob.IsCloudDriver(d) {
+		return "", false
+	}
+	return d, true
+}
+
 // planReason is one structured reason a ready job cannot run yet. The
 // page renders the text (and a back-off's HH:MM in the viewer's
 // timezone); kind is one of:
 //
-//   - "deps":      the job's IDs dependencies are not done yet.
-//   - "backoff":   not_before is in the future (a resource skip); At is
+//   - "deps":       the job's IDs dependencies are not done yet.
+//   - "backoff":    not_before is in the future (a resource skip); At is
 //     the RFC3339 deadline, Why the store's skip reason.
-//   - "brain":     the job is tagged needs-brain — it waits for the
+//   - "brain":      the job is tagged needs-brain — it waits for the
 //     brain to itself (the swap window / the brain hold).
-//   - "external":  the job is ready but never offered to the picker
+//   - "driver-off": the job's spec driver is a paid cloud driver and
+//     $JARVIS_CONF/no-cloud is set, so no lane runs it; Why carries the
+//     driver name.
+//   - "external":   the job is ready but never offered to the picker
 //     (a Plane run_task entry the task-runner owns).
 type planReason struct {
 	Kind string   `json:"kind"`
@@ -55,6 +100,12 @@ type planJob struct {
 	// Waiting only:
 	Reasons []planReason `json:"reasons,omitempty"`
 	Reason  string       `json:"reason,omitempty"` // server-rendered text (HH:MM box-local)
+	// DriverOff marks a ready job whose spec driver is a paid cloud
+	// driver while the owner's no-cloud flag is set: nothing picks it up
+	// until the flag is cleared or the job moves to a local driver. Set
+	// on runnable rows (the page words it as a warning) and carried as a
+	// "driver-off" reason on waiting rows.
+	DriverOff bool `json:"driver_off,omitempty"`
 	// Blocked only: the dependency that parked this job (the store's
 	// dep_block field) — the link below it in its cascade.
 	BlockedBy string `json:"blocked_by,omitempty"`
@@ -97,8 +148,9 @@ func planBase(j agentjob.Job) planJob {
 
 // planReasonText renders one reason the way the card words it:
 // "after <ids>", "retry HH:MM: <reason>", "waits for the brain",
-// "not offered to the picker". HH:MM uses the box's local time here;
-// the page renders the viewer's own timezone from the structured form.
+// "driver X is off (no-cloud flag)", "not offered to the picker".
+// HH:MM uses the box's local time here; the page renders the viewer's
+// own timezone from the structured form.
 func planReasonText(r planReason) string {
 	switch r.Kind {
 	case "deps":
@@ -116,6 +168,8 @@ func planReasonText(r planReason) string {
 		return txt
 	case "brain":
 		return "waits for the brain"
+	case "driver-off":
+		return "driver " + r.Why + " is off (no-cloud flag)"
 	default:
 		return "not offered to the picker"
 	}
@@ -180,6 +234,7 @@ func (s *Server) handleQueuePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
+	cloudOff := noCloudFlag()
 	status := make(map[string]string, len(jobs))
 	for _, j := range jobs {
 		status[j.ID] = j.Status
@@ -234,6 +289,9 @@ func (s *Server) handleQueuePlan(w http.ResponseWriter, r *http.Request) {
 		}
 		runnableSet[j.ID] = true
 		pj := planBase(j)
+		if _, off := cloudDriverOff(j, cloudOff); off {
+			pj.DriverOff = true
+		}
 		resp.Runnable = append(resp.Runnable, pj)
 	}
 
@@ -248,6 +306,11 @@ func (s *Server) handleQueuePlan(w http.ResponseWriter, r *http.Request) {
 			// Ready but never offered to the picker: a Plane run_task
 			// entry the task-runner owns (the only silent exclusion).
 			pj.Reasons = []planReason{{Kind: "external"}}
+		}
+		// The no-cloud flag strands a cloud-driver job on top of any
+		// other reason it waits on; the picker's exclusion stays first.
+		if d, off := cloudDriverOff(j, cloudOff); off {
+			pj.Reasons = append(pj.Reasons, planReason{Kind: "driver-off", Why: d})
 		}
 		texts := make([]string, 0, len(pj.Reasons))
 		for _, r := range pj.Reasons {

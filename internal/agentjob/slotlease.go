@@ -73,7 +73,7 @@ func (r *Runner) TakeSlot(ctx context.Context, id, driver string) (func(), error
 			atStart++
 		}
 	}
-	res := c.Acquire(ctx, "job:"+id, "agent-round")
+	res := c.Acquire(ctx, "job:"+id, "agent-round", id)
 	if !res.Granted {
 		return noop, fmt.Errorf("no build slot: %s", res.Reason)
 	}

@@ -14,6 +14,8 @@ depends_on:
     why: "DMs through the bot"
   - to: engine
     why: "jarvis-reply calls the brain on the chat slot"
+  - to: postgres
+    why: "job store (dual/db mode)"
 ---
 
 ## Purpose

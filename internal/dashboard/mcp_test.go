@@ -634,3 +634,40 @@ func TestJobsMCPDocCoversRolesRulesAuditAndSetups(t *testing.T) {
 		}
 	}
 }
+
+// TestJobsMCPDocAuditExampleUsesRealOpNames keeps the doc's audit example
+// honest: its `op` field is a jobops operation name, never an MCP tool name.
+// The example used to read "op":"job_add", which no line in the audit file
+// ever carried (jobops records "add"), so anyone reading the file back
+// against the doc was looking for a value that does not exist.
+func TestJobsMCPDocAuditExampleUsesRealOpNames(t *testing.T) {
+	doc, err := os.ReadFile(filepath.Join("../..", "docs", "jobs-mcp.md"))
+	if err != nil {
+		t.Fatalf("reading docs/jobs-mcp.md: %v", err)
+	}
+	ops := map[string]bool{
+		jobops.OpQueue: true, jobops.OpShow: true, jobops.OpAdd: true,
+		jobops.OpMessage: true, jobops.OpRequeue: true, jobops.OpSkip: true,
+		jobops.OpHold: true, jobops.OpRelease: true, jobops.OpStop: true,
+	}
+	checked := 0
+	for _, line := range strings.Split(string(doc), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, `{"at":`) {
+			continue // not an audit example line
+		}
+		var entry jobops.Entry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Errorf("the doc's audit example is not valid JSON: %v", err)
+			continue
+		}
+		checked++
+		if !ops[entry.Op] {
+			t.Errorf("audit example op %q is not a jobops operation (%v); the doc should name what the file holds",
+				entry.Op, entry.Op)
+		}
+	}
+	if checked == 0 {
+		t.Error("docs/jobs-mcp.md carries no audit example line (a line starting with {\"at\":)")
+	}
+}

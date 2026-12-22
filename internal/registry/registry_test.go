@@ -33,8 +33,8 @@ func TestLoadRealRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(f.Models) != 14 {
-		t.Fatalf("got %d models, want 13", len(f.Models))
+	if len(f.Models) != 15 {
+		t.Fatalf("got %d models, want 15", len(f.Models))
 	}
 	byID := make(map[string]Model, len(f.Models))
 	for _, m := range f.Models {
@@ -126,6 +126,30 @@ func TestLoadRealRegistry(t *testing.T) {
 		}
 		if m.HomeLocation != "gpu" || m.FallbackLocation != "cpu" {
 			t.Errorf("home/fallback = %s/%s, want gpu/cpu", m.HomeLocation, m.FallbackLocation)
+		}
+	})
+
+	t.Run("mistral-5-nano", func(t *testing.T) {
+		m, ok := byID["mistral-5-nano"]
+		if !ok {
+			t.Fatal("missing mistral-5-nano entry")
+		}
+		if m.Enabled {
+			t.Error("mistral-5-nano must stay disabled until the Strata 0.2.35+ bench runs (docs/benchmarks/mistral-5-nano-24gb-eval.md)")
+		}
+		if m.Location != "local" || m.Engine != "openai-compatible" {
+			t.Errorf("location/engine = %s/%s, want local/openai-compatible: it runs on its own Strata container", m.Location, m.Engine)
+		}
+		// Not the brain's port and not the iGPU helper's: a second engine
+		// needs its own, and two engines cannot share the 4090.
+		if m.Endpoint != "http://localhost:11437/v1" {
+			t.Errorf("endpoint = %s, want the 11437 second-engine port", m.Endpoint)
+		}
+		if m.Arch != "moe" {
+			t.Errorf("arch = %q, want moe (95.2B total / 6.7B active)", m.Arch)
+		}
+		if m.CostPerMTok != 0 {
+			t.Errorf("cost_per_mtok = %v, want 0 for a local model", m.CostPerMTok)
 		}
 	})
 

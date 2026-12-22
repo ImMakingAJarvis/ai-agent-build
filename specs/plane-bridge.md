@@ -31,7 +31,9 @@ consumer (queue `plane.inbound`, bound `plane.#`) applies the events:
 `create`/`schedule` ingest the plan/run job and publish it to the plan
 or location lane (a run card with no `model:` label falls back to the
 registry's `default_split_executor`, owner knob, `config/models.yaml`),
-`update` appends comments to the job's message log, `cancel` parks it.
+`update` appends comments to the job's message log and wakes the job
+(card C4 — a comment is the owner talking to it, so a job waiting on its
+user comes back), `cancel` parks it.
 UI-side moves — a card in Planning, approve to Ready, Blocked, comments
 — remain direct Plane writes (the outbox syncer below), not events.
 Keeps `plan:`/`model:`/`run:` labels in step with `config/models.yaml`

@@ -65,10 +65,16 @@ func jobLogFuncs() template.FuncMap {
 		"slotRuntime":    SlotRuntime,
 		"jobPath":        JobPath,
 		"divGB":          DivGB,
-		"metricsURL":     metricsURL,
+		// mbToGB is DivGB for a fractional MB figure (machines.go): templates
+		// do no arithmetic of their own, so a bar labels its GB here.
+		"mbToGB":     MBToGB,
+		"metricsURL": metricsURL,
 		// wallText renders a wall time (the Local throughput panel); it lives in
 		// the shared map so every page that parses the whole template set has it.
 		"wallText": wallText,
+		// askedAgo labels how long an open NEEDS-REPLY question has waited;
+		// it lives in the shared map so every page has it.
+		"askedAgo": askedAgo,
 	}
 }
 

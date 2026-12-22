@@ -24,26 +24,19 @@ alongside December ones, with no signal that anything was wrong.
 
 `jarvis-image-freshness -tree /home/agent/deploy/ai-agent-build`, deploy tree
 at `2cd2b7f` (the merge of PR #464, 2026-12-14T03:20Z). 33 services audited:
-**4 STALE, 4 RUNTIME-ONLY, 2 NO-CONTAINER, the rest FRESH.**
+**3 STALE, 4 RUNTIME-ONLY, 2 NO-CONTAINER, the rest FRESH.**
 
 | service | image built | source changed | verdict |
 |---|---|---|---|
 | engine-lan | 2026-12-12 03:10 | 2026-12-12 03:14 | STALE |
-| kafka-exporter | 2026-12-12 03:14* | 2026-12-12 03:14 | STALE (deploy-apply asked for a manual restart, nobody did it) |
 | nvidia-exporter | 2026-10-27 18:31 | 2026-10-27 18:33 | STALE |
 | plane-sync | 2026-12-12 12:49 | 2026-12-13 18:59 | STALE |
 | art, voice, engine-igpu, memory | — | — | RUNTIME-ONLY |
 | voicechat, wake-queue | — | — | NO-CONTAINER (never started) |
 
-\* same minute as its source commit, but the image predates it by seconds —
-the margin is too thin to call fresh; `jarvis-deploy-apply` logged
-`MANUAL kafka-exporter — internal/models changed (dependency)` and the
-manual restart never happened.
-
-Three of the four stale images are days-to-weeks behind and are services
-deploy-apply deliberately leaves alone or that failed a rebuild:
-`kafka-exporter` and `nvidia-exporter` are monitoring-side, `plane-sync`
-rebuilds only when its own plan says so.
+Every stale image is days-to-weeks behind, and all three are services
+deploy-apply deliberately leaves alone: `nvidia-exporter` is
+monitoring-side, `plane-sync` rebuilds only when its own plan says so.
 
 ### What is *not* stale, and looks like it is
 

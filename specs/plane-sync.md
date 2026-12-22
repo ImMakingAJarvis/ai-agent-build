@@ -45,7 +45,8 @@ loop's own `loop.events` queue — and writes them to Plane:
   created in `Planning` — the state a filed plan is worked from). A task whose `parent_job` names another job
   is parented to that job's mirrored item, so a plan's tasks hang under
   their epic record's item.
-- `task.ready` — move the item to In Progress.
+- `task.ready` — move the item to In Progress. **Not wired**: no
+  publisher emits `task.ready` (2026-12-21), so this never fires.
 - `task.done` — post the summary as a comment, then move the item to
   Done (Blocked when the payload `status` is `failed`).
 - `user.message` — post the text as a comment.
@@ -54,6 +55,11 @@ Every comment it posts carries the `plane-sync: ` prefix and the writes
 go out as the bot: together they are the echo guard — plane-bridge
 drops the bot's own webhooks and skips its own prefixed comments, so
 the sync never feeds back on itself.
+
+It writes only the items it creates: the board refs agents name
+(`ELR-69`, …) belong to plane-bridge's outbox syncer. The full split —
+and the gaps verified in it on 2026-12-21 — is specs/plane.md,
+"Ownership split — who writes Plane".
 
 ## Interfaces
 

@@ -15,7 +15,6 @@ func fixture() Input {
 		{ID: "web", Kind: "container", Status: "active", Compose: []string{"web"}, Binaries: []string{"cmd/web"}},
 		{ID: "chat", Kind: "container", Status: "active", Compose: []string{"chat"}, Binaries: []string{"cmd/jarvis-chat"}},
 		{ID: "engine", Kind: "container", Status: "active", Compose: []string{"engine"}},
-		{ID: "kafka", Kind: "container", Status: "active", Compose: []string{"kafka"}},
 		{ID: "loopd", Kind: "container", Status: "active", Compose: []string{"loopd"}, Binaries: []string{"cmd/loopd"}},
 		{ID: "plane-bridge", Kind: "host-service", Status: "active", Units: []string{"plane-bridge.service"}, Binaries: []string{"cmd/plane-bridge"}},
 		{ID: "task-runner", Kind: "host-service", Status: "active", Units: []string{"task-runner.service"}, Binaries: []string{"cmd/task-runner"}},
@@ -26,7 +25,7 @@ func fixture() Input {
 	mk := func(n string) Svc {
 		return Svc{Name: n, Image: "jarvis/" + n + ":local", HasBuild: true, Dockerfile: "docker/go/Dockerfile", Bin: "cmd/" + n, Block: n + "-v1"}
 	}
-	compose := map[string]Svc{"web": mk("web"), "chat": mk("jarvis-chat"), "engine": mk("engine"), "kafka": mk("kafka"), "loopd": {Name: "loopd", Image: "jarvis/loopd:local", HasBuild: true, Dockerfile: "docker/loopd/Dockerfile", Block: "l1"}}
+	compose := map[string]Svc{"web": mk("web"), "chat": mk("jarvis-chat"), "engine": mk("engine"), "loopd": {Name: "loopd", Image: "jarvis/loopd:local", HasBuild: true, Dockerfile: "docker/loopd/Dockerfile", Block: "l1"}}
 	compose["chat"] = Svc{Name: "chat", Image: "jarvis/chat:local", HasBuild: true, Dockerfile: "docker/go/Dockerfile", Bin: "cmd/jarvis-chat", Block: "c1"}
 	old := map[string]Svc{}
 	for k, v := range compose {
@@ -37,7 +36,7 @@ func fixture() Input {
 			"svc": {"cmd/svc", "internal/shared"}, "tool": {"cmd/tool", "internal/shared"},
 			"tick": {"cmd/tick"}, "web": {"cmd/web", "internal/web"}, "jarvis-chat": {"cmd/jarvis-chat", "internal/shared"},
 			"loopd": {"cmd/loopd", "runtime"}, "plane-bridge": {"cmd/plane-bridge"}, "task-runner": {"cmd/task-runner"},
-			"held": {"cmd/held"}, "resourced": {"cmd/resourced"}, "engine": {"cmd/engine"}, "kafka": {"cmd/kafka"},
+			"held": {"cmd/held"}, "resourced": {"cmd/resourced"}, "engine": {"cmd/engine"},
 		},
 		Dockerfiles: map[string]string{
 			"docker/go/Dockerfile":    "ARG BIN\nCOPY go.mod go.sum ./\nCOPY . .\nRUN go build ./${BIN}\n",
@@ -114,7 +113,7 @@ func TestMappingTable(t *testing.T) {
 func TestGoModRebuildsEverythingButNeverList(t *testing.T) {
 	p := plan("go.mod")
 	for _, m := range p.Manual {
-		if m.Name != "engine" && m.Name != "kafka" && m.Name != "held.service" && m.Name != "held" {
+		if m.Name != "engine" && m.Name != "held.service" && m.Name != "held" {
 			t.Errorf("unexpected manual %s", m.Name)
 		}
 	}
@@ -129,12 +128,14 @@ func TestGoModRebuildsEverythingButNeverList(t *testing.T) {
 }
 
 func TestNeverList(t *testing.T) {
-	for _, n := range []string{"engine", "engine-voice", "kafka", "kafka-exporter", "kafka-init", "jarvis-stack.service"} {
+	for _, n := range []string{"engine", "engine-voice", "jarvis-stack.service"} {
 		if !never(n, "x") {
 			t.Errorf("%s must never auto-restart", n)
 		}
 	}
-	for _, n := range []string{"chat", "loopd", "dashboard", "engine-lan", "engine-igpu"} {
+	// kafka and its sidekicks were retired 2026-12-15; they are ordinary
+	// services now (they just no longer exist in compose).
+	for _, n := range []string{"chat", "loopd", "dashboard", "engine-lan", "engine-igpu", "kafka", "kafka-exporter"} {
 		if never(n, n) {
 			t.Errorf("%s wrongly on the never-list", n)
 		}
@@ -198,6 +199,100 @@ func TestDepRestartOrder(t *testing.T) {
 	p = BuildPlan(in)
 	if len(p.Targets) != 5 {
 		t.Fatalf("cycle lost targets: %s", names(p.Targets))
+	}
+}
+
+func indexOf(ts []Target, name string) int {
+	for i, t := range ts {
+		if t.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// A spec may list the same dependency twice for different reasons (64c8f241
+// added `to: postgres` where it already stood — ha, loopd, chat, resourced,
+// dashboard). The duplicate must not leave the dependent stuck with an
+// unbreakable count: the incident-range dry-run (2026-12-21) had ha "held
+// by" nothing yet unpicked, and the whole tail of the plan dumped into
+// alphabetical order — chat back before loopd.
+func TestDuplicateDepEdges(t *testing.T) {
+	in := fixture()
+	in.Specs = append(in.Specs,
+		specs.Spec{ID: "z-broker", Kind: "container", Status: "active", Compose: []string{"z-broker"}},
+		specs.Spec{ID: "a-dupapp", Kind: "container", Status: "active", Compose: []string{"a-dupapp"},
+			DependsOn: []specs.Edge{
+				{To: "z-broker", Why: "one"},
+				{To: "z-broker", Why: "two"},
+			}},
+	)
+	for _, n := range []string{"z-broker", "a-dupapp"} {
+		in.Compose[n] = Svc{Name: n, Image: "jarvis/" + n + ":local"}
+	}
+	in.Files = []string{"docker-compose.yml", "specs/z-broker.md", "specs/a-dupapp.md"}
+	p := BuildPlan(in)
+	if len(p.Targets) != 2 {
+		t.Fatalf("lost a target: %q", names(p.Targets))
+	}
+	if indexOf(p.Targets, "a-dupapp") < indexOf(p.Targets, "z-broker") {
+		t.Fatalf("duplicate edges deadlocked the order: %q", names(p.Targets))
+	}
+}
+
+// One spec can own several compose services (llm-small-worker owns its -cpu
+// and -gpu containers). Every target it owns must survive the ordering, and
+// a dependent waits for all of them: the taken-by-spec bookkeeping used to
+// drop every target after the first of a shared spec — 6 of 33 in the
+// incident-range plan, the -gpu workers among them never restarted.
+func TestSharedSpecKeepsEveryTarget(t *testing.T) {
+	in := fixture()
+	in.Specs = append(in.Specs,
+		specs.Spec{ID: "workerpair", Kind: "container", Status: "active",
+			Compose: []string{"workerpair-cpu", "workerpair-gpu"}},
+		specs.Spec{ID: "pair-consumer", Kind: "container", Status: "active",
+			Compose: []string{"pair-consumer"},
+			DependsOn: []specs.Edge{{To: "workerpair", Why: "leases"}}},
+	)
+	for _, n := range []string{"workerpair-cpu", "workerpair-gpu", "pair-consumer"} {
+		in.Compose[n] = Svc{Name: n, Image: "jarvis/" + n + ":local"}
+	}
+	in.Files = []string{"docker-compose.yml", "specs/workerpair.md", "specs/pair-consumer.md"}
+	p := BuildPlan(in)
+	if len(p.Targets) != 3 {
+		t.Fatalf("lost a target: %q", names(p.Targets))
+	}
+	c := indexOf(p.Targets, "pair-consumer")
+	for _, n := range []string{"workerpair-cpu", "workerpair-gpu"} {
+		if indexOf(p.Targets, n) > c {
+			t.Fatalf("%s restarts after its dependent: %q", n, names(p.Targets))
+		}
+	}
+}
+
+// A real cycle (the incident range's art→dashboard→resourced→art) must not
+// dump the whole remainder into input order: force-take breaks as few edges
+// as possible, and targets outside the cycle keep their dep order.
+func TestCycleForcesMinimalBreak(t *testing.T) {
+	in := fixture()
+	in.Specs = append(in.Specs,
+		specs.Spec{ID: "cycle-a", Kind: "container", Status: "active", Compose: []string{"cycle-a"},
+			DependsOn: []specs.Edge{{To: "cycle-b", Why: "x"}}},
+		specs.Spec{ID: "cycle-b", Kind: "container", Status: "active", Compose: []string{"cycle-b"},
+			DependsOn: []specs.Edge{{To: "cycle-a", Why: "x"}}},
+		specs.Spec{ID: "a-dep", Kind: "container", Status: "active", Compose: []string{"a-dep"},
+			DependsOn: []specs.Edge{{To: "cycle-a", Why: "x"}}},
+	)
+	for _, n := range []string{"cycle-a", "cycle-b", "a-dep"} {
+		in.Compose[n] = Svc{Name: n, Image: "jarvis/" + n + ":local"}
+	}
+	in.Files = []string{"docker-compose.yml", "specs/cycle-a.md", "specs/cycle-b.md", "specs/a-dep.md"}
+	p := BuildPlan(in)
+	if len(p.Targets) != 3 {
+		t.Fatalf("cycle lost targets: %q", names(p.Targets))
+	}
+	if indexOf(p.Targets, "a-dep") < indexOf(p.Targets, "cycle-a") {
+		t.Fatalf("a-dep restarts before cycle-a: %q", names(p.Targets))
 	}
 }
 

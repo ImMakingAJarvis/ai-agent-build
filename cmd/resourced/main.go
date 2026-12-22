@@ -41,10 +41,12 @@
 // Since EVB-28 it co-schedules (plan §3.6, rule 5): a request is
 // granted whenever it fits the free remainder (total − leases) — a
 // small worker starts alongside a big one without a window; after a
-// grant the queue is re-evaluated immediately. The brain's standing
-// lease is measured total−free MINUS the co-tenants' declared GPU
-// leases (their usage is in both, and double-counting would never
-// leave room for the small ones). RAM requests are verified against
+// grant the queue is re-evaluated immediately. Since card E1 the
+// brain's standing lease is the engine process's OWN memory, read
+// from nvidia-smi's compute-apps table (strata/llama-server process) —
+// the used total's co-tenants never enter it; when the probe is
+// unavailable the old total−free-minus-declared-co-tenants
+// accounting is the fallback. RAM requests are verified against
 // the live free RAM, not just the pool. Workers report their actual
 // VRAM footprint (POST /measure); the overlay budgets future leases
 // and alerts when measured > declared.
@@ -170,6 +172,11 @@ type service struct {
 	// that stays unreadable does not log on every refresh (card lw-4).
 	brainSlotsSeen string
 
+	// brainUsage measures the brain engine process's own GPU memory
+	// (card E1); nil (tests) keeps the used-total-minus-co-tenants
+	// fallback deterministic. main wires it to brainUsageMB.
+	brainUsage func(ctx context.Context) (int64, bool, error)
+
 	// Push-style metrics (decisions and waits are events, not state).
 	decisions *prometheus.CounterVec   // resourced_lease_decisions_total{decision}
 	wait      *prometheus.HistogramVec // resourced_lease_wait_seconds{device}
@@ -259,9 +266,10 @@ func (s *service) refreshBrainSlots() {
 
 // refresh takes one live reading and folds it into the ledger: device
 // capacities, the live free RAM (the rule-5 RAM gate), the brain's
-// standing GPU lease (measured total−free, so a swap window shows up as
-// the lease shrinking to driver overhead), and a FIFO re-evaluation of
-// the wait queue.
+// standing GPU lease (card E1: the engine process's own memory from the
+// compute-apps table; total−free minus co-tenants when the probe is
+// unavailable, so a swap window shows up as the lease shrinking to
+// driver overhead), and a FIFO re-evaluation of the wait queue.
 func (s *service) refresh(ctx context.Context) {
 	// Brain build slots (card lw-4): re-read the runtime config on every
 	// pass, so a slot change lands without a restart. An unreadable or
@@ -297,24 +305,42 @@ func (s *service) refresh(ctx context.Context) {
 	s.ledger.SetLiveFreeRAM(int64(r.FreeRAMGB * 1024))
 
 	if gpu.Present {
-		usedMB := int64((r.TotalVRAMGB - r.FreeVRAMGB) * 1024)
-		// Co-tenants (EVB-28, rule 5): nvidia-smi's used counts every
-		// model on the GPU — the brain AND every capability worker that
-		// has loaded. Their declared leases already reserve those bytes,
-		// so subtract them before sizing the brain's standing lease;
-		// otherwise the ledger double-counts co-tenant usage and can
-		// never grant a small worker while a big one runs (the 12 GB
-		// image job + 5.5 GB LLM case). Clamped at 0: when the declared
-		// budgets exceed the measured usage (workers granted but not
-		// loaded yet), the standing lease floors and the ledger errs
-		// conservative — free VRAM is never overstated.
-		for _, lease := range s.ledger.ActiveLeases() {
-			if lease.Device == resources.DeviceGPU && lease.Holder != resources.BrainHolder {
-				usedMB -= lease.VRAMMB
+		// Card E1 ("brain lease from real usage"): the brain's standing
+		// lease is the engine process's own memory, measured from
+		// nvidia-smi's compute-apps table — not the GPU's used total,
+		// which counts every co-tenant. When the probe is unavailable
+		// (no brain process on the GPU, nvidia-smi failed) fall back to
+		// the EVB-28 accounting: used total minus the co-tenants'
+		// declared leases, clamped at 0.
+		usedMB, measured := int64(0), false
+		if s.brainUsage != nil {
+			mb, ok, err := s.brainUsage(ctx)
+			if err != nil {
+				s.log.Debug("brain process memory probe failed", "err", err)
+			} else if ok {
+				usedMB, measured = mb, true
 			}
 		}
-		if usedMB < 0 {
-			usedMB = 0
+		if !measured {
+			usedMB = int64((r.TotalVRAMGB - r.FreeVRAMGB) * 1024)
+			// Co-tenants (EVB-28, rule 5): nvidia-smi's used counts every
+			// model on the GPU — the brain AND every capability worker that
+			// has loaded. Their declared leases already reserve those bytes,
+			// so subtract them before sizing the brain's standing lease;
+			// otherwise the ledger double-counts co-tenant usage and can
+			// never grant a small worker while a big one runs (the 12 GB
+			// image job + 5.5 GB LLM case). Clamped at 0: when the declared
+			// budgets exceed the measured usage (workers granted but not
+			// loaded yet), the standing lease floors and the ledger errs
+			// conservative — free VRAM is never overstated.
+			for _, lease := range s.ledger.ActiveLeases() {
+				if lease.Device == resources.DeviceGPU && lease.Holder != resources.BrainHolder {
+					usedMB -= lease.VRAMMB
+				}
+			}
+			if usedMB < 0 {
+				usedMB = 0
+			}
 		}
 		lease, created := s.ledger.RefreshBrainLease(usedMB)
 		if created {
@@ -682,6 +708,14 @@ func buildWindowController(conn *queue.Conn, pub Publisher, reg *prometheus.Regi
 	settingFile := settingsFilePath()
 	setGPUPriority(newGPUPriority(settingFile, log))
 	log.Info("gpu priority list source", "file", settingFile)
+	// The voice call page the voice window's lease links to (plan
+	// machines-view, card holder-voice): the voice service is Python and
+	// posts no lease of its own — the window controller stamps the voice
+	// lease in the ledger — so the holder names where it lives through the
+	// operator. Unset = no URL genuinely known: the lease's link stays
+	// absent (omitempty) and the Machines page falls back to its
+	// holder-prefix rule.
+	ledger.SetVoiceLink(strings.TrimSpace(os.Getenv("VOICE_CALL_LINK")))
 	log.Info("swap window controller wired", "caps", caps,
 		"max_window", cfg.MaxWindow.String(),
 		"max_brain_wait", cfg.MaxBrainWait.String(),
@@ -853,6 +887,10 @@ func main() {
 	reg := prometheus.NewRegistry()
 	measured := newMeasurementStore(envOr("MEASUREMENTS_FILE", defaultMeasurementsFile()), log)
 	svc := newService(ledger, pub, fit.Live{}, measured, reg, log)
+	// Card E1: the brain's standing lease is measured from the engine
+	// process's own memory (nvidia-smi compute-apps + /proc), not the
+	// GPU's used total.
+	svc.brainUsage = brainUsageMB
 	// Remote self-report liveness (EVB-37): the nodes report on a 30 s
 	// cadence, so a 3-minute quiet window means the node is dark.
 	svc.remoteStale = durEnv("REMOTE_REPORT_STALE", 3*time.Minute, log)

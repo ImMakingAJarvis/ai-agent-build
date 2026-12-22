@@ -7,7 +7,7 @@ kind: host-service
 status: active
 units: [agent-run.service, jarvis-transcript-prune.service, jarvis-transcript-prune.timer]
 restart: manual
-binaries: [scripts/agent-run, scripts/agent-local, scripts/agent-resume, scripts/agent-reboot, scripts/agent-run-restart, scripts/install_agent_run.sh, scripts/notes-stop-hook.sh, scripts/owner-message-hook.sh, scripts/brain-guard-hook.sh, scripts/context-guard-hook.sh, scripts/gh-pr-wait, scripts/jarvis-stack-status, scripts/jarvis-transcript-prune, scripts/install_claude_md.sh]
+binaries: [scripts/agent-run, scripts/agent-local, scripts/agent-resume, scripts/agent-reboot, scripts/agent-run-restart, scripts/install_agent_run.sh, scripts/notes-stop-hook.sh, scripts/owner-message-hook.sh, scripts/brain-guard-hook.sh, scripts/context-guard-hook.sh, scripts/gh-pr-wait, scripts/jarvis-stack-status, scripts/jarvis-transcript-prune, scripts/install_transcript_prune.sh, scripts/install_claude_md.sh]
 ports: ["— (no listener)"]
 docs: [docs/agent-run.md, docs/agent-claude.md, docs/context-window.md, docs/nobrakes/safety.md]
 depends_on:
@@ -51,8 +51,14 @@ on the other side of the same slot. A dead-PID local job does not hold
 the slot, so a crashed round releases it (in db mode, an expired lease
 reaps the job to ready the same way). Failure mode from this side: a
 local job stuck running with a live PID (or live lease) starves the loop
-runtime — loopd idles forever rather than taking the engine away, so the
-stuck job must be finished or killed for runtime work to resume.
+runtime — loopd idles over it rather than taking the engine away. The
+starvation failover (`loop_claim_starve_after` in the loopd config,
+default 15m) bounds the wait: a loop job ready, unclaimed, past that
+threshold is claimed or ticked anyway (`Store.LoopStarved` lifts both
+of loopd's Step gates), so a continuously busy local queue no longer
+starves the runtime — the two share the engine's parallel slots instead.
+A genuinely stuck local job still holds slot 0 for the first 15m; finish
+or kill it if runtime work must resume sooner.
 
 ## Two local workers (card lw-4)
 
@@ -76,16 +82,44 @@ bench jobs landed local through `-side0` rounds). Every local round takes a buil
 `resourced` before it starts (device `brain-slot`; the ledger's pool is
 the runtime.yaml slots minus the chat slot) and releases it when the
 round ends — done, failed, killed, or owner death (the dispatcher
-reclaims a lease whose owner is gone). Strata has no per-request slot
+reclaims a lease whose owner is gone). That request carries `kind:
+"job"` and `link: "/jobs/<id>/log"` (card holder-job-client) so
+resourced's ledger points back at the round's log. Strata has no
+per-request slot
 pin, so the lease caps concurrency rather than pinning a slot; jobs
 tagged `needs-brain` still take the whole brain via the `brain-hold`
 marker and wait for the others to drain.
 
 ## Interfaces
 
+- Empty queue, supervised: "No ready jobs in the queue" is asked once
+  with a time limit (`IDLE_ASK_TIMEOUT`, default 10m;
+  `jarvis-discord ask` exits 3 on timeout). Unanswered, the loop
+  idle-polls the queue every 60s without asking again, and asks
+  "Who runs it?" as soon as a job is ready. It never blocks forever on
+  the idle question (2026-12-14: the lane sat 4h+ on it while jobs
+  were ready).
 - With `AGENT_LANES=split` it takes only local-lane jobs
   (`jarvis-jobs next -lane local`); `agent-cloud` runs sonnet/opus jobs
   beside it (docs/agent-lanes.md). Unset: it takes every job, as before.
+- **Full auto is only off when it says off** (owner, 2026-12-20). The loop
+  reads the switch once per iteration through `full_auto_mode`
+  (`scripts/agent-run`), which prints `on` for anything that is not an
+  explicit `off`: `jarvis-jobs fullauto` answering `unknown` (an unreachable
+  or corrupt flag store), a non-zero exit, no output, or the CLI missing all
+  mean **keep running the queue**. The supervised branch — which blocks on
+  the Discord "Who runs it?" question — is reached only when the store says
+  `off` in words. `jarvis-jobs fullauto` reports an unreadable store as
+  `unknown` (`cmdFlag`'s `unreadable` argument, `nobrakes.Store.
+  GetFullAutoStrict`); `automode` and `keepgoing` keep answering `off`,
+  where off is the conservative answer.
+- **A failed round never becomes a question.** A full-auto round that fails
+  pauses the feature (`jarvis-jobs autopause`, which DMs the owner and
+  writes `full_auto` off); the loop marks that pause (`paused_by_failure`),
+  backs off 300 s and then idle-polls in place of the question, dispatching
+  nothing, until the flag comes back on (`!fullauto on`) — an idle-poll
+  iteration that still reads `on` does not lift the pause. The same mark is
+  set on the reboot-resume path.
 - **Doorbell dispatch (card agent-run-doorbells).** In full auto the
   loop blocks on `jarvis-jobs next -wait` instead of polling: it drains
   the ready set, then parks on the lane's doorbell queues
@@ -107,6 +141,14 @@ marker and wait for the others to drain.
 - **Restart discipline.** Never restart this service directly — the
   loop holds the queue and a running round. Use `agent-run-restart`
   (deferred until the round ends) so the new script/binary takes over.
+  The deferred waiter restarts only at a gap (`current-job` empty for
+  10 s) and follows the loop through any number of further rounds — it
+  never aborts because another round claimed the queue, and never kills
+  a running round (2026-12-21 fix; the old abort-on-new-round silently
+  lost a broker-URL restart — see Failure modes). After arming one,
+  confirm it with `systemctl status agent-run-restart-later` and, once
+  it fires, that the service picked the change up
+  (`systemctl show agent-run -p ExecMainStartTimestamp`).
   `scripts/install_agent_run.sh` installs the scripts atomically
   (temp file in `/usr/local/bin`, chmod to 755, then rename — the
   final name never exists with the wrong mode).
@@ -142,7 +184,10 @@ marker and wait for the others to drain.
   (linux; `setDriverProcAttr`, run_linux.go), so a killed Runner cannot
   orphan its round. Fencing refuses the killed round's late writes
   (`ErrLeaseLost` + `stale_write` event; specs/jarvis-jobs.md).
-- `agent-run-restart [--now]` — restart now if idle, else after the round.
+- `agent-run-restart [--now]` — restart now if idle, else arm the
+  deferred waiter (`agent-run-restart-later`), which restarts at the
+  first round gap and follows the loop through further rounds until one
+  comes (never aborting on a new round, never killing a running round).
 - **Outbound events** (plg-8): a round publishes `agent.<job>.started` when
   it begins and `agent.<job>.<done|failed|yielded>` on the status it
   settles on, on the `events` exchange (`queue.AgentEvent`, published with
@@ -159,11 +204,35 @@ marker and wait for the others to drain.
   empty board, a missing tool, an error or a timeout all yield no section
   and the round proceeds — a slow board never stalls round start, and jobs
   already running when this lands simply never see the section.
+- **Queue band composition** (`scripts/jarvis-stack-status`, the MACHINE
+  SNAPSHOT a round starts with): the Queue line's counts are followed by
+  one line per band of three or more jobs giving its composition — the
+  job-id families behind it (`waiting: review×15, bench×1, chat×1 +1
+  other`). A family is everything before the first `-` of a job id, so
+  `review-7812b2d2` and `review-f16096fb` are both `review`; the three
+  largest families are shown and the rest folded into `+n other`.
+  `--json` reports the same data as `queue.counts` (the flat per-state
+  tally, unchanged) and `queue.bands` (`{state: {family: count}}`, every
+  family, untrimmed). Counts alone did not say whether a band of 18 was
+  review rounds or queued work, so every round re-listed the queue to
+  find out. Tested by `scripts/stack_status_queue_test.sh`.
 
 ## Configuration
 
 - Unit `EnvironmentFile`: `~/.config/jarvis/agent.env`; drop-ins in
-  `systemd/agent-run.service.d/` (effort, output tokens).
+  `systemd/agent-run.service.d/` (effort, output tokens, broker URL).
+- `rabbitmq-env.conf` supplies `RABBITMQ_URL` to **every child the loop
+  spawns** — the coding rounds and the binaries they call (`jarvis-mq`,
+  `jarvis-review`, `jarvis-jobs`, `jarvis-photo`). It points at
+  `~/.config/jarvis/rabbitmq-host.env` (0600, written by
+  `scripts/jarvis-rabbit-env` from the `rabbitmq-jarvis` secret), the
+  host-process URL on `127.0.0.1:5672`; containers get `rabbitmq.env`
+  (`rabbitmq:5672`) instead. `internal/queue` refuses to guess a host, so
+  with the unit started before this drop-in exists — or before a broker
+  URL rotation is applied — every event-bus call from a round fails with
+  `RABBITMQ_URL is not set` (Failure modes). A drop-in change needs
+  `daemon-reload` and applies at the next `agent-run` start; use
+  `agent-run-restart` to apply it between rounds.
 - `output-tokens.conf` pins the harness context window:
   `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
   both **262144**, matching the Strata brain's `/health max_context`
@@ -218,6 +287,18 @@ policy, like the photo window: the voice service's call session opens it
   engine (`VOICE_CALL_ENGINE` in `~/.config/jarvis/local.env`, the same
   file jarvis-swap and the voice service read: moshi = the full-duplex
   model, brain = the legacy engine-voice 27B).
+- `jarvis-stack-status`'s `Services (systemd)` section covers the stack's
+  host units two ways: the core units (`agent-run`, `agent-cloud`,
+  `jarvis-watchdog`, `plane-bridge`, `task-runner`) are always listed,
+  running or not, and are the only ones that can make the report exit 1;
+  every other stack unit is discovered from `systemctl list-units
+  --state=running`, matched by name prefix or a `Jarvis` Description. A
+  new host unit therefore shows up with no script change. The transient
+  `jarvis-deploy-apply-*` units are excluded as per-merge noise. An
+  allowlist-only version of this list is what left `agent-cloud`,
+  `github-bridge`, `resourced` and `repo-refresh-listener` running but
+  invisible in every round's snapshot. Installed by
+  `scripts/install_agent_run.sh`.
 
 ## Data
 
@@ -282,15 +363,36 @@ policy, like the photo window: the voice service's call session opens it
 ## Deploy
 
     scripts/install_agent_run.sh      # installs agent-run, agent-local, agent-run-restart,
-                                      # jarvis-swap, the unit, the logrotate cap for
-                                      # agent.log, and builds+installs jarvis-jobs
+                                      # jarvis-swap, the unit, every
+                                      # systemd/agent-run.service.d/*.conf drop-in, the
+                                      # logrotate cap for agent.log, and builds+installs
+                                      # jarvis-jobs
     agent-run-restart                 # the running loop keeps the OLD script/binary until restarted
+    scripts/install_transcript_prune.sh  # installs jarvis-transcript-prune + the
+                                         # jarvis-transcript-prune.service/.timer units, enables the 03:30 timer
+
+The installer copies the drop-in **directory** (`*.conf`), not a named
+list, so a drop-in added to the tree installs itself. It used to `cp` two
+files by name; `rabbitmq-env.conf` was therefore never installed from the
+repo and lived on this box only (2026-12-21). Nothing is deleted: a
+drop-in the box has and the tree does not is left in place.
 
 A bash loop holds the old script's inode: installing a new script changes
 nothing until the service restarts (2026-11-06). The same holds for
 `jarvis-jobs`: the runner (J5 per-job worktrees, `internal/agentjob`) is
 built from the tree the installer runs in and installed atomically by
 `install_agent_run.sh`; it needs the Go toolchain on the install host.
+
+`scripts/jarvis-stack-status` has **no installer** — the runner runs
+`/usr/local/bin/jarvis-stack-status` if it exists and falls back to
+`jarvis-stack-status` on PATH (`internal/agentjob.Runner.defaultStackStatus`),
+so a merge does not reach the rounds by itself:
+
+    sudo install -m 755 scripts/jarvis-stack-status /usr/local/bin/
+
+As of 2026-12-21 the installed copy was 46 lines behind main (no voice
+line, no `task-runner` in SERVICES) — check it after any change to the
+script, and say so in the PR when it is left stale.
 Brief changes: re-write `~/.config/jarvis/stage3-*.txt` from
 `bootstrap.sh`. To run rounds without trees (kill switch), export
 `JARVIS_NO_TREES=1` in a `systemd/agent-run.service.d/` drop-in and
@@ -301,6 +403,9 @@ restart.
     systemctl is-active agent-run
     tail -n 20 ~/.local/state/jarvis/agent.log
     jarvis-stack-status
+    # the broker URL the rounds run with (a round's `jarvis-mq caps`
+    # prints real queue depths, never "-" and never the not-set error):
+    systemctl show agent-run -p EnvironmentFiles
 
 After a brief change, read the next round's `transcript.txt` head and
 confirm the new text is in the prompt.
@@ -323,6 +428,14 @@ the release (or the fallback note if the CLI failed).
 - Ran an old script after install (2026-11-06).
 - Supervised dispatch asked "who runs it?" for photo jobs that run as code
   (2026-11-07, PR #191).
+- **The whole local queue parked for 6+ hours behind one Discord question
+  (2026-12-16).** The flag was read as
+  `jarvis-jobs fullauto 2>/dev/null || echo off`, so any failure of the read
+  — Redis down, a corrupt value, the CLI exiting non-zero — dropped the loop
+  into the supervised branch, which blocks on "Who runs it?" until the owner
+  answers. Now only an explicit `off` supervises (`full_auto_mode`), an
+  unreadable store answers `unknown`, and a failure pause idles instead of
+  asking (`paused_by_failure`).
 - Full auto re-dispatched a job that could not start (Redis full, so
   `jarvis-jobs run -auto` could not take the `nobrakes:running` marker and
   exited 2) with no pause, and posted "Full auto: running ..." to Discord
@@ -360,6 +473,38 @@ the release (or the fallback note if the CLI failed).
 
 - **Failed round is parked, not failed (eq-3).** When the error queue is enabled, a round that ends Failed is reported and its job reads `waiting` (error-fix) instead of `failed`, so the loop's "failed → pause auto" check no longer triggers for it; the fix job (tag `error-fix`) runs next and Resolve returns the job to ready, or fails it if the fix fails or times out.
 - **Mid-round `jarvis-jobs finish <id> 1` lost the round's context (2026-12-15).** The CLI's finish handler passes empty output, so a job a round settled failed from inside the round (an honest blocked verdict — `plan-jobs-mcp-plan-1797294450-t8`) stored an empty Summary and its transcript, and the error queue filed a fix job whose report read "agent exited with status 1" with no log tail; the fixer had to reconstruct the whole round from the state files. `Runner.Finish` now reads the live `transcript.txt` back when the output argument is empty, so the settled job keeps the round's last words in `output.txt` and in the errq report's tail — and a Failed verdict the round set itself stays Failed (the history records that error) even when the agent process then exits 0 and the error queue did not park the job.
+- **The deferred restart aborted silently and the broker URL never reached the rounds (2026-12-21).** Job fix-cap-workers-idle-lease-1 installed the `rabbitmq-env.conf` drop-in (PR #740) and armed `agent-run-restart`; the waiter aborted because the next round claimed the loop first (its old rule: a different job in `current-job` = abort), and nothing re-armed it. The service kept running with the environment it started with 15 h earlier, so every round and every code executor it spawned (jarvis-photo, jarvis-mq, …) failed broker connects with "RABBITMQ_URL is not set" — the photo job dash-1797872308-c389 died that way and filed this fix job. Fixed: the waiter now follows the loop through further rounds and restarts at the first real gap instead of aborting; the restart need no longer expires with the first hand-off. Lesson: a pending restart is state, not a one-shot — after arming one, verify it fired (`ExecMainStartTimestamp`), and a unit that must apply env at start needs the restart confirmed, not assumed.
+
+- **No broker URL in the round's environment (2026-12-21).** The unit read
+  only `agent.env`, and the broker URL lives in the separate 0600
+  `rabbitmq-host.env`; `plane-bridge`, `task-runner` and `resourced` each had
+  an `EnvironmentFile=` drop-in for it but `agent-run` never did. Every broker
+  call from a round therefore failed with `RABBITMQ_URL is not set` — most
+  visibly a photo job dispatched as code dying at
+  `jarvis-photo: generate failed: connect to broker: RABBITMQ_URL is not set`
+  (job cap-workers-idle-lease, reported to the error queue) before it ever
+  touched the GPU. Fixed by `systemd/agent-run.service.d/rabbitmq-env.conf`,
+  installed by `install_agent_run.sh`. Drop-in changes need `daemon-reload`
+  and apply at the next `agent-run` start.
+- **Every broker call from a round fails `RABBITMQ_URL is not set`
+  (2026-12-21, job improve-reviewer-flow-e2e).** systemd reads
+  `EnvironmentFile=` once, at service start, and `agent-run` started
+  2026-12-20 17:10:44 PST while the `rabbitmq-env.conf` drop-in that
+  supplies the URL was written 18:14 — after it. The unit was never
+  restarted, so the running loop (PID's `/proc/<pid>/environ`) had no
+  `RABBITMQ_URL` and every round inherited none: `jarvis-review request`
+  died at its first stage (`jarvis-mq tell` → "review_request failed to
+  publish"), and with it the EVB-36 reviewer handoff and the
+  `jarvis-mq submit` capability pattern. `task-runner`, `plane-bridge`
+  and `resourced` were unaffected — their units carry the
+  `EnvironmentFile=` inline and were started after the env file existed.
+  The drop-in also was not in git (only on the box) and the installer
+  copied drop-ins by name, so nothing would have re-created it on a
+  rebuild; both are fixed here. **Apply with `agent-run-restart`** (it
+  defers to after the running round) — a merge does not apply it. Check
+  with `sudo tr '\0' '\n' < /proc/$(systemctl show -p MainPID --value
+  agent-run --value)/environ | grep -c RABBITMQ_URL` (expect 1), or
+  `jarvis-mq queues` from a round.
 
 ## Driver routing record (imp-20261214-adb1d2)
 

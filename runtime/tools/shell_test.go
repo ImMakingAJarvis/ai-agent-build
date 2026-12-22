@@ -132,9 +132,12 @@ func TestShellCancelKillsGroup(t *testing.T) {
 }
 
 // TestShellTimeoutKillsGroup (card M8.4c): a shell op run through the
-// Runner with a 100 ms timeout, whose command spawns a background sleep
+// Runner with a short timeout, whose command spawns a background sleep
 // in the group, ends as a timeout with a short output — and the sleep
-// is dead with the rest of the process group.
+// is dead with the rest of the process group. The timeout is 2 s, not
+// 100 ms: on a loaded box (load average 20+) the group kill can land
+// before the echo is flushed, and the output assertion then sees "".
+// 2 s is still ~15x below the 30.927 s sleep, so the timeout fires.
 func TestShellTimeoutKillsGroup(t *testing.T) {
 	dir := t.TempDir()
 	done := make(chan ops.Result, 1)
@@ -153,7 +156,7 @@ func TestShellTimeoutKillsGroup(t *testing.T) {
 		Workspace: dir,
 		Args:      args,
 		LogPath:   filepath.Join(dir, "shell.log"),
-		Timeout:   100 * time.Millisecond,
+		Timeout:   2 * time.Second,
 	}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -168,8 +171,8 @@ func TestShellTimeoutKillsGroup(t *testing.T) {
 		if len(res.Output) > 512 {
 			t.Errorf("output too long for a short result: %d bytes", len(res.Output))
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("op did not end within 5 s of its 100 ms timeout")
+	case <-time.After(10 * time.Second):
+		t.Fatal("op did not end within 10 s of its 2 s timeout")
 	}
 	// The whole group must be gone: both bashes and the sleep. pgrep
 	// exits 1 when nothing matches.

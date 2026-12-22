@@ -1,11 +1,14 @@
 package jobops
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAddTokenLookupRoundTrip(t *testing.T) {
@@ -21,8 +24,11 @@ func TestAddTokenLookupRoundTrip(t *testing.T) {
 	if token == "" {
 		t.Fatal("AddToken returned empty token")
 	}
-	if len(token) != 64 {
-		t.Errorf("token length = %d, want 64 (32 bytes hex)", len(token))
+	if !strings.HasPrefix(token, TokenPrefix) {
+		t.Errorf("token = %q, want it to start with %q", token, TokenPrefix)
+	}
+	if len(token) != len(TokenPrefix)+64 {
+		t.Errorf("token length = %d, want %d (%q + 32 bytes hex)", len(token), len(TokenPrefix)+64, TokenPrefix)
 	}
 
 	// Load and look it up.
@@ -234,5 +240,46 @@ func TestMultipleTokensSameCaller(t *testing.T) {
 		if caller.ID != "multi-caller" {
 			t.Errorf("token %d has wrong caller: %s", i, caller.ID)
 		}
+	}
+}
+
+// TestLookupAcceptsUnprefixedLegacyToken: a token minted before TokenPrefix
+// existed was stored as the sha256 of a bare 64-character hex string. Lookup
+// hashes whatever the client sends and never checks the prefix, so that old
+// token must still resolve — this is the backwards-compatibility contract
+// AddToken's prefix change depends on.
+func TestLookupAcceptsUnprefixedLegacyToken(t *testing.T) {
+	tmpDir := t.TempDir()
+	tokenPath := filepath.Join(tmpDir, "tokens.json")
+
+	const legacyToken = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	legacyHash := sha256.Sum256([]byte(legacyToken))
+	store := Tokens{Tokens: []Token{{
+		SHA256:  hex.EncodeToString(legacyHash[:]),
+		Caller:  "legacy-caller",
+		Role:    RoleOwner,
+		Created: time.Now().UTC().Format(time.RFC3339),
+	}}}
+	data, err := json.MarshalIndent(store, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokenPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	tokens, err := LoadTokens(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller, ok := tokens.Lookup(legacyToken)
+	if !ok {
+		t.Fatal("Lookup failed for a legacy un-prefixed token")
+	}
+	if caller.ID != "legacy-caller" {
+		t.Errorf("Caller.ID = %s, want legacy-caller", caller.ID)
+	}
+	if caller.Role != RoleOwner {
+		t.Errorf("Caller.Role = %s, want owner", caller.Role)
 	}
 }

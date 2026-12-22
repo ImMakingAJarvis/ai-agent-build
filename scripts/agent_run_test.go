@@ -40,10 +40,18 @@ case "$cmd" in
       [[ -n "$line" ]] || continue
       id="${line%%$'\t'*}"
       grep -qx "$id" "$STUB/done" 2>/dev/null && continue
+      grep -qx "$id" "$STUB/failed" 2>/dev/null && continue
       printf '%s\n' "$line"; exit 0
     done < "$STUB/queue"
     exit 1 ;;
   fullauto)
+    # An unreadable flag store ($STUB/fullauto-fail): the read answers
+    # nothing and exits non-zero — Redis down, the CLI crashing.
+    [[ -f "$STUB/fullauto-fail" ]] && exit 1
+    # An answer that is neither on nor off ($STUB/fullauto-answer, e.g. the
+    # "unknown" the CLI prints when the store cannot be read).
+    [[ -f "$STUB/fullauto-empty" ]] && exit 0
+    if [[ -f "$STUB/fullauto-answer" ]]; then cat "$STUB/fullauto-answer"; exit 0; fi
     if [[ $# -gt 0 ]]; then echo "$1" > "$STUB/fullauto"; echo "jobs fullauto $1" >> "$STUB/log"; fi
     cat "$STUB/fullauto" 2>/dev/null || echo off ;;
   automode|keepgoing) echo off ;;
@@ -64,13 +72,19 @@ case "$cmd" in
       echo "jarvis-jobs: acquire nobrakes:running: OOM command not allowed when used memory > 'maxmemory'." >&2
       exit 2
     fi
+    # A round whose job fails ($STUB/failrun-<id>): the job leaves the
+    # queue as failed, never as done — the loop's autopause path.
+    if [[ -f "$STUB/failrun-$1" ]]; then echo "$1" >> "$STUB/failed"; exit 0; fi
     echo "$1" >> "$STUB/done"; exit 0 ;;
   list)
+    while IFS= read -r id; do echo "failed $id"; done < "$STUB/failed" 2>/dev/null
     while IFS= read -r id; do echo "done $id"; done < "$STUB/done" 2>/dev/null
     while IFS= read -r line; do
       [[ -n "$line" ]] || continue
       id="${line%%$'\t'*}"
-      grep -qx "$id" "$STUB/done" 2>/dev/null || echo "ready $id"
+      grep -qx "$id" "$STUB/done" 2>/dev/null && continue
+      grep -qx "$id" "$STUB/failed" 2>/dev/null && continue
+      echo "ready $id"
     done < "$STUB/queue" ;;
   *) echo "jobs $cmd $*" >> "$STUB/log" ;;
 esac
@@ -91,6 +105,7 @@ case "$cmd" in
     echo "ask $(printf '%s' "$q" | tr '\n' ' ')" >> "$STUB/log"
     [[ -f "$STUB/queue.after-ask$n" ]] && mv "$STUB/queue.after-ask$n" "$STUB/queue"
     answer=$(sed -n "${n}p" "$STUB/answers" 2>/dev/null)
+    [[ "$answer" == TIMEOUT ]] && exit 3
     printf '%s\n' "${answer:-stop}" ;;
 esac
 `
@@ -165,6 +180,24 @@ type agentRunScenario struct {
 	noCloud  bool           // writes $CONF/no-cloud (paid drivers remapped to local)
 	noWait   bool           // $STUB/nowait: the installed binary predates `next -wait` (exits 2 on it)
 	runFail  map[string]int // job id -> how many of its starts fail (exit 2, still ready)
+
+	// The full-auto flag itself, for the "only an explicit off supervises"
+	// rule: fullAutoAnswer writes an answer that is neither on nor off
+	// (e.g. "unknown", what `jarvis-jobs fullauto` prints when the store
+	// cannot be read), fullAutoEmptyAnswer makes the read succeed with no
+	// output, fullAutoFail makes it exit non-zero (Redis down, the CLI
+	// crashing).
+	fullAutoAnswer      string
+	fullAutoEmptyAnswer bool
+	fullAutoFail        bool
+	// failedJobs: the round runs, but the job ends up failed in the store
+	// (the autopause path).
+	failedJobs []string
+	// expectTimeout: the loop never reaches a stopping question and the
+	// test wants its log anyway — the loop is infinite by design, so it is
+	// cut short after runFor (3 s when unset) and what it did is checked.
+	expectTimeout bool
+	runFor        time.Duration
 }
 
 // runAgentRun runs scripts/agent-run in stage 3 against the stubs and
@@ -252,6 +285,19 @@ func runAgentRunOut(t *testing.T, sc agentRunScenario, mutate func(stub string))
 	if sc.noWait {
 		write(filepath.Join(stub, "nowait"), "the installed jarvis-jobs predates the -wait flag\n", 0o644)
 	}
+	write(filepath.Join(stub, "failed"), "", 0o644)
+	for _, id := range sc.failedJobs {
+		write(filepath.Join(stub, "failrun-"+id), "the round fails\n", 0o644)
+	}
+	if sc.fullAutoAnswer != "" {
+		write(filepath.Join(stub, "fullauto-answer"), sc.fullAutoAnswer+"\n", 0o644)
+	}
+	if sc.fullAutoEmptyAnswer {
+		write(filepath.Join(stub, "fullauto-empty"), "yes\n", 0o644)
+	}
+	if sc.fullAutoFail {
+		write(filepath.Join(stub, "fullauto-fail"), "the flag store is unreachable\n", 0o644)
+	}
 	write(filepath.Join(conf, "stage"), "3\n", 0o644)
 	if sc.noCloud {
 		write(filepath.Join(conf, "no-cloud"), "paid drivers off\n", 0o644)
@@ -260,16 +306,23 @@ func runAgentRunOut(t *testing.T, sc agentRunScenario, mutate func(stub string))
 		mutate(stub)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	limit := 30 * time.Second
+	if sc.expectTimeout {
+		limit = sc.runFor
+		if limit == 0 {
+			limit = 3 * time.Second
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bash, script)
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=" + bin, "HOME=" + root, "JARVIS_CONF=" + conf, "STUB=" + stub}
 	out, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && !sc.expectTimeout {
 		t.Fatalf("agent-run did not stop (the loop never reached a question answered with stop):\n%s", out)
 	}
-	if err != nil {
+	if err != nil && !sc.expectTimeout {
 		t.Fatalf("agent-run: %v\n%s", err, out)
 	}
 	b, err := os.ReadFile(filepath.Join(stub, "log"))
@@ -847,5 +900,121 @@ func TestAgentRunFullAutoMarkerBusyLogsOncePerEpisode(t *testing.T) {
 	}
 	if runs := withPrefix(log, "run j1 "); len(runs) != 3 {
 		t.Errorf("run attempts = %d, want 3 (one per blocked start):\n%s", len(runs), strings.Join(log, "\n"))
+	}
+}
+
+// An unanswered empty-queue question times out instead of blocking the
+// loop: a job queued while it was open is picked up and named in the next
+// question (2026-12-14: the lane sat 4h+ on the idle question while an
+// audit and improve jobs were ready).
+func TestAgentRunEmptyQueueQuestionTimesOut(t *testing.T) {
+	log := runAgentRun(t, agentRunScenario{
+		jobs:     []agentRunJob{localJob},
+		afterAsk: map[int][]agentRunJob{1: {localJob}},
+		answers:  []string{"TIMEOUT"},
+	})
+	asks := withPrefix(log, "ask ")
+	if len(asks) != 2 || !strings.Contains(asks[0], "No ready jobs in the queue") || !strings.Contains(asks[1], "Next: a local job (j1)") {
+		t.Fatalf("asks = %q, want the empty-queue question, then the new job\nlog:\n%s", asks, strings.Join(log, "\n"))
+	}
+	if indexOf(log, "sleep 300") >= 0 {
+		t.Errorf("a timed-out question was treated as Discord being down:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// ---- the full-auto flag is only "off" when it says off -------------------
+//
+// On 2026-12-16 a full-auto read that failed fell back to "off" and dropped
+// the runner into the supervised branch, which blocks on the Discord
+// "Who runs it?" question — the whole local queue waited on it for 6+ hours.
+// An unreadable flag must mean keep running; only an explicit "off"
+// supervises.
+
+// The CLI answers "unknown" when the flag store cannot be read (Redis down,
+// a corrupt value): the loop keeps running the queue instead of asking.
+func TestAgentRunUnreadableFullAutoFlagKeepsRunning(t *testing.T) {
+	log, out := runAgentRunOut(t, agentRunScenario{
+		jobs:           []agentRunJob{localJob},
+		queue:          []agentRunJob{localJob},
+		fullAutoAnswer: "unknown",
+		expectTimeout:  true,
+	}, nil)
+	all := strings.Join(log, "\n")
+	if runs := withPrefix(log, "run j1 "); len(runs) != 1 || !strings.Contains(runs[0], " -auto ") {
+		t.Fatalf("runs = %q, want j1 dispatched as an auto round\n%s", runs, all)
+	}
+	if asks := withPrefix(log, "ask "); len(asks) != 0 {
+		t.Errorf("an unreadable flag must never ask:\n%s", all)
+	}
+	if !strings.Contains(out, "full-auto flag unreadable") {
+		t.Errorf("the unreadable read must be logged:\n%s", out)
+	}
+}
+
+// The read itself failing — the CLI missing, crashing, Redis refusing the
+// connection: same rule, keep running, never ask.
+func TestAgentRunFullAutoFlagReadFailureKeepsRunning(t *testing.T) {
+	log, out := runAgentRunOut(t, agentRunScenario{
+		jobs:          []agentRunJob{localJob},
+		queue:         []agentRunJob{localJob},
+		fullAutoFail:  true,
+		expectTimeout: true,
+	}, nil)
+	all := strings.Join(log, "\n")
+	if runs := withPrefix(log, "run j1 "); len(runs) != 1 || !strings.Contains(runs[0], " -auto ") {
+		t.Fatalf("runs = %q, want j1 dispatched as an auto round\n%s", runs, all)
+	}
+	if asks := withPrefix(log, "ask "); len(asks) != 0 {
+		t.Errorf("a failed flag read must never ask:\n%s", all)
+	}
+	if !strings.Contains(out, "full-auto flag unreadable") {
+		t.Errorf("the failed read must be logged:\n%s", out)
+	}
+}
+
+// An empty answer is not "off" either.
+func TestAgentRunEmptyFullAutoAnswerKeepsRunning(t *testing.T) {
+	log, _ := runAgentRunOut(t, agentRunScenario{
+		jobs:                []agentRunJob{localJob},
+		queue:               []agentRunJob{localJob},
+		fullAutoEmptyAnswer: true,
+		expectTimeout:       true,
+	}, nil)
+	if runs := withPrefix(log, "run j1 "); len(runs) != 1 {
+		t.Fatalf("runs = %q, want j1 dispatched\n%s", runs, strings.Join(log, "\n"))
+	}
+	if asks := withPrefix(log, "ask "); len(asks) != 0 {
+		t.Errorf("an empty flag answer must never ask:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// A failed full-auto round pauses the feature, which writes full_auto off.
+// That pause must not become the question: the loop logs, backs off and
+// idle-polls instead (owner, 2026-12-20).
+func TestAgentRunFailedAutoRoundDoesNotTurnIntoAQuestion(t *testing.T) {
+	log, out := runAgentRunOut(t, agentRunScenario{
+		jobs:          []agentRunJob{localJob},
+		queue:         []agentRunJob{localJob},
+		fullAuto:      true,
+		failedJobs:    []string{"j1"},
+		expectTimeout: true,
+	}, nil)
+	all := strings.Join(log, "\n")
+	if len(withPrefix(log, "jobs autopause j1")) == 0 {
+		t.Fatalf("the failed round must pause the feature:\n%s", all)
+	}
+	if asks := withPrefix(log, "ask "); len(asks) != 0 {
+		t.Errorf("a failed round must never become a question:\n%s", all)
+	}
+	if !strings.Contains(out, "autonomous execution is paused after a failed round; idle-polling") {
+		t.Errorf("the loop must idle in place of the question:\n%s", out)
+	}
+	// The paused loop dispatches nothing more and never dies.
+	if runs := withPrefix(log, "run "); len(runs) != 1 {
+		t.Errorf("runs = %q, want the one failed round and nothing after the pause\n%s", runs, all)
+	}
+	// The idle line is logged once, not on every 60 s poll.
+	if n := strings.Count(out, "autonomous execution is paused after a failed round"); n != 1 {
+		t.Errorf("the pause logged %d times, want once:\n%s", n, out)
 	}
 }

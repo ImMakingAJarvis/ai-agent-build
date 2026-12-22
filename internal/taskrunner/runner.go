@@ -27,6 +27,10 @@ const (
 	StateInProgress = "In progress"
 	StateDone       = "Done"
 	StateBlocked    = "Blocked"
+	// StateReady is where a card goes when the runner yields it back
+	// without a verdict (deps waiting, the loop runtime starved): the
+	// bridge's catch-up re-triggers Ready cards.
+	StateReady = "Ready"
 )
 
 // DefaultNotesFile is appended with one line per Done card (PLAN.md,
@@ -162,7 +166,7 @@ func (r *Runner) Run(ctx context.Context, job *Job) (Result, error) {
 	// live projects migrated from AAB carry Plane's default "In
 	// Progress", while plane-epic scaffolds "In progress".
 	stateByID := map[string]string{}
-	doneID, inProgressID := "", ""
+	doneID, inProgressID, readyID := "", "", ""
 	for _, s := range states {
 		stateByID[s.ID] = s.Name
 		switch {
@@ -170,6 +174,8 @@ func (r *Runner) Run(ctx context.Context, job *Job) (Result, error) {
 			doneID = s.ID
 		case strings.EqualFold(s.Name, StateInProgress):
 			inProgressID = s.ID
+		case strings.EqualFold(s.Name, StateReady):
+			readyID = s.ID
 		}
 	}
 	if inProgressID == "" || doneID == "" {
@@ -315,6 +321,27 @@ func (r *Runner) Run(ctx context.Context, job *Job) (Result, error) {
 				r.blockCard(ctx, projectID, card.ID, fmt.Sprintf(
 					"%s: cloud lane unavailable — %v", modelID, herr))
 				return Result{Blocked: true, Summary: "cloud model unavailable", Error: herr.Error()}, nil
+			}
+			// A starved lane (loopd never recorded a tick against the
+			// task) does not get the remaining attempts either: they
+			// would burn the timeout each against a runtime that is not
+			// scheduling and end in a generic block — the 2026-12-17..21
+			// pattern, where a wedged loopd froze cards for days. Put
+			// the card back in Ready and yield: the entry settles
+			// skipped and the bridge's catch-up re-triggers it once the
+			// lane is healthy again.
+			var starved *LoopdStarvedError
+			if errors.As(herr, &starved) {
+				if readyID != "" {
+					_ = r.setState(ctx, projectID, card.ID, readyID)
+				}
+				needle := "returns to Ready"
+				if !r.hasComment(ctx, projectID, card.ID, needle) {
+					r.comment(ctx, projectID, card.ID, fmt.Sprintf(
+						"%s: %v — the card returns to Ready and re-triggers when the loop runtime recovers",
+						modelID, herr))
+				}
+				return Result{Waiting: true, Summary: "loopd starved: task never picked up", Error: herr.Error()}, nil
 			}
 		}
 		passed, output := r.Checks.Check(ctx, taskWt, task.AcceptanceCheck)

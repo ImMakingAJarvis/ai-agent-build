@@ -2,11 +2,12 @@
 #
 # jarvis-helper — ask the always-on helper model about this setup.
 #
-# The helper is a small instruct model (Qwen2.5-3B Q4_K_M) served by
-# llama.cpp on the Ryzen iGPU (Vulkan), port 11435, in the always-on
-# compose container jarvis-engine-igpu (service engine-igpu). It costs
-# zero CPU cores (weights stream from RAM) and runs in parallel with
-# the brain on the 4090.
+# The helper is a small instruct model (Qwen3.5-4B, thinking off, 64K
+# context) served by llama.cpp on the Ryzen iGPU (Vulkan), port 11435,
+# in the always-on compose container jarvis-engine-igpu (service
+# engine-igpu). It costs zero CPU cores and runs in parallel with the
+# brain on the 4090. The model file the engine actually serves is named
+# by the compose `command:` (-m), not by scripts/jarvis-helper.
 #
 # Use it when you need to change your own setup or restart something:
 # "which service owns port 8100?", "how do I restart the voice pipeline?",
@@ -18,12 +19,14 @@
 #   jarvis-helper "how do I restart the voice service?"
 #   jarvis-helper -s NAME "question"       multi-turn session (follow-ups)
 #   jarvis-helper --raw "anything"         no setup context, plain model
-#   jarvis-helper --status                 engine health, model, service
+#   jarvis-helper --status                 engine, served model+ctx, brief freshness
 #   jarvis-helper --max-tokens N "question"
 #
 # Env: JARVIS_HELPER_URL (default http://127.0.0.1:11435/v1/chat/completions),
 # JARVIS_HELPER_MODEL (jarvis-igpu), JARVIS_HELPER_CONTEXT (context file),
-# JARVIS_HELPER_TIMEOUT (curl seconds, default 300).
+# JARVIS_HELPER_TIMEOUT (curl seconds, default 300),
+# JARVIS_HELPER_BRIEF_REPO (repo copy --status compares the deployed brief
+# against; defaults to the deploy tree then the working checkout).
 #
 # If the engine is down: docker compose -p ai-agent-build -f
 # docker-compose.yml restart engine-igpu (docker logs jarvis-engine-igpu
@@ -62,11 +65,81 @@ status() {
   else
     printf 'health:  DOWN — docker compose -p ai-agent-build -f docker-compose.yml restart engine-igpu (docker logs jarvis-engine-igpu)\n'
   fi
-  local f=/opt/jarvis-igpu/models/jarvis-igpu.gguf
-  if [[ -f "$f" ]]; then
-    printf 'model:   %s (%s)\n' "$f" "$(du -h "$f" | cut -f1)"
+  # Report the model the engine ACTUALLY serves. The file is named by the
+  # compose `command:` (-m); /opt/jarvis-igpu/models/jarvis-igpu.gguf is a
+  # legacy alias the engine may not load at all, so checking that file
+  # alone can describe a model that is not running (2026-12-20: it still
+  # symlinked to Qwen2.5-3B while Qwen3.5-4B was served).
+  local props model mctx slots ftype
+  if props=$(curl -s --max-time 5 "http://127.0.0.1:11435/props"); then
+    model=$(jq -r '.model_path // empty' <<<"$props")
+    mctx=$(jq -r '.default_generation_settings.n_ctx // empty' <<<"$props")
+    slots=$(jq -r '.total_slots // empty' <<<"$props")
+    ftype=$(jq -r '.model_ftype // empty' <<<"$props")
+    if [[ -n "$model" ]]; then
+      printf 'model:   %s (%s%s)\n' "$model" "${ftype:-size unknown}" \
+        "${mctx:+, ctx $mctx}"
+      if [[ -n "$slots" ]]; then
+        printf 'slots:   %s\n' "$slots"
+      fi
+      return 0
+    fi
+  fi
+  # Older llama.cpp builds lack /props fields; /v1/models still names it.
+  local served
+  served=$(curl -s --max-time 5 "http://127.0.0.1:11435/v1/models" 2>/dev/null \
+    | jq -r '.models[0].name // empty' 2>/dev/null)
+  if [[ -n "$served" ]]; then
+    printf 'model:   %s\n' "$served"
   else
-    printf 'model:   MISSING at %s\n' "$f"
+    printf 'model:   unknown — engine not answering /props or /v1/models\n'
+  fi
+  return 0
+}
+
+########################################
+# brief: is the deployed copy the repo's?
+########################################
+# The brief is copied to /opt/jarvis-helper/context.md by
+# scripts/install_helper.sh. When that step is skipped the helper keeps
+# answering from a stale brief and never says so — the agent then gets
+# confidently wrong setup advice (2026-12-20: four days after the
+# Qwen3.5-4B upgrade it still said to run compose from the working
+# checkout, which CLAUDE.md forbids).
+brief_repo_copy() {
+  if [[ -n "${JARVIS_HELPER_BRIEF_REPO:-}" ]]; then
+    if [[ -f "$JARVIS_HELPER_BRIEF_REPO" ]]; then
+      printf '%s' "$JARVIS_HELPER_BRIEF_REPO"
+      return 0
+    fi
+    return 1
+  fi
+  local c
+  for c in /home/agent/deploy/ai-agent-build/scripts/jarvis-helper-context.md \
+    /home/agent/ai-agent-build/scripts/jarvis-helper-context.md; do
+    if [[ -f "$c" ]]; then
+      printf '%s' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+brief_status() {
+  local deployed="$CONTEXT" src
+  if [[ ! -f "$deployed" ]]; then
+    printf 'brief:   MISSING at %s (run scripts/install_helper.sh)\n' "$deployed"
+    return 0
+  fi
+  if ! src=$(brief_repo_copy); then
+    printf 'brief:   %s (no repo copy on this host to compare)\n' "$deployed"
+    return 0
+  fi
+  if [[ "$(sha256sum <"$deployed")" == "$(sha256sum <"$src")" ]]; then
+    printf 'brief:   %s (matches %s)\n' "$deployed" "$src"
+  else
+    printf 'brief:   STALE — %s differs from %s; run scripts/install_helper.sh\n' \
+      "$deployed" "$src"
   fi
   return 0
 }
@@ -153,7 +226,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -s|--session)   SESSION="${2:?-s needs a name}"; shift 2 ;;
     --raw)          RAW=1; shift ;;
-    --status)       status; exit $? ;;
+    --status)       status; brief_status; exit 0 ;;
     --max-tokens)   MAX_TOKENS="${2:?--max-tokens needs a number}"; shift 2 ;;
     -h|--help)      usage 0 ;;
     -*)             usage 1 ;;

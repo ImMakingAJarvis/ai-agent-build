@@ -98,6 +98,9 @@ Three worker families share this stack; do not mix them up:
 
 - Consumes `voice`, `fix`, `image`, `coding`, `background`.
 - Emits `job.<cap>.started|done|failed` on the `events` exchange.
+- Requests its resourced lease (`POST /lease`, `internal/capworker/lease.go`)
+  with `kind: "worker"` always, and `link` only when a URL is known for the
+  job (omitted otherwise; nothing names one today).
 - Metrics on :9101.
 
 ## Configuration

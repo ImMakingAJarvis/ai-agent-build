@@ -78,15 +78,24 @@ func (s *Server) openAgentJobStore() (*agentjob.Store, error) {
 	return agentjob.Open(filepath.Dir(s.historyPath))
 }
 
-// queueTime re-formats an RFC3339 timestamp from state.json for card
-// display, matching the CreatedAt format; an empty or unparseable value is
+// queueTime normalises an RFC3339 timestamp from state.json for the queue
+// cards, matching the CreatedAt format; an empty or unparseable value is
 // returned as-is.
+//
+// The wire format is RFC3339 UTC, not a pre-formatted "2006-01-02 15:04":
+// the page renders every timestamp in the viewer's own timezone
+// (Nathan's standing rule — moment/toLocaleString, never raw UTC), and a
+// server-formatted string carries no offset for the browser to convert
+// from. It also drops the timezone from the display: on this box (UTC-8) a
+// job created 23:53 UTC read as "23:53" while it happened at 15:53 local,
+// and near midnight the date was wrong too. An unparseable value stays
+// verbatim so a malformed record still shows something.
 func queueTime(s string) string {
 	if s == "" {
 		return ""
 	}
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t.UTC().Format("2006-01-02 15:04")
+		return t.UTC().Format(time.RFC3339)
 	}
 	return s
 }
@@ -121,7 +130,7 @@ func (s *Server) loadQueue(st *agentjob.Store) (bands []queueBand, order []strin
 				Title:     j.Title,
 				Class:     agentjob.EffectiveClass(j.Class, j.Source),
 				Priority:  j.Priority,
-				CreatedAt: j.CreatedAt.UTC().Format("2006-01-02 15:04"),
+				CreatedAt: queueTime(j.CreatedAt.Format(time.RFC3339)),
 				Driver:    j.Driver,
 				Status:    j.Status,
 				Photo:     true,
@@ -150,7 +159,7 @@ func (s *Server) loadQueue(st *agentjob.Store) (bands []queueBand, order []strin
 			Title:        j.Title,
 			Class:        cls,
 			Priority:     j.Priority,
-			CreatedAt:    j.CreatedAt.UTC().Format("2006-01-02 15:04"),
+			CreatedAt:    queueTime(j.CreatedAt.Format(time.RFC3339)),
 			Driver:       j.Driver,
 			Status:       j.Status,
 			Instructions: j.Instructions,

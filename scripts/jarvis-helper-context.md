@@ -116,7 +116,7 @@ path — prefer `docker compose` for the running stack.
 - Repo `/home/agent/ai-agent-build` — `docs/` is the authoritative docs,
   `CLAUDE.md` the standing instructions, `docker-compose.yml` the stack
 - Brain model store `/mnt/ssd1t/strata-brain` (Strata `--data-dir`: models + prepared packs, ~50 GB on the SSD). The Strata API key file: `/var/lib/jarvis/engine/strata-api-key` (0600; bind-mounted read-only into the engine and voice containers). Rollback brain GGUF (llama.cpp, pre-swap): `/opt/jarvis-engine/models/jarvis-brain.gguf`
-- Helper GGUF `/opt/jarvis-igpu/models/jarvis-igpu.gguf` (swap by replacing the file + `docker compose restart engine-igpu`; the container bind-mounts `/opt/jarvis-igpu`)
+- Helper model `/opt/jarvis-igpu/models/qwen3.5-4b.gguf` (Qwen3.5-4B UD-Q4_K_XL, 64K ctx, Vulkan). Swapping = change `-m` in `docker-compose.yml` `engine-igpu.command` (plus the chat template + `--ctx-size`), then `docker compose up -d engine-igpu`. `/opt/jarvis-igpu/models/jarvis-igpu.gguf` is a **stale symlink** to `qwen2.5-3b.gguf` that nothing loads — do not write through it. Source of truth: `specs/engine-igpu.md`.
 - Config & secrets `~/.config/jarvis/` (agent.env, local.env, ha.env, discord.env) — never printed or committed
 - Job store `~/.local/share/jarvis/jobs` · memory db `~/.local/share/jarvis/memory` · kanban `~/.local/share/jarvis/kanban`
 - Home Assistant box: `http://111.1.2.200/` (HA behind port 80; API token in `/home/nathan/HAtoken.txt`, read with sudo)

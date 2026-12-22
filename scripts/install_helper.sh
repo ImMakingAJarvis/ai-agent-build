@@ -18,10 +18,19 @@ sudo install -d /opt/jarvis-helper
 sudo install -m 644 "$REPO_ROOT/scripts/jarvis-helper-context.md" /opt/jarvis-helper/context.md
 
 echo "==> Ensuring iGPU engine model is present"
-if [[ ! -s /opt/jarvis-igpu/models/jarvis-igpu.gguf ]]; then
-  echo "    MISSING: put the helper GGUF at /opt/jarvis-igpu/models/jarvis-igpu.gguf"
-  echo "    (current pick: Qwen/Qwen2.5-3B-Instruct-GGUF q4_k_m, ~2 GB)"
-  echo "    https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+# The file the engine loads is named by the compose `command:` (-m), not
+# by the legacy /opt/jarvis-igpu/models/jarvis-igpu.gguf alias — check
+# what compose actually points at.
+MODEL_PATH="$(awk '/^  engine-igpu:/{f=1;next} f&&/^  [A-Za-z0-9_-]+:/{exit} f' \
+  "$REPO_ROOT/docker-compose.yml" \
+  | grep -oE '/opt/jarvis-igpu/models/[A-Za-z0-9._+-]+\.gguf' | head -1)"
+if [[ -z "$MODEL_PATH" ]]; then
+  echo "    WARNING: could not find -m in the engine-igpu compose command"
+elif [[ -s "$MODEL_PATH" ]]; then
+  echo "    compose loads $MODEL_PATH (present)"
+else
+  echo "    MISSING: compose loads $MODEL_PATH"
+  echo "    (current pick: Qwen3.5-4B UD-Q4_K_XL, ~2.9 GB — see specs/engine-igpu.md)"
 fi
 
 echo "==> Starting jarvis-engine-igpu (always-on container)"

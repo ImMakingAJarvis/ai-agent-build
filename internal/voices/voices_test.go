@@ -1,6 +1,9 @@
 package voices
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestGetDefaultVoice(t *testing.T) {
 	v := Get("")
@@ -73,5 +76,39 @@ func TestRegisterNewVoice(t *testing.T) {
 	}
 	if v.SystemPrompt != "test prompt" {
 		t.Errorf("prompt = %q; want %q", v.SystemPrompt, "test prompt")
+	}
+}
+
+// TestEveryVoiceCarriesGroundingRule is the 2026-12-21 fabrication guard: a
+// new voice registered without GroundingRule can invent a benchmark result
+// again, so the check is over every registered voice, not a hardcoded pair.
+func TestEveryVoiceCarriesGroundingRule(t *testing.T) {
+	for _, k := range Keys() {
+		if strings.HasPrefix(k, "test-") {
+			continue // fixture voices this file registers; not shipped
+		}
+		v := Get(k)
+		if v == nil {
+			t.Fatalf("voice %q: Get returned nil", k)
+		}
+		if !strings.Contains(v.SystemPrompt, GroundingRule) {
+			t.Errorf("voice %q: SystemPrompt does not carry GroundingRule — it may invent machine facts", k)
+		}
+	}
+}
+
+// TestGroundingRuleContent pins the parts of the rule that do the work: the
+// source of truth is the daemon's context, invented numbers/paths are
+// forbidden, and a job may not be scheduled on an invented premise.
+func TestGroundingRuleContent(t *testing.T) {
+	for _, want := range []string{
+		"Never quote a number",
+		"a file path",
+		"Never SCHEDULE a job whose premise is a fact you invented",
+		"jarvis-stack-status",
+	} {
+		if !strings.Contains(GroundingRule, want) {
+			t.Errorf("GroundingRule is missing %q", want)
+		}
 	}
 }

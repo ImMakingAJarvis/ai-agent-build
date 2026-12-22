@@ -210,3 +210,28 @@ loaded (BOX-13). Full vision smoke: POST a small PNG to
   "brain stumbled", 2026-12-09). The script now passes
   `--network-alias engine`; consumers should still use the canonical
   `http://jarvis-engine:8080` + Bearer key (see specs/chat.md).
+- **A round brief that outlives the engine**: the stage-3 briefs in
+  `bootstrap.sh` (installed to `~/.config/jarvis/stage3-*.txt` by
+  `agent-run`) tell the local model it *is* the brain and what it must
+  not kill. After this cutover the local brief still read "llama.cpp on
+  port 11434" with `pkill llama-server` protection for weeks — a
+  protection over a process that no longer exists.
+  `scripts/check-agent-loop-md.sh --templates` compares the briefs
+  against this spec (engine name, container, port, context) and fails on
+  retired prose; `go test ./scripts/` runs it, `--installed DIR` reports
+  on the briefs a machine has actually installed.
+- **Attributing a brain stop, and the journal's naive stamps**: every
+  legitimate stop is the swap window (`resourced` → `jarvis-swap out/in`),
+  and both journals record it — `~/.local/state/jarvis/resourced.log`
+  (`window: opening` / `window: closing`, RFC3339 *with* offset) and
+  `~/.local/state/jarvis/swap.log`. `swap.log` stamps with a bare
+  `date '+%F %T'` — **host-local, no offset** — so grepping it for a UTC
+  range finds nothing and a fully-journalled window reads as "a brain
+  restart that bypassed the window controller" (this is how the
+  2026-12-21T18:32:28Z→18:35:00Z restart looked: it was an ordinary
+  `image.generate` window, `10:32:27`/`10:34:57` local). Correlate with
+  an 8 h offset, or trust `resourced.log`, before concluding a bypass.
+  A stop with **no** entry in either journal is a real bypass — check
+  `docker events` and the round transcripts. Fixing the writer to carry
+  an offset is proposal imp-20261212-7aa5cb; until then the machine
+  panel labels the stamp "host-local time, not UTC".

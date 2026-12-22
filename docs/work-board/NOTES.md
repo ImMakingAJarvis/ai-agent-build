@@ -795,3 +795,4 @@ Append-only decisions from each task of `PLAN.md` (one section per task, in orde
 - **Live-verified 2026-12-01:** `scripts/plane-key --check` →
   `OK 200 (as nathan219@gmail.com)` against 111.1.2.222:8088; the
   `agent.env` bot key also returns 200 on the same endpoint.
+- CHF-15: C1 · the loop acts on a user message [local] — tests first — done 2026-12-16 (commit ea6f800)

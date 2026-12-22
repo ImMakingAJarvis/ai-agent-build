@@ -50,8 +50,12 @@ capabilities:
         model: qwen3-vl-2b
         vram_mb: 3244    # measured peak, Qwen3-VL-2B Q4_K_M + F16 mmproj (bench)
         ram_mb: 2048
-        needs_brain_out: false  # fits the spare VRAM even with a busy brain;
-                                # the worker's lease checks free VRAM per session
+        needs_brain_out: false  # co-schedules: the worker's lease checks free
+                                # VRAM per session. With the brain resident
+                                # (~23 of 24 GB, measured 2026-12-21) 3.2 GB
+                                # does NOT fit, so the gpu session waits in the
+                                # lease queue for a grant (observed hours) and
+                                # the cpu placement takes the request.
         start: ""
         stop: ""
         typical_runtime: 30s
@@ -116,10 +120,13 @@ capabilities:
     # llm-small-model-benchmark.md — 16/28 layers = 3339 MiB delta,
     # extrapolated to 28). The worker's lease requires 6.5 GB free, i.e.
     # it only runs in the plan's co-scheduling window (the brain out for
-    # a 12 GB image job leaves ~10 GB). With the idle brain (~3.7 GB
-    # free) the gpu session is refused per consume and the cpu placement
-    # takes the request — a routing decision, never an OOM (the coprocess
-    # starts only after the lease grants).
+    # a 12 GB image job leaves ~10 GB). The brain has grown since that
+    # note: it holds ~23 of the 4090's 24 GB (snapshot 2026-12-21, 488 MB
+    # free), so the gpu session is queued per consume and the cpu
+    # placement takes the request — a routing decision, never an OOM (the
+    # coprocess starts only after the lease grants). Treat llm.small@gpu
+    # as "when a window opens", not as an alongside-the-brain placement;
+    # the cpu placement is the one that runs in-round (slowly).
     #
     # CPU fallback: the same 7B in host RAM (--n-gpu-layers 0; residual
     # CUDA-context VRAM ~630 MiB measured, the binary always inits the

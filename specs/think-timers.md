@@ -45,13 +45,19 @@ switch and how to resume.
 ## Data
 
 - Think notes and backlog as described in docs/idle-work.md.
+- Weekly audit reports (`notes/audits/audit-*.md`, written by the
+  `plugin-weekly-audit` round) are read from the same window and appended
+  after the note links.
 - The 08:00 digest DM: a done/failed head (the failed line links the queue
   dashboard), up to 8 notes as numbered markdown links to
   `http://111.1.2.27:8080/notes/ideas/<file>` (LAN address only), an
-  overflow line linking `/notes`, and a "reply with the number(s)" ask.
-  Titles clip at 100 chars; the message is kept under Discord's 2,000-char
-  limit by dropping note lines if needed. `--dry-run` prints it without
-  sending (marker untouched).
+  overflow line linking `/notes`, a `Weekly audit:` line per new report
+  (unnumbered — the ask invites a number and a report is not a vote option)
+  linking `http://111.1.2.27:8080/notes/audits/<file>`, and a
+  "reply with the number(s)" ask. Titles clip at 100 chars; the message is
+  kept under Discord's 2,000-char limit by dropping note lines if needed —
+  the audit line is kept, being the report's only route to the owner.
+  `--dry-run` prints it without sending (marker untouched).
 
 ## Deploy
 
@@ -64,3 +70,11 @@ switch and how to resume.
 ## Failure modes
 
 - New on 2026-11-18; nothing recorded yet.
+- The digest reads `notes/audits/` from the checkout the unit runs in, but a
+  weekly-audit round writes its report inside a per-job worktree and
+  `copyBackNotes` (internal/agentjob/notes.go) copies only
+  `notes/agent/{done,system,asked}.md` and `notes/conversations/agent-*.md` —
+  so the report never reaches the live checkout and its link 404s until
+  proposal imp-20261214-51275b lands. The digest line is still correct: it
+  announces the report on the day it exists, and the copy-back fix is what
+  makes the link resolve.

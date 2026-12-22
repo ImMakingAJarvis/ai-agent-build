@@ -112,6 +112,15 @@ way. For CPU prefill, trust `llama-server`'s `prompt eval time`.
 repeats) on the helper model `/opt/jarvis-igpu/models/jarvis-igpu.gguf`;
 the 4090 row is the busy-device reference (brain was loaded).
 
+**Update 2026-12-21** (job chat-1797852985-3747, llama.cpp 1.1.1-dev):
+caveat ¹ is obsolete — llama-bench and a live `llama-server` now agree on
+CPU prefill (~200 and 212 tok/s on a 3B), and the "CPU (16 threads)"
+setting above is 2.5–3× *slower* than this build's default 8 threads on
+this box. `-ngl 0` also needs the Vulkan devices hidden while the brain
+holds the 4090, or the run dies allocating on it. `scripts/igpu-bench.sh`
+handles all three; method, numbers and the VibeThinker-3B evaluation are
+in `docs/benchmarks/vibethinker-3b-igpu-cpu.md`.
+
 (Brain reference: qwen3.8 27B Q4_K_M on the 4090 ≈ 48 tok/s decode,
 docs/local-brain.md.)
 

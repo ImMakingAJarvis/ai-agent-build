@@ -72,9 +72,20 @@ planein consumer (`internal/planein`, card m9-2h): a consumer on the
 durable `plane.inbound` queue (bound `plane.#`) applies the planetask
 events plane-bridge publishes — `create`/`schedule` ingest the plan/run
 job and publish it to the plan or location lane, `update` appends
-comments to the job's message log, `cancel` parks it — idempotently,
-deduped on the stable job id `plane-<trigger>-<item>`. With no
-`RABBITMQ_URL` both legs stay off and the loop runs unchanged.
+comments to the job's message log and wakes the job, `cancel` parks it —
+idempotently, deduped on the stable job id `plane-<trigger>-<item>`.
+With no `RABBITMQ_URL` both legs stay off and the loop runs unchanged.
+
+A Plane comment wakes its job (chat-first card C4): after the comments of
+an `update` are appended, the consumer calls `Config.Wake` — once for the
+whole event — which cmd/loopd wires to `loop.Loop.HandleUserMessage`
+(`runtime/loop/usermsg.go`, card C1's loop half) behind the same
+`user.message` publish the API's message handler emits. Rule 6 of
+`runtime/lifecycle` ends the wait: a job waiting on its user goes ready
+and is submitted; a job waiting on an op, a child or the model, or a
+finished one, is left alone. A failed wake is logged, not returned — the
+delivery is not requeued, because `AppendMessages` would store the
+comment twice.
 
 Producers of `task.submitted` beyond loopd itself (pf-5,
 docs/plane-to-queue.md): the dashboard's plan upload publishes one for
@@ -174,10 +185,34 @@ so the scheduler sleeps the growing idle (at most 5 s) and the runtime hold mark
 keep going and their results still land through `HandleOpDone`, which
 the gate does not touch; once the local job finishes, the next step
 claims or ticks as usual. Failure mode: a local job stuck claimed or
-running with a live lease starves the runtime indefinitely — the daemon
-idles forever, never fails over; a dead-PID local job does not count in
-files mode and an expired-lease local claim does not count in db mode,
-so a crashed agent-run round releases the slot on its own.
+running with a live lease starves the runtime — the daemon idles over
+it; a dead-PID local job does not count in files mode and an
+expired-lease local claim does not count in db mode, so a crashed
+agent-run round releases the slot on its own. Starvation failover
+(`loop_claim_starve_after`, default 15m): the `LocalRunning` gate cannot stay
+true forever on a busy box — a continuous local backlog keeps
+`LocalRunning` true and any ready local fix outranks the loop's
+build-class queue — so `Store.LoopStarved` (a driver-loop job ready,
+dependencies done, longer than the threshold) makes Step claim or tick
+that job anyway, gates or no gates. Without it 111 consecutive card
+rounds sat ready past the task-runner harness's 45m bound between
+2026-12-17 and 2026-12-20 while the local queue never emptied; every
+round was cancelled, its card blocked, and the blocked card queued yet
+another local fix job — the backlog feeding the gate that starved the
+runtime. 0 disables the failover (the pre-failover behaviour).
+
+A local job that only *ranks* above the loop's queue (`Store.
+LocalOutranksLoop`) does **not** stop the claim: it drops the runtime
+hold so agent-run takes that job off slot 0, and Step goes on to claim
+and tick the loop's own job. The two runtimes claim disjoint sets —
+`Store.Next` refuses `DriverLoop`, `NextLoop` takes only `DriverLoop` —
+so idling the loop could never make the local job run sooner, and on a
+box with a standing local backlog it starved the loop instead: a Plane
+card round (loop job, class fix, priority 0) sat ready behind 15 ready
+local fix jobs for the whole 45-minute task-runner bound on
+2026-12-18 and the card blocked with its acceptance check failing on
+files no round had written. Only a live local round is real contention,
+and `LocalRunning` above is the gate for it.
 The loop runs the hook layer (cards ELR-131, ELR-132; M4.9b/c):
 `Deps.Hooks` is the `runtime/hooks` runner built from the daemon's
 `.claude/settings.json` (ELR-131: exit 2 blocks with the stderr
@@ -1076,6 +1111,14 @@ reason.
   `config/runtime.yaml` sets it explicitly), 0 claims on every step
   (the pre-gate behaviour, an escape hatch), and a negative value is
   rejected by `Validate`. See Purpose ("Claim gating") for the rule.
+- `loop_claim_starve_after` — the starvation failover for Step's
+  coexistence gates (`Store.LocalRunning`, `Store.LocalOutranksLoop`):
+  a driver-loop job that has been ready, dependencies done, for longer
+  than this is claimed or ticked even while a local job runs or a local
+  job outranks the loop's queue; default 15m (well inside the
+  task-runner harness's 45m card-round bound), 0 disables the failover,
+  and a negative value is rejected by `Validate`. See Purpose
+  ("Slot 0 is shared with agent-run") for the incident it bounds.
 - `timeouts.stall_minutes` (cards m8-5a, m8-5d) — how long a Class
   Long op may make no progress before the runner's stall watchdog
   kills it; default 10, 0 turns the stall rule off (a Long op runs
@@ -1208,7 +1251,11 @@ reason.
   `Store.LocalOutranksLoop` says a ready local job comes before every
   ready or claimed loop job (band, then priority), `Step` claims and
   ticks nothing and `syncHold` takes the marker down, so agent-run can
-  run it; the loop resumes when that job ends (`LocalRunning`).
+  run it; the loop resumes when that job ends (`LocalRunning`). The
+  starvation failover (`loop_claim_starve_after`) lifts both yields:
+  a loop job ready past the threshold is claimed even while a local job
+  runs or outranks the queue, marker down — the two runtimes then share
+  the engine's parallel slots rather than idling each other out.
 - Model suspend marker (card M6.2b): `<store>/suspended-models/<model>`
   — set by `Suspend`, cleared by `Resume`, written atomically (the
   content is the RFC3339 UTC set-time). A loopd restart in the middle
@@ -1576,12 +1623,29 @@ ignored. Never print the key.
 - Broker unreachable at start, or a doorbell consumer dies
   (card loopd-doorbell-claim): loopd stays up — the gate is built
   listener-less (no broker) or logs `loopd: claim gate
-  dispatch.<key>: … (retrying)` and re-attaches every 5 s with an
-  idempotent re-declare of the queue. In both cases claims still happen
-  on the `loop_claim_poll` timeout (default 30s) and on finished tasks,
-  so a lost doorbell costs at most a late claim — doorbells are signals,
-  the store stays the source of truth (the dispatch contract's own
-  guarantee).
+  dispatch.<key>: … (retrying)` every 5 s. In both cases claims still
+  happen on the `loop_claim_poll` timeout (default 30s) and on finished
+  tasks, so a lost doorbell costs at most a late claim — doorbells are
+  signals, the store stays the source of truth (the dispatch contract's
+  own guarantee).
+- **The 5 s retry does NOT re-dial, so a broker restart kills the
+  doorbell for the life of the process (measured 2026-12-21).** The
+  retry re-enters `ClaimGate.consume`, which opens a channel on the same
+  `*queue.Conn` captured once at `NewClaimGate` (`runtime/loop/claim.go`
+  `listen`/`consume`). An AMQP channel belongs to its connection: once
+  the broker restarts, every channel on that connection is dead and no
+  new one can be opened on it, so each attempt fails identically with
+  `declare exchange: Exception (504) Reason: "channel/connection is not
+  open"` and the loop never recovers. Observed live: jarvis-rabbitmq
+  restarted 14:58:50Z, loopd logged that error every 5 s for the next
+  1 h 30 m and counting — 2172 lines, zero recoveries — while the
+  broker itself was healthy and switchboard/task-runner/plane-bridge had
+  all reconnected. Only a `docker restart jarvis-loopd` clears it.
+  Claims were still expected to fall back to `loop_claim_poll` per the
+  entry above; that fallback was **not** verified end-to-end this round,
+  so do not read "loopd is fine, it just logs" — check
+  `rabbitmqctl list_consumers` for the `dispatch.loop.*` doorbells
+  after any broker restart, and restart loopd if they are absent.
 - agent-run starved behind parked loop jobs (2026-12-12, ~18:47 to
   the fix). Two loopctl benchmark jobs from that morning each had a fix
   side-task parked `waiting` on a `read_file` op stuck in

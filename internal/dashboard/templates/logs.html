@@ -14,6 +14,7 @@ font-size:13px;color:var(--muted)}
 select{background:var(--bg);color:var(--fg);border:1px solid var(--border);
 border-radius:6px;padding:4px 8px;font-size:13px}
 #meta{font-size:12px}
+#meta.stale{color:#d29922}
 #st{margin:8px 16px;padding:8px 12px;border-radius:6px;border:1px solid var(--border);
 font-size:13px}
 #st.ok{border-color:var(--green);color:var(--green)}
@@ -58,7 +59,16 @@ async function load(){
    st.className='bad';
    st.textContent='engine problem — '+e.health;
   }
-  meta.textContent=j.file_size?fmtBytes(j.file_size)+(j.file_modified?' · updated '+new Date(j.file_modified).toLocaleString():''):'';
+  const mod=j.file_modified?new Date(j.file_modified):null;
+  const age=mod?Date.now()-mod.getTime():0;
+  if(mod&&age>30*60*1000){
+   meta.className='stale';
+   const h=Math.floor(age/3600000),d=Math.floor(h/24);
+   meta.textContent='⚠ STALE — last written '+(d>=1?d+'d '+(Math.floor(h%24))+'h':h>=1?h+'h':Math.max(1,Math.floor(age/60000))+'m')+' ago ('+new Date(j.file_modified).toLocaleString()+')';
+  }else{
+   meta.className='';
+   meta.textContent=j.file_size?fmtBytes(j.file_size)+(mod?' · updated '+mod.toLocaleString():''):'';
+  }
   const stick=log.scrollTop+log.clientHeight>=log.scrollHeight-20;
   log.textContent=j.error?('error: '+j.error):j.log;
   if(stick)log.scrollTop=log.scrollHeight;

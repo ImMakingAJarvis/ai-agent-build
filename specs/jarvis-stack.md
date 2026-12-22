@@ -50,3 +50,18 @@ as a oneshot with `RemainAfterExit=yes`.
 
 - Containers that dockerd starts before this unit can come up with no
   network (the 2026-11-05 zombie engine).
+- **Profile-gated services are skipped by `up -d`.** A plain `docker compose
+  up -d` does not start services behind a `profiles:` key, so `engine-voice`,
+  `moshi`, `voicechat` (profile `voice`) and `wake-queue` (profile `optional`)
+  are never created by this unit — intended. `plane-sync` also carries
+  `profiles: ["loop"]` while running, so the boot unit skips it and it survives
+  a reboot only through dockerd's `unless-stopped`; if its container is removed
+  this unit will not bring it back (`docker compose --profile loop up -d
+  plane-sync`).
+- **No mount ordering for `/mnt/ssd1t`.** The unit is `After=docker.service`,
+  and `docker.service` has a `RequiresMountsFor=/mnt/data2t` drop-in but none
+  for `/mnt/ssd1t` — the disk holding the brain weights (`/mnt/ssd1t/
+  strata-brain`) and the fstab-bound art/bench/vlm model dirs. `/mnt/ssd1t`
+  mounts `nofail`, so a slow mount lets dockerd start against an empty path
+  and the engine finds no model. Raised as a proposal; see docs/services.md
+  "What a reboot does *not* protect".

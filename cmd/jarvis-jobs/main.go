@@ -5,7 +5,15 @@
 //	                               an existing one and fails with the fix
 //	                               when there is none (exit 2) — the flags
 //	                               and message commands work for any user
-//	jarvis-jobs list [-owner ID] [status]  all jobs, or only one status (e.g. failed);
+//	jarvis-jobs list [-state STATUS] [-owner ID] [status]
+//	                                       all jobs, or only one status
+//	                                       (ready, parked, claimed, running,
+//	                                       waiting, paused, done, failed,
+//	                                       skipped, dep-blocked). The status
+//	                                       may be given as -state or as the
+//	                                       trailing positional (e.g.
+//	                                       `list failed`); an unknown one is
+//	                                       an error, not an empty list.
 //	                                       -owner filters to one user's jobs
 //	jarvis-jobs tag <id> <tag>             add a tag to a job (e.g. needs-brain)
 //	jarvis-jobs next [-lane local|cloud]   print "<id>\t<title>" of the next
@@ -67,9 +75,12 @@
 //	jarvis-jobs nightly            NoBrakes: read the Redis auto_mode flag;
 //	                               if on and today's nightly window is
 //	                               unprocessed, enqueue parked nightly jobs
-//	jarvis-jobs fullauto [on|off]  NoBrakes: read (prints "on"/"off") or
-//	                               set the full-auto flag — on = the loop
-//	                               runs every ready job without asking
+//	jarvis-jobs fullauto [on|off]  NoBrakes: read (prints "on"/"off", or
+//	                               "unknown" when the flag store cannot be
+//	                               read — the loop reads that as keep
+//	                               running) or set the full-auto flag —
+//	                               on = the loop runs every ready job
+//	                               without asking
 //	jarvis-jobs automode [on|off]  NoBrakes: read or set the auto_mode flag
 //	                               (the nightly-batch switch)
 //	jarvis-jobs keepgoing [on|off] NoBrakes: read or set the keep-going
@@ -545,12 +556,18 @@ func cmdNightly(store *agentjob.Store) error {
 // "off"; `jarvis-jobs <switch> on|off` sets the flag and prints the stored
 // state. name is the human name of the switch for the messages.
 //
-// A get never fails the caller: with Redis disabled ($JARVIS_REDIS=off),
-// unreachable, or holding a corrupt value it prints "off" (and a warning
-// on stderr) and returns nil — the agent-run loop relies on that to fail
-// safe on every iteration. A set that cannot reach Redis returns an error
-// instead: an operator must never believe a switch they flipped is on.
-func cmdFlag(w io.Writer, args []string, name string,
+// A get never fails the caller: with Redis disabled ($JARVIS_REDIS=off) it
+// prints "off" (NoBrakes is deliberately off on this box); when the store is
+// unreachable or holds a corrupt value it prints unreadable (and a warning on
+// stderr) and returns nil. unreadable is what that last case prints: "off"
+// for the switches whose conservative answer is off (automode, keepgoing),
+// "unknown" for fullauto, whose conservative answer is keep running —
+// agent-run treats anything but an explicit "off" as full auto, because
+// falling back to the supervised Discord question parked the local queue for
+// 6+ hours on 2026-12-16 (specs/agent-run.md). A set that cannot reach Redis
+// returns an error instead: an operator must never believe a switch they
+// flipped is on.
+func cmdFlag(w io.Writer, args []string, name, unreadable string,
 	get func(ctx context.Context, st *nobrakes.Store) (string, error),
 	set func(ctx context.Context, st *nobrakes.Store, on bool) error) error {
 	setFlag := false
@@ -578,8 +595,8 @@ func cmdFlag(w io.Writer, args []string, name string,
 	st, err := nobrakes.New(addr)
 	if err != nil {
 		if !setFlag {
-			fmt.Fprintf(os.Stderr, "jarvis-jobs: nobrakes %s: redis %s unreachable (%v) — treating %s as off\n", name, addr, err, name)
-			fmt.Fprintln(w, "off")
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: nobrakes %s: redis %s unreachable (%v) — answer %s\n", name, addr, err, unreadable)
+			fmt.Fprintln(w, unreadable)
 			return nil
 		}
 		return fmt.Errorf("nobrakes %s: redis %s unreachable: %w", name, addr, err)
@@ -593,8 +610,8 @@ func cmdFlag(w io.Writer, args []string, name string,
 	}
 	v, err := get(ctx, st)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "jarvis-jobs: nobrakes %s: read: %v — treating %s as off\n", name, err, name)
-		fmt.Fprintln(w, "off")
+		fmt.Fprintf(os.Stderr, "jarvis-jobs: nobrakes %s: read: %v — answer %s\n", name, err, unreadable)
+		fmt.Fprintln(w, unreadable)
 		return nil
 	}
 	fmt.Fprintln(w, v)
@@ -602,10 +619,12 @@ func cmdFlag(w io.Writer, args []string, name string,
 }
 
 // cmdFullAuto reads or sets the NoBrakes full-auto flag
-// (nobrakes:full_auto): `jarvis-jobs fullauto [on|off]`.
+// (nobrakes:full_auto): `jarvis-jobs fullauto [on|off]`. An unreadable store
+// answers "unknown", not "off": agent-run reads that as keep running, so a
+// dead Redis never drops the lane into the supervised question.
 func cmdFullAuto(w io.Writer, args []string) error {
-	return cmdFlag(w, args, "full auto",
-		func(ctx context.Context, st *nobrakes.Store) (string, error) { return st.GetFullAuto(ctx) },
+	return cmdFlag(w, args, "full auto", "unknown",
+		func(ctx context.Context, st *nobrakes.Store) (string, error) { return st.GetFullAutoStrict(ctx) },
 		func(ctx context.Context, st *nobrakes.Store, on bool) error { return st.SetFullAuto(ctx, on) })
 }
 
@@ -613,7 +632,7 @@ func cmdFullAuto(w io.Writer, args []string) error {
 // (nobrakes:auto_mode): `jarvis-jobs automode [on|off]`. The nightly gate
 // (`jarvis-jobs nightly`) is the only reader of this flag in the loop.
 func cmdAutoMode(w io.Writer, args []string) error {
-	return cmdFlag(w, args, "auto mode",
+	return cmdFlag(w, args, "auto mode", "off",
 		func(ctx context.Context, st *nobrakes.Store) (string, error) { return st.GetAutoMode(ctx) },
 		func(ctx context.Context, st *nobrakes.Store, on bool) error { return st.SetAutoMode(ctx, on) })
 }
@@ -622,7 +641,7 @@ func cmdAutoMode(w io.Writer, args []string) error {
 // (nobrakes:keep_going): `jarvis-jobs keepgoing [on|off]`. When on, a
 // failed auto job notifies the owner without pausing autonomous execution.
 func cmdKeepGoing(w io.Writer, args []string) error {
-	return cmdFlag(w, args, "keep going",
+	return cmdFlag(w, args, "keep going", "off",
 		func(ctx context.Context, st *nobrakes.Store) (string, error) { return st.GetKeepGoing(ctx) },
 		func(ctx context.Context, st *nobrakes.Store, on bool) error { return st.SetKeepGoing(ctx, on) })
 }
@@ -1807,8 +1826,61 @@ func stopJob(store *agentjob.Store, id string) error {
 	return nil
 }
 
+// FilterDepBlocked is a *virtual* list status: dep-blocked is not a Job
+// status but a parked job the dependency sweep left out of the queue with
+// DepBlock set. It is already counted in the trailing "# ... N dep-blocked"
+// total, so `list dep-blocked` has to match it or that count is a dead end.
+const FilterDepBlocked = "dep-blocked"
+
+// depBlocked reports whether j is a parked job waiting on a dependency.
+func depBlocked(j agentjob.Job) bool {
+	return j.Status == agentjob.Parked && j.DepBlock != ""
+}
+
+// matchListFilter reports whether j passes the `list` filter, which is a
+// real status (ready, parked, failed, …) or the virtual FilterDepBlocked.
+func matchListFilter(j agentjob.Job, filter string) bool {
+	if filter == "" {
+		return true
+	}
+	if filter == FilterDepBlocked {
+		return depBlocked(j)
+	}
+	return j.Status == filter
+}
+
+// depBlockedState is a virtual status: no job is ever *stored* as
+// "dep-blocked", it names the parked rows the dependency sweep left out of
+// the queue with DepBlock set. It is accepted by `list -state` because the
+// tool already prints that name in its own tally and in the row suffix —
+// rejecting it would have the CLI contradict itself.
+const depBlockedState = FilterDepBlocked
+
+// listStates are the statuses `list -state` accepts, in the order the `# N
+// jobs:` tally prints them. The first nine are the store's Job statuses;
+// the last is virtual (see depBlockedState). One list feeds both the tally
+// and the validation, so a status added to the tally cannot be rejected by
+// the filter.
+func listStates() []string {
+	return []string{agentjob.Ready, agentjob.Parked, agentjob.Claimed,
+		agentjob.Running, agentjob.Waiting, agentjob.Paused, agentjob.Done,
+		agentjob.Failed, agentjob.Skipped, depBlockedState}
+}
+
+// knownListState reports whether s is one of listStates.
+func knownListState(s string) bool {
+	for _, st := range listStates() {
+		if st == s {
+			return true
+		}
+	}
+	return false
+}
+
 // cmdList prints all jobs in queue order, optionally filtered to one status
 // (e.g. `jarvis-jobs list failed`) and/or one owner (`-owner nathan`, mu-3).
+// `list dep-blocked` is the virtual status named by the summary's
+// dep-blocked total: every parked job with a dependency holding it.
 // Rows are "<status> <id> <owner> <title> <pr-url>" — scripts that read the
 // first two fields (jarvis-stack-status, agent-run, jarvis-swap) are
 // unaffected by the owner column. The trailing "# ..." line reports the
@@ -1817,6 +1889,7 @@ func stopJob(store *agentjob.Store, id string) error {
 func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	ownerFilter := fs.String("owner", "", "only jobs owned by this user")
+	stateFilter := fs.String("state", "", "only jobs in this status (ready, parked, waiting, …)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1831,27 +1904,41 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var filter string
+	// The status can be given either way: `-state failed` — what the HTTP
+	// API's `state=` query and ordinary flag habit suggest — or the
+	// original positional `list failed`. Both are accepted so neither
+	// form breaks; a pair that disagrees is an error rather than a silent
+	// pick.
+	filter := *stateFilter
 	if rest := fs.Args(); len(rest) > 0 {
+		if filter != "" && filter != rest[0] {
+			return fmt.Errorf("-state %s and positional %s disagree; give the status once", filter, rest[0])
+		}
 		filter = rest[0]
 	}
+	// An unknown status used to print no rows and exit 0 — identical to
+	// "nothing is in that state", which is precisely the wrong answer when
+	// triaging a failed or parked pile. Name the accepted ones instead.
+	if filter != "" && !knownListState(filter) {
+		return fmt.Errorf("unknown state %q; want one of: %s", filter, strings.Join(listStates(), ", "))
+	}
 	counts := map[string]int{}
-	depBlocked := 0
+	depBlockedCount := 0
 	for _, j := range jobs {
 		counts[j.Status]++
-		if j.Status == agentjob.Parked && j.DepBlock != "" {
-			depBlocked++
+		if depBlocked(j) {
+			depBlockedCount++
 		}
 	}
 	for _, j := range jobs {
-		if filter != "" && j.Status != filter {
+		if !matchListFilter(j, filter) {
 			continue
 		}
 		if *ownerFilter != "" && j.Owner != *ownerFilter {
 			continue
 		}
 		line := fmt.Sprintf("%-10s %-40s %-10s %s %s", j.Status, j.ID, j.Owner, j.Title, j.PRURL)
-		if j.Status == agentjob.Parked && j.DepBlock != "" {
+		if depBlocked(j) {
 			line += "  [dep-blocked: " + j.DepBlock + "]"
 		}
 		// A local round's engine slot (card lw-4): which of the build
@@ -1866,18 +1953,19 @@ func cmdList(store *agentjob.Store, args []string, w io.Writer) error {
 		fmt.Fprintln(w, line)
 	}
 	var parts []string
-	for _, st := range []string{agentjob.Ready, agentjob.Parked, agentjob.Claimed,
-		agentjob.Running, agentjob.Waiting, agentjob.Paused, agentjob.Done,
-		agentjob.Failed, agentjob.Skipped} {
+	for _, st := range listStates() {
+		if st == depBlockedState {
+			continue // virtual: reported on its own line below
+		}
 		if n := counts[st]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, st))
 		}
 	}
-	if depBlocked > 0 {
+	if depBlockedCount > 0 {
 		// Trailing, so scripts that split the line on the status fields
 		// (jarvis-stack-status reads the first field of each row) are
 		// unaffected.
-		parts = append(parts, fmt.Sprintf("%d dep-blocked", depBlocked))
+		parts = append(parts, fmt.Sprintf("%d dep-blocked", depBlockedCount))
 	}
 	fmt.Fprintf(w, "# %d jobs: %s\n", len(jobs), strings.Join(parts, ", "))
 	return nil

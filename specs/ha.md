@@ -61,3 +61,9 @@ Then check the Jarvis Agent device's sensors in Home Assistant.
 ## Failure modes
 
 - Crash-looped while the broker could not boot (2026-11-04).
+- Retained discovery configs (`homeassistant/sensor/*/config`, published
+  once at startup) are not on the broker after a broker restart —
+  evidence 2026-12-21: published 01:03:14 UTC, broker restarted
+  01:24:47 UTC, gone by 10:00 UTC while the 30 s value topics and
+  `jarvis/availability` kept flowing. `docker compose restart ha`
+  re-publishes them; tracked in `imp-20261214-bd67ff`.

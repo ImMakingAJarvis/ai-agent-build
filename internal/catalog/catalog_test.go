@@ -160,9 +160,19 @@ func TestCostAndRuntime(t *testing.T) {
 	if got := img.Locations(); len(got) != 2 || got[0] != "gpu" || got[1] != "cpu" {
 		t.Errorf("image.generate.Locations = %v", got)
 	}
-	// A gpu placement without needs_brain_out co-schedules in free VRAM.
-	if got := (Worker{Location: "gpu"}).Cost(); got != "runs alongside you in free VRAM" {
-		t.Errorf("co-scheduled gpu cost = %q", got)
+	// A gpu placement without needs_brain_out co-schedules in free VRAM —
+	// and says what it needs, because the resident brain leaves no room
+	// for it (the old "runs alongside you in free VRAM" hid that).
+	if got := (Worker{Location: "gpu"}).Cost(); got != "co-schedules in free VRAM" {
+		t.Errorf("co-scheduled gpu cost (no footprint declared) = %q", got)
+	}
+	got := (Worker{Location: "gpu", VRAMMB: 5500}).Cost()
+	want := "co-schedules in free VRAM (needs 5.4 GB free — with the brain resident it waits in the lease queue for a grant)"
+	if got != want {
+		t.Errorf("co-scheduled gpu cost = %q, want %q", got, want)
+	}
+	if got := (Worker{Location: "gpu", VRAMMB: 900}).Cost(); !strings.Contains(got, "900 MB free") {
+		t.Errorf("sub-GB footprint renders in MB, got %q", got)
 	}
 }
 

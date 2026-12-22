@@ -254,10 +254,12 @@ streaming of run_tool_loop against a local fake SSE server.
   (2026-10-27, PR #90).
 - No ffmpeg in the image → every `/voice` turn 500'd (found 2026-11-18,
   PR #263) although the webm fix (PR #78) relied on it since 10-27.
-- The HA satellite speaks through HA's own TTS (google_translate), not
-  this service's edge-tts — tuning TTS here does not change the satellite
-  voice (2026-11-16). It used to pay for that dead edge-tts pass on every
-  turn; it now sends `X-Audio: 0` (2026-11-26).
+- The HA satellite speaks through HA's own TTS, not this service's
+  edge-tts — tuning TTS here does not change the satellite voice
+  (2026-11-16). It used to pay for that dead edge-tts pass on every
+  turn; it now sends `X-Audio: 0` (2026-11-26). The engine behind that is
+  `tts.kokoro` (this box's `kokoro-tts` container) since 2026-12-20, not
+  google_translate or Piper — see specs/kokoro-tts.md.
 
 ## Voice call window
 
@@ -271,7 +273,11 @@ box default Moshi; an older resourced reads only the X-Reason header) → resour
 --voice`: brain out, call engine up) → active; goodbye, 5-min idle
 (`VOICE_SESSION_IDLE_S`) or the call's time limit → `end()` → `DELETE
 /window/voice` → brain back. The window is opened and closed on
-resourced's tick policy only — never from a round, never by hand.
+resourced's tick policy only — never from a round, never by hand. The
+service takes no lease of its own: resourced stamps the window's GPU
+lease (holder `voice`) with `kind: voice`, and its `link` to the call
+page rides resourced's `VOICE_CALL_LINK` (absent when unset) — that is
+what the Machines page (`/machines`) names the voice holder by.
 
 - **Per-call time limit (card vc-6):** a call carries the minutes it
   started with — the page's picker (15/30/60/120/240, default 60) or the

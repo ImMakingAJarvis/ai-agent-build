@@ -48,7 +48,7 @@ var sampleQueue = Queue{
 	Queue: []QueueItem{
 		{ID: "elr-m5-7-photo-batch", Title: "Photo batch", Class: "fix", Reason: "top of the order", Position: 1, Base: 10, Pin: 25, Effective: 35.0, Starts: true},
 		{ID: "voice-stream-3", Title: "Voice stream", Class: "normal", Reason: "base priority", Position: 2, Base: 10, Effective: 10.0},
-		{ID: "kafka-migrate-2", Title: "", Class: "fix", Reason: "pinned above the rest", Position: 3, Base: 10, Pin: 5, Effective: 15.5},
+		{ID: "misc-migrate-2", Title: "", Class: "fix", Reason: "pinned above the rest", Position: 3, Base: 10, Pin: 5, Effective: 15.5},
 	},
 	Backlog: []BacklogItem{
 		{ID: "held-job-9", Title: "Held job", Class: "normal", Kind: "held", Reason: "owner hold", Since: "2026-12-06T18:00:00Z"},
@@ -88,7 +88,7 @@ func TestQueuePageRows(t *testing.T) {
 	body := queueBody(t, queueClient{q: sampleQueue}, "/ui/queue")
 	// the rows come in the order the loop decides by
 	last := -1
-	for _, id := range []string{"elr-m5-7-photo-batch", "voice-stream-3", "kafka-migrate-2"} {
+	for _, id := range []string{"elr-m5-7-photo-batch", "voice-stream-3", "misc-migrate-2"} {
 		at := strings.Index(body, `data-id="`+id+`"`)
 		if at < 0 {
 			t.Fatalf("page missing the %s row", id)
@@ -110,7 +110,7 @@ func TestQueuePageRows(t *testing.T) {
 	// the pinned and starts-now tags appear only on their rows
 	first := rowOf(t, body, "elr-m5-7-photo-batch")
 	second := rowOf(t, body, "voice-stream-3")
-	third := rowOf(t, body, "kafka-migrate-2")
+	third := rowOf(t, body, "misc-migrate-2")
 	if !strings.Contains(first, `<span class="tag">pinned</span>`) || !strings.Contains(first, `<span class="tag">starts now</span>`) {
 		t.Errorf("row 1 missing its pinned/starts-now tags: %q", first)
 	}
@@ -145,7 +145,7 @@ func TestQueuePageBacklogSeparate(t *testing.T) {
 			t.Errorf("the backlog section missing %s", id)
 		}
 	}
-	for _, id := range []string{"elr-m5-7-photo-batch", "voice-stream-3", "kafka-migrate-2"} {
+	for _, id := range []string{"elr-m5-7-photo-batch", "voice-stream-3", "misc-migrate-2"} {
 		if strings.Contains(backlogSection, id) {
 			t.Errorf("the queue job %s is in the backlog list", id)
 		}

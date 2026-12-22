@@ -66,4 +66,4 @@ per-month buckets; the all-time token total lives in the token ledger).
   container runs — the container keeps serving the old unlinked inode
   (visible as `…//deleted` in `/proc/self/mountinfo`) and reload picks
   up nothing. `docker compose up -d --force-recreate` the service
-  (found 2026-11-22: the kafka job was absent for 11 days this way).
+  (found 2026-11-22: a scrape job was absent for 11 days this way).

@@ -78,6 +78,12 @@ type JobCounts struct {
 	Running int `json:"running"`
 	Waiting int `json:"waiting"`
 	Held    int `json:"held"` // parked + paused
+	// Parked and Paused split Held. The pile out of the active queue is not
+	// one thing: a dep-blocked or nightly job clears on its own schedule, a
+	// held one waits for the owner. Held stays for the total and for callers
+	// that only need "out of the queue".
+	Parked  int `json:"parked"`
+	Paused  int `json:"paused"`
 	Failed  int `json:"failed"`
 	Done    int `json:"done"`
 	Skipped int `json:"skipped"`
@@ -99,8 +105,12 @@ func countAgentJobs(jobs []agentjob.Job) JobCounts {
 			c.Running++
 		case agentjob.Waiting:
 			c.Waiting++
-		case agentjob.Parked, agentjob.Paused:
+		case agentjob.Parked:
 			c.Held++
+			c.Parked++
+		case agentjob.Paused:
+			c.Held++
+			c.Paused++
 		case agentjob.Failed:
 			c.Failed++
 		case agentjob.Done:
@@ -327,6 +337,33 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 // with a "stale" badge instead of an error page.
 func (s *Server) handleResourcesPage(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, "resources.html", nil)
+}
+
+// handleMachinesPage renders GET /machines: the Machines view (MVW) from
+// gatherMachines, server-side, so the first paint is complete and the page
+// works without JS — the template's 3 s poll then redraws from /api/machines.
+// A failing probe is not a render failure: gatherMachines reports each one in
+// the returned errors slice, the handler passes it through to the payload
+// (the template draws one banner line per error), and whatever the other
+// probes answered still renders.
+func (s *Server) handleMachinesPage(w http.ResponseWriter, r *http.Request) {
+	machines, probeErrs := gatherMachines(r.Context(), s.prober)
+	machines.Errors = probeErrs
+	s.renderPage(w, "machines.html", machines)
+}
+
+// handleMachinesAPI answers GET /api/machines: the whole Machines view as
+// one JSON body, the feed the /machines page's 3 s poll redraws from. The
+// errors array is always present — empty when every probe answered — so a
+// client can tell "no probe failures" from a missing field (the wire tag
+// carries no omitempty for exactly this reason).
+func (s *Server) handleMachinesAPI(w http.ResponseWriter, r *http.Request) {
+	machines, probeErrs := gatherMachines(r.Context(), s.prober)
+	if probeErrs == nil {
+		probeErrs = []string{}
+	}
+	machines.Errors = probeErrs
+	respondJSON(w, machines)
 }
 
 // roleOptions lists the enabled registry models with role as dropdown

@@ -1114,24 +1114,41 @@ func (l *Loop) Step(ctx context.Context) (bool, error) {
 		l.deps.Metrics.setReadyJobs(0)
 		return false, nil
 	}
+	// Starvation failover: the two gates below can stay true
+	// indefinitely on a busy box — a continuous local backlog keeps
+	// LocalRunning true, and a ready local fix outranks every loop
+	// build job — and the loop runtime idles forever while its jobs
+	// time out (2026-12-20: 111 consecutive card rounds parked, each
+	// burning the task-runner harness's 3 × 45m and blocking its card).
+	// A loop job ready longer than LoopClaimStarveAfter is claimed or
+	// ticked anyway; 0 disables the failover.
+	starved := l.deps.Store.LoopStarved(l.deps.Config.LoopClaimStarveAfter)
 	// Slot 0 is shared with agent-run until M5 (card ELR-118): while a
 	// live local job runs, Step claims nothing and starts no tick —
 	// ran stays false, so the scheduler sleeps the growing idle
 	// (IdleWhileReady backs off). Ops already running keep going; their
 	// results come back through HandleOpDone, which this gate does not
 	// touch.
-	if l.deps.Store.LocalRunning() {
+	if l.deps.Store.LocalRunning() && !starved {
 		return false, nil
 	}
-	// A ready local job that outranks everything the loop has queued goes
-	// first: no claim, no tick, and the hold comes off so agent-run takes
-	// it. Without this a build review at priority 0 held a fix at
-	// priority 1000 for as long as the loop had work.
+	// A ready local job that outranks the loop's queue drops the runtime
+	// hold so agent-run takes that job off slot 0 — but it must NOT stop
+	// the loop from claiming. The two runtimes claim disjoint sets
+	// (agentjob.Store.Next refuses DriverLoop, NextLoop takes only
+	// DriverLoop), so a ready local job never runs the loop's job and
+	// yielding to it cannot make it run sooner; the only real contention
+	// is a live local round, and LocalRunning above already gates that.
+	// Yielding on the mere-ready comparison starved loop jobs for as long
+	// as the local queue kept refilling: a Plane card round (class fix,
+	// priority 0) sat ready behind 15 ready local fix jobs for the whole
+	// 45-minute task-runner bound and the card blocked with its
+	// acceptance check failing on files no round had written
+	// (2026-12-18, task-1797604556-897f7876 / BOX-3).
 	if l.deps.Store.LocalOutranksLoop() {
 		if err := l.syncHold(); err != nil {
 			return false, err
 		}
-		return false, nil
 	}
 	l.mu.Lock()
 	if len(l.ready) == 0 {

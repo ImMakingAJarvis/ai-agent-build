@@ -12,6 +12,12 @@ The endpoint is **not** the Discord session and not the login cookie. An MCP
 client is a program: no browser, no cookies. It authenticates with its own
 bearer token, checked against the token file below on every request.
 
+**This is how jobs are scheduled** (Nathan, 2026-12-17: nobody schedules
+work by putting something in a folder). Adding, requeuing, holding, skipping
+and messaging a job is a tool call here — not a `job.json` written into
+`~/.local/share/jarvis/jobs/<id>/` and not `jarvis-jobs add` except for the
+fields listed under "What the CLI still carries" below.
+
 ## The tools
 
 Four read tools (jmc-5) and nine write tools (jmc-6). Every write is
@@ -41,6 +47,30 @@ the "an agent changes only its own jobs" rule live in one table
 | `job_message` | Append a `text` line to a job's conversation log. |
 | `plan_upload` | Upload a plan file and queue the planning job, as `POST /api/plans` does. Takes `filename`, `text`, optional `title`, `class`, `priority`. Refused over 60 KB — split the plan. |
 | `board_comment` | Queue a comment on a work-board item (Plane), as `jarvis-board comment` does. Takes `ref` (e.g. `T2I-3`) and `text`. |
+
+## What the CLI still carries
+
+`job_add` takes `id`, `title`, `instructions`, `driver`, `class`,
+`priority`, `depends_on` and `acceptance` — and nothing else. These job
+fields exist in the store but have no MCP tool yet, so they stay on
+`jarvis-jobs` (the box-local CLI the runner itself uses):
+
+| Field | CLI flag |
+| --- | --- |
+| reasoning effort | `add -effort` / `run -effort` |
+| tags (incl. `photo`, `nightly`, `eq5-*`) | `add -tags` / `tag` |
+| photo prompt + follow-up sidecars | `add -prompt`, `add -followup` |
+| kanban task link | `add -kanban-task` |
+| owner and source | `add -owner`, `add -source` |
+| rewriting `instructions` after the fact | no path yet — post a `job_message` correction, or skip and `job_add` a fresh job |
+
+So a photo job is queued by image-queue ingestion or by
+`jarvis-jobs add -tags photo -prompt "…"` (docs/brain-swap.md), and a job
+whose instructions turn out to be wrong is corrected with `job_message`
+until an edit tool exists. Everything else — new work, requeue, skip, hold,
+release, stop, message, plan upload, board comment — goes through the tools
+above. Filling these gaps in `job_add` is the follow-up that would let the
+CLI retire to runner-internal.
 
 ## The role table
 
@@ -93,8 +123,14 @@ reading back than one that was helped.
 Each entry:
 
 ```json
-{"at":"2026-12-15T05:40:00Z","caller":"agent-bots","role":"agent","op":"job_add","job":"demo-1","args":{"driver":"local"},"ok":true}
+{"at":"2026-12-15T05:40:00Z","caller":"agent-bots","role":"agent","op":"add","job":"demo-1","args":{"driver":"local"},"ok":true}
 ```
+
+`op` is the jobops operation name (`add`, `message`, `requeue`, `skip`,
+`hold`, `release`, `stop`, `queue`, `show` — `internal/jobops`), **not** the
+MCP tool name: the line for a `job_add` call says `"op":"add"`, and the one
+for a `job_skip` says `"op":"skip"`. Reads are not audited — only the write
+operations are, refused or not.
 
 The dashboard shows the last 100 of them on **Settings → Job changes**
 (owner only), served by `GET /api/jobops/audit` (`?n=` looks further back,
@@ -102,6 +138,10 @@ never past 100). That page is read-only — it cannot change a job, and nothing
 there deletes an entry.
 
 ## Setup
+
+Every token below can also be minted from the dashboard's **MCP tokens**
+page (`/mcp-tokens`) instead of the CLI — see
+[Managing tokens → From the dashboard](#from-the-dashboard).
 
 ### Nathan's Mac
 
@@ -155,6 +195,43 @@ The store is `~/.config/jarvis/mcp-tokens.json` (`jobops.DefaultTokenPath`),
 override with `JOBOPS_TOKENS`. The dashboard reads it read-only and re-reads
 when its mtime moves, so **a rotation or a revocation needs no restart**.
 
+### From the dashboard
+
+**MCP tokens** (`/mcp-tokens`, owner only) is the same three operations in a
+browser — mint a token for a new client (e.g. the laptop Hermes) without sudo
+or a shell on the box:
+
+| | |
+| --- | --- |
+| `GET /api/mcp-tokens` | caller, role, created for every token — never a hash or a token |
+| `POST /api/mcp-tokens` | body `{"caller":"hermes-laptop","role":"agent"}`; returns `{"token":"jmcp_...","caller":...,"role":...}` **once** |
+| `DELETE /api/mcp-tokens/{caller}` | revoke every token for that caller |
+
+All three sit behind `requireOwner`, same as `/api/secrets` and `/api/users`.
+`role` defaults to `agent`; `owner` is honoured only when the request spells
+it out — the endpoint grants no role the caller does not already have (it is
+itself owner-only), so it is the CLI's `mcp-token add <caller> owner` through
+a browser, not an escalation. `caller` must match
+`^[a-z0-9][a-z0-9-]{1,31}$` and may not already have a token (409). Every
+mint and revoke is written to the same audit file above, as `mcp_token_add`
+/ `mcp_token_revoke`, keyed on the owner acting and the target caller — never
+the token itself.
+
+The page shows the token once in a box with a Copy button and the two
+ready-to-paste lines: the `~/.config/jarvis/mcp-token` save command and the
+`claude mcp add ...` line from Setup above. It says plainly: *shown once;
+store it now* — the dashboard cannot show it again, exactly like the CLI.
+
+### The token format
+
+Every token `jobops.AddToken` mints — from the CLI or the dashboard — is
+`jmcp_` + 32 random bytes hex-encoded (64 characters, 69 total):
+`jobops.TokenPrefix`. The prefix is cosmetic — a marker for secret scanners
+and for a human skimming a config file — but `Lookup` does not check it: it
+hashes whatever the client sends, so a token minted before the prefix
+existed (bare 64 characters, no prefix) keeps working unchanged. Old tokens
+are never migrated or re-minted; they just keep working next to new ones.
+
 ## Checking it works
 
 With a token in hand, one JSON-RPC call:
@@ -166,5 +243,44 @@ curl -s http://127.0.0.1:8080/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-A wrong or revoked token is a 401; a well-formed call with a reader token
-gets the four read tools listed and a refusal on any write.
+A wrong or revoked token is a 401 — the same flat `{"error":"bad token"}` for
+a missing header and for an unknown one, so a caller cannot learn which ids
+are real.
+
+`tools/list` is **not** role-filtered: every valid token, reader included,
+is answered with all 13 tools. The role table is enforced on `tools/call`,
+where a refusal comes back as a normal result with `isError` set and the
+rule as its text — not as a JSON-RPC error. So a reader sees the write tools
+in the list and is told no when it calls one.
+
+### Re-checking the live endpoint
+
+After a dashboard deploy (or after touching the token file), run the matrix
+against the LAN address — the path a client on another machine actually
+takes. Mint a throwaway caller first; it is revoked at the end.
+
+```
+jarvis-jobs mcp-token add mcp-probe agent
+# copy the token it prints into TOK, then:
+TOK=<token>
+MCP=http://111.1.2.27:8080/mcp
+call() { curl -s "$MCP" -H "Authorization: Bearer $TOK" \
+  -H 'Content-Type: application/json' -d "$1"; }
+
+call '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'          # 13 tools
+call '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"queue","arguments":{}}}'
+                                                               # the active queue
+
+# Both of these must come back isError with the rule as the text, and both
+# must append a line to jobops-audit.jsonl with "ok":false:
+call '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"job_add","arguments":{"id":"mcp-probe-paid","title":"probe","instructions":"probe","driver":"sonnet"}}}'
+call '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"job_skip","arguments":{"id":"a-job-someone-else-created"}}}'
+
+jarvis-jobs mcp-token revoke mcp-probe
+```
+
+Verified end to end on 2026-12-21: 13 tools listed for agent and reader
+tokens, `queue` read, an agent `job_add` on `local` (created-by recorded,
+audited `ok:true`), and the paid-driver add, another caller's `job_hold`,
+the reader's `job_add` and `plan_upload` all refused with their rule text —
+five attempts, five audit lines, refusals included.

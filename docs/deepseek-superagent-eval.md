@@ -77,7 +77,7 @@ their API. Running dsh against a local model (llama.cpp) avoids this entirely �
 
 **(e) Integration.** What is already MCP (Home Assistant) or bus-shaped carries over;
 three things do not fit a coding agent's plugin model: the GPU swap window (host-level
-scheduling that pauses the brain), the Kafka/RabbitMQ event bus (async capability
+scheduling that pauses the brain), the RabbitMQ event bus (async capability
 results), and the in-repo spec-enforcement tests (which must stay in CI either way).
 
 **(f) Control.** Our harness is itself a product we iterate: the round loop, guards,
@@ -100,7 +100,7 @@ our code either way.
 |---|---|---|---|
 | Home Assistant (already MCP) | Existing MCP server via their MCP client plugin | S | none |
 | Vector memory (SQLite + MiniLM) | MCP server | S–M | indexing every job transcript needs hooks into their session log |
-| Image gen / transcription / VLM workers | MCP tools wrapping the bus | M | async results arrive through Kafka |
+| Image gen / transcription / VLM workers | MCP tools wrapping the bus | M | async results arrive through the bus |
 | Discord DM ask/answer | A new Superagent "Source" (cookbook 008) | M–L | no Discord source exists (UNVERIFIED) |
 | GPU swap window | — | L | host-level scheduling that pauses the brain; no equivalent abstraction |
 | Job queue / serial loop / guards / budgets | Replaced by the Router | L | loses our first-class features |

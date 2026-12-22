@@ -103,8 +103,8 @@ If we stick with f16 KV cache (no quantization), the 72K tokens need ~75 MB — 
 
 The rejected-for-us engine is now the brain:
 
-- **Model**: Qwen4-35B-A3B `UD-IQ4_XS` (~19.9 GB trunk), 256K ctx, q4_0 KV, MTP drafter, no vision. Model store `/mnt/ssd1t/strata-brain` (SSD bind at `/data`), prepared pack `qwen4-35b-a3b-ud-iq4_xs`.
-- **Serve**: `ghcr.io/niko1221/strata:0.2.29-cuda13`, container `jarvis-engine`, `127.0.0.1:11434` → internal 8080. Bearer key for all `/v1/*` (`/var/lib/jarvis/engine/strata-api-key`, mounted read-only); `/health` and `/metrics` stay keyless so the watchdog and prometheus work unchanged. Anthropic-native `/v1/messages` means Claude Code talks to it with no proxy.
+- **Model**: Qwen4-35B-A3B `UD-IQ4_XS` (~19.9 GB trunk), 256K ctx, q4_0 KV, MTP drafter, no vision at cutover — vision was enabled 2026-12-12 (`VISION=gpu`, BOX-13; `specs/engine.md`), and `PARALLEL=4` on 2026-12-13 (below). Model store `/mnt/ssd1t/strata-brain` (SSD bind at `/data`), prepared pack `qwen4-35b-a3b-ud-iq4_xs`.
+- **Serve**: `ghcr.io/niko1221/strata:0.2.29-cuda13`, container `jarvis-engine`, `127.0.0.1:11434` → internal 8080. Bearer key for all `/v1/*` (`/var/lib/jarvis/engine/strata-api-key`, mounted read-only); `/health` stays keyless for the watchdog. (`/metrics` was keyless at cutover but is now Bearer-gated — verified live 2026-12-09, `specs/engine.md`.) Anthropic-native `/v1/messages` means Claude Code talks to it with no proxy.
 - **Swap mechanics**: `scripts/engine_cutover` performs the swap *between rounds* (VRAM exclusivity — Strata needs ~20 GB free, the dense brain holds ~18.5 GB): it waits for the launching round to finish, the brain to be idle (no established connections to :11434) and no swap window, stops the old container, starts Strata, verifies `/v1/models` + `/v1/messages` live, and rolls back to the old llama.cpp spec on any failure. The pre-evaluation prototype (client auth, cutover skeleton) is the starting point of what shipped.
 - **What stays on llama.cpp** (the job's explicit carve-out — "other non-MOE models can still use llama or vllm"): the iGPU helper Qwen2.5-3B (:11435), the voice call engine (:11436), photo/bench models. Only the main brain moved.
 - **Costs**: no `/slots` (the dashboard's active-slots panel is empty), no slot save/restore (the S5.3 differentiator above is gone for the brain), and the dense 27B remains the rollback model until Strata is proven in service.
@@ -131,10 +131,46 @@ The rejected-for-us engine is now the brain:
 
 Question (job `chat-1796889518-8a45`): the ELR tasks reference vLLM — is vLLM still possible with MoE like Strata, and will the ELR system work with Strata?
 
-- **vLLM + MoE**: vLLM serves MoE model classes natively (Mixtral, Qwen3-MoE, DeepSeek-V3…), so MoE is not the blocker. Our *brain* is: `qwen4-35b-a3b-ud-iq4_xs` is a Strata-format Unsloth UD-IQ4_XS quant (llama.cpp family); vLLM's GGUF path is experimental and `qwen4exp` is not a supported architecture, and no FP8/AWQ weights exist for this model. On top of that the 4090 has no room for a second server: Strata holds ~22.6 of 24.0 GB, so vLLM cannot run beside the brain.
+- **vLLM + MoE**: vLLM serves MoE model classes natively (Mixtral, Qwen3-MoE, DeepSeek-V3…), so MoE is not the blocker. Our *brain* is: `qwen4-35b-a3b-ud-iq4_xs` is a Strata-format Unsloth UD-IQ4_XS quant (llama.cpp family); vLLM's GGUF path is experimental and `qwen4exp` is not a supported architecture, and no FP8/AWQ weights exist for this model. On top of that the 4090 has no room for a second server: Strata holds ~23.1 of 24.0 GB, so vLLM cannot run beside the brain.
 - **ELR on Strata**: not yet, but close. The ELR runtime (`epics/ELR-1`) already has an OpenAI-compatible engine client `runtime/engine/vllm` (L3 cards done: `/health`, `/v1/models`, streaming `/v1/chat/completions`, `SlotSave=false` → the loop degrades to re-prefill) and the config keys `engine.vllm_url` / `moe_vram_mb` / `moe_ram_mb`. The gaps: loopd only ever builds `llamacpp.New` (`cmd/loopd/main.go`, `cmd/loopd/devices.go`, `cmd/loopctl`), `vllm.New` is never called outside its package, and the client has no `Authorization` header — Strata requires a Bearer key on all `/v1/*` (key file `/var/lib/jarvis/engine/strata-api-key`; `/health` is keyless).
 - **Verified live 2026-12-10** (host → `127.0.0.1:11434`): Strata's `/health` answers keyless 200 JSON (`"service": "strata"`); `/v1/models` returns the OpenAI list shape; `/v1/chat/completions` streams OpenAI SSE chunks, including `reasoning_content` deltas that OpenAI clients ignore. As far as an OpenAI-compatible client is concerned, Strata is a drop-in vLLM stand-in.
 - **Getting both**: no vLLM deployment is needed. Pointing ELR's OpenAI-compatible backend at Strata *is* "both" — the loop runs on the Strata brain through the same client that would talk to vLLM. Follow-up job queued: `chat-1796892082-elrst` (auth header + `vllm_api_key_file` config + loopd wiring of `vllm_url`, on `epics/ELR-1`). vLLM stays available in principle for non-MoE experiments on other hardware; the iGPU helper and voice engine remain on llama.cpp as carved out above.
+
+## DeepSeek-V4.1-Flash as a local planner (2026-12-21) — yes, on Xolotl
+
+Question (job `chat-1797849265-0e36`): Nathan wants DeepSeek running as the
+planner. The first answer this round ("it cannot fit") was **wrong** and is
+corrected here; the owner's answer is what made the difference.
+
+- **The wrong turn**: judged against the brain's runtimes it does not fit —
+  312 GiB of UD-Q2_K_XL weights against 122 GiB RAM, and Strata, llama.cpp
+  and FreeToken all keep experts resident (FreeToken pins them in host RAM).
+  That is true of *those* engines and says nothing about the model.
+- **The runtime that does**: **Xolotl** (the Indras-Mirror Strata fork,
+  `/mnt/data2t/v41-xolotl/xolotl-src`, engine `strata-dsv41` 0.1.59,
+  `engine-dsv41/0.1.59-linux-x86_64-cuda-cuda13`, archs 86/89/120, min driver
+  580.65 — this box runs it: driver 595.112.07, sm_89). It spreads the routed
+  experts across graphics memory, pinned host RAM and the NVMe drive, and
+  reads the 111 GB Engram n-gram table straight off the SSD a few rows per
+  token (`xolotl-src/docs/DEEPSEEK41.md`).
+- **This box, by its own fit check** (`./setup.sh --family deepseek41 --model
+  IST-DAS-2.00bpw --check`, 2026-12-21): the IST-DASLab
+  `DeepSeek-V4.1-Flash-1017-GSQ-RCO` **IQ2_XXS / 2.00 bpw** set — 138 GB model
+  + 111 GB Engram + 8 GB DSpark drafter = 257 GB — "fits (2,338 of 15,360
+  experts in graphics memory, the rest on the CPU)"; 123 GB of RAM caches all
+  112 GB of the CPU side's experts. Reference point in the same doc: a user's
+  RTX 4090 + 128 GB RAM ran the 2.00 set at 40.2 tok/s decode, 141 tok/s at
+  1.2K and 615 tok/s at 4.6K prompts.
+- **What is not true yet**: nothing is installed or serving. As of this round
+  the model is a stalled 32 GB partial shard; the download was restarted
+  (resumable, SHA-256 checked, ~145 MB/s) and the pack (`pack_gguf.py` with
+  the Engram, the drafter and `data/dsv41/profile-2.00.bin` as
+  `expert-profile.bin`) plus the smoke test are still ahead.
+- **Two constraints for the serving round**: the brain holds 23.1 of 24 GB, so
+  the engine gets its expert cache only in a **swap window** (same bracket
+  photo work uses), and Xolotl's default port is 8080 — the dashboard's. Pick
+  another (11437 is free; 11434-11436 are the brain, the iGPU helper and
+  FreeToken).
 
 ## Notes
 
