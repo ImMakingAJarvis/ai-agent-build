@@ -42,6 +42,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -636,6 +637,19 @@ func (wc *windowController) tick(ctx context.Context) {
 		if !openedAt.IsZero() {
 			wc.ageGauge.Set(time.Since(openedAt).Seconds())
 		}
+		return
+	}
+	// A benchmark window (for:["gpu-bench"]) belongs to jarvis-benchrun,
+	// which queues nothing on cap.*: without this the drained rule would
+	// bring the brain back after MIN_WINDOW, mid-benchmark. It is held
+	// only while the runner's marker is fresh — a dead runner's window
+	// falls through to the normal policy and closes.
+	if open && slices.Contains(forCaps, benchWindowTag) && wc.benchAlive() {
+		wc.mu.Lock()
+		wc.last = windowInfo{Open: true, For: forCaps, OpenedAt: openedAt,
+			Reason: "held for the running benchmark (jarvis-benchrun owns it)", LastTick: wc.now().UTC()}
+		wc.mu.Unlock()
+		wc.openGauge.Set(1)
 		return
 	}
 	// The depth snapshot covers every catalog capability (EVB-30: the
@@ -1544,6 +1558,25 @@ func (wc *windowController) ReleaseFromVoice(ctx context.Context, reason string)
 
 // forContainsGame reports whether the window marker lists "game" — the
 // marker the game watchdog writes (jarvis-swap out --game).
+// benchWindowTag marks a window jarvis-benchrun opened
+// (specs/jarvis-benchrun.md).
+const benchWindowTag = "gpu-bench"
+
+// benchAlive reports whether jarvis-benchrun's marker was refreshed in
+// the last two minutes.
+func (wc *windowController) benchAlive() bool {
+	p := os.Getenv("BENCH_HOLD_FILE")
+	if p == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		p = filepath.Join(home, ".local", "state", "jarvis", "bench-hold")
+	}
+	st, err := os.Stat(p)
+	return err == nil && time.Since(st.ModTime()) < 2*time.Minute
+}
+
 func forContainsGame(forCaps []string) bool {
 	for _, f := range forCaps {
 		if f == "game" {

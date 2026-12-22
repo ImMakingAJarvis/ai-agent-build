@@ -1,0 +1,8 @@
+{
+  "description": "Mistral 5 Nano, Strata Compact pack (35.5 GiB): speed and the coding battery",
+  "preflight": ["bash", "scripts/bench-nano-4090.sh", "preflight"],
+  "cmd": ["bash", "scripts/bench-nano-4090.sh", "nano"],
+  "cleanup": ["docker", "rm", "-f", "jarvis-nano-bench"],
+  "env": {"MODEL": "Compact", "PACKS": "/mnt/data2t/mistral-5-nano"},
+  "timeout_minutes": 90
+}

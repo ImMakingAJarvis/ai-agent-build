@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""jarvis-benchrun — run 4090 benchmarks as code, with no model in the loop.
+
+    jarvis-benchrun submit <recipe> [<recipe>...] [--priority N]
+    jarvis-benchrun list | show <id> | cancel <id> | recipes
+    jarvis-benchrun serve [--once]          (jarvis-benchrun.service)
+
+`submit` queues a run in the benchmark database. The service takes it from
+there: preflight (brain still up), hold new brain rounds, wait for the one in
+flight, `jarvis-swap out`, run every queued recipe, `jarvis-swap in`, record
+numbers, tell Discord. Spec: specs/jarvis-benchrun.md.
+"""
+import argparse
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HOME = Path.home()
+STATE = HOME / ".local/state/jarvis"
+DATA = Path(os.environ.get("BENCHRUN_DATA", HOME / ".local/share/jarvis/benchmarks"))
+REPO = Path(os.environ.get("BENCHRUN_REPO", "/home/agent/ai-agent-build"))
+# The marker jarvis-jobs and resourced read: fresh = a benchmark wants the 4090.
+HOLD = Path(os.environ.get("BENCHRUN_HOLD_FILE", STATE / "bench-hold"))
+WINDOW = Path(os.environ.get("SWAP_WINDOW_STATE", STATE / "swap-window.json"))
+WINDOW_TAG = "gpu-bench"
+
+POLL_S = float(os.environ.get("BENCHRUN_POLL_S", "5"))
+BEAT_S = 20          # readers treat a marker older than 120 s as dead
+WAIT_QUIET_S = 4 * 3600
+RETRY_S = 600        # after a window that would not open
+SLACK_MIN = 30       # watchdog failsafe beyond the recipes' own timeouts
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  recipe TEXT NOT NULL,
+  priority INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'queued',  -- queued running done failed cancelled
+  queued_at REAL NOT NULL,
+  started_at REAL,
+  finished_at REAL,
+  swap_out_s REAL,
+  run_s REAL,
+  swap_in_s REAL,
+  error TEXT,
+  results_dir TEXT
+);
+CREATE TABLE IF NOT EXISTS metrics (
+  run_id INTEGER NOT NULL REFERENCES runs(id),
+  name TEXT NOT NULL,
+  value REAL NOT NULL,
+  unit TEXT NOT NULL DEFAULT ''
+);
+"""
+
+stopping = threading.Event()
+
+
+def log(msg):
+    print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
+
+
+def connect():
+    DATA.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(DATA / "bench.db", timeout=30, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA)
+    return db
+
+
+def load_recipe(name):
+    path = REPO / "bench/recipes" / f"{name}.json"
+    if "/" in name or not path.is_file():
+        raise ValueError(f"no recipe {name!r} in {path.parent}")
+    r = json.loads(path.read_text())
+    if not r.get("cmd"):
+        raise ValueError(f"recipe {name}: no cmd")
+    r.setdefault("env", {})
+    r.setdefault("timeout_minutes", 60)
+    return r
+
+
+def notify(msg):
+    log(f"notify: {msg}")
+    try:
+        subprocess.run(["jarvis-discord", "notify", msg], timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"notify failed: {e}")
+
+
+def window_for():
+    """The open swap window's for-list, or None when no window is open."""
+    try:
+        text = WINDOW.read_text()
+    except OSError:
+        return None
+    try:
+        return json.loads(text).get("for", [])
+    except ValueError:
+        return []
+
+
+def ours():
+    return window_for() == [WINDOW_TAG]
+
+
+class Hold:
+    """Keeps the hold marker fresh while a benchmark is waiting or running."""
+
+    def __enter__(self):
+        HOLD.parent.mkdir(parents=True, exist_ok=True)
+        HOLD.touch()
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._beat, daemon=True)
+        self.thread.start()
+        return self
+
+    def _beat(self):
+        while not self.done.wait(BEAT_S):
+            HOLD.touch()
+
+    def __exit__(self, *exc):
+        self.done.set()
+        self.thread.join()
+        HOLD.unlink(missing_ok=True)
+
+
+def swap(*args):
+    return subprocess.run(["jarvis-swap", *args], check=False).returncode == 0
+
+
+def swap_in(reason):
+    for attempt in range(3):
+        if swap("in", "--reason", reason):
+            return True
+        log(f"swap in attempt {attempt + 1}/3 failed")
+        time.sleep(min(30, POLL_S * 6))
+    notify(f"benchmark: jarvis-swap in FAILED after 3 tries ({reason}). "
+           "The watchdog re-arms the brain at its deadline.")
+    return False
+
+
+def kill_group(proc):
+    for sig, grace in ((signal.SIGTERM, 20), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            return
+        try:
+            proc.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def run_cmd(cmd, env, logfile, timeout_s, watch_window):
+    """Run cmd to completion. Returns None on success, else why it failed."""
+    with open(logfile, "ab") as out:
+        proc = subprocess.Popen(cmd, cwd=REPO, env=env, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            try:
+                rc = proc.wait(timeout=min(POLL_S, 2))
+                return None if rc == 0 else f"exit {rc} (see {logfile})"
+            except subprocess.TimeoutExpired:
+                pass
+            why = None
+            if stopping.is_set():
+                why = "stopped"
+            elif watch_window and not ours():
+                why = "preempted"
+            elif time.monotonic() > deadline:
+                why = f"timed out after {timeout_s / 60:.0f} min"
+            if why:
+                kill_group(proc)
+                return why
+
+
+def recipe_env(recipe, run_dir):
+    env = dict(os.environ, **{k: str(v) for k, v in recipe["env"].items()})
+    env["RUN_DIR"] = str(run_dir)
+    env["RESULTS"] = str(run_dir)
+    return env
+
+
+def ingest(db, run_id, run_dir):
+    """Store $RUN_DIR/metrics.jsonl lines {"name","value","unit"}."""
+    path = run_dir / "metrics.jsonl"
+    if not path.is_file():
+        return 0
+    n = 0
+    for line in path.read_text().splitlines():
+        try:
+            m = json.loads(line)
+            row = (run_id, str(m["name"]), float(m["value"]), str(m.get("unit", "")))
+        except (ValueError, KeyError, TypeError):
+            continue
+        db.execute("INSERT INTO metrics VALUES (?,?,?,?)", row)
+        n += 1
+    return n
+
+
+def finish(db, run_id, status, error=None):
+    db.execute("UPDATE runs SET status=?, error=?, finished_at=? WHERE id=?",
+               (status, error, time.time(), run_id))
+
+
+def queued(db):
+    return db.execute("SELECT * FROM runs WHERE status='queued' "
+                      "ORDER BY priority DESC, id").fetchall()
+
+
+def run_dir_for(run):
+    d = DATA / "runs" / f"{run['id']:05d}-{run['recipe']}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def preflight(db):
+    """Fail broken runs now, while the brain is still up. Returns the total
+    timeout in minutes of the runs that passed (0 = nothing to do)."""
+    minutes = 0
+    for run in queued(db):
+        try:
+            recipe = load_recipe(run["recipe"])
+            why = None
+            if recipe.get("preflight"):
+                d = run_dir_for(run)
+                why = run_cmd(recipe["preflight"], recipe_env(recipe, d),
+                              d / "preflight.log", 600, False)
+        except (ValueError, OSError) as e:
+            why = str(e)
+        if why == "stopped":
+            return 0
+        if why:
+            finish(db, run["id"], "failed", f"preflight: {why}")
+            notify(f"benchmark #{run['id']} {run['recipe']}: preflight failed "
+                   f"({why}). The brain was not touched.")
+        else:
+            minutes += recipe["timeout_minutes"]
+    return minutes
+
+
+def run_one(db, run, swap_out_s):
+    d = run_dir_for(run)
+    db.execute("UPDATE runs SET status='running', started_at=?, swap_out_s=?, "
+               "results_dir=? WHERE id=?",
+               (time.time(), swap_out_s, str(d), run["id"]))
+    started = time.monotonic()
+    try:
+        recipe = load_recipe(run["recipe"])
+        env = recipe_env(recipe, d)
+        why = run_cmd(recipe["cmd"], env, d / "run.log",
+                      recipe["timeout_minutes"] * 60, True)
+        if recipe.get("cleanup"):
+            subprocess.run(recipe["cleanup"], cwd=REPO, env=env, check=False, timeout=300)
+    except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+        why = str(e)
+    db.execute("UPDATE runs SET run_s=? WHERE id=?",
+               (time.monotonic() - started, run["id"]))
+    n = ingest(db, run["id"], d)
+    if why == "preempted":
+        db.execute("UPDATE runs SET status='queued', error=? WHERE id=?",
+                   ("preempted; will rerun", run["id"]))
+        db.execute("DELETE FROM metrics WHERE run_id=?", (run["id"],))
+    else:
+        finish(db, run["id"], "failed" if why else "done", why)
+    notify(f"benchmark #{run['id']} {run['recipe']}: {why or 'done'}, {n} numbers. "
+           f"jarvis-benchrun show {run['id']}")
+    return why
+
+
+def session(db):
+    """One brain-out window covering everything queued."""
+    if window_for() is not None:
+        return False  # a game, call or photo window holds the 4090: wait
+    with Hold():
+        minutes = preflight(db)
+        if not minutes or stopping.is_set():
+            return True
+        t0 = time.monotonic()
+        opened = run_cmd(
+            ["jarvis-swap", "out", "--wait", "--wait-secs", str(WAIT_QUIET_S),
+             "--bare", "--for", WINDOW_TAG, "--maintain", f"{int(minutes) + SLACK_MIN}m",
+             "--reason", "benchmark run"],
+            dict(os.environ), DATA / "swap.log", WAIT_QUIET_S + 1200, False)
+        ran = []
+        try:
+            if opened or not ours():
+                notify(f"benchmark: the swap window did not open ({opened or 'not ours'}); "
+                       "the runs stay queued")
+                return False
+            swap_out_s = time.monotonic() - t0
+            while not stopping.is_set() and ours():
+                todo = queued(db)
+                if not todo:
+                    break
+                ran.append(todo[0]["id"])
+                if run_one(db, todo[0], swap_out_s) == "preempted":
+                    break
+        finally:
+            # Also after a failed or half-finished `out`: the brain may be down.
+            if ours():
+                t1 = time.monotonic()
+                if swap_in("benchmark done"):
+                    back = time.monotonic() - t1
+                    for run_id in ran:
+                        db.execute("UPDATE runs SET swap_in_s=? WHERE id=?", (back, run_id))
+    return True
+
+
+def recover(db):
+    """After a crash or reboot: close our window, fail what was mid-run."""
+    for run in db.execute("SELECT * FROM runs WHERE status='running'").fetchall():
+        finish(db, run["id"], "failed", "interrupted: the service restarted mid-run")
+        try:
+            recipe = load_recipe(run["recipe"])
+            if recipe.get("cleanup"):
+                subprocess.run(recipe["cleanup"], cwd=REPO, check=False, timeout=300,
+                               env=recipe_env(recipe, run_dir_for(run)))
+        except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+            log(f"recover: cleanup of #{run['id']} failed: {e}")
+    if ours():
+        swap_in("benchmark service restarted")
+    HOLD.unlink(missing_ok=True)
+
+
+def serve(once):
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stopping.set())
+    db = connect()
+    recover(db)
+    while not stopping.is_set():
+        wait = POLL_S
+        if queued(db) and not session(db):
+            wait = RETRY_S if window_for() is None else 60
+        if once:
+            return
+        stopping.wait(wait)
+
+
+def show(db, run_id):
+    run = db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+    if not run:
+        sys.exit(f"no run {run_id}")
+    for k in run.keys():
+        if run[k] is not None:
+            print(f"{k:12} {run[k]}")
+    for m in db.execute("SELECT * FROM metrics WHERE run_id=?", (run_id,)):
+        print(f"  {m['name']:40} {m['value']:g} {m['unit']}")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="jarvis-benchrun")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("submit")
+    s.add_argument("recipes", nargs="+")
+    s.add_argument("--priority", type=int, default=0)
+    sub.add_parser("list")
+    sub.add_parser("recipes")
+    for name in ("show", "cancel"):
+        sub.add_parser(name).add_argument("id", type=int)
+    sub.add_parser("serve").add_argument("--once", action="store_true")
+    a = ap.parse_args(argv)
+
+    if a.cmd == "serve":
+        return serve(a.once)
+    if a.cmd == "recipes":
+        for p in sorted((REPO / "bench/recipes").glob("*.json")):
+            print(f"{p.stem:24} {json.loads(p.read_text()).get('description', '')}")
+        return
+    db = connect()
+    if a.cmd == "submit":
+        try:
+            for name in a.recipes:
+                load_recipe(name)  # all or nothing
+        except ValueError as e:
+            sys.exit(str(e))
+        for name in a.recipes:
+            cur = db.execute("INSERT INTO runs (recipe, priority, queued_at) VALUES (?,?,?)",
+                             (name, a.priority, time.time()))
+            print(f"queued #{cur.lastrowid} {name}")
+    elif a.cmd == "list":
+        for r in db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 30"):
+            print(f"#{r['id']:<5} {r['status']:10} {r['recipe']:24} {r['error'] or ''}")
+    elif a.cmd == "show":
+        show(db, a.id)
+    elif a.cmd == "cancel":
+        cur = db.execute("UPDATE runs SET status='cancelled', finished_at=? "
+                         "WHERE id=? AND status='queued'", (time.time(), a.id))
+        if not cur.rowcount:
+            sys.exit(f"#{a.id} is not queued")
+
+
+if __name__ == "__main__":
+    main()

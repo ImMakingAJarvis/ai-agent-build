@@ -223,3 +223,10 @@ of origin/main that `jarvis-repo-refresh` (every 5 min) moves forward after
 each fetch. Never point a service at `/home/agent/ai-agent-build` (the
 agent's working checkout, on whatever feature branch). A merge reaches the
 services within ~5 minutes; no hand deploy of config.
+
+## Benchmarks on the 4090
+
+Queue them with `jarvis-benchrun submit <recipe>` (`jarvis-benchrun
+recipes` lists them; docs/benchmark-runner.md adds one), then end the turn.
+Do not stop the engine or call `jarvis-swap` yourself, and do not create a
+model-driven job to babysit a benchmark.

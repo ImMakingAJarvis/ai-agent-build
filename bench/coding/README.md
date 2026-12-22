@@ -56,7 +56,7 @@ N tokens") so it can never be confused with a model that wrote wrong code.
 full battery, especially inside a scarce swap window.
 
 **Measured baseline** (2026-12-21, the live Strata brain
-`qwen4-35b-a3b-ud-iq4_xs`, 8192-token cap): **4/5 exercises, 78/86 checks**.
+`brain.model` fact of that date, 8192-token cap): **4/5 exercises, 78/86 checks**.
 Exercise 04 fails at any cap below 8192 and passes at it; exercise 01 is
 intermittent — it passed in four of five runs and failed in the fifth on a
 genuine bug (`dict.popitem(last=False)` raises `TypeError` on a plain dict).

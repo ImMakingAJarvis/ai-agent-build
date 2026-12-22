@@ -1,0 +1,28 @@
+# 4090 benchmarks as code, no model in the loop (specs/jarvis-benchrun.md).
+# Host service: it runs jarvis-swap and docker, like resourced.
+[Unit]
+Description=Jarvis benchmark runner (takes the brain out, benches, brings it back)
+After=network-online.target docker.service
+Wants=network-online.target
+ConditionPathExists=!/var/lib/jarvis/benchrun.disabled
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+WorkingDirectory=/home/agent/ai-agent-build
+Environment=BENCHRUN_REPO=/home/agent/ai-agent-build
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/local/bin/jarvis-benchrun serve
+# A stop must let the runner bring the brain back: signal it alone first,
+# and give `jarvis-swap in` (a 15 min load bound) time to finish.
+KillMode=mixed
+TimeoutStopSec=20min
+Restart=always
+RestartSec=10
+StandardOutput=append:/home/agent/.local/state/jarvis/benchrun.log
+StandardError=append:/home/agent/.local/state/jarvis/benchrun.log
+SyslogIdentifier=jarvis-benchrun
+
+[Install]
+WantedBy=multi-user.target

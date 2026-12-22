@@ -565,6 +565,32 @@ func TestWindowTickHoldsGameWindow(t *testing.T) {
 	}
 }
 
+// A benchmark window has no cap.* depth, so it reads as drained; it is
+// held while jarvis-benchrun's marker is fresh and closed once it is stale.
+func TestWindowTickHoldsBenchWindow(t *testing.T) {
+	hold := filepath.Join(t.TempDir(), "bench-hold")
+	t.Setenv("BENCH_HOLD_FILE", hold)
+	if err := os.WriteFile(hold, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	swap := &fakeSwap{open: true, forCaps: []string{benchWindowTag}, openedAt: time.Now().Add(-time.Hour)}
+	wc := newTestWindowController(t, swap, &world{depth: map[string]int{}}, &fakePub{})
+
+	wc.tick(context.Background())
+	if !swap.open || swap.closeCalls != 0 {
+		t.Fatalf("fresh marker: open=%v closes=%d, want the window held", swap.open, swap.closeCalls)
+	}
+
+	old := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(hold, old, old); err != nil {
+		t.Fatal(err)
+	}
+	wc.tick(context.Background())
+	if swap.closeCalls != 1 {
+		t.Fatalf("stale marker: closes=%d, want the window closed", swap.closeCalls)
+	}
+}
+
 // TestAcquireForGame: the game watchdog's open path.
 //   - window closed, brain up → jarvis-swap out --game (window.opened)
 //   - steady state (open for the game, brain down) → a no-op, no event
