@@ -329,6 +329,19 @@ func (s *Server) handleResourcesPage(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, "resources.html", nil)
 }
 
+// handleMachinesPage renders GET /machines: the Machines view (MVW) from
+// gatherMachines, server-side, so the first paint is complete and the page
+// works without JS — the template's 3 s poll then redraws from /api/machines.
+// A failing probe is not a render failure: gatherMachines reports each one in
+// the returned errors slice, the handler passes it through to the payload
+// (the template draws one banner line per error), and whatever the other
+// probes answered still renders.
+func (s *Server) handleMachinesPage(w http.ResponseWriter, r *http.Request) {
+	machines, probeErrs := gatherMachines(r.Context(), s.prober)
+	machines.Errors = probeErrs
+	s.renderPage(w, "machines.html", machines)
+}
+
 // roleOptions lists the enabled registry models with role as dropdown
 // options, in file order. The saved value is appended when it is no
 // longer offered (disabled or removed since it was saved) so re-saving
