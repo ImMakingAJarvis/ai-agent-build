@@ -256,6 +256,39 @@ document.querySelectorAll('time[data-at]').forEach(function (el) {
 {{range .Glm.Points}}{{template "moe-point" .}}{{end}}
 </section>
 
+<section class="section" id="mistral">
+<h2 class="section-title">{{ .Mistral.Name }}</h2>
+<div class="model-meta">{{ .Mistral.Meta }}</div>
+<div class="callout">
+<div class="callout-title">{{ .Mistral.Status.Title }}</div>
+<p class="callout-body">{{ .Mistral.Status.Body }}</p>
+</div>
+<h3 class="h3">Which quant fits, and what it costs</h3>
+<div class="table-wrap">
+<table class="dtable">
+<thead><tr><th>Quant / pack</th><th class="num">Size</th><th>Fits 24 GB</th><th>Detail</th></tr></thead>
+<tbody>
+{{range .Mistral.Quants}}
+<tr>
+<td>{{ .Name }}</td>
+<td class="num">{{ .Size }}</td>
+<td><span class="chip {{ .State }}">{{ .Fits }}</span></td>
+<td>{{ .Detail }}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+<div class="footnote">{{ .Mistral.Verdict }}</div>
+</div>
+<h3 class="h3">Speed</h3>
+{{template "moe-table" .Mistral.Speedup}}
+<h3 class="h3">Against the brain</h3>
+{{template "moe-table" .Mistral.Against}}
+<h3 class="h3">Quality</h3>
+{{template "moe-table" .Mistral.Quality}}
+<p class="footnote">Live benchmark queued as <code>{{ .Mistral.BenchJob }}</code> &mdash; it needs the Strata 0.2.36 upgrade and a manual swap window, both owner decisions.</p>
+</section>
+
 <footer class="footer">
 <p>Data transcribed from the docs below, as of 2026-11-18.</p>
 <ul class="sources">
