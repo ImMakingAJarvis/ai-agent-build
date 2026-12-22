@@ -353,6 +353,7 @@ is_opus_direct_job() {
 
 msg="${checkpoint:-$(summary "$(cat "$DRIVER" 2>/dev/null || echo agent)" "${status:-?}")}"
 round=0
+idle_asked=0; ask_timeout=()
 # Full-auto start failures: an auto round whose `jarvis-jobs run -auto`
 # exits non-zero within seconds and leaves the job ready never started
 # (Redis refusing the auto-run marker write, a broken store, a missing
@@ -518,6 +519,9 @@ while :; do
       job_id="${next%%$'\t'*}"; job_title="${next#*$'\t'}"
     fi
   fi
+  # A ready job ends the quiet idle-poll after an unanswered empty-queue
+  # question (see the ask below).
+  [[ -n "$job_id" ]] && idle_asked=0
   # NoBrakes full auto mode: when the full_auto flag is on, run
   # the next ready job immediately — at any time of day, not just the
   # nightly window — without asking who runs it, for as long as the
@@ -644,12 +648,31 @@ while :; do
           choices="Local model,iGPU model,Sonnet,Opus,Super agent,Skip,Stop,Full auto,Auto mode,Keep going"
         fi
       else
+        # Empty queue: ask once, with a time limit, then idle-poll. An
+        # unanswered empty-queue question used to block the loop forever:
+        # jobs queued afterwards (a scheduled audit, an upload, a chat
+        # job) never got their "Who runs it?" and the lane looked dead
+        # (2026-12-14, 4h+ stuck). The owner can still type instructions
+        # while it is open; after the limit the loop polls the queue
+        # quietly and asks again only once a job is ready.
+        if (( idle_asked )); then
+          sleep 60
+          continue
+        fi
         q="No ready jobs in the queue. Type instructions, or Stop."
         choices="Stop,Full auto,Auto mode,Keep going"
+        ask_timeout=(-timeout "${IDLE_ASK_TIMEOUT:-10m}")
       fi
-      if ! answer=$(jarvis-discord ask -choices "$choices" "$msg
+      answer=$(jarvis-discord ask "${ask_timeout[@]}" -choices "$choices" "$msg
 
-$q"); then
+$q"); rc=$?
+      ask_timeout=()
+      if (( rc == 3 )); then
+        echo "==> no answer to the empty-queue question; idle-polling the queue"
+        idle_asked=1
+        continue
+      fi
+      if (( rc != 0 )); then
         echo "==> couldn't reach Discord; retrying in 5 minutes"
         sleep 300
         continue
