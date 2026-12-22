@@ -213,14 +213,8 @@ specs/resourced.md:users
 
 # added by the 2026-12-21 backlog merge: benchmark write-ups, one runbook
 # and a test fixture that spell shared values; no runtime consumer.
-bench/coding/README.md:brain.model
-bench/coding/README.md:executor.local
-bench/coding/README.md:planner.default
 docs/benchmarks/cascade-3-30b-plan.md:brain.model
 docs/benchmarks/cascade-3-30b-plan.md:executor.local
 docs/benchmarks/cascade-3-30b-plan.md:planner.default
-docs/benchmarks/mistral-5-nano-24gb-eval.md:brain.model
-docs/benchmarks/mistral-5-nano-24gb-eval.md:executor.local
-docs/benchmarks/mistral-5-nano-24gb-eval.md:planner.default
 ha/stale-entities.md:users
 scripts/stack_status_queue_test.sh:users
