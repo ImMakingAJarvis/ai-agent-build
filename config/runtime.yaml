@@ -19,6 +19,9 @@ loop_claim_poll: 30s
 loop_claim_starve_after: 15m
 sched:
   slots: 1
+  # The default reserves one slot for urgent work; loopd refuses to start when
+  # that is every slot. With one slot, urgent tasks go first by priority only.
+  reservations: []
   shared_context: false
 # Engine (cutover, 2026-12-10): the Strata brain listens on 8080 inside
 # the jarvis-engine container — the host's 11434 mapping is loopback-only
