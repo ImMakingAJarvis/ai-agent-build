@@ -93,7 +93,7 @@ These are the defaults. Do not change them unless Nathan edits `config/review.ya
 
 - A reviewer that changes code commits on the original pull request branch. There is no second pull request.
 - Only the model holding the turn token pushes. A push sets that model's stamp to the new SHA and clears the other model's stamp.
-- `main` updates only when both stamps name the current head, the merging turn did not push, and the merging model is listed in `merge_allow`. `merge_allow` starts empty, so no model merges to `main`. The turn asks Nathan instead.
+- `main` updates only when both stamps name the current head, the merging turn did not push, and the merging model is listed in `merge_allow`. `merge_allow` starts empty, so no model merges to `main`. The turn asks Nathan instead. *(As built this is a rule the models follow, not an enforced gate — `reviewturn.Decide` has no runtime caller. Audit: [review-merge-gate-audit.md](review-merge-gate-audit.md).)*
 - Fable does not start until Nathan releases that one job. Fable is never a fallback.
 - Full auto names one reviewer, `!fullauto on sonnet`. Cloud review spend stops at $10 in a calendar month. At $10, leave the pull request waiting, comment on its Plane item, and send Nathan one Discord line. Do not switch reviewer.
 - Two open pull requests is the cap while full auto is on. At the cap, do not start a job that would open another one.
