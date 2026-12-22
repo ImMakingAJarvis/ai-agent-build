@@ -3,6 +3,13 @@
 # Inhibit: touch /var/lib/jarvis/benchrun.disabled
 set -euo pipefail
 cd "$(cd "$(dirname "$0")/.." && pwd)"
+# The unit this installs names this checkout (BENCHRUN_REPO). A stale feature
+# branch has no bench/recipes, and the runner would then find nothing to run —
+# fail here instead of installing a service pointed at an empty directory.
+if [[ ! -d bench/recipes ]]; then
+  echo "error: $PWD has no bench/recipes; install from a checkout at origin/main (e.g. /home/agent/deploy/ai-agent-build)" >&2
+  exit 1
+fi
 sudo install -m 755 scripts/jarvis-benchrun /usr/local/bin/jarvis-benchrun
 sudo install -m 755 scripts/jarvis-swap /usr/local/bin/jarvis-swap
 sudo cp systemd/jarvis-benchrun.service /etc/systemd/system/
