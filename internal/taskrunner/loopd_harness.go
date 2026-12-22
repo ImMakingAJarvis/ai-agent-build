@@ -20,6 +20,16 @@ import (
 // (engine down, task never picked up) must not hold the runner forever.
 const DefaultLoopdTimeout = 45 * time.Minute
 
+// DefaultLoopdStarve is how long a task may sit with no sign of the
+// runtime before the harness calls the lane starved (job ready, no ops,
+// no tokens, no round — nothing loopd has ever recorded against it).
+// 2026-12-17..21: loopd stopped scheduling for days (a wedged scheduler
+// and, later, the local-fix outrank gate) and every card burned three
+// full 45-minute attempts before blocking with a generic error; the
+// starve check yields the card back to Ready after this long instead,
+// so the bridge re-triggers it once the lane recovers.
+const DefaultLoopdStarve = 10 * time.Minute
+
 // defaultLoopdPoll is the status-poll interval when Poll is zero.
 const defaultLoopdPoll = 5 * time.Second
 
@@ -48,6 +58,12 @@ type LoopdHarness struct {
 	Poll time.Duration
 	// Timeout bounds the whole round; zero means DefaultLoopdTimeout.
 	Timeout time.Duration
+	// StarveAfter bounds the wait for the runtime's first sign of life
+	// (a non-ready status, an op, tokens, a round); zero means
+	// DefaultLoopdStarve. A starved round returns *LoopdStarvedError,
+	// which the runner yields on instead of spending the attempts.
+	// Values at or past the round timeout disable the check.
+	StarveAfter time.Duration
 	// Log receives progress lines; nil is fine.
 	Log *slog.Logger
 }
@@ -165,8 +181,14 @@ func (h LoopdHarness) wait(cctx context.Context, token, id string, poll, timeout
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	lastStatus := ""
+	sawProgress := false
+	started := time.Now()
+	starve := h.StarveAfter
+	if starve <= 0 {
+		starve = DefaultLoopdStarve
+	}
 	for {
-		status, jobErr, err := h.fetchTask(cctx, token, id)
+		tp, err := h.fetchTask(cctx, token, id)
 		if err != nil {
 			if cctx.Err() != nil {
 				break
@@ -175,12 +197,21 @@ func (h LoopdHarness) wait(cctx context.Context, token, id string, poll, timeout
 				h.Log.Warn("loopd poll error, re-polling", "id", id, "err", err)
 			}
 		} else {
-			lastStatus = status
-			switch status {
+			lastStatus = tp.status
+			switch tp.status {
 			case agentjob.Done:
 				return nil
 			case agentjob.Failed:
-				return fmt.Errorf("loopd: task %s failed: %s", id, jobErr)
+				return fmt.Errorf("loopd: task %s failed: %s", id, tp.jobErr)
+			}
+			if tp.status != agentjob.Ready || tp.tokens > 0 || tp.ops > 0 || tp.round != "" {
+				sawProgress = true
+			}
+			// The starve check only fires below the round timeout: at or
+			// past it the timeout error is the honest answer, and a
+			// harness built with a short test timeout keeps it.
+			if !sawProgress && starve < timeout && time.Since(started) >= starve {
+				return &LoopdStarvedError{ID: id, Waited: time.Since(started).Round(time.Second)}
 			}
 		}
 		select {
@@ -192,36 +223,71 @@ func (h LoopdHarness) wait(cctx context.Context, token, id string, poll, timeout
 	return fmt.Errorf("loopd: task %s did not settle within %s (last status: %q)", id, timeout, lastStatus)
 }
 
-// fetchTask GETs the task and returns the job's status and error text.
-func (h LoopdHarness) fetchTask(ctx context.Context, token, id string) (string, string, error) {
+// LoopdStarvedError reports a task loopd never started: it sat ready for
+// the whole starve window with no sign of the runtime against it — no
+// op recorded, no tokens spent, no round set. The lane, not the card's
+// work, is the problem (the scheduler wedged, or the queue gated behind
+// other work), so the runner yields the card instead of spending its
+// attempts on a runtime that is not scheduling.
+type LoopdStarvedError struct {
+	ID     string
+	Waited time.Duration
+}
+
+func (e *LoopdStarvedError) Error() string {
+	return fmt.Sprintf("loopd: task %s sat ready %s with no tick — the loop runtime is starved or wedged", e.ID, e.Waited)
+}
+
+// taskPoll is one GET /v1/tasks/<id> answer, reduced to what the harness
+// decides on: the job's status and error text, plus the three signs a
+// tick has touched the job (ops recorded, tokens spent, a round set).
+type taskPoll struct {
+	status string
+	jobErr string
+	tokens int
+	round  string
+	ops    int
+}
+
+// fetchTask GETs the task and reduces the answer to a taskPoll.
+func (h LoopdHarness) fetchTask(ctx context.Context, token, id string) (taskPoll, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		strings.TrimSuffix(h.BaseURL, "/")+"/v1/tasks/"+id, nil)
 	if err != nil {
-		return "", "", fmt.Errorf("loopd: poll request: %w", err)
+		return taskPoll{}, fmt.Errorf("loopd: poll request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("loopd: poll at %s: %w", h.BaseURL, err)
+		return taskPoll{}, fmt.Errorf("loopd: poll at %s: %w", h.BaseURL, err)
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", "", fmt.Errorf("loopd: poll body: %w", err)
+		return taskPoll{}, fmt.Errorf("loopd: poll body: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("loopd: poll task %s: HTTP %d: %s", id, resp.StatusCode, tail(string(b), 2000))
+		return taskPoll{}, fmt.Errorf("loopd: poll task %s: HTTP %d: %s", id, resp.StatusCode, tail(string(b), 2000))
 	}
 	var doc struct {
 		Job struct {
 			Status string `json:"status"`
 			Error  string `json:"error"`
+			Tokens int    `json:"tokens"`
+			Round  string `json:"round"`
 		} `json:"job"`
+		Ops []json.RawMessage `json:"ops"`
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
-		return "", "", fmt.Errorf("loopd: poll response is not JSON: %w", err)
+		return taskPoll{}, fmt.Errorf("loopd: poll response is not JSON: %w", err)
 	}
-	return doc.Job.Status, doc.Job.Error, nil
+	return taskPoll{
+		status: doc.Job.Status,
+		jobErr: doc.Job.Error,
+		tokens: doc.Job.Tokens,
+		round:  doc.Job.Round,
+		ops:    len(doc.Ops),
+	}, nil
 }
 
 // readLoopdToken reads the bearer token once: trailing newline trimmed

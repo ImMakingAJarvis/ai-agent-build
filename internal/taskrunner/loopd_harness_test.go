@@ -3,6 +3,7 @@ package taskrunner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,9 @@ type fakeLoopd struct {
 	statusFn func(poll int) string // status for poll number poll (0-based)
 	lastBody map[string]any
 	errText  string
+	tokens   int    // job.tokens in the poll answer (0 = none)
+	opsN     int    // len(ops) in the poll answer
+	round    string // job.round in the poll answer
 }
 
 func (f *fakeLoopd) Handler() http.Handler {
@@ -51,7 +55,15 @@ func (f *fakeLoopd) Handler() http.Handler {
 		if f.statusFn != nil {
 			status = f.statusFn(poll)
 		}
-		doc := map[string]any{"job": map[string]any{"status": status, "error": f.errText}, "ops": []any{}}
+		ops := make([]any, f.opsN)
+		for i := range ops {
+			ops[i] = map[string]any{"id": "op-1"}
+		}
+		doc := map[string]any{
+			"job": map[string]any{"status": status, "error": f.errText,
+				"tokens": f.tokens, "round": f.round},
+			"ops": ops,
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(doc)
 	})
@@ -194,5 +206,70 @@ func TestLoopdHarnessAbandonCancelsTask(t *testing.T) {
 		}
 	default:
 		t.Error("the abandoned task was not cancelled")
+	}
+}
+
+// TestLoopdHarnessStarved: a task that sits ready with no ops, no tokens
+// and no round past StarveAfter is a starved lane — the harness reports
+// *LoopdStarvedError instead of waiting out the round timeout (the
+// 2026-12-17..21 pattern: loopd stopped scheduling for days and every
+// card burned three 45-minute attempts before blocking).
+func TestLoopdHarnessStarved(t *testing.T) {
+	f := &fakeLoopd{statusFn: func(int) string { return "ready" }}
+	srv := httptest.NewServer(f.Handler())
+	defer srv.Close()
+
+	h := LoopdHarness{BaseURL: srv.URL, TokenFile: tokenFile(t, "tok"),
+		Poll: 5 * time.Millisecond, Timeout: 10 * time.Second, StarveAfter: 30 * time.Millisecond}
+	err := h.Run(context.Background(), t.TempDir(), "m9-3c: do the thing", nil)
+	var starved *LoopdStarvedError
+	if !errors.As(err, &starved) {
+		t.Fatalf("Run err = %v, want *LoopdStarvedError", err)
+	}
+	if starved.ID == "" || starved.Waited < 0 {
+		t.Errorf("starved error = %+v, want id and a non-negative waited duration", starved)
+	}
+}
+
+// TestLoopdHarnessStarveDisabledPastTimeout: a StarveAfter at or past the
+// round timeout disables the check — the timeout error stays the answer.
+func TestLoopdHarnessStarveDisabledPastTimeout(t *testing.T) {
+	f := &fakeLoopd{statusFn: func(int) string { return "ready" }}
+	srv := httptest.NewServer(f.Handler())
+	defer srv.Close()
+
+	h := LoopdHarness{BaseURL: srv.URL, TokenFile: tokenFile(t, "tok"),
+		Poll: 5 * time.Millisecond, Timeout: 50 * time.Millisecond, StarveAfter: time.Second}
+	err := h.Run(context.Background(), t.TempDir(), "m9-3c: do the thing", nil)
+	var starved *LoopdStarvedError
+	if errors.As(err, &starved) {
+		t.Fatalf("Run err = %v, want the timeout error, not a starve", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "did not settle") {
+		t.Fatalf("Run err = %v, want did-not-settle timeout", err)
+	}
+}
+
+// TestLoopdHarnessStarveNeedsQuietTask: any sign of the runtime — tokens
+// spent, ops recorded, a round set, a non-ready status — disables the
+// starve check: a slow-but-alive lane must not be reported starved.
+func TestLoopdHarnessStarveNeedsQuietTask(t *testing.T) {
+	for name, f := range map[string]*fakeLoopd{
+		"tokens": {statusFn: func(int) string { return "ready" }, tokens: 100},
+		"ops":    {statusFn: func(int) string { return "ready" }, opsN: 1},
+		"round":  {statusFn: func(int) string { return "ready" }, round: "r-1"},
+		"status": {statusFn: func(int) string { return "claimed" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(f.Handler())
+			defer srv.Close()
+			h := LoopdHarness{BaseURL: srv.URL, TokenFile: tokenFile(t, "tok"),
+				Poll: 5 * time.Millisecond, Timeout: 50 * time.Millisecond, StarveAfter: 20 * time.Millisecond}
+			err := h.Run(context.Background(), t.TempDir(), "m9-3c: do the thing", nil)
+			var starved *LoopdStarvedError
+			if errors.As(err, &starved) {
+				t.Fatalf("Run err = %v, want the timeout error, not a starve", err)
+			}
+		})
 	}
 }
