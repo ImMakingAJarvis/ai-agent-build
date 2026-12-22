@@ -127,6 +127,53 @@ func TestGoModRebuildsEverythingButNeverList(t *testing.T) {
 	}
 }
 
+// Deploy ab81767..c9274f5 (2026-12-22): the merge added jarvis-benchrun, a
+// service the host had never installed. The plan said "install unit" and
+// "restart jarvis-benchrun.service"; Apply skipped the unit file (its binary
+// is not installed either) and then failed the deploy on
+// "Unit jarvis-benchrun.service not found", rolling back what the rest of the
+// merge had done. A unit systemd does not know is a manual step, not a
+// restart target.
+func TestUnitNotOnTheHostIsManual(t *testing.T) {
+	in := fixture()
+	in.Specs = append(in.Specs, specs.Spec{ID: "bench", Kind: "host-service", Status: "active",
+		Units: []string{"bench.service"}, Binaries: []string{"scripts/jarvis-benchrun", "scripts/install_benchrun.sh"}})
+	in.Files = []string{"systemd/bench.service", "scripts/jarvis-benchrun"}
+	in.HostUnits = map[string]bool{"svc.service": true}
+	p := BuildPlan(in)
+	if len(p.Targets) != 0 {
+		t.Errorf("targets %q: a unit the host does not know must not be a restart target", names(p.Targets))
+	}
+	if len(p.Units) != 0 {
+		t.Errorf("units %q: nothing to (re)install where nothing is installed", p.Units)
+	}
+	if len(p.Manual) != 1 || p.Manual[0].Name != "bench.service" {
+		t.Fatalf("manual %+v", p.Manual)
+	}
+	for _, want := range []string{"not installed on the host", "scripts/install_benchrun.sh", "specs/bench.md"} {
+		if !strings.Contains(p.Manual[0].Why, want) {
+			t.Errorf("why %q lacks %q", p.Manual[0].Why, want)
+		}
+	}
+}
+
+// The other half: a host whose units are known still restarts them, and a
+// gather that could not ask (nil HostUnits) behaves as it always did.
+func TestKnownUnitsStillRestart(t *testing.T) {
+	in := fixture()
+	in.Files = []string{"systemd/svc.service"}
+	in.HostUnits = map[string]bool{"svc.service": true, "tick.timer": true}
+	p := BuildPlan(in)
+	if names(p.Targets) != "h:svc.service" || strings.Join(p.Units, ",") != "svc.service" || len(p.Manual) != 0 {
+		t.Fatalf("targets %q units %q manual %v", names(p.Targets), p.Units, p.Manual)
+	}
+	in.HostUnits = nil
+	p = BuildPlan(in)
+	if names(p.Targets) != "h:svc.service" || len(p.Manual) != 0 {
+		t.Fatalf("nil HostUnits: targets %q manual %v", names(p.Targets), p.Manual)
+	}
+}
+
 func TestNeverList(t *testing.T) {
 	for _, n := range []string{"engine", "engine-voice", "jarvis-stack.service"} {
 		if !never(n, "x") {

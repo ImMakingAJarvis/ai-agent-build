@@ -24,7 +24,12 @@ from pathlib import Path
 HOME = Path.home()
 STATE = HOME / ".local/state/jarvis"
 DATA = Path(os.environ.get("BENCHRUN_DATA", HOME / ".local/share/jarvis/benchmarks"))
-REPO = Path(os.environ.get("BENCHRUN_REPO", "/home/agent/ai-agent-build"))
+# The deploy tree, not the agent's working checkout: that one sits on whatever
+# feature branch the last job left, so `recipes`/`submit` from a shell found no
+# bench/recipes at all (2026-12-21: the checkout was on phase-reel-web and
+# `jarvis-benchrun recipes` printed nothing). The unit sets BENCHRUN_REPO too;
+# this is the default for everything run by hand.
+REPO = Path(os.environ.get("BENCHRUN_REPO", "/home/agent/deploy/ai-agent-build"))
 # The marker jarvis-jobs and resourced read: fresh = a benchmark wants the 4090.
 HOLD = Path(os.environ.get("BENCHRUN_HOLD_FILE", STATE / "bench-hold"))
 WINDOW = Path(os.environ.get("SWAP_WINDOW_STATE", STATE / "swap-window.json"))

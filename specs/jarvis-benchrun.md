@@ -52,11 +52,31 @@ database; the service does the rest. See docs/benchmark-runner.md.
 
 ## Deploy
 
-    scripts/install_benchrun.sh
+    scripts/install_benchrun.sh     # binary + unit, daemon-reload, enable, start
+
+The **first** install is by hand, and only by hand: the unit is not on the host
+yet and its `ExecStart` binary comes with this script, so `jarvis-deploy-apply`
+plans an unknown unit as a MANUAL step naming it (specs/jarvis-deploy-apply.md)
+rather than restarting a unit that does not exist. Later merges that touch
+`systemd/jarvis-benchrun.service` or `scripts/jarvis-benchrun` deploy as usual.
+
+The repo's unit file carries `/home/agent/ai-agent-build`; deploy-apply rewrites
+that to the deploy tree when it installs a unit, so a hand install does the same
+(`sed -i 's|/home/agent/ai-agent-build|/home/agent/deploy/ai-agent-build|'` on
+the installed copy, then `daemon-reload` + `restart`). The service then reads
+recipes from the deploy tree instead of from whatever branch the agent's working
+checkout happens to be on — the default of `BENCHRUN_REPO` for hand-run commands
+is the deploy tree for the same reason.
 
 ## Verify live
 
     jarvis-benchrun recipes && systemctl is-active jarvis-benchrun
+
+`recipes` lists `bench/recipes/*.json` from `BENCHRUN_REPO` (nano-compact,
+nano-ultra). An empty list with exit 0 means `BENCHRUN_REPO` points at a
+checkout without `bench/recipes` — not that the runner is broken. The service
+idle-polls the queue; it only takes the brain out when a run is queued, and
+`/var/lib/jarvis/benchrun.disabled` stops it starting at all.
 
 ## Failure modes
 

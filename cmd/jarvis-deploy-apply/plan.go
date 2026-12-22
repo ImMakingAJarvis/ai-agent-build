@@ -72,6 +72,12 @@ type Input struct {
 	OldCompose  map[string]Svc      // docker-compose.yml at old
 	Deps        map[string][]string // cmd name -> package dirs it builds from (itself included)
 	Dockerfiles map[string]string   // Dockerfile path -> text
+	// HostUnits names the systemd units the host knows about (gather asks
+	// `systemctl list-unit-files`). A unit the host has never seen cannot
+	// be restarted — `systemctl restart` answers "Unit not found" — so the
+	// planner turns it into a manual step instead. nil means gather could
+	// not ask: every unit is then assumed installed (the old behaviour).
+	HostUnits map[string]bool
 }
 
 // Target is one thing to (re)start.
@@ -360,7 +366,48 @@ type planner struct {
 	targets map[string]*Target
 	bins    map[string][]string
 	units   map[string]bool
+	manual  []Manual
 	notes   []string
+}
+
+// unitInstalled reports that the host knows the unit (see Input.HostUnits).
+func (p *planner) unitInstalled(u string) bool {
+	return p.in.HostUnits == nil || p.in.HostUnits[u]
+}
+
+// markManual records a thing a merge touched that the deploy must not do
+// itself, once per name however many files or specs point at it.
+func (p *planner) markManual(name, why string) {
+	for _, m := range p.manual {
+		if m.Name == name {
+			return
+		}
+	}
+	p.manual = append(p.manual, Manual{name, why})
+}
+
+// notInstalledWhy is the manual reason for a unit the host has never seen.
+// The first install of a service needs its binary too, which only the
+// component's install script does, so the deploy hands it over.
+func notInstalledWhy(unit string, s specs.Spec, found bool) string {
+	w := unit + " is not installed on the host: install it by hand"
+	if found {
+		if h := installScript(s); h != "" {
+			w += " (" + h + ")"
+		}
+		w += "; specs/" + s.ID + ".md"
+	}
+	return w
+}
+
+// installScript is the spec's scripts/install_*.sh, if it names one.
+func installScript(s specs.Spec) string {
+	for _, b := range s.Binaries {
+		if strings.HasPrefix(b, "scripts/install_") && strings.HasSuffix(b, ".sh") {
+			return b
+		}
+	}
+	return ""
 }
 
 func (p *planner) addTarget(t Target, why string) {
@@ -401,15 +448,25 @@ func (p *planner) specTargets(s specs.Spec, build bool, bins []string, why strin
 	switch s.Kind {
 	case "host-service":
 		for _, u := range s.Units {
-			if strings.HasSuffix(u, ".service") {
-				p.addTarget(Target{Kind: "host", Name: u, Spec: s.ID, Bins: bins, Health: healthURL(s.Health)}, why)
+			if !strings.HasSuffix(u, ".service") {
+				continue
 			}
+			if !p.unitInstalled(u) {
+				p.markManual(u, notInstalledWhy(u, s, true))
+				continue
+			}
+			p.addTarget(Target{Kind: "host", Name: u, Spec: s.ID, Bins: bins, Health: healthURL(s.Health)}, why)
 		}
 	case "timer":
 		for _, u := range s.Units {
-			if strings.HasSuffix(u, ".timer") && len(bins) == 0 {
-				p.addTarget(Target{Kind: "host", Name: u, Spec: s.ID}, why)
+			if !strings.HasSuffix(u, ".timer") || len(bins) > 0 {
+				continue
 			}
+			if !p.unitInstalled(u) {
+				p.markManual(u, notInstalledWhy(u, s, true))
+				continue
+			}
+			p.addTarget(Target{Kind: "host", Name: u, Spec: s.ID}, why)
 		}
 	case "container":
 		for _, c := range s.Compose {
@@ -447,7 +504,6 @@ func BuildPlan(in Input) Plan {
 	for _, s := range in.Specs {
 		p.byID[s.ID] = s
 	}
-	var manual []Manual
 
 	// 1. cmd/** and internal/** (any Go package): which commands changed.
 	changedDirs := map[string]bool{}
@@ -573,11 +629,21 @@ func BuildPlan(in Input) Plan {
 		}
 		rest := strings.TrimPrefix(f, "systemd/")
 		if strings.Contains(rest, "/") {
-			manual = append(manual, Manual{rest, "systemd drop-in changed; install it by hand"})
+			p.markManual(rest, "systemd drop-in changed; install it by hand")
+			continue
+		}
+		s, hasSpec := p.specOfUnit(rest)
+		if !p.unitInstalled(rest) {
+			// New in this merge, never installed here. Apply skips the unit
+			// file (its ExecStart binary is not installed either — only the
+			// component's install script does that), so restarting it would
+			// fail the whole deploy: "Unit jarvis-benchrun.service not
+			// found", deploy ab81767..c9274f5, 2026-12-22.
+			p.markManual(rest, notInstalledWhy(rest, s, hasSpec))
 			continue
 		}
 		p.units[rest] = true
-		if s, ok := p.specOfUnit(rest); ok {
+		if hasSpec {
 			switch {
 			case s.Kind == "host-service" && strings.HasSuffix(rest, ".service"):
 				p.addTarget(Target{Kind: "host", Name: rest, Spec: s.ID, Health: healthURL(s.Health)}, f+" changed")
@@ -624,7 +690,7 @@ func BuildPlan(in Input) Plan {
 		s := p.byID[t.Spec]
 		switch {
 		case never(t.Name, t.Spec) || s.Restart == "manual":
-			manual = append(manual, Manual{t.Name, strings.Join(t.Why, "; ")})
+			p.markManual(t.Name, strings.Join(t.Why, "; "))
 		case s.Restart == "never":
 			p.notes = append(p.notes, fmt.Sprintf("%s: %s, spec says restart: never", t.Name, strings.Join(t.Why, "; ")))
 		default:
@@ -659,10 +725,10 @@ func BuildPlan(in Input) Plan {
 		units = append(units, u)
 	}
 	sort.Strings(units)
-	sort.Slice(manual, func(i, j int) bool { return manual[i].Name < manual[j].Name })
+	sort.Slice(p.manual, func(i, j int) bool { return p.manual[i].Name < p.manual[j].Name })
 	sort.Strings(p.notes)
 	return Plan{Old: in.Old, New: in.New, Files: in.Files, Bins: bins, Units: units,
-		Targets: out, Manual: manual, Notes: p.notes}
+		Targets: out, Manual: p.manual, Notes: p.notes}
 }
 
 // ownedManual: the spec keeps its binary out of automatic deploys.
