@@ -41,7 +41,13 @@ database; the service does the rest. See docs/benchmark-runner.md.
 
 ## Configuration
 
-- `BENCHRUN_REPO` (checkout the recipes come from), `BENCHRUN_DATA`,
+- `BENCHRUN_REPO` — the checkout the recipes are read from; defaults to
+  `/home/agent/deploy/ai-agent-build`, the detached origin/main checkout
+  `jarvis-repo-refresh` keeps current. It is **not** the working checkout
+  `/home/agent/ai-agent-build`: that one sits on whatever feature branch a
+  job left it on and has no `bench/recipes` at all, so pointing the runner
+  there makes every submit fail and `recipes` list nothing.
+- `BENCHRUN_DATA`,
   `BENCHRUN_HOLD_FILE`, `BENCHRUN_POLL_S`, `SWAP_WINDOW_STATE`.
 - Kill switch: `/var/lib/jarvis/benchrun.disabled`.
 
@@ -54,9 +60,16 @@ database; the service does the rest. See docs/benchmark-runner.md.
 
     scripts/install_benchrun.sh
 
+Run it from a checkout that is at or ahead of `origin/main` — the deploy
+tree or a rebased feature branch. The script installs the unit as written
+in the repo, so a stale checkout reinstalls a stale unit.
+
 ## Verify live
 
     jarvis-benchrun recipes && systemctl is-active jarvis-benchrun
+
+`recipes` exits non-zero and says which directory it searched when it
+finds nothing, so an empty listing is not a silent pass.
 
 ## Failure modes
 
