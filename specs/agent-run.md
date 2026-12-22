@@ -197,16 +197,19 @@ marker and wait for the others to drain.
 ## Configuration
 
 - Unit `EnvironmentFile`: `~/.config/jarvis/agent.env`; drop-ins in
-  `systemd/agent-run.service.d/` (effort, output tokens, rabbitmq-env).
-- `rabbitmq-env.conf` adds
-  `EnvironmentFile=/home/agent/.config/jarvis/rabbitmq-host.env`, the
-  0600 broker URL written by `scripts/jarvis-rabbit-env` (specs/rabbitmq.md).
-  Every binary a round spawns — `jarvis-photo`, `jarvis-mq`, `jarvis-jobs`,
-  `jarvis-review` — reaches the event bus through `internal/queue`, which
-  reads `RABBITMQ_URL` and refuses to guess a host, so the unit must carry
-  it. It is a plain `EnvironmentFile=` (no `-`): a missing file is a
-  provisioning error, and agent-run coming up with no broker reproduces the
-  bug silently. Same wiring as `plane-bridge`, `task-runner` and `resourced`.
+  `systemd/agent-run.service.d/` (effort, output tokens, broker URL).
+- `rabbitmq-env.conf` supplies `RABBITMQ_URL` to **every child the loop
+  spawns** — the coding rounds and the binaries they call (`jarvis-mq`,
+  `jarvis-review`, `jarvis-jobs`, `jarvis-photo`). It points at
+  `~/.config/jarvis/rabbitmq-host.env` (0600, written by
+  `scripts/jarvis-rabbit-env` from the `rabbitmq-jarvis` secret), the
+  host-process URL on `127.0.0.1:5672`; containers get `rabbitmq.env`
+  (`rabbitmq:5672`) instead. `internal/queue` refuses to guess a host, so
+  with the unit started before this drop-in exists — or before a broker
+  URL rotation is applied — every event-bus call from a round fails with
+  `RABBITMQ_URL is not set` (Failure modes). A drop-in change needs
+  `daemon-reload` and applies at the next `agent-run` start; use
+  `agent-run-restart` to apply it between rounds.
 - `output-tokens.conf` pins the harness context window:
   `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
   both **262144**, matching the Strata brain's `/health max_context`
@@ -337,11 +340,19 @@ policy, like the photo window: the voice service's call session opens it
 ## Deploy
 
     scripts/install_agent_run.sh      # installs agent-run, agent-local, agent-run-restart,
-                                      # jarvis-swap, the unit, its drop-ins, the logrotate
-                                      # cap for agent.log, and builds+installs jarvis-jobs
+                                      # jarvis-swap, the unit, every
+                                      # systemd/agent-run.service.d/*.conf drop-in, the
+                                      # logrotate cap for agent.log, and builds+installs
+                                      # jarvis-jobs
     agent-run-restart                 # the running loop keeps the OLD script/binary until restarted
     scripts/install_transcript_prune.sh  # installs jarvis-transcript-prune + the
                                          # jarvis-transcript-prune.service/.timer units, enables the 03:30 timer
+
+The installer copies the drop-in **directory** (`*.conf`), not a named
+list, so a drop-in added to the tree installs itself. It used to `cp` two
+files by name; `rabbitmq-env.conf` was therefore never installed from the
+repo and lived on this box only (2026-12-21). Nothing is deleted: a
+drop-in the box has and the tree does not is left in place.
 
 A bash loop holds the old script's inode: installing a new script changes
 nothing until the service restarts (2026-11-06). The same holds for
@@ -440,6 +451,25 @@ the release (or the fallback note if the CLI failed).
   touched the GPU. Fixed by `systemd/agent-run.service.d/rabbitmq-env.conf`,
   installed by `install_agent_run.sh`. Drop-in changes need `daemon-reload`
   and apply at the next `agent-run` start.
+- **Every broker call from a round fails `RABBITMQ_URL is not set`
+  (2026-12-21, job improve-reviewer-flow-e2e).** systemd reads
+  `EnvironmentFile=` once, at service start, and `agent-run` started
+  2026-12-20 17:10:44 PST while the `rabbitmq-env.conf` drop-in that
+  supplies the URL was written 18:14 — after it. The unit was never
+  restarted, so the running loop (PID's `/proc/<pid>/environ`) had no
+  `RABBITMQ_URL` and every round inherited none: `jarvis-review request`
+  died at its first stage (`jarvis-mq tell` → "review_request failed to
+  publish"), and with it the EVB-36 reviewer handoff and the
+  `jarvis-mq submit` capability pattern. `task-runner`, `plane-bridge`
+  and `resourced` were unaffected — their units carry the
+  `EnvironmentFile=` inline and were started after the env file existed.
+  The drop-in also was not in git (only on the box) and the installer
+  copied drop-ins by name, so nothing would have re-created it on a
+  rebuild; both are fixed here. **Apply with `agent-run-restart`** (it
+  defers to after the running round) — a merge does not apply it. Check
+  with `sudo tr '\0' '\n' < /proc/$(systemctl show -p MainPID --value
+  agent-run --value)/environ | grep -c RABBITMQ_URL` (expect 1), or
+  `jarvis-mq queues` from a round.
 
 ## Driver routing record (imp-20261214-adb1d2)
 
