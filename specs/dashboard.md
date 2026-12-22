@@ -538,6 +538,14 @@ was helped.
 Full mechanics — the tools, the role table, the paid-driver rule, both
 setups — are in `docs/jobs-mcp.md`.
 
+`POST /mcp` is also the **sanctioned way to schedule and change work**
+(Nathan, 2026-12-17): jobs are added, requeued, held, skipped and messaged
+through these tools, not by writing `~/.local/share/jarvis/jobs/<id>/`
+files. `jarvis-jobs` stays the box-local CLI the runner uses, and the path
+for the job fields `job_add` does not carry yet (`effort`, `tags`, `prompt`,
+`followup`, `kanban-task`, `owner`, `source`; there is no tool that rewrites
+a job's `instructions`).
+
 ## Configuration
 
 - **`JOBOPS_TOKENS`** (jmc-5): the MCP token file `POST /mcp`

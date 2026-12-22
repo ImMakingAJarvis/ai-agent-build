@@ -1,7 +1,7 @@
 # Agent jobs: the queue as the source of build work
 
 - A job is a RabbitMQ message with `kind: "agent"`, `title`, `instructions`, `branch`, `depends_on`, `driver` (`local` default, or `sonnet` / `opus` / `superagent`; `igpu` runs the iGPU helper), and optional `reasoning_effort` (`off`, `low`, `medium`, `high`/`xhigh`/`max`). Coding defaults to medium; voice defaults to off. They go on the `background` queue. `sonnet` and `opus` run the paid `claude` API pinned to their model; `opus` is the deeper-reasoning option for the rounds the local model can't close.
-- Jobs carry a **class**: `fix` (urgent repairs), `build` (planned work) or `background` (TASKS.md backlog). The queue order is class first — **fix jobs always run before build jobs, which always run before background jobs** — then numeric priority (higher first), then oldest, within the class. `!fix` on Discord enqueues a fix job, `!build` and SCHEDULE blocks a build job, the migration script background jobs, and `jarvis-jobs add -class …` any of the three (default `build`). Jobs from before the class field fall back by source: `migrate` → background, everything else → build.
+- Jobs carry a **class**: `fix` (urgent repairs), `build` (planned work) or `background` (TASKS.md backlog). The queue order is class first — **fix jobs always run before build jobs, which always run before background jobs** — then numeric priority (higher first), then oldest, within the class. `!fix` on Discord enqueues a fix job, `!build` and SCHEDULE blocks a build job, the migration script background jobs, and the `class` field of `job_add` (or `jarvis-jobs add -class …`) sets any of the three (default `build`). Jobs from before the class field fall back by source: `migrate` → background, everything else → build.
 - The worker only **ingests** them: writes `~/.local/share/jarvis/jobs/<id>/job.json` + `state.json` (`ready`) and acks at once. Redelivery is harmless (ingest is idempotent).
 - `agent-run` asks `jarvis-jobs next` (highest-priority ready job of the top class, then oldest, all `depends_on` done), names the job at the Discord checkpoint, and runs it with `jarvis-jobs run <id> -driver local|igpu|sonnet|opus|superagent`. States: ready, claimed, running, done, failed (or skipped).
 - A dep that is `failed`, `skipped`, or missing never unblocks its dependents, and leaving them `ready` is invisible — the queue looks full of work while the loop idles on nothing. The **dependency sweep** (runs on every `next` poll and every status change, to a fixpoint) parks such a job with the blocker named — `dep_block: <dep>:<reason>` in state.json (reason: `failed` / `skipped` / `missing` / `dep-blocked` for a dep that is itself dep-parked) — and `jarvis-jobs list` shows it as `parked [dep-blocked: <dep>:<reason>]`. A whole chain behind a failed head parks at every link; re-queueing the head returns the chain to `ready` automatically. Jobs parked for another reason (nightly, manual stop) are untouched — their dependents just wait for them like any unmet dep.
@@ -10,19 +10,72 @@
 - A claimed/running job whose owner process is gone (crash, reboot) is ready again on the next `jarvis-jobs next`. A live owner is never preempted.
 - Text jobs (`voice`, chat, benchmarks) keep the fast path; their output is stored as `output.txt`. API-routed jobs are recorded `failed` ("API dispatch not implemented") until that exists.
 
-## Putting work on the queue
+## Putting work on the queue: the jobs MCP, not files
 
-    scripts/migrate_tasks_to_queue -dry-run   # show the plan
-    scripts/migrate_tasks_to_queue            # publish (idempotent; needs the NEW worker running)
+**Nathan's rule (2026-12-17): nobody schedules a job by putting something in
+a folder.** Everything that adds, changes or removes work goes through the
+**jobs MCP** — the dashboard's `POST /mcp`, `docs/jobs-mcp.md`. One Claude
+session (or any MCP client) with a bearer token gets the queue as tools:
 
-Run it only after the worker binary from this change is running: an older worker treats agent messages as text jobs.
-Other CLI: `jarvis-jobs list [status] | show <id> | skip <id> | requeue <id> | restart [--now]`. `restart` restarts the agent-run service via the agent-run-restart helper (deferred until the current round ends unless `--now`; starts the service when it is down) — see docs/agent-run.md. `list` takes an optional status (e.g. `jarvis-jobs list failed`) and ends with a `# N jobs: …` line giving per-status totals for the unfiltered set, so a `head`-truncated view still shows how much was cut off.
-
-Set thinking depth when enqueueing or running:
+| | Tools |
+| --- | --- |
+| read | `queue`, `job_show`, `job_log`, `jobs_recent` |
+| write | `job_add`, `job_requeue`, `job_skip`, `job_hold`, `job_release`, `job_stop`, `job_message`, `plan_upload`, `board_comment` |
 
 ```
-jarvis-jobs add -id J1 -title "…" -effort medium
-jarvis-jobs run J1 -driver local -effort high
+job_add  {id, title, instructions, driver?, class?, priority?, depends_on?, acceptance?}
+job_requeue {id, driver?, class?, priority?}      # back to ready
+```
+
+Two rules the server enforces and the docs must not paper over: only an
+`owner` may put a job on a paid driver (`sonnet`, `opus`, `haiku`), and an
+`agent` token may **change only the jobs it created**. A job with no recorded
+`CreatedBy` belongs to nobody an agent may change — which is one more reason
+not to schedule by hand (below). Every attempted operation, refused ones
+included, lands in `<dataDir>/jobops-audit.jsonl` (Settings → Job changes).
+
+**Do not write `~/.local/share/jarvis/jobs/<id>/job.json` or `state.json`.**
+That directory is the store the worker ingests into and the runner reads from
+(`job.json` = spec, `state.json` = status); it is not a scheduling interface.
+A job dropped in by hand records no creator — so the role rules ("an agent
+changes only the jobs it created") leave it unchangeable by every bot on the
+box — leaves nothing in `jobops-audit.jsonl`, and skips the events, owner
+lane and nightly gate the real ingress paths record. The same goes for
+hand-editing a running job's `state.json` to unstick it: use `job_release`,
+`job_requeue` or `jarvis-jobs wake`.
+
+### What stays on the CLI, and why
+
+`jarvis-jobs` is the **box-local CLI the runner itself uses**: `agent-run`
+calls `next`, `run`, `finish`, `yield`, `wake`, `photo-ready`, and the
+NoBrakes switches (`automode`, `fullauto`, `keepgoing`) are flags, not jobs.
+It is also still the path for the fields `job_add` does not carry yet —
+`-effort`, `-tags`, `-prompt` / `-followup` (photo jobs), `-kanban-task`,
+`-owner`, `-source`, and rewriting a job's `instructions` after the fact.
+So: photo jobs are queued by image-queue ingestion, or by hand with
+`jarvis-jobs add -tags photo -prompt "…"` (docs/brain-swap.md). Filling those
+gaps in `job_add` is the follow-up that would let the CLI retire to
+runner-internal only.
+
+The other ingress paths are the system's own, not a way for an agent to
+schedule: Discord `!fix` / `!build` and SCHEDULE blocks, `sched-tick`, plan
+delivery and the image queue all publish RabbitMQ messages the worker
+ingests, and `scripts/migrate_tasks_to_queue` (`-dry-run` first; idempotent;
+needs the current worker binary — an older one treats agent messages as text
+jobs) is a one-off history migration.
+
+### Box-local reads and the runner's own commands
+
+`jarvis-jobs list [status] | show <id> | skip <id> | requeue <id> | restart [--now]`. `restart` restarts the agent-run service via the agent-run-restart helper (deferred until the current round ends unless `--now`; starts the service when it is down) — see docs/agent-run.md. `list` takes an optional status (e.g. `jarvis-jobs list failed`) and ends with a `# N jobs: …` line giving per-status totals for the unfiltered set, so a `head`-truncated view still shows how much was cut off.
+
+Set thinking depth when running a job, or on the ingress paths that still
+carry it. `job_add` has no `effort` field, so a job queued through the MCP
+runs at the runner's default for its kind (medium for a coding job, off for
+voice/chat):
+
+```
+jarvis-jobs run J1 -driver local -effort high    # per-round, the usual way
+jarvis-jobs add -id J1 -title "…" -effort medium # CLI only, for the fields above
 enqueue --type=coding --effort=low --prompt="…"
 enqueue --type=voice --effort=off --prompt="…"   # voice default is already off
 ```

@@ -94,6 +94,17 @@ and the template are `specs/README.md` and `specs/_template.md`.
   Opus and Fable run only when the job spec or the owner names them.
 - **A mode change is a switch, not a job.** `!automode`, `!fullauto`,
   `!keepgoing` flip flags; never queue work for them.
+- **Queue jobs through the jobs MCP, never by writing files** (Nathan,
+  2026-12-17: nobody schedules work by putting something in a folder).
+  Adding, requeuing, holding, skipping and messaging a job is an MCP tool
+  call (`job_add`, `job_requeue`, … — see "Jarvis jobs MCP" below). Never
+  write or edit `~/.local/share/jarvis/jobs/<id>/job.json` or `state.json`
+  to schedule or unstick anything: those files are the store the worker
+  ingests into and the runner reads from, a hand-dropped job has no recorded
+  creator (so no agent may change it later) and it never reaches the audit
+  trail. `jarvis-jobs` is the box-local CLI the runner itself uses; reach for
+  it to queue only for a field `job_add` does not carry yet (`-tags` /
+  `-prompt` on photo jobs, `-effort`, `-kanban-task`, `-owner`, `-source`).
 
 ## Machine state — the snapshot is in every round prompt
 
@@ -186,7 +197,9 @@ When photo work needs the GPU, in your own round:
 2. Make sure the photo work is queued with the `photo` tag (image-queue
    ingestion sets it; otherwise `jarvis-jobs add ... -tags photo
    -prompt "..."` — the executor reads the prompt from the job's
-   sidecar).
+   sidecar). This is the one queueing case the jobs MCP does not cover:
+   `job_add` carries no `tags` or `prompt` field. Never drop a photo
+   job's directory in by hand.
 3. End the round — the window controller opens it on its next tick (30s).
 4. Next brain round after the window: read `notes/brain-handoff.md`, do
    "First thing on return", verify the photos, `mkdir -p notes/archive &&
@@ -455,6 +468,15 @@ work around; ask with `jarvis-mq ask nathan`.
 Every attempted write — refusals included — lands in
 `<dataDir>/jobops-audit.jsonl`, shown on Settings → Job changes. Full
 mechanics, the role table and Nathan's Mac setup: `docs/jobs-mcp.md`.
+
+**This is the way to queue work.** New work, requeues, holds, skips and
+corrections are MCP calls — not a `job.json` in the jobs directory and not
+`jarvis-jobs add` (Nathan, 2026-12-17; standing rule above). `job_add`
+carries `id`, `title`, `instructions`, `driver`, `class`, `priority`,
+`depends_on`, `acceptance`; the fields it does not carry yet (`effort`,
+`tags`, `prompt`, `followup`, `kanban-task`, `owner`, `source`, and
+rewriting `instructions`) are still CLI-only, which is why photo jobs keep
+using image-queue ingestion or `jarvis-jobs add -tags photo -prompt "…"`.
 
 ## Before you call a PR done
 
