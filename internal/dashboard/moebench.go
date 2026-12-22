@@ -105,12 +105,13 @@ type moeOllama struct {
 
 // moeBench is everything the /benchmarks page renders.
 type moeBench struct {
-	Tiles   [][2]string
-	Runs    []benchRunRow // live bench-worker results (see benchruns.go)
-	Ollama  moeOllama
-	Qwen    moeModel
-	Glm     moeModel
-	Sources []string
+	Tiles     [][2]string
+	Runs      []benchRunRow // live bench-worker results (see benchruns.go)
+	BenchRuns []benchrunRow // jarvis-benchrun results (see benchrunresults.go)
+	Ollama    moeOllama
+	Qwen      moeModel
+	Glm       moeModel
+	Sources   []string
 }
 
 // barWidth renders v's share of max as a CSS width (e.g. "48.5%").
@@ -396,11 +397,14 @@ func moeBenchData() moeBench {
 
 // handleMoeBenchPage serves GET /benchmarks: the full MoE benchmark report
 // (fixed data transcribed from docs/moe-benchmark.md and docs/benchmarks/)
-// plus the live "Recent bench.run results" section — a bounded scan of the
-// bench-worker artifact index.json files under benchArtifactsDir().
+// plus two live sections — "Recent bench.run results", a bounded scan of
+// the bench-worker artifact index.json files under benchArtifactsDir(), and
+// "jarvis-benchrun runs", a bounded scan of the 4090 benchmark runner's
+// result.json files under benchrunResultsDir().
 func (s *Server) handleMoeBenchPage(w http.ResponseWriter, r *http.Request) {
 	data := moeBenchData()
 	data.Runs = loadBenchRuns(benchArtifactsDir(), 12)
+	data.BenchRuns = loadBenchrunResults(benchrunResultsDir(), 20)
 	var buf bytes.Buffer
 	if err := s.tmpl.ExecuteTemplate(&buf, "moebench", data); err != nil {
 		http.Error(w, "render error", http.StatusInternalServerError)

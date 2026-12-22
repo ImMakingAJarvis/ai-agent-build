@@ -57,7 +57,8 @@ authenticates against, from the browser instead of the CLI), the
 improve-loop approval page
 (`/improvements`), MoE benchmarks (the static doc report plus a live
 "Recent bench.run results" section scanned from the bench-worker
-artifact index), and the **System map**
+artifact index and a "jarvis-benchrun runs" section scanned from the
+4090 benchmark runner's `result.json` files), and the **System map**
 (`/map`), drawn from `specs/` (with a lane of shared facts from
 `config/facts.yaml` and an edge from each spec that `assumes` one). The agent-jobs panel with live
 human-readable logs is retired (card m9-6f): loopd's `/ui/` and
@@ -813,9 +814,13 @@ client sends), so a token minted before the prefix existed keeps working.
   store, uix-10; `http://prometheus:9090`, the compose service),
   `JARVIS_CONF`, `JOBOPS_TOKENS` (the MCP token file for
   `jobops.TokensPath()`; default `/home/agent/.config/jarvis/mcp-tokens.json`,
-  bind-mounted read-only), and optionally `BENCH_ARTIFACTS_DIR`
+  bind-mounted read-only), optionally `BENCH_ARTIFACTS_DIR`
   (the bench-worker artifact root the live half of `/benchmarks` scans;
-  default `$HOME/.local/share/jarvis/artifacts`, matching `BW_OUT_DIR`);
+  default `$HOME/.local/share/jarvis/artifacts`, matching `BW_OUT_DIR`)
+  and optionally `BENCHRUN_RESULTS_DIR` (the jarvis-benchrun runs root
+  its "jarvis-benchrun runs" section scans; default
+  `$HOME/.local/share/jarvis/benchmarks/runs`, matching the runner's
+  `$DATA/runs`);
   `env_file: agent.env` **and `dashboard.env`**;
   `extra_hosts: host.docker.internal:host-gateway`.
 - **Login: OFF by default — the LAN bypass.** `DASHBOARD_AUTH=on`
@@ -905,9 +910,11 @@ no-JS fallback.
   sidecars, the board outbox `board-outbox/` — pending/dead Plane writes,
   read-only, `GET /api/board-outbox`, `settings.json` — the plan-flow
   defaults, pf-1, plus its `users` override map, mu-8, `users.json` — the
-  users store the /settings per-user section reads, mu-8, and the
+  users store the /settings per-user section reads, mu-8, the
   `artifacts/*/index.json` bench.run index the `/benchmarks` live section
-  lists — bounded scan, top-level dirs only, newest 12),
+  lists — bounded scan, top-level dirs only, newest 12 — and the
+  `benchmarks/runs/*/result.json` finished-run records the page's
+  "jarvis-benchrun runs" section lists — bounded scan, newest 20),
   `~/.local/state/jarvis` (swap-window state, logs), read-only the notes
   tree at `NOTES_DIR` and the deploy tree's `config/` (the model registry
   for settings validation).

@@ -185,13 +185,30 @@ table.dtable { width: 100%; border-collapse: collapse; font-size: .82rem; }
 {{else}}
 <p class="empty">No bench.run results yet. Queue one: <code>jarvis-mq submit bench.run --input model=llama3.2:1b --input location=igpu --reply-to flow.&lt;job&gt; --corr b1</code></p>
 {{end}}
-<script>
-// Instants arrive in UTC; show them in the viewer's timezone.
-document.querySelectorAll('time[data-at]').forEach(function (el) {
-  var d = new Date(el.getAttribute('data-at'));
-  if (!isNaN(d)) el.textContent = d.toLocaleString();
-});
-</script>
+</section>
+
+<section class="section">
+<h2 class="section-title">jarvis-benchrun runs</h2>
+<p class="section-sub">The 4090 benchmark runner&rsquo;s finished runs (jarvis-benchrun, brain out of the way) &middot; newest first, up to 20</p>
+{{if .BenchRuns}}
+<div class="table-wrap">
+<table class="dtable">
+<tr><th>When</th><th>Run</th><th>Recipe</th><th>Status</th><th>Metrics</th><th>Error</th></tr>
+{{range .BenchRuns}}
+<tr>
+<td><time data-at="{{ .Finished.Format "2006-01-02T15:04:05Z07:00" }}">{{ .Finished.Format "2006-01-02 15:04" }} UTC</time></td>
+<td>#{{ .ID }}</td>
+<td><code>{{ .Recipe }}</code></td>
+<td><span class="chip {{if eq .Status "done"}}good{{else if eq .Status "failed"}}crit{{else}}warn{{end}}">{{ .Status }}</span></td>
+<td class="num">{{ .Metrics }}</td>
+<td>{{if .Error}}{{ .Error }}{{else}}—{{end}}</td>
+</tr>
+{{end}}
+</table>
+</div>
+{{else}}
+<p class="empty">No jarvis-benchrun runs yet. Queue one: <code>jarvis-benchrun submit &lt;recipe&gt;</code></p>
+{{end}}
 </section>
 
 <section class="section">
@@ -255,6 +272,16 @@ document.querySelectorAll('time[data-at]').forEach(function (el) {
 <h3 class="h3">Sweep points</h3>
 {{range .Glm.Points}}{{template "moe-point" .}}{{end}}
 </section>
+
+<script>
+// Instants arrive in UTC; show them in the viewer's timezone. At the end of
+// the body so every section's <time data-at> (bench.run and benchrun runs)
+// is parsed before the sweep runs.
+document.querySelectorAll('time[data-at]').forEach(function (el) {
+  var d = new Date(el.getAttribute('data-at'));
+  if (!isNaN(d)) el.textContent = d.toLocaleString();
+});
+</script>
 
 <footer class="footer">
 <p>Data transcribed from the docs below, as of 2026-11-18.</p>
