@@ -204,6 +204,18 @@ marker and wait for the others to drain.
   empty board, a missing tool, an error or a timeout all yield no section
   and the round proceeds — a slow board never stalls round start, and jobs
   already running when this lands simply never see the section.
+- **Queue band composition** (`scripts/jarvis-stack-status`, the MACHINE
+  SNAPSHOT a round starts with): the Queue line's counts are followed by
+  one line per band of three or more jobs giving its composition — the
+  job-id families behind it (`waiting: review×15, bench×1, chat×1 +1
+  other`). A family is everything before the first `-` of a job id, so
+  `review-7812b2d2` and `review-f16096fb` are both `review`; the three
+  largest families are shown and the rest folded into `+n other`.
+  `--json` reports the same data as `queue.counts` (the flat per-state
+  tally, unchanged) and `queue.bands` (`{state: {family: count}}`, every
+  family, untrimmed). Counts alone did not say whether a band of 18 was
+  review rounds or queued work, so every round re-listed the queue to
+  find out. Tested by `scripts/stack_status_queue_test.sh`.
 
 ## Configuration
 
@@ -370,6 +382,17 @@ nothing until the service restarts (2026-11-06). The same holds for
 `jarvis-jobs`: the runner (J5 per-job worktrees, `internal/agentjob`) is
 built from the tree the installer runs in and installed atomically by
 `install_agent_run.sh`; it needs the Go toolchain on the install host.
+
+`scripts/jarvis-stack-status` has **no installer** — the runner runs
+`/usr/local/bin/jarvis-stack-status` if it exists and falls back to
+`jarvis-stack-status` on PATH (`internal/agentjob.Runner.defaultStackStatus`),
+so a merge does not reach the rounds by itself:
+
+    sudo install -m 755 scripts/jarvis-stack-status /usr/local/bin/
+
+As of 2026-12-21 the installed copy was 46 lines behind main (no voice
+line, no `task-runner` in SERVICES) — check it after any change to the
+script, and say so in the PR when it is left stale.
 Brief changes: re-write `~/.config/jarvis/stage3-*.txt` from
 `bootstrap.sh`. To run rounds without trees (kill switch), export
 `JARVIS_NO_TREES=1` in a `systemd/agent-run.service.d/` drop-in and
