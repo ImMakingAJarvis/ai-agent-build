@@ -109,7 +109,8 @@ path — prefer `docker compose` for the running stack.
 - `jarvis-photo` — the photo executor: `make --job <id>` (photo jobs run as code, no model round)
 - `jarvis-helper` — you: `jarvis-helper "question"` asks this model with this brief as context
 - `agent-local` — run Claude Code on the local brain
-- `agent-reboot`, `agent-run-restart`, `enqueue`, `jarvis-reply`, `jarvis-art`
+- `agent-reboot`, `agent-run-restart`, `jarvis-reply`, `jarvis-art`
+  (test job publishing: `go run ./testtools/enqueue`, not on PATH)
 
 ## Key paths
 

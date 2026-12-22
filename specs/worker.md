@@ -6,7 +6,7 @@ group: plumbing
 kind: container
 status: active
 compose: [worker]
-binaries: [cmd/worker, cmd/enqueue, scripts/jarvis-worker.service]
+binaries: [cmd/worker, scripts/jarvis-worker.service]
 ports: ["9101 metrics (compose network)"]
 docs: [docs/agent-jobs.md, docs/work-board/PLAN.md]
 assumes: [planner.default, executor.local, brain.model]
@@ -67,8 +67,10 @@ executor, a tagged one the cloud executor, whatever the model wrote (an
 override is logged). Env: `PLAN_DEFAULT_EXECUTOR` (`qwen4-35b-a3b`),
 `PLAN_CLOUD_EXECUTOR` (`claude-sonnet-5-5`), `PLAN_CLOUD_TAGS`
 (`needs-local-model,benchmark,timing,self-test`).
-`enqueue` is the test-publish CLI. Not the same queue as the agentjob
-store that agent-run pulls from (docs/system-frame.md §4.2).
+`testtools/enqueue` (`go run ./testtools/enqueue`) is the test-publish CLI
+— a verification tool, not a deployed command (testtools/README.md). Not
+the same queue as the agentjob store that agent-run pulls from
+(docs/system-frame.md §4.2).
 
 ## Role among the workers
 
@@ -151,7 +153,7 @@ Three worker families share this stack; do not mix them up:
 ## Verify live
 
     docker logs --tail 20 jarvis-worker
-    enqueue --type=fix --id=check-$(date +%s) --prompt="Say ok"   # then watch the log
+    go run ./testtools/enqueue --type=fix --id=check-$(date +%s) --prompt="Say ok"   # then watch the log
     # the plan_epic path (planner dispatch, resident check, stub delivery):
     /tmp/plan-verify -job cmd/plan-verify/testdata/sample-job.json   # specs/plan-verify.md
     # consumer survival across a broker restart:
