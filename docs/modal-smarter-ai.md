@@ -31,7 +31,7 @@ A job's `driver:` field picks the model (`internal/agentjob/run.go`,
 `store.go:397`). Local/igpu rounds run the `claude` binary with
 `ANTHROPIC_BASE_URL` pointed at the llama.cpp engine's Anthropic-compatible
 endpoint (`scripts/agent-local`); sonnet/opus run the same harness on the
-Anthropic API. The 4090 holds the 27B at ~18–19 GB of 24.5 GB — there is no
+Anthropic API. The 4090 holds the brain at ~23 GB of 24.0 GB — there is no
 room for anything bigger locally, which is the gap this addresses.
 
 ## 2. What Modal is (verified 2026-11-21)

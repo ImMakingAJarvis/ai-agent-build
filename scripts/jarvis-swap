@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # jarvis-swap — swap the Jarvis brain out of the 4090 for GPU capability
 # work and back again. Runbook: docs/brain-swap.md. The brain holds
-# ~17.6 GB of the 4090's 24.5 GB; needs_brain_out capability workers (the
-# art/bench services) wait for 12 GB free before running, so such work
-# cannot run while the brain is loaded.
+# nearly all of the 4090's VRAM — the exact footprint drifts with the
+# model and config, so read the live numbers from `jarvis-stack-status`
+# (or docs/engine-choice.md) instead of trusting any figure quoted here;
+# needs_brain_out capability workers (the art/bench services) wait for
+# 12 GB free before running, so such work cannot run while the brain is
+# loaded.
 #
 # Since EVB-27 the window is driven by resourced — the VRAM/RAM ledger's
 # window controller (plan §3.6, rules 3–4): it opens the window when
