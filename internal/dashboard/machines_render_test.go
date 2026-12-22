@@ -80,14 +80,21 @@ func TestMachinesTemplateRender(t *testing.T) {
 
 	// The link is emitted as an anchor only for an http(s) scheme: the chat
 	// slot's http link is an anchor, the job slot's file:// link is not.
+	// Counted in the server-rendered part only — the poll script at the foot
+	// of the page carries the same anchor markup as a JS string literal, not
+	// as a rendered element.
 	if !strings.Contains(out, `<a class="cube-link" href="http://111.1.2.27:8642/"`) {
 		t.Error("the http lease link was not rendered as an anchor")
 	}
 	if strings.Contains(out, "file:///var/lib/jarvis/job-abc") {
 		t.Error("a non-http(s) link leaked into the page")
 	}
-	if n := strings.Count(out, `<a class="cube-link"`); n != 1 {
-		t.Errorf("expected exactly one cube anchor, got %d", n)
+	rendered := out
+	if i := strings.Index(out, "<script>"); i >= 0 {
+		rendered = out[:i]
+	}
+	if n := strings.Count(rendered, `<a class="cube-link"`); n != 1 {
+		t.Errorf("expected exactly one cube anchor in the rendered page, got %d", n)
 	}
 
 	// The thin token bar only appears where the engine answered n_ctx: slots
@@ -98,9 +105,11 @@ func TestMachinesTemplateRender(t *testing.T) {
 	if !strings.Contains(out, `style="width: calc(12000 / 262144 * 100%);"`) {
 		t.Error("the token fill is not a CSS calc of tokens over n_ctx")
 	}
-	if i := strings.Index(out, `cube-slot pos-3`); i < 0 {
+	// (Searched in `rendered`, not the whole page: the poll script below
+	// carries "cube-bar" as a JS string literal, not as a rendered element.)
+	if i := strings.Index(rendered, `cube-slot pos-3`); i < 0 {
 		t.Error("the fourth slot's cube position is missing")
-	} else if strings.Contains(out[i:], "cube-bar") {
+	} else if strings.Contains(rendered[i:], "cube-bar") {
 		t.Error("a slot with Ctx 0 still rendered a token bar")
 	}
 	// No cube colour is ever set inline.
@@ -113,5 +122,107 @@ func TestMachinesTemplateRender(t *testing.T) {
 	}
 	if !strings.Contains(out, `<span class="seg-label">brain 22.6 GB</span>`) {
 		t.Error("the wide segment is not labelled with its name and GB")
+	}
+}
+
+// renderMachines renders the machines page for a fixture and returns the
+// output, failing the test on a parse or execute error.
+func renderMachines(t *testing.T, m Machines) string {
+	t.Helper()
+	tmpl, err := parseTemplates(t)
+	if err != nil {
+		t.Fatalf("parse templates: %v", err)
+	}
+	var buf strings.Builder
+	if err := tmpl.ExecuteTemplate(&buf, "machines.html", m); err != nil {
+		t.Fatalf("execute machines.html: %v", err)
+	}
+	return buf.String()
+}
+
+// TestMachinesTemplateTables renders a page whose leases carry one safe
+// (https) link and one unsafe (javascript:) link, plus two waiting rows, and
+// checks the leases table's column order, the link gating (the unsafe link is
+// drawn as text, never as an href), and the waiting list's reason + behind.
+func TestMachinesTemplateTables(t *testing.T) {
+	m := machinesFixture()
+	m.Leases = []Lease{
+		// Sorted by node (where) then slot: cpu/igpu before gpu, slot 0 first.
+		{Holder: "voice", Kind: "voice", Where: "igpu", Slot: "0", Mem: "2.7 GB", Since: "2026-12-20T10:00:00Z", Link: "https://111.1.2.27:8100/"},
+		{Holder: "evil", Kind: "job", Where: "gpu", Slot: "1", Mem: "22.6 GB", Link: "javascript:alert(1)"},
+	}
+	m.Waiting = []Wait{
+		{ID: "chat-1", Reason: "brain slot (any node)", Behind: "pf-4, Hermes", Position: 1},
+		{ID: "img-1", Reason: "gpu 12 GB", Position: 2},
+	}
+	out := renderMachines(t, m)
+	// Structural assertions run against the server-rendered part only: the
+	// poll script at the foot of the page carries the same markup as JS
+	// string literals, which must not count as rendered elements.
+	rendered := out
+	if s := strings.Index(out, "<script>"); s >= 0 {
+		rendered = out[:s]
+	}
+
+	// The leases table exists with the plan's column order.
+	i := strings.Index(rendered, `<table class="leases">`)
+	if i < 0 {
+		t.Fatal("the leases table is missing")
+	}
+	// Isolate the header row and check the <th> order verbatim.
+	rest := rendered[i:]
+	thead := rest[:strings.Index(rest, "</thead>")]
+	wantCols := []string{"holder", "kind", "where", "slot", "mem", "since", "link"}
+	prev := -1
+	for _, c := range wantCols {
+		k := strings.Index(thead, "<th>"+c+"</th>")
+		if k < 0 {
+			t.Errorf("leases table is missing the %q column", c)
+			continue
+		}
+		if k < prev {
+			t.Errorf("leases column %q is out of order", c)
+		}
+		prev = k
+	}
+
+	// The https link is an anchor; the javascript: link is plain text and
+	// never becomes an href.
+	if !strings.Contains(rendered, `<a href="https://111.1.2.27:8100/">https://111.1.2.27:8100/</a>`) {
+		t.Error("the https lease link was not rendered as an anchor")
+	}
+	if strings.Contains(rendered, `href="javascript:`) {
+		t.Error("a javascript: lease link became an href")
+	}
+	if !strings.Contains(rendered, ">javascript:alert(1)<") {
+		t.Error("the unsafe lease link was not rendered as plain text")
+	}
+
+	// The waiting list prints each reason, and "behind <holders>" only when
+	// the wait names them.
+	if !strings.Contains(rendered, `<span class="wait-reason">brain slot (any node)</span>`) {
+		t.Error("the waiting list is missing the first reason")
+	}
+	if !strings.Contains(rendered, `behind pf-4, Hermes`) {
+		t.Error("the slot wait does not name the holders it is behind")
+	}
+	if !strings.Contains(rendered, `<span class="wait-reason">gpu 12 GB</span>`) {
+		t.Error("the waiting list is missing the second reason")
+	}
+	// The second wait has no Behind, so it must not print an empty "behind".
+	if n := strings.Count(rendered, `<span class="wait-behind">`); n != 1 {
+		t.Errorf("expected exactly one 'behind' span, got %d", n)
+	}
+}
+
+// TestMachinesTemplatePolling asserts the page carries the 3 s fetch-redraw:
+// a setInterval of 3000 ms and a fetch of /api/machines.
+func TestMachinesTemplatePolling(t *testing.T) {
+	out := renderMachines(t, machinesFixture())
+	if !strings.Contains(out, "setInterval(poll, 3000)") {
+		t.Error("the page does not poll on a 3000 ms interval")
+	}
+	if !strings.Contains(out, "fetch('/api/machines')") {
+		t.Error("the page does not fetch /api/machines")
 	}
 }
