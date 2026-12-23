@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Planning · Jarvis dashboard</title>
+<style>
+:root { --bg:#0b0a10; --surface:#16131f; --text:#f1eff7; --text2:#c6c0d6; --muted:#958dab; --line:#2a2439; --line2:#40365a; --violet:#a78bfa; --accent:#7c3aed; --accent2:#c026d3; --good:#35c235; --warn:#fab219; --crit:#f06a6a; }
+* { box-sizing:border-box; margin:0; padding:0; }
+html { background:radial-gradient(1000px 480px at 20% 0, rgba(124,58,237,.3), transparent 70%) no-repeat, var(--bg); }
+body { font-family:system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--text); line-height:1.5; }
+main { max-width:960px; margin:0 auto; padding:24px 20px 48px; }
+h1 { font-size:2rem; line-height:1.25; width:fit-content; background:linear-gradient(90deg,#c4b5fd,#f0abfc); -webkit-background-clip:text; background-clip:text; color:transparent; }
+h2 { font-size:1.05rem; margin:30px 0 8px; padding-bottom:8px; border-bottom:1px solid var(--line2); }
+.sub,.meta { color:var(--muted); font-size:.83rem; }
+.card { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-top:12px; }
+.status { border-left:4px solid var(--line2); }
+.status.good { border-left-color:var(--good); } .status.run { border-left-color:var(--violet); box-shadow:0 0 26px rgba(139,92,246,.25); } .status.crit { border-left-color:var(--crit); }
+.headline { font-size:1.3rem; font-weight:700; }
+.alert { color:var(--crit); font-size:.87rem; margin-top:6px; overflow-wrap:anywhere; }
+.warn { color:var(--warn); font-size:.87rem; margin-top:6px; }
+.run-row { display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-top:14px; }
+.btn { background:linear-gradient(90deg,var(--accent),var(--accent2)); color:#fff; border:0; border-radius:6px; padding:10px 18px; font-size:.87rem; font-weight:650; cursor:pointer; }
+.btn:disabled { background:var(--line2); color:var(--muted); cursor:not-allowed; }
+form { display:flex; gap:16px; flex-wrap:wrap; align-items:flex-end; }
+label { display:flex; flex-direction:column; gap:4px; color:var(--muted); font-size:.75rem; }
+label.check { flex-direction:row; align-items:center; gap:8px; color:var(--text); font-size:.87rem; padding-bottom:8px; }
+input[type=time],input[type=number] { background:var(--bg); color:var(--text); border:1px solid var(--line2); border-radius:6px; padding:8px; font-size:.87rem; color-scheme:dark; }
+input[type=number] { width:90px; }
+input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); }
+input:focus-visible,.btn:focus-visible { outline:2px solid var(--violet); outline-offset:2px; }
+.scroll { overflow-x:auto; }
+table { width:100%; border-collapse:collapse; font-size:.83rem; margin-top:8px; }
+th { text-align:left; color:var(--muted); font-size:.72rem; text-transform:uppercase; letter-spacing:.05em; font-weight:500; padding:6px 10px; border-bottom:1px solid var(--line2); white-space:nowrap; }
+td { padding:8px 10px; border-bottom:1px solid var(--line); color:var(--text2); vertical-align:top; }
+.done { color:var(--good); font-weight:650; } .timeout { color:var(--warn); font-weight:650; } .preempted,.error { color:var(--crit); font-weight:650; }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<main>
+<h1>Planning</h1>
+<p class="sub">Plan jobs run on the big planner only at night, or when you press Run planning now. The brain is off during a window.</p>
+
+<div class="card status" id="status" aria-live="polite">
+  <div class="headline" id="headline">Loading…</div>
+  <div class="meta" id="note"></div>
+  <div class="alert" id="down"></div>
+  <div class="warn" id="mismatch"></div>
+  <div class="run-row">
+    <button type="button" class="btn" id="run" disabled>Run planning now</button>
+    <span class="meta" id="why"></span>
+  </div>
+  <div class="alert" id="run-error" role="alert"></div>
+</div>
+
+<h2>Waiting plans</h2>
+<div id="plans"></div>
+
+<h2>Night schedule</h2>
+<div class="card">
+  <form id="schedule">
+    <label class="check"><input type="checkbox" id="enabled"> Planning on</label>
+    <label>Night starts<input type="time" id="start" required></label>
+    <label>Night ends<input type="time" id="end" required></label>
+    <label>Longest window (hours)<input type="number" id="hours" min="1" max="8" step="1" required></label>
+    <button type="submit" class="btn">Save schedule</button>
+  </form>
+  <div class="meta" id="saved" role="status"></div>
+</div>
+
+<h2>History</h2>
+<div id="history"></div>
+</main>
+<script>
+(function () {
+  var view = {{.}};
+  var dirty = false; // unsaved schedule edits are not overwritten by a poll
+  var $ = function (id) { return document.getElementById(id); };
+  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  // Times arrive as unix seconds or an ISO string; shown in the viewer's zone.
+  function when(v) {
+    if (!v) return '—';
+    var d = new Date(typeof v === 'number' ? v * 1000 : v);
+    if (isNaN(d)) return String(v);
+    return d.toLocaleDateString([], {weekday: 'short', month: 'short', day: 'numeric'}) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function age(v) {
+    var m = Math.floor((Date.now() - new Date(v)) / 60000);
+    if (isNaN(m)) return '—';
+    if (m < 60) return m + ' min';
+    return m < 2880 ? Math.floor(m / 60) + ' h' : Math.floor(m / 1440) + ' days';
+  }
+  function table(box, heads, rows, empty) {
+    box.textContent = '';
+    if (!rows.length) {
+      var p = document.createElement('p');
+      p.className = 'sub';
+      p.textContent = empty;
+      box.appendChild(p);
+      return;
+    }
+    var wrap = document.createElement('div'), t = document.createElement('table'), head = t.insertRow();
+    wrap.className = 'scroll';
+    heads.forEach(function (h) { var th = document.createElement('th'); th.textContent = h; head.appendChild(th); });
+    rows.forEach(function (cells) {
+      var tr = t.insertRow();
+      cells.forEach(function (c) {
+        var td = tr.insertCell();
+        td.textContent = c && c.text !== undefined ? c.text : c;
+        if (c && c.cls) td.className = c.cls;
+      });
+    });
+    wrap.appendChild(t);
+    box.appendChild(wrap);
+  }
+  function headline() {
+    var s = view.service, n = s.pending_plans + s.running_plans;
+    if (!view.schedule.enabled) return ['Off', ''];
+    if (!s.alive) return ['Status unknown', 'crit'];
+    switch (s.phase) {
+      case 'waiting_brain': return ['Waiting for the brain round to finish', 'run'];
+      case 'opening': return ['Stopping the brain', 'run'];
+      case 'starting_engine': return ['Loading the planner model', 'run'];
+      case 'running': return ['Planning now (since ' + when(s.started_at) + ', ' + n + (n === 1 ? ' plan' : ' plans') + ' left)', 'run'];
+      case 'closing': return ['Bringing the brain back', 'run'];
+    }
+    return ['Idle — next night window ' + when(s.next_night_window), 'good'];
+  }
+  function render() {
+    var s = view.service, h = headline();
+    $('headline').textContent = h[0];
+    $('status').className = 'card status ' + h[1];
+    $('note').textContent = s.note || '';
+    $('down').textContent = s.alive ? '' : 'Planning service not responding. Nothing will run until it is back.';
+    var sel = view.schedule.planner_model;
+    $('mismatch').textContent = view.default_planner && view.default_planner !== sel
+      ? 'New plans name ' + view.default_planner + ', so the night planner (' + sel + ') skips them. Change the planner on the Settings page.' : '';
+    $('run').disabled = !!view.blocked || view.requested;
+    $('why').textContent = view.requested ? 'Requested. Waiting for the service to pick it up.' : view.blocked;
+    table($('plans'), ['Plan', 'Age', 'Model', 'State'], view.plans.map(function (p) {
+      var state = p.status === 'running' ? 'running' : (p.model === sel ? 'held until the next window' : 'not for the night planner');
+      return [p.title || p.id, age(p.created), p.model || '—', p.held ? state + ' (' + p.held + ')' : state];
+    }), view.plans_error ? 'Could not read the job store: ' + view.plans_error : 'No plans are waiting.');
+    table($('history'), ['Started', 'Why', 'Minutes', 'Plans', 'Outcome', 'Error'], view.history.map(function (r) {
+      return [when(r.started_at), r.reason, Math.round(r.minutes), r.plans_before + ' → ' + r.plans_after,
+        {text: r.outcome, cls: r.outcome}, r.error || ''];
+    }), 'No planning windows yet.');
+    if (!dirty) {
+      $('enabled').checked = view.schedule.enabled;
+      $('start').value = view.schedule.night_start;
+      $('end').value = view.schedule.night_end;
+      $('hours').value = Math.max(1, Math.round(view.schedule.max_window_minutes / 60));
+    }
+  }
+  function refresh() {
+    return fetch('/api/planning').then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (v) { view = v; render(); }).catch(function () {
+      $('down').textContent = 'The dashboard is not answering. This page is out of date.';
+      $('run').disabled = true;
+    });
+  }
+  function post(url, body) {
+    return fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+        });
+      });
+  }
+  $('run').addEventListener('click', function () {
+    var hours = Math.round(view.schedule.max_window_minutes / 60);
+    if (!confirm('This stops the brain on the 4090 until the plans are done (up to ' + hours + ' hours). Chat is down meanwhile. Run now?')) return;
+    $('run').disabled = true;
+    $('run-error').textContent = '';
+    post('/api/planning/run-now', {}).catch(function (e) { $('run-error').textContent = e.message; }).then(refresh);
+  });
+  $('schedule').addEventListener('input', function () { dirty = true; $('saved').textContent = ''; });
+  $('schedule').addEventListener('submit', function (e) {
+    e.preventDefault();
+    post('/api/planning/schedule', {enabled: $('enabled').checked, night_start: $('start').value, night_end: $('end').value, max_hours: Number($('hours').value)})
+      .then(function () { dirty = false; $('saved').textContent = 'Saved.'; return refresh(); })
+      .catch(function (err) { $('saved').textContent = 'Not saved: ' + err.message; });
+  });
+  render();
+  setInterval(function () { if (!document.hidden) refresh(); }, 10000);
+})();
+</script>
+</body>
+</html>

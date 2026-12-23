@@ -1,0 +1,181 @@
+package dashboard
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
+)
+
+const planIdleState = `{"updated":1,"phase":"idle","pending_plans":2,"running_plans":0,"note":""}`
+
+// planData points PLANWIN_DATA at a temp dir; state "" writes no state.json.
+func planData(t *testing.T, state string) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("PLANWIN_DATA", dir)
+	if state != "" {
+		benchWriteJSON(t, filepath.Join(dir, "state.json"), state)
+	}
+	return dir
+}
+
+func planPost(t *testing.T, s *Server, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return planDo(t, s, http.MethodPost, path, "application/json", body, nil)
+}
+
+func planDo(t *testing.T, s *Server, method, path, contentType, body string, viewer *users.User) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", contentType)
+	if viewer != nil {
+		req = req.WithContext(context.WithValue(req.Context(), ctxUserKey{}, *viewer))
+	}
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, req)
+	return rec
+}
+
+func planRequests(t *testing.T, dir string) []string {
+	t.Helper()
+	m, err := filepath.Glob(filepath.Join(dir, "requests", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestPlanningRunNowWritesOneFile(t *testing.T) {
+	s := newTestServer(t)
+	dir := planData(t, planIdleState)
+	for i := 0; i < 2; i++ {
+		if rec := planPost(t, s, "/api/planning/run-now", "{}"); rec.Code != http.StatusOK {
+			t.Fatalf("click %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	files := planRequests(t, dir)
+	if len(files) != 1 || !strings.HasPrefix(filepath.Base(files[0]), "run-now-") {
+		t.Fatalf("request files = %v", files)
+	}
+	b, _ := os.ReadFile(files[0])
+	if strings.TrimSpace(string(b)) != `{"action":"run-now"}` {
+		t.Errorf("payload = %s", b)
+	}
+}
+
+func TestPlanningRunNowRefused(t *testing.T) {
+	s := newTestServer(t)
+	cases := []struct {
+		name, state, schedule string
+		want                  int
+	}{
+		{"no service", "", "", http.StatusConflict},
+		{"nothing waiting", `{"phase":"idle","pending_plans":0}`, "", http.StatusBadRequest},
+		{"window open", `{"phase":"running","pending_plans":2}`, "", http.StatusConflict},
+		{"turned off", planIdleState, `{"enabled":false}`, http.StatusConflict},
+	}
+	for _, c := range cases {
+		dir := planData(t, c.state)
+		if c.schedule != "" {
+			benchWriteJSON(t, filepath.Join(dir, "schedule.json"), c.schedule)
+		}
+		if rec := planPost(t, s, "/api/planning/run-now", "{}"); rec.Code != c.want {
+			t.Errorf("%s: %d, want %d (%s)", c.name, rec.Code, c.want, rec.Body)
+		}
+		if f := planRequests(t, dir); len(f) != 0 {
+			t.Errorf("%s: wrote %v", c.name, f)
+		}
+	}
+}
+
+// A form post is what another website could send without a preflight; a
+// member may not take the brain down either.
+func TestPlanningPostsGuarded(t *testing.T) {
+	s := newTestServer(t)
+	dir := planData(t, planIdleState)
+	for _, path := range []string{"/api/planning/run-now", "/api/planning/schedule"} {
+		if rec := planDo(t, s, http.MethodPost, path, "application/x-www-form-urlencoded", "a=1", nil); rec.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("%s form post: %d", path, rec.Code)
+		}
+		member := users.User{ID: "sam", Role: "member"}
+		if rec := planDo(t, s, http.MethodPost, path, "application/json", "{}", &member); rec.Code != http.StatusForbidden {
+			t.Errorf("%s member: %d", path, rec.Code)
+		}
+	}
+	if f := planRequests(t, dir); len(f) != 0 {
+		t.Errorf("wrote %v", f)
+	}
+}
+
+func TestPlanningServiceStaleness(t *testing.T) {
+	old := time.Now().Add(-5 * time.Minute)
+	for phase, alive := range map[string]bool{"idle": false, "running": false, "starting_engine": true} {
+		dir := planData(t, `{"phase":"`+phase+`"}`)
+		if err := os.Chtimes(filepath.Join(dir, "state.json"), old, old); err != nil {
+			t.Fatal(err)
+		}
+		if got := loadPlanService(dir).Alive; got != alive {
+			t.Errorf("%s five minutes old: alive = %v, want %v", phase, got, alive)
+		}
+	}
+}
+
+func TestPlanningSchedule(t *testing.T) {
+	s := newTestServer(t)
+	dir := planData(t, "")
+	path := filepath.Join(dir, "schedule.json")
+	for name, body := range map[string]string{
+		"25:00":      `{"enabled":true,"night_start":"25:00","night_end":"26:00","max_hours":4}`,
+		"start>=end": `{"enabled":true,"night_start":"06:00","night_end":"06:00","max_hours":4}`,
+		"zero hours": `{"enabled":true,"night_start":"01:00","night_end":"06:00","max_hours":0}`,
+		"nine hours": `{"enabled":true,"night_start":"01:00","night_end":"06:00","max_hours":9}`,
+		"no enabled": `{"night_start":"01:00","night_end":"06:00","max_hours":4}`,
+	} {
+		if rec := planPost(t, s, "/api/planning/schedule", body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", name, rec.Code)
+		}
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("a rejected schedule was written")
+	}
+	benchWriteJSON(t, path, `{"planner_model":"other"}`)
+	rec := planPost(t, s, "/api/planning/schedule", `{"enabled":false,"night_start":"02:30","night_end":"05:00","max_hours":2}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	b, _ := os.ReadFile(path)
+	want := `{"enabled":false,"max_window_minutes":120,"night_end":"05:00","night_start":"02:30","planner_model":"other"}`
+	if strings.TrimSpace(string(b)) != want {
+		t.Errorf("schedule.json = %s", b)
+	}
+}
+
+func TestPlanningPage(t *testing.T) {
+	s := newTestServer(t)
+	for _, state := range []string{"", planIdleState} {
+		dir := planData(t, state)
+		benchWriteJSON(t, filepath.Join(dir, "history.jsonl"),
+			"{\"outcome\":\"done\",\"reason\":\"night\"}\nnot json\n{\"outcome\":\"error\",\"error\":\"</script>\"}\n")
+		rec := planDo(t, s, http.MethodGet, "/planning", "", "", nil)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Run planning now") {
+			t.Fatalf("page: %d", rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), `"</script>"`) {
+			t.Error("history text is not escaped inside the script")
+		}
+		h := loadPlanHistory(dir)
+		if len(h) != 2 || h[0].Outcome != "error" {
+			t.Errorf("history = %+v, want 2 newest first", h)
+		}
+		if rec := planDo(t, s, http.MethodGet, "/api/planning", "", "", nil); rec.Code != http.StatusOK {
+			t.Errorf("api: %d %s", rec.Code, rec.Body)
+		}
+	}
+}
