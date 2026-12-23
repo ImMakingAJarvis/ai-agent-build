@@ -45,7 +45,7 @@ type Agent struct {
 const (
 	maxTurns       = 160
 	maxLateReads   = 12 // reads in a row once the design is saved
-	maxTurnTokens  = 8_000
+	maxTurnTokens  = 14_000
 	maxIdleReplies = 4 // replies in a row without a tool call
 	minDesignChars = 800
 )
@@ -105,6 +105,14 @@ func (a *Agent) Run(ctx context.Context, b Brief) (*Plan, error) {
 		used = r.Tokens
 		msg := r.Message
 		msg.Role = "assistant"
+		// A call cut off at the token limit is not JSON, and the engine answers
+		// 500 to a conversation that contains one.
+		cut := map[int]bool{}
+		for i, c := range msg.ToolCalls {
+			if !json.Valid([]byte(c.Function.Arguments)) {
+				cut[i], msg.ToolCalls[i].Function.Arguments = true, "{}"
+			}
+		}
 		msgs = append(msgs, msg)
 		if len(msg.ToolCalls) == 0 {
 			if idle++; idle >= maxIdleReplies {
@@ -119,7 +127,7 @@ func (a *Agent) Run(ctx context.Context, b Brief) (*Plan, error) {
 		}
 		idle = 0
 		done := false
-		for _, c := range msg.ToolCalls {
+		for i, c := range msg.ToolCalls {
 			out := ""
 			switch reads := isReadTool(c.Function.Name); {
 			case !reads:
@@ -127,7 +135,9 @@ func (a *Agent) Run(ctx context.Context, b Brief) (*Plan, error) {
 			case p.Design != "":
 				late++
 			}
-			if late > maxLateReads {
+			if cut[i] {
+				out = "error: the call was cut off or was not valid JSON, so nothing was saved. Send it again, shorter; split a card that does not fit."
+			} else if late > maxLateReads {
 				out = "error: enough reading for now. File the next card from what you know; you can read again after it. " + a.missing(p)
 			} else if c.Function.Name == "finish" {
 				if out = a.missing(p); out == "" {

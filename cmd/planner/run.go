@@ -23,6 +23,10 @@ import (
 // failed; otherwise a plan that never ends would take the brain every night.
 const maxTimeouts = 2
 
+// maxErrors is how often a plan may hit an error before it is failed. Each try
+// goes on from the saved draft.
+const maxErrors = 3
+
 // brainMockupLimit bounds the brain's side of a mock-up comparison.
 const brainMockupLimit = 20 * time.Minute
 
@@ -107,10 +111,17 @@ func (b *box) plan(ctx context.Context, j agentjob.Job, model string) {
 		// Interrupted, not broken: it stays parked for the next window.
 		b.history.Parked(rec, errors.New("the planning window closed"), 1)
 		log.Printf("planner: %s: interrupted (%s)", j.ID, b.outcome())
-		if b.outcome() != "timeout" || b.timedOut(j.ID) < maxTimeouts {
+		if b.outcome() != "timeout" || b.count("timeouts.json", j.ID) < maxTimeouts {
 			return
 		}
 		err = fmt.Errorf("the plan did not fit in %d whole windows; split the request", maxTimeouts)
+	}
+	if err != nil && ctx.Err() == nil {
+		if n := b.count("errors.json", j.ID); n < maxErrors {
+			b.history.Parked(rec, err, n)
+			log.Printf("planner: %s: error %d of %d, trying again: %v", j.ID, n, maxErrors, err)
+			return
+		}
 	}
 	st := agentjob.State{Status: agentjob.Done, Model: model, FinishedAt: time.Now().UTC().Format(time.RFC3339),
 		StartedAt: rec.StartedAt}
@@ -129,12 +140,13 @@ func (b *box) plan(ctx context.Context, j agentjob.Job, model string) {
 	}
 }
 
-// timedOut counts the windows a plan has used up whole.
-func (b *box) timedOut(id string) int {
+// count adds one to a plan's tally in a file and returns it: the windows it
+// has used up whole, or the errors it has hit.
+func (b *box) count(file, id string) int {
 	n := map[string]int{}
-	readJSON(b.data("timeouts.json"), &n)
+	readJSON(b.data(file), &n)
 	n[id]++
-	if err := writeJSON(b.data("timeouts.json"), n); err != nil {
+	if err := writeJSON(b.data(file), n); err != nil {
 		log.Printf("planner: %v", err)
 	}
 	return n[id]
