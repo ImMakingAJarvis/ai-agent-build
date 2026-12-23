@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planner"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 )
@@ -33,7 +34,6 @@ const (
 	planStaleAfter     = 90 * time.Second
 	planBusyStaleAfter = 45 * time.Minute
 	planHistoryMax     = 20
-	planDefaultModel   = "deepseek-v4.1-flash-1214-q2"
 )
 
 var planClockRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
@@ -101,7 +101,8 @@ func planningDir() string {
 
 // loadPlanSchedule mirrors the service: a missing or bad file is the defaults.
 func loadPlanSchedule(dir string) planSchedule {
-	def := planSchedule{true, "01:00", "06:00", 240, planDefaultModel}
+	d := planner.DefaultSettings()
+	def := planSchedule{d.Enabled, d.NightStart, d.NightEnd, d.MaxWindowMinutes, d.PlannerModel}
 	b, err := os.ReadFile(filepath.Join(dir, "schedule.json"))
 	if err != nil {
 		return def
