@@ -74,9 +74,13 @@ func (a *Agent) Run(ctx context.Context, b Brief) (*Plan, error) {
 	msgs := []Message{{Role: "system", Content: a.Rules}, {Role: "user", Content: a.opening(b)}}
 	tools := append(ReadTools(), writeTools()...)
 	p := &Plan{}
-	idle, used := 0, 0
+	idle, used, compacted := 0, 0, false
 	for p.Turns = 1; p.Turns <= maxTurns; p.Turns++ {
 		// Leave room for one full turn, or the engine cuts the answer off.
+		if p.Design != "" && !compacted && a.ContextTokens > 0 && used > a.ContextTokens*2/5 {
+			compacted, used = true, 0 // the next reply says what is left
+			msgs = compact(msgs)
+		}
 		if a.ContextTokens > 0 && used+maxTurnTokens/2 > a.ContextTokens {
 			return nil, fmt.Errorf("the plan outgrew the planner's context (%d of %d tokens); split the request", used, a.ContextTokens)
 		}
@@ -119,6 +123,23 @@ func (a *Agent) Run(ctx context.Context, b Brief) (*Plan, error) {
 		}
 	}
 	return nil, fmt.Errorf("the plan was not finished after %d turns", maxTurns)
+}
+
+// compact drops what the design has already taken in: the text of files read
+// before it, and the thinking of every turn so far. The engine has to read the
+// rest again once, which costs minutes; without it a long plan runs out of
+// context while it files its cards.
+func compact(msgs []Message) []Message {
+	out := make([]Message, len(msgs))
+	for i, m := range msgs {
+		m.Reasoning = ""
+		if m.Role == "tool" && len(m.Content) > 600 {
+			first, _, _ := strings.Cut(m.Content, "\n")
+			m.Content = first + "\n(removed to save room; read it again if a card needs exact text)"
+		}
+		out[i] = m
+	}
+	return out
 }
 
 // call runs one tool. Only a lost engine or a cancelled plan is an error;

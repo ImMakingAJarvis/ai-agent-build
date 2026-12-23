@@ -259,3 +259,26 @@ func TestHTTPLLMSendsEffort(t *testing.T) {
 		t.Fatalf("%v %+v %v", err, r, got)
 	}
 }
+
+func TestAgentDropsOldReadsOnceTheDesignIsSaved(t *testing.T) {
+	repo := testRepo(t)
+	long := strings.Repeat("// a long file\n", 200)
+	if err := os.WriteFile(filepath.Join(repo, "long.go"), []byte(long), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	read := call("read_file", map[string]any{"path": "long.go"})
+	read.Reasoning = "thinking about it"
+	m := &script{tokens: 40000, turns: []Message{read,
+		call("write_design", map[string]any{"markdown": goodDesign}), call("add_card", goodCard()), call("finish", map[string]any{})}}
+	a := &Agent{Model: m, Reader: &Reader{Repo: repo}, ContextTokens: 65536}
+	if _, err := a.Run(context.Background(), Brief{Title: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := json.Marshal(m.seen)
+	if strings.Contains(string(all), "a long file") || strings.Contains(string(all), "thinking about it") {
+		t.Fatal("the old read or its thinking is still in the conversation")
+	}
+	if !strings.Contains(string(all), "long.go, lines 1-201") || !strings.Contains(string(all), "Bar returns two") {
+		t.Fatal("what was read, or the design, is gone")
+	}
+}

@@ -136,5 +136,7 @@ End to end: upload a plan on the dashboard, press Run planning now, and watch
   deadline (the window's length + 30 minutes) starts the brain.
 - The engine image is missing: the window is refused with the brain still up,
   and the history says so.
+- Once the design is saved, a conversation past two fifths of the context
+  drops the files it read and its earlier thinking, to leave room for cards.
 - The plan outgrows the context (131072 tokens): it fails and asks to split
   the request. Past two thirds the read tools are refused, so it writes.
