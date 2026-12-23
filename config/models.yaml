@@ -157,7 +157,7 @@ models:
     engine: openai-compatible
     endpoint: http://localhost:11437/v1
     roles: [planner, designer]
-    context_tokens: 65536
+    context_tokens: 131072
     vram_gb: 22
     ram_gb: 100
     thinking: ""
