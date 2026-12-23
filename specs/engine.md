@@ -51,8 +51,10 @@ with MTP. Non-MOE models stay on llama.cpp: the iGPU helper
   container starts. `/v1/models` is the only "what is loaded" probe, and
   it reports the served name `nemochonk-compact`, not the registry id
   `mistral-5-nano`; the registry entry's `served_name` ties the two together.
-- It is also the default **planner** since 2026-12-13 (Nathan; the
-  registry entry carries the `planner` role, `internal/settings.Default`).
+- It was the default **planner** from 2026-12-13 to 2026-12-22; planning now
+  runs on the planner engine (specs/engine-tandem-planner.md) while this one
+  is stopped. The registry entry keeps the `planner` role, so it can be picked
+  again on `/settings`.
   Plan jobs therefore run here **resident**: `internal/planworker`
   (`residentEngine`) checks `/v1/models` for the served name and never
   asks this engine to unload or load anything — a plan job can never
