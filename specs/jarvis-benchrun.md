@@ -122,6 +122,10 @@ idle-polls the queue; it only takes the brain out when a run is queued, and
 - Preflight fails: the run fails, the brain is never stopped.
 - The window will not open (a round stayed in flight 4 h): runs stay
   queued, retried after 10 min.
+- A recipe exits and leaves a server running: the runner ends the command's
+  whole process group before it closes the window. Before that (2026-12-22,
+  run 13) the leftover kept the 4090 and `jarvis-swap in` could not load the
+  brain.
 - A game or voice call takes the card: the run is killed and requeued; the
   new owner's window is left open.
 - The service dies mid-run: on restart it fails that run and runs
