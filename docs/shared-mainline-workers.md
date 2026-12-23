@@ -85,7 +85,7 @@ or mount both; decide per worker at wiring time (task J4/J5).
 | Job | What changes |
 |---|---|
 | J1 | `runtime/worktreestore` + `jarvis-worktree` CLI: ensure/get/release/prune over the store; unit tests; `specs/jarvis-worktree.md` |
-| J2 | deploy: bootstrap stores for `ai-agent-build` (+ `odo`; reel is a module inside ai-agent-build), install `jarvis-repo-refresh.timer`, spec it |
+| J2 | deploy: bootstrap stores for `ai-agent-build` (+ `odo`; `reel` since 2026-12-22, when it moved to its own repo), install `jarvis-repo-refresh.timer`, spec it |
 | J3 | loopd: `workspace.Manager.Repo` → the store (base stays `origin/main`); `install_loopd.sh` stops hand-refreshing the checkout |
 | J4 | task-runner: delete its copied worktree logic, call the shared package (trees leave `<repo>/.worktrees`); review-worker: `-repo` default → store |
 | J5 | agent-run: rounds start in a per-job tree (`get <slug> <job-id>`, kept across resume rounds, `release` on done/failed) — the biggest behaviour change; resume/continue and the notes Stop hook must be re-pointed into the tree; needs its own verification round |

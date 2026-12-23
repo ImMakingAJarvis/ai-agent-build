@@ -51,6 +51,7 @@ add_default() { # slug url
 }
 add_default ai-agent-build https://github.com/ImMakingAJarvis/ai-agent-build.git
 add_default odo https://github.com/ImMakingAJarvis/odo.git
+add_default reel https://github.com/ImMakingAJarvis/Reel.git
 
 echo "==> Bootstrapping/refreshing mirrors (one ensure per slug)"
 while read -r slug _url; do
