@@ -93,7 +93,8 @@ Window rules (`internal/planner/window.go`):
 - A message from the owner, a call, a game, the kill switch or the time limit
   ends the window at once. Every way out stops the plan, closes the window
   and checks the brain.
-- A plan that uses up two whole windows fails.
+- A plan that uses up two whole windows fails. So does one that hits its
+  third error; before that it tries again from its saved draft.
 
 ## Configuration
 
@@ -109,7 +110,7 @@ Window rules (`internal/planner/window.go`):
 
 ## Data
 
-- `controller.json`, `timeouts.json` next to the shared files.
+- `controller.json`, `timeouts.json`, `errors.json` next to the shared files.
 - Per plan: `~/.local/share/jarvis/plans/<job>/design.md`,
   `mockup-<page>.html` and, until it is filed, `draft.json`; `plan.md` and `tasks.json` in the job's directory.
 
@@ -140,5 +141,8 @@ End to end: upload a plan on the dashboard, press Run planning now, and watch
 - Once the design is saved, a conversation past two fifths of the context
   drops the files it read and its earlier thinking, to leave room for cards.
   After that, 12 reads in a row are enough: the next card has to come first.
+- A tool call is cut off at the token limit: it is not sent back to the engine
+  (which answers 500 to one, 2026-12-23); the planner is told to send a
+  shorter one.
 - The plan outgrows the context (131072 tokens): it fails and asks to split
   the request. Past two thirds the read tools are refused, so it writes.

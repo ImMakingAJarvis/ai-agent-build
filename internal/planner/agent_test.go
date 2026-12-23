@@ -334,3 +334,26 @@ func TestAgentStopsEndlessReadingAfterTheDesign(t *testing.T) {
 		t.Fatalf("%d reads were refused, want 1", refused)
 	}
 }
+
+func TestAgentSurvivesACutOffCall(t *testing.T) {
+	broken := call("add_card", goodCard())
+	broken.ToolCalls[0].Function.Arguments = broken.ToolCalls[0].Function.Arguments[:80]
+	m := &script{turns: []Message{broken, call("add_card", goodCard()), call("finish", map[string]any{})}}
+	a := &Agent{Model: m, Reader: &Reader{Repo: testRepo(t)}, Draft: &Plan{Design: goodDesign}}
+	p, err := a.Run(context.Background(), Brief{Title: "x"})
+	if err != nil || len(p.Cards) != 1 {
+		t.Fatalf("%v %+v", err, p)
+	}
+	told := false
+	for _, x := range m.seen {
+		for _, c := range x.ToolCalls {
+			if !json.Valid([]byte(c.Function.Arguments)) {
+				t.Fatal("a broken call was sent back to the engine")
+			}
+		}
+		told = told || strings.Contains(x.Content, "was cut off")
+	}
+	if !told {
+		t.Fatal("the model was not told that its call was cut off")
+	}
+}
