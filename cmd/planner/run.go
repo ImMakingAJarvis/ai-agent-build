@@ -23,7 +23,7 @@ import (
 // failed; otherwise a plan that never ends would take the brain every night.
 const maxTimeouts = 2
 
-// maxErrors is how often a plan may hit an error before it is failed. Each try
+// maxErrors is how many errors without progress fail a plan. Each try
 // goes on from the saved draft.
 const maxErrors = 3
 
@@ -86,6 +86,9 @@ func (b *box) working(n int) {
 // next runs one piece of waiting work; false when there is none. Mock-ups go
 // last: a plan has builders waiting for it.
 func (b *box) next(ctx context.Context) bool {
+	if !b.EngineReady() {
+		return false // it crashed and is loading again; a try now would only count as an error
+	}
 	model := b.schedule().PlannerModel
 	b.working(1)
 	defer b.working(0)
@@ -127,6 +130,7 @@ func (b *box) plan(ctx context.Context, j agentjob.Job, model string) {
 		StartedAt: rec.StartedAt}
 	if err != nil {
 		st.Status, st.Error = agentjob.Failed, err.Error()
+		b.forget("errors.json", j.ID) // a revived plan starts its tally again
 		b.history.Fail(rec, err)
 		b.Notify(fmt.Sprintf("plan failed: %s: %v", j.Title, err))
 	} else {
@@ -152,6 +156,17 @@ func (b *box) count(file, id string) int {
 	return n[id]
 }
 
+func (b *box) forget(file, id string) {
+	n := map[string]int{}
+	if readJSON(b.data(file), &n) != nil || n[id] == 0 {
+		return
+	}
+	delete(n, id)
+	if err := writeJSON(b.data(file), n); err != nil {
+		log.Printf("planner: %v", err)
+	}
+}
+
 func (b *box) makePlan(ctx context.Context, j agentjob.Job, model string) (*planner.Plan, error) {
 	job, err := planworker.Parse(j.Instructions)
 	if err != nil {
@@ -173,6 +188,7 @@ func (b *box) makePlan(ctx context.Context, j agentjob.Job, model string) (*plan
 		if err := writeJSON(draft, p); err != nil {
 			log.Printf("planner: %s: save draft: %v", j.ID, err)
 		}
+		b.forget("errors.json", j.ID) // it is getting on
 	}
 	p, err := a.Run(ctx, planner.Brief{Title: job.Item.Name, Description: job.Item.Description, Comments: job.Comments})
 	if err != nil {

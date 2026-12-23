@@ -81,5 +81,9 @@ brings the brain back. First run, 2026-12-22 (host build, run 13): loaded in
 ## Failure modes
 
 - Started next to the brain: neither fits. Only `jarvis-swap` starts it.
+- tandem.cpp crashes (`CUDA error: an illegal memory access`, kernel `Xid 31`;
+  once in the first five hours, 2026-12-23): the entrypoint starts it again,
+  up to 3 times per window (`MAX_RESTARTS`). The planner waits for it and goes
+  on from its saved draft.
 - The planner dies: resourced closes the window after 2 minutes, and the
   engine exits by itself after 5 in case resourced is down as well.

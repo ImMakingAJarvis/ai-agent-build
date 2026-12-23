@@ -93,8 +93,9 @@ Window rules (`internal/planner/window.go`):
 - A message from the owner, a call, a game, the kill switch or the time limit
   ends the window at once. Every way out stops the plan, closes the window
   and checks the brain.
-- A plan that uses up two whole windows fails. So does one that hits its
-  third error; before that it tries again from its saved draft.
+- A plan that uses up two whole windows fails. So does one that hits
+  three errors without saving anything new; before that it tries again from
+  its saved draft.
 
 ## Configuration
 

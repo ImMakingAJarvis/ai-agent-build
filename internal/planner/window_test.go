@@ -179,7 +179,7 @@ func TestEveryInterruptionRestoresTheBrain(t *testing.T) {
 			c, f := newTest(night)
 			tick(c, f, 2)
 			tc.do(f)
-			tick(c, f, 3)
+			tick(c, f, maxUnhealthy)
 			if len(f.records) != 1 || f.records[0].Outcome != tc.want || f.planning || f.hold {
 				t.Fatalf("records %+v planning %v hold %v", f.records, f.planning, f.hold)
 			}

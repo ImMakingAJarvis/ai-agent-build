@@ -31,7 +31,7 @@ const (
 	engineWait   = 40 * time.Minute // for the model to load
 	abandonRetry = 10 * time.Minute // after chat or another window came first
 	chatQuiet    = 10 * time.Minute // a night window needs this long without chat
-	maxUnhealthy = 3                // engine probes failed in a row = it died
+	maxUnhealthy = 12               // engine probes failed in a row (4 minutes); it restarts itself after a crash
 )
 
 // Phases of a window.
