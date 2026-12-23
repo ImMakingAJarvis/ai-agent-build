@@ -190,7 +190,12 @@ func (s *Server) waitingPlans() ([]waitingPlan, error) {
 			}
 		}
 		var pj planworker.Job
-		_ = json.Unmarshal([]byte(instructions), &pj)
+		// A plan's task jobs have ids planIDRe matches too
+		// (plan-<slug>-<stamp>-<n>); only a planning job's instructions
+		// are a planworker.Job with a trigger.
+		if json.Unmarshal([]byte(instructions), &pj) != nil || pj.Trigger == "" {
+			continue
+		}
 		p := waitingPlan{ID: j.ID, Title: strings.TrimPrefix(j.Title, "Plan: "),
 			Status: j.Status, Model: pj.ModelID, Held: j.HeldReason}
 		if !j.CreatedAt.IsZero() {
