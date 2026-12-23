@@ -258,6 +258,22 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   (it only reads `internal/msgboard`'s Redis keys). While the plugin is
   off (its settings switch, default off) the page is read-only history and
   posting is a 409. Posts poll every 3 s, the channel list every 15 s.
+- **Planning (`/planning`, owner only)** (templates/planning.html,
+  internal/dashboard/planningtab.go): when the night planner runs. Status,
+  **Run planning now** (confirms that chat goes down), the plan jobs not yet
+  finished, the night schedule and the history of windows. The dashboard
+  starts and stops nothing: it shares files with the host service
+  `jarvis-planwin` in `~/.local/share/jarvis/planning` (`PLANWIN_DATA`). It
+  writes `schedule.json` (`enabled`, `night_start`, `night_end`,
+  `max_window_minutes`; other keys such as `planner_model` are kept) and
+  `requests/run-now-<unixnano>.json`; it reads `state.json` and
+  `history.jsonl`. `state.json` older than 90 s means the service is down
+  (45 min while it is opening or closing a window). `GET /api/planning`;
+  `POST /api/planning/run-now` — 409 when the service is down, planning is
+  off or a window is open, 400 when nothing waits, no second file while one
+  is unconsumed; `POST /api/planning/schedule`
+  `{"enabled","night_start","night_end","max_hours":1..8}`. Both POSTs need a
+  JSON content type (415), so another website cannot send them.
 - **Benchmarks (`/benchmarks`) — run, watch, cancel and compare**
   (templates/benchrun.html, internal/dashboard/benchrunstate.go,
   benchrunsubmit.go, benchrunresults.go): the 4090 benchmark runner's
@@ -338,7 +354,7 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
     `~/.local/share/jarvis/modelfetch`).
 - **Shared navigation**: every full page renders the same top nav strip
   (`templates/nav.html`, the `topnav` partial — Queue, Resources, Kanban, Logs,
-  Channels, Benchmarks, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Settings;
+  Channels, Benchmarks, Planning, Map, Metrics, Secrets, Users, Improvements, Notes, Errors, Settings;
   relative hrefs, active
   link marked client-side), so every page is one click from every other
   (improve job dashboard-shell, 2026-12-12). htmx section fragments do

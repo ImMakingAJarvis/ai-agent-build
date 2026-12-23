@@ -719,6 +719,12 @@ func (s *Server) routes() http.Handler {
 	mux.Handle("POST /api/models/cancel", s.requireOwner(s.handleModelCancel))
 	mux.Handle("POST /api/benchruns/submit", s.requireOwner(s.handleBenchrunSubmit))
 	mux.Handle("POST /api/benchruns/cancel", s.requireOwner(s.handleBenchrunCancel))
+	// The Planning tab (planningtab.go): the night planner's schedule, queue
+	// and Run now button. Owner only: it takes the brain down.
+	mux.Handle("GET /planning", s.requireOwner(s.handlePlanningPage))
+	mux.Handle("GET /api/planning", s.requireOwner(s.handlePlanningJSON))
+	mux.Handle("POST /api/planning/run-now", s.requireOwner(s.handlePlanningRunNow))
+	mux.Handle("POST /api/planning/schedule", s.requireOwner(s.handlePlanningSchedule))
 	mux.HandleFunc("GET /stats", s.handleStatsPage)
 	mux.HandleFunc("GET /map", s.handleMapPage)
 	mux.HandleFunc("GET /api/map", s.handleMapAPI)
