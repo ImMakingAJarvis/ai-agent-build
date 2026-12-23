@@ -24,6 +24,9 @@ own benchmark would wait for itself.
 `cascade3` runs on llama.cpp (scripts/bench-cascade-4090.sh); `qwen4` (the brain
 model, scripts/bench-qwen-4090.sh) and the Nano
 recipes run on Strata. Both score the same tasks (scripts/bench-lib.sh).
+`tandem-load` is not a benchmark: it checks that the planner engine (DeepSeek
+V4.1 Flash 1214, Unsloth 2-bit, tandem.cpp) loads and answers, inside the
+runner's safe window. It ignores `CONTEXTS`.
 
 ## Context windows
 
