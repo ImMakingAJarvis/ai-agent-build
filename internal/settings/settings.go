@@ -28,6 +28,7 @@ import (
 // Settings is the plan-flow defaults document.
 type Settings struct {
 	DefaultPlanner  string   `json:"default_planner"`  // registry id, role planner
+	DefaultDesigner string   `json:"default_designer"` // registry id, role designer: draws the web pages in a plan; "" = the planner does
 	DefaultExecutor string   `json:"default_executor"` // registry id, role executor
 	CloudExecutor   string   `json:"cloud_executor"`   // used when policy says not local
 	CloudTags       []string `json:"cloud_tags"`       // e.g. ["benchmark","self-test","timing"]
@@ -350,6 +351,11 @@ func (s Settings) Validate(reg *registry.File) error {
 			return fmt.Errorf("settings: %s must be set", f.field)
 		}
 		if err := CheckRole(reg, f.field, f.id, f.role); err != nil {
+			return err
+		}
+	}
+	if s.DefaultDesigner != "" {
+		if err := CheckRole(reg, "default_designer", s.DefaultDesigner, "designer"); err != nil {
 			return err
 		}
 	}

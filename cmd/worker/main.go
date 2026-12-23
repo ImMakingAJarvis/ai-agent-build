@@ -30,6 +30,7 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/notifier"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/notify"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/photo"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planner"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/registry"
@@ -232,6 +233,19 @@ func run() error {
 	var planMu sync.Mutex
 
 	handlePlan := func(msg queue.Message, job *planworker.Job) error {
+		// A model that is only served in a planning window: the planner
+		// container runs the job from the store (specs/planner.md).
+		if planner.IsNight(planHandler.Models, job.ModelID) {
+			if err := planner.HoldForWindow(jobStore, agentjob.Spec{
+				ID: msg.ID, Title: msg.Title, Instructions: msg.Instructions, Driver: msg.Driver,
+				Class: msg.Class, Priority: msg.Priority, CreatedAt: msg.CreatedAt, Source: msg.Source,
+				ReasoningEffort: msg.ReasoningEffort,
+			}); err != nil {
+				return fmt.Errorf("hold plan job %s for the planning window: %w", msg.ID, err)
+			}
+			log.Printf("worker: plan job %s waits for the planning window (%s)", msg.ID, job.ModelID)
+			return nil
+		}
 		planMu.Lock()
 		defer planMu.Unlock()
 

@@ -75,6 +75,8 @@ type Field struct {
 	Max     int      // int only; 0 means no upper bound
 	Options []string // enum only: the allowed values
 	Role    string   // model only: the registry role the id must carry
+	// Optional lets a model field be empty: the reader has its own fallback.
+	Optional bool
 }
 
 // Plugin is what every package under internal/plugins/<name>/ implements.

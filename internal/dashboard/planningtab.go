@@ -17,7 +17,7 @@ import (
 )
 
 // The Planning tab (/planning): plan jobs run on the night planner only
-// inside a window that the host service jarvis-planwin opens. The dashboard
+// inside a window that the planner container (specs/planner.md) opens. The dashboard
 // never starts or stops anything; it shares files with that service under
 // DATA = ~/.local/share/jarvis/planning:
 //
@@ -211,7 +211,7 @@ func (s *Server) waitingPlans() ([]waitingPlan, error) {
 func runNowBlocked(sched planSchedule, svc planService) (string, int) {
 	switch {
 	case !svc.Alive:
-		return "The planning service is not responding (systemctl status jarvis-planwin).", http.StatusConflict
+		return "The planning service is not responding (docker logs jarvis-planner).", http.StatusConflict
 	case !sched.Enabled:
 		return "Planning is turned off. Turn it on in the schedule below.", http.StatusConflict
 	case svc.Phase != "" && svc.Phase != "idle":

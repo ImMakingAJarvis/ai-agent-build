@@ -913,6 +913,8 @@ is the only truth there.
 ## Benchmark hold
 
 `next` hands out no driver-local job while
+`~/.local/state/jarvis/planning-hold` (`JARVIS_PLANNING_HOLD_FILE`, the
+planner) or
 `~/.local/state/jarvis/bench-hold` (`JARVIS_BENCH_HOLD_FILE`) is under 2
 minutes old (specs/jarvis-benchrun.md).
 

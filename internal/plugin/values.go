@@ -182,6 +182,9 @@ func validateValue(f Field, raw any, reg *registry.File) error {
 		if !ok {
 			return fmt.Errorf("setting %q is %T, not a string", f.Key, raw)
 		}
+		if s == "" && f.Optional {
+			return nil
+		}
 		if err := settings.CheckRole(reg, f.Key, s, f.Role); err != nil {
 			return err
 		}

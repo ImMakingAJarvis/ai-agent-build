@@ -262,8 +262,8 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   internal/dashboard/planningtab.go): when the night planner runs. Status,
   **Run planning now** (confirms that chat goes down), the plan jobs not yet
   finished, the night schedule and the history of windows. The dashboard
-  starts and stops nothing: it shares files with the host service
-  `jarvis-planwin` in `~/.local/share/jarvis/planning` (`PLANWIN_DATA`). It
+  starts and stops nothing: it shares files with the planner container
+  (specs/planner.md) in `~/.local/share/jarvis/planning` (`PLANWIN_DATA`). It
   writes `schedule.json` (`enabled`, `night_start`, `night_end`,
   `max_window_minutes`; other keys such as `planner_model` are kept) and
   `requests/run-now-<unixnano>.json`; it reads `state.json` and
@@ -274,6 +274,14 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   is unconsumed; `POST /api/planning/schedule`
   `{"enabled","night_start","night_end","max_hours":1..8}`. Both POSTs need a
   JSON content type (415), so another website cannot send them.
+- **Mock-up comparison (on `/benchmarks`, owner only)** (templates/mockups.html,
+  internal/dashboard/mockups.go, internal/mockups): one brief, one page each
+  from the night planner and the brain, side by side in sandboxed frames.
+  `GET /api/mockups` gives the names and the times only after the pick (or
+  when a side failed), `POST /api/mockups` `{"brief"}`, `POST
+  /api/mockups/{id}/pick` `{"side":"a"|"b"|"tie"}` (409 before both pages
+  exist, or a second time), `GET /mockups/{id}/{a|b}` the page, under a CSP
+  with no scripts and no network. The planner container draws the pages.
 - **Benchmarks (`/benchmarks`) — run, watch, cancel and compare**
   (templates/benchrun.html, internal/dashboard/benchrunstate.go,
   benchrunsubmit.go, benchrunresults.go): the 4090 benchmark runner's
@@ -676,7 +684,8 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   stored value (it decodes onto the stored settings), so a partial form
   never resets the fields it does not send). The plan upload (pf-5) reads
   these defaults: `default_planner` (empty → the settings default) is the
-  plan job's planworker `model_id`, and `planner_effort` is both its
+  plan job's planworker `model_id`; `default_designer` (role `designer`, empty
+  = the planner) draws a plan's web pages, and `planner_effort` is both its
   planworker effort and the job's `ReasoningEffort` (pf-3). The executor
   policy (pf-4) reads them too; the job store is the truth, Plane is
   never consulted. The error queue keys

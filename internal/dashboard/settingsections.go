@@ -82,6 +82,7 @@ func (s *Server) handleSettingsSectionsGet(w http.ResponseWriter, r *http.Reques
 	// Build the options for model dropdowns.
 	options := make(map[string][]map[string]string)
 	options["planner"] = modelOptionsToMaps(roleOptions(reg, "planner", st.DefaultPlanner))
+	options["designer"] = modelOptionsToMaps(roleOptions(reg, "designer", st.DefaultDesigner))
 	options["executor"] = modelOptionsToMaps(roleOptions(reg, "executor", st.DefaultExecutor))
 	options["cloud"] = modelOptionsToMaps(cloudExecutorOptions(reg, st.CloudExecutor))
 	options["fixer"] = modelOptionsToMaps(fixerOptions(reg, st.ErrorFixer))

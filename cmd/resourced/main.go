@@ -910,6 +910,8 @@ func main() {
 	mux.HandleFunc("POST /window/voice", svc.handleWindowVoicePost)
 	mux.HandleFunc("POST /window/voice/extend", svc.handleWindowVoiceExtend)
 	mux.HandleFunc("DELETE /window/voice", svc.handleWindowVoiceDelete)
+	mux.HandleFunc("POST /window/planning", svc.handleWindowPlanningPost)
+	mux.HandleFunc("DELETE /window/planning", svc.handleWindowPlanningDelete)
 	mux.HandleFunc("POST /device-report", svc.handleDeviceReport)
 	mux.HandleFunc("POST /measure", svc.handleMeasurePost)
 	mux.HandleFunc("GET /measured", svc.handleMeasuredGet)

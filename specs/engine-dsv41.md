@@ -20,6 +20,9 @@ depends_on:
 
 ## Purpose
 
+**Replaced on 2026-12-22** by specs/engine-tandem-planner.md; its weights are
+deleted. Kept until `scripts/dsv41-planner` is removed.
+
 The local **planner** candidate Nathan picked on 2026-12-21
 (job `xolotl-dsv41-serve-1`): **DeepSeek-V4.1-Flash-1017**, IST-DASLab's
 `GSQ-RCO` **IQ2_XXS / 2.00 bpw** set, served by **Xolotl** — the Indras-Mirror

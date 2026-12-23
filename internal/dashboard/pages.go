@@ -176,6 +176,7 @@ func agentLess(a, b agentjob.Job) bool {
 // per request; Current is the saved document the form preselects.
 type settingsPageData struct {
 	Planners    []modelOption     // enabled registry models, planner role
+	Designers   []modelOption     // enabled registry models, designer role
 	Executors   []modelOption     // enabled registry models, executor role
 	Clouds      []modelOption     // enabled cloud models, executor role
 	Fixers      []modelOption     // error fixers (eq-2): executor models + cloud models
@@ -259,6 +260,7 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		st = canonicalModels(reg, st)
 		data.Planners = roleOptions(reg, "planner", st.DefaultPlanner)
+		data.Designers = roleOptions(reg, "designer", st.DefaultDesigner)
 		data.Executors = roleOptions(reg, "executor", st.DefaultExecutor)
 		data.Clouds = cloudExecutorOptions(reg, st.CloudExecutor)
 		data.Fixers = fixerOptions(reg, st.ErrorFixer)
@@ -442,6 +444,7 @@ func fixerOptions(reg *registry.File, current string) []modelOption {
 // the next save stores it.
 func canonicalModels(reg *registry.File, st settings.Settings) settings.Settings {
 	st.DefaultPlanner = reg.Canonical(st.DefaultPlanner)
+	st.DefaultDesigner = reg.Canonical(st.DefaultDesigner)
 	st.DefaultExecutor = reg.Canonical(st.DefaultExecutor)
 	st.CloudExecutor = reg.Canonical(st.CloudExecutor)
 	st.ErrorFixer = reg.Canonical(st.ErrorFixer)

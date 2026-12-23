@@ -125,8 +125,8 @@ func TestSettingsSectionsGet(t *testing.T) {
 	}
 
 	// Check that it has the expected fields.
-	if len(planFlow.Fields) != 5 {
-		t.Errorf("expected 5 fields in plan-flow, got %d", len(planFlow.Fields))
+	if len(planFlow.Fields) != 6 {
+		t.Errorf("expected 6 fields in plan-flow, got %d", len(planFlow.Fields))
 	}
 
 	// Check that it has values.

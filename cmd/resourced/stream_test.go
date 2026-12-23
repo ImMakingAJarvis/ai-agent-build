@@ -736,6 +736,10 @@ type fakeFlipSwap struct {
 	calls int
 }
 
+func (f *fakeFlipSwap) OpenPlanning(ctx context.Context, reason string, maintain time.Duration) error {
+	return errors.New("not used")
+}
+
 func (f *fakeFlipSwap) OpenGame(ctx context.Context, reason string) error {
 	f.calls++
 	if f.calls > f.n {
