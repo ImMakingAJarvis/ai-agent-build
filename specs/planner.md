@@ -139,5 +139,6 @@ End to end: upload a plan on the dashboard, press Run planning now, and watch
   and the history says so.
 - Once the design is saved, a conversation past two fifths of the context
   drops the files it read and its earlier thinking, to leave room for cards.
+  After that, 12 reads in a row are enough: the next card has to come first.
 - The plan outgrows the context (131072 tokens): it fails and asks to split
   the request. Past two thirds the read tools are refused, so it writes.

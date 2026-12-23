@@ -43,7 +43,8 @@ type Agent struct {
 }
 
 const (
-	maxTurns       = 90
+	maxTurns       = 160
+	maxLateReads   = 12 // reads in a row once the design is saved
 	maxTurnTokens  = 8_000
 	maxIdleReplies = 4 // replies in a row without a tool call
 	minDesignChars = 800
@@ -87,7 +88,7 @@ func (a *Agent) Run(ctx context.Context, b Brief) (*Plan, error) {
 		p = a.Draft
 		msgs = append(msgs, Message{Role: "user", Content: resume(p)})
 	}
-	idle, used, compacted := 0, 0, false
+	idle, used, late, compacted := 0, 0, 0, false
 	for p.Turns = 1; p.Turns <= maxTurns; p.Turns++ {
 		// Leave room for one full turn, or the engine cuts the answer off.
 		if p.Design != "" && !compacted && a.ContextTokens > 0 && used > a.ContextTokens*2/5 {
@@ -120,7 +121,15 @@ func (a *Agent) Run(ctx context.Context, b Brief) (*Plan, error) {
 		done := false
 		for _, c := range msg.ToolCalls {
 			out := ""
-			if c.Function.Name == "finish" {
+			switch reads := isReadTool(c.Function.Name); {
+			case !reads:
+				late = 0
+			case p.Design != "":
+				late++
+			}
+			if late > maxLateReads {
+				out = "error: enough reading for now. File the next card from what you know; you can read again after it. " + a.missing(p)
+			} else if c.Function.Name == "finish" {
 				if out = a.missing(p); out == "" {
 					done, out = true, "ok"
 				}
@@ -156,6 +165,14 @@ func compact(msgs []Message) []Message {
 		out[i] = m
 	}
 	return out
+}
+
+func isReadTool(name string) bool {
+	switch name {
+	case "list_dir", "read_file", "search", "kanban", "job_failures":
+		return true
+	}
+	return false
 }
 
 // call runs one tool. Only a lost engine or a cancelled plan is an error;
