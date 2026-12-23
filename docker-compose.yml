@@ -277,7 +277,7 @@ services:
     command:
       [ "tandem-server",
         "-m", "/model/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf",
-        "-c", "65536",
+        "-c", "131072",
         "--host", "0.0.0.0", "--port", "11437",
         "--jinja",
         "--alias", "deepseek-v4.1-flash-1214-q2" ]

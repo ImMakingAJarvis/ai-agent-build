@@ -140,7 +140,7 @@ td { padding:8px 10px; border-bottom:1px solid var(--line); color:var(--text2); 
     $('why').textContent = view.requested ? 'Requested. Waiting for the service to pick it up.' : view.blocked;
     table($('plans'), ['Plan', 'Age', 'Model', 'State'], view.plans.map(function (p) {
       var state = p.status === 'running' ? 'running' : (p.model === sel ? 'held until the next window' : 'not for the night planner');
-      return [p.title || p.id, age(p.created), p.model || '—', p.held ? state + ' (' + p.held + ')' : state];
+      return [p.title || p.id, age(p.created), p.model || '—', p.held || state];
     }), view.plans_error ? 'Could not read the job store: ' + view.plans_error : 'No plans are waiting.');
     table($('history'), ['Started', 'Why', 'Minutes', 'Plans', 'Outcome', 'Error'], view.history.map(function (r) {
       return [when(r.started_at), r.reason, Math.round(r.minutes), r.plans_before + ' → ' + r.plans_after,

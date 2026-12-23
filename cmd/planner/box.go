@@ -372,13 +372,24 @@ func (b *box) llm(id string) (planner.LLM, registry.Model, error) {
 	return nil, m, fmt.Errorf("model %s runs on %s, which the planner cannot call", id, m.Engine)
 }
 
+// draw turns thinking off for a page on the planner engine. The page's notes
+// already state each decision, and with thinking on the first real page spent
+// all of its 20000 tokens on it and never started (2026-12-22).
+func draw(l planner.LLM) planner.LLM {
+	if h, ok := l.(planner.HTTPLLM); ok && h.Key == "" {
+		h.Effort = "none"
+		return h
+	}
+	return l
+}
+
 // agent builds the planning agent for one job.
 func (b *box) agent(model string) (*planner.Agent, error) {
 	llm, m, err := b.llm(model)
 	if err != nil {
 		return nil, err
 	}
-	designer := llm
+	designer := draw(llm)
 	cfg, err := settings.Load(filepath.Join(b.share, "settings.json"))
 	if err != nil {
 		return nil, err
@@ -387,6 +398,7 @@ func (b *box) agent(model string) (*planner.Agent, error) {
 		if designer, _, err = b.llm(d); err != nil {
 			return nil, fmt.Errorf("designer: %w", err)
 		}
+		designer = draw(designer)
 	}
 	rules, err := os.ReadFile(filepath.Join(b.prompts, "planner.md"))
 	if err != nil {

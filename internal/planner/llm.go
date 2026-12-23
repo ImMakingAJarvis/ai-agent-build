@@ -48,10 +48,16 @@ type HTTPLLM struct {
 	URL   string // base, with or without /v1
 	Model string
 	Key   string
+	// Effort is sent as reasoning_effort; "none" turns thinking off, "" leaves
+	// it to the model.
+	Effort string
 }
 
 func (h HTTPLLM) Chat(ctx context.Context, msgs []Message, tools []any, maxTokens int) (Reply, error) {
 	body := map[string]any{"model": h.Model, "messages": msgs, "max_tokens": maxTokens}
+	if h.Effort != "" {
+		body["reasoning_effort"] = h.Effort
+	}
 	if len(tools) > 0 {
 		body["tools"] = tools
 	}

@@ -57,7 +57,8 @@ before the design.
 **Web pages.** `design_page` asks the designer model
 (`settings.default_designer`; empty = the planner) for the layout, colours,
 spacing and type plus a starter HTML/CSS mock-up with nothing loaded from the
-network. A card that builds the page carries those notes and the path of the
+network. Pages are drawn with thinking off (`reasoning_effort: none`): with it
+on, the first real page used its whole token limit thinking. A card that builds the page carries those notes and the path of the
 mock-up.
 
 ## Interfaces
@@ -135,5 +136,5 @@ End to end: upload a plan on the dashboard, press Run planning now, and watch
   deadline (the window's length + 30 minutes) starts the brain.
 - The engine image is missing: the window is refused with the brain still up,
   and the history says so.
-- The plan outgrows the context (65536 tokens): it fails and asks to split
+- The plan outgrows the context (131072 tokens): it fails and asks to split
   the request. Past two thirds the read tools are refused, so it writes.

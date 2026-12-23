@@ -3,6 +3,8 @@ package planner
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -242,5 +244,18 @@ func TestHoldAndWaiting(t *testing.T) {
 	}
 	if got, _ = Waiting(st, "night", time.Now()); len(got) != 0 {
 		t.Fatal("a finished plan would run again")
+	}
+}
+
+func TestHTTPLLMSendsEffort(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&got)
+		w.Write([]byte(`{"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}],"usage":{"total_tokens":7}}`))
+	}))
+	defer srv.Close()
+	r, err := HTTPLLM{URL: srv.URL + "/v1", Model: "m", Effort: "none"}.Chat(context.Background(), []Message{{Role: "user", Content: "x"}}, nil, 5)
+	if err != nil || r.Content != "hi" || r.Tokens != 7 || got["reasoning_effort"] != "none" {
+		t.Fatalf("%v %+v %v", err, r, got)
 	}
 }

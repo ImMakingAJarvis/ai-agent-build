@@ -237,7 +237,7 @@ func (b *box) mockupPage(ctx context.Context, brief, model string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	return planner.Mockup(ctx, llm, string(rules), brief)
+	return planner.Mockup(ctx, draw(llm), string(rules), brief)
 }
 
 // brainMockup lets the brain draw its side of a comparison while it is home

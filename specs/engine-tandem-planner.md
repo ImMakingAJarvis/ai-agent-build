@@ -43,7 +43,7 @@ It replaces the Xolotl planner (specs/engine-dsv41.md).
 ## Configuration
 
 - Flags are in `docker-compose.yml`; `tandem-server` adds the expert cache
-  and prints why. Context 65536.
+  and prints why. Context 131072.
 - **Never pass KV-cache quantisation flags** (`-ctk`, `-ctv`): they garbled
   this model's output in a report. The load check refuses a plan that has them.
 - `HOLD_FILE` / `HOLD_STALE_S` (300): the entrypoint stops the server when

@@ -87,6 +87,9 @@ func DesignPage(ctx context.Context, m LLM, rules, name, brief string) (Page, er
 			p.Name = name
 			return p, nil
 		}
+		if r.FinishReason == "length" {
+			err = fmt.Errorf("the answer was cut off at %d tokens; send a shorter page", maxDesignTokens)
+		}
 		last = err
 		msgs = append(msgs, Message{Role: "assistant", Content: r.Content},
 			Message{Role: "user", Content: "Not usable yet: " + err.Error() + ". Send the whole answer again, corrected."})
@@ -107,6 +110,9 @@ func Mockup(ctx context.Context, m LLM, rules, brief string) (string, error) {
 		html, err := ParseMockup(r.Content)
 		if err == nil {
 			return html, nil
+		}
+		if r.FinishReason == "length" {
+			err = fmt.Errorf("the answer was cut off at %d tokens; send a shorter page", maxDesignTokens)
 		}
 		last = err
 		msgs = append(msgs, Message{Role: "assistant", Content: r.Content},
