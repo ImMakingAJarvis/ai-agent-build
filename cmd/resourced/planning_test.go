@@ -114,14 +114,14 @@ func TestVoiceAndGameTakeThePlanningWindow(t *testing.T) {
 	if err := wc.AcquireForPlanning(ctx, "night", 60); err != nil {
 		t.Fatal(err)
 	}
-	if err := wc.AcquireForVoice(ctx, "call", "nathan", 60); err != nil || !forContainsVoice(swap.forCaps) {
+	if err := wc.AcquireForVoice(ctx, "call", "", 60); err != nil || !forContainsVoice(swap.forCaps) {
 		t.Fatalf("voice: err=%v for=%v", err, swap.forCaps)
 	}
 	wc, swap, _ = planningWorld(t, 0)
 	if err := wc.AcquireForPlanning(ctx, "night", 60); err != nil {
 		t.Fatal(err)
 	}
-	if err := wc.AcquireForGame(ctx, "game", "nathan"); err != nil || !forContainsGame(swap.forCaps) {
+	if err := wc.AcquireForGame(ctx, "game", ""); err != nil || !forContainsGame(swap.forCaps) {
 		t.Fatalf("game: err=%v for=%v", err, swap.forCaps)
 	}
 }
