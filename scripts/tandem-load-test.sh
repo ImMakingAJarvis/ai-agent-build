@@ -47,7 +47,7 @@ run() {
     echo "the brain is still up"; return 1
   fi
   "$BIN" -m "$MODEL" -c "$CTX" --host 127.0.0.1 --port "$PORT" --jinja \
-    --alias deepseek-v4.1-flash-1214-q2 > "$OUT/server.log" 2>&1 &
+    > "$OUT/server.log" 2>&1 &
   local srv=$! start loaded=0
   trap 'kill "$srv" 2>/dev/null; sleep 5; kill -9 "$srv" 2>/dev/null; wait "$srv" 2>/dev/null' EXIT
   start=$(date +%s)

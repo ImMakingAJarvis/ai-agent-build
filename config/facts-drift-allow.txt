@@ -25,7 +25,6 @@ docs/agent-claude.md:users
 docs/agent-loop.md:users
 docs/brain-swap.md:brain.model
 docs/brain-swap.md:executor.local
-docs/brain-swap.md:planner.default
 docs/chromecast-audio.md:users
 docs/jobs-mcp.md:users
 docs/jobs/j1-jobs-database.md:users
@@ -47,7 +46,6 @@ internal/agentjob/modelsuspend_test.go:retired:qwen3.8-27b
 internal/agentjob/owner_test.go:users
 internal/agentjob/store.go:users
 internal/bridge/bridge.go:executor.local_email
-internal/bridge/bridge.go:planner.default_email
 internal/bridge/bridge.go:users
 internal/bridge/bridge_test.go:users
 internal/bridge/mirror_test.go:users
@@ -69,7 +67,6 @@ internal/dashboard/resources_test.go:users
 internal/dashboard/scope.go:users
 internal/dashboard/settings_test.go:brain.model
 internal/dashboard/settings_test.go:executor.local
-internal/dashboard/settings_test.go:planner.default
 # uix-3 fixture: the models.yaml registry in the test spells the brain,
 # planner and executor model ids; landed on main without entries.
 internal/dashboard/settingsections_test.go:brain.model
@@ -102,10 +99,8 @@ internal/planworker/card_test.go:retired:qwen3.8-27b
 internal/planworker/deliver_test.go:retired:qwen3.8-27b
 internal/planworker/pipeline_test.go:brain.model
 internal/planworker/pipeline_test.go:executor.local
-internal/planworker/pipeline_test.go:planner.default
 internal/planworker/policy.go:brain.model
 internal/planworker/policy.go:executor.local
-internal/planworker/policy.go:planner.default
 internal/planworker/schema_test.go:retired:qwen3.8-27b
 internal/planworker/testdata/tasks-valid.json:retired:qwen3.8-27b
 internal/plugins/messageboard/messageboard.go:users
@@ -121,7 +116,6 @@ internal/resources/resources_test.go:users
 internal/reviewcfg/reviewcfg_test.go:retired:qwen3.8-27b
 internal/reviewplane/keys.go:brain.model
 internal/reviewplane/keys.go:executor.local
-internal/reviewplane/keys.go:planner.default
 internal/reviewplane/keys.go:retired:qwen3.8-27b
 internal/reviewplane/keys_test.go:retired:qwen3.8-27b
 internal/reviewplane/route_test.go:retired:qwen3.8-27b
@@ -154,7 +148,6 @@ scripts/install_resourced.sh:users
 scripts/install_watchdog.sh:users
 scripts/jarvis-helper-context.md:users
 scripts/plane-setup.sh:executor.local_email
-scripts/plane-setup.sh:planner.default_email
 scripts/plane-setup.sh:users
 scripts/skip_stale_setup_jobs.sh:users
 # shrink only — fc-5 empties this
@@ -176,13 +169,9 @@ internal/jobdb/schema_test.go:users
 # added 2026-12-22: files that name the model that became the brain
 bench/coding/README.md:brain.model
 bench/coding/README.md:executor.local
-bench/coding/README.md:planner.default
 docs/benchmarks/mistral-5-nano-24gb-eval.md:brain.model
 docs/benchmarks/mistral-5-nano-24gb-eval.md:executor.local
-docs/benchmarks/mistral-5-nano-24gb-eval.md:planner.default
 internal/reviewplane/keys_test.go:brain.model
 internal/reviewplane/keys_test.go:executor.local
-internal/reviewplane/keys_test.go:planner.default
 scripts/bench-nano-4090.sh:brain.model
 scripts/bench-nano-4090.sh:executor.local
-scripts/bench-nano-4090.sh:planner.default
