@@ -312,3 +312,25 @@ func TestAgentEditsCardsAndResumes(t *testing.T) {
 		t.Fatal("the resumed run was not told what it had saved")
 	}
 }
+
+func TestAgentStopsEndlessReadingAfterTheDesign(t *testing.T) {
+	turns := []Message{call("write_design", map[string]any{"markdown": goodDesign})}
+	for range maxLateReads + 1 {
+		turns = append(turns, call("list_dir", map[string]any{"path": "."}))
+	}
+	turns = append(turns, call("add_card", goodCard()), call("list_dir", map[string]any{"path": "."}), call("finish", map[string]any{}))
+	m := &script{turns: turns}
+	a := &Agent{Model: m, Reader: &Reader{Repo: testRepo(t)}}
+	if _, err := a.Run(context.Background(), Brief{Title: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	refused := 0
+	for _, x := range m.seen {
+		if strings.HasPrefix(x.Content, "error: enough reading") {
+			refused++
+		}
+	}
+	if refused != 1 {
+		t.Fatalf("%d reads were refused, want 1", refused)
+	}
+}
