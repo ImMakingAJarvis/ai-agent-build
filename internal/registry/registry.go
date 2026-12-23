@@ -15,12 +15,16 @@ import (
 var (
 	Locations     = []string{"local", "cloud"}
 	Engines       = []string{"ollama", "llama.cpp", "vllm", "anthropic", "openai-compatible", "whisper"}
-	Roles         = []string{"planner", "executor", "reviewer"}
+	Roles         = []string{"planner", "designer", "executor", "reviewer"}
 	Placements    = []string{"gpu", "cpu", "igpu", "cloud", "none"}
 	Archs         = []string{"dense", "moe", "looped"}
 	KVTypes       = []string{"f16", "q8_0", "q4_0"}
 	ToolProtocols = []string{"openai", "anthropic", "none"}
 )
+
+// WindowPlanning marks a model that is served only while a planning window is
+// open (specs/planner.md); the queue worker leaves its jobs to the planner.
+const WindowPlanning = "planning"
 
 // Required lists the fields every entry must declare.
 var Required = []string{
@@ -54,6 +58,7 @@ type Model struct {
 	ToolProtocol     string   `yaml:"tool_protocol"`    // openai | anthropic | none
 	Start            string   `yaml:"start"`            // command that brings the engine up ("" = always on or not ours to start)
 	Stop             string   `yaml:"stop"`             // command that stops it
+	Window           string   `yaml:"window,omitempty"` // "planning": served only in a planning window (specs/planner.md); "" = whenever its engine is up
 	Device           string   `yaml:"device,omitempty"` // a device id; empty for cloud models and for files that have no devices section
 }
 
@@ -261,6 +266,9 @@ func (f *File) Validate() error {
 		}
 		if m.ToolProtocol != "" && !contains(ToolProtocols, m.ToolProtocol) {
 			problems = append(problems, fmt.Sprintf("unknown tool_protocol %q", m.ToolProtocol))
+		}
+		if m.Window != "" && m.Window != WindowPlanning {
+			problems = append(problems, fmt.Sprintf("unknown window %q", m.Window))
 		}
 		if m.LoadSeconds < 0 {
 			problems = append(problems, "load_seconds must be >= 0")

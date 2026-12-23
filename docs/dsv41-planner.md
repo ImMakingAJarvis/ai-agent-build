@@ -1,5 +1,7 @@
 # DeepSeek-V4.1-Flash as the local planner (Xolotl)
 
+**Replaced** by docs/planning-window.md; the weights were deleted on 2026-12-22.
+
 Runbook for the engine Nathan picked on 2026-12-21: **Xolotl** (the
 Indras-Mirror Strata fork) serving **ISTA-DASLab
 DeepSeek-V4.1-Flash-1017-GSQ-RCO IQ2_XXS / 2.00 bpw** — 257 GB — as the

@@ -1,0 +1,107 @@
+{{- /* The blind mock-up comparison on /benchmarks (mockups.go). Names and
+     times arrive only after the pick, so there is nothing to hide here.
+     Uses the host page's CSS variables (moebench.html). */ -}}
+{{define "mockups-section"}}
+<style>
+#mk-brief { width: 100%; min-height: 96px; resize: vertical; background: var(--bg); color: var(--text-primary); border: 1px solid var(--baseline); border-radius: 6px; padding: 10px; font: inherit; font-size: .87rem; }
+#mk-brief:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+.mk { border: 1px solid var(--gridline); border-radius: 10px; padding: 14px; margin-top: 12px; background: var(--surface-1); }
+.mk-brief { font-size: .87rem; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 6.5em; overflow: auto; }
+.mk-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+.mk-side { min-width: 0; }
+.mk-head { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: .85rem; }
+.mk-head a { margin-left: auto; color: var(--series-1); font-size: .8rem; }
+.mk-side iframe { width: 100%; height: 560px; border: 1px solid var(--baseline); border-radius: 8px; background: #fff; }
+.mk-side.won iframe { border: 2px solid var(--good); }
+.mk-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.mk-actions .btn { margin-top: 0; min-height: 40px; padding: 9px 18px; }
+@media (max-width: 720px) { .mk-pair { grid-template-columns: 1fr; } .mk-side iframe { height: 440px; } .mk-actions .btn { width: 100%; } }
+</style>
+<section class="section" id="mockups">
+<h2 class="section-title">Compare mock-ups</h2>
+<p class="footnote">One brief, one page each from DeepSeek and Mistral 5. The names and times stay hidden until you pick. DeepSeek draws in the next <a href="planning">planning window</a>; Mistral draws when the brain is idle.</p>
+<form id="mk-form" class="bench-box">
+<label class="h3" for="mk-brief">Brief</label>
+<textarea id="mk-brief" maxlength="6000" required minlength="20" placeholder="What the page is for, who uses it, and what must be on it"></textarea>
+<div class="br-launch"><button type="submit" class="btn">Ask both models</button><span class="br-sum" id="mk-msg" role="status"></span></div>
+</form>
+<div id="mk-list"></div>
+</section>
+<script>
+(function () {
+  var box = document.getElementById('mk-list'), msg = document.getElementById('mk-msg'), drawn = '';
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function took(s) { return s < 90 ? Math.round(s) + ' s' : Math.round(s / 60) + ' min'; }
+  function post(url, body) {
+    return fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; }); });
+  }
+  function side(c, i) {
+    var k = 'ab'[i], d = el('div', 'mk-side' + (c.pick === k ? ' won' : '')), h = el('div', 'mk-head');
+    h.appendChild(el('b', '', k.toUpperCase()));
+    if (c.sides) h.appendChild(el('span', '', c.sides[i].model + ', ' + took(c.sides[i].seconds)));
+    if (c.pick === k) h.appendChild(el('span', 'chip good', 'your pick'));
+    var a = el('a', '', 'Open full size');
+    a.href = 'mockups/' + c.id + '/' + k; a.target = '_blank'; a.rel = 'noopener';
+    h.appendChild(a);
+    var f = el('iframe');
+    f.src = a.href; f.title = 'Mock-up ' + k.toUpperCase(); f.loading = 'lazy'; f.setAttribute('sandbox', '');
+    d.appendChild(h); d.appendChild(f);
+    return d;
+  }
+  function card(c) {
+    var d = el('div', 'mk');
+    d.appendChild(el('div', 'br-meta', new Date(c.created).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})));
+    d.appendChild(el('div', 'mk-brief', c.brief));
+    if (c.failed) {
+      c.sides.forEach(function (s) { if (s.error) d.appendChild(el('div', 'br-err', s.model + ' gave no page: ' + s.error)); });
+      return d;
+    }
+    if (!c.ready) {
+      d.appendChild(el('div', 'br-meta', c.done + ' of 2 pages ready.'));
+      return d;
+    }
+    var pair = el('div', 'mk-pair');
+    pair.appendChild(side(c, 0)); pair.appendChild(side(c, 1));
+    d.appendChild(pair);
+    if (!c.pick) {
+      var row = el('div', 'mk-actions');
+      [['a', 'A is better'], ['b', 'B is better'], ['tie', 'No difference']].forEach(function (p) {
+        var b = el('button', 'btn' + (p[0] === 'tie' ? ' btn-plain' : ''), p[1]);
+        b.type = 'button';
+        b.onclick = function () {
+          post('api/mockups/' + c.id + '/pick', {side: p[0]}).then(load, function (e) { msg.textContent = e.message; });
+        };
+        row.appendChild(b);
+      });
+      d.appendChild(row);
+    } else if (c.pick === 'tie') {
+      d.appendChild(el('div', 'br-meta', 'You saw no difference.'));
+    }
+    return d;
+  }
+  function load() {
+    return fetch('api/mockups').then(function (r) { return r.json(); }).then(function (j) {
+      var key = JSON.stringify(j);
+      if (key === drawn) return; // redrawing would reload the frames
+      drawn = key;
+      box.textContent = '';
+      (j.comparisons || []).forEach(function (c) { box.appendChild(card(c)); });
+    }).catch(function () {});
+  }
+  document.getElementById('mk-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var t = document.getElementById('mk-brief');
+    post('api/mockups', {brief: t.value}).then(function () { t.value = ''; msg.textContent = 'Asked. Both pages will appear here.'; return load(); },
+      function (err) { msg.textContent = err.message; });
+  });
+  load();
+  setInterval(function () { if (!document.hidden) load(); }, 20000);
+})();
+</script>
+{{end}}

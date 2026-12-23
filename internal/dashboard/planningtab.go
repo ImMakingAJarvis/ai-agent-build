@@ -12,12 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/planner"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
 )
 
 // The Planning tab (/planning): plan jobs run on the night planner only
-// inside a window that the host service jarvis-planwin opens. The dashboard
+// inside a window that the planner container (specs/planner.md) opens. The dashboard
 // never starts or stops anything; it shares files with that service under
 // DATA = ~/.local/share/jarvis/planning:
 //
@@ -33,7 +34,6 @@ const (
 	planStaleAfter     = 90 * time.Second
 	planBusyStaleAfter = 45 * time.Minute
 	planHistoryMax     = 20
-	planDefaultModel   = "deepseek-v4.1-flash-1214-q2"
 )
 
 var planClockRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
@@ -101,7 +101,8 @@ func planningDir() string {
 
 // loadPlanSchedule mirrors the service: a missing or bad file is the defaults.
 func loadPlanSchedule(dir string) planSchedule {
-	def := planSchedule{true, "01:00", "06:00", 240, planDefaultModel}
+	d := planner.DefaultSettings()
+	def := planSchedule{d.Enabled, d.NightStart, d.NightEnd, d.MaxWindowMinutes, d.PlannerModel}
 	b, err := os.ReadFile(filepath.Join(dir, "schedule.json"))
 	if err != nil {
 		return def
@@ -211,7 +212,7 @@ func (s *Server) waitingPlans() ([]waitingPlan, error) {
 func runNowBlocked(sched planSchedule, svc planService) (string, int) {
 	switch {
 	case !svc.Alive:
-		return "The planning service is not responding (systemctl status jarvis-planwin).", http.StatusConflict
+		return "The planning service is not responding (docker logs jarvis-planner).", http.StatusConflict
 	case !sched.Enabled:
 		return "Planning is turned off. Turn it on in the schedule below.", http.StatusConflict
 	case svc.Phase != "" && svc.Phase != "idle":

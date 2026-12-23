@@ -23,6 +23,8 @@ depends_on:
     why: "started for a voice call window"
   - to: moshi
     why: "started for a voice call window (VOICE_CALL_ENGINE=moshi)"
+  - to: engine-tandem-planner
+    why: "started for a planning window"
   - to: rabbitmq
     why: "cap.* depths (mgmt API) and lease/window/stream events"
   - to: jarvis-jobs
@@ -134,6 +136,13 @@ depends_on:
   - Nothing closes a voice window except the call ending, its time limit
     (vc-3), the watchdog maintain window, or a game.
 
+- **Planning window** (`cmd/resourced/planning.go`): a window
+  `for:["planning"]` is the planner's (specs/planner.md). It is refused while
+  any window is open or a local round runs. The tick holds it while the
+  planner's marker `~/.local/state/jarvis/planning-hold`
+  (`PLANNING_HOLD_FILE`) is under 2 minutes old and its time limit has not
+  passed, and brings the brain back otherwise. A call or a game takes it like
+  a photo window; it takes nothing from anyone.
 - **Benchmark window**: a window `for:["gpu-bench"]` is jarvis-benchrun's;
   the tick holds it while `~/.local/state/jarvis/bench-hold`
   (`BENCH_HOLD_FILE`) is under 2 minutes old, and applies the normal
@@ -146,7 +155,11 @@ depends_on:
   worked out on every read and never stored.
 - `POST /lease`, `DELETE /lease/<id>`, `GET /state`, `GET /healthz`,
   `GET /metrics`, `POST /measure`, `POST/DELETE /window/voice`,
-  `POST /window/voice/extend`.
+  `POST /window/voice/extend`, `POST/DELETE /window/planning`.
+- `POST /window/planning` `{"reason","minutes"}` (1..480, default 240) answers
+  200 once the brain is out and the planner engine's container has started
+  (its model is still loading), 409 with the reason otherwise. `DELETE`
+  answers when the brain is back, and leaves another tenant's window alone.
 - `GET /state` carries `"swap": {"busy", "op", "since"}`: `busy` is true
   while a swap section holds `swapMu` or a `jarvis-swap` child runs;
   `op` names the running operation (`out --for`, `out --game`,
@@ -191,7 +204,9 @@ depends_on:
   (default `nathan`). The ledger records the owner on each lease;
   `GET /state` returns leases with their owner, and the window state
   includes the owner of the active window.
-- `jarvis-swap out --for <caps> | --game | --voice [--wait
+- resourced runs the deploy tree's `scripts/jarvis-swap` (`SWAP_CMD` in the
+  unit); the copy in `/usr/local/bin` is installed by hand.
+- `jarvis-swap out --for <caps> | --game | --voice | --planning [--wait
   [--wait-secs N]]`, `in`, `status`, `handoff`. `--wait` is the igpu
   round's lease primitive: it polls until no local (brain) round is in
   flight (30 s poll, default 1800 s cap), then opens as `--force` does —

@@ -212,6 +212,13 @@
       </select>
       <span class="hint">The model a new plan upload assigns the planning round to.</span>
 
+      <label for="f-designer">Default designer</label>
+      <select id="f-designer" name="default_designer">
+        <option value="">The planner itself</option>
+        {{range .Designers}}<option value="{{.Value}}"{{if eq $.Current.DefaultDesigner .Value}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+      <span class="hint">The model that draws the web pages in a plan: layout, colours, spacing, type and a starter mock-up.</span>
+
       <label for="f-executor">Default executor</label>
       <select id="f-executor" name="default_executor">
         {{range .Executors}}<option value="{{.Value}}"{{if eq $.Current.DefaultExecutor .Value}} selected{{end}}>{{.Label}}</option>{{end}}
@@ -512,6 +519,7 @@
       }
       var body = {
         default_planner: $("f-planner").value,
+        default_designer: $("f-designer").value,
         default_executor: $("f-executor").value,
         cloud_executor: $("f-cloud").value,
         cloud_tags: $("f-tags").value.split(",")

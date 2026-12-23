@@ -51,6 +51,10 @@ Strata; docs/runtime/engine-callers.md). A planner on an
 checks the engine serves it and swaps nothing — the load/unload path is
 for llama.cpp/Ollama engines only, and unloading the brain would stop
 every running round (specs/engine.md).
+A planning job whose model has `window: planning` in the registry (DeepSeek
+on the planner engine) is not run here: the worker parks it in the job store
+and the planner container runs it in the next planning window
+(specs/planner.md).
 Decompose defaults to no dependencies (pq-4): a `dependencies` edge is
 added only when a card needs something another card produces (a file, an
 API, a measured number), and a card that benchmarks or measures the brain,

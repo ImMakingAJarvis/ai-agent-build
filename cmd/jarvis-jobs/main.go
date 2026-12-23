@@ -1394,9 +1394,10 @@ func nextRunnableLane(store *agentjob.Store, lane string) (*agentjob.Job, error)
 		}
 		// A benchmark is waiting for, or holding, the 4090
 		// (specs/jarvis-benchrun.md): a new brain round would keep
-		// `jarvis-swap out --wait` from ever finding the queue quiet.
-		if d == "local" && benchHoldActive() {
-			fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — a benchmark wants the 4090 (it stays ready)\n", j.ID)
+		// `jarvis-swap out --wait` from ever finding the queue quiet. The
+		// planner (specs/planner.md) holds rounds the same way.
+		if d == "local" && (benchHoldActive() || planningHoldActive()) {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: skipping %s — a benchmark or the planner wants the 4090 (it stays ready)\n", j.ID)
 			exclude[j.ID] = true
 			continue
 		}
@@ -1508,14 +1509,20 @@ func gameHoldActive() bool {
 // queue on its own.
 const benchHoldFresh = 2 * time.Minute
 
-func benchHoldActive() bool {
-	p := os.Getenv("JARVIS_BENCH_HOLD_FILE")
+func benchHoldActive() bool { return holdFresh("JARVIS_BENCH_HOLD_FILE", "bench-hold") }
+
+// planningHoldActive is the same marker for the planner: fresh while a
+// planning window is wanted or open.
+func planningHoldActive() bool { return holdFresh("JARVIS_PLANNING_HOLD_FILE", "planning-hold") }
+
+func holdFresh(env, name string) bool {
+	p := os.Getenv(env)
 	if p == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return false
 		}
-		p = filepath.Join(home, ".local", "state", "jarvis", "bench-hold")
+		p = filepath.Join(home, ".local", "state", "jarvis", name)
 	}
 	st, err := os.Stat(p)
 	return err == nil && time.Since(st.ModTime()) < benchHoldFresh

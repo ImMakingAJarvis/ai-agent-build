@@ -247,6 +247,77 @@ services:
     volumes:
       - /opt/jarvis-voicechat/hf:/root/.cache/huggingface
 
+  # ---------------- the planner engine (port 11437) ------------------------
+  # tandem.cpp serving DeepSeek-V4.1-Flash-1214 (Unsloth 2-bit, 312 GB) with
+  # its experts streamed from RAM and NVMe (specs/engine-tandem-planner.md).
+  # Profile-gated: it needs the whole 4090, so only `jarvis-swap out
+  # --planning` starts it, after the brain is stopped, and `in` stops it. The
+  # entrypoint also ends it when the planner's marker goes stale. No auth:
+  # published on loopback only. Never add KV-cache quantisation flags
+  # (-ctk/-ctv): they garbled this model's output in a report.
+  planner-engine:
+    build:
+      context: .
+      dockerfile: docker/planner-engine/Dockerfile
+    image: jarvis/planner-engine:local
+    container_name: jarvis-planner-engine
+    profiles: ["planner"]
+    restart: "no"
+    stop_grace_period: 30s
+    runtime: nvidia
+    environment:
+      NVIDIA_VISIBLE_DEVICES: "all"
+      HOME: /tmp
+      HOLD_FILE: /state/planning-hold
+    ports:
+      - "127.0.0.1:11437:11437"
+    volumes:
+      - /mnt/data2t/deepseek-v4.1-flash-1214-ud-q2_k_xl:/model:ro
+      - /home/agent/.local/state/jarvis:/state:ro
+    command:
+      [ "tandem-server",
+        "-m", "/model/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf",
+        "-c", "65536",
+        "--host", "0.0.0.0", "--port", "11437",
+        "--jinja",
+        "--alias", "deepseek-v4.1-flash-1214-q2" ]
+
+  # ---------------- the planner --------------------------------------------
+  # Runs planning jobs, and only those, at night or on the dashboard's button
+  # (specs/planner.md). It asks resourced for the 4090; it has no docker
+  # socket, no git or GitHub credentials, and the repository is read-only.
+  planner:
+    build:
+      context: .
+      dockerfile: docker/jarvis-go/Dockerfile
+      args: { BIN: cmd/planner }
+    image: jarvis/planner:local
+    container_name: jarvis-planner
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    restart: always
+    # A stop mid-window gives the brain back first (a reload takes minutes).
+    stop_grace_period: 10m
+    env_file:
+      # Broker credentials (scripts/jarvis-rabbit-env, 0600)
+      - /home/agent/.config/jarvis/rabbitmq.env
+      # The bot token, for the window's one-line summaries
+      - /home/agent/.config/jarvis/discord.env
+    environment:
+      HOME: /home/agent
+      RESOURCED_URL: http://host.docker.internal:9104
+      PLANNER_ENGINE_URL: http://planner-engine:11437
+      ENGINE_URL: http://jarvis-engine:8080
+      ENGINE_AUTH_FILE: /opt/strata-key/strata-api-key
+    volumes:
+      # The night hours are the box's local time.
+      - /etc/localtime:/etc/localtime:ro
+      - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
+      - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      - /home/agent/deploy/ai-agent-build/config:/config:ro
+      - /home/agent/deploy/ai-agent-build/prompts:/prompts:ro
+      - /home/agent/deploy/ai-agent-build:/repo:ro
+      - /var/lib/jarvis/engine:/opt/strata-key:ro
+
   # ---------------- the iGPU helper (port 11435) ---------------------------
   # The small always-on model (Qwen3.5-4B UD-Q4_K_XL; Qwen2.5-3B kept
   # beside it as models/qwen2.5-3b.gguf) on the Ryzen iGPU,
