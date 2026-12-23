@@ -38,8 +38,9 @@ var (
 	// vagueRe is wording that leaves the decision to the executor, which is a
 	// small model that sees only the card.
 	vagueRe = regexp.MustCompile(`(?i)\b(as needed|as necessary|if necessary|as appropriate|where appropriate|appropriately|etc\.?|and so on|and similar|tbd|todo|figure out|look into|investigate|explore options|decide (how|what|which|whether)|some kind of|various|clean ?up|make it (better|nice|work)|handle edge cases|properly)(\W|$)`)
-	// checkRe is what a check may start with: one command, not prose.
-	checkRe = regexp.MustCompile(`^([A-Z_]+=\S+ )*(go (test|vet|build|run)|python3?|bash|sh|node|npm|npx|make|grep|rg|test|jq|curl|gofmt|\./|scripts/)\b?`)
+	// checkRe is what a check may start with: one command, not prose ("make it
+	// work" and "test that ..." are prose).
+	checkRe = regexp.MustCompile(`^([A-Z_]+=\S+ )*(go (test|vet|build|run)|python3?|bash|sh|node|npm|npx|make [\w-]+$|grep|rg|test -|jq|curl|gofmt|\./|scripts/)`)
 	// broadCheckRe passes whatever the task did, so it proves nothing about it.
 	broadCheckRe = regexp.MustCompile(`^go (test|vet|build) \./\.\.\.$`)
 	unsafeRe     = regexp.MustCompile(`(?i)\b(sudo|git push|gh pr|docker (restart|stop|rm|compose)|systemctl)\b`)

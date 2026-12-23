@@ -44,7 +44,7 @@ the design, have web pages designed, file task cards. The rules are
 
 **What it cannot do.** Its tools only read (`list_dir`, `read_file`,
 `search`, `kanban`, `job_failures`) or write its own plan (`write_design`,
-`design_page`, `add_card`, `remove_card`, `finish`). There is no tool to edit
+`design_page`, `add_card`, `edit_card`, `remove_card`, `finish`). There is no tool to edit
 a file, run a command, merge or deploy. The container has no docker socket
 and no git, GitHub or Plane credentials, and mounts the repository read-only.
 
@@ -65,7 +65,8 @@ mock-up.
 
 - **Queue**: the job store. The worker parks a planning job whose model has
   `window: planning` in `config/models.yaml`, with the reason "waiting for
-  the planning window…". Interrupted plans stay parked and run again.
+  the planning window…". An interrupted plan stays parked
+  and goes on from its saved design, pages and cards (`draft.json`).
 - **Files shared with the dashboard**, in `~/.local/share/jarvis/planning`
   (`PLANWIN_DATA`):
   - `schedule.json` (read): `enabled`, `night_start`, `night_end`,
@@ -109,8 +110,8 @@ Window rules (`internal/planner/window.go`):
 ## Data
 
 - `controller.json`, `timeouts.json` next to the shared files.
-- Per plan: `~/.local/share/jarvis/plans/<job>/design.md` and
-  `mockup-<page>.html`; `plan.md` and `tasks.json` in the job's directory.
+- Per plan: `~/.local/share/jarvis/plans/<job>/design.md`,
+  `mockup-<page>.html` and, until it is filed, `draft.json`; `plan.md` and `tasks.json` in the job's directory.
 
 ## Deploy
 
@@ -136,5 +137,7 @@ End to end: upload a plan on the dashboard, press Run planning now, and watch
   deadline (the window's length + 30 minutes) starts the brain.
 - The engine image is missing: the window is refused with the brain still up,
   and the history says so.
+- Once the design is saved, a conversation past two fifths of the context
+  drops the files it read and its earlier thinking, to leave room for cards.
 - The plan outgrows the context (131072 tokens): it fails and asks to split
   the request. Past two thirds the read tools are refused, so it writes.

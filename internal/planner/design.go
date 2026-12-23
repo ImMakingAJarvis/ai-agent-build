@@ -10,9 +10,9 @@ import (
 // Page is the designer's answer for one web page: the decisions in words and
 // a mock-up the worker starts from.
 type Page struct {
-	Name  string
-	Notes string // Layout, Colours, Spacing, Type
-	HTML  string
+	Name  string `json:"name"`
+	Notes string `json:"notes"` // Layout, Colours, Spacing, Type
+	HTML  string `json:"html"`
 }
 
 var (

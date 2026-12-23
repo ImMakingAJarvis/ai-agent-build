@@ -15,7 +15,7 @@ most of the RAM, so the brain is off while they run. Specs: `specs/planner.md`,
 5. The brain comes back and builds the cards.
 
 A message to Jarvis, a call or a game ends the window at once. The plan it was
-on starts again in the next window.
+on goes on in the next window from what it had saved.
 
 **Turn it off:** untick *Planning on* on `/planning`, or
 `touch ~/.local/share/jarvis/planning/disabled`.

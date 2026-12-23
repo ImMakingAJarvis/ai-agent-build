@@ -23,7 +23,8 @@ Work in this order.
    - has one command as its check, which fails before the task and passes after it, such as `go test ./internal/foo/ -run TestBar`. A command that passes anyway proves nothing;
    - says which spec to update when it changes a service (`specs/` tests fail otherwise);
    - depends on an earlier card only when it uses something that card makes.
-   A refused card comes back with the reasons. Fix those and send it again.
+   A card that builds a designed page sets `page` to its name.
+   A refused card comes back with the reasons. Fix those and send it again. To change a filed card, use `edit_card` with only the fields that change; never remove cards to rebuild them.
 
 5. Call `finish` when the cards cover the whole design.
 

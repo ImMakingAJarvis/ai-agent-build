@@ -146,9 +146,21 @@ func (b *box) makePlan(ctx context.Context, j agentjob.Job, model string) (*plan
 		return nil, err
 	}
 	job.StoreID = j.ID
-	a, err := b.agent(model)
+	a, err := b.agent(model, job.Effort)
 	if err != nil {
 		return nil, err
+	}
+	// The plan so far, so that an interrupted one goes on where it stopped.
+	draft := filepath.Join(b.share, "plans", j.ID, "draft.json")
+	var saved planner.Plan
+	if readJSON(draft, &saved) == nil {
+		log.Printf("planner: %s: resuming with %d page(s) and %d card(s)", j.ID, len(saved.Pages), len(saved.Cards))
+		a.Draft = &saved
+	}
+	a.Save = func(p *planner.Plan) {
+		if err := writeJSON(draft, p); err != nil {
+			log.Printf("planner: %s: save draft: %v", j.ID, err)
+		}
 	}
 	p, err := a.Run(ctx, planner.Brief{Title: job.Item.Name, Description: job.Item.Description, Comments: job.Comments})
 	if err != nil {
@@ -169,6 +181,9 @@ func (b *box) makePlan(ctx context.Context, j agentjob.Job, model string) (*plan
 	defer cancel()
 	if err := d.Deliver(dctx, job, res); err != nil {
 		return nil, fmt.Errorf("file the cards: %w", err)
+	}
+	if err := os.Remove(draft); err != nil {
+		log.Printf("planner: %v", err)
 	}
 	return p, nil
 }

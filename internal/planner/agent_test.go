@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,8 @@ func TestCheckCard(t *testing.T) {
 		"vague goal":      {func(c *Card) { c.Goal = "Investigate why Bar returns the wrong number and fix it." }, "exactly what changes"},
 		"no check":        {func(c *Card) { c.Check = "" }, "one command"},
 		"prose check":     {func(c *Card) { c.Check = "Verify that Bar returns 2" }, "not a command"},
+		"make prose":      {func(c *Card) { c.Check = "make it work" }, "not a command"},
+		"test prose":      {func(c *Card) { c.Check = "test that Bar returns 2" }, "not a command"},
 		"broad check":     {func(c *Card) { c.Check = "go build ./..." }, "passes without this task"},
 		"dangerous check": {func(c *Card) { c.Check = "bash -c 'sudo systemctl restart x'" }, "must not deploy"},
 		"too big":         {func(c *Card) { c.Size = "L" }, "S or M"},
@@ -257,5 +260,55 @@ func TestHTTPLLMSendsEffort(t *testing.T) {
 	r, err := HTTPLLM{URL: srv.URL + "/v1", Model: "m", Effort: "none"}.Chat(context.Background(), []Message{{Role: "user", Content: "x"}}, nil, 5)
 	if err != nil || r.Content != "hi" || r.Tokens != 7 || got["reasoning_effort"] != "none" {
 		t.Fatalf("%v %+v %v", err, r, got)
+	}
+}
+
+func TestAgentDropsOldReadsOnceTheDesignIsSaved(t *testing.T) {
+	repo := testRepo(t)
+	long := strings.Repeat("// a long file\n", 200)
+	if err := os.WriteFile(filepath.Join(repo, "long.go"), []byte(long), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	read := call("read_file", map[string]any{"path": "long.go"})
+	read.Reasoning = "thinking about it"
+	m := &script{tokens: 40000, turns: []Message{read,
+		call("write_design", map[string]any{"markdown": goodDesign}), call("add_card", goodCard()), call("finish", map[string]any{})}}
+	a := &Agent{Model: m, Reader: &Reader{Repo: repo}, ContextTokens: 65536}
+	if _, err := a.Run(context.Background(), Brief{Title: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := json.Marshal(m.seen)
+	if strings.Contains(string(all), "a long file") || strings.Contains(string(all), "thinking about it") {
+		t.Fatal("the old read or its thinking is still in the conversation")
+	}
+	if !strings.Contains(string(all), "long.go, lines 1-201") || !strings.Contains(string(all), "Bar returns two") {
+		t.Fatal("what was read, or the design, is gone")
+	}
+}
+
+func TestAgentEditsCardsAndResumes(t *testing.T) {
+	repo := testRepo(t)
+	page := Page{Name: "home", Notes: "## Layout one column"}
+	var saved *Plan
+	m := &script{turns: []Message{
+		call("add_card", goodCard()),
+		call("finish", map[string]any{}), // refused: nothing builds the page
+		call("edit_card", map[string]any{"id": "bar-returns-two", "check": "make it work"}), // refused
+		call("edit_card", map[string]any{"id": "bar-returns-two", "page": "home"}),
+		call("finish", map[string]any{}),
+	}}
+	a := &Agent{Model: m, Reader: &Reader{Repo: repo}, Draft: &Plan{Design: goodDesign, Pages: []Page{page}},
+		Save: func(p *Plan) { c := *p; saved = &c }}
+	p, err := a.Run(context.Background(), Brief{Title: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := goodCard()
+	want.Page = "home"
+	if len(p.Cards) != 1 || !reflect.DeepEqual(p.Cards[0], want) || saved == nil || len(saved.Cards) != 1 {
+		t.Fatalf("cards %+v saved %+v", p.Cards, saved)
+	}
+	if !strings.Contains(m.seen[2].Content, "Bar returns two") || !strings.Contains(m.seen[2].Content, "one column") {
+		t.Fatal("the resumed run was not told what it had saved")
 	}
 }
