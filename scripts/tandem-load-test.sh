@@ -48,7 +48,8 @@ run() {
   fi
   "$BIN" -m "$MODEL" -c "$CTX" --host 127.0.0.1 --port "$PORT" --jinja \
     --alias deepseek-v4.1-flash-1214-q2 > "$OUT/server.log" 2>&1 &
-  local srv=$! start loaded=0
+  srv=$!   # global: the trap runs after this function has returned
+  local start loaded=0
   trap 'kill "$srv" 2>/dev/null; sleep 5; kill -9 "$srv" 2>/dev/null; wait "$srv" 2>/dev/null' EXIT
   start=$(date +%s)
   while kill -0 "$srv" 2>/dev/null && (( $(date +%s) - start < LOAD_WAIT_S )); do

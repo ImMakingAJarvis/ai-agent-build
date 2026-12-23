@@ -54,6 +54,23 @@ class SpoolAndSnapshotsTest(unittest.TestCase):
         r = {"cmd": ["sh", "-c", script], **extra}
         (self.root / "repo/bench/recipes" / f"{name}.json").write_text(json.dumps(r))
 
+    def test_a_server_left_behind_is_killed(self):
+        """run_cmd ends what the command left running in the background."""
+        pidfile = self.root / "pid"
+        why = self.b.run_cmd(["sh", "-c", f"sleep 300 & echo $! > {pidfile}"],
+                             dict(os.environ), self.root / "run.log", 30, False)
+        self.assertIsNone(why)
+        pid = int(pidfile.read_text())
+        for _ in range(50):
+            try:
+                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            except FileNotFoundError:
+                return
+            if state == "Z":
+                return
+            time.sleep(0.1)
+        self.fail(f"pid {pid} is still running")
+
     def test_valid_submit_becomes_queued(self):
         """A valid submit request becomes a queued row and the file is gone."""
         req = {"action": "submit", "recipes": ["demo"], "priority": 0}
