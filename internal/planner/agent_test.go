@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,8 @@ func TestCheckCard(t *testing.T) {
 		"vague goal":      {func(c *Card) { c.Goal = "Investigate why Bar returns the wrong number and fix it." }, "exactly what changes"},
 		"no check":        {func(c *Card) { c.Check = "" }, "one command"},
 		"prose check":     {func(c *Card) { c.Check = "Verify that Bar returns 2" }, "not a command"},
+		"make prose":      {func(c *Card) { c.Check = "make it work" }, "not a command"},
+		"test prose":      {func(c *Card) { c.Check = "test that Bar returns 2" }, "not a command"},
 		"broad check":     {func(c *Card) { c.Check = "go build ./..." }, "passes without this task"},
 		"dangerous check": {func(c *Card) { c.Check = "bash -c 'sudo systemctl restart x'" }, "must not deploy"},
 		"too big":         {func(c *Card) { c.Size = "L" }, "S or M"},
@@ -280,5 +283,32 @@ func TestAgentDropsOldReadsOnceTheDesignIsSaved(t *testing.T) {
 	}
 	if !strings.Contains(string(all), "long.go, lines 1-201") || !strings.Contains(string(all), "Bar returns two") {
 		t.Fatal("what was read, or the design, is gone")
+	}
+}
+
+func TestAgentEditsCardsAndResumes(t *testing.T) {
+	repo := testRepo(t)
+	page := Page{Name: "home", Notes: "## Layout one column"}
+	var saved *Plan
+	m := &script{turns: []Message{
+		call("add_card", goodCard()),
+		call("finish", map[string]any{}), // refused: nothing builds the page
+		call("edit_card", map[string]any{"id": "bar-returns-two", "check": "make it work"}), // refused
+		call("edit_card", map[string]any{"id": "bar-returns-two", "page": "home"}),
+		call("finish", map[string]any{}),
+	}}
+	a := &Agent{Model: m, Reader: &Reader{Repo: repo}, Draft: &Plan{Design: goodDesign, Pages: []Page{page}},
+		Save: func(p *Plan) { c := *p; saved = &c }}
+	p, err := a.Run(context.Background(), Brief{Title: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := goodCard()
+	want.Page = "home"
+	if len(p.Cards) != 1 || !reflect.DeepEqual(p.Cards[0], want) || saved == nil || len(saved.Cards) != 1 {
+		t.Fatalf("cards %+v saved %+v", p.Cards, saved)
+	}
+	if !strings.Contains(m.seen[2].Content, "Bar returns two") || !strings.Contains(m.seen[2].Content, "one column") {
+		t.Fatal("the resumed run was not told what it had saved")
 	}
 }

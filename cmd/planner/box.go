@@ -384,12 +384,19 @@ func draw(l planner.LLM) planner.LLM {
 }
 
 // agent builds the planning agent for one job.
-func (b *box) agent(model string) (*planner.Agent, error) {
+func (b *box) agent(model, effort string) (*planner.Agent, error) {
 	llm, m, err := b.llm(model)
 	if err != nil {
 		return nil, err
 	}
 	designer := draw(llm)
+	if h, ok := llm.(planner.HTTPLLM); ok {
+		// The plan-flow effort (settings.planner_effort); "off" is "none" here.
+		if h.Effort = effort; effort == "off" {
+			h.Effort = "none"
+		}
+		llm = h
+	}
 	cfg, err := settings.Load(filepath.Join(b.share, "settings.json"))
 	if err != nil {
 		return nil, err

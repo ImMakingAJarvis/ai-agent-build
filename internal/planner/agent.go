@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -16,12 +17,12 @@ type Brief struct {
 	Comments    []string // feedback on an earlier plan
 }
 
-// Plan is a finished planning run.
+// Plan is a planning run, finished or saved half-way.
 type Plan struct {
-	Design string // the design document, markdown
-	Cards  []Card
-	Pages  []Page
-	Turns  int
+	Design string `json:"design"` // the design document, markdown
+	Cards  []Card `json:"cards"`
+	Pages  []Page `json:"pages"`
+	Turns  int    `json:"turns"`
 }
 
 // Agent plans one brief in one conversation: it reads the repository through
@@ -34,7 +35,11 @@ type Agent struct {
 	DesignRules   string
 	Reader        *Reader
 	ContextTokens int
-	Log           func(format string, args ...any)
+	// Draft is what an interrupted run had saved; Save keeps the plan so far
+	// after each step that changes it.
+	Draft *Plan
+	Save  func(*Plan)
+	Log   func(format string, args ...any)
 }
 
 const (
@@ -64,6 +69,10 @@ func writeTools() []any {
 				"depends_on": strs("ids of earlier cards whose output this one needs"),
 				"page":       str("name of the designed page this card builds, if any")},
 			"id", "title", "goal", "files", "steps", "check", "size"),
+		tool("edit_card", "Change some fields of a card you filed. Give the id and only the fields that change; a list replaces the whole list.",
+			map[string]any{"id": str("card id"), "title": str("new title"), "goal": str("new goal"), "files": strs("all files"),
+				"steps": strs("all steps"), "check": str("new check"), "size": map[string]any{"type": "string", "enum": []string{"S", "M"}},
+				"depends_on": strs("all ids"), "page": str("name of the designed page this card builds")}, "id"),
 		tool("remove_card", "Take back a card you filed.", map[string]any{"id": str("card id")}, "id"),
 		tool("finish", "End the plan when the design is saved and the cards cover all of it.", map[string]any{}),
 	}
@@ -74,6 +83,10 @@ func (a *Agent) Run(ctx context.Context, b Brief) (*Plan, error) {
 	msgs := []Message{{Role: "system", Content: a.Rules}, {Role: "user", Content: a.opening(b)}}
 	tools := append(ReadTools(), writeTools()...)
 	p := &Plan{}
+	if a.Draft != nil && a.Draft.Design != "" {
+		p = a.Draft
+		msgs = append(msgs, Message{Role: "user", Content: resume(p)})
+	}
 	idle, used, compacted := 0, 0, false
 	for p.Turns = 1; p.Turns <= maxTurns; p.Turns++ {
 		// Leave room for one full turn, or the engine cuts the answer off.
@@ -117,6 +130,9 @@ func (a *Agent) Run(ctx context.Context, b Brief) (*Plan, error) {
 			a.logf("turn %d (%d tokens): %s %.160s -> %.160s", p.Turns, used, c.Function.Name,
 				oneLine(c.Function.Arguments), oneLine(out))
 			msgs = append(msgs, Message{Role: "tool", ToolCallID: c.ID, Content: out})
+			if a.Save != nil && slices.Contains([]string{"write_design", "design_page", "add_card", "edit_card", "remove_card"}, c.Function.Name) {
+				a.Save(p)
+			}
 		}
 		if done {
 			return p, nil
@@ -148,7 +164,7 @@ func (a *Agent) call(ctx context.Context, p *Plan, name, args string, used int) 
 	// Past two thirds of the context there is only room left to write.
 	if a.ContextTokens > 0 && used > a.ContextTokens*2/3 {
 		switch name {
-		case "write_design", "design_page", "add_card", "remove_card":
+		case "write_design", "design_page", "add_card", "edit_card", "remove_card":
 		default:
 			return "error: no room left for reading. Write the design and the cards now. " + a.missing(p), nil
 		}
@@ -198,15 +214,30 @@ func (a *Agent) call(ctx context.Context, p *Plan, name, args string, used int) 
 		if p.Design == "" {
 			return "refused: write the design first", nil
 		}
-		var pages []string
-		for _, q := range p.Pages {
-			pages = append(pages, q.Name)
-		}
-		if why := CheckCard(a.Reader.Repo, c, p.Cards, pages); len(why) > 0 {
+		if why := CheckCard(a.Reader.Repo, c, p.Cards, pageNames(p)); len(why) > 0 {
 			return "refused:\n- " + strings.Join(why, "\n- "), nil
 		}
 		p.Cards = append(p.Cards, c)
-		return fmt.Sprintf("filed (%d so far)", len(p.Cards)), nil
+		return fmt.Sprintf("filed (%d so far). %s", len(p.Cards), a.missing(p)), nil
+	case "edit_card":
+		var in struct{ ID string }
+		if err := json.Unmarshal([]byte(args), &in); err != nil {
+			return bad(err)
+		}
+		i := slices.IndexFunc(p.Cards, func(c Card) bool { return c.ID == in.ID })
+		if i < 0 {
+			return "refused: there is no card " + in.ID, nil
+		}
+		c := p.Cards[i] // fields that are not given keep their value
+		c.Files, c.Steps, c.DependsOn = slices.Clone(c.Files), slices.Clone(c.Steps), slices.Clone(c.DependsOn)
+		if err := json.Unmarshal([]byte(args), &c); err != nil {
+			return bad(err)
+		}
+		if why := CheckCard(a.Reader.Repo, c, p.Cards[:i], pageNames(p)); len(why) > 0 {
+			return "refused, the card is unchanged:\n- " + strings.Join(why, "\n- "), nil
+		}
+		p.Cards[i] = c
+		return "changed. " + a.missing(p), nil
 	case "remove_card":
 		var in struct{ ID string }
 		if err := json.Unmarshal([]byte(args), &in); err != nil {
@@ -261,10 +292,32 @@ func (a *Agent) missing(p *Plan) string {
 			built = built || c.Page == q.Name
 		}
 		if !built {
-			return "No card builds the page " + q.Name + " (set page on the card that does)."
+			return "No card builds the page " + q.Name + " yet; if a filed card does, set its page with edit_card."
 		}
 	}
 	return ""
+}
+
+func pageNames(p *Plan) []string {
+	var out []string
+	for _, q := range p.Pages {
+		out = append(out, q.Name)
+	}
+	return out
+}
+
+// resume tells the model what an interrupted run already saved.
+func resume(p *Plan) string {
+	var s strings.Builder
+	s.WriteString("You started this plan before and were interrupted. What you saved is below and still counts: do not redo it. Read again only what the missing cards need, then continue.\n\n# Your design\n\n" + p.Design)
+	for _, q := range p.Pages {
+		s.WriteString("\n# Designed page: " + q.Name + "\n\n" + q.Notes + "\n")
+	}
+	for _, c := range p.Cards {
+		raw, _ := json.Marshal(c)
+		s.WriteString("\nFiled card: " + string(raw) + "\n")
+	}
+	return s.String()
 }
 
 func (a *Agent) opening(b Brief) string {
