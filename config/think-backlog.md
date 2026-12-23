@@ -23,7 +23,7 @@ bounded, closable in one round — the output is a 1–2 page note in
 - failed-triage: the ~60 failed agent jobs — categorize the failure modes and recommend requeue / skip / fix-first per category (note only, do not move jobs)
 - stack-ideas-5: five project ideas that would make this stack more useful to Nathan and the agent, ranked by value/effort, each with a one-paragraph pitch and a first concrete step
 - voice-latency-map: trace the voice-call path (wake -> chat daemon -> engine -> reply, docs/voice-call.md) and map the latency stages; where the biggest cuts would be
-- reel-gap: what reel (the Plex clone, docs/reel/) is missing against its plan — the top three gaps that block a real viewing experience
+- reel-gap: what reel (the Plex clone, repo ImMakingAJarvis/Reel) is missing against its plan — the top three gaps that block a real viewing experience
 - backup-audit: what on this box is not backed up anywhere (the repo is on GitHub; what about ~/.local/share/jarvis, notes/, models, HA config, Plane data?) and a minimal backup plan
 - dashboard-ops-ideas: five dashboard improvements that would make operating this stack easier (queue, engines, jobs, benchmarks, kanban)
 - moe-scout: which currently-released open models would fit the 4090's 24.5 GB at Q4 and beat the current 27B brain, and which to bench next with the existing suite

@@ -159,6 +159,17 @@ Work that lives on Plane or between agents has its own channels:
   into that item's Plane comments, and a reply mirrors back to the same
   item.
 
+## Other repos
+
+- **Reel** (the open-source Plex clone, Plane `RCL`) lives in
+  `ImMakingAJarvis/Reel` (private; the GitHub App can read it), not in this
+  repo. The old `reel/` directory moved there with its history on
+  2026-12-22. Do all Reel work, branches and PRs there, starting from its
+  `main`; older plans and jobs that say `reel/` or branch `phase-reel` mean
+  that repo now, and `reel/x` is `x` at its root. Gate 1 decisions are in
+  its `docs/decisions.md`. The Jellyfin baseline stays here
+  (`docs/reel/jellyfin-baseline.md`), with the service it describes.
+
 ## Work board (Plane)
 
 The work board is Plane at `http://111.1.2.222:8088` (workspace `jarvis`).

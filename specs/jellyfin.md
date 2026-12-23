@@ -8,7 +8,7 @@ status: active
 compose: [jellyfin]
 ports: ["8096 (LAN)"]
 health: http://jellyfin:8096/health
-docs: [docs/reel/jellyfin-baseline.md, docs/reel/decisions.md]
+docs: [docs/reel/jellyfin-baseline.md]
 depends_on:
   - to: nas
     why: "real media library: the NAS Plex share is reachable but empty (2026-12-21); demo library in use"
