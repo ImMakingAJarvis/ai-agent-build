@@ -149,6 +149,7 @@ func TestValidateAcceptsDefaultAgainstMatchingRegistry(t *testing.T) {
 	reg := &registry.File{Models: []registry.Model{
 		{ID: "claude-opus-5-5", Enabled: true, Roles: []string{"planner"}},
 		{ID: "mistral-5-nano", Enabled: true, Roles: []string{"executor", "planner"}},
+		{ID: "deepseek-v4.1-flash-1214-q2", Enabled: true, Roles: []string{"planner", "designer"}},
 		{ID: "claude-sonnet-5-5", Enabled: true, Roles: []string{"planner", "executor"}},
 	}}
 	if err := Default().Validate(reg); err != nil {
@@ -413,6 +414,7 @@ func TestGPUPriorityDefaultAndValidation(t *testing.T) {
 	reg := &registry.File{Models: []registry.Model{
 		{ID: "claude-opus-5-5", Enabled: true, Roles: []string{"planner"}},
 		{ID: "mistral-5-nano", Enabled: true, Roles: []string{"executor", "planner"}},
+		{ID: "deepseek-v4.1-flash-1214-q2", Enabled: true, Roles: []string{"planner", "designer"}},
 		{ID: "claude-sonnet-5-5", Enabled: true, Roles: []string{"executor"}},
 	}}
 	if err := d.Validate(reg); err != nil {
@@ -479,6 +481,7 @@ func TestValidateInfraRabbitHostOptional(t *testing.T) {
 func TestValidateCarriesInfra(t *testing.T) {
 	reg := &registry.File{Models: []registry.Model{
 		{ID: "mistral-5-nano", Enabled: true, Roles: []string{"executor", "planner"}},
+		{ID: "deepseek-v4.1-flash-1214-q2", Enabled: true, Roles: []string{"planner", "designer"}},
 	}}
 	s := Default()
 	s.Infra.Postgres.Port = 0
