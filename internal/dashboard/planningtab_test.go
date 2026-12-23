@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/users"
 )
 
@@ -177,5 +178,26 @@ func TestPlanningPage(t *testing.T) {
 		if rec := planDo(t, s, http.MethodGet, "/api/planning", "", "", nil); rec.Code != http.StatusOK {
 			t.Errorf("api: %d %s", rec.Code, rec.Body)
 		}
+	}
+}
+
+func TestPlanningWaitingPlansSkipsPlanTasks(t *testing.T) {
+	s := newTestServer(t)
+	st, err := s.openAgentJobStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	planning, err := planJobInstructions("plan-a-1", "epic-a-1", "A", "m", "high", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, instructions := range map[string]string{"plan-a-1": planning, "plan-a-1-2": "build the thing"} {
+		if _, err := st.Ingest(agentjob.Spec{ID: id, Title: "Plan: " + id, Instructions: instructions}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.waitingPlans()
+	if err != nil || len(got) != 1 || got[0].ID != "plan-a-1" || got[0].Model != "m" {
+		t.Fatalf("waiting = %+v (%v), want only plan-a-1", got, err)
 	}
 }
