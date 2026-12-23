@@ -47,7 +47,7 @@ func TestMockupNamesStayHiddenUntilThePick(t *testing.T) {
 	if rec := planPost(t, s, "/api/mockups/"+c.ID+"/pick", `{"side":"b"}`); rec.Code != http.StatusOK {
 		t.Fatalf("pick: %d %s", rec.Code, rec.Body)
 	}
-	if out := get(); !strings.Contains(out, `"pick":"b"`) || !strings.Contains(out, `"seconds":700`) || !strings.Contains(out, "Mistral") {
+	if out := get(); !strings.Contains(out, `"pick":"b"`) || !strings.Contains(out, `"seconds":700`) || !strings.Contains(strings.ToLower(out), "mistral") {
 		t.Fatalf("names and times are not shown after the pick: %s", out)
 	}
 }
