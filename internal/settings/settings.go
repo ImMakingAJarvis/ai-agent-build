@@ -185,16 +185,13 @@ var Efforts = []string{"off", "low", "medium", "high"}
 
 // Default returns the defaults every fresh install starts from.
 //
-// The planner and the executor are both the local brain, mistral-5-nano on
-// Strata (Nathan, 2026-12-13: the default planning worker is local — cloud
-// models are opt-in). Planning ran on claude-opus-5-5 from PR #400
-// (2026-12-12) until then; the brain's registry entry carries the planner
-// role again so this default validates, and the plan worker runs it where
-// it is — Strata serves a fixed model, so no swap and no unload
-// (internal/planworker, residentEngine).
+// Everything is local; cloud models are opt-in (Nathan, 2026-12-13). The
+// planner is the big model that runs in a planning window (specs/planner.md)
+// and, with no designer set, draws its own pages; the executor is the brain,
+// mistral-5-nano on Strata.
 func Default() Settings {
 	return Settings{
-		DefaultPlanner:  "mistral-5-nano",
+		DefaultPlanner:  "deepseek-v4.1-flash-1214-q2",
 		DefaultExecutor: "mistral-5-nano",
 		CloudExecutor:   "claude-sonnet-5-5",
 		CloudTags:       []string{"benchmark", "self-test", "timing"},

@@ -33,8 +33,8 @@ func TestLoadRealRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(f.Models) != 15 {
-		t.Fatalf("got %d models, want 15", len(f.Models))
+	if len(f.Models) != 16 {
+		t.Fatalf("got %d models, want 16", len(f.Models))
 	}
 	byID := make(map[string]Model, len(f.Models))
 	for _, m := range f.Models {
@@ -400,8 +400,9 @@ func TestByRoleRealRegistry(t *testing.T) {
 		// mistral-5-nano is the local planner (the brain since 2026-12-22) and comes first in file order.
 		// claude-fable-5-1 is an enabled planner (opt-in cloud planner,
 		// chat-1794348211-f033) and the default split executor.
-		{"planner", []string{"mistral-5-nano", "qwen4-35b-a3b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
+		{"planner", []string{"mistral-5-nano", "deepseek-v4.1-flash-1214-q2", "qwen4-35b-a3b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-opus-5-5"}},
 		{"executor", []string{"mistral-5-nano", "qwen4-35b-a3b", "voicechat-11b", "claude-sonnet-5-5", "claude-fable-5-1", "claude-haiku-5-5"}},
+		{"designer", []string{"deepseek-v4.1-flash-1214-q2"}},
 		{"reviewer", []string{"claude-sonnet-5-5"}},
 	}
 	for _, tc := range cases {

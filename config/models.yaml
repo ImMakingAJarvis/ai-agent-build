@@ -10,7 +10,7 @@
 #                      | whisper (ASR models the audio-transcribe worker
 #                      runs through faster-whisper — not a serving engine)
 #   endpoint           base URL the worker calls
-#   roles              any of: planner, executor, reviewer
+#   roles              any of: planner, designer, executor, reviewer
 #   context_tokens     caps what the planner packs in
 #   vram_gb / ram_gb   what the model needs to run; 0 for cloud
 #   thinking           budget param name + default ("param:value"); "" = none
@@ -24,6 +24,8 @@
 #   arch               dense | moe | looped; optional
 #   kv_type            KV cache quantisation: f16 | q8_0 | q4_0; optional
 #   tool_protocol      openai | anthropic | none; optional
+#   window             planning = served only while a planning window is open
+#                      (specs/planner.md); optional
 #   start              command that brings the engine up; optional, set together with stop
 #   stop               command that stops it; optional, set together with start
 #
@@ -143,6 +145,31 @@ models:
     tool_protocol: openai
     start: "docker compose up -d engine"
     stop: "docker compose stop engine"
+
+  # The planner and designer since 2026-12-22 (specs/engine-tandem-planner.md):
+  # 312 GB of 2-bit weights on tandem.cpp, experts streamed from RAM and NVMe.
+  # It needs the whole 4090, so it runs only in a planning window, while the
+  # brain is out; the worker parks its jobs until then. No start/stop here:
+  # jarvis-swap owns the container.
+  - id: deepseek-v4.1-flash-1214-q2
+    display_name: DeepSeek V4.1 Flash 1214 (2-bit, planning window)
+    location: local
+    engine: openai-compatible
+    endpoint: http://localhost:11437/v1
+    roles: [planner, designer]
+    context_tokens: 65536
+    vram_gb: 22
+    ram_gb: 100
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: gpu
+    fallback_location: none
+    window: planning
+    load_seconds: 46   # tandem-load, run 13, 2026-12-22
+    capabilities: [chat]
+    arch: moe
+    tool_protocol: openai
 
   # Qwen 4 35B-A3B MoE (35B total / 3B active) — the quant-bench + brain
   # decision rollout (docs/benchmarks/qwen4-35b-a3b-plan.md, Plane QW4).

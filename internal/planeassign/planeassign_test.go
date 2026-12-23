@@ -7,13 +7,9 @@ func TestModelForEmail(t *testing.T) {
 	if !ok || id != "mistral-5-nano" {
 		t.Fatalf("qwen = %q %v", id, ok)
 	}
-	id, ok = ModelForEmail("jarvis-big-brain@nathan.homes")
-	if !ok || id != "qwen3.8-flash-next" {
-		t.Fatalf("big brain = %q %v", id, ok)
-	}
 	id, ok = ModelForEmail(DefaultPlannerEmail)
-	if !ok || id != "mistral-5-nano" {
-		t.Fatalf("default planner = %q %v, want mistral-5-nano (local)", id, ok)
+	if !ok || id != "deepseek-v4.1-flash-1214-q2" {
+		t.Fatalf("default planner = %q %v, want the planning-window model", id, ok)
 	}
 	if _, ok := ModelForEmail("nathan219@gmail.com"); ok {
 		t.Fatal("Nathan is not a model")
@@ -27,6 +23,7 @@ func TestEmailForModel(t *testing.T) {
 	}{
 		{"claude-sonnet-5-5", "sonnet-bot@nathan.homes"},
 		{"claude-opus-5-5", "opus-bot@nathan.homes"},
+		{"deepseek-v4.1-flash-1214-q2", DefaultPlannerEmail},
 		{"mistral-5-nano", QwenEmail},
 		{"qwen4-35b-a3b", QwenEmail},
 		{" mistral-5-nano ", QwenEmail},

@@ -19,11 +19,11 @@ facts:
     value: jarvis-bot2@nathan.homes
     why: "Plane assignee for local-model work (internal/planeassign)"
   planner.default:
-    value: mistral-5-nano
-    why: "planner model, local by default since 2026-12-13 (internal/planeassign)"
+    value: deepseek-v4.1-flash-1214-q2
+    why: "planner model since 2026-12-22; runs only in a planning window (specs/planner.md). It was the brain from 2026-12-13"
   planner.default_email:
-    value: jarvis-bot2@nathan.homes
-    why: "Plane assignee for planner work — the local model's member (internal/planeassign)"
+    value: jarvis-big-brain@nathan.homes
+    why: "Plane assignee for planner work (internal/planeassign)"
   users:
     value: [nathan]
     why: "people the box serves"

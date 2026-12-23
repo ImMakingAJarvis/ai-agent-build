@@ -7,6 +7,8 @@ package planner
 import (
 	"fmt"
 	"time"
+
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/facts"
 )
 
 // Settings is DATA/schedule.json, which the dashboard writes.
@@ -20,8 +22,8 @@ type Settings struct {
 
 // DefaultSettings applies when schedule.json is missing or broken.
 func DefaultSettings() Settings {
-	return Settings{Enabled: true, NightStart: "01:00", NightEnd: "06:00", MaxWindowMinutes: 240,
-		PlannerModel: "deepseek-v4.1-flash-1214-q2"}
+	model, _ := facts.Default().Get("planner.default")
+	return Settings{Enabled: true, NightStart: "01:00", NightEnd: "06:00", MaxWindowMinutes: 240, PlannerModel: model}
 }
 
 const (

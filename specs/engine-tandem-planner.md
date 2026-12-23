@@ -10,6 +10,7 @@ units: []
 binaries: [scripts/tandem-load-test.sh]
 ports: ["11437 (127.0.0.1)"]
 docs: [docs/planning-window.md]
+assumes: [planner.default]
 depends_on:
   - to: engine
     why: "shares the one 4090: it only starts after the brain has stopped"

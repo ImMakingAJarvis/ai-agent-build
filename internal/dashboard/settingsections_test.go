@@ -22,6 +22,21 @@ func newSettingsSectionsServer(t *testing.T) *Server {
 	registryPath := filepath.Join(dir, "models.yaml")
 	registryData := `
 models:
+  - id: deepseek-v4.1-flash-1214-q2
+    display_name: DeepSeek V4.1 Flash
+    location: local
+    engine: openai-compatible
+    endpoint: http://localhost:11437/v1
+    roles: [planner, designer]
+    context_tokens: 65536
+    vram_gb: 22
+    ram_gb: 100
+    thinking: ""
+    cost_per_mtok: 0
+    enabled: true
+    home_location: gpu
+    fallback_location: none
+    window: planning
   - id: mistral-5-nano
     display_name: Mistral 5 Nano
     location: local
