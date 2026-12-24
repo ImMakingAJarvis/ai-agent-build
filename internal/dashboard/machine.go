@@ -172,7 +172,12 @@ type MachineState struct {
 	VRAM       *machineVRAM      `json:"vram,omitempty"`
 	Measured   []machineMeasured `json:"measured,omitempty"` // resourced's VRAM overlay (EVB-28)
 	Hold       machineHold       `json:"hold"`
-	LastSwap   string            `json:"last_swap,omitempty"`
+	LastSwap   string            `json:"last_swap,omitempty"` // complete fallback, including a legacy host-local label
+	// LastSwapAt is non-nil only for a writer stamp that carries its own
+	// zone. The template emits it as data-at so the browser can localise the
+	// real instant; legacy naive lines deliberately leave it nil.
+	LastSwapAt     *time.Time `json:"last_swap_at,omitempty"`
+	LastSwapDetail string     `json:"last_swap_detail,omitempty"` // direction and reason for the zoned rendering
 	// The event-driven-broker half of the Machine view (EVB-30): the
 	// window and queue state resourced owns, not just the swap file.
 	Window    *machineWindow        `json:"window,omitempty"`
@@ -333,36 +338,58 @@ func swapEventDetail(rest string) string {
 	return d
 }
 
-// swapZoneRe matches a UTC designator or a numeric offset sitting against
-// the timestamp at the head of a log line: RFC3339's "Z"/"+01:00", or the
-// "+0100" form. It exists so parseSwapLog can tell a stamp that names its
-// own zone from a bare local one.
-var swapZoneRe = regexp.MustCompile(`(?:Z|[+-]\d{2}:?\d{2})(?:\s|$)`)
+// swapStampRe captures the timestamp at the head of a jarvis-swap log line.
+// The writer now uses date '+%Y-%m-%dT%H:%M:%S%z' (for example -0800), while
+// older lines use "YYYY-MM-DD HH:MM:SS" with no zone. Both RFC3339's colon
+// offset and the writer's compact offset are accepted.
+var swapStampRe = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:?\d{2})?)\s`)
+var swapStampZoneRe = regexp.MustCompile(`(?:Z|[+-]\d{2}:?\d{2})$`)
 
-// swapStampHasZone reports whether the head of a log line carries a UTC
-// designator or offset with its timestamp.
-func swapStampHasZone(line string) bool {
-	head := line
-	const limit = 48 // the stamp plus a wide margin; never past the event text
-	if len(head) > limit {
-		head = head[:limit]
-	}
-	return swapZoneRe.MatchString(head)
+// swapLogEvent is one parsed swap event. display is the backward-compatible
+// human-readable fallback; detail is the direction and reason without the
+// stamp. at is meaningful only when zoned is true: a legacy naive stamp is
+// host-local and must not be turned into an instant by assuming UTC.
+type swapLogEvent struct {
+	at      time.Time
+	zoned   bool
+	display string
+	detail  string
 }
 
-// parseSwapLog returns the last swap event in the jarvis-swap log, formatted
-// as "YYYY-MM-DD HH:MM IN|OUT[: reason]"; "" when the log has none.
-//
-// scripts/jarvis-swap stamps its log with a bare `date '+%F %T'` — host-local
-// time, no offset — while this container runs UTC and the docker/job stores
-// the operator correlates it with are UTC. Read bare as UTC the stamp is 8 h
-// off, which is how a fully-journalled window reads as "a brain restart with
-// no window record". So a stamp that names no zone is labelled as host-local
-// here; a writer that emits an offset (imp-20261212-7aa5cb) needs no label.
-func parseSwapLog(path string) string {
+// parseSwapStamp parses the timestamp at the head of a log line. The boolean
+// reports whether the stamp carries its own zone; the second boolean reports
+// whether the line had a recognised timestamp at all.
+func parseSwapStamp(line string) (at time.Time, zoned, ok bool) {
+	match := swapStampRe.FindStringSubmatch(line)
+	if len(match) != 2 {
+		return time.Time{}, false, false
+	}
+	stamp := match[1]
+	zoned = swapStampZoneRe.MatchString(stamp)
+	layouts := []string{
+		"2006-01-02T15:04:05Z07:00", // RFC3339, including Z
+		"2006-01-02T15:04:05Z0700",  // date +%z: -0800/+0000
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04:05Z0700",
+		"2006-01-02 15:04:05", // legacy host-local
+		"2006-01-02T15:04:05", // naive T separator, if an older writer used it
+	}
+	for _, layout := range layouts {
+		if parsed, err := time.Parse(layout, stamp); err == nil {
+			return parsed, zoned, true
+		}
+	}
+	return time.Time{}, false, false
+}
+
+// parseSwapLogEvent returns the last swap event in the jarvis-swap log. A
+// zoned event retains its actual instant for the machine panel's data-at
+// renderer; a legacy event keeps its host-local label and has no instant to
+// localise. Complete lines only: "=== swap IN complete ===" is not an event.
+func parseSwapLogEvent(path string) (swapLogEvent, bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return swapLogEvent{}, false
 	}
 	defer f.Close()
 	var lines []string
@@ -372,6 +399,10 @@ func parseSwapLog(path string) string {
 	}
 	const marker = "[jarvis-swap] === swap "
 	for i := len(lines) - 1; i >= 0; i-- {
+		at, zoned, ok := parseSwapStamp(lines[i])
+		if !ok {
+			continue
+		}
 		idx := strings.Index(lines[i], marker)
 		if idx < 0 {
 			continue
@@ -383,23 +414,39 @@ func parseSwapLog(path string) string {
 		if len(dir) == 0 || (dir[0] != "IN" && dir[0] != "OUT") || !strings.Contains(rest, " (") {
 			continue
 		}
+		// Keep the old display shape for callers of parseSwapLog. In
+		// particular, the zoned fallback remains "YYYY-MM-DDTHH:MM"; the
+		// panel uses the separately retained instant instead of this string.
 		when := ""
 		if len(lines[i]) >= 16 {
-			when = lines[i][:16] // "YYYY-MM-DD HH:MM"
+			when = lines[i][:16]
 		}
-		s := dir[0]
+		display := dir[0]
+		detail := dir[0]
 		if when != "" {
-			s = when + " " + s
+			display = when + " " + display
 		}
 		if d := swapEventDetail(rest); d != "" {
-			s += ": " + d
+			display += ": " + d
+			detail += ": " + d
 		}
-		if when != "" && !swapStampHasZone(lines[i]) {
-			s += " (host-local time, not UTC)"
+		if !zoned {
+			display += " (host-local time, not UTC)"
 		}
-		return s
+		return swapLogEvent{at: at, zoned: zoned, display: display, detail: detail}, true
 	}
-	return ""
+	return swapLogEvent{}, false
+}
+
+// parseSwapLog returns the last swap event in the jarvis-swap log, formatted
+// as "YYYY-MM-DD HH:MM IN|OUT[: reason]"; "" when the log has none. Legacy
+// naive stamps are labelled host-local; zoned stamps are not mislabelled.
+func parseSwapLog(path string) string {
+	event, ok := parseSwapLogEvent(path)
+	if !ok {
+		return ""
+	}
+	return event.display
 }
 
 // swapWindowState reads the state file jarvis-swap writes next to
@@ -1123,7 +1170,14 @@ func (s *Server) gatherMachine() MachineState {
 	jobs := s.getCachedJobData().agentJobs
 	st.Hold = holdCounts(jobs)
 	st.Waiting = waitingBrainJobs(jobs, time.Now())
-	st.LastSwap = parseSwapLog(s.swapLog)
+	if event, ok := parseSwapLogEvent(s.swapLog); ok {
+		st.LastSwap = event.display
+		st.LastSwapDetail = event.detail
+		if event.zoned {
+			at := event.at
+			st.LastSwapAt = &at
+		}
+	}
 	return st
 }
 

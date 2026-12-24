@@ -164,8 +164,10 @@ DRY_RUN=0
 mkdir -p "$STATE"
 
 log() {
-  echo "$(date '+%Y-%m-%d %H:%M:%S') [jarvis-swap] $*"
-  echo "$(date '+%Y-%m-%d %H:%M:%S') [jarvis-swap] $*" >> "$LOG"
+  # Keep the writer's zone in the data: the dashboard localises this instant
+  # in the viewer's timezone. Legacy lines without an offset are still read.
+  echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [jarvis-swap] $*"
+  echo "$(date '+%Y-%m-%dT%H:%M:%S%z') [jarvis-swap] $*" >> "$LOG"
 }
 
 notify() {
