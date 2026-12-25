@@ -43,6 +43,9 @@ CLI (`/usr/local/bin/jarvis-worktree`):
   stdout.
 - `jarvis-worktree release <slug> <instance-id> [--force]` — remove the tree
   and prune; lenient when already gone; fails on a dirty tree unless `--force`.
+  Exit 3 (`ErrNotWorktree`) when the directory exists but is not a registered
+  worktree of the mirror — a leftover the caller must not treat as removed;
+  `--force` removes it knowingly.
 - `jarvis-worktree prune <slug> [--older-than DUR]` — remove trees idle
   longer than DUR (default 48h), print removed paths.
 - Global: `--repos-root DIR` (default `/var/lib/jarvis/repos`),
@@ -55,8 +58,12 @@ the instance-id matches a job in `~/.local/share/jarvis/jobs/<id>/state.json`,
 that job's status is `done` or `failed`, the tree (and its git admin dir)
 is idle longer than `OLDER_THAN_H` (default 48h), and the tree is clean.
 Everything else is kept, one log line per decision to the journal, plus a
-`sweep done: released=… kept=… no-job-state=… dirty-kept=… errors=…`
-summary. Env overrides: `REPOS_ROOT`, `TREES_ROOT`, `JOBS_DIR`,
+`sweep done: released=… kept=… no-job-state=… dirty-kept=… not-worktree=…
+errors=…` summary. A directory that exists but is not a registered git
+worktree (release exit 3) is kept as `not-worktree` for manual review — it
+does **not** count toward `errors` and the sweep still exits 0 (five such
+leftovers on 2026-12-20 had left the unit in `failed` for days). Env
+overrides: `REPOS_ROOT`, `TREES_ROOT`, `JOBS_DIR`,
 `OLDER_THAN_H`, `DRY=1` (name what would go, delete nothing). Sandboxed
 test: `bash scripts/test_worktree_prune.sh` (builds a throwaway store
 under mktemp; never touches /var/lib/jarvis).
@@ -154,6 +161,14 @@ The legacy report regenerates with `bash scripts/legacy-worktree-report`
 - Dirty tree on `release` — git refuses; the error surfaces and the tree
   stays. Use `--force` knowingly (uncommitted work is lost; the branch and
   its commits survive).
+- Unregistered directory on `release` (exists, never registered as a
+  worktree — stray clone, pruned registration whose dir was recreated) —
+  `git worktree remove` fails exit 128 ("is not a working tree"); the store
+  now returns `ErrNotWorktree` (CLI exit 3) instead of that opaque failure
+  and never deletes the directory automatically. The weekly sweep counts it
+  `not-worktree` and exits 0; a human reviews and removes it
+  (`release --force` or by hand). Fixed 2026-12-22 after the 2026-12-20
+  sweep left the unit in `failed` (errors=5, all exit 128).
 - `ErrBranchInUse` on `get` — another instance holds the branch; give the
   instance its own branch (the default `jarvis/<instance-id>` avoids this).
 - `ensure` waits on the flock while another process refreshes the same slug;

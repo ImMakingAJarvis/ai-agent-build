@@ -27,7 +27,7 @@ DRY=${DRY:-0}
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 
-released=0 kept=0 nojob=0 dirty=0 errs=0
+released=0 kept=0 nojob=0 dirty=0 notwt=0 errs=0
 
 for mirror in "$REPOS_ROOT"/*.git; do
   [ -d "$mirror" ] || continue
@@ -88,11 +88,20 @@ except Exception: print("")' "$state_file" 2>/dev/null)
       released=$((released + 1))
       log "RELEASED $slug/$id (job $status, idle >${OLDER_H}h, clean)"
     else
-      errs=$((errs + 1))
-      log "ERROR releasing $slug/$id — kept"
+      rc=$?
+      if [ "$rc" -eq 3 ]; then
+        # Directory exists but is not a registered git worktree (a stray
+        # or leftover dir, not ours to delete): keep for manual review.
+        # Not a sweep failure — the unit must not go red over these.
+        notwt=$((notwt + 1))
+        log "KEEP $slug/$id: not a registered git worktree — leftover directory, left for manual review (release --force or remove by hand)"
+      else
+        errs=$((errs + 1))
+        log "ERROR releasing $slug/$id — kept"
+      fi
     fi
   done
 done
 
-log "sweep done: released=$released kept=$kept no-job-state=$nojob dirty-kept=$dirty errors=$errs (older-than=${OLDER_H}h dry=$DRY)"
+log "sweep done: released=$released kept=$kept no-job-state=$nojob dirty-kept=$dirty not-worktree=$notwt errors=$errs (older-than=${OLDER_H}h dry=$DRY)"
 [ "$errs" -eq 0 ] || exit 1
