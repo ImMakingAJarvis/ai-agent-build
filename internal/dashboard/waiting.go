@@ -112,7 +112,7 @@ func (s *Server) waitingPage(r *http.Request, now time.Time) waitingPage {
 			row.Why, row.Since = "waiting for loopd's next turn", age(now, j.ClaimedAt)
 			idle.Rows = append(idle.Rows, row)
 		case j.Status == agentjob.Waiting:
-			row.Why, row.Since = waitReason(j, status), age(now, j.WaitingSince)
+			row.Why, row.Since = waitReason(j, status, now), age(now, j.WaitingSince)
 			waiting.Rows = append(waiting.Rows, row)
 		case j.Status == agentjob.Parked:
 			row.Why = parkReason(j)
@@ -139,7 +139,19 @@ func (s *Server) waitingPage(r *http.Request, now time.Time) waitingPage {
 }
 
 // waitReason says what a waiting job is waiting for.
-func waitReason(j agentjob.Job, status map[string]string) string {
+// waitReason words what a waiting job is parked on and when it comes back:
+// the blockers it named, the runtime's own wait reason, the yielding round's
+// note, and its wake deadline.
+//
+// The deadline is the half that answers "will this ever move on its own?".
+// Store.Yield always sets a future one (invariant 2) and the switchboard's
+// timeout pass wakes the job when it passes, but a loopd park (wait_reason
+// operation/child/approval/model/user) carries no deadline at all, and the
+// timeout pass skips those by design — so a park with none persists until
+// something else releases it. Saying so here is cheaper for the owner than
+// discovering it from a job that never moves (review-bd2eea97 waited nine
+// hours on an operation with no deadline and no recorded reason).
+func waitReason(j agentjob.Job, status map[string]string, now time.Time) string {
 	var on []string
 	for _, id := range j.WaitOn {
 		if st := status[id]; st != "" {
@@ -147,14 +159,77 @@ func waitReason(j agentjob.Job, status map[string]string) string {
 		}
 		on = append(on, id)
 	}
-	why := j.WaitNote
+	parts := make([]string, 0, 4)
 	if len(on) > 0 {
-		why = strings.TrimSpace("waits for " + strings.Join(on, ", ") + ". " + why)
+		parts = append(parts, "waits for "+strings.Join(on, ", "))
 	}
-	if why == "" {
-		return "no reason recorded"
+	if r := waitReasonWords(j.WaitReason); r != "" {
+		parts = append(parts, r)
 	}
-	return why
+	if note := strings.TrimSpace(j.WaitNote); note != "" {
+		parts = append(parts, note)
+	}
+	dl := waitDeadlineWords(j, now)
+	if len(parts) == 0 {
+		// Nothing recorded at all — still worth saying whether the wait ends.
+		parts = append(parts, "no reason recorded", dl)
+	} else {
+		parts = append(parts, dl)
+	}
+	return strings.Join(parts, ". ")
+}
+
+// waitReasonWords translates the runtime's wait_reason into the same plain
+// words as the rest of the line. An unrecognised value is passed through
+// rather than dropped, so a new reason shows up here before it is named.
+func waitReasonWords(reason string) string {
+	switch reason {
+	case "":
+		return ""
+	case agentjob.WaitOperation:
+		return "an operation from its last round"
+	case agentjob.WaitApproval:
+		return "the owner's approval"
+	case agentjob.WaitModel:
+		return "a suspended model"
+	case agentjob.WaitChild:
+		return "a child job"
+	case agentjob.WaitUser:
+		return "the owner's next message"
+	default:
+		return reason
+	}
+}
+
+// waitDeadlineWords says when the job is due back. Past its deadline and
+// still waiting means the switchboard has not woken it (its timeout pass is
+// overdue or not running) — the same condition Store.StalledWaiting reports
+// to the picker, shown here where the owner looks.
+func waitDeadlineWords(j agentjob.Job, now time.Time) string {
+	dl := j.WaitDeadline()
+	if dl.IsZero() {
+		return "no deadline: it will not time out on its own"
+	}
+	if d := now.Sub(dl); d >= 0 {
+		return "deadline passed " + humanWaitDur(d) + " ago and it has not been woken"
+	}
+	return "due back in " + humanWaitDur(-now.Sub(dl))
+}
+
+// humanWaitDur renders a wait the way the page renders its ages (the same
+// buckets as age): minutes under an hour, hours and minutes under two days,
+// days above.
+func humanWaitDur(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "under a minute"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
 }
 
 func parkReason(j agentjob.Job) string {
