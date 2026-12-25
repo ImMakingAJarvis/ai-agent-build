@@ -100,8 +100,23 @@ then this table is the coverage boundary.
 
 ## Verify live
 
-    jarvis-watchdog status
+    jarvis-watchdog status        # the igpu line carries "(device-lost crashes in ${WD_IGPU_LOG_WINDOW}: N)"
     tail -n 20 ~/.local/state/jarvis/watchdog.log
+    bash scripts/jarvis-watchdog-igpu_test.sh   # device-lost decision logic: stub /health + fake docker, 6 cases
+
+The device-lost scan can be proven against the live helper without touching
+the service: one isolated pass of the installed binary with a throwaway
+`WD_STATE`/`WD_LOG`, `WD_NOTIFY_CMD=/bin/true`, and a `docker` on `PATH` that
+forwards everything to the real daemon except `logs`, which prints the
+2026-12-21 crash signature. The real iGPU `/health` answers 200 throughout —
+the exact condition that hid the wedge — so the pass must log "iGPU helper
+serving but N Vulkan device-lost crash(es)" and raise `ESCALATION [igpu]`.
+Verified this way 2026-12-22 (installed binary, default 10m window).
+
+A healthy stack is silent: `check_igpu` logs only when it sees a crash, so an
+empty `watchdog.log` is not evidence the scan is not running. The service's
+start is logged ("watchdog starting (interval 60s, ...)") and the scan runs
+unconditionally from `run_checks` every pass.
 
 ## Failure modes
 
@@ -136,3 +151,9 @@ then this table is the coverage boundary.
   it escalates rather than restarting, because the engine usually recovers on
   its own (docker's restart policy) and the wedge is a driver/hardware event
   the watchdog cannot clear.
+- The wedge escalation and the "iGPU still down after $MAX_RESTARTS attempts"
+  escalation share one dedupe key (`igpu`, one notify per hour), so a crash
+  escalated earlier in the hour silences a later genuine down-escalation.
+  Proposal `imp-20261222-f1311f` splits the keys; until then, check
+  `~/.local/state/jarvis/watchdog/esc/igpu` when the helper is down and the
+  log shows only `escalate(igpu) suppressed`.
