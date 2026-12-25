@@ -181,6 +181,22 @@ func TestPlanningPage(t *testing.T) {
 	}
 }
 
+func TestPlanningFinishedPlansPage(t *testing.T) {
+	s := newTestServer(t)
+	planData(t, planIdleState)
+	owner := users.User{ID: "nathan", Role: "owner"}
+	rec := planDo(t, s, http.MethodGet, "/planning", "", "", &owner)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("page: %d %s", rec.Code, rec.Body)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Finished plans", `id="finished"`, "finished_error", "/planning/plans/", "Waiting plans"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page missing %q", want)
+		}
+	}
+}
+
 func TestPlanningWaitingPlansSkipsPlanTasks(t *testing.T) {
 	s := newTestServer(t)
 	st, err := s.openAgentJobStore()
