@@ -4,7 +4,7 @@ name: Art service (photo generation + gallery)
 summary: Z-Image-Turbo text-to-image, FLUX.2 klein reference images and the Ideogram 4.6 Dev fp8 image editor on the 4090, plus the LAN photo gallery with a send form.
 group: media
 kind: container
-status: active
+status: optional  # up only inside a photo swap window — see Verify live
 compose: [art]
 binaries: [scripts/art_service.py, scripts/install_art.sh, scripts/install_klein.sh, scripts/install_ideogram.sh, scripts/jarvis-art, scripts/test_art_service.py]
 ports: ["8120 (LAN — gallery)"]
@@ -68,7 +68,11 @@ first; ~18 GB, magic-prompt LoRA skipped). After a Dockerfile change:
 
 ## Verify live
 
-Only meaningful inside a swap window:
+Only meaningful inside a swap window: art is `status: optional` on the
+map for exactly that reason — `jarvis-swap out` brings it up
+(`docker compose up -d art bench`) and `jarvis-swap in` stops it again,
+so "down" between windows is the normal state, not a fault. The map's
+dot stays neutral for an optional node whose probe fails.
 
     curl -s 127.0.0.1:8120/health    # ideogram_weights / ideogram_loaded
     curl -s 127.0.0.1:8120/generate -H 'content-type: application/json' \

@@ -8,7 +8,7 @@ status: active
 compose: [engine]
 binaries: [scripts/engine_cutover, scripts/engine_cutover_mistral, scripts/engine_ctx_bump, scripts/install_engine.sh]
 ports: ["11434 (127.0.0.1; container jarvis-engine, internal port 8080)"]
-health: http://jarvis-engine:8080/health
+health: http://jarvis-engine:8080/health  # container-internal port; 11434 is host-published
 docs: [docs/local-brain.md, docs/worker-moe-incident-2026-11-04.md, docs/brain-swap.md, docs/engine-choice.md]
 assumes: [brain.model, brain.slots, brain.chat_slot, planner.default]
 depends_on: []

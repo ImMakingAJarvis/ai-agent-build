@@ -257,8 +257,20 @@ func Check(s Spec) []error {
 	if s.Kind == "external" && s.Status != "external" {
 		bad("kind external must have status external")
 	}
-	if h := s.Health; h != "" && !strings.HasPrefix(h, "http://") && !strings.HasPrefix(h, "tcp://") {
-		bad("health %q must be an http:// URL or tcp://host:port", h)
+	if h := s.Health; h != "" {
+		if !strings.HasPrefix(h, "http://") && !strings.HasPrefix(h, "tcp://") {
+			bad("health %q must be an http:// URL or tcp://host:port", h)
+		}
+		// The probe is dialled from inside the dashboard container, so a
+		// loopback target probes the dashboard, not this service — it
+		// reads as "connection refused" on a perfectly healthy service
+		// (livekit-proxy on 2026-12-22). Name a compose service or
+		// host.docker.internal instead.
+		if host := probeHost(h); host == "localhost" || host == "127.0.0.1" {
+			bad("health %q must not use %s — the probe runs in the dashboard "+
+				"container, where that is the dashboard itself; use a compose "+
+				"service name or host.docker.internal", h, host)
+		}
 	}
 	if s.Restart != "" && s.Restart != "never" && s.Restart != "manual" {
 		bad("restart %q must be never or manual", s.Restart)
@@ -279,6 +291,23 @@ func Check(s Spec) []error {
 		bad("missing or empty section %q", "## "+sec)
 	}
 	return errs
+}
+
+// probeHost is the host part of a health target: "memory:8101" for
+// http://memory:8101/health, "postgres" for tcp://postgres:5432. An empty
+// string when the target has no recognisable host.
+func probeHost(target string) string {
+	hp := target
+	for _, p := range []string{"http://", "https://", "tcp://"} {
+		if rest, ok := strings.CutPrefix(hp, p); ok {
+			hp = rest
+			break
+		}
+	}
+	if i := strings.IndexAny(hp, "/:"); i >= 0 {
+		hp = hp[:i]
+	}
+	return strings.ToLower(hp)
 }
 
 // missingSections returns the required sections the body lacks (or has with
