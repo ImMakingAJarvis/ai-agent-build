@@ -3,6 +3,7 @@ package planner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +22,9 @@ type script struct {
 	turns  []Message
 	tokens int
 	seen   []Message
+	failAt int
+	err    error
+	calls  int
 }
 
 func (s *script) Chat(ctx context.Context, msgs []Message, _ []any, _ int) (Reply, error) {
@@ -28,6 +32,10 @@ func (s *script) Chat(ctx context.Context, msgs []Message, _ []any, _ int) (Repl
 		return Reply{}, err
 	}
 	s.seen = msgs
+	s.calls++
+	if s.failAt > 0 && s.calls == s.failAt {
+		return Reply{}, s.err
+	}
 	m := s.turns[0]
 	if len(s.turns) > 1 {
 		s.turns = s.turns[1:]
@@ -343,6 +351,35 @@ func TestAgentSurvivesACutOffCall(t *testing.T) {
 	p, err := a.Run(context.Background(), Brief{Title: "x"})
 	if err != nil || len(p.Cards) != 1 {
 		t.Fatalf("%v %+v", err, p)
+	}
+	told := false
+	for _, x := range m.seen {
+		for _, c := range x.ToolCalls {
+			if !json.Valid([]byte(c.Function.Arguments)) {
+				t.Fatal("a broken call was sent back to the engine")
+			}
+		}
+		told = told || strings.Contains(x.Content, "was cut off")
+	}
+	if !told {
+		t.Fatal("the model was not told that its call was cut off")
+	}
+}
+
+func TestAgentCutOffCallBeforeEngineError(t *testing.T) {
+	broken := call("add_card", goodCard())
+	broken.ToolCalls[0].Function.Arguments = broken.ToolCalls[0].Function.Arguments[:80]
+	engineErr := errors.New("engine unavailable")
+	m := &script{turns: []Message{broken}, failAt: 2, err: engineErr}
+	saves := 0
+	a := &Agent{Model: m, Reader: &Reader{Repo: testRepo(t)}, Draft: &Plan{Design: goodDesign},
+		Save: func(*Plan) { saves++ }}
+	p, err := a.Run(context.Background(), Brief{Title: "x"})
+	if p != nil || !errors.Is(err, engineErr) {
+		t.Fatalf("got plan %+v, error %v; want the engine error", p, err)
+	}
+	if saves != 0 {
+		t.Fatalf("a cut-off call saved the draft %d time(s)", saves)
 	}
 	told := false
 	for _, x := range m.seen {
