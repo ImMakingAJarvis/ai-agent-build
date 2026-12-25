@@ -7,6 +7,7 @@ kind: container
 status: active
 compose: [art]
 binaries: [scripts/art_service.py, scripts/install_art.sh, scripts/install_klein.sh, scripts/install_ideogram.sh, scripts/jarvis-art, scripts/test_art_service.py]
+deploy_on: [scripts/art_service.py, scripts/install_art.sh]
 ports: ["8120 (LAN — gallery)"]
 health: http://art:8120/health
 docs: [docs/art-model.md, docs/brain-swap.md]
@@ -58,7 +59,11 @@ it effectively runs only in a swap window (it waits for free VRAM, then
 
 ## Deploy
 
-    scripts/install_art.sh        # copies art_service.py to /opt/jarvis-art, recreates the container
+    scripts/install_art.sh        # copies art_service.py to /opt/jarvis-art; art starts only in a swap window
+
+`deploy_on` makes `jarvis-deploy-apply` run this installer when the art
+source or installer changes. It refreshes the pinned copy without starting
+or restarting the container.
 
 Klein weights: `scripts/install_klein.sh`. Ideogram weights:
 `scripts/install_ideogram.sh` (gated — accept "Ideogram 4.6 Non-Commercial"
@@ -91,3 +96,6 @@ Only meaningful inside a swap window:
 - Ideogram is fully GPU-resident: it cannot run while the brain holds
   VRAM (503 after the wait), and a non-commercial licence covers it
   (fine for home use; no serving it to others).
+- A stale `/opt/jarvis-art` can serve the old gallery renderer even after a
+  merge (the 2026-12-12 raw-UTC proposal); `deploy_on` now refreshes the
+  pinned copy on art source or installer changes.

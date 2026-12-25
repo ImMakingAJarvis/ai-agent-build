@@ -298,7 +298,7 @@ func TestSharedSpecKeepsEveryTarget(t *testing.T) {
 		specs.Spec{ID: "workerpair", Kind: "container", Status: "active",
 			Compose: []string{"workerpair-cpu", "workerpair-gpu"}},
 		specs.Spec{ID: "pair-consumer", Kind: "container", Status: "active",
-			Compose: []string{"pair-consumer"},
+			Compose:   []string{"pair-consumer"},
 			DependsOn: []specs.Edge{{To: "workerpair", Why: "leases"}}},
 	)
 	for _, n := range []string{"workerpair-cpu", "workerpair-gpu", "pair-consumer"} {
@@ -359,6 +359,35 @@ func TestResourcedSwapGated(t *testing.T) {
 		if tg.SwapGate {
 			t.Fatalf("%s must not be swap-gated", tg.Name)
 		}
+	}
+}
+
+func TestPinnedDeployOn(t *testing.T) {
+	in := fixture()
+	in.Specs = append(in.Specs,
+		specs.Spec{ID: "art", Kind: "container", Status: "active", Compose: []string{"art"},
+			Binaries: []string{"scripts/art_service.py", "scripts/install_art.sh"},
+			DeployOn: []string{"scripts/art_service.py", "scripts/install_art.sh"}},
+		specs.Spec{ID: "bench", Kind: "container", Status: "active", Compose: []string{"bench"},
+			Binaries: []string{"scripts/install_bench.sh"}, DeployOn: []string{"bench/", "scripts/install_bench.sh"}},
+	)
+	in.Files = []string{"scripts/art_service.py", "bench/prompts.yaml", "bench/imgs/ref-red-panda.png"}
+	in.Compose["art"] = Svc{Name: "art", Image: "jarvis/art:local", HasBuild: true, Dockerfile: "docker/art/Dockerfile"}
+	in.Compose["bench"] = Svc{Name: "bench", Image: "jarvis/art:local"}
+	in.Dockerfiles["docker/art/Dockerfile"] = "FROM python:3.12-slim\n"
+	p := BuildPlan(in)
+	if len(p.Pinned) != 2 {
+		t.Fatalf("pinned actions %+v", p.Pinned)
+	}
+	if p.Pinned[0].Spec != "art" || p.Pinned[0].Script != "scripts/install_art.sh" ||
+		p.Pinned[1].Spec != "bench" || p.Pinned[1].Script != "scripts/install_bench.sh" {
+		t.Fatalf("wrong pinned actions: %+v", p.Pinned)
+	}
+	if len(p.Targets) != 0 {
+		t.Fatalf("pinned deploy must not restart containers: %q", names(p.Targets))
+	}
+	if !strings.Contains(p.String(), "install pinned art") || !strings.Contains(p.String(), "install pinned bench") {
+		t.Fatalf("plan text lacks pinned actions: %s", p.String())
 	}
 }
 

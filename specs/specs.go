@@ -64,7 +64,10 @@ type Spec struct {
 	// service although no cmd/ or compose rule sees it; Restart is "manual"
 	// (a merge only posts a Discord note) or "never" (silent skip).
 	RestartOn []string `yaml:"restart_on" json:"restart_on,omitempty"`
-	Restart   string   `yaml:"restart" json:"restart,omitempty"`
+	// DeployOn lists repo paths whose change runs the spec's install script
+	// to refresh a pinned deploy point. It does not restart the service.
+	DeployOn []string `yaml:"deploy_on" json:"deploy_on,omitempty"`
+	Restart  string   `yaml:"restart" json:"restart,omitempty"`
 
 	// Path is the spec's file name inside specs/; Body is the Markdown after
 	// the front matter.
