@@ -7,6 +7,7 @@ kind: container
 status: active
 compose: [bench]
 binaries: [scripts/install_bench.sh]
+deploy_on: [bench/, scripts/install_bench.sh]
 ports: ["8121 (127.0.0.1)"]
 health: http://bench:8121/health
 docs: [docs/art-model-options.md]
@@ -43,7 +44,11 @@ in the swap window alongside art.
 
 ## Deploy
 
-    scripts/install_bench.sh
+    scripts/install_bench.sh      # copies code and input assets to /opt/jarvis-bench
+
+`deploy_on` makes `jarvis-deploy-apply` run this installer when bench code,
+assets or the installer changes. It refreshes the pinned copy without
+starting or restarting the container; the next swap window uses it.
 
 ## Verify live
 
@@ -57,3 +62,6 @@ in the swap window alongside art.
 
 - The installer did not deploy `bench/imgs`, so input assets never
   reached the runtime (fixed 2026-11-17, PR #257).
+- A stale `/opt/jarvis-bench` can keep loading the old sample prompt set
+  after the 20-prompt merge (2026-12-12); `deploy_on` now refreshes it on
+  bench code, asset or installer changes.

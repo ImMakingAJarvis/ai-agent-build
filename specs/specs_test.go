@@ -411,7 +411,7 @@ func TestPluginDoubleClaimFails(t *testing.T) {
 }
 
 func TestDeployHintsParse(t *testing.T) {
-	src := strings.Replace(goodSpec, "status: active\n", "status: active\nrestart: manual\nrestart_on: [config/x.yaml, scripts/]\n", 1)
+	src := strings.Replace(goodSpec, "status: active\n", "status: active\nrestart: manual\nrestart_on: [config/x.yaml, scripts/]\ndeploy_on: [scripts/demo.py]\n", 1)
 	s, err := Parse("demo.md", []byte(src))
 	if err != nil {
 		t.Fatal(err)
@@ -419,7 +419,7 @@ func TestDeployHintsParse(t *testing.T) {
 	if errs := Check(s); len(errs) != 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
-	if s.Restart != "manual" || len(s.RestartOn) != 2 {
+	if s.Restart != "manual" || len(s.RestartOn) != 2 || len(s.DeployOn) != 1 {
 		t.Fatalf("hints not parsed: %+v", s)
 	}
 }

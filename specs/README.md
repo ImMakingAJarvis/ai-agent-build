@@ -56,6 +56,8 @@ health: http://dashboard:8080/   # probed FROM the dashboard container;
 docs: [docs/dashboard.md]     # repo-relative, must exist
 restart_on: [config/x.yaml]   # optional: extra paths (file, dir/ or glob) whose
                               # change makes jarvis-deploy-apply restart it
+deploy_on: [scripts/service.py] # optional: paths whose change runs the install
+                              # script to refresh a pinned deploy point (no restart)
 restart: manual               # optional: manual = a merge only posts a Discord
                               # note, never = silently skipped
 assumes: [brain.model]        # optional: shared facts (keys of config/facts.yaml)
@@ -66,12 +68,15 @@ depends_on:                   # what THIS service calls / reads / needs
 ---
 ```
 
-`restart_on` and `restart` are deploy hints for `jarvis-deploy-apply`
-(BOX-16), which maps a merge to rebuilds and restarts from `cmd/`, the Go
-import graph, the compose file and `systemd/`. Set `restart_on` when the
-service reads files outside its own dirs (a config file, a script, a data
-file mounted in) so a change to them restarts it. `engine` and
-`engine-voice` are never auto-restarted whatever the spec says.
+`restart_on`, `deploy_on` and `restart` are deploy hints for
+`jarvis-deploy-apply` (BOX-16), which maps a merge to rebuilds and restarts
+from `cmd/`, the Go import graph, the compose file and `systemd/`. Set
+`restart_on` when the service reads files outside its own dirs (a config
+file, a script, a data file mounted in) so a change to them restarts it.
+Set `deploy_on` for a pinned deploy point: a matching change runs the
+spec's `scripts/install_*.sh` to copy the new code, without restarting or
+starting the service. `engine` and `engine-voice` are never auto-restarted
+whatever the spec says.
 
 `assumes` names the shared facts (`config/facts.yaml`, see
 `specs/facts.md`) the service repeats or relies on — the brain model, slot
