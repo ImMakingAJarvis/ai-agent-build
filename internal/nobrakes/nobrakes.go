@@ -59,9 +59,10 @@ const (
 	// the owner is still notified, auto_mode/full_auto stay as they are,
 	// and the loop moves on to the next ready job (the failed job stays
 	// "failed" in the store and is not re-picked). When "off" (default),
-	// an auto failure trips autopause as usual. It is a modifier on the
+	// an auto failure trips autopause, which pauses only auto_mode and leaves
+	// full_auto unchanged. It is a modifier on the
 	// failure path, not an execution switch — it starts nothing by
-	// itself. Read by the agent-run loop on the auto-failure path;
+	// itself. Read by the runner loops on the auto-failure path;
 	// written by the operator (CLI `jarvis-jobs keepgoing on|off`,
 	// Discord !keepgoing, the checkpoint's "keep going" button). A
 	// missing key reads as "off" — the safe default.
@@ -215,7 +216,7 @@ func (s *Store) SetFullAutoReviewer(ctx context.Context, reviewer string) error 
 }
 
 // GetKeepGoing returns the current keep-going value. A missing key reads
-// as "off" — the safe default (an auto failure pauses the feature).
+// as "off" — the safe default (an auto failure pauses only auto_mode).
 func (s *Store) GetKeepGoing(ctx context.Context) (string, error) {
 	return s.getFlag(ctx, KeepGoingKey)
 }
@@ -264,12 +265,11 @@ func (s *Store) NightlyDue(ctx context.Context, now time.Time) (bool, error) {
 	return flag != now.UTC().Format("2006-01-02"), nil
 }
 
-// Pause turns every NoBrakes switch off — auto_mode and full_auto. It is
-// the error path for auto-execution (nobrakes-6): an auto job that failed
-// stops ALL autonomous execution until the operator re-enables a switch
-// manually (!automode on / !fullauto on). The feature never re-enables
-// itself. A missing key already reads as off, so a caller that cannot
-// reach Redis still ends up safe; this just makes the state explicit.
+// Pause turns every NoBrakes execution switch off — auto_mode and
+// full_auto. It is the explicit operator pause operation, not the
+// full-auto failure path: a failed full-auto round uses autopause (which
+// pauses only auto_mode) or failnote (keep-going), so full_auto stays on.
+// Re-enabling is a deliberate operator act (!automode on / !fullauto on).
 //
 // keep_going is deliberately NOT touched: it is a modifier on the failure
 // path, not an execution switch — with both switches off no auto job can
@@ -337,10 +337,10 @@ func KeepGoingReply(on bool) string {
 	if on {
 		return "Keep going is ON — when an auto-executed job fails, you will be " +
 			"notified but the loop keeps working through the next ready job " +
-			"instead of pausing. It only matters while auto_mode or full auto " +
+			"without changing full_auto. It only matters while auto_mode or full auto " +
 			"is running. Say !keep_going off (the short form !keepgoing off " +
-			"works too) to pause on failure again."
+			"works too) to use the default auto_mode-only pause on failure."
 	}
-	return "Keep going is OFF — a failed auto job pauses autonomous execution " +
-		"and notifies you, as usual."
+	return "Keep going is OFF — a failed auto job pauses only auto_mode, " +
+		"leaves full_auto unchanged, and notifies you."
 }

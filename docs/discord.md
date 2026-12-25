@@ -197,8 +197,8 @@ What the worker can do, and the limits (as of 2026-11-19):
   brain the task restarts is stopped again by resourced's keepalive
   within a tick. `!igpu` gets around a hold that is wrong (nothing is
   actually using the GPU); it does not overrule one that is right.
-- A failed round in full auto pauses autonomous execution like any
-  failed auto job (unless `!keepgoing on`).
+- A failed round in full auto leaves `full_auto` on and notifies the
+  owner; with keep-going off, only `auto_mode` is paused.
 - If the iGPU engine itself is down, the job waits (the reply warns
   about it). `!igpu` cannot fix that one: start the engine on the box
   (`docker start jarvis-engine-igpu`).

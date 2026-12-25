@@ -78,6 +78,24 @@ next_job() {
   printf '%s' "$out"
 }
 
+# full_auto_mode keeps the cloud lane fail-open like agent-run: only an
+# explicit "off" supervises; an unreadable flag or CLI failure means on.
+full_auto_mode() {
+  local out rc
+  out=$(jarvis-jobs fullauto 2>/dev/null)
+  rc=$?
+  out=$(printf '%s' "$out" | tr 'A-Z' 'a-z' | tr -d '[:space:]')
+  if (( rc != 0 )); then
+    printf 'on'
+    return
+  fi
+  case "$out" in
+    on) printf 'on' ;;
+    off) printf 'off' ;;
+    *) printf 'on' ;;
+  esac
+}
+
 # get_cloud_workers reads the current cloud_workers setting (default 1).
 get_cloud_workers() {
   local n
@@ -162,7 +180,7 @@ worker_loop() {
 
     if [[ "${AGENT_LANES:-}" != split ]]; then idle "AGENT_LANES is not split (agent-run takes cloud jobs)" 300; continue; fi
     if [[ -f "$CONF/no-cloud" ]]; then idle "paid drivers are off ($CONF/no-cloud)" 60; continue; fi
-    if [[ "$(jarvis-jobs fullauto 2>/dev/null || echo off)" != on ]]; then idle "full auto is off" 60; continue; fi
+    if [[ "$(full_auto_mode)" != on ]]; then idle "full auto is off" 60; continue; fi
 
     local next job_id job_title d driver_reason driver_spec routing
     # Doorbell dispatch (card agent-run-doorbells): `next -wait` drains
@@ -242,6 +260,8 @@ worker_loop() {
       continue
     fi
     if [[ "$st" == failed ]]; then
+      # Full auto stays on after a failed cloud round. Keep-going uses the
+      # no-pause notification; otherwise autopause pauses only auto_mode.
       if [[ "$(jarvis-jobs keepgoing 2>/dev/null || echo off)" == on ]]; then
         jarvis-jobs failnote "$job_id" || true
       else
