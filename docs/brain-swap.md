@@ -213,19 +213,21 @@ are parked across the window, so the bracket carries them:
 
 ## Failure modes — all bounded, none lose the brain
 
-- **A photo job fails** (keepgoing off → the worker autopauses): the
-  batch drains, so the window controller closes it on the next tick —
+- **A photo job fails** (the worker notifies; `full_auto` stays on, and
+  keepgoing off pauses only `auto_mode`): the batch drains, so the window
+  controller closes it on the next tick —
   there is no swap-in job to strand. Fix or requeue the photo job; the
   next tick with a ready photo batch opens a fresh window. (Manual
   bracket: the swap-in job is stranded — `jarvis-jobs skip <swap-in
   id>`, then a fresh window.)
 - **The photo run fails** (art service down or the model never loads
-  within the executor's wait): the job fails → autopause → the batch
-  drains and the deadline re-arms the brain. Same recovery as a failed
-  photo job.
+  within the executor's wait): the job fails → autopause/failnote, with
+  `full_auto` left on → the batch drains and the deadline re-arms the brain.
+  Same recovery as a failed photo job.
 - **The iGPU helper dies mid-window** (manual bracket only: the
   swap-out/swap-in jobs are real igpu model rounds): the igpu round
-  fails → autopause → the deadline re-arms the brain. Same recovery.
+  fails → autopause/failnote, with `full_auto` left on → the deadline
+  re-arms the brain. Same recovery.
 - **A local job is queued mid-window**: `jarvis-jobs next` skips it
   (brain down); it runs after the window. Nothing to do.
 - **The window outlives the maintain deadline** (a manual `--maintain`

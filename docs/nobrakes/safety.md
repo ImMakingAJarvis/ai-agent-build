@@ -41,45 +41,28 @@ clock. A marker that is stuck *and* whose holder still reads as running
 removes it. Until then the auto path just idle-polls — the fail state
 is "no auto work", never "two auto jobs".
 
-### 2. An auto-job error pauses the feature and notifies the owner
+### 2. A full-auto error notifies the owner and keeps full auto on
 
-When an auto round ends with the job `failed`, the loop calls
-`jarvis-jobs autopause <id>`, which:
+When an auto round ends with the job `failed`, `nobrakes:full_auto` is **not**
+turned off, and the loop never asks the supervised "Who runs it?" question
+because of that failure:
 
-1. **Pauses**: sets `nobrakes:auto_mode` **and** `nobrakes:full_auto` to
-   `off`. Both are turned off — the job says "set auto_mode off", but
-   leaving `full_auto` on would let the loop keep grabbing the next
-   ready job, which is not what "pause" means.
-2. **Notifies**: DMs the owner on Discord with the job title, id and
-   error, e.g.
+- **Keep-going on** (`nobrakes:keep_going` `on`): the loop calls
+  `jarvis-jobs failnote <id>`. The owner gets a Discord DM with the job title,
+  id and error, but **no flag is written** — `auto_mode` and `full_auto` stay
+  as they are and the loop moves on to the next ready job.
+- **Keep-going off** (the default): the loop calls `jarvis-jobs autopause
+  <id>`, which pauses **only `auto_mode`** and leaves `full_auto` unchanged.
+  It sends the same failure notification. The loop backs off 300 s and
+  continues with the next ready job; full auto remains on.
 
-   > NoBrakes: auto job "Fix the flaky test" (job-x) failed: agent
-   > exited with status 1. Autonomous execution is paused — auto_mode
-   > and full_auto are now off; re-enable with `!automode on` /
-   > `!fullauto on`.
-
-   The notification goes out **even when Redis is down**: a dead or
-   missing flag already reads as `off` in the loop, so the system is
-   safe either way, but the owner must still hear that a job failed.
-   Only a Discord failure makes `autopause` itself fail.
-
-Re-enabling is a deliberate operator act (`!automode on` / `!fullauto
-on`). The feature never re-enables itself.
-
-**Keep-going mode** (`nobrakes:keep_going` `on`): the failure path
-changes, the guarantees don't. When an auto round ends `failed` with
-keep-going on, the loop calls `jarvis-jobs failnote <id>` instead of
-`autopause`: the owner still gets the same Discord DM (job title, id,
-error), but **no flag is written** — `auto_mode` and `full_auto` stay as
-they are and the loop moves on to the next ready job. The failed job
-stays `failed` in the store and is not re-picked. Keep-going is a
-modifier on the failure path, not an execution switch: it starts nothing
-by itself, `Pause` (the autopause path) deliberately leaves it untouched,
-and its read fails safe to `off` — so Redis trouble still pauses.
-Flipping it back off (`!keepgoing off`) restores pause-on-failure for
-the next failure. The one thing it never relaxes: the owner is told about
-every auto failure, and the at-most-one-auto-job marker is untouched
-either way.
+The notification goes out **even when Redis is down**. If the `auto_mode`
+write fails, `full_auto` is still left as-is. The failed job stays `failed`
+in the store and is not re-picked. Keep-going is a modifier on the failure
+path, not an execution switch: it starts nothing by itself, and `Pause`
+deliberately leaves it untouched. The at-most-one-auto-job marker is
+untouched either way. `nobrakes.Store.Pause` remains the explicit operation
+that turns both execution switches off; it is not the full-auto failure path.
 
 ### 3. Manual override always works
 
@@ -102,9 +85,11 @@ Nothing in this layer can stop a human:
 
 ### 4. Fail-safe defaults
 
-Every NoBrakes read fails safe: a missing key, a corrupt value, or an
-unreachable Redis reads as `off` / "no marker". Turning the feature on
-always requires an explicit operator write that succeeds.
+Most NoBrakes reads fail safe: a missing key, a corrupt value, or an
+unreachable Redis reads as `off` / "no marker". The agent-run full-auto
+reader is the deliberate exception: anything except an explicit `off` means
+keep running, so an unreadable flag cannot park the queue behind a question.
+Turning the feature on still requires an explicit operator write that succeeds.
 
 ## On/off semantics
 
@@ -112,14 +97,14 @@ always requires an explicit operator write that succeeds.
 |---|---|---|
 | `nobrakes:auto_mode` | the nightly gate auto-enqueues parked nightly jobs once per UTC day | nightly jobs stay parked until enqueued manually (`jarvis-jobs enqueue`) |
 | `nobrakes:full_auto` | the loop runs the next ready job immediately, at any time, guarded by the running marker | the loop asks the owner on Discord who runs the next job |
-| `nobrakes:keep_going` | a failed auto job notifies the owner and the loop keeps working | a failed auto job pauses the feature (autopause) and notifies the owner |
+| `nobrakes:keep_going` | a failed auto job notifies the owner and the loop keeps working without flag writes | a failed auto job pauses only `auto_mode` (autopause), leaves `full_auto` on, and notifies the owner |
 | `nobrakes:running` | set by `run -auto` for the duration of one auto round | (absent) no auto job is running |
 
 The two execution switches are independent and can be combined (nightly
 batch + full auto). Either being `on` means "autonomous execution may
-happen"; an auto failure turns **both** off — unless keep-going is `on`,
-when it only changes the notification, never the execution. The marker
-is not a switch — it is the concurrency guard on the execution itself.
+happen"; an auto failure pauses only `auto_mode` unless keep-going is `on`,
+and never turns `full_auto` off. The marker is not a switch — it is the
+concurrency guard on the execution itself.
 
 ## How to test
 
@@ -153,10 +138,11 @@ go test ./internal/nobrakes/ ./cmd/jarvis-jobs/
   commands (miniredis), including the loop-wake note on `!fullauto on`,
   the loop-stopped note on `!automode on`, and that `!keepgoing` touches
   only its own flag.
-- `cmd/jarvis-jobs/guard_test.go` — `autopause` (pause + notify,
-  notify-out when Redis is disabled/unreachable, notify failure is an
-  error), `running` show/clear, `run -auto` refusing without Redis and
-  reporting a live holder (exit 3 in the binary).
+- `cmd/jarvis-jobs/guard_test.go` — `autopause` (auto_mode pause + notify,
+  full_auto left on, notify-out when Redis is disabled/unreachable, notify
+  failure is an error), `failnote` (no flag writes), `running` show/clear,
+  `run -auto` refusing without Redis and reporting a live holder (exit 3 in
+  the binary).
 
 **Live smoke** (feature stays off; each step restores state):
 

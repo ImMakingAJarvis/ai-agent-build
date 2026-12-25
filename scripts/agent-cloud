@@ -242,6 +242,8 @@ worker_loop() {
       continue
     fi
     if [[ "$st" == failed ]]; then
+      # Full auto stays on after a failed cloud round. Keep-going uses the
+      # no-pause notification; otherwise autopause pauses only auto_mode.
       if [[ "$(jarvis-jobs keepgoing 2>/dev/null || echo off)" == on ]]; then
         jarvis-jobs failnote "$job_id" || true
       else

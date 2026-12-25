@@ -72,13 +72,15 @@ secrets. To change memory/eviction, edit that line and
   owner is still notified (`jarvis-jobs failnote`), `auto_mode` and
   `full_auto` stay as they are, and the loop moves on to the next ready
   job — the failed job stays `failed` in the store and is not re-picked.
-  When `"off"` (default), an auto failure trips autopause as usual. It is
+  When `"off"` (default), an auto failure trips autopause, which pauses
+  only `auto_mode` and leaves `full_auto` unchanged. Full auto therefore
+  keeps running and never turns the failure into a Discord question. It is
   a *modifier on the failure path*, not an execution switch: it starts
-  nothing by itself, and `Pause` (the autopause path) deliberately leaves
-  it untouched. Written by the operator (`jarvis-jobs keepgoing on|off`,
-  Discord `!keepgoing`, the checkpoint's "Keep going" button), read by
-  the agent-run loop on the auto-failure path. Missing or corrupt values
-  read as `"off"` — a failure still pauses.
+  nothing by itself, and `Pause` deliberately leaves it untouched. Written
+  by the operator (`jarvis-jobs keepgoing on|off`, Discord `!keepgoing`,
+  the checkpoint's "Keep going" button), read by the runner loops on the
+  auto-failure path. Missing or corrupt values read as `"off"`; that path
+  still leaves `full_auto` unchanged.
 - **`nobrakes:running`** — the safety guardrail (nobrakes-6): marks the
   single auto job that is executing right now. Value: the job id. It is
   created by `jarvis-jobs run -auto` (the full-auto path of the agent-run
@@ -230,9 +232,10 @@ as long as the queue has work. Each iteration:
    newly queued jobs start on the next pass.
 4. **off** → the supervised path: the loop asks on Discord which driver runs
    the job (or to skip/stop) — reached only when the store said `off`.
-5. **a failed auto round** → autopause DMs the owner and writes the flag
-   off; the loop marks the pause, backs off 300 s and idle-polls instead of
-   asking, until the flag comes back on.
+5. **a failed auto round** → the owner is DM'd without turning `full_auto`
+   off. Keep-going uses `failnote` (no flag writes); otherwise autopause
+   pauses only `auto_mode`. The loop backs off 300 s and continues with the
+   next ready job, never asking the supervised "Who runs it?" question.
 
 The two switches are independent: `auto_mode` still controls the nightly
 auto-enqueue (section above), `full_auto` controls per-job execution. The
@@ -252,7 +255,8 @@ layer only fires the handler for the owner DM, the same guarantee as
     !fullauto on     # full_auto -> "on": ready jobs run immediately, any time
     !fullauto off    # full_auto -> "off": back to the supervised ask
     !keepgoing on    # keep_going -> "on": an auto failure notifies, does not pause
-    !keepgoing off   # keep_going -> "off": an auto failure pauses, as usual
+    !keepgoing off   # keep_going -> "off": autopause pauses auto_mode only;
+                     # full_auto stays on and the loop continues
 
 The command dials the flag store (`$JARVIS_REDIS`, default
 `redis://127.0.0.1:6379`), writes the value, reads it back, and confirms the

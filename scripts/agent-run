@@ -59,14 +59,6 @@ set -uo pipefail
 CONF="${JARVIS_CONF:-$HOME/.config/jarvis}"
 STATE="$CONF/stage"
 DRIVER="$CONF/driver"
-# Set when a full-auto round failed and the loop paused the feature
-# (`jarvis-jobs autopause` turns full_auto off). The pause must not turn
-# into the supervised question on the next iteration — owner, 2026-12-20: a
-# failed run logs, backs off and keeps the loop alive, it never asks. While
-# it is set the loop idle-polls instead of asking; `!fullauto on` lifts it.
-# Declared here, above the reboot-resume path, which can pause too.
-paused_by_failure=""
-last_fullauto=""
 M1="${AGENT_STAGE1_MODEL:-haiku}"
 M2="${AGENT_STAGE2_MODEL:-sonnet}"
 
@@ -287,9 +279,9 @@ if (( resume )); then
     jid="$(cat "$CONF/current-job")"
     jarvis-jobs finish "$jid" "$status" || true
     rm -f "$CONF/current-job"
-    # NoBrakes 6/6: if that was a full-auto round that failed, pause
-    # autonomous execution and notify — same as the main loop path
-    # (keep-going: notify without pausing when keep_going is on).
+    # A failed full-auto round leaves full_auto on. Keep-going uses the
+    # no-pause notification; otherwise autopause pauses only auto_mode.
+    # Neither path turns the failure into the supervised question.
     if [[ "$(full_auto_mode)" == "on" ]]; then
       job_status=$(jarvis-jobs list 2>/dev/null | awk -v id="$jid" '$2 == id {print $1}')
       if [[ "$job_status" == "failed" ]]; then
@@ -297,9 +289,6 @@ if (( resume )); then
           jarvis-jobs failnote "$jid" || true
         else
           jarvis-jobs autopause "$jid" || true
-          # Same rule as the main loop path: the pause must not become the
-          # supervised question in the loop this script falls into next.
-          paused_by_failure=1
         fi
       fi
     fi
@@ -531,18 +520,9 @@ while :; do
   # Read on every iteration through full_auto_mode: only an explicit "off"
   # supervises; an unreadable flag keeps the queue running.
   fullauto=$(full_auto_mode)
-  # A failure pause is lifted when the flag comes back ON (!fullauto on),
-  # not merely while it is on: an idle-poll iteration under full auto must
-  # not clear it.
-  if [[ "$fullauto" == "on" && "$last_fullauto" == "off" ]]; then
-    paused_by_failure=""
-    [[ "$idle_state" == "paused" ]] && { idle_state=""; idle_since=""; }
-  fi
-  last_fullauto="$fullauto"
   # Supervised mode is not idle-polling: close any idle episode (logged
-  # once) so a full auto that comes back logs a fresh start line. The pause
-  # episode is closed by the line above, when the flag comes back on.
-  if [[ "$fullauto" != "on" && -n "$idle_state" && "$idle_state" != "paused" ]]; then
+  # once) so a full auto that comes back logs a fresh start line.
+  if [[ "$fullauto" != "on" && -n "$idle_state" ]]; then
     echo "==> idle over (${idle_state} since ${idle_since}; full auto off)"
     idle_state=""; idle_since=""
   fi
@@ -690,21 +670,6 @@ while :; do
         note=""
         notify "Opus job ${job_title} (${job_id}): running on Opus, as you asked with !opus."
       fi
-    elif [[ -n "$paused_by_failure" ]]; then
-      # A full-auto round failed and the loop paused the feature, which
-      # turned full_auto off. Do NOT turn that into "Who runs it?": the
-      # question is what parked the lane on 2026-12-16, and the owner has
-      # already been told about the failure by `jarvis-jobs autopause`.
-      # Idle (never dispatch — the pause is the pause) until the flag reads
-      # on again (!fullauto on) or the owner stops the queue from Discord.
-      # Logged once per episode, like the other idle states.
-      if [[ "$idle_state" != "paused" ]]; then
-        idle_state="paused"; idle_since=$(date '+%F %T')
-        echo "==> autonomous execution is paused after a failed round; idle-polling, no question (since ${idle_since}; re-enable with !fullauto on)"
-      fi
-      rm -f "$CONF/current-job"
-      sleep 60
-      continue
     else
       if [[ -n "$job_id" ]]; then
         q="Next: $job_title ($job_id). Who runs it? You can also type instructions for this round."
@@ -794,7 +759,7 @@ $q"); rc=$?
                  continue ;;
         "keep going") shopt -u nocasematch
                  if jarvis-jobs keepgoing on >/dev/null; then
-                   msg="Keep going is on — if an auto job fails, I'll tell you but keep working through the next ready job instead of pausing (stop: !keepgoing off)."
+                   msg="Keep going is on — if an auto job fails, I'll tell you and keep working through the next ready job without changing full auto (stop: !keepgoing off)."
                  else
                    msg="Couldn't turn on keep going — the NoBrakes flag store (Redis) is unreachable; the switch is unchanged."
                  fi
@@ -940,30 +905,20 @@ $q"); rc=$?
 
   # Check if the job was paused (user messaged during the run).
   job_status=$(jarvis-jobs list 2>/dev/null | awk -v id="$job_id" '$2 == id {print $1}')
-  # NoBrakes 6/6: an auto round that failed pauses autonomous execution —
-  # auto_mode and full_auto are set off and the owner is notified on
-  # Discord (jarvis-jobs autopause). A supervised round never pauses the
-  # feature: manual runs are the override, and a !pause / !restart is a
-  # deliberate operator act, not a failure.
-  #
-  # Keep-going mode: when the keep_going flag is on, the failure path
-  # notifies the owner but does NOT pause — the loop moves on to the next
-  # ready job (jarvis-jobs failnote: no flag writes). The flag is read
-  # fresh every iteration (keepgoing keeps failing safe to off, so Redis
-  # trouble still pauses).
+  # A failed full-auto round leaves full_auto on. Keep-going uses the
+  # no-pause notification; otherwise autopause pauses only auto_mode.
+  # Back off briefly, then continue with the next ready job; never turn the
+  # failure into the supervised "Who runs it?" question. A supervised round
+  # never takes the auto marker or changes a mode flag: manual runs are the
+  # owner's override, and !pause / !restart are deliberate operator acts.
   if (( auto_run )) && [[ "$job_status" == "failed" ]]; then
     if [[ "$(jarvis-jobs keepgoing 2>/dev/null || echo off)" == "on" ]]; then
       jarvis-jobs failnote "$job_id" || true
     else
       jarvis-jobs autopause "$job_id" || true
-      # The pause writes full_auto off. Without this the next iteration
-      # would read "off" and ask "Who runs it?" — a failed round must never
-      # become a Discord question (owner, 2026-12-20), so the loop logs,
-      # backs off below and idle-polls instead of asking.
-      paused_by_failure=1
-      echo "==> ${job_id} failed; autonomous execution paused — backing off 300s, no question"
-      sleep 300
     fi
+    echo "==> ${job_id} failed; full auto stays on — backing off 300s, continuing without a question"
+    sleep 300
   fi
   if [[ "$job_status" == "paused" ]]; then
     rm -f "$CONF/current-job"

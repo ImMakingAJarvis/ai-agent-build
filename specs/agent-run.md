@@ -114,12 +114,12 @@ marker and wait for the others to drain.
   GetFullAutoStrict`); `automode` and `keepgoing` keep answering `off`,
   where off is the conservative answer.
 - **A failed round never becomes a question.** A full-auto round that fails
-  pauses the feature (`jarvis-jobs autopause`, which DMs the owner and
-  writes `full_auto` off); the loop marks that pause (`paused_by_failure`),
-  backs off 300 s and then idle-polls in place of the question, dispatching
-  nothing, until the flag comes back on (`!fullauto on`) — an idle-poll
-  iteration that still reads `on` does not lift the pause. The same mark is
-  set on the reboot-resume path.
+  leaves `full_auto` on. With keep-going on, `jarvis-jobs failnote` DMs the
+  owner without writing either flag; otherwise `jarvis-jobs autopause`
+  pauses only `auto_mode` and leaves `full_auto` unchanged. The loop backs
+  off 300 s and continues with the next ready job on both the main and
+  reboot-resume paths. A failure never enters the supervised "Who runs it?"
+  branch; only an explicit `!fullauto off` does that.
 - **Doorbell dispatch (card agent-run-doorbells).** In full auto the
   loop blocks on `jarvis-jobs next -wait` instead of polling: it drains
   the ready set, then parks on the lane's doorbell queues
@@ -446,8 +446,9 @@ the release (or the fallback note if the CLI failed).
   — Redis down, a corrupt value, the CLI exiting non-zero — dropped the loop
   into the supervised branch, which blocks on "Who runs it?" until the owner
   answers. Now only an explicit `off` supervises (`full_auto_mode`), an
-  unreadable store answers `unknown`, and a failure pause idles instead of
-  asking (`paused_by_failure`).
+  unreadable store answers `unknown`, and a failed auto round leaves
+  `full_auto` on: `autopause` pauses only `auto_mode`, while keep-going uses
+  `failnote`. The loop backs off and continues without asking.
 - Full auto re-dispatched a job that could not start (Redis full, so
   `jarvis-jobs run -auto` could not take the `nobrakes:running` marker and
   exited 2) with no pause, and posted "Full auto: running ..." to Discord

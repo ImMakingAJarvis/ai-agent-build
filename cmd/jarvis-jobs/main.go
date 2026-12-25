@@ -34,10 +34,9 @@
 //	                                       take the auto-run marker (at most
 //	                                       one concurrent auto job) and exit 3
 //	                                       while another auto job holds it
-//	jarvis-jobs autopause <id>             an auto job failed: pause
-//	                                       autonomous execution (auto_mode +
-//	                                       full_auto off) and DM the owner the
-//	                                       job and the error
+//	jarvis-jobs autopause <id>             an auto job failed: pause auto_mode
+//	                                       only, leave full_auto unchanged,
+//	                                       and DM the owner the job and error
 //	jarvis-jobs running [clear]            show (or clear) the id of the auto
 //	                                       job that holds the running marker
 //	jarvis-jobs finish <id> <exit-code>    record a round that ran elsewhere (after a reboot)
@@ -86,9 +85,9 @@
 //	jarvis-jobs keepgoing [on|off] NoBrakes: read or set the keep-going
 //	                               flag — on = a failed auto job notifies
 //	                               but does not pause the loop
-//	jarvis-jobs failnote <id>      NoBrakes: an auto job failed under
-//	                               keep-going: DM the owner the job and the
-//	                               error WITHOUT pausing (no flag writes)
+//	jarvis-jobs failnote <id>      NoBrakes: an auto job failed under full
+//	                               auto or keep-going: DM the owner the job
+//	                               and error WITHOUT pausing (no flag writes)
 //	jarvis-jobs audit [n]          NoBrakes: show the last n entries of the
 //	                               auto-execution audit log (default: all);
 //	                               -json prints the raw JSON lines
@@ -804,14 +803,13 @@ func autoFailureMessage(j agentjob.Job) string {
 	return fmt.Sprintf("NoBrakes: auto job %q (%s) failed: %s", j.Title, j.ID, failureReason(j))
 }
 
-// cmdAutoPause is the NoBrakes error path (6/6): an auto-executed job
-// failed, so autonomous execution is paused — auto_mode and full_auto
-// are both set off — and the owner is told on Discord which job failed
-// and why. The pause write is best-effort: a missing or corrupt flag
-// already reads as off in the loop, so even with a dead Redis the system
-// ends up safe, and the notification goes out either way — the owner
-// must hear about the failure. Re-enabling is a deliberate operator act
-// (!automode on / !fullauto on); the feature never re-enables itself.
+// cmdAutoPause is the NoBrakes failure path for an auto-executed job.
+// It pauses only auto_mode (the nightly batch) and deliberately leaves
+// full_auto unchanged, so full auto keeps running after a failure. The
+// owner is told on Discord which job failed and why. The pause write is
+// best-effort; the notification still goes out when Redis is unavailable.
+// Keep-going callers use cmdFailNote instead, which leaves both switches
+// untouched. Re-enabling auto_mode is a deliberate operator act.
 func cmdAutoPause(store *agentjob.Store, args []string, notify func(string) error) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: jarvis-jobs autopause <id>")
@@ -824,28 +822,28 @@ func cmdAutoPause(store *agentjob.Store, args []string, notify func(string) erro
 	if addr := agentjob.StreamAddr(); addr == "off" || addr == "none" {
 		fmt.Fprintln(os.Stderr, "jarvis-jobs: autopause: NoBrakes disabled (JARVIS_REDIS off) — nothing to pause")
 	} else if flags, err := nobrakes.New(addr); err != nil {
-		fmt.Fprintf(os.Stderr, "jarvis-jobs: autopause: redis %s unreachable (%v) — flags left as-is (they read off anyway)\n", addr, err)
+		fmt.Fprintf(os.Stderr, "jarvis-jobs: autopause: redis %s unreachable (%v) — full_auto left as-is\n", addr, err)
 	} else {
 		defer flags.Close()
-		if err := flags.Pause(context.Background()); err != nil {
-			fmt.Fprintf(os.Stderr, "jarvis-jobs: autopause: pause: %v — flags left as-is (they read off anyway)\n", err)
+		if err := flags.SetAutoMode(context.Background(), false); err != nil {
+			fmt.Fprintf(os.Stderr, "jarvis-jobs: autopause: auto_mode pause: %v — full_auto left as-is\n", err)
 		}
 	}
 	msg := autoFailureMessage(j) +
-		" Autonomous execution is paused — auto_mode and full_auto are now off; re-enable with !automode on / !fullauto on."
+		" full_auto was left unchanged; auto_mode pause was requested."
 	if err := notify(msg); err != nil {
 		return fmt.Errorf("discord notify: %w", err)
 	}
-	fmt.Printf("auto mode paused: %s (%s): %s\n", j.ID, j.Title, reason)
+	fmt.Printf("auto failure handled: %s (%s): %s — full_auto unchanged\n", j.ID, j.Title, reason)
 	return nil
 }
 
-// cmdFailNote is the keep-going failure path: an auto-executed job failed
-// but keep_going is on, so autonomous execution is NOT paused — the owner
-// is still told on Discord which job failed and why. It never touches a
-// flag. The failed job stays "failed" in the store (it is not re-picked);
-// the loop moves on to the next ready job. The notification goes out even
-// with a dead Redis — the owner must hear about the failure.
+// cmdFailNote is the no-pause failure path for full auto (and for
+// keep-going): an auto-executed job failed, so autonomous execution
+// continues — the owner is still told on Discord which job failed and why.
+// It never touches a flag. The failed job stays "failed" in the store (it is
+// not re-picked); the loop moves on to the next ready job. The notification
+// goes out even with a dead Redis — the owner must hear about the failure.
 func cmdFailNote(store *agentjob.Store, args []string, notify func(string) error) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: jarvis-jobs failnote <id>")
@@ -855,7 +853,7 @@ func cmdFailNote(store *agentjob.Store, args []string, notify func(string) error
 		return err
 	}
 	msg := autoFailureMessage(j) +
-		" Keep going is on, so autonomous execution continues with the next ready job — say !keepgoing off (or !fullauto off) to stop."
+		" Autonomous execution continues with the next ready job; no mode flags were changed."
 	if err := notify(msg); err != nil {
 		return fmt.Errorf("discord notify: %w", err)
 	}

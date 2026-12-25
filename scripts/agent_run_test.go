@@ -73,7 +73,7 @@ case "$cmd" in
       exit 2
     fi
     # A round whose job fails ($STUB/failrun-<id>): the job leaves the
-    # queue as failed, never as done — the loop's autopause path.
+    # queue as failed, never as done — the loop's no-pause failure path.
     if [[ -f "$STUB/failrun-$1" ]]; then echo "$1" >> "$STUB/failed"; exit 0; fi
     echo "$1" >> "$STUB/done"; exit 0 ;;
   list)
@@ -191,7 +191,7 @@ type agentRunScenario struct {
 	fullAutoEmptyAnswer bool
 	fullAutoFail        bool
 	// failedJobs: the round runs, but the job ends up failed in the store
-	// (the autopause path).
+	// (the no-pause failure path).
 	failedJobs []string
 	// expectTimeout: the loop never reaches a stopping question and the
 	// test wants its log anyway — the loop is infinite by design, so it is
@@ -988,33 +988,36 @@ func TestAgentRunEmptyFullAutoAnswerKeepsRunning(t *testing.T) {
 	}
 }
 
-// A failed full-auto round pauses the feature, which writes full_auto off.
-// That pause must not become the question: the loop logs, backs off and
-// idle-polls instead (owner, 2026-12-20).
-func TestAgentRunFailedAutoRoundDoesNotTurnIntoAQuestion(t *testing.T) {
+// A failed full-auto round leaves full auto on: autopause pauses only
+// auto_mode (or keep-going uses failnote), backs off, and dispatches the
+// next ready job. It never turns the failure into the supervised question.
+func TestAgentRunFailedAutoRoundKeepsFullAutoRunning(t *testing.T) {
+	next := agentRunJob{id: "j2", title: "the next local job", driver: "local"}
 	log, out := runAgentRunOut(t, agentRunScenario{
-		jobs:          []agentRunJob{localJob},
-		queue:         []agentRunJob{localJob},
-		fullAuto:      true,
-		failedJobs:    []string{"j1"},
-		expectTimeout: true,
+		jobs:           []agentRunJob{localJob, next},
+		queue:          []agentRunJob{localJob, next},
+		fullAuto:       true,
+		fullAutoAnswer: "on", // keep the stub's idle sleep from switching the flag off
+		failedJobs:     []string{"j1"},
+		expectTimeout:  true,
 	}, nil)
 	all := strings.Join(log, "\n")
-	if len(withPrefix(log, "jobs autopause j1")) == 0 {
-		t.Fatalf("the failed round must pause the feature:\n%s", all)
+	if len(withPrefix(log, "jobs autopause j1")) != 1 {
+		t.Fatalf("the default failure path must call autopause:\n%s", all)
+	}
+	if len(withPrefix(log, "jobs failnote")) != 0 {
+		t.Errorf("keep-going off must not use failnote:\n%s", all)
 	}
 	if asks := withPrefix(log, "ask "); len(asks) != 0 {
 		t.Errorf("a failed round must never become a question:\n%s", all)
 	}
-	if !strings.Contains(out, "autonomous execution is paused after a failed round; idle-polling") {
-		t.Errorf("the loop must idle in place of the question:\n%s", out)
+	if runs := withPrefix(log, "run "); len(runs) != 2 {
+		t.Errorf("runs = %q, want the failed job and the next ready job\n%s", runs, all)
 	}
-	// The paused loop dispatches nothing more and never dies.
-	if runs := withPrefix(log, "run "); len(runs) != 1 {
-		t.Errorf("runs = %q, want the one failed round and nothing after the pause\n%s", runs, all)
+	if len(withPrefix(log, "jobs autopause")) != 1 {
+		t.Errorf("autopause must be called exactly once:\n%s", all)
 	}
-	// The idle line is logged once, not on every 60 s poll.
-	if n := strings.Count(out, "autonomous execution is paused after a failed round"); n != 1 {
-		t.Errorf("the pause logged %d times, want once:\n%s", n, out)
+	if !strings.Contains(out, "full auto stays on") {
+		t.Errorf("the loop must report that full auto continues:\n%s", out)
 	}
 }
