@@ -1378,3 +1378,141 @@
 
 
 - 2026-12-21T15:45Z jarvis-jobs list filters by status positionally or via -state; unknown status now exits 2 (was: silent empty list). scripts/jobsdb.py is dead code against the unbuilt pgq-13 -json surface.
+
+- 2026-12-21T15:46Z /home/agent/ai-agent-build is a notes sink, not a tracked checkout: jarvis-repo-refresh never touches it (fetch + deploy tree only), its detached HEAD sat at 2026-11-21 (bb8e8c0e) with 430 dirty files; the disk notes there are the record copyBackNotes merges into at tree release
+
+- 2026-12-21T16:00Z GitHub ruleset 'Protect Main' (id 27689453) on ai-agent-build carries only deletion + non_fast_forward — no required review, no merge restriction; nothing on the GitHub side stops the app token from merging
+
+- 2026-12-21T16:00Z Kafka retirement leftovers still on the box (2026-12-21): 4 exited containers (jarvis-kafka*, kshadow), 3 images ~1.3GB, volume ai-agent-build_kafka_data must be removed on/after 2027-01-14 — no owner yet; cleanup proposed as imp-20261221-3a005d, guards in docs/service-retirement.md
+
+
+
+
+
+
+- 2026-12-21T17:00Z loopd container image built 2026-12-20 (post PR #714); /tmp tmpfs mounted exec; loopd GET /v1/config echoes the yaml only — effective tick_max_tokens comes from Default() when the key is absent
+
+
+
+
+
+- 2026-12-21T17:32Z hermes enqueue_job/delegate (internal/hermes/builtins.go) return 'job enqueued' without publishing; SetQueueConn has zero callers so Agent.queueConn is always nil — plain-language build requests queue nothing (proposal imp-20261221-8de589)
+
+- 2026-12-21T17:34Z failed pile (2026-12-21): 117 jobs, 62 over 30d, only 11 under a week, 36 with no finished_at; jarvis-jobs has no retire/cancel verb
+
+
+
+
+- 2026-12-21T18:16Z errq.Resolve silently drops a waiter that is no longer Waiting when its fix job completes (internal/errq/errq.go:440-441): no outcome, no Discord notice, no retry — a source job skipped/moved while its fix is open is orphaned. Proposal imp-20261221-03610c.
+
+
+
+- 2026-12-21T18:31Z capworker SDK dead-letter path publishes an error Result to ReplyTo before nack (deadLetterNotifyTimeout 15s); live test TestWorkerRetriesThenDeadLetters covers it
+
+
+
+
+
+
+
+
+- 2026-12-21T19:46Z :8080 is the dashboard container (queue/kanban/secrets//map//notes); task-runner has no listener; jarvis-memory is compose on 127.0.0.1:8101
+
+
+- 2026-12-21T20:01Z [improve-amqp-lan-exposure-check] rabbitmq 5671 TLS material is a self-signed CN=rabbitmq cert (its jarvis-ca.crt copy is itself); real Jarvis LAN CA not in chain — broker unaffected (verify_none) but remote-capworker ca_file auth would fail; reissue proposal imp-20261221-c58797
+
+
+
+- 2026-12-21T20:31Z Grafana :3000 on the LAN accepts admin/admin (verified 2026-12-21); Prometheus :9090, nvidia-exporter :3001, node-exporter :9100 LAN-open without auth — proposal imp-20261221-ace2f4 pending Nathan's choice
+
+
+
+- 2026-12-21T20:52Z github-poller service: polls /repos/<repo>/pulls every 60s (ETag 304 = free), publishes to the events exchange on github.pull_request; state ~/.local/share/jarvis/github-poller/state.json; health/state on :8104; unit github-poller.service + drop-in to rabbitmq-host.env
+- 2026-12-21T20:52Z RabbitMQ on this box has no guest user — only 'jarvis' (administrator). Host services get RABBITMQ_URL from a systemd drop-in reading ~/.config/jarvis/rabbitmq-host.env, not from agent.env.
+- 2026-12-21T20:53Z repo-refresh-listener exits 0 on a RabbitMQ 'channel closed' (broker restart), so Restart=on-failure does NOT bring it back — it was dead 6h on 2026-12-21 until restarted by hand. Needs a reconnect loop or a non-zero exit. Same shape may affect other AMQP consumers.
+
+- 2026-12-21T21:00Z [improve-bench-nano-igpu-redispatch] agent-run's sidecar workers (local_workers>1) dispatch with no -driver flag, so jarvis-jobs run defaults to local and every job a sidecar claims runs on the brain regardless of its spec driver; worker 0's fullauto path resolves the driver, the sidecar never calls the resolver (scripts/agent-run:440 vs :774/:818)
+- 2026-12-21T21:00Z [improve-bench-nano-igpu-redispatch] jarvis-jobs ask parks a job for QuestionWait = 14 days (internal/agentjob/question.go:24), not the 2h yield default; Store.Ask never tells the round a previous question is already answered, so a woken round can stack a second ask and park again
+
+
+- 2026-12-21T21:16Z swap.log is naive host-local (PST, no offset, scripts/jarvis-swap:143); resourced.log is RFC3339 with offset. Correlate window attribution via resourced.log — grepping swap.log by UTC gives false 'unattributed brain restart' alarms (8h off).
+
+- 2026-12-21T21:16Z /usr/local/bin/jarvis-stack-status has no installer; the runner prefers it over PATH so merges do not reach rounds — installed copy was 46 lines behind main on 2026-12-21
+
+
+- 2026-12-21T21:48Z repo-refresh-listener exited 0 on a closed AMQP deliveries channel, so Restart=on-failure never restarted it (dead 06:58-12:52 on 2026-12-21); fixed to re-subscribe in-process after 5s (PR #821). Running binary keeps the defect until merge + scripts/install_github_bridge.sh.
+
+
+- 2026-12-21T22:11Z [improve-ci-main-module-gate] GitHub CI for the main go module: .github/workflows/go-ci.yml runs build/vet/test on every PR into main (PR #820). Suite is runner-hermetic as of 2026-12-21: JARVIS_REDIS off + JARVIS_TRANSCRIPT_DIR temp in agentjob newStore, RESOURCED_URL pinned in jarvis-jobs laneStore, git identity env in the workflow.
+
+
+
+- 2026-12-21T22:19Z jarvis-chat's brain can invent benchmark numbers/paths (2026-12-21 'internal-bench/results/mistral-20261221.txt'); fixed by voices.GroundingRule in internal/voices, carried by every registered voice
+
+- 2026-12-21T22:20Z jarvis-chat fabricated a Mistral benchmark result (12% token efficiency, internal-bench/results/mistral-20261221.txt) to Nathan on 2026-12-21 22:13; that file does not exist. Verify any 'benchmark result' a chat reply cites before acting on it.
+
+
+- 2026-12-21T22:37Z agent-run sidecars (local_workers>1, rounds *-sideN) ignored the spec driver until PR #825 — check lane=local vs driver=igpu in job state.json when a job ran on the wrong model
+- 2026-12-21T22:37Z brain-guard-hook.sh blocks Bash commands whose TEXT mentions jarvis-swap out/docker-stop even for queue-only commands; pass job instructions via file + stdin redirect
+
+
+
+
+- 2026-12-21T23:21Z jarvis-mq ask/tell/answer: Go flag parsing stops at the first non-flag arg, so flags written after the subject are swallowed into the subject with no error — always put flags before the subject
+
+
+- 2026-12-21T23:26Z jarvis-mq results <queue> CLAIMS the messages it prints — a second read returns nothing. Read a Result once.
+
+
+- 2026-12-21T23:32Z jobs MCP job_stop (internal/jobops Ops.Stop) parks a Running job without writing the stop-signal file — the round keeps running and is then unstoppable via Stop button/CLI ('already parked'); job_skip can also settle a live round. Finish/requeue guards (PR #694) verified enforced 2026-12-21; proposal imp-20261221-8db87c.
+
+
+- 2026-12-21T23:41Z Xolotl (Indras-Mirror Strata fork, /mnt/data2t/v41-xolotl/xolotl-src, engine strata-dsv41 0.1.59 sm_89/cuda13) runs DeepSeek-V4.1-Flash on this box by spreading experts over VRAM+pinned RAM+NVMe; setup.sh --check says the IST-DAS 2.00bpw set fits (2,338/15,360 experts on the card). Its default port 8080 collides with the dashboard — use 11437. Docs: xolotl-src/docs/DEEPSEEK41.md
+
+
+- 2026-12-22T00:17Z Xolotl setup.sh runs the GPU smoke test even with --no-start unless STRATA_DSV41_NO_SMOKE=1, and its default port is 8080 (the dashboard's) — always pass --port
+
+
+
+
+
+
+- 2026-12-22T00:59Z plugind has no resubscribe-on-reconnect: after a RabbitMQ restart its AMQP consumers die silently (found 2026-12-21: no connection in list_connections, plugin.weekly-audit queue 0 consumers + 1 stuck tick, no log since startup). The orphan jarvis-sched-audit container is the only working weekly-audit consumer until proposal imp-20261222-1227b8 is approved and executed.
+
+- 2026-12-22T01:00Z pg restore drill: last run 2026-12-14 19:21 PST (install proof), PASS on jarvis-20261215T0321Z.dump, table sets matched, jobs-ratio check skipped (no jobs table then); live db now has jobs + 7 job_*/schema tables so the 2027-01-01 drill is the first full check. PASS leaves no record (journal only) — proposal imp-20261222-a5b0b9.
+
+- 2026-12-22T01:44Z The iGPU (RADV, 7800X3D) wedges its compute ring when one Vulkan submission carries more than ~10s of GPU work: llama.cpp's default -ub 512 is ~7s at depth 0 and ~18s deep. engine-igpu now runs -ub 128 (2% prefill cost). Reproduce with docker exec jarvis-engine-igpu llama-bench -p 2048 -d 32768 -ub 512. On the host the 4090 is Vulkan0 and the iGPU is Vulkan1.
+- 2026-12-22T01:47Z deploy-apply never installs scripts/<x> to /usr/local/bin — it restarts (or notify-manuals) the owning spec only; script routing needs kind: host-service, so container-owned CLIs (jarvis-art, jarvis-helper) are not even notified. jarvis-stack-status drifts forever because it is claimed only by agent-run.md (restart: manual). Proposal imp-20261222-6a2168.
+
+- 2026-12-22T01:53Z jarvis-benchrun.service is a host unit (agent-run style): first install is by hand with scripts/install_benchrun.sh — deploy-apply cannot install a unit whose ExecStart binary is a script; the installed unit must carry /home/agent/deploy/ai-agent-build, which deploy-apply rewrites into the repo unit file
+- 2026-12-22T01:54Z /home/agent/ai-agent-build is the agent's working checkout and can be arbitrarily stale (seen 1474 commits behind main on phase-reel-web, no bench/ dir) — never install or point a service at it; use /home/agent/deploy/ai-agent-build.
+- 2026-12-22T02:09Z jarvis-benchrun (host service) and the bench.run capability/jarvis-bench-worker container are separate paths: the former takes the brain out and runs a bench/recipes/*.json recipe as code; the latter consumes cap.bench.run for small igpu/cpu benches. Also: scripts/install_benchrun.sh does NOT rewrite the unit's /home/agent/ai-agent-build path to the deploy tree, though specs/jarvis-benchrun.md says a hand install must -- proposal imp-20261222-e6ace1.
+- 2026-12-22T02:12Z strata-dsv41 --pack-info without --pack prints usage and exits 0 — use scripts/dsv41-planner packinfo (host-only, runs with the brain up)
+
+
+
+- 2026-12-22T04:02Z github-poller :8104 serves only /healthz+/state (counts, no secrets); zero LAN consumers; proposed rebind to 172.17.0.1:8104 (gateway-only, resourced precedent) in imp-20261222-eb09b4 — a 127.0.0.1 bind would break the dashboard container's map health probe
+- 2026-12-22T04:49Z jarvis-whisper-test :10300 is Home Assistant's STT backend, not a stray test container: HA's wyoming 'faster-whisper' entry was created 33s after the container (2026-12-16T05:06:23Z vs 05:05:50Z) and stt.faster_whisper's last_changed (2026-12-20T09:33:08Z) lands on the container's last transcription (09:33:13Z). Do NOT remove it — answers the open question in imp-20261221-80ba65. LAN-exposure audit 2026-12-21: kokoro-tts :10210 (HA tts.kokoro, HA on 111.1.2.200) and sim-racetrack :8200 (documented LAN-driven sim) are also intended; no bind changed (PR #848). GOTCHA: Wyoming is raw TCP — an HTTP probe to 10210/10300 returns nothing on a healthy service, use a TCP connect.
+- 2026-12-22T06:03Z Plane v1 REST 404/401s from this host; use 'jarvis-board item <uuid>' for a work-item state
+- 2026-12-22T06:16Z review-sweep holds one broker connection from startup with no reconnect (Conn.Publish, internal/queue/connection.go); after a RabbitMQ recreation it runs disconnected silently whenever its record set is empty. No port, no health key, so /api/map/health has no review-queues entry.
+- 2026-12-22T06:19Z jarvis-worker history is in ~/.local/share/jarvis/jobs.jsonl (shared with agent-run; filter type!=agent for queue jobs); wake-queue.service is the only voice-queue producer and is disabled
+- 2026-12-22T06:32Z RabbitMQ mgmt API: curl -u jarvis:$(docker exec jarvis-rabbitmq printenv RABBITMQ_DEFAULT_PASS) http://127.0.0.1:15672/api/...; queue /get needs ackmode; broker 3.13.7 stores topic bindings in rabbit_topic_trie_binding (owner 'const' can outlive the creating channel)
+- 2026-12-22T07:02Z [improve-deploy-apply-unknown-unit-verify] transcript-prune timer (jarvis-transcript-prune.service/.timer, named in specs/agent-run.md) is NOT installed on the host since ~2026-12-15 — nightly pruning not running. scripts/install_transcript_prune.sh installs+enables it. deploy-apply #834 correctly treats it as a MANUAL step (never a failed deploy).
+- 2026-12-22T07:16Z jobs-MCP audit log lives at ~/.local/share/jarvis/jobops-audit.jsonl (dataDir, not .../jobs); dashboard auth is OFF on the LAN box so owner-gated /api/jobops/audit is LAN-reachable (global state, not a jobs-mcp defect)
+- 2026-12-22T08:04Z /api/map/health probes every spec health target from inside the dashboard container — targets must be compose service names or host.docker.internal, never localhost/127.0.0.1
+- 2026-12-22T08:06Z The JDB Plane project holds 428 mirrored job items, no epic card, and the ?labels= filter is ignored server-side; Plane API path is /api/v1/workspaces/jarvis/projects/<uuid>/work-items/
+- 2026-12-22T08:18Z jarvis-image-freshness -tree defaults to the cwd when it holds a docker-compose.yml (repoDefault in cmd/jarvis-image-freshness/main.go), falling back to /home/agent/deploy/ai-agent-build — run from a feature worktree it audits that worktree, not what is deployed; any timer/dashboard wiring must pass --tree explicitly
+- 2026-12-22T08:37Z Go html/template gotcha live on the dashboard: {{ if $x }} on a value-type time.Time is ALWAYS true (structs are never false) — test .IsZero; sections.html Leases card had this, fixed in PR #859
+- 2026-12-22T08:45Z dashboard benchmark exchange: DATA = parent of BENCHRUN_RESULTS_DIR; recipes.json/queue.json read, requests/<unixnano>-<action>.json written; queue.json mtime >90s = runner down (409)
+- 2026-12-22T08:48Z improve backlog archive: consumed entries (slug has a job) live in ~/.local/share/jarvis/improve/backlog-archive.md; only improve_topup.py reads the live file and it dedupes via the job store, so archiving never re-opens a slug
+- 2026-12-22T11:05Z /benchmarks live view (PR #866) is fed only by benchrun 4090 recipes: the bench client writes $RUN_DIR/live.json via bench/coding/livefeed.py, dashboard reads it at /api/benchruns/live for the run with status=running. The echo/llm.small/bench.run capability workers never appear there. Verified mid-run via a throwaway dashboard instance + iGPU streaming run (2026-12-22).
+- 2026-12-22T11:44Z jobs MCP agent token cannot change pre-CreatedBy jobs (no recorded creator); the on-box sanctioned verb for closing a duplicate job with a reason is 'jarvis-jobs skip <id> <reason>' (terminal, non-error, Revivable, no errq fix job)
+- 2026-12-22T11:47Z jarvis-think-digest.service ExecStart pointed at /home/agent/ai-agent-build (working checkout, abandoned on phase-reel-web since 2026-11-21) instead of the deploy tree — the 08:00 digest ran a month-old think_digest.py with no PR #819 audit code; proposal imp-20261222-bce571 carries the fix. Think notes/audits are git-committed and reach /home/agent/deploy/ai-agent-build via repo-refresh, so the deploy tree is the correct read source. Digest marker (~/.local/state/jarvis/think-digest.last) only advances on a sent message.
+- 2026-12-22T12:01Z /benchmarks has no coding-battery results section; the only 'coding battery' text on it is the bench-worker recipe catalog (cascade3, nano-compact, nano-ultra). Brain battery scores: /var/tmp/nano-bench-results/coding-brain-8k.json (78/86) and coding-brain-verify-20261222.json (86/86) — not deterministic, quote the range.
+- 2026-12-22T12:32Z jarvis-stack-status honours SWAP_WINDOW_STATE (default ~/.local/state/jarvis/swap-window.json) — point it at a temp file to test the window-open path without racing resourced, which owns that marker
+- 2026-12-22T12:35Z Single-file bind mounts go stale: when a repo file is replaced (new inode) a running container keeps the old copy and 'docker compose restart' cannot fix it — only 'up -d --force-recreate' re-resolves. Verified 2026-12-22: jarvis-prometheus serves a 65-line prometheus.yml while the deploy tree has 71, so the jobsd scrape job from PR #854 was never loaded. docker-compose.yml has 14 repo-tree single-file mounts.
+- 2026-12-22T13:18Z Voice call engine resolution (verified 2026-12-22): per-call 'engine' on POST /voice/session/start, else VOICE_CALL_ENGINE in the jarvis-voice container env (compose env_file ~/.config/jarvis/local.env, currently sets no engine key), else the code default 'moshi' (voice_service.py:238). jarvis-swap reads the same file with the same default and resourced forwards --voice-engine (validating moshi|voicechat|brain). Outside a window a call degrades to normal LLM routing (brain, iGPU while the brain is out). Caveat: /voice/session's engine_up probes engine-voice :11436 only, so it reads false in a healthy moshi/voicechat window — read 'live' instead.
+- 2026-12-22T14:47Z benchmarks/runs: 5.26 GB of 11 runs is 99.97% ctnr-data container scratch (qwen4 conversation-spill .session, 2.6 GB/run); the useful record of all 11 runs is 1.5 MB. Engine conversation-spill on /mnt/ssd1t grows ~1 GB per agent round (23 GB in 3.5 h uptime), bounded by engine uptime.
+- 2026-12-22T15:01Z loopd jobs have no owner-failure notification: task.done(failed) is consumed only by plane-sync (Plane-linked items); chat-origin jobs die silently — proposal imp-20261222-7df712
+- 2026-12-22T15:07Z jarvis-jobs list -json carries the job title at .spec.title, not a top-level key — the row's key set mirrors the jobs table's and only changes with a version bump
+- 2026-12-22T15:18Z Xolotl packs are an index, not a copy: tensors.txt names the source GGUF shards and the engine reads tensors from them at start-up, so deleting the shards leaves the 8.6 MB pack metadata intact and any file-listing check passes on a pack that cannot load — gate on 'strata-dsv41 --pack <p> --pack-info' instead
