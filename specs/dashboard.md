@@ -898,6 +898,22 @@ client sends), so a token minted before the prefix existed keeps working.
   outright). The four panel queries are embedded from
   `internal/jobdb/queries/stats_*.sql`. The pool is opened lazily on the first
   /stats request and cached; a failed open is retried on the next one.
+- **/stats says which source it is reading, and whether that source has
+  anything** (2026-12-22, improve job `stats-page-data-truth`). The Postgres
+  job store is dark on this box — backend mode `files`
+  (`<dataDir>/settings/jobs_backend.json` unset), so nothing ever wrote
+  `jobs`/`job_runs` — and four honest-but-empty tables read as "the queue has
+  done nothing" while the file store held 2642 jobs. So the handler probes
+  `SELECT count(*) FROM jobs, job_runs, max(started_at)` once per request and
+  renders a banner: dark or unreachable → a yellow warning naming the backend
+  mode and the file store's job count; live → a grey line with the run count
+  and the latest run's day. When the database section cannot answer, a second
+  section follows with the same picture counted in Go from the file store
+  (`fileStorePanels` in `internal/dashboard/stats.go`): runs per day bucketed
+  by terminal state, plus runs per model and per driver, over the same 30-day
+  window. It reads the jobs the queue page already caches, so no extra store
+  walk. The database panels stay as they are — they become the page's answer
+  when the store is migrated.
 - **The voice-call card** (Machine panel, 2026-12-14): the three call
   engines are probed every 5 s like the others, and the card names the one
   that answers (`VOICE_MOSHI_URL` → moshi on `:8998` inside the network,
@@ -1087,6 +1103,11 @@ slot cubes (mv-7):
     # toggle present even when the reader pool cannot connect
     curl -s -o /dev/null -w '%{http_code}\n' http://111.1.2.27:8080/stats
     curl -s http://111.1.2.27:8080/stats | grep -c 'Runs per model, per day\|Top error first lines'
+    # ...the source banner (2026-12-22): with the job store dark it must
+    # say so and carry the file store's numbers, not four bare empty tables
+    curl -s http://111.1.2.27:8080/stats | grep -o 'class="banner warn"\|File-backed store\|runs per day'
+    # cross-check one day against the file store the banner quotes
+    jarvis-jobs list --json | python3 -c "import json,sys,collections;d=json.load(sys.stdin);c=collections.Counter((j.get('state',{}).get('finished_at') or '')[:10] for j in d);print(sorted(c.items())[-3:])"
     # the Failed jobs page: 200, the store's failed tally, and the Queue
     # page's failed chip links to it
     curl -s http://111.1.2.27:8080/failed | grep -o '[0-9]* failed in the store'

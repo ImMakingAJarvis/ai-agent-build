@@ -29,17 +29,24 @@
                     padding: 8px 10px; margin-top: 6px; overflow: auto; }
   .doc-link { color: var(--blue); text-decoration: none; font-size: 0.82rem; }
   .doc-link:hover { text-decoration: underline; }
+  .banner { margin: 12px 0 4px; padding: 10px 12px; border-radius: 8px; font-size: 0.85rem; border: 1px solid var(--border); background: var(--card); }
+  .banner.warn { border-color: var(--yellow); color: #e3b341; background: rgba(210,153,34,0.08); }
+  .banner.ok { color: var(--muted); }
+  h2.section { margin-top: 34px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 1.05rem; }
 </style>
 </head>
 <body>
 {{template "topnav"}}
 <div class="wrap">
   <h1>Job stats</h1>
-  <p class="sub">What the agent job queue cost and how long it took, straight from the jobs database
-     (read-only role). Every panel carries the SQL behind it — the same queries run in
+  <p class="sub">What the agent job queue cost and how long it took, straight from the job store.
+     The panels below the first section carry the SQL behind them — the same queries run in
      <code>internal/jobdb/queries/</code> and are documented in
      <a class="doc-link" href="https://github.com/ImMakingAJarvis/ai-agent-build/blob/main/docs/jobs-database.md">docs/jobs-database.md</a>.</p>
 
+  {{if .Banner}}<p class="banner {{.Banner.Class}}">{{.Banner.Text}}</p>{{end}}
+
+  <h2 class="section">{{.DBLabel}}</h2>
   {{range $p := .Panels}}
   <h2>{{$p.Title}}</h2>
   <p class="sub">{{$p.Sub}}</p>
@@ -59,6 +66,26 @@
     <summary>SQL</summary>
     <pre>{{.SQL}}</pre>
   </details>
+  {{end}}
+  {{end}}
+
+  {{if .FilePanels}}
+  <h2 class="section">{{.FileLabel}}</h2>
+  <p class="sub">Counted in Go from the job store on disk — the same jobs the
+     <a class="doc-link" href="/">queue</a> page lists. No SQL: there is no database row to query yet.</p>
+  {{range $p := .FilePanels}}
+  <h3 style="font-size:0.9rem;margin:18px 0 2px;color:var(--fg)">{{$p.Title}}</h3>
+  <p class="sub">{{$p.Sub}}</p>
+  {{if $p.Rows}}
+  <table>
+    <tr>{{range $i, $h := $p.Headers}}<th{{if $h.Num}} class="num"{{end}}>{{$h.Name}}</th>{{end}}</tr>
+    {{range $row := $p.Rows}}
+    <tr>{{range $j, $c := $row}}<td{{if (index $p.Headers $j).Num}} class="num"{{end}}>{{$c}}</td>{{end}}</tr>
+    {{end}}
+  </table>
+  {{else}}
+  <p class="empty">No jobs finished in this window.</p>
+  {{end}}
   {{end}}
   {{end}}
 </div>
