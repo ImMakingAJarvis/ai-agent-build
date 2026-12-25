@@ -144,6 +144,7 @@ End to end: upload a plan on the dashboard, press Run planning now, and watch
   After that, 12 reads in a row are enough: the next card has to come first.
 - A tool call is cut off at the token limit: it is not sent back to the engine
   (which answers 500 to one, 2026-12-23); the planner is told to send a
-  shorter one.
+  shorter one. A cut-off, malformed or refused write does not change the draft
+  or reset the error tally; only a saved design, page or card counts as progress.
 - The plan outgrows the context (131072 tokens): it fails and asks to split
   the request. Past two thirds the read tools are refused, so it writes.
