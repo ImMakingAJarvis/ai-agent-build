@@ -45,6 +45,8 @@ case "$cmd" in
     done < "$STUB/queue"
     exit 1 ;;
   fullauto)
+    # A failed read that prints off must still fail open.
+    [[ -f "$STUB/fullauto-fail-off" ]] && { echo off; exit 1; }
     # An unreadable flag store ($STUB/fullauto-fail): the read answers
     # nothing and exits non-zero — Redis down, the CLI crashing.
     [[ -f "$STUB/fullauto-fail" ]] && exit 1
@@ -192,6 +194,7 @@ type agentRunScenario struct {
 	fullAutoAnswer      string
 	fullAutoEmptyAnswer bool
 	fullAutoFail        bool
+	fullAutoFailOff     bool
 	// failedJobs: the round runs, but the job ends up failed in the store
 	// (the full-auto failure path).
 	failedJobs []string
@@ -302,6 +305,9 @@ func runAgentRunOut(t *testing.T, sc agentRunScenario, mutate func(stub string))
 	}
 	if sc.fullAutoFail {
 		write(filepath.Join(stub, "fullauto-fail"), "the flag store is unreachable\n", 0o644)
+	}
+	if sc.fullAutoFailOff {
+		write(filepath.Join(stub, "fullauto-fail-off"), "off\n", 0o644)
 	}
 	write(filepath.Join(conf, "stage"), "3\n", 0o644)
 	if sc.noCloud {
@@ -971,6 +977,26 @@ func TestAgentRunFullAutoFlagReadFailureKeepsRunning(t *testing.T) {
 	}
 	if asks := withPrefix(log, "ask "); len(asks) != 0 {
 		t.Errorf("a failed flag read must never ask:\n%s", all)
+	}
+	if !strings.Contains(out, "full-auto flag unreadable") {
+		t.Errorf("the failed read must be logged:\n%s", out)
+	}
+}
+
+func TestAgentRunFullAutoFlagReadFailureWithOffAnswerKeepsRunning(t *testing.T) {
+	log, out := runAgentRunOut(t, agentRunScenario{
+		jobs:            []agentRunJob{localJob},
+		queue:           []agentRunJob{localJob},
+		fullAuto:        true,
+		fullAutoFailOff: true,
+		expectTimeout:   true,
+	}, nil)
+	all := strings.Join(log, "\n")
+	if runs := withPrefix(log, "run j1 "); len(runs) != 1 || !strings.Contains(runs[0], " -auto ") {
+		t.Fatalf("runs = %q, want j1 dispatched as an auto round\n%s", runs, all)
+	}
+	if asks := withPrefix(log, "ask "); len(asks) != 0 {
+		t.Errorf("a failed read printing off must not ask:\n%s", all)
 	}
 	if !strings.Contains(out, "full-auto flag unreadable") {
 		t.Errorf("the failed read must be logged:\n%s", out)

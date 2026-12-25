@@ -342,5 +342,5 @@ func KeepGoingReply(on bool) string {
 			"works too) to use the default auto_mode-only pause on failure."
 	}
 	return "Keep going is OFF — a failed auto job pauses only auto_mode, " +
-		"leaves full_auto on, and notifies you."
+		"leaves full_auto unchanged, and notifies you."
 }

@@ -105,6 +105,11 @@ full_auto_mode() {
   out=$(jarvis-jobs fullauto 2>/dev/null)
   rc=$?
   out=$(printf '%s' "$out" | tr 'A-Z' 'a-z' | tr -d '[:space:]')
+  if (( rc != 0 )); then
+    echo "==> full-auto flag unreadable (exit $rc, store said '${out}'): running the queue as if it were on" >&2
+    printf 'on'
+    return
+  fi
   case "$out" in
     on) printf 'on' ;;
     off) printf 'off' ;;

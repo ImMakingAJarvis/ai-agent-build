@@ -853,7 +853,7 @@ func cmdFailNote(store *agentjob.Store, args []string, notify func(string) error
 		return err
 	}
 	msg := autoFailureMessage(j) +
-		" Keep going is on; no mode flags were changed."
+		"; no mode flags were changed."
 	if err := notify(msg); err != nil {
 		return fmt.Errorf("discord notify: %w", err)
 	}
