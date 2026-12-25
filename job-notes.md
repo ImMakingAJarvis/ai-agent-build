@@ -8,6 +8,7 @@
 - `origin/main` still had the old heading despite merged PR #358.
 - The live page returned HTTP 200 and exposed Approve/Reject controls.
 - PR #922 is open and MERGEABLE; build, vet, and the full Go test suite passed.
+- The pre-existing handoff was from another chat-catchup round; its “no state” wording was stale.
 
 ## Gotchas
 - Keep `notes/**` out of the feature PR; conversation and standing notes remain working-tree only.
