@@ -17,11 +17,11 @@
 #     the question and runs the next ready job immediately, at any time
 #     of day, for as long as the queue has work. Safety guardrails
 #     (NoBrakes 6/6): at most one concurrent auto job (the
-#     nobrakes:running marker), an auto job that failed pauses the
-#     feature and notifies the owner — unless keep-going is on
-#     (nobrakes:keep_going, flipped with !keepgoing or the "Keep going"
-#     checkpoint button), when the failure only notifies — and manual
-#     rounds are never blocked by the feature.
+#     nobrakes:running marker), an auto job that failed leaves full_auto
+#     on and notifies the owner; with keep-going off, autopause pauses
+#     only auto_mode. Keep-going (nobrakes:keep_going, flipped with
+#     !keepgoing or the "Keep going" checkpoint button) writes no flags,
+#     and manual rounds are never blocked by the feature.
 #
 #   Photo window: jobs tagged `photo` need the 4090 without the brain.
 #     The loop no longer opens or closes the window: resourced's window
@@ -289,6 +289,8 @@ if (( resume )); then
           jarvis-jobs failnote "$jid" || true
         else
           jarvis-jobs autopause "$jid" || true
+          echo "==> ${jid} failed; full auto stays on — backing off 300s, continuing without a question"
+          sleep 300
         fi
       fi
     fi
@@ -906,9 +908,10 @@ $q"); rc=$?
   # Check if the job was paused (user messaged during the run).
   job_status=$(jarvis-jobs list 2>/dev/null | awk -v id="$job_id" '$2 == id {print $1}')
   # A failed full-auto round leaves full_auto on. Keep-going uses the
-  # no-pause notification; otherwise autopause pauses only auto_mode.
-  # Back off briefly, then continue with the next ready job; never turn the
-  # failure into the supervised "Who runs it?" question. A supervised round
+  # no-pause notification and continues immediately; otherwise autopause
+  # pauses only auto_mode, backs off 300 s, and continues with the next ready
+  # job. Neither path turns the failure into the supervised "Who runs it?"
+  # question. A supervised round
   # never takes the auto marker or changes a mode flag: manual runs are the
   # owner's override, and !pause / !restart are deliberate operator acts.
   if (( auto_run )) && [[ "$job_status" == "failed" ]]; then
@@ -916,9 +919,9 @@ $q"); rc=$?
       jarvis-jobs failnote "$job_id" || true
     else
       jarvis-jobs autopause "$job_id" || true
+      echo "==> ${job_id} failed; full auto stays on — backing off 300s, continuing without a question"
+      sleep 300
     fi
-    echo "==> ${job_id} failed; full auto stays on — backing off 300s, continuing without a question"
-    sleep 300
   fi
   if [[ "$job_status" == "paused" ]]; then
     rm -f "$CONF/current-job"
@@ -942,7 +945,7 @@ $q"); rc=$?
   rm -f "$CONF/current-job"
   # Announce job completion via Home Assistant TTS if the switch is on
   # and the owner is home. jarvis-homeai handles switch + presence checks.
-  if [[ $status -eq 0 ]] && command -v jarvis-homeai >/dev/null 2>&1; then
+  if [[ $status -eq 0 && "$job_status" != "failed" ]] && command -v jarvis-homeai >/dev/null 2>&1; then
     announce_msg="I have finished working on $job_title"
     jarvis-homeai announce "$announce_msg" &
     # Run in background so it does not block the checkpoint question.

@@ -2,9 +2,10 @@
 
 NoBrakes lets the machine run its own job queue without asking. This is
 the safety layer that makes that acceptable to leave on: **at most one
-auto job at a time, an auto failure tells the owner and — unless keep-going
-is on — stops the feature, and a human can always drive the queue by
-hand.** It is the last gate before the feature can be left on overnight.
+auto job at a time, an auto failure tells the owner and leaves full_auto
+on (with keep-going off, pauses only auto_mode), and a human can always
+drive the queue by hand.** It is the last gate before the feature can be
+left on overnight.
 
 The three switches and the running marker are documented in
 [redis.md](redis.md); this page covers the guarantees they give and how
@@ -53,8 +54,9 @@ because of that failure:
   as they are and the loop moves on to the next ready job.
 - **Keep-going off** (the default): the loop calls `jarvis-jobs autopause
   <id>`, which pauses **only `auto_mode`** and leaves `full_auto` unchanged.
-  It sends the same failure notification. The loop backs off 300 s and
-  continues with the next ready job; full auto remains on.
+  It sends the same failure notification. The default autopause path backs
+  off 300 s and continues with the next ready job; keep-going continues
+  immediately. Full auto remains on in both cases.
 
 The notification goes out **even when Redis is down**. If the `auto_mode`
 write fails, `full_auto` is still left as-is. The failed job stays `failed`
@@ -71,7 +73,7 @@ Nothing in this layer can stop a human:
 - **Supervised rounds** (full_auto `off` — the default): the loop asks
   on Discord and runs whatever the owner picks. They never touch the
   running marker, are never blocked by it, and never trip the
-  pause-on-error path (a `!pause` or `!restart` mid-run is an operator
+  auto-failure path (a `!pause` or `!restart` mid-run is an operator
   act, not an auto failure).
 - **`jarvis-jobs run <id>` without `-auto`** runs any job directly,
   marker untouched, regardless of any flag.
@@ -165,12 +167,12 @@ printf '{"status":"done"}' > "$scratch/jobs/held/state.json"
 docker exec jarvis-redis redis-cli DEL nobrakes:running
 rm -rf "$scratch"
 
-# 3. An auto failure pauses + notifies (watch Discord):
+# 3. An auto failure notifies and leaves full_auto on (watch Discord):
 #    queue a job that fails, !fullauto on, wait for the
-#    "NoBrakes: auto job … failed … paused" DM, then:
-jarvis-jobs fullauto                                  # off
+#    "NoBrakes: auto job … failed … full_auto unchanged" DM, then:
+jarvis-jobs fullauto                                  # on
 jarvis-jobs running                                   # (none) — marker released
-# re-enable when you want to go on:  !fullauto on
+# restore the intended mode with !fullauto off or !automode on as needed
 
 # 4. Manual override: with full_auto on, a supervised-style manual run
 #    of another job is unaffected, and !automode / !fullauto always
@@ -180,7 +182,7 @@ jarvis-jobs running                                   # (none) — marker releas
 **The invariant to trust:** if any part of the guard is broken in a way
 the tests don't cover, the system degrades to "no auto work happens"
 (idle-polling, refused `run -auto`, flags reading off) — it cannot
-degrade to "two auto jobs at once" or "silently keeps running after a
-failure". (Keep-going is the deliberate exception to *stopping*: the
-owner is still told about every failure, and the flag's read fails safe
-to off, so a broken guard still pauses.)
+degrade to "two auto jobs at once". A failed auto round must not turn
+`full_auto` off or create a supervised question; the owner is notified
+and full auto continues. Keep-going only changes whether `auto_mode` is
+paused, and never writes either execution switch.

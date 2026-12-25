@@ -234,8 +234,9 @@ as long as the queue has work. Each iteration:
    the job (or to skip/stop) — reached only when the store said `off`.
 5. **a failed auto round** → the owner is DM'd without turning `full_auto`
    off. Keep-going uses `failnote` (no flag writes); otherwise autopause
-   pauses only `auto_mode`. The loop backs off 300 s and continues with the
-   next ready job, never asking the supervised "Who runs it?" question.
+   pauses only `auto_mode`. The default autopause path backs off 300 s and
+   continues with the next ready job; keep-going continues immediately.
+   Neither path asks the supervised "Who runs it?" question.
 
 The two switches are independent: `auto_mode` still controls the nightly
 auto-enqueue (section above), `full_auto` controls per-job execution. The
@@ -254,7 +255,7 @@ layer only fires the handler for the owner DM, the same guarantee as
     !automode off    # auto_mode -> "off": nightly jobs stay parked
     !fullauto on     # full_auto -> "on": ready jobs run immediately, any time
     !fullauto off    # full_auto -> "off": back to the supervised ask
-    !keepgoing on    # keep_going -> "on": an auto failure notifies, does not pause
+    !keepgoing on    # keep_going -> "on": an auto failure notifies, writes no flags
     !keepgoing off   # keep_going -> "off": autopause pauses auto_mode only;
                      # full_auto stays on and the loop continues
 

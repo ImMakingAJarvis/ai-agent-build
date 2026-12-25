@@ -85,7 +85,8 @@ worktree, NoBrakes marker and signal directory.
   worker <n> prepares its own detached worktree at `<base>-<n>` from
   `AGENT_CLOUD_REPO` (default `~/ai-agent-build`); leftovers are stashed,
   never deleted. `AGENT_CLOUD_POLL` (default 10 s).
-- Idles while `~/.config/jarvis/no-cloud` exists or full auto is off.
+- Idles while `~/.config/jarvis/no-cloud` exists or full auto is explicitly
+  off; an unreadable full-auto flag is treated as on, as in agent-run.
 - Enabled at boot (`systemctl enable agent-cloud`): with
   `AGENT_LANES=split` a disabled unit means the cloud lane never starts
   after a reboot and every paid job waits for agent-run. Checked live

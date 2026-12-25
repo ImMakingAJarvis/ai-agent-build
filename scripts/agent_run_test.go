@@ -54,7 +54,8 @@ case "$cmd" in
     if [[ -f "$STUB/fullauto-answer" ]]; then cat "$STUB/fullauto-answer"; exit 0; fi
     if [[ $# -gt 0 ]]; then echo "$1" > "$STUB/fullauto"; echo "jobs fullauto $1" >> "$STUB/log"; fi
     cat "$STUB/fullauto" 2>/dev/null || echo off ;;
-  automode|keepgoing) echo off ;;
+  automode) echo off ;;
+  keepgoing) if [[ -f "$STUB/keepgoing-on" ]]; then echo on; else echo off; fi ;;
   show) cat "$STUB/show-$1" 2>/dev/null || exit 1 ;;
   driver) cat "$STUB/driver-$1" 2>/dev/null || exit 1 ;;
   run)
@@ -73,7 +74,7 @@ case "$cmd" in
       exit 2
     fi
     # A round whose job fails ($STUB/failrun-<id>): the job leaves the
-    # queue as failed, never as done — the loop's no-pause failure path.
+    # queue as failed, never as done — the loop's full-auto failure path.
     if [[ -f "$STUB/failrun-$1" ]]; then echo "$1" >> "$STUB/failed"; exit 0; fi
     echo "$1" >> "$STUB/done"; exit 0 ;;
   list)
@@ -172,14 +173,15 @@ func (j agentRunJob) show() string {
 }
 
 type agentRunScenario struct {
-	jobs     []agentRunJob         // every job the loop may `show`
-	queue    []agentRunJob         // the queue at start, in run order
-	afterAsk map[int][]agentRunJob // the queue once question N is answered
-	answers  []string              // checkpoint answers, in order ("stop" after)
-	fullAuto bool
-	noCloud  bool           // writes $CONF/no-cloud (paid drivers remapped to local)
-	noWait   bool           // $STUB/nowait: the installed binary predates `next -wait` (exits 2 on it)
-	runFail  map[string]int // job id -> how many of its starts fail (exit 2, still ready)
+	jobs      []agentRunJob         // every job the loop may `show`
+	queue     []agentRunJob         // the queue at start, in run order
+	afterAsk  map[int][]agentRunJob // the queue once question N is answered
+	answers   []string              // checkpoint answers, in order ("stop" after)
+	fullAuto  bool
+	keepGoing bool           // writes $STUB/keepgoing-on for the failure path
+	noCloud   bool           // writes $CONF/no-cloud (paid drivers remapped to local)
+	noWait    bool           // $STUB/nowait: the installed binary predates `next -wait` (exits 2 on it)
+	runFail   map[string]int // job id -> how many of its starts fail (exit 2, still ready)
 
 	// The full-auto flag itself, for the "only an explicit off supervises"
 	// rule: fullAutoAnswer writes an answer that is neither on nor off
@@ -191,7 +193,7 @@ type agentRunScenario struct {
 	fullAutoEmptyAnswer bool
 	fullAutoFail        bool
 	// failedJobs: the round runs, but the job ends up failed in the store
-	// (the no-pause failure path).
+	// (the full-auto failure path).
 	failedJobs []string
 	// expectTimeout: the loop never reaches a stopping question and the
 	// test wants its log anyway — the loop is infinite by design, so it is
@@ -278,6 +280,9 @@ func runAgentRunOut(t *testing.T, sc agentRunScenario, mutate func(stub string))
 	write(filepath.Join(stub, "done"), "", 0o644)
 	if sc.fullAuto {
 		write(filepath.Join(stub, "fullauto"), "on\n", 0o644)
+	}
+	if sc.keepGoing {
+		write(filepath.Join(stub, "keepgoing-on"), "on\n", 0o644)
 	}
 	for id, n := range sc.runFail {
 		write(filepath.Join(stub, "runfail-"+id), strconv.Itoa(n)+"\n", 0o644)
@@ -988,9 +993,10 @@ func TestAgentRunEmptyFullAutoAnswerKeepsRunning(t *testing.T) {
 	}
 }
 
-// A failed full-auto round leaves full auto on: autopause pauses only
-// auto_mode (or keep-going uses failnote), backs off, and dispatches the
-// next ready job. It never turns the failure into the supervised question.
+// A failed full-auto round leaves full auto on: the default autopause path
+// pauses only auto_mode, backs off, and dispatches the next ready job;
+// keep-going uses failnote and continues immediately. Neither asks the
+// supervised question.
 func TestAgentRunFailedAutoRoundKeepsFullAutoRunning(t *testing.T) {
 	next := agentRunJob{id: "j2", title: "the next local job", driver: "local"}
 	log, out := runAgentRunOut(t, agentRunScenario{
@@ -1019,5 +1025,34 @@ func TestAgentRunFailedAutoRoundKeepsFullAutoRunning(t *testing.T) {
 	}
 	if !strings.Contains(out, "full auto stays on") {
 		t.Errorf("the loop must report that full auto continues:\n%s", out)
+	}
+}
+
+func TestAgentRunFailedAutoRoundKeepGoingContinuesImmediately(t *testing.T) {
+	next := agentRunJob{id: "j2", title: "the next local job", driver: "local"}
+	log, _ := runAgentRunOut(t, agentRunScenario{
+		jobs:           []agentRunJob{localJob, next},
+		queue:          []agentRunJob{localJob, next},
+		fullAuto:       true,
+		fullAutoAnswer: "on",
+		keepGoing:      true,
+		failedJobs:     []string{"j1"},
+		expectTimeout:  true,
+	}, nil)
+	all := strings.Join(log, "\n")
+	if len(withPrefix(log, "jobs failnote j1")) != 1 {
+		t.Errorf("keep-going must use failnote once:\n%s", all)
+	}
+	if len(withPrefix(log, "jobs autopause")) != 0 {
+		t.Errorf("keep-going must not pause auto_mode:\n%s", all)
+	}
+	if asks := withPrefix(log, "ask "); len(asks) != 0 {
+		t.Errorf("a failed round must never become a question:\n%s", all)
+	}
+	if runs := withPrefix(log, "run "); len(runs) != 2 {
+		t.Errorf("runs = %q, want the failed job and the next ready job\n%s", runs, all)
+	}
+	if indexOf(log, "sleep 300") >= 0 {
+		t.Errorf("keep-going must continue without the default-path backoff:\n%s", all)
 	}
 }

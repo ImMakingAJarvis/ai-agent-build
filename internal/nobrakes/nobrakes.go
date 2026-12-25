@@ -216,7 +216,7 @@ func (s *Store) SetFullAutoReviewer(ctx context.Context, reviewer string) error 
 }
 
 // GetKeepGoing returns the current keep-going value. A missing key reads
-// as "off" — the safe default (an auto failure pauses the feature).
+// as "off" — the safe default (an auto failure pauses only auto_mode).
 func (s *Store) GetKeepGoing(ctx context.Context) (string, error) {
 	return s.getFlag(ctx, KeepGoingKey)
 }
@@ -337,10 +337,10 @@ func KeepGoingReply(on bool) string {
 	if on {
 		return "Keep going is ON — when an auto-executed job fails, you will be " +
 			"notified but the loop keeps working through the next ready job " +
-			"instead of pausing. It only matters while auto_mode or full auto " +
+			"without changing full_auto. It only matters while auto_mode or full auto " +
 			"is running. Say !keep_going off (the short form !keepgoing off " +
-			"works too) to pause on failure again."
+			"works too) to use the default auto_mode-only pause on failure."
 	}
-	return "Keep going is OFF — a failed auto job pauses autonomous execution " +
-		"and notifies you, as usual."
+	return "Keep going is OFF — a failed auto job pauses only auto_mode, " +
+		"leaves full_auto on, and notifies you."
 }
