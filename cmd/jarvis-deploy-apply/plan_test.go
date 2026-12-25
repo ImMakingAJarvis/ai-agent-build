@@ -372,6 +372,9 @@ func TestPinnedDeployOn(t *testing.T) {
 			Binaries: []string{"scripts/install_bench.sh"}, DeployOn: []string{"bench/", "scripts/install_bench.sh"}},
 	)
 	in.Files = []string{"scripts/art_service.py", "bench/prompts.yaml", "bench/imgs/ref-red-panda.png"}
+	in.Compose["art"] = Svc{Name: "art", Image: "jarvis/art:local", HasBuild: true, Dockerfile: "docker/art/Dockerfile"}
+	in.Compose["bench"] = Svc{Name: "bench", Image: "jarvis/art:local"}
+	in.Dockerfiles["docker/art/Dockerfile"] = "FROM python:3.12-slim\n"
 	p := BuildPlan(in)
 	if len(p.Pinned) != 2 {
 		t.Fatalf("pinned actions %+v", p.Pinned)
