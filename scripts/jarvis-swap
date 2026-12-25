@@ -601,6 +601,22 @@ count_local_rounds() {
   printf '%s' "$local_rounds"
 }
 
+# count_ids IDS — how many ids a count_local_rounds result holds. The ids
+# come back space-separated on ONE line, so counting lines (`printf '%s\n'
+# | grep -c .`) always answers 1: the live log read "wait: 1 local round(s)
+# in flight (benchrun-dashboard plane-run_task-0195f3c5…
+# plane-run_task-72fce394…)" on 2026-12-22 with three rounds up, and the
+# guard's "≥2 rounds" branch was unreachable. Both the guard and the wait
+# count through here so the two cannot diverge (same reason
+# count_local_rounds exists).
+count_ids() {
+  local s="${1:-}"
+  [[ -n "$s" ]] || { printf '0'; return 0; }
+  local -a ids
+  read -ra ids <<< "$s"
+  printf '%s' "${#ids[@]}"
+}
+
 # wait_for_quiet SECS POLL — the --wait lease primitive: poll until no
 # local (brain) round is in flight, or SECS elapse (exit 1). The guard in
 # cmd_out aborts a swap under a running round (invariant 1), and a busy
@@ -613,8 +629,7 @@ wait_for_quiet() {
   deadline=$(( $(date +%s) + secs ))
   while :; do
     ids=$(count_local_rounds)
-    n=$(printf '%s\n' "$ids" | grep -c . || true)
-    [[ -n "$ids" ]] || n=0
+    n=$(count_ids "$ids")
     if [[ "$n" -eq 0 ]]; then
       return 0
     fi
@@ -707,8 +722,7 @@ cmd_out() {
   # invariant 1 wins over the wait.
   local local_rounds n
   local_rounds=$(count_local_rounds)
-  n=$(printf '%s\n' "$local_rounds" | grep -c . || true)
-  [[ -n "$local_rounds" ]] || n=0
+  n=$(count_ids "$local_rounds")
   if [[ "$n" -ge 2 ]]; then
     log "ABORT: $n local rounds are in flight ($local_rounds); do not swap out under them"
     # A game keepalive retries every 60 s while a round runs: logging is
