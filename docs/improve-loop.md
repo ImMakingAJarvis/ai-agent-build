@@ -105,7 +105,7 @@ Lifecycle:
 - The store refuses a second decision (first decision wins) and refuses to
   schedule twice (the job id is the ledger).
 
-### Phase 2 — the approval page (scheduled, not yet built)
+### Phase 2 — the approval page (built 2026-12-12: http://111.1.2.27:8080/improvements; Phase 2b scheduled/pending)
 
 Dashboard `/improvements` (compose service `dashboard`, :8080): list of
 proposals with status filter, the full why/proposal text, and Approve /
