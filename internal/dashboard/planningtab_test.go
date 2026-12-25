@@ -201,3 +201,74 @@ func TestPlanningWaitingPlansSkipsPlanTasks(t *testing.T) {
 		t.Fatalf("waiting = %+v (%v), want only plan-a-1", got, err)
 	}
 }
+
+func TestPlanningFinishedPlans(t *testing.T) {
+	s := newTestServer(t)
+	st, err := s.openAgentJobStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	planningA, err := planJobInstructions("plan-a-1", "epic-a-1", "A", "m", "high", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	planningB, err := planJobInstructions("plan-b-2", "epic-b-2", "B", "m", "high", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Ingest(agentjob.Spec{ID: "plan-a-1", Title: "Plan: A", Instructions: planningA}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStatus("plan-a-1", agentjob.State{Status: agentjob.Done, FinishedAt: "2026-01-02T03:04:05Z"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteFile("plan-a-1", "tasks.json", []byte(`{"epic":"","tasks":[{"title":"one"},{"title":"two"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Ingest(agentjob.Spec{ID: "plan-b-2", Title: "Plan: B", Instructions: planningB}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStatus("plan-b-2", agentjob.State{Status: agentjob.Failed, FinishedAt: "2026-01-03T03:04:05Z", Error: "model timed out"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Ingest(agentjob.Spec{ID: "plan-b-2-t1", Title: "t1", Instructions: "build it"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Ingest(agentjob.Spec{ID: "plan-c-3", Title: "Plan: C", Instructions: "build the thing"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetStatus("plan-c-3", agentjob.State{Status: agentjob.Done}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.finishedPlans()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "plan-b-2" || got[1].ID != "plan-a-1" {
+		t.Fatalf("finished = %+v, want [plan-b-2 plan-a-1]", got)
+	}
+	if got[1].Tasks != 2 {
+		t.Errorf("plan-a-1 tasks = %d, want 2", got[1].Tasks)
+	}
+	if got[0].Tasks != 1 {
+		t.Errorf("plan-b-2 tasks = %d, want 1 from the task-job fallback", got[0].Tasks)
+	}
+	if got[0].Error != "model timed out" {
+		t.Errorf("plan-b-2 error = %q, want model timed out", got[0].Error)
+	}
+	for _, row := range got {
+		if row.ID == "plan-b-2-t1" || row.ID == "plan-c-3" {
+			t.Errorf("unexpected finished row %s", row.ID)
+		}
+	}
+
+	rec := planDo(t, s, http.MethodGet, "/api/planning", "", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("api: %d %s", rec.Code, rec.Body)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "finished") || !strings.Contains(body, "plan-a-1") {
+		t.Errorf("api body missing finished plans: %s", body)
+	}
+}

@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planner"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/planworker"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/settings"
@@ -34,6 +36,7 @@ const (
 	planStaleAfter     = 90 * time.Second
 	planBusyStaleAfter = 45 * time.Minute
 	planHistoryMax     = 20
+	planFinishedMax    = 20
 )
 
 var planClockRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
@@ -67,6 +70,17 @@ type waitingPlan struct {
 	Held    string `json:"held,omitempty"`
 }
 
+// finishedPlan is one row of the Finished plans table; Finished is RFC3339
+// and the page formats it.
+type finishedPlan struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Finished string `json:"finished"`
+	Tasks    int    `json:"tasks"`
+	Status   string `json:"status"`
+	Error    string `json:"error,omitempty"`
+}
+
 // planRun is one history.jsonl line. The times are passed through as the
 // service wrote them (unix seconds or an ISO string); the page formats them.
 type planRun struct {
@@ -81,14 +95,16 @@ type planRun struct {
 }
 
 type planningView struct {
-	Service        planService   `json:"service"`
-	Schedule       planSchedule  `json:"schedule"`
-	DefaultPlanner string        `json:"default_planner"`
-	Requested      bool          `json:"requested"`
-	Blocked        string        `json:"blocked"` // why Run now is disabled; "" = enabled
-	Plans          []waitingPlan `json:"plans"`
-	PlansError     string        `json:"plans_error,omitempty"`
-	History        []planRun     `json:"history"`
+	Service        planService    `json:"service"`
+	Schedule       planSchedule   `json:"schedule"`
+	DefaultPlanner string         `json:"default_planner"`
+	Requested      bool           `json:"requested"`
+	Blocked        string         `json:"blocked"` // why Run now is disabled; "" = enabled
+	Plans          []waitingPlan  `json:"plans"`
+	PlansError     string         `json:"plans_error,omitempty"`
+	Finished       []finishedPlan `json:"finished"`
+	FinishedError  string         `json:"finished_error,omitempty"`
+	History        []planRun      `json:"history"`
 }
 
 func planningDir() string {
@@ -97,6 +113,11 @@ func planningDir() string {
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".local", "share", "jarvis", "planning")
+}
+
+// planDir is the directory the night planner writes mockup-<page>.html into.
+func (s *Server) planDir(id string) string {
+	return filepath.Join(filepath.Dir(s.historyPath), "plans", id)
 }
 
 // loadPlanSchedule mirrors the service: a missing or bad file is the defaults.
@@ -207,6 +228,97 @@ func (s *Server) waitingPlans() ([]waitingPlan, error) {
 	return out, nil
 }
 
+// planTaskJobIDs returns the task jobs belonging to one plan, in id order.
+func planTaskJobIDs(planID string, jobs []agentjob.Job) []string {
+	out := []string{}
+	for _, j := range jobs {
+		if !strings.HasPrefix(j.ID, planID+"-t") {
+			continue
+		}
+		rest := strings.TrimPrefix(j.ID, planID+"-t")
+		if rest == "" || strings.TrimRight(rest, "0123456789") != "" {
+			continue
+		}
+		out = append(out, j.ID)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// planTaskCount prefers the planner's task list, then a bare task array, and
+// falls back to the plan's task jobs when tasks.json is missing or unusable.
+func planTaskCount(st *agentjob.Store, id string, jobs []agentjob.Job) int {
+	b, err := st.ReadFile(id, "tasks.json")
+	if err == nil {
+		var list struct {
+			Tasks []json.RawMessage `json:"tasks"`
+		}
+		if json.Unmarshal(b, &list) == nil && len(list.Tasks) > 0 {
+			return len(list.Tasks)
+		}
+		var cards []json.RawMessage
+		if json.Unmarshal(b, &cards) == nil {
+			return len(cards)
+		}
+	}
+	return len(planTaskJobIDs(id, jobs))
+}
+
+// finishedPlans lists the newest finished planning jobs, including failures.
+func (s *Server) finishedPlans() ([]finishedPlan, error) {
+	out := []finishedPlan{}
+	st, err := s.openAgentJobStore()
+	if err != nil {
+		return out, err
+	}
+	jobs, err := st.List()
+	if err != nil {
+		return out, err
+	}
+	for _, j := range jobs {
+		if !planIDRe.MatchString(j.ID) {
+			continue
+		}
+		if j.Status != agentjob.Done && j.Status != agentjob.Failed {
+			continue
+		}
+		instructions := j.Instructions
+		if instructions == "" {
+			if full, err := st.Get(j.ID); err == nil {
+				instructions = full.Instructions
+			}
+		}
+		var pj planworker.Job
+		if json.Unmarshal([]byte(instructions), &pj) != nil || pj.Trigger == "" {
+			continue
+		}
+		p := finishedPlan{
+			ID:     j.ID,
+			Title:  strings.TrimPrefix(j.Title, "Plan: "),
+			Status: j.Status,
+			Error:  j.Error,
+			Tasks:  planTaskCount(st, j.ID, jobs),
+		}
+		p.Finished = j.FinishedAt
+		if p.Finished == "" && !j.CreatedAt.IsZero() {
+			p.Finished = j.CreatedAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, p)
+	}
+	sort.SliceStable(out, func(i, k int) bool {
+		ti, ie := time.Parse(time.RFC3339, out[i].Finished)
+		tk, ke := time.Parse(time.RFC3339, out[k].Finished)
+		if ie != nil || ke != nil {
+			return ie == nil && ke != nil
+		}
+		return ti.After(tk)
+	})
+	if len(out) > planFinishedMax {
+		out = out[:planFinishedMax]
+	}
+	return out, nil
+}
+
 // runNowBlocked says why Run now cannot be pressed, with the status the POST
 // answers; ("", 0) means it can.
 func runNowBlocked(sched planSchedule, svc planService) (string, int) {
@@ -239,6 +351,11 @@ func (s *Server) planningState() planningView {
 	v.Plans = plans
 	if err != nil {
 		v.PlansError = err.Error()
+	}
+	finished, err := s.finishedPlans()
+	v.Finished = finished
+	if err != nil {
+		v.FinishedError = err.Error()
 	}
 	return v
 }
