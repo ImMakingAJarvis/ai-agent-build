@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -110,6 +112,7 @@ type planTask struct {
 }
 
 var planMockupNameRe = regexp.MustCompile(`^mockup-([a-z][a-z0-9-]{1,40})\.html$`)
+var planPageNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,40}$`)
 
 // cardSteps separates a card's goal from its numbered steps. A page card's
 // design notes follow the steps and are not included in the last step.
@@ -218,4 +221,61 @@ func loadPlanPage(st *agentjob.Store, planDir, id string) (planPage, error) {
 		p.Mockups = append(p.Mockups, mockup)
 	}
 	return p, nil
+}
+
+// handlePlanningPlanPage renders the design, task cards and mock-ups saved
+// for one planning job. The route is owner-only like the rest of /planning.
+func (s *Server) handlePlanningPlanPage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !planIDRe.MatchString(id) {
+		http.NotFound(w, r)
+		return
+	}
+	st, err := s.openAgentJobStore()
+	if err != nil {
+		http.Error(w, "the job store is not readable: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	page, err := loadPlanPage(st, s.planDir(id), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := s.tmpl.ExecuteTemplate(w, "planningplan.html", page); err != nil {
+		http.Error(w, "render error", http.StatusInternalServerError)
+	}
+}
+
+// handlePlanningPlanMockup serves one planner-written page as untrusted
+// HTML. The sandbox and CSP give it no scripts, network or dashboard origin.
+func (s *Server) handlePlanningPlanMockup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	page := r.PathValue("page")
+	if !planIDRe.MatchString(id) || !planPageNameRe.MatchString(page) {
+		http.NotFound(w, r)
+		return
+	}
+	root, err := os.OpenRoot(s.planDir(id))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer root.Close()
+	f, err := root.Open("mockup-" + page + ".html")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+	h.Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(b)
 }
