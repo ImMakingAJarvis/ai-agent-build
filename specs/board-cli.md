@@ -158,6 +158,28 @@ wired now would have nothing to act on. That, and not a task-runner bug,
 is why the answer is proposal `imp-20261214-4d82a8` (reconcile or retire)
 rather than a fix in the runner.
 
+**Update 2026-12-22 — the three orphans reconciled by hand** (improve round
+`kanban-orphan-inprogress-reconcile`), so the board now has **0** in-progress
+tasks (of 133: 124 backlog, 1 review, 8 done):
+
+- `066c8a01` → `done`. Its job `moe-bench-100` finished 2026-11-04 and wrote
+  the full result — a negative one (the engine cannot serve the standard
+  prompt at ~100 MB free; final `--memory-ratio` 0.9825) — to
+  `docs/benchmarks/qwen38-flash-next-vram-sweep-100mb.md` plus the sweep
+  summary. The job carried no `kanban_task_id`, only the task id in its
+  title, which is why nothing found it.
+- `5db2f79d` and `937fdbe8` → `backlog`, matching their Plane items (GLM-2 /
+  GLM-7 — the authoritative state per the rule above): both sweep jobs failed
+  2026-11-10 and the work is **not** done — the GLM 100 MB doc's Benchmark
+  section is still "to be filled in" and no 400 MB doc exists. Each task
+  carries a comment with this evidence.
+
+The write-back gap itself is unchanged — it still has no owner. Whether the
+two GLM sweep points are worth re-dispatching is part of proposal
+`imp-20261214-4d82a8`: their FreeToken premise predates the 2026-12-08
+Strata brain cutover, and the shipped `jarvis-benchrun` recipes (cascade3,
+nano-compact, nano-ultra, qwen4) do not cover FreeToken VRAM-cache sweeps.
+
 ## Deploy
 
     go build -o /tmp/jarvis-board ./cmd/jarvis-board && sudo install -m 755 /tmp/jarvis-board /usr/local/bin/jarvis-board
