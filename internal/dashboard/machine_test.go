@@ -144,6 +144,99 @@ func TestParseSwapLogZonedStampNotLabelled(t *testing.T) {
 	}
 }
 
+func TestParseSwapLogEventZonedStamp(t *testing.T) {
+	for _, tc := range []struct {
+		stamp string
+		want  string
+	}{
+		{"2026-12-21T10:34:57-0800", "2026-12-21T10:34:57-08:00"},
+		{"2026-12-21T10:34:57-08:00", "2026-12-21T10:34:57-08:00"},
+		{"2026-12-21T10:34:57Z", "2026-12-21T10:34:57Z"},
+	} {
+		t.Run(tc.stamp, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "swap.log")
+			log := tc.stamp + ` [jarvis-swap] === swap IN (reason=drained (all capability queues empty)) ===` + "\n"
+			if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			event, ok := parseSwapLogEvent(path)
+			if !ok {
+				t.Fatal("parseSwapLogEvent did not recognise the zoned event")
+			}
+			if !event.zoned || event.at.Format(time.RFC3339) != tc.want {
+				t.Errorf("event zone/instant = (%v, %s), want zoned %s", event.zoned, event.at.Format(time.RFC3339), tc.want)
+			}
+			if event.display != "2026-12-21T10:34 IN: drained (all capability queues empty)" {
+				t.Errorf("display = %q", event.display)
+			}
+			if event.detail != "IN: drained (all capability queues empty)" {
+				t.Errorf("detail = %q", event.detail)
+			}
+		})
+	}
+}
+
+func TestParseSwapLogEventLegacyStamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "swap.log")
+	log := `2026-11-07 18:04:38 [jarvis-swap] === swap IN (reason=photo window drained (queue watcher)) ===` + "\n"
+	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	event, ok := parseSwapLogEvent(path)
+	if !ok || event.zoned {
+		t.Fatalf("legacy event = (%+v, %v), want recognised and unzoned", event, ok)
+	}
+	if event.display != "2026-11-07 18:04 IN: photo window drained (queue watcher) (host-local time, not UTC)" {
+		t.Errorf("display = %q", event.display)
+	}
+}
+
+func TestMachineLastSwapRendersLocalisableInstant(t *testing.T) {
+	tmpl, err := template.New("machine-section").Funcs(jobLogFuncs()).ParseFS(templatesFS, "templates/*.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 21, 18, 34, 57, 0, time.UTC)
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "machine-section", MachineState{
+		Swap: "brain running", SwapTone: "ok",
+		LastSwap:       "2026-12-21T10:34 IN: drained (all capability queues empty)",
+		LastSwapAt:     &at,
+		LastSwapDetail: "IN: drained (all capability queues empty)",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`data-at="2026-12-21T18:34:57Z"`,
+		"js-local-time",
+		"IN: drained (all capability queues empty)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("last-change rendering lacks %q", want)
+		}
+	}
+	if strings.Contains(out, "host-local time, not UTC") {
+		t.Error("a zoned event was incorrectly labelled host-local")
+	}
+
+	buf.Reset()
+	if err := tmpl.ExecuteTemplate(&buf, "machine-section", MachineState{
+		Swap:     "brain running",
+		SwapTone: "ok",
+		LastSwap: "2026-11-07 18:04 IN: photo window drained (queue watcher) (host-local time, not UTC)",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out = buf.String()
+	if !strings.Contains(out, "host-local time, not UTC") {
+		t.Error("legacy event lost its host-local label")
+	}
+	if strings.Contains(out, "data-at=") {
+		t.Error("legacy naive event was given a data-at instant")
+	}
+}
+
 func TestSwapWindowState(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "swap-window.json")

@@ -49,7 +49,9 @@ shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 Talk box and Stop, machine panel (loaded models **and the voice-call
 card**, host RAM/load/disk, swap
 window, VRAM, leases incl. the resourced FIFO queue — waiters marked with
-their wait age, waiting jobs; instants rendered viewer-localised from `data-at`), the
+their wait age, waiting jobs; instants rendered viewer-localised from `data-at`;
+the `last change` stamp is localised from `data-at` when the swap log carries
+an offset, while legacy naive stamps remain labelled host-local), the
 kanban board + comments, plan upload, dead
 letters, secrets (write-only), **MCP tokens** (`/mcp-tokens`,
 dash-mcp-token-button: mint/list/revoke the bearer tokens `POST /mcp`
