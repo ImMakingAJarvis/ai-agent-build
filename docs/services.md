@@ -150,7 +150,34 @@ on a reboot:
 - **Three running containers are not in the compose file at all** —
   `jarvis-home-agent`, `jarvis-sched-audit`, `jarvis-whisper-test`. Each has a
   restart policy, so dockerd keeps it up across a reboot, but nothing
-  *recreates* it: delete one and it is gone for good.
+  *recreates* it: delete one and it is gone for good. For
+  `jarvis-whisper-test` that is an understatement — it is Home Assistant's
+  speech-to-text backend, so deleting it breaks the HA voice pipeline (see
+  the verdict below). Tracked by proposal `imp-20261221-80ba65`.
+
+### LAN exposure verdicts (audited 2026-12-21)
+
+Three services publish on every interface (`0.0.0.0`) and carry a
+dev/test flavour, so each was checked for a real consumer rather than
+assumed to be a leftover. **All three exposures are intended** — no bind
+was changed. A bare bind and a `111.1.2.27:` bind are equally reachable
+from the LAN on this box (one LAN interface); the difference only matters
+if a second interface appears.
+
+| Service | Port | Verdict | Consumer / reason |
+|---|---|---|---|
+| `kokoro-tts` | 10210 | **intended — keep** | Home Assistant. HA's wyoming config entry `Kokoro` (state `loaded`, created 2026-12-16T04:41:58Z) exposes `tts.kokoro`, the engine the HA Voice satellite speaks with. HA runs on a different box (111.1.2.200), so it must reach this port over the LAN. `specs/kokoro-tts.md` already records the bind and the HA setup step. |
+| `sim-racetrack` | 8200 | **intended — keep** | Nathan drives the RAC sim from a device on the LAN; the compose comment and `specs/sim-racetrack.md` both state this ("served on the LAN … so it can be driven from any device on the box"). Static nginx page, no auth, no data, no writes — nothing to tighten. |
+| `jarvis-whisper-test` | 10300 | **intended exposure, but the container is unmanaged** | Home Assistant's STT. HA's wyoming entry `faster-whisper` (state `loaded`) was created **33 s after** the container (2026-12-16T05:05:50Z vs 05:06:23Z) — the same setup session — and its `stt.faster_whisper` entity's `last_changed` (2026-12-20T09:33:08Z) lands on the container's last transcription (2026-12-20T09:33:13Z, *"clean drum and bass in the kitchen"*). Earlier clips are HA Assist commands (*"Turn the lights on in the kitchen"*). It is **not** a stray test container: do not remove it. What is missing is the paperwork — no compose service, no spec, no launch script, and a bare bind where the house pattern for adopted ports is the LAN IP. Adoption is proposal `imp-20261221-80ba65`, whose open question ("client unidentified") this answers. |
+
+Method, for re-checking rather than re-deriving: `docker inspect` for the
+bindings and the absence of a compose project label; `curl`/`/dev/tcp`
+against `111.1.2.27` for reachability; the HA REST API
+(`/api/states`, `/api/config/config_entries/entry`) for the consumer side;
+`docker logs -t` to correlate transcription timestamps with HA entity
+state changes. Note that Wyoming is raw TCP, so an HTTP probe to 10210 or
+10300 returns nothing even when the service is healthy — use a TCP
+connect, as the System map's `health:` targets do.
 
 ### What a reboot does *not* protect: `/mnt/ssd1t`
 
