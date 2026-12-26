@@ -62,6 +62,8 @@ var ErrHooksPathConflict = errors.New("worktreestore: core.hooksPath conflict")
 type Store struct {
 	ReposRoot string
 	TreesRoot string
+	// Publisher optionally overrides PR creation for Finish. Nil uses GHPRPublisher.
+	Publisher PRPublisher
 }
 
 func (s *Store) MirrorPath(slug string) string {
@@ -149,11 +151,28 @@ func (s *Store) Get(ctx context.Context, slug, instanceID, base, branch string) 
 	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); err != nil {
 		return "", fmt.Errorf("worktreestore: store %q is missing: run `jarvis-worktree ensure %s` first", slug, slug)
 	}
+	// Refresh remote-tracking refs before cutting or re-attaching a tree. The
+	// refspec never prunes local worker branches, so this cannot discard work.
+	if err := s.Ensure(ctx, slug, ""); err != nil {
+		return "", err
+	}
 	if branch == "" {
 		branch = DefaultBranchPrefix + instanceID
 	}
+	if strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") {
+		return "", fmt.Errorf("worktreestore: branch %q is not allowed", branch)
+	}
+	baseExplicit := base != ""
 	if base == "" {
 		base = DefaultBase
+	}
+	// A branch that already exists on origin is the previous worker's work:
+	// start from its remote ref instead of silently cutting a new mainline
+	// branch. An explicit non-default base remains authoritative.
+	if !baseExplicit || base == DefaultBase {
+		if _, err := gitRun(ctx, mirror, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch); err == nil {
+			base = "origin/" + branch
+		}
 	}
 	mgr := &workspace.Manager{Repo: mirror, Root: s.TreesDir(slug)}
 	path := mgr.Path(instanceID)
@@ -183,6 +202,16 @@ func (s *Store) Get(ctx context.Context, slug, instanceID, base, branch string) 
 	// reuse it so its commits are preserved; workspace.Create would fail
 	// on `-b`.
 	if _, err := gitRun(ctx, mirror, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+		// A released local branch may fast-forward to its remote counterpart.
+		// The ancestor check is essential: local-only or diverged commits are
+		// re-attached, never reset or overwritten.
+		if _, err := gitRun(ctx, mirror, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch); err == nil {
+			if _, err := gitRun(ctx, mirror, "merge-base", "--is-ancestor", "refs/heads/"+branch, "refs/remotes/origin/"+branch); err == nil {
+				if _, err := gitRun(ctx, mirror, "branch", "-f", branch, "refs/remotes/origin/"+branch); err != nil {
+					return "", err
+				}
+			}
+		}
 		if _, err := gitRun(ctx, mirror, "worktree", "prune"); err != nil {
 			return "", err
 		}

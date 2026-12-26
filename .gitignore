@@ -1,6 +1,8 @@
 # Secrets: never commit these
 *.pem
 .env
+.env.*
+.envrc
 *.env
 
 # Compiled binaries

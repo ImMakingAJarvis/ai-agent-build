@@ -457,3 +457,142 @@ func TestFinishLandsNotesOnDoneAndFailed(t *testing.T) {
 		}
 	}
 }
+
+func TestFinishPublishesTreeAndStoresPR(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	t.Setenv("JARVIS_REDIS", "off")
+	s := newStore(t)
+	ingestJob(t, s, "publish1")
+	setRunning(t, s, "publish1")
+	j, err := s.Get("publish1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := ""
+	released := ""
+	r := &Runner{
+		Store: s, MainlineDir: t.TempDir(), TreeSlug: "demo",
+		TreeFinish: func(string) (string, error) {
+			finished = "publish1"
+			return "https://github.com/example/repo/pull/9", nil
+		},
+		TreeRelease: func(jobID string) error { released = jobID; return nil },
+	}
+	jf, err := r.finish(j, nil, "out", nil, 0, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finished != "publish1" || released != "publish1" || jf.PRURL != "https://github.com/example/repo/pull/9" {
+		t.Fatalf("finish=%q release=%q PR=%q", finished, released, jf.PRURL)
+	}
+	stored, err := s.Get("publish1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.PRURL != jf.PRURL {
+		t.Fatalf("stored PR URL = %q, want %q", stored.PRURL, jf.PRURL)
+	}
+}
+
+func TestFinishPublicationFailureFailsAndKeepsTree(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	t.Setenv("JARVIS_REDIS", "off")
+	s := newStore(t)
+	ingestJob(t, s, "publish2")
+	setRunning(t, s, "publish2")
+	j, err := s.Get("publish2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	r := &Runner{
+		Store: s, MainlineDir: t.TempDir(), TreeSlug: "demo",
+		TreeFinish:  func(string) (string, error) { return "", errors.New("push failed") },
+		TreeRelease: func(string) error { released = true; return nil },
+	}
+	jf, err := r.finish(j, nil, "out", nil, 0, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "push failed") {
+		t.Fatalf("publication error = %v", err)
+	}
+	if jf.Status != Failed || !strings.Contains(jf.Error, "push failed") || released {
+		t.Fatalf("status=%s error=%q released=%v", jf.Status, jf.Error, released)
+	}
+}
+
+func TestTreeGetPassesJobBranch(t *testing.T) {
+	dir := t.TempDir()
+	tree := t.TempDir()
+	logPath := filepath.Join(dir, "args")
+	cli := filepath.Join(dir, "fake-worktree")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %q\nprintf '%%s\\n' %q\n", logPath, tree)
+	if err := os.WriteFile(cli, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{TreeSlug: "demo", TreeCLI: cli}
+	if _, err := r.treeGet("job1", "phase-1-x"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	if !strings.Contains(got, "get\ndemo\njob1\n--branch\nphase-1-x\n") {
+		t.Fatalf("tree get args = %q", got)
+	}
+}
+
+func TestReleaseTreePassesJobBranchToFinish(t *testing.T) {
+	t.Setenv("JARVIS_NO_TREES", "")
+	dir := t.TempDir()
+	tree := t.TempDir()
+	live := t.TempDir()
+	logPath := filepath.Join(dir, "args")
+	cli := filepath.Join(dir, "fake-worktree")
+	const url = "https://github.com/example/repo/pull/9"
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %q\nprintf '%%s\\n' %q\n", logPath, url)
+	if err := os.WriteFile(cli, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		TreeSlug: "demo", TreeCLI: cli, MainlineDir: live,
+		TreeRelease: func(string) error { return nil },
+	}
+	pr, err := r.releaseTree("job1", tree, "phase-1-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr != url {
+		t.Fatalf("releaseTree PR = %q, want %q", pr, url)
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	if !strings.Contains(got, "finish\n--no-release\ndemo\njob1\n--branch\nphase-1-x\n") {
+		t.Fatalf("finish args = %q", got)
+	}
+}
+
+func TestRunTreeFailureFailsWhenEnabled(t *testing.T) {
+	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
+	t.Setenv("JARVIS_REDIS", "off")
+	s := newStore(t)
+	ingestJob(t, s, "treefail")
+	r := &Runner{
+		Store: s, MainlineDir: t.TempDir(), TreeSlug: "demo",
+		TreeGet: func(string) (string, error) { return "", errors.New("store unreachable") },
+		Command: func(string, string, string) *exec.Cmd {
+			t.Error("command ran despite tree acquisition failure")
+			return exec.Command("/bin/true")
+		},
+	}
+	j, err := r.Run(context.Background(), "treefail", "r1", "local", "")
+	if err == nil || !strings.Contains(err.Error(), "store unreachable") {
+		t.Fatalf("run error = %v", err)
+	}
+	if j.Status != Failed {
+		t.Fatalf("status = %s, want Failed", j.Status)
+	}
+}
