@@ -115,14 +115,20 @@ func (r *Runner) treeRelease(jobID string) error {
 // treeFinish publishes the job's remaining repository changes. The CLI's
 // --no-release keeps the tree here; releaseTree removes it after publication.
 // The returned string is the PR URL, or empty when there was nothing to publish.
-func (r *Runner) treeFinish(jobID string) (string, error) {
+// A non-empty job branch is passed through so Finish refuses a tree that was
+// switched to a different branch instead of publishing the wrong worker branch.
+func (r *Runner) treeFinish(jobID string, branches ...string) (string, error) {
 	if r.TreeFinish != nil {
 		return r.TreeFinish(jobID)
 	}
 	if !r.treesEnabled() {
 		return "", nil
 	}
-	out, err := exec.Command(r.worktreeCLI(), "finish", "--no-release", r.treeSlug(), jobID).CombinedOutput()
+	args := []string{"finish", "--no-release", r.treeSlug(), jobID}
+	if len(branches) > 0 && branches[0] != "" {
+		args = append(args, "--branch", branches[0])
+	}
+	out, err := exec.Command(r.worktreeCLI(), args...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("jarvis-worktree finish %s %s: %w: %s", r.treeSlug(), jobID, err, strings.TrimSpace(string(out)))
 	}
@@ -148,7 +154,7 @@ func (r *Runner) treePath(jobID string) string {
 // so the round can fail honestly; an unsuccessful release is still best effort
 // and leaves the tree for the pruner. A copy-back or publication failure keeps
 // the tree untouched for recovery.
-func (r *Runner) releaseTree(jobID, treeDir string) (string, error) {
+func (r *Runner) releaseTree(jobID, treeDir string, branches ...string) (string, error) {
 	if treeDir == "" {
 		return "", nil
 	}
@@ -160,7 +166,7 @@ func (r *Runner) releaseTree(jobID, treeDir string) (string, error) {
 	var pr string
 	if r.treesEnabled() || r.TreeFinish != nil {
 		var err error
-		pr, err = r.treeFinish(jobID)
+		pr, err = r.treeFinish(jobID, branches...)
 		if err != nil {
 			return "", err
 		}

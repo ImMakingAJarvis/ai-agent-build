@@ -171,9 +171,10 @@ The legacy report regenerates with `bash scripts/legacy-worktree-report`
 - Dirty tree on `release` — git refuses; the error surfaces and the tree
   stays. Use `--force` knowingly (uncommitted work is lost; the branch and
   its commits survive).
-- `finish` refuses `notes/**`, `job-notes.md`, obvious secret filenames, and
-  any ignored/untracked local files. It returns an error and keeps the tree;
-  it never deletes local data or commits operational notes/secrets.
+- `finish` refuses `notes/**`, `job-notes.md`, obvious secret filenames
+  (including `.env`, `.env.*`, `.envrc`, keys and tokens), and any
+  ignored/untracked local files. It returns an error and keeps the tree; it
+  never deletes local data or commits operational notes/secrets.
 - Push/PR failure after a commit returns an error; the local commit and tree
   remain for retry. `finish` never force-pushes, and refuses a `main` or
   `master` worker branch.

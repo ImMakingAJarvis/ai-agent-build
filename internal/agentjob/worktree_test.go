@@ -542,6 +542,39 @@ func TestTreeGetPassesJobBranch(t *testing.T) {
 	}
 }
 
+func TestReleaseTreePassesJobBranchToFinish(t *testing.T) {
+	t.Setenv("JARVIS_NO_TREES", "")
+	dir := t.TempDir()
+	tree := t.TempDir()
+	live := t.TempDir()
+	logPath := filepath.Join(dir, "args")
+	cli := filepath.Join(dir, "fake-worktree")
+	const url = "https://github.com/example/repo/pull/9"
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %q\nprintf '%%s\\n' %q\n", logPath, url)
+	if err := os.WriteFile(cli, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		TreeSlug: "demo", TreeCLI: cli, MainlineDir: live,
+		TreeRelease: func(string) error { return nil },
+	}
+	pr, err := r.releaseTree("job1", tree, "phase-1-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr != url {
+		t.Fatalf("releaseTree PR = %q, want %q", pr, url)
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	if !strings.Contains(got, "finish\n--no-release\ndemo\njob1\n--branch\nphase-1-x\n") {
+		t.Fatalf("finish args = %q", got)
+	}
+}
+
 func TestRunTreeFailureFailsWhenEnabled(t *testing.T) {
 	t.Setenv("JARVIS_DATA_DIR", t.TempDir())
 	t.Setenv("JARVIS_REDIS", "off")

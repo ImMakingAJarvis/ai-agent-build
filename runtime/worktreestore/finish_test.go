@@ -135,7 +135,7 @@ func TestFinishRefusesIgnoredLocalFiles(t *testing.T) {
 }
 
 func TestProtectedPath(t *testing.T) {
-	for _, path := range []string{"notes/conversations/agent-2026-12-25.md", "job-notes.md", ".env", "key.pem", "token.txt"} {
+	for _, path := range []string{"notes/conversations/agent-2026-12-25.md", "job-notes.md", ".env", ".env.local", ".env.production", ".envrc", "config.env.local", "key.pem", "token.txt"} {
 		if !protectedPath(path) {
 			t.Errorf("protectedPath(%q) = false", path)
 		}

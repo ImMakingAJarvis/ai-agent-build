@@ -1651,7 +1651,7 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	var publishErr error
 	if j.Status == Done || j.Status == Failed {
 		var published string
-		published, publishErr = r.releaseTree(id, treeDir)
+		published, publishErr = r.releaseTree(id, treeDir, j.Branch)
 		if publishErr != nil {
 			wasDone := j.Status == Done
 			j.Status = Failed

@@ -209,8 +209,9 @@ func protectedPath(path string) bool {
 		return true
 	}
 	base := strings.ToLower(filepath.Base(path))
-	return base == ".env" || strings.HasSuffix(base, ".env") ||
-		strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") ||
+	envFile := base == ".env" || strings.HasSuffix(base, ".env") ||
+		strings.Contains(base, ".env.") || base == ".envrc"
+	return envFile || strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") ||
 		base == "id_rsa" || strings.HasSuffix(base, "token.txt") ||
 		strings.HasSuffix(base, "password.txt") || strings.HasSuffix(base, "credential.txt") ||
 		strings.HasSuffix(base, "secret.txt") || strings.Contains(base, "api_key") ||
