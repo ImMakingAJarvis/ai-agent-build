@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · Plan · Jarvis dashboard</title>
+<style>
+:root { --bg:#0b0a10; --surface:#16131f; --text:#f1eff7; --text2:#c6c0d6; --muted:#958dab; --line:#2a2439; --line2:#40365a; --violet:#a78bfa; --accent:#7c3aed; --accent2:#c026d3; --good:#35c235; --warn:#fab219; --crit:#f06a6a; }
+* { box-sizing:border-box; margin:0; padding:0; }
+html { background:radial-gradient(1000px 480px at 20% 0, rgba(124,58,237,.3), transparent 70%) no-repeat, var(--bg); }
+body { font-family:system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--text); line-height:1.5; }
+main { max-width:960px; margin:0 auto; padding:24px 20px 48px; }
+a { color:var(--violet); text-decoration:none; }
+a:hover { text-decoration:underline; }
+.back { display:inline-block; font-size:.83rem; margin-bottom:14px; }
+h1 { font-size:2rem; line-height:1.25; font-weight:700; width:fit-content; background:linear-gradient(90deg,#c4b5fd,#f0abfc); -webkit-background-clip:text; background-clip:text; color:transparent; overflow-wrap:anywhere; }
+.meta { color:var(--muted); font-size:.83rem; margin-top:6px; }
+.alert { color:var(--crit); font-size:.87rem; font-weight:500; margin-top:6px; overflow-wrap:anywhere; }
+.sub { color:var(--muted); font-size:.83rem; }
+h2 { font-size:1.05rem; font-weight:600; line-height:1.3; margin:30px 0 8px; padding-bottom:8px; border-bottom:1px solid var(--line2); }
+.card { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-top:12px; }
+.doc { font-size:.87rem; line-height:1.55; color:var(--text2); overflow-wrap:anywhere; }
+.doc h1,.doc h2,.doc h3,.doc h4 { color:var(--text); font-weight:600; font-size:.95rem; line-height:1.4; margin:16px 0 6px; padding:0; border:0; width:auto; background:none; -webkit-background-clip:border-box; background-clip:border-box; }
+.doc h1:first-child,.doc h2:first-child,.doc h3:first-child { margin-top:0; }
+.doc p { margin:8px 0; }
+.doc ul,.doc ol { margin:8px 0 8px 20px; }
+.doc li { margin:4px 0; }
+.doc code, .files code, .check code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:.8rem; background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:1px 4px; overflow-wrap:anywhere; }
+.doc pre { background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:10px; overflow-x:auto; margin:8px 0; }
+.doc pre code { border:0; padding:0; background:none; }
+.doc blockquote { border-left:3px solid var(--line2); padding-left:10px; color:var(--muted); margin:8px 0; }
+.task { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-top:12px; }
+.task-head { display:flex; gap:10px; align-items:baseline; justify-content:space-between; flex-wrap:wrap; }
+.task-title { font-size:.95rem; font-weight:650; line-height:1.35; overflow-wrap:anywhere; }
+.chip { font-size:.75rem; font-weight:600; text-transform:uppercase; letter-spacing:.05em; line-height:1.2; white-space:nowrap; }
+.chip.done { color:var(--good); }
+.chip.failed { color:var(--crit); }
+.chip.other { color:var(--warn); }
+.label { color:var(--muted); font-size:.83rem; margin-top:10px; }
+.files { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.check { margin-top:6px; font-size:.83rem; color:var(--text2); }
+ol.steps { margin:6px 0 0 20px; font-size:.83rem; color:var(--text2); line-height:1.55; }
+ol.steps li { margin:4px 0; overflow-wrap:anywhere; }
+.mock { margin-top:16px; }
+.mock h3 { font-size:1rem; font-weight:600; line-height:1.35; margin-bottom:8px; }
+.mock-row { display:grid; grid-template-columns:1fr 1fr; gap:16px; align-items:start; }
+.mock iframe { width:100%; height:520px; border:1px solid var(--line); border-radius:10px; background:#ffffff; }
+.mock .card { margin-top:0; }
+@media (max-width:640px) { main { padding:24px 16px 48px; } .mock-row { grid-template-columns:1fr; } .mock iframe { height:380px; } .task-head { flex-direction:column; gap:6px; } }
+</style>
+</head>
+<body>
+{{template "topnav"}}
+<main>
+<a class="back" href="/planning">← Planning</a>
+<h1>{{.Title}}</h1>
+<p class="meta"><span class="chip {{if eq .Status "done"}}done{{else if eq .Status "failed"}}failed{{else}}other{{end}}">{{.Status}}</span>{{if .Finished}} · finished <time datetime="{{.Finished}}">{{.Finished}}</time>{{end}}{{if .Cards}} · {{len .Cards}} task{{if ne (len .Cards) 1}}s{{end}}{{end}}</p>
+{{if .Error}}<p class="alert">{{.Error}}</p>{{end}}
+<h2>Design</h2>
+{{if .HasDesign}}<div class="card doc">{{.Design}}</div>{{else}}<p class="sub">No design document was saved for this plan.</p>{{end}}
+<h2>Task cards</h2>
+{{if .Cards}}{{range .Cards}}<div class="task"><div class="task-head"><div class="task-title">{{.Title}}</div><div class="chip {{if eq .Status "done"}}done{{else if eq .Status "failed"}}failed{{else}}other{{end}}">{{.Status}}</div></div>{{if .Files}}<div class="label">Files</div><div class="files">{{range .Files}}<code>{{.}}</code>{{end}}</div>{{end}}{{if .Steps}}<div class="label">Steps</div><ol class="steps">{{range .Steps}}<li>{{.}}</li>{{end}}</ol>{{end}}{{if .Check}}<div class="label">Check</div><div class="check"><code>{{.Check}}</code></div>{{end}}</div>{{end}}{{else}}<p class="sub">No task cards were saved for this plan.</p>{{end}}
+<h2>Mock-ups</h2>
+{{if .Mockups}}{{range .Mockups}}<div class="mock"><h3>{{.Name}}</h3><div class="mock-row"><iframe sandbox src="{{.Src}}" title="Mock-up: {{.Name}}" loading="lazy"></iframe><div class="card doc">{{if .HasNotes}}{{.Notes}}{{else}}<p class="sub">No design notes.</p>{{end}}</div></div></div>{{end}}{{else}}<p class="sub">No mock-ups were saved for this plan.</p>{{end}}
+</main>
+<script>
+(function () { var t = document.querySelector('time[datetime]'); if (!t) return; var d = new Date(t.getAttribute('datetime')); if (isNaN(d)) return; var pad = function (n) { return (n < 10 ? '0' : '') + n; }; t.textContent = d.toLocaleDateString([], {weekday: 'short', month: 'short', day: 'numeric', year: 'numeric'}) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()); })();
+</script>
+</body>
+</html>

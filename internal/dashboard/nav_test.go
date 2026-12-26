@@ -16,6 +16,7 @@ var fullPages = []string{
 	"logs.html",
 	"moebench.html",
 	"planning.html",
+	"planningplan.html",
 	"map.html",
 	"secrets.html",
 	"mcptokens.html",
