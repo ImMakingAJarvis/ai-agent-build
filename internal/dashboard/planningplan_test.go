@@ -298,3 +298,61 @@ func TestPlanningPlanPage(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanningPlanMockup(t *testing.T) {
+	s := newTestServer(t)
+	if err := os.MkdirAll(s.planDir("plan-a-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.planDir("plan-a-1"), "mockup-home.html"), []byte("<h1>Home</h1><script>alert(1)</script>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := planDo(t, s, http.MethodGet, "/planning/plans/plan-a-1/mockups/home", "", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mock-up: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	if got := rec.Header().Get("Content-Security-Policy"); got != "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:" {
+		t.Errorf("Content-Security-Policy = %q", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q", got)
+	}
+	if !strings.Contains(rec.Body.String(), "<h1>Home</h1>") {
+		t.Errorf("mock-up body missing home heading: %s", rec.Body.String())
+	}
+
+	for _, path := range []string{
+		"/planning/plans/plan-a-1/mockups/nosuchpage",
+		"/planning/plans/plan-a-1/mockups/UPPER",
+		"/planning/plans/plan-a-1/mockups/a",
+		"/planning/plans/plan-a-1/mockups/..%2F..%2Fplan",
+		"/planning/plans/not-a-plan/mockups/home",
+	} {
+		rec := planDo(t, s, http.MethodGet, path, "", "", nil)
+		if rec.Code == http.StatusOK {
+			t.Errorf("%s: unexpectedly returned 200", path)
+		}
+		if strings.Contains(rec.Body.String(), "<h1>Home</h1>") {
+			t.Errorf("%s: returned the protected mock-up body", path)
+		}
+	}
+
+	sibling := filepath.Join(filepath.Dir(s.planDir("plan-a-1")), "mockup-other.html")
+	if err := os.WriteFile(sibling, []byte("<h1>Home</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = planDo(t, s, http.MethodGet, "/planning/plans/plan-a-1/mockups/other", "", "", nil)
+	if rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "<h1>Home</h1>") {
+		t.Errorf("sibling mock-up was served: %d %s", rec.Code, rec.Body.String())
+	}
+
+	member := &users.User{ID: "sam", Role: "member"}
+	rec = planDo(t, s, http.MethodGet, "/planning/plans/plan-a-1/mockups/home", "", "", member)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("member: %d, want 403", rec.Code)
+	}
+}

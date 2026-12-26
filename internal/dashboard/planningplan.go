@@ -112,6 +112,9 @@ type planTask struct {
 }
 
 var planMockupNameRe = regexp.MustCompile(`^mockup-([a-z][a-z0-9-]{1,40})\.html$`)
+
+// planPageNameRe is the page-name rule the night planner uses for
+// mockup-<page>.html; anything else never reaches the filesystem.
 var planPageNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,40}$`)
 
 // cardSteps separates a card's goal from its numbered steps. A page card's
