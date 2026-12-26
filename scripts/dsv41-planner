@@ -5,6 +5,8 @@
 #
 #   dsv41-planner status                  # is it serving, what is on the card
 #   dsv41-planner preflight               # every check a start needs; exit 1 if not ready
+#   dsv41-planner packinfo                # the pack's own report; exit 1 if a file or
+#                                         #   tensor type is missing (host only, no card)
 #   dsv41-planner start [--dry-run] [--wait SECS]
 #   dsv41-planner stop
 #   dsv41-planner smoke [--tokens N]      # the 16-token Paris test (the card must be free)
@@ -15,7 +17,9 @@
 # `start` and `smoke` refuse to run while the brain is healthy.  This script
 # never stops the brain and never touches the swap window — that is the window
 # controller's job (docs/brain-swap.md).  JARVIS_DSV41_FORCE=1 overrides the
-# refusal for a card that is free for some other reason.
+# refusal for a card that is free for some other reason.  `packinfo` is the one
+# check that needs no card: the engine reads tensors.txt and ds4.txt and touches
+# no device, so it runs any round, brain included.
 #
 # Stops are by PID (the recorded process group), never by a pattern match.
 set -euo pipefail
@@ -105,6 +109,48 @@ cmd_preflight() {
   return $rc
 }
 
+# The pack's own description: the type map, the tier sizes, the tensors whose
+# type has no device kernel, and the file list.  Host only — ds4_packinfo.cpp
+# reads tensors.txt and ds4.txt and initialises no device, so this is the one
+# check that runs with the brain resident.  `--pack` is not optional: bare
+# `strata-dsv41 --pack-info` prints the usage line and exits 0, which reads as
+# "verified" while checking nothing.
+cmd_packinfo() {
+  if [ ! -x "$EXE" ]; then bad "engine missing or not executable: $EXE"; return 1; fi
+  if [ ! -f "$PACK/ds4.txt" ]; then bad "pack missing: $PACK"; return 1; fi
+  say "pack-info for $PACK (host only: no device, no weights — safe with the brain up)"
+  local out rc=0
+  if ! out=$(LD_LIBRARY_PATH="$ENGINE_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+      timeout "${JARVIS_DSV41_PACKINFO_TIMEOUT:-300}" "$EXE" --pack "$PACK" --pack-info 2>&1); then
+    bad "strata-dsv41 --pack-info failed (exit $?); last lines:"
+    printf '%s\n' "$out" | tail -20
+    return 1
+  fi
+  # The report is 40+ lines of type map; keep the lines that decide.
+  printf '%s\n' "$out" | grep -E '^  (model_dir|expert tensors|all experts|dense types|dspark|mtp tensors|engram layers|no GPU kernel|files:)' || true
+  if printf '%s\n' "$out" | grep -q '^  no GPU kernel: none'; then
+    ok "every tensor is a device type — nothing falls to the CPU lane or stops the load"
+  else
+    bad "a tensor has no device kernel:"
+    printf '%s\n' "$out" | grep '^  no GPU kernel:' || true
+    rc=1
+  fi
+  if printf '%s\n' "$out" | grep -qE '^  files: [0-9]+, all present'; then
+    ok "every pack file is present and long enough"
+  else
+    bad "a pack file is missing or short:"
+    printf '%s\n' "$out" | grep '^  files:' || true
+    rc=1
+  fi
+  if [ $rc -eq 0 ]; then
+    say "pack verified.  The Paris test still needs the whole card:"
+    say "  scripts/dsv41-planner smoke   (swap window, igpu driver — docs/dsv41-planner.md)"
+  else
+    say "pack NOT verified (exit $rc)"
+  fi
+  return $rc
+}
+
 cmd_start() {
   local dry=0 wait=1800
   while [ $# -gt 0 ]; do
@@ -173,9 +219,10 @@ cmd_smoke() {
 case ${1:-status} in
   status) shift || true; cmd_status "$@" ;;
   preflight) shift || true; cmd_preflight "$@" ;;
+  packinfo) shift || true; cmd_packinfo "$@" ;;
   start) shift || true; cmd_start "$@" ;;
   stop) shift || true; cmd_stop "$@" ;;
   smoke) shift || true; cmd_smoke "$@" ;;
-  -h|--help|help) sed -n '2,22p' "$0" ;;
-  *) say "unknown command: $1 (status|preflight|start|stop|smoke)"; exit 2 ;;
+  -h|--help|help) sed -n '2,24p' "$0" ;;
+  *) say "unknown command: $1 (status|preflight|packinfo|start|stop|smoke)"; exit 2 ;;
 esac
