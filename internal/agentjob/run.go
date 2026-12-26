@@ -58,10 +58,10 @@ type Runner struct {
 	Command func(driver, prompt, effort string) *exec.Cmd
 	// PhotoCommand builds the executor for a photo-tagged job — a photo job
 	// runs as plain code, with NO model round (no brain, no iGPU helper).
-	// The default is `jarvis-photo make --job <id>`, which is
-	// self-sufficient: it starts the art service if it is down, waits for
-	// the model to load, generates, delivers the image to Discord, marks the
-	// job sent, and queues the job's optional follow-up.
+	// The default is `jarvis-photo make --job <id>`: it publishes the
+	// image.generate request and waits for the window controller and worker
+	// to generate, then delivers the image to Discord, marks the job sent,
+	// and queues the job's optional follow-up.
 	PhotoCommand func(jobID string) *exec.Cmd
 	// PRLookup finds a PR URL for a branch when the output has none. The
 	// default asks gh. Return "" if there is none.
@@ -1675,4 +1675,3 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	}
 	return j, runErr
 }
-

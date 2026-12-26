@@ -1,9 +1,10 @@
 // jarvis-photo runs one queued photo job — as code, no model round. Since
 // EVB-20 it is a thin forwarder for the image.generate capability: it
-// reads the job's (brain-expanded) prompt, stands the art service up if it
-// is down, publishes a cap.image.generate request (correlation id = the
-// job id, Result back on flow.photo-<job-id>), waits for the Result,
-// delivers the finished PNG to the owner's Discord DM exactly as before,
+// reads the job's (brain-expanded) prompt, publishes a cap.image.generate
+// request (correlation id = the job id, Result back on flow.photo-<job-id>),
+// and waits for the Result. The swap-window controller owns art startup;
+// the executor never loads art while the brain holds the 4090. It delivers
+// the finished PNG to the owner's Discord DM exactly as before,
 // marks the job sent, and queues the job's optional follow-up.
 //
 // The generation itself runs in the image-gen-worker (cmd/image-gen-worker)
@@ -24,11 +25,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,12 +76,9 @@ func run(args []string) int {
 		return 1
 	}
 
-	// The executor must stand up the art service itself: nothing else in the
-	// pipeline is guaranteed to have started it.
-	if err := ensureArt(); err != nil {
-		fmt.Fprintf(os.Stderr, "jarvis-photo: %v\n", err)
-		return 1
-	}
+	// Publish first: the queued request is what makes resourced open the
+	// brain-swap window. Starting art here would race that window and can
+	// OOM while the brain still holds the 4090.
 
 	// A few minutes: the worker waits (bounded) for the model, the art
 	// service waits up to ~90s for free VRAM, then an image takes tens of
@@ -267,85 +262,6 @@ func photoResult(res *queue.Result, prompt string) (string, string, error) {
 	return path, caption, nil
 }
 
-// ensureArt makes sure the art service is up and its model is loaded before
-// a generation. It probes GET /health: if the service is unreachable it
-// starts the art container (docker compose up -d art, the same compose
-// project the swap window uses) and waits; if it is up but the model is not
-// loaded yet it waits for "loaded":true.
-func ensureArt() error {
-	loaded, reachable := probeArt()
-	if !reachable {
-		if err := startArtService(); err != nil {
-			return fmt.Errorf("art service is down and could not be started: %w", err)
-		}
-	} else if !loaded {
-		fmt.Println("art service is up, model not loaded — waiting")
-	}
-	return waitArtLoaded()
-}
-
-// probeArt asks the art service for /health and reports whether it answered
-// and whether the model is loaded.
-func probeArt() (loaded, reachable bool) {
-	body, ok := httpGetJSON(artURL() + "/health")
-	if !ok {
-		return false, false
-	}
-	var h struct {
-		Loaded bool `json:"loaded"`
-	}
-	if json.Unmarshal(body, &h) != nil {
-		return false, true
-	}
-	return h.Loaded, true
-}
-
-// startArtService starts the art container if it is not running. It runs
-// `docker compose up -d art` in the repo (SWAP_REPO, same default as
-// jarvis-swap) — a no-op when the container is already up.
-func startArtService() error {
-	repo := os.Getenv("SWAP_REPO")
-	if repo == "" {
-		repo = "/home/agent/ai-agent-build"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "compose", "up", "-d", "art")
-	cmd.Dir = repo
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("docker compose up -d art: %v: %s", err, strings.TrimSpace(string(out)))
-	}
-	fmt.Println("started the art container (docker compose up -d art)")
-	return nil
-}
-
-// waitArtLoaded polls the art service's /health until the model reports
-// loaded (or PHOTO_ART_WAIT_S, default 15 min — the model is tens of GB and
-// takes minutes to load even with the GPU free).
-func waitArtLoaded() error {
-	waitS := envInt("PHOTO_ART_WAIT_S", 900)
-	deadline := time.Now().Add(time.Duration(waitS) * time.Second)
-	var last []byte
-	for time.Now().Before(deadline) {
-		body, ok := httpGetJSON(artURL() + "/health")
-		if ok {
-			last = body
-			var h struct {
-				Loaded bool `json:"loaded"`
-			}
-			if json.Unmarshal(body, &h) == nil && h.Loaded {
-				return nil
-			}
-		}
-		time.Sleep(5 * time.Second)
-	}
-	if last != nil {
-		return fmt.Errorf("art model not loaded after %ds (last health: %s)", waitS, truncate(string(last), 300))
-	}
-	return fmt.Errorf("art service at %s did not come up after %ds", artURL(), waitS)
-}
-
 // queueFollowup enqueues the photo job's trailing instruction as a new job,
 // giving it the generated image. With no follow-up sidecar the photo job
 // simply ends. {{image}} in the text is replaced with the image path; when
@@ -438,33 +354,6 @@ func deliver(path, caption string) error {
 	return cmd.Run()
 }
 
-// httpGetJSON GETs url (10s timeout) and returns the body.
-func httpGetJSON(url string) ([]byte, bool) {
-	client := &http.Client{Timeout: 10 * time.Second}
-	res, err := client.Get(url)
-	if err != nil {
-		return nil, false
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, false
-	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, 8192))
-	if err != nil {
-		return nil, false
-	}
-	return b, true
-}
-
-// artURL is the base URL of the art service (ART_URL, default the host
-// listener) — same convention as the art client itself.
-func artURL() string {
-	if u := os.Getenv("ART_URL"); u != "" {
-		return strings.TrimRight(u, "/")
-	}
-	return art.DefaultBase
-}
-
 // resultWait bounds how long the forwarder waits for the worker's Result
 // (PHOTO_RESULT_WAIT_S, default 10 min). It is also the deadline carried on
 // the request, so a worker that gives up sees the same horizon.
@@ -478,15 +367,6 @@ func resultWait() time.Duration {
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
-
-func envInt(key string, def int) int {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
-	}
-	return def
-}
 
 func or(s, fallback string) string {
 	if s == "" {

@@ -3,8 +3,8 @@
 // instruction (follow-up) are stored, so the code executor that runs the job
 // (jarvis-photo) can read them back without a long prompt being passed on a
 // command line (and shell-quoted). Photo jobs run as plain code — no model
-// round at all: the executor starts the art service if it is down, waits for
-// the model to load, generates, delivers to Discord, and queues the
+// round at all: the executor publishes image.generate and waits for the
+// window controller and worker, then delivers to Discord and queues the
 // follow-up if there is one (internal/agentjob Runner.runPhoto).
 package photo
 
@@ -243,9 +243,9 @@ func ParseFollowup(body string) (*Followup, error) {
 func StandardInstructions(id string) string {
 	return "Photo job (code executor, no model round): run\n\n" +
 		"    jarvis-photo make --job " + id + "\n\n" +
-		"It reads the job's prompt, starts the art service if it is down and " +
-		"waits for the model to load, generates the image (saved to disk and " +
-		"in the gallery), sends it to the owner's Discord DM, and — if the job " +
+		"It reads the job's prompt, publishes image.generate and waits for " +
+		"the window controller and worker to generate the image (saved to disk " +
+		"and in the gallery), sends it to the owner's Discord DM, and — if the job " +
 		"has a follow-up (photos/" + id + ".followup) — queues it as a new " +
 		"job with the image path."
 }
