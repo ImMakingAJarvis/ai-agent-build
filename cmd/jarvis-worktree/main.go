@@ -5,6 +5,7 @@
 //	jarvis-worktree ensure <slug> [--origin URL]
 //	jarvis-worktree get <slug> <instance-id> [--base REF] [--branch NAME]
 //	jarvis-worktree release <slug> <instance-id> [--force]
+//	jarvis-worktree finish <slug> <instance-id> [--no-release] [--no-pr]
 //	jarvis-worktree prune <slug> [--older-than DUR]
 //
 // Flags may appear before or after the positional arguments.
@@ -26,6 +27,7 @@ import (
 // valueFlags take a separate argument (--flag value); the rest are booleans.
 var valueFlags = map[string]bool{
 	"--origin": true, "--base": true, "--branch": true,
+	"--pr-base": true, "--message": true, "--title": true, "--body": true,
 	"--older-than": true, "--repos-root": true, "--trees-root": true,
 }
 
@@ -36,13 +38,20 @@ Usage:
   jarvis-worktree ensure  <slug> [--origin URL]     create/refresh the bare mirror
   jarvis-worktree get     <slug> <instance-id>     add (or re-attach) the instance tree; prints its path
   jarvis-worktree release <slug> <instance-id>     remove the instance tree (--force: even if dirty)
+  jarvis-worktree finish  <slug> <instance-id>     commit/push/ensure PR, then release (--no-release: keep tree)
   jarvis-worktree prune   <slug>                   remove trees idle longer than --older-than (default 48h)
 
 Flags (before or after positionals):
   --repos-root DIR   mirrors root (default /var/lib/jarvis/repos)
   --trees-root DIR   worktrees root (default /var/lib/jarvis/trees)
   --base REF         base ref for get (default origin/main)
-  --branch NAME      branch for get (default jarvis/<instance-id>)
+  --branch NAME      branch for get/finish (default jarvis/<instance-id> for get)
+  --pr-base NAME     PR base branch for finish (default main)
+  --message TEXT     automatic finish commit message
+  --title TEXT       automatic PR title
+  --body TEXT        automatic PR body
+  --no-release       finish: publish but keep the instance tree
+  --no-pr            finish: push without creating a PR
   --older-than DUR   prune age threshold (default 48h)
 
 The store is never checked out; workers push branches to origin, never to the
@@ -92,6 +101,12 @@ func main() {
 	base := fs.String("base", worktreestore.DefaultBase, "base ref for get")
 	branch := fs.String("branch", "", "branch for get (default jarvis/<instance-id>)")
 	force := fs.Bool("force", false, "release: remove even when dirty")
+	prBase := fs.String("pr-base", "main", "PR base branch for finish")
+	message := fs.String("message", "", "automatic finish commit message")
+	title := fs.String("title", "", "automatic PR title")
+	body := fs.String("body", "", "automatic PR body")
+	noRelease := fs.Bool("no-release", false, "finish: keep the instance tree")
+	noPR := fs.Bool("no-pr", false, "finish: push without creating a PR")
 	older := fs.String("older-than", "48h", "prune: remove trees idle longer than this")
 	fs.Usage = usage
 	if err := fs.Parse(flagArgs); err != nil {
@@ -129,6 +144,21 @@ func main() {
 			err = store.ReleaseForce(ctx, arg(0), arg(1))
 		} else {
 			err = store.Release(ctx, arg(0), arg(1))
+		}
+	case "finish":
+		if len(pos) != 2 {
+			usage()
+		}
+		var result worktreestore.FinishResult
+		result, err = store.Finish(ctx, arg(0), arg(1), worktreestore.FinishOptions{
+			Branch: *branch, Base: *prBase, Message: *message,
+			Title: *title, Body: *body, NoPR: *noPR,
+		})
+		if err == nil && !*noRelease {
+			err = store.Release(ctx, arg(0), arg(1))
+		}
+		if err == nil {
+			fmt.Println(result.PRURL)
 		}
 	case "prune":
 		if len(pos) != 1 {

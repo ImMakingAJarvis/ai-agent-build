@@ -366,13 +366,17 @@ policy, like the photo window: the voice service's call session opens it
   measurement by the context-guard hook; read by `jarvis-stack-status`)
   and `context-window.log` (throttled history, rotates at 500 KB).
 - Per-job worktrees (J5): `/var/lib/jarvis/trees/ai-agent-build/<job-id>`
-  (branch `jarvis/<job-id>`), from the bare mirror
+  (default branch `jarvis/<job-id>`, or the job's `branch:`), from the bare mirror
   `/var/lib/jarvis/repos/ai-agent-build.git` via the `jarvis-worktree`
-  CLI (`/usr/local/bin/jarvis-worktree get|release|prune`,
-  docs/shared-mainline-workers.md). Released when a job finishes done or
-  failed; notes are union-merged back into the live checkout first, then
-  restored/removed inside the tree so a notes-only tree releases without
-  `--force` (a tree with other uncommitted work stays for the pruner).
+  CLI (`/usr/local/bin/jarvis-worktree get|finish|release|prune`).
+  A job's `branch:` is passed to `get`, so an existing remote branch is
+  re-pulled instead of starting a new mainline branch (see
+  `docs/shared-mainline-workers.md`). When a job finishes done or failed,
+  notes are union-merged back into the live checkout first, remaining
+  repository changes are committed/pushed and an open PR is ensured, then
+  the tree is released. `job-notes.md` and `notes/**` are never committed;
+  a publication failure marks the round failed and keeps the tree for
+  recovery. Waiting/paused/parked/ready jobs keep their tree.
 
 ## Deploy
 
@@ -425,9 +429,11 @@ After a brief change, read the next round's `transcript.txt` head and
 confirm the new text is in the prompt.
 
 For a dispatched job: `ls /var/lib/jarvis/trees/ai-agent-build/` shows
-the running job's tree while it rounds; after it finishes, the tree is
-gone and `tail ~/.local/state/jarvis/agent.log | grep worktree` shows
-the release (or the fallback note if the CLI failed).
+the running job's tree while it rounds; after a successful terminal
+finish, the tree is gone, the branch is on origin, and the job's PR URL
+names its open PR. A failed publication instead leaves the tree and a
+Failed state with the publication error; `tail
+~/.local/state/jarvis/agent.log | grep worktree` shows the failure.
 
 ## Failure modes
 
@@ -480,12 +486,13 @@ the release (or the fallback note if the CLI failed).
   before the body.
 - Tree cleanup is best effort by design: a failed `jarvis-worktree
   release` (or a dirty tree) leaves the directory behind — the pruner
-  (`jarvis-worktree prune --older-than 48h`, J6) sweeps it; a failed
-  `jarvis-worktree get` logs `worktree:` to agent.log and the round runs
-  in the inherited cwd (the pre-J5 behaviour) rather than failing the
-  job. Notes written inside a tree are only safe because release copies
-  them back first — a `--force` release without copy-back would lose
-  them.
+  (`jarvis-worktree prune --older-than 48h`, J6) sweeps it. With trees
+  enabled, a failed `jarvis-worktree get` fails the round instead of
+  silently running in the shared inherited cwd; only a zero-value runner
+  with `TreeSlug` empty retains the legacy fallback. Publication failure
+  likewise fails the round and keeps the tree. Notes written inside a
+  tree are copied back first — a `--force` release without copy-back
+  would lose them.
 
 - **Failed round is parked, not failed (eq-3).** When the error queue is enabled, a round that ends Failed is reported and its job reads `waiting` (error-fix) instead of `failed`, so the loop's "failed → pause auto" check no longer triggers for it; the fix job (tag `error-fix`) runs next and Resolve returns the job to ready, or fails it if the fix fails or times out.
 - **Mid-round `jarvis-jobs finish <id> 1` lost the round's context (2026-12-15).** The CLI's finish handler passes empty output, so a job a round settled failed from inside the round (an honest blocked verdict — `plan-jobs-mcp-plan-1797294450-t8`) stored an empty Summary and its transcript, and the error queue filed a fix job whose report read "agent exited with status 1" with no log tail; the fixer had to reconstruct the whole round from the state files. `Runner.Finish` now reads the live `transcript.txt` back when the output argument is empty, so the settled job keeps the round's last words in `output.txt` and in the errq report's tail — and a Failed verdict the round set itself stays Failed (the history records that error) even when the agent process then exits 0 and the error queue did not park the job.

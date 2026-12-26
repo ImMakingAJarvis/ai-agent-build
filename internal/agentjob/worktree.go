@@ -68,16 +68,21 @@ func (r *Runner) mainlineDir() string {
 }
 
 // treeGet returns the job's tree path, creating it on first use. The CLI is
-// idempotent: a resumed round (same job id) re-attaches the same tree. An
-// error is never fatal — Run logs it and the round runs in the inherited cwd.
-func (r *Runner) treeGet(jobID string) (string, error) {
+// idempotent: a resumed round (same job id) re-attaches the same tree. With
+// trees disabled, the zero-value runner keeps the inherited-cwd fallback; a
+// tree-enabled runner fails the round instead of silently losing isolation.
+func (r *Runner) treeGet(jobID string, branches ...string) (string, error) {
 	if r.TreeGet != nil {
 		return r.TreeGet(jobID)
 	}
 	if !r.treesEnabled() {
 		return "", nil
 	}
-	out, err := exec.Command(r.worktreeCLI(), "get", r.treeSlug(), jobID).Output()
+	args := []string{"get", r.treeSlug(), jobID}
+	if len(branches) > 0 && branches[0] != "" {
+		args = append(args, "--branch", branches[0])
+	}
+	out, err := exec.Command(r.worktreeCLI(), args...).Output()
 	if err != nil {
 		return "", fmt.Errorf("jarvis-worktree get %s %s: %w", r.treeSlug(), jobID, err)
 	}
@@ -107,6 +112,23 @@ func (r *Runner) treeRelease(jobID string) error {
 	return nil
 }
 
+// treeFinish publishes the job's remaining repository changes. The CLI's
+// --no-release keeps the tree here; releaseTree removes it after publication.
+// The returned string is the PR URL, or empty when there was nothing to publish.
+func (r *Runner) treeFinish(jobID string) (string, error) {
+	if r.TreeFinish != nil {
+		return r.TreeFinish(jobID)
+	}
+	if !r.treesEnabled() {
+		return "", nil
+	}
+	out, err := exec.Command(r.worktreeCLI(), "finish", "--no-release", r.treeSlug(), jobID).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("jarvis-worktree finish %s %s: %w: %s", r.treeSlug(), jobID, err, strings.TrimSpace(string(out)))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // treePath locates an existing tree without creating it — Finish() uses it
 // to release the tree of a round that ran in an earlier process. "" = none.
 func (r *Runner) treePath(jobID string) string {
@@ -121,34 +143,44 @@ func (r *Runner) treePath(jobID string) string {
 }
 
 // releaseTree is the terminal-status cleanup: copy the round's notes back
-// into the live checkout, undo the notes in the tree (so a tree whose only
-// changes are notes — the normal case, every round writes them — releases
-// without --force), then remove the tree. Best effort by design — a
-// finished job must not fail because cleanup did, and the pruner (J6)
-// sweeps anything a failed release leaves behind. A copy-back failure
-// leaves the tree untouched: its notes exist nowhere else.
-func (r *Runner) releaseTree(jobID, treeDir string) {
+// into the live checkout, undo the notes in the tree, publish any remaining
+// repository changes, then remove the tree. Publication failures are returned
+// so the round can fail honestly; an unsuccessful release is still best effort
+// and leaves the tree for the pruner. A copy-back or publication failure keeps
+// the tree untouched for recovery.
+func (r *Runner) releaseTree(jobID, treeDir string) (string, error) {
 	if treeDir == "" {
-		return
+		return "", nil
 	}
 	if err := copyBackNotes(treeDir, r.mainlineDir()); err != nil {
 		log.Printf("agentjob: %s: notes copy-back failed, tree kept: %v", jobID, err)
-		return
+		return "", err
 	}
 	cleanTreeNotes(treeDir)
+	var pr string
+	if r.treesEnabled() || r.TreeFinish != nil {
+		var err error
+		pr, err = r.treeFinish(jobID)
+		if err != nil {
+			return "", err
+		}
+	}
 	if err := r.treeRelease(jobID); err != nil {
 		log.Printf("agentjob: %s: worktree release: %v", jobID, err)
 	}
+	return pr, nil
 }
 
 // cleanTreeNotes restores the note files copyBackNotes just merged: tracked
 // ones go back to their committed state, untracked ones (the common case —
 // the day's conversation note, not yet in a notes-only commit) are removed.
-// Only the files copyBackNotes copies are touched, so discord logs and any
-// other untracked work survive; a tree with other uncommitted changes stays
-// dirty and is left for the pruner.
+// job-notes.md is saved to the job store before this cleanup too. Other
+// notes/** changes make Finish refuse publication rather than silently lose
+// or commit them; a tree with other uncommitted changes stays dirty and is
+// left for the pruner.
 func cleanTreeNotes(treeDir string) {
 	rel := []string{
+		"job-notes.md",
 		filepath.Join("notes", "agent", "done.md"),
 		filepath.Join("notes", "agent", "system.md"),
 		filepath.Join("notes", "agent", "asked.md"),
@@ -186,9 +218,10 @@ func withTreeNote(prompt, treeDir, jobID string) string {
 	note := fmt.Sprintf("WORKTREE: this round runs in the per-job worktree %s (job %s%s). "+
 		"Everything repo-relative — CLAUDE.md, scripts/, specs/, the .claude hooks — resolves inside "+
 		"this tree; the live checkout at /home/agent/ai-agent-build is not yours this round. Work on "+
-		"the branch and commit/push from here as usual. Notes: conversation notes written inside this "+
+		"the branch; at terminal finish the runner automatically commits and pushes remaining "+
+		"repository changes and ensures a PR. Notes: conversation notes written inside this "+
 		"tree are copied back to the live checkout when the job finishes (done or failed), and "+
-		"notes/** must never be committed into a PR.",
+		"notes/** and job-notes.md must never be committed into a PR.",
 		treeDir, jobID, branch)
 	const marker = "=== YOUR JOB THIS ROUND"
 	if i := strings.Index(prompt, marker); i >= 0 {

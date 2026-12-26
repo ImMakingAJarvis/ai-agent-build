@@ -174,10 +174,11 @@ type Runner struct {
 	// trees and the round runs in the inherited cwd; the jarvis-jobs CLI
 	// sets it. See worktree.go.
 	TreeSlug string
-	// TreeCLI, TreeGet and TreeRelease override the jarvis-worktree CLI
-	// calls (tests, and callers that wire the store in-process).
+	// TreeCLI, TreeGet, TreeFinish and TreeRelease override the jarvis-worktree
+	// CLI calls (tests, and callers that wire the store in-process).
 	TreeCLI     string
 	TreeGet     func(jobID string) (string, error)
+	TreeFinish  func(jobID string) (string, error)
 	TreeRelease func(jobID string) error
 	// MainlineDir is the live checkout tree notes are copied back into
 	// before release (default DefaultMainlineDir).
@@ -1010,10 +1011,31 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	// Per-job worktree (shared mainline J5): the round runs in its own tree
 	// under the shared store, never in the inherited checkout. Same job id =
 	// same tree across resume/continue rounds; released when the job finishes
-	// done or failed (finish). A tree failure is not fatal: log it and run in
-	// the inherited cwd, the pre-J5 behaviour.
+	// done or failed (finish). A tree failure is fatal when trees are enabled:
+	// silently running in the shared checkout would lose the isolation guarantee.
+	// Zero-value runners (TreeSlug empty) retain the legacy inherited-cwd fallback.
 	treeDir := ""
-	if dir, err := r.treeGet(id); err != nil {
+	if dir, err := r.treeGet(id, j.Branch); err != nil {
+		if r.treesEnabled() {
+			treeErr := fmt.Errorf("worktree: %w", err)
+			j.Status, j.Error = Failed, treeErr.Error()
+			j.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+			j.Summary = treeErr.Error()
+			if settleErr := r.Store.SetStatus(id, j.State); settleErr != nil {
+				return j, settleErr
+			}
+			r.publishAgentEvent(j, agentEventState(j.Status), "")
+			if r.OnEnd != nil {
+				r.OnEnd(j, "")
+			}
+			if r.History != nil {
+				rec := r.History.Start(queue.Message{ID: id, Type: queue.KindAgent, Source: "agent-run"}, j.Model, j.RanWith == "local", queue.BackgroundQueue)
+				rec.Kind, rec.Title, rec.Driver = queue.KindAgent, j.Title, j.RanWith
+				rec.StartedAt = j.StartedAt
+				r.History.Fail(rec, treeErr)
+			}
+			return j, treeErr
+		}
 		log.Printf("agentjob: %s: worktree: %v (round runs in the inherited cwd)", id, err)
 	} else {
 		treeDir = dir
@@ -1622,12 +1644,34 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	// hook below: the status the round settled on, published before OnEnd
 	// can park the job again.
 	r.publishAgentEvent(j, agentEventState(j.Status), treeDir)
-	// Terminal statuses release the per-job worktree (J5): notes the round
-	// wrote inside the tree are copied back to the live checkout first, then
-	// the tree goes. Waiting/Paused/Parked/Ready keep it — the job may come
-	// back to the same tree (same job id = same tree).
+	// Terminal statuses publish and release the per-job worktree (J5). Notes
+	// are copied back first; repository changes are committed/pushed and an
+	// open PR is ensured before the tree goes. Waiting/Paused/Parked/Ready
+	// keep the tree for a later round.
+	var publishErr error
 	if j.Status == Done || j.Status == Failed {
-		r.releaseTree(id, treeDir)
+		var published string
+		published, publishErr = r.releaseTree(id, treeDir)
+		if publishErr != nil {
+			wasDone := j.Status == Done
+			j.Status = Failed
+			if wasDone {
+				j.Error = fmt.Sprintf("automatic worktree publication failed: %v", publishErr)
+			} else if j.Error != "" {
+				j.Error = fmt.Sprintf("%s; automatic worktree publication failed: %v", j.Error, publishErr)
+			} else {
+				j.Error = fmt.Sprintf("automatic worktree publication failed: %v", publishErr)
+			}
+			if err := r.Store.SetStatus(id, j.State); err != nil {
+				log.Printf("agentjob: %s: store publication failure: %v", id, err)
+			}
+		} else if published != "" {
+			pr = published
+			j.PRURL = published
+			if err := r.Store.SetStatus(id, j.State); err != nil {
+				log.Printf("agentjob: %s: store PR URL: %v", id, err)
+			}
+		}
 		if r.OnEnd != nil {
 			r.OnEnd(j, out)
 		}
@@ -1640,7 +1684,7 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 		}
 		rec.PRURL, rec.Summary = pr, j.Summary
 		rec.Kwh, rec.PowerCost = j.Kwh, j.PowerCost
-		if runErr != nil || photoFailed || gateErr != nil || gateRequeued != nil || j.Status == Failed {
+		if runErr != nil || photoFailed || gateErr != nil || gateRequeued != nil || publishErr != nil || j.Status == Failed {
 			failErr := runErr
 			switch {
 			case photoFailed:
@@ -1653,6 +1697,8 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 				failErr = errors.New("restarted by owner")
 			case cur.Status == Parked:
 				failErr = errors.New("stopped by owner")
+			case publishErr != nil:
+				failErr = publishErr
 			case j.Status == Failed:
 				// The round's own finish settled the job failed and the
 				// process exited 0 — record the verdict, not a nil error.
@@ -1673,6 +1719,8 @@ func (r *Runner) finish(j Job, rec *queue.JobRecord, out string, runErr error, w
 	if gateErr != nil {
 		return j, gateErr
 	}
+	if publishErr != nil {
+		return j, publishErr
+	}
 	return j, runErr
 }
-
