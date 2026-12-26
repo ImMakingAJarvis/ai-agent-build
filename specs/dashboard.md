@@ -821,7 +821,10 @@ the audit log, and the audit log has no form. It fetches the endpoint on
 load, builds the table with `textContent` (an argument is a caller-supplied
 string and an error is whatever `jobops` returned — never markup), shows
 instants with `toLocaleString()` in the viewer's timezone, and prints the
-log path under the count. Refusals are shown in the list rather than
+log path under the count. The six columns do not fit a phone, so the table
+sits in a horizontally scrollable wrapper with a 620px minimum width
+(`.audit-wrap`): on a narrow screen the card scrolls the table instead of
+squeezing the Job and Result columns off it. Caller and Role never wrap. Refusals are shown in the list rather than
 filtered out: a caller that was told no is more worth reading than one that
 was helped.
 
