@@ -274,6 +274,15 @@ the next page load; it becomes selectable once `config/models.yaml` has it.
   is unconsumed; `POST /api/planning/schedule`
   `{"enabled","night_start","night_end","max_hours":1..8}`. Both POSTs need a
   JSON content type (415), so another website cannot send them.
+  `GET /planning/plans/{id}` (owner only) renders one planning job's saved
+  `plan.md` design, `tasks.json` cards with their task-job status, and the
+  mock-up files in `~/.local/share/jarvis/plans/<id>/mockup-<page>.html` beside
+  their page notes. `GET /planning/plans/{id}/mockups/{page}` (owner only)
+  serves one of those model-written HTML files only when both the plan id and
+  page name match their planner rules; unknown names and invalid paths are
+  404. The response uses `Content-Security-Policy: sandbox; default-src 'none';
+  style-src 'unsafe-inline'; img-src data:` and `X-Content-Type-Options:
+  nosniff`, and the plan page frames it with `<iframe sandbox>`.
 - **Mock-up comparison (on `/benchmarks`, owner only)** (templates/mockups.html,
   internal/dashboard/mockups.go, internal/mockups): one brief, one page each
   from the night planner and the brain, side by side in sandboxed frames.
