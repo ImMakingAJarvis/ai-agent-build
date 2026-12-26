@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -837,12 +838,19 @@ func claudeSessionFile(cwd, sid string) string {
 	return filepath.Join(home, ".claude", "projects", slug, sid+".jsonl")
 }
 
+// resumeFitMargin is the headroom (tokens) a resumed session must leave
+// under its driver's context window: the new round's prompt (job
+// instructions + continuation + snapshot) plus the compaction request's
+// own overhead. A session that grew past window−margin is not re-attached.
+const resumeFitMargin = 16384
+
 // resumeSessionID returns the session id a woken job's round should
 // re-attach with --resume, or "" for the ordinary fresh round: the
 // continuation must record a session id (finish records it when a round
-// yields, plan tasks 16/18) and the session file must still be on disk.
+// yields, plan tasks 16/18), the session file must still be on disk, and
+// the session must still fit the CURRENT driver's context window.
 // The experiment behind the flag: docs/benchmarks/resume-vs-continuation.md.
-func (r *Runner) resumeSessionID(id, treeDir string) string {
+func (r *Runner) resumeSessionID(id, treeDir, driver string) string {
 	c, err := r.Store.ReadContinuation(id)
 	if err != nil || c.SessionID == "" {
 		return ""
@@ -858,10 +866,116 @@ func (r *Runner) resumeSessionID(id, treeDir string) string {
 			return ""
 		}
 	}
-	if _, err := os.Stat(claudeSessionFile(cwd, c.SessionID)); err != nil {
+	sf := claudeSessionFile(cwd, c.SessionID)
+	if _, err := os.Stat(sf); err != nil {
 		return ""
 	}
+	// Fit check: a session that outgrew the current driver's window must
+	// not be re-attached. The driver can differ from the one that created
+	// the session (a spec-driver job whose earlier wakes ran on the brain
+	// lane), and a re-attach then dies on its first API call: the resumed
+	// request — and the auto-compaction of it, which re-sends the whole
+	// history — exceeds the engine's --ctx-size ("Prompt is too long",
+	// job xolotl-dsv41-serve-1, 2026-12-22: a ~200K-token brain session
+	// re-attached by the 64K igpu driver). A fresh round is the safe
+	// fallback — the continuation block carries the job state.
+	if w := contextWindowFor(driver); w > 0 {
+		if s := sessionPromptTokens(sf); s > w-resumeFitMargin {
+			log.Printf("agentjob: %s: session %s is ~%d tokens, does not fit the %s driver's %d-token window (margin %d): starting a fresh round instead of --resume",
+				id, c.SessionID, s, driver, w, resumeFitMargin)
+			return ""
+		}
+	}
 	return c.SessionID
+}
+
+// contextWindowFor returns the fixed context window (tokens) of a driver's
+// engine, mirroring what agent-local exports as
+// CLAUDE_CODE_MAX_CONTEXT_TOKENS for that driver. 0 means no fixed local
+// window: the paid API drivers manage their own, and an unknown driver is
+// not second-guessed.
+func contextWindowFor(driver string) int {
+	switch driver {
+	case "igpu":
+		n, err := strconv.Atoi(igpuContextTokens())
+		if err != nil || n < 1 {
+			return 0
+		}
+		return n
+	case "local", "":
+		// agent-local honours a pre-set LOCAL_CONTEXT_TOKENS over its
+		// 262144 (256K brain) default.
+		if v := os.Getenv("LOCAL_CONTEXT_TOKENS"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return n
+			}
+		}
+		return 262144
+	}
+	return 0
+}
+
+// usageTokRe picks the four token counts of a session transcript's usage
+// record. The leading quote keeps "cache_creation_input_tokens" and
+// "ephemeral_*_input_tokens" from matching the bare "input_tokens" arm.
+var usageTokRe = regexp.MustCompile(`"(input_tokens|cache_read_input_tokens|cache_creation_input_tokens|output_tokens)":([0-9]+)`)
+
+// sessionPromptTokens returns the estimated prompt size (tokens) of a
+// Claude Code session: the last real usage record in the session
+// transcript — the same measurement scripts/context-guard-hook.sh takes
+// before every tool call. Synthetic API-error records are skipped: they
+// carry zeroed usage, and the record that killed a round ("Prompt is too
+// long", 400) is written to the transcript as its LAST usage line —
+// measuring it would report 0 and blind the resume guard on exactly the
+// session it exists to catch (job xolotl-dsv41-serve-1, 2026-12-22).
+// 0 when the file cannot be read or holds no real usage yet. Only a
+// bounded tail is scanned: the newest usage always sits within one
+// tool-result line of the file end.
+func sessionPromptTokens(path string) int {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	const tailBytes = 8 << 20 // the guard hook's 8 MiB tail
+	if st, err := f.Stat(); err == nil && st.Size() > tailBytes {
+		if _, err := f.Seek(-tailBytes, io.SeekEnd); err != nil {
+			return 0
+		}
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return 0
+	}
+	var last string
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.Contains(line, `"usage":{`) {
+			continue
+		}
+		// Synthetic API-error records carry zeroed usage and would mask
+		// the last real measurement if they sit at the transcript's end.
+		if strings.Contains(line, `"isApiErrorMessage":true`) || strings.Contains(line, `"model":"<synthetic>"`) {
+			continue
+		}
+		last = line
+	}
+	if last == "" {
+		return 0
+	}
+	seen := map[string]bool{}
+	total := 0
+	for _, m := range usageTokRe.FindAllStringSubmatch(last, -1) {
+		if seen[m[1]] {
+			continue // first occurrence per key wins, as in the guard hook
+		}
+		seen[m[1]] = true
+		n, err := strconv.Atoi(m[2])
+		if err != nil {
+			continue
+		}
+		total += n
+	}
+	return total
 }
 
 // stripEnv returns env without any entries for key, so appending a fresh
@@ -1047,10 +1161,11 @@ func (r *Runner) Run(ctx context.Context, id, round, driver, note string) (Job, 
 	// docs/benchmarks/resume-vs-continuation.md): the measured win is
 	// 71-76% fewer fresh input tokens per round at equal correctness.
 	// Only Claude Code drivers re-attach (superagent takes a plain goal);
-	// a missing session id or session file falls back to the fresh round,
-	// which is what every round did before this.
+	// a missing session id, session file, or a session that no longer fits
+	// the driver's context window falls back to the fresh round, which is
+	// what every round did before this.
 	if driver != "superagent" {
-		if sid := r.resumeSessionID(id, treeDir); sid != "" {
+		if sid := r.resumeSessionID(id, treeDir, driver); sid != "" {
 			cmd.Args = append(cmd.Args[:1], append([]string{"--resume", sid}, cmd.Args[1:]...)...)
 		}
 	}
