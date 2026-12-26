@@ -100,8 +100,10 @@ func (c *Client) GenerateRef(ctx context.Context, prompt, size string, refs []st
 }
 
 // Health asks the service for /health and reports whether the model is
-// loaded. err is non-nil when the service cannot be reached or answers
-// with a non-200.
+// loaded and healthy. A valid response with loaded:true but a non-empty
+// error (or a non-ok status) returns false, nil: the service is reachable,
+// but its pipeline is not ready. err is non-nil for transport, HTTP or JSON
+// failures.
 func (c *Client) Health(ctx context.Context) (loaded bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/health", nil)
 	if err != nil {
@@ -123,12 +125,14 @@ func (c *Client) Health(ctx context.Context) (loaded bool, err error) {
 		return false, &ErrUnavailable{Detail: "read health: " + err.Error()}
 	}
 	var h struct {
-		Loaded bool `json:"loaded"`
+		Loaded bool   `json:"loaded"`
+		Status string `json:"status"`
+		Error  string `json:"error"`
 	}
 	if err := json.Unmarshal(b, &h); err != nil {
 		return false, &ErrUnavailable{Detail: "art service returned bad health JSON: " + err.Error()}
 	}
-	return h.Loaded, nil
+	return h.Loaded && h.Status == "ok" && strings.TrimSpace(h.Error) == "", nil
 }
 
 // FetchImage downloads a generated image by file name (GET /img/<name>,

@@ -48,11 +48,12 @@ swap` is that something; the watchdog's maintenance mode is the failsafe.
   /var/lib/jarvis/resourced.disabled`.
 - **Photo executor** = `jarvis-photo make --job <id>` (`cmd/jarvis-photo`),
   run by the agentjob Runner for photo-tagged jobs (no model round). It
-  is self-sufficient: it starts the art service if it is down, waits for
-  the model to load, generates (the PNG is saved to disk and in the
-  gallery at the same time), delivers to Discord, and queues the job's
-  optional follow-up (`photos/<id>.followup`) as a new job with the
-  image path.
+  publishes `image.generate` and waits for the worker; the window
+  controller starts art and bench, so the executor never loads art while
+  the brain holds the 4090. The worker generates (the PNG is saved to disk
+  and in the gallery at the same time), the executor delivers to Discord,
+  and queues the job's optional follow-up (`photos/<id>.followup`) as a
+  new job with the image path.
 - **Watchdog maintenance mode** = `jarvis-watchdog maintain <dur>
   [reason]` (45s|30m|2h|seconds). While unexpired, brain restarts are
   skipped; **at expiry the brain is re-armed even if the whole window
@@ -270,7 +271,9 @@ are parked across the window, so the bracket carries them:
   swap-out job runs on the iGPU — so at the moment the brain stops, no
   brain round is in flight. `jarvis-swap out` enforces this
   mechanically: it aborts if a round other than its own is running, and
-  a run with no round at all needs `--force`.
+  a run with no round at all needs `--force`. Photo-tagged jobs are code
+  executors, not brain rounds, so they are excluded from this guard even
+  when their spec driver is local.
 - **Never run `jarvis-swap out`/`in` from a local (brain) round** — that
   would stop the engine out from under the running session. Only from
   the window controller (between rounds), from an igpu round, or by hand

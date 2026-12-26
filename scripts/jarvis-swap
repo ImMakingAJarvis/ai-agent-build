@@ -588,14 +588,21 @@ cmd_status() {
 ########################################
 # count_local_rounds echoes the ids of the running agent-job rounds whose
 # spec driver is local (or unreadable — when in doubt, assume the brain):
-# only those use the 4090, so only those block a swap out. The round guard
-# in cmd_out and wait_for_quiet count the same way.
+# only those use the 4090, so only those block a swap out. Photo-tagged
+# jobs are code executors, not brain rounds, even with a local driver;
+# exclude them before applying the driver check. The round guard in
+# cmd_out and wait_for_quiet count the same way.
 count_local_rounds() {
-  local running id drv local_rounds=""
+  local running id drv tags job_info local_rounds=""
   running=$(jarvis-jobs list running 2>/dev/null | awk '$1 == "running" {print $2}')
   for id in $running; do
-    # First line only: a body can carry a stale "driver:" line.
-    drv=$(jarvis-jobs show "$id" 2>/dev/null | sed -n 's/^driver: //p' | head -1)
+    # First line only: a body can carry a stale "driver:" or "tags:" line.
+    job_info=$(jarvis-jobs show "$id" 2>/dev/null)
+    drv=$(printf '%s\n' "$job_info" | sed -n 's/^driver: //p' | head -1)
+    tags=$(printf '%s\n' "$job_info" | sed -n 's/^tags: //p' | head -1)
+    if printf '%s\n' "$tags" | tr ',' '\n' | grep -q '^[[:space:]]*photo[[:space:]]*$'; then
+      continue
+    fi
     [[ "$drv" == "local" || -z "$drv" ]] && local_rounds="${local_rounds:+$local_rounds }$id"
   done
   printf '%s' "$local_rounds"

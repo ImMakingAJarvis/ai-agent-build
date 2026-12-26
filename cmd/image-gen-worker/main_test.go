@@ -99,7 +99,7 @@ func TestHandleRoutesRefGeneration(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/health":
-			w.Write([]byte(`{"loaded":true}`))
+			w.Write([]byte(`{"status":"ok","loaded":true}`))
 		case r.URL.Path == "/generate":
 			var body map[string]any
 			json.NewDecoder(r.Body).Decode(&body)
@@ -177,7 +177,7 @@ func TestHandleGenerateBusy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/health":
-			w.Write([]byte(`{"loaded":true}`))
+			w.Write([]byte(`{"status":"ok","loaded":true}`))
 		case r.URL.Path == "/generate":
 			w.WriteHeader(http.StatusConflict)
 			w.Write([]byte(`a generation is already running`))

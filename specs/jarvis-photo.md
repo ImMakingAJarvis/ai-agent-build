@@ -36,8 +36,9 @@ queues the optional follow-up job.
 ## Configuration
 
 - `ART_GALLERY_URL` (must be the LAN IP — never localhost),
-  `PHOTO_ART_WAIT_S`, `PHOTO_RESULT_WAIT_S` (cap on waiting for the
-  worker's Result, default 10 min), `RABBITMQ_URL`.
+  `PHOTO_RESULT_WAIT_S` (cap on waiting for the worker's Result, default
+  10 min), `RABBITMQ_URL`. The executor publishes the request before
+  waiting; the swap-window controller starts art, never the executor.
 
 ## Data
 

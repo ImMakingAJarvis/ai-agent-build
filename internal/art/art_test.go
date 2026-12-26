@@ -31,6 +31,34 @@ func TestGalleryURLEnvOverride(t *testing.T) {
 	}
 }
 
+func TestHealthRequiresHealthyPipeline(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"healthy", `{"status":"ok","loaded":true,"error":null}`, true},
+		{"load error", `{"status":"ok","loaded":true,"error":"CUDA OOM"}`, false},
+		{"not ok", `{"status":"error","loaded":true,"error":""}`, false},
+		{"loading", `{"status":"no-model","loaded":false,"error":"loading"}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			got, err := NewWithURL(srv.URL).Health(context.Background())
+			if err != nil {
+				t.Fatalf("Health: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("loaded = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestGenerateSuccess(t *testing.T) {
 	var gotBody map[string]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
