@@ -6,6 +6,11 @@
 # permission; the reviewer API works), so this workflow requests his
 # review instead.
 #
+# CI gate (2026-12-22, improve-ci-red-pr-review-gap): skip the review
+# request when the PR's head commit already has a failing check run. This
+# prevents review requests on PRs with red CI (e.g. PR #849 with a failing
+# "go" check). Pending or passing checks do not block the request.
+#
 # Triggers:
 #   - a non-draft PR is opened or reopened
 #   - a draft PR is marked ready for review
@@ -23,6 +28,7 @@ on:
 
 permissions:
   pull-requests: write
+  checks: read
 
 jobs:
   request-review:
@@ -33,7 +39,56 @@ jobs:
           && !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     steps:
+      - name: Check CI status
+        id: ci-check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # For workflow_dispatch, we check all open PRs and skip failing ones.
+          # For pull_request events, we check the specific PR.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Checking all open PRs for failing checks..."
+            # Get all open non-draft PRs and their head SHAs
+            gh api "repos/${{ github.repository }}/pulls?state=open" --paginate \
+              --jq '.[] | select(.draft | not) | {number: .number, sha: .head.sha}' > prs.json
+
+            # Check each PR for failing checks
+            failing_prs="[]"
+            while IFS=' ' read -r num sha; do
+              if [ -z "$num" ] || [ -z "$sha" ]; then continue; fi
+
+              # Query check runs for this commit
+              checks=$(gh api "repos/${{ github.repository }}/commits/$sha/check-runs" \
+                --jq '.check_runs[] | select(.conclusion == "failure") | .name' 2>/dev/null || true)
+
+              if [ -n "$checks" ]; then
+                echo "PR #$num has failing checks: $checks"
+                failing_prs=$(echo "$failing_prs" | jq --arg num "$num" '. + [$num | tonumber]')
+              fi
+            done < <(jq -r '"\(.number) \(.sha)"' prs.json)
+
+            echo "failing_prs=$failing_prs" >> $GITHUB_OUTPUT
+          else
+            # For pull_request events, check the specific PR
+            echo "Checking PR #${{ github.event.number }} for failing checks..."
+            sha="${{ github.event.pull_request.head.sha }}"
+
+            checks=$(gh api "repos/${{ github.repository }}/commits/$sha/check-runs" \
+              --jq '.check_runs[] | select(.conclusion == "failure") | .name' 2>/dev/null || true)
+
+            if [ -n "$checks" ]; then
+              echo "PR #${{ github.event.number }} has failing checks: $checks"
+              echo "skip=true" >> $GITHUB_OUTPUT
+              echo "reason=Failing checks: $checks" >> $GITHUB_OUTPUT
+            else
+              echo "skip=false" >> $GITHUB_OUTPUT
+            fi
+          fi
+
       - name: Request owner's review
+        if: >-
+          github.event_name != 'workflow_dispatch'
+          && steps.ci-check.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -45,13 +100,32 @@ jobs:
               -d '{"reviewers":["Nathan219"]}' \
               "https://api.github.com/repos/${{ github.repository }}/pulls/$1/requested_reviewers"
           }
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            # for-loop, not `| while read` — a command inside the loop
-            # steals the pipe's stdin and drops the later PRs.
-            for n in $(gh api "repos/${{ github.repository }}/pulls?state=open" --paginate \
-                --jq '.[] | select(.draft | not) | .number'); do
+          request "${{ github.event.number }}"
+
+      - name: Request owner's review (catch-up mode)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          request() {
+            curl -sS -o /dev/null -w "PR #$1: HTTP %{http_code}\n" \
+              -X POST -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              -d '{"reviewers":["Nathan219"]}' \
+              "https://api.github.com/repos/${{ github.repository }}/pulls/$1/requested_reviewers"
+          }
+
+          failing_prs='${{ steps.ci-check.outputs.failing_prs }}'
+
+          # for-loop, not `| while read` — a command inside the loop
+          # steals the pipe's stdin and drops the later PRs.
+          for n in $(gh api "repos/${{ github.repository }}/pulls?state=open" --paginate \
+              --jq '.[] | select(.draft | not) | .number'); do
+            # Skip PRs with failing checks
+            if echo "$failing_prs" | jq -e "index($n)" > /dev/null 2>&1; then
+              echo "PR #$n: SKIPPED (failing checks)"
+            else
               request "$n"
-            done
-          else
-            request "${{ github.event.number }}"
-          fi
+            fi
+          done
