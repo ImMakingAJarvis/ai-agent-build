@@ -313,6 +313,21 @@ policy, like the photo window: the voice service's call session opens it
   `github-bridge`, `resourced` and `repo-refresh-listener` running but
   invisible in every round's snapshot. Installed by
   `scripts/install_agent_run.sh`.
+- **A merged fix to this loop's own scripts stays uninstalled until
+  someone runs the installer.** `agent-run` is `restart: manual`
+  (specs/jarvis-deploy-apply.md), so a merge that changes
+  `scripts/agent-run` plans as `MANUAL` and only sends a Discord note —
+  the file is not copied and the running loop keeps its old copy. That is
+  how 6ca65d21 (the sidecar honouring a job's spec driver) sat uninstalled
+  for a day: an igpu-specced job was claimed on the brain inside a swap
+  window and died with ECONNREFUSED (xolotl-dsv41-serve-1, 2026-12-22).
+  `jarvis-stack-status` now reports the drift as its **Stale host
+  installs** section — every `/usr/local/bin/<name>` shell script whose
+  bytes differ from `<deploy tree>/scripts/<name>`, with both timestamps
+  and the installer to run. Advisory: it does not change the exit code,
+  so act on it rather than waiting for a red snapshot. Deploy with
+  `scripts/install_agent_run.sh` and restart with `agent-run-restart`
+  (it defers to the gap after the running round).
 
 ## Data
 

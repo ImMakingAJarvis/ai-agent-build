@@ -31,6 +31,11 @@ nvidia-smi / journalctl. Prints a snapshot of the stack:
      window, as measured by the context-guard hook before its last tool
      call (~/.local/state/jarvis/context-window.json). Shown only while a
      round is reporting; advisory — it never changes the exit code.
+  9. Stale host installs — shell scripts in /usr/local/bin whose installed
+     copy differs from the deploy tree's scripts/<name>: a fix merged to
+     main that nothing installed (deploy-apply marks a `restart: manual`
+     host service MANUAL and only notifies). Advisory — shown only when
+     there is drift and it does not change the exit code.
 
 Known engines are checked even when down, so a dead engine is reported
 rather than silently missing:
@@ -736,6 +741,60 @@ def compose_env_drift(running):
     return drift
 
 
+# The deploy tree jarvis-repo-refresh keeps at origin/main, and the directory
+# scripts/install_*.sh installs host scripts into.
+DEPLOY_TREE = os.environ.get("JARVIS_DEPLOY_TREE", "/home/agent/deploy/ai-agent-build")
+INSTALL_DIR = "/usr/local/bin"
+
+
+def stale_installs():
+    """Host scripts in /usr/local/bin whose installed copy is not the repo's.
+
+    Advisory (not part of the ok/problems verdict), for the one failure mode
+    the rest of the stack cannot see: a fix merged to main that nothing
+    installed. jarvis-deploy-apply plans a host-service spec with
+    `restart: manual` as MANUAL and only notifies (specs/jarvis-deploy-apply.md),
+    so 6ca65d21 — the sidecar that stopped honouring a job's spec driver — sat
+    uninstalled for a day and an igpu-specced job was claimed on the brain
+    inside a swap window (xolotl-dsv41-serve-1, 2026-12-22). Every round reads
+    this snapshot, so the drift shows up here instead of in a Discord note.
+
+    Only shell scripts are compared: a Go binary cannot be matched by hash
+    against a checkout, and the repo's copy of a script is the one
+    scripts/install_*.sh installs. A name is compared when the installed file
+    and <deploy tree>/scripts/<name> both exist and the installed one starts
+    with a shebang, so a binary of the same name is never reported.
+    """
+    out = []
+    scripts_dir = os.path.join(DEPLOY_TREE, "scripts")
+    try:
+        names = sorted(os.listdir(scripts_dir))
+    except OSError:
+        return out  # no deploy tree on this box (dev machine): nothing to say
+    for name in names:
+        src = os.path.join(scripts_dir, name)
+        dst = os.path.join(INSTALL_DIR, name)
+        if not (os.path.isfile(src) and os.path.isfile(dst)):
+            continue
+        try:
+            with open(dst, "rb") as f:
+                head = f.read(2)
+            if head != b"#!":
+                continue  # not a script we installed from here
+            with open(src, "rb") as f1, open(dst, "rb") as f2:
+                if f1.read() == f2.read():
+                    continue
+            out.append({
+                "name": name,
+                "installed": datetime.fromtimestamp(os.path.getmtime(dst)).strftime("%Y-%m-%d %H:%M"),
+                "repo": datetime.fromtimestamp(os.path.getmtime(src)).strftime("%Y-%m-%d %H:%M"),
+                "install": f"scripts/install_*.sh from {DEPLOY_TREE}",
+            })
+        except OSError:
+            continue
+    return out
+
+
 def build_report(include_stopped):
     report = {"ok": True, "problems": []}
 
@@ -841,6 +900,7 @@ def build_report(include_stopped):
     report["swap"] = swap_state()
     report["context"] = context_state()
     report["compose_drift"] = compose_env_drift(report["containers"])
+    report["stale_installs"] = stale_installs()
     for name, state in report["services"].items():
         if name in CORE_SERVICES and state != "active":
             report["problems"].append(f"service {name} is {state}")
@@ -883,6 +943,14 @@ def print_human(r):
         for d in drift:
             print(f"  {d['container']}: {d['key']} = {d['running']}  (compose: {d['compose']})")
             print(f"      {d['recreate']}")
+        print()
+
+    stale = r.get("stale_installs") or []
+    if stale:
+        print(f"Stale host installs ({len(stale)}) — merged but not installed, run the installer:")
+        for s in stale:
+            print(f"  {s['name']:<28} installed {s['installed']}   repo {s['repo']}")
+            print(f"      {s['install']}")
         print()
 
     print(f"Loaded models ({len(r['engines'])} engine" + ("s" if len(r["engines"]) != 1 else "") + "):")
