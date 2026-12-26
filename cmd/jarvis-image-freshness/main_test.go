@@ -119,3 +119,68 @@ func TestMountedCode(t *testing.T) {
 		t.Errorf("got %q, want empty", got)
 	}
 }
+
+// The cpu placement of a capability worker runs the gpu one's image and has no
+// build: block of its own. Reading it on its own found no COPY, so the audit
+// called the image RUNTIME-ONLY and the worker's real drift stayed invisible.
+func TestSharedImageInheritsBuilder(t *testing.T) {
+	compose := []byte(`
+services:
+  llm-small-worker-gpu:
+    build:
+      context: .
+      dockerfile: docker/jarvis-go/Dockerfile
+      args: { BIN: cmd/llm-small-worker }
+    image: jarvis/llm-small-worker:local
+  llm-small-worker-cpu:
+    image: jarvis/llm-small-worker:local
+`)
+	svcs, err := ParseCompose(compose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"llm-small-worker-cpu", "llm-small-worker-gpu"}
+	builders := imageBuilders(svcs, names)
+	if builders["jarvis/llm-small-worker:local"] != "llm-small-worker-gpu" {
+		t.Fatalf("builders = %v", builders)
+	}
+
+	cpu := svcs["llm-small-worker-cpu"]
+	if cpu.BuiltBy != "" || cpu.HasBuild {
+		t.Fatalf("the compose block itself must not claim a build: %+v", cpu)
+	}
+	cpu.BuiltBy = builders[cpu.Image]
+	gpu := svcs[cpu.BuiltBy]
+	cpu.Dockerfile, cpu.Bin = gpu.Dockerfile, gpu.Bin
+
+	paths, cmds, repoCode := watch(cpu, "FROM golang\nCOPY go.mod go.sum ./\nCOPY . .\n",
+		map[string][]string{"llm-small-worker": {"internal/capworker"}})
+	if !repoCode {
+		t.Error("the inherited image does carry repo code — RUNTIME-ONLY would hide the drift")
+	}
+	if len(cmds) != 1 || cmds[0] != "llm-small-worker" {
+		t.Errorf("cmds = %v, want the builder's BIN", cmds)
+	}
+	if !strings.Contains(strings.Join(paths, " "), "docker/jarvis-go/Dockerfile") {
+		t.Errorf("paths = %v", paths)
+	}
+}
+
+// Two services building one tag must resolve to a stable builder, or the audit
+// answer changes between runs.
+func TestImageBuildersIsStableAndSkipsBuildless(t *testing.T) {
+	svcs := map[string]Service{
+		"zz-builder": {Name: "zz-builder", Image: "jarvis/x:local", HasBuild: true},
+		"aa-builder": {Name: "aa-builder", Image: "jarvis/x:local", HasBuild: true},
+		"runner":     {Name: "runner", Image: "jarvis/x:local"},
+		"unbuilt":    {Name: "unbuilt", Image: "jarvis/never:local"},
+	}
+	names := []string{"aa-builder", "runner", "unbuilt", "zz-builder"}
+	got := imageBuilders(svcs, names)
+	if got["jarvis/x:local"] != "aa-builder" {
+		t.Errorf("first builder in sorted order wins, got %q", got["jarvis/x:local"])
+	}
+	if _, ok := got["jarvis/never:local"]; ok {
+		t.Error("a tag no service builds has no builder")
+	}
+}
