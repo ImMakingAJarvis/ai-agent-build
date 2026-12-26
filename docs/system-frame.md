@@ -118,12 +118,16 @@ timestamps** — the box is PST).
 | `!photo <prompt>` | Generate a photo with the local art model (brain expands the prompt first — "thinking mind"), send it back as a DM attachment. |
 | `!photoassist <prompt>` | Photo generation with iterative prompt assistance. |
 | `!photocheck <prompt>` | Two passes: generate, critique, improve the prompt, regenerate. |
+| `!photonow <prompt>` / `!photoassistnow <prompt>` | The "now" variants: top priority, preempting the running round (like `!fixnow`). |
 | `!automode on\|off` | NoBrakes nightly switch (auto-enqueue of nightly jobs). Sets `nobrakes:auto_mode` in Redis. |
 | `!fullauto on\|off` | NoBrakes full-auto switch (run every ready job immediately, any time of day). Also starts the agent-run loop if it is stopped. |
 | `!keepgoing on\|off` | Keep-going switch: while on, a failed auto job notifies you instead of pausing autonomous execution. |
+| `!review <pr> <reviewer>` | Request a review of an open PR (`!review 268 sonnet`); the request lands on the reviewer's queue. See docs/review-bot.md. |
+| `!review-release <pr>` | Release a held Fable review. |
 
 The three NoBrakes switches also work **in plain language** ("turn on full
-auto") — they are Hermes mode actions, never queued jobs.
+auto") — they are Hermes mode actions, never queued jobs — and answer to
+the underscored spellings (`!auto_mode`, `!full_auto`, `!keep_going`).
 
 ### 3.2 Brain commands (plain language, via Hermes actions)
 
