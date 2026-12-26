@@ -321,7 +321,7 @@ async function refreshDead() {
       html += '<span class="pending-meta"> &middot; ' + esc(dl.routing_key) + ' &middot; <b>AMQP</b></span></div>';
       html += '<div class="pending-meta">reason=' + esc(dl.reason);
       if (dl.count > 1) html += ' &middot; dead-lettered ' + dl.count + 'x';
-      if (dl.dead_at) html += ' &middot; ' + esc(dl.dead_at);
+      if (dl.dead_at) html += ' &middot; dead-at ' + qTime(dl.dead_at);
       html += ' &middot; ' + dl.size + ' bytes</div>';
       if (dl.preview) html += '<div class="pending-prompt" title="' + esc(dl.preview) + '">' + esc(dl.preview) + '</div>';
       html += '<div class="pending-meta">';

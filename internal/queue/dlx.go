@@ -284,11 +284,32 @@ func deadPreview(body []byte) string {
 	return s
 }
 
-// ListDead peeks at up to max messages on the dead queue without removing
-// them — Get without autoAck, then nack-requeue in reverse order (the
-// same trick as PeekFlow; if the process dies mid-list the broker
-// requeues the unacked messages on channel close, so nothing is lost).
-// max <= 0 means the default (50).
+// deadScanMax bounds how deep into the dead queue ListDead will scan. The
+// newest dead letters sit at the TAIL and an AMQP Get only ever returns the
+// head, so surfacing them costs a drain toward the tail. A healthy dead
+// queue is tiny (the dashboard window is 50); this cap keeps a pathological
+// backlog from turning a manual refresh into thousands of round-trips. Past
+// the cap the list is still useful (the newest within deadScanMax), and a
+// dead queue larger than deadScanMax is an incident that wants triage, not
+// a wider list window.
+const deadScanMax = 5000
+
+// ListDead returns the newest up to max dead letters, newest-first, without
+// removing them — Get without autoAck, then nack-requeue the whole scan in
+// reverse order (the same trick as PeekFlow; if the process dies mid-list
+// the broker requeues the unacked messages on channel close, so nothing is
+// lost). max <= 0 means the default (50).
+//
+// It scans toward the tail, not the head: a freshly dead-lettered message
+// lands at the TAIL, so a head-only peek hides exactly the letters an
+// operator most wants to see and requeue. EVB-35 (2026-11-13) hit this in
+// the live tests (a 65-letter backlog pushed every new message past the
+// 50 window); the dashboard had the same defect — its ListDead(50) showed
+// the oldest 50 of a 74-letter queue and a brand-new dead letter never
+// appeared, nor its requeue/drop buttons. draining to deadScanMax and
+// returning the newest `max` fixes both the visibility and the reachability
+// of the recent letters. The scan is bounded by deadScanMax and the list is
+// only pulled on a manual refresh, so the extra round-trips are cheap.
 func (c *Conn) ListDead(max int) ([]DeadLetter, error) {
 	if max <= 0 {
 		max = 50
@@ -305,7 +326,7 @@ func (c *Conn) ListDead(max int) ([]DeadLetter, error) {
 		dels []amqp.Delivery
 		out  []DeadLetter
 	)
-	for i := 0; i < max; i++ {
+	for i := 0; i < deadScanMax; i++ {
 		del, ok, err := ch.Get(DeadQueue, false)
 		if err != nil {
 			return nil, fmt.Errorf("dead: get: %w", err)
@@ -328,6 +349,14 @@ func (c *Conn) ListDead(max int) ([]DeadLetter, error) {
 	}
 	if err := putBackDead(dels); err != nil {
 		return nil, fmt.Errorf("dead: requeue: %w", err)
+	}
+	// out is in queue order (head = oldest first). Keep the newest `max`
+	// and reverse so the dashboard lists the most recent dead letter first.
+	if len(out) > max {
+		out = out[len(out)-max:]
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
 	}
 	return out, nil
 }
