@@ -153,7 +153,13 @@ marker and wait for the others to drain.
   (`systemctl show agent-run -p ExecMainStartTimestamp`).
   `scripts/install_agent_run.sh` installs the scripts atomically
   (temp file in `/usr/local/bin`, chmod to 755, then rename — the
-  final name never exists with the wrong mode).
+  final name never exists with the wrong mode). The invariant is
+  gated, not just documented: `go test ./scripts/ -run TestRestart`
+  (`scripts/agent_run_restart_test.go`) drives the real script against
+  stub `systemctl`/`sudo`/`systemd-run` and asserts that a round
+  changing under the waiter is followed and the restart still lands at
+  a gap — it fails on the pre-#806 script, which aborted with zero
+  restarts.
 - Drivers: `local` (brain), `igpu`, `haiku`, `sonnet`, `opus`, `fable`,
   `superagent`. The loop never picks one itself: every dispatch asks
   `jarvis-jobs driver <id>`, which runs the one resolver
@@ -438,6 +444,22 @@ restart.
 
 After a brief change, read the next round's `transcript.txt` head and
 confirm the new text is in the prompt.
+
+After arming a deferred restart, confirm it is armed and then that it
+fired — the 2026-12-21 loss was a waiter that exited without restarting
+anything and nothing re-armed it:
+
+    systemctl is-active agent-run-restart-later.service   # armed: active/waiting
+    journalctl -u agent-run-restart-later.service --no-pager | tail
+    systemctl show agent-run -p ExecMainStartTimestamp    # moved => it fired
+
+The transient unit logs to the journal (`agent-run-restart[pid]: ==> …`),
+so its whole life is readable after the fact: the arm line, any
+`a new round (…) owns the loop; waiting for it to end as well` follow
+lines, and `round … is over; restarting`. Verified live 2026-12-21
+19:04:32→19:04:46: armed for `fix-xolotl-dsv41-serve-1-1`, that round
+ended, one restart at the gap, `agent-run` active again, waiter
+deactivated cleanly — no live round killed.
 
 For a dispatched job: `ls /var/lib/jarvis/trees/ai-agent-build/` shows
 the running job's tree while it rounds; after it finishes, the tree is
