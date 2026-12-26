@@ -36,10 +36,19 @@ LOG=$STATE/server.log
 # What the engine needs left on the card before it will start: everything but
 # its own expert cache, KV and compute buffers.
 CARD_FREE_MIB=${JARVIS_DSV41_CARD_FREE_MIB:-4000}
-RAM_FREE_GIB=${JARVIS_DSV41_RAM_FREE_GIB:-20}
+# Host RAM the engine wants for the CPU side's 13,022 routed experts (112 GB,
+# docs/dsv41-planner.md).  Below RAM_FLOOR_GIB it has no expert cache to speak
+# of; between the floor and the design number it still runs but decodes experts
+# it cannot hold off the NVMe, which is much slower.  Both are reported, only
+# the floor fails.
+RAM_FLOOR_GIB=${JARVIS_DSV41_RAM_FLOOR_GIB:-40}
+RAM_CACHE_GIB=${JARVIS_DSV41_RAM_CACHE_GIB:-112}
+# How long to wait for the engine's own pack report (it takes ~0.1s).
+PACK_INFO_TIMEOUT=${JARVIS_DSV41_PACK_INFO_TIMEOUT:-300}
 
 say() { printf '%s\n' "$*"; }
 ok() { say "  [ok]   $*"; }
+warn() { say "  [warn] $*"; }
 bad() { say "  [FAIL] $*"; }
 
 health() { curl -sf -m "${2:-3}" -H 'Accept: application/json' "http://127.0.0.1:$1/health" >/dev/null 2>&1; }
@@ -49,6 +58,28 @@ brain_up() { health "$BRAIN_PORT"; }
 card_used_mib() { nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '; }
 
 mem_available_gib() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
+
+# Does the pack actually load?  A pack is an *index*, not a copy of the weights:
+# tensors.txt names the source GGUF shards and the engine reads the tensors from
+# them at start-up.  So the pack's own metadata files (ds4.txt, tensors.txt,
+# expert-profile.bin, tokenizer/) survive the deletion of the shards and a
+# metadata-only check passes while the engine cannot start — on 2026-12-22 the
+# 138 GB IQ2_XXS set was gone and every metadata file was still present.  Ask
+# the engine instead; it is metadata-only (no CUDA context, ~0.1s) so it is safe
+# to run with the brain resident and from `status`.
+PACK_INFO_OUT=""
+PACK_INFO_RC=0
+pack_loadable() {
+  local out rc
+  out=$(timeout "$PACK_INFO_TIMEOUT" "$EXE" --pack "$PACK" --pack-info 2>&1) && rc=0 || rc=$?
+  PACK_INFO_OUT=$out
+  PACK_INFO_RC=$rc
+  return $rc
+}
+
+# The engine's last line is its own verdict ("N of M files missing or short:
+# this pack cannot load (...)"); show that rather than a bare exit code.
+pack_info_verdict() { printf '%s\n' "$PACK_INFO_OUT" | grep -v '^[[:space:]]*$' | tail -1 | sed 's/^[[:space:]]*//'; }
 
 server_pid() { [ -f "$PIDFILE" ] && cat "$PIDFILE" || true; }
 
@@ -77,6 +108,10 @@ cmd_status() {
   else ok "brain (:${BRAIN_PORT}) is down — the card is free"; fi
   say "  card: $(card_used_mib) MiB used of 24576; host RAM available: $(mem_available_gib) GiB"
   if [ -f "$PACK/ds4.txt" ]; then ok "pack: $PACK"; else bad "pack missing: $PACK"; fi
+  # Metadata present says nothing about the weights; ask the engine.
+  if [ -x "$EXE" ] && pack_loadable; then ok "pack loads (the engine has every file it needs)"
+  elif [ -x "$EXE" ]; then bad "pack cannot load: $(pack_info_verdict)"
+  else bad "cannot ask the engine about the pack: $EXE missing"; fi
   say "  log: $LOG"
 }
 
@@ -89,6 +124,15 @@ cmd_preflight() {
   for f in ds4.txt tensors.txt tokenizer/vocab.json expert-profile.bin; do
     if [ -f "$PACK/$f" ]; then ok "pack file: $f"; else bad "pack file missing: $PACK/$f"; rc=1; fi
   done
+  # The loop above cannot see a deleted weight set (the pack is an index into the
+  # shards), so ask the engine whether the pack loads at all.
+  if [ ! -x "$EXE" ]; then
+    bad "cannot check the pack: engine missing or not executable"; rc=1
+  elif pack_loadable; then
+    ok "pack loads: every file the engine needs is present"
+  else
+    bad "pack cannot load (engine exit $PACK_INFO_RC) — $(pack_info_verdict)"; rc=1
+  fi
   if health "$PORT" 2; then bad "something already answers on :$PORT"; rc=1; else ok "port $PORT is free"; fi
   if brain_up; then bad "the brain (:${BRAIN_PORT}) is up and holds the card — open a swap window first"; rc=1
   else ok "the brain is down"; fi
@@ -97,8 +141,15 @@ cmd_preflight() {
     bad "card has ${used} MiB used, need under ${CARD_FREE_MIB}"; rc=1
   else ok "card is free (${used:-?} MiB used)"; fi
   local ram; ram=$(mem_available_gib)
-  if [ "$ram" -lt "$RAM_FREE_GIB" ]; then bad "host RAM available ${ram} GiB, need ${RAM_FREE_GIB}"; rc=1
-  else ok "host RAM available ${ram} GiB"; fi
+  # The old gate (RAM_FREE_GIB=20) passed with 67 GiB free while the engine wants
+  # 112 GB of experts cached — a green that meant nothing.  Report the design
+  # number; only the floor fails, because below it the engine has no expert cache
+  # and between the two it decodes off the NVMe instead.
+  if [ "$ram" -lt "$RAM_FLOOR_GIB" ]; then
+    bad "host RAM available ${ram} GiB, need at least ${RAM_FLOOR_GIB} for any expert cache"; rc=1
+  elif [ "$ram" -lt "$RAM_CACHE_GIB" ]; then
+    warn "host RAM available ${ram} GiB, the design caches ${RAM_CACHE_GIB} GiB of experts — it will run but decode the rest off the NVMe"
+  else ok "host RAM available ${ram} GiB (design wants ${RAM_CACHE_GIB})"; fi
   if [ -d "$XOLOTL/serve" ] && [ -x "$PY" ]; then ok "server: $XOLOTL/serve, python $PY"
   else bad "serve/server.py or .venv/bin/python missing under $XOLOTL"; rc=1; fi
   [ $rc -eq 0 ] && say "ready to start" || say "NOT ready (exit $rc)"

@@ -34,12 +34,32 @@ it puts ~2,338 of the 15,360 routed experts (≈20 GB) on the card, caches the
 other 112 GB in host RAM and reads the 111 GB Engram n-gram table straight off
 the SSD. `setup.sh --check` on this box says the 2.00 bpw set fits.
 
-**Status: installed and packed, not serving.** The 257 GB set landed on
-2026-12-21 (SHA-256 checked by setup), the pack is built and
-`strata-dsv41 --pack-info` reports every file present. `status: disabled`
-until the first live run in a swap window — which needs the whole card, and
-the brain holds 23.6 GB of its 24 — turns it on, and the vram/ram numbers in
-`config/models.yaml` are measured then, not before.
+**Status: NOT installed — the weight set is gone. Scripted, indexed, never
+run.** The 257 GB set did land on 2026-12-21 and setup SHA-256-checked it, but
+the 138 GB of IQ2_XXS shards under `models/deepseek-v4.1-flash-IST-DAS-2.00bpw/`
+were deleted afterwards (the directory's mtime is 2026-12-22 00:21; no cleanup
+service or journal entry accounts for it). What is left on `/mnt/data2t` is
+113 GB — the shared Engram, drafter and vision tower — and an 8.6 MB pack.
+
+**A pack is an index, not a copy of the weights.** `tensors.txt` names the
+source GGUF shards and the engine reads the tensors from them at start-up, so
+the pack's own metadata (`ds4.txt`, `tensors.txt`, `expert-profile.bin`,
+`tokenizer/`) survives the deletion of the shards and looks complete. The
+engine's own verdict on the live box, with the brain resident:
+
+    strata-dsv41 --pack <pack> --pack-info
+    7 of 7 files missing or short: this pack cannot load (build it again, or
+    point model_dir at the weights)                       # exit 2
+
+`scripts/dsv41-planner preflight` and `status` now run that check instead of
+only listing the metadata files, so this state reports `[FAIL] pack cannot
+load` rather than a green. Before 2026-12-22 the pack check was metadata-only
+and passed on exactly this broken state.
+
+Getting it running again needs the 138 GB of shards re-downloaded and the pack
+rebuilt — a system decision, proposed to Nathan, not done from an improve run.
+`status: disabled` stays until then; the vram/ram numbers in
+`config/models.yaml` are measured on the first live run, not before.
 
 It is a host process started on demand, so `kind: cli` — no container and no
 systemd unit on purpose: a unit would let something start a 20 GB-VRAM engine
@@ -106,6 +126,13 @@ even with `--no-start`; see Failure modes). It resumes and SHA-256-checks.
 
 ## Verify live
 
+**Before anything else, check the install is still intact** — the pack is an
+index into the shard GGUFs, so the weights can vanish while every pack file is
+still there, and nothing else on this service notices:
+
+    scripts/dsv41-planner preflight        # "[FAIL] pack cannot load" = the shards are gone
+    du -sh /mnt/data2t/v41-xolotl          # ~257 GB installed, 113 GB = shards deleted
+
 From the host, with the engine up (this is the check that turns `status`
 active):
 
@@ -136,6 +163,16 @@ loopback and has no API key, so the dashboard container cannot reach it.
   garbage.** The IST-DAS recipe is `pack_gguf.py --engram --engram-meta
   --dspark-gguf` and nothing else; `--pack-info` plus the Paris test is the
   check.
+- **The shard GGUFs can be deleted and the pack still looks whole.** The pack
+  is an index (`tensors.txt` names the source shards); its 8.6 MB of metadata
+  survives, so a file-listing check passes on a pack that cannot load. This
+  happened on 2026-12-22 (138 GB gone, cause unattributed). `preflight` and
+  `status` now run `strata-dsv41 --pack-info` for this; do not add a check that
+  only lists pack files.
+- **Host RAM is the tighter budget, not VRAM.** The engine wants ~112 GB for the
+  CPU side's experts on a 122.7 GiB machine; a swap window that only stops the
+  brain leaves 55–67 GiB, and the rest is decoded off the NVMe. `preflight`
+  warns below 112 GiB and fails below the 40 GiB floor.
 - **Loading takes minutes** (`engine_ready_s: 3600`): the first experts are
   read from the SSD. A `start` that looks stuck is usually still loading.
 - Reference speed on an RTX 4090 + 128 GB RAM (one user report, not measured
