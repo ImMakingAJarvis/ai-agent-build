@@ -44,15 +44,24 @@ Where every change lands as a PR. The agent authenticates as a GitHub App
 ## Deploy
 
 Not deployed from this repo. Reel and its CI live in `ImMakingAJarvis/Reel`.
-CI, all on `pull_request` into main:
+Two CI gates, both on `pull_request` into main:
 
-- `.github/workflows/go-ci.yml` — the root Go module: build, vet, test
-  (including the specs gate); no path filter (PR #820, 2026-12-21).
+- `.github/workflows/go-ci.yml` — the root module (`internal/`, `cmd/`,
+  `specs/`): `go build ./...`, `go vet ./...`, `go test ./...`, including the
+  specs tests. No path filter: those tests read docker-compose.yml,
+  `config/facts.yaml` and `systemd/` units even on a docs-only PR, and a
+  skipped gate is worse than a slow one (#820, 2026-12-22). The suite is
+  hermetic on a bare runner — the one live-box probe, `cmd/jarvis-jobs`' lane
+  tests against resourced at 172.17.0.1:9104, was pinned to a dead port in
+  b6225187.
 - `.github/workflows/python-ci.yml` — every tracked `.py`: a
   `py_compile` syntax gate, then `scripts/ci_pytests.py`, which runs
   the test files and classifies each outcome pass / skip (died on a
   third-party `ModuleNotFoundError` the bare runner lacks) / FAIL; only
   FAIL is red (2026-12-22).
+
+A third workflow, `assign-pr-to-owner.yml`, is not a gate — it requests the
+owner's review on every ready PR.
 
 ## Verify live
 
