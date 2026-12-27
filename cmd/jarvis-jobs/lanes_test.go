@@ -163,6 +163,109 @@ func TestLocalLaneYieldsToBrainHold(t *testing.T) {
 	}
 }
 
+// The lane→pool table is the whole of a lane's reach: the unset lane
+// takes every pool, the local lane the two that run on this machine, the
+// cloud lane only the API drivers (card jobs-lanes-and-next-wait).
+func TestLanesPoolTable(t *testing.T) {
+	cases := []struct {
+		lane string
+		want []string
+	}{
+		{"", []string{PoolBrain, PoolIGPU, PoolCloud}},
+		{laneLocal, []string{PoolBrain, PoolIGPU}},
+		{laneCloud, []string{PoolCloud}},
+	}
+	for _, c := range cases {
+		got := poolsForLane(c.lane)
+		if len(got) != len(c.want) {
+			t.Fatalf("lane %q: got %v, want %v", c.lane, got, c.want)
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Fatalf("lane %q: got %v, want %v", c.lane, got, c.want)
+			}
+		}
+		// Every pool a lane offers is one the lane serves.
+		for _, p := range got {
+			if !laneServesPool(c.lane, p) {
+				t.Fatalf("lane %q does not serve its own pool %q", c.lane, p)
+			}
+		}
+	}
+	// A lane outside the table offers nothing rather than guessing.
+	if got := poolsForLane("igpu"); got != nil {
+		t.Fatalf("unknown lane: got %v, want no pools", got)
+	}
+}
+
+// A pool that is not in the table is never offered to a lane worker: a
+// test pool such as pgqtest must not be able to wake agent-run and take a
+// job off the real queue.
+func TestLanesTestPoolNeverOffered(t *testing.T) {
+	for _, lane := range []string{"", laneLocal, laneCloud} {
+		for _, pool := range []string{"pgqtest", "cap", "review", ""} {
+			if laneServesPool(lane, pool) {
+				t.Fatalf("lane %q serves pool %q, which is not in the table", lane, pool)
+			}
+		}
+		// And it is not in any lane's pool list either.
+		for _, p := range poolsForLane(lane) {
+			if p == "pgqtest" {
+				t.Fatalf("lane %q offers the test pool", lane)
+			}
+		}
+	}
+	// The real pools are still served by the lanes that own them.
+	if !laneServesPool(laneLocal, PoolIGPU) || laneServesPool(laneCloud, PoolIGPU) {
+		t.Fatal("igpu pool: local must serve it, cloud must not")
+	}
+	if !laneServesPool("", PoolCloud) || !laneServesPool(laneCloud, PoolCloud) {
+		t.Fatal("cloud pool: the default and the cloud lane must serve it")
+	}
+}
+
+// The default affinity is what a lane's worker binds beside "any" and its
+// own node: the box for a lane whose worker IS this box, anything for a
+// lane with no box of its own.
+func TestLanesDefaultAffinity(t *testing.T) {
+	cases := []struct {
+		lane string
+		want string
+	}{
+		{"", "any"},
+		{laneLocal, "box"},
+		{laneCloud, "any"},
+	}
+	for _, c := range cases {
+		got, ok := DefaultAffinityForLane(c.lane)
+		if !ok || got != c.want {
+			t.Fatalf("lane %q: got %q (ok=%v), want %q", c.lane, got, ok, c.want)
+		}
+	}
+	if _, ok := DefaultAffinityForLane("nope"); ok {
+		t.Fatal("unknown lane reported an affinity")
+	}
+}
+
+// A worker listens on the catch-all, its lane's default and its own node,
+// deduplicated — a node that IS the box is not subscribed to twice.
+func TestLanesDoorbellAffinities(t *testing.T) {
+	got := doorbellAffinities(laneLocal, "box")
+	want := []string{"any", "box"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("local on box: got %v, want %v", got, want)
+	}
+	got = doorbellAffinities(laneCloud, "mac-2")
+	want = []string{"any", "mac-2"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("cloud on mac-2: got %v, want %v", got, want)
+	}
+	// An empty node adds nothing.
+	if n := len(doorbellAffinities("", "")); n != 1 {
+		t.Fatalf("no node: got %d affinities, want 1", n)
+	}
+}
+
 // The cloud lane polls its own signal files; agent-run's stay put. A
 // multi-worker cloud lane gives each worker its own directory (card pq-1).
 func TestLaneSignalDir(t *testing.T) {

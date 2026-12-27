@@ -87,44 +87,45 @@ func (c *chatLeaseClient) base() string {
 	return strings.TrimRight(c.url, "/")
 }
 
-// leases is resourced's /state lease list (granted only; the queue is
-// separate and a queued chat lease is adopted by id on the next tick).
-func (c *chatLeaseClient) leases(ctx context.Context) ([]resources.Lease, error) {
+// state is resourced's /state: the granted leases and, separately, the
+// wait queue. The bot's lease can be in either.
+func (c *chatLeaseClient) state(ctx context.Context) (resources.State, error) {
+	var st resources.State
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+"/state", nil)
 	if err != nil {
-		return nil, err
+		return st, err
 	}
 	resp, err := c.http().Do(req)
 	if err != nil {
-		return nil, err
+		return st, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET /state: %s", resp.Status)
+		return st, fmt.Errorf("GET /state: %s", resp.Status)
 	}
-	var st resources.State
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
-		return nil, fmt.Errorf("decode /state: %w", err)
+		return st, fmt.Errorf("decode /state: %w", err)
 	}
-	return st.Leases, nil
+	return st, nil
 }
 
-// acquire POSTs the request and returns the lease id. A queued lease keeps
+// acquire POSTs the request and returns the lease id and whether it was
+// granted or queued. A queued lease keeps
 // its id too (release withdraws queued requests); a denial is an error the
 // keeper logs and retries on the next tick.
-func (c *chatLeaseClient) acquire(ctx context.Context, req resources.Request) (string, error) {
+func (c *chatLeaseClient) acquire(ctx context.Context, req resources.Request) (string, resources.Status, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base()+"/lease", bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	resp, err := c.http().Do(hreq)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	var out struct {
@@ -133,17 +134,17 @@ func (c *chatLeaseClient) acquire(ctx context.Context, req resources.Request) (s
 		Reason string          `json:"reason"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", fmt.Errorf("decode lease answer: %w", err)
+		return "", "", fmt.Errorf("decode lease answer: %w", err)
 	}
-	switch resources.Status(out.Status) {
+	switch status := resources.Status(out.Status); status {
 	case resources.Granted, resources.Queued:
-		return out.Lease.ID, nil
+		return out.Lease.ID, status, nil
 	default:
 		reason := out.Reason
 		if reason == "" {
 			reason = resp.Status
 		}
-		return "", fmt.Errorf("resourced did not grant the chat lease: %s", reason)
+		return "", "", fmt.Errorf("resourced did not grant the chat lease: %s", reason)
 	}
 }
 
@@ -171,10 +172,22 @@ func (c *chatLeaseClient) release(ctx context.Context, leaseID string) error {
 	return nil
 }
 
-// findChatLease is the bot's own lease in a /state list, if any: holder
-// and kind together, so an unrelated lease that happens to share the
-// holder name is not adopted.
-func findChatLease(leases []resources.Lease) (resources.Lease, bool) {
+// findChatLease is the bot's own lease in /state, if any: a granted one
+// first, else its request still waiting in the queue — missing that one
+// would queue another request on every tick.
+func findChatLease(st resources.State) (resources.Lease, resources.Status, bool) {
+	if l, ok := chatLeaseIn(st.Leases); ok {
+		return l, resources.Granted, true
+	}
+	if l, ok := chatLeaseIn(st.Queued); ok {
+		return l, resources.Queued, true
+	}
+	return resources.Lease{}, "", false
+}
+
+// chatLeaseIn matches holder and kind together, so an unrelated lease
+// that happens to share the holder name is not adopted.
+func chatLeaseIn(leases []resources.Lease) (resources.Lease, bool) {
 	for _, l := range leases {
 		if l.Holder == chatLeaseHolder && l.Kind == "chat" {
 			return l, true
@@ -192,8 +205,9 @@ type chatLeaseKeeper struct {
 	done   chan struct{}
 
 	mu         sync.Mutex
-	id         string // lease id held or adopted ("" = none)
-	failLogged bool   // the current failure stretch is already on stderr
+	id         string           // lease id held or adopted ("" = none)
+	status     resources.Status // granted or queued, for the log line on a change
+	failLogged bool             // the current failure stretch is already on stderr
 }
 
 func newChatLeaseKeeper() *chatLeaseKeeper {
@@ -233,32 +247,32 @@ func (k *chatLeaseKeeper) ensure(ctx context.Context) {
 	}
 	ictx, cancel := context.WithTimeout(ctx, chatLeaseOpTimeout)
 	defer cancel()
-	leases, err := k.client.leases(ictx)
+	st, err := k.client.state(ictx)
 	if err != nil {
 		k.fail(fmt.Sprintf("resourced %s: %v", k.client.base(), err))
 		return
 	}
-	if l, ok := findChatLease(leases); ok {
+	if l, status, ok := findChatLease(st); ok {
 		k.mu.Lock()
-		changed := k.id != l.ID
-		k.id = l.ID
+		changed := k.id != l.ID || k.status != status
+		k.id, k.status = l.ID, status
 		k.failLogged = false
 		k.mu.Unlock()
 		if changed {
-			log.Printf("jarvis-chat: resourced lease %s held (holder %s, kind chat)", l.ID, chatLeaseHolder)
+			log.Printf("jarvis-chat: resourced lease %s %s (holder %s, kind chat)", l.ID, status, chatLeaseHolder)
 		}
 		return
 	}
-	id, err := k.client.acquire(ictx, chatLeaseRequest())
+	id, status, err := k.client.acquire(ictx, chatLeaseRequest())
 	if err != nil {
 		k.fail(err.Error())
 		return
 	}
 	k.mu.Lock()
-	k.id = id
+	k.id, k.status = id, status
 	k.failLogged = false
 	k.mu.Unlock()
-	log.Printf("jarvis-chat: resourced lease %s acquired (holder %s, kind chat)", id, chatLeaseHolder)
+	log.Printf("jarvis-chat: resourced lease %s %s (holder %s, kind chat)", id, status, chatLeaseHolder)
 }
 
 // fail logs a failure once per stretch: the loop ticks every minute, and a

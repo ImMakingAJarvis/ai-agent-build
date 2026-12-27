@@ -50,6 +50,7 @@ stop_server() {
 trap stop_server EXIT
 
 start_server() { # start_server <ctx>
+  live_step "Loading the model (context $1)"
   "$BIN/llama-server" -m "$GGUF" --host 127.0.0.1 --port "$HOST_PORT" \
     -dev "$DEVICE" -ngl 99 --ctx-size "$1" --parallel 1 --jinja \
     -fit off -fa on -ctk q8_0 -ctv q8_0 \

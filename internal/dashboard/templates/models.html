@@ -1,0 +1,204 @@
+{{- /* The Models section of /benchmarks (modelfetch.go): search Hugging Face,
+     pick a quant, download it to homeai, and see where models live. Reuses
+     the br-* classes of benchrun.html and the host page's variables. */ -}}
+{{define "models-section"}}
+<style>
+#md-form { display: flex; gap: 10px; }
+#md-q { flex: 1; min-width: 0; background: var(--bg); color: var(--text-primary); border: 1px solid var(--baseline); border-radius: 6px; padding: 10px 12px; font-size: 1rem; }
+#md-q:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+#md-form .btn { margin-top: 0; }
+.md-hit { border: 1px solid var(--gridline); border-radius: 8px; }
+.md-hit > button { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; width: 100%; background: none; border: 0; color: inherit; font: inherit; text-align: left; padding: 11px 12px; cursor: pointer; }
+.md-hit > button:hover, .md-hit.open { background: rgba(139,92,246,.1); border-radius: 8px; }
+.md-hit > button:focus-visible { outline: 2px solid var(--series-1); }
+.md-quants { padding: 0 12px 10px; }
+.md-quant { display: grid; grid-template-columns: minmax(110px, 1.2fr) 80px 2fr 104px; gap: 4px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--gridline); font-size: .84rem; }
+.md-quant .btn { width: 100%; margin-top: 0; padding-left: 6px; padding-right: 6px; }
+.md-quant > :last-child { text-align: center; }
+.md-size { font-size: .84rem; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.md-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .76rem; color: var(--text-secondary); overflow-wrap: anywhere; user-select: all; }
+@media (max-width: 720px) {
+  .md-quant { grid-template-columns: 1fr 104px; }
+  .md-quant .md-size { text-align: right; }
+  .md-quant .md-fit { grid-column: 1; grid-row: 2; }
+  .md-quant .btn { grid-column: 2; grid-row: 2; min-height: 40px; }
+}
+</style>
+<section class="section" id="models">
+<h2 class="section-title">Models</h2>
+<div id="md-down" role="alert"></div>
+<div id="md-msg" role="status"></div>
+<div class="bench-box">
+<h3 class="h3">Add a model from Hugging Face</h3>
+<form id="md-form"><input id="md-q" type="search" autocomplete="off" aria-label="Model name or Hugging Face link" placeholder="Model name, or paste a Hugging Face link"><button class="btn" type="submit">Search</button></form>
+<p class="footnote" id="md-room"></p>
+<div id="md-hits" class="br-list" aria-live="polite"></div>
+</div>
+<h3 class="h3">Downloads</h3>
+<div id="md-downloads" class="br-list"></div>
+<h3 class="h3">On homeai</h3>
+<div id="md-models" class="br-list"></div>
+</section>
+<script>
+(function () {
+  var lib = null, lost = false, denied = false, hits = null, note = '', open = '', repos = {}, sent = {}, showAll = false, seq = 0;
+  var SHOW = 10;
+  var ACTIVE = {queued: 1, downloading: 1, checking: 1};
+  var FIT = {gpu: ['good', 'fits the 4090'], ram: ['warn', 'needs system RAM too, slower'], disk: ['crit', 'too big for memory']};
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+    });
+  }
+  var drawn = {};
+  function draw(id, html) { if (drawn[id] !== html) { drawn[id] = html; $(id).innerHTML = html; } }
+  function gb(n) { return n >= 1e10 ? Math.round(n / 1e9) + ' GB' : n >= 1e8 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 1e6)) + ' MB'; }
+  function count(n) { return n.toLocaleString([], {notation: 'compact', maximumFractionDigits: 1}); }
+  function chip(tone, text) { return '<span class="chip ' + tone + '">' + esc(text) + '</span>'; }
+  function msg(tone, title, text) {
+    draw('md-msg', title ? '<div class="br-alert ' + tone + '"><strong>' + esc(title) + '</strong>' + esc(text || '') + '</div>' : '');
+  }
+  function api(url, body) {
+    return fetch(url, body && {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (r.status === 403) denied = true;
+        if (!r.ok) throw new Error(j.error || 'the dashboard answered ' + r.status);
+        return j;
+      });
+    });
+  }
+  function up() { return lib && lib.alive && !lost; }
+  function key(repo, files) { return repo + ' ' + files[0]; }
+
+  // Where a quant stands: on disk, on its way, or not here.
+  function standing(repo, q) {
+    var path = lib && lib.store + '/' + repo + '/' + q.files[0];
+    if (lib && lib.models.some(function (m) { return m.path === path && m.files === q.files.length; })) return 'here';
+    var d = lib && lib.downloads.find(function (x) { return x.repo === repo && x.names[0] === q.files[0]; });
+    if (d && ACTIVE[d.state]) return 'coming';
+    return sent[key(repo, q.files)] ? 'coming' : '';
+  }
+  function quants(repo) {
+    var r = repos[repo];
+    if (!r) return '<p class="empty">Loading files\u2026</p>';
+    if (r.error) return '<p class="br-err">' + esc(r.error) + '</p>';
+    var html = r.gated ? '<p class="br-err note">This model is gated: accept its licence on Hugging Face and set HF_TOKEN for the download service first.</p>' : '';
+    if (!r.quants.length) return html + '<p class="empty">No GGUF files in this repository. Search for the model name to find a GGUF version.</p>';
+    return html + r.quants.map(function (q, i) {
+      var st = standing(repo, q), full = lib && q.size > lib.free_bytes - lib.keep_free_bytes;
+      return '<div class="md-quant"><span class="br-name">' + esc(q.label) + '</span><span class="md-size">' + gb(q.size) + '</span><span class="md-fit">'
+        + (q.vision ? chip('off', 'vision add-on') : chip(FIT[q.fit][0], FIT[q.fit][1])) + (q.files.length > 1 ? ' <span class="br-id">' + q.files.length + ' parts</span>' : '') + '</span>'
+        + (st === 'here' ? '<span class="br-id">downloaded</span>' : '<button type="button" class="btn" data-get="' + i + '" aria-label="Download ' + esc(q.label) + '"' + (st || full || !up() ? ' disabled' : '') + '>'
+          + (st ? 'On its way' : full ? 'No room' : 'Download') + '</button>') + '</div>';
+    }).join('');
+  }
+  function drawHits() {
+    if (!hits) { draw('md-hits', note); return; }
+    draw('md-hits', hits.map(function (h) {
+      var is = open === h.repo;
+      return '<div class="md-hit' + (is ? ' open' : '') + '" data-repo="' + esc(h.repo) + '"><button type="button" aria-expanded="' + is + '"><span class="br-name">' + esc(h.repo) + '</span>'
+        + '<span class="br-id">' + (h.downloads ? count(h.downloads) + ' downloads' : '') + (h.updated ? ' &middot; updated ' + esc(new Date(h.updated).toLocaleDateString()) : '') + '</span></button>'
+        + (is ? '<div class="md-quants">' + quants(h.repo) + '</div>' : '') + '</div>';
+    }).join('') || '<p class="empty">No GGUF models found for that.</p>');
+  }
+  function show(repo) {
+    open = repo;
+    if (!repos[repo] || repos[repo].error) {
+      delete repos[repo];
+      api('/api/models/files?repo=' + encodeURIComponent(repo)).then(function (j) { repos[repo] = j; }, function (e) { repos[repo] = {error: e.message}; }).then(drawHits);
+    }
+    drawHits();
+  }
+
+  // Speed from the last two polls of the running download.
+  var last = {};
+  function speed(d) {
+    var p = last[d.id];
+    if (!p || p.now !== lib.now) last[d.id] = {now: lib.now, bytes: d.done_bytes, rate: p && lib.now > p.now ? (d.done_bytes - p.bytes) / (lib.now - p.now) : 0};
+    return Math.max(0, last[d.id].rate);
+  }
+  function left(s) { return s < 90 ? Math.max(1, Math.round(s)) + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h'; }
+  var TONE = {queued: 'warn', downloading: 'run', checking: 'run', done: 'good', failed: 'crit', cancelled: 'off'};
+  function drawLibrary() {
+    draw('md-down', denied ? '<div class="br-alert warn"><strong>Only the owner can manage models.</strong></div>'
+      : lost ? '<div class="br-alert"><strong>The dashboard is not answering.</strong>Retrying.</div>'
+      : lib && !lib.alive ? '<div class="br-alert"><strong>The download service is down, so nothing can be downloaded.</strong>'
+        + (lib.present ? 'Searching still works. Check <code>systemctl status jarvis-modelfetch</code> on homeai.' : 'It has never reported. If it is not installed yet, run <code>scripts/install_modelfetch.sh</code> on homeai.') + '</div>' : '');
+    if (!lib) return;
+    $('md-room').textContent = lib.present ? gb(lib.free_bytes) + ' free on the model drive; ' + gb(lib.keep_free_bytes) + ' always stays free. Files go to ' + lib.store + '.' : '';
+    draw('md-downloads', lib.downloads.map(function (d) {
+      var act = ACTIVE[d.state], pct = d.total_bytes ? d.done_bytes / d.total_bytes * 100 : 0, rate = d.state === 'downloading' ? speed(d) : 0;
+      var meta = d.state === 'queued' ? 'Waiting for its turn'
+        : d.state === 'checking' ? 'Checking what is already here'
+        : d.state === 'downloading' ? (d.total_bytes ? gb(d.done_bytes) + ' of ' + gb(d.total_bytes) + ' (' + Math.floor(pct) + '%)' + (rate ? ' &middot; ' + gb(rate) + '/s &middot; about ' + left((d.total_bytes - d.done_bytes) / rate) + ' left' : '') : 'Starting')
+        : d.state === 'done' ? gb(d.total_bytes) + ' &middot; checksum verified' : '';
+      return '<div class="br-run' + (d.state === 'downloading' ? ' live' : '') + '"><div class="br-run-head">' + chip(TONE[d.state] || 'off', d.state)
+        + '<span class="br-name">' + esc(d.names[0].split('/').pop()) + '</span>'
+        + (act ? '<button type="button" class="btn btn-sm" data-stop="' + d.id + '"' + (up() ? '' : ' disabled') + ' aria-label="Cancel download ' + d.id + '">Cancel</button>' : '')
+        + (d.state === 'failed' ? '<button type="button" class="btn btn-sm" data-retry="' + d.id + '"' + (up() ? '' : ' disabled') + ' aria-label="Retry download ' + d.id + '">Try again</button>' : '') + '</div>'
+        + '<div class="br-meta">' + esc(d.repo) + (d.names.length > 1 ? ' &middot; ' + d.names.length + ' parts' : '') + (meta ? ' &middot; ' + meta : '') + '</div>'
+        + (d.state === 'downloading' || d.state === 'checking' ? '<div class="br-bar"><div style="width:' + pct.toFixed(1) + '%"></div></div>' : '')
+        + (d.error ? '<div class="br-err">' + esc(d.error) + '</div>' : '') + '</div>';
+    }).join('') || '<p class="empty">No downloads yet.</p>');
+    var list = lib.models.slice(0, showAll ? lib.models.length : SHOW);
+    draw('md-models', list.map(function (m) {
+      return '<div class="br-run"><div class="br-run-head"><span class="br-name">' + esc(m.name) + '</span>' + (m.quant ? chip('off', m.quant) : '')
+        + '<span class="md-size br-right">' + gb(m.size) + (m.files > 1 ? ' in ' + m.files + ' parts' : '') + '</span></div><div class="md-path">' + esc(m.path) + '</div>'
+        + (m.repo ? '<div class="br-meta">from ' + esc(m.repo) + '</div>' : '') + '</div>';
+    }).join('') + (list.length < lib.models.length ? '<div><button type="button" class="btn btn-sm" id="md-all">Show all ' + lib.models.length + '</button></div>' : '')
+      || '<p class="empty">No model files found.</p>');
+  }
+  function get(repo, files) {
+    sent[key(repo, files)] = true;
+    msg(); drawHits();
+    api('/api/models/download', {repo: repo, files: files}).then(function () {
+      setTimeout(function () { delete sent[key(repo, files)]; drawHits(); }, 10000); // the service has it by then
+    }, function (e) { delete sent[key(repo, files)]; msg('', 'The download was not started', e.message); }).then(poll);
+  }
+  $('md-form').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var q = $('md-q').value.trim(), n = ++seq;
+    if (!q) return;
+    hits = null; open = ''; note = '<p class="empty">Searching Hugging Face\u2026</p>'; drawHits();
+    api('/api/models/search?q=' + encodeURIComponent(q)).then(function (j) {
+      if (n !== seq) return; // a newer search is on its way
+      hits = j.results;
+      if (j.exact) show(hits[0].repo); else drawHits();
+    }, function (e) { if (n === seq) { note = '<p class="br-err">' + esc(e.message) + '</p>'; drawHits(); } });
+  });
+  $('md-hits').addEventListener('click', function (ev) {
+    var btn = ev.target.closest('button'), hit = ev.target.closest('.md-hit');
+    if (!btn || !hit) return;
+    var repo = hit.getAttribute('data-repo'), i = btn.getAttribute('data-get');
+    if (i !== null) get(repo, repos[repo].quants[i].files);
+    else if (open === repo) { open = ''; drawHits(); } else show(repo);
+  });
+  $('md-downloads').addEventListener('click', function (ev) {
+    var btn = ev.target.closest('button');
+    if (!btn) return;
+    var stop = btn.getAttribute('data-stop'), again = btn.getAttribute('data-retry');
+    btn.disabled = true;
+    msg();
+    var hit = lib.downloads.find(function (x) { return x.id === Number(stop); });
+    if (hit) delete sent[key(hit.repo, hit.names)];
+    if (stop) api('/api/models/cancel', {id: Number(stop)}).catch(function (e) { delete drawn['md-downloads']; msg('', 'Not cancelled', e.message); }).then(poll);
+    if (again) { var d = lib.downloads.find(function (x) { return x.id === Number(again); }); get(d.repo, d.names); }
+  });
+  $('md-models').addEventListener('click', function (ev) { if (ev.target.id === 'md-all') { showAll = true; drawLibrary(); } });
+  function poll() {
+    return api('/api/models/library').then(function (j) { lib = j; lost = false; }, function () { lost = !denied; }).then(function () { drawLibrary(); drawHits(); schedule(); });
+  }
+  // Every poll sets the next one, so a poll after an action also picks up
+  // the faster pace that action calls for.
+  var timer = 0;
+  function schedule() {
+    clearTimeout(timer);
+    if (denied) return;
+    var busy = Object.keys(sent).length || lib && (lib.pending || lib.downloads.some(function (d) { return ACTIVE[d.state]; }));
+    timer = setTimeout(function () { if (document.hidden) schedule(); else poll(); }, busy ? 2000 : 15000);
+  }
+  poll();
+})();
+</script>
+{{end}}

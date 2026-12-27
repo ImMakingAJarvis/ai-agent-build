@@ -189,7 +189,7 @@ func (s *Store) rowFor(j Job) (jobdb.JobRow, error) {
 	return jobdb.JobRow{
 		ID: j.ID, Spec: specB, State: stateB,
 		Pool: "default", Grp: j.Epic,
-		Affinity: affinityFromJob(j),
+		Affinity: AffinityForJob(j),
 	}, nil
 }
 
