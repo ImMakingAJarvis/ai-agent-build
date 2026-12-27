@@ -284,18 +284,20 @@ on (the Qwen4 brain, BOX-13), a full vision smoke: POST a small PNG to
   against this spec (engine name, container, port, context) and fails on
   retired prose; `go test ./scripts/` runs it, `--installed DIR` reports
   on the briefs a machine has actually installed.
-- **Attributing a brain stop, and the journal's naive stamps**: every
+- **Attributing a brain stop, and the journal's timestamps**: every
   legitimate stop is the swap window (`resourced` → `jarvis-swap out/in`),
   and both journals record it — `~/.local/state/jarvis/resourced.log`
   (`window: opening` / `window: closing`, RFC3339 *with* offset) and
-  `~/.local/state/jarvis/swap.log`. `swap.log` stamps with a bare
-  `date '+%F %T'` — **host-local, no offset** — so grepping it for a UTC
-  range finds nothing and a fully-journalled window reads as "a brain
-  restart that bypassed the window controller" (this is how the
-  2026-12-21T18:32:28Z→18:35:00Z restart looked: it was an ordinary
-  `image.generate` window, `10:32:27`/`10:34:57` local). Correlate with
-  an 8 h offset, or trust `resourced.log`, before concluding a bypass.
-  A stop with **no** entry in either journal is a real bypass — check
-  `docker events` and the round transcripts. Fixing the writer to carry
-  an offset is proposal imp-20261212-7aa5cb; until then the machine
-  panel labels the stamp "host-local time, not UTC".
+  `~/.local/state/jarvis/swap.log`. `swap.log` now stamps with
+  `date '+%Y-%m-%dT%H:%M:%S%z'` — host-local wall time **with a numeric
+  offset**. Lines written before the offset fix are bare host-local stamps;
+  grepping those for a UTC range finds nothing and a fully-journalled window
+  reads as "a brain restart that bypassed the window controller" (this is
+  how the 2026-12-21T18:32:28Z→18:35:00Z restart looked: it was an ordinary
+  `image.generate` window, `10:32:27`/`10:34:57` local). Correlate legacy
+  lines with an 8 h offset, or trust `resourced.log`, before concluding a
+  bypass. A stop with **no** entry in either journal is a real bypass — check
+  `docker events` and the round transcripts. The writer-side fix is
+  imp-20261212-7aa5cb; the dashboard accepts both formats, renders zoned
+  instants viewer-locally, and labels legacy naive stamps "host-local time,
+  not UTC".

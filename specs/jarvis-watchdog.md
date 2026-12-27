@@ -105,6 +105,13 @@ then this table is the coverage boundary.
 
 ## Failure modes
 
+- The queue check (`check_queue_flow`) covers what no health probe sees: all
+  services up, nothing moving. Limits: jobs ready with no round running
+  `WD_QUEUE_STALL_S` (600), a needed swap that never opens `WD_SWAP_PENDING_S`
+  (600), a swap that never finishes `WD_SWAP_BUSY_S` (1200, above the brain's
+  900 s load limit). Past a limit it runs `jarvis-jobs fixnow`, once per cause
+  per hour; at twice the limit with no round running it restarts agent-run
+  (hourly cap). Off while full auto is off or agent-run is stopped.
 - A swap window is a legitimate brain-down — the window opens a
   maintenance window first; without it the watchdog fights the window.
 - The maintain deadline is an absolute failsafe: if it expires while a

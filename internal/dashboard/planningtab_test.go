@@ -184,7 +184,7 @@ func TestPlanningPage(t *testing.T) {
 func TestPlanningFinishedPlansPage(t *testing.T) {
 	s := newTestServer(t)
 	planData(t, planIdleState)
-	owner := users.User{ID: "nathan", Role: "owner"}
+	owner := users.DefaultUser()
 	rec := planDo(t, s, http.MethodGet, "/planning", "", "", &owner)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("page: %d %s", rec.Code, rec.Body)

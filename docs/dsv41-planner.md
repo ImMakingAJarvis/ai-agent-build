@@ -31,7 +31,7 @@ set at 40.2 tok/s decode (141 tok/s at a 1.2K prompt, 615 at 4.6K) with
 | Pack | `/mnt/data2t/v41-xolotl/Xolotl-data/packs/deepseek-v4.1-flash-ist-das-2.00bpw/` |
 | Server config | `xolotl-src/strata-deepseek-v4.1-flash-ist-das-2.00bpw.json` |
 | Logs / pid | `~/.local/share/jarvis/dsv41/` |
-| Control | `scripts/dsv41-planner` (`status`, `preflight`, `start`, `stop`, `smoke`) |
+| Control | `scripts/dsv41-planner` (`status`, `preflight`, `packinfo`, `start`, `stop`, `smoke`) |
 
 Port **11437**, loopback only. Not 8080 (the dashboard); 11434/11435/11436 are
 the brain, the iGPU helper and FreeToken. The engine has no API key, so it is
@@ -59,17 +59,32 @@ The download is resumable and SHA-256 checked; setup then builds the pack
 (`pack_gguf.py --engram --engram-meta --dspark-gguf`, no `--skip-tensors`, no
 `--dense-override` — those pack without an error and give garbage), copies
 `data/dsv41/profile-2.00.bin` in as `expert-profile.bin`, and runs
-`strata-dsv41 --pack-info`.
+`strata-dsv41 --pack <pack> --pack-info` (the pack path is an argument — bare
+`--pack-info` prints the usage line and exits 0, so it passes while checking
+nothing; `scripts/dsv41-planner packinfo` is the same call, and it decides).
 
 **It landed 2026-12-21 16:14** (log `setup-iq2xxs-20261221b.log`): 4 IQ2_XXS
 shards (138 GB) + the Engram (111 GB) + the DSpark drafter (8 GB) + the vision
 tower `mmproj-BF16.gguf` (0.97 GB), every file SHA-256 verified; the pack holds
 48,786 tensors, Engram 2 layers × 24 hash columns, the drafter and the picture
-tower, and `--pack-info` reported every file present. The config setup wrote
+tower, and `packinfo` reported every file present. The config setup wrote
 has port **11437**, `--max-context 8192`, `--dspark auto --dspark-conf 0.65`,
 `--vision on`, `engine_ready_s: 3600`. `scripts/dsv41-planner preflight` passes
 everything except the two card checks — the brain is up and holds 23.6 GB of
 the 24 — which is exactly what the swap window is for.
+
+**The pack was re-verified 2026-12-21** with `scripts/dsv41-planner packinfo`,
+which needs no card and so runs in any round, brain included:
+
+    no GPU kernel: none (every tensor is a device type)
+    files: 7, all present and long enough
+
+plus 40 layers × 384 experts (6 picks a token), 132.1 GB of experts at 1.94
+bpw, the 110.81 GB Engram and the 7.97 GB MTP head accounted for, and
+`tensors.txt` holding 48,786 tensors over 7 `file` lines (48,793 lines). The
+four IQ2_XXS shards each carry the `.done` marker setup writes after its
+SHA-256 check. What is **not** verified is the part that needs the card: no
+completion has ever been served by this engine on this box.
 
 The 16-token Paris test was **skipped** (`STRATA_DSV41_NO_SMOKE=1`): it needs
 the card, so it belongs to the window round, not to the install.
@@ -82,6 +97,7 @@ one on the **igpu** driver (2026-12-21, answering q-23e6e554): the iGPU helper
 runs on the Ryzen's integrated GPU and is untouched by the 4090, and an igpu
 round is allowed to open and close the window by hand. The whole window:
 
+    scripts/dsv41-planner packinfo         # before the window: the pack is good
     jarvis-swap handoff                    # "In flight" + "First thing on return"
     jarvis-swap out                        # the brain stops (~2 min bracket)
     scripts/dsv41-planner preflight        # pack, config, port 11437 free, card free, RAM free

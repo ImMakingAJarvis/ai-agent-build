@@ -49,7 +49,9 @@ shows local/igpu/sonnet/opus, tagging sonnet+opus as the cloud lane),
 Talk box and Stop, machine panel (loaded models **and the voice-call
 card**, host RAM/load/disk, swap
 window, VRAM, leases incl. the resourced FIFO queue — waiters marked with
-their wait age, waiting jobs; instants rendered viewer-localised from `data-at`), the
+their wait age, waiting jobs; instants rendered viewer-localised from `data-at`;
+the `last change` stamp is localised from `data-at` when the swap log carries
+an offset, while legacy naive stamps remain labelled host-local), the
 kanban board + comments, plan upload, dead
 letters, secrets (write-only), **MCP tokens** (`/mcp-tokens`,
 dash-mcp-token-button: mint/list/revoke the bearer tokens `POST /mcp`
@@ -819,7 +821,10 @@ the audit log, and the audit log has no form. It fetches the endpoint on
 load, builds the table with `textContent` (an argument is a caller-supplied
 string and an error is whatever `jobops` returned — never markup), shows
 instants with `toLocaleString()` in the viewer's timezone, and prints the
-log path under the count. Refusals are shown in the list rather than
+log path under the count. The six columns do not fit a phone, so the table
+sits in a horizontally scrollable wrapper with a 620px minimum width
+(`.audit-wrap`): on a narrow screen the card scrolls the table instead of
+squeezing the Job and Result columns off it. Caller and Role never wrap. Refusals are shown in the list rather than
 filtered out: a caller that was told no is more worth reading than one that
 was helped.
 

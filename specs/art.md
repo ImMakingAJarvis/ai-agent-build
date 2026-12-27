@@ -90,9 +90,10 @@ Only meaningful inside a swap window:
 - Model load needs ~33 GB RAM; with the brain up that risks OOM.
 - A dead pipeline still reports `loaded:true` + `status:"ok"` with a
   non-empty `error` (2026-12-10: "pipeline load failed: CUDA error: out
-  of memory") — `jarvis-swap`'s load check (`art_health_ok`) requires
-  loaded:true AND status:"ok" AND no error, so such a window aborts
-  instead of being reported as successful.
+  of memory") — `jarvis-swap`'s load check (`art_health_ok`) and
+  `internal/art.Client.Health` require loaded:true AND status:"ok" AND
+  no error, so such a window or worker wait aborts instead of being
+  reported as successful.
 - Ideogram is fully GPU-resident: it cannot run while the brain holds
   VRAM (503 after the wait), and a non-commercial licence covers it
   (fine for home use; no serving it to others).

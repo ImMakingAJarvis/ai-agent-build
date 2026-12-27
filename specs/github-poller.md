@@ -169,6 +169,16 @@ restarts the service after a merge that touches either.
   fails, `/healthz` goes 503 after 3, and the unit restarts every 10 s. Check
   the App's repository permissions; `GITHUB_POLLER_TOKEN_FILE` overrides the
   token without a rebuild.
+- **GitHub App mint fails at start-up** — `newSource` proves the App by
+  minting a token before the service listens, so a mint failure (expired
+  cache plus an API error, bad key, missing conf) exits the unit and
+  systemd restarts it every 10 s: a crash loop with no events reaching the
+  broker. PRs opened while the unit is down are recorded as known by the
+  seed without an event — recover such a window with `-migrate -since`.
+  `ghapp.Token` treats a nil `*http.Client` as `http.DefaultClient`;
+  before 2026-12-22 it panicked on the mint path (SIGSEGV in
+  `getInstallationID`, journal 2026-12-21), which was one way to land in
+  this loop.
 - **State file corrupt or from another schema** — the service exits at startup
   with the reason rather than seeding over it. Fix by moving the file aside
   (`state.json.bad`) and restarting: the next poll seeds, and any missed window
