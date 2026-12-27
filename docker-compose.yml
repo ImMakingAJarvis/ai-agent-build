@@ -573,11 +573,11 @@ services:
       - /var/lib/jarvis/engine:/opt/strata-key:ro
 
   # ---------------- PR review queues (Job 12a, docs/pr-review-build-plan.md)
-  # The reviewers run the claude CLI against the Anthropic API — they never
-  # load a local model — so these must stay CPU-only: no nvidia runtime, no
-  # deploy.resources.reservations.devices, no NVIDIA_VISIBLE_DEVICES, no
-  # dependency on engine. TestComposeNoGPU in cmd/review-worker fails the
-  # build if any of these four blocks gains a GPU.
+  # The cloud reviewers run the claude CLI against the Anthropic API; the
+  # local reviewer uses the planner engine instead. All five blocks must stay
+  # CPU-only: no nvidia runtime, no deploy.resources.reservations.devices, no
+  # NVIDIA_VISIBLE_DEVICES, no dependency on engine. TestComposeNoGPU in
+  # cmd/review-worker fails the build if any of these blocks gains a GPU.
   review-sonnet:
     build:
       context: .
@@ -675,6 +675,42 @@ services:
       - /var/lib/jarvis/repos:/var/lib/jarvis/repos
       - /home/agent/.gitconfig:/home/agent/.gitconfig:ro
       - /home/agent/.config/ghapp:/home/agent/.config/ghapp:ro
+      - /var/lib/jarvis/review-worktrees:/worktrees
+  # The local reviewer (review.local) is the DeepSeek reviewer served by the
+  # planner engine, which exists only inside a planning window; CPU-only like
+  # the cloud reviewers because the engine holds the 4090; it loads no
+  # agent.env so this container carries no cloud API key at all; it waits for
+  # the window and never opens one.
+  review-local:
+    build:
+      context: .
+      dockerfile: docker/review/Dockerfile
+      args: { BIN: cmd/review-worker }
+    image: jarvis/review-worker:local
+    container_name: jarvis-review-local
+    restart: always
+    command: ["-queue", "review.local", "-model", "deepseek-v4.1-flash-1214-q2"]
+    # agent.env is deliberately NOT loaded (no ANTHROPIC_API_KEY in this
+    # container); only the broker credentials are loaded.
+    env_file:
+      - /home/agent/.config/jarvis/rabbitmq.env
+    environment:
+      HOME: /home/agent
+      JARVIS_CONF: /home/agent/.config/jarvis
+      REVIEW_REPO: /var/lib/jarvis/repos/ai-agent-build.git
+      REVIEW_WORKTREE_BASE: /worktrees
+      PLANNER_ENGINE_URL: http://planner-engine:11437
+      REVIEW_APP_CONF: /config/ghapp-review
+      REVIEW_REPO_SLUG: ImMakingAJarvis/ai-agent-build
+    volumes:
+      # The planner's planning-hold marker — the window gate.
+      - /home/agent/.local/state/jarvis:/home/agent/.local/state/jarvis
+      # Review records.
+      - /home/agent/.local/share/jarvis:/home/agent/.local/share/jarvis
+      # The review App the worker posts verdicts with.
+      - /home/agent/.config/ghapp-review:/config/ghapp-review:ro
+      # The shared bare mirror the worktree is cut from.
+      - /var/lib/jarvis/repos:/var/lib/jarvis/repos
       - /var/lib/jarvis/review-worktrees:/worktrees
   # The five-minute check: a loop, not a model — it never runs claude, it
   # publishes jobs and writes logs. discord.env carries the token for the
