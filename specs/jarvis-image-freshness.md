@@ -35,6 +35,23 @@ Verdicts:
 - `NO-IMAGE` / `NO-CONTAINER` / `UNKNOWN` — tag absent, service never
   started, or no date to compare.
 
+**Shared images.** A service may run an image another service builds — the
+cpu placement of a capability worker shares its tag with the gpu one
+(`llm-small-worker-cpu` and `image-describe-worker-cpu` run
+`jarvis/llm-small-worker:local` and `jarvis/image-describe-worker:local`,
+built by their `-gpu` siblings; `bench`/`memory-reindex` likewise). Only the
+builder's compose block names the Dockerfile and `BIN`, so such a service
+inherits them and the row carries `built_by`. Reading it on its own found no
+`COPY` at all and returned `RUNTIME-ONLY` — "its code is bind-mounted",
+which is false — hiding real drift behind a verdict that says to look
+elsewhere. Those two cpu containers sat on images older than the tag for
+days with nothing reported.
+
+The rebuild command for an inheriting service builds the **builder** and
+recreates **that** service: `docker compose build <service-with-no-build>`
+is a no-op that exits 0 and rebuilds nothing, so printing it would send the
+reader to a command that cannot fix the row.
+
 ## Interfaces
 
     jarvis-image-freshness [-tree DIR] [-json] [-stale-only] [-all] [-project NAME]

@@ -1,21 +1,19 @@
-# plan-show-finished-plans-1798000329-t7
+# Round notes — improveplan-imp-20261212-297e7f
 
 ## Decisions
+- PR #358 already supplies the live approval page and decide API; this round changes only the stale documentation heading.
+- Phase 2 is marked built 2026-12-12 with the LAN URL; Phase 2b remains scheduled/pending.
 
-- Changed only `specs/dashboard.md`; added the two requested Planning sub-bullets verbatim.
-- Kept this round spec-only: no dashboard code, service restart, or deployment was changed.
-- Checked related PRs first; this exact spec text was absent from `origin/main`.
-
-## Discoveries for a future round
-
-- Related planning work exists in PRs #924, #925, and #926; avoid duplicating it.
-- `jarvis-impact --base origin/main` found only the dashboard spec, with no shared-fact changes or removed literals.
+## Discoveries
+- `origin/main` still had the old heading despite merged PR #358.
+- The live page returned HTTP 200 and exposed Approve/Reject controls.
+- PR #922 is open and MERGEABLE; build, vet, and the full Go test suite passed.
+- The pre-existing handoff was from another chat-catchup round; its “no state” and “bot was down” wording was stale.
 
 ## Gotchas
-
-- The required grep also matches the prefix of the mock-up route; it passed.
-- The first full `go test ./...` hit an `internal/queue` failure; isolated and full reruns passed.
+- Keep `notes/**` out of the feature PR; conversation and standing notes remain working-tree only.
+- No service restart is needed for this documentation-only change.
 
 ## Left
-
-- Open the PR for owner review and merge; no live dashboard verification applies to this spec-only edit.
+- Phase 2b digest line remains scheduled/pending.
+- Owner review and merge of PR #922 remain.

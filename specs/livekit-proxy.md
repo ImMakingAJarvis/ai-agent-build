@@ -9,7 +9,7 @@ compose: [livekit-proxy]
 units: []
 binaries: []
 ports: ["7443 (LAN — HTTPS/WSS, TLS termination for the LiveKit client websocket)"]
-health: tcp://localhost:7443
+health: tcp://livekit-proxy:7443   # compose network name — see Verify live
 docs: [docs/work-board/livekit-voice-plan.md, docs/services.md]
 restart_on: [config/livekit/]
 depends_on:
@@ -77,6 +77,13 @@ deploy tree's project on the post-merge `up -d`).
 
     curl -sk https://localhost:7443    # prints OK
     docker logs jarvis-livekit-proxy   # serving :7443, cert loaded, no errors
+
+The map's probe for this node is `tcp://livekit-proxy:7443`. Every
+`health:` target is dialled **from inside the dashboard container**
+(`/api/map/health`), so it must name a compose service or
+`host.docker.internal` — `localhost` there is the dashboard itself and
+reads as "connection refused" for a perfectly healthy proxy (it did,
+until 2026-12-22).
 
 The cert is **self-signed**: the browser must trust it for :7443 too —
 open `https://<box>:7443` once in the browser the voice page will use

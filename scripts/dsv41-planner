@@ -5,6 +5,8 @@
 #
 #   dsv41-planner status                  # is it serving, what is on the card
 #   dsv41-planner preflight               # every check a start needs; exit 1 if not ready
+#   dsv41-planner packinfo                # the pack's own report; exit 1 if a file or
+#                                         #   tensor type is missing (host only, no card)
 #   dsv41-planner start [--dry-run] [--wait SECS]
 #   dsv41-planner stop
 #   dsv41-planner smoke [--tokens N]      # the 16-token Paris test (the card must be free)
@@ -15,7 +17,9 @@
 # `start` and `smoke` refuse to run while the brain is healthy.  This script
 # never stops the brain and never touches the swap window — that is the window
 # controller's job (docs/brain-swap.md).  JARVIS_DSV41_FORCE=1 overrides the
-# refusal for a card that is free for some other reason.
+# refusal for a card that is free for some other reason.  `packinfo` is the one
+# check that needs no card: the engine reads tensors.txt and ds4.txt and touches
+# no device, so it runs any round, brain included.
 #
 # Stops are by PID (the recorded process group), never by a pattern match.
 set -euo pipefail
@@ -36,10 +40,19 @@ LOG=$STATE/server.log
 # What the engine needs left on the card before it will start: everything but
 # its own expert cache, KV and compute buffers.
 CARD_FREE_MIB=${JARVIS_DSV41_CARD_FREE_MIB:-4000}
-RAM_FREE_GIB=${JARVIS_DSV41_RAM_FREE_GIB:-20}
+# Host RAM the engine wants for the CPU side's 13,022 routed experts (112 GB,
+# docs/dsv41-planner.md).  Below RAM_FLOOR_GIB it has no expert cache to speak
+# of; between the floor and the design number it still runs but decodes experts
+# it cannot hold off the NVMe, which is much slower.  Both are reported, only
+# the floor fails.
+RAM_FLOOR_GIB=${JARVIS_DSV41_RAM_FLOOR_GIB:-40}
+RAM_CACHE_GIB=${JARVIS_DSV41_RAM_CACHE_GIB:-112}
+# How long to wait for the engine's own pack report (it takes ~0.1s).
+PACK_INFO_TIMEOUT=${JARVIS_DSV41_PACK_INFO_TIMEOUT:-300}
 
 say() { printf '%s\n' "$*"; }
 ok() { say "  [ok]   $*"; }
+warn() { say "  [warn] $*"; }
 bad() { say "  [FAIL] $*"; }
 
 health() { curl -sf -m "${2:-3}" -H 'Accept: application/json' "http://127.0.0.1:$1/health" >/dev/null 2>&1; }
@@ -49,6 +62,28 @@ brain_up() { health "$BRAIN_PORT"; }
 card_used_mib() { nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '; }
 
 mem_available_gib() { awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo; }
+
+# Does the pack actually load?  A pack is an *index*, not a copy of the weights:
+# tensors.txt names the source GGUF shards and the engine reads the tensors from
+# them at start-up.  So the pack's own metadata files (ds4.txt, tensors.txt,
+# expert-profile.bin, tokenizer/) survive the deletion of the shards and a
+# metadata-only check passes while the engine cannot start — on 2026-12-22 the
+# 138 GB IQ2_XXS set was gone and every metadata file was still present.  Ask
+# the engine instead; it is metadata-only (no CUDA context, ~0.1s) so it is safe
+# to run with the brain resident and from `status`.
+PACK_INFO_OUT=""
+PACK_INFO_RC=0
+pack_loadable() {
+  local out rc
+  out=$(timeout "$PACK_INFO_TIMEOUT" "$EXE" --pack "$PACK" --pack-info 2>&1) && rc=0 || rc=$?
+  PACK_INFO_OUT=$out
+  PACK_INFO_RC=$rc
+  return $rc
+}
+
+# The engine's last line is its own verdict ("N of M files missing or short:
+# this pack cannot load (...)"); show that rather than a bare exit code.
+pack_info_verdict() { printf '%s\n' "$PACK_INFO_OUT" | grep -v '^[[:space:]]*$' | tail -1 | sed 's/^[[:space:]]*//'; }
 
 server_pid() { [ -f "$PIDFILE" ] && cat "$PIDFILE" || true; }
 
@@ -77,6 +112,10 @@ cmd_status() {
   else ok "brain (:${BRAIN_PORT}) is down — the card is free"; fi
   say "  card: $(card_used_mib) MiB used of 24576; host RAM available: $(mem_available_gib) GiB"
   if [ -f "$PACK/ds4.txt" ]; then ok "pack: $PACK"; else bad "pack missing: $PACK"; fi
+  # Metadata present says nothing about the weights; ask the engine.
+  if [ -x "$EXE" ] && pack_loadable; then ok "pack loads (the engine has every file it needs)"
+  elif [ -x "$EXE" ]; then bad "pack cannot load: $(pack_info_verdict)"
+  else bad "cannot ask the engine about the pack: $EXE missing"; fi
   say "  log: $LOG"
 }
 
@@ -89,6 +128,15 @@ cmd_preflight() {
   for f in ds4.txt tensors.txt tokenizer/vocab.json expert-profile.bin; do
     if [ -f "$PACK/$f" ]; then ok "pack file: $f"; else bad "pack file missing: $PACK/$f"; rc=1; fi
   done
+  # The loop above cannot see a deleted weight set (the pack is an index into the
+  # shards), so ask the engine whether the pack loads at all.
+  if [ ! -x "$EXE" ]; then
+    bad "cannot check the pack: engine missing or not executable"; rc=1
+  elif pack_loadable; then
+    ok "pack loads: every file the engine needs is present"
+  else
+    bad "pack cannot load (engine exit $PACK_INFO_RC) — $(pack_info_verdict)"; rc=1
+  fi
   if health "$PORT" 2; then bad "something already answers on :$PORT"; rc=1; else ok "port $PORT is free"; fi
   if brain_up; then bad "the brain (:${BRAIN_PORT}) is up and holds the card — open a swap window first"; rc=1
   else ok "the brain is down"; fi
@@ -97,11 +145,60 @@ cmd_preflight() {
     bad "card has ${used} MiB used, need under ${CARD_FREE_MIB}"; rc=1
   else ok "card is free (${used:-?} MiB used)"; fi
   local ram; ram=$(mem_available_gib)
-  if [ "$ram" -lt "$RAM_FREE_GIB" ]; then bad "host RAM available ${ram} GiB, need ${RAM_FREE_GIB}"; rc=1
-  else ok "host RAM available ${ram} GiB"; fi
+  # The old gate (RAM_FREE_GIB=20) passed with 67 GiB free while the engine wants
+  # 112 GB of experts cached — a green that meant nothing.  Report the design
+  # number; only the floor fails, because below it the engine has no expert cache
+  # and between the two it decodes off the NVMe instead.
+  if [ "$ram" -lt "$RAM_FLOOR_GIB" ]; then
+    bad "host RAM available ${ram} GiB, need at least ${RAM_FLOOR_GIB} for any expert cache"; rc=1
+  elif [ "$ram" -lt "$RAM_CACHE_GIB" ]; then
+    warn "host RAM available ${ram} GiB, the design caches ${RAM_CACHE_GIB} GiB of experts — it will run but decode the rest off the NVMe"
+  else ok "host RAM available ${ram} GiB (design wants ${RAM_CACHE_GIB})"; fi
   if [ -d "$XOLOTL/serve" ] && [ -x "$PY" ]; then ok "server: $XOLOTL/serve, python $PY"
   else bad "serve/server.py or .venv/bin/python missing under $XOLOTL"; rc=1; fi
   [ $rc -eq 0 ] && say "ready to start" || say "NOT ready (exit $rc)"
+  return $rc
+}
+
+# The pack's own description: the type map, the tier sizes, the tensors whose
+# type has no device kernel, and the file list.  Host only — ds4_packinfo.cpp
+# reads tensors.txt and ds4.txt and initialises no device, so this is the one
+# check that runs with the brain resident.  `--pack` is not optional: bare
+# `strata-dsv41 --pack-info` prints the usage line and exits 0, which reads as
+# "verified" while checking nothing.
+cmd_packinfo() {
+  if [ ! -x "$EXE" ]; then bad "engine missing or not executable: $EXE"; return 1; fi
+  if [ ! -f "$PACK/ds4.txt" ]; then bad "pack missing: $PACK"; return 1; fi
+  say "pack-info for $PACK (host only: no device, no weights — safe with the brain up)"
+  local out rc=0
+  if ! out=$(LD_LIBRARY_PATH="$ENGINE_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+      timeout "${JARVIS_DSV41_PACKINFO_TIMEOUT:-300}" "$EXE" --pack "$PACK" --pack-info 2>&1); then
+    bad "strata-dsv41 --pack-info failed (exit $?); last lines:"
+    printf '%s\n' "$out" | tail -20
+    return 1
+  fi
+  # The report is 40+ lines of type map; keep the lines that decide.
+  printf '%s\n' "$out" | grep -E '^  (model_dir|expert tensors|all experts|dense types|dspark|mtp tensors|engram layers|no GPU kernel|files:)' || true
+  if printf '%s\n' "$out" | grep -q '^  no GPU kernel: none'; then
+    ok "every tensor is a device type — nothing falls to the CPU lane or stops the load"
+  else
+    bad "a tensor has no device kernel:"
+    printf '%s\n' "$out" | grep '^  no GPU kernel:' || true
+    rc=1
+  fi
+  if printf '%s\n' "$out" | grep -qE '^  files: [0-9]+, all present'; then
+    ok "every pack file is present and long enough"
+  else
+    bad "a pack file is missing or short:"
+    printf '%s\n' "$out" | grep '^  files:' || true
+    rc=1
+  fi
+  if [ $rc -eq 0 ]; then
+    say "pack verified.  The Paris test still needs the whole card:"
+    say "  scripts/dsv41-planner smoke   (swap window, igpu driver — docs/dsv41-planner.md)"
+  else
+    say "pack NOT verified (exit $rc)"
+  fi
   return $rc
 }
 
@@ -173,9 +270,10 @@ cmd_smoke() {
 case ${1:-status} in
   status) shift || true; cmd_status "$@" ;;
   preflight) shift || true; cmd_preflight "$@" ;;
+  packinfo) shift || true; cmd_packinfo "$@" ;;
   start) shift || true; cmd_start "$@" ;;
   stop) shift || true; cmd_stop "$@" ;;
   smoke) shift || true; cmd_smoke "$@" ;;
-  -h|--help|help) sed -n '2,22p' "$0" ;;
-  *) say "unknown command: $1 (status|preflight|start|stop|smoke)"; exit 2 ;;
+  -h|--help|help) sed -n '2,24p' "$0" ;;
+  *) say "unknown command: $1 (status|preflight|packinfo|start|stop|smoke)"; exit 2 ;;
 esac

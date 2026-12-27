@@ -167,6 +167,10 @@ func (s *Server) parkedPage(r *http.Request) parkedPage {
 		return parked[a].ID < parked[b].ID
 	})
 
+	// Side-tasks parked with their parent carry no title of their own, and
+	// the row would print a blank line under the id link; jobLabel names the
+	// parent instead. The titles come from the list already loaded above.
+	titles := jobTitles(jobs)
 	for _, j := range parked {
 		if len(page.Rows) == parkedShown {
 			break
@@ -175,7 +179,7 @@ func (s *Server) parkedPage(r *http.Request) parkedPage {
 		created := j.CreatedAt.UTC().Format(time.RFC3339)
 		row := parkedJobRow{
 			ID:        j.ID,
-			Title:     j.Title,
+			Title:     jobLabel(j, titles),
 			Source:    j.Source,
 			Driver:    j.Driver,
 			Class:     j.Class,
