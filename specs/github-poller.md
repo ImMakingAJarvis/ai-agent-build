@@ -8,7 +8,7 @@ status: active
 units: [github-poller.service]
 binaries: [cmd/github-poller]
 ports: ["8104 (/healthz, /state)"]
-health: http://111.1.2.27:8104/healthz
+health: http://host.docker.internal:8104/healthz  # host systemd unit, via the gateway
 restart_on: [/home/agent/.config/jarvis/agent.env, /usr/local/bin/github-poller]
 depends_on:
   - to: rabbitmq

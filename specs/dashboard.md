@@ -9,7 +9,7 @@ compose: [dashboard]
 units: [jarvis-dashboard.service]
 binaries: [cmd/dashboard, scripts/install_dashboard.sh, scripts/jarvis-infra-restart]
 ports: ["8080 (LAN)"]
-health: http://127.0.0.1:8080/healthz
+health: http://dashboard:8080/healthz  # its own compose name; localhost is banned (see specs/README.md)
 docs: [docs/dashboard.md, docs/jobs-mcp.md, docs/settings-sections.md]
 assumes: [planner.default, planner.default_email, executor.local, executor.local_email]
 depends_on:
