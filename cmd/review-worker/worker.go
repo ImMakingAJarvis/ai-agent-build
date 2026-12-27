@@ -6,9 +6,11 @@
 // to the reviewer's model, exactly the way internal/agentjob's defaultCommand
 // builds the sonnet/opus command).
 //
-// The local queue (review.local) is NOT consumed here: a container must never
-// load the host's 27B, so this binary refuses review.local. Local reviews run
-// in the existing agent-run loop (a later job), in batches.
+// The local queue (review.local) IS consumed here for the local reviewer:
+// the model is served by the planner engine on the GPU side only inside a
+// planning window, so this worker stays CPU-only, waits for the window
+// (window.go) and never opens one; the model gets no shell, no web tool,
+// no credential and no network.
 //
 // Every message is acknowledged, not retried, on the outcomes the spec calls
 // "done": a good review, a failed gate, a held Fable record, and a poison
@@ -34,13 +36,17 @@ import (
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/ghreview"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/plane"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/queue"
+	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewlocal"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewstate"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/reviewverdict"
 )
 
 // gateOutputLimit caps the gate's combined output stored on a Result (Job 6b:
 // trim to 4000 bytes).
-const gateOutputLimit = 4000
+const (
+	gateOutputLimit    = 4000
+	localContextTokens = 131072 // the planner engine serves the reviewer with -c 131072
+)
 
 // Bot mode (rvb-4): the review worker runs the reviewer read-only and posts
 // its verdict itself with the review App's token, so the model never sees a
@@ -58,6 +64,9 @@ const (
 	// $REVIEW_REPO_SLUG does not name one.
 	defaultRepoSlug = "ImMakingAJarvis/ai-agent-build"
 )
+
+// IsLocal reports whether queueName is the local reviewer's queue.
+func IsLocal(queueName string) bool { return queueName == queue.ReviewLocalQueue }
 
 // Delivery is one message from the review queue plus its acknowledgement
 // actions. Ack settles it (it will not be redelivered); Nack rejects it
@@ -99,6 +108,7 @@ type Result struct {
 	ClaudeOut  string
 	Poison     bool // body had no PR number; acked, not retried
 	Held       bool // Fable record was held; acked without reviewing
+	Parked     bool // the planning window was closed; the message is left unsettled for the broker to redeliver
 
 	// Bot mode (rvb-4):
 	Mode       string // the message's mode payload ("bot" or "")
@@ -131,6 +141,14 @@ type Worker struct {
 	Gate func(dir string) GateResult
 	// Claude runs the cloud reviewer with the resolved args and env.
 	Claude func(args, env []string) (string, error)
+	// Local runs the local reviewer; nil selects runLocalReview.
+	Local func(ctx context.Context, wt string, pr int, branch string) (string, error)
+	// Window reports whether the planning window is open; nil selects defaultWindow.
+	Window func(ctx context.Context) bool
+	// Engine is the planner engine URL; empty selects engineURL().
+	Engine string
+	// Wait is the sleep between window checks; zero selects windowPoll (30 s).
+	Wait time.Duration
 
 	// Bot mode (rvb-4) seams. All three default to the real thing and are
 	// substituted in tests.
@@ -142,9 +160,9 @@ type Worker struct {
 	PostPlane func(item, summary string) error
 }
 
-// Setup validates the required fields and resolves the claude model. It is
-// called before consuming and returns an error (so the binary exits) if the
-// queue is the local queue or the model is not a known cloud reviewer.
+// Setup validates the required fields and resolves the reviewer model. The
+// local queue uses the -model value as the planner engine's served name; cloud
+// queues resolve a known claude reviewer alias.
 func (w *Worker) Setup() error {
 	if w.Queue == "" {
 		return fmt.Errorf("review-worker: -queue is required")
@@ -152,16 +170,18 @@ func (w *Worker) Setup() error {
 	if w.Model == "" {
 		return fmt.Errorf("review-worker: -model is required")
 	}
-	// The local queue is not this worker's: a container must not load the
-	// host's 27B. Refuse it so the error text names "local".
-	if w.Queue == queue.ReviewLocalQueue || w.Model == "local" {
-		return fmt.Errorf("review-worker: the local review queue (review.local) is not consumed by this worker; local reviews run in the host agent-run loop")
+	if w.Model == "local" {
+		return fmt.Errorf("review-worker: model local is not a reviewer id; name the local reviewer's full registry id, the entry under reviewers: in config/review.yaml on review.local")
 	}
-	m, err := reviewModel(w.Model)
-	if err != nil {
-		return err
+	if IsLocal(w.Queue) {
+		w.ModelID = w.Model
+	} else {
+		m, err := reviewModel(w.Model)
+		if err != nil {
+			return err
+		}
+		w.ModelID = m
 	}
-	w.ModelID = m
 	if w.BaseDir == "" {
 		w.BaseDir = defaultBaseDir()
 	}
@@ -171,10 +191,10 @@ func (w *Worker) Setup() error {
 	return nil
 }
 
-// reviewModel resolves the reviewer id to the claude --model value. Sonnet and
-// Opus use agentjob.ModelFor (the same value defaultCommand uses); Fable is
-// claude-fable-5-1 unless AGENT_FABLE_MODEL overrides it. local is rejected and
-// an unknown id is an error.
+// reviewModel resolves a cloud reviewer id to the claude --model value. Sonnet
+// and Opus use agentjob.ModelFor (the same value defaultCommand uses); Fable is
+// claude-fable-5-1 unless AGENT_FABLE_MODEL overrides it. The local alias is
+// rejected here; Setup handles the local queue's served model name separately.
 func reviewModel(reviewer string) (string, error) {
 	switch reviewer {
 	case "sonnet", "opus":
@@ -185,40 +205,56 @@ func reviewModel(reviewer string) (string, error) {
 		}
 		return "claude-fable-5-1", nil
 	case "local":
-		return "", fmt.Errorf("review-worker: model local is not consumed by this worker (review.local runs in the host agent-run loop)")
+		return "", fmt.Errorf("review-worker: model local is not a reviewer id; name the local reviewer's full registry id, the entry under reviewers: in config/review.yaml on review.local")
 	default:
 		return "", fmt.Errorf("review-worker: unknown reviewer %q", reviewer)
 	}
 }
 
-// Run consumes the source, routing each Delivery through deliveryHandler.
+// Run consumes the source, routing each Delivery through deliveryHandlerCtx.
 func (w *Worker) Run(ctx context.Context, src Source) error {
-	return src.Consume(w.deliveryHandler)
+	return src.Consume(func(d Delivery) { w.deliveryHandlerCtx(ctx, d) })
 }
 
-// deliveryHandler processes one Delivery and settles it: it acks when handle
-// returns nil (a good review, a failed gate, a held record, or a poison
-// message) and nacks without requeue on a returned error or a recovered panic.
+// deliveryHandler keeps the background-context wrapper for existing callers.
 func (w *Worker) deliveryHandler(d Delivery) {
+	w.deliveryHandlerCtx(context.Background(), d)
+}
+
+// deliveryHandlerCtx processes one Delivery and settles it: it acks when
+// handleCtx returns nil (a good review, a failed gate, a held record, or a
+// poison message) and nacks without requeue on a returned error or a recovered
+// panic. A parked local review is left unsettled for broker redelivery.
+func (w *Worker) deliveryHandlerCtx(ctx context.Context, d Delivery) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("review-worker: panic processing message: %v", r)
 			d.Nack() // do not requeue
 		}
 	}()
-	res, err := w.handle(d.Body)
+	res, err := w.handleCtx(ctx, d.Body)
 	if err != nil {
 		log.Printf("review-worker: %v", err)
 		d.Nack() // do not requeue
+		return
+	}
+	if res.Parked {
+		log.Printf("review-worker: PR %d parked until the planning window opens; the message stays on the queue", res.PR)
 		return
 	}
 	d.Ack()
 	w.logResult(res)
 }
 
-// handle runs one review message. It returns nil when the message is done with
-// (acked) and an error when it should be rejected without requeue (nacked).
+// handle runs one review message with a background context. It returns nil
+// when the message is done with (acked) and an error when it should be
+// rejected without requeue (nacked).
 func (w *Worker) handle(body []byte) (Result, error) {
+	return w.handleCtx(context.Background(), body)
+}
+
+// handleCtx runs one review message with the consumer's context.
+func (w *Worker) handleCtx(ctx context.Context, body []byte) (Result, error) {
 	var r Result
 	m, err := queue.DecodeMessage(body)
 	if err != nil {
@@ -242,6 +278,13 @@ func (w *Worker) handle(body []byte) (Result, error) {
 		log.Printf("review-worker: PR %d is held; acking without reviewing", pr)
 		return r, nil
 	}
+	if IsLocal(w.Queue) {
+		log.Printf("review-worker: PR %d waiting for the planning window", pr)
+		if !w.waitWindow(ctx) {
+			r.Parked = true
+			return r, nil
+		}
+	}
 	wt, err := w.Worktree(pr, rec.Branch)
 	if err != nil {
 		return r, fmt.Errorf("worktree for PR %d: %w", pr, err)
@@ -250,8 +293,8 @@ func (w *Worker) handle(body []byte) (Result, error) {
 	r.Mode = m.Payload["mode"] // "" on every message until rvb-5 adds the field
 	g := w.Gate(wt)
 	r.GateOutput = trimTo(gateOutputLimit, g.Out)
-	if r.Mode == botMode {
-		return w.botReview(r, rec, wt, g)
+	if r.Mode == botMode || IsLocal(w.Queue) {
+		return w.botReview(ctx, r, rec, wt, g)
 	}
 	if !g.Pass {
 		r.GateFailed = true
@@ -297,7 +340,7 @@ func (w *Worker) commandFor(prompt string) ([]string, []string) {
 // the verdict itself with the review App's token, so the model never sees one.
 // A failed gate is a verdict in its own right: the PR needs changes and the
 // gate output is the evidence.
-func (w *Worker) botReview(r Result, rec reviewstate.Record, wt string, g GateResult) (Result, error) {
+func (w *Worker) botReview(ctx context.Context, r Result, rec reviewstate.Record, wt string, g GateResult) (Result, error) {
 	// Read-only, enforced before the reviewer runs.
 	if _, err := w.git(wt, "remote", "set-url", "--push", "origin", disabledPushURL); err != nil {
 		return r, fmt.Errorf("disable push for PR %d: %w", r.PR, err)
@@ -317,10 +360,9 @@ func (w *Worker) botReview(r Result, rec reviewstate.Record, wt string, g GateRe
 	}
 
 	r.GatePassed = true
-	args, env := w.commandFor(w.botPrompt(r.PR, rec.Branch))
-	out, err := w.Claude(args, env)
+	out, err := w.runReviewer(ctx, r.PR, rec.Branch, wt)
 	if err != nil {
-		return r, fmt.Errorf("claude review of PR %d: %w", r.PR, err)
+		return r, fmt.Errorf("the reviewer for PR %d: %w", r.PR, err)
 	}
 	r.Reviewed = true
 	r.ClaudeOut = trimTo(gateOutputLimit, out)
@@ -352,6 +394,74 @@ func (w *Worker) botReview(r Result, rec reviewstate.Record, wt string, g GateRe
 	}
 	parsed.Summary = discarded + parsed.Summary
 	return w.postBotVerdict(r, rec, parsed)
+}
+
+// runReviewer runs either the local reviewer or the cloud bot reviewer.
+func (w *Worker) runReviewer(ctx context.Context, pr int, branch, wt string) (string, error) {
+	if IsLocal(w.Queue) {
+		if w.Local != nil {
+			return w.Local(ctx, wt, pr, branch)
+		}
+		return w.runLocalReview(ctx, wt, pr, branch)
+	}
+	args, env := w.commandFor(w.botPrompt(pr, branch))
+	return w.Claude(args, env)
+}
+
+// runLocalReview gives the restricted reviewer a worktree-confined tool set
+// and talks to the planner engine without any shell, web tool or credential.
+func (w *Worker) runLocalReview(ctx context.Context, wt string, pr int, branch string) (string, error) {
+	engine := w.Engine
+	if engine == "" {
+		engine = engineURL()
+	}
+	r := &reviewlocal.Runner{
+		Worktree: wt,
+		Base:     "origin/main",
+		ReadOnly: true,
+		Git:      w.Git,
+		Gate: func(dir string) reviewlocal.GateResult {
+			g := w.Gate(dir)
+			return reviewlocal.GateResult{Pass: g.Pass, Step: g.Step, Out: g.Out}
+		},
+	}
+	a := &reviewlocal.Agent{
+		Model:         reviewlocal.Client{URL: engine, Model: w.ModelID},
+		Tools:         r,
+		ContextTokens: localContextTokens,
+		Log:           log.Printf,
+	}
+	return a.Review(ctx, pr, branch)
+}
+
+// waitWindow waits for the planner controller to open the planning window.
+// It never opens or closes the window itself.
+func (w *Worker) waitWindow(ctx context.Context) bool {
+	window := w.Window
+	if window == nil {
+		window = func(ctx context.Context) bool {
+			return windowOpen(ctx, holdFile(), engineURL(), time.Now())
+		}
+	}
+	wait := w.Wait
+	if wait == 0 {
+		wait = windowPoll
+	}
+	lastLog := time.Now()
+	for {
+		if window(ctx) {
+			return true
+		}
+		if time.Since(lastLog) >= 5*time.Minute {
+			log.Printf("review-worker: the planning window is still closed; the local review is waiting for it")
+			lastLog = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(wait):
+		}
+	}
 }
 
 // postBotVerdict posts one verdict to GitHub with the review App's token,

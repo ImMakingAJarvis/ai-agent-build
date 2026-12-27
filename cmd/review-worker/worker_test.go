@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/agentjob"
 	"github.com/ImMakingAJarvis/ai-agent-build/internal/ghreview"
@@ -372,20 +373,29 @@ func TestPrompt(t *testing.T) {
 	}
 }
 
-// TestRejectLocal asserts review.local is refused with an error that names
-// "local" — by queue and by model.
-func TestRejectLocal(t *testing.T) {
-	wq := &Worker{Queue: queue.ReviewLocalQueue, Model: "sonnet"}
-	if err := wq.Setup(); err == nil {
-		t.Fatal("the review.local queue must be rejected")
-	} else if !strings.Contains(err.Error(), "local") {
-		t.Errorf("error %q does not contain local", err)
+// TestLocalSetup checks the local queue's served model name and the refused
+// shorthand alias, while cloud queues still require a known reviewer.
+func TestLocalSetup(t *testing.T) {
+	for _, w := range []*Worker{
+		{Queue: "review.sonnet", Model: "local"},
+		{Queue: queue.ReviewLocalQueue, Model: "local"},
+	} {
+		if err := w.Setup(); err == nil || !strings.Contains(err.Error(), "local") {
+			t.Errorf("Setup(%+v) error = %v, want an error naming local", w, err)
+		}
 	}
-	wm := &Worker{Queue: queue.ReviewSonnetQueue, Model: "local"}
-	if err := wm.Setup(); err == nil {
-		t.Fatal("model local must be rejected")
-	} else if !strings.Contains(err.Error(), "local") {
-		t.Errorf("error %q does not contain local", err)
+
+	w := &Worker{Queue: queue.ReviewLocalQueue, Model: "local-reviewer"}
+	if err := w.Setup(); err != nil {
+		t.Fatalf("local queue Setup: %v", err)
+	}
+	if w.ModelID != "local-reviewer" {
+		t.Errorf("ModelID = %q, want the served model name", w.ModelID)
+	}
+
+	w = &Worker{Queue: "review.sonnet", Model: "local-reviewer"}
+	if err := w.Setup(); err == nil || !strings.Contains(err.Error(), "unknown reviewer") {
+		t.Errorf("cloud queue with a local registry id: error = %v, want unknown reviewer", err)
 	}
 }
 
@@ -795,4 +805,138 @@ func mustMsg(t *testing.T, pr int) []byte {
 		t.Fatalf("marshal: %v", err)
 	}
 	return b
+}
+
+// TestLocalWaitsForWindow proves the local review waits for the window and
+// then uses the read-only bot path to post the local reviewer's verdict.
+func TestLocalWaitsForWindow(t *testing.T) {
+	rec := reviewstate.Record{PR: 12, Branch: "feat/x", Head: "abc123", PlaneItem: "REV-12"}
+	git := &fakeGit{head: rec.Head}
+	var posts []postedReview
+	w := &Worker{Queue: queue.ReviewLocalQueue, Model: "local-reviewer", ModelID: "local-reviewer"}
+	w.Load = func(string, int) (reviewstate.Record, error) { return rec, nil }
+	w.Save = func(string, reviewstate.Record) error { return nil }
+	w.Worktree = func(int, string) (string, error) { return "/wt", nil }
+	w.Gate = func(string) GateResult { return GateResult{Pass: true} }
+	w.Git = git.run
+	w.Post = func(_ int, headSHA, event, body string, _ []ghreview.Comment) (int64, error) {
+		posts = append(posts, postedReview{Event: event, Body: body, Head: headSHA})
+		return 4242, nil
+	}
+	w.PostPlane = func(string, string) error { return nil }
+	w.Local = func(context.Context, string, int, string) (string, error) {
+		return verdictBlock("approve", "Local review."), nil
+	}
+	windowCalls := 0
+	w.Window = func(context.Context) bool {
+		windowCalls++
+		return windowCalls > 2
+	}
+	w.Wait = time.Millisecond
+
+	body, err := json.Marshal(queue.Message{ID: "mq-12", Payload: map[string]string{"pr": "12"}})
+	if err != nil {
+		t.Fatalf("marshal message: %v", err)
+	}
+	res, err := w.handleCtx(context.Background(), body)
+	if err != nil {
+		t.Fatalf("handleCtx: %v", err)
+	}
+	if !res.Reviewed || !res.Posted {
+		t.Errorf("result = %+v, want reviewed and posted", res)
+	}
+	if windowCalls != 3 {
+		t.Errorf("window calls = %d, want false twice then true", windowCalls)
+	}
+	if len(posts) != 1 || !strings.Contains(posts[0].Body, "Local review.") {
+		t.Errorf("posted reviews = %+v, want the local verdict", posts)
+	}
+	wantFirst := []string{"remote", "set-url", "--push", "origin", disabledPushURL}
+	if len(git.calls) == 0 || !reflect.DeepEqual(git.calls[0], wantFirst) {
+		t.Errorf("first git command = %v, want %v", git.calls, wantFirst)
+	}
+}
+
+// TestLocalParksWhenStopped leaves a closed-window delivery unsettled.
+func TestLocalParksWhenStopped(t *testing.T) {
+	rec := reviewstate.Record{PR: 12, Branch: "feat/x", Head: "abc123"}
+	w := &Worker{Queue: queue.ReviewLocalQueue, Model: "local-reviewer", ModelID: "local-reviewer"}
+	w.Load = func(string, int) (reviewstate.Record, error) { return rec, nil }
+	w.Worktree = func(int, string) (string, error) {
+		t.Error("worktree must not be created while the window is closed")
+		return "", nil
+	}
+	w.Window = func(context.Context) bool { return false }
+	w.Wait = time.Millisecond
+	body, err := json.Marshal(queue.Message{ID: "mq-12", Payload: map[string]string{"pr": "12"}})
+	if err != nil {
+		t.Fatalf("marshal message: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(5*time.Millisecond, cancel)
+	res, err := w.handleCtx(ctx, body)
+	if err != nil {
+		t.Fatalf("handleCtx: %v", err)
+	}
+	if !res.Parked {
+		t.Errorf("result = %+v, want Parked", res)
+	}
+
+	var acked, nacked bool
+	d := Delivery{
+		Body: body,
+		Ack:  func() { acked = true },
+		Nack: func() { nacked = true },
+	}
+	w.deliveryHandlerCtx(ctx, d)
+	if acked || nacked {
+		t.Errorf("parked delivery was settled: ack=%v nack=%v", acked, nacked)
+	}
+}
+
+// TestLocalReviewPostsVerdict checks that an empty mode still takes the local
+// bot path and persists the posted review on the record.
+func TestLocalReviewPostsVerdict(t *testing.T) {
+	dir := t.TempDir()
+	rec := reviewstate.Record{PR: 12, Branch: "feat/x", Head: "abc123"}
+	if err := reviewstate.Save(dir, rec); err != nil {
+		t.Fatalf("save record: %v", err)
+	}
+	git := &fakeGit{head: rec.Head}
+	posts := 0
+	w := &Worker{Queue: queue.ReviewLocalQueue, Model: "local-reviewer", ModelID: "local-reviewer", Dir: dir}
+	w.Load = reviewstate.Load
+	w.Save = reviewstate.Save
+	w.Worktree = func(int, string) (string, error) { return "/wt", nil }
+	w.Gate = func(string) GateResult { return GateResult{Pass: true} }
+	w.Git = git.run
+	w.Post = func(int, string, string, string, []ghreview.Comment) (int64, error) {
+		posts++
+		return 4242, nil
+	}
+	w.PostPlane = func(string, string) error { return nil }
+	w.Local = func(context.Context, string, int, string) (string, error) {
+		return verdictBlock("changes_requested", "Local changes requested."), nil
+	}
+	w.Window = func(context.Context) bool { return true }
+
+	res, err := w.handleCtx(context.Background(), mustMsg(t, 12))
+	if err != nil {
+		t.Fatalf("handleCtx: %v", err)
+	}
+	if res.Mode != "" {
+		t.Errorf("mode = %q, want the message's empty mode", res.Mode)
+	}
+	if posts != 1 || !res.Posted {
+		t.Errorf("posts = %d, result = %+v; want one posted verdict", posts, res)
+	}
+	saved, err := reviewstate.Load(dir, 12)
+	if err != nil {
+		t.Fatalf("load saved record: %v", err)
+	}
+	if saved.Mode != botMode || saved.Rounds != 1 || saved.LastReviewedSHA != rec.Head {
+		t.Errorf("saved record = %+v, want bot mode, one round, head %s", saved, rec.Head)
+	}
 }
