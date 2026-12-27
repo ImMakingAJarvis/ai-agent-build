@@ -608,8 +608,13 @@ def main(argv=None):
     if a.cmd == "serve":
         return serve(a.once)
     if a.cmd == "recipes":
-        for p in sorted((REPO / "bench/recipes").glob("*.json")):
+        found = sorted((REPO / "bench/recipes").glob("*.json"))
+        for p in found:
             print(f"{p.stem:24} {json.loads(p.read_text()).get('description', '')}")
+        if not found:
+            # An empty list here means BENCHRUN_REPO points somewhere with no
+            # bench/recipes — the runner would submit nothing. Say so loudly.
+            sys.exit(f"no recipes under {REPO / 'bench/recipes'}")
         return
     db = connect()
     if a.cmd == "submit":

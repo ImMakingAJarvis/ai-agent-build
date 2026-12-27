@@ -68,7 +68,13 @@ database; the service does the rest. See docs/benchmark-runner.md.
 
 ## Configuration
 
-- `BENCHRUN_REPO` (checkout the recipes come from), `BENCHRUN_DATA`,
+- `BENCHRUN_REPO` — the checkout the recipes are read from; defaults to
+  `/home/agent/deploy/ai-agent-build`, the detached origin/main checkout
+  `jarvis-repo-refresh` keeps current. It is **not** the working checkout
+  `/home/agent/ai-agent-build`: that one sits on whatever feature branch a
+  job left it on and has no `bench/recipes` at all, so pointing the runner
+  there makes every submit fail and `recipes` list nothing.
+- `BENCHRUN_DATA`,
   `BENCHRUN_HOLD_FILE`, `BENCHRUN_POLL_S`, `SWAP_WINDOW_STATE`.
 - Kill switch: `/var/lib/jarvis/benchrun.disabled`.
 
@@ -99,21 +105,24 @@ plans an unknown unit as a MANUAL step naming it (specs/jarvis-deploy-apply.md)
 rather than restarting a unit that does not exist. Later merges that touch
 `systemd/jarvis-benchrun.service` or `scripts/jarvis-benchrun` deploy as usual.
 
-The repo's unit file carries `/home/agent/ai-agent-build`; deploy-apply rewrites
-that to the deploy tree when it installs a unit, so a hand install does the same
-(`sed -i 's|/home/agent/ai-agent-build|/home/agent/deploy/ai-agent-build|'` on
-the installed copy, then `daemon-reload` + `restart`). The service then reads
-recipes from the deploy tree instead of from whatever branch the agent's working
-checkout happens to be on — the default of `BENCHRUN_REPO` for hand-run commands
-is the deploy tree for the same reason.
+The repo's unit file names the deploy tree itself, so a hand install and
+deploy-apply put the same unit on the host. The service reads recipes from the
+deploy tree instead of from whatever branch the agent's working checkout happens
+to be on — the default of `BENCHRUN_REPO` for hand-run commands is the deploy
+tree for the same reason.
+
+Run it from a checkout that is at or ahead of `origin/main` — the deploy
+tree or a rebased feature branch. The script installs the unit as written
+in the repo, so a stale checkout reinstalls a stale unit.
 
 ## Verify live
 
     jarvis-benchrun recipes && systemctl is-active jarvis-benchrun
 
 `recipes` lists `bench/recipes/*.json` from `BENCHRUN_REPO` (nano-compact,
-nano-ultra, …). An empty list with exit 0 means `BENCHRUN_REPO` points at a
-checkout without `bench/recipes` — not that the runner is broken. The service
+nano-ultra, …). It exits non-zero and says which directory it searched when it
+finds nothing: `BENCHRUN_REPO` then points at a checkout without
+`bench/recipes` — not that the runner is broken. The service
 idle-polls the queue; it only takes the brain out when a run is queued, and
 `/var/lib/jarvis/benchrun.disabled` stops it starting at all.
 
