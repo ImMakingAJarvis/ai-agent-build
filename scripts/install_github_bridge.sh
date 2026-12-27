@@ -44,12 +44,15 @@ echo "local/LAN event sources; repo refresh runs on"
 echo "jarvis-repo-refresh.timer (5 min) only."
 echo
 
-# Enable and start services
-echo "Enabling and starting services..."
+# Enable and restart services. Restart, not start: `systemctl start` is a
+# no-op on a running unit, so re-installing a new binary with `start` leaves
+# the old process running — the #821 reconnect fix sat installed-but-inactive
+# for 12 h that way on 2026-12-21 until a manual restart on 2026-12-22.
+echo "Enabling and restarting services..."
 sudo systemctl enable github-bridge.service
 sudo systemctl enable repo-refresh-listener.service
-sudo systemctl start github-bridge.service
-sudo systemctl start repo-refresh-listener.service
+sudo systemctl restart github-bridge.service
+sudo systemctl restart repo-refresh-listener.service
 
 # Check status
 echo

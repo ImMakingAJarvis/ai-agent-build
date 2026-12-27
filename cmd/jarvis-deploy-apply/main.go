@@ -185,6 +185,7 @@ func mainErr(tree, oldC, newC string, dry, quiet bool, lockWait time.Duration) e
 		Tree: tree, Project: "ai-agent-build", BinDir: "/usr/local/bin", UnitDir: "/etc/systemd/system",
 		TmpDir: tmp, Sudo: os.Geteuid() != 0, Run: run, Compose: in.Compose, ComposeFile: composeFile, Notify: notify,
 		Log: log.Printf, Now: time.Now, Sleep: time.Sleep, Idle: chatIdle,
+		UnitOnHost: func(n string) bool { return unitOnHost("/etc/systemd/system", n) },
 		GateWait: 2 * time.Minute, SwapIdle: resourcedSwapIdle, SwapWait: 15 * time.Minute, Settle: 3 * time.Second,
 			// 5 min: a container whose dependency (rabbitmq) is briefly
 			// unavailable crash-loops through docker's restart backoff
@@ -289,7 +290,38 @@ func gather(tree, oldC, newC string, files []string, git func(...string) (string
 		}
 	}
 	return Input{Old: oldC, New: newC, Files: files, Specs: all, Compose: compose,
-		OldCompose: oldCompose, Deps: deps, Dockerfiles: dfs}, snap, nil
+		OldCompose: oldCompose, Deps: deps, Dockerfiles: dfs, HostUnits: hostUnits()}, snap, nil
+}
+
+// unitOnHost: a unit file systemd would find, in any of the three places it
+// looks. /etc/systemd/system is where this repo's units and the deploys' own
+// installs land; the other two cover a package-shipped unit.
+func unitOnHost(unitDir, name string) bool {
+	for _, d := range []string{unitDir, "/lib/systemd/system", "/usr/lib/systemd/system"} {
+		if _, err := os.Stat(filepath.Join(d, name)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// hostUnits lists the unit names systemd knows about, so the planner can
+// tell a unit that exists from one this merge introduces for the first time
+// (see Input.HostUnits). A failed query returns nil — the planner then
+// assumes every unit is installed, as before.
+func hostUnits() map[string]bool {
+	o, err := run("", "systemctl", "list-unit-files", "--no-legend")
+	if err != nil {
+		log.Printf("WARNING: systemctl list-unit-files failed (%v); planning as if every unit is installed", err)
+		return nil
+	}
+	out := map[string]bool{}
+	for _, line := range strings.Split(o, "\n") {
+		if f := strings.Fields(line); len(f) > 0 {
+			out[f[0]] = true
+		}
+	}
+	return out
 }
 
 // goDeps returns, per cmd/<x>, the module-relative package dirs it builds

@@ -45,16 +45,26 @@ type Exec struct {
 	// SwapWait bounds the wait (nil SwapIdle = no wait).
 	SwapIdle func() bool
 	SwapWait time.Duration
-	Settle   time.Duration
-	Timeout  time.Duration // verify budget per target
-	Probe    func(url string) error
+	// UnitOnHost reports that systemd knows the unit. nil assumes every unit
+	// is installed. Apply skips a host target whose unit is missing instead
+	// of failing the deploy on "Unit <x> not found" (deploy ab81767..c9274f5,
+	// 2026-12-22); the planner's Input.HostUnits check is the first line,
+	// this is the second for a nil HostUnits or a unit that went away during
+	// the build phase.
+	UnitOnHost func(name string) bool
+	Settle     time.Duration
+	Timeout    time.Duration // verify budget per target
+	Probe      func(url string) error
 
 	commit string
 }
 
 // Result is what happened; Failed non-empty means the deploy is a failure.
+// Skipped names a target deliberately left alone (its unit is not installed
+// on the host): the rest of the merge still applies, and the notify says who
+// has to finish it by hand.
 type Result struct {
-	Built, Restarted, RolledBack, Failed []string
+	Built, Installed, Restarted, RolledBack, Skipped, Failed []string
 }
 
 func (e *Exec) sudo(name string, args ...string) (string, error) {
@@ -89,9 +99,9 @@ func (e *Exec) Apply(p Plan) (Result, error) {
 	e.commit = p.New
 	ts := e.Now().UTC().Format("20060102-150405")
 	for _, m := range p.Manual {
-		e.Notify(fmt.Sprintf("merge %s needs a manual restart of %s (%s)", short(p.New), m.Name, m.Why))
+		e.Notify(fmt.Sprintf("merge %s needs a hand: %s (%s)", short(p.New), m.Name, m.Why))
 	}
-	if len(p.Bins)+len(p.Units)+len(p.Targets) == 0 {
+	if len(p.Bins)+len(p.Units)+len(p.Targets)+len(p.Pinned) == 0 {
 		return res, nil
 	}
 
@@ -129,14 +139,31 @@ func (e *Exec) Apply(p Plan) (Result, error) {
 		return res, fmt.Errorf("build failed: %s", strings.Join(buildFail, ", "))
 	}
 
-	// 2. unit files, then binaries.
+	// 2. pinned deploy points. These run the spec's installer from the deploy
+	// tree; they never start or restart the associated container. A failure
+	// stops the range before units, binaries or service restarts are touched.
+	for _, x := range p.Pinned {
+		out, err := e.Run(e.Tree, "bash", x.Script)
+		if err != nil {
+			e.fail(&res, x.Spec, "pinned install %s: %v %s", x.Script, err, tail(out))
+			return res, fmt.Errorf("pinned install failed: %s", x.Spec)
+		}
+		res.Installed = append(res.Installed, x.Spec)
+		e.Log("installed %s ok", x.Spec)
+	}
+
+	// 3. unit files, then binaries.
 	unitBak := map[string]string{}
 	reload := false
 	for _, u := range p.Units {
 		installed := filepath.Join(e.UnitDir, u)
 		cur, err := os.ReadFile(installed)
 		if err != nil {
-			e.Notify(fmt.Sprintf("merge %s adds unit %s: not installed (enable it by hand)", short(p.New), u))
+			// The planner keeps a unit the host does not know out of the
+			// restart list; this is the race (installed or removed between
+			// gather and Apply) and the nil-HostUnits fallback. Never install
+			// half a service here: its binary comes with its install script.
+			e.Notify(fmt.Sprintf("merge %s adds unit %s: not installed on the host — run its install script by hand", short(p.New), u))
 			continue
 		}
 		src, err := os.ReadFile(filepath.Join(e.Tree, "systemd", u))
@@ -184,7 +211,7 @@ func (e *Exec) Apply(p Plan) (Result, error) {
 		e.sudo("systemctl", "daemon-reload")
 	}
 
-	// 3. restart one target at a time, verify, roll back on failure.
+	// 4. restart one target at a time, verify, roll back on failure.
 	for _, t := range p.Targets {
 		if t.Gate {
 			e.waitIdle(t.Name)
@@ -194,6 +221,17 @@ func (e *Exec) Apply(p Plan) (Result, error) {
 			// not running; Apply fails so the range stays pending and the
 			// next deploy restarts it. No rollback: nothing was restarted.
 			e.fail(&res, t.Name, "brain swap still in flight after %s — not restarted, the next deploy retries", e.SwapWait)
+			continue
+		}
+		if t.Kind == "host" && e.UnitOnHost != nil && !e.UnitOnHost(t.Name) {
+			// Second line behind the planner's HostUnits check (gather could
+			// not ask, or the unit went away during the build phase). The
+			// restart would die with "Unit <name> not found" and roll back a
+			// deploy that otherwise worked — deploy ab81767..c9274f5,
+			// 2026-12-22. Install it by hand; the next deploy restarts it.
+			e.Log("SKIPPED %s: not installed on the host — not restarted", t.Name)
+			e.Notify(fmt.Sprintf("merge %s: %s is not installed on the host — not restarted; install it by hand and the next deploy takes it", short(p.New), t.Name))
+			res.Skipped = append(res.Skipped, t.Name)
 			continue
 		}
 		var err error
@@ -232,8 +270,14 @@ func summary(p Plan, r Result) string {
 	if len(r.Built) > 0 {
 		parts = append(parts, "rebuilt "+strings.Join(r.Built, ", "))
 	}
+	if len(r.Installed) > 0 {
+		parts = append(parts, "installed pinned "+strings.Join(r.Installed, ", "))
+	}
 	if len(r.Restarted) > 0 {
 		parts = append(parts, "restarted "+strings.Join(r.Restarted, ", "))
+	}
+	if len(r.Skipped) > 0 {
+		parts = append(parts, "needs a hand "+strings.Join(r.Skipped, ", "))
 	}
 	if len(r.Failed) > 0 {
 		parts = append(parts, "FAILED "+strings.Join(r.Failed, ", "))

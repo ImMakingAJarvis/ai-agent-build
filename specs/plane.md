@@ -55,7 +55,12 @@ here — they are service changes):
   items, 11 had a second event applied and all 11 are `Blocked` (the
   failure path); the 20 most recently updated are all `Backlog` with no
   comment, including items whose job finished hours earlier. The board
-  therefore never shows work as done.
+  therefore never shows work as done. Re-measured 2026-12-22: 428
+  mapped, 12 with a second event, still all `Blocked`, none `Done`.
+  Root cause: `task.done` has one publisher — `runtime/loop`'s
+  `acceptancePass` (runtime/loop/loop.go:846) — so a job settled by
+  `internal/errq`, `runtime/loop/tick.go` or the queue's own settle
+  path publishes nothing (specs/plane-sync.md, `task.done`).
 - **Dead board writes are silent.** `outbox_dead=4` on 2026-12-21: two
   are "no work item RVB-1 in project …" where the project recorded is
   `AAB` — a ref no project claims falls back to the default project and

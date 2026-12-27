@@ -47,4 +47,7 @@ input text files. Batch only — conversation fallback is the iGPU helper.
 
 ## Failure modes
 
+- When the GPU is over-committed (the brain back after a window), the idle
+  gpu worker unloads and hands its lease back, then waits in the lease
+  queue (`reclaim`, specs/resourced.md). A running job finishes first.
 - CPU mode is slow (~2 tok/s); a summary took ~5 minutes (2026-11-10).

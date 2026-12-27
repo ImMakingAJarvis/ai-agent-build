@@ -41,6 +41,7 @@ type fakeSwap struct {
 	lastOpenVoice         string
 	lastOpenVoiceEngine   string        // --voice-engine the call asked for ("" = default)
 	lastOpenVoiceMaintain time.Duration // the maintain window jarvis-swap was asked to arm (vc-3)
+	planningMaintain      time.Duration
 	failOpen              error
 	failClose             error
 	failOpenGame          error
@@ -75,6 +76,17 @@ func (f *fakeSwap) Close(ctx context.Context, reason string) error {
 	f.forCaps = nil
 	f.openedAt = time.Time{}
 	f.lastClose = reason
+	return nil
+}
+
+func (f *fakeSwap) OpenPlanning(ctx context.Context, reason string, maintain time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failOpen != nil {
+		return f.failOpen
+	}
+	f.open, f.forCaps, f.openedAt = true, []string{planningWindowTag}, time.Now()
+	f.lastOpen, f.planningMaintain = "planning | "+reason, maintain
 	return nil
 }
 

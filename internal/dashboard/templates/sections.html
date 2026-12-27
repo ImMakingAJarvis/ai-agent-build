@@ -102,7 +102,7 @@
       <div class="meas-list">
         {{- range .Leases }}
         <div class="meas"><b>{{ .Device }}</b>:
-          {{- range $i, $l := .Leases }}{{ if $i }}<br>&nbsp;&nbsp;{{ end }}{{ $l.Holder }}{{ if $l.Owner }} · {{ $l.Owner }}{{ end }}{{ if $l.Capability }} ({{ $l.Capability }}){{ end }} · {{ divGB $l.VRAMMB }} GB · {{ if $l.QueuedAt }}<b>queued {{ $l.QueuedFor }}</b> <span class="js-local-time" data-at="{{ $l.QueuedAt.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.QueuedAt.UTC.Format "15:04" }}</span>{{ else }}since <span class="js-local-time" data-at="{{ $l.Since.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.Since.UTC.Format "15:04" }}</span>{{ end }}{{ end }}
+          {{- range $i, $l := .Leases }}{{ if $i }}<br>&nbsp;&nbsp;{{ end }}{{ $l.Holder }}{{ if $l.Owner }} · {{ $l.Owner }}{{ end }}{{ if $l.Capability }} ({{ $l.Capability }}){{ end }} · {{ divGB $l.VRAMMB }} GB · {{/* time.Time is a struct: always truthy in a template — test IsZero, not the value, or every granted lease reads "queued" with a year-1 data-at */}}{{ if not $l.QueuedAt.IsZero }}<b>queued {{ $l.QueuedFor }}</b> <span class="js-local-time" data-at="{{ $l.QueuedAt.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.QueuedAt.UTC.Format "15:04" }}</span>{{ else }}since <span class="js-local-time" data-at="{{ $l.Since.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ $l.Since.UTC.Format "15:04" }}</span>{{ end }}{{ end }}
         </div>
         {{- end }}
       </div>
@@ -172,7 +172,7 @@
     </div>
   </div>
   {{- if .LastSwap }}
-  <div class="machine-lastswap">last change: {{ .LastSwap }}</div>
+  <div class="machine-lastswap">last change: {{ if .LastSwapAt }}<span class="js-local-time" data-at="{{ .LastSwapAt.UTC.Format "2006-01-02T15:04:05Z07:00" }}">{{ .LastSwapAt.UTC.Format "2006-01-02 15:04" }} UTC</span> {{ .LastSwapDetail }}{{ else }}{{ .LastSwap }}{{ end }}</div>
   {{- end }}
   <script>
     // Localise every data-at instant for the viewer (the container runs
@@ -321,7 +321,7 @@ async function refreshDead() {
       html += '<span class="pending-meta"> &middot; ' + esc(dl.routing_key) + ' &middot; <b>AMQP</b></span></div>';
       html += '<div class="pending-meta">reason=' + esc(dl.reason);
       if (dl.count > 1) html += ' &middot; dead-lettered ' + dl.count + 'x';
-      if (dl.dead_at) html += ' &middot; ' + esc(dl.dead_at);
+      if (dl.dead_at) html += ' &middot; dead-at ' + qTime(dl.dead_at);
       html += ' &middot; ' + dl.size + ' bytes</div>';
       if (dl.preview) html += '<div class="pending-prompt" title="' + esc(dl.preview) + '">' + esc(dl.preview) + '</div>';
       html += '<div class="pending-meta">';
@@ -998,7 +998,7 @@ setInterval(qGalleryStatus, 30000);
     <tr>
       <td title="{{ .ID }}">{{ .Title }} <span class="qjob-id">{{ .ID }}</span></td>
       <td>{{ .File }}{{ if .Size }} ({{ .Size }} B){{ end }}</td>
-      <td>{{ .UploadedAt }}</td>
+      <td><span data-ts="{{ .UploadedAt }}" title="{{ .UploadedAt }}">{{ .UploadedAt }}</span></td>
       <td>{{ .JobStatus }}</td>
     </tr>
     {{ end }}

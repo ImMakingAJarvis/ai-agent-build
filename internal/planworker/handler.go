@@ -140,7 +140,7 @@ func (h *Handler) localModel(ctx context.Context, m registry.Model) (Model, erro
 		if err != nil {
 			return nil, fmt.Errorf("list models on %s: %w", m.Endpoint, err)
 		}
-		if !serves(loaded, m.ID) {
+		if !serves(loaded, m.ID) && (m.ServedName == "" || !serves(loaded, m.ServedName)) {
 			return nil, fmt.Errorf("engine at %s does not serve %s (loaded: %v)", m.Endpoint, m.ID, loaded)
 		}
 		return &residentModel{eng: eng, id: m.ID}, nil
@@ -188,7 +188,8 @@ func residentEngine(m registry.Model) bool { return m.Engine == "openai-compatib
 // serves reports whether the engine's loaded models include the registry
 // model. The engine reports the name it serves, which is not always the
 // registry id — Strata appends the quant to the model family it was
-// launched with — so a "-" boundary counts in either direction.
+// launched with — so a "-" boundary counts in either direction. A name that
+// shares nothing with the id is the registry entry's served_name.
 func serves(loaded []string, id string) bool {
 	for _, n := range loaded {
 		if n == id || strings.HasPrefix(n, id+"-") || strings.HasPrefix(id, n+"-") {

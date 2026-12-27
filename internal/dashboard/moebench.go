@@ -107,6 +107,7 @@ type moeOllama struct {
 type moeBench struct {
 	Tiles   [][2]string
 	Runs    []benchRunRow // live bench-worker results (see benchruns.go)
+	Bench   benchState    // the 4090 benchmark runner (see benchrunstate.go)
 	Ollama  moeOllama
 	Qwen    moeModel
 	Glm     moeModel
@@ -396,11 +397,16 @@ func moeBenchData() moeBench {
 
 // handleMoeBenchPage serves GET /benchmarks: the full MoE benchmark report
 // (fixed data transcribed from docs/moe-benchmark.md and docs/benchmarks/)
-// plus the live "Recent bench.run results" section — a bounded scan of the
-// bench-worker artifact index.json files under benchArtifactsDir().
+// plus two live sections — "Recent bench.run results", a bounded scan of
+// the bench-worker artifact index.json files under benchArtifactsDir(), and
+// the run-a-benchmark section of the 4090 benchmark runner
+// (templates/benchrun.html, benchrunstate.go).
 func (s *Server) handleMoeBenchPage(w http.ResponseWriter, r *http.Request) {
 	data := moeBenchData()
 	data.Runs = loadBenchRuns(benchArtifactsDir(), 12)
+	// The runner section (templates/benchrun.html) draws itself from this
+	// state and then keeps it fresh from the JSON endpoints.
+	data.Bench = s.benchState()
 	var buf bytes.Buffer
 	if err := s.tmpl.ExecuteTemplate(&buf, "moebench", data); err != nil {
 		http.Error(w, "render error", http.StatusInternalServerError)
